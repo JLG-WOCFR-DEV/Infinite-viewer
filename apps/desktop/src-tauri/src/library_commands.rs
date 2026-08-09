@@ -2,10 +2,10 @@
 use std::collections::HashSet;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-#[cfg(feature = "e2e")]
-use std::sync::Condvar;
-use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::thread::JoinHandle;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use atlas_app::{
     AssetClassificationBatchPayload, AssetClassificationPayload, AssetCropPayload, AssetGeometryPayload,
@@ -24,7 +24,10 @@ const MAX_SEARCH_PAGE_SIZE: usize = 100;
 const MAX_REPORTED_SCAN_ISSUES: usize = 100;
 const SCAN_BATCH_SIZE: usize = 256;
 const SCAN_LEASE_DURATION_MS: i64 = 30_000;
+const SCAN_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
+const SCAN_HEARTBEAT_BUSY_RETRY: Duration = Duration::from_millis(250);
 const MAX_PRE_CANCELLED_SCANS: usize = 1_024;
+type ScanHeartbeatStop = Arc<(Mutex<bool>, Condvar)>;
 
 #[derive(Debug, Clone, Default)]
 pub struct LibraryScanState {
@@ -84,7 +87,31 @@ struct LibraryScanRegistry {
 #[derive(Debug, Clone)]
 struct ActiveScanEntry {
     cancellation: ScanCancellationToken,
-    finished: Arc<Notify>,
+    finished: Arc<ScanFinishedSignal>,
+    heartbeat_stop: ScanHeartbeatStop,
+}
+
+#[derive(Debug, Default)]
+struct ScanFinishedSignal {
+    finished: AtomicBool,
+    changed: Notify,
+}
+
+impl ScanFinishedSignal {
+    fn finish(&self) {
+        self.finished.store(true, Ordering::Release);
+        self.changed.notify_waiters();
+    }
+
+    async fn wait(&self) {
+        loop {
+            let changed = self.changed.notified();
+            if self.finished.load(Ordering::Acquire) {
+                return;
+            }
+            changed.await;
+        }
+    }
 }
 
 impl LibraryScanState {
@@ -105,12 +132,14 @@ impl LibraryScanState {
         if registry.active.contains_key(&scan_id) {
             return Err(format!("scan identifier is already active: {scan_id}"));
         }
-        let finished = Arc::new(Notify::new());
+        let finished = Arc::new(ScanFinishedSignal::default());
+        let heartbeat_stop = Arc::new((Mutex::new(false), Condvar::new()));
         registry.active.insert(
             scan_id,
             ActiveScanEntry {
                 cancellation: cancellation.clone(),
                 finished: Arc::clone(&finished),
+                heartbeat_stop: Arc::clone(&heartbeat_stop),
             },
         );
         drop(registry);
@@ -118,6 +147,7 @@ impl LibraryScanState {
             scan_id,
             cancellation,
             finished,
+            heartbeat_stop,
             registry: Arc::clone(&self.registry),
             #[cfg(feature = "e2e")]
             e2e_pause: self.e2e_pause.clone(),
@@ -129,13 +159,15 @@ impl LibraryScanState {
             .registry
             .lock()
             .map_err(|_| "library scan registry lock is poisoned".to_owned())?;
-        if let Some(cancellation) = registry
+        if let Some((cancellation, heartbeat_stop)) = registry
             .active
             .get(&scan_id)
-            .map(|entry| entry.cancellation.clone())
+            .map(|entry| (entry.cancellation.clone(), Arc::clone(&entry.heartbeat_stop)))
         {
             drop(registry);
-            return Ok(cancellation.cancel());
+            let cancelled = cancellation.cancel();
+            signal_heartbeat_stop(&heartbeat_stop)?;
+            return Ok(cancelled);
         }
         if !registry.pre_cancelled.contains(&scan_id) {
             if registry.pre_cancelled.len() == MAX_PRE_CANCELLED_SCANS {
@@ -147,7 +179,7 @@ impl LibraryScanState {
         Ok(true)
     }
 
-    fn finished_notification(&self, scan_id: Uuid) -> Result<Option<Arc<Notify>>, String> {
+    fn finished_signal(&self, scan_id: Uuid) -> Result<Option<Arc<ScanFinishedSignal>>, String> {
         let registry = self
             .registry
             .lock()
@@ -164,7 +196,8 @@ impl LibraryScanState {
 struct ActiveScanRegistration {
     scan_id: Uuid,
     cancellation: ScanCancellationToken,
-    finished: Arc<Notify>,
+    finished: Arc<ScanFinishedSignal>,
+    heartbeat_stop: ScanHeartbeatStop,
     registry: Arc<Mutex<LibraryScanRegistry>>,
     #[cfg(feature = "e2e")]
     e2e_pause: E2eScanPause,
@@ -182,10 +215,272 @@ impl Drop for ActiveScanRegistration {
         if let Ok(mut registry) = self.registry.lock() {
             registry.active.remove(&self.scan_id);
         }
-        self.finished.notify_one();
+        self.finished.finish();
         #[cfg(feature = "e2e")]
         let _ = self.e2e_pause.release(self.scan_id);
     }
+}
+
+struct ScanLeaseHeartbeat {
+    stop: ScanHeartbeatStop,
+    failure: Arc<Mutex<Option<String>>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl ScanLeaseHeartbeat {
+    fn start(
+        database_path: PathBuf,
+        root_id: Uuid,
+        scan_id: Uuid,
+        cancellation: ScanCancellationToken,
+        stop: ScanHeartbeatStop,
+    ) -> Result<Self, String> {
+        let failure = Arc::new(Mutex::new(None));
+        let thread_stop = Arc::clone(&stop);
+        let thread_failure = Arc::clone(&failure);
+        let thread_cancellation = cancellation;
+        let (ready_sender, ready_receiver) = mpsc::sync_channel(1);
+        let thread = std::thread::Builder::new()
+            .name(format!("library-scan-heartbeat-{scan_id}"))
+            .spawn(move || {
+                let config = CatalogStoreConfig::local_default(database_path);
+                let mut store = loop {
+                    match CatalogStore::open(&config) {
+                        Ok(store) => break store,
+                        Err(error) if error.is_busy_or_locked() => {
+                            match wait_for_heartbeat(
+                                &thread_stop,
+                                &thread_cancellation,
+                                SCAN_HEARTBEAT_BUSY_RETRY,
+                            ) {
+                                Ok(false) => {}
+                                Ok(true) => {
+                                    let _ = ready_sender.send(Err(format!(
+                                        "scan {scan_id} was cancelled while its heartbeat was starting"
+                                    )));
+                                    return;
+                                }
+                                Err(error) => {
+                                    report_heartbeat_start_failure(
+                                        &ready_sender,
+                                        &thread_failure,
+                                        &thread_cancellation,
+                                        error,
+                                    );
+                                    return;
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            report_heartbeat_start_failure(
+                                &ready_sender,
+                                &thread_failure,
+                                &thread_cancellation,
+                                error.to_string(),
+                            );
+                            return;
+                        }
+                    }
+                };
+                loop {
+                    match store.heartbeat_scan(root_id, scan_id, SCAN_LEASE_DURATION_MS) {
+                        Ok(()) => break,
+                        Err(error) if error.is_busy_or_locked() => {
+                            match wait_for_heartbeat(
+                                &thread_stop,
+                                &thread_cancellation,
+                                SCAN_HEARTBEAT_BUSY_RETRY,
+                            ) {
+                                Ok(false) => {}
+                                Ok(true) => {
+                                    let _ = ready_sender.send(Err(format!(
+                                        "scan {scan_id} was cancelled while its heartbeat was starting"
+                                    )));
+                                    return;
+                                }
+                                Err(error) => {
+                                    report_heartbeat_start_failure(
+                                        &ready_sender,
+                                        &thread_failure,
+                                        &thread_cancellation,
+                                        error,
+                                    );
+                                    return;
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            report_heartbeat_start_failure(
+                                &ready_sender,
+                                &thread_failure,
+                                &thread_cancellation,
+                                error.to_string(),
+                            );
+                            return;
+                        }
+                    }
+                }
+                if ready_sender.send(Ok(())).is_err() {
+                    return;
+                }
+                let mut wait_duration = SCAN_HEARTBEAT_INTERVAL;
+                loop {
+                    match wait_for_heartbeat(&thread_stop, &thread_cancellation, wait_duration) {
+                        Ok(false) => {}
+                        Ok(true) => return,
+                        Err(error) => {
+                            record_heartbeat_failure(&thread_failure, &thread_cancellation, error);
+                            return;
+                        }
+                    }
+                    match store.heartbeat_scan(root_id, scan_id, SCAN_LEASE_DURATION_MS) {
+                        Ok(()) => wait_duration = SCAN_HEARTBEAT_INTERVAL,
+                        Err(error) if error.is_busy_or_locked() => {
+                            wait_duration = SCAN_HEARTBEAT_BUSY_RETRY;
+                        }
+                        Err(error) => {
+                            record_heartbeat_failure(
+                                &thread_failure,
+                                &thread_cancellation,
+                                error.to_string(),
+                            );
+                            return;
+                        }
+                    }
+                }
+            })
+            .map_err(|error| format!("failed to start library scan heartbeat: {error}"))?;
+        match ready_receiver.recv() {
+            Ok(Ok(())) => Ok(Self {
+                stop,
+                failure,
+                thread: Some(thread),
+            }),
+            Ok(Err(error)) => {
+                if thread.join().is_err() {
+                    return Err("library scan heartbeat thread panicked during startup".to_owned());
+                }
+                Err(error)
+            }
+            Err(error) => {
+                if thread.join().is_err() {
+                    return Err("library scan heartbeat thread panicked during startup".to_owned());
+                }
+                Err(format!("library scan heartbeat failed during startup: {error}"))
+            }
+        }
+    }
+
+    fn ensure_healthy(&self) -> Result<(), String> {
+        let failure = self
+            .failure
+            .lock()
+            .map_err(|_| "library scan heartbeat failure lock is poisoned".to_owned())?;
+        let result = failure
+            .as_ref()
+            .map_or_else(|| Ok(()), |error| Err(error.clone()));
+        drop(failure);
+        result
+    }
+
+    fn stop(&mut self) -> Result<(), String> {
+        signal_heartbeat_stop(&self.stop)?;
+        if let Some(thread) = self.thread.take() {
+            thread
+                .join()
+                .map_err(|_| "library scan heartbeat thread panicked".to_owned())?;
+        }
+        self.ensure_healthy()
+    }
+}
+
+fn signal_heartbeat_stop(stop: &ScanHeartbeatStop) -> Result<(), String> {
+    let (stopped, wake) = &**stop;
+    let mut guard = stopped
+        .lock()
+        .map_err(|_| "library scan heartbeat lock is poisoned".to_owned())?;
+    *guard = true;
+    drop(guard);
+    wake.notify_all();
+    Ok(())
+}
+
+fn wait_for_heartbeat(
+    stop: &ScanHeartbeatStop,
+    cancellation: &ScanCancellationToken,
+    duration: Duration,
+) -> Result<bool, String> {
+    if cancellation.is_cancelled() {
+        return Ok(true);
+    }
+    let should_stop = wait_for_heartbeat_stop_signal(stop, duration)?;
+    Ok(should_stop || cancellation.is_cancelled())
+}
+
+#[allow(
+    clippy::significant_drop_tightening,
+    reason = "Condvar::wait_timeout consumes the first guard and returns its replacement; both exit paths drop the live guard immediately"
+)]
+fn wait_for_heartbeat_stop_signal(stop: &ScanHeartbeatStop, duration: Duration) -> Result<bool, String> {
+    let (stopped, wake) = &**stop;
+    let guard = stopped
+        .lock()
+        .map_err(|_| "library scan heartbeat lock is poisoned".to_owned())?;
+    if *guard {
+        drop(guard);
+        return Ok(true);
+    }
+    let (wait_guard, _) = wake
+        .wait_timeout(guard, duration)
+        .map_err(|_| "library scan heartbeat lock is poisoned".to_owned())?;
+    let should_stop = *wait_guard;
+    drop(wait_guard);
+    Ok(should_stop)
+}
+
+fn report_heartbeat_start_failure(
+    ready: &mpsc::SyncSender<Result<(), String>>,
+    failure: &Mutex<Option<String>>,
+    cancellation: &ScanCancellationToken,
+    message: String,
+) {
+    let _ = ready.send(Err(message.clone()));
+    record_heartbeat_failure(failure, cancellation, message);
+}
+
+impl Drop for ScanLeaseHeartbeat {
+    fn drop(&mut self) {
+        if let Err(error) = self.stop() {
+            eprintln!("library scan heartbeat shutdown failed: {error}");
+        }
+    }
+}
+
+fn record_heartbeat_failure(
+    failure: &Mutex<Option<String>>,
+    cancellation: &ScanCancellationToken,
+    message: String,
+) {
+    let _ = cancellation.cancel();
+    if let Ok(mut failure) = failure.lock()
+        && failure.is_none()
+    {
+        *failure = Some(message);
+    }
+}
+
+fn resolve_scan_shutdown<T>(
+    store: &CatalogStore,
+    root_id: Uuid,
+    scan_id: Uuid,
+    scan_result: Result<T, String>,
+    heartbeat_result: Result<(), String>,
+) -> Result<T, String> {
+    if scan_result.is_err() || heartbeat_result.is_err() {
+        let _ = store.cancel_scan(root_id, scan_id);
+    }
+    heartbeat_result?;
+    scan_result
 }
 
 #[tauri::command]
@@ -204,18 +499,26 @@ pub async fn library_scan_folder(
         let mut session =
             ScanSession::start_cancellable(Path::new(&path), ScanOptions::default(), scan_id, &cancellation)
                 .map_err(|error| error.to_string())?;
-        let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+        let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path.clone()))
             .map_err(|error| error.to_string())?;
-        let claimed_at_ms = epoch_ms()?;
         let claim = store
-            .begin_scan(
-                &session.progress(),
-                claimed_at_ms,
-                scan_lease_expiry(claimed_at_ms)?,
-            )
+            .begin_scan(&session.progress(), SCAN_LEASE_DURATION_MS)
             .map_err(|error| error.to_string())?;
         let recovered_from_scan_id = claim.recovered_scan_id;
         let root_id = session.progress().root_id;
+        let mut heartbeat = match ScanLeaseHeartbeat::start(
+            database_path,
+            root_id,
+            scan_id,
+            cancellation.clone(),
+            Arc::clone(&registration.heartbeat_stop),
+        ) {
+            Ok(heartbeat) => heartbeat,
+            Err(error) => {
+                let _ = store.cancel_scan(root_id, scan_id);
+                return Err(error);
+            }
+        };
         let mut committed_count = 0_usize;
         let mut issues = Vec::new();
         send_scan_progress(
@@ -230,10 +533,10 @@ pub async fn library_scan_folder(
                 .next_batch_cancellable(SCAN_BATCH_SIZE, &cancellation)
                 .map_err(|error| error.to_string())?
             {
-                let lease_now_ms = epoch_ms()?;
+                heartbeat.ensure_healthy()?;
                 committed_count = committed_count.saturating_add(
                     store
-                        .apply_scan_batch(&batch, lease_now_ms, scan_lease_expiry(lease_now_ms)?)
+                        .apply_scan_batch(&batch, SCAN_LEASE_DURATION_MS)
                         .map_err(|error| error.to_string())?,
                 );
                 if issues.len() < MAX_REPORTED_SCAN_ISSUES {
@@ -258,13 +561,13 @@ pub async fn library_scan_folder(
                 #[cfg(feature = "e2e")]
                 registration.wait_after_batch_if_armed()?;
             }
+            heartbeat.stop()?;
             if !cancellation.try_begin_completion() {
                 return Err(format!("scan {scan_id} was cancelled"));
             }
             let completion = session.finish().map_err(|error| error.to_string())?;
-            let completion_lease_check_ms = epoch_ms()?;
             let summary = store
-                .complete_scan(&completion, completion_lease_check_ms)
+                .complete_scan(&completion)
                 .map_err(|error| error.to_string())?;
             send_scan_progress(
                 &on_progress,
@@ -285,10 +588,8 @@ pub async fn library_scan_folder(
                 issues,
             })
         })();
-        if scan_result.is_err() {
-            let _ = store.cancel_scan(root_id, scan_id);
-        }
-        scan_result
+        let heartbeat_result = heartbeat.stop();
+        resolve_scan_shutdown(&store, root_id, scan_id, scan_result, heartbeat_result)
     })
     .await
     .map_err(|error| format!("folder scan task failed: {error}"))?
@@ -314,8 +615,8 @@ pub async fn library_wait_scan_idle(
     scan_id: String,
 ) -> Result<(), String> {
     let scan_id = Uuid::parse_str(&scan_id).map_err(|error| format!("invalid scan identifier: {error}"))?;
-    if let Some(finished) = state.finished_notification(scan_id)? {
-        finished.notified().await;
+    if let Some(finished) = state.finished_signal(scan_id)? {
+        finished.wait().await;
     }
     Ok(())
 }
@@ -366,12 +667,6 @@ fn send_scan_progress(
     }) {
         eprintln!("library scan progress channel closed: {error}");
     }
-}
-
-fn scan_lease_expiry(now_ms: i64) -> Result<i64, String> {
-    now_ms
-        .checked_add(SCAN_LEASE_DURATION_MS)
-        .ok_or_else(|| "scan lease timestamp overflow".to_owned())
 }
 
 #[tauri::command]
@@ -688,7 +983,12 @@ fn epoch_ms() -> Result<i64, String> {
 
 #[cfg(test)]
 mod scan_state_tests {
-    use super::{LibraryScanState, scan_lease_expiry};
+    use std::sync::Mutex;
+
+    use catalog_store::CatalogStore;
+    use library_scanner::{ScanCancellationToken, ScanOptions, ScanSession};
+
+    use super::{LibraryScanState, SCAN_LEASE_DURATION_MS, record_heartbeat_failure, resolve_scan_shutdown};
     use uuid::Uuid;
 
     #[test]
@@ -699,6 +999,13 @@ mod scan_state_tests {
         assert!(state.register(scan_id).is_err());
         assert!(state.cancel(scan_id)?);
         assert!(registration.cancellation.is_cancelled());
+        assert!(
+            *registration
+                .heartbeat_stop
+                .0
+                .lock()
+                .map_err(|_| "heartbeat stop lock is poisoned")?
+        );
 
         drop(registration);
         assert!(state.cancel(scan_id)?);
@@ -716,8 +1023,67 @@ mod scan_state_tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn finished_signal_is_terminal_and_releases_every_waiter() -> Result<(), String> {
+        let state = LibraryScanState::default();
+        let scan_id = Uuid::new_v4();
+        let registration = state.register(scan_id)?;
+        let first = state
+            .finished_signal(scan_id)?
+            .ok_or_else(|| "missing first finished signal".to_owned())?;
+        let second = state
+            .finished_signal(scan_id)?
+            .ok_or_else(|| "missing second finished signal".to_owned())?;
+
+        drop(registration);
+        tokio::join!(first.wait(), second.wait());
+        Ok(())
+    }
+
     #[test]
-    fn scan_lease_expiry_rejects_timestamp_overflow() {
-        assert!(scan_lease_expiry(i64::MAX).is_err());
+    fn heartbeat_failure_cancels_the_scanner_and_preserves_the_cause() -> Result<(), String> {
+        let cancellation = ScanCancellationToken::default();
+        let failure = Mutex::new(None);
+
+        record_heartbeat_failure(&failure, &cancellation, "lease heartbeat lost".to_owned());
+
+        assert!(cancellation.is_cancelled());
+        assert_eq!(
+            failure
+                .lock()
+                .map_err(|_| "heartbeat failure lock is poisoned")?
+                .as_deref(),
+            Some("lease heartbeat lost")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn heartbeat_failure_releases_the_lease_and_wins_over_scanner_cancellation() -> Result<(), String> {
+        let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let session = ScanSession::start(directory.path(), ScanOptions::default())
+            .map_err(|error| error.to_string())?;
+        let root_id = session.progress().root_id;
+        let scan_id = session.progress().scan_id;
+        let mut store = CatalogStore::open_in_memory(false).map_err(|error| error.to_string())?;
+        store
+            .begin_scan(&session.progress(), SCAN_LEASE_DURATION_MS)
+            .map_err(|error| error.to_string())?;
+
+        let result = resolve_scan_shutdown::<()>(
+            &store,
+            root_id,
+            scan_id,
+            Err("scanner cancelled".to_owned()),
+            Err("heartbeat database failure".to_owned()),
+        );
+
+        assert_eq!(result, Err("heartbeat database failure".to_owned()));
+        assert!(
+            !store
+                .cancel_scan(root_id, scan_id)
+                .map_err(|error| error.to_string())?
+        );
+        Ok(())
     }
 }

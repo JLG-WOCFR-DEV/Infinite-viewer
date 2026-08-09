@@ -77,6 +77,8 @@ struct ViewportState {
     animation_notify: Arc<Notify>,
 }
 
+const VIEWPORT_INITIALIZATION_TIMEOUT: Duration = Duration::from_secs(5);
+
 impl Default for ViewportState {
     fn default() -> Self {
         Self {
@@ -140,7 +142,26 @@ async fn viewport_sync(
 ) -> Result<ViewportSyncResult, String> {
     let mut host_guard = state.host.lock().await;
     if host_guard.is_none() {
-        let host = ViewportHost::new(window, &payload).await?;
+        let host = match tokio::time::timeout(
+            VIEWPORT_INITIALIZATION_TIMEOUT,
+            ViewportHost::new(window, &payload),
+        )
+        .await
+        {
+            Ok(Ok(host)) => host,
+            Ok(Err(error)) => {
+                eprintln!("viewport initialization failed: {error}");
+                return Err(error);
+            }
+            Err(_) => {
+                let error = format!(
+                    "viewport initialization exceeded {} ms",
+                    VIEWPORT_INITIALIZATION_TIMEOUT.as_millis()
+                );
+                eprintln!("{error}");
+                return Err(error);
+            }
+        };
         *host_guard = Some(host);
     }
     ensure_viewport_animation_loop(state.inner());

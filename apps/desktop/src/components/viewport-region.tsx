@@ -320,6 +320,8 @@ export function ViewportRegion({
 
     let cancelled = false;
     let animationFrame: number | null = null;
+    let retryTimeout: number | null = null;
+    let retryDelayMs = 100;
 
     const performSync = () => {
       animationFrame = null;
@@ -346,6 +348,7 @@ export function ViewportRegion({
                 )
               : result;
           if (!cancelled) {
+            retryDelayMs = 100;
             setNativeReady(rendered.ready);
             onRendererStateChange(rendered);
           }
@@ -354,11 +357,20 @@ export function ViewportRegion({
           if (!cancelled) {
             setNativeReady(false);
             console.error('Viewport synchronization failed', error);
+            retryTimeout = window.setTimeout(() => {
+              retryTimeout = null;
+              animationFrame = requestAnimationFrame(performSync);
+            }, retryDelayMs);
+            retryDelayMs = Math.min(retryDelayMs * 2, 5_000);
           }
         });
     };
 
     const scheduleSync = () => {
+      if (retryTimeout !== null) {
+        window.clearTimeout(retryTimeout);
+        retryTimeout = null;
+      }
       if (animationFrame !== null) {
         cancelAnimationFrame(animationFrame);
       }
@@ -376,6 +388,9 @@ export function ViewportRegion({
       window.removeEventListener('resize', scheduleSync);
       if (animationFrame !== null) {
         cancelAnimationFrame(animationFrame);
+      }
+      if (retryTimeout !== null) {
+        window.clearTimeout(retryTimeout);
       }
     };
   }, [

@@ -172,6 +172,20 @@
   scanning; a durable expiring lease fences concurrent writers for the same root and enables deterministic restart.
   Pre-registration cancellation is retained in a bounded tombstone queue, completion races cancellation atomically,
   and the Effect finalizer waits until the native registration and lease are released.
+- A dedicated lightweight heartbeat connection renews the live lease every 10 seconds independently of 256-file
+  batches. Public claim, renewal, batch and completion paths acquire an immediate writer lock before checking database
+  time, so a timestamp captured ahead of contention cannot shorten a claim or revive an expired owner. Busy heartbeat
+  ticks retry without cancelling a healthy writer; connection startup retries the same contention and must complete an
+  immediate renewal before reporting ready. Batches extend the lease again immediately before commit. Cancellation
+  wakes the heartbeat, heartbeat failure preserves its root cause, and finalization stops and joins the worker before
+  deleting the lease.
+- Native scan completion now uses a terminal, remembered broadcast signal, so concurrent or late idle waiters cannot
+  miss a one-shot notification. A filesystem metadata/open/decode call that never returns can still keep the scanner
+  thread alive; the planned V25 contract will bound the UI-facing wait and distinguish abandoned ownership from thread
+  termination.
+- Native viewport creation is bounded to five seconds per attempt. A transient surface/adapter/device startup failure
+  releases the host lock and the React boundary retries with exponential backoff from 100 ms to five seconds instead of
+  leaving the renderer label permanently on `initializing`.
 - Catalogue opens are serialized inside the process and each migration rechecks its exact version under an immediate
   transaction. Cross-process initialization contention still needs a fault-injected proof.
 - Browse query resolves the current preview nearest the 160 px target and returns normalized crop geometry.

@@ -205,6 +205,22 @@ pub enum CatalogError {
     ScanLeaseLost { root_id: Uuid, scan_id: Uuid },
 }
 
+impl CatalogError {
+    /// Reports whether a catalogue operation only missed its write window because another writer
+    /// still owns the `SQLite` lock.
+    #[must_use]
+    pub fn is_busy_or_locked(&self) -> bool {
+        matches!(
+            self,
+            Self::Sqlite(error)
+                if matches!(
+                    error.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+                )
+        )
+    }
+}
+
 pub struct CatalogStore {
     connection: Connection,
     fts5_enabled: bool,
@@ -513,6 +529,30 @@ impl CatalogStore {
     pub fn begin_scan(
         &mut self,
         progress: &atlas_library_scanner::ScanProgress,
+        lease_duration_ms: i64,
+    ) -> Result<ScanClaim, CatalogError> {
+        if lease_duration_ms <= 0 {
+            return Err(CatalogError::InvalidScanLease);
+        }
+        let transaction = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let claimed_at_ms =
+            transaction.query_row("SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER)", [], |row| {
+                row.get::<_, i64>(0)
+            })?;
+        let lease_expires_at_ms = claimed_at_ms
+            .checked_add(lease_duration_ms)
+            .ok_or(CatalogError::InvalidScanLease)?;
+        let claim = begin_scan_in_transaction(&transaction, progress, claimed_at_ms, lease_expires_at_ms)?;
+        transaction.commit()?;
+        Ok(claim)
+    }
+
+    #[cfg(test)]
+    fn begin_scan_at(
+        &mut self,
+        progress: &atlas_library_scanner::ScanProgress,
         claimed_at_ms: i64,
         lease_expires_at_ms: i64,
     ) -> Result<ScanClaim, CatalogError> {
@@ -520,60 +560,9 @@ impl CatalogStore {
             return Err(CatalogError::InvalidScanLease);
         }
         let transaction = self.connection.transaction()?;
-        upsert_scan_root_in_transaction(
-            &transaction,
-            progress.root_id,
-            &progress.root_path,
-            progress.started_at_ms,
-        )?;
-        let active = transaction
-            .query_row(
-                "SELECT scan_id, lease_expires_at
-                 FROM active_root_scans
-                 WHERE root_id = ?1",
-                [progress.root_id],
-                |row| Ok((row.get::<_, Uuid>(0)?, row.get::<_, i64>(1)?)),
-            )
-            .optional()?;
-        if let Some((scan_id, active_expiry)) = active
-            && scan_id != progress.scan_id
-            && active_expiry > claimed_at_ms
-        {
-            return Err(CatalogError::ScanAlreadyRunning {
-                root_id: progress.root_id,
-                scan_id,
-                lease_expires_at_ms: active_expiry,
-            });
-        }
-        let recovered_scan_id = active
-            .map(|(scan_id, _)| scan_id)
-            .filter(|scan_id| *scan_id != progress.scan_id);
-        transaction.execute(
-            "INSERT INTO active_root_scans (
-               root_id, scan_id, started_at, lease_expires_at,
-               processed_count, total_count, discovered_count, issue_count
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(root_id) DO UPDATE SET
-               scan_id = excluded.scan_id,
-               started_at = excluded.started_at,
-               lease_expires_at = excluded.lease_expires_at,
-               processed_count = excluded.processed_count,
-               total_count = excluded.total_count,
-               discovered_count = excluded.discovered_count,
-               issue_count = excluded.issue_count",
-            params![
-                progress.root_id,
-                progress.scan_id,
-                progress.started_at_ms,
-                lease_expires_at_ms,
-                sqlite_usize(progress.processed_count, "scan processed count")?,
-                sqlite_usize(progress.total_count, "scan total count")?,
-                sqlite_usize(progress.discovered_count, "scan discovered count")?,
-                sqlite_usize(progress.issue_count, "scan issue count")?,
-            ],
-        )?;
+        let claim = begin_scan_in_transaction(&transaction, progress, claimed_at_ms, lease_expires_at_ms)?;
         transaction.commit()?;
-        Ok(ScanClaim { recovered_scan_id })
+        Ok(claim)
     }
 
     /// Commits one bounded scanner batch without reconciling locations not yet visited.
@@ -584,36 +573,41 @@ impl CatalogStore {
     pub fn apply_scan_batch(
         &mut self,
         batch: &ScanBatch,
+        lease_duration_ms: i64,
+    ) -> Result<usize, CatalogError> {
+        if lease_duration_ms <= 0 {
+            return Err(CatalogError::InvalidScanLease);
+        }
+        let fts5_enabled = self.fts5_enabled;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        renew_scan_lease_live_in_transaction(&transaction, &batch.progress, lease_duration_ms)?;
+        apply_scan_batch_in_transaction(&transaction, batch, fts5_enabled)?;
+        extend_scan_lease_before_commit_in_transaction(
+            &transaction,
+            batch.progress.root_id,
+            batch.progress.scan_id,
+            lease_duration_ms,
+        )?;
+        transaction.commit()?;
+        Ok(batch.assets.len())
+    }
+
+    #[cfg(test)]
+    fn apply_scan_batch_at(
+        &mut self,
+        batch: &ScanBatch,
         renewed_at_ms: i64,
         lease_expires_at_ms: i64,
     ) -> Result<usize, CatalogError> {
         if lease_expires_at_ms <= renewed_at_ms {
             return Err(CatalogError::InvalidScanLease);
         }
+        let fts5_enabled = self.fts5_enabled;
         let transaction = self.connection.transaction()?;
         renew_scan_lease_in_transaction(&transaction, &batch.progress, renewed_at_ms, lease_expires_at_ms)?;
-        upsert_scan_root_in_transaction(
-            &transaction,
-            batch.progress.root_id,
-            &batch.progress.root_path,
-            batch.progress.started_at_ms,
-        )?;
-        for scanned in &batch.assets {
-            upsert_scanned_asset_in_transaction(
-                &transaction,
-                scanned,
-                batch.progress.scan_id,
-                batch.progress.started_at_ms,
-                batch.progress.started_at_ms,
-                self.fts5_enabled,
-            )?;
-        }
-        touch_observed_paths_in_transaction(
-            &transaction,
-            batch.progress.root_id,
-            batch.progress.scan_id,
-            &batch.observed_paths,
-        )?;
+        apply_scan_batch_in_transaction(&transaction, batch, fts5_enabled)?;
         transaction.commit()?;
         Ok(batch.assets.len())
     }
@@ -623,7 +617,19 @@ impl CatalogStore {
     /// # Errors
     ///
     /// Returns an error when a count exceeds `SQLite`'s range or the final transaction fails.
-    pub fn complete_scan(
+    pub fn complete_scan(&mut self, completion: &ScanCompletion) -> Result<ScanApplySummary, CatalogError> {
+        let progress = &completion.progress;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        ensure_scan_lease_live_in_transaction(&transaction, progress.root_id, progress.scan_id)?;
+        let summary = complete_scan_in_transaction(&transaction, completion)?;
+        transaction.commit()?;
+        Ok(summary)
+    }
+
+    #[cfg(test)]
+    fn complete_scan_at(
         &mut self,
         completion: &ScanCompletion,
         lease_checked_at_ms: i64,
@@ -636,51 +642,9 @@ impl CatalogStore {
             progress.scan_id,
             lease_checked_at_ms,
         )?;
-        upsert_scan_root_in_transaction(
-            &transaction,
-            progress.root_id,
-            &progress.root_path,
-            progress.started_at_ms,
-        )?;
-        let removed_location_count = if completion.reconciliation_safe {
-            reconcile_stale_locations_in_transaction(
-                &transaction,
-                progress.root_id,
-                progress.scan_id,
-                completion.completed_at_ms,
-            )?
-        } else {
-            0
-        };
-        transaction.execute(
-            "INSERT INTO root_scan_state (
-               root_id, last_scan_started_at, last_scan_completed_at, discovered_count, issue_count
-             ) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(root_id) DO UPDATE SET
-               last_scan_started_at = excluded.last_scan_started_at,
-               last_scan_completed_at = excluded.last_scan_completed_at,
-               discovered_count = excluded.discovered_count,
-               issue_count = excluded.issue_count",
-            params![
-                progress.root_id,
-                progress.started_at_ms,
-                completion.completed_at_ms,
-                sqlite_usize(progress.discovered_count, "discovered count")?,
-                sqlite_usize(progress.issue_count, "issue count")?,
-            ],
-        )?;
-        transaction.execute(
-            "DELETE FROM active_root_scans WHERE root_id = ?1 AND scan_id = ?2",
-            params![progress.root_id, progress.scan_id],
-        )?;
+        let summary = complete_scan_in_transaction(&transaction, completion)?;
         transaction.commit()?;
-
-        Ok(ScanApplySummary {
-            root_id: progress.root_id,
-            discovered_count: progress.discovered_count,
-            issue_count: progress.issue_count,
-            removed_location_count,
-        })
+        Ok(summary)
     }
 
     /// Releases a matching scan lease without reconciling unseen locations.
@@ -694,6 +658,54 @@ impl CatalogStore {
             params![root_id, scan_id],
         )?;
         Ok(deleted > 0)
+    }
+
+    /// Renews a matching live scan lease without mutating scan progress counters.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid renewal window, an expired/fenced owner, or a failed `SQLite`
+    /// update.
+    pub fn heartbeat_scan(
+        &mut self,
+        root_id: Uuid,
+        scan_id: Uuid,
+        lease_duration_ms: i64,
+    ) -> Result<(), CatalogError> {
+        if lease_duration_ms <= 0 {
+            return Err(CatalogError::InvalidScanLease);
+        }
+        let transaction = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        heartbeat_scan_live_in_transaction(&transaction, root_id, scan_id, lease_duration_ms)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn heartbeat_scan_at(
+        &self,
+        root_id: Uuid,
+        scan_id: Uuid,
+        renewed_at_ms: i64,
+        lease_expires_at_ms: i64,
+    ) -> Result<(), CatalogError> {
+        if lease_expires_at_ms <= renewed_at_ms {
+            return Err(CatalogError::InvalidScanLease);
+        }
+        let updated = self.connection.execute(
+            "UPDATE active_root_scans
+             SET lease_expires_at = MAX(lease_expires_at, ?4)
+             WHERE root_id = ?1
+               AND scan_id = ?2
+               AND lease_expires_at > ?3",
+            params![root_id, scan_id, renewed_at_ms, lease_expires_at_ms],
+        )?;
+        if updated == 0 {
+            return Err(CatalogError::ScanLeaseLost { root_id, scan_id });
+        }
+        Ok(())
     }
 
     /// Loads one stable page of browse assets for a root.
@@ -1554,6 +1566,148 @@ fn upsert_scan_root_in_transaction(
     Ok(())
 }
 
+fn begin_scan_in_transaction(
+    transaction: &Transaction<'_>,
+    progress: &atlas_library_scanner::ScanProgress,
+    claimed_at_ms: i64,
+    lease_expires_at_ms: i64,
+) -> Result<ScanClaim, CatalogError> {
+    upsert_scan_root_in_transaction(
+        transaction,
+        progress.root_id,
+        &progress.root_path,
+        progress.started_at_ms,
+    )?;
+    let active = transaction
+        .query_row(
+            "SELECT scan_id, lease_expires_at
+             FROM active_root_scans
+             WHERE root_id = ?1",
+            [progress.root_id],
+            |row| Ok((row.get::<_, Uuid>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .optional()?;
+    if let Some((scan_id, active_expiry)) = active
+        && scan_id != progress.scan_id
+        && active_expiry > claimed_at_ms
+    {
+        return Err(CatalogError::ScanAlreadyRunning {
+            root_id: progress.root_id,
+            scan_id,
+            lease_expires_at_ms: active_expiry,
+        });
+    }
+    let recovered_scan_id = active
+        .map(|(scan_id, _)| scan_id)
+        .filter(|scan_id| *scan_id != progress.scan_id);
+    transaction.execute(
+        "INSERT INTO active_root_scans (
+           root_id, scan_id, started_at, lease_expires_at,
+           processed_count, total_count, discovered_count, issue_count
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(root_id) DO UPDATE SET
+           scan_id = excluded.scan_id,
+           started_at = excluded.started_at,
+           lease_expires_at = excluded.lease_expires_at,
+           processed_count = excluded.processed_count,
+           total_count = excluded.total_count,
+           discovered_count = excluded.discovered_count,
+           issue_count = excluded.issue_count",
+        params![
+            progress.root_id,
+            progress.scan_id,
+            progress.started_at_ms,
+            lease_expires_at_ms,
+            sqlite_usize(progress.processed_count, "scan processed count")?,
+            sqlite_usize(progress.total_count, "scan total count")?,
+            sqlite_usize(progress.discovered_count, "scan discovered count")?,
+            sqlite_usize(progress.issue_count, "scan issue count")?,
+        ],
+    )?;
+    Ok(ScanClaim { recovered_scan_id })
+}
+
+fn apply_scan_batch_in_transaction(
+    transaction: &Transaction<'_>,
+    batch: &ScanBatch,
+    fts5_enabled: bool,
+) -> Result<(), CatalogError> {
+    upsert_scan_root_in_transaction(
+        transaction,
+        batch.progress.root_id,
+        &batch.progress.root_path,
+        batch.progress.started_at_ms,
+    )?;
+    for scanned in &batch.assets {
+        upsert_scanned_asset_in_transaction(
+            transaction,
+            scanned,
+            batch.progress.scan_id,
+            batch.progress.started_at_ms,
+            batch.progress.started_at_ms,
+            fts5_enabled,
+        )?;
+    }
+    touch_observed_paths_in_transaction(
+        transaction,
+        batch.progress.root_id,
+        batch.progress.scan_id,
+        &batch.observed_paths,
+    )?;
+    Ok(())
+}
+
+fn complete_scan_in_transaction(
+    transaction: &Transaction<'_>,
+    completion: &ScanCompletion,
+) -> Result<ScanApplySummary, CatalogError> {
+    let progress = &completion.progress;
+    upsert_scan_root_in_transaction(
+        transaction,
+        progress.root_id,
+        &progress.root_path,
+        progress.started_at_ms,
+    )?;
+    let removed_location_count = if completion.reconciliation_safe {
+        reconcile_stale_locations_in_transaction(
+            transaction,
+            progress.root_id,
+            progress.scan_id,
+            completion.completed_at_ms,
+        )?
+    } else {
+        0
+    };
+    transaction.execute(
+        "INSERT INTO root_scan_state (
+           root_id, last_scan_started_at, last_scan_completed_at, discovered_count, issue_count
+         ) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(root_id) DO UPDATE SET
+           last_scan_started_at = excluded.last_scan_started_at,
+           last_scan_completed_at = excluded.last_scan_completed_at,
+           discovered_count = excluded.discovered_count,
+           issue_count = excluded.issue_count",
+        params![
+            progress.root_id,
+            progress.started_at_ms,
+            completion.completed_at_ms,
+            sqlite_usize(progress.discovered_count, "discovered count")?,
+            sqlite_usize(progress.issue_count, "issue count")?,
+        ],
+    )?;
+    transaction.execute(
+        "DELETE FROM active_root_scans WHERE root_id = ?1 AND scan_id = ?2",
+        params![progress.root_id, progress.scan_id],
+    )?;
+    Ok(ScanApplySummary {
+        root_id: progress.root_id,
+        discovered_count: progress.discovered_count,
+        issue_count: progress.issue_count,
+        removed_location_count,
+    })
+}
+
+#[cfg(test)]
 fn ensure_scan_lease_in_transaction(
     transaction: &Transaction<'_>,
     root_id: Uuid,
@@ -1574,6 +1728,115 @@ fn ensure_scan_lease_in_transaction(
     Ok(())
 }
 
+fn ensure_scan_lease_live_in_transaction(
+    transaction: &Transaction<'_>,
+    root_id: Uuid,
+    scan_id: Uuid,
+) -> Result<(), CatalogError> {
+    let owns_lease = transaction.query_row(
+        "SELECT EXISTS(
+           SELECT 1 FROM active_root_scans
+           WHERE root_id = ?1
+             AND scan_id = ?2
+             AND lease_expires_at > CAST(unixepoch('subsec') * 1000 AS INTEGER)
+         )",
+        params![root_id, scan_id],
+        |row| row.get::<_, i64>(0),
+    )? != 0;
+    if !owns_lease {
+        return Err(CatalogError::ScanLeaseLost { root_id, scan_id });
+    }
+    Ok(())
+}
+
+fn heartbeat_scan_live_in_transaction(
+    transaction: &Transaction<'_>,
+    root_id: Uuid,
+    scan_id: Uuid,
+    lease_duration_ms: i64,
+) -> Result<(), CatalogError> {
+    let updated = transaction.execute(
+        "WITH clock(now_ms) AS (
+           SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER)
+         )
+         UPDATE active_root_scans
+         SET lease_expires_at = MAX(
+           lease_expires_at,
+           (SELECT now_ms FROM clock) + ?3
+         )
+         WHERE root_id = ?1
+           AND scan_id = ?2
+           AND lease_expires_at > (SELECT now_ms FROM clock)",
+        params![root_id, scan_id, lease_duration_ms],
+    )?;
+    if updated == 0 {
+        return Err(CatalogError::ScanLeaseLost { root_id, scan_id });
+    }
+    Ok(())
+}
+
+fn renew_scan_lease_live_in_transaction(
+    transaction: &Transaction<'_>,
+    progress: &atlas_library_scanner::ScanProgress,
+    lease_duration_ms: i64,
+) -> Result<(), CatalogError> {
+    let updated = transaction.execute(
+        "WITH clock(now_ms) AS (
+           SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER)
+         )
+         UPDATE active_root_scans
+         SET lease_expires_at = MAX(
+               lease_expires_at,
+               (SELECT now_ms FROM clock) + ?3
+             ),
+             processed_count = ?4,
+             total_count = ?5,
+             discovered_count = ?6,
+             issue_count = ?7
+         WHERE root_id = ?1
+           AND scan_id = ?2
+           AND lease_expires_at > (SELECT now_ms FROM clock)",
+        params![
+            progress.root_id,
+            progress.scan_id,
+            lease_duration_ms,
+            sqlite_usize(progress.processed_count, "scan processed count")?,
+            sqlite_usize(progress.total_count, "scan total count")?,
+            sqlite_usize(progress.discovered_count, "scan discovered count")?,
+            sqlite_usize(progress.issue_count, "scan issue count")?,
+        ],
+    )?;
+    if updated == 0 {
+        return Err(CatalogError::ScanLeaseLost {
+            root_id: progress.root_id,
+            scan_id: progress.scan_id,
+        });
+    }
+    Ok(())
+}
+
+fn extend_scan_lease_before_commit_in_transaction(
+    transaction: &Transaction<'_>,
+    root_id: Uuid,
+    scan_id: Uuid,
+    lease_duration_ms: i64,
+) -> Result<(), CatalogError> {
+    let updated = transaction.execute(
+        "UPDATE active_root_scans
+         SET lease_expires_at = MAX(
+           lease_expires_at,
+           CAST(unixepoch('subsec') * 1000 AS INTEGER) + ?3
+         )
+         WHERE root_id = ?1 AND scan_id = ?2",
+        params![root_id, scan_id, lease_duration_ms],
+    )?;
+    if updated == 0 {
+        return Err(CatalogError::ScanLeaseLost { root_id, scan_id });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 fn renew_scan_lease_in_transaction(
     transaction: &Transaction<'_>,
     progress: &atlas_library_scanner::ScanProgress,
@@ -1582,7 +1845,7 @@ fn renew_scan_lease_in_transaction(
 ) -> Result<(), CatalogError> {
     let updated = transaction.execute(
         "UPDATE active_root_scans
-         SET lease_expires_at = ?3,
+         SET lease_expires_at = MAX(lease_expires_at, ?3),
              processed_count = ?4,
              total_count = ?5,
              discovered_count = ?6,
@@ -2358,10 +2621,10 @@ mod tests {
         std::fs::remove_file(directory.path().join("image-0.png"))?;
         image.save_with_format(directory.path().join("00-new.png"), ImageFormat::Png)?;
         let mut session = ScanSession::start(directory.path(), ScanOptions::default())?;
-        store.begin_scan(&session.progress(), 100, 1_000)?;
+        store.begin_scan_at(&session.progress(), 100, 1_000)?;
         let first_batch = session.next_batch(1).ok_or("expected one scan batch")?;
         assert_eq!(first_batch.assets[0].relative_path, "00-new.png");
-        assert_eq!(store.apply_scan_batch(&first_batch, 101, 1_001)?, 1);
+        assert_eq!(store.apply_scan_batch_at(&first_batch, 101, 1_001)?, 1);
 
         let visible_mid_scan = store.list_browse_assets(root_id, 0, 20)?;
         assert_eq!(visible_mid_scan.total, 4);
@@ -2372,10 +2635,10 @@ mod tests {
                 .any(|asset| asset.relative_path == "00-new.png")
         );
         while let Some(batch) = session.next_batch(1) {
-            store.apply_scan_batch(&batch, 102, 1_002)?;
+            store.apply_scan_batch_at(&batch, 102, 1_002)?;
         }
         let completion = session.finish()?;
-        let summary = store.complete_scan(&completion, 103)?;
+        let summary = store.complete_scan_at(&completion, 103)?;
 
         assert_eq!(summary.discovered_count, 3);
         assert_eq!(summary.removed_location_count, 1);
@@ -2410,23 +2673,121 @@ mod tests {
         let second = ScanSession::start_with_id(directory.path(), ScanOptions::default(), second_id)?;
         let mut store = CatalogStore::open_in_memory(true)?;
 
-        store.begin_scan(&first.progress(), 10, 100)?;
+        store.begin_scan_at(&first.progress(), 10, 100)?;
+        store.heartbeat_scan_at(first.progress().root_id, first_id, 50, 150)?;
+        let stale_batch = first.next_batch(256).ok_or("expected stale batch")?;
+        store.apply_scan_batch_at(&stale_batch, 40, 120)?;
+        let heartbeat_expiry: i64 = store.connection.query_row(
+            "SELECT lease_expires_at FROM active_root_scans WHERE root_id = ?1",
+            [first.progress().root_id],
+            |row| row.get(0),
+        )?;
+        assert_eq!(heartbeat_expiry, 150);
         assert!(matches!(
-            store.begin_scan(&second.progress(), 99, 200),
+            store.begin_scan_at(&second.progress(), 149, 250),
             Err(CatalogError::ScanAlreadyRunning { scan_id, .. }) if scan_id == first_id
         ));
-        let stale_batch = first.next_batch(256).ok_or("expected stale batch")?;
         assert!(matches!(
-            store.apply_scan_batch(&stale_batch, 100, 300),
+            store.apply_scan_batch_at(&stale_batch, 150, 300),
             Err(CatalogError::ScanLeaseLost { scan_id, .. }) if scan_id == first_id
         ));
-        let recovered = store.begin_scan(&second.progress(), 100, 200)?;
+        assert!(matches!(
+            store.heartbeat_scan_at(second.progress().root_id, first_id, 150, 300),
+            Err(CatalogError::ScanLeaseLost { scan_id, .. }) if scan_id == first_id
+        ));
+        let recovered = store.begin_scan_at(&second.progress(), 150, 250)?;
         assert_eq!(recovered.recovered_scan_id, Some(first_id));
 
         assert!(matches!(
-            store.apply_scan_batch(&stale_batch, 101, 300),
+            store.apply_scan_batch_at(&stale_batch, 151, 300),
             Err(CatalogError::ScanLeaseLost { scan_id, .. }) if scan_id == first_id
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn live_scan_lease_uses_database_time_for_heartbeat_batches_and_completion()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use atlas_library_scanner::{ScanOptions, ScanSession};
+        use image::{ImageBuffer, ImageFormat, Rgba};
+
+        let directory = tempfile::tempdir()?;
+        ImageBuffer::from_pixel(8, 8, Rgba([1_u8, 2, 3, 255]))
+            .save_with_format(directory.path().join("image.png"), ImageFormat::Png)?;
+        let mut session = ScanSession::start(directory.path(), ScanOptions::default())?;
+        let mut store = CatalogStore::open_in_memory(true)?;
+        assert!(matches!(
+            store.begin_scan(&session.progress(), 0),
+            Err(CatalogError::InvalidScanLease)
+        ));
+        store.begin_scan(&session.progress(), 30_000)?;
+        store.heartbeat_scan(session.progress().root_id, session.progress().scan_id, 30_000)?;
+        while let Some(batch) = session.next_batch(256) {
+            store.apply_scan_batch(&batch, 30_000)?;
+        }
+        let completion = session.finish()?;
+        let summary = store.complete_scan(&completion)?;
+        assert_eq!(summary.discovered_count, 1);
+
+        let expired = ScanSession::start(directory.path(), ScanOptions::default())?;
+        store.begin_scan(&expired.progress(), 30_000)?;
+        store.connection.execute(
+            "UPDATE active_root_scans
+             SET lease_expires_at = CAST(unixepoch('subsec') * 1000 AS INTEGER) - 1
+             WHERE root_id = ?1 AND scan_id = ?2",
+            params![expired.progress().root_id, expired.progress().scan_id],
+        )?;
+        assert!(matches!(
+            store.heartbeat_scan(expired.progress().root_id, expired.progress().scan_id, 30_000),
+            Err(CatalogError::ScanLeaseLost { .. })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn heartbeat_never_revives_a_lease_expired_by_a_contending_writer()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use atlas_library_scanner::{ScanOptions, ScanSession};
+
+        let temporary = tempfile::tempdir()?;
+        let database_path = temporary.path().join("catalog.sqlite3");
+        let config = CatalogStoreConfig::local_default(database_path);
+        let mut owner = CatalogStore::open(&config)?;
+        let mut heartbeat = CatalogStore::open(&config)?;
+        let directory = tempfile::tempdir()?;
+        let session = ScanSession::start(directory.path(), ScanOptions::default())?;
+        let root_id = session.progress().root_id;
+        let scan_id = session.progress().scan_id;
+        owner.begin_scan(&session.progress(), 30_000)?;
+
+        let blocking = owner
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        blocking.execute(
+            "UPDATE active_root_scans
+             SET lease_expires_at = CAST(unixepoch('subsec') * 1000 AS INTEGER) - 1
+             WHERE root_id = ?1 AND scan_id = ?2",
+            params![root_id, scan_id],
+        )?;
+        let (started_sender, started_receiver) = std::sync::mpsc::sync_channel(1);
+        let renewal = std::thread::spawn(move || {
+            assert!(started_sender.send(()).is_ok());
+            heartbeat.heartbeat_scan(root_id, scan_id, 30_000)
+        });
+        started_receiver.recv()?;
+        blocking.commit()?;
+
+        assert!(matches!(
+            renewal.join().map_err(|_| "heartbeat thread panicked")?,
+            Err(CatalogError::ScanLeaseLost { .. })
+        ));
+        let (expiry, current): (i64, i64) = owner.connection.query_row(
+            "SELECT lease_expires_at, CAST(unixepoch('subsec') * 1000 AS INTEGER)
+             FROM active_root_scans WHERE root_id = ?1",
+            [root_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert!(expiry < current);
         Ok(())
     }
 
@@ -2448,18 +2809,18 @@ mod tests {
 
         std::fs::remove_file(directory.path().join("remove.png"))?;
         let mut cancelled = ScanSession::start(directory.path(), ScanOptions::default())?;
-        store.begin_scan(&cancelled.progress(), 10, 100)?;
+        store.begin_scan_at(&cancelled.progress(), 10, 100)?;
         let batch = cancelled.next_batch(256).ok_or("expected cancellation batch")?;
-        store.apply_scan_batch(&batch, 20, 110)?;
+        store.apply_scan_batch_at(&batch, 20, 110)?;
         assert!(store.cancel_scan(root_id, cancelled.progress().scan_id)?);
         assert_eq!(store.list_browse_assets(root_id, 0, 10)?.total, 2);
 
         let mut retry = ScanSession::start(directory.path(), ScanOptions::default())?;
-        store.begin_scan(&retry.progress(), 120, 220)?;
+        store.begin_scan_at(&retry.progress(), 120, 220)?;
         while let Some(retry_batch) = retry.next_batch(256) {
-            store.apply_scan_batch(&retry_batch, 130, 230)?;
+            store.apply_scan_batch_at(&retry_batch, 130, 230)?;
         }
-        let summary = store.complete_scan(&retry.finish()?, 140)?;
+        let summary = store.complete_scan_at(&retry.finish()?, 140)?;
         assert_eq!(summary.removed_location_count, 1);
         assert_eq!(store.list_browse_assets(root_id, 0, 10)?.total, 1);
         Ok(())
