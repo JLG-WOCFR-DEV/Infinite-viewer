@@ -36,7 +36,7 @@ jobs:
             binary: target/debug/atlas-desktop.exe
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: 22
