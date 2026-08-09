@@ -230,7 +230,7 @@ def main() -> None:
     assert connection.execute("SELECT MAX(version) FROM schema_migrations").fetchone() == (
         latest_version,
     )
-    assert latest_version == 5, latest_version
+    assert latest_version == 6, latest_version
     assert connection.execute("PRAGMA quick_check").fetchone() == ("ok",)
 
     fts5 = connection.execute("SELECT sqlite_compileoption_used('ENABLE_FTS5')").fetchone()[0]

@@ -55,7 +55,9 @@ function assertScanProgressTransition(previous: ScanProgress | null, current: Sc
   if (!previous) return;
   if (
     previous.completed ||
+    current.scanId !== previous.scanId ||
     current.rootId !== previous.rootId ||
+    current.recoveredFromScanId !== previous.recoveredFromScanId ||
     current.totalCount !== previous.totalCount ||
     current.skippedCount !== previous.skippedCount ||
     current.processedCount < previous.processedCount ||
@@ -68,42 +70,72 @@ function assertScanProgressTransition(previous: ScanProgress | null, current: Sc
 }
 
 export function scanLibraryFolder(path: string, onProgress: (progress: ScanProgress) => void) {
-  if (!hasTauriRuntime()) {
-    return Effect.fail(new Error('Le scan de dossiers nécessite l’application Tauri.'));
-  }
-  let lastProgress: ScanProgress | null = null;
-  let progressFailure: Error | null = null;
-  const progressChannel = new Channel<unknown>((payload) => {
-    if (progressFailure) return;
-    try {
-      const progress = decodeScanProgress(payload);
-      assertScanProgressTransition(lastProgress, progress);
-      lastProgress = progress;
-      onProgress(progress);
-    } catch (error: unknown) {
-      progressFailure = error instanceof Error ? error : new Error(String(error));
+  return Effect.suspend(() => {
+    if (!hasTauriRuntime()) {
+      return Effect.fail(new Error('Le scan de dossiers nécessite l’application Tauri.'));
     }
-  });
-  return Effect.tryPromise({
-    try: () => invoke<unknown>(LIBRARY_COMMANDS.scanFolder, { path, onProgress: progressChannel }),
-    catch: (cause) => new Error('L’indexation du dossier a échoué.', { cause }),
-  }).pipe(
-    Effect.flatMap(decodeScanFolderResult),
-    Effect.flatMap((result) => {
-      if (progressFailure) return Effect.fail(progressFailure);
-      if (
-        !lastProgress?.completed ||
-        lastProgress.rootId !== result.rootId ||
-        lastProgress.discoveredCount !== result.discoveredCount ||
-        lastProgress.issueCount !== result.issueCount
-      ) {
-        return Effect.fail(
-          new Error('Le résultat final de l’indexation ne correspond pas à sa progression.'),
-        );
+    const scanId = globalThis.crypto.randomUUID();
+    let lastProgress: ScanProgress | null = null;
+    let progressFailure: Error | null = null;
+    let acceptProgress = true;
+    const progressChannel = new Channel<unknown>((payload) => {
+      if (progressFailure || !acceptProgress) return;
+      try {
+        const progress = decodeScanProgress(payload);
+        assertScanProgressTransition(lastProgress, progress);
+        lastProgress = progress;
+        onProgress(progress);
+      } catch (error: unknown) {
+        progressFailure = error instanceof Error ? error : new Error(String(error));
       }
-      return Effect.succeed<ScanFolderResult>(result);
-    }),
-  );
+    });
+    const nativeScan = Effect.async<unknown, Error>((resume) => {
+      let settled = false;
+      void invoke<unknown>(LIBRARY_COMMANDS.scanFolder, { path, scanId, onProgress: progressChannel }).then(
+        (result) => {
+          if (!acceptProgress) return;
+          settled = true;
+          resume(Effect.succeed(result));
+        },
+        (cause: unknown) => {
+          if (!acceptProgress) return;
+          settled = true;
+          resume(Effect.fail(new Error('L’indexation du dossier a échoué.', { cause })));
+        },
+      );
+      return Effect.promise(async () => {
+        acceptProgress = false;
+        if (settled) return;
+        try {
+          await invoke(LIBRARY_COMMANDS.cancelScan, { scanId });
+          await invoke(LIBRARY_COMMANDS.waitScanIdle, { scanId });
+        } catch (cause: unknown) {
+          console.error('L’annulation native de l’indexation a échoué.', cause);
+        }
+      });
+    });
+    return nativeScan.pipe(
+      Effect.flatMap(decodeScanFolderResult),
+      Effect.flatMap((result) => {
+        if (progressFailure) return Effect.fail(progressFailure);
+        if (
+          !lastProgress?.completed ||
+          lastProgress.scanId !== scanId ||
+          result.scanId !== scanId ||
+          lastProgress.rootId !== result.rootId ||
+          lastProgress.recoveredFromScanId !== result.recoveredFromScanId ||
+          lastProgress.discoveredCount !== result.discoveredCount ||
+          lastProgress.skippedCount !== result.skippedCount ||
+          lastProgress.issueCount !== result.issueCount
+        ) {
+          return Effect.fail(
+            new Error('Le résultat final de l’indexation ne correspond pas à sa progression.'),
+          );
+        }
+        return Effect.succeed<ScanFolderResult>(result);
+      }),
+    );
+  });
 }
 
 export async function readBrowsePage(rootId: string, offset = 0, limit = 2_000): Promise<BrowsePage> {

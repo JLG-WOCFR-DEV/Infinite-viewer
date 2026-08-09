@@ -57,17 +57,20 @@ export const ScanIssueSchema = Schema.Struct({
 export type ScanIssue = typeof ScanIssueSchema.Type;
 
 export const ScanFolderResultSchema = Schema.Struct({
+  scanId: Schema.UUID,
   rootId: Schema.String,
   rootPath: Schema.String,
   discoveredCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
   skippedCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
   issueCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
   removedLocationCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  recoveredFromScanId: Schema.NullOr(Schema.UUID),
   issues: Schema.Array(ScanIssueSchema),
 });
 export type ScanFolderResult = typeof ScanFolderResultSchema.Type;
 
 export const ScanProgressSchema = Schema.Struct({
+  scanId: Schema.UUID,
   rootId: Schema.String,
   processedCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
   totalCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
@@ -75,6 +78,7 @@ export const ScanProgressSchema = Schema.Struct({
   skippedCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
   issueCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
   committedCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  recoveredFromScanId: Schema.NullOr(Schema.UUID),
   completed: Schema.Boolean,
 });
 export type ScanProgress = typeof ScanProgressSchema.Type;
@@ -131,6 +135,8 @@ export type AssetGeometryUpdate = typeof AssetGeometryUpdateSchema.Type;
 
 export const LIBRARY_COMMANDS = {
   scanFolder: 'library_scan_folder',
+  cancelScan: 'library_cancel_scan',
+  waitScanIdle: 'library_wait_scan_idle',
   browsePage: 'library_browse_page',
   searchAssets: 'library_search_assets',
   updateClassification: 'library_update_classification',

@@ -1,5 +1,9 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU8, Ordering},
+};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use image::metadata::Orientation;
@@ -53,19 +57,23 @@ pub struct ScanIssue {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanReport {
+    pub scan_id: Uuid,
     pub root_id: Uuid,
     pub root_path: String,
     pub started_at_ms: i64,
     pub completed_at_ms: i64,
     pub discovered_count: usize,
     pub skipped_count: usize,
+    pub reconciliation_safe: bool,
     pub assets: Vec<ScannedAsset>,
+    pub observed_paths: Vec<String>,
     pub issues: Vec<ScanIssue>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanProgress {
+    pub scan_id: Uuid,
     pub root_id: Uuid,
     pub root_path: String,
     pub started_at_ms: i64,
@@ -81,6 +89,7 @@ pub struct ScanProgress {
 pub struct ScanBatch {
     pub progress: ScanProgress,
     pub assets: Vec<ScannedAsset>,
+    pub observed_paths: Vec<String>,
     pub issues: Vec<ScanIssue>,
 }
 
@@ -89,11 +98,13 @@ pub struct ScanBatch {
 pub struct ScanCompletion {
     pub progress: ScanProgress,
     pub completed_at_ms: i64,
+    pub reconciliation_safe: bool,
 }
 
 #[derive(Debug)]
 pub struct ScanSession {
     canonical_root: PathBuf,
+    scan_id: Uuid,
     root_id: Uuid,
     root_path: String,
     started_at_ms: i64,
@@ -102,6 +113,7 @@ pub struct ScanSession {
     discovered_count: usize,
     skipped_count: usize,
     issue_count: usize,
+    reconciliation_safe: bool,
     pending_issues: Vec<ScanIssue>,
 }
 
@@ -113,6 +125,8 @@ pub enum ScanError {
     Io(#[from] std::io::Error),
     #[error("system timestamp does not fit into the catalogue range")]
     TimestampOverflow,
+    #[error("scan {scan_id} was cancelled")]
+    Cancelled { scan_id: Uuid },
     #[error(
         "scan session is incomplete: processed {processed_count} of {total_count} candidates with {pending_issue_count} pending issues"
     )]
@@ -123,6 +137,33 @@ pub enum ScanError {
     },
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct ScanCancellationToken {
+    state: Arc<AtomicU8>,
+}
+
+impl ScanCancellationToken {
+    #[must_use]
+    pub fn cancel(&self) -> bool {
+        self.state
+            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.state.load(Ordering::Acquire) == 1
+    }
+
+    /// Claims the finalization boundary unless cancellation won the race.
+    #[must_use]
+    pub fn try_begin_completion(&self) -> bool {
+        self.state
+            .compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+}
+
 impl ScanSession {
     /// Enumerates a root and creates a bounded scan session.
     ///
@@ -131,6 +172,32 @@ impl ScanSession {
     /// Returns an error when the root cannot be resolved or read, is not a directory, or the start
     /// timestamp cannot be represented by the catalogue schema.
     pub fn start(root: &Path, options: ScanOptions) -> Result<Self, ScanError> {
+        Self::start_with_id(root, options, Uuid::new_v4())
+    }
+
+    /// Enumerates a root for a caller-provided scan identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error under the same conditions as [`Self::start`].
+    pub fn start_with_id(root: &Path, options: ScanOptions, scan_id: Uuid) -> Result<Self, ScanError> {
+        Self::start_cancellable(root, options, scan_id, &ScanCancellationToken::default())
+    }
+
+    /// Enumerates a root while observing cooperative cancellation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the scan is cancelled or the root cannot be enumerated.
+    pub fn start_cancellable(
+        root: &Path,
+        options: ScanOptions,
+        scan_id: Uuid,
+        cancellation: &ScanCancellationToken,
+    ) -> Result<Self, ScanError> {
+        if cancellation.is_cancelled() {
+            return Err(ScanError::Cancelled { scan_id });
+        }
         let canonical_root = root.canonicalize()?;
         if !canonical_root.is_dir() {
             return Err(ScanError::InvalidRoot(root.display().to_string()));
@@ -142,6 +209,7 @@ impl ScanSession {
         let max_depth = if options.recursive { usize::MAX } else { 1 };
         let mut candidates = Vec::new();
         let mut pending_issues = Vec::new();
+        let mut reconciliation_safe = true;
         let mut skipped_count = 0_usize;
         let walker = WalkDir::new(&canonical_root)
             .follow_links(false)
@@ -150,9 +218,13 @@ impl ScanSession {
             .filter_entry(|entry| options.include_hidden || !is_hidden_entry(entry, &canonical_root));
 
         for entry in walker {
+            if cancellation.is_cancelled() {
+                return Err(ScanError::Cancelled { scan_id });
+            }
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(error) => {
+                    reconciliation_safe = false;
                     pending_issues.push(ScanIssue {
                         path: error
                             .path()
@@ -168,6 +240,7 @@ impl ScanSession {
             if let Some(limit) = options.max_entries
                 && candidates.len() >= limit
             {
+                reconciliation_safe = false;
                 break;
             }
             if has_supported_extension(entry.path()) {
@@ -185,6 +258,7 @@ impl ScanSession {
 
         Ok(Self {
             canonical_root,
+            scan_id,
             root_id,
             root_path,
             started_at_ms,
@@ -193,6 +267,7 @@ impl ScanSession {
             discovered_count: 0,
             skipped_count,
             issue_count,
+            reconciliation_safe,
             pending_issues,
         })
     }
@@ -200,6 +275,7 @@ impl ScanSession {
     #[must_use]
     pub fn progress(&self) -> ScanProgress {
         ScanProgress {
+            scan_id: self.scan_id,
             root_id: self.root_id,
             root_path: self.root_path.clone(),
             started_at_ms: self.started_at_ms,
@@ -213,8 +289,28 @@ impl ScanSession {
 
     /// Scans at most one bounded batch of candidates.
     pub fn next_batch(&mut self, batch_size: usize) -> Option<ScanBatch> {
+        self.next_batch_cancellable(batch_size, &ScanCancellationToken::default())
+            .ok()
+            .flatten()
+    }
+
+    /// Scans at most one bounded batch while observing cooperative cancellation between files.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ScanError::Cancelled`] without advancing progress when cancellation is observed.
+    pub fn next_batch_cancellable(
+        &mut self,
+        batch_size: usize,
+        cancellation: &ScanCancellationToken,
+    ) -> Result<Option<ScanBatch>, ScanError> {
+        if cancellation.is_cancelled() {
+            return Err(ScanError::Cancelled {
+                scan_id: self.scan_id,
+            });
+        }
         if self.next_candidate >= self.candidates.len() && self.pending_issues.is_empty() {
-            return None;
+            return Ok(None);
         }
 
         let batch_end = self
@@ -222,9 +318,19 @@ impl ScanSession {
             .saturating_add(batch_size.max(1))
             .min(self.candidates.len());
         let mut assets = Vec::with_capacity(batch_end.saturating_sub(self.next_candidate));
+        let mut observed_paths = Vec::with_capacity(batch_end.saturating_sub(self.next_candidate));
         let mut issues = std::mem::take(&mut self.pending_issues);
         let carried_issue_count = issues.len();
         for path in &self.candidates[self.next_candidate..batch_end] {
+            if cancellation.is_cancelled() {
+                self.pending_issues = issues.drain(..carried_issue_count).collect();
+                return Err(ScanError::Cancelled {
+                    scan_id: self.scan_id,
+                });
+            }
+            observed_paths.push(normalized_relative_path(
+                path.strip_prefix(&self.canonical_root).unwrap_or(path),
+            ));
             match scan_file(&self.canonical_root, self.root_id, path) {
                 Ok(asset) => assets.push(asset),
                 Err(message) => issues.push(ScanIssue {
@@ -239,11 +345,12 @@ impl ScanSession {
             .issue_count
             .saturating_add(issues.len().saturating_sub(carried_issue_count));
 
-        Some(ScanBatch {
+        Ok(Some(ScanBatch {
             progress: self.progress(),
             assets,
+            observed_paths,
             issues,
-        })
+        }))
     }
 
     /// Completes a fully consumed scan session.
@@ -262,6 +369,7 @@ impl ScanSession {
         Ok(ScanCompletion {
             progress: self.progress(),
             completed_at_ms: now_ms()?,
+            reconciliation_safe: self.reconciliation_safe,
         })
     }
 }
@@ -275,20 +383,25 @@ impl ScanSession {
 pub fn scan_root(root: &Path, options: ScanOptions) -> Result<ScanReport, ScanError> {
     let mut session = ScanSession::start(root, options)?;
     let mut assets = Vec::new();
+    let mut observed_paths = Vec::new();
     let mut issues = Vec::new();
     while let Some(mut batch) = session.next_batch(usize::MAX) {
         assets.append(&mut batch.assets);
+        observed_paths.append(&mut batch.observed_paths);
         issues.append(&mut batch.issues);
     }
     let completion = session.finish()?;
     Ok(ScanReport {
+        scan_id: completion.progress.scan_id,
         root_id: completion.progress.root_id,
         root_path: completion.progress.root_path,
         started_at_ms: completion.progress.started_at_ms,
         completed_at_ms: completion.completed_at_ms,
         discovered_count: assets.len(),
         skipped_count: completion.progress.skipped_count,
+        reconciliation_safe: completion.reconciliation_safe,
         assets,
+        observed_paths,
         issues,
     })
 }
@@ -422,7 +535,7 @@ mod tests {
     use image::{ImageBuffer, ImageFormat, Rgba};
     use tempfile::tempdir;
 
-    use super::{ScanError, ScanOptions, ScanSession, scan_root};
+    use super::{ScanCancellationToken, ScanError, ScanOptions, ScanSession, scan_root};
 
     #[test]
     fn scans_supported_images_and_preserves_stable_ids() -> Result<(), Box<dyn std::error::Error>> {
@@ -471,6 +584,7 @@ mod tests {
         std::fs::write(directory.path().join("ignored.txt"), b"not an image")?;
 
         let mut session = ScanSession::start(directory.path(), ScanOptions::default())?;
+        let scan_id = session.progress().scan_id;
         assert_eq!(session.progress().processed_count, 0);
         assert_eq!(session.progress().total_count, 6);
         assert_eq!(session.progress().skipped_count, 1);
@@ -486,6 +600,7 @@ mod tests {
         let mut processed_counts = Vec::new();
         let mut batch_sizes = Vec::new();
         while let Some(batch) = session.next_batch(2) {
+            assert_eq!(batch.progress.scan_id, scan_id);
             assert!(batch.progress.processed_count <= batch.progress.total_count);
             processed_counts.push(batch.progress.processed_count);
             batch_sizes.push(batch.assets.len());
@@ -495,12 +610,77 @@ mod tests {
         assert_eq!(processed_counts, vec![2, 4, 6]);
         assert_eq!(batch_sizes.iter().sum::<usize>(), 5);
         assert_eq!(completion.progress.discovered_count, 5);
+        assert_eq!(completion.progress.scan_id, scan_id);
         assert_eq!(completion.progress.issue_count, 1);
         assert_eq!(
             completion.progress.processed_count,
             completion.progress.total_count
         );
         Ok(())
+    }
+
+    #[test]
+    fn cancellation_preserves_session_progress_for_a_deterministic_retry()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let image = ImageBuffer::from_pixel(16, 16, Rgba([0_u8, 0, 0, 255]));
+        image.save_with_format(directory.path().join("image.png"), ImageFormat::Png)?;
+        let scan_id = uuid::Uuid::new_v4();
+        let cancellation = ScanCancellationToken::default();
+        let mut session = ScanSession::start_with_id(directory.path(), ScanOptions::default(), scan_id)?;
+        session.pending_issues.push(super::ScanIssue {
+            path: directory.path().display().to_string(),
+            message: "synthetic enumeration issue".to_owned(),
+        });
+        session.issue_count = 1;
+        assert!(cancellation.cancel());
+
+        assert!(matches!(
+            session.next_batch_cancellable(256, &cancellation),
+            Err(ScanError::Cancelled { scan_id: cancelled_id }) if cancelled_id == scan_id
+        ));
+        assert_eq!(session.progress().processed_count, 0);
+        assert_eq!(session.pending_issues.len(), 1);
+
+        let retry = session
+            .next_batch_cancellable(256, &ScanCancellationToken::default())?
+            .ok_or("expected retry batch")?;
+        assert_eq!(retry.progress.processed_count, 1);
+        assert_eq!(retry.assets.len(), 1);
+        assert_eq!(retry.issues.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn cancellation_is_observed_before_enumeration_starts() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let scan_id = uuid::Uuid::new_v4();
+        let cancellation = ScanCancellationToken::default();
+        assert!(cancellation.cancel());
+
+        assert!(matches!(
+            ScanSession::start_cancellable(
+                directory.path(),
+                ScanOptions::default(),
+                scan_id,
+                &cancellation,
+            ),
+            Err(ScanError::Cancelled { scan_id: cancelled_id }) if cancelled_id == scan_id
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn completion_and_cancellation_have_one_atomic_winner() {
+        let completion_wins = ScanCancellationToken::default();
+        assert!(completion_wins.try_begin_completion());
+        assert!(!completion_wins.cancel());
+        assert!(!completion_wins.is_cancelled());
+
+        let cancellation_wins = ScanCancellationToken::default();
+        assert!(cancellation_wins.cancel());
+        assert!(!cancellation_wins.try_begin_completion());
+        assert!(cancellation_wins.is_cancelled());
     }
 
     #[test]

@@ -24,7 +24,7 @@
 - Deterministic scan ordering and stable asset IDs.
 - Source dimensions, byte size and modification time captured.
 - Transactional scan application to SQLite.
-- Missing locations reconciled at the end of a scan.
+- Missing locations reconciled by scan identity only after a complete scan; observed decode failures remain present.
 - Camera-driven Grid pagination with 512-asset pages and at most 1,024 catalogue assets resident at once.
 - Catalogue-global `layoutIndex` values preserve stable Grid positions across page replacement.
 - Stale asynchronous page results are rejected through a generation boundary.
@@ -160,13 +160,20 @@
 
 ### Catalogue
 
-- SQLite migrations 1–5, including indexed root/search and canonical layout lookup paths.
+- SQLite migrations 1–6, including indexed root/search, canonical layout lookup paths and durable scan leases.
 - WAL mode, foreign keys and busy timeout.
 - Root-scoped, paged FTS5 search with canonical Grid indices and stale-result cancellation.
 - Roots, assets, locations, metadata, collections, boards, tags, ratings, labels, geometry, cache and imports.
-- Root scan state and last-seen reconciliation.
-- Scan sessions enumerate a bounded candidate set, publish monotone progress through a Tauri channel, commit assets
-  in batches of 256, then reconcile removed locations only after the final batch.
+- Root scan state and per-scan identity reconciliation, independent of wall-clock timestamp collisions.
+- Scan sessions enumerate candidates, publish monotone progress through a Tauri channel, commit assets in batches of
+  256, then reconcile removed locations only after a complete final batch. Truncated or partially enumerated snapshots
+  never purge unseen locations, and paths observed with decode errors retain their catalogue location.
+- Scan identities are client-assigned before work begins. Cooperative cancellation covers enumeration and per-file
+  scanning; a durable expiring lease fences concurrent writers for the same root and enables deterministic restart.
+  Pre-registration cancellation is retained in a bounded tombstone queue, completion races cancellation atomically,
+  and the Effect finalizer waits until the native registration and lease are released.
+- Catalogue opens are serialized inside the process and each migration rechecks its exact version under an immediate
+  transaction. Cross-process initialization contention still needs a fault-injected proof.
 - Browse query resolves the current preview nearest the 160 px target and returns normalized crop geometry.
 - Cache reference validation, touch and removal operations.
 - Representation-scoped LRU listing and cache-key deletion support disk maintenance.
@@ -211,7 +218,7 @@ or per-frame camera JSON synchronization.
 - TypeScript syntax transpilation;
 - lexical Rust delimiter, duplicate top-level function, and Tauri command-registration checks;
 - Cargo/npm workspace membership, unique package names, confined path dependencies, and an acyclic local dependency graph;
-- SQLite migrations 1–5 from an empty database plus a tested v3→v5 search-index migration;
+- SQLite migrations 1–6 from an empty database plus a tested v3→v6 search-index/scan-lease migration;
 - root-scoped, paged FTS5 search with canonical layout indices;
 - root scan state;
 - Browse cache selection, geometry invalidation, classification mutation, persisted quarter-turn rotation, and centered crop persistence;

@@ -17,10 +17,12 @@ use atlas_app::{
 };
 use atlas_media_protocol::{BufferLease, ColorSpace, ImageBufferDescriptor, PixelFormat};
 use library_commands::{
-    library_browse_page, library_rotate_asset, library_rotate_assets, library_scan_folder,
-    library_search_assets, library_set_crop, library_set_geometry, library_update_classification,
-    library_update_classifications,
+    LibraryScanState, library_browse_page, library_cancel_scan, library_rotate_asset, library_rotate_assets,
+    library_scan_folder, library_search_assets, library_set_crop, library_set_geometry,
+    library_update_classification, library_update_classifications, library_wait_scan_idle,
 };
+#[cfg(feature = "e2e")]
+use library_commands::{library_e2e_arm_scan_pause, library_e2e_release_scan_pause};
 use media_worker_host::{
     MediaWorkerState, media_worker_cancel, media_worker_poll_events, media_worker_release_lease,
     media_worker_restart, media_worker_status, media_worker_submit_preview,
@@ -30,6 +32,44 @@ use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tokio::sync::{Mutex, Notify};
 use tokio::time::{Instant as TokioInstant, MissedTickBehavior};
 use viewport_host::ViewportHost;
+
+macro_rules! desktop_invoke_handler {
+    ($($extra:path),* $(,)?) => {
+        tauri::generate_handler![
+            viewport_sync,
+            viewport_reset_camera,
+            viewport_replay_input,
+            viewport_apply_input,
+            viewport_benchmark_snapshot,
+            viewport_set_scene,
+            viewport_pick,
+            viewport_reveal_asset,
+            viewport_visibility_snapshot,
+            viewport_accessibility_snapshot,
+            viewport_page_window,
+            viewport_ingest_preview,
+            viewport_load_cached_preview,
+            library_scan_folder,
+            library_cancel_scan,
+            library_wait_scan_idle,
+            library_browse_page,
+            library_search_assets,
+            library_update_classification,
+            library_update_classifications,
+            library_rotate_asset,
+            library_rotate_assets,
+            library_set_crop,
+            library_set_geometry,
+            media_worker_status,
+            media_worker_poll_events,
+            media_worker_submit_preview,
+            media_worker_cancel,
+            media_worker_release_lease,
+            media_worker_restart,
+            $($extra,)*
+        ]
+    };
+}
 
 struct ViewportState {
     host: Arc<Mutex<Option<ViewportHost>>>,
@@ -390,43 +430,21 @@ pub fn run() -> Result<(), tauri::Error> {
     let builder = builder
         .plugin(tauri_plugin_wdio::init())
         .plugin(tauri_plugin_wdio_webdriver::init());
-
-    builder
+    let builder = builder
         .setup(|app| {
             schedule_preview_cache_maintenance(app.handle().clone());
             app.manage(MediaWorkerState::start(app.handle()));
             Ok(())
         })
         .manage(ViewportState::default())
-        .invoke_handler(tauri::generate_handler![
-            viewport_sync,
-            viewport_reset_camera,
-            viewport_replay_input,
-            viewport_apply_input,
-            viewport_benchmark_snapshot,
-            viewport_set_scene,
-            viewport_pick,
-            viewport_reveal_asset,
-            viewport_visibility_snapshot,
-            viewport_accessibility_snapshot,
-            viewport_page_window,
-            viewport_ingest_preview,
-            viewport_load_cached_preview,
-            library_scan_folder,
-            library_browse_page,
-            library_search_assets,
-            library_update_classification,
-            library_update_classifications,
-            library_rotate_asset,
-            library_rotate_assets,
-            library_set_crop,
-            library_set_geometry,
-            media_worker_status,
-            media_worker_poll_events,
-            media_worker_submit_preview,
-            media_worker_cancel,
-            media_worker_release_lease,
-            media_worker_restart,
-        ])
-        .run(tauri::generate_context!())
+        .manage(LibraryScanState::default());
+    #[cfg(feature = "e2e")]
+    let builder = builder.invoke_handler(desktop_invoke_handler![
+        library_e2e_arm_scan_pause,
+        library_e2e_release_scan_pause,
+    ]);
+    #[cfg(not(feature = "e2e"))]
+    let builder = builder.invoke_handler(desktop_invoke_handler![]);
+
+    builder.run(tauri::generate_context!())
 }

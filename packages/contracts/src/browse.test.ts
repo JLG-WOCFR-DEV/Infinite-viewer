@@ -53,6 +53,7 @@ describe('SearchBrowsePageSchema', () => {
 describe('ScanProgressSchema', () => {
   it('accepts a bounded completed batch snapshot', () => {
     const progress = Schema.decodeUnknownSync(ScanProgressSchema)({
+      scanId: '00000000-0000-4000-8000-000000000001',
       rootId: 'root-1',
       processedCount: 256,
       totalCount: 1_000,
@@ -60,6 +61,7 @@ describe('ScanProgressSchema', () => {
       skippedCount: 10,
       issueCount: 6,
       committedCount: 250,
+      recoveredFromScanId: null,
       completed: false,
     });
 
@@ -70,6 +72,7 @@ describe('ScanProgressSchema', () => {
   it('rejects negative native counters', () => {
     expect(() =>
       Schema.decodeUnknownSync(ScanProgressSchema)({
+        scanId: '00000000-0000-4000-8000-000000000001',
         rootId: 'root-1',
         processedCount: -1,
         totalCount: 0,
@@ -77,8 +80,26 @@ describe('ScanProgressSchema', () => {
         skippedCount: 0,
         issueCount: 0,
         committedCount: 0,
+        recoveredFromScanId: null,
         completed: false,
       }),
     ).toThrow(/processedCount|nonNegative/);
+  });
+
+  it('rejects malformed scan identities at the IPC boundary', () => {
+    expect(() =>
+      Schema.decodeUnknownSync(ScanProgressSchema)({
+        scanId: 'scan-1',
+        rootId: 'root-1',
+        processedCount: 0,
+        totalCount: 0,
+        discoveredCount: 0,
+        skippedCount: 0,
+        issueCount: 0,
+        committedCount: 0,
+        recoveredFromScanId: null,
+        completed: false,
+      }),
+    ).toThrow(/scanId|UUID/);
   });
 });

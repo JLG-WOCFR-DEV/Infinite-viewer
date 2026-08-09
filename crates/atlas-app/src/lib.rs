@@ -153,18 +153,21 @@ pub struct ScanIssuePayload {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanFolderResult {
+    pub scan_id: String,
     pub root_id: String,
     pub root_path: String,
     pub discovered_count: usize,
     pub skipped_count: usize,
     pub issue_count: usize,
     pub removed_location_count: usize,
+    pub recovered_from_scan_id: Option<String>,
     pub issues: Vec<ScanIssuePayload>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanProgressPayload {
+    pub scan_id: String,
     pub root_id: String,
     pub processed_count: usize,
     pub total_count: usize,
@@ -172,6 +175,7 @@ pub struct ScanProgressPayload {
     pub skipped_count: usize,
     pub issue_count: usize,
     pub committed_count: usize,
+    pub recovered_from_scan_id: Option<String>,
     pub completed: bool,
 }
 

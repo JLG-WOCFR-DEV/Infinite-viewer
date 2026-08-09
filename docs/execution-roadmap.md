@@ -83,27 +83,32 @@ La capture peut avancer après `B04` en parallèle du renommage, mais la porte V
 
 ## 6. Phase V — Viewer 0.1
 
-| ID  | État     | Pilote       | Effort | Dépend de | Livraison                                       | Critère de sortie et preuve                                                   |
-| --- | -------- | ------------ | ------ | --------- | ----------------------------------------------- | ----------------------------------------------------------------------------- |
-| V01 | EN COURS | Terra        | E3     | B04       | scan par lots observable                        | lots 256 et canal natif prouvés localement ; matrice Windows à rejouer        |
-| V02 | PLANIFIÉ | Terra        | E2     | V01       | annulation coopérative et reprise du scan       | annuler ne laisse ni lot partiel ni état bloqué ; reprise déterministe        |
-| V03 | EN COURS | Luna + Terra | E2     | V01       | état de scan Quiet Gallery                      | progrès borné dans le statut ; annulation et résumé détaillé restent à livrer |
-| V04 | PLANIFIÉ | Terra        | E2     | V01       | détection des fichiers disparus/revenus         | identité d’asset et transformations conservées après réconciliation           |
-| V05 | EN COURS | Terra + Luna | E3     | V01       | recherche FTS root-scopée et paginée            | local macOS prouvé ; matrice Windows à rejouer après déblocage GitHub         |
-| V06 | PLANIFIÉ | Terra        | E2     | V05       | notes Unicode et indexation FTS atomique        | note persiste après redémarrage et reste liée à l’asset                       |
-| V07 | PLANIFIÉ | Luna         | E2     | V06       | inspector métadonnées/notes                     | édition clavier, état vide/erreur, `data-testid` stables                      |
-| V08 | PLANIFIÉ | Terra        | E3     | B04       | erreurs worker structurées et action de reprise | preview corrompue rejetée, worker relancé, original intact                    |
-| V09 | PLANIFIÉ | Sol + Terra  | E3     | V08       | source modifiée pendant decode + cache stale    | empreinte revalidée avant publication ; cache invalidé au plus bas niveau     |
-| V10 | PLANIFIÉ | Sol          | E3     | B05, V01  | parcours réel 10k froid/chaud                   | dossier → grille → Focus sans budget dépassé ni croissance mémoire non bornée |
-| V11 | PLANIFIÉ | Luna + Terra | E2     | V10       | E2E classement/transformation/redémarrage       | rating, labels, crop/rotation/straighten reviennent après restart             |
-| V12 | PLANIFIÉ | Sol          | E3     | V10       | mixed-DPI, trackpad, surface/device loss        | matrice native et tests des transitions supportées                            |
-| V13 | PLANIFIÉ | Sol          | E2     | V12       | veille/reprise et changement d’écran            | pas de fenêtre noire, boucle perdue ou input décalé                           |
-| V14 | PLANIFIÉ | Luna         | E2     | V03, V07  | accessibilité du parcours Viewer                | clavier, focus visible, VoiceOver/Narrator smoke, Axe navigateur              |
-| V15 | PLANIFIÉ | Sol          | E3     | V10–V14   | budgets optimisés et rapport prolongé           | p50/p95/p99/max + RAM/cache/énergie, SHA et machine nommée                    |
-| V16 | PLANIFIÉ | Luna         | E1     | V15       | mise à jour de la vérité documentaire           | frontière présente/mesurée/restante cohérente avec les preuves                |
-| V17 | PLANIFIÉ | Sol          | E3     | V01–V16   | bundle interne non signé macOS/Windows          | démarre, migre et conserve catalogue ; explicitement non distribuable         |
-| V18 | PLANIFIÉ | Sol + Luna   | E5     | V17       | porte Viewer 0.1                                | tous les gates verts sans flakiness convertie en succès                       |
-| V19 | PLANIFIÉ | Terra + Sol  | E3     | V02, V04  | watcher root-scopé et rescan borné              | exclusions avant stat, coalescer borné, overflow→rescan, snapshot versionné   |
+| ID  | État     | Pilote       | Effort | Dépend de | Livraison                                       | Critère de sortie et preuve                                                                        |
+| --- | -------- | ------------ | ------ | --------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| V01 | EN COURS | Terra        | E3     | B04       | scan par lots observable                        | lots 256 et canal natif prouvés localement ; matrice Windows à rejouer                             |
+| V02 | EN COURS | Terra + Sol  | E3     | V01       | annulation coopérative et reprise du scan       | macOS : fencing, pré-annulation, ack terminal et E2E reprise prouvés ; heartbeat + Windows restent |
+| V03 | EN COURS | Luna + Terra | E2     | V01       | état de scan Quiet Gallery                      | progrès et annulation texte livrés ; résumé détaillé reste à livrer                                |
+| V04 | PLANIFIÉ | Terra        | E2     | V01       | détection des fichiers disparus/revenus         | identité d’asset et transformations conservées après réconciliation                                |
+| V05 | EN COURS | Terra + Luna | E3     | V01       | recherche FTS root-scopée et paginée            | local macOS prouvé ; matrice Windows à rejouer après déblocage GitHub                              |
+| V06 | PLANIFIÉ | Terra        | E2     | V05       | notes Unicode et indexation FTS atomique        | note persiste après redémarrage et reste liée à l’asset                                            |
+| V07 | PLANIFIÉ | Luna         | E2     | V06       | inspector métadonnées/notes                     | édition clavier, état vide/erreur, `data-testid` stables                                           |
+| V08 | PLANIFIÉ | Terra        | E3     | B04       | erreurs worker structurées et action de reprise | preview corrompue rejetée, worker relancé, original intact                                         |
+| V09 | PLANIFIÉ | Sol + Terra  | E3     | V08       | source modifiée pendant decode + cache stale    | empreinte revalidée avant publication ; cache invalidé au plus bas niveau                          |
+| V10 | PLANIFIÉ | Sol          | E3     | B05, V01  | parcours réel 10k froid/chaud                   | dossier → grille → Focus sans budget dépassé ni croissance mémoire non bornée                      |
+| V11 | PLANIFIÉ | Luna + Terra | E2     | V10       | E2E classement/transformation/redémarrage       | rating, labels, crop/rotation/straighten reviennent après restart                                  |
+| V12 | PLANIFIÉ | Sol          | E3     | V10       | mixed-DPI, trackpad, surface/device loss        | matrice native et tests des transitions supportées                                                 |
+| V13 | PLANIFIÉ | Sol          | E2     | V12       | veille/reprise et changement d’écran            | pas de fenêtre noire, boucle perdue ou input décalé                                                |
+| V14 | PLANIFIÉ | Luna         | E2     | V03, V07  | accessibilité du parcours Viewer                | clavier, focus visible, VoiceOver/Narrator smoke, Axe navigateur                                   |
+| V15 | PLANIFIÉ | Sol          | E3     | V10–V14   | budgets optimisés et rapport prolongé           | p50/p95/p99/max + RAM/cache/énergie, SHA et machine nommée                                         |
+| V16 | PLANIFIÉ | Luna         | E1     | V15       | mise à jour de la vérité documentaire           | frontière présente/mesurée/restante cohérente avec les preuves                                     |
+| V17 | PLANIFIÉ | Sol          | E3     | V01–V16   | bundle interne non signé macOS/Windows          | démarre, migre et conserve catalogue ; explicitement non distribuable                              |
+| V18 | PLANIFIÉ | Sol + Luna   | E5     | V17       | porte Viewer 0.1                                | tous les gates verts sans flakiness convertie en succès                                            |
+| V19 | PLANIFIÉ | Terra + Sol  | E3     | V02, V04  | watcher root-scopé et rescan borné              | exclusions avant stat, coalescer borné, overflow→rescan, snapshot versionné                        |
+| V20 | PRÊT     | Terra + Sol  | E3     | V02       | heartbeat temporel indépendant des lots         | un fichier/lent lot > lease reste vivant ; owner expiré ne peut se réanimer                        |
+| V21 | PRÊT     | Sol          | E3     | V04, R01  | chemins OS réversibles + File ID Windows        | aucun alias lossy ; rename/case-only conserve identité sur macOS et Windows                        |
+| V22 | PLANIFIÉ | Terra + Sol  | E3     | V01, V20  | énumération réellement bornée/streamée          | mémoire plafonnée sur 1M entrées ; ordre stable ; cancel et backpressure                           |
+| V23 | EN COURS | Sol          | E2     | B02, V02  | ouverture/migrations catalogue sérialisées      | threads locaux verts ; contention multi-process bornée reste à injecter                            |
+| V24 | FAIT     | Terra + Sol  | E2     | V02, V04  | présence par identité de scan                   | même milliseconde, decode rouge et snapshot tronqué ne purgent aucun présent                       |
 
 ### Contrats Viewer
 

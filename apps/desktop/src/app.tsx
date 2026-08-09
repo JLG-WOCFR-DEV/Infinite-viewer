@@ -453,6 +453,22 @@ const styles = stylex.create({
     color: atlasTokens.text,
     fontFamily: atlasTokens.fontMono,
   },
+  statusAction: {
+    minHeight: 24,
+    padding: '0 2px',
+    border: 0,
+    backgroundColor: 'transparent',
+    color: atlasTokens.textMuted,
+    font: 'inherit',
+    cursor: 'pointer',
+    ':hover': {
+      color: atlasTokens.text,
+    },
+    ':focus-visible': {
+      outline: `2px solid ${atlasTokens.focus}`,
+      outlineOffset: 1,
+    },
+  },
   statusError: {
     color: atlasTokens.danger,
   },
@@ -854,6 +870,7 @@ export function App() {
   const focusNavigationGenerationRef = useRef(0);
   const focusTargetIndexRef = useRef<number | null>(null);
   const libraryScanGenerationRef = useRef(0);
+  const libraryScanAbortRef = useRef<AbortController | null>(null);
   const librarySearch = useLibrarySearch(commandPaletteOpen, rootId, paletteQuery);
 
   const selectedAsset = useMemo(
@@ -1343,8 +1360,10 @@ export function App() {
   }, [setMediaWorkerStatus]);
 
   const handleOpenFolder = useCallback(async () => {
+    libraryScanAbortRef.current?.abort();
     const generation = libraryScanGenerationRef.current + 1;
     libraryScanGenerationRef.current = generation;
+    let scanAbort: AbortController | null = null;
     setLibraryStatus('selecting');
     try {
       const selectedPath = await chooseLibraryFolder();
@@ -1355,10 +1374,13 @@ export function App() {
       }
 
       setLibraryStatus('scanning');
+      scanAbort = new AbortController();
+      libraryScanAbortRef.current = scanAbort;
       const scan = await Effect.runPromise(
         scanLibraryFolder(selectedPath, (progress) => {
           if (libraryScanGenerationRef.current === generation) setScanProgress(progress);
         }),
+        { signal: scanAbort.signal },
       );
       if (libraryScanGenerationRef.current !== generation) return;
       const page = await readBrowsePage(scan.rootId, 0, BROWSE_WINDOW_PAGE_SIZE);
@@ -1373,10 +1395,22 @@ export function App() {
       });
     } catch (error: unknown) {
       if (libraryScanGenerationRef.current !== generation) return;
+      if (scanAbort?.signal.aborted) {
+        setLibraryStatus(rootId ? 'ready' : 'idle');
+        return;
+      }
       const message = error instanceof Error ? error.message : String(error);
       setLibraryError(message);
+    } finally {
+      if (libraryScanAbortRef.current === scanAbort) {
+        libraryScanAbortRef.current = null;
+      }
     }
   }, [rootId, setLibrary, setLibraryError, setLibraryStatus, setScanProgress]);
+
+  const handleCancelLibraryScan = useCallback(() => {
+    libraryScanAbortRef.current?.abort();
+  }, []);
 
   const workspaceStyles = [
     styles.workspace,
@@ -1991,12 +2025,22 @@ export function App() {
           />
           <SlidersHorizontal size={13} aria-hidden="true" />
           {libraryStatus === 'scanning' ? (
-            <span role="status" aria-live="polite" data-testid="library-scan-progress">
-              <LoaderCircle size={12} {...stylex.props(styles.spinning)} />{' '}
-              {scanProgress
-                ? `Indexation ${scanProgress.processedCount.toLocaleString('fr-FR')}/${scanProgress.totalCount.toLocaleString('fr-FR')} · ${scanProgress.committedCount.toLocaleString('fr-FR')} au catalogue`
-                : 'Préparation de l’indexation…'}
-            </span>
+            <>
+              <span role="status" aria-live="polite" data-testid="library-scan-progress">
+                <LoaderCircle size={12} {...stylex.props(styles.spinning)} />{' '}
+                {scanProgress
+                  ? `Indexation ${scanProgress.processedCount.toLocaleString('fr-FR')}/${scanProgress.totalCount.toLocaleString('fr-FR')} · ${scanProgress.committedCount.toLocaleString('fr-FR')} au catalogue`
+                  : 'Préparation de l’indexation…'}
+              </span>
+              <button
+                type="button"
+                data-testid="library-scan-cancel"
+                {...stylex.props(styles.statusAction)}
+                onClick={handleCancelLibraryScan}
+              >
+                Annuler
+              </button>
+            </>
           ) : null}
           {libraryStatus === 'error' && libraryError ? (
             <span {...stylex.props(styles.statusError)}>

@@ -1,7 +1,7 @@
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { Channel } from '@tauri-apps/api/core';
 import { Effect } from 'effect';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { scanLibraryFolder, searchLibraryAssets } from './library-service';
 
@@ -54,10 +54,13 @@ describe('batched library scan IPC boundary', () => {
     const progressSnapshots: Array<{ readonly processedCount: number; readonly completed: boolean }> = [];
     mockIPC((command, args) => {
       expect(command).toBe('library_scan_folder');
+      const scanId = Reflect.get(args ?? {}, 'scanId');
+      expect(scanId).toEqual(expect.any(String));
       const progressChannel = Reflect.get(args ?? {}, 'onProgress');
       expect(progressChannel).toBeInstanceOf(Channel);
       if (!(progressChannel instanceof Channel)) throw new TypeError('Expected a Tauri progress channel');
       progressChannel.onmessage({
+        scanId,
         rootId: 'root-1',
         processedCount: 2,
         totalCount: 4,
@@ -65,9 +68,11 @@ describe('batched library scan IPC boundary', () => {
         skippedCount: 1,
         issueCount: 0,
         committedCount: 2,
+        recoveredFromScanId: null,
         completed: false,
       });
       progressChannel.onmessage({
+        scanId,
         rootId: 'root-1',
         processedCount: 4,
         totalCount: 4,
@@ -75,15 +80,18 @@ describe('batched library scan IPC boundary', () => {
         skippedCount: 1,
         issueCount: 0,
         committedCount: 4,
+        recoveredFromScanId: null,
         completed: true,
       });
       return {
+        scanId,
         rootId: 'root-1',
         rootPath: '/photos',
         discoveredCount: 4,
         skippedCount: 1,
         issueCount: 0,
         removedLocationCount: 0,
+        recoveredFromScanId: null,
         issues: [],
       };
     });
@@ -103,9 +111,11 @@ describe('batched library scan IPC boundary', () => {
 
   it('rejects a regressive native progress stream', async () => {
     mockIPC((_command, args) => {
+      const scanId = Reflect.get(args ?? {}, 'scanId');
       const progressChannel = Reflect.get(args ?? {}, 'onProgress');
       if (!(progressChannel instanceof Channel)) throw new TypeError('Expected a Tauri progress channel');
       progressChannel.onmessage({
+        scanId,
         rootId: 'root-1',
         processedCount: 2,
         totalCount: 4,
@@ -113,9 +123,11 @@ describe('batched library scan IPC boundary', () => {
         skippedCount: 0,
         issueCount: 0,
         committedCount: 2,
+        recoveredFromScanId: null,
         completed: false,
       });
       progressChannel.onmessage({
+        scanId,
         rootId: 'root-1',
         processedCount: 1,
         totalCount: 4,
@@ -123,15 +135,18 @@ describe('batched library scan IPC boundary', () => {
         skippedCount: 0,
         issueCount: 0,
         committedCount: 1,
+        recoveredFromScanId: null,
         completed: false,
       });
       return {
+        scanId,
         rootId: 'root-1',
         rootPath: '/photos',
         discoveredCount: 4,
         skippedCount: 0,
         issueCount: 0,
         removedLocationCount: 0,
+        recoveredFromScanId: null,
         issues: [],
       };
     });
@@ -143,9 +158,11 @@ describe('batched library scan IPC boundary', () => {
 
   it('requires a completed progress snapshot matching the final result', async () => {
     mockIPC((_command, args) => {
+      const scanId = Reflect.get(args ?? {}, 'scanId');
       const progressChannel = Reflect.get(args ?? {}, 'onProgress');
       if (!(progressChannel instanceof Channel)) throw new TypeError('Expected a Tauri progress channel');
       progressChannel.onmessage({
+        scanId,
         rootId: 'root-1',
         processedCount: 4,
         totalCount: 4,
@@ -153,15 +170,18 @@ describe('batched library scan IPC boundary', () => {
         skippedCount: 0,
         issueCount: 0,
         committedCount: 4,
+        recoveredFromScanId: null,
         completed: false,
       });
       return {
+        scanId,
         rootId: 'root-1',
         rootPath: '/photos',
         discoveredCount: 4,
         skippedCount: 0,
         issueCount: 0,
         removedLocationCount: 0,
+        recoveredFromScanId: null,
         issues: [],
       };
     });
@@ -169,5 +189,103 @@ describe('batched library scan IPC boundary', () => {
     await expect(Effect.runPromise(scanLibraryFolder('/photos', () => undefined))).rejects.toThrow(
       /résultat final/,
     );
+  });
+
+  it('interrupts the matching native scan when the Effect is aborted', async () => {
+    let activeScanId: string | null = null;
+    let cancelledScanId: string | null = null;
+    let waitedScanId: string | null = null;
+    let activeProgressChannel: Channel | null = null;
+    let acceptedProgressCount = 0;
+    mockIPC((command, args) => {
+      if (command === 'library_scan_folder') {
+        activeScanId = String(Reflect.get(args ?? {}, 'scanId'));
+        const progressChannel = Reflect.get(args ?? {}, 'onProgress');
+        if (!(progressChannel instanceof Channel)) throw new TypeError('Expected a Tauri progress channel');
+        activeProgressChannel = progressChannel;
+        return new Promise(() => undefined);
+      }
+      if (command === 'library_cancel_scan') {
+        cancelledScanId = String(Reflect.get(args ?? {}, 'scanId'));
+        return true;
+      }
+      if (command === 'library_wait_scan_idle') {
+        waitedScanId = String(Reflect.get(args ?? {}, 'scanId'));
+        return undefined;
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const controller = new AbortController();
+    const scan = Effect.runPromise(
+      scanLibraryFolder('/photos', () => {
+        acceptedProgressCount += 1;
+      }),
+      {
+        signal: controller.signal,
+      },
+    );
+    await vi.waitFor(() => expect(activeScanId).not.toBeNull());
+
+    controller.abort();
+
+    await expect(scan).rejects.toBeInstanceOf(Error);
+    await vi.waitFor(() => expect(cancelledScanId).toBe(activeScanId));
+    await vi.waitFor(() => expect(waitedScanId).toBe(activeScanId));
+    const lateProgressChannel = activeProgressChannel as Channel | null;
+    if (!lateProgressChannel || !activeScanId) throw new TypeError('Expected an active native scan');
+    lateProgressChannel.onmessage({
+      scanId: activeScanId,
+      rootId: 'root-1',
+      processedCount: 1,
+      totalCount: 1,
+      discoveredCount: 1,
+      skippedCount: 0,
+      issueCount: 0,
+      committedCount: 1,
+      recoveredFromScanId: null,
+      completed: true,
+    });
+    expect(acceptedProgressCount).toBe(0);
+  });
+
+  it('allocates a fresh native identity for every Effect execution', async () => {
+    const scanIds: string[] = [];
+    mockIPC((command, args) => {
+      if (command !== 'library_scan_folder') throw new Error(`Unexpected command: ${command}`);
+      const scanId = String(Reflect.get(args ?? {}, 'scanId'));
+      const progressChannel = Reflect.get(args ?? {}, 'onProgress');
+      if (!(progressChannel instanceof Channel)) throw new TypeError('Expected a Tauri progress channel');
+      scanIds.push(scanId);
+      progressChannel.onmessage({
+        scanId,
+        rootId: 'root-1',
+        processedCount: 0,
+        totalCount: 0,
+        discoveredCount: 0,
+        skippedCount: 0,
+        issueCount: 0,
+        committedCount: 0,
+        recoveredFromScanId: null,
+        completed: true,
+      });
+      return {
+        scanId,
+        rootId: 'root-1',
+        rootPath: '/photos',
+        discoveredCount: 0,
+        skippedCount: 0,
+        issueCount: 0,
+        removedLocationCount: 0,
+        recoveredFromScanId: null,
+        issues: [],
+      };
+    });
+    const reusableScan = scanLibraryFolder('/photos', () => undefined);
+
+    await Effect.runPromise(reusableScan);
+    await Effect.runPromise(reusableScan);
+
+    expect(scanIds).toHaveLength(2);
+    expect(scanIds[0]).not.toBe(scanIds[1]);
   });
 });

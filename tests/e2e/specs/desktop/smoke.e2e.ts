@@ -25,9 +25,11 @@ interface SearchPage {
 }
 
 interface ScanProgress {
+  readonly scanId: string;
   readonly processedCount: number;
   readonly totalCount: number;
   readonly committedCount: number;
+  readonly recoveredFromScanId: string | null;
   readonly completed: boolean;
 }
 
@@ -60,9 +62,12 @@ function isSearchPage(value: unknown): value is SearchPage {
 function isScanProgress(value: unknown): value is ScanProgress {
   if (typeof value !== 'object' || value === null) return false;
   return (
+    typeof Reflect.get(value, 'scanId') === 'string' &&
     typeof Reflect.get(value, 'processedCount') === 'number' &&
     typeof Reflect.get(value, 'totalCount') === 'number' &&
     typeof Reflect.get(value, 'committedCount') === 'number' &&
+    (Reflect.get(value, 'recoveredFromScanId') === null ||
+      typeof Reflect.get(value, 'recoveredFromScanId') === 'string') &&
     typeof Reflect.get(value, 'completed') === 'boolean'
   );
 }
@@ -151,6 +156,7 @@ describe('Infinite Viewer native desktop smoke', () => {
         ),
       );
       const outcome = await browser.tauri.execute(async ({ core }, path) => {
+        const scanId = crypto.randomUUID();
         const messages: Array<unknown> = [];
         const internals = Reflect.get(window, '__TAURI_INTERNALS__');
         const transformCallback = Reflect.get(internals ?? {}, 'transformCallback');
@@ -166,6 +172,7 @@ describe('Infinite Viewer native desktop smoke', () => {
         if (!Number.isInteger(callbackId)) throw new TypeError('Tauri callback identifier is invalid');
         const result = await core.invoke('library_scan_folder', {
           path,
+          scanId,
           onProgress: `__CHANNEL__:${callbackId}`,
         });
         const rootId = Reflect.get(result ?? {}, 'rootId');
@@ -173,12 +180,14 @@ describe('Infinite Viewer native desktop smoke', () => {
           typeof rootId === 'string'
             ? await core.invoke('library_browse_page', { rootId, offset: 0, limit: 300 })
             : null;
-        return { messages, page, result };
+        return { messages, page, result, scanId };
       }, scanRoot);
 
       expect(outcome.messages.length).toBeGreaterThanOrEqual(2);
       expect(outcome.messages.every(isScanProgress)).toBe(true);
       const progress = outcome.messages.filter(isScanProgress);
+      expect(progress.every(({ scanId }) => scanId === outcome.scanId)).toBe(true);
+      expect(progress.every(({ recoveredFromScanId }) => recoveredFromScanId === null)).toBe(true);
       expect(progress.every(({ processedCount, totalCount }) => processedCount <= totalCount)).toBe(true);
       expect(
         progress.every(
@@ -192,7 +201,111 @@ describe('Infinite Viewer native desktop smoke', () => {
       expect(progress.at(-1)?.completed).toBe(true);
       expect(progress.at(-1)?.committedCount).toBe(257);
       expect(Reflect.get(outcome.result ?? {}, 'discoveredCount')).toBe(257);
+      expect(Reflect.get(outcome.result ?? {}, 'scanId')).toBe(outcome.scanId);
       expect(Reflect.get(outcome.page ?? {}, 'total')).toBe(257);
+    } finally {
+      await rm(scanRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('cancels an active native scan and retries without stale lease state', async () => {
+    const scanRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-cancel-'));
+    try {
+      const png = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        'base64',
+      );
+      await Promise.all(
+        Array.from({ length: 257 }, (_, index) =>
+          writeFile(join(scanRoot, `fixture-${index.toString().padStart(3, '0')}.png`), png),
+        ),
+      );
+      const outcome = await browser.tauri.execute(async ({ core }, path) => {
+        const scanId = crypto.randomUUID();
+        const retryScanId = crypto.randomUUID();
+        let firstBatchReached: (() => void) | null = null;
+        const firstBatch = new Promise<void>((resolve) => {
+          firstBatchReached = resolve;
+        });
+        const messages: Array<unknown> = [];
+        const internals = Reflect.get(window, '__TAURI_INTERNALS__');
+        const transformCallback = Reflect.get(internals ?? {}, 'transformCallback');
+        if (typeof transformCallback !== 'function') throw new TypeError('Tauri callback API is unavailable');
+        const callbackId = Number(
+          Reflect.apply(transformCallback, internals, [
+            (rawMessage: unknown) => {
+              if (typeof rawMessage !== 'object' || rawMessage === null || !('message' in rawMessage)) return;
+              const message = Reflect.get(rawMessage, 'message');
+              messages.push(message);
+              if (
+                typeof message === 'object' &&
+                message !== null &&
+                Reflect.get(message, 'scanId') === scanId &&
+                Number(Reflect.get(message, 'committedCount')) > 0 &&
+                Reflect.get(message, 'completed') === false
+              ) {
+                firstBatchReached?.();
+              }
+            },
+          ]),
+        );
+        if (!Number.isInteger(callbackId)) throw new TypeError('Tauri callback identifier is invalid');
+
+        await core.invoke('library_e2e_arm_scan_pause', { scanId });
+        const scan = core.invoke('library_scan_folder', {
+          path,
+          scanId,
+          onProgress: `__CHANNEL__:${callbackId}`,
+        });
+        await firstBatch;
+        const cancelAccepted = await core.invoke('library_cancel_scan', { scanId });
+        const pauseReleased = await core.invoke('library_e2e_release_scan_pause', { scanId });
+        let scanError: string | null = null;
+        try {
+          await scan;
+        } catch (error: unknown) {
+          scanError = String(error);
+        } finally {
+          await core.invoke('library_e2e_release_scan_pause', { scanId });
+        }
+
+        const firstProgress = messages.find(
+          (message) =>
+            typeof message === 'object' && message !== null && Reflect.get(message, 'scanId') === scanId,
+        );
+        const rootId = Reflect.get(firstProgress ?? {}, 'rootId');
+        const cancelledPage =
+          typeof rootId === 'string'
+            ? await core.invoke('library_browse_page', { rootId, offset: 0, limit: 300 })
+            : null;
+        const retryResult = await core.invoke('library_scan_folder', {
+          path,
+          scanId: retryScanId,
+          onProgress: `__CHANNEL__:${callbackId}`,
+        });
+        const retryPage =
+          typeof rootId === 'string'
+            ? await core.invoke('library_browse_page', { rootId, offset: 0, limit: 300 })
+            : null;
+        return {
+          cancelAccepted,
+          cancelledPage,
+          pauseReleased,
+          retryPage,
+          retryResult,
+          scanError,
+          scanId,
+          retryScanId,
+        };
+      }, scanRoot);
+
+      expect(outcome.cancelAccepted).toBe(true);
+      expect(outcome.pauseReleased).toBe(true);
+      expect(outcome.scanError).toContain('cancelled');
+      expect(Reflect.get(outcome.cancelledPage ?? {}, 'total')).toBe(256);
+      expect(Reflect.get(outcome.retryResult ?? {}, 'scanId')).toBe(outcome.retryScanId);
+      expect(Reflect.get(outcome.retryResult ?? {}, 'discoveredCount')).toBe(257);
+      expect(Reflect.get(outcome.retryPage ?? {}, 'total')).toBe(257);
     } finally {
       await rm(scanRoot, { recursive: true, force: true });
     }
