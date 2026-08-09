@@ -108,7 +108,12 @@ export function scanLibraryFolder(path: string, onProgress: (progress: ScanProgr
         if (settled) return;
         try {
           await invoke(LIBRARY_COMMANDS.cancelScan, { scanId });
-          await invoke(LIBRARY_COMMANDS.waitScanIdle, { scanId });
+          const idle = await invoke<boolean>(LIBRARY_COMMANDS.waitScanIdle, { scanId });
+          if (!idle) {
+            console.warn(
+              'Le scan a abandonné sa lease, mais une opération fichier native reste bloquée en arrière-plan.',
+            );
+          }
         } catch (cause: unknown) {
           console.error('L’annulation native de l’indexation a échoué.', cause);
         }

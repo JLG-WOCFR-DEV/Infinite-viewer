@@ -180,9 +180,10 @@
   wakes the heartbeat, heartbeat failure preserves its root cause, and finalization stops and joins the worker before
   deleting the lease.
 - Native scan completion now uses a terminal, remembered broadcast signal, so concurrent or late idle waiters cannot
-  miss a one-shot notification. A filesystem metadata/open/decode call that never returns can still keep the scanner
-  thread alive; the planned V25 contract will bound the UI-facing wait and distinguish abandoned ownership from thread
-  termination.
+  miss a one-shot notification. The UI-facing idle acknowledgement is bounded to one second and returns `false` when
+  ownership has been abandoned but a filesystem metadata/open/decode call still has not returned. The detached scanner
+  then holds no renewing heartbeat and its durable lease expires within the existing TTL; fault-injected retry after
+  that expiry remains to be proved.
 - Native viewport creation is bounded to five seconds per attempt. A transient surface/adapter/device startup failure
   releases the host lock and the React boundary retries with exponential backoff from 100 ms to five seconds instead of
   leaving the renderer label permanently on `initializing`.

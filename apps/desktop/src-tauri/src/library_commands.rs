@@ -26,6 +26,7 @@ const SCAN_BATCH_SIZE: usize = 256;
 const SCAN_LEASE_DURATION_MS: i64 = 30_000;
 const SCAN_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 const SCAN_HEARTBEAT_BUSY_RETRY: Duration = Duration::from_millis(250);
+const SCAN_IDLE_WAIT_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_PRE_CANCELLED_SCANS: usize = 1_024;
 type ScanHeartbeatStop = Arc<(Mutex<bool>, Condvar)>;
 
@@ -613,12 +614,16 @@ pub fn library_cancel_scan(state: State<'_, LibraryScanState>, scan_id: String) 
 pub async fn library_wait_scan_idle(
     state: State<'_, LibraryScanState>,
     scan_id: String,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let scan_id = Uuid::parse_str(&scan_id).map_err(|error| format!("invalid scan identifier: {error}"))?;
-    if let Some(finished) = state.finished_signal(scan_id)? {
-        finished.wait().await;
+    Ok(wait_for_scan_idle(state.finished_signal(scan_id)?, SCAN_IDLE_WAIT_TIMEOUT).await)
+}
+
+async fn wait_for_scan_idle(signal: Option<Arc<ScanFinishedSignal>>, timeout: Duration) -> bool {
+    match signal {
+        None => true,
+        Some(signal) => tokio::time::timeout(timeout, signal.wait()).await.is_ok(),
     }
-    Ok(())
 }
 
 #[cfg(feature = "e2e")]
@@ -988,7 +993,10 @@ mod scan_state_tests {
     use catalog_store::CatalogStore;
     use library_scanner::{ScanCancellationToken, ScanOptions, ScanSession};
 
-    use super::{LibraryScanState, SCAN_LEASE_DURATION_MS, record_heartbeat_failure, resolve_scan_shutdown};
+    use super::{
+        LibraryScanState, SCAN_LEASE_DURATION_MS, ScanFinishedSignal, record_heartbeat_failure,
+        resolve_scan_shutdown, wait_for_scan_idle,
+    };
     use uuid::Uuid;
 
     #[test]
@@ -1038,6 +1046,18 @@ mod scan_state_tests {
         drop(registration);
         tokio::join!(first.wait(), second.wait());
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn idle_wait_is_bounded_and_distinguishes_abandoned_ownership() {
+        assert!(wait_for_scan_idle(None, std::time::Duration::ZERO).await);
+
+        let finished = std::sync::Arc::new(ScanFinishedSignal::default());
+        finished.finish();
+        assert!(wait_for_scan_idle(Some(std::sync::Arc::clone(&finished)), std::time::Duration::ZERO).await);
+
+        let blocked = std::sync::Arc::new(ScanFinishedSignal::default());
+        assert!(!wait_for_scan_idle(Some(blocked), std::time::Duration::ZERO).await);
     }
 
     #[test]

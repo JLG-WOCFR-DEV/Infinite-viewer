@@ -211,7 +211,7 @@ describe('batched library scan IPC boundary', () => {
       }
       if (command === 'library_wait_scan_idle') {
         waitedScanId = String(Reflect.get(args ?? {}, 'scanId'));
-        return undefined;
+        return true;
       }
       throw new Error(`Unexpected command: ${command}`);
     });
