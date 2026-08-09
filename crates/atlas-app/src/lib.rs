@@ -1,0 +1,298 @@
+use serde::{Deserialize, Serialize};
+use viewport_engine::LayoutMode;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ThemeMode {
+    Dark,
+    Light,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportSyncPayload {
+    pub window_width: f32,
+    pub window_height: f32,
+    pub viewport: ViewportRect,
+    pub dpi_scale: f32,
+    pub layout_mode: LayoutMode,
+    pub theme: ThemeMode,
+    pub instance_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportSyncResult {
+    pub ready: bool,
+    pub backend: String,
+    pub adapter: String,
+    pub instance_count: u32,
+    pub frame_index: u64,
+    pub last_frame_cpu_ms: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewIngestResult {
+    pub viewport: ViewportSyncResult,
+    pub cache_path: Option<String>,
+    pub cache_warning: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportBenchmarkSnapshot {
+    pub frame_index: u64,
+    pub instance_count: u32,
+    pub frame_cpu_ms: f64,
+    pub frame_sample_count: u32,
+    pub frame_cpu_p50_ms: f64,
+    pub frame_cpu_p95_ms: f64,
+    pub frame_cpu_p99_ms: f64,
+    pub frame_cpu_max_ms: f64,
+    pub upload_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportSceneAsset {
+    pub asset_id: String,
+    pub layout_index: usize,
+    pub aspect_ratio: f32,
+    pub quarter_turns: u8,
+    pub straighten_degrees: f32,
+    pub crop_rect: [f32; 4],
+    pub crop_editing: bool,
+    pub crop_aspect_ratio: Option<f32>,
+    pub selected: bool,
+    pub active: bool,
+    pub accessibility_label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportScenePayload {
+    pub total_assets: usize,
+    pub window_offset: usize,
+    pub window_limit: usize,
+    pub assets: Vec<ViewportSceneAsset>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportPageWindow {
+    pub offset: usize,
+    pub limit: usize,
+    pub total: usize,
+    pub scene_revision: u64,
+    pub virtualized: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportPickPayload {
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportPickResult {
+    pub asset_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportRevealPayload {
+    pub asset_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportVisibilitySnapshot {
+    pub visible_asset_ids: Vec<String>,
+    pub overscan_asset_ids: Vec<String>,
+    pub scene_revision: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportAccessibilityNode {
+    pub asset_id: String,
+    pub label: String,
+    pub selected: bool,
+    pub focused: bool,
+    pub position_in_set: usize,
+    pub set_size: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportAccessibilitySnapshot {
+    pub nodes: Vec<ViewportAccessibilityNode>,
+    pub scene_revision: u64,
+    pub total_assets: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanIssuePayload {
+    pub path: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanFolderResult {
+    pub root_id: String,
+    pub root_path: String,
+    pub discovered_count: usize,
+    pub skipped_count: usize,
+    pub issue_count: usize,
+    pub removed_location_count: usize,
+    pub issues: Vec<ScanIssuePayload>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct NormalizedCropPayload {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowseAssetPayload {
+    pub asset_id: String,
+    pub layout_index: usize,
+    pub root_id: String,
+    pub absolute_path: String,
+    pub relative_path: String,
+    pub file_name: String,
+    pub media_type: String,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub rating: u8,
+    pub favorite: bool,
+    pub label: Option<String>,
+    pub missing: bool,
+    pub geometry_revision: u64,
+    pub quarter_turns: u8,
+    pub straighten_degrees: f64,
+    pub crop: Option<NormalizedCropPayload>,
+    pub preview_cache_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowsePagePayload {
+    pub root_id: String,
+    pub offset: usize,
+    pub total: usize,
+    pub assets: Vec<BrowseAssetPayload>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetClassificationPayload {
+    pub asset_id: String,
+    pub rating: u8,
+    pub favorite: bool,
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetClassificationBatchPayload {
+    pub assets: Vec<AssetClassificationPayload>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum RotationDirection {
+    Clockwise,
+    Counterclockwise,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetRotationPayload {
+    pub asset_id: String,
+    pub direction: RotationDirection,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetRotationBatchPayload {
+    pub asset_ids: Vec<String>,
+    pub direction: RotationDirection,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetGeometryPayload {
+    pub asset_id: String,
+    pub quarter_turns: u8,
+    pub straighten_degrees: f64,
+    pub geometry_revision: u64,
+    pub crop: Option<NormalizedCropPayload>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetCropPayload {
+    pub asset_id: String,
+    pub aspect_ratio: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetGeometryUpdatePayload {
+    pub asset_id: String,
+    pub crop: Option<NormalizedCropPayload>,
+    pub straighten_degrees: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportInputBatch {
+    pub events: Vec<viewport_engine::ViewportInputEvent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportReplayResult {
+    pub applied_events: usize,
+    pub world_center: [f64; 2],
+    pub log2_zoom: f64,
+    pub animating: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportCropUpdate {
+    pub asset_id: String,
+    pub crop: NormalizedCropPayload,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportInputResult {
+    pub applied_events: usize,
+    pub world_center: [f64; 2],
+    pub log2_zoom: f64,
+    pub animating: bool,
+    pub crop_update: Option<ViewportCropUpdate>,
+    pub viewport: ViewportSyncResult,
+}

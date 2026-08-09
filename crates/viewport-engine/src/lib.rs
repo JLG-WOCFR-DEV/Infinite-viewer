@@ -1,0 +1,413 @@
+mod scene;
+
+pub use scene::{SceneNode, SpatialHash, WorldRect};
+
+use glam::{DVec2, Vec2};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum LayoutMode {
+    Grid,
+    Canvas,
+    Focus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Camera {
+    pub world_center: DVec2,
+    pub log2_zoom: f64,
+    pub viewport_px: Vec2,
+    pub dpi_scale: f32,
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Self {
+            world_center: DVec2::ZERO,
+            log2_zoom: 0.0,
+            viewport_px: Vec2::new(1.0, 1.0),
+            dpi_scale: 1.0,
+        }
+    }
+}
+
+impl Camera {
+    #[must_use]
+    pub fn zoom(self) -> f64 {
+        self.log2_zoom.exp2()
+    }
+
+    pub fn resize(&mut self, viewport_px: Vec2, dpi_scale: f32) {
+        self.viewport_px = viewport_px.max(Vec2::ONE);
+        self.dpi_scale = dpi_scale.max(0.25);
+    }
+
+    #[must_use]
+    pub fn world_bounds(self) -> WorldRect {
+        let zoom = self.zoom();
+        WorldRect::from_center_size(
+            self.world_center.to_array(),
+            [
+                f64::from(self.viewport_px.x) / zoom,
+                f64::from(self.viewport_px.y) / zoom,
+            ],
+        )
+    }
+
+    #[must_use]
+    pub fn overscan_world_bounds(self, scale: f64) -> WorldRect {
+        let scale = scale.max(1.0);
+        let bounds = self.world_bounds();
+        WorldRect::from_center_size(
+            self.world_center.to_array(),
+            [
+                (bounds.max_x - bounds.min_x) * scale,
+                (bounds.max_y - bounds.min_y) * scale,
+            ],
+        )
+    }
+
+    pub fn pan_screen_delta(&mut self, delta_px: Vec2) {
+        let delta_world = DVec2::new(f64::from(delta_px.x), f64::from(delta_px.y)) / self.zoom();
+        self.world_center -= delta_world;
+    }
+
+    #[must_use]
+    pub fn screen_to_world(self, screen_px: Vec2) -> DVec2 {
+        let local = screen_px - self.viewport_px * 0.5;
+        self.world_center + DVec2::new(f64::from(local.x), f64::from(local.y)) / self.zoom()
+    }
+
+    pub fn zoom_at(&mut self, anchor_px: Vec2, delta_log2: f64) {
+        let before = self.screen_to_world(anchor_px);
+        self.log2_zoom = (self.log2_zoom + delta_log2).clamp(-8.0, 8.0);
+        let after = self.screen_to_world(anchor_px);
+        self.world_center += before - after;
+    }
+
+    pub fn fit_world_rect(&mut self, rect: WorldRect, margin_px: f32) {
+        let width = (rect.max_x - rect.min_x).max(1.0);
+        let height = (rect.max_y - rect.min_y).max(1.0);
+        let margin = margin_px.max(0.0) * 2.0;
+        let available_width = f64::from((self.viewport_px.x - margin).max(1.0));
+        let available_height = f64::from((self.viewport_px.y - margin).max(1.0));
+        let zoom = (available_width / width)
+            .min(available_height / height)
+            .clamp(2.0_f64.powi(-8), 2.0_f64.powi(8));
+
+        self.world_center = DVec2::new((rect.min_x + rect.max_x) * 0.5, (rect.min_y + rect.max_y) * 0.5);
+        self.log2_zoom = zoom.log2();
+    }
+}
+
+/// Frame-coalesced input expressed in logical viewport pixels.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum ViewportInputEvent {
+    PointerDown { x: f32, y: f32 },
+    PointerMove { x: f32, y: f32, dt_ms: f32 },
+    PointerUp,
+    ScrollPan { delta_x: f32, delta_y: f32 },
+    Zoom { x: f32, y: f32, delta_log2: f64 },
+    Tick { dt_ms: f32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DragState {
+    position_px: Vec2,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewportController {
+    pub camera: Camera,
+    drag: Option<DragState>,
+    velocity_px_per_second: Vec2,
+    friction_per_second: f32,
+}
+
+impl Default for ViewportController {
+    fn default() -> Self {
+        Self {
+            camera: Camera::default(),
+            drag: None,
+            velocity_px_per_second: Vec2::ZERO,
+            friction_per_second: 8.5,
+        }
+    }
+}
+
+impl ViewportController {
+    #[must_use]
+    pub fn with_initial_zoom(log2_zoom: f64) -> Self {
+        let mut controller = Self::default();
+        controller.camera.log2_zoom = log2_zoom.clamp(-8.0, 8.0);
+        controller
+    }
+
+    pub fn apply(&mut self, event: ViewportInputEvent) {
+        match event {
+            ViewportInputEvent::PointerDown { x, y } => self.pointer_down(Vec2::new(x, y)),
+            ViewportInputEvent::PointerMove { x, y, dt_ms } => {
+                self.pointer_move(Vec2::new(x, y), milliseconds(dt_ms));
+            }
+            ViewportInputEvent::PointerUp => self.pointer_up(),
+            ViewportInputEvent::ScrollPan { delta_x, delta_y } => {
+                self.camera.pan_screen_delta(Vec2::new(delta_x, delta_y));
+                self.velocity_px_per_second = Vec2::ZERO;
+            }
+            ViewportInputEvent::Zoom { x, y, delta_log2 } => {
+                self.camera.zoom_at(Vec2::new(x, y), delta_log2);
+                self.velocity_px_per_second = Vec2::ZERO;
+            }
+            ViewportInputEvent::Tick { dt_ms } => self.tick(milliseconds(dt_ms)),
+        }
+    }
+
+    pub fn apply_all(&mut self, events: impl IntoIterator<Item = ViewportInputEvent>) -> usize {
+        let mut applied = 0;
+        for event in events {
+            self.apply(event);
+            applied += 1;
+        }
+        applied
+    }
+
+    pub const fn pointer_down(&mut self, position_px: Vec2) {
+        self.drag = Some(DragState { position_px });
+        self.velocity_px_per_second = Vec2::ZERO;
+    }
+
+    pub fn pointer_move(&mut self, position_px: Vec2, dt_seconds: f32) {
+        let Some(previous) = self.drag else {
+            return;
+        };
+
+        let delta = position_px - previous.position_px;
+        self.camera.pan_screen_delta(delta);
+        if dt_seconds > f32::EPSILON {
+            let instantaneous_velocity = delta / dt_seconds;
+            self.velocity_px_per_second = self.velocity_px_per_second.lerp(instantaneous_velocity, 0.35);
+        }
+        self.drag = Some(DragState { position_px });
+    }
+
+    pub const fn pointer_up(&mut self) {
+        self.drag = None;
+    }
+
+    pub fn tick(&mut self, dt_seconds: f32) {
+        if self.drag.is_some() || dt_seconds <= 0.0 {
+            return;
+        }
+
+        if self.velocity_px_per_second.length_squared() < 0.25 {
+            self.velocity_px_per_second = Vec2::ZERO;
+            return;
+        }
+
+        self.camera
+            .pan_screen_delta(self.velocity_px_per_second * dt_seconds);
+        let decay = (-self.friction_per_second * dt_seconds).exp();
+        self.velocity_px_per_second *= decay;
+    }
+
+    pub const fn reset(&mut self, log2_zoom: f64) {
+        self.camera.world_center = DVec2::ZERO;
+        self.camera.log2_zoom = log2_zoom.clamp(-8.0, 8.0);
+        self.drag = None;
+        self.velocity_px_per_second = Vec2::ZERO;
+    }
+
+    pub const fn center_on(&mut self, world_center: DVec2) {
+        self.camera.world_center = world_center;
+        self.drag = None;
+        self.velocity_px_per_second = Vec2::ZERO;
+    }
+
+    pub const fn set_camera(&mut self, camera: Camera) {
+        self.camera = camera;
+        self.drag = None;
+        self.velocity_px_per_second = Vec2::ZERO;
+    }
+
+    /// Stop an active drag or inertial movement without changing the camera.
+    /// Native viewport tools use this when they temporarily take ownership of
+    /// pointer input, for example while manipulating a crop rectangle.
+    pub const fn cancel_motion(&mut self) {
+        self.drag = None;
+        self.velocity_px_per_second = Vec2::ZERO;
+    }
+
+    pub fn fit_world_rect(&mut self, rect: WorldRect, margin_px: f32) {
+        self.camera.fit_world_rect(rect, margin_px);
+        self.drag = None;
+        self.velocity_px_per_second = Vec2::ZERO;
+    }
+
+    #[must_use]
+    pub fn is_animating(self) -> bool {
+        self.drag.is_none() && self.velocity_px_per_second.length_squared() >= 0.25
+    }
+
+    #[must_use]
+    pub const fn velocity_px_per_second(self) -> Vec2 {
+        self.velocity_px_per_second
+    }
+}
+
+fn milliseconds(value: f32) -> f32 {
+    value.max(0.0) / 1_000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::Vec2;
+
+    use super::{Camera, ViewportController, ViewportInputEvent};
+
+    #[test]
+    #[allow(
+        clippy::float_cmp,
+        reason = "these bounds are exact results of binary scaling and form a regression contract"
+    )]
+    fn camera_world_bounds_follow_zoom_and_viewport() {
+        let mut camera = Camera::default();
+        camera.resize(Vec2::new(1_000.0, 800.0), 2.0);
+        camera.log2_zoom = 1.0;
+        camera.world_center = glam::DVec2::new(250.0, 100.0);
+
+        let bounds = camera.world_bounds();
+        assert_eq!(bounds.min_x, 0.0);
+        assert_eq!(bounds.max_x, 500.0);
+        assert_eq!(bounds.min_y, -100.0);
+        assert_eq!(bounds.max_y, 300.0);
+
+        let overscan = camera.overscan_world_bounds(1.5);
+        assert_eq!(overscan.min_x, -125.0);
+        assert_eq!(overscan.max_x, 625.0);
+        assert_eq!(overscan.min_y, -200.0);
+        assert_eq!(overscan.max_y, 400.0);
+    }
+
+    #[test]
+    fn camera_fits_a_world_rect_with_logical_margin() {
+        let mut camera = Camera::default();
+        camera.resize(Vec2::new(1_200.0, 800.0), 2.0);
+        camera.fit_world_rect(
+            super::WorldRect {
+                min_x: -500.0,
+                min_y: -250.0,
+                max_x: 500.0,
+                max_y: 250.0,
+            },
+            40.0,
+        );
+
+        assert_eq!(camera.world_center, glam::DVec2::ZERO);
+        assert!((camera.zoom() - 1.12).abs() < 0.001);
+    }
+
+    #[test]
+    fn cursor_anchored_zoom_preserves_world_position() {
+        let mut camera = Camera::default();
+        camera.resize(Vec2::new(1_000.0, 800.0), 1.0);
+        let anchor = Vec2::new(320.0, 240.0);
+        let before = camera.screen_to_world(anchor);
+        camera.zoom_at(anchor, 1.0);
+        let after = camera.screen_to_world(anchor);
+        assert!((before - after).length() < 1.0e-9);
+    }
+
+    #[test]
+    fn drag_and_inertia_continue_in_the_same_direction() {
+        let mut controller = ViewportController::default();
+        controller.camera.resize(Vec2::new(1_000.0, 800.0), 1.0);
+        controller.apply_all([
+            ViewportInputEvent::PointerDown { x: 100.0, y: 100.0 },
+            ViewportInputEvent::PointerMove {
+                x: 160.0,
+                y: 100.0,
+                dt_ms: 16.0,
+            },
+            ViewportInputEvent::PointerUp,
+        ]);
+
+        let after_drag = controller.camera.world_center.x;
+        controller.apply(ViewportInputEvent::Tick { dt_ms: 16.0 });
+        assert!(controller.camera.world_center.x < after_drag);
+        assert!(controller.is_animating());
+    }
+
+    #[test]
+    #[allow(
+        clippy::float_cmp,
+        reason = "reset assigns the exact supplied zoom and the exact origin"
+    )]
+    fn reset_clears_motion_and_origin() {
+        let mut controller = ViewportController::with_initial_zoom(-2.0);
+        controller.apply_all([
+            ViewportInputEvent::PointerDown { x: 0.0, y: 0.0 },
+            ViewportInputEvent::PointerMove {
+                x: 80.0,
+                y: 20.0,
+                dt_ms: 8.0,
+            },
+            ViewportInputEvent::PointerUp,
+        ]);
+        controller.reset(-3.0);
+
+        assert_eq!(controller.camera.world_center, glam::DVec2::ZERO);
+        assert_eq!(controller.camera.log2_zoom, -3.0);
+        assert!(!controller.is_animating());
+    }
+
+    #[test]
+    #[allow(
+        clippy::float_cmp,
+        reason = "centering must preserve the exact zoom and assign the exact requested center"
+    )]
+    fn center_on_clears_motion_and_preserves_zoom() {
+        let mut controller = ViewportController::with_initial_zoom(-2.0);
+        controller.apply_all([
+            ViewportInputEvent::PointerDown { x: 0.0, y: 0.0 },
+            ViewportInputEvent::PointerMove {
+                x: 60.0,
+                y: 10.0,
+                dt_ms: 8.0,
+            },
+            ViewportInputEvent::PointerUp,
+        ]);
+        controller.center_on(glam::DVec2::new(240.0, 180.0));
+
+        assert_eq!(controller.camera.world_center, glam::DVec2::new(240.0, 180.0));
+        assert_eq!(controller.camera.log2_zoom, -2.0);
+        assert!(!controller.is_animating());
+    }
+
+    #[test]
+    #[allow(
+        clippy::float_cmp,
+        reason = "cancelling motion must leave every camera bit unchanged"
+    )]
+    fn cancel_motion_preserves_camera_and_stops_animation() {
+        let mut controller = ViewportController::default();
+        controller.camera.resize(Vec2::new(800.0, 600.0), 1.0);
+        controller.apply_all([
+            ViewportInputEvent::PointerDown { x: 0.0, y: 0.0 },
+            ViewportInputEvent::PointerMove {
+                x: 60.0,
+                y: 0.0,
+                dt_ms: 16.0,
+            },
+            ViewportInputEvent::PointerUp,
+        ]);
+        assert!(controller.is_animating());
+
+        let camera = controller.camera;
+        controller.cancel_motion();
+
+        assert_eq!(controller.camera, camera);
+        assert!(!controller.is_animating());
+    }
+}

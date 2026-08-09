@@ -1,0 +1,41 @@
+# Infinite Viewer agent instructions
+
+Internal `atlas-*`, `@atlas/*` and `ATLAS_*` names are a transitional codename. Do not rename them blindly: texture
+atlases are also a legitimate renderer concept.
+
+## Architectural boundaries
+
+- Do not move camera, culling, picking, LOD selection or animation into React.
+- Do not send per-frame camera state through Tauri IPC.
+- Do not return image pixels or base64 data through Tauri commands.
+- Keep Rust core crates independent of Tauri wherever practical.
+- Treat the media worker as a separate process, even before it has real codecs.
+
+## Frontend conventions
+
+- TypeScript strict mode.
+- Kebab-case filenames.
+- Base UI for accessible interaction primitives.
+- StyleX for component styling and theme variables.
+- Zustand only for UI state local to the chrome.
+- Effect at I/O and decoding boundaries.
+- oxlint, oxfmt and React Doctor are required quality gates.
+
+## Visual direction
+
+- Quiet Gallery: image first, compact professional density.
+- No decorative gradients, glassmorphism or purple accents.
+- Light and dark themes from the first milestone.
+- Pastel yellow is reserved for active state, focus and selection.
+
+## Quality and evidence
+
+- Rust formatting is owned by `rustfmt`; linting is owned by rustc warnings and Clippy.
+- Do not silence a workspace lint globally to fix one module. Use a narrow, justified local allowance only when the conversion is intentional.
+- Every bug fix needs a regression test at the lowest useful layer.
+- Browser E2E runs on every pull request; native Tauri E2E is required for window, WebView, IPC or platform behavior.
+- Stable `data-testid` attributes are public test contracts. Do not bind E2E tests to generated StyleX classes.
+- Flaky tests stay red. A retry may collect evidence but cannot convert nondeterminism into a pass.
+- Viewport, cache, scheduler and rendering changes require optimized benchmark JSON with p50, p95, p99, maximum, sample count, duration, git SHA and machine identity.
+- Never loosen a performance budget without attaching the old and new raw reports and explaining the regression.
+- Generated artifacts belong under `artifacts/` and must not contain secrets, OAuth tokens, local library paths or source image bytes.

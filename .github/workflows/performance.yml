@@ -1,0 +1,45 @@
+name: Performance evidence
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - 'crates/viewport-engine/**'
+      - 'crates/renderer-wgpu/**'
+      - 'crates/atlas-bench/**'
+      - 'crates/media-worker/**'
+      - 'crates/media-protocol/**'
+      - 'benchmarks/**'
+      - '.github/workflows/performance.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark-smoke:
+    name: Benchmark p95 gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.96.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Run optimized benchmark gate
+        run: cargo run --locked -p atlas-bench --release -- --profile smoke --gate --output artifacts/benchmarks/smoke.json
+        env:
+          ATLAS_BENCH_MACHINE: github-ubuntu-latest
+      - name: Write benchmark summary
+        if: always()
+        run: node scripts/write-benchmark-summary.mjs artifacts/benchmarks/smoke.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: benchmark-smoke
+          path: artifacts/benchmarks/smoke.json
+          if-no-files-found: error

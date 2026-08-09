@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "profile": "smoke",
+  "machine": "fixture-machine",
+  "gitSha": "0123456789abcdef",
+  "generatedAtUnixMs": 1,
+  "releaseBuild": true,
+  "evidenceValid": true,
+  "targetRefreshHz": 120,
+  "frameBudgetMs": 8.3333333333,
+  "passed": true,
+  "scenarios": [
+    {
+      "name": "input-replay",
+      "sampleCount": 1000,
+      "quantileSampleCount": 1000,
+      "warmupCount": 10,
+      "measuredDurationMs": 10,
+      "p50Us": 20,
+      "p95Us": 50,
+      "p99Us": 80,
+      "maxUs": 100,
+      "budget": {
+        "p95Us": 250,
+        "p99Us": 500,
+        "maxUs": 5000,
+        "minimumSamples": 1000,
+        "minimumDurationMs": 0
+      },
+      "passed": true,
+      "details": { "sceneIndependent": true }
+    }
+  ]
+}

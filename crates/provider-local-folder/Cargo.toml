@@ -1,0 +1,21 @@
+[package]
+name = "atlas-provider-local-folder"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+atlas-delivery-core = { path = "../delivery-core" }
+atlas-delivery-runtime = { path = "../delivery-runtime" }
+blake3.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

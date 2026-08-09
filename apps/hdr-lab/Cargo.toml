@@ -1,0 +1,19 @@
+[package]
+name = "atlas-hdr-lab"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+atlas-capture-core = { path = "../../crates/capture-core" }
+atlas-color-core = { path = "../../crates/color-core" }
+atlas-delivery-core = { path = "../../crates/delivery-core" }
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true

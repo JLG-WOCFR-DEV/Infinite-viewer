@@ -1,0 +1,40 @@
+# E2E strategy
+
+Atlas separates two complementary E2E suites.
+
+## Browser suite
+
+The browser suite launches Vite and drives Chrome headlessly. It is the fast pull-request gate for:
+
+- Quiet Gallery landmarks;
+- Grid/Canvas switching;
+- command palette visibility and filtering;
+- light/dark theme switching;
+- accessibility roles and stable selectors.
+
+It does not prove native IPC, window composition, wgpu surface creation, worker startup or OS integration.
+
+## Native desktop suite
+
+The native suite builds `atlas-desktop` through the Tauri CLI with Cargo feature `e2e` and `tests/e2e/tauri.e2e.conf.json`. The feature registers both `tauri-plugin-wdio` and `tauri-plugin-wdio-webdriver`; the dedicated configuration grants their permissions and enables the global Tauri API only for that build. The frontend bridge is also compiled only when `VITE_ATLAS_E2E=1`. Production builds select only the default capability and do not register either test plugin.
+
+WebdriverIO launches the real binary through the embedded provider and drives WKWebView on macOS or WebView2 on Windows. The test suite uses the Tauri bridge for at least one real IPC assertion, not merely DOM clicks.
+
+The first smoke contract is deliberately small:
+
+1. process starts;
+2. main WebView becomes ready;
+3. toolbar, viewport boundary and status area exist;
+4. layout and theme actions remain responsive;
+5. command palette opens;
+6. process exits without a crash.
+
+Later native suites will add worker heartbeat, catalogue fixture import, cached preview display, surface recreation, mixed-DPI window movement and sleep/resume scenarios.
+
+## Selector policy
+
+`data-testid` names describe product landmarks or commands, not DOM structure. StyleX class names, icon SVG paths and localized visible text are not stable selectors.
+
+## Automated accessibility
+
+Browser E2E runs Axe against the React chrome using WCAG A/AA tags. This complements, but does not replace, manual VoiceOver, Narrator and keyboard testing of the virtual GPU viewport.

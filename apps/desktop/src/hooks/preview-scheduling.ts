@@ -1,0 +1,80 @@
+import type { BrowseAsset, JobPriority, LayoutMode, ViewportVisibilitySnapshot } from '@atlas/contracts';
+
+export const BROWSE_PREVIEW_EDGE = 160;
+export const FOCUS_PREVIEW_EDGE = 640;
+export const PREVIEW_EDGE = BROWSE_PREVIEW_EDGE;
+export const FALLBACK_PREVIEW_WINDOW = 96;
+export const FALLBACK_VISIBLE_WINDOW = 32;
+export const MAX_ACTIVE_PREVIEW_JOBS = 24;
+
+export interface PreviewCandidate {
+  readonly asset: BrowseAsset;
+  readonly priority: JobPriority;
+  readonly lod: number;
+}
+
+export function previewKey(asset: BrowseAsset, lod = BROWSE_PREVIEW_EDGE): string {
+  return `${asset.assetId}:${asset.geometryRevision}:${lod.toString()}`;
+}
+
+export function buildPreviewCandidates(
+  assets: ReadonlyArray<BrowseAsset>,
+  visibility: ViewportVisibilitySnapshot,
+  layoutMode: LayoutMode = 'grid',
+  activeAssetId: string | null = null,
+): ReadonlyArray<PreviewCandidate> {
+  if (assets.length === 0) return [];
+  if (layoutMode === 'focus') {
+    const active = assets.find((asset) => asset.assetId === activeAssetId);
+    if (!active) return [];
+    const result: PreviewCandidate[] = [
+      { asset: active, priority: 'visible', lod: BROWSE_PREVIEW_EDGE },
+      { asset: active, priority: 'focus', lod: FOCUS_PREVIEW_EDGE },
+    ];
+    const assetsByLayoutIndex = new Map(assets.map((asset) => [asset.layoutIndex, asset]));
+    for (const layoutIndex of [active.layoutIndex - 1, active.layoutIndex + 1]) {
+      const neighbor = assetsByLayoutIndex.get(layoutIndex);
+      if (!neighbor) continue;
+      result.push(
+        { asset: neighbor, priority: 'predicted', lod: BROWSE_PREVIEW_EDGE },
+        { asset: neighbor, priority: 'predicted', lod: FOCUS_PREVIEW_EDGE },
+      );
+    }
+    return result;
+  }
+
+  if (visibility.sceneRevision === 0) {
+    return assets.slice(0, FALLBACK_PREVIEW_WINDOW).map((asset, index) => ({
+      asset,
+      priority: index < FALLBACK_VISIBLE_WINDOW ? 'visible' : 'overscan',
+      lod: BROWSE_PREVIEW_EDGE,
+    }));
+  }
+
+  const assetsById = new Map(assets.map((asset) => [asset.assetId, asset]));
+  const seen = new Set<string>();
+  const result: PreviewCandidate[] = [];
+  appendCandidates(result, seen, assetsById, visibility.visibleAssetIds, 'visible');
+  appendCandidates(result, seen, assetsById, visibility.overscanAssetIds, 'overscan');
+  return result;
+}
+
+export function availablePreviewSlots(activeJobs: number): number {
+  return Math.max(MAX_ACTIVE_PREVIEW_JOBS - Math.max(activeJobs, 0), 0);
+}
+
+function appendCandidates(
+  target: PreviewCandidate[],
+  seen: Set<string>,
+  assetsById: ReadonlyMap<string, BrowseAsset>,
+  assetIds: ReadonlyArray<string>,
+  priority: PreviewCandidate['priority'],
+): void {
+  for (const assetId of assetIds) {
+    if (seen.has(assetId)) continue;
+    const asset = assetsById.get(assetId);
+    if (!asset) continue;
+    seen.add(assetId);
+    target.push({ asset, priority, lod: BROWSE_PREVIEW_EDGE });
+  }
+}

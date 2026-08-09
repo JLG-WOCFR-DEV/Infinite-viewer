@@ -1,0 +1,1183 @@
+use std::collections::VecDeque;
+use std::env;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::process::{self, Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use fs2::FileExt;
+
+use atlas_media_protocol::{
+    BufferLease, JobPriority, LeaseTransport, MediaJob, MediaJobKind, MediaSource, PROTOCOL_VERSION,
+    WorkerCapabilities, WorkerCommand, WorkerEvent, WorkerHealth,
+};
+use serde::Serialize;
+use tauri::{AppHandle, Manager, State};
+use uuid::Uuid;
+
+const EVENT_QUEUE_CAPACITY: usize = 2_048;
+const DEFAULT_PARALLEL_DECODES: u16 = 4;
+const WORKER_STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
+const HEARTBEAT_DEGRADED_AFTER: Duration = Duration::from_secs(3);
+const HEARTBEAT_RESTART_AFTER: Duration = Duration::from_secs(8);
+const MAX_AUTOMATIC_RESTART_ATTEMPTS: u32 = 6;
+const BASE_RESTART_DELAY_MS: u64 = 250;
+const MAX_RESTART_DELAY_MS: u64 = 4_000;
+const LEGACY_LEASE_RETENTION: Duration = Duration::from_hours(24);
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SequencedWorkerEvent {
+    pub sequence: u64,
+    pub worker_generation: u64,
+    pub event: WorkerEvent,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaWorkerStatus {
+    pub available: bool,
+    pub process_id: Option<u32>,
+    pub executable_path: Option<String>,
+    pub lease_directory: String,
+    pub health: WorkerHealth,
+    pub protocol_version: Option<u32>,
+    pub capabilities: Vec<String>,
+    pub max_parallel_decodes: Option<u16>,
+    pub queued_jobs: usize,
+    pub active_jobs: usize,
+    pub last_heartbeat_sequence: Option<u64>,
+    pub last_heartbeat_uptime_ms: Option<u64>,
+    pub last_heartbeat_received_at_ms: Option<i64>,
+    pub worker_generation: u64,
+    pub restart_count: u32,
+    pub next_restart_delay_ms: Option<u64>,
+    pub lease_session_id: Option<Uuid>,
+    pub orphaned_lease_sessions_removed: u64,
+    pub last_error: Option<String>,
+}
+
+impl MediaWorkerStatus {
+    #[cfg(test)]
+    fn unavailable(lease_directory: &Path, error: String) -> Self {
+        Self {
+            available: false,
+            process_id: None,
+            executable_path: None,
+            lease_directory: lease_directory.to_string_lossy().into_owned(),
+            health: WorkerHealth::Crashed,
+            protocol_version: None,
+            capabilities: Vec::new(),
+            max_parallel_decodes: None,
+            queued_jobs: 0,
+            active_jobs: 0,
+            last_heartbeat_sequence: None,
+            last_heartbeat_uptime_ms: None,
+            last_heartbeat_received_at_ms: None,
+            worker_generation: 0,
+            restart_count: 0,
+            next_restart_delay_ms: None,
+            lease_session_id: None,
+            orphaned_lease_sessions_removed: 0,
+            last_error: Some(error),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct SharedWorkerState {
+    status: MediaWorkerStatus,
+    events: VecDeque<SequencedWorkerEvent>,
+    next_event_sequence: u64,
+    stopping: bool,
+    last_heartbeat_received_at: Option<Instant>,
+    heartbeat_degraded: bool,
+}
+
+impl SharedWorkerState {
+    fn push_event(&mut self, worker_generation: u64, event: WorkerEvent) {
+        if worker_generation != self.status.worker_generation {
+            return;
+        }
+        self.apply_event(&event);
+        if self.events.len() >= EVENT_QUEUE_CAPACITY {
+            self.events.pop_front();
+        }
+        self.events.push_back(SequencedWorkerEvent {
+            sequence: self.next_event_sequence,
+            worker_generation,
+            event,
+        });
+        self.next_event_sequence = self.next_event_sequence.wrapping_add(1);
+    }
+
+    fn apply_event(&mut self, event: &WorkerEvent) {
+        match event {
+            WorkerEvent::Hello { health, capabilities } => {
+                self.status.available = capabilities.protocol_version == PROTOCOL_VERSION;
+                self.status.health = if self.status.available {
+                    *health
+                } else {
+                    WorkerHealth::Degraded
+                };
+                self.apply_capabilities(capabilities);
+                self.record_heartbeat_received();
+                self.heartbeat_degraded = false;
+                if self.status.available {
+                    self.status.last_error = None;
+                } else {
+                    self.status.last_error = Some(format!(
+                        "media protocol mismatch: desktop={}, worker={}",
+                        PROTOCOL_VERSION, capabilities.protocol_version
+                    ));
+                }
+            }
+            WorkerEvent::HealthChanged { health } => {
+                if !self.heartbeat_degraded {
+                    self.status.health = *health;
+                }
+            }
+            WorkerEvent::Heartbeat {
+                sequence,
+                uptime_ms,
+                queued_jobs,
+                active_jobs,
+            } => {
+                self.status.queued_jobs = *queued_jobs;
+                self.status.active_jobs = *active_jobs;
+                self.status.last_heartbeat_sequence = Some(*sequence);
+                self.status.last_heartbeat_uptime_ms = Some(*uptime_ms);
+                self.record_heartbeat_received();
+                if self.heartbeat_degraded {
+                    self.heartbeat_degraded = false;
+                    self.status.health = if *queued_jobs > 0 || *active_jobs > 0 {
+                        WorkerHealth::Busy
+                    } else {
+                        WorkerHealth::Ready
+                    };
+                    if self
+                        .status
+                        .last_error
+                        .as_deref()
+                        .is_some_and(|message| message.starts_with("media worker heartbeat"))
+                    {
+                        self.status.last_error = None;
+                    }
+                }
+            }
+            WorkerEvent::JobStarted { .. } => {
+                self.status.active_jobs = self.status.active_jobs.saturating_add(1);
+            }
+            WorkerEvent::JobFinished { .. }
+            | WorkerEvent::JobCancelled { .. }
+            | WorkerEvent::JobFailed { .. } => {
+                self.status.active_jobs = self.status.active_jobs.saturating_sub(1);
+            }
+            WorkerEvent::ProtocolError { message } => {
+                self.status.last_error = Some(message.clone());
+                self.status.health = WorkerHealth::Degraded;
+            }
+            WorkerEvent::LeaseReleased { .. } | WorkerEvent::Pong { .. } => {}
+        }
+    }
+
+    fn record_heartbeat_received(&mut self) {
+        self.last_heartbeat_received_at = Some(Instant::now());
+        self.status.last_heartbeat_received_at_ms = now_epoch_ms();
+    }
+
+    fn apply_capabilities(&mut self, capabilities: &WorkerCapabilities) {
+        self.status.protocol_version = Some(capabilities.protocol_version);
+        self.status.capabilities.clone_from(&capabilities.capabilities);
+        self.status.max_parallel_decodes = Some(capabilities.max_parallel_decodes);
+    }
+
+    fn prepare_generation(
+        &mut self,
+        worker_generation: u64,
+        restart_count: u32,
+        session: &LeaseSession,
+        health: WorkerHealth,
+    ) {
+        self.status.available = false;
+        self.status.process_id = None;
+        self.status.executable_path = None;
+        self.status.lease_directory = session.directory.to_string_lossy().into_owned();
+        self.status.health = health;
+        self.status.protocol_version = None;
+        self.status.capabilities.clear();
+        self.status.max_parallel_decodes = None;
+        self.status.queued_jobs = 0;
+        self.status.active_jobs = 0;
+        self.status.last_heartbeat_sequence = None;
+        self.status.last_heartbeat_uptime_ms = None;
+        self.status.last_heartbeat_received_at_ms = None;
+        self.status.worker_generation = worker_generation;
+        self.status.restart_count = restart_count;
+        self.status.next_restart_delay_ms = None;
+        self.status.lease_session_id = Some(session.id);
+        self.status.last_error = None;
+        self.events.clear();
+        self.stopping = false;
+        self.last_heartbeat_received_at = None;
+        self.heartbeat_degraded = false;
+        self.push_event(worker_generation, WorkerEvent::HealthChanged { health });
+    }
+
+    fn mark_heartbeat_degraded(&mut self, elapsed: Duration) {
+        if self.heartbeat_degraded {
+            return;
+        }
+        self.heartbeat_degraded = true;
+        self.status.health = WorkerHealth::Degraded;
+        self.status.last_error = Some(format!(
+            "media worker heartbeat is stale ({:.1}s)",
+            elapsed.as_secs_f64()
+        ));
+    }
+
+    fn mark_process_exit(&mut self, worker_generation: u64, message: String) {
+        if worker_generation != self.status.worker_generation {
+            return;
+        }
+        self.status.available = false;
+        self.status.process_id = None;
+        self.status.health = if self.stopping {
+            WorkerHealth::Stopping
+        } else {
+            WorkerHealth::Crashed
+        };
+        self.status.queued_jobs = 0;
+        self.status.active_jobs = 0;
+        self.status.last_error = Some(message);
+        self.last_heartbeat_received_at = None;
+        self.heartbeat_degraded = false;
+    }
+}
+
+#[derive(Debug)]
+struct LeaseSession {
+    id: Uuid,
+    directory: PathBuf,
+    _lock_file: File,
+}
+
+struct WorkerProcess {
+    child: Child,
+    stdin: BufWriter<ChildStdin>,
+    generation: u64,
+    launched_at: Instant,
+    session: LeaseSession,
+}
+
+pub struct MediaWorkerSupervisor {
+    process: Option<WorkerProcess>,
+    shared: Arc<Mutex<SharedWorkerState>>,
+    lease_root: PathBuf,
+    generation: u64,
+    restart_attempt: u32,
+    restart_count: u32,
+    next_restart_at: Option<Instant>,
+}
+
+impl MediaWorkerSupervisor {
+    fn start(app_handle: &AppHandle) -> Self {
+        let lease_root = resolve_lease_directory(app_handle);
+        let _create_result = fs::create_dir_all(&lease_root);
+        let (orphaned_lease_sessions_removed, cleanup_error) =
+            match prune_orphaned_lease_sessions(&lease_root) {
+                Ok(removed) => (removed, None),
+                Err(error) => (0, Some(error)),
+            };
+        let initial_status = MediaWorkerStatus {
+            available: false,
+            process_id: None,
+            executable_path: None,
+            lease_directory: lease_root.to_string_lossy().into_owned(),
+            health: WorkerHealth::Starting,
+            protocol_version: None,
+            capabilities: Vec::new(),
+            max_parallel_decodes: None,
+            queued_jobs: 0,
+            active_jobs: 0,
+            last_heartbeat_sequence: None,
+            last_heartbeat_uptime_ms: None,
+            last_heartbeat_received_at_ms: None,
+            worker_generation: 0,
+            restart_count: 0,
+            next_restart_delay_ms: None,
+            lease_session_id: None,
+            orphaned_lease_sessions_removed,
+            last_error: cleanup_error,
+        };
+        let shared = Arc::new(Mutex::new(SharedWorkerState {
+            status: initial_status,
+            events: VecDeque::new(),
+            next_event_sequence: 0,
+            stopping: false,
+            last_heartbeat_received_at: None,
+            heartbeat_degraded: false,
+        }));
+        let mut supervisor = Self {
+            process: None,
+            shared,
+            lease_root,
+            generation: 0,
+            restart_attempt: 0,
+            restart_count: 0,
+            next_restart_at: None,
+        };
+        if let Err(error) = supervisor.launch_process(false) {
+            supervisor.schedule_restart(error);
+        }
+        supervisor
+    }
+
+    fn launch_process(&mut self, restarting: bool) -> Result<(), String> {
+        let next_generation = self.generation.wrapping_add(1).max(1);
+        let session = create_lease_session(&self.lease_root, next_generation)?;
+        if restarting {
+            self.restart_count = self.restart_count.saturating_add(1);
+        }
+        let health = if restarting {
+            WorkerHealth::Restarting
+        } else {
+            WorkerHealth::Starting
+        };
+        {
+            let mut shared = self
+                .shared
+                .lock()
+                .map_err(|_| "media worker state lock is poisoned".to_owned())?;
+            shared.prepare_generation(next_generation, self.restart_count, &session, health);
+        }
+
+        match spawn_worker_process(&session.directory, Arc::clone(&self.shared), next_generation) {
+            Ok((child, stdin)) => {
+                self.generation = next_generation;
+                self.next_restart_at = None;
+                self.process = Some(WorkerProcess {
+                    child,
+                    stdin,
+                    generation: next_generation,
+                    launched_at: Instant::now(),
+                    session,
+                });
+                Ok(())
+            }
+            Err(error) => {
+                let cleanup_result = cleanup_lease_session(session);
+                if let Err(cleanup_error) = cleanup_result {
+                    return Err(format!("{error}; {cleanup_error}"));
+                }
+                Err(error)
+            }
+        }
+    }
+
+    fn send(&mut self, command: &WorkerCommand) -> Result<(), String> {
+        self.refresh_process_state()?;
+        let write_result = {
+            let process = self
+                .process
+                .as_mut()
+                .ok_or_else(|| "media worker process is unavailable".to_owned())?;
+            serde_json::to_writer(&mut process.stdin, command)
+                .map_err(|error| error.to_string())
+                .and_then(|()| {
+                    process
+                        .stdin
+                        .write_all(b"\n")
+                        .and_then(|()| process.stdin.flush())
+                        .map_err(|error| error.to_string())
+                })
+        };
+        if let Err(error) = write_result {
+            self.handle_process_failure(format!("media worker stdin failed: {error}"), true);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn status(&mut self) -> Result<MediaWorkerStatus, String> {
+        self.refresh_process_state()?;
+        self.update_restart_delay_status();
+        self.shared
+            .lock()
+            .map(|state| state.status.clone())
+            .map_err(|_| "media worker state lock is poisoned".to_owned())
+    }
+
+    fn drain_events(&mut self, max_events: usize) -> Result<Vec<SequencedWorkerEvent>, String> {
+        self.refresh_process_state()?;
+        self.update_restart_delay_status();
+        let mut shared = self
+            .shared
+            .lock()
+            .map_err(|_| "media worker state lock is poisoned".to_owned())?;
+        let count = max_events.clamp(1, EVENT_QUEUE_CAPACITY);
+        let drain_count = shared.events.len().min(count);
+        Ok(shared.events.drain(..drain_count).collect())
+    }
+
+    fn restart(&mut self) -> Result<MediaWorkerStatus, String> {
+        self.restart_attempt = 0;
+        self.next_restart_at = None;
+        self.stop_current_process();
+        if let Err(error) = self.launch_process(true) {
+            self.schedule_restart(error);
+        }
+        self.status()
+    }
+
+    fn refresh_process_state(&mut self) -> Result<(), String> {
+        let mut failure = None;
+        if let Some(process) = self.process.as_mut() {
+            if let Some(status) = process.child.try_wait().map_err(|error| error.to_string())? {
+                failure = Some((format!("media worker exited with status {status}"), false));
+            } else {
+                let (available, protocol_version, last_heartbeat) = self
+                    .shared
+                    .lock()
+                    .map(|shared| {
+                        (
+                            shared.status.available,
+                            shared.status.protocol_version,
+                            shared.last_heartbeat_received_at,
+                        )
+                    })
+                    .map_err(|_| "media worker state lock is poisoned".to_owned())?;
+                if !available
+                    && protocol_version.is_none()
+                    && process.launched_at.elapsed() >= WORKER_STARTUP_TIMEOUT
+                {
+                    failure = Some((
+                        "media worker did not complete its protocol handshake".to_owned(),
+                        true,
+                    ));
+                } else if protocol_version.is_some()
+                    && let Some(last_heartbeat) = last_heartbeat
+                {
+                    let elapsed = last_heartbeat.elapsed();
+                    if elapsed >= HEARTBEAT_RESTART_AFTER {
+                        failure = Some((
+                            format!(
+                                "media worker heartbeat timed out after {:.1}s",
+                                elapsed.as_secs_f64()
+                            ),
+                            true,
+                        ));
+                    } else if elapsed >= HEARTBEAT_DEGRADED_AFTER
+                        && let Ok(mut shared) = self.shared.lock()
+                    {
+                        shared.mark_heartbeat_degraded(elapsed);
+                    }
+                }
+            }
+        }
+
+        if let Some((message, terminate)) = failure {
+            self.handle_process_failure(message, terminate);
+        }
+        self.maybe_restart();
+        self.reset_backoff_if_ready();
+        Ok(())
+    }
+
+    fn handle_process_failure(&mut self, message: String, terminate: bool) {
+        let generation = self
+            .process
+            .as_ref()
+            .map_or(self.generation, |process| process.generation);
+        let mut failure_message = message;
+        if let Some(mut process) = self.process.take() {
+            if terminate {
+                terminate_worker_process(&mut process);
+            }
+            if let Err(cleanup_error) = cleanup_lease_session(process.session) {
+                failure_message = format!("{failure_message}; {cleanup_error}");
+            }
+        }
+        if let Ok(mut shared) = self.shared.lock() {
+            shared.mark_process_exit(generation, failure_message.clone());
+        }
+        self.schedule_restart(failure_message);
+    }
+
+    fn schedule_restart(&mut self, message: String) {
+        let stopping = self.shared.lock().map_or(true, |shared| shared.stopping);
+        if stopping {
+            return;
+        }
+        if self.restart_attempt >= MAX_AUTOMATIC_RESTART_ATTEMPTS {
+            self.next_restart_at = None;
+            if let Ok(mut shared) = self.shared.lock() {
+                shared.status.health = WorkerHealth::Crashed;
+                shared.status.next_restart_delay_ms = None;
+                shared.status.last_error = Some(format!(
+                    "{message}; automatic restart limit reached ({MAX_AUTOMATIC_RESTART_ATTEMPTS})"
+                ));
+            }
+            return;
+        }
+        self.restart_attempt = self.restart_attempt.saturating_add(1);
+        let delay = restart_delay(self.restart_attempt);
+        self.next_restart_at = Some(Instant::now() + delay);
+        if let Ok(mut shared) = self.shared.lock() {
+            shared.status.available = false;
+            shared.status.health = WorkerHealth::Restarting;
+            shared.status.next_restart_delay_ms = Some(duration_millis(delay));
+            shared.status.last_error = Some(message);
+        }
+    }
+
+    fn maybe_restart(&mut self) {
+        if self.process.is_some() {
+            return;
+        }
+        let Some(deadline) = self.next_restart_at else {
+            return;
+        };
+        if Instant::now() < deadline {
+            return;
+        }
+        self.next_restart_at = None;
+        if let Err(error) = self.launch_process(true) {
+            self.schedule_restart(error);
+        }
+    }
+
+    fn reset_backoff_if_ready(&mut self) {
+        let ready = self.shared.lock().is_ok_and(|shared| shared.status.available);
+        if ready {
+            self.restart_attempt = 0;
+            self.next_restart_at = None;
+            if let Ok(mut shared) = self.shared.lock() {
+                shared.status.next_restart_delay_ms = None;
+            }
+        }
+    }
+
+    fn update_restart_delay_status(&self) {
+        let delay = self
+            .next_restart_at
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+            .map(duration_millis);
+        if let Ok(mut shared) = self.shared.lock() {
+            shared.status.next_restart_delay_ms = delay;
+            shared.status.restart_count = self.restart_count;
+        }
+    }
+
+    fn stop_current_process(&mut self) {
+        if let Some(mut process) = self.process.take() {
+            terminate_worker_process(&mut process);
+            if let Err(error) = cleanup_lease_session(process.session)
+                && let Ok(mut shared) = self.shared.lock()
+            {
+                shared.status.last_error = Some(error);
+            }
+        }
+    }
+}
+
+impl Drop for MediaWorkerSupervisor {
+    fn drop(&mut self) {
+        if let Ok(mut shared) = self.shared.lock() {
+            shared.stopping = true;
+            shared.status.health = WorkerHealth::Stopping;
+            shared.status.next_restart_delay_ms = None;
+        }
+        self.next_restart_at = None;
+        self.stop_current_process();
+    }
+}
+
+pub struct MediaWorkerState {
+    app_handle: AppHandle,
+    supervisor: Mutex<MediaWorkerSupervisor>,
+}
+
+impl MediaWorkerState {
+    pub fn start(app_handle: &AppHandle) -> Self {
+        Self {
+            app_handle: app_handle.clone(),
+            supervisor: Mutex::new(MediaWorkerSupervisor::start(app_handle)),
+        }
+    }
+
+    pub fn read_verified_lease(
+        &self,
+        lease: &BufferLease,
+        expected_byte_len: u64,
+    ) -> Result<Vec<u8>, String> {
+        if lease.transport != LeaseTransport::File {
+            return Err("unsupported media lease transport".to_owned());
+        }
+        if lease.byte_len != expected_byte_len {
+            return Err(format!(
+                "lease byte length mismatch: descriptor={expected_byte_len}, lease={}",
+                lease.byte_len
+            ));
+        }
+
+        let lease_root = fs::canonicalize(resolve_lease_directory(&self.app_handle))
+            .map_err(|error| format!("failed to resolve media lease root: {error}"))?;
+        let lease_path = fs::canonicalize(&lease.mapping_name)
+            .map_err(|error| format!("failed to resolve media lease: {error}"))?;
+        if !lease_path.starts_with(&lease_root) {
+            return Err("media lease path escaped the managed lease directory".to_owned());
+        }
+        let bytes = fs::read(&lease_path).map_err(|error| error.to_string())?;
+        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) != expected_byte_len {
+            return Err(format!(
+                "media lease file length mismatch: expected {expected_byte_len}, got {}",
+                bytes.len()
+            ));
+        }
+        let checksum = format!("blake3:{}", blake3::hash(&bytes).to_hex());
+        if checksum != lease.checksum_blake3 {
+            return Err("media lease checksum mismatch".to_owned());
+        }
+        Ok(bytes)
+    }
+
+    pub fn release_lease(&self, lease_id: Uuid) -> Result<(), String> {
+        self.supervisor
+            .lock()
+            .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?
+            .send(&WorkerCommand::ReleaseLease { lease_id })
+    }
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command state is injected through the owned State wrapper"
+)]
+pub fn media_worker_status(state: State<'_, MediaWorkerState>) -> Result<MediaWorkerStatus, String> {
+    state
+        .supervisor
+        .lock()
+        .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?
+        .status()
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command state is injected through the owned State wrapper"
+)]
+pub fn media_worker_poll_events(
+    state: State<'_, MediaWorkerState>,
+    max_events: Option<usize>,
+) -> Result<Vec<SequencedWorkerEvent>, String> {
+    state
+        .supervisor
+        .lock()
+        .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?
+        .drain_events(max_events.unwrap_or(256))
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command state is injected through the owned State wrapper"
+)]
+pub fn media_worker_submit_preview(
+    state: State<'_, MediaWorkerState>,
+    asset_id: Uuid,
+    path: String,
+    geometry_revision: u64,
+    max_edge: u16,
+    priority: JobPriority,
+) -> Result<Uuid, String> {
+    let job_id = Uuid::new_v4();
+    let source = source_from_path(path)?;
+    let command = WorkerCommand::Submit {
+        job: MediaJob {
+            id: job_id,
+            asset_id,
+            priority,
+            geometry_revision,
+            source,
+            kind: MediaJobKind::DecodePreview {
+                max_edge: max_edge.max(32),
+            },
+        },
+    };
+    state
+        .supervisor
+        .lock()
+        .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?
+        .send(&command)?;
+    Ok(job_id)
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command state is injected through the owned State wrapper"
+)]
+pub fn media_worker_cancel(state: State<'_, MediaWorkerState>, job_id: Uuid) -> Result<(), String> {
+    state
+        .supervisor
+        .lock()
+        .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?
+        .send(&WorkerCommand::Cancel { job_id })
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command state is injected through the owned State wrapper"
+)]
+pub fn media_worker_release_lease(state: State<'_, MediaWorkerState>, lease_id: Uuid) -> Result<(), String> {
+    state.release_lease(lease_id)
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command state is injected through the owned State wrapper"
+)]
+pub fn media_worker_restart(state: State<'_, MediaWorkerState>) -> Result<MediaWorkerStatus, String> {
+    state
+        .supervisor
+        .lock()
+        .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?
+        .restart()
+}
+
+fn source_from_path(path: String) -> Result<MediaSource, String> {
+    let metadata = fs::metadata(&path).map_err(|error| error.to_string())?;
+    let modified_at_ms = metadata.modified().ok().and_then(system_time_to_epoch_ms);
+    Ok(MediaSource {
+        path,
+        expected_byte_size: Some(metadata.len()),
+        expected_modified_at_ms: modified_at_ms,
+    })
+}
+
+fn system_time_to_epoch_ms(time: SystemTime) -> Option<i64> {
+    let duration = time.duration_since(UNIX_EPOCH).ok()?;
+    i64::try_from(duration.as_millis()).ok()
+}
+
+fn resolve_lease_directory(app_handle: &AppHandle) -> PathBuf {
+    app_handle
+        .path()
+        .app_cache_dir()
+        .unwrap_or_else(|_| env::temp_dir().join("atlas"))
+        .join("media-leases")
+}
+
+fn now_epoch_ms() -> Option<i64> {
+    system_time_to_epoch_ms(SystemTime::now())
+}
+
+fn duration_millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+fn restart_delay(attempt: u32) -> Duration {
+    let exponent = attempt.saturating_sub(1).min(8);
+    let multiplier = 1_u64 << exponent;
+    Duration::from_millis(
+        BASE_RESTART_DELAY_MS
+            .saturating_mul(multiplier)
+            .min(MAX_RESTART_DELAY_MS),
+    )
+}
+
+fn create_lease_session(root: &Path, generation: u64) -> Result<LeaseSession, String> {
+    fs::create_dir_all(root).map_err(|error| error.to_string())?;
+    let id = Uuid::new_v4();
+    let directory = root.join(format!("session-{}-{generation}-{id}", process::id()));
+    fs::create_dir(&directory).map_err(|error| error.to_string())?;
+    let lock_path = directory.join("owner.lock");
+    let result = (|| -> Result<File, String> {
+        let mut lock_file = OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .map_err(|error| error.to_string())?;
+        FileExt::lock_exclusive(&lock_file)
+            .map_err(|error| format!("failed to lock media lease session: {error}"))?;
+        writeln!(
+            lock_file,
+            "pid={}\ngeneration={}\nsession={id}",
+            process::id(),
+            generation
+        )
+        .map_err(|error| error.to_string())?;
+        lock_file.sync_all().map_err(|error| error.to_string())?;
+        Ok(lock_file)
+    })();
+    match result {
+        Ok(lock_file) => Ok(LeaseSession {
+            id,
+            directory,
+            _lock_file: lock_file,
+        }),
+        Err(error) => {
+            let _cleanup = fs::remove_dir_all(&directory);
+            Err(error)
+        }
+    }
+}
+
+fn cleanup_lease_session(session: LeaseSession) -> Result<(), String> {
+    let LeaseSession {
+        directory,
+        _lock_file: lock_file,
+        ..
+    } = session;
+    let _unlock_result = FileExt::unlock(&lock_file);
+    drop(lock_file);
+    match fs::remove_dir_all(&directory) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!(
+            "failed to remove media lease session {}: {error}",
+            directory.display()
+        )),
+    }
+}
+
+fn prune_orphaned_lease_sessions(root: &Path) -> Result<u64, String> {
+    fs::create_dir_all(root).map_err(|error| error.to_string())?;
+    let mut removed = prune_legacy_lease_files(root)?;
+    for entry_result in fs::read_dir(root).map_err(|error| error.to_string())? {
+        let entry = entry_result.map_err(|error| error.to_string())?;
+        let file_type = entry.file_type().map_err(|error| error.to_string())?;
+        if !file_type.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with("session-") {
+            continue;
+        }
+        let directory = entry.path();
+        let lock_path = directory.join("owner.lock");
+        let lock_file = match OpenOptions::new().read(true).write(true).open(&lock_path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if path_is_older_than(&directory, LEGACY_LEASE_RETENTION) {
+                    fs::remove_dir_all(&directory).map_err(|remove_error| {
+                        format!(
+                            "failed to remove incomplete lease session {}: {remove_error}",
+                            directory.display()
+                        )
+                    })?;
+                    removed = removed.saturating_add(1);
+                }
+                continue;
+            }
+            Err(error) => {
+                return Err(format!(
+                    "failed to inspect lease session {}: {error}",
+                    directory.display()
+                ));
+            }
+        };
+        match FileExt::try_lock_exclusive(&lock_file) {
+            Ok(()) => {
+                let _unlock_result = FileExt::unlock(&lock_file);
+                drop(lock_file);
+                fs::remove_dir_all(&directory).map_err(|error| {
+                    format!(
+                        "failed to remove orphaned lease session {}: {error}",
+                        directory.display()
+                    )
+                })?;
+                removed = removed.saturating_add(1);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(_error) => {}
+        }
+    }
+    Ok(removed)
+}
+
+fn prune_legacy_lease_files(root: &Path) -> Result<u64, String> {
+    let mut removed = 0_u64;
+    for entry_result in fs::read_dir(root).map_err(|error| error.to_string())? {
+        let entry = entry_result.map_err(|error| error.to_string())?;
+        let file_type = entry.file_type().map_err(|error| error.to_string())?;
+        if !file_type.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let legacy = name.ends_with(".rgba") || name.ends_with(".tmp");
+        if legacy && path_is_older_than(&path, LEGACY_LEASE_RETENTION) {
+            fs::remove_file(&path).map_err(|error| {
+                format!("failed to remove legacy media lease {}: {error}", path.display())
+            })?;
+            removed = removed.saturating_add(1);
+        }
+    }
+    Ok(removed)
+}
+
+fn path_is_older_than(path: &Path, age: Duration) -> bool {
+    fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+        .is_some_and(|elapsed| elapsed >= age)
+}
+
+fn terminate_worker_process(worker: &mut WorkerProcess) {
+    let _serialize = serde_json::to_writer(&mut worker.stdin, &WorkerCommand::Shutdown);
+    let _newline = worker.stdin.write_all(b"\n");
+    let _flush = worker.stdin.flush();
+    let deadline = Instant::now() + Duration::from_millis(750);
+    let mut exited = false;
+    while Instant::now() < deadline {
+        match worker.child.try_wait() {
+            Ok(Some(_status)) => {
+                exited = true;
+                break;
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(20)),
+            Err(_error) => break,
+        }
+    }
+    if !exited {
+        let _kill = worker.child.kill();
+        let _wait = worker.child.wait();
+    }
+}
+
+fn spawn_worker_process(
+    lease_directory: &Path,
+    shared: Arc<Mutex<SharedWorkerState>>,
+    worker_generation: u64,
+) -> Result<(Child, BufWriter<ChildStdin>), String> {
+    let executable = resolve_worker_executable().ok_or_else(|| {
+        "atlas-media-worker executable not found; set ATLAS_MEDIA_WORKER_PATH or build the workspace"
+            .to_owned()
+    })?;
+    let mut child = Command::new(&executable)
+        .arg("--parallel")
+        .arg(DEFAULT_PARALLEL_DECODES.to_string())
+        .arg("--lease-dir")
+        .arg(lease_directory)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("failed to start {}: {error}", executable.display()))?;
+
+    let process_id = child.id();
+    let pipe_result = (|| -> Result<(ChildStdin, ChildStdout, ChildStderr), String> {
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "media worker stdin was not captured".to_owned())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "media worker stdout was not captured".to_owned())?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| "media worker stderr was not captured".to_owned())?;
+        Ok((stdin, stdout, stderr))
+    })();
+    let (stdin, stdout, stderr) = match pipe_result {
+        Ok(pipes) => pipes,
+        Err(error) => {
+            let _kill = child.kill();
+            let _wait = child.wait();
+            return Err(error);
+        }
+    };
+
+    {
+        let mut state = shared
+            .lock()
+            .map_err(|_| "media worker state lock is poisoned".to_owned())?;
+        if state.status.worker_generation == worker_generation {
+            state.status.process_id = Some(process_id);
+            state.status.executable_path = Some(executable.to_string_lossy().into_owned());
+        }
+    }
+
+    spawn_stdout_reader(stdout, Arc::clone(&shared), worker_generation);
+    spawn_stderr_reader(stderr, shared, worker_generation);
+
+    Ok((child, BufWriter::new(stdin)))
+}
+
+fn spawn_stdout_reader(
+    stdout: impl std::io::Read + Send + 'static,
+    shared: Arc<Mutex<SharedWorkerState>>,
+    worker_generation: u64,
+) {
+    thread::spawn(move || {
+        let reader = BufReader::new(stdout);
+        for line_result in reader.lines() {
+            match line_result {
+                Ok(line) => match serde_json::from_str::<WorkerEvent>(&line) {
+                    Ok(event) => {
+                        if let Ok(mut state) = shared.lock() {
+                            state.push_event(worker_generation, event);
+                        }
+                    }
+                    Err(error) => {
+                        if let Ok(mut state) = shared.lock() {
+                            state.push_event(
+                                worker_generation,
+                                WorkerEvent::ProtocolError {
+                                    message: format!("invalid media worker event: {error}"),
+                                },
+                            );
+                        }
+                    }
+                },
+                Err(error) => {
+                    if let Ok(mut state) = shared.lock() {
+                        state.mark_process_exit(
+                            worker_generation,
+                            format!("media worker stdout failed: {error}"),
+                        );
+                    }
+                    break;
+                }
+            }
+        }
+    });
+}
+
+fn spawn_stderr_reader(
+    stderr: impl std::io::Read + Send + 'static,
+    shared: Arc<Mutex<SharedWorkerState>>,
+    worker_generation: u64,
+) {
+    thread::spawn(move || {
+        let reader = BufReader::new(stderr);
+        for line_result in reader.lines() {
+            match line_result {
+                Ok(line) if !line.trim().is_empty() => {
+                    if let Ok(mut state) = shared.lock()
+                        && state.status.worker_generation == worker_generation
+                    {
+                        state.status.last_error = Some(line);
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    if let Ok(mut state) = shared.lock()
+                        && state.status.worker_generation == worker_generation
+                    {
+                        state.status.last_error = Some(format!("media worker stderr failed: {error}"));
+                    }
+                    break;
+                }
+            }
+        }
+    });
+}
+
+fn resolve_worker_executable() -> Option<PathBuf> {
+    if let Some(path) = env::var_os("ATLAS_MEDIA_WORKER_PATH").map(PathBuf::from)
+        && path.is_file()
+    {
+        return Some(path);
+    }
+
+    let executable_name = if cfg!(windows) {
+        "atlas-media-worker.exe"
+    } else {
+        "atlas-media-worker"
+    };
+    let mut candidates = Vec::new();
+    if let Ok(current_executable) = env::current_exe()
+        && let Some(parent) = current_executable.parent()
+    {
+        candidates.push(parent.join(executable_name));
+    }
+    if cfg!(debug_assertions) {
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        candidates.push(workspace.join("target/debug").join(executable_name));
+        candidates.push(workspace.join("target/release").join(executable_name));
+    }
+    candidates.into_iter().find(|candidate| candidate.is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    use fs2::FileExt;
+    use tempfile::tempdir;
+
+    use super::{
+        MediaWorkerStatus, WorkerHealth, cleanup_lease_session, create_lease_session, duration_millis,
+        prune_orphaned_lease_sessions, restart_delay, system_time_to_epoch_ms,
+    };
+
+    #[test]
+    fn converts_system_time_to_epoch_milliseconds() {
+        assert_eq!(
+            system_time_to_epoch_ms(UNIX_EPOCH + Duration::from_millis(1_234)),
+            Some(1_234)
+        );
+    }
+
+    #[test]
+    fn restart_backoff_is_bounded() {
+        let expected = [250_u64, 500, 1_000, 2_000, 4_000, 4_000, 4_000];
+        let actual = (1..=7)
+            .map(|attempt| duration_millis(restart_delay(attempt)))
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn orphaned_lease_session_is_removed_after_lock_release() -> Result<(), String> {
+        let root = tempdir().map_err(|error| error.to_string())?;
+        let session = create_lease_session(root.path(), 1)?;
+        let directory = session.directory.clone();
+        let super::LeaseSession {
+            directory: abandoned_directory,
+            _lock_file: lock_file,
+            ..
+        } = session;
+        let _unlock_result = FileExt::unlock(&lock_file);
+        drop(lock_file);
+        assert_eq!(directory, abandoned_directory);
+        assert_eq!(prune_orphaned_lease_sessions(root.path())?, 1);
+        assert!(!directory.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn normal_lease_session_cleanup_is_idempotent() -> Result<(), String> {
+        let root = tempdir().map_err(|error| error.to_string())?;
+        let session = create_lease_session(root.path(), 1)?;
+        let directory = session.directory.clone();
+        cleanup_lease_session(session)?;
+        assert!(!directory.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn unavailable_status_is_explicit() {
+        let status = MediaWorkerStatus::unavailable(Path::new("/tmp/leases"), "missing".to_owned());
+        assert!(!status.available);
+        assert_eq!(status.health, WorkerHealth::Crashed);
+        assert_eq!(status.worker_generation, 0);
+        assert_eq!(status.restart_count, 0);
+        assert_eq!(status.last_error.as_deref(), Some("missing"));
+    }
+}

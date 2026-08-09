@@ -1,0 +1,62 @@
+# Benchmark methodology
+
+## Percentiles
+
+Atlas records nearest-rank p50, p95 and p99 plus the maximum observed latency.
+
+- **p50** describes the usual operation.
+- **p95** is the principal interactive regression gate.
+- **p99** exposes recurring tail stalls.
+- **maximum** catches singular blocking events and requires investigation even when p95 passes.
+
+A benchmark result is invalid without an optimized build, git SHA, machine identity, profile, scenario, warmup count, total observation count, retained sample count and measured duration.
+
+## Bounded measurement
+
+Soak profiles may execute millions of operations. The runner therefore records:
+
+- a monotonically increasing total observation count;
+- the maximum across every observation;
+- a fixed-size microsecond histogram covering the full run;
+- an explicit overflow count for observations beyond the histogram range.
+
+p50, p95 and p99 are calculated across every observation rather than a recent rolling window. The measurement system remains memory-bounded and exposes its quantile resolution in each JSON report.
+
+## Profiles
+
+- `smoke`: short absolute gate suitable for pull requests.
+- `ci`: longer evidence run on shared hosted hardware.
+- `workstation`: 60-second scenarios on a named, controlled machine.
+
+Shared CI results must not be treated as a stable hardware baseline. Relative regression comparison is allowed only when baseline and current reports use the same machine identity and profile.
+
+## Current scenarios
+
+### Input replay
+
+Deterministic pointer drag, inertial ticks, zoom oscillation and pan traffic through the Rust viewport controller.
+
+### Spatial query 50k
+
+A 50,000-node scene rebuilt into the production spatial hash and queried using a deterministic moving viewport.
+
+### Media scheduler 100k
+
+A 100,000-job latest-wins workload over 10,000 logical assets. It measures submit-path p95/p99 while verifying that superseded requests collapse to the latest representation instead of growing the effective delivery queue.
+
+## Required future native scenarios
+
+- 60-second pan/zoom with real event dispatch;
+- LOD thrash from minimum to maximum zoom;
+- 2,000 visible textured thumbnails;
+- 1,000 selected nodes;
+- 256 MiB forced GPU cache budget;
+- mixed-DPI display migration;
+- surface loss and recreation;
+- sleep/resume;
+- slow external disk and 30% missing files;
+- system memory pressure and energy use.
+
+## Quantile evidence
+
+Each scenario reports `sampleCount` and `quantileSampleCount`. Atlas currently uses a bounded microsecond histogram, so every observation contributes to p50, p95 and p99 without retaining an unbounded vector of individual durations. `details.quantileOverflowCount` records observations beyond the histogram range, while `maxUs` preserves the global maximum.

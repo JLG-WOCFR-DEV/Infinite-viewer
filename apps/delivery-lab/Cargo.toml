@@ -1,0 +1,21 @@
+[package]
+name = "atlas-delivery-lab"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+atlas-delivery-core = { path = "../../crates/delivery-core" }
+atlas-delivery-queue = { path = "../../crates/delivery-queue" }
+atlas-delivery-runtime = { path = "../../crates/delivery-runtime" }
+atlas-provider-local-folder = { path = "../../crates/provider-local-folder" }
+serde_json.workspace = true
+tempfile.workspace = true
+uuid.workspace = true

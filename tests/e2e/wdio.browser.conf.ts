@@ -1,0 +1,49 @@
+import { mkdir } from 'node:fs/promises';
+
+interface BrowserLogEntry {
+  readonly level?: string;
+  readonly message?: string;
+}
+
+const chromeCapabilities: WebdriverIO.Capabilities & {
+  readonly 'goog:loggingPrefs': { readonly browser: 'ALL' };
+  readonly 'goog:chromeOptions': { readonly args: ReadonlyArray<string> };
+} = {
+  browserName: 'chrome',
+  browserVersion: 'stable',
+  'goog:loggingPrefs': { browser: 'ALL' },
+  'goog:chromeOptions': {
+    args: ['--headless=new', '--disable-gpu', '--no-sandbox', '--window-size=1440,1000'],
+  },
+};
+
+export const config: WebdriverIO.Config = {
+  runner: 'local',
+  cacheDir: './.cache/wdio',
+  specs: ['./specs/browser/**/*.e2e.ts'],
+  maxInstances: 1,
+  capabilities: [chromeCapabilities],
+  logLevel: 'warn',
+  baseUrl: 'http://127.0.0.1:1420',
+  waitforTimeout: 10_000,
+  connectionRetryTimeout: 30_000,
+  connectionRetryCount: 1,
+  framework: 'mocha',
+  reporters: ['spec', ['junit', { outputDir: './artifacts/browser', outputFileFormat: () => 'junit.xml' }]],
+  mochaOpts: { ui: 'bdd', timeout: 30_000 },
+  afterTest: async function (test, _context, { passed }) {
+    const consoleErrors = ((await browser.getLogs('browser')) as BrowserLogEntry[]).filter(
+      ({ level }) => level === 'SEVERE',
+    );
+    if (!passed || consoleErrors.length > 0) {
+      await mkdir('./artifacts/browser/screenshots', { recursive: true });
+      const fileName = test.title.replaceAll(/[^a-zA-Z0-9_-]+/g, '-').replaceAll(/^-|-$/g, '');
+      await browser.saveScreenshot(`./artifacts/browser/screenshots/${fileName || 'failure'}.png`);
+    }
+    if (consoleErrors.length > 0) {
+      throw new Error(
+        `Unexpected browser console errors: ${consoleErrors.map(({ message }) => message ?? 'unknown error').join(' | ')}`,
+      );
+    }
+  },
+};

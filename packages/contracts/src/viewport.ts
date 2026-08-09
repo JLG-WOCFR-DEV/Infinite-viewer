@@ -1,0 +1,201 @@
+import { Schema } from 'effect';
+
+import { NormalizedCropSchema } from './browse';
+
+export const LayoutModeSchema = Schema.Literal('grid', 'canvas', 'focus');
+export type LayoutMode = typeof LayoutModeSchema.Type;
+
+export const ThemeModeSchema = Schema.Literal('dark', 'light');
+export type ThemeMode = typeof ThemeModeSchema.Type;
+
+export const ViewportRectSchema = Schema.Struct({
+  x: Schema.Number,
+  y: Schema.Number,
+  width: Schema.Number.pipe(Schema.positive()),
+  height: Schema.Number.pipe(Schema.positive()),
+});
+export type ViewportRect = typeof ViewportRectSchema.Type;
+
+export const ViewportSyncPayloadSchema = Schema.Struct({
+  windowWidth: Schema.Number.pipe(Schema.positive()),
+  windowHeight: Schema.Number.pipe(Schema.positive()),
+  viewport: ViewportRectSchema,
+  dpiScale: Schema.Number.pipe(Schema.positive()),
+  layoutMode: LayoutModeSchema,
+  theme: ThemeModeSchema,
+  instanceCount: Schema.Number.pipe(Schema.int(), Schema.positive()),
+});
+export type ViewportSyncPayload = typeof ViewportSyncPayloadSchema.Type;
+
+export const ViewportSceneAssetSchema = Schema.Struct({
+  assetId: Schema.String,
+  layoutIndex: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  aspectRatio: Schema.Number.pipe(Schema.positive()),
+  quarterTurns: Schema.Number.pipe(Schema.int(), Schema.between(0, 3)),
+  straightenDegrees: Schema.Number.pipe(Schema.between(-45, 45)),
+  cropRect: Schema.Tuple(Schema.Number, Schema.Number, Schema.Number, Schema.Number),
+  cropEditing: Schema.Boolean,
+  cropAspectRatio: Schema.NullOr(Schema.Number.pipe(Schema.positive())),
+  selected: Schema.Boolean,
+  active: Schema.Boolean,
+  accessibilityLabel: Schema.String,
+});
+export type ViewportSceneAsset = typeof ViewportSceneAssetSchema.Type;
+
+export const ViewportScenePayloadSchema = Schema.Struct({
+  totalAssets: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  windowOffset: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  windowLimit: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  assets: Schema.Array(ViewportSceneAssetSchema),
+});
+export type ViewportScenePayload = typeof ViewportScenePayloadSchema.Type;
+
+/** Coordinates are logical viewport pixels, independent of the display scale factor. */
+export const ViewportPickPayloadSchema = Schema.Struct({
+  x: Schema.Number.pipe(Schema.nonNegative()),
+  y: Schema.Number.pipe(Schema.nonNegative()),
+});
+export type ViewportPickPayload = typeof ViewportPickPayloadSchema.Type;
+
+export const ViewportPickResultSchema = Schema.Struct({
+  assetId: Schema.NullOr(Schema.String),
+});
+export type ViewportPickResult = typeof ViewportPickResultSchema.Type;
+
+export const ViewportRevealPayloadSchema = Schema.Struct({
+  assetId: Schema.String,
+});
+export type ViewportRevealPayload = typeof ViewportRevealPayloadSchema.Type;
+
+export const ViewportPageWindowSchema = Schema.Struct({
+  offset: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  limit: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  total: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  sceneRevision: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  virtualized: Schema.Boolean,
+});
+export type ViewportPageWindow = typeof ViewportPageWindowSchema.Type;
+
+export const ViewportVisibilitySnapshotSchema = Schema.Struct({
+  visibleAssetIds: Schema.Array(Schema.String),
+  overscanAssetIds: Schema.Array(Schema.String),
+  sceneRevision: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+});
+export type ViewportVisibilitySnapshot = typeof ViewportVisibilitySnapshotSchema.Type;
+
+export const ViewportAccessibilityNodeSchema = Schema.Struct({
+  assetId: Schema.String,
+  label: Schema.String,
+  selected: Schema.Boolean,
+  focused: Schema.Boolean,
+  positionInSet: Schema.Number.pipe(Schema.int(), Schema.positive()),
+  setSize: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+});
+export type ViewportAccessibilityNode = typeof ViewportAccessibilityNodeSchema.Type;
+
+export const ViewportAccessibilitySnapshotSchema = Schema.Struct({
+  nodes: Schema.Array(ViewportAccessibilityNodeSchema),
+  sceneRevision: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  totalAssets: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+});
+export type ViewportAccessibilitySnapshot = typeof ViewportAccessibilitySnapshotSchema.Type;
+
+export const ViewportSyncResultSchema = Schema.Struct({
+  ready: Schema.Boolean,
+  backend: Schema.String,
+  adapter: Schema.String,
+  instanceCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  frameIndex: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  lastFrameCpuMs: Schema.Number.pipe(Schema.nonNegative()),
+});
+export type ViewportSyncResult = typeof ViewportSyncResultSchema.Type;
+
+export const PreviewIngestResultSchema = Schema.Struct({
+  viewport: ViewportSyncResultSchema,
+  cachePath: Schema.NullOr(Schema.String),
+  cacheWarning: Schema.NullOr(Schema.String),
+});
+export type PreviewIngestResult = typeof PreviewIngestResultSchema.Type;
+
+/** Pointer, pan and zoom coordinates use logical viewport pixels. */
+export const ViewportInputEventSchema = Schema.Union(
+  Schema.Struct({ type: Schema.Literal('pointerDown'), x: Schema.Number, y: Schema.Number }),
+  Schema.Struct({
+    type: Schema.Literal('pointerMove'),
+    x: Schema.Number,
+    y: Schema.Number,
+    dtMs: Schema.Number.pipe(Schema.nonNegative()),
+  }),
+  Schema.Struct({ type: Schema.Literal('pointerUp') }),
+  Schema.Struct({
+    type: Schema.Literal('scrollPan'),
+    deltaX: Schema.Number,
+    deltaY: Schema.Number,
+  }),
+  Schema.Struct({
+    type: Schema.Literal('zoom'),
+    x: Schema.Number,
+    y: Schema.Number,
+    deltaLog2: Schema.Number,
+  }),
+  Schema.Struct({ type: Schema.Literal('tick'), dtMs: Schema.Number.pipe(Schema.nonNegative()) }),
+);
+export type ViewportInputEvent = typeof ViewportInputEventSchema.Type;
+
+export const ViewportInputBatchSchema = Schema.Struct({
+  events: Schema.Array(ViewportInputEventSchema),
+});
+export type ViewportInputBatch = typeof ViewportInputBatchSchema.Type;
+
+export const ViewportReplayResultSchema = Schema.Struct({
+  appliedEvents: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  worldCenter: Schema.Tuple(Schema.Number, Schema.Number),
+  log2Zoom: Schema.Number,
+  animating: Schema.Boolean,
+});
+export type ViewportReplayResult = typeof ViewportReplayResultSchema.Type;
+
+export const ViewportCropUpdateSchema = Schema.Struct({
+  assetId: Schema.String,
+  crop: NormalizedCropSchema,
+});
+export type ViewportCropUpdate = typeof ViewportCropUpdateSchema.Type;
+
+export const ViewportInputResultSchema = Schema.Struct({
+  appliedEvents: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  worldCenter: Schema.Tuple(Schema.Number, Schema.Number),
+  log2Zoom: Schema.Number,
+  animating: Schema.Boolean,
+  cropUpdate: Schema.NullOr(ViewportCropUpdateSchema),
+  viewport: ViewportSyncResultSchema,
+});
+export type ViewportInputResult = typeof ViewportInputResultSchema.Type;
+
+export const BenchmarkSnapshotSchema = Schema.Struct({
+  frameIndex: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  instanceCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  frameCpuMs: Schema.Number.pipe(Schema.nonNegative()),
+  frameSampleCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  frameCpuP50Ms: Schema.Number.pipe(Schema.nonNegative()),
+  frameCpuP95Ms: Schema.Number.pipe(Schema.nonNegative()),
+  frameCpuP99Ms: Schema.Number.pipe(Schema.nonNegative()),
+  frameCpuMaxMs: Schema.Number.pipe(Schema.nonNegative()),
+  uploadBytes: Schema.Number.pipe(Schema.nonNegative()),
+});
+export type BenchmarkSnapshot = typeof BenchmarkSnapshotSchema.Type;
+
+export const VIEWPORT_COMMANDS = {
+  sync: 'viewport_sync',
+  resetCamera: 'viewport_reset_camera',
+  replayInput: 'viewport_replay_input',
+  applyInput: 'viewport_apply_input',
+  benchmarkSnapshot: 'viewport_benchmark_snapshot',
+  setScene: 'viewport_set_scene',
+  pick: 'viewport_pick',
+  revealAsset: 'viewport_reveal_asset',
+  visibilitySnapshot: 'viewport_visibility_snapshot',
+  accessibilitySnapshot: 'viewport_accessibility_snapshot',
+  pageWindow: 'viewport_page_window',
+  ingestPreview: 'viewport_ingest_preview',
+  loadCachedPreview: 'viewport_load_cached_preview',
+} as const;

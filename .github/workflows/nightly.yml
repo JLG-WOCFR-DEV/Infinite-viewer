@@ -1,0 +1,45 @@
+name: Nightly soak
+
+on:
+  schedule:
+    - cron: '23 3 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core-soak:
+    name: Core smoke and CI benchmark
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.96.0
+          components: rustfmt, clippy
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest,taplo-cli
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      - run: npm run toml:check
+      - run: node scripts/smoke-core.mjs --strict
+        env:
+          ATLAS_BENCH_MACHINE: github-nightly-ubuntu
+      - run: cargo run --locked -p atlas-bench --release -- --profile ci --gate --output artifacts/benchmarks/ci.json
+        env:
+          ATLAS_BENCH_MACHINE: github-nightly-ubuntu
+      - name: Write benchmark summary
+        if: always()
+        run: node scripts/write-benchmark-summary.mjs artifacts/benchmarks/ci.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nightly-evidence
+          path: artifacts/
+          if-no-files-found: warn

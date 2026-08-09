@@ -1,0 +1,49 @@
+[package]
+name = "atlas-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[lib]
+name = "atlas_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+default = []
+e2e = ["dep:tauri-plugin-wdio", "dep:tauri-plugin-wdio-webdriver"]
+
+[lints]
+workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2.6.0", features = [] }
+
+[dependencies]
+atlas-accessibility-bridge = { path = "../../../crates/accessibility-bridge" }
+atlas-app = { path = "../../../crates/atlas-app" }
+atlas-geometry-core = { path = "../../../crates/geometry-core" }
+cache-store = { package = "atlas-cache-store", path = "../../../crates/cache-store" }
+catalog-store = { package = "atlas-catalog-store", path = "../../../crates/catalog-store" }
+library-scanner = { package = "atlas-library-scanner", path = "../../../crates/library-scanner" }
+atlas-media-protocol = { path = "../../../crates/media-protocol" }
+blake3.workspace = true
+fs2.workspace = true
+renderer-wgpu = { package = "atlas-renderer-wgpu", path = "../../../crates/renderer-wgpu" }
+viewport-engine = { package = "atlas-viewport-engine", path = "../../../crates/viewport-engine" }
+glam.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2.11.2", features = ["macos-private-api"] }
+tauri-plugin-dialog = "2.7.1"
+tauri-plugin-wdio = { version = "1", optional = true }
+tauri-plugin-wdio-webdriver = { version = "1", optional = true }
+tokio.workspace = true
+uuid.workspace = true
+wgpu.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

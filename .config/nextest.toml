@@ -1,0 +1,20 @@
+[profile.default]
+fail-fast = false
+slow-timeout = { period = "30s", terminate-after = 2 }
+leak-timeout = "500ms"
+
+[profile.ci]
+inherits = "default"
+fail-fast = false
+retries = 1
+flaky-result = "fail"
+
+[profile.ci.junit]
+path = "junit.xml"
+report-name = "atlas-nextest"
+store-success-output = false
+store-failure-output = true
+
+[[profile.default.overrides]]
+filter = 'package(atlas-desktop)'
+slow-timeout = { period = "60s", terminate-after = 2 }

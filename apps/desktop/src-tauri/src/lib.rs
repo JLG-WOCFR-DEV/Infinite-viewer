@@ -1,0 +1,430 @@
+mod library_commands;
+mod media_worker_host;
+mod preview_cache;
+mod viewport_host;
+
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::{Duration, Instant};
+
+use atlas_app::{
+    PreviewIngestResult, ViewportAccessibilitySnapshot, ViewportBenchmarkSnapshot, ViewportInputBatch,
+    ViewportInputResult, ViewportPageWindow, ViewportPickPayload, ViewportPickResult, ViewportReplayResult,
+    ViewportRevealPayload, ViewportScenePayload, ViewportSyncPayload, ViewportSyncResult,
+    ViewportVisibilitySnapshot,
+};
+use atlas_media_protocol::{BufferLease, ColorSpace, ImageBufferDescriptor, PixelFormat};
+use library_commands::{
+    library_browse_page, library_rotate_asset, library_rotate_assets, library_scan_folder, library_set_crop,
+    library_set_geometry, library_update_classification, library_update_classifications,
+};
+use media_worker_host::{
+    MediaWorkerState, media_worker_cancel, media_worker_poll_events, media_worker_release_lease,
+    media_worker_restart, media_worker_status, media_worker_submit_preview,
+};
+use preview_cache::{find_preview_path, load_preview, persist_preview, schedule_preview_cache_maintenance};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tokio::sync::{Mutex, Notify};
+use tokio::time::{Instant as TokioInstant, MissedTickBehavior};
+use viewport_host::ViewportHost;
+
+struct ViewportState {
+    host: Arc<Mutex<Option<ViewportHost>>>,
+    animation_loop_started: AtomicBool,
+    animation_notify: Arc<Notify>,
+}
+
+impl Default for ViewportState {
+    fn default() -> Self {
+        Self {
+            host: Arc::new(Mutex::new(None)),
+            animation_loop_started: AtomicBool::new(false),
+            animation_notify: Arc::new(Notify::new()),
+        }
+    }
+}
+
+fn ensure_viewport_animation_loop(state: &ViewportState) {
+    if state.animation_loop_started.swap(true, Ordering::AcqRel) {
+        return;
+    }
+
+    let host = Arc::clone(&state.host);
+    let notify = Arc::clone(&state.animation_notify);
+    tauri::async_runtime::spawn(async move {
+        const FRAME_INTERVAL: Duration = Duration::from_micros(8_333);
+        loop {
+            notify.notified().await;
+            let mut last_tick = Instant::now();
+            let mut ticker = tokio::time::interval_at(TokioInstant::now() + FRAME_INTERVAL, FRAME_INTERVAL);
+            ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+
+            loop {
+                ticker.tick().await;
+                let now = Instant::now();
+                let elapsed = now
+                    .saturating_duration_since(last_tick)
+                    .min(Duration::from_millis(50));
+                last_tick = now;
+
+                let should_continue = {
+                    let mut host_guard = host.lock().await;
+                    match host_guard.as_mut() {
+                        Some(viewport) if viewport.is_animating() => match viewport.tick_animation(elapsed) {
+                            Ok(animating) => animating,
+                            Err(error) => {
+                                eprintln!("viewport animation frame failed: {error}");
+                                false
+                            }
+                        },
+                        _ => false,
+                    }
+                };
+
+                if !should_continue {
+                    break;
+                }
+            }
+        }
+    });
+}
+
+#[tauri::command]
+async fn viewport_sync(
+    window: WebviewWindow,
+    state: State<'_, ViewportState>,
+    payload: ViewportSyncPayload,
+) -> Result<ViewportSyncResult, String> {
+    let mut host_guard = state.host.lock().await;
+    if host_guard.is_none() {
+        let host = ViewportHost::new(window, &payload).await?;
+        *host_guard = Some(host);
+    }
+    ensure_viewport_animation_loop(state.inner());
+
+    host_guard.as_mut().map_or_else(
+        || Err("viewport host was not initialized".to_owned()),
+        |host| host.sync(&payload),
+    )
+}
+
+#[tauri::command]
+async fn viewport_apply_input(
+    state: State<'_, ViewportState>,
+    batch: ViewportInputBatch,
+) -> Result<ViewportInputResult, String> {
+    let mut host_guard = state.host.lock().await;
+    let result = match host_guard.as_mut() {
+        Some(host) => host.apply_input(batch)?,
+        None => return Err("viewport host must be initialized before live input".to_owned()),
+    };
+    let animating = result.animating;
+    drop(host_guard);
+    if animating {
+        state.animation_notify.notify_one();
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+async fn viewport_set_scene(
+    state: State<'_, ViewportState>,
+    payload: ViewportScenePayload,
+) -> Result<ViewportSyncResult, String> {
+    let mut host_guard = state.host.lock().await;
+    host_guard.as_mut().map_or_else(
+        || Err("viewport host must be initialized before setting the scene".to_owned()),
+        |host| host.set_scene(payload),
+    )
+}
+
+#[tauri::command]
+async fn viewport_pick(
+    state: State<'_, ViewportState>,
+    payload: ViewportPickPayload,
+) -> Result<ViewportPickResult, String> {
+    let host_guard = state.host.lock().await;
+    host_guard
+        .as_ref()
+        .map_or(Ok(ViewportPickResult { asset_id: None }), |host| {
+            Ok(host.pick(payload))
+        })
+}
+
+#[tauri::command]
+async fn viewport_reveal_asset(
+    state: State<'_, ViewportState>,
+    payload: ViewportRevealPayload,
+) -> Result<ViewportSyncResult, String> {
+    let mut host_guard = state.host.lock().await;
+    match host_guard.as_mut() {
+        Some(host) => host.reveal_asset(&payload.asset_id),
+        None => Err("viewport host must be initialized before revealing an asset".to_owned()),
+    }
+}
+
+#[tauri::command]
+async fn viewport_visibility_snapshot(
+    state: State<'_, ViewportState>,
+) -> Result<ViewportVisibilitySnapshot, String> {
+    let mut host_guard = state.host.lock().await;
+    Ok(host_guard.as_mut().map_or_else(
+        || ViewportVisibilitySnapshot {
+            visible_asset_ids: Vec::new(),
+            overscan_asset_ids: Vec::new(),
+            scene_revision: 0,
+        },
+        ViewportHost::visibility_snapshot,
+    ))
+}
+
+#[tauri::command]
+async fn viewport_accessibility_snapshot(
+    state: State<'_, ViewportState>,
+) -> Result<ViewportAccessibilitySnapshot, String> {
+    let mut host_guard = state.host.lock().await;
+    Ok(host_guard.as_mut().map_or_else(
+        || ViewportAccessibilitySnapshot {
+            nodes: Vec::new(),
+            scene_revision: 0,
+            total_assets: 0,
+        },
+        ViewportHost::accessibility_snapshot,
+    ))
+}
+
+#[tauri::command]
+async fn viewport_page_window(
+    state: State<'_, ViewportState>,
+    page_size: usize,
+    max_pages: usize,
+) -> Result<ViewportPageWindow, String> {
+    let host_guard = state.host.lock().await;
+    Ok(host_guard.as_ref().map_or(
+        ViewportPageWindow {
+            offset: 0,
+            limit: 0,
+            total: 0,
+            scene_revision: 0,
+            virtualized: false,
+        },
+        |host| host.page_window(page_size.clamp(1, 2_000), max_pages.clamp(1, 8)),
+    ))
+}
+
+#[tauri::command]
+async fn viewport_ingest_preview(
+    app: AppHandle,
+    viewport_state: State<'_, ViewportState>,
+    media_state: State<'_, MediaWorkerState>,
+    asset_id: uuid::Uuid,
+    geometry_revision: u64,
+    lod: u16,
+    image: ImageBufferDescriptor,
+    lease: BufferLease,
+) -> Result<PreviewIngestResult, String> {
+    let release_with_error = |message: String| {
+        let _release_result = media_state.release_lease(lease.lease_id);
+        Err(message)
+    };
+    if image.pixel_format != PixelFormat::Rgba8Unorm || image.color_space != ColorSpace::Srgb {
+        return release_with_error("viewport only accepts sRGB RGBA8 previews".to_owned());
+    }
+    let Some(expected_stride) = image.width.checked_mul(4) else {
+        return release_with_error("preview stride overflow".to_owned());
+    };
+    if image.stride_bytes != expected_stride {
+        return release_with_error(format!(
+            "unsupported preview stride: expected {expected_stride}, got {}",
+            image.stride_bytes
+        ));
+    }
+    let Some(expected_byte_len) = u64::from(image.stride_bytes).checked_mul(u64::from(image.height)) else {
+        return release_with_error("preview byte length overflow".to_owned());
+    };
+    let bytes = match media_state.read_verified_lease(&lease, expected_byte_len) {
+        Ok(bytes) => bytes,
+        Err(error) => return release_with_error(error),
+    };
+    let actual_content_hash = format!("blake3:{}", blake3::hash(&bytes).to_hex());
+    if actual_content_hash != image.content_hash {
+        return release_with_error("preview descriptor hash does not match the lease payload".to_owned());
+    }
+
+    let render_result = {
+        let mut host_guard = viewport_state.host.lock().await;
+        match host_guard.as_mut() {
+            Some(host) => {
+                host.queue_preview(asset_id.as_u128(), lod, image.width, image.height, bytes.clone())
+            }
+            None => Err("viewport host must be initialized before preview ingestion".to_owned()),
+        }
+    };
+    let viewport = match render_result {
+        Ok(viewport) => viewport,
+        Err(error) => return release_with_error(error),
+    };
+
+    let cache_app = app.clone();
+    let cache_descriptor = image.clone();
+    let cache_result = tokio::task::spawn_blocking(move || {
+        persist_preview(
+            &cache_app,
+            asset_id,
+            geometry_revision,
+            lod,
+            &cache_descriptor,
+            &bytes,
+        )
+    })
+    .await;
+    let (cache_path, cache_warning) = match cache_result {
+        Ok(Ok(persisted)) => (Some(persisted.relative_path), None),
+        Ok(Err(error)) => (None, Some(error)),
+        Err(error) => (None, Some(format!("preview cache task failed: {error}"))),
+    };
+
+    let release_result = media_state.release_lease(lease.lease_id);
+    match release_result {
+        Ok(()) => Ok(PreviewIngestResult {
+            viewport,
+            cache_path,
+            cache_warning,
+        }),
+        Err(error) => Err(format!("preview rendered but lease release failed: {error}")),
+    }
+}
+
+#[tauri::command]
+async fn viewport_load_cached_preview(
+    app: AppHandle,
+    state: State<'_, ViewportState>,
+    asset_id: uuid::Uuid,
+    geometry_revision: u64,
+    lod: u16,
+    relative_path: Option<String>,
+) -> Result<Option<ViewportSyncResult>, String> {
+    let lookup_app = app.clone();
+    let path = tokio::task::spawn_blocking(move || -> Result<Option<std::path::PathBuf>, String> {
+        relative_path.map_or_else(
+            || find_preview_path(&lookup_app, asset_id, geometry_revision, lod),
+            |path| Ok(Some(std::path::PathBuf::from(path))),
+        )
+    })
+    .await
+    .map_err(|error| format!("cached preview lookup task failed: {error}"))??;
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    let preview = tokio::task::spawn_blocking(move || load_preview(&app, asset_id, &path))
+        .await
+        .map_err(|error| format!("cached preview task failed: {error}"))??;
+    let mut host_guard = state.host.lock().await;
+    match host_guard.as_mut() {
+        Some(host) => host
+            .queue_preview(
+                asset_id.as_u128(),
+                lod,
+                preview.width,
+                preview.height,
+                preview.pixels,
+            )
+            .map(Some),
+        None => Err("viewport host must be initialized before loading cached previews".to_owned()),
+    }
+}
+
+#[tauri::command]
+async fn viewport_reset_camera(state: State<'_, ViewportState>) -> Result<ViewportSyncResult, String> {
+    let mut host_guard = state.host.lock().await;
+    host_guard.as_mut().map_or_else(
+        || Err("viewport host must be initialized before camera reset".to_owned()),
+        ViewportHost::reset_camera,
+    )
+}
+
+#[tauri::command]
+async fn viewport_replay_input(
+    state: State<'_, ViewportState>,
+    batch: ViewportInputBatch,
+) -> Result<ViewportReplayResult, String> {
+    let mut host_guard = state.host.lock().await;
+    host_guard.as_mut().map_or_else(
+        || Err("viewport host must be initialized before replay".to_owned()),
+        |host| Ok(host.replay_input(batch)),
+    )
+}
+
+#[tauri::command]
+async fn viewport_benchmark_snapshot(
+    state: State<'_, ViewportState>,
+) -> Result<ViewportBenchmarkSnapshot, String> {
+    let host_guard = state.host.lock().await;
+    host_guard.as_ref().map_or(
+        Ok(ViewportBenchmarkSnapshot {
+            frame_index: 0,
+            instance_count: 0,
+            frame_cpu_ms: 0.0,
+            frame_sample_count: 0,
+            frame_cpu_p50_ms: 0.0,
+            frame_cpu_p95_ms: 0.0,
+            frame_cpu_p99_ms: 0.0,
+            frame_cpu_max_ms: 0.0,
+            upload_bytes: 0,
+        }),
+        |host| Ok(host.benchmark_snapshot()),
+    )
+}
+
+/// Starts the desktop application and installs its native commands and plugins.
+///
+/// # Errors
+///
+/// Returns [`tauri::Error`] when application setup or the native event loop cannot start.
+pub fn run() -> Result<(), tauri::Error> {
+    let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
+    #[cfg(feature = "e2e")]
+    let builder = builder
+        .plugin(tauri_plugin_wdio::init())
+        .plugin(tauri_plugin_wdio_webdriver::init());
+
+    builder
+        .setup(|app| {
+            schedule_preview_cache_maintenance(app.handle().clone());
+            app.manage(MediaWorkerState::start(app.handle()));
+            Ok(())
+        })
+        .manage(ViewportState::default())
+        .invoke_handler(tauri::generate_handler![
+            viewport_sync,
+            viewport_reset_camera,
+            viewport_replay_input,
+            viewport_apply_input,
+            viewport_benchmark_snapshot,
+            viewport_set_scene,
+            viewport_pick,
+            viewport_reveal_asset,
+            viewport_visibility_snapshot,
+            viewport_accessibility_snapshot,
+            viewport_page_window,
+            viewport_ingest_preview,
+            viewport_load_cached_preview,
+            library_scan_folder,
+            library_browse_page,
+            library_update_classification,
+            library_update_classifications,
+            library_rotate_asset,
+            library_rotate_assets,
+            library_set_crop,
+            library_set_geometry,
+            media_worker_status,
+            media_worker_poll_events,
+            media_worker_submit_preview,
+            media_worker_cancel,
+            media_worker_release_lease,
+            media_worker_restart,
+        ])
+        .run(tauri::generate_context!())
+}

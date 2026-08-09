@@ -1,0 +1,76 @@
+[workspace]
+resolver = "2"
+members = [
+  "apps/desktop/src-tauri",
+  "apps/delivery-lab",
+  "apps/hdr-lab",
+  "crates/accessibility-bridge",
+  "crates/atlas-app",
+  "crates/atlas-bench",
+  "crates/cache-store",
+  "crates/capture-core",
+  "crates/color-core",
+  "crates/catalog-store",
+  "crates/delivery-core",
+  "crates/delivery-queue",
+  "crates/delivery-runtime",
+  "crates/geometry-core",
+  "crates/library-scanner",
+  "crates/media-protocol",
+  "crates/media-worker",
+  "crates/platform-integration",
+  "crates/provider-filen-cli",
+  "crates/provider-local-folder",
+  "crates/provider-pcloud",
+  "crates/provider-s3",
+  "crates/renderer-wgpu",
+  "crates/secret-store",
+  "crates/viewport-engine",
+]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.96"
+license = "UNLICENSED"
+repository = "https://github.com/JLG-WOCFR-DEV/Infinite-viewer"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1.0.103"
+bytemuck = { version = "1.25.0", features = ["derive"] }
+blake3 = { version = "1.8.5", features = ["serde"] }
+fs2 = "0.4.3"
+glam = { version = "0.33.2", features = ["serde"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+parking_lot = "0.12.5"
+pollster = "0.4.0"
+raw-window-handle = "0.6.2"
+rusqlite = { version = "0.40.1", features = ["bundled", "uuid"] }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.149"
+thiserror = "2.0.18"
+tempfile = "3.27.0"
+tokio = { version = "1.49.0", features = ["rt-multi-thread", "sync", "time"] }
+tracing = "0.1.44"
+uuid = { version = "1.23.0", features = ["serde", "v4"] }
+walkdir = "2.5.0"
+wgpu = "29.0.3"
+
+[workspace.lints.rust]
+rust_2018_idioms = { level = "deny", priority = -1 }
+unsafe_code = "forbid"
+unsafe_op_in_unsafe_fn = "deny"
+unused_lifetimes = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = "deny"
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"

@@ -1,0 +1,36 @@
+# Node
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# Rust
+/target/
+**/target/
+
+# Tauri
+apps/desktop/src-tauri/gen/
+apps/desktop/src-tauri/target/
+
+# Editors and OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*.log
+
+# Environment
+.venv/
+.env
+.env.*
+!.env.example
+
+# Benchmarks and local data
+.bench/
+.cache/
+*.trace
+
+# Generated test, coverage and benchmark evidence
+/artifacts/*
+!/artifacts/.gitkeep
+/tests/e2e/artifacts/*
+!/tests/e2e/artifacts/.gitkeep

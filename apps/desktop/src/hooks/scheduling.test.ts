@@ -1,0 +1,100 @@
+import type { BrowseAsset, ViewportPageWindow } from '@atlas/contracts';
+import { describe, expect, it } from 'vitest';
+
+import { browseWindowKey, shouldLoadBrowseWindow } from './browse-window-scheduling';
+import {
+  BROWSE_PREVIEW_EDGE,
+  FOCUS_PREVIEW_EDGE,
+  availablePreviewSlots,
+  buildPreviewCandidates,
+  previewKey,
+} from './preview-scheduling';
+
+const assets = Array.from({ length: 120 }, (_, index) => asset(index));
+
+function asset(index: number): BrowseAsset {
+  return {
+    assetId: `asset-${index}`,
+    layoutIndex: index,
+    rootId: 'root',
+    absolutePath: `/library/${index}.jpg`,
+    relativePath: `${index}.jpg`,
+    fileName: `${index}.jpg`,
+    mediaType: 'image/jpeg',
+    width: 4000,
+    height: 3000,
+    rating: 0,
+    favorite: false,
+    label: null,
+    missing: false,
+    geometryRevision: index === 2 ? 7 : 0,
+    quarterTurns: 0,
+    straightenDegrees: 0,
+    crop: null,
+    previewCachePath: null,
+  };
+}
+
+describe('browse and preview scheduling', () => {
+  it('uses a bounded fallback before native visibility is ready', () => {
+    const candidates = buildPreviewCandidates(assets, {
+      visibleAssetIds: [],
+      overscanAssetIds: [],
+      sceneRevision: 0,
+    });
+    expect(candidates).toHaveLength(96);
+    expect(candidates.slice(0, 32).every(({ priority }) => priority === 'visible')).toBe(true);
+    expect(candidates.slice(32).every(({ priority }) => priority === 'overscan')).toBe(true);
+  });
+
+  it('deduplicates visible and overscan assets without changing priority order', () => {
+    const candidates = buildPreviewCandidates(assets, {
+      visibleAssetIds: ['asset-2', 'asset-1'],
+      overscanAssetIds: ['asset-1', 'asset-4'],
+      sceneRevision: 12,
+    });
+    expect(candidates.map(({ asset: item, priority }) => [item.assetId, priority])).toEqual([
+      ['asset-2', 'visible'],
+      ['asset-1', 'visible'],
+      ['asset-4', 'overscan'],
+    ]);
+  });
+
+  it('schedules progressive Focus previews and immediate neighbours', () => {
+    const candidates = buildPreviewCandidates(
+      assets.slice(0, 3),
+      { visibleAssetIds: [], overscanAssetIds: [], sceneRevision: 2 },
+      'focus',
+      'asset-1',
+    );
+    expect(candidates.map(({ asset: item, lod }) => [item.assetId, lod])).toEqual([
+      ['asset-1', BROWSE_PREVIEW_EDGE],
+      ['asset-1', FOCUS_PREVIEW_EDGE],
+      ['asset-0', BROWSE_PREVIEW_EDGE],
+      ['asset-0', FOCUS_PREVIEW_EDGE],
+      ['asset-2', BROWSE_PREVIEW_EDGE],
+      ['asset-2', FOCUS_PREVIEW_EDGE],
+    ]);
+    const thirdAsset = assets[2];
+    expect(thirdAsset).toBeDefined();
+    if (!thirdAsset) throw new TypeError('The third scheduling fixture is missing');
+    expect(previewKey(thirdAsset)).toBe('asset-2:7:160');
+  });
+
+  it('bounds active media jobs and virtual window reloads', () => {
+    expect(availablePreviewSlots(-1)).toBe(24);
+    expect(availablePreviewSlots(23)).toBe(1);
+    expect(availablePreviewSlots(40)).toBe(0);
+
+    const target: ViewportPageWindow = {
+      offset: 512,
+      limit: 512,
+      total: 50_000,
+      sceneRevision: 2,
+      virtualized: true,
+    };
+    expect(browseWindowKey(target)).toBe('512:512:50000');
+    expect(shouldLoadBrowseWindow(target, { offset: 0, limit: 512 })).toBe(true);
+    expect(shouldLoadBrowseWindow(target, { offset: 512, limit: 512 })).toBe(false);
+  });
+});

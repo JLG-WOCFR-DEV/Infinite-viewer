@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Exercise media assumptions that can be verified without the Rust toolchain."""
+
+from __future__ import annotations
+
+import struct
+import tempfile
+from pathlib import Path
+
+from PIL import Image, ImageOps
+
+ROOT = Path(__file__).resolve().parents[1]
+MAGIC = b"ATLRGBA1"
+HEADER = struct.Struct("<8sIIIQ")
+
+
+def make_fixtures(directory: Path) -> tuple[Path, Path]:
+    jpeg = directory / "oriented.jpg"
+    png = directory / "wide.png"
+
+    source = Image.new("RGB", (80, 40), (120, 40, 20))
+    exif = Image.Exif()
+    exif[274] = 6
+    source.save(jpeg, format="JPEG", quality=90, exif=exif)
+    Image.new("RGBA", (640, 320), (20, 80, 140, 255)).save(png, format="PNG")
+    return jpeg, png
+
+
+def validate_orientation(jpeg: Path) -> None:
+    with Image.open(jpeg) as image:
+        assert image.size == (80, 40)
+        assert image.getexif().get(274) == 6
+        oriented = ImageOps.exif_transpose(image)
+        assert oriented.size == (40, 80), oriented.size
+
+
+def validate_preview_and_container(png: Path) -> None:
+    with Image.open(png) as image:
+        image.thumbnail((160, 160), Image.Resampling.LANCZOS)
+        rgba = image.convert("RGBA")
+        assert rgba.size == (160, 80), rgba.size
+        pixels = rgba.tobytes()
+
+    width, height = rgba.size
+    stride = width * 4
+    payload = HEADER.pack(MAGIC, width, height, stride, len(pixels)) + pixels
+    magic, decoded_width, decoded_height, decoded_stride, pixel_len = HEADER.unpack_from(payload)
+    assert magic == MAGIC
+    assert (decoded_width, decoded_height, decoded_stride) == (160, 80, 640)
+    assert pixel_len == len(pixels) == decoded_stride * decoded_height
+    assert payload[HEADER.size:] == pixels
+
+
+def validate_source_contracts() -> None:
+    protocol = (ROOT / "crates/media-protocol/src/lib.rs").read_text(encoding="utf-8")
+    codec = (ROOT / "crates/media-worker/src/codec.rs").read_text(encoding="utf-8")
+    runtime = (ROOT / "crates/media-worker/src/runtime.rs").read_text(encoding="utf-8")
+    cache = (ROOT / "crates/cache-store/src/lib.rs").read_text(encoding="utf-8")
+    scanner = (ROOT / "crates/library-scanner/src/lib.rs").read_text(encoding="utf-8")
+    shader = (ROOT / "crates/renderer-wgpu/src/shaders/synthetic.wgsl").read_text(encoding="utf-8")
+
+    assert "pub const PROTOCOL_VERSION: u32 = 2" in protocol
+    assert "ImageBufferDescriptor" in protocol and "content_hash" in protocol
+    assert "apply_orientation" in codec and ".thumbnail(" in codec
+    assert "WorkerCommand::ReleaseLease" in runtime
+    assert 'b"ATLRGBA1"' in cache
+    assert "validate_relative_path" in cache and "PathEscapedRoot" in cache
+    assert "decoder.orientation()" in scanner and "oriented_dimensions" in scanner
+    assert "quarter_turns" in shader and "texture_corner" in shader
+    assert "crop_rect" in shader and "inverse_straighten" in shader
+
+
+def main() -> None:
+    with tempfile.TemporaryDirectory(prefix="atlas-media-fixtures-") as temporary:
+        jpeg, png = make_fixtures(Path(temporary))
+        validate_orientation(jpeg)
+        validate_preview_and_container(png)
+    validate_source_contracts()
+    print(
+        "Media fixtures validated: JPEG EXIF orientation, scanner orientation contract, "
+        "PNG thumbnail, RGBA container, quarter-turn/crop shader, protocol v2."
+    )
+
+
+if __name__ == "__main__":
+    main()

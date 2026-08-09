@@ -1,0 +1,144 @@
+# Infinite Viewer
+
+Infinite Viewer est un projet d’application desktop locale pour macOS et Windows, centré sur trois usages qui doivent
+finir par former un même flux de travail :
+
+- parcourir, classer et comparer de grandes bibliothèques d’images ;
+- capturer l’écran avec des outils rapides de sélection et d’annotation ;
+- renommer des fichiers en masse de façon prévisible, réversible et, à terme, assistée par des modèles optionnels.
+
+Le cap produit combine l’échelle spatiale d’un viewer comme Atlas avec la rapidité d’outils tels que Shottr ou
+Flameshot. Le projet privilégie la fluidité et accepte des implémentations macOS et Windows différentes lorsqu’une
+abstraction commune dégraderait les performances ou l’intégration native.
+
+> **État au 9 août 2026 : prototype technique stabilisé localement, pas application distribuable.** Sur la machine de
+> reprise macOS, le workspace compile sous Rust 1.96, les 144 tests Rust et les contrôles frontend passent, et l’E2E
+> navigateur ne relève aucune violation Axe A/AA automatisée. Cela ne prouve encore ni la surface GPU native, ni les
+> budgets de performance, ni Windows. La capture native et le renommage produit ne sont pas implémentés. Le renommage
+> interne d’Atlas vers Infinite Viewer reste progressif : les noms `atlas-*`, `@atlas/*` et `ATLAS_*` sont conservés
+> temporairement dans le code.
+
+Le [bilan daté](docs/audit-2026-08-09.md) détaille cette frontière de vérité. La
+[roadmap produit vivante](docs/product-roadmap.md) remplace l’ancienne roadmap Atlas comme ordre d’exécution.
+
+## Ce qui existe aujourd’hui
+
+### Viewer
+
+- shell Tauri 2 et chrome React 19 en thèmes clair et sombre ;
+- viewport, caméra, scène spatiale, picking et entrées haute fréquence côté Rust ;
+- renderer `wgpu` et atlas de textures ;
+- catalogue local SQLite avec WAL et FTS5 ;
+- scan récursif JPEG/PNG, pagination de la grille et mode Focus ;
+- sélection, notation, favoris, labels, rotation, crop et redressement non destructifs ;
+- worker média Rust séparé, relançable, avec previews 160/640 px et cache disque ;
+- socle de tests, E2E navigateur/Tauri et benchmarks synthétiques.
+
+Ces éléments compilent et passent leurs tests sur la machine de reprise macOS ; ils ne constituent pas encore une
+preuve de fonctionnement GPU, de performance ou de portabilité sur les deux systèmes cibles.
+
+### Capture
+
+Le workspace contient des contrats Rust pour la couleur, le HDR, les surfaces partagées et les artefacts de livraison,
+ainsi qu’un laboratoire HDR synthétique. Il ne contient encore ni backend ScreenCaptureKit, ni Windows Graphics
+Capture, ni outil d’annotation. La capture restera isolée dans un exécutable ou processus dédié afin de ne pas étendre
+les permissions du viewer.
+
+### Renommage et IA
+
+Le renommage d’assets n’est pas implémenté. Les occurrences actuelles de `Rename` concernent surtout la résolution de
+collisions lors d’une livraison de fichiers.
+
+[Google Magika](https://github.com/google/magika) est envisagé uniquement comme détecteur rapide du **type réel d’un
+fichier** : validation à l’import, détection d’une extension incorrecte ou routage vers le bon décodeur. Magika ne
+produit pas de noms sémantiques. Une assistance au nommage demanderait un pipeline distinct fondé sur les métadonnées,
+l’OCR et éventuellement un modèle vision, toujours avec aperçu et validation explicite.
+
+## Architecture
+
+```text
+React / Base UI / StyleX
+        │ commandes métier et états sémantiques
+        ▼
+Shell Tauri
+        ├── viewport + renderer wgpu (Rust)
+        ├── catalogue SQLite/FTS5 (Rust)
+        ├── cache de previews (Rust)
+        └── worker média hors processus (Rust)
+
+Capture macOS                    Capture Windows
+ScreenCaptureKit                 Windows Graphics Capture / D3D11
+        └──────── crates Rust réellement partagées ────────┘
+```
+
+React possède le chrome, pas la boucle de rendu. La caméra, le culling, le picking, les LOD et les animations spatiales
+restent en Rust. Les pixels et l’état caméra par frame ne transitent pas par IPC Tauri.
+
+## Ouvrir le workspace
+
+Prérequis principaux : Node.js 22+, npm 10+, Rust 1.96, Python 3.12 et les dépendances Tauri propres au système. Python
+sert uniquement aux validateurs ; il ne fait pas partie de l’application distribuée.
+
+```bash
+npm ci
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-dev.txt
+npm run doctor
+npm run dev
+```
+
+Sous PowerShell, activez l’environnement avec `.venv\Scripts\Activate.ps1`. Sans activation, le Python des validations
+peut être choisi explicitement avec `INFINITE_VIEWER_PYTHON=/chemin/vers/python npm run validate:local`.
+
+`npm run dev` ouvre le chrome dans le navigateur avec des réponses natives simulées lorsque Tauri est absent.
+
+Pour le shell desktop, après installation des prérequis Tauri :
+
+```bash
+npm run tauri:dev --workspace @atlas/desktop
+```
+
+Les commandes suivantes passent sur la machine de reprise macOS. Les jobs natifs macOS/Windows et les benchmarks sur
+matériel nommé restent nécessaires avant de parler de baseline multiplateforme :
+
+```bash
+npm run quality:fast
+cargo fmt --all -- --check
+cargo check --workspace --all-targets --all-features
+cargo test --workspace --all-features
+npm run test:e2e:browser
+npm run bench:smoke
+```
+
+## Structure du dépôt
+
+```text
+apps/desktop             shell Tauri et interface du viewer
+apps/hdr-lab             laboratoire couleur/HDR synthétique
+apps/delivery-lab        laboratoire de livraison et de reprise
+crates/viewport-engine   caméra, scène, visibilité et entrées
+crates/renderer-wgpu     rendu GPU, atlas et uploads
+crates/catalog-store     catalogue SQLite et migrations
+crates/media-worker      décodage et génération de previews
+crates/capture-core      contrats de capture indépendants des OS
+crates/geometry-core     transformations non destructives
+crates/delivery-*        plans, file persistante et exécution
+packages/contracts       contrats TypeScript du pont applicatif
+packages/ui              tokens et primitives Quiet Gallery
+tests/e2e                E2E navigateur et desktop natif
+```
+
+## Documentation
+
+- [Roadmap produit vivante](docs/product-roadmap.md)
+- [Audit de reprise du 9 août 2026](docs/audit-2026-08-09.md)
+- [Architecture](docs/architecture.md)
+- [Statut d’implémentation historique](docs/implementation-status.md)
+- [Stratégie qualité](docs/quality-strategy.md)
+- [Budgets de performance](docs/performance-budgets.md)
+- [Décisions d’architecture](docs/adr/)
+- [Contribuer](CONTRIBUTING.md)
+
+La licence de distribution n’est pas encore choisie. Le code reste `UNLICENSED` tant que cette décision n’a pas été
+prise ; ne pas présenter le dépôt comme un projet open source avant clarification.

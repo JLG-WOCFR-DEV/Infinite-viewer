@@ -1,0 +1,62 @@
+import babel from '@rolldown/plugin-babel';
+import react from '@vitejs/plugin-react';
+import { defineConfig } from 'vite';
+
+const workspaceRoot = new URL('../..', import.meta.url).pathname;
+
+export default defineConfig(({ mode }) => ({
+  clearScreen: false,
+  plugins: [
+    react(),
+    babel({
+      plugins: [
+        [
+          '@stylexjs/babel-plugin',
+          {
+            dev: mode !== 'production',
+            runtimeInjection: true,
+            treeshakeCompensation: true,
+            unstable_moduleResolution: {
+              type: 'commonJS',
+              rootDir: workspaceRoot,
+            },
+          },
+        ],
+      ],
+    }),
+  ],
+  resolve: {
+    dedupe: ['react', 'react-dom'],
+  },
+  optimizeDeps: {
+    exclude: ['@atlas/contracts', '@atlas/ui'],
+  },
+  server: {
+    port: 1420,
+    strictPort: true,
+    fs: {
+      allow: [workspaceRoot],
+    },
+  },
+  build: {
+    target: ['es2024', 'safari15'],
+    minify: 'esbuild',
+    sourcemap: true,
+  },
+  test: {
+    environment: 'node',
+    include: ['src/**/*.test.ts', '../../packages/**/*.test.ts'],
+    coverage: {
+      provider: 'v8',
+      reporter: ['text', 'json-summary', 'lcov'],
+      reportsDirectory: '../../artifacts/coverage/frontend',
+      include: [
+        'src/hooks/**/*.ts',
+        'src/services/**/*.ts',
+        'src/stores/**/*.ts',
+        '../../packages/contracts/src/**/*.ts',
+      ],
+      exclude: ['**/*.test.ts', '**/*.d.ts'],
+    },
+  },
+}));

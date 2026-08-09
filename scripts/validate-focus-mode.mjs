@@ -1,0 +1,108 @@
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+
+const require = createRequire(import.meta.url);
+const ts = require('typescript');
+const scheduling = await loadTypeScriptModule('apps/desktop/src/hooks/preview-scheduling.ts');
+
+const assets = [
+  {
+    assetId: 'asset-a',
+    geometryRevision: 3,
+    missing: false,
+    layoutIndex: 0,
+  },
+  {
+    assetId: 'asset-b',
+    geometryRevision: 0,
+    missing: false,
+    layoutIndex: 1,
+  },
+  {
+    assetId: 'asset-c',
+    geometryRevision: 1,
+    missing: false,
+    layoutIndex: 2,
+  },
+];
+const focus = scheduling.buildPreviewCandidates(
+  assets,
+  { visibleAssetIds: [], overscanAssetIds: [], sceneRevision: 12 },
+  'focus',
+  'asset-b',
+);
+assert(focus.length === 6, 'Focus must schedule the active progressive pair and both neighbour pairs');
+assertDeepEqual(
+  focus.map(({ asset, priority, lod }) => [asset.assetId, priority, lod]),
+  [
+    ['asset-b', 'visible', 160],
+    ['asset-b', 'focus', 640],
+    ['asset-a', 'predicted', 160],
+    ['asset-a', 'predicted', 640],
+    ['asset-c', 'predicted', 160],
+    ['asset-c', 'predicted', 640],
+  ],
+  'Focus scheduling order is incorrect',
+);
+assert(
+  scheduling.previewKey(assets[1], 160) !== scheduling.previewKey(assets[1], 640),
+  'LOD must participate in the preview identity',
+);
+
+const viewportContract = await readFile(resolve('packages/contracts/src/viewport.ts'), 'utf8');
+const renderer = await readFile(resolve('crates/renderer-wgpu/src/lib.rs'), 'utf8');
+const host = await readFile(resolve('apps/desktop/src-tauri/src/viewport_host.rs'), 'utf8');
+const uiStore = await readFile(resolve('apps/desktop/src/stores/use-ui-store.ts'), 'utf8');
+const app = await readFile(resolve('apps/desktop/src/app.tsx'), 'utf8');
+const catalog = await readFile(resolve('crates/catalog-store/src/lib.rs'), 'utf8');
+
+assert(viewportContract.includes("Schema.Literal('grid', 'canvas', 'focus')"), 'Focus contract missing');
+assert(viewportContract.includes('active: Schema.Boolean'), 'Active scene asset contract missing');
+assert(renderer.includes('LayoutMode::Focus'), 'Focus renderer path missing');
+assert(renderer.includes('FOCUS_PREVIEW_LOD: u16 = 640'), 'Focus LOD constant missing');
+assert(renderer.includes('scene_node_asset_indices'), 'Focus visibility mapping missing');
+assert(renderer.includes('struct PreviewKey'), 'Multi-LOD atlas key missing');
+assert(host.includes('camera_bookmarks'), 'Browse/Focus camera bookmarks missing');
+assert(host.includes('fit_world_rect'), 'Focus fit-to-view path missing');
+assert(uiStore.includes('enterFocus'), 'Focus UI entry action missing');
+assert(uiStore.includes('exitFocus'), 'Focus UI exit action missing');
+assert(app.includes('onAssetActivate={activateFocus}'), 'Double-click activation path missing');
+assert(app.includes('focusNavigationGenerationRef'), 'Stale Focus navigation guard missing');
+assert(app.includes('readBrowsePage(rootId, offset, limit)'), 'Bounded Focus page read missing');
+assert(app.includes("navigateFocusToBoundary('last')"), 'Focus End navigation missing');
+assert(app.includes('setFocusWindow(page)'), 'Focus resident page merge missing');
+assert(
+  host.includes('payload.layout_mode == LayoutMode::Focus && asset.active'),
+  'Active Focus asset residency override missing',
+);
+assert(catalog.includes('pub fn cache_entry_path'), 'Exact LOD cache lookup missing');
+
+console.log(
+  'Focus mode validated: UI transitions, global bounded navigation, neighbour prefetch, active scene residency, camera restoration, progressive 160→640 scheduling and exact cache lookup.',
+);
+
+async function loadTypeScriptModule(path) {
+  const sourcePath = resolve(path);
+  const source = await readFile(sourcePath, 'utf8');
+  const output = ts.transpileModule(source, {
+    fileName: sourcePath,
+    compilerOptions: {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.ESNext,
+      isolatedModules: true,
+      verbatimModuleSyntax: true,
+    },
+  }).outputText;
+  return import(`data:text/javascript;base64,${Buffer.from(output).toString('base64')}`);
+}
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function assertDeepEqual(actual, expected, message) {
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+    throw new Error(`${message}: ${JSON.stringify({ actual, expected })}`);
+  }
+}

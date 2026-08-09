@@ -1,0 +1,10 @@
+[alias]
+fmt-check = "fmt --all -- --check"
+lint = "clippy --workspace --all-targets --all-features -- -D warnings"
+test-all = "test --workspace --all-features"
+test-doc = "test --workspace --all-features --doc"
+bench-smoke = "run -p atlas-bench --release -- --profile smoke --gate"
+bench-ci = "run -p atlas-bench --release -- --profile ci --gate"
+
+[env]
+RUST_BACKTRACE = { value = "1", force = false }

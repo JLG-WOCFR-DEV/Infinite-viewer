@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Atlas benchmark budgets",
+  "type": "object",
+  "required": ["schemaVersion", "profiles"],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "schemaVersion": {
+      "const": 1
+    },
+    "profiles": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "required": ["p95Us", "p99Us", "maxUs", "minimumSamples", "minimumDurationMs"],
+          "properties": {
+            "p95Us": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "p99Us": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "maxUs": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "minimumSamples": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "minimumDurationMs": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    }
+  },
+  "additionalProperties": false
+}

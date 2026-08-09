@@ -1,0 +1,257 @@
+import type {
+  AssetClassification,
+  AssetClassificationBatch,
+  AssetCrop,
+  AssetGeometry,
+  AssetGeometryUpdate,
+  AssetRotation,
+  AssetRotationBatch,
+  BrowseAsset,
+  BrowsePage,
+  NormalizedCrop,
+  ScanFolderResult,
+} from '@atlas/contracts';
+import { LIBRARY_COMMANDS } from '@atlas/contracts';
+import { invoke } from '@tauri-apps/api/core';
+import { open } from '@tauri-apps/plugin-dialog';
+
+function hasTauriRuntime(): boolean {
+  return typeof window !== 'undefined' && window.__TAURI_INTERNALS__ !== undefined;
+}
+
+export async function chooseLibraryFolder(): Promise<string | null> {
+  if (!hasTauriRuntime()) {
+    return null;
+  }
+
+  const selected = await open({
+    directory: true,
+    multiple: false,
+    title: 'Ajouter un dossier à Atlas',
+  });
+  return typeof selected === 'string' ? selected : null;
+}
+
+export async function scanLibraryFolder(path: string): Promise<ScanFolderResult> {
+  if (!hasTauriRuntime()) {
+    throw new Error('Le scan de dossiers nécessite l’application Tauri.');
+  }
+  return invoke<ScanFolderResult>(LIBRARY_COMMANDS.scanFolder, { path });
+}
+
+export async function readBrowsePage(rootId: string, offset = 0, limit = 2_000): Promise<BrowsePage> {
+  if (!hasTauriRuntime()) {
+    return { rootId, offset, total: 0, assets: [] };
+  }
+  return invoke<BrowsePage>(LIBRARY_COMMANDS.browsePage, { rootId, offset, limit });
+}
+
+export async function updateAssetClassification(payload: AssetClassification): Promise<AssetClassification> {
+  if (!hasTauriRuntime()) {
+    return payload;
+  }
+  return invoke<AssetClassification>(LIBRARY_COMMANDS.updateClassification, { payload });
+}
+
+export async function updateAssetClassifications(
+  payload: AssetClassificationBatch,
+): Promise<AssetClassificationBatch> {
+  if (!hasTauriRuntime()) {
+    return payload;
+  }
+  return invoke<AssetClassificationBatch>(LIBRARY_COMMANDS.updateClassifications, { payload });
+}
+
+export async function rotateLibraryAsset(
+  payload: AssetRotation,
+  currentQuarterTurns: number,
+  currentGeometryRevision: number,
+  currentCrop: NormalizedCrop | null,
+  currentStraightenDegrees: number,
+): Promise<AssetGeometry> {
+  if (!hasTauriRuntime()) {
+    const delta = payload.direction === 'clockwise' ? 1 : 3;
+    return {
+      assetId: payload.assetId,
+      quarterTurns: (currentQuarterTurns + delta) % 4,
+      straightenDegrees: currentStraightenDegrees,
+      geometryRevision: currentGeometryRevision + 1,
+      crop: rotateNormalizedCrop(currentCrop, payload.direction),
+    };
+  }
+  return invoke<AssetGeometry>(LIBRARY_COMMANDS.rotateAsset, { payload });
+}
+
+export async function rotateLibraryAssets(
+  payload: AssetRotationBatch,
+  currentAssets: ReadonlyArray<BrowseAsset>,
+): Promise<ReadonlyArray<AssetGeometry>> {
+  if (!hasTauriRuntime()) {
+    const assetsById = new Map(currentAssets.map((asset) => [asset.assetId, asset]));
+    return payload.assetIds.map((assetId) => {
+      const asset = assetsById.get(assetId);
+      if (!asset) {
+        throw new Error(`L’asset ${assetId} n’est pas chargé dans la fenêtre courante.`);
+      }
+      const delta = payload.direction === 'clockwise' ? 1 : 3;
+      return {
+        assetId,
+        quarterTurns: (asset.quarterTurns + delta) % 4,
+        straightenDegrees: asset.straightenDegrees,
+        geometryRevision: asset.geometryRevision + 1,
+        crop: rotateNormalizedCrop(asset.crop, payload.direction),
+      };
+    });
+  }
+  return invoke<ReadonlyArray<AssetGeometry>>(LIBRARY_COMMANDS.rotateAssets, { payload });
+}
+
+export async function setLibraryAssetCrop(
+  payload: AssetCrop,
+  currentAsset: BrowseAsset,
+): Promise<AssetGeometry> {
+  if (!hasTauriRuntime()) {
+    return {
+      assetId: payload.assetId,
+      quarterTurns: currentAsset.quarterTurns,
+      straightenDegrees: currentAsset.straightenDegrees,
+      geometryRevision: currentAsset.geometryRevision + 1,
+      crop: calculateCenteredCropPreview(currentAsset, payload.aspectRatio),
+    };
+  }
+  return invoke<AssetGeometry>(LIBRARY_COMMANDS.setCrop, { payload });
+}
+
+export async function setLibraryAssetGeometry(
+  payload: AssetGeometryUpdate,
+  currentAsset: BrowseAsset,
+): Promise<AssetGeometry> {
+  if (!hasTauriRuntime()) {
+    return {
+      assetId: payload.assetId,
+      quarterTurns: currentAsset.quarterTurns,
+      straightenDegrees: payload.straightenDegrees,
+      geometryRevision: currentAsset.geometryRevision + 1,
+      crop: payload.crop,
+    };
+  }
+  return invoke<AssetGeometry>(LIBRARY_COMMANDS.setGeometry, { payload });
+}
+
+function rotateNormalizedCrop(
+  crop: NormalizedCrop | null,
+  direction: AssetRotation['direction'],
+): NormalizedCrop | null {
+  if (!crop) return null;
+  if (direction === 'clockwise') {
+    return {
+      x: 1 - (crop.y + crop.height),
+      y: crop.x,
+      width: crop.height,
+      height: crop.width,
+    };
+  }
+  return {
+    x: crop.y,
+    y: 1 - (crop.x + crop.width),
+    width: crop.height,
+    height: crop.width,
+  };
+}
+
+export function calculateCenteredCropPreview(
+  asset: BrowseAsset,
+  aspectRatio: number | null,
+): NormalizedCrop | null {
+  if (aspectRatio === null) return null;
+  if (!asset.width || !asset.height) {
+    throw new Error('Les dimensions de l’image sont nécessaires pour appliquer ce recadrage.');
+  }
+
+  const [width, height] =
+    asset.quarterTurns % 2 === 1 ? [asset.height, asset.width] : [asset.width, asset.height];
+  const radians = (Math.abs(asset.straightenDegrees) * Math.PI) / 180;
+  const sin = Math.sin(radians);
+  const cos = Math.cos(radians);
+  const cropHeight = Math.min(height / (aspectRatio * sin + cos), width / (aspectRatio * cos + sin));
+  const cropWidth = aspectRatio * cropHeight;
+  return {
+    x: (width - cropWidth) / (2 * width),
+    y: (height - cropHeight) / (2 * height),
+    width: cropWidth / width,
+    height: cropHeight / height,
+  };
+}
+
+export function fitCropPreviewInsideRotation(
+  asset: BrowseAsset,
+  crop: NormalizedCrop | null,
+  straightenDegrees: number,
+): NormalizedCrop | null {
+  if (!Number.isFinite(straightenDegrees) || Math.abs(straightenDegrees) > 45) {
+    throw new Error('L’angle de redressement doit être compris entre -45° et 45°.');
+  }
+  if (Math.abs(straightenDegrees) <= Number.EPSILON) return crop;
+  if (!asset.width || !asset.height) {
+    throw new Error('Les dimensions de l’image sont nécessaires pour le redressement.');
+  }
+  const [width, height] =
+    asset.quarterTurns % 2 === 1 ? [asset.height, asset.width] : [asset.width, asset.height];
+  const sourceAspect = width / height;
+  const initial = crop ?? calculateCenteredCropPreview({ ...asset, straightenDegrees }, sourceAspect);
+  if (!initial || cropFitsStraighten(initial, width, height, straightenDegrees)) {
+    return initial;
+  }
+
+  let low = 0;
+  let high = 1;
+  for (let iteration = 0; iteration < 48; iteration += 1) {
+    const middle = (low + high) / 2;
+    const candidate = scaleCropAboutCenter(initial, Math.max(middle, Number.EPSILON));
+    if (cropFitsStraighten(candidate, width, height, straightenDegrees)) {
+      low = middle;
+    } else {
+      high = middle;
+    }
+  }
+  return scaleCropAboutCenter(initial, Math.max(low, Number.EPSILON));
+}
+
+function scaleCropAboutCenter(crop: NormalizedCrop, scale: number): NormalizedCrop {
+  const centerX = crop.x + crop.width / 2;
+  const centerY = crop.y + crop.height / 2;
+  const width = crop.width * scale;
+  const height = crop.height * scale;
+  return {
+    x: centerX - width / 2,
+    y: centerY - height / 2,
+    width,
+    height,
+  };
+}
+
+function cropFitsStraighten(
+  crop: NormalizedCrop,
+  width: number,
+  height: number,
+  straightenDegrees: number,
+): boolean {
+  const centerX = width / 2;
+  const centerY = height / 2;
+  const radians = (-straightenDegrees * Math.PI) / 180;
+  const sin = Math.sin(radians);
+  const cos = Math.cos(radians);
+  const corners = [
+    [crop.x * width, crop.y * height],
+    [(crop.x + crop.width) * width, crop.y * height],
+    [crop.x * width, (crop.y + crop.height) * height],
+    [(crop.x + crop.width) * width, (crop.y + crop.height) * height],
+  ] as const;
+  return corners.every(([x, y]) => {
+    const translatedX = x - centerX;
+    const translatedY = y - centerY;
+    const rotatedX = cos * translatedX - sin * translatedY + centerX;
+    const rotatedY = sin * translatedX + cos * translatedY + centerY;
+    return rotatedX >= -1e-9 && rotatedX <= width + 1e-9 && rotatedY >= -1e-9 && rotatedY <= height + 1e-9;
+  });
+}

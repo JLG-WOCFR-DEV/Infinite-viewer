@@ -1,0 +1,62 @@
+name: Native desktop E2E
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - 'apps/desktop/**'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'packages/ui/**'
+      - 'packages/contracts/**'
+      - 'tests/e2e/**'
+      - '.github/workflows/native-e2e.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-smoke:
+    name: Native smoke (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            binary: target/debug/atlas-desktop
+          - os: windows-2025
+            binary: target/debug/atlas-desktop.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.96.0
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      - name: Build test-only desktop binary
+        run: npm run build:e2e:desktop
+        env:
+          VITE_ATLAS_E2E: '1'
+      - name: Run embedded WebDriver smoke
+        run: npm run test:e2e:desktop
+        env:
+          ATLAS_E2E_BINARY: ${{ matrix.binary }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-e2e-${{ matrix.os }}
+          path: tests/e2e/artifacts/desktop
+          if-no-files-found: warn

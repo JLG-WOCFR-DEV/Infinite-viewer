@@ -1,0 +1,12 @@
+include = ["**/*.toml"]
+exclude = ["target/**", "node_modules/**", "artifacts/**"]
+
+[formatting]
+align_entries = false
+array_auto_collapse = false
+array_auto_expand = true
+compact_arrays = false
+compact_inline_tables = false
+column_width = 110
+reorder_keys = false
+trailing_newline = true

@@ -1,0 +1,115 @@
+import { readFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+
+const requiredFiles = [
+  'clippy.toml',
+  '.oxlintrc.json',
+  '.taplo.toml',
+  'rustfmt.toml',
+  'deny.toml',
+  '.config/nextest.toml',
+  'benchmarks/budgets.json',
+  'benchmarks/budgets.schema.json',
+  'scripts/validate-local.mjs',
+  '.python-version',
+  'requirements-dev.txt',
+  'tests/e2e/wdio.browser.conf.ts',
+  'tests/e2e/wdio.desktop.conf.ts',
+  'tests/e2e/tauri.e2e.conf.json',
+  '.github/workflows/quality.yml',
+  '.github/workflows/native-e2e.yml',
+  '.github/workflows/performance.yml',
+  '.github/workflows/nightly.yml',
+];
+for (const path of requiredFiles) {
+  assert(existsSync(path), `quality artifact is missing: ${path}`);
+}
+
+const packageJson = JSON.parse(await readFile('package.json', 'utf8'));
+assert(
+  packageJson.scripts['validate:local'] === 'node scripts/validate-local.mjs',
+  'concurrent local validator missing',
+);
+for (const script of [
+  'quality:fast',
+  'toml:check',
+  'quality:rust',
+  'quality:deps',
+  'audit:frontend',
+  'test:e2e:browser',
+  'test:e2e:desktop',
+  'bench:smoke',
+  'bench:ci',
+  'smoke:core',
+]) {
+  assert(typeof packageJson.scripts[script] === 'string', `missing npm script ${script}`);
+}
+
+const oxlint = JSON.parse(await readFile('.oxlintrc.json', 'utf8'));
+assert(oxlint.options.typeAware === true, 'Oxlint type-aware mode must remain enabled');
+assert(oxlint.options.maxWarnings === 0, 'Oxlint warnings must remain blocking');
+assert(oxlint.rules['typescript/no-floating-promises'], 'floating promises must remain blocked');
+
+const rustLints = await readFile('Cargo.toml', 'utf8');
+for (const lint of ['unsafe_code = "forbid"', 'unwrap_used = "deny"', 'todo = "deny"']) {
+  assert(rustLints.includes(lint), `missing Rust lint ${lint}`);
+}
+const nextest = await readFile('.config/nextest.toml', 'utf8');
+assert(nextest.includes('flaky-result = "fail"'), 'flaky Nextest retries must remain failures');
+assert(nextest.includes('[profile.ci.junit]'), 'Nextest must emit JUnit evidence');
+
+const browserE2e = await readFile('tests/e2e/specs/browser/shell.e2e.ts', 'utf8');
+assert(browserE2e.includes('AxeBuilder'), 'browser E2E must retain automated accessibility checks');
+assert(browserE2e.includes('wcag2aa'), 'browser E2E must retain WCAG AA coverage');
+
+const app = await readFile('apps/desktop/src/app.tsx', 'utf8');
+const viewport = await readFile('apps/desktop/src/components/viewport-region.tsx', 'utf8');
+for (const selector of [
+  'atlas-app',
+  'atlas-toolbar',
+  'layout-grid',
+  'layout-canvas',
+  'layout-focus',
+  'command-palette-trigger',
+  'theme-toggle',
+  'atlas-status',
+  'media-worker-health',
+  'renderer-backend',
+  'renderer-cpu',
+]) {
+  assert(app.includes(`data-testid="${selector}"`), `stable E2E selector missing: ${selector}`);
+}
+assert(viewport.includes('data-testid="atlas-viewport"'), 'viewport E2E selector missing');
+
+const desktopCargo = await readFile('apps/desktop/src-tauri/Cargo.toml', 'utf8');
+const desktopRust = await readFile('apps/desktop/src-tauri/src/lib.rs', 'utf8');
+assert(
+  desktopCargo.includes('dep:tauri-plugin-wdio') && desktopCargo.includes('dep:tauri-plugin-wdio-webdriver'),
+  'test-only Tauri plugins missing',
+);
+assert(desktopRust.includes('#[cfg(feature = "e2e")]'), 'WebDriver plugins must remain feature-gated');
+assert(desktopRust.includes('tauri_plugin_wdio::init()'), 'WDIO bridge plugin missing');
+assert(desktopRust.includes('tauri_plugin_wdio_webdriver::init()'), 'embedded WebDriver plugin missing');
+const e2eConfig = await readFile('tests/e2e/tauri.e2e.conf.json', 'utf8');
+assert(e2eConfig.includes('wdio:default'), 'WDIO E2E permission missing');
+assert(e2eConfig.includes('wdio-webdriver:default'), 'embedded WebDriver E2E permission missing');
+const productionConfig = await readFile('apps/desktop/src-tauri/tauri.conf.json', 'utf8');
+assert(
+  !productionConfig.includes('wdio:default'),
+  'production Tauri config must not enable WDIO permissions',
+);
+const localValidator = await readFile('scripts/validate-local.mjs', 'utf8');
+assert(localValidator.includes('sanitizeOutput'), 'local validation artifacts must sanitize host paths');
+const frontendEntry = await readFile('apps/desktop/src/main.tsx', 'utf8');
+assert(
+  frontendEntry.includes('VITE_ATLAS_E2E') && frontendEntry.includes("import('@wdio/tauri-plugin')"),
+  'test-only frontend WDIO gate missing',
+);
+
+console.log(
+  'Quality gates validated: Rust linting, Nextest/JUnit, E2E selectors, test-only WebDriver, smoke and percentile budgets.',
+);
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}

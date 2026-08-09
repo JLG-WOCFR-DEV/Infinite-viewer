@@ -1,0 +1,2035 @@
+import type {
+  AssetClassification,
+  AssetLabel,
+  BrowseAsset,
+  LayoutMode,
+  NormalizedCrop,
+  RotationDirection,
+  ViewportSyncResult,
+} from '@atlas/contracts';
+import { AtlasTooltipProvider, IconButton } from '@atlas/ui';
+import { atlasLightTheme, atlasTokens } from '@atlas/ui/tokens.stylex';
+import { Dialog } from '@base-ui/react/dialog';
+import * as stylex from '@stylexjs/stylex';
+import {
+  AlertTriangle,
+  ChevronLeft,
+  ChevronRight,
+  Columns3,
+  Command,
+  FolderOpen,
+  Grid3X3,
+  Heart,
+  Info,
+  LoaderCircle,
+  Maximize2,
+  Minimize2,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
+  RefreshCcw,
+  RotateCcw,
+  RotateCw,
+  Search,
+  SlidersHorizontal,
+  Star,
+  Sun,
+} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+
+import { ViewportRegion } from './components/viewport-region';
+import { BROWSE_WINDOW_PAGE_SIZE } from './hooks/browse-window-scheduling';
+import { useBrowsePageWindow } from './hooks/use-browse-page-window';
+import { useMediaPreviewPipeline } from './hooks/use-media-preview-pipeline';
+import { targetBlocksApplicationShortcut, targetIsViewport } from './keyboard-shortcuts';
+import {
+  calculateCenteredCropPreview,
+  fitCropPreviewInsideRotation,
+  chooseLibraryFolder,
+  readBrowsePage,
+  rotateLibraryAssets,
+  scanLibraryFolder,
+  setLibraryAssetGeometry,
+  updateAssetClassifications,
+} from './services/library-service';
+import { restartMediaWorker } from './services/media-worker-service';
+import { resetViewportCamera, revealViewportAsset } from './services/viewport-service';
+import { useLibraryStore } from './stores/use-library-store';
+import { useMediaWorkerStore } from './stores/use-media-worker-store';
+import { useUiStore } from './stores/use-ui-store';
+
+const ASSET_LABELS: ReadonlyArray<{ readonly value: AssetLabel; readonly label: string }> = [
+  { value: 'yellow', label: 'Jaune' },
+  { value: 'red', label: 'Rouge' },
+  { value: 'blue', label: 'Bleu' },
+  { value: 'green', label: 'Vert' },
+];
+
+const CROP_PRESETS: ReadonlyArray<{
+  readonly label: string;
+  readonly aspectRatio: number | null;
+}> = [
+  { label: 'Original', aspectRatio: null },
+  { label: '1:1', aspectRatio: 1 },
+  { label: '4:5', aspectRatio: 4 / 5 },
+  { label: '3:2', aspectRatio: 3 / 2 },
+  { label: '16:9', aspectRatio: 16 / 9 },
+];
+
+interface CropDraft {
+  readonly assetId: string;
+  readonly aspectRatio: number | null;
+  readonly lockedAspectRatio: number | null;
+  readonly crop: NormalizedCrop | null;
+  readonly straightenDegrees: number;
+}
+
+const EMPTY_RENDERER_STATE: ViewportSyncResult = {
+  ready: false,
+  backend: 'initializing',
+  adapter: 'Waiting for native surface',
+  instanceCount: 50_000,
+  frameIndex: 0,
+  lastFrameCpuMs: 0,
+};
+
+const styles = stylex.create({
+  root: {
+    width: '100%',
+    height: '100%',
+    display: 'grid',
+    gridTemplateRows: `${atlasTokens.toolbarHeight} minmax(0, 1fr) ${atlasTokens.statusHeight}`,
+    backgroundColor: 'transparent',
+    color: atlasTokens.text,
+    fontFamily: atlasTokens.fontSans,
+  },
+  toolbar: {
+    display: 'grid',
+    gridTemplateColumns: '1fr auto 1fr',
+    alignItems: 'center',
+    padding: '0 10px',
+    borderBottom: `1px solid ${atlasTokens.border}`,
+    backgroundColor: atlasTokens.chrome,
+    userSelect: 'none',
+  },
+  toolbarStart: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
+    minWidth: 0,
+  },
+  toolbarCenter: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 2,
+    padding: 3,
+    border: `1px solid ${atlasTokens.border}`,
+    borderRadius: 8,
+    backgroundColor: atlasTokens.surface,
+  },
+  toolbarEnd: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 3,
+  },
+  mark: {
+    width: 22,
+    height: 22,
+    display: 'grid',
+    placeItems: 'center',
+    borderRadius: 6,
+    backgroundColor: atlasTokens.accent,
+    color: atlasTokens.accentText,
+    fontSize: 11,
+    fontWeight: 750,
+    letterSpacing: '-0.04em',
+  },
+  titleGroup: {
+    minWidth: 0,
+  },
+  title: {
+    margin: 0,
+    color: atlasTokens.text,
+    fontSize: 13,
+    fontWeight: 620,
+    lineHeight: 1.2,
+  },
+  subtitle: {
+    margin: 0,
+    color: atlasTokens.textMuted,
+    fontSize: 10,
+    lineHeight: 1.2,
+  },
+  searchButton: {
+    minWidth: 172,
+    height: 30,
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
+    padding: '0 10px',
+    border: `1px solid ${atlasTokens.border}`,
+    borderRadius: 7,
+    backgroundColor: atlasTokens.surface,
+    color: atlasTokens.textMuted,
+    cursor: 'pointer',
+    ':hover': {
+      backgroundColor: atlasTokens.surfaceRaised,
+      color: atlasTokens.text,
+    },
+    ':focus-visible': {
+      outline: `2px solid ${atlasTokens.focus}`,
+      outlineOffset: 1,
+    },
+  },
+  shortcut: {
+    marginLeft: 'auto',
+    color: atlasTokens.textMuted,
+    fontFamily: atlasTokens.fontMono,
+    fontSize: 9,
+  },
+  workspace: {
+    display: 'grid',
+    gridTemplateColumns: `${atlasTokens.sidebarWidth} minmax(0, 1fr) ${atlasTokens.inspectorWidth}`,
+    minWidth: 0,
+    minHeight: 0,
+  },
+  noSidebar: {
+    gridTemplateColumns: `0 minmax(0, 1fr) ${atlasTokens.inspectorWidth}`,
+  },
+  noInspector: {
+    gridTemplateColumns: `${atlasTokens.sidebarWidth} minmax(0, 1fr) 0`,
+  },
+  noSidePanels: {
+    gridTemplateColumns: '0 minmax(0, 1fr) 0',
+  },
+  sidePanel: {
+    minWidth: 0,
+    minHeight: 0,
+    overflow: 'hidden',
+    backgroundColor: atlasTokens.chrome,
+    transition: 'opacity 120ms ease',
+  },
+  sidebar: {
+    borderRight: `1px solid ${atlasTokens.border}`,
+  },
+  inspector: {
+    borderLeft: `1px solid ${atlasTokens.border}`,
+  },
+  hiddenPanel: {
+    opacity: 0,
+    pointerEvents: 'none',
+  },
+  section: {
+    padding: '13px 12px 8px',
+  },
+  sectionLabel: {
+    margin: '0 0 8px',
+    color: atlasTokens.textMuted,
+    fontSize: 10,
+    fontWeight: 680,
+    letterSpacing: '0.08em',
+    textTransform: 'uppercase',
+  },
+  navList: {
+    display: 'grid',
+    gap: 2,
+  },
+  navItem: {
+    height: 30,
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
+    padding: '0 8px',
+    border: 0,
+    borderRadius: 6,
+    backgroundColor: 'transparent',
+    color: atlasTokens.textMuted,
+    fontSize: 12,
+    textAlign: 'left',
+    cursor: 'pointer',
+    ':hover': {
+      backgroundColor: atlasTokens.surface,
+      color: atlasTokens.text,
+    },
+  },
+  navItemActive: {
+    backgroundColor: atlasTokens.surfaceSelected,
+    color: atlasTokens.text,
+  },
+  navItemStatic: {
+    cursor: 'default',
+  },
+  count: {
+    marginLeft: 'auto',
+    color: atlasTokens.textMuted,
+    fontFamily: atlasTokens.fontMono,
+    fontSize: 10,
+  },
+  inspectorHero: {
+    aspectRatio: '4 / 3',
+    margin: 12,
+    border: `1px solid ${atlasTokens.border}`,
+    borderRadius: 8,
+    backgroundColor: atlasTokens.surface,
+  },
+  definitionList: {
+    display: 'grid',
+    gridTemplateColumns: '1fr auto',
+    rowGap: 8,
+    margin: 0,
+    padding: '0 12px',
+    fontSize: 11,
+  },
+  term: {
+    color: atlasTokens.textMuted,
+  },
+  value: {
+    margin: 0,
+    color: atlasTokens.text,
+    fontFamily: atlasTokens.fontMono,
+  },
+  paletteBackdrop: {
+    position: 'fixed',
+    inset: 0,
+    zIndex: 200,
+    backgroundColor: 'rgb(0 0 0 / 34%)',
+  },
+  palette: {
+    position: 'fixed',
+    top: 'min(16vh, 148px)',
+    left: '50%',
+    zIndex: 201,
+    width: 'min(620px, calc(100vw - 40px))',
+    overflow: 'hidden',
+    transform: 'translateX(-50%)',
+    border: `1px solid ${atlasTokens.border}`,
+    borderRadius: atlasTokens.radiusLarge,
+    backgroundColor: atlasTokens.chrome,
+    boxShadow: `0 24px 72px ${atlasTokens.shadow}`,
+  },
+  paletteHeader: {
+    height: 50,
+    display: 'flex',
+    alignItems: 'center',
+    gap: 10,
+    padding: '0 14px',
+    borderBottom: `1px solid ${atlasTokens.border}`,
+    color: atlasTokens.textMuted,
+    ':focus-within': {
+      boxShadow: `inset 0 0 0 2px ${atlasTokens.focus}`,
+    },
+  },
+  paletteInput: {
+    minWidth: 0,
+    flex: 1,
+    border: 0,
+    outline: 0,
+    backgroundColor: 'transparent',
+    color: atlasTokens.text,
+    fontSize: 14,
+    '::placeholder': {
+      color: atlasTokens.textMuted,
+    },
+  },
+  paletteEscape: {
+    padding: '3px 6px',
+    border: `1px solid ${atlasTokens.border}`,
+    borderRadius: 5,
+    backgroundColor: 'transparent',
+    color: atlasTokens.textMuted,
+    cursor: 'pointer',
+    fontFamily: atlasTokens.fontMono,
+    fontSize: 9,
+    ':focus-visible': {
+      outline: `2px solid ${atlasTokens.accent}`,
+      outlineOffset: 2,
+    },
+  },
+  paletteList: {
+    maxHeight: 360,
+    overflowY: 'auto',
+    padding: 6,
+  },
+  paletteGroupLabel: {
+    margin: '8px 8px 5px',
+    color: atlasTokens.textMuted,
+    fontSize: 9,
+    fontWeight: 700,
+    letterSpacing: '0.09em',
+    textTransform: 'uppercase',
+  },
+  paletteCommand: {
+    width: '100%',
+    minHeight: 38,
+    display: 'grid',
+    gridTemplateColumns: '24px minmax(0, 1fr) auto',
+    alignItems: 'center',
+    gap: 8,
+    padding: '0 9px',
+    border: 0,
+    borderRadius: 7,
+    backgroundColor: 'transparent',
+    color: atlasTokens.text,
+    textAlign: 'left',
+    cursor: 'pointer',
+    ':hover': {
+      backgroundColor: atlasTokens.surfaceSelected,
+    },
+    ':focus-visible': {
+      outline: `2px solid ${atlasTokens.focus}`,
+      outlineOffset: -2,
+    },
+  },
+  paletteCommandIcon: {
+    color: atlasTokens.textMuted,
+  },
+  paletteCommandMeta: {
+    color: atlasTokens.textMuted,
+    fontFamily: atlasTokens.fontMono,
+    fontSize: 10,
+  },
+  paletteEmpty: {
+    padding: 28,
+    color: atlasTokens.textMuted,
+    fontSize: 12,
+    textAlign: 'center',
+  },
+  status: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 12,
+    padding: '0 10px',
+    borderTop: `1px solid ${atlasTokens.border}`,
+    backgroundColor: atlasTokens.chrome,
+    color: atlasTokens.textMuted,
+    fontSize: 10,
+    userSelect: 'none',
+  },
+  statusSpacer: {
+    flex: 1,
+  },
+  statusStrong: {
+    color: atlasTokens.text,
+    fontFamily: atlasTokens.fontMono,
+  },
+  statusError: {
+    color: atlasTokens.danger,
+  },
+  statusWarning: {
+    color: atlasTokens.warning,
+  },
+  sourcePath: {
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  inspectorName: {
+    margin: '0 12px 4px',
+    overflow: 'hidden',
+    color: atlasTokens.text,
+    fontSize: 12,
+    fontWeight: 620,
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  inspectorPath: {
+    margin: '0 12px 14px',
+    overflow: 'hidden',
+    color: atlasTokens.textMuted,
+    fontFamily: atlasTokens.fontMono,
+    fontSize: 9,
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  selectionNote: {
+    margin: '0 12px 12px',
+    color: atlasTokens.textMuted,
+    fontSize: 9,
+    lineHeight: 1.4,
+  },
+  geometryControls: {
+    margin: '14px 12px 0',
+    paddingTop: 12,
+    borderTop: `1px solid ${atlasTokens.border}`,
+  },
+  geometryButtonRow: {
+    display: 'grid',
+    gridTemplateColumns: '1fr 1fr',
+    gap: 6,
+  },
+  geometryButton: {
+    height: 34,
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    border: `1px solid ${atlasTokens.border}`,
+    borderRadius: atlasTokens.radiusSmall,
+    backgroundColor: atlasTokens.surface,
+    color: atlasTokens.textMuted,
+    fontSize: 10,
+    cursor: 'pointer',
+    ':hover': {
+      backgroundColor: atlasTokens.surfaceRaised,
+      color: atlasTokens.text,
+    },
+    ':focus-visible': {
+      outline: `2px solid ${atlasTokens.focus}`,
+      outlineOffset: 1,
+    },
+    ':disabled': {
+      opacity: 0.45,
+      cursor: 'default',
+    },
+  },
+  cropHeading: {
+    margin: '12px 0 7px',
+    color: atlasTokens.textMuted,
+    fontSize: 10,
+    fontWeight: 650,
+  },
+  straightenRow: {
+    display: 'grid',
+    gridTemplateColumns: 'minmax(0, 1fr) 52px',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 8,
+  },
+  straightenSlider: {
+    width: '100%',
+    accentColor: atlasTokens.accent,
+  },
+  straightenValue: {
+    minWidth: 0,
+    color: atlasTokens.textMuted,
+    fontFamily: atlasTokens.fontMono,
+    fontSize: 9,
+    textAlign: 'right',
+  },
+  straightenReset: {
+    marginTop: 6,
+    padding: 0,
+    border: 0,
+    backgroundColor: 'transparent',
+    color: atlasTokens.textMuted,
+    fontSize: 9,
+    cursor: 'pointer',
+    ':hover': { color: atlasTokens.text },
+    ':focus-visible': {
+      outline: `2px solid ${atlasTokens.focus}`,
+      outlineOffset: 2,
+    },
+  },
+  cropPresetGrid: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+    gap: 5,
+  },
+  cropPresetButton: {
+    minWidth: 0,
+    height: 30,
+    padding: '0 5px',
+    border: `1px solid ${atlasTokens.border}`,
+    borderRadius: atlasTokens.radiusSmall,
+    backgroundColor: atlasTokens.surface,
+    color: atlasTokens.textMuted,
+    fontFamily: atlasTokens.fontMono,
+    fontSize: 9,
+    cursor: 'pointer',
+    ':hover': {
+      backgroundColor: atlasTokens.surfaceRaised,
+      color: atlasTokens.text,
+    },
+    ':focus-visible': {
+      outline: `2px solid ${atlasTokens.focus}`,
+      outlineOffset: 1,
+    },
+    ':disabled': {
+      opacity: 0.45,
+      cursor: 'default',
+    },
+  },
+  cropPresetButtonActive: {
+    borderColor: atlasTokens.accent,
+    backgroundColor: atlasTokens.surfaceSelected,
+    color: atlasTokens.text,
+  },
+  cropPending: {
+    margin: '8px 0 0',
+    color: atlasTokens.textMuted,
+    fontSize: 9,
+    lineHeight: 1.35,
+  },
+  cropActionRow: {
+    display: 'grid',
+    gridTemplateColumns: '1fr 1fr',
+    gap: 6,
+    marginTop: 8,
+  },
+  cropApplyButton: {
+    borderColor: atlasTokens.accent,
+    backgroundColor: atlasTokens.accent,
+    color: atlasTokens.accentText,
+    ':hover': {
+      backgroundColor: atlasTokens.accentStrong,
+      color: atlasTokens.accentText,
+    },
+  },
+  geometryError: {
+    margin: '8px 0 0',
+    color: atlasTokens.danger,
+    fontSize: 10,
+    lineHeight: 1.35,
+  },
+  classification: {
+    margin: '14px 12px 0',
+    paddingTop: 12,
+    borderTop: `1px solid ${atlasTokens.border}`,
+  },
+  controlHeader: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+    color: atlasTokens.textMuted,
+    fontSize: 10,
+    fontWeight: 650,
+  },
+  controlSaving: {
+    fontFamily: atlasTokens.fontMono,
+    fontSize: 9,
+  },
+  ratingRow: {
+    display: 'flex',
+    gap: 2,
+    marginBottom: 8,
+  },
+  ratingButton: {
+    width: 30,
+    height: 30,
+    display: 'grid',
+    placeItems: 'center',
+    padding: 0,
+    border: '1px solid transparent',
+    borderRadius: atlasTokens.radiusSmall,
+    backgroundColor: 'transparent',
+    color: atlasTokens.textMuted,
+    cursor: 'pointer',
+    ':hover': {
+      backgroundColor: atlasTokens.surfaceRaised,
+      color: atlasTokens.text,
+    },
+    ':focus-visible': {
+      outline: `2px solid ${atlasTokens.focus}`,
+      outlineOffset: 1,
+    },
+    ':disabled': {
+      opacity: 0.45,
+      cursor: 'default',
+    },
+  },
+  ratingButtonActive: {
+    color: atlasTokens.accent,
+  },
+  favoriteButton: {
+    width: '100%',
+    height: 32,
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    marginBottom: 10,
+    border: `1px solid ${atlasTokens.border}`,
+    borderRadius: atlasTokens.radiusSmall,
+    backgroundColor: atlasTokens.surface,
+    color: atlasTokens.textMuted,
+    fontSize: 11,
+    cursor: 'pointer',
+    ':hover': {
+      backgroundColor: atlasTokens.surfaceRaised,
+      color: atlasTokens.text,
+    },
+    ':focus-visible': {
+      outline: `2px solid ${atlasTokens.focus}`,
+      outlineOffset: 1,
+    },
+    ':disabled': {
+      opacity: 0.45,
+      cursor: 'default',
+    },
+  },
+  favoriteButtonActive: {
+    borderColor: atlasTokens.accent,
+    backgroundColor: atlasTokens.surfaceSelected,
+    color: atlasTokens.text,
+  },
+  labelRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 9,
+  },
+  labelButton: {
+    width: 18,
+    height: 18,
+    padding: 0,
+    border: `2px solid ${atlasTokens.chrome}`,
+    borderRadius: 999,
+    cursor: 'pointer',
+    ':focus-visible': {
+      outline: `2px solid ${atlasTokens.focus}`,
+      outlineOffset: 2,
+    },
+    ':disabled': {
+      opacity: 0.45,
+      cursor: 'default',
+    },
+  },
+  labelButtonActive: {
+    boxShadow: `0 0 0 2px ${atlasTokens.text}`,
+  },
+  labelYellow: { backgroundColor: '#d7c55f' },
+  labelRed: { backgroundColor: '#c7655d' },
+  labelBlue: { backgroundColor: '#678db8' },
+  labelGreen: { backgroundColor: '#6f9b73' },
+  classificationError: {
+    margin: '8px 0 0',
+    color: atlasTokens.danger,
+    fontSize: 10,
+    lineHeight: 1.35,
+  },
+  spinning: {
+    animationName: stylex.keyframes({
+      to: { transform: 'rotate(360deg)' },
+    }),
+    animationDuration: '900ms',
+    animationIterationCount: 'infinite',
+    animationTimingFunction: 'linear',
+    '@media (prefers-reduced-motion: reduce)': {
+      animationDuration: '1ms',
+      animationIterationCount: 1,
+    },
+  },
+});
+
+function displayRootName(rootPath: string): string {
+  const segments = rootPath.split(/[\\/]/).filter(Boolean);
+  return segments.at(-1) ?? rootPath;
+}
+
+function formatDimensions(asset: BrowseAsset | null): string {
+  if (!asset?.width || !asset.height) {
+    return '—';
+  }
+  const [width, height] =
+    asset.quarterTurns % 2 === 1 ? [asset.height, asset.width] : [asset.width, asset.height];
+  return `${width.toLocaleString('fr-FR')} × ${height.toLocaleString('fr-FR')}`;
+}
+
+function orientedSourceAspect(asset: BrowseAsset): number | null {
+  if (!asset.width || !asset.height) return null;
+  return asset.quarterTurns % 2 === 1 ? asset.height / asset.width : asset.width / asset.height;
+}
+
+function effectiveCropAspect(asset: BrowseAsset): number | null {
+  if (!asset.width || !asset.height || !asset.crop) {
+    return null;
+  }
+  const sourceAspect = orientedSourceAspect(asset);
+  if (sourceAspect === null) return null;
+  return sourceAspect * (asset.crop.width / asset.crop.height);
+}
+
+function isCropPresetActive(asset: BrowseAsset | null, aspectRatio: number | null): boolean {
+  if (!asset) return false;
+  if (aspectRatio === null) {
+    if (asset.crop === null) return true;
+    const sourceAspect = orientedSourceAspect(asset);
+    const current = effectiveCropAspect(asset);
+    return sourceAspect !== null && current !== null && Math.abs(current - sourceAspect) <= 0.01;
+  }
+  const current = effectiveCropAspect(asset);
+  return current !== null && Math.abs(current - aspectRatio) <= 0.01;
+}
+
+function formatCrop(asset: BrowseAsset | null): string {
+  if (!asset) return '—';
+  if (!asset.crop || isCropPresetActive(asset, null)) return 'Original';
+  const preset = CROP_PRESETS.find(
+    (entry) => entry.aspectRatio !== null && isCropPresetActive(asset, entry.aspectRatio),
+  );
+  return preset?.label ?? 'Personnalisé';
+}
+
+export function App() {
+  const layoutMode = useUiStore((state) => state.layoutMode);
+  const theme = useUiStore((state) => state.theme);
+  const sidebarVisible = useUiStore((state) => state.sidebarVisible);
+  const inspectorVisible = useUiStore((state) => state.inspectorVisible);
+  const commandPaletteOpen = useUiStore((state) => state.commandPaletteOpen);
+  const setLayoutMode = useUiStore((state) => state.setLayoutMode);
+  const enterFocus = useUiStore((state) => state.enterFocus);
+  const exitFocus = useUiStore((state) => state.exitFocus);
+  const setTheme = useUiStore((state) => state.setTheme);
+  const toggleSidebar = useUiStore((state) => state.toggleSidebar);
+  const toggleInspector = useUiStore((state) => state.toggleInspector);
+  const setCommandPaletteOpen = useUiStore((state) => state.setCommandPaletteOpen);
+  const libraryStatus = useLibraryStore((state) => state.status);
+  const rootId = useLibraryStore((state) => state.rootId);
+  const rootPath = useLibraryStore((state) => state.rootPath);
+  const libraryTotal = useLibraryStore((state) => state.total);
+  const browseWindowOffset = useLibraryStore((state) => state.windowOffset);
+  const browseWindowLimit = useLibraryStore((state) => state.windowLimit);
+  const assets = useLibraryStore((state) => state.assets);
+  const scanIssues = useLibraryStore((state) => state.issues);
+  const libraryError = useLibraryStore((state) => state.error);
+  const selectedAssetId = useLibraryStore((state) => state.selectedAssetId);
+  const selectedAssetIds = useLibraryStore((state) => state.selectedAssetIds);
+  const setLibraryStatus = useLibraryStore((state) => state.setStatus);
+  const setLibrary = useLibraryStore((state) => state.setLibrary);
+  const setBrowseWindow = useLibraryStore((state) => state.setBrowseWindow);
+  const setFocusWindow = useLibraryStore((state) => state.setFocusWindow);
+  const setLibraryError = useLibraryStore((state) => state.setError);
+  const selectAsset = useLibraryStore((state) => state.selectAsset);
+  const moveSelection = useLibraryStore((state) => state.moveSelection);
+  const moveSelectionToBoundary = useLibraryStore((state) => state.moveSelectionToBoundary);
+  const selectAllAssets = useLibraryStore((state) => state.selectAll);
+  const updateClassifications = useLibraryStore((state) => state.updateClassifications);
+  const updateGeometry = useLibraryStore((state) => state.updateGeometry);
+  const updateGeometries = useLibraryStore((state) => state.updateGeometries);
+  const mediaWorkerStatus = useMediaWorkerStore((state) => state.status);
+  const setMediaWorkerStatus = useMediaWorkerStore((state) => state.setStatus);
+  const [rendererState, setRendererState] = useState(EMPTY_RENDERER_STATE);
+  const [paletteQuery, setPaletteQuery] = useState('');
+  const paletteInputRef = useRef<HTMLInputElement>(null);
+  const [classificationSaving, setClassificationSaving] = useState(false);
+  const [classificationError, setClassificationError] = useState<string | null>(null);
+  const [geometrySaving, setGeometrySaving] = useState(false);
+  const [geometryError, setGeometryError] = useState<string | null>(null);
+  const [cropDraft, setCropDraft] = useState<CropDraft | null>(null);
+  const [focusNavigationError, setFocusNavigationError] = useState<string | null>(null);
+  const focusNavigationGenerationRef = useRef(0);
+  const focusTargetIndexRef = useRef<number | null>(null);
+
+  const selectedAsset = useMemo(
+    () => assets.find((asset) => asset.assetId === selectedAssetId) ?? null,
+    [assets, selectedAssetId],
+  );
+
+  const selectedAssets = useMemo(() => {
+    const assetsById = new Map(assets.map((asset) => [asset.assetId, asset]));
+    return selectedAssetIds.flatMap((assetId) => {
+      const asset = assetsById.get(assetId);
+      return asset ? [asset] : [];
+    });
+  }, [assets, selectedAssetIds]);
+
+  const cropDisplayAsset = useMemo(() => {
+    if (!selectedAsset || cropDraft?.assetId !== selectedAsset.assetId) {
+      return selectedAsset;
+    }
+    return {
+      ...selectedAsset,
+      crop: cropDraft.crop,
+      straightenDegrees: cropDraft.straightenDegrees,
+    };
+  }, [cropDraft, selectedAsset]);
+
+  const cropPreview =
+    cropDraft && selectedAsset?.assetId === cropDraft.assetId
+      ? {
+          assetId: cropDraft.assetId,
+          crop: cropDraft.crop,
+          straightenDegrees: cropDraft.straightenDegrees,
+          lockedAspectRatio: cropDraft.lockedAspectRatio,
+        }
+      : null;
+
+  const collections = useMemo(
+    () => [['Toutes les images', libraryTotal.toLocaleString('fr-FR')]] as const,
+    [libraryTotal],
+  );
+
+  const navigateFocusTo = useCallback(
+    async (requestedIndex: number) => {
+      if (!rootId || libraryTotal <= 0) return;
+      const targetIndex = Math.min(Math.max(requestedIndex, 0), libraryTotal - 1);
+      const generation = focusNavigationGenerationRef.current + 1;
+      focusNavigationGenerationRef.current = generation;
+      focusTargetIndexRef.current = targetIndex;
+      setFocusNavigationError(null);
+
+      const loaded = useLibraryStore.getState().assets.find((asset) => asset.layoutIndex === targetIndex);
+      if (loaded) {
+        selectAsset(loaded.assetId, 'replace');
+        return;
+      }
+
+      const limit = Math.min(5, libraryTotal);
+      const maximumOffset = Math.max(libraryTotal - limit, 0);
+      const offset = Math.min(Math.max(targetIndex - Math.floor(limit / 2), 0), maximumOffset);
+
+      try {
+        const page = await readBrowsePage(rootId, offset, limit);
+        if (focusNavigationGenerationRef.current !== generation) return;
+        setFocusWindow(page);
+        const target = page.assets.find((asset) => asset.layoutIndex === targetIndex);
+        if (!target) {
+          throw new Error(`L’image ${targetIndex + 1} n’est pas disponible dans le catalogue.`);
+        }
+        selectAsset(target.assetId, 'replace');
+      } catch (error: unknown) {
+        if (focusNavigationGenerationRef.current !== generation) return;
+        focusTargetIndexRef.current = selectedAsset?.layoutIndex ?? null;
+        setFocusNavigationError(error instanceof Error ? error.message : String(error));
+      }
+    },
+    [libraryTotal, rootId, selectAsset, selectedAsset?.layoutIndex, setFocusWindow],
+  );
+
+  const navigateFocus = useCallback(
+    (delta: number) => {
+      const currentIndex = focusTargetIndexRef.current ?? selectedAsset?.layoutIndex;
+      if (currentIndex === undefined) return;
+      void navigateFocusTo(currentIndex + delta);
+    },
+    [navigateFocusTo, selectedAsset?.layoutIndex],
+  );
+
+  const navigateFocusToBoundary = useCallback(
+    (boundary: 'first' | 'last') => {
+      if (libraryTotal <= 0) return;
+      void navigateFocusTo(boundary === 'first' ? 0 : libraryTotal - 1);
+    },
+    [libraryTotal, navigateFocusTo],
+  );
+
+  useEffect(() => {
+    document.documentElement.dataset['theme'] = theme;
+  }, [theme]);
+
+  useEffect(() => {
+    focusTargetIndexRef.current = selectedAsset?.layoutIndex ?? null;
+  }, [selectedAsset?.layoutIndex]);
+
+  useEffect(() => {
+    focusNavigationGenerationRef.current += 1;
+    setFocusNavigationError(null);
+  }, [rootId]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      const modifier = event.metaKey || event.ctrlKey;
+      if (modifier && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setCommandPaletteOpen(!commandPaletteOpen);
+        return;
+      }
+      if (event.key === 'Escape') {
+        if (cropDraft) {
+          event.preventDefault();
+          setCropDraft(null);
+          return;
+        }
+        if (commandPaletteOpen) {
+          return;
+        } else if (layoutMode === 'focus') {
+          exitFocus();
+        }
+      }
+      if (targetBlocksApplicationShortcut(event.target)) return;
+      if (cropDraft && event.key === 'Enter') {
+        event.preventDefault();
+        return;
+      }
+      if (event.key === 'Enter' && !commandPaletteOpen && selectedAssetId && targetIsViewport(event.target)) {
+        event.preventDefault();
+        enterFocus();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    commandPaletteOpen,
+    cropDraft,
+    enterFocus,
+    exitFocus,
+    layoutMode,
+    selectedAssetId,
+    setCommandPaletteOpen,
+  ]);
+
+  useEffect(() => {
+    setClassificationError(null);
+    setGeometryError(null);
+    setCropDraft(null);
+  }, [selectedAssetId]);
+
+  const handleClassificationChange = useCallback(
+    async (changes: Partial<Omit<AssetClassification, 'assetId'>>) => {
+      if (selectedAssets.length === 0 || classificationSaving) return;
+      const payloads: ReadonlyArray<AssetClassification> = selectedAssets.map((asset) => ({
+        assetId: asset.assetId,
+        rating: changes.rating ?? asset.rating,
+        favorite: changes.favorite ?? asset.favorite,
+        label: changes.label === undefined ? asset.label : changes.label,
+      }));
+      setClassificationSaving(true);
+      setClassificationError(null);
+      try {
+        const persisted = await updateAssetClassifications({ assets: payloads });
+        updateClassifications(persisted.assets);
+      } catch (error: unknown) {
+        setClassificationError(error instanceof Error ? error.message : String(error));
+      } finally {
+        setClassificationSaving(false);
+      }
+    },
+    [classificationSaving, selectedAssets, updateClassifications],
+  );
+
+  const handleRotate = useCallback(
+    async (direction: RotationDirection) => {
+      if (selectedAssets.length === 0 || geometrySaving || cropDraft) return;
+      setGeometrySaving(true);
+      setGeometryError(null);
+      try {
+        const persisted = await rotateLibraryAssets(
+          { assetIds: selectedAssets.map((asset) => asset.assetId), direction },
+          selectedAssets,
+        );
+        updateGeometries(persisted);
+      } catch (error: unknown) {
+        setGeometryError(error instanceof Error ? error.message : String(error));
+      } finally {
+        setGeometrySaving(false);
+      }
+    },
+    [cropDraft, geometrySaving, selectedAssets, updateGeometries],
+  );
+
+  const handleSetCrop = useCallback(
+    (aspectRatio: number | null) => {
+      if (!selectedAsset || geometrySaving) return;
+      try {
+        const straightenDegrees =
+          cropDraft?.assetId === selectedAsset.assetId
+            ? cropDraft.straightenDegrees
+            : selectedAsset.straightenDegrees;
+        const previewAsset = { ...selectedAsset, straightenDegrees };
+        const targetAspect =
+          aspectRatio ??
+          (Math.abs(straightenDegrees) > Number.EPSILON ? orientedSourceAspect(selectedAsset) : null);
+        const crop = calculateCenteredCropPreview(previewAsset, targetAspect);
+        setCropDraft({
+          assetId: selectedAsset.assetId,
+          aspectRatio,
+          lockedAspectRatio: targetAspect ?? orientedSourceAspect(selectedAsset),
+          crop,
+          straightenDegrees,
+        });
+        setGeometryError(null);
+      } catch (error: unknown) {
+        setGeometryError(error instanceof Error ? error.message : String(error));
+      }
+    },
+    [cropDraft, geometrySaving, selectedAsset],
+  );
+
+  const handleStraightenChange = useCallback(
+    (straightenDegrees: number) => {
+      if (!selectedAsset || geometrySaving || !Number.isFinite(straightenDegrees)) return;
+      const clamped = Math.min(Math.max(straightenDegrees, -45), 45);
+      const aspectRatio =
+        cropDraft?.assetId === selectedAsset.assetId
+          ? cropDraft.aspectRatio
+          : isCropPresetActive(selectedAsset, null)
+            ? null
+            : effectiveCropAspect(selectedAsset);
+      const targetAspect = aspectRatio ?? orientedSourceAspect(selectedAsset);
+      if (targetAspect === null) {
+        setGeometryError('Les dimensions de l’image sont nécessaires pour le redressement.');
+        return;
+      }
+      try {
+        const currentCrop =
+          cropDraft?.assetId === selectedAsset.assetId ? cropDraft.crop : selectedAsset.crop;
+        const crop = fitCropPreviewInsideRotation(
+          selectedAsset,
+          currentCrop ??
+            calculateCenteredCropPreview({ ...selectedAsset, straightenDegrees: clamped }, targetAspect),
+          clamped,
+        );
+        setCropDraft({
+          assetId: selectedAsset.assetId,
+          aspectRatio,
+          lockedAspectRatio:
+            cropDraft?.assetId === selectedAsset.assetId ? cropDraft.lockedAspectRatio : targetAspect,
+          crop,
+          straightenDegrees: clamped,
+        });
+        setGeometryError(null);
+      } catch (error: unknown) {
+        setGeometryError(error instanceof Error ? error.message : String(error));
+      }
+    },
+    [cropDraft, geometrySaving, selectedAsset],
+  );
+
+  const handleSetFreeCrop = useCallback(() => {
+    if (!selectedAsset || geometrySaving) return;
+    const currentDraft = cropDraft?.assetId === selectedAsset.assetId ? cropDraft : null;
+    setCropDraft({
+      assetId: selectedAsset.assetId,
+      aspectRatio: currentDraft?.aspectRatio ?? effectiveCropAspect(selectedAsset),
+      lockedAspectRatio: null,
+      crop: currentDraft?.crop ??
+        selectedAsset.crop ?? {
+          x: 0,
+          y: 0,
+          width: 1,
+          height: 1,
+        },
+      straightenDegrees: currentDraft?.straightenDegrees ?? selectedAsset.straightenDegrees,
+    });
+    setGeometryError(null);
+  }, [cropDraft, geometrySaving, selectedAsset]);
+
+  const handleCropPreviewChange = useCallback((assetId: string, crop: NormalizedCrop) => {
+    setCropDraft((current) =>
+      current?.assetId === assetId
+        ? {
+            ...current,
+            crop,
+          }
+        : current,
+    );
+  }, []);
+
+  const handleApplyCrop = useCallback(async () => {
+    if (!selectedAsset || !cropDraft || cropDraft.assetId !== selectedAsset.assetId) return;
+    setGeometrySaving(true);
+    setGeometryError(null);
+    try {
+      const persisted = await setLibraryAssetGeometry(
+        {
+          assetId: selectedAsset.assetId,
+          crop: cropDraft.crop,
+          straightenDegrees: cropDraft.straightenDegrees,
+        },
+        selectedAsset,
+      );
+      updateGeometry(persisted);
+      setCropDraft(null);
+    } catch (error: unknown) {
+      setGeometryError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setGeometrySaving(false);
+    }
+  }, [cropDraft, selectedAsset, updateGeometry]);
+
+  const handleCancelCrop = useCallback(() => {
+    setCropDraft(null);
+    setGeometryError(null);
+  }, []);
+
+  useEffect(() => {
+    const handleCropCommitShortcut = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.key !== 'Enter' ||
+        !cropDraft ||
+        commandPaletteOpen ||
+        targetBlocksApplicationShortcut(event.target) ||
+        !targetIsViewport(event.target)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      void handleApplyCrop();
+    };
+    window.addEventListener('keydown', handleCropCommitShortcut);
+    return () => window.removeEventListener('keydown', handleCropCommitShortcut);
+  }, [commandPaletteOpen, cropDraft, handleApplyCrop]);
+
+  useEffect(() => {
+    const handleRotationShortcut = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        commandPaletteOpen ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        targetBlocksApplicationShortcut(event.target) ||
+        !targetIsViewport(event.target)
+      ) {
+        return;
+      }
+      if (event.key.toLowerCase() !== 'r' || selectedAssets.length === 0) return;
+      event.preventDefault();
+      void handleRotate(event.shiftKey ? 'counterclockwise' : 'clockwise');
+    };
+    window.addEventListener('keydown', handleRotationShortcut);
+    return () => window.removeEventListener('keydown', handleRotationShortcut);
+  }, [commandPaletteOpen, handleRotate, selectedAssets.length]);
+
+  useEffect(() => {
+    const handleSelectionShortcut = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        commandPaletteOpen ||
+        targetBlocksApplicationShortcut(event.target) ||
+        !targetIsViewport(event.target)
+      ) {
+        return;
+      }
+
+      const modifier = event.metaKey || event.ctrlKey;
+      if (modifier && event.key.toLowerCase() === 'a') {
+        event.preventDefault();
+        selectAllAssets();
+        return;
+      }
+      if (modifier || event.altKey) return;
+
+      if (layoutMode === 'focus') {
+        switch (event.key) {
+          case 'ArrowLeft':
+          case 'ArrowUp':
+            event.preventDefault();
+            navigateFocus(-1);
+            return;
+          case 'ArrowRight':
+          case 'ArrowDown':
+            event.preventDefault();
+            navigateFocus(1);
+            return;
+          case 'Home':
+            event.preventDefault();
+            navigateFocusToBoundary('first');
+            return;
+          case 'End':
+            event.preventDefault();
+            navigateFocusToBoundary('last');
+            return;
+          default:
+            return;
+        }
+      }
+
+      const extend = event.shiftKey;
+      const revealSelection = () => {
+        const assetId = useLibraryStore.getState().selectedAssetId;
+        if (!assetId) return;
+        void revealViewportAsset({ assetId })
+          .then(setRendererState)
+          .catch((error: unknown) => console.error('Viewport reveal failed', error));
+      };
+      switch (event.key) {
+        case 'ArrowLeft':
+        case 'ArrowUp':
+          event.preventDefault();
+          moveSelection(-1, extend);
+          revealSelection();
+          break;
+        case 'ArrowRight':
+        case 'ArrowDown':
+          event.preventDefault();
+          moveSelection(1, extend);
+          revealSelection();
+          break;
+        case 'Home':
+          event.preventDefault();
+          moveSelectionToBoundary('first', extend);
+          revealSelection();
+          break;
+        case 'End':
+          event.preventDefault();
+          moveSelectionToBoundary('last', extend);
+          revealSelection();
+          break;
+        default:
+          break;
+      }
+    };
+    window.addEventListener('keydown', handleSelectionShortcut);
+    return () => window.removeEventListener('keydown', handleSelectionShortcut);
+  }, [
+    commandPaletteOpen,
+    layoutMode,
+    moveSelection,
+    moveSelectionToBoundary,
+    navigateFocus,
+    navigateFocusToBoundary,
+    selectAllAssets,
+  ]);
+
+  const handleRendererStateChange = useCallback((result: ViewportSyncResult) => {
+    setRendererState(result);
+  }, []);
+
+  useMediaPreviewPipeline({
+    assets,
+    layoutMode,
+    activeAssetId: selectedAssetId,
+    onViewportSync: handleRendererStateChange,
+  });
+
+  useBrowsePageWindow({
+    rootId,
+    total: libraryTotal,
+    layoutMode,
+    loadedOffset: browseWindowOffset,
+    loadedLimit: browseWindowLimit,
+    onPage: setBrowseWindow,
+  });
+
+  const handleRestartMediaWorker = useCallback(async () => {
+    try {
+      setMediaWorkerStatus(await restartMediaWorker());
+    } catch (error: unknown) {
+      console.error('Media worker restart failed', error);
+    }
+  }, [setMediaWorkerStatus]);
+
+  const handleOpenFolder = useCallback(async () => {
+    setLibraryStatus('selecting');
+    try {
+      const selectedPath = await chooseLibraryFolder();
+      if (!selectedPath) {
+        setLibraryStatus(rootId ? 'ready' : 'idle');
+        return;
+      }
+
+      setLibraryStatus('scanning');
+      const scan = await scanLibraryFolder(selectedPath);
+      const page = await readBrowsePage(scan.rootId, 0, BROWSE_WINDOW_PAGE_SIZE);
+      setLibrary({
+        rootId: scan.rootId,
+        rootPath: scan.rootPath,
+        total: page.total,
+        offset: page.offset,
+        assets: page.assets,
+        issues: scan.issues,
+      });
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      setLibraryError(message);
+    }
+  }, [rootId, setLibrary, setLibraryError, setLibraryStatus]);
+
+  const workspaceStyles = [
+    styles.workspace,
+    !sidebarVisible && inspectorVisible && styles.noSidebar,
+    sidebarVisible && !inspectorVisible && styles.noInspector,
+    !sidebarVisible && !inspectorVisible && styles.noSidePanels,
+  ];
+
+  const selectLayout = (mode: Exclude<LayoutMode, 'focus'>) => {
+    setLayoutMode(mode);
+  };
+
+  const activateFocus = useCallback(
+    (assetId: string) => {
+      selectAsset(assetId, 'replace');
+      enterFocus();
+    },
+    [enterFocus, selectAsset],
+  );
+
+  const paletteCommands = useMemo(
+    () => [
+      {
+        id: 'open-folder',
+        label: 'Ajouter un dossier',
+        group: 'Bibliothèque',
+        meta: '',
+        icon: <FolderOpen size={15} />,
+        run: () => void handleOpenFolder(),
+      },
+      {
+        id: 'restart-media-worker',
+        label: 'Relancer le worker média',
+        group: 'Maintenance',
+        meta: '',
+        icon: <RefreshCcw size={15} />,
+        run: () => void handleRestartMediaWorker(),
+      },
+      {
+        id: 'grid',
+        label: 'Passer en grille',
+        group: 'Disposition',
+        meta: '',
+        icon: <Grid3X3 size={15} />,
+        run: () => setLayoutMode('grid'),
+      },
+      {
+        id: 'canvas',
+        label: 'Passer en canvas',
+        group: 'Disposition',
+        meta: '',
+        icon: <Columns3 size={15} />,
+        run: () => setLayoutMode('canvas'),
+      },
+      {
+        id: layoutMode === 'focus' ? 'leave-focus' : 'focus',
+        label: layoutMode === 'focus' ? 'Quitter le mode Focus' : 'Ouvrir la sélection en Focus',
+        group: 'Disposition',
+        meta: layoutMode === 'focus' ? 'Esc' : 'Entrée',
+        icon: layoutMode === 'focus' ? <Minimize2 size={15} /> : <Maximize2 size={15} />,
+        run: layoutMode === 'focus' ? exitFocus : enterFocus,
+      },
+      {
+        id: 'select-all',
+        label: 'Sélectionner toutes les images chargées',
+        group: 'Sélection',
+        meta: '⌘/Ctrl A',
+        icon: <Grid3X3 size={15} />,
+        run: selectAllAssets,
+      },
+      {
+        id: 'reset-camera',
+        label: 'Réinitialiser la caméra',
+        group: 'Viewport',
+        meta: '',
+        icon: <RotateCw size={15} />,
+        run: () => void resetViewportCamera(),
+      },
+      {
+        id: 'rotate-clockwise',
+        label: 'Tourner l’image à droite',
+        group: 'Géométrie',
+        meta: 'R',
+        icon: <RotateCw size={15} />,
+        run: () => void handleRotate('clockwise'),
+      },
+      {
+        id: 'rotate-counterclockwise',
+        label: 'Tourner l’image à gauche',
+        group: 'Géométrie',
+        meta: '⇧ R',
+        icon: <RotateCcw size={15} />,
+        run: () => void handleRotate('counterclockwise'),
+      },
+      {
+        id: 'crop-original',
+        label: 'Réinitialiser le recadrage',
+        group: 'Géométrie',
+        meta: '',
+        icon: <Grid3X3 size={15} />,
+        run: () => handleSetCrop(null),
+      },
+      {
+        id: 'crop-square',
+        label: 'Recadrer au format carré',
+        group: 'Géométrie',
+        meta: '',
+        icon: <Grid3X3 size={15} />,
+        run: () => handleSetCrop(1),
+      },
+      {
+        id: 'sidebar',
+        label: sidebarVisible ? 'Masquer la barre latérale' : 'Afficher la barre latérale',
+        group: 'Interface',
+        meta: '',
+        icon: sidebarVisible ? <PanelLeftClose size={15} /> : <PanelLeftOpen size={15} />,
+        run: toggleSidebar,
+      },
+      {
+        id: 'inspector',
+        label: inspectorVisible ? 'Masquer l’inspecteur' : 'Afficher l’inspecteur',
+        group: 'Interface',
+        meta: '',
+        icon: inspectorVisible ? <PanelRightClose size={15} /> : <PanelRightOpen size={15} />,
+        run: toggleInspector,
+      },
+      {
+        id: 'theme',
+        label: theme === 'dark' ? 'Passer en mode clair' : 'Passer en mode sombre',
+        group: 'Interface',
+        meta: '',
+        icon: theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />,
+        run: () => setTheme(theme === 'dark' ? 'light' : 'dark'),
+      },
+    ],
+    [
+      enterFocus,
+      exitFocus,
+      handleOpenFolder,
+      handleRestartMediaWorker,
+      handleRotate,
+      handleSetCrop,
+      inspectorVisible,
+      layoutMode,
+      setLayoutMode,
+      setTheme,
+      selectAllAssets,
+      sidebarVisible,
+      theme,
+      toggleInspector,
+      toggleSidebar,
+    ],
+  );
+
+  const normalizedQuery = paletteQuery.trim().toLocaleLowerCase('fr');
+  const filteredCommands = paletteCommands.filter((command) =>
+    `${command.label} ${command.group}`.toLocaleLowerCase('fr').includes(normalizedQuery),
+  );
+
+  const runPaletteCommand = (run: () => void) => {
+    run();
+    setPaletteQuery('');
+    setCommandPaletteOpen(false);
+  };
+
+  const handleCommandPaletteOpenChange = (open: boolean) => {
+    setCommandPaletteOpen(open);
+    if (!open) setPaletteQuery('');
+  };
+
+  return (
+    <AtlasTooltipProvider>
+      <div
+        data-testid="atlas-app"
+        data-layout-mode={layoutMode}
+        data-theme={theme}
+        {...stylex.props(styles.root, theme === 'light' && atlasLightTheme)}
+      >
+        <header
+          data-testid="atlas-toolbar"
+          {...stylex.props(styles.toolbar)}
+          data-tauri-drag-region
+          role="toolbar"
+          aria-label="Outils Infinite Viewer"
+        >
+          <div {...stylex.props(styles.toolbarStart)}>
+            <div {...stylex.props(styles.mark)} aria-hidden="true">
+              ∞
+            </div>
+            <div {...stylex.props(styles.titleGroup)}>
+              <p {...stylex.props(styles.title)}>Infinite Viewer</p>
+              <p {...stylex.props(styles.subtitle)}>Bibliothèque locale</p>
+            </div>
+          </div>
+
+          <div {...stylex.props(styles.toolbarCenter)} role="group" aria-label="Mode de disposition">
+            {layoutMode === 'focus' ? (
+              <IconButton
+                label="Image précédente"
+                icon={<ChevronLeft size={16} strokeWidth={1.7} />}
+                disabled={!selectedAsset || selectedAsset.layoutIndex <= 0}
+                onClick={() => navigateFocus(-1)}
+              />
+            ) : null}
+            <IconButton
+              data-testid="layout-grid"
+              label="Grille"
+              icon={<Grid3X3 size={16} strokeWidth={1.7} />}
+              active={layoutMode === 'grid'}
+              onClick={() => selectLayout('grid')}
+            />
+            <IconButton
+              data-testid="layout-canvas"
+              label="Canvas"
+              icon={<Columns3 size={16} strokeWidth={1.7} />}
+              active={layoutMode === 'canvas'}
+              onClick={() => selectLayout('canvas')}
+            />
+            <IconButton
+              data-testid="layout-focus"
+              label={layoutMode === 'focus' ? 'Quitter Focus' : 'Focus'}
+              icon={
+                layoutMode === 'focus' ? (
+                  <Minimize2 size={16} strokeWidth={1.7} />
+                ) : (
+                  <Maximize2 size={16} strokeWidth={1.7} />
+                )
+              }
+              active={layoutMode === 'focus'}
+              disabled={!selectedAssetId}
+              onClick={layoutMode === 'focus' ? exitFocus : enterFocus}
+            />
+            {layoutMode === 'focus' ? (
+              <IconButton
+                label="Image suivante"
+                icon={<ChevronRight size={16} strokeWidth={1.7} />}
+                disabled={!selectedAsset || selectedAsset.layoutIndex >= Math.max(libraryTotal - 1, 0)}
+                onClick={() => navigateFocus(1)}
+              />
+            ) : null}
+          </div>
+
+          <div {...stylex.props(styles.toolbarEnd)}>
+            <IconButton
+              label="Ajouter un dossier"
+              icon={
+                libraryStatus === 'selecting' || libraryStatus === 'scanning' ? (
+                  <LoaderCircle size={16} {...stylex.props(styles.spinning)} />
+                ) : (
+                  <FolderOpen size={16} strokeWidth={1.7} />
+                )
+              }
+              disabled={libraryStatus === 'selecting' || libraryStatus === 'scanning'}
+              onClick={() => void handleOpenFolder()}
+            />
+            <button
+              type="button"
+              data-testid="command-palette-trigger"
+              {...stylex.props(styles.searchButton)}
+              onClick={() => setCommandPaletteOpen(true)}
+              aria-expanded={commandPaletteOpen}
+            >
+              <Search size={14} strokeWidth={1.7} />
+              Rechercher ou commander
+              <span {...stylex.props(styles.shortcut)}>⌘/Ctrl K</span>
+            </button>
+            <IconButton
+              label="Réinitialiser la caméra"
+              icon={<RotateCw size={16} strokeWidth={1.7} />}
+              onClick={() => void resetViewportCamera()}
+            />
+            <IconButton
+              data-testid="theme-toggle"
+              label={theme === 'dark' ? 'Passer en mode clair' : 'Passer en mode sombre'}
+              icon={theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+              onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+            />
+          </div>
+        </header>
+
+        <div {...stylex.props(...workspaceStyles)}>
+          <aside
+            data-testid="atlas-sidebar"
+            {...stylex.props(styles.sidePanel, styles.sidebar, !sidebarVisible && styles.hiddenPanel)}
+            aria-hidden={!sidebarVisible}
+            inert={!sidebarVisible}
+          >
+            <section {...stylex.props(styles.section)}>
+              <p {...stylex.props(styles.sectionLabel)}>Bibliothèque</p>
+              <div {...stylex.props(styles.navList)}>
+                {collections.map(([label, count]) => (
+                  <div
+                    key={label}
+                    aria-current="page"
+                    {...stylex.props(styles.navItem, styles.navItemActive, styles.navItemStatic)}
+                  >
+                    {label}
+                    <span {...stylex.props(styles.count)}>{count}</span>
+                  </div>
+                ))}
+              </div>
+            </section>
+            <section {...stylex.props(styles.section)}>
+              <p {...stylex.props(styles.sectionLabel)}>Sources</p>
+              <div {...stylex.props(styles.navList)}>
+                {rootPath ? (
+                  <div
+                    {...stylex.props(styles.navItem, styles.navItemActive, styles.navItemStatic)}
+                    title={rootPath}
+                  >
+                    <span {...stylex.props(styles.sourcePath)}>{displayRootName(rootPath)}</span>
+                    <span {...stylex.props(styles.count)}>LOCAL</span>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    {...stylex.props(styles.navItem)}
+                    onClick={() => void handleOpenFolder()}
+                  >
+                    <FolderOpen size={14} /> Ajouter un dossier
+                  </button>
+                )}
+              </div>
+            </section>
+          </aside>
+
+          <ViewportRegion
+            layoutMode={layoutMode}
+            theme={theme}
+            assets={assets}
+            totalAssets={libraryTotal}
+            windowOffset={browseWindowOffset}
+            windowLimit={browseWindowLimit}
+            selectedAssetIds={selectedAssetIds}
+            activeAssetId={selectedAssetId}
+            cropPreview={cropPreview}
+            onAssetSelect={selectAsset}
+            onAssetActivate={activateFocus}
+            onOpenFolder={() => void handleOpenFolder()}
+            onCropPreviewChange={handleCropPreviewChange}
+            onRendererStateChange={handleRendererStateChange}
+          />
+
+          <aside
+            data-testid="atlas-inspector"
+            {...stylex.props(styles.sidePanel, styles.inspector, !inspectorVisible && styles.hiddenPanel)}
+            aria-hidden={!inspectorVisible}
+            inert={!inspectorVisible}
+          >
+            <div {...stylex.props(styles.inspectorHero)} aria-hidden="true" />
+            <section {...stylex.props(styles.section)}>
+              <p {...stylex.props(styles.sectionLabel)}>Sélection</p>
+            </section>
+            {selectedAsset ? (
+              <>
+                <p {...stylex.props(styles.inspectorName)}>{selectedAsset.fileName}</p>
+                <p {...stylex.props(styles.inspectorPath)} title={selectedAsset.absolutePath}>
+                  {selectedAsset.relativePath}
+                </p>
+                {selectedAssetIds.length > 1 ? (
+                  <p {...stylex.props(styles.selectionNote)}>
+                    {selectedAssetIds.length.toLocaleString('fr-FR')} images sélectionnées · le classement et
+                    la rotation s’appliquent au lot ; le recadrage concerne l’image active.
+                  </p>
+                ) : null}
+              </>
+            ) : null}
+            <dl {...stylex.props(styles.definitionList)}>
+              <dt {...stylex.props(styles.term)}>Éléments</dt>
+              <dd {...stylex.props(styles.value)}>{selectedAssetIds.length}</dd>
+              <dt {...stylex.props(styles.term)}>Dimensions</dt>
+              <dd {...stylex.props(styles.value)}>{formatDimensions(selectedAsset)}</dd>
+              <dt {...stylex.props(styles.term)}>Format</dt>
+              <dd {...stylex.props(styles.value)}>{selectedAsset?.mediaType.toUpperCase() ?? '—'}</dd>
+              <dt {...stylex.props(styles.term)}>Disposition</dt>
+              <dd {...stylex.props(styles.value)}>{layoutMode}</dd>
+              <dt {...stylex.props(styles.term)}>Rotation</dt>
+              <dd {...stylex.props(styles.value)}>
+                {selectedAsset ? `${selectedAsset.quarterTurns * 90}°` : '—'}
+              </dd>
+              <dt {...stylex.props(styles.term)}>Redressement</dt>
+              <dd {...stylex.props(styles.value)}>
+                {cropDisplayAsset ? `${cropDisplayAsset.straightenDegrees.toFixed(1)}°` : '—'}
+              </dd>
+              <dt {...stylex.props(styles.term)}>Recadrage</dt>
+              <dd {...stylex.props(styles.value)}>{formatCrop(cropDisplayAsset)}</dd>
+            </dl>
+            {selectedAsset ? (
+              <section {...stylex.props(styles.geometryControls)} aria-label="Géométrie de l’image">
+                <div {...stylex.props(styles.controlHeader)}>
+                  <span>
+                    Rotation non destructive
+                    {selectedAssetIds.length > 1
+                      ? ` · ${selectedAssetIds.length.toLocaleString('fr-FR')} images`
+                      : ''}
+                  </span>
+                  {geometrySaving ? (
+                    <span {...stylex.props(styles.controlSaving)}>ENREGISTREMENT…</span>
+                  ) : null}
+                </div>
+                <div {...stylex.props(styles.geometryButtonRow)}>
+                  <button
+                    type="button"
+                    {...stylex.props(styles.geometryButton)}
+                    disabled={geometrySaving || cropDraft !== null}
+                    onClick={() => void handleRotate('counterclockwise')}
+                  >
+                    <RotateCcw size={15} /> Gauche
+                  </button>
+                  <button
+                    type="button"
+                    {...stylex.props(styles.geometryButton)}
+                    disabled={geometrySaving || cropDraft !== null}
+                    onClick={() => void handleRotate('clockwise')}
+                  >
+                    <RotateCw size={15} /> Droite
+                  </button>
+                </div>
+                <p {...stylex.props(styles.cropHeading)}>Redressement fin · image active</p>
+                <div {...stylex.props(styles.straightenRow)}>
+                  <input
+                    type="range"
+                    min={-45}
+                    max={45}
+                    step={0.1}
+                    value={cropDisplayAsset?.straightenDegrees ?? 0}
+                    {...stylex.props(styles.straightenSlider)}
+                    aria-label="Angle de redressement"
+                    disabled={geometrySaving}
+                    onChange={(event) => handleStraightenChange(Number(event.currentTarget.value))}
+                  />
+                  <output {...stylex.props(styles.straightenValue)}>
+                    {(cropDisplayAsset?.straightenDegrees ?? 0).toFixed(1)}°
+                  </output>
+                </div>
+                <button
+                  type="button"
+                  {...stylex.props(styles.straightenReset)}
+                  disabled={geometrySaving || (cropDisplayAsset?.straightenDegrees ?? 0) === 0}
+                  onClick={() => handleStraightenChange(0)}
+                >
+                  Réinitialiser le redressement
+                </button>
+                <p {...stylex.props(styles.cropHeading)}>Ratio de recadrage · image active</p>
+                <div {...stylex.props(styles.cropPresetGrid)} role="group" aria-label="Ratio de recadrage">
+                  <button
+                    type="button"
+                    {...stylex.props(
+                      styles.cropPresetButton,
+                      cropDraft?.assetId === selectedAsset.assetId &&
+                        cropDraft.lockedAspectRatio === null &&
+                        styles.cropPresetButtonActive,
+                    )}
+                    aria-pressed={
+                      cropDraft?.assetId === selectedAsset.assetId && cropDraft.lockedAspectRatio === null
+                    }
+                    disabled={geometrySaving}
+                    onClick={handleSetFreeCrop}
+                  >
+                    Libre
+                  </button>
+                  {CROP_PRESETS.map((preset) => {
+                    const active = isCropPresetActive(cropDisplayAsset, preset.aspectRatio);
+                    return (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        {...stylex.props(styles.cropPresetButton, active && styles.cropPresetButtonActive)}
+                        aria-pressed={active}
+                        disabled={geometrySaving || (active && cropDraft === null)}
+                        onClick={() => handleSetCrop(preset.aspectRatio)}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                {cropDraft ? (
+                  <>
+                    <p {...stylex.props(styles.cropPending)}>
+                      Aperçu non destructif · Entrée applique · Échap annule
+                    </p>
+                    <div {...stylex.props(styles.cropActionRow)}>
+                      <button
+                        type="button"
+                        {...stylex.props(styles.geometryButton)}
+                        disabled={geometrySaving}
+                        onClick={handleCancelCrop}
+                      >
+                        Annuler
+                      </button>
+                      <button
+                        type="button"
+                        {...stylex.props(styles.geometryButton, styles.cropApplyButton)}
+                        disabled={geometrySaving}
+                        onClick={() => void handleApplyCrop()}
+                      >
+                        Appliquer
+                      </button>
+                    </div>
+                  </>
+                ) : null}
+                {geometryError ? <p {...stylex.props(styles.geometryError)}>{geometryError}</p> : null}
+              </section>
+            ) : null}
+            {selectedAsset ? (
+              <section {...stylex.props(styles.classification)} aria-label="Classement de l’image">
+                <div {...stylex.props(styles.controlHeader)}>
+                  <span>
+                    Classement
+                    {selectedAssetIds.length > 1
+                      ? ` · ${selectedAssetIds.length.toLocaleString('fr-FR')} images`
+                      : ''}
+                  </span>
+                  {classificationSaving ? (
+                    <span {...stylex.props(styles.controlSaving)}>ENREGISTREMENT…</span>
+                  ) : null}
+                </div>
+                <div {...stylex.props(styles.ratingRow)} role="group" aria-label="Note">
+                  {[1, 2, 3, 4, 5].map((rating) => (
+                    <button
+                      key={rating}
+                      type="button"
+                      {...stylex.props(
+                        styles.ratingButton,
+                        rating <= selectedAsset.rating && styles.ratingButtonActive,
+                      )}
+                      aria-label={`${rating.toString()} étoile${rating > 1 ? 's' : ''}`}
+                      aria-pressed={selectedAsset.rating === rating}
+                      disabled={classificationSaving}
+                      onClick={() =>
+                        void handleClassificationChange({
+                          rating: selectedAsset.rating === rating ? 0 : rating,
+                        })
+                      }
+                    >
+                      <Star size={16} fill={rating <= selectedAsset.rating ? 'currentColor' : 'none'} />
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  {...stylex.props(
+                    styles.favoriteButton,
+                    selectedAsset.favorite && styles.favoriteButtonActive,
+                  )}
+                  aria-pressed={selectedAsset.favorite}
+                  disabled={classificationSaving}
+                  onClick={() => void handleClassificationChange({ favorite: !selectedAsset.favorite })}
+                >
+                  <Heart size={14} fill={selectedAsset.favorite ? 'currentColor' : 'none'} />
+                  {selectedAsset.favorite ? 'Dans les favoris' : 'Ajouter aux favoris'}
+                </button>
+                <div {...stylex.props(styles.labelRow)} role="group" aria-label="Étiquette">
+                  {ASSET_LABELS.map((entry) => {
+                    const active = selectedAsset.label === entry.value;
+                    const labelStyle = {
+                      yellow: styles.labelYellow,
+                      red: styles.labelRed,
+                      blue: styles.labelBlue,
+                      green: styles.labelGreen,
+                    }[entry.value];
+                    return (
+                      <button
+                        key={entry.value}
+                        type="button"
+                        {...stylex.props(styles.labelButton, labelStyle, active && styles.labelButtonActive)}
+                        aria-label={`Étiquette ${entry.label}`}
+                        aria-pressed={active}
+                        disabled={classificationSaving}
+                        onClick={() =>
+                          void handleClassificationChange({ label: active ? null : entry.value })
+                        }
+                      />
+                    );
+                  })}
+                </div>
+                {classificationError ? (
+                  <p {...stylex.props(styles.classificationError)}>{classificationError}</p>
+                ) : null}
+              </section>
+            ) : null}
+          </aside>
+        </div>
+
+        <footer data-testid="atlas-status" {...stylex.props(styles.status)}>
+          <IconButton
+            label={sidebarVisible ? 'Masquer la barre latérale' : 'Afficher la barre latérale'}
+            icon={sidebarVisible ? <PanelLeftClose size={14} /> : <PanelLeftOpen size={14} />}
+            onClick={toggleSidebar}
+          />
+          <IconButton
+            label={inspectorVisible ? 'Masquer l’inspecteur' : 'Afficher l’inspecteur'}
+            icon={inspectorVisible ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
+            onClick={toggleInspector}
+          />
+          <SlidersHorizontal size={13} aria-hidden="true" />
+          {libraryStatus === 'scanning' ? (
+            <span>
+              <LoaderCircle size={12} {...stylex.props(styles.spinning)} /> Indexation du dossier…
+            </span>
+          ) : null}
+          {libraryStatus === 'error' && libraryError ? (
+            <span {...stylex.props(styles.statusError)}>
+              <AlertTriangle size={12} /> {libraryError}
+            </span>
+          ) : null}
+          {focusNavigationError ? (
+            <span {...stylex.props(styles.statusError)}>
+              <AlertTriangle size={12} /> {focusNavigationError}
+            </span>
+          ) : null}
+          {scanIssues.length > 0 ? (
+            <span {...stylex.props(styles.statusWarning)}>
+              <AlertTriangle size={12} /> {scanIssues.length.toLocaleString('fr-FR')} avertissement(s)
+            </span>
+          ) : null}
+          <span>
+            Média{' '}
+            <strong data-testid="media-worker-health" {...stylex.props(styles.statusStrong)}>
+              {mediaWorkerStatus.health}
+            </strong>
+            {mediaWorkerStatus.available
+              ? ` · ${mediaWorkerStatus.activeJobs}/${mediaWorkerStatus.queuedJobs}`
+              : mediaWorkerStatus.nextRestartDelayMs !== null
+                ? ` · reprise dans ${Math.ceil(mediaWorkerStatus.nextRestartDelayMs / 1000)} s`
+                : ' · indisponible'}
+            {mediaWorkerStatus.restartCount > 0 ? ` · r${mediaWorkerStatus.restartCount}` : ''}
+          </span>
+          <span>
+            Catalogue{' '}
+            <strong {...stylex.props(styles.statusStrong)}>{libraryTotal.toLocaleString('fr-FR')}</strong>
+          </span>
+          <span>
+            Renderer{' '}
+            <strong data-testid="renderer-backend" {...stylex.props(styles.statusStrong)}>
+              {rendererState.backend}
+            </strong>
+          </span>
+          <span>
+            Instances <strong {...stylex.props(styles.statusStrong)}>{rendererState.instanceCount}</strong>
+          </span>
+          <span>
+            CPU{' '}
+            <strong data-testid="renderer-cpu" {...stylex.props(styles.statusStrong)}>
+              {rendererState.lastFrameCpuMs.toFixed(2)} ms
+            </strong>
+          </span>
+          <span {...stylex.props(styles.statusSpacer)} />
+          <span>{rendererState.adapter}</span>
+          <Info size={13} aria-hidden="true" />
+        </footer>
+
+        <Dialog.Root open={commandPaletteOpen} onOpenChange={handleCommandPaletteOpenChange}>
+          <Dialog.Portal>
+            <Dialog.Backdrop {...stylex.props(styles.paletteBackdrop)} />
+            <Dialog.Popup
+              data-testid="command-palette"
+              aria-label="Palette de commandes"
+              initialFocus={paletteInputRef}
+              {...stylex.props(styles.palette, theme === 'light' && atlasLightTheme)}
+            >
+              <div {...stylex.props(styles.paletteHeader)}>
+                <Command size={16} strokeWidth={1.7} aria-hidden="true" />
+                <input
+                  data-testid="command-palette-input"
+                  ref={paletteInputRef}
+                  value={paletteQuery}
+                  onChange={(event) => setPaletteQuery(event.currentTarget.value)}
+                  placeholder="Rechercher une commande…"
+                  aria-label="Rechercher une commande"
+                  {...stylex.props(styles.paletteInput)}
+                />
+                <Dialog.Close
+                  aria-label="Fermer la palette de commandes"
+                  {...stylex.props(styles.paletteEscape)}
+                >
+                  Esc
+                </Dialog.Close>
+              </div>
+              <div {...stylex.props(styles.paletteList)}>
+                {filteredCommands.length > 0 ? (
+                  <>
+                    <p {...stylex.props(styles.paletteGroupLabel)}>Commandes</p>
+                    {filteredCommands.map((command) => (
+                      <button
+                        key={command.id}
+                        type="button"
+                        {...stylex.props(styles.paletteCommand)}
+                        onClick={() => runPaletteCommand(command.run)}
+                      >
+                        <span {...stylex.props(styles.paletteCommandIcon)}>{command.icon}</span>
+                        <span>{command.label}</span>
+                        <span {...stylex.props(styles.paletteCommandMeta)}>{command.meta}</span>
+                      </button>
+                    ))}
+                  </>
+                ) : (
+                  <div {...stylex.props(styles.paletteEmpty)}>Aucune commande correspondante.</div>
+                )}
+              </div>
+            </Dialog.Popup>
+          </Dialog.Portal>
+        </Dialog.Root>
+      </div>
+    </AtlasTooltipProvider>
+  );
+}

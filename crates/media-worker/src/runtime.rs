@@ -1,0 +1,352 @@
+use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::path::PathBuf;
+use std::process;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use atlas_media_protocol::{
+    MediaJob, MediaJobKind, MediaJobResult, WorkerCommand, WorkerEvent, WorkerHealth,
+};
+use thiserror::Error;
+use uuid::Uuid;
+
+use crate::codec::{CodecError, DecodedPreview, decode_preview, inspect_source};
+use crate::lease::{LeaseError, LeaseManager};
+use crate::{MediaScheduler, hello_event};
+
+const COMMAND_POLL_INTERVAL: Duration = Duration::from_millis(20);
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
+
+#[derive(Debug, Error)]
+pub enum RuntimeError {
+    #[error("worker I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("worker JSON error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("worker lease error: {0}")]
+    Lease(#[from] LeaseError),
+}
+
+#[derive(Debug)]
+enum Inbound {
+    Command(WorkerCommand),
+    ProtocolError(String),
+    EndOfInput,
+}
+
+#[derive(Debug)]
+struct ExecutionOutcome {
+    job: MediaJob,
+    result: Result<ExecutionPayload, CodecError>,
+}
+
+#[derive(Debug)]
+enum ExecutionPayload {
+    Metadata(atlas_media_protocol::ImageMetadata),
+    Preview(DecodedPreview),
+}
+
+pub struct WorkerRuntime {
+    max_parallel_decodes: usize,
+    advertised_parallel_decodes: u16,
+    lease_manager: LeaseManager,
+    scheduler: MediaScheduler,
+    active: HashMap<Uuid, MediaJob>,
+    cancelled_active: HashSet<Uuid>,
+    cancellation_notified: HashSet<Uuid>,
+    health: WorkerHealth,
+    started_at: Instant,
+    heartbeat_sequence: u64,
+}
+
+impl WorkerRuntime {
+    /// Creates a media-worker runtime and its lease manager.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RuntimeError`] when the lease directory cannot be initialized.
+    pub fn new(max_parallel_decodes: u16, lease_directory: PathBuf) -> Result<Self, RuntimeError> {
+        let advertised_parallel_decodes = max_parallel_decodes.max(1);
+        Ok(Self {
+            max_parallel_decodes: usize::from(advertised_parallel_decodes),
+            advertised_parallel_decodes,
+            lease_manager: LeaseManager::new(lease_directory)?,
+            scheduler: MediaScheduler::default(),
+            active: HashMap::new(),
+            cancelled_active: HashSet::new(),
+            cancellation_notified: HashSet::new(),
+            health: WorkerHealth::Starting,
+            started_at: Instant::now(),
+            heartbeat_sequence: 0,
+        })
+    }
+
+    /// Runs the newline-delimited JSON worker protocol over standard input and output.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when protocol serialization, standard I/O, or lease management fails.
+    pub fn run_stdio(mut self) -> Result<(), RuntimeError> {
+        let (command_tx, command_rx) = mpsc::channel();
+        let (result_tx, result_rx) = mpsc::channel();
+        spawn_stdin_reader(command_tx);
+
+        let stdout = std::io::stdout();
+        let mut writer = BufWriter::new(stdout.lock());
+        Self::emit(&mut writer, &hello_event(self.advertised_parallel_decodes))?;
+        self.set_health(&mut writer, WorkerHealth::Ready)?;
+
+        let mut shutting_down = false;
+        let mut last_heartbeat = Instant::now();
+        loop {
+            match command_rx.recv_timeout(COMMAND_POLL_INTERVAL) {
+                Ok(Inbound::Command(command)) => {
+                    if matches!(command, WorkerCommand::Shutdown) {
+                        shutting_down = true;
+                        self.set_health(&mut writer, WorkerHealth::Stopping)?;
+                    } else if !shutting_down {
+                        self.handle_command(command, &mut writer)?;
+                    }
+                }
+                Ok(Inbound::ProtocolError(message)) => {
+                    Self::emit(&mut writer, &WorkerEvent::ProtocolError { message })?;
+                }
+                Ok(Inbound::EndOfInput) => {
+                    shutting_down = true;
+                    self.set_health(&mut writer, WorkerHealth::Stopping)?;
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    shutting_down = true;
+                }
+            }
+
+            self.collect_results(&result_rx, &mut writer)?;
+            if !shutting_down {
+                self.start_queued_jobs(&result_tx, &mut writer)?;
+            }
+
+            if last_heartbeat.elapsed() >= HEARTBEAT_INTERVAL {
+                self.emit_heartbeat(&mut writer)?;
+                last_heartbeat = Instant::now();
+            }
+
+            if shutting_down && self.active.is_empty() {
+                self.lease_manager.cleanup_all()?;
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn handle_command<W: Write>(
+        &mut self,
+        command: WorkerCommand,
+        writer: &mut W,
+    ) -> Result<(), RuntimeError> {
+        match command {
+            WorkerCommand::Submit { job } => self.scheduler.submit(job),
+            WorkerCommand::Cancel { job_id } => {
+                self.scheduler.cancel(job_id);
+                if self.active.contains_key(&job_id) {
+                    self.cancelled_active.insert(job_id);
+                }
+                self.notify_cancelled(job_id, writer)?;
+            }
+            WorkerCommand::ReleaseLease { lease_id } => {
+                let _released = self.lease_manager.release(lease_id)?;
+                Self::emit(writer, &WorkerEvent::LeaseReleased { lease_id })?;
+            }
+            WorkerCommand::Ping { nonce } => {
+                Self::emit(writer, &WorkerEvent::Pong { nonce })?;
+            }
+            WorkerCommand::Shutdown => {}
+        }
+        Ok(())
+    }
+
+    fn start_queued_jobs<W: Write>(
+        &mut self,
+        result_tx: &Sender<ExecutionOutcome>,
+        writer: &mut W,
+    ) -> Result<(), RuntimeError> {
+        while self.active.len() < self.max_parallel_decodes {
+            let Some(job) = self.scheduler.pop_next() else {
+                break;
+            };
+            let job_id = job.id;
+            let asset_id = job.asset_id;
+            self.active.insert(job_id, job.clone());
+            Self::emit(writer, &WorkerEvent::JobStarted { job_id, asset_id })?;
+            let thread_tx = result_tx.clone();
+            thread::spawn(move || {
+                let result = execute_job(&job);
+                let _send_result = thread_tx.send(ExecutionOutcome { job, result });
+            });
+        }
+        self.update_busy_health(writer)
+    }
+
+    fn collect_results<W: Write>(
+        &mut self,
+        result_rx: &Receiver<ExecutionOutcome>,
+        writer: &mut W,
+    ) -> Result<(), RuntimeError> {
+        while let Ok(outcome) = result_rx.try_recv() {
+            let job_id = outcome.job.id;
+            let asset_id = outcome.job.asset_id;
+            self.active.remove(&job_id);
+
+            if self.cancelled_active.remove(&job_id) {
+                self.notify_cancelled(job_id, writer)?;
+                continue;
+            }
+
+            match outcome.result {
+                Ok(ExecutionPayload::Metadata(metadata)) => {
+                    Self::emit(
+                        writer,
+                        &WorkerEvent::JobFinished {
+                            job_id,
+                            asset_id,
+                            result: MediaJobResult::Metadata { metadata },
+                        },
+                    )?;
+                }
+                Ok(ExecutionPayload::Preview(preview)) => {
+                    let lease = self.lease_manager.publish(&preview.rgba)?;
+                    Self::emit(
+                        writer,
+                        &WorkerEvent::JobFinished {
+                            job_id,
+                            asset_id,
+                            result: MediaJobResult::Preview {
+                                metadata: preview.metadata,
+                                image: preview.descriptor,
+                                lease,
+                            },
+                        },
+                    )?;
+                }
+                Err(error) => {
+                    Self::emit(
+                        writer,
+                        &WorkerEvent::JobFailed {
+                            job_id,
+                            retryable: is_retryable(&error),
+                            message: error.to_string(),
+                        },
+                    )?;
+                }
+            }
+        }
+        self.update_busy_health(writer)
+    }
+
+    fn notify_cancelled<W: Write>(&mut self, job_id: Uuid, writer: &mut W) -> Result<(), RuntimeError> {
+        if self.cancellation_notified.insert(job_id) {
+            Self::emit(writer, &WorkerEvent::JobCancelled { job_id })?;
+        }
+        Ok(())
+    }
+
+    fn update_busy_health<W: Write>(&mut self, writer: &mut W) -> Result<(), RuntimeError> {
+        let next = if self.active.is_empty() {
+            WorkerHealth::Ready
+        } else {
+            WorkerHealth::Busy
+        };
+        self.set_health(writer, next)
+    }
+
+    fn set_health<W: Write>(&mut self, writer: &mut W, health: WorkerHealth) -> Result<(), RuntimeError> {
+        if self.health != health {
+            self.health = health;
+            Self::emit(writer, &WorkerEvent::HealthChanged { health })?;
+        }
+        Ok(())
+    }
+
+    fn emit_heartbeat<W: Write>(&mut self, writer: &mut W) -> Result<(), RuntimeError> {
+        let queued_jobs = self.scheduler.snapshot().queued_jobs;
+        let uptime_ms = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+        Self::emit(
+            writer,
+            &WorkerEvent::Heartbeat {
+                sequence: self.heartbeat_sequence,
+                uptime_ms,
+                queued_jobs,
+                active_jobs: self.active.len(),
+            },
+        )?;
+        self.heartbeat_sequence = self.heartbeat_sequence.wrapping_add(1);
+        Ok(())
+    }
+
+    fn emit<W: Write>(writer: &mut W, event: &WorkerEvent) -> Result<(), RuntimeError> {
+        serde_json::to_writer(&mut *writer, event)?;
+        writer.write_all(b"\n")?;
+        writer.flush()?;
+        Ok(())
+    }
+}
+
+fn spawn_stdin_reader(sender: Sender<Inbound>) {
+    thread::spawn(move || {
+        let stdin = std::io::stdin();
+        let mut reader = BufReader::new(stdin.lock());
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) => {
+                    let _send = sender.send(Inbound::EndOfInput);
+                    break;
+                }
+                Ok(_) => match serde_json::from_str::<WorkerCommand>(line.trim_end()) {
+                    Ok(command) => {
+                        if sender.send(Inbound::Command(command)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        if sender.send(Inbound::ProtocolError(error.to_string())).is_err() {
+                            break;
+                        }
+                    }
+                },
+                Err(error) => {
+                    let _send = sender.send(Inbound::ProtocolError(error.to_string()));
+                    let _end = sender.send(Inbound::EndOfInput);
+                    break;
+                }
+            }
+        }
+    });
+}
+
+fn execute_job(job: &MediaJob) -> Result<ExecutionPayload, CodecError> {
+    match job.kind {
+        MediaJobKind::ScanMetadata => inspect_source(&job.source).map(ExecutionPayload::Metadata),
+        MediaJobKind::DecodePreview { max_edge } | MediaJobKind::ExtractEmbeddedPreview { max_edge } => {
+            decode_preview(&job.source, max_edge).map(ExecutionPayload::Preview)
+        }
+        MediaJobKind::BuildLod { edge } => decode_preview(&job.source, edge).map(ExecutionPayload::Preview),
+    }
+}
+
+fn is_retryable(error: &CodecError) -> bool {
+    matches!(error, CodecError::Io(io_error) if matches!(
+        io_error.kind(),
+        std::io::ErrorKind::Interrupted
+            | std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::TimedOut
+    ))
+}
+
+#[must_use]
+pub fn default_lease_directory() -> PathBuf {
+    std::env::temp_dir().join(format!("atlas-media-worker-{}", process::id()))
+}

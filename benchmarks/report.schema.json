@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Atlas benchmark evidence",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "profile",
+    "machine",
+    "gitSha",
+    "generatedAtUnixMs",
+    "releaseBuild",
+    "evidenceValid",
+    "passed",
+    "scenarios"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "profile": {
+      "type": "string",
+      "minLength": 1
+    },
+    "machine": {
+      "type": "string",
+      "minLength": 1
+    },
+    "gitSha": {
+      "type": "string",
+      "minLength": 7
+    },
+    "generatedAtUnixMs": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "releaseBuild": {
+      "type": "boolean"
+    },
+    "targetRefreshHz": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "frameBudgetMs": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "passed": {
+      "type": "boolean"
+    },
+    "scenarios": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "sampleCount",
+          "quantileSampleCount",
+          "warmupCount",
+          "measuredDurationMs",
+          "p50Us",
+          "p95Us",
+          "p99Us",
+          "maxUs",
+          "budget",
+          "passed"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sampleCount": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "warmupCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "measuredDurationMs": {
+            "type": "number",
+            "minimum": 0
+          },
+          "p50Us": {
+            "type": "number",
+            "minimum": 0
+          },
+          "p95Us": {
+            "type": "number",
+            "minimum": 0
+          },
+          "p99Us": {
+            "type": "number",
+            "minimum": 0
+          },
+          "maxUs": {
+            "type": "number",
+            "minimum": 0
+          },
+          "budget": {
+            "type": "object",
+            "required": ["p95Us", "p99Us", "maxUs", "minimumSamples", "minimumDurationMs"],
+            "properties": {
+              "p95Us": { "type": "number", "exclusiveMinimum": 0 },
+              "p99Us": { "type": "number", "exclusiveMinimum": 0 },
+              "maxUs": { "type": "number", "exclusiveMinimum": 0 },
+              "minimumSamples": { "type": "integer", "minimum": 1 },
+              "minimumDurationMs": { "type": "integer", "minimum": 0 }
+            },
+            "additionalProperties": false
+          },
+          "passed": {
+            "type": "boolean"
+          },
+          "details": {
+            "type": "object"
+          },
+          "quantileSampleCount": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "evidenceValid": {
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": false
+}

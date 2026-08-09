@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+"""Validate Atlas catalogue migrations and the Browse/cache query path."""
+
+from __future__ import annotations
+
+import sqlite3
+import uuid
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+MIGRATIONS = ROOT / "crates" / "catalog-store" / "migrations"
+
+
+def apply_migrations(connection: sqlite3.Connection) -> int:
+    connection.executescript(
+        """
+        CREATE TABLE schema_migrations (
+          version INTEGER PRIMARY KEY NOT NULL,
+          applied_at INTEGER NOT NULL DEFAULT (unixepoch('subsec') * 1000)
+        ) STRICT;
+        """
+    )
+    versions: list[int] = []
+    for path in sorted(MIGRATIONS.glob("[0-9][0-9][0-9][0-9]_*.sql")):
+        version = int(path.name.split("_", 1)[0])
+        connection.executescript(path.read_text(encoding="utf-8"))
+        connection.execute("INSERT INTO schema_migrations(version) VALUES (?)", (version,))
+        versions.append(version)
+    assert versions == list(range(1, max(versions) + 1)), versions
+    return max(versions)
+
+
+def browse_geometry(connection: sqlite3.Connection, asset_id: bytes) -> tuple[int, int]:
+    row = connection.execute(
+        """
+        SELECT assets.geometry_revision, COALESCE(geometry.quarter_turns, 0)
+        FROM assets
+        LEFT JOIN geometry_edits geometry ON geometry.asset_id = assets.id
+        WHERE assets.id = ?
+        """,
+        (asset_id,),
+    ).fetchone()
+    assert row is not None
+    return row
+
+
+def browse_crop(connection: sqlite3.Connection, asset_id: bytes) -> tuple[float, float, float, float] | None:
+    row = connection.execute(
+        """
+        SELECT crop_x, crop_y, crop_width, crop_height
+        FROM geometry_edits
+        WHERE asset_id = ?
+        """,
+        (asset_id,),
+    ).fetchone()
+    if row is None or row[0] is None:
+        return None
+    return row
+
+
+def selected_preview(connection: sqlite3.Connection, asset_id: bytes) -> str | None:
+    row = connection.execute(
+        """
+        SELECT (
+          SELECT cache.relative_path
+          FROM cache_entries cache
+          WHERE cache.asset_id = assets.id
+            AND cache.representation = 'preview'
+            AND cache.geometry_revision = assets.geometry_revision
+          ORDER BY ABS(cache.lod - 160), cache.created_at DESC
+          LIMIT 1
+        )
+        FROM assets
+        WHERE assets.id = ?
+        """,
+        (asset_id,),
+    ).fetchone()
+    return None if row is None else row[0]
+
+
+def main() -> None:
+    connection = sqlite3.connect(":memory:")
+    connection.execute("PRAGMA foreign_keys = ON")
+    latest_version = apply_migrations(connection)
+
+    root_id = uuid.uuid4().bytes
+    asset_id = uuid.uuid4().bytes
+    connection.execute(
+        "INSERT INTO roots(id, path, volume_id, created_at) VALUES (?, ?, ?, ?)",
+        (root_id, "/library", "volume-1", 1),
+    )
+    connection.execute(
+        """
+        INSERT INTO assets(
+          id, content_hash, media_type, width, height, rating, favorite,
+          missing, geometry_revision, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (asset_id, "blake3:smoke", "image/jpeg", 6000, 4000, 4, 1, 0, 0, 1, 1),
+    )
+    connection.execute(
+        """
+        INSERT INTO asset_locations(
+          asset_id, root_id, relative_path, file_id, byte_size, modified_at, last_seen_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (asset_id, root_id, "Bretagne/cote.jpg", "file-1", 12_000, 2, 3),
+    )
+    connection.execute(
+        """
+        INSERT INTO root_scan_state(
+          root_id, last_scan_started_at, last_scan_completed_at, discovered_count, issue_count
+        ) VALUES (?, ?, ?, ?, ?)
+        """,
+        (root_id, 10, 20, 1, 0),
+    )
+    connection.execute(
+        """
+        INSERT INTO geometry_edits(
+          asset_id, quarter_turns, flip_horizontal, flip_vertical,
+          straighten_degrees, crop_x, crop_y, crop_width, crop_height,
+          revision, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (asset_id, 1, 0, 0, -1.25, 0.1, 0.2, 0.7, 0.6, 3, 42),
+    )
+    search_id = str(uuid.UUID(bytes=asset_id))
+    connection.execute(
+        "INSERT INTO asset_search(asset_id, file_name, path, tags, metadata) VALUES (?, ?, ?, ?, ?)",
+        (search_id, "cote.jpg", "Bretagne/cote.jpg", "Bretagne mer", "Nikon 50mm"),
+    )
+
+    for key, lod, path, created_at in (
+        ("asset:preview:640", 640, "aa/bb/large.rgba", 10),
+        ("asset:preview:160", 160, "aa/bb/browse.rgba", 20),
+    ):
+        connection.execute(
+            """
+            INSERT INTO cache_entries(
+              cache_key, asset_id, representation, lod, geometry_revision, color_space,
+              relative_path, byte_size, last_accessed_at, created_at
+            ) VALUES (?, ?, 'preview', ?, 0, 'srgb', ?, ?, ?, ?)
+            """,
+            (key, asset_id, lod, path, 1024, created_at, created_at),
+        )
+
+    result = connection.execute(
+        """
+        SELECT asset_id FROM asset_search
+        WHERE asset_search MATCH ?
+        ORDER BY bm25(asset_search)
+        LIMIT ?
+        """,
+        ("Bretagne", 10),
+    ).fetchall()
+    assert result == [(search_id,)], result
+    assert selected_preview(connection, asset_id) == "aa/bb/browse.rgba"
+
+    connection.execute("UPDATE assets SET geometry_revision = 1 WHERE id = ?", (asset_id,))
+    assert selected_preview(connection, asset_id) is None
+    connection.execute(
+        """
+        INSERT INTO cache_entries(
+          cache_key, asset_id, representation, lod, geometry_revision, color_space,
+          relative_path, byte_size, last_accessed_at, created_at
+        ) VALUES (?, ?, 'preview', 320, 1, 'srgb', ?, 2048, 30, 30)
+        """,
+        ("asset:preview:g1", asset_id, "cc/dd/current.rgba"),
+    )
+    assert selected_preview(connection, asset_id) == "cc/dd/current.rgba"
+
+    connection.execute(
+        "UPDATE geometry_edits SET quarter_turns = 1, revision = 2, updated_at = 40 WHERE asset_id = ?",
+        (asset_id,),
+    )
+    connection.execute(
+        "UPDATE assets SET geometry_revision = 2, updated_at = 40 WHERE id = ?",
+        (asset_id,),
+    )
+    assert browse_geometry(connection, asset_id) == (2, 1)
+    assert selected_preview(connection, asset_id) is None
+
+    connection.execute(
+        """
+        UPDATE geometry_edits
+        SET crop_x = ?, crop_y = ?, crop_width = ?, crop_height = ?, revision = 3, updated_at = 45
+        WHERE asset_id = ?
+        """,
+        (0.0, 1.0 / 6.0, 1.0, 2.0 / 3.0, asset_id),
+    )
+    connection.execute(
+        "UPDATE assets SET geometry_revision = 3, updated_at = 45 WHERE id = ?",
+        (asset_id,),
+    )
+    assert browse_geometry(connection, asset_id) == (3, 1)
+    crop = browse_crop(connection, asset_id)
+    assert crop is not None
+    assert tuple(round(value, 6) for value in crop) == (0.0, 0.166667, 1.0, 0.666667)
+    assert selected_preview(connection, asset_id) is None
+
+    connection.execute(
+        """
+        UPDATE geometry_edits
+        SET crop_x = NULL, crop_y = NULL, crop_width = NULL, crop_height = NULL,
+            revision = 4, updated_at = 47
+        WHERE asset_id = ?
+        """,
+        (asset_id,),
+    )
+    connection.execute(
+        "UPDATE assets SET geometry_revision = 4, updated_at = 47 WHERE id = ?",
+        (asset_id,),
+    )
+    assert browse_geometry(connection, asset_id) == (4, 1)
+    assert browse_crop(connection, asset_id) is None
+
+    connection.execute(
+        "UPDATE assets SET rating = ?, favorite = ?, label = ?, updated_at = ? WHERE id = ?",
+        (5, 1, "yellow", 50, asset_id),
+    )
+    classification = connection.execute(
+        "SELECT rating, favorite, label, updated_at FROM assets WHERE id = ?",
+        (asset_id,),
+    ).fetchone()
+    assert classification == (5, 1, "yellow", 50), classification
+
+    assert connection.execute("SELECT COUNT(*) FROM assets").fetchone() == (1,)
+    assert connection.execute("SELECT discovered_count FROM root_scan_state").fetchone() == (1,)
+    assert connection.execute("SELECT MAX(version) FROM schema_migrations").fetchone() == (
+        latest_version,
+    )
+    assert latest_version == 3, latest_version
+    assert connection.execute("PRAGMA quick_check").fetchone() == ("ok",)
+
+    fts5 = connection.execute("SELECT sqlite_compileoption_used('ENABLE_FTS5')").fetchone()[0]
+    print(
+        f"SQLite catalogue validated: schema={latest_version}, SQLite {sqlite3.sqlite_version}, "
+        f"FTS5={'yes' if fts5 else 'runtime-available'}, browse-cache=ok, "
+        "rotation=ok, crop=ok, quick_check=ok."
+    )
+
+
+if __name__ == "__main__":
+    main()

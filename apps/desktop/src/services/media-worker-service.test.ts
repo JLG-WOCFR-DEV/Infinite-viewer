@@ -1,0 +1,87 @@
+import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { pollMediaWorkerEvents, readMediaWorkerStatus, submitPreviewJob } from './media-worker-service';
+
+const workerStatus = {
+  available: true,
+  processId: 42,
+  executablePath: '/tmp/atlas-media-worker',
+  leaseDirectory: '/tmp/atlas-leases',
+  health: 'ready' as const,
+  protocolVersion: 2,
+  capabilities: ['decode-preview'],
+  maxParallelDecodes: 4,
+  queuedJobs: 0,
+  activeJobs: 0,
+  lastHeartbeatSequence: 3,
+  lastHeartbeatUptimeMs: 1200,
+  lastHeartbeatReceivedAtMs: 1234,
+  workerGeneration: 1,
+  restartCount: 0,
+  nextRestartDelayMs: null,
+  leaseSessionId: 'lease-session',
+  orphanedLeaseSessionsRemoved: 0,
+  lastError: null,
+};
+
+beforeEach(() => {
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: globalThis,
+  });
+});
+
+afterEach(() => {
+  clearMocks();
+  vi.restoreAllMocks();
+});
+
+describe('media worker IPC service', () => {
+  it('passes typed preview arguments through the Tauri invoke boundary', async () => {
+    const calls: Array<{ command: string; args: unknown }> = [];
+    mockIPC((command, args) => {
+      calls.push({ command, args: args ?? {} });
+      if (command === 'media_worker_submit_preview') return 'job-42';
+      return undefined;
+    });
+
+    await expect(
+      submitPreviewJob({
+        assetId: 'asset-1',
+        path: '/library/photo.jpg',
+        geometryRevision: 7,
+        maxEdge: 640,
+        priority: 'focus',
+      }),
+    ).resolves.toBe('job-42');
+    expect(calls).toEqual([
+      {
+        command: 'media_worker_submit_preview',
+        args: {
+          assetId: 'asset-1',
+          path: '/library/photo.jpg',
+          geometryRevision: 7,
+          maxEdge: 640,
+          priority: 'focus',
+        },
+      },
+    ]);
+  });
+
+  it('decodes status and event polling commands without browser fallbacks', async () => {
+    let pollArguments: unknown;
+    mockIPC((command, args) => {
+      if (command === 'media_worker_status') return workerStatus;
+      if (command === 'media_worker_poll_events') {
+        pollArguments = args;
+        return [];
+      }
+      return undefined;
+    });
+
+    await expect(readMediaWorkerStatus()).resolves.toEqual(workerStatus);
+    await expect(pollMediaWorkerEvents(12)).resolves.toEqual([]);
+    expect(pollArguments).toEqual({ maxEvents: 12 });
+  });
+});

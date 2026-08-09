@@ -1,0 +1,75 @@
+{
+  "$schema": "./budgets.schema.json",
+  "schemaVersion": 1,
+  "profiles": {
+    "smoke": {
+      "input-replay": {
+        "p95Us": 250,
+        "p99Us": 500,
+        "maxUs": 5000,
+        "minimumSamples": 1000,
+        "minimumDurationMs": 0
+      },
+      "spatial-query-50k": {
+        "p95Us": 2000,
+        "p99Us": 4000,
+        "maxUs": 20000,
+        "minimumSamples": 250,
+        "minimumDurationMs": 0
+      },
+      "media-scheduler-100k": {
+        "p95Us": 500,
+        "p99Us": 1000,
+        "maxUs": 10000,
+        "minimumSamples": 100000,
+        "minimumDurationMs": 0
+      }
+    },
+    "ci": {
+      "input-replay": {
+        "p95Us": 150,
+        "p99Us": 300,
+        "maxUs": 3000,
+        "minimumSamples": 10000,
+        "minimumDurationMs": 1000
+      },
+      "spatial-query-50k": {
+        "p95Us": 1200,
+        "p99Us": 2500,
+        "maxUs": 15000,
+        "minimumSamples": 2000,
+        "minimumDurationMs": 1000
+      },
+      "media-scheduler-100k": {
+        "p95Us": 300,
+        "p99Us": 750,
+        "maxUs": 7500,
+        "minimumSamples": 100000,
+        "minimumDurationMs": 1000
+      }
+    },
+    "workstation": {
+      "input-replay": {
+        "p95Us": 75,
+        "p99Us": 150,
+        "maxUs": 1500,
+        "minimumSamples": 25000,
+        "minimumDurationMs": 60000
+      },
+      "spatial-query-50k": {
+        "p95Us": 600,
+        "p99Us": 1200,
+        "maxUs": 8000,
+        "minimumSamples": 5000,
+        "minimumDurationMs": 60000
+      },
+      "media-scheduler-100k": {
+        "p95Us": 150,
+        "p99Us": 400,
+        "maxUs": 5000,
+        "minimumSamples": 100000,
+        "minimumDurationMs": 60000
+      }
+    }
+  }
+}

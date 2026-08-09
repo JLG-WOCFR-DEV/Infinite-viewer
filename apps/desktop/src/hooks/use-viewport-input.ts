@@ -1,0 +1,247 @@
+import type { ViewportCropUpdate, ViewportInputEvent, ViewportSyncResult } from '@atlas/contracts';
+import { useCallback, useEffect, useRef, type RefObject } from 'react';
+
+import { applyViewportInput } from '../services/viewport-service';
+import { appendCoalescedViewportInput } from './viewport-input-coalescing';
+
+const DRAG_THRESHOLD_CSS_PX = 4;
+const MAX_POINTER_DT_MS = 50;
+const RENDERER_REPORT_INTERVAL_MS = 250;
+const WHEEL_ZOOM_LOG2_PER_PIXEL = 0.0025;
+
+interface ViewportInputOptions {
+  readonly targetRef: RefObject<HTMLElement | null>;
+  readonly enabled?: boolean;
+  readonly cropEditing?: boolean;
+  readonly onCropChange?: (update: ViewportCropUpdate) => void;
+  readonly onRendererStateChange: (result: ViewportSyncResult) => void;
+}
+
+interface WebKitGestureEvent extends Event {
+  readonly scale?: number;
+  readonly clientX?: number;
+  readonly clientY?: number;
+}
+
+interface ViewportInputBridge {
+  readonly consumeSuppressedClick: () => boolean;
+}
+
+function relativeViewportPoint(
+  element: HTMLElement,
+  clientX: number,
+  clientY: number,
+): { x: number; y: number } {
+  const rect = element.getBoundingClientRect();
+  return {
+    x: Math.max(clientX - rect.left, 0),
+    y: Math.max(clientY - rect.top, 0),
+  };
+}
+
+function wheelDeltaPixels(event: WheelEvent, viewportHeight: number): [number, number] {
+  const factor = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? Math.max(viewportHeight, 1) : 1;
+  return [event.deltaX * factor, event.deltaY * factor];
+}
+
+export function useViewportInput({
+  targetRef,
+  enabled = true,
+  cropEditing = false,
+  onCropChange,
+  onRendererStateChange,
+}: ViewportInputOptions): ViewportInputBridge {
+  const suppressClickRef = useRef(false);
+  const rendererCallbackRef = useRef(onRendererStateChange);
+  const cropCallbackRef = useRef(onCropChange);
+
+  useEffect(() => {
+    rendererCallbackRef.current = onRendererStateChange;
+    cropCallbackRef.current = onCropChange;
+  }, [onCropChange, onRendererStateChange]);
+
+  useEffect(() => {
+    const element = targetRef.current;
+    if (!element || !enabled) return undefined;
+
+    let cancelled = false;
+    let animationFrame: number | null = null;
+    let inFlight = false;
+    let pendingEvents: Array<ViewportInputEvent> = [];
+    let activePointerId: number | null = null;
+    let pointerStartedAt: { x: number; y: number } | null = null;
+    let lastPointerTimestamp = 0;
+    let previousGestureScale = 1;
+    let gestureActive = false;
+    let lastRendererReport = 0;
+
+    const scheduleFlush = () => {
+      if (animationFrame !== null || cancelled) return;
+      animationFrame = requestAnimationFrame(() => {
+        animationFrame = null;
+        if (inFlight || pendingEvents.length === 0 || cancelled) return;
+
+        const events = pendingEvents;
+        pendingEvents = [];
+        inFlight = true;
+        const forceRendererReport = events.some((event) => event.type === 'pointerUp');
+        void applyViewportInput({ events })
+          .then((result) => {
+            if (cancelled) return;
+            if (result.cropUpdate) cropCallbackRef.current?.(result.cropUpdate);
+            const now = performance.now();
+            if (forceRendererReport || now - lastRendererReport >= RENDERER_REPORT_INTERVAL_MS) {
+              lastRendererReport = now;
+              rendererCallbackRef.current(result.viewport);
+            }
+          })
+          .catch((error: unknown) => {
+            if (!cancelled) console.error('Viewport input failed', error);
+          })
+          .finally(() => {
+            inFlight = false;
+            if (pendingEvents.length > 0) scheduleFlush();
+          });
+      });
+    };
+
+    const enqueue = (event: ViewportInputEvent) => {
+      pendingEvents = appendCoalescedViewportInput(pendingEvents, event);
+      scheduleFlush();
+    };
+
+    const handlePointerDown = (event: PointerEvent) => {
+      if (event.button !== 0 && event.button !== 1) return;
+      event.preventDefault();
+      element.focus({ preventScroll: true });
+      activePointerId = event.pointerId;
+      pointerStartedAt = { x: event.clientX, y: event.clientY };
+      lastPointerTimestamp = performance.now();
+      suppressClickRef.current = false;
+      element.style.cursor = 'grabbing';
+      try {
+        element.setPointerCapture(event.pointerId);
+      } catch {
+        // Pointer capture is an optimization; the window-level listeners still finish the gesture.
+      }
+      const point = relativeViewportPoint(element, event.clientX, event.clientY);
+      enqueue({ type: 'pointerDown', ...point });
+    };
+
+    const handlePointerMove = (event: PointerEvent) => {
+      if (activePointerId !== event.pointerId) return;
+      const now = performance.now();
+      const dtMs = Math.min(Math.max(now - lastPointerTimestamp, 0), MAX_POINTER_DT_MS);
+      lastPointerTimestamp = now;
+      const point = relativeViewportPoint(element, event.clientX, event.clientY);
+      enqueue({ type: 'pointerMove', ...point, dtMs });
+
+      if (pointerStartedAt) {
+        const distance = Math.hypot(event.clientX - pointerStartedAt.x, event.clientY - pointerStartedAt.y);
+        if (distance >= DRAG_THRESHOLD_CSS_PX) suppressClickRef.current = true;
+      }
+    };
+
+    const finishPointer = (event: PointerEvent, cancelledGesture: boolean) => {
+      if (activePointerId !== event.pointerId) return;
+      activePointerId = null;
+      pointerStartedAt = null;
+      element.style.cursor = cropEditing ? 'crosshair' : 'grab';
+      try {
+        element.releasePointerCapture(event.pointerId);
+      } catch {
+        // The pointer may already have been released by the platform.
+      }
+      enqueue({ type: 'pointerUp' });
+      if (cancelledGesture) suppressClickRef.current = false;
+    };
+
+    const handlePointerUp = (event: PointerEvent) => finishPointer(event, false);
+    const handlePointerCancel = (event: PointerEvent) => finishPointer(event, true);
+
+    const handleWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      const [deltaX, deltaY] = wheelDeltaPixels(event, element.clientHeight);
+      if (event.ctrlKey) {
+        if (gestureActive) return;
+        const point = relativeViewportPoint(element, event.clientX, event.clientY);
+        enqueue({
+          type: 'zoom',
+          ...point,
+          deltaLog2: Math.max(Math.min(-deltaY * WHEEL_ZOOM_LOG2_PER_PIXEL, 0.5), -0.5),
+        });
+        return;
+      }
+
+      enqueue({
+        type: 'scrollPan',
+        deltaX: -deltaX,
+        deltaY: -deltaY,
+      });
+    };
+
+    const handleGestureStart = (event: Event) => {
+      event.preventDefault();
+      gestureActive = true;
+      previousGestureScale = Math.max((event as WebKitGestureEvent).scale ?? 1, 0.000_1);
+    };
+
+    const handleGestureChange = (event: Event) => {
+      event.preventDefault();
+      const gesture = event as WebKitGestureEvent;
+      const scale = Math.max(gesture.scale ?? previousGestureScale, 0.000_1);
+      const rect = element.getBoundingClientRect();
+      const clientX = gesture.clientX ?? rect.left + rect.width * 0.5;
+      const clientY = gesture.clientY ?? rect.top + rect.height * 0.5;
+      const point = relativeViewportPoint(element, clientX, clientY);
+      enqueue({
+        type: 'zoom',
+        ...point,
+        deltaLog2: Math.log2(scale / previousGestureScale),
+      });
+      previousGestureScale = scale;
+    };
+
+    const handleGestureEnd = (event: Event) => {
+      event.preventDefault();
+      previousGestureScale = 1;
+      gestureActive = false;
+    };
+
+    element.style.cursor = cropEditing ? 'crosshair' : 'grab';
+    element.addEventListener('pointerdown', handlePointerDown);
+    element.addEventListener('pointermove', handlePointerMove);
+    element.addEventListener('pointerup', handlePointerUp);
+    element.addEventListener('pointercancel', handlePointerCancel);
+    element.addEventListener('lostpointercapture', handlePointerCancel);
+    element.addEventListener('wheel', handleWheel, { passive: false });
+    element.addEventListener('gesturestart', handleGestureStart, { passive: false });
+    element.addEventListener('gesturechange', handleGestureChange, { passive: false });
+    element.addEventListener('gestureend', handleGestureEnd, { passive: false });
+    element.addEventListener('gesturecancel', handleGestureEnd, { passive: false });
+
+    return () => {
+      cancelled = true;
+      element.style.cursor = '';
+      element.removeEventListener('pointerdown', handlePointerDown);
+      element.removeEventListener('pointermove', handlePointerMove);
+      element.removeEventListener('pointerup', handlePointerUp);
+      element.removeEventListener('pointercancel', handlePointerCancel);
+      element.removeEventListener('lostpointercapture', handlePointerCancel);
+      element.removeEventListener('wheel', handleWheel);
+      element.removeEventListener('gesturestart', handleGestureStart);
+      element.removeEventListener('gesturechange', handleGestureChange);
+      element.removeEventListener('gestureend', handleGestureEnd);
+      element.removeEventListener('gesturecancel', handleGestureEnd);
+      if (animationFrame !== null) cancelAnimationFrame(animationFrame);
+    };
+  }, [cropEditing, enabled, targetRef]);
+
+  const consumeSuppressedClick = useCallback(() => {
+    if (!suppressClickRef.current) return false;
+    suppressClickRef.current = false;
+    return true;
+  }, []);
+
+  return { consumeSuppressedClick };
+}
