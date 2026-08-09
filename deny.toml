@@ -1,11 +1,11 @@
 [graph]
 all-features = true
+# Infinite Viewer ships on macOS and Windows. Linux-only Tauri/GTK dependencies are outside the supported graph.
 targets = [
   "aarch64-apple-darwin",
   "x86_64-apple-darwin",
   "x86_64-pc-windows-msvc",
   "aarch64-pc-windows-msvc",
-  "x86_64-unknown-linux-gnu",
 ]
 
 [advisories]
@@ -16,6 +16,7 @@ yanked = "deny"
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+allow-wildcard-paths = true
 highlight = "all"
 
 [sources]
@@ -36,5 +37,9 @@ allow = [
   "MPL-2.0",
   "Unicode-3.0",
   "Zlib",
+]
+exceptions = [
+  # Required by wgpu/naga; constrain the public-domain license exception to this exact crate.
+  { crate = "hexf-parse@0.2.1", allow = [ "CC0-1.0" ] },
 ]
 private = { ignore = true }

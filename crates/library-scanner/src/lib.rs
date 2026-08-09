@@ -269,7 +269,7 @@ fn platform_file_id(metadata: &fs::Metadata) -> Option<String> {
 }
 
 #[cfg(not(unix))]
-fn platform_file_id(_metadata: &fs::Metadata) -> Option<String> {
+const fn platform_file_id(_metadata: &fs::Metadata) -> Option<String> {
     None
 }
 

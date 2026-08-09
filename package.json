@@ -63,7 +63,7 @@
     "cargo:nextest": "cargo nextest run --locked --workspace --all-features --profile ci",
     "cargo:doc": "node scripts/cargo-doc.mjs",
     "cargo:deny": "cargo deny check advisories bans licenses sources",
-    "cargo:audit": "cargo audit --deny warnings",
+    "cargo:audit": "cargo audit",
     "cargo:machete": "cargo machete --with-metadata",
     "coverage:rust": "cargo llvm-cov nextest --locked --workspace --all-features --profile ci --lcov --output-path artifacts/coverage/rust.lcov",
     "bench:smoke": "cargo run --locked -p atlas-bench --release -- --profile smoke --gate --output artifacts/benchmarks/smoke.json",

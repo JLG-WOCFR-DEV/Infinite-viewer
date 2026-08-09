@@ -1,4 +1,4 @@
-# Atlas quality strategy
+# Infinite Viewer quality strategy
 
 ## Tool mapping
 
@@ -106,3 +106,14 @@ npm run bench:ci
 ## TOML and workspace manifests
 
 Taplo formats and validates Cargo, Nextest, rust-toolchain and repository TOML files. It complements `rustfmt`: `rustfmt` formats Rust source, while Taplo covers the configuration that controls the Rust build.
+
+## Dependency policy
+
+`cargo-deny` évalue le graphe des cibles distribuées : macOS Apple Silicon/Intel et Windows x64/ARM64. Les dépendances
+GTK ajoutées au lockfile par Tauri pour Linux ne font pas partie de ce graphe. Les dépendances par chemin entre crates
+privées sont autorisées, tandis que les versions wildcard provenant d’un registre restent interdites.
+
+`cargo audit` analyse tout le lockfile et échoue sur les vulnérabilités. Ses avis informatifs restent visibles sans
+mettre la CI en échec ; `cargo-deny` continue en parallèle de refuser les avis `unsound` et les versions yanked sur les
+plateformes supportées. La chaîne transitive `tauri-utils` → `urlpattern` → `unic-*`, actuellement non maintenue, doit
+être réévaluée lors de chaque mise à jour Tauri.

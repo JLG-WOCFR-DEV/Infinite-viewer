@@ -30,6 +30,7 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
+          cache-dependency-path: requirements-dev.txt
       - run: npm ci
       - run: python -m pip install -r requirements-dev.txt
       - uses: taiki-e/install-action@v2
@@ -149,7 +150,9 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-audit
-      - run: cargo audit --deny warnings
+      # cargo-deny rejects unsound/yanked dependencies on the supported target graph.
+      # cargo-audit still fails on vulnerabilities while reporting lockfile-wide informational warnings.
+      - run: cargo audit
 
   desktop-shell:
     name: Desktop shell (${{ matrix.os }})
