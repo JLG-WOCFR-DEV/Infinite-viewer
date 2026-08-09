@@ -38,7 +38,7 @@ For UI flows:
 ```bash
 npm run test:e2e:browser
 cargo build -p atlas-desktop --features e2e
-ATLAS_E2E_BINARY=target/debug/atlas-desktop npm run test:e2e:desktop
+INFINITE_VIEWER_E2E_BINARY=target/debug/atlas-desktop npm run test:e2e:desktop
 ```
 
 Use `target/debug/atlas-desktop.exe` on Windows.

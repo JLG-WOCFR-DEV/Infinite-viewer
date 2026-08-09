@@ -36,7 +36,7 @@ partager. Chaque étape doit rester utilisable hors ligne pour les fonctions pri
 
 | Domaine            | État réel                                                | Frontière actuelle                                                 |
 | ------------------ | -------------------------------------------------------- | ------------------------------------------------------------------ |
-| Viewer             | workspace compilé et tests locaux verts sur l’hôte macOS | surface GPU native, Windows et budgets à valider                   |
+| Viewer             | tests locaux verts et surface Metal exercée en E2E Tauri | Windows, corpus réel et budgets prolongés à valider                |
 | Catalogue et média | SQLite, scan JPEG/PNG, worker et cache testés localement | corpus réel, erreurs de fichiers et pression mémoire à éprouver    |
 | Capture            | contrats Rust et laboratoire HDR synthétique             | aucun backend ScreenCaptureKit ou Windows Graphics Capture         |
 | Annotation         | intention architecturale seulement                       | aucun document ni outil utilisateur                                |
@@ -51,6 +51,14 @@ Le détail et les risques de reprise sont consignés dans l’[audit du 9 août 
 ### Phase 0 — Baseline fiable
 
 **Objectif :** transformer le snapshot déplacé en dépôt reproductible et mesurable avant d’ajouter des fonctions.
+
+Avancement au 9 août 2026 :
+
+- acquis : dépôt Git privé, lockfiles, Python 3.12 déclaré, garde de publication des crates et gates locales vertes ;
+- acquis sur l’hôte macOS : lancement Tauri, surface Metal, IPC, worker et benchmark synthétique optimisé ;
+- en validation distante : matrice GitHub macOS/Windows et preuve attachée au commit de stabilisation ;
+- restant : identité interne définitive, licence, corpus réel, mesures longue durée et éventuelle récupération de
+  l’historique antérieur au déplacement.
 
 Travail :
 

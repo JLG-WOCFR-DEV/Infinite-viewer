@@ -12,11 +12,11 @@ Flameshot. Le projet privilégie la fluidité et accepte des implémentations ma
 abstraction commune dégraderait les performances ou l’intégration native.
 
 > **État au 9 août 2026 : prototype technique stabilisé localement, pas application distribuable.** Sur la machine de
-> reprise macOS, le workspace compile sous Rust 1.96, les 144 tests Rust et les contrôles frontend passent, et l’E2E
-> navigateur ne relève aucune violation Axe A/AA automatisée. Cela ne prouve encore ni la surface GPU native, ni les
-> budgets de performance, ni Windows. La capture native et le renommage produit ne sont pas implémentés. Le renommage
-> interne d’Atlas vers Infinite Viewer reste progressif : les noms `atlas-*`, `@atlas/*` et `ATLAS_*` sont conservés
-> temporairement dans le code.
+> reprise macOS, le workspace compile sous Rust 1.96, les 144 tests Rust et les contrôles frontend passent, l’E2E
+> navigateur ne relève aucune violation Axe A/AA automatisée et l’E2E Tauri valide le viewport Metal réel. Un benchmark
+> synthétique optimisé respecte aussi les budgets déclarés sur cet hôte ; cela ne prouve encore ni un corpus réel, ni
+> Windows. La capture native et le renommage produit ne sont pas implémentés. Le renommage interne d’Atlas vers Infinite
+> Viewer reste progressif : les noms `atlas-*`, `@atlas/*` et `ATLAS_*` sont conservés temporairement dans le code.
 
 Le [bilan daté](docs/audit-2026-08-09.md) détaille cette frontière de vérité. La
 [roadmap produit vivante](docs/product-roadmap.md) remplace l’ancienne roadmap Atlas comme ordre d’exécution.
@@ -34,8 +34,8 @@ Le [bilan daté](docs/audit-2026-08-09.md) détaille cette frontière de vérit�
 - worker média Rust séparé, relançable, avec previews 160/640 px et cache disque ;
 - socle de tests, E2E navigateur/Tauri et benchmarks synthétiques.
 
-Ces éléments compilent et passent leurs tests sur la machine de reprise macOS ; ils ne constituent pas encore une
-preuve de fonctionnement GPU, de performance ou de portabilité sur les deux systèmes cibles.
+Ces éléments compilent et passent leurs tests sur la machine de reprise macOS. Le smoke test Tauri y exerce réellement
+Metal, l’IPC et le worker ; les corpus réels, les mesures prolongées et la portabilité Windows restent à établir.
 
 ### Capture
 
@@ -99,15 +99,17 @@ Pour le shell desktop, après installation des prérequis Tauri :
 npm run tauri:dev --workspace @atlas/desktop
 ```
 
-Les commandes suivantes passent sur la machine de reprise macOS. Les jobs natifs macOS/Windows et les benchmarks sur
-matériel nommé restent nécessaires avant de parler de baseline multiplateforme :
+Les commandes suivantes passent sur la machine de reprise macOS. La matrice GitHub macOS/Windows et des benchmarks sur
+corpus réel restent nécessaires avant de parler de baseline multiplateforme :
 
 ```bash
 npm run quality:fast
 cargo fmt --all -- --check
-cargo check --workspace --all-targets --all-features
-cargo test --workspace --all-features
+cargo check --locked --workspace --all-targets --all-features
+cargo test --locked --workspace --all-features
 npm run test:e2e:browser
+npm run build:e2e:desktop
+INFINITE_VIEWER_E2E_BINARY=target/debug/atlas-desktop npm run test:e2e:desktop
 npm run bench:smoke
 ```
 

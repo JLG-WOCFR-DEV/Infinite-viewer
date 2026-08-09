@@ -59,12 +59,38 @@ pub struct ViewportHost {
     crop_interaction: Option<CropInteraction>,
 }
 
+fn create_instance_and_surface(
+    window: WebviewWindow,
+) -> Result<(wgpu::Instance, wgpu::Surface<'static>), String> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let surface = instance
+        .create_surface(window)
+        .map_err(|error| format!("failed to create wgpu surface: {error}"))?;
+    Ok((instance, surface))
+}
+
+#[cfg(target_os = "macos")]
+async fn create_surface_on_main_thread(
+    window: WebviewWindow,
+) -> Result<(wgpu::Instance, wgpu::Surface<'static>), String> {
+    let dispatch_window = window.clone();
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    window
+        .run_on_main_thread(move || {
+            let _send_result = sender.send(create_instance_and_surface(dispatch_window));
+        })
+        .map_err(|error| format!("failed to schedule wgpu surface creation on the main thread: {error}"))?;
+    receiver
+        .await
+        .map_err(|error| format!("wgpu surface creation did not return from the main thread: {error}"))?
+}
+
 impl ViewportHost {
     pub async fn new(window: WebviewWindow, payload: &ViewportSyncPayload) -> Result<Self, String> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        let surface = instance
-            .create_surface(window)
-            .map_err(|error| format!("failed to create wgpu surface: {error}"))?;
+        #[cfg(target_os = "macos")]
+        let (instance, surface) = create_surface_on_main_thread(window).await?;
+        #[cfg(not(target_os = "macos"))]
+        let (instance, surface) = create_instance_and_surface(window)?;
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,

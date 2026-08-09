@@ -1,12 +1,15 @@
 {
+  "build": {
+    "beforeBuildCommand": "npm run build --workspace @atlas/desktop -- --mode e2e"
+  },
   "app": {
     "withGlobalTauri": true,
     "security": {
       "capabilities": [
         "default",
         {
-          "identifier": "atlas-e2e-wdio",
-          "description": "Test-only WebdriverIO access for the main Atlas window",
+          "identifier": "infinite-viewer-e2e-wdio",
+          "description": "Test-only WebdriverIO access for the main Infinite Viewer window",
           "windows": ["main"],
           "permissions": ["wdio:default", "wdio-webdriver:default"]
         }

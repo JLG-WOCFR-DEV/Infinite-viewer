@@ -2,13 +2,21 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { WdioTauriConfig } from '@wdio/native-types';
 
-const configuredBinary = process.env['ATLAS_E2E_BINARY'];
+import {
+  desktopArtifactRoot,
+  prepareDesktopArtifactDirectories,
+  resolveDesktopBinaryPath,
+} from './desktop-e2e-support';
+
+const configuredBinary = process.env['INFINITE_VIEWER_E2E_BINARY'] ?? process.env['ATLAS_E2E_BINARY'];
 if (!configuredBinary) {
-  throw new Error('ATLAS_E2E_BINARY must point to an Atlas binary built with Cargo feature `e2e`.');
+  throw new Error(
+    'INFINITE_VIEWER_E2E_BINARY must point to an Infinite Viewer binary built with Cargo feature `e2e`.',
+  );
 }
-const appBinaryPath = resolve(configuredBinary);
+const appBinaryPath = resolveDesktopBinaryPath(configuredBinary);
 if (!existsSync(appBinaryPath)) {
-  throw new Error(`Atlas E2E binary does not exist: ${appBinaryPath}`);
+  throw new Error(`Infinite Viewer E2E binary does not exist: ${appBinaryPath}`);
 }
 
 export const config: WdioTauriConfig = {
@@ -22,11 +30,12 @@ export const config: WdioTauriConfig = {
     },
   ],
   logLevel: 'info',
+  outputDir: resolve(desktopArtifactRoot, 'logs'),
   waitforTimeout: 15_000,
   connectionRetryTimeout: 45_000,
   connectionRetryCount: 1,
   framework: 'mocha',
-  reporters: ['spec', ['junit', { outputDir: './artifacts/desktop', outputFileFormat: () => 'junit.xml' }]],
+  reporters: ['spec', ['junit', { outputDir: desktopArtifactRoot, outputFileFormat: () => 'junit.xml' }]],
   services: [
     [
       '@wdio/tauri-service',
@@ -38,14 +47,14 @@ export const config: WdioTauriConfig = {
         captureFrontendLogs: true,
         startTimeout: 90_000,
         statusPollTimeout: 5_000,
-        logDir: './artifacts/desktop/logs',
       },
     ],
   ],
   mochaOpts: { ui: 'bdd', timeout: 60_000 },
+  onPrepare: async () => prepareDesktopArtifactDirectories(),
   afterTest: async function (test, _context, { passed }) {
     if (passed) return;
     const fileName = test.title.replaceAll(/[^a-zA-Z0-9_-]+/g, '-').replaceAll(/^-|-$/g, '');
-    await browser.saveScreenshot(`./artifacts/desktop/screenshots/${fileName || 'failure'}.png`);
+    await browser.saveScreenshot(resolve(desktopArtifactRoot, 'screenshots', `${fileName || 'failure'}.png`));
   },
 };

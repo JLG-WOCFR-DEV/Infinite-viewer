@@ -32,7 +32,8 @@ describe('Infinite Viewer native desktop smoke', () => {
   it('boots the Tauri shell and exposes the native viewport boundary', async () => {
     const app = $('[data-testid="atlas-app"]');
     await app.waitForDisplayed({ timeout: 15_000 });
-    const webviewReadyMs = await browser.execute(() => performance.now());
+    const webviewReadyMs = Number(await app.getAttribute('data-webview-ready-ms'));
+    expect(Number.isFinite(webviewReadyMs)).toBe(true);
     expect(webviewReadyMs).toBeLessThan(15_000);
     await expect($('[data-testid="atlas-toolbar"]')).toBeDisplayed();
     await expect($('[data-testid="atlas-viewport"]')).toBeDisplayed();

@@ -60,6 +60,8 @@ import { useLibraryStore } from './stores/use-library-store';
 import { useMediaWorkerStore } from './stores/use-media-worker-store';
 import { useUiStore } from './stores/use-ui-store';
 
+const WEBVIEW_READY_MS = performance.now();
+
 const ASSET_LABELS: ReadonlyArray<{ readonly value: AssetLabel; readonly label: string }> = [
   { value: 'yellow', label: 'Jaune' },
   { value: 'red', label: 'Rouge' },
@@ -1501,6 +1503,7 @@ export function App() {
         data-testid="atlas-app"
         data-layout-mode={layoutMode}
         data-theme={theme}
+        data-webview-ready-ms={WEBVIEW_READY_MS}
         {...stylex.props(styles.root, theme === 'light' && atlasLightTheme)}
       >
         <header

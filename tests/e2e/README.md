@@ -1,4 +1,4 @@
-# Atlas E2E
+# Infinite Viewer E2E
 
 Two layers are intentionally separated:
 
@@ -9,7 +9,7 @@ Native setup:
 
 ```bash
 cargo build -p atlas-desktop --features e2e
-ATLAS_E2E_BINARY=target/debug/atlas-desktop npm run test:e2e:desktop
+INFINITE_VIEWER_E2E_BINARY=target/debug/atlas-desktop npm run test:e2e:desktop
 ```
 
 On Windows use `target/debug/atlas-desktop.exe`. The `e2e` feature includes the embedded WebDriver server; production builds do not. Test selectors are stable product contracts and must not encode CSS structure.
