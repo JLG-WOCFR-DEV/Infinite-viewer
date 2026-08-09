@@ -112,6 +112,9 @@ def validate_deterministic_corpus(root: Path) -> None:
         "truncated",
         "mutation-target",
     }
+    truncated = next(entry for entry in files if entry["fixtureKind"] == "truncated")
+    assert truncated["expectedScannerOutcome"] == "indexed"
+    assert truncated["expectedDecodeOutcome"] == "decode-error"
     assert len({Path(entry["relativePath"]).name for entry in files}) < len(files)
     assert all(not Path(entry["relativePath"]).is_absolute() for entry in files)
     for entry in files:

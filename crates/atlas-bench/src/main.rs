@@ -4,6 +4,8 @@
     clippy::cast_sign_loss
 )]
 
+mod corpus;
+
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
@@ -31,6 +33,7 @@ struct Cli {
     scenario: Option<String>,
     gate: bool,
     output: Option<PathBuf>,
+    corpus_root: Option<PathBuf>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -163,6 +166,13 @@ fn main() -> Result<()> {
             "media-scheduler-100k",
         )?));
     }
+    if matches!(selected, "corpus") {
+        let corpus_root = cli
+            .corpus_root
+            .as_deref()
+            .context("--scenario corpus requires --corpus-root PATH")?;
+        scenarios.extend(corpus::run(corpus_root, profile)?);
+    }
     if scenarios.is_empty() {
         bail!("unknown benchmark scenario: {selected}");
     }
@@ -204,6 +214,7 @@ fn parse_cli() -> Result<Cli> {
     let mut scenario = None;
     let mut gate = false;
     let mut output = None;
+    let mut corpus_root = None;
     let mut arguments = env::args().skip(1);
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
@@ -218,10 +229,15 @@ fn parse_cli() -> Result<Cli> {
                     arguments.next().context("--output requires a path")?,
                 ));
             }
+            "--corpus-root" => {
+                corpus_root = Some(PathBuf::from(
+                    arguments.next().context("--corpus-root requires a path")?,
+                ));
+            }
             "--gate" => gate = true,
             "--help" | "-h" => {
                 println!(
-                    "atlas-bench [--profile smoke|ci|workstation] [--scenario all|input-replay|spatial-query-50k|media-scheduler-100k] [--gate] [--output PATH]"
+                    "atlas-bench [--profile smoke|ci|workstation] [--scenario all|input-replay|spatial-query-50k|media-scheduler-100k|corpus] [--corpus-root PATH] [--gate] [--output PATH]"
                 );
                 std::process::exit(0);
             }
@@ -233,6 +249,7 @@ fn parse_cli() -> Result<Cli> {
         scenario,
         gate,
         output,
+        corpus_root,
     })
 }
 

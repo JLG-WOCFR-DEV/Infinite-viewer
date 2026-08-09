@@ -128,12 +128,16 @@ name = "atlas-bench"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "atlas-cache-store",
+ "atlas-catalog-store",
+ "atlas-library-scanner",
  "atlas-media-protocol",
  "atlas-media-worker",
  "atlas-viewport-engine",
  "glam",
  "serde",
  "serde_json",
+ "tempfile",
  "uuid",
 ]
 

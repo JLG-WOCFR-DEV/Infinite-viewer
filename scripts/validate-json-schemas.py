@@ -29,6 +29,12 @@ def main() -> None:
     Draft202012Validator.check_schema(load("schemas/media-corpus-manifest.schema.json"))
     validate("benchmarks/budgets.json", "benchmarks/budgets.schema.json")
     validate("benchmarks/fixtures/report-valid.json", "benchmarks/report.schema.json")
+    for corpus_report in (
+        "artifacts/benchmarks/corpus-load.json",
+        "artifacts/benchmarks/corpus-decode.json",
+    ):
+        if (ROOT / corpus_report).exists():
+            validate(corpus_report, "benchmarks/report.schema.json")
 
     invalid = load("benchmarks/fixtures/report-valid.json")
     assert isinstance(invalid, dict)

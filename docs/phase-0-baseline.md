@@ -12,8 +12,8 @@
 | frontend local    | prouvé             | format, oxlint type-aware, types et tests unitaires verts                   | React Doctor conserve des avertissements non bloquants                  |
 | navigateur        | prouvé             | six scénarios WebdriverIO et Axe A/AA verts                                 | ne remplace pas l’intégration Tauri native                              |
 | desktop natif     | prouvé             | E2E Tauri macOS 15 et Windows 2025 verts au commit de baseline              | couvre boot/GPU/IPC/worker, pas le parcours bibliothèque 10k            |
-| performance       | partiel            | benchmark synthétique optimisé vert sur l’hôte macOS                        | aucune baseline corpus 10k, longue durée ou Windows réelle              |
-| corpus média      | partiel            | générateur synthétique et manifeste déterministes                           | profils 10k/décode-range pas encore branchés au runner Rust             |
+| performance       | partiel            | micro-benchmarks et runner corpus optimisés verts sur l’hôte macOS          | baseline corpus Windows et mesures longue durée encore requises         |
+| corpus média      | prouvé localement  | profils 10k/décode-range branchés à scanner/catalogue/worker/cache          | CI externe refusée par Billing ; matrice matérielle encore à exécuter   |
 | Viewer            | présent, incomplet | scan JPEG/PNG, grille, Focus, classement, géométrie et cache en source/test | progression, recherche UI, erreurs et parcours restart complet manquent |
 | renommage produit | absent             | roadmap et invariants seulement                                             | ne pas confondre avec les politiques de collision de livraison          |
 | capture native    | absent             | contrats `capture-core` et laboratoire HDR synthétique                      | aucun ScreenCaptureKit, WGC, overlay, save ou clipboard                 |
@@ -98,6 +98,7 @@ npm run generate:corpus -- --profile smoke --output generated-corpora/smoke
 npm run generate:corpus -- --profile load-10k --output generated-corpora/load-10k
 npm run generate:corpus -- --profile decode-range --output generated-corpora/decode-range
 npm run validate:media
+npm run bench:corpus
 ```
 
 Le générateur refuse un dossier non vide. `load-10k` mesure l’indexation avec de petits JPEG/PNG ; `decode-range`

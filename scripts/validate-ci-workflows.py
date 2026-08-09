@@ -64,6 +64,8 @@ def main() -> None:
     assert "smoke.json" in performance
     assert "write-benchmark-summary.mjs" in performance
     assert "npm run validate:artifact-safety" in performance
+    assert "npm run bench:corpus" in performance
+    assert "github-ubuntu-latest-corpus" in performance
 
     nightly = (WORKFLOWS / "nightly.yml").read_text(encoding="utf-8")
     assert "smoke-core.mjs --strict" in nightly

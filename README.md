@@ -116,6 +116,7 @@ npm run test:e2e:browser
 npm run build:e2e:desktop
 INFINITE_VIEWER_E2E_BINARY=target/debug/atlas-desktop npm run test:e2e:desktop
 npm run bench:smoke
+npm run bench:corpus
 ```
 
 ### Générer un corpus synthétique

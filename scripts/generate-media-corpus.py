@@ -161,7 +161,8 @@ def generate(spec: CorpusSpec, output: Path) -> dict[str, object]:
             "width": width,
             "height": height,
             "fixtureKind": kind,
-            "expectedScannerOutcome": "decode-error" if kind == "truncated" else "indexed",
+            "expectedScannerOutcome": "indexed",
+            "expectedDecodeOutcome": "decode-error" if kind == "truncated" else "decoded",
         }
         if orientation is not None:
             entry["exifOrientation"] = orientation

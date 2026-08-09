@@ -62,7 +62,7 @@ La capture peut avancer après `B04` en parallèle du renommage, mais la porte V
 | B02 | FAIT     | Sol + Luna   | E2     | B01       | Rust 1.96, Node 22, Python 3.12, npm/Cargo verrouillés               | fmt/check/tests/Clippy Rust verts ; gates frontend locaux verts                   |
 | B03 | FAIT     | Luna         | E2     | B02       | générateur de corpus synthétique déterministe et manifeste JSON      | deux générations même seed = mêmes hashes et manifeste ; aucun octet utilisateur  |
 | B04 | FAIT     | Sol + Luna   | E3     | B03       | profils `smoke`, `load-10k`, `decode-range`, erreurs contrôlées      | ≥10k JPEG/PNG ; EXIF 1/3/6/8, doublons, tronqué, extension trompeuse, 1–40 MP     |
-| B05 | PLANIFIÉ | Sol          | E2     | B04       | runner optimisé catalogue/worker/cache, froid et chaud               | JSON p50/p95/p99/max, RAM, cache, durée, échantillons, SHA, machine               |
+| B05 | FAIT     | Sol          | E2     | B04       | runner optimisé catalogue/worker/cache, froid et chaud               | JSON p50/p95/p99/max, RAM, cache, durée, échantillons, SHA, machine               |
 | B06 | FAIT     | Luna         | E1     | B02       | matrice de vérité `fait / non prouvé / externe`                      | aucune revendication sans commande, run ou rapport associé                        |
 | B07 | FAIT     | Luna         | E1     | B06       | guide clone neuf et prérequis par OS                                 | procédure sans installation implicite ; `npm ci`, `--locked`, Python choisi       |
 | B08 | FAIT     | Luna         | E2     | B03       | validation et assainissement des artefacts                           | zéro secret, token, chemin de bibliothèque, chemin personnel ou pixel utilisateur |

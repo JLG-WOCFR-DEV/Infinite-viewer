@@ -45,6 +45,7 @@ for (const script of [
   'test:e2e:desktop',
   'bench:smoke',
   'bench:ci',
+  'bench:corpus',
   'smoke:core',
   'validate:artifact-safety',
 ]) {

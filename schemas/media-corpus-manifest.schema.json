@@ -32,7 +32,8 @@
           "width",
           "height",
           "fixtureKind",
-          "expectedScannerOutcome"
+          "expectedScannerOutcome",
+          "expectedDecodeOutcome"
         ],
         "properties": {
           "relativePath": {
@@ -48,7 +49,8 @@
           "fixtureKind": {
             "enum": ["valid", "extension-mismatch", "truncated", "mutation-target"]
           },
-          "expectedScannerOutcome": { "enum": ["indexed", "decode-error"] },
+          "expectedScannerOutcome": { "enum": ["indexed", "scan-error"] },
+          "expectedDecodeOutcome": { "enum": ["decoded", "decode-error"] },
           "exifOrientation": { "enum": [1, 3, 6, 8] }
         },
         "additionalProperties": false

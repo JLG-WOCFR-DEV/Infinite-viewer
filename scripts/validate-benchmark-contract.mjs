@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 const budgets = JSON.parse(await readFile(new URL('../benchmarks/budgets.json', import.meta.url)));
 const schema = JSON.parse(await readFile(new URL('../benchmarks/budgets.schema.json', import.meta.url)));
 const source = await readFile(new URL('../crates/atlas-bench/src/main.rs', import.meta.url), 'utf8');
+const corpusSource = await readFile(new URL('../crates/atlas-bench/src/corpus.rs', import.meta.url), 'utf8');
 const reportSchema = JSON.parse(await readFile(new URL('../benchmarks/report.schema.json', import.meta.url)));
 const comparison = await readFile(new URL('./compare-benchmarks.mjs', import.meta.url), 'utf8');
 
@@ -36,6 +37,22 @@ for (const profile of ['smoke', 'ci', 'workstation']) {
       `${profile}/${scenario}: invalid duration floor`,
     );
   }
+  for (const [scenario, minimumSamples] of [
+    ['corpus-scan-cold', 1],
+    ['corpus-scan-warm', 3],
+    ['corpus-catalog-apply-cold', 1],
+    ['corpus-catalog-apply-warm', 3],
+    ['corpus-browse-page', 1],
+    ['corpus-preview-decode', 20],
+    ['corpus-cache-write', 20],
+    ['corpus-cache-read', 20],
+  ]) {
+    const budget = scenarios[scenario];
+    assert(budget, `missing ${profile}/${scenario}`);
+    assert(budget.p95Us <= budget.p99Us, `${profile}/${scenario}: p95 must not exceed p99`);
+    assert(budget.p99Us <= budget.maxUs, `${profile}/${scenario}: p99 must not exceed max`);
+    assert(budget.minimumSamples >= minimumSamples, `${profile}/${scenario}: insufficient samples`);
+  }
 }
 for (const token of [
   'p50_us',
@@ -54,11 +71,22 @@ for (const token of [
 ]) {
   assert(source.includes(token), `benchmark runner is missing ${token}`);
 }
+for (const token of [
+  'ExactSamples',
+  'exact-nearest-rank',
+  'residentBytesObserved',
+  'corpus-preview-decode',
+  'corpus-cache-write',
+  'corpus-cache-read',
+  'corpus-browse-page',
+]) {
+  assert(corpusSource.includes(token), `corpus benchmark runner is missing ${token}`);
+}
 for (const token of ['releaseBuild', 'evidenceValid', 'gitSha', 'machine', 'p95Ratio', 'p99Ratio']) {
   assert(comparison.includes(token), `benchmark comparison is missing ${token}`);
 }
 console.log(
-  'Benchmark contract validated: release gate, sample/duration floors, p50/p95/p99/max, baseline regression, 50k spatial query and 100k media scheduling.',
+  'Benchmark contract validated: release gate, exact corpus and bounded micro quantiles, RAM/cache evidence, baseline regression, 10k catalogue and media decode.',
 );
 
 function assert(condition, message) {

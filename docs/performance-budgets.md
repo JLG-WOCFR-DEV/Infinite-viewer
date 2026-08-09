@@ -61,6 +61,28 @@ Machine-readable thresholds live in `benchmarks/budgets.json`. Pull requests use
 
 A threshold change requires the previous and proposed JSON evidence plus an explanation of whether the change represents noise, hardware migration, measurement correction or an accepted product regression.
 
+## Corpus media
+
+`npm run bench:corpus` génère deux corpus éphémères puis exécute le binaire optimisé :
+
+- `load-10k` : 10 000 JPEG/PNG pour scan froid, trois scans chauds, transaction catalogue froide/chaude et pages de 256 assets ;
+- `decode-range` : 24 médias de 1 à 40 MP pour decode preview, publication atomique du cache et lecture vérifiée.
+
+Les phases longues utilisent des échantillons exacts à rang le plus proche ; elles ne traversent pas l’histogramme 100 ms des micro-benchmarks. Chaque scénario ajoute le nombre d’assets, les octets corpus/cache, la mémoire résidente observée et la nature `peak` ou `current` de cette mesure. Les rapports restent conformes à `benchmarks/report.schema.json`.
+
+Les premiers seuils smoke sont des garde-fous de régression, pas une promesse UX :
+
+| Scénario                            |    p95 |    p99 | maximum |
+| ----------------------------------- | -----: | -----: | ------: |
+| scan corpus froid/chaud             |   30 s |   30 s |    30 s |
+| application catalogue froide/chaude |   30 s |   30 s |    30 s |
+| page catalogue de 256 assets        |  50 ms | 200 ms |     1 s |
+| decode preview 1–40 MP              |    5 s |   10 s |    15 s |
+| écriture cache atomique             |    2 s |    5 s |    10 s |
+| lecture cache vérifiée              | 200 ms | 500 ms |     1 s |
+
+Ils devront être resserrés seulement avec les anciens et nouveaux rapports macOS/Windows attachés, jamais en masquant une régression.
+
 ## Runtime frame telemetry
 
 The native renderer keeps a fixed 2,048-frame histogram at 50 µs resolution. `viewport_benchmark_snapshot` exposes recent p50, p95, p99 and maximum CPU frame preparation times. This diagnostic window is bounded and performs no per-frame allocation; controlled-hardware benchmark workflows remain the release gate.

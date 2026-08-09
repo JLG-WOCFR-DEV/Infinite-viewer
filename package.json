@@ -68,6 +68,7 @@
     "coverage:rust": "cargo llvm-cov nextest --locked --workspace --all-features --profile ci --lcov --output-path artifacts/coverage/rust.lcov && npm run sanitize:artifacts",
     "bench:smoke": "cargo run --locked -p atlas-bench --release -- --profile smoke --gate --output artifacts/benchmarks/smoke.json",
     "bench:ci": "cargo run --locked -p atlas-bench --release -- --profile ci --gate --output artifacts/benchmarks/ci.json",
+    "bench:corpus": "node scripts/run-corpus-benchmarks.mjs && npm run sanitize:artifacts",
     "test:e2e:browser": "npm run test:browser --workspace @atlas/e2e",
     "test:e2e:desktop": "npm run test:desktop --workspace @atlas/e2e",
     "smoke:core": "node scripts/smoke-core.mjs",
