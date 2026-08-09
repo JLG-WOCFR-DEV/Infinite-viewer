@@ -78,10 +78,13 @@ restent en Rust. Les pixels et l’état caméra par frame ne transitent pas par
 
 ## Ouvrir le workspace
 
-Prérequis principaux : Node.js 22+, npm 10+, Rust 1.96, Python 3.12 et les dépendances Tauri propres au système. Python
-sert uniquement aux validateurs ; il ne fait pas partie de l’application distribuée.
+Prérequis principaux : Node.js 22.18+ dans la branche LTS 22, npm 10+, Rust 1.96, Python 3.12 et les dépendances Tauri
+propres au système. Python sert uniquement aux validateurs ; il ne fait pas partie de l’application distribuée. Le
+fichier `.nvmrc` permet de sélectionner la branche Node testée ; Node 26 n’est pas supporté par l’outillage E2E actuel.
 
 ```bash
+nvm install 22
+nvm use 22
 npm ci
 python3.12 -m venv .venv
 source .venv/bin/activate

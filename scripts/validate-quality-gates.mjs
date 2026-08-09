@@ -11,6 +11,7 @@ const requiredFiles = [
   'benchmarks/budgets.json',
   'benchmarks/budgets.schema.json',
   'scripts/validate-local.mjs',
+  '.nvmrc',
   '.python-version',
   'requirements-dev.txt',
   'tests/e2e/wdio.browser.conf.ts',
@@ -26,6 +27,8 @@ for (const path of requiredFiles) {
 }
 
 const packageJson = JSON.parse(await readFile('package.json', 'utf8'));
+assert(packageJson.engines.node === '^22.18.0', 'the tested Node 22 LTS line must remain explicit');
+assert((await readFile('.nvmrc', 'utf8')).trim() === '22', '.nvmrc must select the tested Node major');
 assert(
   packageJson.scripts['validate:local'] === 'node scripts/validate-local.mjs',
   'concurrent local validator missing',

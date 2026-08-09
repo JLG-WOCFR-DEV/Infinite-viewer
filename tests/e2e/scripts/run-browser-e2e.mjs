@@ -1,9 +1,18 @@
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
+import { readFile, rm } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import { browserTestCount, pruneIncompleteChromedriverCache } from '../browser-e2e-support.mjs';
+
 const repositoryRoot = fileURLToPath(new URL('../../../', import.meta.url));
+const junitReportPath = fileURLToPath(new URL('../artifacts/browser/junit.xml', import.meta.url));
+const chromedriverCachePath = fileURLToPath(new URL('../.cache/wdio/chromedriver', import.meta.url));
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+await Promise.all([
+  rm(junitReportPath, { force: true }),
+  pruneIncompleteChromedriverCache(chromedriverCachePath),
+]);
 const server = spawn(npm, ['run', 'dev', '--workspace', '@atlas/desktop', '--', '--host', '127.0.0.1'], {
   cwd: repositoryRoot,
   stdio: ['ignore', 'pipe', 'pipe'],
@@ -31,6 +40,13 @@ try {
     env: process.env,
   });
   exitCode = await new Promise((resolve) => runner.once('exit', (code) => resolve(code ?? 1)));
+  if (exitCode === 0) {
+    const junitReport = await readFile(junitReportPath, 'utf8').catch(() => '');
+    if (browserTestCount(junitReport) === 0) {
+      console.error('Browser E2E produced no fresh JUnit evidence; treating the run as failed.');
+      exitCode = 1;
+    }
+  }
 } finally {
   server.kill('SIGTERM');
   await delay(250);

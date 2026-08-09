@@ -42,6 +42,8 @@ def main() -> None:
     assert "cargo run --locked -p atlas-delivery-lab -- smoke-local" in quality
     assert "cargo run --locked -p atlas-hdr-lab -- inspect-synthetic" in quality
     assert "cargo test --locked -p atlas-desktop --lib --all-features" in quality
+    assert "node scripts/cargo-doc.mjs --exclude atlas-desktop" in quality
+    assert "node scripts/cargo-doc.mjs --package atlas-desktop" in quality
     assert "cargo generate-lockfile" not in quality
     assert "npm install" not in quality
     assert "continue-on-error: true" not in quality

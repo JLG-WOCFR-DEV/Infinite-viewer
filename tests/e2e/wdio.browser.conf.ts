@@ -5,12 +5,11 @@ interface BrowserLogEntry {
   readonly message?: string;
 }
 
-const chromeCapabilities: WebdriverIO.Capabilities & {
+export const chromeCapabilities: WebdriverIO.Capabilities & {
   readonly 'goog:loggingPrefs': { readonly browser: 'ALL' };
   readonly 'goog:chromeOptions': { readonly args: ReadonlyArray<string> };
 } = {
   browserName: 'chrome',
-  browserVersion: 'stable',
   'goog:loggingPrefs': { browser: 'ALL' },
   'goog:chromeOptions': {
     args: ['--headless=new', '--disable-gpu', '--no-sandbox', '--window-size=1440,1000'],

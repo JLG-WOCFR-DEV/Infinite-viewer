@@ -112,7 +112,7 @@ jobs:
       - run: cargo run --locked -p atlas-hdr-lab -- inspect-synthetic
       - run: cargo test --locked --workspace --exclude atlas-desktop --all-features --doc
       - run: cargo machete --with-metadata
-      - run: node scripts/cargo-doc.mjs
+      - run: node scripts/cargo-doc.mjs --exclude atlas-desktop
       - run: cargo llvm-cov nextest --locked --workspace --exclude atlas-desktop --all-features --profile ci --lcov --output-path artifacts/coverage/rust.lcov
       - uses: actions/upload-artifact@v4
         if: always()
@@ -177,3 +177,4 @@ jobs:
       - run: cargo check --locked -p atlas-desktop --all-targets --all-features
       - run: cargo clippy --locked -p atlas-desktop --all-targets --all-features -- -D warnings
       - run: cargo test --locked -p atlas-desktop --lib --all-features
+      - run: node scripts/cargo-doc.mjs --package atlas-desktop
