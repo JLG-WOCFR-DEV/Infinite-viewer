@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "npm run test:unit && npm run test:browser",
+    "test": "npm run test:unit",
     "test:unit": "vitest run",
     "test:browser": "node scripts/run-browser-e2e.mjs",
     "test:desktop": "wdio run wdio.desktop.conf.ts",

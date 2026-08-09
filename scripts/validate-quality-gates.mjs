@@ -45,6 +45,16 @@ for (const script of [
   assert(typeof packageJson.scripts[script] === 'string', `missing npm script ${script}`);
 }
 
+const e2ePackageJson = JSON.parse(await readFile('tests/e2e/package.json', 'utf8'));
+assert(
+  e2ePackageJson.scripts.test === 'npm run test:unit',
+  'the workspace unit gate must not duplicate browser E2E',
+);
+assert(
+  e2ePackageJson.scripts['test:browser'] === 'node scripts/run-browser-e2e.mjs',
+  'browser E2E must remain an explicit dedicated gate',
+);
+
 const oxlint = JSON.parse(await readFile('.oxlintrc.json', 'utf8'));
 assert(oxlint.options.typeAware === true, 'Oxlint type-aware mode must remain enabled');
 assert(oxlint.options.maxWarnings === 0, 'Oxlint warnings must remain blocking');

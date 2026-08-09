@@ -19,7 +19,6 @@ anyhow.workspace = true
 atlas-media-protocol = { path = "../media-protocol" }
 blake3.workspace = true
 image.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
