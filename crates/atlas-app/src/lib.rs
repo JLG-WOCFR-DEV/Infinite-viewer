@@ -203,6 +203,16 @@ pub struct BrowsePagePayload {
     pub assets: Vec<BrowseAssetPayload>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchBrowsePagePayload {
+    pub root_id: String,
+    pub query: String,
+    pub offset: usize,
+    pub total: usize,
+    pub assets: Vec<BrowseAssetPayload>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AssetClassificationPayload {

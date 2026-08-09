@@ -20,6 +20,8 @@ use super::{Budget, ScenarioReport, required_budget};
 
 const MANIFEST_NAME: &str = "corpus-manifest.json";
 const BROWSE_PAGE_SIZE: usize = 256;
+const SEARCH_PAGE_SIZE: usize = 40;
+const SEARCH_SAMPLE_COUNT: usize = 30;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -146,6 +148,14 @@ pub fn run(root: &Path, budgets: &BTreeMap<String, Budget>) -> Result<Vec<Scenar
         catalog_warm,
         browse,
     ];
+    if manifest.profile == "load-10k" {
+        scenarios.push(measure_search(
+            &catalog,
+            warm_scan.root_id,
+            expected_indexed,
+            required_budget(budgets, "corpus-search-page")?,
+        )?);
+    }
     if manifest.profile == "decode-range" {
         scenarios.extend(measure_decode_and_cache(
             root,
@@ -316,6 +326,56 @@ fn measure_browse(
     details.insert("pageCount".to_owned(), samples.values_us.len().into());
     Ok(corpus_scenario_report(
         "corpus-browse-page",
+        &samples,
+        0,
+        measured.elapsed().as_secs_f64() * 1_000.0,
+        budget,
+        details,
+    ))
+}
+
+fn measure_search(
+    catalog: &CatalogStore,
+    root_id: uuid::Uuid,
+    expected_library_total: usize,
+    budget: Budget,
+) -> Result<ScenarioReport> {
+    const QUERY: &str = "image-001";
+
+    let mut samples = ExactSamples::default();
+    let measured = Instant::now();
+    let mut expected_match_total = None;
+    for sample_index in 0..SEARCH_SAMPLE_COUNT {
+        let offset = if sample_index.is_multiple_of(2) {
+            0
+        } else {
+            SEARCH_PAGE_SIZE
+        };
+        let started = Instant::now();
+        let page = catalog.search_browse_assets(root_id, QUERY, offset, SEARCH_PAGE_SIZE)?;
+        samples.observe(started.elapsed().as_secs_f64() * 1_000_000.0);
+        ensure!(page.root_id == root_id);
+        ensure!(page.query == QUERY);
+        ensure!(page.total > SEARCH_PAGE_SIZE);
+        ensure!(!page.assets.is_empty());
+        ensure!(
+            page.assets
+                .iter()
+                .all(|result| result.layout_index < expected_library_total)
+        );
+        match expected_match_total {
+            Some(total) => ensure!(page.total == total, "search total changed between samples"),
+            None => expected_match_total = Some(page.total),
+        }
+    }
+
+    let mut details = BTreeMap::new();
+    details.insert("assetCount".to_owned(), expected_library_total.into());
+    details.insert("query".to_owned(), QUERY.into());
+    details.insert("matchCount".to_owned(), expected_match_total.unwrap_or(0).into());
+    details.insert("pageSize".to_owned(), SEARCH_PAGE_SIZE.into());
+    Ok(corpus_scenario_report(
+        "corpus-search-page",
         &samples,
         0,
         measured.elapsed().as_secs_f64() * 1_000.0,

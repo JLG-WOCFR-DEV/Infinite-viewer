@@ -161,9 +161,9 @@
 
 ### Catalogue
 
-- SQLite migrations 1–3.
+- SQLite migrations 1–5, including indexed root/search and canonical layout lookup paths.
 - WAL mode, foreign keys and busy timeout.
-- FTS5 search.
+- Root-scoped, paged FTS5 search with canonical Grid indices and stale-result cancellation.
 - Roots, assets, locations, metadata, collections, boards, tags, ratings, labels, geometry, cache and imports.
 - Root scan state and last-seen reconciliation.
 - Browse query resolves the current preview nearest the 160 px target and returns normalized crop geometry.
@@ -210,8 +210,8 @@ or per-frame camera JSON synchronization.
 - TypeScript syntax transpilation;
 - lexical Rust delimiter, duplicate top-level function, and Tauri command-registration checks;
 - Cargo/npm workspace membership, unique package names, confined path dependencies, and an acyclic local dependency graph;
-- SQLite migrations 1–3 from an empty database;
-- FTS5 search;
+- SQLite migrations 1–5 from an empty database plus a tested v3→v5 search-index migration;
+- root-scoped, paged FTS5 search with canonical layout indices;
 - root scan state;
 - Browse cache selection, geometry invalidation, classification mutation, persisted quarter-turn rotation, and centered crop persistence;
 - SQLite `quick_check`;

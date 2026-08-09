@@ -24,6 +24,8 @@ partager. Chaque étape doit rester utilisable hors ligne pour les fonctions pri
 ## 2. Principes non négociables
 
 - **Image d’abord.** L’interface Quiet Gallery reste discrète, dense et sans décoration gratuite.
+- **Une surface, pas une mosaïque de cartes.** Les listes et palettes restent plates : aucune bordure ni fond au repos
+  par ligne, et au plus un élément interactif porte le fond actif à un instant donné.
 - **Rust dans le chemin critique.** Caméra, culling, picking, LOD, rendu, codecs et traitements lourds ne migrent pas
   dans React.
 - **IPC sémantique.** Aucun pixel, aucune image base64 et aucun état caméra par frame ne traverse Tauri.

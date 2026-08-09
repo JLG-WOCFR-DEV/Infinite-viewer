@@ -22,11 +22,16 @@ obvious. Native integration matters more than visual symmetry between platforms.
 - Light and dark themes from every milestone.
 - Typography uses the existing Geist/system stack; metadata uses the mono stack sparingly.
 - Use spacing and alignment before adding containers, dividers or shadows.
+- Treat a dialog, toolbar or side panel as one surface, not as a stack of rounded rectangles. List and command rows
+  have no frame, border or resting background; at most the single hovered, focused or selected row receives a quiet
+  active background.
 - Motion is brief feedback only, interruptible and disabled or simplified for reduced motion.
 
 ## Anti-goals
 
 - Decorative gradients, glassmorphism, glow, purple accents or dashboard-style card grids.
+- Repeated bordered controls, nested cards, native WebKit button bevels or a radius applied merely to make every row
+  look like a component.
 - Web marketing patterns inside the desktop shell.
 - Custom interaction primitives where Base UI already supplies focus, keyboard and dismissal behavior.
 - React state or DOM work in the renderer’s per-frame path.

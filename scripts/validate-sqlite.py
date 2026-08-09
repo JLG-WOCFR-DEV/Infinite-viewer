@@ -101,10 +101,11 @@ def main() -> None:
     connection.execute(
         """
         INSERT INTO asset_locations(
-          asset_id, root_id, relative_path, file_id, byte_size, modified_at, last_seen_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+          asset_id, root_id, relative_path, file_id, byte_size, modified_at, last_seen_at,
+          asset_id_search
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (asset_id, root_id, "Bretagne/cote.jpg", "file-1", 12_000, 2, 3),
+        (asset_id, root_id, "Bretagne/cote.jpg", "file-1", 12_000, 2, 3, str(uuid.UUID(bytes=asset_id))),
     )
     connection.execute(
         """
@@ -229,7 +230,7 @@ def main() -> None:
     assert connection.execute("SELECT MAX(version) FROM schema_migrations").fetchone() == (
         latest_version,
     )
-    assert latest_version == 3, latest_version
+    assert latest_version == 5, latest_version
     assert connection.execute("PRAGMA quick_check").fetchone() == ("ok",)
 
     fts5 = connection.execute("SELECT sqlite_compileoption_used('ENABLE_FTS5')").fetchone()[0]

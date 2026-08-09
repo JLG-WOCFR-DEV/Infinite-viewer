@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -14,6 +14,8 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const CORE_MIGRATION_VERSION: i64 = 1;
 const FTS5_MIGRATION_VERSION: i64 = 2;
 const BROWSE_MIGRATION_VERSION: i64 = 3;
+const SEARCH_JOIN_MIGRATION_VERSION: i64 = 4;
+const SEARCH_LAYOUT_MIGRATION_VERSION: i64 = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogStoreConfig {
@@ -107,6 +109,23 @@ pub struct BrowsePage {
     pub offset: usize,
     pub total: usize,
     pub assets: Vec<BrowseAssetRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchBrowseAssetRecord {
+    pub layout_index: usize,
+    pub asset: BrowseAssetRecord,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchBrowsePage {
+    pub root_id: Uuid,
+    pub query: String,
+    pub offset: usize,
+    pub total: usize,
+    pub assets: Vec<SearchBrowseAssetRecord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -371,13 +390,15 @@ impl CatalogStore {
 
         self.connection.execute(
             "INSERT INTO asset_locations (
-               asset_id, root_id, relative_path, file_id, byte_size, modified_at, last_seen_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+               asset_id, root_id, relative_path, file_id, byte_size, modified_at, last_seen_at,
+               asset_id_search
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(asset_id, root_id, relative_path) DO UPDATE SET
                file_id = excluded.file_id,
                byte_size = excluded.byte_size,
                modified_at = excluded.modified_at,
-               last_seen_at = excluded.last_seen_at",
+               last_seen_at = excluded.last_seen_at,
+               asset_id_search = excluded.asset_id_search",
             params![
                 location.asset_id,
                 location.root_id,
@@ -385,7 +406,8 @@ impl CatalogStore {
                 location.file_id,
                 byte_size,
                 location.modified_at,
-                location.last_seen_at
+                location.last_seen_at,
+                location.asset_id.to_string(),
             ],
         )?;
         Ok(())
@@ -428,14 +450,16 @@ impl CatalogStore {
             )?;
             transaction.execute(
                 "INSERT INTO asset_locations (
-                   asset_id, root_id, relative_path, file_id, byte_size, modified_at, last_seen_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                   asset_id, root_id, relative_path, file_id, byte_size, modified_at, last_seen_at,
+                   asset_id_search
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT(root_id, relative_path) DO UPDATE SET
                    asset_id = excluded.asset_id,
                    file_id = excluded.file_id,
                    byte_size = excluded.byte_size,
                    modified_at = excluded.modified_at,
-                   last_seen_at = excluded.last_seen_at",
+                   last_seen_at = excluded.last_seen_at,
+                   asset_id_search = excluded.asset_id_search",
                 params![
                     scanned.asset_id,
                     report.root_id,
@@ -444,6 +468,7 @@ impl CatalogStore {
                     sqlite_integer(scanned.byte_size, "scanned byte size")?,
                     scanned.modified_at_ms,
                     report.started_at_ms,
+                    scanned.asset_id.to_string(),
                 ],
             )?;
             if self.fts5_enabled {
@@ -556,31 +581,11 @@ impl CatalogStore {
              JOIN roots ON roots.id = locations.root_id
              LEFT JOIN geometry_edits geometry ON geometry.asset_id = assets.id
              WHERE locations.root_id = ?1
-             ORDER BY locations.relative_path COLLATE NOCASE
+             ORDER BY locations.relative_path COLLATE NOCASE, assets.id
              LIMIT ?2 OFFSET ?3",
         )?;
         let rows = statement.query_map(params![root_id, query_limit, query_offset], |row| {
-            Ok(StoredBrowseAsset {
-                asset_id: row.get(0)?,
-                root_id: row.get(1)?,
-                root_path: row.get(2)?,
-                relative_path: row.get(3)?,
-                media_type: row.get(4)?,
-                width: row.get(5)?,
-                height: row.get(6)?,
-                rating: row.get(7)?,
-                favorite: row.get(8)?,
-                label: row.get(9)?,
-                missing: row.get(10)?,
-                geometry_revision: row.get(11)?,
-                quarter_turns: row.get(12)?,
-                straighten_degrees: row.get(13)?,
-                crop_x: row.get(14)?,
-                crop_y: row.get(15)?,
-                crop_width: row.get(16)?,
-                crop_height: row.get(17)?,
-                preview_cache_path: row.get(18)?,
-            })
+            stored_browse_asset_from_row(row, 0)
         })?;
         let mut assets = Vec::new();
         for row in rows {
@@ -1006,6 +1011,141 @@ impl CatalogStore {
         Ok(asset_ids)
     }
 
+    /// Searches one root and returns stable, paged browse records with their canonical layout index.
+    ///
+    /// User text is converted to a quoted prefix query so punctuation cannot accidentally become
+    /// `FTS5` syntax. Results are ranked by relevance while `layout_index` retains the root's normal
+    /// path ordering used by grid and Focus navigation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `FTS5` is disabled, paging values cannot be represented, `SQLite`
+    /// access fails, or a stored browse row is malformed.
+    pub fn search_browse_assets(
+        &self,
+        root_id: Uuid,
+        query: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<SearchBrowsePage, CatalogError> {
+        if !self.fts5_enabled {
+            return Err(CatalogError::Fts5Disabled);
+        }
+
+        let normalized_query = query.trim().to_owned();
+        let Some(fts_query) = fts_prefix_query(&normalized_query) else {
+            return Ok(SearchBrowsePage {
+                root_id,
+                query: normalized_query,
+                offset,
+                total: 0,
+                assets: Vec::new(),
+            });
+        };
+        let total_i64 = self.connection.query_row(
+            "SELECT COUNT(*)
+             FROM asset_search
+             JOIN asset_locations locations INDEXED BY asset_locations_root_search_idx
+               ON locations.root_id = ?1 AND locations.asset_id_search = asset_search.asset_id
+             WHERE asset_search MATCH ?2",
+            params![root_id, fts_query],
+            |row| row.get::<_, i64>(0),
+        )?;
+        let total = usize::try_from(total_i64).map_err(|_| CatalogError::IntegerOverflow {
+            field: "search total",
+        })?;
+        let query_limit = sqlite_usize(limit.max(1), "search limit")?;
+        let query_offset = sqlite_usize(offset, "search offset")?;
+        let mut statement = self.connection.prepare_cached(
+            "SELECT
+               assets.id,
+               locations.root_id,
+               roots.path,
+               locations.relative_path,
+               assets.media_type,
+               assets.width,
+               assets.height,
+               assets.rating,
+               assets.favorite,
+               assets.label,
+               assets.missing,
+               assets.geometry_revision,
+               COALESCE(geometry.quarter_turns, 0),
+               COALESCE(geometry.straighten_degrees, 0),
+               geometry.crop_x,
+               geometry.crop_y,
+               geometry.crop_width,
+               geometry.crop_height,
+               (
+                 SELECT cache.relative_path
+                 FROM cache_entries cache
+                 WHERE cache.asset_id = assets.id
+                   AND cache.representation = 'preview'
+                   AND cache.geometry_revision = assets.geometry_revision
+                 ORDER BY ABS(cache.lod - 160), cache.created_at DESC
+                 LIMIT 1
+               ) AS preview_cache_path
+             FROM asset_search
+             JOIN asset_locations locations INDEXED BY asset_locations_root_search_idx
+               ON locations.root_id = ?1 AND locations.asset_id_search = asset_search.asset_id
+             JOIN assets ON assets.id = locations.asset_id
+             JOIN roots ON roots.id = locations.root_id
+             LEFT JOIN geometry_edits geometry ON geometry.asset_id = assets.id
+             WHERE asset_search MATCH ?2
+             ORDER BY bm25(asset_search), locations.relative_path COLLATE NOCASE, assets.id
+             LIMIT ?3 OFFSET ?4",
+        )?;
+        let rows = statement.query_map(params![root_id, fts_query, query_limit, query_offset], |row| {
+            stored_browse_asset_from_row(row, 0)
+        })?;
+        let mut stored_assets = Vec::new();
+        for row in rows {
+            stored_assets.push(row?);
+        }
+
+        let desired_ids = stored_assets
+            .iter()
+            .map(|asset| (asset.asset_id, asset.relative_path.clone()))
+            .collect::<HashSet<_>>();
+        let mut layout_indices = HashMap::with_capacity(desired_ids.len());
+        if !desired_ids.is_empty() {
+            let mut layout_statement = self.connection.prepare_cached(
+                "SELECT asset_id, relative_path
+                 FROM asset_locations INDEXED BY asset_locations_root_layout_idx
+                 WHERE root_id = ?1
+                 ORDER BY relative_path COLLATE NOCASE, asset_id",
+            )?;
+            let layout_rows = layout_statement.query_map([root_id], |row| {
+                Ok((row.get::<_, Uuid>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for (layout_index, row) in layout_rows.enumerate() {
+                let location_key = row?;
+                if desired_ids.contains(&location_key) {
+                    layout_indices.insert(location_key, layout_index);
+                }
+            }
+        }
+        let mut assets = Vec::with_capacity(stored_assets.len());
+        for stored_asset in stored_assets {
+            let layout_index = layout_indices
+                .get(&(stored_asset.asset_id, stored_asset.relative_path.clone()))
+                .copied()
+                .ok_or(CatalogError::AssetNotFound(stored_asset.asset_id))?;
+            assets.push(SearchBrowseAssetRecord {
+                layout_index,
+                asset: stored_asset.try_into_browse_asset()?,
+            });
+        }
+
+        Ok(SearchBrowsePage {
+            root_id,
+            query: normalized_query,
+            offset,
+            total,
+            assets,
+        })
+    }
+
     /// Counts assets in the catalogue.
     ///
     /// # Errors
@@ -1115,6 +1255,33 @@ struct StoredBrowseAsset {
     preview_cache_path: Option<String>,
 }
 
+fn stored_browse_asset_from_row(
+    row: &rusqlite::Row<'_>,
+    start: usize,
+) -> rusqlite::Result<StoredBrowseAsset> {
+    Ok(StoredBrowseAsset {
+        asset_id: row.get(start)?,
+        root_id: row.get(start + 1)?,
+        root_path: row.get(start + 2)?,
+        relative_path: row.get(start + 3)?,
+        media_type: row.get(start + 4)?,
+        width: row.get(start + 5)?,
+        height: row.get(start + 6)?,
+        rating: row.get(start + 7)?,
+        favorite: row.get(start + 8)?,
+        label: row.get(start + 9)?,
+        missing: row.get(start + 10)?,
+        geometry_revision: row.get(start + 11)?,
+        quarter_turns: row.get(start + 12)?,
+        straighten_degrees: row.get(start + 13)?,
+        crop_x: row.get(start + 14)?,
+        crop_y: row.get(start + 15)?,
+        crop_width: row.get(start + 16)?,
+        crop_height: row.get(start + 17)?,
+        preview_cache_path: row.get(start + 18)?,
+    })
+}
+
 impl StoredBrowseAsset {
     fn try_into_browse_asset(self) -> Result<BrowseAssetRecord, CatalogError> {
         let width = self
@@ -1199,6 +1366,15 @@ fn replace_search_document_in_transaction(
         ],
     )?;
     Ok(())
+}
+
+fn fts_prefix_query(query: &str) -> Option<String> {
+    let terms = query
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|term| !term.is_empty())
+        .map(|term| format!("\"{term}\"*"))
+        .collect::<Vec<_>>();
+    (!terms.is_empty()).then(|| terms.join(" AND "))
 }
 
 #[derive(Debug)]
@@ -1347,6 +1523,16 @@ fn apply_migrations(connection: &mut Connection, enable_fts5: bool) -> Result<()
         BROWSE_MIGRATION_VERSION,
         include_str!("../migrations/0003_browse.sql"),
     )?;
+    apply_migration(
+        connection,
+        SEARCH_JOIN_MIGRATION_VERSION,
+        include_str!("../migrations/0004_search_join.sql"),
+    )?;
+    apply_migration(
+        connection,
+        SEARCH_LAYOUT_MIGRATION_VERSION,
+        include_str!("../migrations/0005_search_layout.sql"),
+    )?;
 
     Ok(())
 }
@@ -1400,9 +1586,12 @@ fn path_to_database_text(path: &Path) -> String {
 mod tests {
     use super::{
         AssetClassificationUpdate, AssetLocationRecord, AssetRecord, BROWSE_MIGRATION_VERSION,
-        CacheEntryRecord, CatalogError, CatalogStore, RootRecord, SearchDocument,
+        CORE_MIGRATION_VERSION, CacheEntryRecord, CatalogError, CatalogStore, CatalogStoreConfig,
+        FTS5_MIGRATION_VERSION, RootRecord, SEARCH_LAYOUT_MIGRATION_VERSION, SearchDocument, apply_migration,
+        configure_connection,
     };
     use atlas_geometry_core::{GeometryEdit, NormalizedRect};
+    use rusqlite::{Connection, params};
     use std::path::{Path, PathBuf};
     use uuid::Uuid;
 
@@ -1422,6 +1611,37 @@ mod tests {
             created_at: 1,
             updated_at: 2,
         }
+    }
+
+    fn add_searchable_asset(
+        store: &mut CatalogStore,
+        root_id: Uuid,
+        asset_id: Uuid,
+        relative_path: &str,
+        tags: &str,
+    ) -> Result<(), CatalogError> {
+        let mut asset = test_asset(asset_id);
+        asset.content_hash = None;
+        store.upsert_asset(&asset)?;
+        store.upsert_asset_location(&AssetLocationRecord {
+            asset_id,
+            root_id,
+            relative_path: PathBuf::from(relative_path),
+            file_id: None,
+            byte_size: 1_024,
+            modified_at: 2,
+            last_seen_at: 3,
+        })?;
+        store.replace_search_document(&SearchDocument {
+            asset_id,
+            file_name: Path::new(relative_path)
+                .file_name()
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+            path: relative_path.to_owned(),
+            tags: tags.to_owned(),
+            metadata: "image/jpeg 6000x4000".to_owned(),
+        })?;
+        Ok(())
     }
 
     #[test]
@@ -1454,11 +1674,163 @@ mod tests {
             metadata: "Nikon 50mm".to_owned(),
         })?;
 
-        assert_eq!(store.schema_version()?, BROWSE_MIGRATION_VERSION);
+        assert_eq!(store.schema_version()?, SEARCH_LAYOUT_MIGRATION_VERSION);
         assert_eq!(store.asset_count()?, 1);
         assert!(store.asset_exists(asset_id)?);
         assert_eq!(store.search_asset_ids("Bretagne", 10)?, vec![asset_id]);
         store.quick_check()?;
+        Ok(())
+    }
+
+    #[test]
+    fn browse_search_is_root_scoped_paged_and_preserves_layout_indices() -> Result<(), CatalogError> {
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let primary_root = Uuid::new_v4();
+        let other_root = Uuid::new_v4();
+        for (id, path) in [(primary_root, "/primary"), (other_root, "/other")] {
+            store.upsert_root(&RootRecord {
+                id,
+                path: PathBuf::from(path),
+                volume_id: None,
+                created_at: 1,
+            })?;
+        }
+
+        let first_match = Uuid::new_v4();
+        let non_match = Uuid::new_v4();
+        let second_match = Uuid::new_v4();
+        add_searchable_asset(
+            &mut store,
+            primary_root,
+            first_match,
+            "00-cote-sauvage.jpg",
+            "Bretagne mer",
+        )?;
+        add_searchable_asset(
+            &mut store,
+            primary_root,
+            non_match,
+            "10-montagne.jpg",
+            "Alpes neige",
+        )?;
+        add_searchable_asset(
+            &mut store,
+            primary_root,
+            second_match,
+            "20-phare.jpg",
+            "Bretagne littoral",
+        )?;
+        add_searchable_asset(
+            &mut store,
+            other_root,
+            Uuid::new_v4(),
+            "hors-racine.jpg",
+            "Bretagne",
+        )?;
+
+        let complete_page = store.search_browse_assets(primary_root, "bretagne!!!", 0, 20)?;
+        let mut layout_indices = complete_page
+            .assets
+            .iter()
+            .map(|result| result.layout_index)
+            .collect::<Vec<_>>();
+        layout_indices.sort_unstable();
+        assert_eq!(layout_indices, vec![0, 2]);
+        assert!(
+            complete_page
+                .assets
+                .iter()
+                .all(|result| result.asset.root_id == primary_root)
+        );
+
+        let first_page = store.search_browse_assets(primary_root, "bretagne!!!", 0, 1)?;
+        assert_eq!(first_page.query, "bretagne!!!");
+        assert_eq!(first_page.total, 2);
+        assert_eq!(first_page.assets.len(), 1);
+        assert_eq!(first_page.assets[0], complete_page.assets[0]);
+
+        let second_page = store.search_browse_assets(primary_root, "Bretagne", 1, 1)?;
+        assert_eq!(second_page.total, 2);
+        assert_eq!(second_page.assets.len(), 1);
+        assert_eq!(second_page.assets[0], complete_page.assets[1]);
+        let matched_ids = complete_page
+            .assets
+            .iter()
+            .map(|result| result.asset.asset_id)
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(
+            matched_ids,
+            std::collections::HashSet::from([first_match, second_match])
+        );
+
+        let beyond_last_page = store.search_browse_assets(primary_root, "Bretagne", 20, 10)?;
+        assert_eq!(beyond_last_page.total, 2);
+        assert!(beyond_last_page.assets.is_empty());
+
+        let empty = store.search_browse_assets(primary_root, "---", 0, 20)?;
+        assert_eq!(empty.total, 0);
+        assert!(empty.assets.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn migrates_version_three_locations_for_indexed_search_join() -> Result<(), CatalogError> {
+        let temporary = tempfile::tempdir()?;
+        let database_path = temporary.path().join("catalog.sqlite3");
+        let root_id = Uuid::new_v4();
+        let asset_id = Uuid::new_v4();
+        {
+            let mut connection = Connection::open(&database_path)?;
+            configure_connection(&connection, false)?;
+            connection.execute_batch(
+                "CREATE TABLE schema_migrations (
+                   version INTEGER PRIMARY KEY NOT NULL,
+                   applied_at INTEGER NOT NULL DEFAULT (unixepoch('subsec') * 1000)
+                 ) STRICT;",
+            )?;
+            apply_migration(
+                &mut connection,
+                CORE_MIGRATION_VERSION,
+                include_str!("../migrations/0001_core.sql"),
+            )?;
+            apply_migration(
+                &mut connection,
+                FTS5_MIGRATION_VERSION,
+                include_str!("../migrations/0002_fts5.sql"),
+            )?;
+            apply_migration(
+                &mut connection,
+                BROWSE_MIGRATION_VERSION,
+                include_str!("../migrations/0003_browse.sql"),
+            )?;
+            connection.execute(
+                "INSERT INTO roots (id, path, created_at) VALUES (?1, '/legacy', 1)",
+                [root_id],
+            )?;
+            connection.execute(
+                "INSERT INTO assets (
+                   id, media_type, width, height, created_at, updated_at
+                 ) VALUES (?1, 'image/jpeg', 6000, 4000, 1, 1)",
+                [asset_id],
+            )?;
+            connection.execute(
+                "INSERT INTO asset_locations (
+                   asset_id, root_id, relative_path, byte_size, modified_at, last_seen_at
+                 ) VALUES (?1, ?2, 'legacy.jpg', 1024, 1, 1)",
+                params![asset_id, root_id],
+            )?;
+            connection.execute(
+                "INSERT INTO asset_search (asset_id, file_name, path, tags, metadata)
+                 VALUES (?1, 'legacy.jpg', 'legacy.jpg', 'archive', 'image/jpeg')",
+                [asset_id.to_string()],
+            )?;
+        }
+
+        let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))?;
+        assert_eq!(store.schema_version()?, SEARCH_LAYOUT_MIGRATION_VERSION);
+        let page = store.search_browse_assets(root_id, "archive", 0, 20)?;
+        assert_eq!(page.total, 1);
+        assert_eq!(page.assets[0].asset.asset_id, asset_id);
         Ok(())
     }
 
@@ -1492,7 +1864,7 @@ mod tests {
         store.upsert_asset(&asset)?;
 
         assert_eq!(store.asset_count()?, 1);
-        assert_eq!(store.schema_version()?, BROWSE_MIGRATION_VERSION);
+        assert_eq!(store.schema_version()?, SEARCH_LAYOUT_MIGRATION_VERSION);
         Ok(())
     }
 

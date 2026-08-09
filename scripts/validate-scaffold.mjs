@@ -22,6 +22,8 @@ const requiredPaths = [
   'crates/catalog-store/migrations/0001_core.sql',
   'crates/catalog-store/migrations/0002_fts5.sql',
   'crates/catalog-store/migrations/0003_browse.sql',
+  'crates/catalog-store/migrations/0004_search_join.sql',
+  'crates/catalog-store/migrations/0005_search_layout.sql',
   'crates/geometry-core/Cargo.toml',
   'crates/library-scanner/Cargo.toml',
   'crates/media-worker/Cargo.toml',

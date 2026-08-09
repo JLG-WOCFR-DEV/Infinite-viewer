@@ -17,8 +17,9 @@ use atlas_app::{
 };
 use atlas_media_protocol::{BufferLease, ColorSpace, ImageBufferDescriptor, PixelFormat};
 use library_commands::{
-    library_browse_page, library_rotate_asset, library_rotate_assets, library_scan_folder, library_set_crop,
-    library_set_geometry, library_update_classification, library_update_classifications,
+    library_browse_page, library_rotate_asset, library_rotate_assets, library_scan_folder,
+    library_search_assets, library_set_crop, library_set_geometry, library_update_classification,
+    library_update_classifications,
 };
 use media_worker_host::{
     MediaWorkerState, media_worker_cancel, media_worker_poll_events, media_worker_release_lease,
@@ -413,6 +414,7 @@ pub fn run() -> Result<(), tauri::Error> {
             viewport_load_cached_preview,
             library_scan_folder,
             library_browse_page,
+            library_search_assets,
             library_update_classification,
             library_update_classifications,
             library_rotate_asset,

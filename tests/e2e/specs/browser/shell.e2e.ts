@@ -31,6 +31,14 @@ describe('Infinite Viewer browser shell', () => {
     await expect($('button*=Passer en canvas')).toBeDisplayed();
   });
 
+  it('explains how to enable library search when no folder is indexed', async () => {
+    await $('[data-testid="command-palette-trigger"]').click();
+    await $('[data-testid="command-palette-input"]').setValue('bretagne');
+    const results = $('[data-testid="library-search-results"]');
+    await expect(results).toBeDisplayed();
+    await expect(results).toHaveText(expect.stringContaining('Ajoutez d’abord un dossier'));
+  });
+
   it('supports the keyboard command-palette path and escape dismissal', async () => {
     await browser.keys(['Control', 'k']);
     const palette = $('[data-testid="command-palette"]');

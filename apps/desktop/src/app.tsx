@@ -20,6 +20,7 @@ import {
   FolderOpen,
   Grid3X3,
   Heart,
+  Image,
   Info,
   LoaderCircle,
   Maximize2,
@@ -43,6 +44,7 @@ import { ViewportRegion } from './components/viewport-region';
 import { BROWSE_WINDOW_PAGE_SIZE } from './hooks/browse-window-scheduling';
 import { useBrowsePageWindow } from './hooks/use-browse-page-window';
 import { useMediaPreviewPipeline } from './hooks/use-media-preview-pipeline';
+import { MIN_LIBRARY_SEARCH_LENGTH, useLibrarySearch } from './hooks/use-library-search';
 import { targetBlocksApplicationShortcut, targetIsViewport } from './keyboard-shortcuts';
 import {
   calculateCenteredCropPreview,
@@ -297,7 +299,7 @@ const styles = stylex.create({
     position: 'fixed',
     inset: 0,
     zIndex: 200,
-    backgroundColor: 'rgb(0 0 0 / 34%)',
+    backgroundColor: 'rgb(0 0 0 / 30%)',
   },
   palette: {
     position: 'fixed',
@@ -308,9 +310,8 @@ const styles = stylex.create({
     overflow: 'hidden',
     transform: 'translateX(-50%)',
     border: `1px solid ${atlasTokens.border}`,
-    borderRadius: atlasTokens.radiusLarge,
+    borderRadius: atlasTokens.radiusMedium,
     backgroundColor: atlasTokens.chrome,
-    boxShadow: `0 24px 72px ${atlasTokens.shadow}`,
   },
   paletteHeader: {
     height: 50,
@@ -321,12 +322,13 @@ const styles = stylex.create({
     borderBottom: `1px solid ${atlasTokens.border}`,
     color: atlasTokens.textMuted,
     ':focus-within': {
-      boxShadow: `inset 0 0 0 2px ${atlasTokens.focus}`,
+      borderBottomColor: atlasTokens.focus,
     },
   },
   paletteInput: {
     minWidth: 0,
     flex: 1,
+    appearance: 'none',
     border: 0,
     outline: 0,
     backgroundColor: 'transparent',
@@ -337,26 +339,33 @@ const styles = stylex.create({
     },
   },
   paletteEscape: {
-    padding: '3px 6px',
-    border: `1px solid ${atlasTokens.border}`,
-    borderRadius: 5,
+    minWidth: 28,
+    height: 24,
+    padding: 0,
+    border: 0,
+    borderRadius: atlasTokens.radiusSmall,
     backgroundColor: 'transparent',
     color: atlasTokens.textMuted,
     cursor: 'pointer',
     fontFamily: atlasTokens.fontMono,
     fontSize: 9,
+    ':hover': {
+      backgroundColor: atlasTokens.surfaceSelected,
+      color: atlasTokens.text,
+    },
     ':focus-visible': {
-      outline: `2px solid ${atlasTokens.accent}`,
-      outlineOffset: 2,
+      outline: 0,
+      backgroundColor: atlasTokens.surfaceSelected,
+      color: atlasTokens.text,
     },
   },
   paletteList: {
     maxHeight: 360,
     overflowY: 'auto',
-    padding: 6,
+    padding: 4,
   },
   paletteGroupLabel: {
-    margin: '8px 8px 5px',
+    margin: '9px 8px 4px',
     color: atlasTokens.textMuted,
     fontSize: 9,
     fontWeight: 700,
@@ -365,14 +374,14 @@ const styles = stylex.create({
   },
   paletteCommand: {
     width: '100%',
-    minHeight: 38,
+    minHeight: 36,
     display: 'grid',
     gridTemplateColumns: '24px minmax(0, 1fr) auto',
     alignItems: 'center',
     gap: 8,
-    padding: '0 9px',
+    padding: '0 8px',
     border: 0,
-    borderRadius: 7,
+    borderRadius: atlasTokens.radiusSmall,
     backgroundColor: 'transparent',
     color: atlasTokens.text,
     textAlign: 'left',
@@ -381,8 +390,8 @@ const styles = stylex.create({
       backgroundColor: atlasTokens.surfaceSelected,
     },
     ':focus-visible': {
-      outline: `2px solid ${atlasTokens.focus}`,
-      outlineOffset: -2,
+      outline: 0,
+      backgroundColor: atlasTokens.surfaceSelected,
     },
   },
   paletteCommandIcon: {
@@ -392,6 +401,32 @@ const styles = stylex.create({
     color: atlasTokens.textMuted,
     fontFamily: atlasTokens.fontMono,
     fontSize: 10,
+  },
+  paletteResultText: {
+    minWidth: 0,
+    display: 'grid',
+    gap: 2,
+  },
+  paletteResultName: {
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  paletteResultPath: {
+    overflow: 'hidden',
+    color: atlasTokens.textMuted,
+    fontSize: 10,
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  paletteSearchStatus: {
+    minHeight: 64,
+    display: 'grid',
+    placeItems: 'center',
+    padding: 16,
+    color: atlasTokens.textMuted,
+    fontSize: 11,
+    textAlign: 'center',
   },
   paletteEmpty: {
     padding: 28,
@@ -815,6 +850,7 @@ export function App() {
   const [focusNavigationError, setFocusNavigationError] = useState<string | null>(null);
   const focusNavigationGenerationRef = useRef(0);
   const focusTargetIndexRef = useRef<number | null>(null);
+  const librarySearch = useLibrarySearch(commandPaletteOpen, rootId, paletteQuery);
 
   const selectedAsset = useMemo(
     () => assets.find((asset) => asset.assetId === selectedAssetId) ?? null,
@@ -1486,6 +1522,8 @@ export function App() {
     `${command.label} ${command.group}`.toLocaleLowerCase('fr').includes(normalizedQuery),
   );
 
+  const searchActive = normalizedQuery.length >= MIN_LIBRARY_SEARCH_LENGTH;
+
   const runPaletteCommand = (run: () => void) => {
     run();
     setPaletteQuery('');
@@ -1495,6 +1533,19 @@ export function App() {
   const handleCommandPaletteOpenChange = (open: boolean) => {
     setCommandPaletteOpen(open);
     if (!open) setPaletteQuery('');
+  };
+
+  const openPaletteAsset = (asset: BrowseAsset) => {
+    setFocusWindow({
+      rootId: asset.rootId,
+      offset: asset.layoutIndex,
+      total: libraryTotal,
+      assets: [asset],
+    });
+    selectAsset(asset.assetId, 'replace');
+    enterFocus();
+    setPaletteQuery('');
+    setCommandPaletteOpen(false);
   };
 
   return (
@@ -1997,8 +2048,8 @@ export function App() {
                   ref={paletteInputRef}
                   value={paletteQuery}
                   onChange={(event) => setPaletteQuery(event.currentTarget.value)}
-                  placeholder="Rechercher une commande…"
-                  aria-label="Rechercher une commande"
+                  placeholder="Rechercher une image ou une commande…"
+                  aria-label="Rechercher une image ou une commande"
                   {...stylex.props(styles.paletteInput)}
                 />
                 <Dialog.Close
@@ -2025,9 +2076,52 @@ export function App() {
                       </button>
                     ))}
                   </>
-                ) : (
-                  <div {...stylex.props(styles.paletteEmpty)}>Aucune commande correspondante.</div>
-                )}
+                ) : null}
+                {searchActive ? (
+                  <div data-testid="library-search-results" aria-live="polite">
+                    <p {...stylex.props(styles.paletteGroupLabel)}>Images</p>
+                    {!rootId ? (
+                      <div {...stylex.props(styles.paletteSearchStatus)}>
+                        Ajoutez d’abord un dossier pour rechercher dans la bibliothèque.
+                      </div>
+                    ) : librarySearch.status === 'error' ? (
+                      <div role="alert" {...stylex.props(styles.paletteSearchStatus)}>
+                        {librarySearch.error}
+                      </div>
+                    ) : librarySearch.status === 'success' && librarySearch.page?.assets.length === 0 ? (
+                      <div {...stylex.props(styles.paletteSearchStatus)}>
+                        Aucune image trouvée. Essayez un nom de fichier ou un dossier.
+                      </div>
+                    ) : librarySearch.status === 'success' && librarySearch.page ? (
+                      librarySearch.page.assets.map((asset) => (
+                        <button
+                          key={`${asset.assetId}:${asset.layoutIndex}`}
+                          type="button"
+                          data-testid="library-search-result"
+                          {...stylex.props(styles.paletteCommand)}
+                          onClick={() => openPaletteAsset(asset)}
+                        >
+                          <Image size={15} aria-hidden="true" {...stylex.props(styles.paletteCommandIcon)} />
+                          <span {...stylex.props(styles.paletteResultText)}>
+                            <span {...stylex.props(styles.paletteResultName)}>{asset.fileName}</span>
+                            <span {...stylex.props(styles.paletteResultPath)}>{asset.relativePath}</span>
+                          </span>
+                          <span {...stylex.props(styles.paletteCommandMeta)}>
+                            {asset.width && asset.height
+                              ? `${asset.width.toLocaleString('fr-FR')} × ${asset.height.toLocaleString('fr-FR')}`
+                              : asset.mediaType}
+                          </span>
+                        </button>
+                      ))
+                    ) : (
+                      <div {...stylex.props(styles.paletteSearchStatus)}>Recherche…</div>
+                    )}
+                  </div>
+                ) : filteredCommands.length === 0 ? (
+                  <div {...stylex.props(styles.paletteEmpty)}>
+                    Saisissez au moins {MIN_LIBRARY_SEARCH_LENGTH} caractères pour rechercher une image.
+                  </div>
+                ) : null}
               </div>
             </Dialog.Popup>
           </Dialog.Portal>

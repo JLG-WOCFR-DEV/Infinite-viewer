@@ -56,23 +56,24 @@ La capture peut avancer après `B04` en parallèle du renommage, mais la porte V
 
 ## 5. Phase B — baseline et preuves
 
-| ID  | État     | Pilote       | Effort | Dépend de | Livraison                                                            | Critère de sortie et preuve                                                       |
-| --- | -------- | ------------ | ------ | --------- | -------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| B01 | FAIT     | Sol          | E1     | —         | dépôt Git privé `Infinite-viewer`, `main`, garde `publish=false`     | remote privé accessible ; lockfiles suivis                                        |
-| B02 | FAIT     | Sol + Luna   | E2     | B01       | Rust 1.96, Node 22, Python 3.12, npm/Cargo verrouillés               | fmt/check/tests/Clippy Rust verts ; gates frontend locaux verts                   |
-| B03 | FAIT     | Luna         | E2     | B02       | générateur de corpus synthétique déterministe et manifeste JSON      | deux générations même seed = mêmes hashes et manifeste ; aucun octet utilisateur  |
-| B04 | FAIT     | Sol + Luna   | E3     | B03       | profils `smoke`, `load-10k`, `decode-range`, erreurs contrôlées      | ≥10k JPEG/PNG ; EXIF 1/3/6/8, doublons, tronqué, extension trompeuse, 1–40 MP     |
-| B05 | FAIT     | Sol          | E2     | B04       | runner optimisé catalogue/worker/cache, froid et chaud               | JSON p50/p95/p99/max, RAM, cache, durée, échantillons, SHA, machine               |
-| B06 | FAIT     | Luna         | E1     | B02       | matrice de vérité `fait / non prouvé / externe`                      | aucune revendication sans commande, run ou rapport associé                        |
-| B07 | FAIT     | Luna         | E1     | B06       | guide clone neuf et prérequis par OS                                 | procédure sans installation implicite ; `npm ci`, `--locked`, Python choisi       |
-| B08 | FAIT     | Luna         | E2     | B03       | validation et assainissement des artefacts                           | zéro secret, token, chemin de bibliothèque, chemin personnel ou pixel utilisateur |
-| B09 | FAIT     | Luna         | E1     | B02       | validateur des manifests et noms publics                             | détecte workspace absent, publication accidentelle et identifiant invalide        |
-| B10 | PLANIFIÉ | Terra + Luna | E2     | B06       | inventaire de rebranding ciblé                                       | sépare marque Atlas, alias compatibles et vrais atlas GPU                         |
-| B11 | PLANIFIÉ | Terra        | E3     | B10       | migration des variables, chemins de stockage et identifiants runtime | ancienne valeur lue de façon bornée ; données existantes conservées               |
-| B12 | BLOQUÉ   | humain + Sol | E0     | —         | décision de licence                                                  | `UNLICENSED` reste en place jusqu’à décision explicite                            |
-| B13 | BLOQUÉ   | humain + Sol | E1     | B10       | identifiant bundle définitif et politique de distribution            | aucune activation du bundle avant validation                                      |
-| B14 | FAIT     | Luna         | E1     | B02       | checklist packaging non activé                                       | icônes, CSP, permissions, migration, signature et rollback documentés             |
-| B15 | PLANIFIÉ | Sol          | E3     | B04–B09   | reproduction dans un clone neuf macOS et Windows                     | toutes les commandes passent sur HEAD, rapports nettoyés joints                   |
+| ID  | État     | Pilote       | Effort | Dépend de | Livraison                                                            | Critère de sortie et preuve                                                            |
+| --- | -------- | ------------ | ------ | --------- | -------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| B01 | FAIT     | Sol          | E1     | —         | dépôt Git privé `Infinite-viewer`, `main`, garde `publish=false`     | remote privé accessible ; lockfiles suivis                                             |
+| B02 | FAIT     | Sol + Luna   | E2     | B01       | Rust 1.96, Node 22, Python 3.12, npm/Cargo verrouillés               | fmt/check/tests/Clippy Rust verts ; gates frontend locaux verts                        |
+| B03 | FAIT     | Luna         | E2     | B02       | générateur de corpus synthétique déterministe et manifeste JSON      | deux générations même seed = mêmes hashes et manifeste ; aucun octet utilisateur       |
+| B04 | FAIT     | Sol + Luna   | E3     | B03       | profils `smoke`, `load-10k`, `decode-range`, erreurs contrôlées      | ≥10k JPEG/PNG ; EXIF 1/3/6/8, doublons, tronqué, extension trompeuse, 1–40 MP          |
+| B05 | FAIT     | Sol          | E2     | B04       | runner optimisé catalogue/worker/cache, froid et chaud               | JSON p50/p95/p99/max, RAM, cache, durée, échantillons, SHA, machine                    |
+| B06 | FAIT     | Luna         | E1     | B02       | matrice de vérité `fait / non prouvé / externe`                      | aucune revendication sans commande, run ou rapport associé                             |
+| B07 | FAIT     | Luna         | E1     | B06       | guide clone neuf et prérequis par OS                                 | procédure sans installation implicite ; `npm ci`, `--locked`, Python choisi            |
+| B08 | FAIT     | Luna         | E2     | B03       | validation et assainissement des artefacts                           | zéro secret, token, chemin de bibliothèque, chemin personnel ou pixel utilisateur      |
+| B09 | FAIT     | Luna         | E1     | B02       | validateur des manifests et noms publics                             | détecte workspace absent, publication accidentelle et identifiant invalide             |
+| B10 | PLANIFIÉ | Terra + Luna | E2     | B06       | inventaire de rebranding ciblé                                       | sépare marque Atlas, alias compatibles et vrais atlas GPU                              |
+| B11 | PLANIFIÉ | Terra        | E3     | B10       | migration des variables, chemins de stockage et identifiants runtime | ancienne valeur lue de façon bornée ; données existantes conservées                    |
+| B12 | BLOQUÉ   | humain + Sol | E0     | —         | décision de licence                                                  | `UNLICENSED` reste en place jusqu’à décision explicite                                 |
+| B13 | BLOQUÉ   | humain + Sol | E1     | B10       | identifiant bundle définitif et politique de distribution            | aucune activation du bundle avant validation                                           |
+| B14 | FAIT     | Luna         | E1     | B02       | checklist packaging non activé                                       | icônes, CSP, permissions, migration, signature et rollback documentés                  |
+| B15 | PLANIFIÉ | Sol          | E3     | B04–B09   | reproduction dans un clone neuf macOS et Windows                     | toutes les commandes passent sur HEAD, rapports nettoyés joints                        |
+| B16 | EN COURS | Luna + Sol   | E2     | B02       | réduction visuelle Quiet Gallery du chrome                           | aucune carte imbriquée ni cadre répété ; une seule ligne active ; preuve macOS/Windows |
 
 ## 6. Phase V — Viewer 0.1
 
@@ -82,7 +83,7 @@ La capture peut avancer après `B04` en parallèle du renommage, mais la porte V
 | V02 | PLANIFIÉ | Terra        | E2     | V01       | annulation coopérative et reprise du scan       | annuler ne laisse ni lot partiel ni état bloqué ; reprise déterministe        |
 | V03 | PLANIFIÉ | Luna + Terra | E2     | V01       | état de scan Quiet Gallery                      | progrès, annulation, résumé d’erreurs accessibles ; viewport non bloqué       |
 | V04 | PLANIFIÉ | Terra        | E2     | V01       | détection des fichiers disparus/revenus         | identité d’asset et transformations conservées après réconciliation           |
-| V05 | PLANIFIÉ | Terra + Luna | E3     | V01       | recherche FTS root-scopée et paginée            | nom/chemin/métadonnée ; pagination stable ; résultat obsolète annulé          |
+| V05 | EN COURS | Terra + Luna | E3     | V01       | recherche FTS root-scopée et paginée            | local macOS prouvé ; matrice Windows à rejouer après déblocage GitHub         |
 | V06 | PLANIFIÉ | Terra        | E2     | V05       | notes Unicode et indexation FTS atomique        | note persiste après redémarrage et reste liée à l’asset                       |
 | V07 | PLANIFIÉ | Luna         | E2     | V06       | inspector métadonnées/notes                     | édition clavier, état vide/erreur, `data-testid` stables                      |
 | V08 | PLANIFIÉ | Terra        | E3     | B04       | erreurs worker structurées et action de reprise | preview corrompue rejetée, worker relancé, original intact                    |
@@ -103,6 +104,8 @@ La capture peut avancer après `B04` en parallèle du renommage, mais la porte V
 - Les commandes Tauri sont sémantiques et bornées, par exemple recherche, scan ou mutation de métadonnée.
 - Une nouvelle migration SQLite est séquentielle, transactionnelle et testée depuis une base vide et la version N−1.
 - Tout `data-testid` de ce parcours est un contrat public E2E.
+- Une palette, une barre ou un panneau forme une surface unique. Ses lignes n'ont ni bordure ni fond au repos ; seul
+  l'élément survolé, focusé ou sélectionné peut recevoir un fond actif discret.
 
 ## 7. Phase R — renommage sûr et Magika
 

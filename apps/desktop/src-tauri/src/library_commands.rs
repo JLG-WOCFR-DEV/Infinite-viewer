@@ -5,6 +5,7 @@ use atlas_app::{
     AssetClassificationBatchPayload, AssetClassificationPayload, AssetCropPayload, AssetGeometryPayload,
     AssetGeometryUpdatePayload, AssetRotationBatchPayload, AssetRotationPayload, BrowseAssetPayload,
     BrowsePagePayload, NormalizedCropPayload, RotationDirection, ScanFolderResult, ScanIssuePayload,
+    SearchBrowsePagePayload,
 };
 use catalog_store::{AssetClassificationUpdate, BrowseAssetRecord, CatalogStore, CatalogStoreConfig};
 use library_scanner::{ScanOptions, scan_root};
@@ -12,6 +13,7 @@ use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
 const MAX_BROWSE_PAGE_SIZE: usize = 5_000;
+const MAX_SEARCH_PAGE_SIZE: usize = 100;
 const MAX_REPORTED_SCAN_ISSUES: usize = 100;
 
 #[tauri::command]
@@ -79,6 +81,39 @@ pub async fn library_browse_page(
     })
     .await
     .map_err(|error| format!("browse page task failed: {error}"))?
+}
+
+#[tauri::command]
+pub async fn library_search_assets(
+    app: AppHandle,
+    root_id: String,
+    query: String,
+    offset: usize,
+    limit: usize,
+) -> Result<SearchBrowsePagePayload, String> {
+    let database_path = catalog_database_path(&app)?;
+    tokio::task::spawn_blocking(move || {
+        let root_id =
+            Uuid::parse_str(&root_id).map_err(|error| format!("invalid root identifier: {error}"))?;
+        let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+            .map_err(|error| error.to_string())?;
+        let page = store
+            .search_browse_assets(root_id, &query, offset, limit.clamp(1, MAX_SEARCH_PAGE_SIZE))
+            .map_err(|error| error.to_string())?;
+        Ok(SearchBrowsePagePayload {
+            root_id: page.root_id.to_string(),
+            query: page.query,
+            offset: page.offset,
+            total: page.total,
+            assets: page
+                .assets
+                .into_iter()
+                .map(|result| map_browse_asset(result.asset, result.layout_index))
+                .collect(),
+        })
+    })
+    .await
+    .map_err(|error| format!("library search task failed: {error}"))?
 }
 
 #[tauri::command]

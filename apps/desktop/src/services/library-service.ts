@@ -10,10 +10,12 @@ import type {
   BrowsePage,
   NormalizedCrop,
   ScanFolderResult,
+  SearchBrowsePage,
 } from '@atlas/contracts';
-import { LIBRARY_COMMANDS } from '@atlas/contracts';
+import { LIBRARY_COMMANDS, SearchBrowsePageSchema } from '@atlas/contracts';
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
+import { Effect, Schema } from 'effect';
 
 function hasTauriRuntime(): boolean {
   return typeof window !== 'undefined' && window.__TAURI_INTERNALS__ !== undefined;
@@ -44,6 +46,22 @@ export async function readBrowsePage(rootId: string, offset = 0, limit = 2_000):
     return { rootId, offset, total: 0, assets: [] };
   }
   return invoke<BrowsePage>(LIBRARY_COMMANDS.browsePage, { rootId, offset, limit });
+}
+
+const decodeSearchBrowsePage = Schema.decodeUnknown(SearchBrowsePageSchema);
+
+export function searchLibraryAssets(rootId: string, query: string, offset = 0, limit = 40) {
+  const load = hasTauriRuntime()
+    ? Effect.tryPromise({
+        try: () => invoke<unknown>(LIBRARY_COMMANDS.searchAssets, { rootId, query, offset, limit }),
+        catch: (cause) => new Error('La recherche dans la bibliothèque a échoué.', { cause }),
+      })
+    : Effect.succeed<unknown>({ rootId, query: query.trim(), offset, total: 0, assets: [] });
+
+  return load.pipe(
+    Effect.flatMap(decodeSearchBrowsePage),
+    Effect.map((page): SearchBrowsePage => page),
+  );
 }
 
 export async function updateAssetClassification(payload: AssetClassification): Promise<AssetClassification> {

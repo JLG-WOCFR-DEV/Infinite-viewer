@@ -39,10 +39,15 @@ body,
 
 button,
 input {
+  border: 0;
   font: inherit;
 }
 
 button {
+  appearance: none;
+  -webkit-appearance: none;
+  background-color: transparent;
+  color: inherit;
   -webkit-tap-highlight-color: transparent;
 }
 

@@ -59,6 +59,13 @@
         "minimumSamples": 1,
         "minimumDurationMs": 0
       },
+      "corpus-search-page": {
+        "p95Us": 100000,
+        "p99Us": 250000,
+        "maxUs": 500000,
+        "minimumSamples": 30,
+        "minimumDurationMs": 0
+      },
       "corpus-preview-decode": {
         "p95Us": 5000000,
         "p99Us": 10000000,
@@ -138,6 +145,13 @@
         "minimumSamples": 1,
         "minimumDurationMs": 0
       },
+      "corpus-search-page": {
+        "p95Us": 100000,
+        "p99Us": 250000,
+        "maxUs": 500000,
+        "minimumSamples": 30,
+        "minimumDurationMs": 0
+      },
       "corpus-preview-decode": {
         "p95Us": 5000000,
         "p99Us": 10000000,
@@ -215,6 +229,13 @@
         "p99Us": 200000,
         "maxUs": 1000000,
         "minimumSamples": 1,
+        "minimumDurationMs": 0
+      },
+      "corpus-search-page": {
+        "p95Us": 100000,
+        "p99Us": 250000,
+        "maxUs": 500000,
+        "minimumSamples": 30,
         "minimumDurationMs": 0
       },
       "corpus-preview-decode": {

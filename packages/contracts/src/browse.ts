@@ -41,6 +41,15 @@ export const BrowsePageSchema = Schema.Struct({
 });
 export type BrowsePage = typeof BrowsePageSchema.Type;
 
+export const SearchBrowsePageSchema = Schema.Struct({
+  rootId: Schema.String,
+  query: Schema.String,
+  offset: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  total: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  assets: Schema.Array(BrowseAssetSchema),
+});
+export type SearchBrowsePage = typeof SearchBrowsePageSchema.Type;
+
 export const ScanIssueSchema = Schema.Struct({
   path: Schema.String,
   message: Schema.String,
@@ -111,6 +120,7 @@ export type AssetGeometryUpdate = typeof AssetGeometryUpdateSchema.Type;
 export const LIBRARY_COMMANDS = {
   scanFolder: 'library_scan_folder',
   browsePage: 'library_browse_page',
+  searchAssets: 'library_search_assets',
   updateClassification: 'library_update_classification',
   updateClassifications: 'library_update_classifications',
   rotateAsset: 'library_rotate_asset',
