@@ -1,4 +1,7 @@
 import { expect } from '@wdio/globals';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 interface WorkerStatus {
   readonly health: string;
@@ -19,6 +22,13 @@ interface SearchPage {
   readonly offset: number;
   readonly total: number;
   readonly assets: ReadonlyArray<unknown>;
+}
+
+interface ScanProgress {
+  readonly processedCount: number;
+  readonly totalCount: number;
+  readonly committedCount: number;
+  readonly completed: boolean;
 }
 
 function isWorkerStatus(value: unknown): value is WorkerStatus {
@@ -44,6 +54,16 @@ function isSearchPage(value: unknown): value is SearchPage {
     typeof Reflect.get(value, 'offset') === 'number' &&
     typeof Reflect.get(value, 'total') === 'number' &&
     Array.isArray(Reflect.get(value, 'assets'))
+  );
+}
+
+function isScanProgress(value: unknown): value is ScanProgress {
+  if (typeof value !== 'object' || value === null) return false;
+  return (
+    typeof Reflect.get(value, 'processedCount') === 'number' &&
+    typeof Reflect.get(value, 'totalCount') === 'number' &&
+    typeof Reflect.get(value, 'committedCount') === 'number' &&
+    typeof Reflect.get(value, 'completed') === 'boolean'
   );
 }
 
@@ -116,5 +136,65 @@ describe('Infinite Viewer native desktop smoke', () => {
     expect(result.query).toBe('bretagne');
     expect(result.total).toBe(0);
     expect(result.assets).toEqual([]);
+  });
+
+  it('streams bounded scan progress through the native channel', async () => {
+    const scanRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-scan-'));
+    try {
+      const png = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        'base64',
+      );
+      await Promise.all(
+        Array.from({ length: 257 }, (_, index) =>
+          writeFile(join(scanRoot, `fixture-${index.toString().padStart(3, '0')}.png`), png),
+        ),
+      );
+      const outcome = await browser.tauri.execute(async ({ core }, path) => {
+        const messages: Array<unknown> = [];
+        const internals = Reflect.get(window, '__TAURI_INTERNALS__');
+        const transformCallback = Reflect.get(internals ?? {}, 'transformCallback');
+        if (typeof transformCallback !== 'function') throw new TypeError('Tauri callback API is unavailable');
+        const callbackId = Number(
+          Reflect.apply(transformCallback, internals, [
+            (rawMessage: unknown) => {
+              if (typeof rawMessage !== 'object' || rawMessage === null || !('message' in rawMessage)) return;
+              messages.push(Reflect.get(rawMessage, 'message'));
+            },
+          ]),
+        );
+        if (!Number.isInteger(callbackId)) throw new TypeError('Tauri callback identifier is invalid');
+        const result = await core.invoke('library_scan_folder', {
+          path,
+          onProgress: `__CHANNEL__:${callbackId}`,
+        });
+        const rootId = Reflect.get(result ?? {}, 'rootId');
+        const page =
+          typeof rootId === 'string'
+            ? await core.invoke('library_browse_page', { rootId, offset: 0, limit: 300 })
+            : null;
+        return { messages, page, result };
+      }, scanRoot);
+
+      expect(outcome.messages.length).toBeGreaterThanOrEqual(2);
+      expect(outcome.messages.every(isScanProgress)).toBe(true);
+      const progress = outcome.messages.filter(isScanProgress);
+      expect(progress.every(({ processedCount, totalCount }) => processedCount <= totalCount)).toBe(true);
+      expect(
+        progress.every(
+          (snapshot, index) =>
+            index === 0 ||
+            (snapshot.processedCount >= (progress[index - 1]?.processedCount ?? 0) &&
+              snapshot.committedCount >= (progress[index - 1]?.committedCount ?? 0)),
+        ),
+      ).toBe(true);
+      expect(progress.some(({ processedCount, completed }) => processedCount > 0 && !completed)).toBe(true);
+      expect(progress.at(-1)?.completed).toBe(true);
+      expect(progress.at(-1)?.committedCount).toBe(257);
+      expect(Reflect.get(outcome.result ?? {}, 'discoveredCount')).toBe(257);
+      expect(Reflect.get(outcome.page ?? {}, 'total')).toBe(257);
+    } finally {
+      await rm(scanRoot, { recursive: true, force: true });
+    }
   });
 });

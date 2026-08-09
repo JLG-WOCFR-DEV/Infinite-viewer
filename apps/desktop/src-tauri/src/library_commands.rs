@@ -5,42 +5,63 @@ use atlas_app::{
     AssetClassificationBatchPayload, AssetClassificationPayload, AssetCropPayload, AssetGeometryPayload,
     AssetGeometryUpdatePayload, AssetRotationBatchPayload, AssetRotationPayload, BrowseAssetPayload,
     BrowsePagePayload, NormalizedCropPayload, RotationDirection, ScanFolderResult, ScanIssuePayload,
-    SearchBrowsePagePayload,
+    ScanProgressPayload, SearchBrowsePagePayload,
 };
 use catalog_store::{AssetClassificationUpdate, BrowseAssetRecord, CatalogStore, CatalogStoreConfig};
-use library_scanner::{ScanOptions, scan_root};
-use tauri::{AppHandle, Manager};
+use library_scanner::{ScanOptions, ScanProgress, ScanSession};
+use tauri::{AppHandle, Manager, ipc::Channel};
 use uuid::Uuid;
 
 const MAX_BROWSE_PAGE_SIZE: usize = 5_000;
 const MAX_SEARCH_PAGE_SIZE: usize = 100;
 const MAX_REPORTED_SCAN_ISSUES: usize = 100;
+const SCAN_BATCH_SIZE: usize = 256;
 
 #[tauri::command]
-pub async fn library_scan_folder(app: AppHandle, path: String) -> Result<ScanFolderResult, String> {
+pub async fn library_scan_folder(
+    app: AppHandle,
+    path: String,
+    on_progress: Channel<ScanProgressPayload>,
+) -> Result<ScanFolderResult, String> {
     let database_path = catalog_database_path(&app)?;
     tokio::task::spawn_blocking(move || {
-        let report =
-            scan_root(Path::new(&path), ScanOptions::default()).map_err(|error| error.to_string())?;
+        let mut session = ScanSession::start(Path::new(&path), ScanOptions::default())
+            .map_err(|error| error.to_string())?;
         let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
             .map_err(|error| error.to_string())?;
+        let mut committed_count = 0_usize;
+        let mut issues = Vec::new();
+        send_scan_progress(&on_progress, &session.progress(), committed_count, false);
+        while let Some(batch) = session.next_batch(SCAN_BATCH_SIZE) {
+            committed_count = committed_count.saturating_add(
+                store
+                    .apply_scan_batch(&batch)
+                    .map_err(|error| error.to_string())?,
+            );
+            if issues.len() < MAX_REPORTED_SCAN_ISSUES {
+                issues.extend(
+                    batch
+                        .issues
+                        .iter()
+                        .take(MAX_REPORTED_SCAN_ISSUES.saturating_sub(issues.len()))
+                        .map(|issue| ScanIssuePayload {
+                            path: issue.path.clone(),
+                            message: issue.message.clone(),
+                        }),
+                );
+            }
+            send_scan_progress(&on_progress, &batch.progress, committed_count, false);
+        }
+        let completion = session.finish().map_err(|error| error.to_string())?;
         let summary = store
-            .apply_scan_report(&report)
+            .complete_scan(&completion)
             .map_err(|error| error.to_string())?;
-        let issues = report
-            .issues
-            .iter()
-            .take(MAX_REPORTED_SCAN_ISSUES)
-            .map(|issue| ScanIssuePayload {
-                path: issue.path.clone(),
-                message: issue.message.clone(),
-            })
-            .collect();
+        send_scan_progress(&on_progress, &completion.progress, committed_count, true);
         Ok(ScanFolderResult {
-            root_id: report.root_id.to_string(),
-            root_path: report.root_path,
+            root_id: completion.progress.root_id.to_string(),
+            root_path: completion.progress.root_path,
             discovered_count: summary.discovered_count,
-            skipped_count: report.skipped_count,
+            skipped_count: completion.progress.skipped_count,
             issue_count: summary.issue_count,
             removed_location_count: summary.removed_location_count,
             issues,
@@ -48,6 +69,26 @@ pub async fn library_scan_folder(app: AppHandle, path: String) -> Result<ScanFol
     })
     .await
     .map_err(|error| format!("folder scan task failed: {error}"))?
+}
+
+fn send_scan_progress(
+    channel: &Channel<ScanProgressPayload>,
+    progress: &ScanProgress,
+    committed_count: usize,
+    completed: bool,
+) {
+    if let Err(error) = channel.send(ScanProgressPayload {
+        root_id: progress.root_id.to_string(),
+        processed_count: progress.processed_count,
+        total_count: progress.total_count,
+        discovered_count: progress.discovered_count,
+        skipped_count: progress.skipped_count,
+        issue_count: progress.issue_count,
+        committed_count,
+        completed,
+    }) {
+        eprintln!("library scan progress channel closed: {error}");
+    }
 }
 
 #[tauri::command]

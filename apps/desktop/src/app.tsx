@@ -11,6 +11,7 @@ import { AtlasTooltipProvider, IconButton } from '@atlas/ui';
 import { atlasLightTheme, atlasTokens } from '@atlas/ui/tokens.stylex';
 import { Dialog } from '@base-ui/react/dialog';
 import * as stylex from '@stylexjs/stylex';
+import { Effect } from 'effect';
 import {
   AlertTriangle,
   ChevronLeft,
@@ -822,10 +823,12 @@ export function App() {
   const browseWindowLimit = useLibraryStore((state) => state.windowLimit);
   const assets = useLibraryStore((state) => state.assets);
   const scanIssues = useLibraryStore((state) => state.issues);
+  const scanProgress = useLibraryStore((state) => state.scanProgress);
   const libraryError = useLibraryStore((state) => state.error);
   const selectedAssetId = useLibraryStore((state) => state.selectedAssetId);
   const selectedAssetIds = useLibraryStore((state) => state.selectedAssetIds);
   const setLibraryStatus = useLibraryStore((state) => state.setStatus);
+  const setScanProgress = useLibraryStore((state) => state.setScanProgress);
   const setLibrary = useLibraryStore((state) => state.setLibrary);
   const setBrowseWindow = useLibraryStore((state) => state.setBrowseWindow);
   const setFocusWindow = useLibraryStore((state) => state.setFocusWindow);
@@ -850,6 +853,7 @@ export function App() {
   const [focusNavigationError, setFocusNavigationError] = useState<string | null>(null);
   const focusNavigationGenerationRef = useRef(0);
   const focusTargetIndexRef = useRef<number | null>(null);
+  const libraryScanGenerationRef = useRef(0);
   const librarySearch = useLibrarySearch(commandPaletteOpen, rootId, paletteQuery);
 
   const selectedAsset = useMemo(
@@ -1339,17 +1343,26 @@ export function App() {
   }, [setMediaWorkerStatus]);
 
   const handleOpenFolder = useCallback(async () => {
+    const generation = libraryScanGenerationRef.current + 1;
+    libraryScanGenerationRef.current = generation;
     setLibraryStatus('selecting');
     try {
       const selectedPath = await chooseLibraryFolder();
+      if (libraryScanGenerationRef.current !== generation) return;
       if (!selectedPath) {
         setLibraryStatus(rootId ? 'ready' : 'idle');
         return;
       }
 
       setLibraryStatus('scanning');
-      const scan = await scanLibraryFolder(selectedPath);
+      const scan = await Effect.runPromise(
+        scanLibraryFolder(selectedPath, (progress) => {
+          if (libraryScanGenerationRef.current === generation) setScanProgress(progress);
+        }),
+      );
+      if (libraryScanGenerationRef.current !== generation) return;
       const page = await readBrowsePage(scan.rootId, 0, BROWSE_WINDOW_PAGE_SIZE);
+      if (libraryScanGenerationRef.current !== generation) return;
       setLibrary({
         rootId: scan.rootId,
         rootPath: scan.rootPath,
@@ -1359,10 +1372,11 @@ export function App() {
         issues: scan.issues,
       });
     } catch (error: unknown) {
+      if (libraryScanGenerationRef.current !== generation) return;
       const message = error instanceof Error ? error.message : String(error);
       setLibraryError(message);
     }
-  }, [rootId, setLibrary, setLibraryError, setLibraryStatus]);
+  }, [rootId, setLibrary, setLibraryError, setLibraryStatus, setScanProgress]);
 
   const workspaceStyles = [
     styles.workspace,
@@ -1977,8 +1991,11 @@ export function App() {
           />
           <SlidersHorizontal size={13} aria-hidden="true" />
           {libraryStatus === 'scanning' ? (
-            <span>
-              <LoaderCircle size={12} {...stylex.props(styles.spinning)} /> Indexation du dossier…
+            <span role="status" aria-live="polite" data-testid="library-scan-progress">
+              <LoaderCircle size={12} {...stylex.props(styles.spinning)} />{' '}
+              {scanProgress
+                ? `Indexation ${scanProgress.processedCount.toLocaleString('fr-FR')}/${scanProgress.totalCount.toLocaleString('fr-FR')} · ${scanProgress.committedCount.toLocaleString('fr-FR')} au catalogue`
+                : 'Préparation de l’indexation…'}
             </span>
           ) : null}
           {libraryStatus === 'error' && libraryError ? (

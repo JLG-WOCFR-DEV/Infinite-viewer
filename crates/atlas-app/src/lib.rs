@@ -162,6 +162,19 @@ pub struct ScanFolderResult {
     pub issues: Vec<ScanIssuePayload>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanProgressPayload {
+    pub root_id: String,
+    pub processed_count: usize,
+    pub total_count: usize,
+    pub discovered_count: usize,
+    pub skipped_count: usize,
+    pub issue_count: usize,
+    pub committed_count: usize,
+    pub completed: bool,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct NormalizedCropPayload {

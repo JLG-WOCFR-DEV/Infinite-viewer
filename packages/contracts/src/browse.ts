@@ -67,6 +67,18 @@ export const ScanFolderResultSchema = Schema.Struct({
 });
 export type ScanFolderResult = typeof ScanFolderResultSchema.Type;
 
+export const ScanProgressSchema = Schema.Struct({
+  rootId: Schema.String,
+  processedCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  totalCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  discoveredCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  skippedCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  issueCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  committedCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  completed: Schema.Boolean,
+});
+export type ScanProgress = typeof ScanProgressSchema.Type;
+
 export const AssetClassificationSchema = Schema.Struct({
   assetId: Schema.String,
   rating: Schema.Number.pipe(Schema.int(), Schema.between(0, 5)),

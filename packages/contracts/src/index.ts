@@ -40,6 +40,7 @@ export {
   RotationDirectionSchema,
   ScanFolderResultSchema,
   ScanIssueSchema,
+  ScanProgressSchema,
 } from './browse';
 export type {
   AssetClassification,
@@ -57,6 +58,7 @@ export type {
   RotationDirection,
   ScanFolderResult,
   ScanIssue,
+  ScanProgress,
 } from './browse';
 export {
   BenchmarkSnapshotSchema,

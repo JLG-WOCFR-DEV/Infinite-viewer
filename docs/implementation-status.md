@@ -1,10 +1,9 @@
-# Atlas — implementation status and handoff
+# Infinite Viewer — implementation status and handoff
 
-> Snapshot: Delivery Runtime 0.6 source milestone.
+> Snapshot: execution baseline on 9 August 2026.
 >
-> Scope: Geometry & Delivery 0.5 plus receipt-driven delivery execution, exact-stage retry/recovery, schema-v4 remote
-> identity, deterministic local-folder replay, bounded Filen CLI execution, a delivery smoke lab, and stronger
-> compiler-independent workspace audits.
+> Scope: existing Viewer/Geometry/Delivery foundations plus observable batched library scans, root-scoped Browse,
+> deterministic local-folder replay, bounded Filen CLI execution and repository quality evidence.
 
 ## 1. What exists
 
@@ -166,6 +165,8 @@
 - Root-scoped, paged FTS5 search with canonical Grid indices and stale-result cancellation.
 - Roots, assets, locations, metadata, collections, boards, tags, ratings, labels, geometry, cache and imports.
 - Root scan state and last-seen reconciliation.
+- Scan sessions enumerate a bounded candidate set, publish monotone progress through a Tauri channel, commit assets
+  in batches of 256, then reconcile removed locations only after the final batch.
 - Browse query resolves the current preview nearest the 160 px target and returns normalized crop geometry.
 - Cache reference validation, touch and removal operations.
 - Representation-scoped LRU listing and cache-key deletion support disk maintenance.

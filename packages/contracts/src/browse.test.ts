@@ -1,7 +1,7 @@
 import { Schema } from 'effect';
 import { describe, expect, it } from 'vitest';
 
-import { SearchBrowsePageSchema } from './browse';
+import { ScanProgressSchema, SearchBrowsePageSchema } from './browse';
 
 const SEARCH_ASSET = {
   assetId: 'asset-1',
@@ -47,5 +47,38 @@ describe('SearchBrowsePageSchema', () => {
         assets: [{ ...SEARCH_ASSET, layoutIndex: -1 }],
       }),
     ).toThrow(/layoutIndex|nonNegative/);
+  });
+});
+
+describe('ScanProgressSchema', () => {
+  it('accepts a bounded completed batch snapshot', () => {
+    const progress = Schema.decodeUnknownSync(ScanProgressSchema)({
+      rootId: 'root-1',
+      processedCount: 256,
+      totalCount: 1_000,
+      discoveredCount: 250,
+      skippedCount: 10,
+      issueCount: 6,
+      committedCount: 250,
+      completed: false,
+    });
+
+    expect(progress.processedCount).toBeLessThanOrEqual(progress.totalCount);
+    expect(progress.committedCount).toBe(progress.discoveredCount);
+  });
+
+  it('rejects negative native counters', () => {
+    expect(() =>
+      Schema.decodeUnknownSync(ScanProgressSchema)({
+        rootId: 'root-1',
+        processedCount: -1,
+        totalCount: 0,
+        discoveredCount: 0,
+        skippedCount: 0,
+        issueCount: 0,
+        committedCount: 0,
+        completed: false,
+      }),
+    ).toThrow(/processedCount|nonNegative/);
   });
 });

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use atlas_geometry_core::{GeometryEdit, GeometryError, NormalizedRect, PixelSize};
-use atlas_library_scanner::ScanReport;
+use atlas_library_scanner::{ScanBatch, ScanCompletion, ScanReport, ScannedAsset};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -420,83 +420,28 @@ impl CatalogStore {
     /// Returns an error when a count exceeds `SQLite`'s range or any transaction operation fails.
     pub fn apply_scan_report(&mut self, report: &ScanReport) -> Result<ScanApplySummary, CatalogError> {
         let transaction = self.connection.transaction()?;
-        transaction.execute(
-            "INSERT INTO roots (id, path, volume_id, created_at)
-             VALUES (?1, ?2, NULL, ?3)
-             ON CONFLICT(id) DO UPDATE SET path = excluded.path",
-            params![report.root_id, report.root_path, report.started_at_ms],
+        upsert_scan_root_in_transaction(
+            &transaction,
+            report.root_id,
+            &report.root_path,
+            report.started_at_ms,
         )?;
 
         for scanned in &report.assets {
-            transaction.execute(
-                "INSERT INTO assets (
-                   id, content_hash, media_type, width, height, captured_at,
-                   rating, favorite, label, missing, geometry_revision, created_at, updated_at
-                 ) VALUES (?1, NULL, ?2, ?3, ?4, NULL, 0, 0, NULL, 0, 0, ?5, ?6)
-                 ON CONFLICT(id) DO UPDATE SET
-                   media_type = excluded.media_type,
-                   width = excluded.width,
-                   height = excluded.height,
-                   missing = 0,
-                   updated_at = excluded.updated_at",
-                params![
-                    scanned.asset_id,
-                    scanned.media_type,
-                    i64::from(scanned.width),
-                    i64::from(scanned.height),
-                    report.started_at_ms,
-                    report.completed_at_ms,
-                ],
+            upsert_scanned_asset_in_transaction(
+                &transaction,
+                scanned,
+                report.started_at_ms,
+                report.completed_at_ms,
+                self.fts5_enabled,
             )?;
-            transaction.execute(
-                "INSERT INTO asset_locations (
-                   asset_id, root_id, relative_path, file_id, byte_size, modified_at, last_seen_at,
-                   asset_id_search
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                 ON CONFLICT(root_id, relative_path) DO UPDATE SET
-                   asset_id = excluded.asset_id,
-                   file_id = excluded.file_id,
-                   byte_size = excluded.byte_size,
-                   modified_at = excluded.modified_at,
-                   last_seen_at = excluded.last_seen_at,
-                   asset_id_search = excluded.asset_id_search",
-                params![
-                    scanned.asset_id,
-                    report.root_id,
-                    scanned.relative_path,
-                    scanned.file_id,
-                    sqlite_integer(scanned.byte_size, "scanned byte size")?,
-                    scanned.modified_at_ms,
-                    report.started_at_ms,
-                    scanned.asset_id.to_string(),
-                ],
-            )?;
-            if self.fts5_enabled {
-                replace_search_document_in_transaction(
-                    &transaction,
-                    &SearchDocument {
-                        asset_id: scanned.asset_id,
-                        file_name: scanned.file_name.clone(),
-                        path: scanned.relative_path.clone(),
-                        tags: String::new(),
-                        metadata: format!("{} {}x{}", scanned.media_type, scanned.width, scanned.height),
-                    },
-                )?;
-            }
         }
 
-        let removed_location_count = transaction.execute(
-            "DELETE FROM asset_locations
-             WHERE root_id = ?1 AND last_seen_at < ?2",
-            params![report.root_id, report.started_at_ms],
-        )?;
-        transaction.execute(
-            "UPDATE assets
-             SET missing = CASE
-               WHEN EXISTS (SELECT 1 FROM asset_locations locations WHERE locations.asset_id = assets.id)
-               THEN 0 ELSE 1 END,
-               updated_at = ?1",
-            [report.completed_at_ms],
+        let removed_location_count = reconcile_stale_locations_in_transaction(
+            &transaction,
+            report.root_id,
+            report.started_at_ms,
+            report.completed_at_ms,
         )?;
         transaction.execute(
             "INSERT INTO root_scan_state (
@@ -521,6 +466,79 @@ impl CatalogStore {
             root_id: report.root_id,
             discovered_count: report.discovered_count,
             issue_count: report.issues.len(),
+            removed_location_count,
+        })
+    }
+
+    /// Commits one bounded scanner batch without reconciling locations not yet visited.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a byte count exceeds `SQLite`'s range or the batch transaction fails.
+    pub fn apply_scan_batch(&mut self, batch: &ScanBatch) -> Result<usize, CatalogError> {
+        let transaction = self.connection.transaction()?;
+        upsert_scan_root_in_transaction(
+            &transaction,
+            batch.progress.root_id,
+            &batch.progress.root_path,
+            batch.progress.started_at_ms,
+        )?;
+        for scanned in &batch.assets {
+            upsert_scanned_asset_in_transaction(
+                &transaction,
+                scanned,
+                batch.progress.started_at_ms,
+                batch.progress.started_at_ms,
+                self.fts5_enabled,
+            )?;
+        }
+        transaction.commit()?;
+        Ok(batch.assets.len())
+    }
+
+    /// Finalizes a fully consumed batched scan and reconciles locations no longer present.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a count exceeds `SQLite`'s range or the final transaction fails.
+    pub fn complete_scan(&mut self, completion: &ScanCompletion) -> Result<ScanApplySummary, CatalogError> {
+        let progress = &completion.progress;
+        let transaction = self.connection.transaction()?;
+        upsert_scan_root_in_transaction(
+            &transaction,
+            progress.root_id,
+            &progress.root_path,
+            progress.started_at_ms,
+        )?;
+        let removed_location_count = reconcile_stale_locations_in_transaction(
+            &transaction,
+            progress.root_id,
+            progress.started_at_ms,
+            completion.completed_at_ms,
+        )?;
+        transaction.execute(
+            "INSERT INTO root_scan_state (
+               root_id, last_scan_started_at, last_scan_completed_at, discovered_count, issue_count
+             ) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(root_id) DO UPDATE SET
+               last_scan_started_at = excluded.last_scan_started_at,
+               last_scan_completed_at = excluded.last_scan_completed_at,
+               discovered_count = excluded.discovered_count,
+               issue_count = excluded.issue_count",
+            params![
+                progress.root_id,
+                progress.started_at_ms,
+                completion.completed_at_ms,
+                sqlite_usize(progress.discovered_count, "discovered count")?,
+                sqlite_usize(progress.issue_count, "issue count")?,
+            ],
+        )?;
+        transaction.commit()?;
+
+        Ok(ScanApplySummary {
+            root_id: progress.root_id,
+            discovered_count: progress.discovered_count,
+            issue_count: progress.issue_count,
             removed_location_count,
         })
     }
@@ -1368,6 +1386,121 @@ fn replace_search_document_in_transaction(
     Ok(())
 }
 
+fn upsert_scan_root_in_transaction(
+    transaction: &Transaction<'_>,
+    root_id: Uuid,
+    root_path: &str,
+    started_at_ms: i64,
+) -> Result<(), CatalogError> {
+    transaction.execute(
+        "INSERT INTO roots (id, path, volume_id, created_at)
+         VALUES (?1, ?2, NULL, ?3)
+         ON CONFLICT(id) DO UPDATE SET path = excluded.path",
+        params![root_id, root_path, started_at_ms],
+    )?;
+    Ok(())
+}
+
+fn reconcile_stale_locations_in_transaction(
+    transaction: &Transaction<'_>,
+    root_id: Uuid,
+    started_at_ms: i64,
+    completed_at_ms: i64,
+) -> Result<usize, CatalogError> {
+    let affected_asset_ids = {
+        let mut statement = transaction.prepare(
+            "SELECT DISTINCT asset_id
+             FROM asset_locations
+             WHERE root_id = ?1 AND last_seen_at < ?2",
+        )?;
+        statement
+            .query_map(params![root_id, started_at_ms], |row| row.get::<_, Uuid>(0))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    let removed_location_count = transaction.execute(
+        "DELETE FROM asset_locations
+         WHERE root_id = ?1 AND last_seen_at < ?2",
+        params![root_id, started_at_ms],
+    )?;
+    for asset_id in affected_asset_ids {
+        transaction.execute(
+            "UPDATE assets
+             SET missing = CASE
+               WHEN EXISTS (SELECT 1 FROM asset_locations locations WHERE locations.asset_id = assets.id)
+               THEN 0 ELSE 1 END,
+               updated_at = ?1
+             WHERE id = ?2",
+            params![completed_at_ms, asset_id],
+        )?;
+    }
+    Ok(removed_location_count)
+}
+
+fn upsert_scanned_asset_in_transaction(
+    transaction: &Transaction<'_>,
+    scanned: &ScannedAsset,
+    started_at_ms: i64,
+    updated_at_ms: i64,
+    fts5_enabled: bool,
+) -> Result<(), CatalogError> {
+    transaction.execute(
+        "INSERT INTO assets (
+           id, content_hash, media_type, width, height, captured_at,
+           rating, favorite, label, missing, geometry_revision, created_at, updated_at
+         ) VALUES (?1, NULL, ?2, ?3, ?4, NULL, 0, 0, NULL, 0, 0, ?5, ?6)
+         ON CONFLICT(id) DO UPDATE SET
+           media_type = excluded.media_type,
+           width = excluded.width,
+           height = excluded.height,
+           missing = 0,
+           updated_at = excluded.updated_at",
+        params![
+            scanned.asset_id,
+            scanned.media_type,
+            i64::from(scanned.width),
+            i64::from(scanned.height),
+            started_at_ms,
+            updated_at_ms,
+        ],
+    )?;
+    transaction.execute(
+        "INSERT INTO asset_locations (
+           asset_id, root_id, relative_path, file_id, byte_size, modified_at, last_seen_at,
+           asset_id_search
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(root_id, relative_path) DO UPDATE SET
+           asset_id = excluded.asset_id,
+           file_id = excluded.file_id,
+           byte_size = excluded.byte_size,
+           modified_at = excluded.modified_at,
+           last_seen_at = excluded.last_seen_at,
+           asset_id_search = excluded.asset_id_search",
+        params![
+            scanned.asset_id,
+            scanned.root_id,
+            scanned.relative_path,
+            scanned.file_id,
+            sqlite_integer(scanned.byte_size, "scanned byte size")?,
+            scanned.modified_at_ms,
+            started_at_ms,
+            scanned.asset_id.to_string(),
+        ],
+    )?;
+    if fts5_enabled {
+        replace_search_document_in_transaction(
+            transaction,
+            &SearchDocument {
+                asset_id: scanned.asset_id,
+                file_name: scanned.file_name.clone(),
+                path: scanned.relative_path.clone(),
+                tags: String::new(),
+                metadata: format!("{} {}x{}", scanned.media_type, scanned.width, scanned.height),
+            },
+        )?;
+    }
+    Ok(())
+}
+
 fn fts_prefix_query(query: &str) -> Option<String> {
     let terms = query
         .split(|character: char| !character.is_alphanumeric())
@@ -1952,6 +2085,74 @@ mod tests {
         let reset_page = store.list_browse_assets(report.root_id, 0, 100)?;
         assert!(reset_page.assets[0].crop.is_none());
         assert_eq!(reset_page.assets[0].geometry_revision, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn commits_scan_batches_before_final_location_reconciliation() -> Result<(), Box<dyn std::error::Error>> {
+        use atlas_library_scanner::{ScanOptions, ScanSession, scan_root};
+        use image::{ImageBuffer, ImageFormat, Rgba};
+
+        let directory = tempfile::tempdir()?;
+        let image = ImageBuffer::from_pixel(12, 8, Rgba([10_u8, 20, 30, 255]));
+        for index in 0..3 {
+            image.save_with_format(
+                directory.path().join(format!("image-{index}.png")),
+                ImageFormat::Png,
+            )?;
+        }
+        let mut initial_report = scan_root(directory.path(), ScanOptions::default())?;
+        initial_report.started_at_ms = 0;
+        let root_id = initial_report.root_id;
+        let mut store = CatalogStore::open_in_memory(true)?;
+        store.apply_scan_report(&initial_report)?;
+        assert_eq!(store.list_browse_assets(root_id, 0, 20)?.total, 3);
+
+        let unrelated_directory = tempfile::tempdir()?;
+        image.save_with_format(unrelated_directory.path().join("unrelated.png"), ImageFormat::Png)?;
+        let mut unrelated_report = scan_root(unrelated_directory.path(), ScanOptions::default())?;
+        unrelated_report.started_at_ms = 1;
+        unrelated_report.completed_at_ms = 2;
+        let unrelated_asset_id = unrelated_report.assets[0].asset_id;
+        store.apply_scan_report(&unrelated_report)?;
+
+        std::fs::remove_file(directory.path().join("image-0.png"))?;
+        image.save_with_format(directory.path().join("00-new.png"), ImageFormat::Png)?;
+        let mut session = ScanSession::start(directory.path(), ScanOptions::default())?;
+        let first_batch = session.next_batch(1).ok_or("expected one scan batch")?;
+        assert_eq!(first_batch.assets[0].relative_path, "00-new.png");
+        assert_eq!(store.apply_scan_batch(&first_batch)?, 1);
+
+        let visible_mid_scan = store.list_browse_assets(root_id, 0, 20)?;
+        assert_eq!(visible_mid_scan.total, 4);
+        assert!(
+            visible_mid_scan
+                .assets
+                .iter()
+                .any(|asset| asset.relative_path == "00-new.png")
+        );
+        while let Some(batch) = session.next_batch(1) {
+            store.apply_scan_batch(&batch)?;
+        }
+        let completion = session.finish()?;
+        let summary = store.complete_scan(&completion)?;
+
+        assert_eq!(summary.discovered_count, 3);
+        assert_eq!(summary.removed_location_count, 1);
+        let reconciled = store.list_browse_assets(root_id, 0, 20)?;
+        assert_eq!(reconciled.total, 3);
+        assert!(
+            !reconciled
+                .assets
+                .iter()
+                .any(|asset| asset.relative_path == "image-0.png")
+        );
+        let unrelated_updated_at: i64 = store.connection.query_row(
+            "SELECT updated_at FROM assets WHERE id = ?1",
+            [unrelated_asset_id],
+            |row| row.get(0),
+        )?;
+        assert_eq!(unrelated_updated_at, 2);
         Ok(())
     }
 

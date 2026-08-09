@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use image::metadata::Orientation;
@@ -63,6 +63,48 @@ pub struct ScanReport {
     pub issues: Vec<ScanIssue>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanProgress {
+    pub root_id: Uuid,
+    pub root_path: String,
+    pub started_at_ms: i64,
+    pub processed_count: usize,
+    pub total_count: usize,
+    pub discovered_count: usize,
+    pub skipped_count: usize,
+    pub issue_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanBatch {
+    pub progress: ScanProgress,
+    pub assets: Vec<ScannedAsset>,
+    pub issues: Vec<ScanIssue>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanCompletion {
+    pub progress: ScanProgress,
+    pub completed_at_ms: i64,
+}
+
+#[derive(Debug)]
+pub struct ScanSession {
+    canonical_root: PathBuf,
+    root_id: Uuid,
+    root_path: String,
+    started_at_ms: i64,
+    candidates: Vec<PathBuf>,
+    next_candidate: usize,
+    discovered_count: usize,
+    skipped_count: usize,
+    issue_count: usize,
+    pending_issues: Vec<ScanIssue>,
+}
+
 #[derive(Debug, Error)]
 pub enum ScanError {
     #[error("scan root does not exist or is not a directory: {0}")]
@@ -71,6 +113,157 @@ pub enum ScanError {
     Io(#[from] std::io::Error),
     #[error("system timestamp does not fit into the catalogue range")]
     TimestampOverflow,
+    #[error(
+        "scan session is incomplete: processed {processed_count} of {total_count} candidates with {pending_issue_count} pending issues"
+    )]
+    IncompleteSession {
+        processed_count: usize,
+        total_count: usize,
+        pending_issue_count: usize,
+    },
+}
+
+impl ScanSession {
+    /// Enumerates a root and creates a bounded scan session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the root cannot be resolved or read, is not a directory, or the start
+    /// timestamp cannot be represented by the catalogue schema.
+    pub fn start(root: &Path, options: ScanOptions) -> Result<Self, ScanError> {
+        let canonical_root = root.canonicalize()?;
+        if !canonical_root.is_dir() {
+            return Err(ScanError::InvalidRoot(root.display().to_string()));
+        }
+
+        let started_at_ms = now_ms()?;
+        let root_id = stable_uuid(canonical_root.to_string_lossy().as_bytes());
+        let root_path = canonical_root.to_string_lossy().into_owned();
+        let max_depth = if options.recursive { usize::MAX } else { 1 };
+        let mut candidates = Vec::new();
+        let mut pending_issues = Vec::new();
+        let mut skipped_count = 0_usize;
+        let walker = WalkDir::new(&canonical_root)
+            .follow_links(false)
+            .max_depth(max_depth)
+            .into_iter()
+            .filter_entry(|entry| options.include_hidden || !is_hidden_entry(entry, &canonical_root));
+
+        for entry in walker {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    pending_issues.push(ScanIssue {
+                        path: error
+                            .path()
+                            .map_or_else(String::new, |path| path.to_string_lossy().into_owned()),
+                        message: error.to_string(),
+                    });
+                    continue;
+                }
+            };
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            if let Some(limit) = options.max_entries
+                && candidates.len() >= limit
+            {
+                break;
+            }
+            if has_supported_extension(entry.path()) {
+                candidates.push(entry.into_path());
+            } else {
+                skipped_count = skipped_count.saturating_add(1);
+            }
+        }
+        candidates.sort_by(|left, right| {
+            normalized_relative_path(left.strip_prefix(&canonical_root).unwrap_or(left)).cmp(
+                &normalized_relative_path(right.strip_prefix(&canonical_root).unwrap_or(right)),
+            )
+        });
+        let issue_count = pending_issues.len();
+
+        Ok(Self {
+            canonical_root,
+            root_id,
+            root_path,
+            started_at_ms,
+            candidates,
+            next_candidate: 0,
+            discovered_count: 0,
+            skipped_count,
+            issue_count,
+            pending_issues,
+        })
+    }
+
+    #[must_use]
+    pub fn progress(&self) -> ScanProgress {
+        ScanProgress {
+            root_id: self.root_id,
+            root_path: self.root_path.clone(),
+            started_at_ms: self.started_at_ms,
+            processed_count: self.next_candidate,
+            total_count: self.candidates.len(),
+            discovered_count: self.discovered_count,
+            skipped_count: self.skipped_count,
+            issue_count: self.issue_count,
+        }
+    }
+
+    /// Scans at most one bounded batch of candidates.
+    pub fn next_batch(&mut self, batch_size: usize) -> Option<ScanBatch> {
+        if self.next_candidate >= self.candidates.len() && self.pending_issues.is_empty() {
+            return None;
+        }
+
+        let batch_end = self
+            .next_candidate
+            .saturating_add(batch_size.max(1))
+            .min(self.candidates.len());
+        let mut assets = Vec::with_capacity(batch_end.saturating_sub(self.next_candidate));
+        let mut issues = std::mem::take(&mut self.pending_issues);
+        let carried_issue_count = issues.len();
+        for path in &self.candidates[self.next_candidate..batch_end] {
+            match scan_file(&self.canonical_root, self.root_id, path) {
+                Ok(asset) => assets.push(asset),
+                Err(message) => issues.push(ScanIssue {
+                    path: path.to_string_lossy().into_owned(),
+                    message,
+                }),
+            }
+        }
+        self.next_candidate = batch_end;
+        self.discovered_count = self.discovered_count.saturating_add(assets.len());
+        self.issue_count = self
+            .issue_count
+            .saturating_add(issues.len().saturating_sub(carried_issue_count));
+
+        Some(ScanBatch {
+            progress: self.progress(),
+            assets,
+            issues,
+        })
+    }
+
+    /// Completes a fully consumed scan session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when candidates remain or the completion timestamp cannot be represented.
+    pub fn finish(self) -> Result<ScanCompletion, ScanError> {
+        if self.next_candidate != self.candidates.len() || !self.pending_issues.is_empty() {
+            return Err(ScanError::IncompleteSession {
+                processed_count: self.next_candidate,
+                total_count: self.candidates.len(),
+                pending_issue_count: self.pending_issues.len(),
+            });
+        }
+        Ok(ScanCompletion {
+            progress: self.progress(),
+            completed_at_ms: now_ms()?,
+        })
+    }
 }
 
 /// Scans a library root for supported image assets.
@@ -80,70 +273,21 @@ pub enum ScanError {
 /// Returns an error when the root cannot be resolved or read, is not a directory, or a scan
 /// timestamp cannot be represented by the catalogue schema.
 pub fn scan_root(root: &Path, options: ScanOptions) -> Result<ScanReport, ScanError> {
-    let canonical_root = root.canonicalize()?;
-    if !canonical_root.is_dir() {
-        return Err(ScanError::InvalidRoot(root.display().to_string()));
-    }
-
-    let started_at_ms = now_ms()?;
-    let root_id = stable_uuid(canonical_root.to_string_lossy().as_bytes());
-    let max_depth = if options.recursive { usize::MAX } else { 1 };
+    let mut session = ScanSession::start(root, options)?;
     let mut assets = Vec::new();
     let mut issues = Vec::new();
-    let mut skipped_count = 0_usize;
-
-    let walker = WalkDir::new(&canonical_root)
-        .follow_links(false)
-        .max_depth(max_depth)
-        .into_iter()
-        .filter_entry(|entry| options.include_hidden || !is_hidden_entry(entry, &canonical_root));
-
-    for entry in walker {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(error) => {
-                issues.push(ScanIssue {
-                    path: error
-                        .path()
-                        .map_or_else(String::new, |path| path.to_string_lossy().into_owned()),
-                    message: error.to_string(),
-                });
-                continue;
-            }
-        };
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        if let Some(limit) = options.max_entries
-            && assets.len() >= limit
-        {
-            break;
-        }
-
-        let path = entry.path();
-        if !has_supported_extension(path) {
-            skipped_count = skipped_count.saturating_add(1);
-            continue;
-        }
-
-        match scan_file(&canonical_root, root_id, path) {
-            Ok(asset) => assets.push(asset),
-            Err(message) => issues.push(ScanIssue {
-                path: path.to_string_lossy().into_owned(),
-                message,
-            }),
-        }
+    while let Some(mut batch) = session.next_batch(usize::MAX) {
+        assets.append(&mut batch.assets);
+        issues.append(&mut batch.issues);
     }
-
-    assets.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
-    let completed_at_ms = now_ms()?;
+    let completion = session.finish()?;
     Ok(ScanReport {
-        root_id,
-        root_path: canonical_root.to_string_lossy().into_owned(),
-        started_at_ms,
-        completed_at_ms,
+        root_id: completion.progress.root_id,
+        root_path: completion.progress.root_path,
+        started_at_ms: completion.progress.started_at_ms,
+        completed_at_ms: completion.completed_at_ms,
         discovered_count: assets.len(),
-        skipped_count,
+        skipped_count: completion.progress.skipped_count,
         assets,
         issues,
     })
@@ -278,7 +422,7 @@ mod tests {
     use image::{ImageBuffer, ImageFormat, Rgba};
     use tempfile::tempdir;
 
-    use super::{ScanOptions, scan_root};
+    use super::{ScanError, ScanOptions, ScanSession, scan_root};
 
     #[test]
     fn scans_supported_images_and_preserves_stable_ids() -> Result<(), Box<dyn std::error::Error>> {
@@ -310,6 +454,74 @@ mod tests {
 
         let report = scan_root(directory.path(), ScanOptions::default())?;
         assert!(report.assets.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn batched_scan_reports_monotone_bounded_progress() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let image = ImageBuffer::from_pixel(16, 16, Rgba([0_u8, 0, 0, 255]));
+        for index in 0..5 {
+            image.save_with_format(
+                directory.path().join(format!("image-{index}.png")),
+                ImageFormat::Png,
+            )?;
+        }
+        std::fs::write(directory.path().join("broken.png"), b"not an image")?;
+        std::fs::write(directory.path().join("ignored.txt"), b"not an image")?;
+
+        let mut session = ScanSession::start(directory.path(), ScanOptions::default())?;
+        assert_eq!(session.progress().processed_count, 0);
+        assert_eq!(session.progress().total_count, 6);
+        assert_eq!(session.progress().skipped_count, 1);
+        assert!(matches!(
+            ScanSession::start(directory.path(), ScanOptions::default())?.finish(),
+            Err(ScanError::IncompleteSession {
+                processed_count: 0,
+                total_count: 6,
+                pending_issue_count: 0,
+            })
+        ));
+
+        let mut processed_counts = Vec::new();
+        let mut batch_sizes = Vec::new();
+        while let Some(batch) = session.next_batch(2) {
+            assert!(batch.progress.processed_count <= batch.progress.total_count);
+            processed_counts.push(batch.progress.processed_count);
+            batch_sizes.push(batch.assets.len());
+        }
+        let completion = session.finish()?;
+
+        assert_eq!(processed_counts, vec![2, 4, 6]);
+        assert_eq!(batch_sizes.iter().sum::<usize>(), 5);
+        assert_eq!(completion.progress.discovered_count, 5);
+        assert_eq!(completion.progress.issue_count, 1);
+        assert_eq!(
+            completion.progress.processed_count,
+            completion.progress.total_count
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn scan_session_cannot_finish_before_enumeration_issues_are_published()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let mut session = ScanSession::start(directory.path(), ScanOptions::default())?;
+        session.pending_issues.push(super::ScanIssue {
+            path: directory.path().display().to_string(),
+            message: "synthetic enumeration failure".to_owned(),
+        });
+        session.issue_count = 1;
+
+        assert!(matches!(
+            session.finish(),
+            Err(ScanError::IncompleteSession {
+                processed_count: 0,
+                total_count: 0,
+                pending_issue_count: 1,
+            })
+        ));
         Ok(())
     }
 }

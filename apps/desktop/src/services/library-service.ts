@@ -10,10 +10,16 @@ import type {
   BrowsePage,
   NormalizedCrop,
   ScanFolderResult,
+  ScanProgress,
   SearchBrowsePage,
 } from '@atlas/contracts';
-import { LIBRARY_COMMANDS, SearchBrowsePageSchema } from '@atlas/contracts';
-import { invoke } from '@tauri-apps/api/core';
+import {
+  LIBRARY_COMMANDS,
+  ScanFolderResultSchema,
+  ScanProgressSchema,
+  SearchBrowsePageSchema,
+} from '@atlas/contracts';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { Effect, Schema } from 'effect';
 
@@ -34,11 +40,70 @@ export async function chooseLibraryFolder(): Promise<string | null> {
   return typeof selected === 'string' ? selected : null;
 }
 
-export async function scanLibraryFolder(path: string): Promise<ScanFolderResult> {
-  if (!hasTauriRuntime()) {
-    throw new Error('Le scan de dossiers nécessite l’application Tauri.');
+const decodeScanFolderResult = Schema.decodeUnknown(ScanFolderResultSchema);
+const decodeScanProgress = Schema.decodeUnknownSync(ScanProgressSchema);
+
+function assertScanProgressTransition(previous: ScanProgress | null, current: ScanProgress): void {
+  if (
+    current.processedCount > current.totalCount ||
+    current.committedCount > current.discoveredCount ||
+    (current.completed &&
+      (current.processedCount !== current.totalCount || current.committedCount !== current.discoveredCount))
+  ) {
+    throw new RangeError('Native scan progress counters are inconsistent.');
   }
-  return invoke<ScanFolderResult>(LIBRARY_COMMANDS.scanFolder, { path });
+  if (!previous) return;
+  if (
+    previous.completed ||
+    current.rootId !== previous.rootId ||
+    current.totalCount !== previous.totalCount ||
+    current.skippedCount !== previous.skippedCount ||
+    current.processedCount < previous.processedCount ||
+    current.discoveredCount < previous.discoveredCount ||
+    current.issueCount < previous.issueCount ||
+    current.committedCount < previous.committedCount
+  ) {
+    throw new RangeError('Native scan progress is not monotone.');
+  }
+}
+
+export function scanLibraryFolder(path: string, onProgress: (progress: ScanProgress) => void) {
+  if (!hasTauriRuntime()) {
+    return Effect.fail(new Error('Le scan de dossiers nécessite l’application Tauri.'));
+  }
+  let lastProgress: ScanProgress | null = null;
+  let progressFailure: Error | null = null;
+  const progressChannel = new Channel<unknown>((payload) => {
+    if (progressFailure) return;
+    try {
+      const progress = decodeScanProgress(payload);
+      assertScanProgressTransition(lastProgress, progress);
+      lastProgress = progress;
+      onProgress(progress);
+    } catch (error: unknown) {
+      progressFailure = error instanceof Error ? error : new Error(String(error));
+    }
+  });
+  return Effect.tryPromise({
+    try: () => invoke<unknown>(LIBRARY_COMMANDS.scanFolder, { path, onProgress: progressChannel }),
+    catch: (cause) => new Error('L’indexation du dossier a échoué.', { cause }),
+  }).pipe(
+    Effect.flatMap(decodeScanFolderResult),
+    Effect.flatMap((result) => {
+      if (progressFailure) return Effect.fail(progressFailure);
+      if (
+        !lastProgress?.completed ||
+        lastProgress.rootId !== result.rootId ||
+        lastProgress.discoveredCount !== result.discoveredCount ||
+        lastProgress.issueCount !== result.issueCount
+      ) {
+        return Effect.fail(
+          new Error('Le résultat final de l’indexation ne correspond pas à sa progression.'),
+        );
+      }
+      return Effect.succeed<ScanFolderResult>(result);
+    }),
+  );
 }
 
 export async function readBrowsePage(rootId: string, offset = 0, limit = 2_000): Promise<BrowsePage> {

@@ -4,6 +4,7 @@ import type {
   BrowseAsset,
   BrowsePage,
   ScanIssue,
+  ScanProgress,
 } from '@atlas/contracts';
 import { create } from 'zustand';
 
@@ -29,11 +30,13 @@ interface LibraryState {
   readonly windowLimit: number;
   readonly assets: ReadonlyArray<BrowseAsset>;
   readonly issues: ReadonlyArray<ScanIssue>;
+  readonly scanProgress: ScanProgress | null;
   readonly error: string | null;
   readonly selectedAssetId: string | null;
   readonly selectedAssetIds: ReadonlyArray<string>;
   readonly selectionAnchorId: string | null;
   readonly setStatus: (status: LibraryStatus) => void;
+  readonly setScanProgress: (progress: ScanProgress | null) => void;
   readonly setLibrary: (payload: {
     rootId: string;
     rootPath: string;
@@ -65,11 +68,13 @@ export const useLibraryStore = create<LibraryState>((set) => ({
   windowLimit: 0,
   assets: [],
   issues: [],
+  scanProgress: null,
   error: null,
   selectedAssetId: null,
   selectedAssetIds: [],
   selectionAnchorId: null,
-  setStatus: (status) => set({ status, error: null }),
+  setStatus: (status) => set({ status, error: null, scanProgress: null }),
+  setScanProgress: (scanProgress) => set({ scanProgress }),
   setLibrary: ({ rootId, rootPath, total, offset, assets, issues }) =>
     set({
       status: 'ready',
@@ -80,6 +85,7 @@ export const useLibraryStore = create<LibraryState>((set) => ({
       windowLimit: assets.length,
       assets,
       issues,
+      scanProgress: null,
       error: null,
       selectedAssetId: assets[0]?.assetId ?? null,
       selectedAssetIds: assets[0] ? [assets[0].assetId] : [],
@@ -101,22 +107,18 @@ export const useLibraryStore = create<LibraryState>((set) => ({
       const residentStart = state.windowOffset;
       const residentEnd = residentStart + state.windowLimit;
       const selectedIds = new Set(state.selectedAssetIds);
-      const merged = new Map(
-        state.assets
-          .filter(
-            (asset) =>
-              (asset.layoutIndex >= residentStart && asset.layoutIndex < residentEnd) ||
-              selectedIds.has(asset.assetId),
-          )
-          .map((asset) => [asset.assetId, asset]),
-      );
+      const merged = new Map<string, BrowseAsset>();
+      for (const asset of state.assets) {
+        const isResident = asset.layoutIndex >= residentStart && asset.layoutIndex < residentEnd;
+        if (isResident || selectedIds.has(asset.assetId)) merged.set(asset.assetId, asset);
+      }
       for (const asset of page.assets) merged.set(asset.assetId, asset);
       return {
         total: page.total,
         assets: [...merged.values()].toSorted((left, right) => left.layoutIndex - right.layoutIndex),
       };
     }),
-  setError: (error) => set({ status: 'error', error }),
+  setError: (error) => set({ status: 'error', error, scanProgress: null }),
   selectAsset: (assetId, mode = 'replace') => set((state) => applyAssetSelection(state, assetId, mode)),
   moveSelection: (delta, extend) => set((state) => moveAssetSelection(state, delta, extend)),
   moveSelectionToBoundary: (boundary, extend) =>
