@@ -54,6 +54,10 @@ jobs:
         run: npm run test:e2e:desktop
         env:
           INFINITE_VIEWER_E2E_BINARY: ${{ matrix.binary }}
+      - run: npm run sanitize:artifacts
+        if: always()
+      - run: npm run validate:artifact-safety
+        if: always()
       - uses: actions/upload-artifact@v4
         if: always()
         with:

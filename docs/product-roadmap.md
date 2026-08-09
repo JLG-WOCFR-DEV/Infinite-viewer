@@ -7,6 +7,9 @@
 > Historique : l’ancienne [roadmap Atlas](roadmap.md) reste consultable pour ses recherches techniques, mais ses
 > statuts et son calendrier ne décrivent plus l’état courant.
 
+La [roadmap d’exécution détaillée](execution-roadmap.md) affecte chaque lot à Luna, Terra ou Sol, chiffre son effort,
+ses dépendances, son critère de sortie et les preuves attendues.
+
 ## 1. Cap produit
 
 Infinite Viewer doit relier trois outils sans devenir une suite monolithique :

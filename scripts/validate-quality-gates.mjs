@@ -11,6 +11,8 @@ const requiredFiles = [
   'benchmarks/budgets.json',
   'benchmarks/budgets.schema.json',
   'scripts/validate-local.mjs',
+  'scripts/validate-artifact-safety.mjs',
+  'scripts/sanitize-text-artifacts.mjs',
   '.nvmrc',
   '.python-version',
   'requirements-dev.txt',
@@ -44,6 +46,7 @@ for (const script of [
   'bench:smoke',
   'bench:ci',
   'smoke:core',
+  'validate:artifact-safety',
 ]) {
   assert(typeof packageJson.scripts[script] === 'string', `missing npm script ${script}`);
 }

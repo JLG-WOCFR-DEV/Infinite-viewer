@@ -33,6 +33,7 @@ const checks = [
   ['s3-provider', 'python3', ['scripts/validate-s3-provider.py']],
   ['filen-cli-provider', 'python3', ['scripts/validate-filen-cli-provider.py']],
   ['json-schemas', 'python3', ['scripts/validate-json-schemas.py']],
+  ['artifact-safety', 'node', ['scripts/validate-artifact-safety.mjs']],
   ['benchmark-contract', 'node', ['scripts/validate-benchmark-contract.mjs']],
   ['benchmark-comparison', 'node', ['scripts/test-benchmark-comparison.mjs']],
   ['quality-gates', 'node', ['scripts/validate-quality-gates.mjs']],

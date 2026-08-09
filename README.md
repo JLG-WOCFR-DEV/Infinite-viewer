@@ -118,6 +118,21 @@ INFINITE_VIEWER_E2E_BINARY=target/debug/atlas-desktop npm run test:e2e:desktop
 npm run bench:smoke
 ```
 
+### Générer un corpus synthétique
+
+Les corpus de validation sont générés localement et ne contiennent aucune image utilisateur. Le générateur refuse un
+dossier non vide, fixe sa seed et écrit un manifeste de hashes avec uniquement des chemins relatifs :
+
+```bash
+npm run generate:corpus -- --profile smoke --output generated-corpora/smoke
+npm run generate:corpus -- --profile load-10k --output generated-corpora/load-10k
+npm run generate:corpus -- --profile decode-range --output generated-corpora/decode-range
+```
+
+`load-10k` exerce l’indexation avec de petits médias ; `decode-range` couvre séparément des dimensions de 1 à 40 MP
+sans imposer 10 000 images haute résolution. Les fichiers générés et les pixels de test ne doivent pas être envoyés
+comme artefacts CI ; seul un rapport agrégé et assaini peut l’être.
+
 ## Structure du dépôt
 
 ```text
@@ -139,6 +154,9 @@ tests/e2e                E2E navigateur et desktop natif
 ## Documentation
 
 - [Roadmap produit vivante](docs/product-roadmap.md)
+- [Roadmap d’exécution détaillée par IA et effort](docs/execution-roadmap.md)
+- [Baseline reproductible de Phase 0](docs/phase-0-baseline.md)
+- [Checklist packaging](docs/packaging-checklist.md)
 - [Audit de reprise du 9 août 2026](docs/audit-2026-08-09.md)
 - [Architecture](docs/architecture.md)
 - [Statut d’implémentation historique](docs/implementation-status.md)

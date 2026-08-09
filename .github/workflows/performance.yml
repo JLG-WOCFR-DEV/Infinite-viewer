@@ -37,6 +37,10 @@ jobs:
       - name: Write benchmark summary
         if: always()
         run: node scripts/write-benchmark-summary.mjs artifacts/benchmarks/smoke.json
+      - run: npm run sanitize:artifacts
+        if: always()
+      - run: npm run validate:artifact-safety
+        if: always()
       - uses: actions/upload-artifact@v4
         if: always()
         with:

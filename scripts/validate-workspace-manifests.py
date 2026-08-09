@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 import tomllib
 from pathlib import Path
 from typing import Any, Iterator
@@ -20,6 +21,14 @@ def load_toml(path: Path) -> dict[str, Any]:
 
 def cargo_members() -> tuple[list[str], dict[str, str]]:
     root_manifest = load_toml(ROOT / "Cargo.toml")
+    workspace_package = root_manifest.get("workspace", {}).get("package", {})
+    if workspace_package.get("publish") is not False:
+        raise AssertionError("workspace crates must inherit publish=false")
+    if workspace_package.get("license") != "UNLICENSED":
+        raise AssertionError("workspace must remain UNLICENSED until a license is chosen")
+    repository = workspace_package.get("repository")
+    if repository != "https://github.com/JLG-WOCFR-DEV/Infinite-viewer":
+        raise AssertionError(f"unexpected workspace repository: {repository!r}")
     members = root_manifest.get("workspace", {}).get("members", [])
     if not isinstance(members, list) or not members:
         raise AssertionError("Cargo workspace has no members")
@@ -39,6 +48,12 @@ def cargo_members() -> tuple[list[str], dict[str, str]]:
                 f"duplicate Cargo package name {package_name}: {names[package_name]} and {raw_member}"
             )
         names[package_name] = raw_member
+        package = load_toml(manifest).get("package", {})
+        for inherited_field in ("license", "repository", "publish"):
+            if package.get(inherited_field) != {"workspace": True}:
+                raise AssertionError(
+                    f"Cargo package must inherit {inherited_field}: {manifest.relative_to(ROOT)}"
+                )
 
     discovered = {
         manifest.parent.relative_to(ROOT).as_posix()
@@ -150,13 +165,30 @@ def validate_npm_workspace() -> int:
                     f"duplicate npm package name {name}: {packages[name]} and {manifest.relative_to(ROOT)}"
                 )
             packages[name] = manifest.relative_to(ROOT)
+            if payload.get("private") is not True:
+                raise AssertionError(f"npm workspace must be private: {manifest.relative_to(ROOT)}")
     return len(packages)
+
+
+def validate_tauri_identity() -> None:
+    config_path = ROOT / "apps/desktop/src-tauri/tauri.conf.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    identifier = config.get("identifier")
+    if not isinstance(identifier, str) or not re.fullmatch(
+        r"[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9][A-Za-z0-9-]*){2,}", identifier
+    ):
+        raise AssertionError(f"invalid Tauri reverse-DNS identifier: {identifier!r}")
+    if config.get("productName") != "Infinite Viewer":
+        raise AssertionError("Tauri productName must expose the Infinite Viewer brand")
+    if config.get("bundle", {}).get("active") is not False:
+        raise AssertionError("Tauri bundle must remain disabled until packaging decisions are complete")
 
 
 def main() -> None:
     members, names = cargo_members()
     path_dependencies = validate_path_dependencies(members, names)
     npm_packages = validate_npm_workspace()
+    validate_tauri_identity()
     print(
         f"Workspace manifests validated: {len(members)} Cargo packages, {path_dependencies} path dependencies, "
         f"{npm_packages} npm packages; no missing members, duplicates or path escapes."

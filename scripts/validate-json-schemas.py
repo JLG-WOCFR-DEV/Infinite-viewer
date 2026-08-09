@@ -26,6 +26,7 @@ def validate(instance_path: str, schema_path: str) -> None:
 
 
 def main() -> None:
+    Draft202012Validator.check_schema(load("schemas/media-corpus-manifest.schema.json"))
     validate("benchmarks/budgets.json", "benchmarks/budgets.schema.json")
     validate("benchmarks/fixtures/report-valid.json", "benchmarks/report.schema.json")
 
@@ -46,7 +47,9 @@ def main() -> None:
         assert isinstance(summary, dict)
         assert summary["pass"] + summary["fail"] + summary["skip"] == len(smoke["steps"])
 
-    print("JSON evidence validated: benchmark budgets/report and available smoke evidence.")
+    print(
+        "JSON evidence validated: media corpus schema, benchmark budgets/report and available smoke evidence."
+    )
 
 
 if __name__ == "__main__":

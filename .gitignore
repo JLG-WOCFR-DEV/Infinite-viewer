@@ -20,6 +20,8 @@ Thumbs.db
 
 # Environment
 .venv/
+__pycache__/
+*.pyc
 .env
 .env.*
 !.env.example
@@ -28,6 +30,7 @@ Thumbs.db
 .bench/
 .cache/
 *.trace
+/generated-corpora/
 
 # Generated test, coverage and benchmark evidence
 /artifacts/*

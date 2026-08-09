@@ -3,11 +3,15 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
 import struct
+import sys
 import tempfile
 from pathlib import Path
 
 from PIL import Image, ImageOps
+from jsonschema import Draft202012Validator
 
 ROOT = Path(__file__).resolve().parents[1]
 MAGIC = b"ATLRGBA1"
@@ -70,15 +74,71 @@ def validate_source_contracts() -> None:
     assert "crop_rect" in shader and "inverse_straighten" in shader
 
 
+def validate_deterministic_corpus(root: Path) -> None:
+    generator = ROOT / "scripts/generate-media-corpus.py"
+    first = root / "first"
+    second = root / "second"
+    command = [
+        sys.executable,
+        str(generator),
+        "--profile",
+        "smoke",
+        "--count",
+        "64",
+        "--seed",
+        "4242",
+    ]
+    subprocess.run([*command, "--output", str(first)], check=True, capture_output=True, text=True)
+    subprocess.run([*command, "--output", str(second)], check=True, capture_output=True, text=True)
+
+    first_manifest = json.loads((first / "corpus-manifest.json").read_text(encoding="utf-8"))
+    second_manifest = json.loads((second / "corpus-manifest.json").read_text(encoding="utf-8"))
+    assert first_manifest == second_manifest
+    schema = json.loads(
+        (ROOT / "schemas/media-corpus-manifest.schema.json").read_text(encoding="utf-8")
+    )
+    errors = sorted(
+        Draft202012Validator(schema).iter_errors(first_manifest),
+        key=lambda error: list(error.absolute_path),
+    )
+    assert not errors, "\n".join(error.message for error in errors)
+
+    files = first_manifest["files"]
+    assert len(files) == first_manifest["fileCount"] == 64
+    assert {entry.get("exifOrientation") for entry in files} >= {1, 3, 6, 8}
+    assert {entry["fixtureKind"] for entry in files} >= {
+        "valid",
+        "extension-mismatch",
+        "truncated",
+        "mutation-target",
+    }
+    assert len({Path(entry["relativePath"]).name for entry in files}) < len(files)
+    assert all(not Path(entry["relativePath"]).is_absolute() for entry in files)
+    for entry in files:
+        relative = Path(entry["relativePath"])
+        assert (first / relative).read_bytes() == (second / relative).read_bytes()
+
+    rejected = subprocess.run(
+        [*command, "--output", str(first)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert rejected.returncode != 0
+    assert "refusing to overwrite non-empty output directory" in rejected.stderr
+
+
 def main() -> None:
-    with tempfile.TemporaryDirectory(prefix="atlas-media-fixtures-") as temporary:
-        jpeg, png = make_fixtures(Path(temporary))
+    with tempfile.TemporaryDirectory(prefix="infinite-viewer-media-fixtures-") as temporary:
+        temporary_root = Path(temporary)
+        jpeg, png = make_fixtures(temporary_root)
         validate_orientation(jpeg)
         validate_preview_and_container(png)
+        validate_deterministic_corpus(temporary_root)
     validate_source_contracts()
     print(
-        "Media fixtures validated: JPEG EXIF orientation, scanner orientation contract, "
-        "PNG thumbnail, RGBA container, quarter-turn/crop shader, protocol v2."
+        "Media fixtures validated: deterministic synthetic corpus, JPEG EXIF orientation, scanner orientation "
+        "contract, PNG thumbnail, RGBA container, quarter-turn/crop shader, protocol v2."
     )
 
 

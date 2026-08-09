@@ -37,6 +37,7 @@ def main() -> None:
         "npm ci",
         "actions/setup-python@v6",
         "python -m pip install -r requirements-dev.txt",
+        "npm run validate:artifact-safety",
     ):
         assert token in quality, token
     assert "cargo run --locked -p atlas-delivery-lab -- smoke-local" in quality
@@ -48,22 +49,26 @@ def main() -> None:
     assert "npm install" not in quality
     assert "continue-on-error: true" not in quality
     assert "actions/upload-artifact@v4" in quality
+    assert "path: artifacts/coverage/frontend" in quality
 
     native = (WORKFLOWS / "native-e2e.yml").read_text(encoding="utf-8")
     assert "macos-15" in native and "windows-2025" in native
     assert "npm run build:e2e:desktop" in native
     assert "VITE_ATLAS_E2E" in native
     assert "npm run test:e2e:desktop" in native
+    assert "npm run validate:artifact-safety" in native
 
     performance = (WORKFLOWS / "performance.yml").read_text(encoding="utf-8")
     assert "--release" in performance
     assert "--gate" in performance
     assert "smoke.json" in performance
     assert "write-benchmark-summary.mjs" in performance
+    assert "npm run validate:artifact-safety" in performance
 
     nightly = (WORKFLOWS / "nightly.yml").read_text(encoding="utf-8")
     assert "smoke-core.mjs --strict" in nightly
     assert "--profile ci" in nightly
+    assert "npm run validate:artifact-safety" in nightly
 
     dependabot = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
     ecosystems = {entry["package-ecosystem"] for entry in dependabot["updates"]}
