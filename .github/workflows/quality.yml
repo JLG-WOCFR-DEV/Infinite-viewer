@@ -40,7 +40,7 @@ jobs:
         env:
           INFINITE_VIEWER_PYTHON: python
       - run: npm run toml:check
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: repository-contracts
@@ -65,7 +65,7 @@ jobs:
       - run: npm run validate:artifact-safety
       - run: npm run react:doctor
       - run: npm run audit:frontend
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: frontend-coverage
@@ -85,7 +85,7 @@ jobs:
       - run: npm run test:e2e:browser
       - run: npm run sanitize:artifacts
       - run: npm run validate:artifact-safety
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: browser-e2e
@@ -119,7 +119,7 @@ jobs:
       - run: cargo llvm-cov nextest --locked --workspace --exclude atlas-desktop --all-features --profile ci --lcov --output-path artifacts/coverage/rust.lcov
       - run: npm run sanitize:artifacts
       - run: npm run validate:artifact-safety
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: rust-test-evidence

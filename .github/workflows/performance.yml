@@ -46,7 +46,7 @@ jobs:
         if: always()
       - run: npm run validate:artifact-safety
         if: always()
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: benchmark-smoke
@@ -84,7 +84,7 @@ jobs:
         run: |
           node scripts/write-benchmark-summary.mjs artifacts/benchmarks/corpus-load.json
           node scripts/write-benchmark-summary.mjs artifacts/benchmarks/corpus-decode.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: corpus-smoke
