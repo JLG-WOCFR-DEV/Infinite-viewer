@@ -7,7 +7,13 @@
 
 use thiserror::Error;
 
+mod planner;
 mod render;
+
+pub use planner::{
+    MAX_RENAME_BATCH_ENTRIES, NativeTimestamp, PlanAction, PlanError, PlanOptions, RenameCandidate,
+    RenameFingerprint, RenamePlan, RenamePlanEntry, RenameSnapshot, plan_renames,
+};
 
 pub use render::{
     DateValue, DateValueError, MissingValuePolicy, PixelDimensions, RenameValues, RenderError,

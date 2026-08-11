@@ -240,7 +240,7 @@ L’`asset_id` reste l’identité ; le chemin est une localisation mutable.
 | R01 | FAIT     | Sol          | E2     | B04       | ADR sémantique FS macOS/Windows                             | Unicode, casse, noms réservés, longueur, symlinks, volumes et réseaux décidés      |
 | R02 | FAIT     | Terra        | E3     | R01       | crate pur `rename-core` et AST de modèle                    | aucun I/O ; parser total ; diagnostic positionné ; mêmes entrées = même AST        |
 | R03 | FAIT     | Luna + Terra | E2     | R02       | variables date/séquence/dossier/dimensions/EXIF/métadonnées | golden tests, Unicode et valeurs manquantes explicites                             |
-| R04 | PLANIFIÉ | Terra        | E3     | R03       | planificateur stable sur snapshot catalogue/FS              | ordre stable ; hash de plan ; limite batch ; aucun écrasement                      |
+| R04 | FAIT     | Terra        | E3     | R03       | planificateur stable sur snapshot catalogue/FS              | ordre stable ; hash de plan ; limite batch ; aucun écrasement                      |
 | R05 | PLANIFIÉ | Sol          | E3     | R04       | collisions intra-lot, externes, casse et cycles             | couvre `a→b`, `b→a`, case-only et cible créée par un tiers                         |
 | R06 | PLANIFIÉ | Terra        | E3     | R04       | migration journal `rename_operations/entries`               | transitions validées, indexes/FK, `quick_check`, migration N−1                     |
 | R07 | PLANIFIÉ | Sol + Terra  | E4     | R05, R06  | staging même volume et checkpoints durables                 | fault injection avant/après chaque rename ; aucune perte/duplication               |
@@ -274,6 +274,11 @@ un `OsString` natif borné. `{name}` préserve les octets Unix non-UTF-8 au lieu
 est une valeur murale déjà choisie en amont, avec les jetons stricts `%Y`, `%m`, `%d`, `%H`, `%M` et `%S`. Une valeur
 absente suit une politique explicite `Error` ou `Empty` ; aucun fallback implicite ne rend deux plans différents selon
 l’environnement.
+
+R04 trie le snapshot par ordre catalogue, clé source native et `location_id`, puis attribue la séquence et calcule un
+hash BLAKE3 canonique couvrant identités, chemins, empreintes et actions. Le plan est borné à 10 000 entrées, exige une
+empreinte File ID/taille/mtime nanoseconde cohérente avec la plateforme et bloque toute cible exacte occupée hors du
+lot. Une cible qui est elle-même une source du lot reste admissible afin que R05 analyse explicitement swaps et cycles.
 
 ## 8. Phase C — capture native 0.1
 

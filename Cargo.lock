@@ -405,7 +405,11 @@ version = "0.0.1"
 name = "atlas-rename-core"
 version = "0.0.1"
 dependencies = [
+ "atlas-native-file-id",
+ "atlas-native-path-key",
+ "blake3",
  "thiserror 2.0.20",
+ "uuid",
 ]
 
 [[package]]
