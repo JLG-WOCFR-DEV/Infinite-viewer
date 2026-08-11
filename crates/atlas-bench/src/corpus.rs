@@ -115,19 +115,7 @@ pub fn run(root: &Path, budgets: &BTreeMap<String, Budget>) -> Result<Vec<Scenar
     let temporary = tempfile::tempdir().context("failed to create corpus benchmark workspace")?;
     let database_path = temporary.path().join("catalog.sqlite3");
     let catalog_config = CatalogStoreConfig::local_default(database_path.clone());
-    let bootstrap = CatalogStore::open(&catalog_config)?;
-    drop(bootstrap);
-    let upgrade_fixture = rusqlite::Connection::open(&database_path)?;
-    upgrade_fixture.execute_batch(
-        "DROP INDEX asset_locations_asset_id_idx;
-         DELETE FROM schema_migrations WHERE version = 9;",
-    )?;
-    drop(upgrade_fixture);
-    let mut catalog = CatalogStore::open(&catalog_config)?;
-    ensure!(
-        catalog.schema_version()? == 9,
-        "catalogue did not upgrade its v8 fixture"
-    );
+    let mut catalog = reopen_location_owner_index_upgrade_fixture(&catalog_config)?;
     let catalog_cold = measure_catalog_apply(
         &mut catalog,
         &cold_scan,
@@ -178,6 +166,38 @@ pub fn run(root: &Path, budgets: &BTreeMap<String, Budget>) -> Result<Vec<Scenar
         )?);
     }
     Ok(scenarios)
+}
+
+fn reopen_location_owner_index_upgrade_fixture(catalog_config: &CatalogStoreConfig) -> Result<CatalogStore> {
+    let bootstrap = CatalogStore::open(catalog_config)?;
+    let expected_schema_version = bootstrap.schema_version()?;
+    drop(bootstrap);
+    let upgrade_fixture = rusqlite::Connection::open(&catalog_config.database_path)?;
+    upgrade_fixture.execute_batch(
+        "DROP INDEX asset_locations_asset_id_idx;
+         DELETE FROM schema_migrations WHERE version = 9;",
+    )?;
+    drop(upgrade_fixture);
+    let catalog = CatalogStore::open(catalog_config)?;
+    let actual_schema_version = catalog.schema_version()?;
+    ensure!(
+        actual_schema_version == expected_schema_version,
+        "catalogue fixture changed schema version from {expected_schema_version} to {actual_schema_version}"
+    );
+    let verification = rusqlite::Connection::open(&catalog_config.database_path)?;
+    let owner_index_exists = verification.query_row(
+        "SELECT EXISTS(
+           SELECT 1 FROM sqlite_master
+           WHERE type = 'index' AND name = 'asset_locations_asset_id_idx'
+         )",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
+    ensure!(
+        owner_index_exists,
+        "catalogue did not restore its location-owner index"
+    );
+    Ok(catalog)
 }
 
 fn read_manifest(root: &Path) -> Result<CorpusManifest> {
@@ -648,7 +668,21 @@ const fn resident_bytes() -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::ExactSamples;
+    use super::{
+        CatalogStore, CatalogStoreConfig, ExactSamples, Result, reopen_location_owner_index_upgrade_fixture,
+    };
+
+    #[test]
+    fn owner_index_upgrade_fixture_preserves_the_current_schema_version() -> Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let config = CatalogStoreConfig::local_default(temporary.path().join("catalog.sqlite3"));
+        let current = CatalogStore::open(&config)?.schema_version()?;
+
+        let reopened = reopen_location_owner_index_upgrade_fixture(&config)?;
+
+        assert_eq!(reopened.schema_version()?, current);
+        Ok(())
+    }
 
     #[test]
     #[allow(
