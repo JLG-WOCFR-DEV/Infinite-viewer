@@ -82,7 +82,7 @@ into artifacts.
 
 - `BrowseAssetSchema` requires an opaque UUID `locationKey` and no longer contains `absolutePath`.
 - Preview submission accepts `assetId + locationKey`; the host validates catalogue ownership,
-  resolves IVPK/IVFI privately, opens one handle and sends protocol v3 only to the worker.
+  resolves IVPK/IVFI privately, opens one handle and sends protocol v4 only to the worker.
 - Folder selection returns a single-use opaque grant; the production scan command accepts the
   grant, never a caller-supplied path.
 - Lease mapping paths remain in a host registry and are cleared before Tauri serialization.

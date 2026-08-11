@@ -44,7 +44,12 @@ requireExcludes(
 );
 
 requireExcludes(source.mediaContract, 'mappingName', files.mediaContract);
+requireExcludes(source.mediaContract, 'executablePath', files.mediaContract);
+requireExcludes(source.mediaContract, 'leaseDirectory', files.mediaContract);
+requireExcludes(source.mediaContract, 'lastError', files.mediaContract);
 requireIncludes(source.mediaHost, 'lease.mapping_name.clear();', files.mediaHost);
+requireExcludes(source.mediaHost, 'pub executable_path:', files.mediaHost);
+requireExcludes(source.mediaHost, 'pub lease_directory:', files.mediaHost);
 requireIncludes(source.desktopCommands, 'library_choose_folder,', files.desktopCommands);
 
 console.log(

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use atlas_media_protocol::{
     BoundedLine, MAX_COMMAND_FRAME_BYTES, MAX_EVENT_FRAME_BYTES, MediaJob, MediaJobKind, MediaJobResult,
-    WorkerCommand, WorkerEvent, WorkerHealth, read_bounded_line,
+    WorkerCommand, WorkerEvent, WorkerFailureCode, WorkerHealth, WorkerProtocolErrorCode, read_bounded_line,
 };
 use thiserror::Error;
 use uuid::Uuid;
@@ -35,7 +35,7 @@ pub enum RuntimeError {
 #[derive(Debug)]
 enum Inbound {
     Command(WorkerCommand),
-    ProtocolError(String),
+    ProtocolError(WorkerProtocolErrorCode),
     EndOfInput,
 }
 
@@ -113,8 +113,8 @@ impl WorkerRuntime {
                         self.handle_command(command, &mut writer)?;
                     }
                 }
-                Ok(Inbound::ProtocolError(message)) => {
-                    Self::emit(&mut writer, &WorkerEvent::ProtocolError { message })?;
+                Ok(Inbound::ProtocolError(code)) => {
+                    Self::emit(&mut writer, &WorkerEvent::ProtocolError { code })?;
                 }
                 Ok(Inbound::EndOfInput) => {
                     shutting_down = true;
@@ -158,7 +158,7 @@ impl WorkerRuntime {
                         &WorkerEvent::JobFailed {
                             job_id,
                             retryable: true,
-                            message: "media worker queue is full".to_owned(),
+                            code: WorkerFailureCode::QueueFull,
                         },
                     )?;
                 }
@@ -251,7 +251,7 @@ impl WorkerRuntime {
                         &WorkerEvent::JobFailed {
                             job_id,
                             retryable: is_retryable(&error),
-                            message: error.to_string(),
+                            code: failure_code(&error),
                         },
                     )?;
                 }
@@ -329,24 +329,25 @@ fn spawn_stdin_reader(sender: Sender<Inbound>) {
                             break;
                         }
                     }
-                    Err(error) => {
-                        if sender.send(Inbound::ProtocolError(error.to_string())).is_err() {
+                    Err(_error) => {
+                        if sender
+                            .send(Inbound::ProtocolError(WorkerProtocolErrorCode::InvalidCommand))
+                            .is_err()
+                        {
                             break;
                         }
                     }
                 },
                 Ok(BoundedLine::TooLarge) => {
                     if sender
-                        .send(Inbound::ProtocolError(
-                            "media worker command frame exceeds its maximum size".to_owned(),
-                        ))
+                        .send(Inbound::ProtocolError(WorkerProtocolErrorCode::FrameTooLarge))
                         .is_err()
                     {
                         break;
                     }
                 }
-                Err(error) => {
-                    let _send = sender.send(Inbound::ProtocolError(error.to_string()));
+                Err(_error) => {
+                    let _send = sender.send(Inbound::ProtocolError(WorkerProtocolErrorCode::InputIo));
                     let _end = sender.send(Inbound::EndOfInput);
                     break;
                 }
@@ -374,7 +375,59 @@ fn is_retryable(error: &CodecError) -> bool {
     ))
 }
 
+fn failure_code(error: &CodecError) -> WorkerFailureCode {
+    match error {
+        CodecError::Io(io_error) => match io_error.kind() {
+            std::io::ErrorKind::NotFound => WorkerFailureCode::SourceMissing,
+            std::io::ErrorKind::PermissionDenied => WorkerFailureCode::SourceDenied,
+            _ => WorkerFailureCode::Io,
+        },
+        CodecError::Image(_) => WorkerFailureCode::DecodeFailed,
+        CodecError::UnsupportedFormat => WorkerFailureCode::UnsupportedFormat,
+        CodecError::InvalidPreviewEdge | CodecError::PreviewEdgeTooLarge | CodecError::TimestampOverflow => {
+            WorkerFailureCode::InvalidRequest
+        }
+        CodecError::SourceTooLarge | CodecError::SourcePixelsTooLarge | CodecError::StrideOverflow => {
+            WorkerFailureCode::SourceLimitExceeded
+        }
+        CodecError::SourceSizeChanged { .. }
+        | CodecError::SourceModified { .. }
+        | CodecError::SourceIdentityChanged => WorkerFailureCode::SourceChanged,
+        CodecError::SourceIdentityUnavailable => WorkerFailureCode::SourceIdentityUnavailable,
+        CodecError::SourceNotRegularFile => WorkerFailureCode::SourceNotRegular,
+    }
+}
+
 #[must_use]
 pub fn default_lease_directory() -> PathBuf {
     std::env::temp_dir().join(format!("atlas-media-worker-{}", process::id()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::ErrorKind;
+
+    use atlas_media_protocol::WorkerFailureCode;
+
+    use super::{CodecError, failure_code, is_retryable};
+
+    #[test]
+    fn codec_failures_map_to_stable_redacted_codes() {
+        let missing = CodecError::Io(std::io::Error::from(ErrorKind::NotFound));
+        assert_eq!(failure_code(&missing), WorkerFailureCode::SourceMissing);
+        assert!(!is_retryable(&missing));
+
+        let blocked = CodecError::Io(std::io::Error::from(ErrorKind::WouldBlock));
+        assert_eq!(failure_code(&blocked), WorkerFailureCode::Io);
+        assert!(is_retryable(&blocked));
+
+        assert_eq!(
+            failure_code(&CodecError::SourceIdentityChanged),
+            WorkerFailureCode::SourceChanged
+        );
+        assert_eq!(
+            failure_code(&CodecError::SourcePixelsTooLarge),
+            WorkerFailureCode::SourceLimitExceeded
+        );
+    }
 }

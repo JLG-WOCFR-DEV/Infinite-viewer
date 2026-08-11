@@ -4,8 +4,6 @@ import { create } from 'zustand';
 const INITIAL_STATUS: MediaWorkerStatus = {
   available: false,
   processId: null,
-  executablePath: null,
-  leaseDirectory: '',
   health: 'starting',
   protocolVersion: null,
   capabilities: [],
@@ -20,7 +18,6 @@ const INITIAL_STATUS: MediaWorkerStatus = {
   nextRestartDelayMs: null,
   leaseSessionId: null,
   orphanedLeaseSessionsRemoved: 0,
-  lastError: null,
 };
 
 interface MediaWorkerStore {

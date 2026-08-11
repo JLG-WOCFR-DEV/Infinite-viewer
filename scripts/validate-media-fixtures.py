@@ -63,7 +63,7 @@ def validate_source_contracts() -> None:
     scanner = (ROOT / "crates/library-scanner/src/lib.rs").read_text(encoding="utf-8")
     shader = (ROOT / "crates/renderer-wgpu/src/shaders/synthetic.wgsl").read_text(encoding="utf-8")
 
-    assert "pub const PROTOCOL_VERSION: u32 = 3" in protocol
+    assert "pub const PROTOCOL_VERSION: u32 = 4" in protocol
     assert "NativePathWire" in protocol and "NativeFileIdWire" in protocol
     assert "MAX_COMMAND_FRAME_BYTES" in protocol and "read_bounded_line" in protocol
     assert "ImageBufferDescriptor" in protocol and "content_hash" in protocol
@@ -143,7 +143,7 @@ def main() -> None:
     validate_source_contracts()
     print(
         "Media fixtures validated: deterministic synthetic corpus, JPEG EXIF orientation, scanner orientation "
-        "contract, PNG thumbnail, RGBA container, quarter-turn/crop shader, bounded native-path protocol v3."
+        "contract, PNG thumbnail, RGBA container, quarter-turn/crop shader, bounded native-path protocol v4."
     )
 
 

@@ -6,10 +6,8 @@ import { pollMediaWorkerEvents, readMediaWorkerStatus, submitPreviewJob } from '
 const workerStatus = {
   available: true,
   processId: 42,
-  executablePath: '/tmp/atlas-media-worker',
-  leaseDirectory: '/tmp/atlas-leases',
   health: 'ready' as const,
-  protocolVersion: 3,
+  protocolVersion: 4,
   capabilities: ['decode-preview'],
   maxParallelDecodes: 4,
   queuedJobs: 0,
@@ -22,7 +20,6 @@ const workerStatus = {
   nextRestartDelayMs: null,
   leaseSessionId: 'lease-session',
   orphanedLeaseSessionsRemoved: 0,
-  lastError: null,
 };
 
 beforeEach(() => {

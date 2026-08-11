@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 pub const MAX_COMMAND_FRAME_BYTES: usize = 512 * 1024;
 pub const MAX_EVENT_FRAME_BYTES: usize = 128 * 1024;
 pub const MAX_STDERR_FRAME_BYTES: usize = 8 * 1024;
@@ -476,6 +476,30 @@ pub enum WorkerHealth {
     Stopping,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum WorkerFailureCode {
+    QueueFull,
+    SourceMissing,
+    SourceDenied,
+    SourceChanged,
+    SourceIdentityUnavailable,
+    SourceNotRegular,
+    SourceLimitExceeded,
+    UnsupportedFormat,
+    DecodeFailed,
+    Io,
+    InvalidRequest,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum WorkerProtocolErrorCode {
+    InvalidCommand,
+    FrameTooLarge,
+    InputIo,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkerCapabilities {
@@ -525,7 +549,7 @@ pub enum WorkerEvent {
     JobFailed {
         job_id: Uuid,
         retryable: bool,
-        message: String,
+        code: WorkerFailureCode,
     },
     LeaseReleased {
         lease_id: Uuid,
@@ -534,7 +558,7 @@ pub enum WorkerEvent {
         nonce: u64,
     },
     ProtocolError {
-        message: String,
+        code: WorkerProtocolErrorCode,
     },
 }
 
@@ -545,7 +569,7 @@ mod tests {
 
     use super::{
         BoundedLine, JobPriority, MediaJob, MediaJobKind, MediaSource, NativePathWire, WorkerCommand,
-        read_bounded_line,
+        WorkerEvent, WorkerFailureCode, WorkerProtocolErrorCode, read_bounded_line,
     };
     use uuid::Uuid;
 
@@ -607,6 +631,24 @@ mod tests {
         encoded["nativePath"]["blob"] = serde_json::json!([1, 2, 3]);
         let malformed = serde_json::from_value::<MediaSource>(encoded);
         assert!(malformed.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn worker_failures_expose_only_stable_codes() -> Result<(), Box<dyn std::error::Error>> {
+        let failed = serde_json::to_value(WorkerEvent::JobFailed {
+            job_id: Uuid::nil(),
+            retryable: false,
+            code: WorkerFailureCode::SourceIdentityUnavailable,
+        })?;
+        assert_eq!(failed["code"], "sourceIdentityUnavailable");
+        assert!(failed.get("message").is_none());
+
+        let protocol = serde_json::to_value(WorkerEvent::ProtocolError {
+            code: WorkerProtocolErrorCode::InvalidCommand,
+        })?;
+        assert_eq!(protocol["code"], "invalidCommand");
+        assert!(protocol.get("message").is_none());
         Ok(())
     }
 }

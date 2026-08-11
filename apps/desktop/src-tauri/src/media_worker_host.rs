@@ -13,7 +13,8 @@ use fs2::FileExt;
 use atlas_media_protocol::{
     BoundedLine, BufferLease, JobPriority, LeaseTransport, MAX_COMMAND_FRAME_BYTES, MAX_EVENT_FRAME_BYTES,
     MAX_PREVIEW_EDGE, MAX_STDERR_FRAME_BYTES, MediaJob, MediaJobKind, MediaJobResult, MediaSource,
-    PROTOCOL_VERSION, WorkerCapabilities, WorkerCommand, WorkerEvent, WorkerHealth, read_bounded_line,
+    PROTOCOL_VERSION, WorkerCapabilities, WorkerCommand, WorkerEvent, WorkerHealth, WorkerProtocolErrorCode,
+    read_bounded_line,
 };
 use catalog_store::{CatalogStore, CatalogStoreConfig};
 use serde::Serialize;
@@ -45,8 +46,6 @@ pub struct SequencedWorkerEvent {
 pub struct MediaWorkerStatus {
     pub available: bool,
     pub process_id: Option<u32>,
-    pub executable_path: Option<String>,
-    pub lease_directory: String,
     pub health: WorkerHealth,
     pub protocol_version: Option<u32>,
     pub capabilities: Vec<String>,
@@ -61,17 +60,14 @@ pub struct MediaWorkerStatus {
     pub next_restart_delay_ms: Option<u64>,
     pub lease_session_id: Option<Uuid>,
     pub orphaned_lease_sessions_removed: u64,
-    pub last_error: Option<String>,
 }
 
 impl MediaWorkerStatus {
     #[cfg(test)]
-    fn unavailable(lease_directory: &Path, error: String) -> Self {
+    const fn unavailable() -> Self {
         Self {
             available: false,
             process_id: None,
-            executable_path: None,
-            lease_directory: lease_directory.to_string_lossy().into_owned(),
             health: WorkerHealth::Crashed,
             protocol_version: None,
             capabilities: Vec::new(),
@@ -86,7 +82,6 @@ impl MediaWorkerStatus {
             next_restart_delay_ms: None,
             lease_session_id: None,
             orphaned_lease_sessions_removed: 0,
-            last_error: Some(error),
         }
     }
 }
@@ -94,6 +89,7 @@ impl MediaWorkerStatus {
 #[derive(Debug)]
 struct SharedWorkerState {
     status: MediaWorkerStatus,
+    last_error: Option<String>,
     events: VecDeque<SequencedWorkerEvent>,
     next_event_sequence: u64,
     stopping: bool,
@@ -131,9 +127,9 @@ impl SharedWorkerState {
                 self.record_heartbeat_received();
                 self.heartbeat_degraded = false;
                 if self.status.available {
-                    self.status.last_error = None;
+                    self.last_error = None;
                 } else {
-                    self.status.last_error = Some(format!(
+                    self.last_error = Some(format!(
                         "media protocol mismatch: desktop={}, worker={}",
                         PROTOCOL_VERSION, capabilities.protocol_version
                     ));
@@ -163,12 +159,11 @@ impl SharedWorkerState {
                         WorkerHealth::Ready
                     };
                     if self
-                        .status
                         .last_error
                         .as_deref()
                         .is_some_and(|message| message.starts_with("media worker heartbeat"))
                     {
-                        self.status.last_error = None;
+                        self.last_error = None;
                     }
                 }
             }
@@ -180,8 +175,8 @@ impl SharedWorkerState {
             | WorkerEvent::JobFailed { .. } => {
                 self.status.active_jobs = self.status.active_jobs.saturating_sub(1);
             }
-            WorkerEvent::ProtocolError { message } => {
-                self.status.last_error = Some(message.clone());
+            WorkerEvent::ProtocolError { code } => {
+                self.last_error = Some(format!("media worker protocol error: {code:?}"));
                 self.status.health = WorkerHealth::Degraded;
             }
             WorkerEvent::LeaseReleased { .. } | WorkerEvent::Pong { .. } => {}
@@ -208,8 +203,6 @@ impl SharedWorkerState {
     ) {
         self.status.available = false;
         self.status.process_id = None;
-        self.status.executable_path = None;
-        self.status.lease_directory = session.directory.to_string_lossy().into_owned();
         self.status.health = health;
         self.status.protocol_version = None;
         self.status.capabilities.clear();
@@ -223,7 +216,7 @@ impl SharedWorkerState {
         self.status.restart_count = restart_count;
         self.status.next_restart_delay_ms = None;
         self.status.lease_session_id = Some(session.id);
-        self.status.last_error = None;
+        self.last_error = None;
         self.events.clear();
         self.stopping = false;
         self.last_heartbeat_received_at = None;
@@ -237,7 +230,7 @@ impl SharedWorkerState {
         }
         self.heartbeat_degraded = true;
         self.status.health = WorkerHealth::Degraded;
-        self.status.last_error = Some(format!(
+        self.last_error = Some(format!(
             "media worker heartbeat is stale ({:.1}s)",
             elapsed.as_secs_f64()
         ));
@@ -256,7 +249,7 @@ impl SharedWorkerState {
         };
         self.status.queued_jobs = 0;
         self.status.active_jobs = 0;
-        self.status.last_error = Some(message);
+        self.last_error = Some(message);
         self.last_heartbeat_received_at = None;
         self.heartbeat_degraded = false;
     }
@@ -299,8 +292,6 @@ impl MediaWorkerSupervisor {
         let initial_status = MediaWorkerStatus {
             available: false,
             process_id: None,
-            executable_path: None,
-            lease_directory: lease_root.to_string_lossy().into_owned(),
             health: WorkerHealth::Starting,
             protocol_version: None,
             capabilities: Vec::new(),
@@ -315,10 +306,10 @@ impl MediaWorkerSupervisor {
             next_restart_delay_ms: None,
             lease_session_id: None,
             orphaned_lease_sessions_removed,
-            last_error: cleanup_error,
         };
         let shared = Arc::new(Mutex::new(SharedWorkerState {
             status: initial_status,
+            last_error: cleanup_error,
             events: VecDeque::new(),
             next_event_sequence: 0,
             stopping: false,
@@ -525,7 +516,7 @@ impl MediaWorkerSupervisor {
             if let Ok(mut shared) = self.shared.lock() {
                 shared.status.health = WorkerHealth::Crashed;
                 shared.status.next_restart_delay_ms = None;
-                shared.status.last_error = Some(format!(
+                shared.last_error = Some(format!(
                     "{message}; automatic restart limit reached ({MAX_AUTOMATIC_RESTART_ATTEMPTS})"
                 ));
             }
@@ -538,7 +529,7 @@ impl MediaWorkerSupervisor {
             shared.status.available = false;
             shared.status.health = WorkerHealth::Restarting;
             shared.status.next_restart_delay_ms = Some(duration_millis(delay));
-            shared.status.last_error = Some(message);
+            shared.last_error = Some(message);
         }
     }
 
@@ -586,7 +577,7 @@ impl MediaWorkerSupervisor {
             if let Err(error) = cleanup_lease_session(process.session)
                 && let Ok(mut shared) = self.shared.lock()
             {
-                shared.status.last_error = Some(error);
+                shared.last_error = Some(error);
             }
         }
     }
@@ -733,13 +724,11 @@ fn collect_private_leases(events: &mut [SequencedWorkerEvent], leases: &mut Hash
     reason = "Tauri command state is injected through the owned State wrapper"
 )]
 pub fn media_worker_status(state: State<'_, MediaWorkerState>) -> Result<MediaWorkerStatus, String> {
-    let mut status = state
+    state
         .supervisor
         .lock()
         .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?
-        .status()?;
-    redact_status_paths(&mut status);
-    Ok(status)
+        .status()
 }
 
 #[tauri::command]
@@ -829,18 +818,11 @@ pub fn media_worker_restart(state: State<'_, MediaWorkerState>) -> Result<MediaW
     if let Ok(mut leases) = state.leases.lock() {
         leases.clear();
     }
-    let mut status = state
+    state
         .supervisor
         .lock()
         .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?
-        .restart()?;
-    redact_status_paths(&mut status);
-    Ok(status)
-}
-
-fn redact_status_paths(status: &mut MediaWorkerStatus) {
-    status.executable_path = None;
-    status.lease_directory.clear();
+        .restart()
 }
 
 fn source_from_location(app: &AppHandle, asset_id: Uuid, location_key: Uuid) -> Result<MediaSource, String> {
@@ -1107,7 +1089,6 @@ fn spawn_worker_process(
             .map_err(|_| "media worker state lock is poisoned".to_owned())?;
         if state.status.worker_generation == worker_generation {
             state.status.process_id = Some(process_id);
-            state.status.executable_path = Some(executable.to_string_lossy().into_owned());
         }
     }
 
@@ -1133,12 +1114,12 @@ fn spawn_stdout_reader(
                             state.push_event(worker_generation, event);
                         }
                     }
-                    Err(error) => {
+                    Err(_error) => {
                         if let Ok(mut state) = shared.lock() {
                             state.push_event(
                                 worker_generation,
                                 WorkerEvent::ProtocolError {
-                                    message: format!("invalid media worker event: {error}"),
+                                    code: WorkerProtocolErrorCode::InvalidCommand,
                                 },
                             );
                         }
@@ -1182,7 +1163,7 @@ fn spawn_stderr_reader(
                     if let Ok(mut state) = shared.lock()
                         && state.status.worker_generation == worker_generation
                     {
-                        state.status.last_error = Some(String::from_utf8_lossy(&line).into_owned());
+                        state.last_error = Some(String::from_utf8_lossy(&line).into_owned());
                     }
                 }
                 Ok(BoundedLine::Line) => {}
@@ -1190,7 +1171,7 @@ fn spawn_stderr_reader(
                     if let Ok(mut state) = shared.lock()
                         && state.status.worker_generation == worker_generation
                     {
-                        state.status.last_error = Some("media worker stderr frame was truncated".to_owned());
+                        state.last_error = Some("media worker stderr frame was truncated".to_owned());
                     }
                 }
                 Ok(BoundedLine::EndOfInput) => break,
@@ -1198,7 +1179,7 @@ fn spawn_stderr_reader(
                     if let Ok(mut state) = shared.lock()
                         && state.status.worker_generation == worker_generation
                     {
-                        state.status.last_error = Some(format!("media worker stderr failed: {error}"));
+                        state.last_error = Some(format!("media worker stderr failed: {error}"));
                     }
                     break;
                 }
@@ -1236,7 +1217,6 @@ fn resolve_worker_executable() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
 
     use atlas_media_protocol::{
@@ -1299,13 +1279,17 @@ mod tests {
     }
 
     #[test]
-    fn unavailable_status_is_explicit() {
-        let status = MediaWorkerStatus::unavailable(Path::new("/tmp/leases"), "missing".to_owned());
+    fn unavailable_status_is_explicit() -> Result<(), serde_json::Error> {
+        let status = MediaWorkerStatus::unavailable();
         assert!(!status.available);
         assert_eq!(status.health, WorkerHealth::Crashed);
         assert_eq!(status.worker_generation, 0);
         assert_eq!(status.restart_count, 0);
-        assert_eq!(status.last_error.as_deref(), Some("missing"));
+        let serialized = serde_json::to_value(status)?;
+        assert!(serialized.get("executablePath").is_none());
+        assert!(serialized.get("leaseDirectory").is_none());
+        assert!(serialized.get("lastError").is_none());
+        Ok(())
     }
 
     #[test]

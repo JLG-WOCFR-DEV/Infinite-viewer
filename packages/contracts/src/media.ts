@@ -72,6 +72,22 @@ export const WorkerCapabilitiesSchema = Schema.Struct({
 });
 export type WorkerCapabilities = typeof WorkerCapabilitiesSchema.Type;
 
+export const WorkerFailureCodeSchema = Schema.Literal(
+  'queueFull',
+  'sourceMissing',
+  'sourceDenied',
+  'sourceChanged',
+  'sourceIdentityUnavailable',
+  'sourceNotRegular',
+  'sourceLimitExceeded',
+  'unsupportedFormat',
+  'decodeFailed',
+  'io',
+  'invalidRequest',
+);
+
+export const WorkerProtocolErrorCodeSchema = Schema.Literal('invalidCommand', 'frameTooLarge', 'inputIo');
+
 export const WorkerEventSchema = Schema.Union(
   Schema.Struct({
     type: Schema.Literal('hello'),
@@ -108,7 +124,7 @@ export const WorkerEventSchema = Schema.Union(
     type: Schema.Literal('jobFailed'),
     jobId: Schema.String,
     retryable: Schema.Boolean,
-    message: Schema.String,
+    code: WorkerFailureCodeSchema,
   }),
   Schema.Struct({
     type: Schema.Literal('leaseReleased'),
@@ -120,7 +136,7 @@ export const WorkerEventSchema = Schema.Union(
   }),
   Schema.Struct({
     type: Schema.Literal('protocolError'),
-    message: Schema.String,
+    code: WorkerProtocolErrorCodeSchema,
   }),
 );
 export type WorkerEvent = typeof WorkerEventSchema.Type;
@@ -135,8 +151,6 @@ export type SequencedWorkerEvent = typeof SequencedWorkerEventSchema.Type;
 export const MediaWorkerStatusSchema = Schema.Struct({
   available: Schema.Boolean,
   processId: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.positive())),
-  executablePath: Schema.NullOr(Schema.String),
-  leaseDirectory: Schema.String,
   health: WorkerHealthSchema,
   protocolVersion: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.positive())),
   capabilities: Schema.Array(Schema.String),
@@ -151,7 +165,6 @@ export const MediaWorkerStatusSchema = Schema.Struct({
   nextRestartDelayMs: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.nonNegative())),
   leaseSessionId: Schema.NullOr(Schema.String),
   orphanedLeaseSessionsRemoved: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  lastError: Schema.NullOr(Schema.String),
 });
 export type MediaWorkerStatus = typeof MediaWorkerStatusSchema.Type;
 

@@ -13,8 +13,6 @@ import { invoke } from '@tauri-apps/api/core';
 const BROWSER_FALLBACK_STATUS: MediaWorkerStatus = {
   available: false,
   processId: null,
-  executablePath: null,
-  leaseDirectory: '',
   health: 'crashed',
   protocolVersion: null,
   capabilities: [],
@@ -29,7 +27,6 @@ const BROWSER_FALLBACK_STATUS: MediaWorkerStatus = {
   nextRestartDelayMs: null,
   leaseSessionId: null,
   orphanedLeaseSessionsRemoved: 0,
-  lastError: 'Le worker média nécessite l’application Tauri.',
 };
 
 function hasTauriRuntime(): boolean {

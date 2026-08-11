@@ -163,12 +163,12 @@ Chaque tranche reste livrable et réversible séparément ; aucune tranche ne re
 | V21D | FAIT     | Terra        | E2     | V21B      | observations scanner additives avec path key et display séparés           | anciens champs encore lisibles ; deux noms lossy distincts restent deux observations |
 | V21E | EN COURS | Terra + Sol  | E3     | V21C–V21D | migration catalogue v6→v7 transactionnelle                                | macOS 22/22 + rollback/FK/quick ; scénario séparateurs Windows écrit, run natif dû   |
 | V21F | EN COURS | Terra + Sol  | E4     | V21E      | staging/reconciliation par scan, location UUID, hardlinks et replacement  | rename/case-only conserve ; remplacement sépare ; ambiguïté bloque                   |
-| V21G | EN COURS | Terra        | E2     | V21E      | protocole worker v3 avec wire path privé, borné et File ID attendu        | handle unique, JSONL borné et TOCTOU macOS verts ; erreurs codées/Windows dus        |
+| V21G | EN COURS | Terra        | E2     | V21E      | protocole worker v4 avec wire path privé, borné et File ID attendu        | handle unique, erreurs codées et TOCTOU macOS verts ; Windows dû                     |
 | V21H | EN COURS | Terra        | E2     | V21F–V21G | commandes Tauri racine/location et grants dossiers opaques                | ownership `assetId + locationKey` et résolution Rust prouvés ; Windows dû            |
 | V21I | FAIT     | Luna + Terra | E2     | V21H      | Browse/preview TypeScript migrés vers `locationKey`                       | `absolutePath` absent des contrats/UI ; unitaires et E2E navigateur 8/8              |
 | V21J | FAIT     | Terra        | E1     | V21I      | suppression des commandes IPC production acceptant des chemins bruts      | validator local, grants mono-usage et registre de lease privé prouvés                |
 | V21K | PLANIFIÉ | Sol + Luna   | E3     | V21C–V21J | matrice E2E native chemins et renommages macOS/Windows au même SHA        | non-UTF8 Unix, Unicode/long/UNC Windows, case-only, hardlink, replacement            |
-| V21L | EN COURS | Sol          | E2     | V21K      | preuve de non-régression 10k                                              | macOS catalogue vert ; scheduler 100k diagnostique vert ; clean SHA/Windows dus      |
+| V21L | EN COURS | Sol          | E2     | V21K      | preuve de non-régression 10k                                              | macOS catalogue et scheduler 100k verts sur SHA propre ; Windows dû                  |
 
 Le code cœur V21B est terminé lorsque son commit est propre ; `V21` reste `EN COURS` tant que V21K et V21L ne sont pas
 verts. L'ancien catalogue lossy est migré sans deviner : toute ligne non vérifiable reste explicitement à réconcilier.
@@ -197,10 +197,11 @@ catalogue froid reste sous 0,4 s, l'apply chaud p95 sous 0,3 s, et browse/recher
 explicitement depuis une base v8 et mesure sa mise à niveau v9. La même preuve reste due sur Windows ; V21F6 reste donc
 ouvert.
 
-Le lot V21G–J non committé est validé localement sur macOS : 254 tests Rust, Clippy strict, 49 tests TypeScript/unitaires,
-E2E navigateur 8/8 et E2E Tauri 5/5. Le scheduler borné ne conserve que les jobs actifs ; son diagnostic release 100k
-mesure 168 µs maximum après suppression de la compaction globale à 107,5 ms. Ces nombres restent diagnostiques jusqu'à
-un commit propre et une nouvelle preuve au SHA exact ; ils ne valent pas preuve Windows.
+Le lot V21G–J est validé localement sur macOS : 256 tests Rust, Clippy strict, 53 exécutions TypeScript/unitaires,
+E2E navigateur 8/8 et E2E Tauri 5/5. Le statut Tauri n'expose plus les chemins du processus, des leases ni les erreurs
+textuelles internes ; le protocole worker v4 ne publie que des codes d'échec stables. Le scheduler borné ne conserve que
+les jobs actifs et son benchmark release 100k reste sous 1 ms maximum après suppression de la compaction globale à
+107,5 ms. Ces preuves macOS ne valent pas preuve Windows.
 
 ## 7. Phase R — renommage sûr et Magika
 
