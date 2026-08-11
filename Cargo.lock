@@ -171,6 +171,7 @@ dependencies = [
  "atlas-native-file-id",
  "atlas-native-path-key",
  "atlas-reconciliation-core",
+ "atlas-rename-core",
  "image",
  "rusqlite",
  "serde",

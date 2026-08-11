@@ -191,6 +191,39 @@ def assert_v10_structure(connection: sqlite3.Connection) -> None:
     )
 
 
+def assert_v11_structure(connection: sqlite3.Connection) -> None:
+    assert connection.execute(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' "
+        "AND name IN ('rename_operations', 'rename_entries')"
+    ).fetchone() == (2,)
+    assert connection.execute(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' "
+        "AND name IN ('rename_operations_state_transition', 'rename_entries_state_transition')"
+    ).fetchone() == (2,)
+    indexes = {
+        row[0]
+        for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN "
+            "('rename_operations_active_root_unique', 'rename_operations_state_updated_idx', "
+            "'rename_entries_state_idx', 'rename_entries_location_idx')"
+        )
+    }
+    assert indexes == {
+        "rename_operations_active_root_unique",
+        "rename_operations_state_updated_idx",
+        "rename_entries_state_idx",
+        "rename_entries_location_idx",
+    }
+    foreign_keys = list(connection.execute("PRAGMA foreign_key_list(rename_entries)"))
+    assert any(
+        row[2] == "rename_operations"
+        and row[3] == "operation_id"
+        and row[4] == "operation_id"
+        and row[6] == "CASCADE"
+        for row in foreign_keys
+    )
+
+
 def finalize_v8_sql_contract(connection: sqlite3.Connection) -> None:
     """Emulate the Rust v8 copy/swap and exact production index set."""
     connection.execute(
@@ -282,9 +315,10 @@ def main() -> None:
     connection = sqlite3.connect(":memory:")
     connection.execute("PRAGMA foreign_keys = ON")
     latest_version = apply_migrations(connection)
-    assert latest_version == 10, latest_version
+    assert latest_version == 11, latest_version
     assert_v8_structure(connection)
     assert_v10_structure(connection)
+    assert_v11_structure(connection)
 
     root_id = uuid.uuid4().bytes
     asset_id = uuid.uuid4().bytes
@@ -498,14 +532,56 @@ def main() -> None:
         latest_version,
     )
     assert connection.execute("SELECT COUNT(*) FROM asset_locations").fetchone() == (1,)
-    assert latest_version == 10, latest_version
+    assert latest_version == 11, latest_version
+    operation_id = uuid.uuid4().bytes
+    connection.execute(
+        """INSERT INTO rename_operations(
+          operation_id, root_id, plan_hash, analysis_hash, state, entry_count,
+          revision, created_at_ms, updated_at_ms
+        ) VALUES (?, ?, ?, ?, 'prepared', 1, 0, 10, 10)""",
+        (operation_id, root_id, bytes(32), bytes([1]) * 32),
+    )
+    connection.execute(
+        """INSERT INTO rename_entries(
+          operation_id, entry_index, publish_order, asset_id, location_id,
+          source_path_key, target_path_key, staging_path_key, source_file_id_key,
+          source_byte_size, source_modified_at_seconds, source_modified_at_nanoseconds,
+          transition_kind, state, updated_at_ms
+        ) VALUES (?, 0, 0, ?, ?, ?, ?, ?, ?, 12000, 2, 3, 'rename', 'planned', 10)""",
+        (
+            operation_id,
+            asset_id,
+            location_id,
+            b"source",
+            b"target",
+            b"staging",
+            b"file-id",
+        ),
+    )
+    try:
+        connection.execute(
+            "UPDATE rename_operations SET state = 'completed' WHERE operation_id = ?",
+            (operation_id,),
+        )
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("v11 accepted an invalid prepared-to-completed transition")
+    connection.execute(
+        "UPDATE rename_entries SET state = 'cancelled' WHERE operation_id = ?",
+        (operation_id,),
+    )
+    connection.execute(
+        "UPDATE rename_operations SET state = 'cancelled' WHERE operation_id = ?",
+        (operation_id,),
+    )
     assert connection.execute("PRAGMA foreign_key_check").fetchone() is None
     assert connection.execute("PRAGMA quick_check").fetchone() == ("ok",)
 
     fts5 = connection.execute("SELECT sqlite_compileoption_used('ENABLE_FTS5')").fetchone()[0]
     print(
         f"SQLite catalogue validated: schema={latest_version}, SQLite {sqlite3.sqlite_version}, "
-        f"FTS5={'yes' if fts5 else 'runtime-available'}, browse-cache=ok, v10-structure=ok, "
+        f"FTS5={'yes' if fts5 else 'runtime-available'}, browse-cache=ok, v11-structure=ok, "
         "rotation=ok, crop=ok, foreign-key-check=ok, quick_check=ok."
     )
 

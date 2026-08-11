@@ -31,8 +31,9 @@ const NATIVE_PATH_MIGRATION_VERSION: i64 = 7;
 const SNAPSHOT_STAGING_MIGRATION_VERSION: i64 = 8;
 const LOCATION_OWNER_INDEX_MIGRATION_VERSION: i64 = 9;
 const CACHE_SOURCE_FINGERPRINT_MIGRATION_VERSION: i64 = 10;
+const RENAME_JOURNAL_MIGRATION_VERSION: i64 = 11;
 #[cfg(test)]
-const CURRENT_SCHEMA_VERSION: i64 = CACHE_SOURCE_FINGERPRINT_MIGRATION_VERSION;
+const CURRENT_SCHEMA_VERSION: i64 = RENAME_JOURNAL_MIGRATION_VERSION;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogStoreConfig {
@@ -3352,6 +3353,11 @@ fn apply_migrations_with_hook(
         CACHE_SOURCE_FINGERPRINT_MIGRATION_VERSION,
         include_str!("../migrations/0010_cache_source_fingerprint.sql"),
     )?;
+    apply_migration(
+        connection,
+        RENAME_JOURNAL_MIGRATION_VERSION,
+        include_str!("../migrations/0011_rename_journal.sql"),
+    )?;
 
     Ok(())
 }
@@ -3746,14 +3752,15 @@ mod tests {
         AssetClassificationUpdate, AssetLocationRecord, AssetRecord, BROWSE_MIGRATION_VERSION,
         CACHE_SOURCE_FINGERPRINT_MIGRATION_VERSION, CORE_MIGRATION_VERSION, CURRENT_SCHEMA_VERSION,
         CacheEntryRecord, CatalogError, CatalogStore, CatalogStoreConfig, FTS5_MIGRATION_VERSION,
-        LOCATION_OWNER_INDEX_MIGRATION_VERSION, NativePathMigrationStep, ReconciliationError, RootRecord,
-        SCAN_LEASE_MIGRATION_VERSION, SNAPSHOT_STAGING_MIGRATION_VERSION, SearchDocument, apply_migration,
-        apply_migrations_with_hook, apply_native_path_migration, apply_snapshot_staging_migration,
-        configure_connection,
+        LOCATION_OWNER_INDEX_MIGRATION_VERSION, NativePathMigrationStep, RENAME_JOURNAL_MIGRATION_VERSION,
+        ReconciliationError, RootRecord, SCAN_LEASE_MIGRATION_VERSION, SNAPSHOT_STAGING_MIGRATION_VERSION,
+        SearchDocument, apply_migration, apply_migrations_with_hook, apply_native_path_migration,
+        apply_snapshot_staging_migration, configure_connection,
     };
     use atlas_geometry_core::{GeometryEdit, NormalizedRect};
     use atlas_library_scanner::{ObservedPath, ScanReport, ScannedAsset};
     use atlas_native_path_key::NativePathKey;
+    use atlas_rename_core::{RenameEntryState, RenameOperationState};
     use rusqlite::{Connection, OptionalExtension, params};
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
@@ -3779,6 +3786,53 @@ mod tests {
             created_at: 1,
             updated_at: 2,
         }
+    }
+
+    fn insert_rename_operation(
+        connection: &Connection,
+        operation_id: Uuid,
+        root_id: Uuid,
+        state: RenameOperationState,
+    ) -> Result<(), rusqlite::Error> {
+        connection.execute(
+            "INSERT INTO rename_operations (
+               operation_id, root_id, plan_hash, analysis_hash, state, entry_count,
+               revision, failure_code, created_at_ms, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, 1, 0, NULL, 10, 10)",
+            params![
+                operation_id,
+                root_id,
+                vec![0x11_u8; 32],
+                vec![0x22_u8; 32],
+                state.storage_code(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn insert_rename_entry(
+        connection: &Connection,
+        operation_id: Uuid,
+        state: RenameEntryState,
+    ) -> Result<(), rusqlite::Error> {
+        connection.execute(
+            "INSERT INTO rename_entries (
+               operation_id, entry_index, publish_order, asset_id, location_id,
+               source_path_key, target_path_key, staging_path_key, source_file_id_key,
+               source_byte_size, source_modified_at_seconds, source_modified_at_nanoseconds,
+               transition_kind, depends_on_location_id, cycle_ordinal, state, updated_at_ms
+             ) VALUES (
+               ?1, 0, 0, ?2, ?3, X'01', X'02', X'03', X'04',
+               5, 6, 7, 'rename', NULL, NULL, ?4, 10
+             )",
+            params![
+                operation_id,
+                Uuid::from_u128(operation_id.as_u128().wrapping_add(1)),
+                Uuid::from_u128(operation_id.as_u128().wrapping_add(2)),
+                state.storage_code(),
+            ],
+        )?;
+        Ok(())
     }
 
     fn prepare_v6_native_path_fixture(
@@ -4796,10 +4850,7 @@ mod tests {
         drop(connection);
 
         let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path.clone()))?;
-        assert_eq!(
-            store.schema_version()?,
-            CACHE_SOURCE_FINGERPRINT_MIGRATION_VERSION
-        );
+        assert_eq!(store.schema_version()?, CURRENT_SCHEMA_VERSION);
         assert_eq!(
             store.connection.query_row(
                 "SELECT COUNT(*) FROM pragma_table_info('cache_entries')
@@ -4830,6 +4881,230 @@ mod tests {
         let reopened = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))?;
         assert_eq!(reopened.schema_version()?, CURRENT_SCHEMA_VERSION);
         reopened.quick_check()?;
+        Ok(())
+    }
+
+    #[test]
+    fn upgrades_existing_v10_database_with_recoverable_rename_journal()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temporary = tempfile::tempdir()?;
+        let database_path = temporary.path().join("catalog.sqlite3");
+        let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path.clone()))?;
+        assert_eq!(store.schema_version()?, RENAME_JOURNAL_MIGRATION_VERSION);
+        store.connection.execute_batch(
+            "DROP TABLE rename_entries;
+             DROP TABLE rename_operations;
+             DELETE FROM schema_migrations WHERE version = 11;",
+        )?;
+        assert_eq!(
+            store.schema_version()?,
+            CACHE_SOURCE_FINGERPRINT_MIGRATION_VERSION
+        );
+        drop(store);
+
+        let reopened = CatalogStore::open(&CatalogStoreConfig::local_default(database_path.clone()))?;
+        assert_eq!(reopened.schema_version()?, CURRENT_SCHEMA_VERSION);
+        assert_eq!(
+            reopened.connection.query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table' AND name IN ('rename_operations', 'rename_entries')",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?,
+            2
+        );
+        assert_eq!(
+            reopened.connection.query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'index' AND name IN (
+                   'rename_operations_active_root_unique', 'rename_operations_state_updated_idx',
+                   'rename_entries_state_idx', 'rename_entries_location_idx'
+                 )",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?,
+            4
+        );
+        assert_eq!(
+            reopened.connection.query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'trigger' AND name IN (
+                   'rename_operations_state_transition', 'rename_entries_state_transition'
+                 )",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?,
+            2
+        );
+        assert!(foreign_key_check_is_clean(&reopened.connection)?);
+        reopened.quick_check()?;
+        drop(reopened);
+
+        let reopened_again = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))?;
+        assert_eq!(reopened_again.schema_version()?, CURRENT_SCHEMA_VERSION);
+        reopened_again.quick_check()?;
+        Ok(())
+    }
+
+    #[test]
+    fn rename_journal_enforces_recovery_constraints_and_root_exclusivity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let store = CatalogStore::open_in_memory(false)?;
+        let root_id = Uuid::from_u128(0x11_0001);
+        let first_operation_id = Uuid::from_u128(0x11_0002);
+        insert_rename_operation(
+            &store.connection,
+            first_operation_id,
+            root_id,
+            RenameOperationState::Prepared,
+        )?;
+        insert_rename_entry(&store.connection, first_operation_id, RenameEntryState::Planned)?;
+
+        let second_operation_id = Uuid::from_u128(0x11_0003);
+        assert!(
+            insert_rename_operation(
+                &store.connection,
+                second_operation_id,
+                root_id,
+                RenameOperationState::Prepared,
+            )
+            .is_err(),
+            "a root with unresolved recovery state accepted a concurrent rename"
+        );
+        assert!(
+            store
+                .connection
+                .execute(
+                    "UPDATE rename_operations SET state = 'completed' WHERE operation_id = ?1",
+                    [first_operation_id],
+                )
+                .is_err(),
+            "the journal accepted a prepared-to-completed state jump"
+        );
+        assert!(
+            store
+                .connection
+                .execute(
+                    "UPDATE rename_entries SET state = 'completed'
+                     WHERE operation_id = ?1 AND entry_index = 0",
+                    [first_operation_id],
+                )
+                .is_err(),
+            "the journal accepted a planned-to-completed entry jump"
+        );
+        store.connection.execute(
+            "UPDATE rename_entries SET state = 'cancelled'
+             WHERE operation_id = ?1 AND entry_index = 0",
+            [first_operation_id],
+        )?;
+        store.connection.execute(
+            "UPDATE rename_operations SET state = 'cancelled' WHERE operation_id = ?1",
+            [first_operation_id],
+        )?;
+        insert_rename_operation(
+            &store.connection,
+            second_operation_id,
+            root_id,
+            RenameOperationState::Prepared,
+        )?;
+
+        assert!(
+            store
+                .connection
+                .execute(
+                    "INSERT INTO rename_entries (
+                       operation_id, entry_index, publish_order, asset_id, location_id,
+                       source_path_key, target_path_key, staging_path_key, source_file_id_key,
+                       source_byte_size, source_modified_at_seconds, source_modified_at_nanoseconds,
+                       transition_kind, state, updated_at_ms
+                     ) VALUES (
+                       ?1, 0, 0, ?2, ?3, X'01', X'02', X'03', X'04', 5, 6, 7,
+                       'rename', 'planned', 10
+                     )",
+                    params![Uuid::from_u128(0x11_ffff), Uuid::new_v4(), Uuid::new_v4()],
+                )
+                .is_err(),
+            "the journal accepted an orphan entry"
+        );
+        assert!(
+            store
+                .connection
+                .execute(
+                    "INSERT INTO rename_entries (
+                       operation_id, entry_index, publish_order, asset_id, location_id,
+                       source_path_key, target_path_key, staging_path_key, source_file_id_key,
+                       source_byte_size, source_modified_at_seconds, source_modified_at_nanoseconds,
+                       transition_kind, state, post_file_id_key, updated_at_ms
+                     ) VALUES (
+                       ?1, 0, 0, ?2, ?3, X'01', X'02', X'03', X'04', 5, 6, 7,
+                       'rename', 'planned', X'05', 10
+                     )",
+                    params![second_operation_id, Uuid::new_v4(), Uuid::new_v4()],
+                )
+                .is_err(),
+            "the journal accepted a partial post-operation fingerprint"
+        );
+        assert!(foreign_key_check_is_clean(&store.connection)?);
+        store.quick_check()?;
+        Ok(())
+    }
+
+    #[test]
+    fn sqlite_and_rust_rename_transition_graphs_are_identical() -> Result<(), Box<dyn std::error::Error>> {
+        let store = CatalogStore::open_in_memory(false)?;
+        let mut sequence = 0_u128;
+
+        for from in RenameOperationState::ALL {
+            for to in RenameOperationState::ALL {
+                sequence += 1;
+                let operation_id = Uuid::from_u128(0x12_0000 + sequence);
+                let root_id = Uuid::from_u128(0x13_0000 + sequence);
+                insert_rename_operation(&store.connection, operation_id, root_id, from)?;
+                let accepted = store
+                    .connection
+                    .execute(
+                        "UPDATE rename_operations SET state = ?2 WHERE operation_id = ?1",
+                        params![operation_id, to.storage_code()],
+                    )
+                    .is_ok();
+                assert_eq!(accepted, from.can_transition_to(to), "{from:?} -> {to:?}");
+                store.connection.execute(
+                    "DELETE FROM rename_operations WHERE operation_id = ?1",
+                    [operation_id],
+                )?;
+            }
+        }
+
+        for from in RenameEntryState::ALL {
+            for to in RenameEntryState::ALL {
+                sequence += 1;
+                let operation_id = Uuid::from_u128(0x14_0000 + sequence);
+                let root_id = Uuid::from_u128(0x15_0000 + sequence);
+                insert_rename_operation(
+                    &store.connection,
+                    operation_id,
+                    root_id,
+                    RenameOperationState::Prepared,
+                )?;
+                insert_rename_entry(&store.connection, operation_id, from)?;
+                let accepted = store
+                    .connection
+                    .execute(
+                        "UPDATE rename_entries SET state = ?2
+                         WHERE operation_id = ?1 AND entry_index = 0",
+                        params![operation_id, to.storage_code()],
+                    )
+                    .is_ok();
+                assert_eq!(accepted, from.can_transition_to(to), "{from:?} -> {to:?}");
+                store.connection.execute(
+                    "DELETE FROM rename_operations WHERE operation_id = ?1",
+                    [operation_id],
+                )?;
+            }
+        }
+
+        assert!(foreign_key_check_is_clean(&store.connection)?);
+        store.quick_check()?;
         Ok(())
     }
 

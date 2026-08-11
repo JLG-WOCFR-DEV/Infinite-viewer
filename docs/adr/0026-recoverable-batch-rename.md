@@ -68,6 +68,13 @@ Each journal transition is monotonic and idempotent. Startup recovery inspects t
 identity fences before choosing the next transition. Unknown or conflicting state becomes `needs_attention`; recovery
 never overwrites, deletes or attaches metadata by inference.
 
+Schema v11 persists operation checkpoints `prepared → staging → publishing → catalog_pending → completed` and the
+corresponding per-entry checkpoints. A rollback has its own `rolling_back → rolled_back` path; cancellation is legal
+only before staging. Database triggers mirror the Rust transition graph and reject every other jump. An unresolved
+operation, including `needs_attention`, holds a partial unique lock on its durable root UUID so a second saga cannot
+race its recovery. Display paths are not journal identities, and catalogue asset/location rows are deliberately not
+foreign-key parents of recovery evidence: deleting catalogue data must not erase the proof needed to recover files.
+
 ### Cancellation and Undo
 
 Cancellation before the first filesystem mutation is immediate. Once staging begins, cancellation means “stop after

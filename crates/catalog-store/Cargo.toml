@@ -22,5 +22,6 @@ uuid.workspace = true
 workspace = true
 
 [dev-dependencies]
+atlas-rename-core = { path = "../rename-core" }
 image.workspace = true
 tempfile.workspace = true

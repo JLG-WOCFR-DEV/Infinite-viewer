@@ -8,6 +8,7 @@
 use thiserror::Error;
 
 mod collision;
+mod journal;
 mod planner;
 mod render;
 
@@ -15,6 +16,8 @@ pub use collision::{
     CollisionAnalysis, CollisionClass, CollisionCycle, CollisionError, CollisionObservation,
     CollisionSnapshot, CollisionTransition, TransitionKind, analyze_collisions,
 };
+
+pub use journal::{RenameEntryState, RenameOperationState};
 
 pub use planner::{
     MAX_RENAME_BATCH_ENTRIES, NativeTimestamp, PlanAction, PlanError, PlanOptions, RenameCandidate,

@@ -242,7 +242,7 @@ L’`asset_id` reste l’identité ; le chemin est une localisation mutable.
 | R03 | FAIT     | Luna + Terra | E2     | R02       | variables date/séquence/dossier/dimensions/EXIF/métadonnées | golden tests, Unicode et valeurs manquantes explicites                             |
 | R04 | FAIT     | Terra        | E3     | R03       | planificateur stable sur snapshot catalogue/FS              | ordre stable ; hash de plan ; limite batch ; aucun écrasement                      |
 | R05 | EN COURS | Sol          | E3     | R04       | collisions intra-lot, externes, casse et cycles             | couvre `a→b`, `b→a`, case-only et cible créée par un tiers                         |
-| R06 | PLANIFIÉ | Terra        | E3     | R04       | migration journal `rename_operations/entries`               | transitions validées, indexes/FK, `quick_check`, migration N−1                     |
+| R06 | FAIT     | Terra        | E3     | R04       | migration journal `rename_operations/entries`               | transitions validées, indexes/FK, `quick_check`, migration N−1                     |
 | R07 | PLANIFIÉ | Sol + Terra  | E4     | R05, R06  | staging même volume et checkpoints durables                 | fault injection avant/après chaque rename ; aucune perte/duplication               |
 | R08 | PLANIFIÉ | Sol          | E3     | R07       | recovery idempotent au démarrage                            | source/staging/cible inspectés par empreinte ; conflit tiers bloqué, jamais deviné |
 | R09 | PLANIFIÉ | Terra        | E2     | R07       | commit catalogue/FTS/cache                                  | chemin mis à jour, identité/géométrie/rating/cache conservés                       |
@@ -285,6 +285,13 @@ backend natif : elle ne calcule jamais une équivalence avec `lowercase()` ou un
 bloque les cibles équivalentes et les occupants tiers, distingue le case-only, extrait les cycles à stager et ordonne
 les chaînes acycliques de la cible vers la source. R05 reste `EN COURS` jusqu’aux classificateurs et preuves natives
 APFS/macOS puis NTFS/Windows, notamment pour les dossiers Windows sensibles à la casse.
+
+R06 ajoute la migration additive v11 et deux machines d’état partagées avec le schéma. Le journal persiste les UUID,
+hashs de plan/analyse, clés natives source/cible/staging, ordre de publication et empreintes avant/après, sans dépendre
+des chemins d’affichage. Des triggers refusent tout saut de checkpoint, une FK cascade les entrées avec leur opération
+et un index partiel interdit deux sagas non résolues sur la même racine. Les tests comparent exhaustivement le graphe
+Rust au graphe SQLite, rejettent les empreintes partielles et les orphelins, puis prouvent l’upgrade v10→v11,
+l’idempotence, `foreign_key_check` et `quick_check`.
 
 ## 8. Phase C — capture native 0.1
 
