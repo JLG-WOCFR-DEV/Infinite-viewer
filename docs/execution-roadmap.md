@@ -259,7 +259,7 @@ L’`asset_id` reste l’identité ; le chemin est une localisation mutable.
 | R13 | PLANIFIÉ | Sol          | E4     | R07–R12   | chaos test 1k+ fichiers macOS/Windows                       | kill process, disque plein, permission, tiers-modification et cycles couverts |
 | R14 | FAIT     | Terra        | E2     | R01       | trait `FileTypeDetector` et fake déterministe               | timeout/cancel/score/version du modèle ; aucune dépendance renderer/React     |
 | R15 | FAIT     | Sol + Terra  | E2     | R14       | spike Magika embarqué vs sidecar worker                     | sidecar dédié retenu ; mesures macOS faites, reproduction Windows due en R16  |
-| R16 | PLANIFIÉ | Terra        | E3     | R15       | adapter Magika local borné                                  | résultat label/MIME/groupe/score/mode/version ; erreurs normalisées           |
+| R16 | EN COURS | Terra + Sol  | E3     | R15       | adapter Magika local borné                                  | sidecar/supervisor macOS + compile Windows verts ; bundle/preuves Windows dus |
 | R17 | PLANIFIÉ | Terra        | E2     | R16, V01  | intégration différée au scanner                             | détection hors boucle renderer, concurrence bornée, cache par empreinte       |
 | R18 | PLANIFIÉ | Luna + Terra | E2     | R17       | UI mismatch extension/type                                  | signalement uniquement ; jamais de renommage ou acceptation automatique       |
 | R19 | PLANIFIÉ | Sol          | E3     | R13, R17  | benchmark renommage + Magika                                | débit, p95/p99, RAM, annulation et impact viewport mesurés séparément         |
@@ -277,6 +277,16 @@ transmet deadline et annulation coopérative à l'adapter, et normalise les erre
 utiliser un pool dédié borné ou un sidecar interrompable, jamais l'exécuteur async. Le score entier est informatif : seule la décision explicite
 `Trusted` de l'adapter autorise une comparaison d'extension ; `GenericFallback` reste toujours inconclusif. Le faux
 détecteur est scripté par UUID et utilise le temps Tokio déterministe. L'ADR 0027 fixe cette frontière avant le spike R15.
+
+R16A/B livrent le protocole binaire privé borné et le sidecar Magika 1.1.0. Le worker ouvre une fois sans suivre le
+symlink/reparse final, exige le File ID et revalide identité, taille et date sur le même handle après inférence. Les
+extensions composées officielles (`tar.gz`, `tar.bz2`) restent valides, tandis que les formes ambiguës sont refusées.
+ONNX Runtime est chargé dynamiquement depuis un chemin absolu adjacent ; le provisionnement réseau n'existe que sous
+la commande locale explicite `npm run provision:file-type-runtime -- --target <triple> --download`, avec vérification
+SHA-256 de l'archive et de chaque fichier. Le superviseur local borne la file et les délais, interrompt aussi une écriture
+de commande bloquée, puis tue, récolte et redémarre le processus. Le staging release hors ligne et le lab optimisé lient
+la preuve au SHA Git, au binaire et au manifeste exacts. Cette avancée ne ferme pas R16 : les rapports matériels complets,
+le bundle signé et la preuve native Windows MSVC au même SHA restent obligatoires.
 
 R11 dispose désormais de sa frontière native : React soumet uniquement `rootId`, `assetId`, `locationKey` et le modèle.
 Rust résout les chemins exacts, exige le File ID indexé, revalide taille/date, photographie les dossiers, calcule le plan

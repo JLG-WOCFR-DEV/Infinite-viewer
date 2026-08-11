@@ -1,0 +1,24 @@
+[package]
+name = "atlas-file-type-lab"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+atlas-file-type-core = { path = "../../crates/file-type-core" }
+atlas-file-type-supervisor = { path = "../../crates/file-type-supervisor" }
+atlas-native-file-id = { path = "../../crates/native-file-id" }
+atlas-native-path-key = { path = "../../crates/native-path-key" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = [ "macros" ] }
+uuid.workspace = true

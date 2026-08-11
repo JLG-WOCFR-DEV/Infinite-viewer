@@ -91,6 +91,8 @@
     "validate:local:serial": "node scripts/validate-local.mjs --concurrency 1",
     "validate:json-schemas": "python3 scripts/validate-json-schemas.py",
     "validate:artifact-safety": "node scripts/validate-artifact-safety.mjs",
+    "provision:file-type-runtime": "node scripts/provision-file-type-runtime.mjs",
+    "stage:file-type-sidecar": "node scripts/stage-file-type-sidecar.mjs",
     "sanitize:artifacts": "node scripts/sanitize-text-artifacts.mjs",
     "toml:format": "taplo fmt",
     "toml:check": "taplo fmt --check && taplo check",

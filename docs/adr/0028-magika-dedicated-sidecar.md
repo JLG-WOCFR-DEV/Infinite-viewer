@@ -116,3 +116,27 @@ and log surfaces. A persistent private protocol is both faster and easier to bou
   and successfully restarts.
 - Raw p50/p95/p99/max, startup, RSS, binary/package size and 10k throughput reports on both operating systems.
 - License inventory for Magika, ONNX Runtime and transitive shipped components.
+
+## R16 implementation progress
+
+The local provisioner is intentionally absent from every default quality command. It runs only when a developer
+supplies either a previously downloaded archive or an explicit network opt-in:
+
+```sh
+npm run provision:file-type-runtime -- --target aarch64-apple-darwin --download
+npm run provision:file-type-runtime -- --target x86_64-pc-windows-msvc --archive /absolute/path/to/archive.zip
+npm run stage:file-type-sidecar -- --target aarch64-apple-darwin
+```
+
+It writes the verified runtime, license, notices and a content manifest below `.cache/file-type-runtime/<target>/`.
+The staging command requires a clean worktree, builds the sidecar itself in release mode with `--locked --offline`,
+then revalidates those hashes and adds Magika/`ort` licenses plus the offline Cargo dependency inventory below
+`.cache/file-type-sidecar/<target>/`. Both directories are ignored and are not themselves
+distributable bundles. R16A-C additionally provide the strict private binary protocol, the same-handle Magika worker,
+and a lazy supervisor that verifies every executable/runtime hash before spawn and enforces kill/reap/restart. R16
+remains open until native packaged macOS and Windows evidence satisfies the exit conditions above.
+
+The development cache is not a production trust boundary. Hash verification detects missing, stale or corrupted local
+artifacts, but a same-user process could still replace a pathname between verification and OS loading. The desktop must
+not expose this sidecar from `.cache`: product integration remains gated on an immutable app-owned bundle, macOS code
+signature/notarization checks, and the equivalent signed adjacent executable/DLL policy on Windows.

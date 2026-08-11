@@ -1,0 +1,42 @@
+[package]
+name = "atlas-file-type-supervisor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+default = [  ]
+test-fixture = [  ]
+
+[lib]
+name = "atlas_file_type_supervisor"
+path = "src/lib.rs"
+
+[[bin]]
+name = "atlas-file-type-supervisor-fixture"
+path = "src/bin/fixture.rs"
+required-features = [ "test-fixture" ]
+
+[[test]]
+name = "supervisor"
+path = "tests/supervisor.rs"
+required-features = [ "test-fixture" ]
+
+[lints]
+workspace = true
+
+[dependencies]
+atlas-file-type-core = { path = "../file-type-core" }
+atlas-file-type-protocol = { path = "../file-type-protocol" }
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = [ "macros" ] }
+uuid.workspace = true
+
+[dev-dependencies]
+atlas-native-file-id = { path = "../native-file-id" }
+atlas-native-path-key = { path = "../native-path-key" }
+tempfile.workspace = true

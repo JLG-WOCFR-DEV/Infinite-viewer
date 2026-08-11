@@ -411,6 +411,10 @@ impl DetectedFileType {
 /// Redacted, normalized failures a detector adapter may return.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DetectorErrorKind {
+    /// The caller cancelled while the adapter was active.
+    Cancelled,
+    /// The adapter's own bounded process deadline elapsed.
+    TimedOut,
     /// The optional detector or its model is not available locally.
     Unavailable,
     /// The detector does not support this input or mode.
@@ -692,6 +696,8 @@ impl FileTypeDetectionRunner {
         let candidate = match detection {
             Err(error) => {
                 let failure = match error.kind {
+                    DetectorErrorKind::Cancelled => DetectionFailure::Cancelled,
+                    DetectorErrorKind::TimedOut => DetectionFailure::TimedOut,
                     DetectorErrorKind::Unavailable => DetectionFailure::DetectorUnavailable,
                     DetectorErrorKind::Unsupported => DetectionFailure::Unsupported,
                     DetectorErrorKind::SourceChanged => DetectionFailure::SourceChanged,
@@ -946,9 +952,12 @@ fn valid_extension(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= MAX_EXTENSION_BYTES
         && value.is_ascii()
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'_'))
+        && value.split('.').all(|segment| {
+            !segment.is_empty()
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'_'))
+        })
 }
 
 #[cfg(test)]
@@ -1080,6 +1089,27 @@ mod tests {
         let debug = format!("{request:?}");
         assert!(debug.contains("[redacted]"));
         assert!(!debug.contains("/private/fake"));
+    }
+
+    #[test]
+    fn compound_extensions_are_canonical_and_bounded() {
+        for extension in ["tar.gz", "tar.bz2", "jpeg"] {
+            assert!(valid_extension(extension));
+        }
+        for extension in [".gz", "gz.", "tar..gz", "tar/gz"] {
+            assert!(!valid_extension(extension));
+        }
+        assert!(
+            FileTypeCandidate::new(
+                "gzip",
+                "application/gzip",
+                "archive",
+                score(990_000),
+                DetectionDecision::Trusted,
+                ["gz", "tar.gz"],
+            )
+            .is_ok()
+        );
     }
 
     #[tokio::test]

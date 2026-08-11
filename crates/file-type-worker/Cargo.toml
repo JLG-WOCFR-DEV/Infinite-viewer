@@ -1,0 +1,41 @@
+[package]
+name = "atlas-file-type-worker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+default = [  ]
+magika-runtime = [ "dep:magika", "dep:ort" ]
+
+[lib]
+name = "atlas_file_type_worker"
+path = "src/lib.rs"
+
+[[bin]]
+name = "atlas-file-type-worker"
+path = "src/main.rs"
+required-features = [ "magika-runtime" ]
+
+[lints]
+workspace = true
+
+[dependencies]
+atlas-file-type-protocol = { path = "../file-type-protocol" }
+atlas-native-file-id = { path = "../native-file-id" }
+magika = { workspace = true, optional = true }
+ort = { workspace = true, optional = true }
+thiserror.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [ "Win32_Storage_FileSystem" ] }
+
+[dev-dependencies]
+tempfile.workspace = true
+uuid.workspace = true
