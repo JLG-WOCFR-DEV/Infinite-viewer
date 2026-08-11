@@ -1,7 +1,12 @@
 import { Schema } from 'effect';
 import { describe, expect, it } from 'vitest';
 
-import { RenameExecutionResultSchema, RenamePreviewResultSchema } from './rename';
+import {
+  RENAME_COMMANDS,
+  RenameExecutionResultSchema,
+  RenamePreviewResultSchema,
+  RenameUndoPreviewRequestSchema,
+} from './rename';
 
 const FIRST_ID = '00000000-0000-4000-8000-000000000001';
 const SECOND_ID = '00000000-0000-4000-8000-000000000002';
@@ -49,6 +54,16 @@ describe('rename IPC boundary', () => {
         renamedCount: 0,
       }),
     ).toThrow(/completed/);
+  });
+
+  it('keeps Undo preview requests root-scoped and opaque', () => {
+    expect(
+      Schema.decodeUnknownSync(RenameUndoPreviewRequestSchema)({
+        rootId: FIRST_ID,
+        completedOperationId: SECOND_ID,
+      }),
+    ).toEqual({ rootId: FIRST_ID, completedOperationId: SECOND_ID });
+    expect(RENAME_COMMANDS.undoPreview).toBe('rename_undo_preview');
   });
 
   it('rejects hashes that are not canonical lowercase SHA-256 hex', () => {

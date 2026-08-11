@@ -479,12 +479,64 @@ pub fn prepare_rename_undo(
     undo_operation_id: Uuid,
     created_at_ms: i64,
 ) -> Result<PreparedRenameOperation, RenameExecutionError> {
+    prepare_rename_undo_preview_inner(
+        store,
+        None,
+        completed_operation_id,
+        undo_operation_id,
+        created_at_ms,
+    )
+    .map(PreparedBatchRename::into_operation)
+}
+
+/// Constructs a redacted, exact inverse preview from one completed rename.
+///
+/// The expected root is checked against private completed journal evidence before any native
+/// preflight. Only display leaves, stable asset/location identifiers and confirmation hashes are
+/// exposed through [`PreparedBatchRename`]; preparing the preview does not insert a journal row or
+/// mutate the filesystem.
+///
+/// # Errors
+///
+/// Returns [`RenameExecutionError::InvalidSelectionIdentity`] when the completed operation does
+/// not belong to `expected_root_id`, and the same fail-closed Undo errors as
+/// [`prepare_rename_undo`] for unavailable or contradictory evidence.
+pub fn prepare_batch_rename_undo(
+    store: &mut CatalogStore,
+    expected_root_id: Uuid,
+    completed_operation_id: Uuid,
+    undo_operation_id: Uuid,
+    created_at_ms: i64,
+) -> Result<PreparedBatchRename, RenameExecutionError> {
+    if expected_root_id.is_nil() {
+        return Err(RenameExecutionError::InvalidSelectionIdentity);
+    }
+    prepare_rename_undo_preview_inner(
+        store,
+        Some(expected_root_id),
+        completed_operation_id,
+        undo_operation_id,
+        created_at_ms,
+    )
+}
+
+fn prepare_rename_undo_preview_inner(
+    store: &mut CatalogStore,
+    expected_root_id: Option<Uuid>,
+    completed_operation_id: Uuid,
+    undo_operation_id: Uuid,
+    created_at_ms: i64,
+) -> Result<PreparedBatchRename, RenameExecutionError> {
     if completed_operation_id == undo_operation_id || undo_operation_id.is_nil() {
         return Err(RenameExecutionError::InvalidUndoOperationIdentity);
     }
     let completed = store
         .completed_rename_operation_evidence(completed_operation_id)?
         .ok_or(RenameExecutionError::OperationNotFound)?;
+    if expected_root_id.is_some_and(|root_id| root_id != completed.root_id) {
+        return Err(RenameExecutionError::InvalidSelectionIdentity);
+    }
+    let root_id = completed.root_id;
     let mut candidates = Vec::with_capacity(completed.entries.len());
     for entry in completed.entries {
         let fingerprint = entry
@@ -501,10 +553,26 @@ pub fn prepare_rename_undo(
     }
     let plan =
         plan_undo_rename(candidates, MAX_RENAME_BATCH_ENTRIES).map_err(RenameExecutionError::UndoPlan)?;
-    preflight_rename(&plan)
+    let entries = plan
+        .entries()
+        .iter()
+        .map(|entry| {
+            Ok(BatchRenamePreviewEntry {
+                asset_id: entry.asset_id(),
+                location_id: entry.location_id(),
+                source_name: display_leaf(entry.source_path())?,
+                target_name: display_leaf(entry.target_path())?,
+            })
+        })
+        .collect::<Result<Vec<_>, RenameExecutionError>>()?;
+    let operation = preflight_rename(&plan)
         .map_err(RenameExecutionError::UndoPreflight)?
-        .prepare_operation(undo_operation_id, completed.root_id, created_at_ms, &plan)
-        .map_err(RenameExecutionError::UndoPreflight)
+        .prepare_operation(undo_operation_id, root_id, created_at_ms, &plan)
+        .map_err(RenameExecutionError::UndoPreflight)?;
+    Ok(PreparedBatchRename {
+        operation,
+        entries: entries.into_boxed_slice(),
+    })
 }
 
 /// Executes Undo as a new journaled, no-clobber forward rename.
@@ -1852,6 +1920,112 @@ mod tests {
                 && asset.asset_id == second_entry.asset_id()
                 && asset.location_key == second_entry.location_id()
         }));
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn undo_preview_is_redacted_and_does_not_mutate_or_journal() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let first = directory.path().join("a.png");
+        let second = directory.path().join("b.png");
+        let (mut store, _config, operation) =
+            journal_fixture(directory.path(), &[("a.png", "b.png"), ("b.png", "a.png")])?;
+        execute_prepared_rename(&mut store, &operation, &mut FixedClock::default())?;
+        let first_after_forward = fs::read(&first)?;
+        let second_after_forward = fs::read(&second)?;
+        let undo_operation_id = Uuid::new_v4();
+
+        let preview = prepare_batch_rename_undo(
+            &mut store,
+            operation.root_id(),
+            operation.operation_id(),
+            undo_operation_id,
+            100,
+        )?;
+
+        assert_eq!(preview.operation_id(), undo_operation_id);
+        assert_eq!(preview.entries().len(), 2);
+        assert!(preview.entries().iter().any(|entry| {
+            entry.asset_id == operation.entries()[0].asset_id()
+                && entry.location_id == operation.entries()[0].location_id()
+                && entry.source_name == "b.png"
+                && entry.target_name == "a.png"
+        }));
+        assert!(preview.entries().iter().any(|entry| {
+            entry.asset_id == operation.entries()[1].asset_id()
+                && entry.location_id == operation.entries()[1].location_id()
+                && entry.source_name == "a.png"
+                && entry.target_name == "b.png"
+        }));
+        assert_eq!(fs::read(first)?, first_after_forward);
+        assert_eq!(fs::read(second)?, second_after_forward);
+        assert!(store.load_unresolved_rename_operations()?.is_empty());
+        assert!(store.completed_rename_operation(undo_operation_id)?.is_none());
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn undo_preview_checks_expected_root_before_native_preflight() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let target = directory.path().join("after.png");
+        let (mut store, _config, operation) =
+            journal_fixture(directory.path(), &[("before.png", "after.png")])?;
+        execute_prepared_rename(&mut store, &operation, &mut FixedClock::default())?;
+        fs::remove_file(target)?;
+        let wrong_root_id = if operation.root_id() == Uuid::from_u128(1) {
+            Uuid::from_u128(2)
+        } else {
+            Uuid::from_u128(1)
+        };
+        let undo_operation_id = Uuid::new_v4();
+
+        assert!(matches!(
+            prepare_batch_rename_undo(
+                &mut store,
+                wrong_root_id,
+                operation.operation_id(),
+                undo_operation_id,
+                100,
+            ),
+            Err(RenameExecutionError::InvalidSelectionIdentity)
+        ));
+        assert!(store.load_unresolved_rename_operations()?.is_empty());
+        assert!(store.completed_rename_operation(undo_operation_id)?.is_none());
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn undo_preview_revalidates_again_at_confirmation_before_any_mutation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("before.png");
+        let target = directory.path().join("after.png");
+        let (mut store, _config, operation) =
+            journal_fixture(directory.path(), &[("before.png", "after.png")])?;
+        execute_prepared_rename(&mut store, &operation, &mut FixedClock::default())?;
+        let undo_operation_id = Uuid::new_v4();
+        let preview = prepare_batch_rename_undo(
+            &mut store,
+            operation.root_id(),
+            operation.operation_id(),
+            undo_operation_id,
+            100,
+        )?;
+        fs::remove_file(&target)?;
+        write_png(&target, 9)?;
+        let replacement_bytes = fs::read(&target)?;
+
+        assert!(matches!(
+            execute_prepared_rename(&mut store, &preview.into_operation(), &mut FixedClock::default(),),
+            Err(RenameExecutionError::ExecutionPreviewStale)
+        ));
+        assert!(!source.exists());
+        assert_eq!(fs::read(target)?, replacement_bytes);
+        assert!(store.load_unresolved_rename_operations()?.is_empty());
+        assert!(store.completed_rename_operation(undo_operation_id)?.is_none());
         Ok(())
     }
 

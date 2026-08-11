@@ -5,7 +5,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use atlas_rename_core::{PreparedRenameOperation, RenameOperationState};
 use atlas_rename_runtime::{
     BatchRenameSelection, PreparedBatchRename, RenameExecutionError, SystemJournalClock,
-    execute_prepared_rename, prepare_batch_rename, recover_forward_rename,
+    execute_prepared_rename, prepare_batch_rename, prepare_batch_rename_undo, recover_forward_rename,
 };
 use catalog_store::{CatalogStore, CatalogStoreConfig};
 use serde::{Deserialize, Serialize};
@@ -46,6 +46,13 @@ pub struct RenamePreviewPayload {
     root_id: String,
     template: String,
     selections: Vec<RenameSelectionPayload>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RenameUndoPreviewPayload {
+    root_id: String,
+    completed_operation_id: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -126,6 +133,20 @@ impl RenameCommandError {
         Self::new(
             "manualAttention",
             "Le renommage nécessite une vérification manuelle avant de continuer.",
+        )
+    }
+
+    const fn undo_unavailable() -> Self {
+        Self::new(
+            "undoUnavailable",
+            "L’annulation n’est plus disponible pour cette opération.",
+        )
+    }
+
+    const fn undo_conflict() -> Self {
+        Self::new(
+            "undoConflict",
+            "Les fichiers ont changé depuis le renommage. Aucun fichier n’a été modifié.",
         )
     }
 }
@@ -232,6 +253,46 @@ pub async fn rename_preview(
 #[tauri::command]
 #[allow(
     clippy::needless_pass_by_value,
+    reason = "Tauri injects AppHandle/State and deserializes the owned Undo preview request"
+)]
+pub async fn rename_undo_preview(
+    app: AppHandle,
+    state: State<'_, RenameCommandState>,
+    payload: RenameUndoPreviewPayload,
+) -> Result<RenamePreviewResultPayload, RenameCommandError> {
+    let database_path = catalog_database_path(&app).map_err(|_| RenameCommandError::unavailable())?;
+    let root_id = Uuid::parse_str(&payload.root_id).map_err(|_| RenameCommandError::undo_unavailable())?;
+    let completed_operation_id = Uuid::parse_str(&payload.completed_operation_id)
+        .map_err(|_| RenameCommandError::undo_unavailable())?;
+    let undo_operation_id = Uuid::new_v4();
+    let created_at_ms = epoch_ms().map_err(|_| RenameCommandError::unavailable())?;
+    let prepared = tokio::task::spawn_blocking(move || {
+        let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+            .map_err(|_| RenameCommandError::unavailable())?;
+        prepare_batch_rename_undo(
+            &mut store,
+            root_id,
+            completed_operation_id,
+            undo_operation_id,
+            created_at_ms,
+        )
+        .map_err(|error| map_undo_preview_error(&error))
+    })
+    .await
+    .map_err(|_| RenameCommandError::unavailable())??;
+
+    let result = preview_payload(&prepared);
+    state
+        .previews
+        .lock()
+        .map_err(|_| RenameCommandError::unavailable())?
+        .insert(prepared, Instant::now());
+    Ok(result)
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
     reason = "Tauri injects AppHandle/State and deserializes the owned confirmation request"
 )]
 pub async fn rename_execute(
@@ -258,7 +319,7 @@ pub async fn rename_execute(
         }
         if let Some(operation) = operation {
             let receipt = execute_prepared_rename(&mut store, &operation, &mut SystemJournalClock)
-                .map_err(|_| RenameCommandError::indeterminate())?;
+                .map_err(|error| map_execution_error(&error))?;
             return Ok(RenameExecutionResultPayload {
                 operation_id: receipt.operation_id.to_string(),
                 state: "completed",
@@ -282,6 +343,25 @@ pub async fn rename_execute(
     })
     .await
     .map_err(|_| RenameCommandError::indeterminate())?
+}
+
+const fn map_undo_preview_error(error: &RenameExecutionError) -> RenameCommandError {
+    match error {
+        RenameExecutionError::UndoPreflight(_) => RenameCommandError::undo_conflict(),
+        RenameExecutionError::OperationNotFound
+        | RenameExecutionError::InvalidSelectionIdentity
+        | RenameExecutionError::InvalidUndoOperationIdentity
+        | RenameExecutionError::InvalidUndoEvidence
+        | RenameExecutionError::UndoPlan(_) => RenameCommandError::undo_unavailable(),
+        _ => RenameCommandError::unavailable(),
+    }
+}
+
+const fn map_execution_error(error: &RenameExecutionError) -> RenameCommandError {
+    match error {
+        RenameExecutionError::ExecutionPreviewStale => RenameCommandError::stale_preview(),
+        _ => RenameCommandError::indeterminate(),
+    }
 }
 
 fn preview_payload(prepared: &PreparedBatchRename) -> RenamePreviewResultPayload {
@@ -467,6 +547,59 @@ mod tests {
                 code: "expiredPreview",
                 ..
             })
+        ));
+    }
+
+    #[test]
+    fn undo_preview_payload_is_camel_case_and_rejects_unknown_fields() {
+        let root_id = Uuid::new_v4().to_string();
+        let completed_operation_id = Uuid::new_v4().to_string();
+        let payload = serde_json::from_value::<RenameUndoPreviewPayload>(serde_json::json!({
+            "rootId": root_id,
+            "completedOperationId": completed_operation_id,
+        }))
+        .unwrap_or_else(|error| unreachable!("valid Undo preview payload must decode: {error}"));
+        assert_eq!(payload.root_id, root_id);
+        assert_eq!(payload.completed_operation_id, completed_operation_id);
+        assert!(
+            serde_json::from_value::<RenameUndoPreviewPayload>(serde_json::json!({
+                "rootId": Uuid::new_v4().to_string(),
+                "completedOperationId": Uuid::new_v4().to_string(),
+                "path": "/private/native/path.png",
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn execution_preview_stale_is_non_retryable_while_unknown_boundaries_are_indeterminate() {
+        assert!(matches!(
+            map_execution_error(&RenameExecutionError::ExecutionPreviewStale),
+            RenameCommandError {
+                code: "stalePreview",
+                ..
+            }
+        ));
+        assert!(matches!(
+            map_execution_error(&RenameExecutionError::OperationNotFound),
+            RenameCommandError {
+                code: "indeterminate",
+                ..
+            }
+        ));
+        assert!(matches!(
+            map_undo_preview_error(&RenameExecutionError::OperationNotFound),
+            RenameCommandError {
+                code: "undoUnavailable",
+                ..
+            }
+        ));
+        assert!(matches!(
+            map_undo_preview_error(&RenameExecutionError::InvalidSelectionIdentity),
+            RenameCommandError {
+                code: "undoUnavailable",
+                ..
+            }
         ));
     }
 }

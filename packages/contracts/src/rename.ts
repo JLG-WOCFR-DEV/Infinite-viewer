@@ -15,6 +15,12 @@ export const RenamePreviewRequestSchema = Schema.Struct({
 });
 export type RenamePreviewRequest = typeof RenamePreviewRequestSchema.Type;
 
+export const RenameUndoPreviewRequestSchema = Schema.Struct({
+  rootId: Schema.UUID,
+  completedOperationId: Schema.UUID,
+});
+export type RenameUndoPreviewRequest = typeof RenameUndoPreviewRequestSchema.Type;
+
 export const RenamePreviewEntrySchema = Schema.Struct({
   assetId: Schema.UUID,
   locationKey: Schema.UUID,
@@ -47,5 +53,6 @@ export type RenameExecutionResult = typeof RenameExecutionResultSchema.Type;
 
 export const RENAME_COMMANDS = {
   preview: 'rename_preview',
+  undoPreview: 'rename_undo_preview',
   execute: 'rename_execute',
 } as const;

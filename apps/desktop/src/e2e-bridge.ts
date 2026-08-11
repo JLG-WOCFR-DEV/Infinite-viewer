@@ -17,6 +17,11 @@ interface E2ERenameScenario {
   readonly preview: RenamePreviewResult;
   readonly execution: RenameExecutionResult;
   readonly executionDelayMs?: number;
+  readonly undo?: {
+    readonly preview: RenamePreviewResult;
+    readonly execution: RenameExecutionResult;
+    readonly executionDelayMs?: number;
+  };
 }
 
 interface InfiniteViewerE2EBridge {
@@ -72,12 +77,25 @@ export function installE2EBridge(): void {
         scenario
           ? {
               preview: async () => scenario.preview,
-              execute: async () => {
-                if (scenario.executionDelayMs && scenario.executionDelayMs > 0) {
-                  await new Promise((resolve) => window.setTimeout(resolve, scenario.executionDelayMs));
+              undoPreview: async () => {
+                if (!scenario.undo) throw new Error('No Undo preview is installed for this E2E scenario.');
+                return scenario.undo.preview;
+              },
+              execute: async (preview) => {
+                const executionScenario =
+                  preview.previewId === scenario.preview.previewId
+                    ? { result: scenario.execution, delayMs: scenario.executionDelayMs }
+                    : preview.previewId === scenario.undo?.preview.previewId
+                      ? { result: scenario.undo.execution, delayMs: scenario.undo.executionDelayMs }
+                      : null;
+                if (!executionScenario) {
+                  throw new Error(`No execution is installed for preview ${preview.previewId}.`);
+                }
+                if (executionScenario.delayMs && executionScenario.delayMs > 0) {
+                  await new Promise((resolve) => window.setTimeout(resolve, executionScenario.delayMs));
                 }
                 const targets = new Map(
-                  scenario.preview.entries.map((entry) => [entry.locationKey, entry.targetName]),
+                  preview.entries.map((entry) => [entry.locationKey, entry.targetName]),
                 );
                 catalogAssets = catalogAssets.map((asset) => {
                   const targetName = targets.get(asset.locationKey);
@@ -89,7 +107,7 @@ export function installE2EBridge(): void {
                   const prefix = separatorIndex < 0 ? '' : asset.relativePath.slice(0, separatorIndex + 1);
                   return { ...asset, relativePath: `${prefix}${targetName}`, fileName: targetName };
                 });
-                return scenario.execution;
+                return executionScenario.result;
               },
             }
           : null,

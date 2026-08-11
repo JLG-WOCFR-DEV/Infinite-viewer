@@ -156,8 +156,11 @@
 - The flat Base UI rename inspector now virtualizes the exhaustive preview, confirms the immutable native plan, keeps
   hardlink occurrences distinct by `locationKey`, and refreshes renamed rows plus the visible catalogue window from
   SQLite after success. Browser and native macOS E2E cover the complete two-file flow.
-- Per-row recovery diagnostics, Undo controls, hard-kill/NTFS chaos tests, native Windows execution and Magika remain
-  open.
+- The same flat inspector now prepares a root-scoped inverse preview, asks for a second confirmation, executes it
+  through the original hash-fenced command, and refreshes the authoritative catalogue after restoring the names. The
+  preview itself does not insert a journal row or mutate the filesystem.
+- Per-row recovery diagnostics, persistent Undo history after restart, hard-kill/NTFS chaos tests, native Windows
+  execution and Magika remain open.
 
 ### Delivery foundation
 
@@ -300,10 +303,10 @@ or per-frame camera JSON synchronization.
 The lexical Rust validator is not a compiler.
 
 For the current rename-UI candidate, `quality:fast` passes end to end with Node 22 and Python 3.12. Rust 1.96 format,
-workspace check, strict Clippy and all 355 unit tests pass. The pinned React Doctor reports 64/100 with no error and 14
-non-blocking decomposition, reducer and effect-subscription warnings. Browser E2E passes 9/9 in Chrome and native macOS E2E passes 9/9 in the
-Tauri WebView, including scan cancellation, worker recovery, a real two-file rename and the 10 000-image Grid→Focus
-path. Generated E2E logs are sanitized before artifact validation.
+workspace check, strict Clippy and all 360 unit tests pass. React Doctor latest on the changed surface reports 80/100
+with no error and four non-blocking component-structure warnings. Browser E2E passes 9/9 in Chrome and native macOS
+E2E passes 9/9 in the Tauri WebView, including scan cancellation, worker recovery, a real two-file rename followed by
+its confirmed Undo, and the 10 000-image Grid→Focus path. Generated E2E logs are sanitized before artifact validation.
 
 ## 4. Validation still required per platform
 

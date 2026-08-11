@@ -253,7 +253,7 @@ L’`asset_id` reste l’identité ; le chemin est une localisation mutable.
 | R07 | EN COURS | Sol + Terra  | E4     | R05, R06  | staging même volume et checkpoints durables                 | fault injection avant/après chaque rename ; aucune perte/duplication          |
 | R08 | EN COURS | Sol          | E3     | R07       | recovery idempotent au démarrage                            | startup/reprise/rollback macOS verts ; hard-kill et Windows restent           |
 | R09 | FAIT     | Terra + Sol  | E2     | R07       | commit catalogue/FTS/cache                                  | transaction atomique, identité/géométrie/rating/tags/cache conservés          |
-| R10 | EN COURS | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | restauration/refus/recovery prouvés macOS ; UI et Windows restent             |
+| R10 | EN COURS | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | moteur, aperçu, confirmation, refresh et recovery macOS verts ; Windows reste |
 | R11 | EN COURS | Luna + Terra | E3     | R04       | aperçu exhaustif Base UI                                    | UI, hash, refresh et E2E macOS verts ; preuve native Windows reste            |
 | R12 | PLANIFIÉ | Luna + Terra | E3     | R07–R10   | progression, annulation, rapport et reprise UX              | pas de mutation avant confirmation ; statut actionnable par entrée            |
 | R13 | PLANIFIÉ | Sol          | E4     | R07–R12   | chaos test 1k+ fichiers macOS/Windows                       | kill process, disque plein, permission, tiers-modification et cycles couverts |
@@ -280,7 +280,11 @@ Base UI est intégrée sans modal ni carte, virtualise l'aperçu exhaustif, sél
 et relit le catalogue après succès afin de restaurer l'ordre et les `layoutIndex` autoritatifs. Le navigateur prouve un
 seul fond actif, les deux thèmes, le clavier et l'accessibilité ; l'E2E Tauri macOS prouve aperçu sans mutation,
 confirmation, publication de deux fichiers et rafraîchissement. Les diagnostics détaillés par ligne, l'UX Undo/reprise
-et la preuve WebView2/NTFS Windows restent à livrer dans R12/R13 avant de fermer la porte R20.
+persistante après redémarrage et la preuve WebView2/NTFS Windows restent à livrer dans R12/R13 avant de fermer la
+porte R20. L'Undo immédiat est désormais une seconde opération confirmée : React demande un aperçu root-scopé à partir
+de l'UUID terminé, Rust génère un nouvel UUID, inverse les feuilles redacted, puis réutilise strictement le même
+registre borné, le même hash, `rename_execute`, le journal et le recovery. L'E2E Tauri macOS prouve que l'aperçu inverse
+ne touche pas au disque, que la confirmation restaure les deux noms et que les `locationKey` restent identiques.
 
 R01 est fixé par l’ADR 0026 : aucun écrasement, staging sibling sur le même volume pour la casse et les cycles, identité
 native exacte, recovery fail-closed et Undo conditionnel à l’empreinte post-opération. R02 livre le parseur pur borné :
@@ -385,8 +389,11 @@ le commit catalogue ordinaires. Undo est donc une nouvelle saga auditée et réc
 l'historique. Un swap retrouve ses octets, chemins, `asset_id` et `location_id` d'origine ; le remplacement d'une
 destination par un tiers est refusé avant insertion du nouveau journal même avec une taille et un timestamp identiques,
 car le File ID diffère. Une interruption après le syscall de publication reprend idempotemment depuis le nouvel
-identifiant d'opération après réouverture de la base. R10 reste `EN COURS` jusqu'au câblage Tauri/UX et à l'exécution
-native NTFS Windows.
+identifiant d'opération après réouverture de la base. Le câblage Tauri/UX macOS est livré : l'action plate
+« Rétablir les noms » ouvre un aperçu inverse
+exhaustif, exige une seconde confirmation, annonce « Rétablissement… », relit le catalogue après succès et conserve
+l'aperçu exact pour une reprise idempotente si la réponse native est perdue. R10 reste ouvert uniquement parce que la
+preuve native NTFS/WebView2 au même SHA n'a pas encore été exécutée.
 
 ## 8. Phase C — capture native 0.1
 

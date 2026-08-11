@@ -166,6 +166,7 @@ describe('Infinite Viewer browser shell', () => {
     const firstLocation = '00000000-0000-4000-8000-000000000003';
     const secondLocation = '00000000-0000-4000-8000-000000000004';
     const previewId = '00000000-0000-4000-8000-000000000005';
+    const undoPreviewId = '00000000-0000-4000-8000-000000000006';
     await browser.waitUntil(() => browser.execute(() => Boolean(Reflect.get(window, 'infiniteViewerE2E'))));
     await browser.execute(
       (payload) => {
@@ -245,6 +246,24 @@ describe('Infinite Viewer browser shell', () => {
           },
           execution: { operationId: previewId, state: 'completed', renamedCount: 1 },
           executionDelayMs: 250,
+          undo: {
+            preview: {
+              previewId: undoPreviewId,
+              planHash: '33'.repeat(32),
+              analysisHash: '44'.repeat(32),
+              entryCount: 1,
+              entries: [
+                {
+                  assetId,
+                  locationKey: firstLocation,
+                  sourceName: 'apres-001.png',
+                  targetName: 'avant-a.png',
+                },
+              ],
+            },
+            execution: { operationId: undoPreviewId, state: 'completed', renamedCount: 1 },
+            executionDelayMs: 250,
+          },
         },
       },
     );
@@ -306,8 +325,33 @@ describe('Infinite Viewer browser shell', () => {
     await expect($('[data-testid="rename-panel"]')).not.toHaveText(
       expect.stringContaining('Rouvrez le dossier'),
     );
+    await $('[data-testid="rename-undo-preview"]').click();
+    await expect($('[data-testid="rename-preview-row"]')).toHaveText(expect.stringContaining('avant-a.png'));
+    await expect($('[data-testid="rename-undo-confirm"]')).toBeDisplayed();
+    const undoBackgrounds = await browser.execute(() => {
+      const undoPanel = document.querySelector('[data-testid="rename-panel"]');
+      if (!(undoPanel instanceof HTMLElement)) throw new TypeError('Missing Undo preview panel');
+      return [undoPanel, ...undoPanel.querySelectorAll('button')].map(
+        (element) => getComputedStyle(element).backgroundColor,
+      );
+    });
+    expect(
+      undoBackgrounds.every(
+        (backgroundColor) => backgroundColor === 'rgba(0, 0, 0, 0)' || backgroundColor === 'transparent',
+      ),
+    ).toBe(true);
+    const undoAccessibility = await new AxeBuilder({ client: browser })
+      .include('[data-testid="rename-panel"]')
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'])
+      .analyze();
+    expect(undoAccessibility.violations).toEqual([]);
+    await $('[data-testid="rename-undo-confirm"]').click();
+    await expect($('[data-testid="rename-panel"]')).toHaveText(expect.stringContaining('Rétablissement…'));
+    await expect($('[data-testid="rename-undo-complete"]')).toHaveText(
+      expect.stringContaining('1 nom d’origine rétabli'),
+    );
     await $('[data-testid="rename-close"]').click();
-    await expect($('[data-testid="inspector-name"]')).toHaveText('apres-001.png');
+    await expect($('[data-testid="inspector-name"]')).toHaveText('avant-a.png');
     await browser.execute((locationKey) => {
       const bridge = Reflect.get(window, 'infiniteViewerE2E');
       const selectLocation =

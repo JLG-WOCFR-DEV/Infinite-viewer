@@ -53,6 +53,7 @@ export {
   RenamePreviewRequestSchema,
   RenamePreviewResultSchema,
   RenameSelectionSchema,
+  RenameUndoPreviewRequestSchema,
 } from './rename';
 export type {
   RenameExecuteRequest,
@@ -61,6 +62,7 @@ export type {
   RenamePreviewRequest,
   RenamePreviewResult,
   RenameSelection,
+  RenameUndoPreviewRequest,
 } from './rename';
 export type {
   AssetClassification,

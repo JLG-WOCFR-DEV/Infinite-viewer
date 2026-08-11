@@ -14,12 +14,15 @@ import {
   executeRenamePreview,
   isRetryableRenameExecutionError,
   prepareRenamePreview,
+  prepareRenameUndoPreview,
 } from '../services/rename-service';
 
 const DEFAULT_RENAME_TEMPLATE = '{name}-{seq:000}.{ext}';
 const PREVIEW_ROW_HEIGHT = 44;
 const PREVIEW_VIEWPORT_HEIGHT = 264;
 const PREVIEW_OVERSCAN_ROWS = 5;
+
+type RenameBusyState = 'preview' | 'execute' | 'undoPreview' | 'undoExecute';
 
 interface RenamePanelProps {
   readonly rootId: string;
@@ -61,6 +64,9 @@ const styles = stylex.create({
     gridTemplateRows: 'auto auto minmax(0, 1fr) auto',
     overflow: 'hidden',
     backgroundColor: 'transparent',
+  },
+  undoRoot: {
+    gridTemplateRows: 'auto minmax(0, 1fr) auto',
   },
   header: {
     minHeight: 46,
@@ -239,6 +245,9 @@ const styles = stylex.create({
     gridTemplateColumns: '1fr 1fr',
     gap: 6,
   },
+  singleAction: {
+    gridColumn: '1 / -1',
+  },
   action: {
     minHeight: 34,
     padding: '0 10px',
@@ -286,7 +295,13 @@ function displayError(error: unknown, fallback: string): string {
   return error instanceof Error && error.message.trim() ? error.message : fallback;
 }
 
-function RenamePreviewRows({ entries }: { readonly entries: ReadonlyArray<RenamePreviewEntry> }) {
+function RenamePreviewRows({
+  entries,
+  ariaLabel,
+}: {
+  readonly entries: ReadonlyArray<RenamePreviewEntry>;
+  readonly ariaLabel: string;
+}) {
   const [scrollTop, setScrollTop] = useState(0);
   const window = calculateRenamePreviewWindow(entries.length, scrollTop);
   const visibleEntries = entries.slice(window.start, window.end);
@@ -299,7 +314,7 @@ function RenamePreviewRows({ entries }: { readonly entries: ReadonlyArray<Rename
     <ol
       data-testid="rename-preview-list"
       {...stylex.props(styles.previewList, styles.previewRows)}
-      aria-label="Aperçu exhaustif des nouveaux noms"
+      aria-label={ariaLabel}
       onScroll={handleScroll}
       style={{ paddingBlockStart: window.paddingTop, paddingBlockEnd: window.paddingBottom }}
     >
@@ -332,12 +347,14 @@ export function RenamePanel({ rootId, selections, onClose, onCompleted }: Rename
   const [template, setTemplate] = useState(DEFAULT_RENAME_TEMPLATE);
   const [preview, setPreview] = useState<RenamePreviewResult | null>(null);
   const [result, setResult] = useState<RenameExecutionResult | null>(null);
-  const [busy, setBusy] = useState<'preview' | 'execute' | null>(null);
+  const [undoPreview, setUndoPreview] = useState<RenamePreviewResult | null>(null);
+  const [undoResult, setUndoResult] = useState<RenameExecutionResult | null>(null);
+  const [busy, setBusy] = useState<RenameBusyState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshWarning, setRefreshWarning] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const requestGenerationRef = useRef(0);
-  const operationLockRef = useRef<'preview' | 'execute' | null>(null);
+  const operationLockRef = useRef<RenameBusyState | null>(null);
   const verifiedContextRef = useRef<string | null>(null);
   const contextFingerprint = `${rootId}\n${selections
     .map((selection) => `${selection.assetId}:${selection.locationKey}`)
@@ -361,6 +378,8 @@ export function RenamePanel({ rootId, selections, onClose, onCompleted }: Rename
     verifiedContextRef.current = null;
     setPreview(null);
     setResult(null);
+    setUndoPreview(null);
+    setUndoResult(null);
     setError(null);
     setRefreshWarning(null);
   };
@@ -431,8 +450,77 @@ export function RenamePanel({ rootId, selections, onClose, onCompleted }: Rename
     }
   };
 
-  const canClose = busy !== 'execute';
+  const handleUndoPreview = async () => {
+    if (!preview || !result || undoPreview || undoResult || operationLockRef.current) return;
+    operationLockRef.current = 'undoPreview';
+    const generation = requestGenerationRef.current + 1;
+    requestGenerationRef.current = generation;
+    setBusy('undoPreview');
+    setError(null);
+    setRefreshWarning(null);
+    try {
+      const nextPreview = await Effect.runPromise(
+        prepareRenameUndoPreview({ rootId, completedOperationId: result.operationId }, preview),
+      );
+      if (!mountedRef.current || requestGenerationRef.current !== generation) return;
+      setUndoPreview(nextPreview);
+    } catch (cause: unknown) {
+      if (!mountedRef.current || requestGenerationRef.current !== generation) return;
+      setError(displayError(cause, 'L’aperçu de rétablissement ne peut pas être préparé.'));
+    } finally {
+      operationLockRef.current = null;
+      if (mountedRef.current && requestGenerationRef.current === generation) setBusy(null);
+    }
+  };
+
+  const handleUndoExecute = async () => {
+    if (!undoPreview || operationLockRef.current || undoResult) return;
+    operationLockRef.current = 'undoExecute';
+    const generation = requestGenerationRef.current + 1;
+    requestGenerationRef.current = generation;
+    setBusy('undoExecute');
+    setError(null);
+    setRefreshWarning(null);
+    try {
+      const execution = await Effect.runPromise(executeRenamePreview(undoPreview));
+      if (!mountedRef.current || requestGenerationRef.current !== generation) return;
+      setUndoResult(execution);
+      try {
+        await onCompleted(undoPreview, execution);
+      } catch {
+        if (mountedRef.current && requestGenerationRef.current === generation) {
+          setRefreshWarning('Rétablissement terminé. Rouvrez le dossier pour actualiser les noms affichés.');
+        }
+      }
+    } catch (cause: unknown) {
+      if (!mountedRef.current || requestGenerationRef.current !== generation) return;
+      if (isRetryableRenameExecutionError(cause)) {
+        setError(
+          `${displayError(cause, 'La réponse du rétablissement a été perdue.')} Réessayez pour reprendre exactement cette opération.`,
+        );
+      } else {
+        setUndoPreview(null);
+        setError(
+          `${displayError(cause, 'Les noms n’ont pas pu être rétablis.')} Vérifiez à nouveau les fichiers avant de recommencer.`,
+        );
+      }
+    } finally {
+      operationLockRef.current = null;
+      if (mountedRef.current && requestGenerationRef.current === generation) setBusy(null);
+    }
+  };
+
+  const handleUndoBack = () => {
+    requestGenerationRef.current += 1;
+    setUndoPreview(null);
+    setError(null);
+    setRefreshWarning(null);
+  };
+
+  const canClose = busy !== 'execute' && busy !== 'undoExecute';
   const countLabel = selections.length.toLocaleString('fr-FR');
+  const undoMode = undoPreview !== null || undoResult !== null;
+  const activePreview = undoPreview ?? preview;
 
   useEffect(() => {
     const handleEscape = (event: KeyboardEvent) => {
@@ -448,22 +536,25 @@ export function RenamePanel({ rootId, selections, onClose, onCompleted }: Rename
   return (
     <section
       data-testid="rename-panel"
-      {...stylex.props(styles.root)}
+      {...stylex.props(styles.root, undoMode && styles.undoRoot)}
       aria-labelledby={inputId + '-title'}
       aria-busy={busy !== null}
     >
       <header {...stylex.props(styles.header)}>
         <div {...stylex.props(styles.titleGroup)}>
           <h2 id={inputId + '-title'} {...stylex.props(styles.title)}>
-            Renommer {countLabel} image{selections.length > 1 ? 's' : ''}
+            {undoMode ? 'Rétablir' : 'Renommer'} {countLabel}{' '}
+            {undoMode ? `nom${selections.length > 1 ? 's' : ''}` : `image${selections.length > 1 ? 's' : ''}`}
           </h2>
-          <p {...stylex.props(styles.subtitle)}>Aucune modification avant confirmation</p>
+          <p {...stylex.props(styles.subtitle)}>
+            {undoResult ? 'Noms d’origine restaurés' : 'Aucune modification avant confirmation'}
+          </p>
         </div>
         <button
           type="button"
           data-testid="rename-close"
           {...stylex.props(styles.iconButton)}
-          aria-label="Fermer le renommage"
+          aria-label={undoMode ? 'Fermer le rétablissement des noms' : 'Fermer le renommage'}
           disabled={!canClose}
           onClick={onClose}
         >
@@ -471,37 +562,46 @@ export function RenamePanel({ rootId, selections, onClose, onCompleted }: Rename
         </button>
       </header>
 
-      <div {...stylex.props(styles.form)}>
-        <label htmlFor={inputId} {...stylex.props(styles.label)}>
-          Modèle de nom
-        </label>
-        <input
-          id={inputId}
-          ref={inputRef}
-          data-testid="rename-template"
-          {...stylex.props(styles.input)}
-          value={template}
-          maxLength={4_096}
-          spellCheck={false}
-          aria-describedby={helpId}
-          disabled={busy !== null || result !== null}
-          onChange={(event) => handleTemplateChange(event.currentTarget.value)}
-        />
-        <p id={helpId} {...stylex.props(styles.help)}>
-          Variables : {'{name}'}, {'{seq:000}'}, {'{date}'}, {'{width}'}, {'{height}'}, {'{ext}'}
-        </p>
-      </div>
+      {!undoMode ? (
+        <div {...stylex.props(styles.form)}>
+          <label htmlFor={inputId} {...stylex.props(styles.label)}>
+            Modèle de nom
+          </label>
+          <input
+            id={inputId}
+            ref={inputRef}
+            data-testid="rename-template"
+            {...stylex.props(styles.input)}
+            value={template}
+            maxLength={4_096}
+            spellCheck={false}
+            aria-describedby={helpId}
+            disabled={busy !== null || result !== null}
+            onChange={(event) => handleTemplateChange(event.currentTarget.value)}
+          />
+          <p id={helpId} {...stylex.props(styles.help)}>
+            Variables : {'{name}'}, {'{seq:000}'}, {'{date}'}, {'{width}'}, {'{height}'}, {'{ext}'}
+          </p>
+        </div>
+      ) : null}
 
       <div {...stylex.props(styles.preview)}>
-        {preview ? (
+        {activePreview ? (
           <>
             <div {...stylex.props(styles.previewHeader)}>
-              <span>Aperçu complet</span>
+              <span>{undoMode ? 'Aperçu du rétablissement' : 'Aperçu complet'}</span>
               <span data-testid="rename-preview-count" {...stylex.props(styles.previewCount)}>
-                {preview.entryCount.toLocaleString('fr-FR')}
+                {activePreview.entryCount.toLocaleString('fr-FR')}
               </span>
             </div>
-            <RenamePreviewRows entries={preview.entries} />
+            <RenamePreviewRows
+              entries={activePreview.entries}
+              ariaLabel={
+                undoMode
+                  ? 'Aperçu exhaustif des noms d’origine à rétablir'
+                  : 'Aperçu exhaustif des nouveaux noms'
+              }
+            />
           </>
         ) : (
           <p {...stylex.props(styles.emptyPreview)}>
@@ -511,21 +611,45 @@ export function RenamePanel({ rootId, selections, onClose, onCompleted }: Rename
       </div>
 
       <footer {...stylex.props(styles.footer)}>
-        {result ? (
-          <output data-testid="rename-complete" {...stylex.props(styles.status, styles.success)}>
+        {result && !undoMode ? (
+          <output
+            data-testid="rename-complete"
+            aria-live="polite"
+            {...stylex.props(styles.status, styles.success)}
+          >
             <Check size={12} aria-hidden="true" />
             {result.renamedCount.toLocaleString('fr-FR')} fichier
             {result.renamedCount > 1 ? 's' : ''} renommé{result.renamedCount > 1 ? 's' : ''}
           </output>
         ) : null}
+        {undoResult ? (
+          <output
+            data-testid="rename-undo-complete"
+            aria-live="polite"
+            {...stylex.props(styles.status, styles.success)}
+          >
+            <Check size={12} aria-hidden="true" />
+            {undoResult.renamedCount.toLocaleString('fr-FR')} nom
+            {undoResult.renamedCount > 1 ? 's' : ''} d’origine rétabli
+            {undoResult.renamedCount > 1 ? 's' : ''}
+          </output>
+        ) : null}
         {busy ? (
           <output aria-live="polite" {...stylex.props(styles.status)}>
             <LoaderCircle size={12} aria-hidden="true" {...stylex.props(styles.spinning)} />
-            {busy === 'preview' ? 'Vérification des fichiers…' : 'Renommage en cours…'}
+            {busy === 'preview'
+              ? 'Vérification des fichiers…'
+              : busy === 'execute'
+                ? 'Renommage en cours…'
+                : busy === 'undoPreview'
+                  ? 'Vérification des noms d’origine…'
+                  : 'Rétablissement…'}
           </output>
         ) : null}
         {refreshWarning ? (
-          <output {...stylex.props(styles.status, styles.warning)}>{refreshWarning}</output>
+          <output aria-live="polite" {...stylex.props(styles.status, styles.warning)}>
+            {refreshWarning}
+          </output>
         ) : null}
         {error ? (
           <p data-testid="rename-error" role="alert" {...stylex.props(styles.status, styles.error)}>
@@ -533,29 +657,72 @@ export function RenamePanel({ rootId, selections, onClose, onCompleted }: Rename
           </p>
         ) : null}
         <div {...stylex.props(styles.actionRow)}>
-          <button type="button" {...stylex.props(styles.action)} disabled={!canClose} onClick={onClose}>
-            {result ? 'Fermer' : 'Annuler'}
-          </button>
-          {preview && !result ? (
-            <button
-              type="button"
-              data-testid="rename-confirm"
-              {...stylex.props(styles.action, styles.primaryAction)}
-              disabled={busy !== null}
-              onClick={() => void handleExecute()}
-            >
-              Renommer {countLabel} fichier{selections.length > 1 ? 's' : ''}
+          {undoResult ? (
+            <button type="button" {...stylex.props(styles.action, styles.singleAction)} onClick={onClose}>
+              Fermer
             </button>
+          ) : undoPreview ? (
+            <>
+              <button
+                type="button"
+                {...stylex.props(styles.action)}
+                disabled={!canClose}
+                onClick={handleUndoBack}
+              >
+                Retour
+              </button>
+              <button
+                type="button"
+                data-testid="rename-undo-confirm"
+                {...stylex.props(styles.action, styles.primaryAction)}
+                disabled={busy !== null}
+                onClick={() => void handleUndoExecute()}
+              >
+                {error ? 'Reprendre' : `Rétablir ${countLabel} nom${selections.length > 1 ? 's' : ''}`}
+              </button>
+            </>
+          ) : result ? (
+            <>
+              <button type="button" {...stylex.props(styles.action)} disabled={!canClose} onClick={onClose}>
+                Fermer
+              </button>
+              <button
+                type="button"
+                data-testid="rename-undo-preview"
+                {...stylex.props(styles.action, styles.primaryAction)}
+                disabled={busy !== null}
+                onClick={() => void handleUndoPreview()}
+              >
+                Rétablir les noms
+              </button>
+            </>
           ) : (
-            <button
-              type="button"
-              data-testid="rename-preview"
-              {...stylex.props(styles.action, !result && styles.primaryAction)}
-              disabled={!template.trim() || busy !== null || result !== null}
-              onClick={() => void handlePreview()}
-            >
-              Vérifier
-            </button>
+            <>
+              <button type="button" {...stylex.props(styles.action)} disabled={!canClose} onClick={onClose}>
+                Annuler
+              </button>
+              {preview ? (
+                <button
+                  type="button"
+                  data-testid="rename-confirm"
+                  {...stylex.props(styles.action, styles.primaryAction)}
+                  disabled={busy !== null}
+                  onClick={() => void handleExecute()}
+                >
+                  {error ? 'Reprendre' : `Renommer ${countLabel} fichier${selections.length > 1 ? 's' : ''}`}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="rename-preview"
+                  {...stylex.props(styles.action, styles.primaryAction)}
+                  disabled={!template.trim() || busy !== null}
+                  onClick={() => void handlePreview()}
+                >
+                  Vérifier
+                </button>
+              )}
+            </>
           )}
         </div>
       </footer>

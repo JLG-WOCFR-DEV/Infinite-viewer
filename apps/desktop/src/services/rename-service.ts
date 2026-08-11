@@ -1,4 +1,9 @@
-import type { RenameExecutionResult, RenamePreviewRequest, RenamePreviewResult } from '@atlas/contracts';
+import type {
+  RenameExecutionResult,
+  RenamePreviewRequest,
+  RenamePreviewResult,
+  RenameUndoPreviewRequest,
+} from '@atlas/contracts';
 import { RENAME_COMMANDS, RenameExecutionResultSchema, RenamePreviewResultSchema } from '@atlas/contracts';
 import { invoke } from '@tauri-apps/api/core';
 import { Effect, Schema } from 'effect';
@@ -12,6 +17,7 @@ const decodeExecution = Schema.decodeUnknown(RenameExecutionResultSchema);
 
 interface RenameServiceE2EAdapter {
   readonly preview: (payload: RenamePreviewRequest) => Promise<unknown>;
+  readonly undoPreview: (payload: RenameUndoPreviewRequest) => Promise<unknown>;
   readonly execute: (preview: RenamePreviewResult) => Promise<unknown>;
 }
 
@@ -110,6 +116,57 @@ export function prepareRenamePreview(payload: RenamePreviewRequest) {
         [...requestedSelections.keys()].some((selection) => !returnedSelections.has(selection))
       ) {
         return Effect.fail(new Error('Les fichiers de l’aperçu ne correspondent pas à la sélection.'));
+      }
+      return Effect.succeed<RenamePreviewResult>(preview);
+    }),
+  );
+}
+
+export function prepareRenameUndoPreview(
+  payload: RenameUndoPreviewRequest,
+  completedPreview: RenamePreviewResult,
+) {
+  if (!hasTauriRuntime() && !e2eAdapter) {
+    return Effect.fail(new Error('Le rétablissement des noms nécessite l’application Tauri.'));
+  }
+  if (payload.completedOperationId !== completedPreview.previewId) {
+    return Effect.fail(new Error('L’opération terminée ne correspond pas à l’aperçu affiché.'));
+  }
+  const completedEntries = new Map(
+    completedPreview.entries.map((entry) => [`${entry.assetId}:${entry.locationKey}`, entry]),
+  );
+  if (completedEntries.size !== completedPreview.entries.length) {
+    return Effect.fail(new Error('L’aperçu terminé contient un emplacement en double.'));
+  }
+  return Effect.tryPromise({
+    try: () =>
+      e2eAdapter
+        ? e2eAdapter.undoPreview(payload)
+        : invoke<unknown>(RENAME_COMMANDS.undoPreview, { payload }),
+    catch: (cause) =>
+      new Error('L’aperçu de rétablissement ne peut pas être préparé sur les fichiers actuels.', {
+        cause,
+      }),
+  }).pipe(
+    Effect.flatMap(decodePreview),
+    Effect.flatMap((preview) => {
+      const returnedSelections = new Set(
+        preview.entries.map((entry) => `${entry.assetId}:${entry.locationKey}`),
+      );
+      const namesAreReversed = preview.entries.every((entry) => {
+        const completed = completedEntries.get(`${entry.assetId}:${entry.locationKey}`);
+        return completed?.sourceName === entry.targetName && completed.targetName === entry.sourceName;
+      });
+      if (
+        preview.entryCount !== preview.entries.length ||
+        preview.entries.length !== completedPreview.entryCount ||
+        returnedSelections.size !== preview.entries.length ||
+        [...completedEntries.keys()].some((selection) => !returnedSelections.has(selection)) ||
+        !namesAreReversed
+      ) {
+        return Effect.fail(
+          new Error('Les fichiers de l’aperçu de rétablissement ne correspondent pas au renommage terminé.'),
+        );
       }
       return Effect.succeed<RenamePreviewResult>(preview);
     }),

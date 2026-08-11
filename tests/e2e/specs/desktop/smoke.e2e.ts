@@ -550,8 +550,19 @@ describe('Infinite Viewer native desktop smoke', () => {
       await $('[data-testid="rename-confirm"]').click();
       await $('[data-testid="rename-complete"]').waitForDisplayed({ timeout: 15_000 });
       expect((await readdir(scanRoot)).toSorted()).toEqual(['renamed-01.png', 'renamed-02.png']);
+
+      await $('[data-testid="rename-undo-preview"]').click();
+      await expect($$('[data-testid="rename-preview-row"]')).toBeElementsArrayOfSize(2);
+      await expect($('[data-testid="rename-preview-list"]')).toHaveText(
+        expect.stringContaining('before-a.png'),
+      );
+      expect((await readdir(scanRoot)).toSorted()).toEqual(['renamed-01.png', 'renamed-02.png']);
+
+      await $('[data-testid="rename-undo-confirm"]').click();
+      await $('[data-testid="rename-undo-complete"]').waitForDisplayed({ timeout: 15_000 });
+      expect((await readdir(scanRoot)).toSorted()).toEqual(['before-a.png', 'before-b.png']);
       await $('[data-testid="rename-close"]').click();
-      await expect($('[data-testid="inspector-name"]')).toHaveText('renamed-01.png');
+      await expect($('[data-testid="inspector-name"]')).toHaveText('before-a.png');
 
       const refreshed = await browser.tauri.execute(
         async ({ core }, rootId) => core.invoke('library_browse_page', { rootId, offset: 0, limit: 10 }),
@@ -565,8 +576,8 @@ describe('Infinite Viewer native desktop smoke', () => {
         throw new TypeError('Browse assets are unavailable');
       }
       expect(afterAssets.map((asset) => Reflect.get(asset ?? {}, 'fileName'))).toEqual([
-        'renamed-01.png',
-        'renamed-02.png',
+        'before-a.png',
+        'before-b.png',
       ]);
       const afterLocationKeys = afterAssets
         .map((asset) => String(Reflect.get(asset ?? {}, 'locationKey')))
