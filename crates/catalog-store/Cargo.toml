@@ -8,6 +8,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+atlas-native-file-id = { path = "../native-file-id" }
 atlas-geometry-core = { path = "../geometry-core" }
 atlas-library-scanner = { path = "../library-scanner" }
 atlas-native-path-key = { path = "../native-path-key" }

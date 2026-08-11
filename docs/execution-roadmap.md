@@ -173,6 +173,24 @@ Chaque tranche reste livrable et réversible séparément ; aucune tranche ne re
 Le code cœur V21B est terminé lorsque son commit est propre ; `V21` reste `EN COURS` tant que V21K et V21L ne sont pas
 verts. L'ancien catalogue lossy est migré sans deviner : toute ligne non vérifiable reste explicitement à réconcilier.
 
+### Décomposition V21F — staging et réconciliation de snapshot
+
+ADR 0025 interdit toute réconciliation autoritaire pendant un lot : un snapshot complet est d'abord stagé, puis planifié
+en O(n) et publié dans une transaction unique. Les étapes ci-dessous restent séparées pour que chaque invariant puisse
+être revu et annulé indépendamment.
+
+| ID    | État     | Pilote      | Effort | Dépend de | Livraison                                                           | Preuve locale minimale                                                          |
+| ----- | -------- | ----------- | ------ | --------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| V21F1 | EN COURS | Terra + Sol | E2     | V21C–V21E | observation `file_id_key` additive, non-Serde, writer v7            | macOS rename/hardlink/replacement verts ; compilation et exécution Windows dues |
+| V21F2 | PLANIFIÉ | Terra + Sol | E3     | V21F1     | migration v8 : staging, FK de lease, fin des uniques TEXT           | base vide/N−1, rollback injecté, FK/quick, takeover cascade                     |
+| V21F3 | PLANIFIÉ | Sol + Terra | E3     | V21F2     | planificateur pur exact-path → File ID unique → ambiguïté bloquante | matrice unchanged/rename/replacement/hardlink/many-to-many                      |
+| V21F4 | PLANIFIÉ | Terra       | E3     | V21F2–F3  | batches idempotents vers staging uniquement                         | replay identique vert, conflit rouge, aucune mutation asset/FTS avant complete  |
+| V21F5 | PLANIFIÉ | Terra + Sol | E4     | V21F4     | completion atomique, stale/missing/FTS et root durable              | fault injection, tags/géométrie/cache préservés, decode rouge présent           |
+| V21F6 | PLANIFIÉ | Sol + Luna  | E3     | V21F5     | preuves natives et performance                                      | Unix non-UTF8, Windows case/slash, 10k O(n), WAL/RAM/percentiles                |
+
+La sonde actuelle ouvre encore le chemin séparément de la lecture metadata et du decode. Elle est une observation
+additive, pas une preuve TOCTOU : V21F5/V21G doivent revalider l'identité depuis un handle privé avant tout effet sensible.
+
 ## 7. Phase R — renommage sûr et Magika
 
 Le renommage est une saga durable entre filesystem et SQLite, jamais présenté comme une transaction ACID globale.

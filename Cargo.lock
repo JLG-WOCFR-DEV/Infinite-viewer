@@ -167,6 +167,7 @@ version = "0.0.1"
 dependencies = [
  "atlas-geometry-core",
  "atlas-library-scanner",
+ "atlas-native-file-id",
  "atlas-native-path-key",
  "image",
  "rusqlite",
@@ -286,6 +287,7 @@ dependencies = [
 name = "atlas-library-scanner"
 version = "0.0.1"
 dependencies = [
+ "atlas-native-file-id",
  "atlas-native-path-key",
  "blake3",
  "image",

@@ -6,6 +6,7 @@ use std::sync::{
 };
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use atlas_native_file_id::{NativeFileIdKey, NativeFileIdProbe, probe_path};
 use atlas_native_path_key::NativePathKey;
 use image::metadata::Orientation;
 use image::{ImageDecoder, ImageFormat, ImageReader};
@@ -54,6 +55,11 @@ pub struct ScannedAsset {
     pub height: u32,
     pub byte_size: u64,
     pub modified_at_ms: i64,
+    /// Exact native filesystem identity when the filesystem supports it. This is distinct from
+    /// the legacy text field and is never serialized through the scanner boundary.
+    pub file_id_key: Option<NativeFileIdKey>,
+    /// Transitional display/compatibility identity. New catalogue logic must prefer
+    /// [`Self::file_id_key`].
     pub file_id: Option<String>,
 }
 
@@ -470,6 +476,15 @@ fn scan_file(root: &Path, root_id: Uuid, path: &Path) -> Result<ScannedAsset, St
     let modified_at_ms =
         i64::try_from(modified_at_ms).map_err(|_| "file timestamp does not fit into i64".to_owned())?;
     let file_id = platform_file_id(&metadata);
+    // V21C is additive: metadata, native-ID probing and decoding are separate filesystem
+    // observations and can race with a rename/replacement. V21F must revalidate an exact native
+    // key before using it to reconcile a catalogue row; this tuple is not a reconciliation proof.
+    let file_id_key = match probe_path(path).map_err(|error| error.to_string())? {
+        NativeFileIdProbe::Supported(key) => Some(key),
+        // Unsupported capability is an expected observation, not an I/O failure and not a scan
+        // issue. The legacy value remains available for the transitional catalogue schema.
+        NativeFileIdProbe::Unsupported(_) => None,
+    };
 
     let reader = ImageReader::open(path)
         .map_err(|error| error.to_string())?
@@ -488,6 +503,9 @@ fn scan_file(root: &Path, root_id: Uuid, path: &Path) -> Result<ScannedAsset, St
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let (width, height) = oriented_dimensions(source_width, source_height, orientation);
 
+    // Keep the v6 compatibility identity until V21F owns reconciliation. In particular, do not
+    // derive asset IDs from `file_id_key`: a file ID can be reused after deletion and hard links
+    // intentionally share one.
     let mut identity = Vec::new();
     identity.extend_from_slice(root_id.as_bytes());
     identity.push(0);
@@ -516,6 +534,7 @@ fn scan_file(root: &Path, root_id: Uuid, path: &Path) -> Result<ScannedAsset, St
         height,
         byte_size: metadata.len(),
         modified_at_ms,
+        file_id_key,
         file_id,
     })
 }
@@ -615,6 +634,7 @@ const fn platform_file_id(_metadata: &fs::Metadata) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::path::{Path, PathBuf};
 
     use image::{ImageBuffer, ImageFormat, Rgba};
@@ -815,6 +835,82 @@ mod tests {
         let name = std::ffi::OsString::from_vec(vec![b'r', 0xff, b'.', b'p', b'n', b'g']);
         let fields = native_path_fields(&Path::new("/library").join(&name), Path::new(&name))?;
         assert_eq!(fields.relative_key.to_path_buf()?, PathBuf::from(name));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_file_identity_survives_a_rename() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let before = directory.path().join("before.png");
+        ImageBuffer::from_pixel(16, 16, Rgba([1_u8, 2, 3, 255]))
+            .save_with_format(&before, ImageFormat::Png)?;
+        let first = scan_root(directory.path(), ScanOptions::default())?;
+        let after = directory.path().join("after.png");
+        fs::rename(&before, &after)?;
+        let second = scan_root(directory.path(), ScanOptions::default())?;
+
+        assert_eq!(first.assets.len(), 1);
+        assert_eq!(second.assets.len(), 1);
+        assert_eq!(first.assets[0].file_id_key, second.assets[0].file_id_key);
+        assert!(first.assets[0].file_id_key.is_some());
+        assert_eq!(first.assets[0].file_id, second.assets[0].file_id);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_file_identity_matches_hard_links() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let original = directory.path().join("original.png");
+        ImageBuffer::from_pixel(16, 16, Rgba([1_u8, 2, 3, 255]))
+            .save_with_format(&original, ImageFormat::Png)?;
+        let linked = directory.path().join("linked.png");
+        fs::hard_link(&original, &linked)?;
+
+        let report = scan_root(directory.path(), ScanOptions::default())?;
+        let original = report
+            .assets
+            .iter()
+            .find(|asset| asset.relative_path == "original.png")
+            .ok_or("missing original scan observation")?;
+        let linked = report
+            .assets
+            .iter()
+            .find(|asset| asset.relative_path == "linked.png")
+            .ok_or("missing hard-link scan observation")?;
+        assert_eq!(original.file_id_key, linked.file_id_key);
+        assert!(original.file_id_key.is_some());
+        assert_eq!(original.file_id, linked.file_id);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_file_identity_changes_for_a_replacement_at_the_same_path()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let selected = directory.path().join("selected.png");
+        ImageBuffer::from_pixel(16, 16, Rgba([1_u8, 2, 3, 255]))
+            .save_with_format(&selected, ImageFormat::Png)?;
+        let first = scan_root(directory.path(), ScanOptions::default())?;
+        let original_key = first.assets[0]
+            .file_id_key
+            .clone()
+            .ok_or("Unix observation must expose a native file identity")?;
+
+        // Keep the old inode alive under a different name, so the replacement cannot reuse it.
+        fs::rename(&selected, directory.path().join("archived.png"))?;
+        ImageBuffer::from_pixel(16, 16, Rgba([3_u8, 2, 1, 255]))
+            .save_with_format(&selected, ImageFormat::Png)?;
+        let second = scan_root(directory.path(), ScanOptions::default())?;
+        let replacement_key = second
+            .assets
+            .iter()
+            .find(|asset| asset.relative_path == "selected.png")
+            .and_then(|asset| asset.file_id_key.clone())
+            .ok_or("replacement observation must expose a native file identity")?;
+        assert_ne!(original_key, replacement_key);
         Ok(())
     }
 }

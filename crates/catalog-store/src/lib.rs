@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use atlas_geometry_core::{GeometryEdit, GeometryError, NormalizedRect, PixelSize};
 use atlas_library_scanner::{ScanBatch, ScanCompletion, ScanReport, ScannedAsset};
+use atlas_native_file_id::NativeFileIdKey;
 use atlas_native_path_key::{NativePathKey, NativePathKeyError};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -1990,12 +1991,13 @@ fn upsert_scanned_asset_in_transaction(
            location_id, asset_id, root_id, relative_path, relative_path_key, relative_path_display,
            file_id, file_id_key, path_key_verified, byte_size, modified_at, last_seen_at,
            asset_id_search, last_seen_scan_id
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, ?9, ?10, ?11, ?12, ?13)
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
          ON CONFLICT(root_id, relative_path) DO UPDATE SET
            asset_id = excluded.asset_id,
            relative_path_key = excluded.relative_path_key,
            relative_path_display = excluded.relative_path_display,
            file_id = excluded.file_id,
+           file_id_key = excluded.file_id_key,
            path_key_verified = excluded.path_key_verified,
            byte_size = excluded.byte_size,
            modified_at = excluded.modified_at,
@@ -2010,6 +2012,7 @@ fn upsert_scanned_asset_in_transaction(
             scanned.relative_path_key.as_blob(),
             scanned.relative_path_display,
             scanned.file_id,
+            scanned.file_id_key.as_ref().map(NativeFileIdKey::as_blob),
             1_i64,
             sqlite_integer(scanned.byte_size, "scanned byte size")?,
             scanned.modified_at_ms,
@@ -2744,6 +2747,7 @@ mod tests {
                     height: 4_000,
                     byte_size: 2_000_000,
                     modified_at_ms: 1,
+                    file_id_key: None,
                     file_id: Some(format!("fixture-{index}")),
                 })
             })
@@ -3349,6 +3353,18 @@ mod tests {
         assert_eq!(summary.discovered_count, 1);
 
         let asset = &report.assets[0];
+        let persisted_file_id_key = store.connection.query_row(
+            "SELECT file_id_key FROM asset_locations WHERE asset_id = ?1",
+            [asset.asset_id],
+            |row| row.get::<_, Option<Vec<u8>>>(0),
+        )?;
+        assert_eq!(
+            persisted_file_id_key,
+            asset
+                .file_id_key
+                .as_ref()
+                .map(|file_id_key| file_id_key.as_blob().to_vec())
+        );
         store.upsert_cache_entry(&CacheEntryRecord {
             cache_key: "preview-key".to_owned(),
             asset_id: asset.asset_id,
