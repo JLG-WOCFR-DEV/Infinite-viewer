@@ -41,6 +41,13 @@ export const BrowsePageSchema = Schema.Struct({
 });
 export type BrowsePage = typeof BrowsePageSchema.Type;
 
+export const BrowseLocationsPageSchema = Schema.Struct({
+  rootId: Schema.String,
+  total: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  assets: Schema.Array(BrowseAssetSchema),
+});
+export type BrowseLocationsPage = typeof BrowseLocationsPageSchema.Type;
+
 export const SearchBrowsePageSchema = Schema.Struct({
   rootId: Schema.String,
   query: Schema.String,
@@ -139,6 +146,7 @@ export const LIBRARY_COMMANDS = {
   cancelScan: 'library_cancel_scan',
   waitScanIdle: 'library_wait_scan_idle',
   browsePage: 'library_browse_page',
+  browseLocations: 'library_browse_locations',
   searchAssets: 'library_search_assets',
   updateClassification: 'library_update_classification',
   updateClassifications: 'library_update_classifications',

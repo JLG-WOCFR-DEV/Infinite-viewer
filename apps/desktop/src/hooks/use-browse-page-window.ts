@@ -17,7 +17,8 @@ interface BrowsePageWindowOptions {
   readonly layoutMode: LayoutMode;
   readonly loadedOffset: number;
   readonly loadedLimit: number;
-  readonly onPage: (page: BrowsePage) => void;
+  readonly catalogRevision: number;
+  readonly onPage: (page: BrowsePage, expectedCatalogRevision: number) => void;
 }
 
 export function useBrowsePageWindow({
@@ -26,6 +27,7 @@ export function useBrowsePageWindow({
   layoutMode,
   loadedOffset,
   loadedLimit,
+  catalogRevision,
   onPage,
 }: BrowsePageWindowOptions): void {
   const loadedRef = useRef({ offset: loadedOffset, limit: loadedLimit });
@@ -55,10 +57,11 @@ export function useBrowsePageWindow({
         if (requestKey === requestedKey) return;
         requestedKey = requestKey;
         const generation = ++pageGeneration;
+        const expectedCatalogRevision = catalogRevision;
         void readBrowsePage(rootId, target.offset, target.limit)
           .then((page) => {
             if (cancelled || generation !== pageGeneration) return;
-            onPageRef.current(page);
+            onPageRef.current(page, expectedCatalogRevision);
           })
           .catch((error: unknown) => {
             if (generation === pageGeneration) requestedKey = null;
@@ -78,5 +81,5 @@ export function useBrowsePageWindow({
       pageGeneration += 1;
       window.clearInterval(interval);
     };
-  }, [layoutMode, rootId, total]);
+  }, [catalogRevision, layoutMode, rootId, total]);
 }

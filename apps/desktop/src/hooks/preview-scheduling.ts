@@ -13,18 +13,18 @@ export interface PreviewCandidate {
 }
 
 export function previewKey(asset: BrowseAsset, lod = BROWSE_PREVIEW_EDGE): string {
-  return `${asset.assetId}:${asset.geometryRevision}:${lod.toString()}`;
+  return `${asset.locationKey}:${asset.assetId}:${asset.geometryRevision}:${lod.toString()}`;
 }
 
 export function buildPreviewCandidates(
   assets: ReadonlyArray<BrowseAsset>,
   visibility: ViewportVisibilitySnapshot,
   layoutMode: LayoutMode = 'grid',
-  activeAssetId: string | null = null,
+  activeItemId: string | null = null,
 ): ReadonlyArray<PreviewCandidate> {
   if (assets.length === 0) return [];
   if (layoutMode === 'focus') {
-    const active = assets.find((asset) => asset.assetId === activeAssetId);
+    const active = assets.find((asset) => asset.locationKey === activeItemId);
     if (!active) return [];
     const result: PreviewCandidate[] = [
       { asset: active, priority: 'visible', lod: BROWSE_PREVIEW_EDGE },
@@ -50,11 +50,11 @@ export function buildPreviewCandidates(
     }));
   }
 
-  const assetsById = new Map(assets.map((asset) => [asset.assetId, asset]));
+  const assetsByItemId = new Map(assets.map((asset) => [asset.locationKey, asset]));
   const seen = new Set<string>();
   const result: PreviewCandidate[] = [];
-  appendCandidates(result, seen, assetsById, visibility.visibleAssetIds, 'visible');
-  appendCandidates(result, seen, assetsById, visibility.overscanAssetIds, 'overscan');
+  appendCandidates(result, seen, assetsByItemId, visibility.visibleItemIds, 'visible');
+  appendCandidates(result, seen, assetsByItemId, visibility.overscanItemIds, 'overscan');
   return result;
 }
 
@@ -75,15 +75,15 @@ export function releaseFailedPreviewKeys(submittedKeys: Set<string>, failedKeys:
 function appendCandidates(
   target: PreviewCandidate[],
   seen: Set<string>,
-  assetsById: ReadonlyMap<string, BrowseAsset>,
-  assetIds: ReadonlyArray<string>,
+  assetsByItemId: ReadonlyMap<string, BrowseAsset>,
+  itemIds: ReadonlyArray<string>,
   priority: PreviewCandidate['priority'],
 ): void {
-  for (const assetId of assetIds) {
-    if (seen.has(assetId)) continue;
-    const asset = assetsById.get(assetId);
+  for (const itemId of itemIds) {
+    if (seen.has(itemId)) continue;
+    const asset = assetsByItemId.get(itemId);
     if (!asset) continue;
-    seen.add(assetId);
+    seen.add(itemId);
     target.push({ asset, priority, lod: BROWSE_PREVIEW_EDGE });
   }
 }

@@ -2,8 +2,11 @@ import type {
   AssetClassification,
   AssetLabel,
   BrowseAsset,
+  BrowsePage,
   LayoutMode,
   NormalizedCrop,
+  RenameExecutionResult,
+  RenamePreviewResult,
   RotationDirection,
   ViewportSyncResult,
   WorkerFailureCode,
@@ -19,6 +22,7 @@ import {
   ChevronRight,
   Columns3,
   Command,
+  FilePenLine,
   FolderOpen,
   Grid3X3,
   Heart,
@@ -40,8 +44,9 @@ import {
   Star,
   Sun,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
+import { RenamePanel } from './components/rename-panel';
 import { ViewportRegion } from './components/viewport-region';
 import { BROWSE_WINDOW_PAGE_SIZE } from './hooks/browse-window-scheduling';
 import { useBrowsePageWindow } from './hooks/use-browse-page-window';
@@ -53,13 +58,14 @@ import {
   fitCropPreviewInsideRotation,
   chooseLibraryFolder,
   readBrowsePage,
+  readBrowseLocations,
   rotateLibraryAssets,
   scanLibraryFolder,
   setLibraryAssetGeometry,
   updateAssetClassifications,
 } from './services/library-service';
 import { restartMediaWorker } from './services/media-worker-service';
-import { resetViewportCamera, revealViewportAsset } from './services/viewport-service';
+import { resetViewportCamera, revealViewportItem } from './services/viewport-service';
 import { useLibraryStore } from './stores/use-library-store';
 import { useMediaWorkerStore } from './stores/use-media-worker-store';
 import { useUiStore } from './stores/use-ui-store';
@@ -90,6 +96,21 @@ interface CropDraft {
   readonly lockedAspectRatio: number | null;
   readonly crop: NormalizedCrop | null;
   readonly straightenDegrees: number;
+}
+
+interface RenameSession {
+  readonly rootId: string;
+  readonly selections: ReadonlyArray<{ readonly assetId: string; readonly locationKey: string }>;
+}
+
+interface PaletteCommand {
+  readonly id: string;
+  readonly label: string;
+  readonly group: string;
+  readonly meta: string;
+  readonly icon: ReactNode;
+  readonly disabled?: boolean;
+  readonly run: () => void;
 }
 
 function mediaFailureLabel(code: WorkerFailureCode): string {
@@ -260,6 +281,38 @@ const styles = stylex.create({
     letterSpacing: '0.08em',
     textTransform: 'uppercase',
   },
+  selectionHeader: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  sectionLabelInline: {
+    marginBottom: 0,
+  },
+  selectionAction: {
+    minHeight: 24,
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 5,
+    padding: 0,
+    border: 0,
+    backgroundColor: 'transparent',
+    color: atlasTokens.textMuted,
+    fontSize: 9,
+    cursor: 'pointer',
+    ':hover': {
+      color: atlasTokens.text,
+    },
+    ':focus-visible': {
+      outline: `2px solid ${atlasTokens.focus}`,
+      outlineOffset: 1,
+    },
+    ':disabled': {
+      opacity: 0.4,
+      cursor: 'default',
+    },
+  },
   navList: {
     display: 'grid',
     gap: 2,
@@ -283,8 +336,9 @@ const styles = stylex.create({
     },
   },
   navItemActive: {
-    backgroundColor: atlasTokens.surfaceSelected,
+    backgroundColor: 'transparent',
     color: atlasTokens.text,
+    fontWeight: 650,
   },
   navItemStatic: {
     cursor: 'default',
@@ -408,6 +462,10 @@ const styles = stylex.create({
     ':focus-visible': {
       outline: 0,
       backgroundColor: atlasTokens.surfaceSelected,
+    },
+    ':disabled': {
+      opacity: 0.4,
+      cursor: 'default',
     },
   },
   paletteCommandIcon: {
@@ -696,7 +754,7 @@ const styles = stylex.create({
     },
   },
   ratingButtonActive: {
-    color: atlasTokens.accent,
+    color: atlasTokens.accentInk,
   },
   favoriteButton: {
     width: '100%',
@@ -852,19 +910,21 @@ export function App() {
   const libraryTotal = useLibraryStore((state) => state.total);
   const browseWindowOffset = useLibraryStore((state) => state.windowOffset);
   const browseWindowLimit = useLibraryStore((state) => state.windowLimit);
+  const catalogRevision = useLibraryStore((state) => state.catalogRevision);
   const assets = useLibraryStore((state) => state.assets);
   const scanIssues = useLibraryStore((state) => state.issues);
   const scanProgress = useLibraryStore((state) => state.scanProgress);
   const libraryError = useLibraryStore((state) => state.error);
-  const selectedAssetId = useLibraryStore((state) => state.selectedAssetId);
-  const selectedAssetIds = useLibraryStore((state) => state.selectedAssetIds);
+  const selectedLocationKey = useLibraryStore((state) => state.selectedLocationKey);
+  const selectedLocationKeys = useLibraryStore((state) => state.selectedLocationKeys);
   const setLibraryStatus = useLibraryStore((state) => state.setStatus);
   const setScanProgress = useLibraryStore((state) => state.setScanProgress);
   const setLibrary = useLibraryStore((state) => state.setLibrary);
   const setBrowseWindow = useLibraryStore((state) => state.setBrowseWindow);
   const setFocusWindow = useLibraryStore((state) => state.setFocusWindow);
+  const reconcileRenameRefresh = useLibraryStore((state) => state.reconcileRenameRefresh);
   const setLibraryError = useLibraryStore((state) => state.setError);
-  const selectAsset = useLibraryStore((state) => state.selectAsset);
+  const selectLocation = useLibraryStore((state) => state.selectLocation);
   const moveSelection = useLibraryStore((state) => state.moveSelection);
   const moveSelectionToBoundary = useLibraryStore((state) => state.moveSelectionToBoundary);
   const selectAllAssets = useLibraryStore((state) => state.selectAll);
@@ -884,24 +944,76 @@ export function App() {
   const [geometryError, setGeometryError] = useState<string | null>(null);
   const [cropDraft, setCropDraft] = useState<CropDraft | null>(null);
   const [focusNavigationError, setFocusNavigationError] = useState<string | null>(null);
+  const [renameSession, setRenameSession] = useState<RenameSession | null>(null);
+  const renameSessionRef = useRef<RenameSession | null>(null);
   const focusNavigationGenerationRef = useRef(0);
   const focusTargetIndexRef = useRef<number | null>(null);
   const libraryScanGenerationRef = useRef(0);
   const libraryScanAbortRef = useRef<AbortController | null>(null);
-  const librarySearch = useLibrarySearch(commandPaletteOpen, rootId, paletteQuery);
+  const librarySearch = useLibrarySearch(commandPaletteOpen, rootId, paletteQuery, catalogRevision);
 
   const selectedAsset = useMemo(
-    () => assets.find((asset) => asset.assetId === selectedAssetId) ?? null,
-    [assets, selectedAssetId],
+    () => assets.find((asset) => asset.locationKey === selectedLocationKey) ?? null,
+    [assets, selectedLocationKey],
   );
 
   const selectedAssets = useMemo(() => {
-    const assetsById = new Map(assets.map((asset) => [asset.assetId, asset]));
-    return selectedAssetIds.flatMap((assetId) => {
-      const asset = assetsById.get(assetId);
+    const assetsByLocation = new Map(assets.map((asset) => [asset.locationKey, asset]));
+    return selectedLocationKeys.flatMap((locationKey) => {
+      const asset = assetsByLocation.get(locationKey);
       return asset ? [asset] : [];
     });
-  }, [assets, selectedAssetIds]);
+  }, [assets, selectedLocationKeys]);
+
+  const selectedContentAssets = useMemo(
+    () => [...new Map(selectedAssets.map((asset) => [asset.assetId, asset])).values()],
+    [selectedAssets],
+  );
+
+  const handleOpenRename = useCallback(() => {
+    if (!rootId || selectedAssets.length === 0) return;
+    libraryScanAbortRef.current?.abort();
+    libraryScanGenerationRef.current += 1;
+    setLibraryStatus('ready');
+    const session = {
+      rootId,
+      selections: selectedAssets.map((asset) => ({
+        assetId: asset.assetId,
+        locationKey: asset.locationKey,
+      })),
+    };
+    renameSessionRef.current = session;
+    setRenameSession(session);
+    if (!inspectorVisible) toggleInspector();
+  }, [inspectorVisible, rootId, selectedAssets, setLibraryStatus, toggleInspector]);
+
+  const handleCloseRename = useCallback(() => {
+    renameSessionRef.current = null;
+    setRenameSession(null);
+  }, []);
+
+  const handleRenameCompleted = useCallback(
+    async (preview: RenamePreviewResult, result: RenameExecutionResult) => {
+      const current = useLibraryStore.getState();
+      if (result.operationId !== preview.previewId || current.rootId !== renameSession?.rootId) {
+        throw new Error('Le contexte de la bibliothèque a changé pendant le renommage.');
+      }
+      const locationKeys = preview.entries.map((entry) => entry.locationKey);
+      const [renamed, page] = await Promise.all([
+        Effect.runPromise(readBrowseLocations(renameSession.rootId, locationKeys)),
+        readBrowsePage(
+          renameSession.rootId,
+          current.windowOffset,
+          Math.max(current.windowLimit, BROWSE_WINDOW_PAGE_SIZE),
+        ),
+      ]);
+      if (useLibraryStore.getState().rootId !== renameSession.rootId) {
+        throw new Error('La bibliothèque active a changé avant son rafraîchissement.');
+      }
+      reconcileRenameRefresh(page, renamed);
+    },
+    [reconcileRenameRefresh, renameSession],
+  );
 
   const cropDisplayAsset = useMemo(() => {
     if (!selectedAsset || cropDraft?.assetId !== selectedAsset.assetId) {
@@ -934,13 +1046,14 @@ export function App() {
       if (!rootId || libraryTotal <= 0) return;
       const targetIndex = Math.min(Math.max(requestedIndex, 0), libraryTotal - 1);
       const generation = focusNavigationGenerationRef.current + 1;
+      const expectedCatalogRevision = useLibraryStore.getState().catalogRevision;
       focusNavigationGenerationRef.current = generation;
       focusTargetIndexRef.current = targetIndex;
       setFocusNavigationError(null);
 
       const loaded = useLibraryStore.getState().assets.find((asset) => asset.layoutIndex === targetIndex);
       if (loaded) {
-        selectAsset(loaded.assetId, 'replace');
+        selectLocation(loaded.locationKey, 'replace');
         return;
       }
 
@@ -950,20 +1063,25 @@ export function App() {
 
       try {
         const page = await readBrowsePage(rootId, offset, limit);
-        if (focusNavigationGenerationRef.current !== generation) return;
-        setFocusWindow(page);
+        if (
+          focusNavigationGenerationRef.current !== generation ||
+          useLibraryStore.getState().catalogRevision !== expectedCatalogRevision
+        ) {
+          return;
+        }
+        setFocusWindow(page, expectedCatalogRevision);
         const target = page.assets.find((asset) => asset.layoutIndex === targetIndex);
         if (!target) {
           throw new Error(`L’image ${targetIndex + 1} n’est pas disponible dans le catalogue.`);
         }
-        selectAsset(target.assetId, 'replace');
+        selectLocation(target.locationKey, 'replace');
       } catch (error: unknown) {
         if (focusNavigationGenerationRef.current !== generation) return;
         focusTargetIndexRef.current = selectedAsset?.layoutIndex ?? null;
         setFocusNavigationError(error instanceof Error ? error.message : String(error));
       }
     },
-    [libraryTotal, rootId, selectAsset, selectedAsset?.layoutIndex, setFocusWindow],
+    [libraryTotal, rootId, selectLocation, selectedAsset?.layoutIndex, setFocusWindow],
   );
 
   const navigateFocus = useCallback(
@@ -994,11 +1112,14 @@ export function App() {
   useEffect(() => {
     focusNavigationGenerationRef.current += 1;
     setFocusNavigationError(null);
+    renameSessionRef.current = null;
+    setRenameSession(null);
   }, [rootId]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing) return;
+      if (renameSession) return;
       const modifier = event.metaKey || event.ctrlKey;
       if (modifier && event.key.toLowerCase() === 'k') {
         event.preventDefault();
@@ -1022,7 +1143,12 @@ export function App() {
         event.preventDefault();
         return;
       }
-      if (event.key === 'Enter' && !commandPaletteOpen && selectedAssetId && targetIsViewport(event.target)) {
+      if (
+        event.key === 'Enter' &&
+        !commandPaletteOpen &&
+        selectedLocationKey &&
+        targetIsViewport(event.target)
+      ) {
         event.preventDefault();
         enterFocus();
       }
@@ -1036,7 +1162,8 @@ export function App() {
     enterFocus,
     exitFocus,
     layoutMode,
-    selectedAssetId,
+    renameSession,
+    selectedLocationKey,
     setCommandPaletteOpen,
   ]);
 
@@ -1044,12 +1171,12 @@ export function App() {
     setClassificationError(null);
     setGeometryError(null);
     setCropDraft(null);
-  }, [selectedAssetId]);
+  }, [selectedLocationKey]);
 
   const handleClassificationChange = useCallback(
     async (changes: Partial<Omit<AssetClassification, 'assetId'>>) => {
-      if (selectedAssets.length === 0 || classificationSaving) return;
-      const payloads: ReadonlyArray<AssetClassification> = selectedAssets.map((asset) => ({
+      if (selectedContentAssets.length === 0 || classificationSaving) return;
+      const payloads: ReadonlyArray<AssetClassification> = selectedContentAssets.map((asset) => ({
         assetId: asset.assetId,
         rating: changes.rating ?? asset.rating,
         favorite: changes.favorite ?? asset.favorite,
@@ -1066,18 +1193,18 @@ export function App() {
         setClassificationSaving(false);
       }
     },
-    [classificationSaving, selectedAssets, updateClassifications],
+    [classificationSaving, selectedContentAssets, updateClassifications],
   );
 
   const handleRotate = useCallback(
     async (direction: RotationDirection) => {
-      if (selectedAssets.length === 0 || geometrySaving || cropDraft) return;
+      if (selectedContentAssets.length === 0 || geometrySaving || cropDraft) return;
       setGeometrySaving(true);
       setGeometryError(null);
       try {
         const persisted = await rotateLibraryAssets(
-          { assetIds: selectedAssets.map((asset) => asset.assetId), direction },
-          selectedAssets,
+          { assetIds: selectedContentAssets.map((asset) => asset.assetId), direction },
+          selectedContentAssets,
         );
         updateGeometries(persisted);
       } catch (error: unknown) {
@@ -1086,7 +1213,7 @@ export function App() {
         setGeometrySaving(false);
       }
     },
-    [cropDraft, geometrySaving, selectedAssets, updateGeometries],
+    [cropDraft, geometrySaving, selectedContentAssets, updateGeometries],
   );
 
   const handleSetCrop = useCallback(
@@ -1222,6 +1349,7 @@ export function App() {
         event.key !== 'Enter' ||
         !cropDraft ||
         commandPaletteOpen ||
+        renameSession ||
         targetBlocksApplicationShortcut(event.target) ||
         !targetIsViewport(event.target)
       ) {
@@ -1232,7 +1360,7 @@ export function App() {
     };
     window.addEventListener('keydown', handleCropCommitShortcut);
     return () => window.removeEventListener('keydown', handleCropCommitShortcut);
-  }, [commandPaletteOpen, cropDraft, handleApplyCrop]);
+  }, [commandPaletteOpen, cropDraft, handleApplyCrop, renameSession]);
 
   useEffect(() => {
     const handleRotationShortcut = (event: KeyboardEvent) => {
@@ -1240,6 +1368,7 @@ export function App() {
         event.defaultPrevented ||
         event.isComposing ||
         commandPaletteOpen ||
+        renameSession ||
         event.metaKey ||
         event.ctrlKey ||
         event.altKey ||
@@ -1254,7 +1383,7 @@ export function App() {
     };
     window.addEventListener('keydown', handleRotationShortcut);
     return () => window.removeEventListener('keydown', handleRotationShortcut);
-  }, [commandPaletteOpen, handleRotate, selectedAssets.length]);
+  }, [commandPaletteOpen, handleRotate, renameSession, selectedAssets.length]);
 
   useEffect(() => {
     const handleSelectionShortcut = (event: KeyboardEvent) => {
@@ -1262,6 +1391,7 @@ export function App() {
         event.defaultPrevented ||
         event.isComposing ||
         commandPaletteOpen ||
+        renameSession ||
         targetBlocksApplicationShortcut(event.target) ||
         !targetIsViewport(event.target)
       ) {
@@ -1303,9 +1433,9 @@ export function App() {
 
       const extend = event.shiftKey;
       const revealSelection = () => {
-        const assetId = useLibraryStore.getState().selectedAssetId;
-        if (!assetId) return;
-        void revealViewportAsset({ assetId })
+        const itemId = useLibraryStore.getState().selectedLocationKey;
+        if (!itemId) return;
+        void revealViewportItem({ itemId })
           .then(setRendererState)
           .catch((error: unknown) => console.error('Viewport reveal failed', error));
       };
@@ -1345,6 +1475,7 @@ export function App() {
     moveSelectionToBoundary,
     navigateFocus,
     navigateFocusToBoundary,
+    renameSession,
     selectAllAssets,
   ]);
 
@@ -1352,10 +1483,17 @@ export function App() {
     setRendererState(result);
   }, []);
 
+  const handleBrowseWindowPage = useCallback(
+    (page: BrowsePage, expectedCatalogRevision: number) => {
+      setBrowseWindow(page, expectedCatalogRevision);
+    },
+    [setBrowseWindow],
+  );
+
   useMediaPreviewPipeline({
     assets,
     layoutMode,
-    activeAssetId: selectedAssetId,
+    activeItemId: selectedLocationKey,
     onViewportSync: handleRendererStateChange,
   });
 
@@ -1365,7 +1503,8 @@ export function App() {
     layoutMode,
     loadedOffset: browseWindowOffset,
     loadedLimit: browseWindowLimit,
-    onPage: setBrowseWindow,
+    catalogRevision,
+    onPage: handleBrowseWindowPage,
   });
 
   const handleRestartMediaWorker = useCallback(async () => {
@@ -1378,6 +1517,7 @@ export function App() {
   }, [retryFailedPreviews, setMediaWorkerStatus]);
 
   const handleOpenFolder = useCallback(async () => {
+    if (renameSessionRef.current) return;
     libraryScanAbortRef.current?.abort();
     const generation = libraryScanGenerationRef.current + 1;
     libraryScanGenerationRef.current = generation;
@@ -1385,7 +1525,7 @@ export function App() {
     setLibraryStatus('selecting');
     try {
       const folderGrantId = await chooseLibraryFolder();
-      if (libraryScanGenerationRef.current !== generation) return;
+      if (libraryScanGenerationRef.current !== generation || renameSessionRef.current) return;
       if (!folderGrantId) {
         setLibraryStatus(rootId ? 'ready' : 'idle');
         return;
@@ -1400,9 +1540,9 @@ export function App() {
         }),
         { signal: scanAbort.signal },
       );
-      if (libraryScanGenerationRef.current !== generation) return;
+      if (libraryScanGenerationRef.current !== generation || renameSessionRef.current) return;
       const page = await readBrowsePage(scan.rootId, 0, BROWSE_WINDOW_PAGE_SIZE);
-      if (libraryScanGenerationRef.current !== generation) return;
+      if (libraryScanGenerationRef.current !== generation || renameSessionRef.current) return;
       setLibrary({
         rootId: scan.rootId,
         rootPath: scan.rootPath,
@@ -1442,14 +1582,14 @@ export function App() {
   };
 
   const activateFocus = useCallback(
-    (assetId: string) => {
-      selectAsset(assetId, 'replace');
+    (itemId: string) => {
+      selectLocation(itemId, 'replace');
       enterFocus();
     },
-    [enterFocus, selectAsset],
+    [enterFocus, selectLocation],
   );
 
-  const paletteCommands = useMemo(
+  const paletteCommands = useMemo<ReadonlyArray<PaletteCommand>>(
     () => [
       {
         id: 'open-folder',
@@ -1457,6 +1597,7 @@ export function App() {
         group: 'Bibliothèque',
         meta: '',
         icon: <FolderOpen size={15} />,
+        disabled: renameSession !== null,
         run: () => void handleOpenFolder(),
       },
       {
@@ -1498,6 +1639,15 @@ export function App() {
         meta: '⌘/Ctrl A',
         icon: <Grid3X3 size={15} />,
         run: selectAllAssets,
+      },
+      {
+        id: 'rename-selection',
+        label: 'Renommer la sélection',
+        group: 'Sélection',
+        meta: '',
+        icon: <FilePenLine size={15} />,
+        disabled: !rootId || selectedAssets.length === 0,
+        run: handleOpenRename,
       },
       {
         id: 'reset-camera',
@@ -1568,14 +1718,18 @@ export function App() {
       enterFocus,
       exitFocus,
       handleOpenFolder,
+      handleOpenRename,
       handleRestartMediaWorker,
       handleRotate,
       handleSetCrop,
       inspectorVisible,
       layoutMode,
+      renameSession,
+      rootId,
       setLayoutMode,
       setTheme,
       selectAllAssets,
+      selectedAssets.length,
       sidebarVisible,
       theme,
       toggleInspector,
@@ -1590,8 +1744,9 @@ export function App() {
 
   const searchActive = normalizedQuery.length >= MIN_LIBRARY_SEARCH_LENGTH;
 
-  const runPaletteCommand = (run: () => void) => {
-    run();
+  const runPaletteCommand = (command: PaletteCommand) => {
+    if (command.disabled) return;
+    command.run();
     setPaletteQuery('');
     setCommandPaletteOpen(false);
   };
@@ -1602,13 +1757,16 @@ export function App() {
   };
 
   const openPaletteAsset = (asset: BrowseAsset) => {
-    setFocusWindow({
-      rootId: asset.rootId,
-      offset: asset.layoutIndex,
-      total: libraryTotal,
-      assets: [asset],
-    });
-    selectAsset(asset.assetId, 'replace');
+    setFocusWindow(
+      {
+        rootId: asset.rootId,
+        offset: asset.layoutIndex,
+        total: libraryTotal,
+        assets: [asset],
+      },
+      catalogRevision,
+    );
+    selectLocation(asset.locationKey, 'replace');
     enterFocus();
     setPaletteQuery('');
     setCommandPaletteOpen(false);
@@ -1679,7 +1837,7 @@ export function App() {
                 )
               }
               active={layoutMode === 'focus'}
-              disabled={!selectedAssetId}
+              disabled={!selectedLocationKey}
               onClick={layoutMode === 'focus' ? exitFocus : enterFocus}
             />
             {layoutMode === 'focus' ? (
@@ -1694,6 +1852,7 @@ export function App() {
 
           <div {...stylex.props(styles.toolbarEnd)}>
             <IconButton
+              data-testid="open-folder"
               label="Ajouter un dossier"
               icon={
                 libraryStatus === 'selecting' || libraryStatus === 'scanning' ? (
@@ -1702,7 +1861,9 @@ export function App() {
                   <FolderOpen size={16} strokeWidth={1.7} />
                 )
               }
-              disabled={libraryStatus === 'selecting' || libraryStatus === 'scanning'}
+              disabled={
+                renameSession !== null || libraryStatus === 'selecting' || libraryStatus === 'scanning'
+              }
               onClick={() => void handleOpenFolder()}
             />
             <button
@@ -1764,6 +1925,7 @@ export function App() {
                   <button
                     type="button"
                     {...stylex.props(styles.navItem)}
+                    disabled={renameSession !== null}
                     onClick={() => void handleOpenFolder()}
                   >
                     <FolderOpen size={14} /> Ajouter un dossier
@@ -1780,11 +1942,11 @@ export function App() {
             totalAssets={libraryTotal}
             windowOffset={browseWindowOffset}
             windowLimit={browseWindowLimit}
-            selectedAssetIds={selectedAssetIds}
-            activeAssetId={selectedAssetId}
+            selectedItemIds={selectedLocationKeys}
+            activeItemId={selectedLocationKey}
             cropPreview={cropPreview}
-            onAssetSelect={selectAsset}
-            onAssetActivate={activateFocus}
+            onItemSelect={selectLocation}
+            onItemActivate={activateFocus}
             onOpenFolder={() => void handleOpenFolder()}
             onCropPreviewChange={handleCropPreviewChange}
             onRendererStateChange={handleRendererStateChange}
@@ -1796,235 +1958,269 @@ export function App() {
             aria-hidden={!inspectorVisible}
             inert={!inspectorVisible}
           >
-            <section {...stylex.props(styles.section)}>
-              <p {...stylex.props(styles.sectionLabel)}>Sélection</p>
-            </section>
-            {selectedAsset ? (
+            {renameSession ? (
+              <RenamePanel
+                key={`${renameSession.rootId}:${renameSession.selections
+                  .map((selection) => selection.locationKey)
+                  .join('|')}`}
+                rootId={renameSession.rootId}
+                selections={renameSession.selections}
+                onClose={handleCloseRename}
+                onCompleted={handleRenameCompleted}
+              />
+            ) : (
               <>
-                <p {...stylex.props(styles.inspectorName)}>{selectedAsset.fileName}</p>
-                <p {...stylex.props(styles.inspectorPath)} title={selectedAsset.relativePath}>
-                  {selectedAsset.relativePath}
-                </p>
-                {selectedAssetIds.length > 1 ? (
-                  <p {...stylex.props(styles.selectionNote)}>
-                    {selectedAssetIds.length.toLocaleString('fr-FR')} images sélectionnées · le classement et
-                    la rotation s’appliquent au lot ; le recadrage concerne l’image active.
-                  </p>
-                ) : null}
-              </>
-            ) : null}
-            <dl {...stylex.props(styles.definitionList)}>
-              <dt {...stylex.props(styles.term)}>Éléments</dt>
-              <dd {...stylex.props(styles.value)}>{selectedAssetIds.length}</dd>
-              <dt {...stylex.props(styles.term)}>Dimensions</dt>
-              <dd {...stylex.props(styles.value)}>{formatDimensions(selectedAsset)}</dd>
-              <dt {...stylex.props(styles.term)}>Format</dt>
-              <dd {...stylex.props(styles.value)}>{selectedAsset?.mediaType.toUpperCase() ?? '—'}</dd>
-              <dt {...stylex.props(styles.term)}>Disposition</dt>
-              <dd {...stylex.props(styles.value)}>{layoutMode}</dd>
-              <dt {...stylex.props(styles.term)}>Rotation</dt>
-              <dd {...stylex.props(styles.value)}>
-                {selectedAsset ? `${selectedAsset.quarterTurns * 90}°` : '—'}
-              </dd>
-              <dt {...stylex.props(styles.term)}>Redressement</dt>
-              <dd {...stylex.props(styles.value)}>
-                {cropDisplayAsset ? `${cropDisplayAsset.straightenDegrees.toFixed(1)}°` : '—'}
-              </dd>
-              <dt {...stylex.props(styles.term)}>Recadrage</dt>
-              <dd {...stylex.props(styles.value)}>{formatCrop(cropDisplayAsset)}</dd>
-            </dl>
-            {selectedAsset ? (
-              <section {...stylex.props(styles.geometryControls)} aria-label="Géométrie de l’image">
-                <div {...stylex.props(styles.controlHeader)}>
-                  <span>
-                    Rotation non destructive
-                    {selectedAssetIds.length > 1
-                      ? ` · ${selectedAssetIds.length.toLocaleString('fr-FR')} images`
-                      : ''}
-                  </span>
-                  {geometrySaving ? (
-                    <span {...stylex.props(styles.controlSaving)}>ENREGISTREMENT…</span>
-                  ) : null}
-                </div>
-                <div {...stylex.props(styles.geometryButtonRow)}>
-                  <button
-                    type="button"
-                    {...stylex.props(styles.geometryButton)}
-                    disabled={geometrySaving || cropDraft !== null}
-                    onClick={() => void handleRotate('counterclockwise')}
-                  >
-                    <RotateCcw size={15} /> Gauche
-                  </button>
-                  <button
-                    type="button"
-                    {...stylex.props(styles.geometryButton)}
-                    disabled={geometrySaving || cropDraft !== null}
-                    onClick={() => void handleRotate('clockwise')}
-                  >
-                    <RotateCw size={15} /> Droite
-                  </button>
-                </div>
-                <p {...stylex.props(styles.cropHeading)}>Redressement fin · image active</p>
-                <div {...stylex.props(styles.straightenRow)}>
-                  <input
-                    type="range"
-                    min={-45}
-                    max={45}
-                    step={0.1}
-                    value={cropDisplayAsset?.straightenDegrees ?? 0}
-                    {...stylex.props(styles.straightenSlider)}
-                    aria-label="Angle de redressement"
-                    disabled={geometrySaving}
-                    onChange={(event) => handleStraightenChange(Number(event.currentTarget.value))}
-                  />
-                  <output {...stylex.props(styles.straightenValue)}>
-                    {(cropDisplayAsset?.straightenDegrees ?? 0).toFixed(1)}°
-                  </output>
-                </div>
-                <button
-                  type="button"
-                  {...stylex.props(styles.straightenReset)}
-                  disabled={geometrySaving || (cropDisplayAsset?.straightenDegrees ?? 0) === 0}
-                  onClick={() => handleStraightenChange(0)}
-                >
-                  Réinitialiser le redressement
-                </button>
-                <p {...stylex.props(styles.cropHeading)}>Ratio de recadrage · image active</p>
-                <div {...stylex.props(styles.cropPresetGrid)} role="group" aria-label="Ratio de recadrage">
-                  <button
-                    type="button"
-                    {...stylex.props(
-                      styles.cropPresetButton,
-                      cropDraft?.assetId === selectedAsset.assetId &&
-                        cropDraft.lockedAspectRatio === null &&
-                        styles.cropPresetButtonActive,
-                    )}
-                    aria-pressed={
-                      cropDraft?.assetId === selectedAsset.assetId && cropDraft.lockedAspectRatio === null
-                    }
-                    disabled={geometrySaving}
-                    onClick={handleSetFreeCrop}
-                  >
-                    Libre
-                  </button>
-                  {CROP_PRESETS.map((preset) => {
-                    const active = isCropPresetActive(cropDisplayAsset, preset.aspectRatio);
-                    return (
-                      <button
-                        key={preset.label}
-                        type="button"
-                        {...stylex.props(styles.cropPresetButton, active && styles.cropPresetButtonActive)}
-                        aria-pressed={active}
-                        disabled={geometrySaving || (active && cropDraft === null)}
-                        onClick={() => handleSetCrop(preset.aspectRatio)}
-                      >
-                        {preset.label}
-                      </button>
-                    );
-                  })}
-                </div>
-                {cropDraft ? (
+                <section {...stylex.props(styles.section)}>
+                  <div {...stylex.props(styles.selectionHeader)}>
+                    <p {...stylex.props(styles.sectionLabel, styles.sectionLabelInline)}>Sélection</p>
+                    <button
+                      type="button"
+                      data-testid="rename-open"
+                      {...stylex.props(styles.selectionAction)}
+                      disabled={!rootId || selectedAssets.length === 0}
+                      onClick={handleOpenRename}
+                    >
+                      <FilePenLine size={12} aria-hidden="true" /> Renommer
+                    </button>
+                  </div>
+                </section>
+                {selectedAsset ? (
                   <>
-                    <p {...stylex.props(styles.cropPending)}>
-                      Aperçu non destructif · Entrée applique · Échap annule
+                    <p data-testid="inspector-name" {...stylex.props(styles.inspectorName)}>
+                      {selectedAsset.fileName}
                     </p>
-                    <div {...stylex.props(styles.cropActionRow)}>
+                    <p {...stylex.props(styles.inspectorPath)} title={selectedAsset.relativePath}>
+                      {selectedAsset.relativePath}
+                    </p>
+                    {selectedLocationKeys.length > 1 ? (
+                      <p {...stylex.props(styles.selectionNote)}>
+                        {selectedLocationKeys.length.toLocaleString('fr-FR')} images sélectionnées · le
+                        classement et la rotation s’appliquent au lot ; le recadrage concerne l’image active.
+                      </p>
+                    ) : null}
+                  </>
+                ) : null}
+                <dl {...stylex.props(styles.definitionList)}>
+                  <dt {...stylex.props(styles.term)}>Éléments</dt>
+                  <dd {...stylex.props(styles.value)}>{selectedLocationKeys.length}</dd>
+                  <dt {...stylex.props(styles.term)}>Dimensions</dt>
+                  <dd {...stylex.props(styles.value)}>{formatDimensions(selectedAsset)}</dd>
+                  <dt {...stylex.props(styles.term)}>Format</dt>
+                  <dd {...stylex.props(styles.value)}>{selectedAsset?.mediaType.toUpperCase() ?? '—'}</dd>
+                  <dt {...stylex.props(styles.term)}>Disposition</dt>
+                  <dd {...stylex.props(styles.value)}>{layoutMode}</dd>
+                  <dt {...stylex.props(styles.term)}>Rotation</dt>
+                  <dd {...stylex.props(styles.value)}>
+                    {selectedAsset ? `${selectedAsset.quarterTurns * 90}°` : '—'}
+                  </dd>
+                  <dt {...stylex.props(styles.term)}>Redressement</dt>
+                  <dd {...stylex.props(styles.value)}>
+                    {cropDisplayAsset ? `${cropDisplayAsset.straightenDegrees.toFixed(1)}°` : '—'}
+                  </dd>
+                  <dt {...stylex.props(styles.term)}>Recadrage</dt>
+                  <dd {...stylex.props(styles.value)}>{formatCrop(cropDisplayAsset)}</dd>
+                </dl>
+                {selectedAsset ? (
+                  <section {...stylex.props(styles.geometryControls)} aria-label="Géométrie de l’image">
+                    <div {...stylex.props(styles.controlHeader)}>
+                      <span>
+                        Rotation non destructive
+                        {selectedLocationKeys.length > 1
+                          ? ` · ${selectedLocationKeys.length.toLocaleString('fr-FR')} images`
+                          : ''}
+                      </span>
+                      {geometrySaving ? (
+                        <span {...stylex.props(styles.controlSaving)}>ENREGISTREMENT…</span>
+                      ) : null}
+                    </div>
+                    <div {...stylex.props(styles.geometryButtonRow)}>
                       <button
                         type="button"
                         {...stylex.props(styles.geometryButton)}
-                        disabled={geometrySaving}
-                        onClick={handleCancelCrop}
+                        disabled={geometrySaving || cropDraft !== null}
+                        onClick={() => void handleRotate('counterclockwise')}
                       >
-                        Annuler
+                        <RotateCcw size={15} /> Gauche
                       </button>
                       <button
                         type="button"
-                        {...stylex.props(styles.geometryButton, styles.cropApplyButton)}
-                        disabled={geometrySaving}
-                        onClick={() => void handleApplyCrop()}
+                        {...stylex.props(styles.geometryButton)}
+                        disabled={geometrySaving || cropDraft !== null}
+                        onClick={() => void handleRotate('clockwise')}
                       >
-                        Appliquer
+                        <RotateCw size={15} /> Droite
                       </button>
                     </div>
-                  </>
-                ) : null}
-                {geometryError ? <p {...stylex.props(styles.geometryError)}>{geometryError}</p> : null}
-              </section>
-            ) : null}
-            {selectedAsset ? (
-              <section {...stylex.props(styles.classification)} aria-label="Classement de l’image">
-                <div {...stylex.props(styles.controlHeader)}>
-                  <span>
-                    Classement
-                    {selectedAssetIds.length > 1
-                      ? ` · ${selectedAssetIds.length.toLocaleString('fr-FR')} images`
-                      : ''}
-                  </span>
-                  {classificationSaving ? (
-                    <span {...stylex.props(styles.controlSaving)}>ENREGISTREMENT…</span>
-                  ) : null}
-                </div>
-                <div {...stylex.props(styles.ratingRow)} role="group" aria-label="Note">
-                  {[1, 2, 3, 4, 5].map((rating) => (
+                    <p {...stylex.props(styles.cropHeading)}>Redressement fin · image active</p>
+                    <div {...stylex.props(styles.straightenRow)}>
+                      <input
+                        type="range"
+                        min={-45}
+                        max={45}
+                        step={0.1}
+                        value={cropDisplayAsset?.straightenDegrees ?? 0}
+                        {...stylex.props(styles.straightenSlider)}
+                        aria-label="Angle de redressement"
+                        disabled={geometrySaving}
+                        onChange={(event) => handleStraightenChange(Number(event.currentTarget.value))}
+                      />
+                      <output {...stylex.props(styles.straightenValue)}>
+                        {(cropDisplayAsset?.straightenDegrees ?? 0).toFixed(1)}°
+                      </output>
+                    </div>
                     <button
-                      key={rating}
+                      type="button"
+                      {...stylex.props(styles.straightenReset)}
+                      disabled={geometrySaving || (cropDisplayAsset?.straightenDegrees ?? 0) === 0}
+                      onClick={() => handleStraightenChange(0)}
+                    >
+                      Réinitialiser le redressement
+                    </button>
+                    <p {...stylex.props(styles.cropHeading)}>Ratio de recadrage · image active</p>
+                    <div
+                      {...stylex.props(styles.cropPresetGrid)}
+                      role="group"
+                      aria-label="Ratio de recadrage"
+                    >
+                      <button
+                        type="button"
+                        {...stylex.props(
+                          styles.cropPresetButton,
+                          cropDraft?.assetId === selectedAsset.assetId &&
+                            cropDraft.lockedAspectRatio === null &&
+                            styles.cropPresetButtonActive,
+                        )}
+                        aria-pressed={
+                          cropDraft?.assetId === selectedAsset.assetId && cropDraft.lockedAspectRatio === null
+                        }
+                        disabled={geometrySaving}
+                        onClick={handleSetFreeCrop}
+                      >
+                        Libre
+                      </button>
+                      {CROP_PRESETS.map((preset) => {
+                        const active = isCropPresetActive(cropDisplayAsset, preset.aspectRatio);
+                        return (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            {...stylex.props(
+                              styles.cropPresetButton,
+                              active && styles.cropPresetButtonActive,
+                            )}
+                            aria-pressed={active}
+                            disabled={geometrySaving || (active && cropDraft === null)}
+                            onClick={() => handleSetCrop(preset.aspectRatio)}
+                          >
+                            {preset.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {cropDraft ? (
+                      <>
+                        <p {...stylex.props(styles.cropPending)}>
+                          Aperçu non destructif · Entrée applique · Échap annule
+                        </p>
+                        <div {...stylex.props(styles.cropActionRow)}>
+                          <button
+                            type="button"
+                            {...stylex.props(styles.geometryButton)}
+                            disabled={geometrySaving}
+                            onClick={handleCancelCrop}
+                          >
+                            Annuler
+                          </button>
+                          <button
+                            type="button"
+                            {...stylex.props(styles.geometryButton, styles.cropApplyButton)}
+                            disabled={geometrySaving}
+                            onClick={() => void handleApplyCrop()}
+                          >
+                            Appliquer
+                          </button>
+                        </div>
+                      </>
+                    ) : null}
+                    {geometryError ? <p {...stylex.props(styles.geometryError)}>{geometryError}</p> : null}
+                  </section>
+                ) : null}
+                {selectedAsset ? (
+                  <section {...stylex.props(styles.classification)} aria-label="Classement de l’image">
+                    <div {...stylex.props(styles.controlHeader)}>
+                      <span>
+                        Classement
+                        {selectedLocationKeys.length > 1
+                          ? ` · ${selectedLocationKeys.length.toLocaleString('fr-FR')} images`
+                          : ''}
+                      </span>
+                      {classificationSaving ? (
+                        <span {...stylex.props(styles.controlSaving)}>ENREGISTREMENT…</span>
+                      ) : null}
+                    </div>
+                    <div {...stylex.props(styles.ratingRow)} role="group" aria-label="Note">
+                      {[1, 2, 3, 4, 5].map((rating) => (
+                        <button
+                          key={rating}
+                          type="button"
+                          {...stylex.props(
+                            styles.ratingButton,
+                            rating <= selectedAsset.rating && styles.ratingButtonActive,
+                          )}
+                          aria-label={`${rating.toString()} étoile${rating > 1 ? 's' : ''}`}
+                          aria-pressed={selectedAsset.rating === rating}
+                          disabled={classificationSaving}
+                          onClick={() =>
+                            void handleClassificationChange({
+                              rating: selectedAsset.rating === rating ? 0 : rating,
+                            })
+                          }
+                        >
+                          <Star size={16} fill={rating <= selectedAsset.rating ? 'currentColor' : 'none'} />
+                        </button>
+                      ))}
+                    </div>
+                    <button
                       type="button"
                       {...stylex.props(
-                        styles.ratingButton,
-                        rating <= selectedAsset.rating && styles.ratingButtonActive,
+                        styles.favoriteButton,
+                        selectedAsset.favorite && styles.favoriteButtonActive,
                       )}
-                      aria-label={`${rating.toString()} étoile${rating > 1 ? 's' : ''}`}
-                      aria-pressed={selectedAsset.rating === rating}
+                      aria-pressed={selectedAsset.favorite}
                       disabled={classificationSaving}
-                      onClick={() =>
-                        void handleClassificationChange({
-                          rating: selectedAsset.rating === rating ? 0 : rating,
-                        })
-                      }
+                      onClick={() => void handleClassificationChange({ favorite: !selectedAsset.favorite })}
                     >
-                      <Star size={16} fill={rating <= selectedAsset.rating ? 'currentColor' : 'none'} />
+                      <Heart size={14} fill={selectedAsset.favorite ? 'currentColor' : 'none'} />
+                      {selectedAsset.favorite ? 'Dans les favoris' : 'Ajouter aux favoris'}
                     </button>
-                  ))}
-                </div>
-                <button
-                  type="button"
-                  {...stylex.props(
-                    styles.favoriteButton,
-                    selectedAsset.favorite && styles.favoriteButtonActive,
-                  )}
-                  aria-pressed={selectedAsset.favorite}
-                  disabled={classificationSaving}
-                  onClick={() => void handleClassificationChange({ favorite: !selectedAsset.favorite })}
-                >
-                  <Heart size={14} fill={selectedAsset.favorite ? 'currentColor' : 'none'} />
-                  {selectedAsset.favorite ? 'Dans les favoris' : 'Ajouter aux favoris'}
-                </button>
-                <div {...stylex.props(styles.labelRow)} role="group" aria-label="Étiquette">
-                  {ASSET_LABELS.map((entry) => {
-                    const active = selectedAsset.label === entry.value;
-                    return (
-                      <button
-                        key={entry.value}
-                        type="button"
-                        {...stylex.props(styles.labelButton, active && styles.labelButtonActive)}
-                        aria-label={`Étiquette ${entry.label}`}
-                        aria-pressed={active}
-                        title={entry.label}
-                        disabled={classificationSaving}
-                        onClick={() =>
-                          void handleClassificationChange({ label: active ? null : entry.value })
-                        }
-                      >
-                        <span aria-hidden="true">{entry.label.slice(0, 1)}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-                {classificationError ? (
-                  <p {...stylex.props(styles.classificationError)}>{classificationError}</p>
+                    <div {...stylex.props(styles.labelRow)} role="group" aria-label="Étiquette">
+                      {ASSET_LABELS.map((entry) => {
+                        const active = selectedAsset.label === entry.value;
+                        return (
+                          <button
+                            key={entry.value}
+                            type="button"
+                            {...stylex.props(styles.labelButton, active && styles.labelButtonActive)}
+                            aria-label={`Étiquette ${entry.label}`}
+                            aria-pressed={active}
+                            title={entry.label}
+                            disabled={classificationSaving}
+                            onClick={() =>
+                              void handleClassificationChange({ label: active ? null : entry.value })
+                            }
+                          >
+                            <span aria-hidden="true">{entry.label.slice(0, 1)}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {classificationError ? (
+                      <p {...stylex.props(styles.classificationError)}>{classificationError}</p>
+                    ) : null}
+                  </section>
                 ) : null}
-              </section>
-            ) : null}
+              </>
+            )}
           </aside>
         </div>
 
@@ -2169,8 +2365,10 @@ export function App() {
                       <button
                         key={command.id}
                         type="button"
+                        data-testid={`command-${command.id}`}
                         {...stylex.props(styles.paletteCommand)}
-                        onClick={() => runPaletteCommand(command.run)}
+                        disabled={command.disabled}
+                        onClick={() => runPaletteCommand(command)}
                       >
                         <span {...stylex.props(styles.paletteCommandIcon)}>{command.icon}</span>
                         <span>{command.label}</span>
@@ -2197,7 +2395,7 @@ export function App() {
                     ) : librarySearch.status === 'success' && librarySearch.page ? (
                       librarySearch.page.assets.map((asset) => (
                         <button
-                          key={`${asset.assetId}:${asset.layoutIndex}`}
+                          key={asset.locationKey}
                           type="button"
                           data-testid="library-search-result"
                           {...stylex.props(styles.paletteCommand)}

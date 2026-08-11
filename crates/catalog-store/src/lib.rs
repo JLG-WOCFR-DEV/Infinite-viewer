@@ -38,6 +38,7 @@ const SNAPSHOT_STAGING_MIGRATION_VERSION: i64 = 8;
 const LOCATION_OWNER_INDEX_MIGRATION_VERSION: i64 = 9;
 const CACHE_SOURCE_FINGERPRINT_MIGRATION_VERSION: i64 = 10;
 const RENAME_JOURNAL_MIGRATION_VERSION: i64 = 11;
+const MAX_BROWSE_LOCATION_KEYS: usize = 10_000;
 #[cfg(test)]
 const CURRENT_SCHEMA_VERSION: i64 = RENAME_JOURNAL_MIGRATION_VERSION;
 
@@ -162,6 +163,14 @@ pub struct SearchBrowsePage {
     pub root_id: Uuid,
     pub query: String,
     pub offset: usize,
+    pub total: usize,
+    pub assets: Vec<SearchBrowseAssetRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowseLocationsPage {
+    pub root_id: Uuid,
     pub total: usize,
     pub assets: Vec<SearchBrowseAssetRecord>,
 }
@@ -299,6 +308,8 @@ pub enum CatalogError {
     AssetNotFound(Uuid),
     #[error("asset location capability does not exist or is not owned by the requested asset")]
     AssetLocationNotFound,
+    #[error("at most {MAX_BROWSE_LOCATION_KEYS} browse locations may be requested at once")]
+    BrowseLocationLimitExceeded,
     #[error("asset {0} appears more than once in a batch mutation")]
     DuplicateAssetMutation(Uuid),
     #[error("asset {0} does not have valid pixel dimensions")]
@@ -982,6 +993,121 @@ impl CatalogStore {
         Ok(BrowsePage {
             root_id,
             offset,
+            total,
+            assets,
+        })
+    }
+
+    /// Loads the current browse rows and absolute layout positions for opaque location capabilities.
+    ///
+    /// The query remains root-scoped and bounded to the maximum rename batch size. It ranks the
+    /// root once, then joins the requested capabilities through a temporary table so `SQLite` never
+    /// receives one query per location.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when more than 10,000 capabilities are requested, `SQLite` access fails, or
+    /// a stored browse row is malformed.
+    pub fn list_browse_locations(
+        &self,
+        root_id: Uuid,
+        location_keys: &[Uuid],
+    ) -> Result<BrowseLocationsPage, CatalogError> {
+        if location_keys.len() > MAX_BROWSE_LOCATION_KEYS {
+            return Err(CatalogError::BrowseLocationLimitExceeded);
+        }
+
+        self.connection.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS requested_browse_locations (
+               location_id BLOB PRIMARY KEY CHECK(length(location_id) = 16)
+             ) WITHOUT ROWID;
+             DELETE FROM requested_browse_locations;",
+        )?;
+        {
+            let mut insert = self.connection.prepare_cached(
+                "INSERT INTO requested_browse_locations(location_id) VALUES (?1)
+                 ON CONFLICT(location_id) DO NOTHING",
+            )?;
+            for location_key in location_keys {
+                insert.execute([location_key])?;
+            }
+        }
+
+        let total_i64 = self.connection.query_row(
+            "SELECT COUNT(*) FROM asset_locations WHERE root_id = ?1",
+            [root_id],
+            |row| row.get::<_, i64>(0),
+        )?;
+        let total = usize::try_from(total_i64).map_err(|_| CatalogError::IntegerOverflow {
+            field: "browse total",
+        })?;
+        let mut statement = self.connection.prepare_cached(
+            "WITH ranked AS (
+               SELECT
+                 assets.id AS asset_id,
+                 locations.root_id AS root_id,
+                 COALESCE(roots.path_display, roots.path) AS root_path,
+                 locations.relative_path AS relative_path,
+                 assets.media_type AS media_type,
+                 assets.width AS width,
+                 assets.height AS height,
+                 assets.rating AS rating,
+                 assets.favorite AS favorite,
+                 assets.label AS label,
+                 assets.missing AS missing,
+                 assets.geometry_revision AS geometry_revision,
+                 COALESCE(geometry.quarter_turns, 0) AS quarter_turns,
+                 COALESCE(geometry.straighten_degrees, 0) AS straighten_degrees,
+                 geometry.crop_x AS crop_x,
+                 geometry.crop_y AS crop_y,
+                 geometry.crop_width AS crop_width,
+                 geometry.crop_height AS crop_height,
+                 (
+                   SELECT cache.relative_path
+                   FROM cache_entries cache
+                   WHERE cache.asset_id = assets.id
+                     AND cache.representation = 'preview'
+                     AND cache.geometry_revision = assets.geometry_revision
+                     AND cache.source_location_id = locations.location_id
+                     AND cache.source_file_id_key IS locations.file_id_key
+                     AND cache.source_byte_size = locations.byte_size
+                     AND cache.source_modified_at = locations.modified_at
+                   ORDER BY ABS(cache.lod - 160), cache.created_at DESC
+                   LIMIT 1
+                 ) AS preview_cache_path,
+                 locations.location_id AS location_id,
+                 ROW_NUMBER() OVER (
+                   ORDER BY locations.relative_path COLLATE NOCASE, assets.id
+                 ) - 1 AS layout_index
+               FROM asset_locations locations
+               JOIN assets ON assets.id = locations.asset_id
+               JOIN roots ON roots.id = locations.root_id
+               LEFT JOIN geometry_edits geometry ON geometry.asset_id = assets.id
+               WHERE locations.root_id = ?1
+             )
+             SELECT ranked.*
+             FROM ranked
+             JOIN requested_browse_locations requested
+               ON requested.location_id = ranked.location_id
+             ORDER BY ranked.layout_index",
+        )?;
+        let rows = statement.query_map([root_id], |row| {
+            let stored = stored_browse_asset_from_row(row, 0)?;
+            let layout_index = row.get::<_, i64>(20)?;
+            Ok((stored, layout_index))
+        })?;
+        let mut assets = Vec::new();
+        for row in rows {
+            let (stored, layout_index) = row?;
+            assets.push(SearchBrowseAssetRecord {
+                layout_index: usize::try_from(layout_index).map_err(|_| CatalogError::IntegerOverflow {
+                    field: "browse layout index",
+                })?,
+                asset: stored.try_into_browse_asset()?,
+            });
+        }
+        Ok(BrowseLocationsPage {
+            root_id,
             total,
             assets,
         })
@@ -1769,6 +1895,24 @@ impl CatalogStore {
         validate_loaded_rename_operations(&operations)?;
         transaction.commit()?;
         Ok(operations.into_iter().map(|(_, operation)| operation).collect())
+    }
+
+    /// Loads the immutable confirmation hash for one rename operation without exposing paths.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError::MalformedRenameJournal`] when the stored hash is malformed, or a
+    /// database error when the lookup fails.
+    pub fn rename_operation_plan_hash(&self, operation_id: Uuid) -> Result<Option<[u8; 32]>, CatalogError> {
+        self.connection
+            .query_row(
+                "SELECT plan_hash FROM rename_operations WHERE operation_id = ?1",
+                [operation_id],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
+            .optional()?
+            .map(strict_hash)
+            .transpose()
     }
 
     /// Loads redacted terminal evidence for one completed rename operation.
@@ -5463,6 +5607,11 @@ mod tests {
         let operation_id = Uuid::new_v4();
         let operation = prepared_operation_for_single_location(&store, directory.path(), operation_id, 100)?;
         store.prepare_rename_operation(&operation)?;
+        assert_eq!(
+            store.rename_operation_plan_hash(operation_id)?,
+            Some(operation.plan_hash())
+        );
+        assert_eq!(store.rename_operation_plan_hash(Uuid::new_v4())?, None);
 
         let loaded = store.load_unresolved_rename_operations()?;
         assert_eq!(loaded.len(), 1);
@@ -6521,6 +6670,59 @@ mod tests {
         let empty = store.search_browse_assets(primary_root, "---", 0, 20)?;
         assert_eq!(empty.total, 0);
         assert!(empty.assets.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn browse_locations_refresh_is_bounded_root_scoped_and_preserves_layout_indices()
+    -> Result<(), CatalogError> {
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let primary_root = Uuid::new_v4();
+        let other_root = Uuid::new_v4();
+        for (id, path) in [(primary_root, "/primary"), (other_root, "/other")] {
+            store.upsert_root(&RootRecord {
+                id,
+                path: PathBuf::from(path),
+                volume_id: None,
+                created_at: 1,
+            })?;
+        }
+        for (asset_id, relative_path) in [
+            (Uuid::new_v4(), "00-first.jpg"),
+            (Uuid::new_v4(), "10-middle.jpg"),
+            (Uuid::new_v4(), "20-last.jpg"),
+        ] {
+            add_searchable_asset(&mut store, primary_root, asset_id, relative_path, "primary")?;
+        }
+        add_searchable_asset(&mut store, other_root, Uuid::new_v4(), "00-other.jpg", "other")?;
+
+        let primary = store.list_browse_assets(primary_root, 0, 10)?;
+        let other = store.list_browse_assets(other_root, 0, 10)?;
+        let requested = [
+            primary.assets[2].location_key,
+            primary.assets[0].location_key,
+            primary.assets[2].location_key,
+            other.assets[0].location_key,
+        ];
+        let refreshed = store.list_browse_locations(primary_root, &requested)?;
+        assert_eq!(refreshed.root_id, primary_root);
+        assert_eq!(refreshed.total, 3);
+        assert_eq!(
+            refreshed
+                .assets
+                .iter()
+                .map(|result| (result.layout_index, result.asset.location_key))
+                .collect::<Vec<_>>(),
+            vec![
+                (0, primary.assets[0].location_key),
+                (2, primary.assets[2].location_key)
+            ]
+        );
+        let too_many = vec![Uuid::nil(); 10_001];
+        assert!(matches!(
+            store.list_browse_locations(primary_root, &too_many),
+            Err(CatalogError::BrowseLocationLimitExceeded)
+        ));
         Ok(())
     }
 

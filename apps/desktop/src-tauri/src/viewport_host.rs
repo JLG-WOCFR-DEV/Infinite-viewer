@@ -48,7 +48,7 @@ pub struct ViewportHost {
     adapter_name: String,
     backend_name: String,
     last_payload: ViewportSyncPayload,
-    scene_asset_ids: HashMap<u128, String>,
+    scene_item_ids: HashMap<u128, String>,
     scene_accessibility: HashMap<u128, VirtualAccessibilityNode>,
     accessibility_tree: VirtualAccessibilityTree,
     scene_revision: u64,
@@ -149,7 +149,7 @@ impl ViewportHost {
             adapter_name: adapter_info.name,
             backend_name: format!("{:?}", adapter_info.backend),
             last_payload: payload.clone(),
-            scene_asset_ids: HashMap::new(),
+            scene_item_ids: HashMap::new(),
             scene_accessibility: HashMap::new(),
             accessibility_tree: VirtualAccessibilityTree::default(),
             scene_revision: 0,
@@ -265,7 +265,7 @@ impl ViewportHost {
 
     pub fn set_scene(&mut self, payload: ViewportScenePayload) -> Result<ViewportSyncResult, String> {
         self.synchronize_crop_interaction(&payload);
-        self.scene_asset_ids.clear();
+        self.scene_item_ids.clear();
         self.scene_accessibility.clear();
         let total_assets = payload.total_assets;
         self.scene_total_assets = total_assets;
@@ -275,11 +275,11 @@ impl ViewportHost {
             .min(payload.total_assets.saturating_sub(self.scene_window_offset));
         let resident_start = self.scene_window_offset;
         let resident_end = resident_start.saturating_add(self.scene_window_limit);
-        let active_asset_key = payload
+        let active_item_key = payload
             .assets
             .iter()
             .find(|asset| asset.active)
-            .map(|asset| stable_asset_key(&asset.asset_id));
+            .map(|asset| stable_asset_key(&asset.item_id));
         let interactive_crop = self
             .crop_interaction
             .as_ref()
@@ -288,12 +288,12 @@ impl ViewportHost {
             .assets
             .into_iter()
             .map(|asset| {
-                let asset_key = stable_asset_key(&asset.asset_id);
-                self.scene_asset_ids.insert(asset_key, asset.asset_id.clone());
+                let asset_key = stable_asset_key(&asset.item_id);
+                self.scene_item_ids.insert(asset_key, asset.item_id.clone());
                 self.scene_accessibility.insert(
                     asset_key,
                     VirtualAccessibilityNode {
-                        asset_id: asset.asset_id.clone(),
+                        asset_id: asset.item_id.clone(),
                         label: asset.accessibility_label.clone(),
                         selected: asset.selected,
                         focused: asset.active,
@@ -323,7 +323,7 @@ impl ViewportHost {
             .collect::<Vec<_>>();
         self.renderer.set_scene(&self.queue, &assets);
         if self.last_payload.layout_mode == LayoutMode::Focus
-            && let Some(asset_key) = active_asset_key
+            && let Some(asset_key) = active_item_key
             && let Some(rect) = self.renderer.asset_rect(asset_key)
         {
             self.controller.fit_world_rect(
@@ -354,7 +354,7 @@ impl ViewportHost {
             self.crop_interaction = None;
             return;
         };
-        let asset_key = stable_asset_key(&asset.asset_id);
+        let asset_key = stable_asset_key(&asset.item_id);
         let source_pixel_aspect = oriented_source_aspect(f64::from(asset.aspect_ratio), asset.quarter_turns);
         let locked_pixel_aspect = asset.crop_aspect_ratio.map(f64::from);
 
@@ -463,19 +463,19 @@ impl ViewportHost {
     pub fn pick(&self, payload: ViewportPickPayload) -> ViewportPickResult {
         let screen_point = Vec2::new(payload.x, payload.y);
         let world_point = self.controller.camera.screen_to_world(screen_point);
-        let asset_id = self
+        let item_id = self
             .renderer
             .hit_test(world_point.to_array())
-            .and_then(|asset_key| self.scene_asset_ids.get(&asset_key).cloned());
-        ViewportPickResult { asset_id }
+            .and_then(|asset_key| self.scene_item_ids.get(&asset_key).cloned());
+        ViewportPickResult { item_id }
     }
 
-    pub fn reveal_asset(&mut self, asset_id: &str) -> Result<ViewportSyncResult, String> {
-        let asset_key = stable_asset_key(asset_id);
+    pub fn reveal_item(&mut self, item_id: &str) -> Result<ViewportSyncResult, String> {
+        let asset_key = stable_asset_key(item_id);
         let rect = self
             .renderer
             .asset_rect(asset_key)
-            .ok_or_else(|| format!("asset {asset_id} is not present in the viewport scene"))?;
+            .ok_or_else(|| "requested item is not present in the viewport scene".to_owned())?;
         self.controller
             .center_on(revealed_camera_center(self.controller.camera, rect, 24.0));
         let payload = self.last_payload.clone();
@@ -485,15 +485,15 @@ impl ViewportHost {
     pub fn visibility_snapshot(&mut self) -> ViewportVisibilitySnapshot {
         let visibility = self.renderer.visibility(self.controller.camera, 1.75);
         ViewportVisibilitySnapshot {
-            visible_asset_ids: visibility
+            visible_item_ids: visibility
                 .visible_asset_keys
                 .iter()
-                .filter_map(|key| self.scene_asset_ids.get(key).cloned())
+                .filter_map(|key| self.scene_item_ids.get(key).cloned())
                 .collect(),
-            overscan_asset_ids: visibility
+            overscan_item_ids: visibility
                 .overscan_asset_keys
                 .iter()
-                .filter_map(|key| self.scene_asset_ids.get(key).cloned())
+                .filter_map(|key| self.scene_item_ids.get(key).cloned())
                 .collect(),
             scene_revision: self.scene_revision,
         }
@@ -547,7 +547,7 @@ impl ViewportHost {
                 .nodes
                 .into_iter()
                 .map(|node| ViewportAccessibilityNode {
-                    asset_id: node.asset_id,
+                    item_id: node.asset_id,
                     label: node.label,
                     selected: node.selected,
                     focused: node.focused,
@@ -605,7 +605,7 @@ impl ViewportHost {
     pub fn reset_camera(&mut self) -> Result<ViewportSyncResult, String> {
         if self.last_payload.layout_mode == LayoutMode::Focus {
             let active = self
-                .scene_asset_ids
+                .scene_item_ids
                 .keys()
                 .copied()
                 .find(|asset_key| self.renderer.asset_rect(*asset_key).is_some());

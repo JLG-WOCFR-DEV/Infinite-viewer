@@ -153,7 +153,11 @@
 - The desktop now exposes a bounded two-command preview/execute boundary. Native paths remain in Rust, preview tokens
   expire after five minutes, execution requires the exact plan hash, and a lost successful response is idempotently
   recovered from the terminal journal.
-- The Base UI rename surface, per-row diagnostics, Viewer refresh, hard-kill/NTFS chaos tests and Magika remain open.
+- The flat Base UI rename inspector now virtualizes the exhaustive preview, confirms the immutable native plan, keeps
+  hardlink occurrences distinct by `locationKey`, and refreshes renamed rows plus the visible catalogue window from
+  SQLite after success. Browser and native macOS E2E cover the complete two-file flow.
+- Per-row recovery diagnostics, Undo controls, hard-kill/NTFS chaos tests, native Windows execution and Magika remain
+  open.
 
 ### Delivery foundation
 
@@ -256,13 +260,14 @@ or per-frame camera JSON synchronization.
 
 ## 3. Validation completed here
 
-`npm run validate:local` currently passes and covers:
+`npm run validate:local` currently passes 35 local contracts and covers:
 
 - required repository artifacts;
 - TypeScript syntax transpilation;
 - lexical Rust delimiter, duplicate top-level function, and Tauri command-registration checks;
 - Cargo/npm workspace membership, unique package names, confined path dependencies, and an acyclic local dependency graph;
-- SQLite migrations 1–6 from an empty database plus a tested v3→v6 search-index/scan-lease migration;
+- SQLite migrations 1–11, including native paths, snapshot staging, cache fingerprints and the recoverable rename
+  journal, with N−1 upgrade and rollback fixtures;
 - root-scoped, paged FTS5 search with canonical layout indices;
 - root scan state;
 - Browse cache selection, geometry invalidation, classification mutation, persisted quarter-turn rotation, and centered crop persistence;
@@ -270,7 +275,7 @@ or per-frame camera JSON synchronization.
 - generated JPEG with EXIF orientation 6;
 - generated PNG downscaled to a 160 px preview;
 - RGBA cache-container header and payload layout;
-- media protocol v2 source contracts;
+- bounded media protocol v4 source contracts with opaque native path and file-identity wires;
 - crop-aware wgpu shader source contracts;
 - centered crop-ratio math and quarter-turn visible-region preservation;
 - pure selection-state transitions for replace, toggle, range, movement, boundaries and select-all;
@@ -294,9 +299,15 @@ or per-frame camera JSON synchronization.
 
 The lexical Rust validator is not a compiler.
 
+For the current rename-UI candidate, `quality:fast` passes end to end with Node 22 and Python 3.12. Rust 1.96 format,
+workspace check, strict Clippy and all 355 unit tests pass. The pinned React Doctor reports 64/100 with no error and 14
+non-blocking decomposition, reducer and effect-subscription warnings. Browser E2E passes 9/9 in Chrome and native macOS E2E passes 9/9 in the
+Tauri WebView, including scan cancellation, worker recovery, a real two-file rename and the 10 000-image Grid→Focus
+path. Generated E2E logs are sanitized before artifact validation.
+
 ## 4. Validation still required per platform
 
-The versioned local runner replaces hosted automation. The clean macOS `full` run for local commit `5cedf95` passes
+The versioned local runner replaces hosted automation. The previous clean macOS `full` run for local commit `5cedf95` passes
 all 48 steps with no failure or skip. Browser E2E passes 8/8, native macOS E2E passes 5/5, and 150 Rust tests pass.
 The manifest is SHA-bound, clean (`gitDirty=false`) and evidence-eligible.
 

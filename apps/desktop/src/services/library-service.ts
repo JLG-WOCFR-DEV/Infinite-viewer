@@ -7,6 +7,7 @@ import type {
   AssetRotation,
   AssetRotationBatch,
   BrowseAsset,
+  BrowseLocationsPage,
   BrowsePage,
   NormalizedCrop,
   ScanFolderResult,
@@ -15,6 +16,8 @@ import type {
 } from '@atlas/contracts';
 import {
   LIBRARY_COMMANDS,
+  BrowseLocationsPageSchema,
+  BrowsePageSchema,
   ScanFolderResultSchema,
   ScanProgressSchema,
   SearchBrowsePageSchema,
@@ -24,6 +27,20 @@ import { Effect, Schema } from 'effect';
 
 function hasTauriRuntime(): boolean {
   return typeof window !== 'undefined' && window.__TAURI_INTERNALS__ !== undefined;
+}
+
+interface LibraryServiceE2EAdapter {
+  readonly browsePage: (rootId: string, offset: number, limit: number) => Promise<unknown>;
+  readonly browseLocations: (rootId: string, locationKeys: ReadonlyArray<string>) => Promise<unknown>;
+}
+
+let e2eAdapter: LibraryServiceE2EAdapter | null = null;
+
+export function installLibraryServiceE2EAdapter(adapter: LibraryServiceE2EAdapter | null): void {
+  if (import.meta.env.MODE !== 'e2e' && import.meta.env['VITE_ATLAS_E2E'] !== '1') {
+    throw new Error('The library test adapter is only available in an E2E build.');
+  }
+  e2eAdapter = adapter;
 }
 
 export async function chooseLibraryFolder(): Promise<string | null> {
@@ -142,10 +159,52 @@ export function scanLibraryFolder(folderGrantId: string, onProgress: (progress: 
 }
 
 export async function readBrowsePage(rootId: string, offset = 0, limit = 2_000): Promise<BrowsePage> {
-  if (!hasTauriRuntime()) {
-    return { rootId, offset, total: 0, assets: [] };
+  if (hasTauriRuntime()) {
+    return invoke<BrowsePage>(LIBRARY_COMMANDS.browsePage, { rootId, offset, limit });
   }
-  return invoke<BrowsePage>(LIBRARY_COMMANDS.browsePage, { rootId, offset, limit });
+  if (e2eAdapter) {
+    return Schema.decodeUnknownPromise(BrowsePageSchema)(await e2eAdapter.browsePage(rootId, offset, limit));
+  }
+  return { rootId, offset, total: 0, assets: [] };
+}
+
+const decodeBrowseLocationsPage = Schema.decodeUnknown(BrowseLocationsPageSchema);
+
+export function readBrowseLocations(rootId: string, locationKeys: ReadonlyArray<string>) {
+  if (locationKeys.length > 10_000) {
+    return Effect.fail(new Error('Le rafraîchissement est limité à 10 000 emplacements.'));
+  }
+  const adapter = e2eAdapter;
+  const load = hasTauriRuntime()
+    ? Effect.tryPromise({
+        try: () =>
+          invoke<unknown>(LIBRARY_COMMANDS.browseLocations, {
+            rootId,
+            locationKeys: [...locationKeys],
+          }),
+        catch: (cause) => new Error('Les fichiers renommés ne peuvent pas être relus.', { cause }),
+      })
+    : adapter
+      ? Effect.tryPromise({
+          try: () => adapter.browseLocations(rootId, locationKeys),
+          catch: (cause) => new Error('Les fichiers renommés ne peuvent pas être relus.', { cause }),
+        })
+      : Effect.succeed<unknown>({ rootId, total: 0, assets: [] });
+  return load.pipe(
+    Effect.flatMap(decodeBrowseLocationsPage),
+    Effect.flatMap((page) => {
+      const requested = new Set(locationKeys);
+      const returned = new Set(page.assets.map((asset) => asset.locationKey));
+      if (
+        page.rootId !== rootId ||
+        returned.size !== requested.size ||
+        [...requested].some((locationKey) => !returned.has(locationKey))
+      ) {
+        return Effect.fail(new Error('Le catalogue ne contient plus exactement les fichiers renommés.'));
+      }
+      return Effect.succeed<BrowseLocationsPage>(page);
+    }),
+  );
 }
 
 const decodeSearchBrowsePage = Schema.decodeUnknown(SearchBrowsePageSchema);

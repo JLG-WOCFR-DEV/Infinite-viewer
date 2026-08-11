@@ -13,11 +13,15 @@ await Promise.all([
   rm(junitReportPath, { force: true }),
   pruneIncompleteChromedriverCache(chromedriverCachePath),
 ]);
-const server = spawn(npm, ['run', 'dev', '--workspace', '@atlas/desktop', '--', '--host', '127.0.0.1'], {
-  cwd: repositoryRoot,
-  stdio: ['ignore', 'pipe', 'pipe'],
-  env: { ...process.env, CI: '1' },
-});
+const server = spawn(
+  npm,
+  ['run', 'dev', '--workspace', '@atlas/desktop', '--', '--host', '127.0.0.1', '--mode', 'e2e'],
+  {
+    cwd: repositoryRoot,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, CI: '1' },
+  },
+);
 server.stdout.pipe(process.stdout);
 server.stderr.pipe(process.stderr);
 

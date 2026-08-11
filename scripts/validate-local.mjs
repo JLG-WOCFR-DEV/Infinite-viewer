@@ -1,4 +1,5 @@
 import { mkdir, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { availableParallelism, homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -47,9 +48,12 @@ const concurrency =
     ? parsedConcurrency
     : Math.min(4, availableParallelism());
 const timeoutMs = Number(process.env.ATLAS_VALIDATION_TIMEOUT_MS ?? 180_000);
+const workspacePython =
+  process.platform === 'win32' ? resolve('.venv/Scripts/python.exe') : resolve('.venv/bin/python');
 const pythonExecutable =
   process.env.INFINITE_VIEWER_PYTHON ??
   process.env.ATLAS_PYTHON ??
+  (existsSync(workspacePython) ? workspacePython : undefined) ??
   (process.platform === 'win32' ? 'python' : 'python3');
 const workspaceRoot = process.cwd();
 const startedAt = new Date().toISOString();

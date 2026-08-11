@@ -18,47 +18,79 @@ const output = ts.transpileModule(source, {
 const moduleUrl = `data:text/javascript;base64,${Buffer.from(output).toString('base64')}`;
 const selection = await import(moduleUrl);
 
-const assets = ['a', 'b', 'c', 'd', 'e'].map((assetId) => ({ assetId }));
+const locationKey = (index) => `00000000-0000-4000-8000-${index.toString().padStart(12, '0')}`;
+const assets = ['a', 'b', 'c', 'd', 'e'].map((assetId, index) => ({
+  assetId,
+  locationKey: locationKey(index),
+}));
 const initial = {
   assets,
-  selectedAssetId: 'b',
-  selectedAssetIds: ['b'],
-  selectionAnchorId: 'b',
+  selectedLocationKey: locationKey(1),
+  selectedLocationKeys: [locationKey(1)],
+  selectionAnchorLocationKey: locationKey(1),
 };
 
-const moved = selection.moveAssetSelection(initial, 1, false);
-assertSelection(moved, 'c', ['c'], 'c');
+const moved = selection.moveLocationSelection(initial, 1, false);
+assertSelection(moved, locationKey(2), [locationKey(2)], locationKey(2));
 
-const ranged = selection.applyAssetSelection(initial, 'd', 'range');
-assertSelection(ranged, 'd', ['b', 'c', 'd'], 'b');
+const ranged = selection.applyLocationSelection(initial, locationKey(3), 'range');
+assertSelection(ranged, locationKey(3), [locationKey(1), locationKey(2), locationKey(3)], locationKey(1));
 
-const extended = selection.moveAssetSelection({ ...initial, ...ranged }, 1, true);
-assertSelection(extended, 'e', ['b', 'c', 'd', 'e'], 'b');
-
-const toggledOff = selection.applyAssetSelection({ ...initial, ...ranged }, 'c', 'toggle');
-assertSelection(toggledOff, 'd', ['b', 'd'], 'd');
-
-const toggledOn = selection.applyAssetSelection(initial, 'e', 'toggle');
-assertSelection(toggledOn, 'e', ['b', 'e'], 'e');
-
-const all = selection.selectAllAssets(initial);
-assertSelection(all, 'b', ['a', 'b', 'c', 'd', 'e'], 'b');
-
-const toEnd = selection.moveAssetSelectionToBoundary(initial, 'last', true);
-assertSelection(toEnd, 'e', ['b', 'c', 'd', 'e'], 'b');
-
-const unknown = selection.applyAssetSelection(initial, 'missing', 'replace');
-assertSelection(unknown, 'b', ['b'], 'b');
-
-const cleared = selection.applyAssetSelection(initial, null, 'replace');
-assertSelection(cleared, null, [], null);
-
-console.log(
-  'Selection validated: replace, toggle, ordered range, keyboard movement, boundaries, select-all and clear.',
+const extended = selection.moveLocationSelection({ ...initial, ...ranged }, 1, true);
+assertSelection(
+  extended,
+  locationKey(4),
+  [locationKey(1), locationKey(2), locationKey(3), locationKey(4)],
+  locationKey(1),
 );
 
-function assertSelection(actual, selectedAssetId, selectedAssetIds, selectionAnchorId) {
-  const expected = { selectedAssetId, selectedAssetIds, selectionAnchorId };
+const toggledOff = selection.applyLocationSelection({ ...initial, ...ranged }, locationKey(2), 'toggle');
+assertSelection(toggledOff, locationKey(3), [locationKey(1), locationKey(3)], locationKey(3));
+
+const toggledOn = selection.applyLocationSelection(initial, locationKey(4), 'toggle');
+assertSelection(toggledOn, locationKey(4), [locationKey(1), locationKey(4)], locationKey(4));
+
+const all = selection.selectAllAssets(initial);
+assertSelection(
+  all,
+  locationKey(1),
+  assets.map((asset) => asset.locationKey),
+  locationKey(1),
+);
+
+const toEnd = selection.moveLocationSelectionToBoundary(initial, 'last', true);
+assertSelection(
+  toEnd,
+  locationKey(4),
+  [locationKey(1), locationKey(2), locationKey(3), locationKey(4)],
+  locationKey(1),
+);
+
+const unknown = selection.applyLocationSelection(initial, 'missing', 'replace');
+assertSelection(unknown, locationKey(1), [locationKey(1)], locationKey(1));
+
+const cleared = selection.applyLocationSelection(initial, null, 'replace');
+assertSelection(cleared, null, [], null);
+
+const hardlinks = [
+  { assetId: 'shared-asset', locationKey: locationKey(10) },
+  { assetId: 'shared-asset', locationKey: locationKey(11) },
+];
+const hardlinkState = {
+  assets: hardlinks,
+  selectedLocationKey: locationKey(10),
+  selectedLocationKeys: [locationKey(10)],
+  selectionAnchorLocationKey: locationKey(10),
+};
+const secondHardlink = selection.applyLocationSelection(hardlinkState, locationKey(11), 'replace');
+assertSelection(secondHardlink, locationKey(11), [locationKey(11)], locationKey(11));
+
+console.log(
+  'Selection validated: location identity, hardlinks, replace, toggle, ordered range, keyboard movement, boundaries, select-all and clear.',
+);
+
+function assertSelection(actual, selectedLocationKey, selectedLocationKeys, selectionAnchorLocationKey) {
+  const expected = { selectedLocationKey, selectedLocationKeys, selectionAnchorLocationKey };
   if (JSON.stringify(actual) !== JSON.stringify(expected)) {
     throw new Error(`selection mismatch: ${JSON.stringify({ actual, expected })}`);
   }

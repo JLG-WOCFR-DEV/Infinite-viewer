@@ -1,7 +1,7 @@
 import { Schema } from 'effect';
 import { describe, expect, it } from 'vitest';
 
-import { ViewportSyncPayloadSchema } from './viewport';
+import { ViewportScenePayloadSchema, ViewportSyncPayloadSchema } from './viewport';
 
 describe('ViewportSyncPayloadSchema', () => {
   it('accepts a physical viewport contract', () => {
@@ -31,5 +31,31 @@ describe('ViewportSyncPayloadSchema', () => {
         instanceCount: 50_000,
       }),
     ).toThrow(/positive/);
+  });
+
+  it('keeps hardlink locations distinct while sharing one content asset', () => {
+    const firstItem = '00000000-0000-4000-8000-000000000001';
+    const secondItem = '00000000-0000-4000-8000-000000000002';
+    const scene = Schema.decodeUnknownSync(ViewportScenePayloadSchema)({
+      totalAssets: 2,
+      windowOffset: 0,
+      windowLimit: 2,
+      assets: [firstItem, secondItem].map((itemId, layoutIndex) => ({
+        itemId,
+        assetId: 'shared-content-id',
+        layoutIndex,
+        aspectRatio: 1.5,
+        quarterTurns: 0,
+        straightenDegrees: 0,
+        cropRect: [0, 0, 1, 1],
+        cropEditing: false,
+        cropAspectRatio: null,
+        selected: layoutIndex === 0,
+        active: layoutIndex === 0,
+        accessibilityLabel: `Image ${layoutIndex + 1}`,
+      })),
+    });
+    expect(scene.assets.map((asset) => asset.itemId)).toEqual([firstItem, secondItem]);
+    expect(new Set(scene.assets.map((asset) => asset.assetId))).toEqual(new Set(['shared-content-id']));
   });
 });

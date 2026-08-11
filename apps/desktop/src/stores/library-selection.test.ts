@@ -2,18 +2,22 @@ import type { BrowseAsset } from '@atlas/contracts';
 import { describe, expect, it } from 'vitest';
 
 import {
-  applyAssetSelection,
-  moveAssetSelection,
-  moveAssetSelectionToBoundary,
+  applyLocationSelection,
+  moveLocationSelection,
+  moveLocationSelectionToBoundary,
   selectAllAssets,
 } from './library-selection';
 
 const assets = Array.from({ length: 5 }, (_, index) => asset(index));
 
+function locationKey(index: number): string {
+  return `00000000-0000-4000-8000-${index.toString().padStart(12, '0')}`;
+}
+
 function asset(index: number): BrowseAsset {
   return {
     assetId: `asset-${index}`,
-    locationKey: `00000000-0000-4000-8000-${index.toString().padStart(12, '0')}`,
+    locationKey: locationKey(index),
     layoutIndex: index,
     rootId: 'root',
     relativePath: `${index}.jpg`,
@@ -33,46 +37,61 @@ function asset(index: number): BrowseAsset {
   };
 }
 
-function state(overrides: Partial<Parameters<typeof applyAssetSelection>[0]> = {}) {
+function state(overrides: Partial<Parameters<typeof applyLocationSelection>[0]> = {}) {
   return {
     assets,
-    selectedAssetId: 'asset-1',
-    selectedAssetIds: ['asset-1'],
-    selectionAnchorId: 'asset-1',
+    selectedLocationKey: locationKey(1),
+    selectedLocationKeys: [locationKey(1)],
+    selectionAnchorLocationKey: locationKey(1),
     ...overrides,
   };
 }
 
 describe('library selection', () => {
   it('builds an ordered range from the stable anchor', () => {
-    expect(applyAssetSelection(state(), 'asset-4', 'range')).toEqual({
-      selectedAssetId: 'asset-4',
-      selectedAssetIds: ['asset-1', 'asset-2', 'asset-3', 'asset-4'],
-      selectionAnchorId: 'asset-1',
+    expect(applyLocationSelection(state(), locationKey(4), 'range')).toEqual({
+      selectedLocationKey: locationKey(4),
+      selectedLocationKeys: [locationKey(1), locationKey(2), locationKey(3), locationKey(4)],
+      selectionAnchorLocationKey: locationKey(1),
     });
   });
 
   it('never moves beyond catalogue boundaries', () => {
-    expect(moveAssetSelection(state(), -20, false).selectedAssetId).toBe('asset-0');
-    expect(moveAssetSelection(state(), 20, false).selectedAssetId).toBe('asset-4');
-    expect(moveAssetSelectionToBoundary(state(), 'last', false).selectedAssetId).toBe('asset-4');
+    expect(moveLocationSelection(state(), -20, false).selectedLocationKey).toBe(locationKey(0));
+    expect(moveLocationSelection(state(), 20, false).selectedLocationKey).toBe(locationKey(4));
+    expect(moveLocationSelectionToBoundary(state(), 'last', false).selectedLocationKey).toBe(locationKey(4));
   });
 
   it('preserves catalogue order for toggle and select-all', () => {
-    const toggled = applyAssetSelection(
-      state({ selectedAssetIds: ['asset-1', 'asset-3'] }),
-      'asset-2',
+    const toggled = applyLocationSelection(
+      state({ selectedLocationKeys: [locationKey(1), locationKey(3)] }),
+      locationKey(2),
       'toggle',
     );
-    expect(toggled.selectedAssetIds).toEqual(['asset-1', 'asset-2', 'asset-3']);
-    expect(selectAllAssets(state()).selectedAssetIds).toEqual(assets.map(({ assetId }) => assetId));
+    expect(toggled.selectedLocationKeys).toEqual([locationKey(1), locationKey(2), locationKey(3)]);
+    expect(selectAllAssets(state()).selectedLocationKeys).toEqual(assets.map(({ locationKey: key }) => key));
   });
 
   it('ignores identifiers outside the resident window', () => {
-    expect(applyAssetSelection(state(), 'outside', 'replace')).toEqual({
-      selectedAssetId: 'asset-1',
-      selectedAssetIds: ['asset-1'],
-      selectionAnchorId: 'asset-1',
+    expect(applyLocationSelection(state(), 'outside', 'replace')).toEqual({
+      selectedLocationKey: locationKey(1),
+      selectedLocationKeys: [locationKey(1)],
+      selectionAnchorLocationKey: locationKey(1),
+    });
+  });
+
+  it('distinguishes two hardlink locations that share one asset identity', () => {
+    const hardlinks = [asset(0), { ...asset(1), assetId: 'asset-0' }];
+    const hardlinkState = {
+      assets: hardlinks,
+      selectedLocationKey: hardlinks[0]?.locationKey ?? null,
+      selectedLocationKeys: hardlinks[0] ? [hardlinks[0].locationKey] : [],
+      selectionAnchorLocationKey: hardlinks[0]?.locationKey ?? null,
+    };
+    expect(applyLocationSelection(hardlinkState, locationKey(1), 'replace')).toEqual({
+      selectedLocationKey: locationKey(1),
+      selectedLocationKeys: [locationKey(1)],
+      selectionAnchorLocationKey: locationKey(1),
     });
   });
 });

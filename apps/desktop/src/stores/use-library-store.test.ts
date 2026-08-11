@@ -1,0 +1,145 @@
+import type { BrowseAsset } from '@atlas/contracts';
+import { beforeEach, describe, expect, it } from 'vitest';
+
+import { useLibraryStore } from './use-library-store';
+
+const ROOT_ID = '00000000-0000-4000-8000-000000000001';
+
+function asset(
+  index: number,
+  fileName: string,
+  assetId = `00000000-0000-4000-8000-${(index + 10).toString().padStart(12, '0')}`,
+): BrowseAsset {
+  return {
+    assetId,
+    locationKey: `00000000-0000-4000-8000-${(index + 100).toString().padStart(12, '0')}`,
+    layoutIndex: index,
+    rootId: ROOT_ID,
+    relativePath: fileName,
+    fileName,
+    mediaType: 'image/jpeg',
+    width: 4_000,
+    height: 3_000,
+    rating: 0,
+    favorite: false,
+    label: null,
+    missing: false,
+    geometryRevision: 0,
+    quarterTurns: 0,
+    straightenDegrees: 0,
+    crop: null,
+    previewCachePath: null,
+  };
+}
+
+beforeEach(() => {
+  useLibraryStore.setState(useLibraryStore.getInitialState(), true);
+});
+
+describe('library rename refresh', () => {
+  it('reconciles a renamed selected location with authoritative order without merging hardlinks', () => {
+    const first = asset(0, 'a.jpg');
+    const selected = asset(1, 'b.jpg');
+    const hardlink = asset(2, 'c.jpg', selected.assetId);
+    useLibraryStore.getState().setLibrary({
+      rootId: ROOT_ID,
+      rootPath: '/library',
+      total: 3,
+      offset: 0,
+      assets: [first, selected, hardlink],
+      issues: [],
+    });
+    useLibraryStore.getState().selectLocation(selected.locationKey);
+
+    const renamed = {
+      ...selected,
+      layoutIndex: 2,
+      relativePath: 'z.jpg',
+      fileName: 'z.jpg',
+    };
+    useLibraryStore.getState().reconcileRenameRefresh(
+      {
+        rootId: ROOT_ID,
+        offset: 0,
+        total: 3,
+        assets: [first, { ...hardlink, layoutIndex: 1 }],
+      },
+      { rootId: ROOT_ID, total: 3, assets: [renamed] },
+    );
+
+    const state = useLibraryStore.getState();
+    expect(state.assets.map(({ locationKey }) => locationKey)).toEqual([
+      first.locationKey,
+      hardlink.locationKey,
+      selected.locationKey,
+    ]);
+    expect(state.assets.find(({ locationKey }) => locationKey === selected.locationKey)?.fileName).toBe(
+      'z.jpg',
+    );
+    expect(state.assets.find(({ locationKey }) => locationKey === hardlink.locationKey)?.fileName).toBe(
+      'c.jpg',
+    );
+    expect(state.selectedLocationKey).toBe(selected.locationKey);
+    expect(state.catalogRevision).toBe(1);
+  });
+
+  it('rejects a browse page that was requested before an authoritative rename refresh', () => {
+    const first = asset(0, 'a.jpg');
+    const selected = asset(1, 'b.jpg');
+    useLibraryStore.getState().setLibrary({
+      rootId: ROOT_ID,
+      rootPath: '/library',
+      total: 2,
+      offset: 0,
+      assets: [first, selected],
+      issues: [],
+    });
+
+    const renamed = { ...selected, relativePath: 'z.jpg', fileName: 'z.jpg' };
+    useLibraryStore
+      .getState()
+      .reconcileRenameRefresh(
+        { rootId: ROOT_ID, offset: 0, total: 2, assets: [first, renamed] },
+        { rootId: ROOT_ID, total: 2, assets: [renamed] },
+      );
+    useLibraryStore
+      .getState()
+      .setBrowseWindow({ rootId: ROOT_ID, offset: 0, total: 2, assets: [first, selected] }, 0);
+
+    expect(useLibraryStore.getState().assets[1]?.fileName).toBe('z.jpg');
+    useLibraryStore
+      .getState()
+      .setBrowseWindow({ rootId: ROOT_ID, offset: 0, total: 2, assets: [first, renamed] }, 1);
+    expect(useLibraryStore.getState().assets[1]?.fileName).toBe('z.jpg');
+  });
+
+  it('rejects a Focus page that was requested before an authoritative rename refresh', () => {
+    const first = asset(0, 'a.jpg');
+    const selected = asset(1, 'b.jpg');
+    useLibraryStore.getState().setLibrary({
+      rootId: ROOT_ID,
+      rootPath: '/library',
+      total: 2,
+      offset: 0,
+      assets: [first, selected],
+      issues: [],
+    });
+
+    const renamed = { ...selected, layoutIndex: 0, relativePath: '0.jpg', fileName: '0.jpg' };
+    useLibraryStore
+      .getState()
+      .reconcileRenameRefresh(
+        { rootId: ROOT_ID, offset: 0, total: 2, assets: [renamed, { ...first, layoutIndex: 1 }] },
+        { rootId: ROOT_ID, total: 2, assets: [renamed] },
+      );
+    useLibraryStore
+      .getState()
+      .setFocusWindow({ rootId: ROOT_ID, offset: 1, total: 2, assets: [selected] }, 0);
+
+    const current = useLibraryStore
+      .getState()
+      .assets.find(({ locationKey }) => locationKey === selected.locationKey);
+    expect(current?.fileName).toBe('0.jpg');
+    expect(current?.layoutIndex).toBe(0);
+  });
+});

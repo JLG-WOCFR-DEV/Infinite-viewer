@@ -6,21 +6,25 @@ const require = createRequire(import.meta.url);
 const ts = require('typescript');
 const scheduling = await loadTypeScriptModule('apps/desktop/src/hooks/preview-scheduling.ts');
 
+const locationKey = (index) => `00000000-0000-4000-8000-${index.toString().padStart(12, '0')}`;
 const assets = [
   {
     assetId: 'asset-a',
+    locationKey: locationKey(0),
     geometryRevision: 3,
     missing: false,
     layoutIndex: 0,
   },
   {
     assetId: 'asset-b',
+    locationKey: locationKey(1),
     geometryRevision: 0,
     missing: false,
     layoutIndex: 1,
   },
   {
     assetId: 'asset-c',
+    locationKey: locationKey(2),
     geometryRevision: 1,
     missing: false,
     layoutIndex: 2,
@@ -28,20 +32,20 @@ const assets = [
 ];
 const focus = scheduling.buildPreviewCandidates(
   assets,
-  { visibleAssetIds: [], overscanAssetIds: [], sceneRevision: 12 },
+  { visibleItemIds: [], overscanItemIds: [], sceneRevision: 12 },
   'focus',
-  'asset-b',
+  locationKey(1),
 );
 assert(focus.length === 6, 'Focus must schedule the active progressive pair and both neighbour pairs');
 assertDeepEqual(
-  focus.map(({ asset, priority, lod }) => [asset.assetId, priority, lod]),
+  focus.map(({ asset, priority, lod }) => [asset.locationKey, asset.assetId, priority, lod]),
   [
-    ['asset-b', 'visible', 160],
-    ['asset-b', 'focus', 640],
-    ['asset-a', 'predicted', 160],
-    ['asset-a', 'predicted', 640],
-    ['asset-c', 'predicted', 160],
-    ['asset-c', 'predicted', 640],
+    [locationKey(1), 'asset-b', 'visible', 160],
+    [locationKey(1), 'asset-b', 'focus', 640],
+    [locationKey(0), 'asset-a', 'predicted', 160],
+    [locationKey(0), 'asset-a', 'predicted', 640],
+    [locationKey(2), 'asset-c', 'predicted', 160],
+    [locationKey(2), 'asset-c', 'predicted', 640],
   ],
   'Focus scheduling order is incorrect',
 );
@@ -59,6 +63,7 @@ const catalog = await readFile(resolve('crates/catalog-store/src/lib.rs'), 'utf8
 
 assert(viewportContract.includes("Schema.Literal('grid', 'canvas', 'focus')"), 'Focus contract missing');
 assert(viewportContract.includes('active: Schema.Boolean'), 'Active scene asset contract missing');
+assert(viewportContract.includes('itemId: Schema.UUID'), 'Focus item identity contract missing');
 assert(renderer.includes('LayoutMode::Focus'), 'Focus renderer path missing');
 assert(renderer.includes('FOCUS_PREVIEW_LOD: u16 = 640'), 'Focus LOD constant missing');
 assert(renderer.includes('scene_node_asset_indices'), 'Focus visibility mapping missing');
@@ -67,11 +72,20 @@ assert(host.includes('camera_bookmarks'), 'Browse/Focus camera bookmarks missing
 assert(host.includes('fit_world_rect'), 'Focus fit-to-view path missing');
 assert(uiStore.includes('enterFocus'), 'Focus UI entry action missing');
 assert(uiStore.includes('exitFocus'), 'Focus UI exit action missing');
-assert(app.includes('onAssetActivate={activateFocus}'), 'Double-click activation path missing');
+assert(app.includes('onItemActivate={activateFocus}'), 'Double-click item activation path missing');
 assert(app.includes('focusNavigationGenerationRef'), 'Stale Focus navigation guard missing');
 assert(app.includes('readBrowsePage(rootId, offset, limit)'), 'Bounded Focus page read missing');
 assert(app.includes("navigateFocusToBoundary('last')"), 'Focus End navigation missing');
-assert(app.includes('setFocusWindow(page)'), 'Focus resident page merge missing');
+assert(
+  app.includes('setFocusWindow(page, expectedCatalogRevision)'),
+  'Focus resident page revision fence missing',
+);
+assert(
+  app.includes('useLibraryStore.getState().catalogRevision !== expectedCatalogRevision'),
+  'Stale Focus page guard missing',
+);
+assert(app.includes("selectLocation(target.locationKey, 'replace')"), 'Focus selection must use locations');
+assert(host.includes('stable_asset_key(&asset.item_id)'), 'Focus renderer identity must use item IDs');
 assert(
   host.includes('payload.layout_mode == LayoutMode::Focus && asset.active'),
   'Active Focus asset residency override missing',

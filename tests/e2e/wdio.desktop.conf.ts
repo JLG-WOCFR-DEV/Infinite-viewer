@@ -6,6 +6,7 @@ import {
   desktopArtifactRoot,
   prepareDesktopArtifactDirectories,
   resolveDesktopBinaryPath,
+  sanitizeE2EArtifacts,
 } from './desktop-e2e-support';
 
 const configuredBinary = process.env['INFINITE_VIEWER_E2E_BINARY'] ?? process.env['ATLAS_E2E_BINARY'];
@@ -52,6 +53,7 @@ export const config: WdioTauriConfig = {
   ],
   mochaOpts: { ui: 'bdd', timeout: 60_000 },
   onPrepare: async () => prepareDesktopArtifactDirectories(),
+  onComplete: async () => sanitizeE2EArtifacts(),
   afterTest: async function (test, _context, { passed }) {
     if (passed) return;
     const fileName = test.title.replaceAll(/[^a-zA-Z0-9_-]+/g, '-').replaceAll(/^-|-$/g, '');

@@ -36,16 +36,16 @@ interface ViewportRegionProps {
   readonly totalAssets: number;
   readonly windowOffset: number;
   readonly windowLimit: number;
-  readonly selectedAssetIds: ReadonlyArray<string>;
-  readonly activeAssetId: string | null;
+  readonly selectedItemIds: ReadonlyArray<string>;
+  readonly activeItemId: string | null;
   readonly cropPreview: {
     readonly assetId: string;
     readonly crop: NormalizedCrop | null;
     readonly straightenDegrees: number;
     readonly lockedAspectRatio: number | null;
   } | null;
-  readonly onAssetSelect: (assetId: string | null, mode?: AssetSelectionMode) => void;
-  readonly onAssetActivate: (assetId: string) => void;
+  readonly onItemSelect: (itemId: string | null, mode?: AssetSelectionMode) => void;
+  readonly onItemActivate: (itemId: string) => void;
   readonly onOpenFolder: () => void;
   readonly onCropPreviewChange: (assetId: string, crop: NormalizedCrop) => void;
   readonly onRendererStateChange: (result: ViewportSyncResult) => void;
@@ -174,8 +174,8 @@ function buildPayload(element: HTMLElement, layoutMode: LayoutMode, theme: Theme
 
 function buildScenePayload(
   assets: ReadonlyArray<BrowseAsset>,
-  selectedAssetIds: ReadonlyArray<string>,
-  activeAssetId: string | null,
+  selectedItemIds: ReadonlyArray<string>,
+  activeItemId: string | null,
   cropPreview: {
     readonly assetId: string;
     readonly crop: NormalizedCrop | null;
@@ -186,7 +186,7 @@ function buildScenePayload(
   windowOffset: number,
   windowLimit: number,
 ): ViewportScenePayload {
-  const selected = new Set(selectedAssetIds);
+  const selected = new Set(selectedItemIds);
   return {
     totalAssets,
     windowOffset,
@@ -196,6 +196,7 @@ function buildScenePayload(
       const crop = cropEditing ? cropPreview.crop : asset.crop;
       const straightenDegrees = cropEditing ? cropPreview.straightenDegrees : asset.straightenDegrees;
       return {
+        itemId: asset.locationKey,
         assetId: asset.assetId,
         layoutIndex: asset.layoutIndex,
         aspectRatio: asset.width && asset.height ? Math.max(asset.width / asset.height, 0.1) : 4 / 3,
@@ -204,8 +205,8 @@ function buildScenePayload(
         cropRect: crop ? ([crop.x, crop.y, crop.width, crop.height] as const) : ([0, 0, 1, 1] as const),
         cropEditing,
         cropAspectRatio: cropEditing ? cropPreview.lockedAspectRatio : null,
-        selected: selected.has(asset.assetId),
-        active: asset.assetId === activeAssetId,
+        selected: selected.has(asset.locationKey),
+        active: asset.locationKey === activeItemId,
         accessibilityLabel: asset.fileName,
       };
     }),
@@ -218,8 +219,8 @@ const EMPTY_ACCESSIBILITY_SNAPSHOT: ViewportAccessibilitySnapshot = {
   totalAssets: 0,
 };
 
-function accessibilityNodeId(assetId: string): string {
-  return `atlas-visible-asset-${assetId}`;
+function accessibilityNodeId(itemId: string): string {
+  return `atlas-visible-item-${itemId}`;
 }
 
 export function ViewportRegion({
@@ -229,11 +230,11 @@ export function ViewportRegion({
   totalAssets,
   windowOffset,
   windowLimit,
-  selectedAssetIds,
-  activeAssetId,
+  selectedItemIds,
+  activeItemId,
   cropPreview,
-  onAssetSelect,
-  onAssetActivate,
+  onItemSelect,
+  onItemActivate,
   onOpenFolder,
   onCropPreviewChange,
   onRendererStateChange,
@@ -265,10 +266,10 @@ export function ViewportRegion({
         y: Math.max(event.clientY - rect.top, 0),
       };
       void pickViewportAsset(payload)
-        .then((result) => onAssetSelect(result.assetId, result.assetId ? selectionMode : 'replace'))
+        .then((result) => onItemSelect(result.itemId, result.itemId ? selectionMode : 'replace'))
         .catch((error: unknown) => console.error('Viewport picking failed', error));
     },
-    [consumeSuppressedClick, onAssetSelect],
+    [consumeSuppressedClick, onItemSelect],
   );
 
   const handleDoubleClick = useCallback(
@@ -280,13 +281,13 @@ export function ViewportRegion({
         y: Math.max(event.clientY - rect.top, 0),
       })
         .then((result) => {
-          if (!result.assetId) return;
-          onAssetSelect(result.assetId, 'replace');
-          onAssetActivate(result.assetId);
+          if (!result.itemId) return;
+          onItemSelect(result.itemId, 'replace');
+          onItemActivate(result.itemId);
         })
         .catch((error: unknown) => console.error('Viewport activation failed', error));
     },
-    [consumeSuppressedClick, onAssetActivate, onAssetSelect],
+    [consumeSuppressedClick, onItemActivate, onItemSelect],
   );
 
   useEffect(() => {
@@ -315,8 +316,8 @@ export function ViewportRegion({
               ? await setViewportScene(
                   buildScenePayload(
                     assets,
-                    selectedAssetIds,
-                    activeAssetId,
+                    selectedItemIds,
+                    activeItemId,
                     cropPreview,
                     totalAssets,
                     windowOffset,
@@ -373,12 +374,12 @@ export function ViewportRegion({
       }
     };
   }, [
-    activeAssetId,
+    activeItemId,
     assets,
     cropPreview,
     layoutMode,
     onRendererStateChange,
-    selectedAssetIds,
+    selectedItemIds,
     theme,
     totalAssets,
     windowLimit,
@@ -416,12 +417,12 @@ export function ViewportRegion({
 
   const handleKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLElement>) => {
-      if (event.key !== 'Enter' || !activeAssetId) return;
+      if (event.key !== 'Enter' || !activeItemId) return;
       event.preventDefault();
       event.stopPropagation();
-      onAssetActivate(activeAssetId);
+      onItemActivate(activeItemId);
     },
-    [activeAssetId, onAssetActivate],
+    [activeItemId, onItemActivate],
   );
 
   if (totalAssets === 0) {
@@ -459,7 +460,7 @@ export function ViewportRegion({
         aria-label="Images de la bibliothèque"
         aria-multiselectable="true"
         aria-activedescendant={
-          focusedAccessibilityNode ? accessibilityNodeId(focusedAccessibilityNode.assetId) : undefined
+          focusedAccessibilityNode ? accessibilityNodeId(focusedAccessibilityNode.itemId) : undefined
         }
         onClick={handleClick}
         onDoubleClick={handleDoubleClick}
@@ -474,8 +475,8 @@ export function ViewportRegion({
           ) : (
             accessibility.nodes.map((node) => (
               <div
-                key={node.assetId}
-                id={accessibilityNodeId(node.assetId)}
+                key={node.itemId}
+                id={accessibilityNodeId(node.itemId)}
                 role="option"
                 aria-selected={node.selected}
                 aria-posinset={node.positionInSet}

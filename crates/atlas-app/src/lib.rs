@@ -65,6 +65,7 @@ pub struct ViewportBenchmarkSnapshot {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewportSceneAsset {
+    pub item_id: String,
     pub asset_id: String,
     pub layout_index: usize,
     pub aspect_ratio: f32,
@@ -107,27 +108,27 @@ pub struct ViewportPickPayload {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewportPickResult {
-    pub asset_id: Option<String>,
+    pub item_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewportRevealPayload {
-    pub asset_id: String,
+    pub item_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewportVisibilitySnapshot {
-    pub visible_asset_ids: Vec<String>,
-    pub overscan_asset_ids: Vec<String>,
+    pub visible_item_ids: Vec<String>,
+    pub overscan_item_ids: Vec<String>,
     pub scene_revision: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewportAccessibilityNode {
-    pub asset_id: String,
+    pub item_id: String,
     pub label: String,
     pub selected: bool,
     pub focused: bool,
@@ -216,6 +217,14 @@ pub struct BrowseAssetPayload {
 pub struct BrowsePagePayload {
     pub root_id: String,
     pub offset: usize,
+    pub total: usize,
+    pub assets: Vec<BrowseAssetPayload>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowseLocationsPagePayload {
+    pub root_id: String,
     pub total: usize,
     pub assets: Vec<BrowseAssetPayload>,
 }

@@ -154,5 +154,167 @@ describe('Infinite Viewer browser shell', () => {
     if (before === null) throw new TypeError('The app theme attribute is missing');
     await $('[data-testid="theme-toggle"]').click();
     await expect(app).not.toHaveAttribute('data-theme', before);
+    const results = await new AxeBuilder({ client: browser })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'])
+      .analyze();
+    expect(results.violations).toEqual([]);
+  });
+
+  it('previews and confirms a flat, location-scoped batch rename', async () => {
+    const rootId = '00000000-0000-4000-8000-000000000001';
+    const assetId = '00000000-0000-4000-8000-000000000002';
+    const firstLocation = '00000000-0000-4000-8000-000000000003';
+    const secondLocation = '00000000-0000-4000-8000-000000000004';
+    const previewId = '00000000-0000-4000-8000-000000000005';
+    await browser.waitUntil(() => browser.execute(() => Boolean(Reflect.get(window, 'infiniteViewerE2E'))));
+    await browser.execute(
+      (payload) => {
+        const bridge = Reflect.get(window, 'infiniteViewerE2E');
+        if (!bridge || typeof bridge !== 'object') throw new TypeError('Missing Infinite Viewer E2E bridge');
+        const hydrateLibrary = Reflect.get(bridge, 'hydrateLibrary');
+        const installRenameScenario = Reflect.get(bridge, 'installRenameScenario');
+        if (typeof hydrateLibrary !== 'function' || typeof installRenameScenario !== 'function') {
+          throw new TypeError('Incomplete Infinite Viewer E2E bridge');
+        }
+        Reflect.apply(hydrateLibrary, bridge, [payload.library]);
+        Reflect.apply(installRenameScenario, bridge, [payload.rename]);
+      },
+      {
+        library: {
+          rootId,
+          rootPath: '/synthetic/library',
+          total: 2,
+          offset: 0,
+          assets: [
+            {
+              assetId,
+              locationKey: firstLocation,
+              layoutIndex: 0,
+              rootId,
+              relativePath: 'avant-a.png',
+              fileName: 'avant-a.png',
+              mediaType: 'image/png',
+              width: 1_200,
+              height: 800,
+              rating: 0,
+              favorite: false,
+              label: null,
+              missing: false,
+              geometryRevision: 0,
+              quarterTurns: 0,
+              straightenDegrees: 0,
+              crop: null,
+              previewCachePath: null,
+            },
+            {
+              assetId,
+              locationKey: secondLocation,
+              layoutIndex: 1,
+              rootId,
+              relativePath: 'avant-b.png',
+              fileName: 'avant-b.png',
+              mediaType: 'image/png',
+              width: 1_200,
+              height: 800,
+              rating: 0,
+              favorite: false,
+              label: null,
+              missing: false,
+              geometryRevision: 0,
+              quarterTurns: 0,
+              straightenDegrees: 0,
+              crop: null,
+              previewCachePath: null,
+            },
+          ],
+        },
+        rename: {
+          preview: {
+            previewId,
+            planHash: '11'.repeat(32),
+            analysisHash: '22'.repeat(32),
+            entryCount: 1,
+            entries: [
+              {
+                assetId,
+                locationKey: firstLocation,
+                sourceName: 'avant-a.png',
+                targetName: 'apres-001.png',
+              },
+            ],
+          },
+          execution: { operationId: previewId, state: 'completed', renamedCount: 1 },
+          executionDelayMs: 250,
+        },
+      },
+    );
+
+    await $('[data-testid="rename-open"]').click();
+    const panel = $('[data-testid="rename-panel"]');
+    await expect(panel).toBeDisplayed();
+    await $('[data-testid="rename-preview"]').click();
+    await expect($('[data-testid="rename-preview-row"]')).toHaveText(
+      expect.stringContaining('apres-001.png'),
+    );
+    await browser.keys(['Control', 'k']);
+    await expect($('[data-testid="command-palette"]')).not.toBeDisplayed();
+
+    const surfaces = await browser.execute(() => {
+      const renamePanel = document.querySelector('[data-testid="rename-panel"]');
+      if (!(renamePanel instanceof HTMLElement)) throw new TypeError('Missing rename panel');
+      const panelBackground = getComputedStyle(renamePanel).backgroundColor;
+      const buttonBackgrounds = [...renamePanel.querySelectorAll('button')].map(
+        (button) => getComputedStyle(button).backgroundColor,
+      );
+      const activeBackgrounds = [
+        ...document.querySelectorAll('[aria-current="page"], [aria-pressed="true"]'),
+      ].map((element) => getComputedStyle(element).backgroundColor);
+      const describedBy = renamePanel
+        .querySelector<HTMLInputElement>('[data-testid="rename-template"]')
+        ?.getAttribute('aria-describedby');
+      const description = describedBy ? document.querySelector(`#${CSS.escape(describedBy)}`) : null;
+      const supportingFontSizes = [
+        description,
+        renamePanel.querySelector('[data-testid="rename-preview-row"]'),
+      ].map((element) => (element ? Number.parseFloat(getComputedStyle(element).fontSize) : 0));
+      return { panelBackground, buttonBackgrounds, activeBackgrounds, describedBy, supportingFontSizes };
+    });
+    expect(
+      [surfaces.panelBackground, ...surfaces.buttonBackgrounds].every(
+        (backgroundColor) => backgroundColor === 'rgba(0, 0, 0, 0)' || backgroundColor === 'transparent',
+      ),
+    ).toBe(true);
+    expect(
+      surfaces.activeBackgrounds.filter(
+        (backgroundColor) => backgroundColor !== 'rgba(0, 0, 0, 0)' && backgroundColor !== 'transparent',
+      ),
+    ).toHaveLength(1);
+    expect(surfaces.describedBy).toBeTruthy();
+    expect(surfaces.supportingFontSizes.every((fontSize) => fontSize >= 11)).toBe(true);
+
+    const confirm = $('[data-testid="rename-confirm"]');
+    const primaryColor = await confirm.getCSSProperty('color');
+    await confirm.moveTo();
+    const hoveredPrimaryColor = await confirm.getCSSProperty('color');
+    expect(hoveredPrimaryColor.value).toBe(primaryColor.value);
+
+    await confirm.click();
+    await expect($('[data-testid="open-folder"]')).toBeDisabled();
+    await expect($('[data-testid="rename-complete"]')).toHaveText(
+      expect.stringContaining('1 fichier renommé'),
+    );
+    await expect($('[data-testid="rename-panel"]')).not.toHaveText(
+      expect.stringContaining('Rouvrez le dossier'),
+    );
+    await $('[data-testid="rename-close"]').click();
+    await expect($('[data-testid="inspector-name"]')).toHaveText('apres-001.png');
+    await browser.execute((locationKey) => {
+      const bridge = Reflect.get(window, 'infiniteViewerE2E');
+      const selectLocation =
+        bridge && typeof bridge === 'object' ? Reflect.get(bridge, 'selectLocation') : null;
+      if (typeof selectLocation !== 'function') throw new TypeError('Missing location selection bridge');
+      Reflect.apply(selectLocation, bridge, [locationKey]);
+    }, secondLocation);
+    await expect($('[data-testid="inspector-name"]')).toHaveText('avant-b.png');
   });
 });

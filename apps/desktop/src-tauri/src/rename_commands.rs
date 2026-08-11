@@ -4,8 +4,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use atlas_rename_core::{PreparedRenameOperation, RenameOperationState};
 use atlas_rename_runtime::{
-    BatchRenameSelection, PreparedBatchRename, SystemJournalClock, execute_prepared_rename,
-    prepare_batch_rename,
+    BatchRenameSelection, PreparedBatchRename, RenameExecutionError, SystemJournalClock,
+    execute_prepared_rename, prepare_batch_rename, recover_forward_rename,
 };
 use catalog_store::{CatalogStore, CatalogStoreConfig};
 use serde::{Deserialize, Serialize};
@@ -82,6 +82,54 @@ pub struct RenameExecutionResultPayload {
     renamed_count: usize,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameCommandError {
+    code: &'static str,
+    message: &'static str,
+}
+
+impl RenameCommandError {
+    const fn new(code: &'static str, message: &'static str) -> Self {
+        Self { code, message }
+    }
+
+    const fn stale_preview() -> Self {
+        Self::new(
+            "stalePreview",
+            "La confirmation ne correspond plus à l’aperçu affiché.",
+        )
+    }
+
+    const fn expired_preview() -> Self {
+        Self::new(
+            "expiredPreview",
+            "L’aperçu a expiré. Préparez à nouveau le renommage.",
+        )
+    }
+
+    const fn unavailable() -> Self {
+        Self::new(
+            "unavailable",
+            "Le service de renommage est temporairement indisponible.",
+        )
+    }
+
+    const fn indeterminate() -> Self {
+        Self::new(
+            "indeterminate",
+            "La réponse du renommage a été interrompue. La même opération peut être reprise.",
+        )
+    }
+
+    const fn manual_attention() -> Self {
+        Self::new(
+            "manualAttention",
+            "Le renommage nécessite une vérification manuelle avant de continuer.",
+        )
+    }
+}
+
 impl RenamePreviewRegistry {
     fn insert(&mut self, prepared: PreparedBatchRename, now: Instant) {
         self.insert_operation(prepared.into_operation(), now);
@@ -111,13 +159,13 @@ impl RenamePreviewRegistry {
         preview_id: Uuid,
         plan_hash: &str,
         now: Instant,
-    ) -> Result<Option<PreparedRenameOperation>, String> {
+    ) -> Result<Option<PreparedRenameOperation>, RenameCommandError> {
         self.remove_expired(now);
         let Some(pending) = self.pending.get(&preview_id) else {
             return Ok(None);
         };
         if encode_hash(pending.operation.plan_hash()) != plan_hash {
-            return Err("La confirmation ne correspond plus à l’aperçu affiché.".to_owned());
+            return Err(RenameCommandError::stale_preview());
         }
         self.order.retain(|candidate| *candidate != preview_id);
         Ok(self.pending.remove(&preview_id).map(|preview| preview.operation))
@@ -190,42 +238,50 @@ pub async fn rename_execute(
     app: AppHandle,
     state: State<'_, RenameCommandState>,
     payload: RenameExecutePayload,
-) -> Result<RenameExecutionResultPayload, String> {
-    let preview_id = parse_uuid(&payload.preview_id, "aperçu")?;
+) -> Result<RenameExecutionResultPayload, RenameCommandError> {
+    let preview_id = Uuid::parse_str(&payload.preview_id).map_err(|_| RenameCommandError::stale_preview())?;
+    let requested_plan_hash = payload.plan_hash;
     let operation = state
         .previews
         .lock()
-        .map_err(|_| "Le registre d’aperçus est indisponible.".to_owned())?
-        .take_confirmed(preview_id, &payload.plan_hash, Instant::now())?;
-    let database_path = catalog_database_path(&app)?;
+        .map_err(|_| RenameCommandError::unavailable())?
+        .take_confirmed(preview_id, &requested_plan_hash, Instant::now())?;
+    let database_path = catalog_database_path(&app).map_err(|_| RenameCommandError::unavailable())?;
     tokio::task::spawn_blocking(move || {
         let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
-            .map_err(|_| "Le catalogue de renommage est indisponible.".to_owned())?;
+            .map_err(|_| RenameCommandError::unavailable())?;
+        if operation.is_none() {
+            let persisted_plan_hash = store
+                .rename_operation_plan_hash(preview_id)
+                .map_err(|_| RenameCommandError::unavailable())?;
+            validate_recovery_plan_hash(persisted_plan_hash, &requested_plan_hash)?;
+        }
         if let Some(operation) = operation {
             let receipt = execute_prepared_rename(&mut store, &operation, &mut SystemJournalClock)
-                .map_err(|_| "Le renommage a été interrompu et sera repris en sécurité.".to_owned())?;
+                .map_err(|_| RenameCommandError::indeterminate())?;
             return Ok(RenameExecutionResultPayload {
                 operation_id: receipt.operation_id.to_string(),
                 state: "completed",
                 renamed_count: receipt.published_entries,
             });
         }
-        match store
-            .terminal_rename_operation(preview_id)
-            .map_err(|_| "Le journal de renommage est indisponible.".to_owned())?
-        {
-            Some(terminal) if terminal.state == RenameOperationState::Completed => {
+        match recover_forward_rename(&mut store, preview_id, &mut SystemJournalClock) {
+            Ok(receipt) if receipt.state == RenameOperationState::Completed => {
                 Ok(RenameExecutionResultPayload {
-                    operation_id: terminal.operation_id.to_string(),
+                    operation_id: receipt.operation_id.to_string(),
                     state: "completed",
-                    renamed_count: terminal.entry_count,
+                    renamed_count: receipt.published_entries,
                 })
             }
-            _ => Err("L’aperçu a expiré. Préparez à nouveau le renommage.".to_owned()),
+            Err(RenameExecutionError::OperationNotFound) => Err(RenameCommandError::expired_preview()),
+            Err(RenameExecutionError::RecoveryConflict | RenameExecutionError::RollbackConflict) => {
+                Err(RenameCommandError::manual_attention())
+            }
+            Ok(_) | Err(_) => Err(RenameCommandError::indeterminate()),
         }
     })
     .await
-    .map_err(|_| "L’exécution du renommage a été interrompue.".to_owned())?
+    .map_err(|_| RenameCommandError::indeterminate())?
 }
 
 fn preview_payload(prepared: &PreparedBatchRename) -> RenamePreviewResultPayload {
@@ -260,6 +316,17 @@ fn epoch_ms() -> Result<i64, String> {
 
 fn encode_hash(value: [u8; 32]) -> String {
     blake3::Hash::from_bytes(value).to_hex().to_string()
+}
+
+fn validate_recovery_plan_hash(
+    persisted_plan_hash: Option<[u8; 32]>,
+    requested_plan_hash: &str,
+) -> Result<(), RenameCommandError> {
+    let persisted_plan_hash = persisted_plan_hash.ok_or_else(RenameCommandError::expired_preview)?;
+    if encode_hash(persisted_plan_hash) != requested_plan_hash {
+        return Err(RenameCommandError::stale_preview());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -323,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn registry_requires_the_exact_hash_without_consuming_the_preview() -> Result<(), String> {
+    fn registry_requires_the_exact_hash_without_consuming_the_preview() {
         let now = Instant::now();
         let preview_id = Uuid::new_v4();
         let mut registry = RenamePreviewRegistry::default();
@@ -336,45 +403,70 @@ mod tests {
         );
         assert!(
             registry
-                .take_confirmed(preview_id, &encode_hash([0x11; 32]), now)?
+                .take_confirmed(preview_id, &encode_hash([0x11; 32]), now)
+                .unwrap_or_else(|error| unreachable!("matching preview must be accepted: {error:?}"))
                 .is_some()
         );
         assert!(
             registry
-                .take_confirmed(preview_id, &encode_hash([0x11; 32]), now)?
+                .take_confirmed(preview_id, &encode_hash([0x11; 32]), now)
+                .unwrap_or_else(|error| unreachable!("consumed preview lookup must succeed: {error:?}"))
                 .is_none()
         );
-        Ok(())
     }
 
     #[test]
-    fn registry_expires_and_bounds_native_preview_capabilities() -> Result<(), String> {
+    fn registry_expires_and_bounds_native_preview_capabilities() {
         let now = Instant::now();
         let mut registry = RenamePreviewRegistry::default();
         let mut ids = Vec::new();
         for index in 0..=MAX_PENDING_RENAME_PREVIEWS {
             let preview_id = Uuid::new_v4();
             ids.push(preview_id);
-            let hash_byte = u8::try_from(index).map_err(|_| "preview index overflow".to_owned())?;
+            let hash_byte =
+                u8::try_from(index).unwrap_or_else(|_| unreachable!("preview index must fit in u8"));
             registry.insert_operation(prepared_operation(preview_id, [hash_byte; 32]), now);
         }
         assert!(
             registry
-                .take_confirmed(ids[0], &encode_hash([0; 32]), now)?
+                .take_confirmed(ids[0], &encode_hash([0; 32]), now)
+                .unwrap_or_else(|error| unreachable!("evicted preview lookup must succeed: {error:?}"))
                 .is_none()
         );
-        let newest = *ids.last().ok_or_else(|| "missing newest preview".to_owned())?;
-        let newest_hash =
-            u8::try_from(MAX_PENDING_RENAME_PREVIEWS).map_err(|_| "preview limit overflow".to_owned())?;
+        let newest = *ids
+            .last()
+            .unwrap_or_else(|| unreachable!("newest preview must exist"));
+        let newest_hash = u8::try_from(MAX_PENDING_RENAME_PREVIEWS)
+            .unwrap_or_else(|_| unreachable!("preview limit must fit in u8"));
         assert!(
             registry
                 .take_confirmed(
                     newest,
                     &encode_hash([newest_hash; 32]),
                     now + RENAME_PREVIEW_TTL + Duration::from_millis(1),
-                )?
+                )
+                .unwrap_or_else(|error| unreachable!("expired preview lookup must succeed: {error:?}"))
                 .is_none()
         );
-        Ok(())
+    }
+
+    #[test]
+    fn consumed_preview_recovery_requires_the_persisted_plan_hash() {
+        let plan_hash = [0x31; 32];
+        assert!(validate_recovery_plan_hash(Some(plan_hash), &encode_hash(plan_hash)).is_ok());
+        assert!(matches!(
+            validate_recovery_plan_hash(Some(plan_hash), &encode_hash([0x32; 32])),
+            Err(RenameCommandError {
+                code: "stalePreview",
+                ..
+            })
+        ));
+        assert!(matches!(
+            validate_recovery_plan_hash(None, &encode_hash(plan_hash)),
+            Err(RenameCommandError {
+                code: "expiredPreview",
+                ..
+            })
+        ));
     }
 }

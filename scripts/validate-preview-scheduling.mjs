@@ -18,14 +18,16 @@ const output = ts.transpileModule(source, {
 const moduleUrl = `data:text/javascript;base64,${Buffer.from(output).toString('base64')}`;
 const scheduling = await import(moduleUrl);
 
+const locationKey = (index) => `00000000-0000-4000-8000-${index.toString().padStart(12, '0')}`;
 const assets = Array.from({ length: 120 }, (_, index) => ({
   assetId: `asset-${index}`,
+  locationKey: locationKey(index),
   geometryRevision: index === 2 ? 7 : 0,
 }));
 
 const fallback = scheduling.buildPreviewCandidates(assets, {
-  visibleAssetIds: [],
-  overscanAssetIds: [],
+  visibleItemIds: [],
+  overscanItemIds: [],
   sceneRevision: 0,
 });
 assert(fallback.length === 96, 'fallback window must stay bounded to 96');
@@ -39,37 +41,43 @@ assert(
 );
 
 const derived = scheduling.buildPreviewCandidates(assets, {
-  visibleAssetIds: ['asset-2', 'asset-1', 'missing'],
-  overscanAssetIds: ['asset-1', 'asset-4', 'asset-3'],
+  visibleItemIds: [locationKey(2), locationKey(1), 'missing'],
+  overscanItemIds: [locationKey(1), locationKey(4), locationKey(3)],
   sceneRevision: 4,
 });
 assertDeepEqual(
-  derived.map(({ asset, priority }) => [asset.assetId, priority]),
+  derived.map(({ asset, priority }) => [asset.locationKey, asset.assetId, priority]),
   [
-    ['asset-2', 'visible'],
-    ['asset-1', 'visible'],
-    ['asset-4', 'overscan'],
-    ['asset-3', 'overscan'],
+    [locationKey(2), 'asset-2', 'visible'],
+    [locationKey(1), 'asset-1', 'visible'],
+    [locationKey(4), 'asset-4', 'overscan'],
+    [locationKey(3), 'asset-3', 'overscan'],
   ],
-  'camera-derived candidates must preserve priority order and remove duplicates',
+  'camera-derived item candidates must preserve priority order and remove duplicates',
 );
 
 const emptyDerived = scheduling.buildPreviewCandidates(assets, {
-  visibleAssetIds: [],
-  overscanAssetIds: [],
+  visibleItemIds: [],
+  overscanItemIds: [],
   sceneRevision: 5,
 });
 assert(emptyDerived.length === 0, 'an initialized empty viewport must not use the fallback window');
 assert(
-  scheduling.previewKey(assets[2]) === 'asset-2:7:160',
-  'preview keys must include the geometry revision and LOD',
+  scheduling.previewKey(assets[2]) === `${locationKey(2)}:asset-2:7:160`,
+  'preview keys must include location, asset, geometry revision and LOD',
+);
+const hardlinkA = { assetId: 'shared', locationKey: locationKey(200), geometryRevision: 0 };
+const hardlinkB = { assetId: 'shared', locationKey: locationKey(201), geometryRevision: 0 };
+assert(
+  scheduling.previewKey(hardlinkA) !== scheduling.previewKey(hardlinkB),
+  'hardlink locations must have distinct preview identities',
 );
 assert(scheduling.availablePreviewSlots(0) === 24, 'empty worker queue should expose all slots');
 assert(scheduling.availablePreviewSlots(23) === 1, 'active jobs must reduce available slots');
 assert(scheduling.availablePreviewSlots(30) === 0, 'active jobs must never produce negative slots');
 
 console.log(
-  'Preview scheduling validated: fallback, camera visibility, deduplication, geometry keys and active-job budget.',
+  'Preview scheduling validated: fallback, item visibility, hardlinks, deduplication, geometry keys and active-job budget.',
 );
 
 function assert(condition, message) {

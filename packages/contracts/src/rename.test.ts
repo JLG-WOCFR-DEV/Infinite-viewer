@@ -50,4 +50,25 @@ describe('rename IPC boundary', () => {
       }),
     ).toThrow(/completed/);
   });
+
+  it('rejects hashes that are not canonical lowercase SHA-256 hex', () => {
+    for (const planHash of ['11', 'GG'.repeat(32), 'AA'.repeat(32)]) {
+      expect(() =>
+        Schema.decodeUnknownSync(RenamePreviewResultSchema)({
+          previewId: FIRST_ID,
+          planHash,
+          analysisHash: '22'.repeat(32),
+          entryCount: 1,
+          entries: [
+            {
+              assetId: SECOND_ID,
+              locationKey: THIRD_ID,
+              sourceName: 'avant.png',
+              targetName: 'après.png',
+            },
+          ],
+        }),
+      ).toThrow(/pattern|Expected/);
+    }
+  });
 });

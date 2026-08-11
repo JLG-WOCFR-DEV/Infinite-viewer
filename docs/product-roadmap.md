@@ -41,11 +41,11 @@ partager. Chaque étape doit rester utilisable hors ligne pour les fonctions pri
 
 | Domaine            | État réel                                                | Frontière actuelle                                                 |
 | ------------------ | -------------------------------------------------------- | ------------------------------------------------------------------ |
-| Viewer             | E2E Tauri GPU/IPC/worker vert sur macOS et Windows       | corpus réel, mixed-DPI et budgets prolongés à valider              |
+| Viewer             | E2E Tauri macOS 10k, GPU/IPC/worker et Focus verts       | même commit à prouver localement sur Windows, mixed-DPI à valider  |
 | Catalogue et média | SQLite, scan JPEG/PNG, worker et cache testés localement | corpus réel, erreurs de fichiers et pression mémoire à éprouver    |
 | Capture            | contrats Rust et laboratoire HDR synthétique             | aucun backend ScreenCaptureKit ou Windows Graphics Capture         |
 | Annotation         | intention architecturale seulement                       | aucun document ni outil utilisateur                                |
-| Renommage          | moteur Rust journalisé et récupérable prouvé sur macOS   | UI, Undo, chaos/NTFS et Magika restent à livrer                    |
+| Renommage          | moteur récupérable + UI/refresh/E2E prouvés sur macOS    | Undo UI, diagnostics, chaos/NTFS Windows et Magika restent         |
 | IA                 | non implémentée                                          | aucune donnée utilisateur ne doit quitter la machine implicitement |
 | Distribution       | non implémentée                                          | bundle, signature, notarisation, installateur et updater absents   |
 

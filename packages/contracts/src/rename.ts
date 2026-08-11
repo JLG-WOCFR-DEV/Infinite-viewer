@@ -1,5 +1,7 @@
 import { Schema } from 'effect';
 
+const RenameHashSchema = Schema.String.pipe(Schema.pattern(/^[0-9a-f]{64}$/));
+
 export const RenameSelectionSchema = Schema.Struct({
   assetId: Schema.UUID,
   locationKey: Schema.UUID,
@@ -23,8 +25,8 @@ export type RenamePreviewEntry = typeof RenamePreviewEntrySchema.Type;
 
 export const RenamePreviewResultSchema = Schema.Struct({
   previewId: Schema.UUID,
-  planHash: Schema.String,
-  analysisHash: Schema.String,
+  planHash: RenameHashSchema,
+  analysisHash: RenameHashSchema,
   entryCount: Schema.Number.pipe(Schema.int(), Schema.positive()),
   entries: Schema.Array(RenamePreviewEntrySchema),
 });
@@ -32,7 +34,7 @@ export type RenamePreviewResult = typeof RenamePreviewResultSchema.Type;
 
 export const RenameExecuteRequestSchema = Schema.Struct({
   previewId: Schema.UUID,
-  planHash: Schema.String,
+  planHash: RenameHashSchema,
 });
 export type RenameExecuteRequest = typeof RenameExecuteRequestSchema.Type;
 

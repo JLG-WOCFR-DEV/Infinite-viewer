@@ -4,62 +4,62 @@ export type AssetSelectionMode = 'replace' | 'toggle' | 'range';
 
 export interface AssetSelectionState {
   readonly assets: ReadonlyArray<BrowseAsset>;
-  readonly selectedAssetId: string | null;
-  readonly selectedAssetIds: ReadonlyArray<string>;
-  readonly selectionAnchorId: string | null;
+  readonly selectedLocationKey: string | null;
+  readonly selectedLocationKeys: ReadonlyArray<string>;
+  readonly selectionAnchorLocationKey: string | null;
 }
 
 export type AssetSelectionResult = Pick<
   AssetSelectionState,
-  'selectedAssetId' | 'selectedAssetIds' | 'selectionAnchorId'
+  'selectedLocationKey' | 'selectedLocationKeys' | 'selectionAnchorLocationKey'
 >;
 
-export function applyAssetSelection(
+export function applyLocationSelection(
   state: AssetSelectionState,
-  assetId: string | null,
+  locationKey: string | null,
   mode: AssetSelectionMode,
 ): AssetSelectionResult {
-  if (assetId === null) {
+  if (locationKey === null) {
     return emptySelection();
   }
 
-  if (!state.assets.some((asset) => asset.assetId === assetId)) {
+  if (!state.assets.some((asset) => asset.locationKey === locationKey)) {
     return currentSelection(state);
   }
 
   if (mode === 'range') {
-    return rangeSelection(state, assetId);
+    return rangeSelection(state, locationKey);
   }
 
   if (mode === 'toggle') {
-    return toggleSelection(state, assetId);
+    return toggleSelection(state, locationKey);
   }
 
   return {
-    selectedAssetId: assetId,
-    selectedAssetIds: [assetId],
-    selectionAnchorId: assetId,
+    selectedLocationKey: locationKey,
+    selectedLocationKeys: [locationKey],
+    selectionAnchorLocationKey: locationKey,
   };
 }
 
-export function moveAssetSelection(
+export function moveLocationSelection(
   state: AssetSelectionState,
   delta: number,
   extend: boolean,
 ): AssetSelectionResult {
   if (state.assets.length === 0) return currentSelection(state);
   const currentIndex = Math.max(
-    state.assets.findIndex((asset) => asset.assetId === state.selectedAssetId),
+    state.assets.findIndex((asset) => asset.locationKey === state.selectedLocationKey),
     0,
   );
   const targetIndex = Math.min(Math.max(currentIndex + delta, 0), state.assets.length - 1);
   const target = state.assets[targetIndex];
   return target
-    ? applyAssetSelection(state, target.assetId, extend ? 'range' : 'replace')
+    ? applyLocationSelection(state, target.locationKey, extend ? 'range' : 'replace')
     : currentSelection(state);
 }
 
-export function moveAssetSelectionToBoundary(
+export function moveLocationSelectionToBoundary(
   state: AssetSelectionState,
   boundary: 'first' | 'last',
   extend: boolean,
@@ -67,52 +67,52 @@ export function moveAssetSelectionToBoundary(
   if (state.assets.length === 0) return currentSelection(state);
   const target = boundary === 'first' ? state.assets[0] : state.assets.at(-1);
   return target
-    ? applyAssetSelection(state, target.assetId, extend ? 'range' : 'replace')
+    ? applyLocationSelection(state, target.locationKey, extend ? 'range' : 'replace')
     : currentSelection(state);
 }
 
 export function selectAllAssets(state: AssetSelectionState): AssetSelectionResult {
   if (state.assets.length === 0) return emptySelection();
-  const selectedAssetId = state.selectedAssetId ?? state.assets[0]?.assetId ?? null;
+  const selectedLocationKey = state.selectedLocationKey ?? state.assets[0]?.locationKey ?? null;
   return {
-    selectedAssetId,
-    selectedAssetIds: state.assets.map((asset) => asset.assetId),
-    selectionAnchorId: state.selectionAnchorId ?? selectedAssetId,
+    selectedLocationKey,
+    selectedLocationKeys: state.assets.map((asset) => asset.locationKey),
+    selectionAnchorLocationKey: state.selectionAnchorLocationKey ?? selectedLocationKey,
   };
 }
 
-function rangeSelection(state: AssetSelectionState, assetId: string): AssetSelectionResult {
-  const anchorId = state.selectionAnchorId ?? state.selectedAssetId ?? assetId;
-  const anchorIndex = state.assets.findIndex((asset) => asset.assetId === anchorId);
-  const targetIndex = state.assets.findIndex((asset) => asset.assetId === assetId);
+function rangeSelection(state: AssetSelectionState, locationKey: string): AssetSelectionResult {
+  const anchorKey = state.selectionAnchorLocationKey ?? state.selectedLocationKey ?? locationKey;
+  const anchorIndex = state.assets.findIndex((asset) => asset.locationKey === anchorKey);
+  const targetIndex = state.assets.findIndex((asset) => asset.locationKey === locationKey);
   const resolvedAnchor = anchorIndex < 0 ? targetIndex : anchorIndex;
   const start = Math.min(resolvedAnchor, targetIndex);
   const end = Math.max(resolvedAnchor, targetIndex);
   return {
-    selectedAssetId: assetId,
-    selectedAssetIds: state.assets.slice(start, end + 1).map((asset) => asset.assetId),
-    selectionAnchorId: anchorId,
+    selectedLocationKey: locationKey,
+    selectedLocationKeys: state.assets.slice(start, end + 1).map((asset) => asset.locationKey),
+    selectionAnchorLocationKey: anchorKey,
   };
 }
 
-function toggleSelection(state: AssetSelectionState, assetId: string): AssetSelectionResult {
-  const selected = new Set(state.selectedAssetIds);
-  if (selected.has(assetId)) {
-    selected.delete(assetId);
+function toggleSelection(state: AssetSelectionState, locationKey: string): AssetSelectionResult {
+  const selected = new Set(state.selectedLocationKeys);
+  if (selected.has(locationKey)) {
+    selected.delete(locationKey);
     const remaining = orderedSelection(state.assets, selected);
-    const selectedAssetId = remaining.at(-1) ?? null;
+    const selectedLocationKey = remaining.at(-1) ?? null;
     return {
-      selectedAssetId,
-      selectedAssetIds: remaining,
-      selectionAnchorId: selectedAssetId,
+      selectedLocationKey,
+      selectedLocationKeys: remaining,
+      selectionAnchorLocationKey: selectedLocationKey,
     };
   }
 
-  selected.add(assetId);
+  selected.add(locationKey);
   return {
-    selectedAssetId: assetId,
-    selectedAssetIds: orderedSelection(state.assets, selected),
-    selectionAnchorId: assetId,
+    selectedLocationKey: locationKey,
+    selectedLocationKeys: orderedSelection(state.assets, selected),
+    selectionAnchorLocationKey: locationKey,
   };
 }
 
@@ -120,21 +120,25 @@ function orderedSelection(
   assets: ReadonlyArray<BrowseAsset>,
   selected: ReadonlySet<string>,
 ): ReadonlyArray<string> {
-  return assets.map((asset) => asset.assetId).filter((candidate) => selected.has(candidate));
+  const ordered: string[] = [];
+  for (const asset of assets) {
+    if (selected.has(asset.locationKey)) ordered.push(asset.locationKey);
+  }
+  return ordered;
 }
 
 function currentSelection(state: AssetSelectionState): AssetSelectionResult {
   return {
-    selectedAssetId: state.selectedAssetId,
-    selectedAssetIds: state.selectedAssetIds,
-    selectionAnchorId: state.selectionAnchorId,
+    selectedLocationKey: state.selectedLocationKey,
+    selectedLocationKeys: state.selectedLocationKeys,
+    selectionAnchorLocationKey: state.selectionAnchorLocationKey,
   };
 }
 
 function emptySelection(): AssetSelectionResult {
   return {
-    selectedAssetId: null,
-    selectedAssetIds: [],
-    selectionAnchorId: null,
+    selectedLocationKey: null,
+    selectedLocationKeys: [],
+    selectionAnchorLocationKey: null,
   };
 }

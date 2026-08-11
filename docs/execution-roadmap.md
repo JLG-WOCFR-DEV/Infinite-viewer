@@ -82,6 +82,13 @@ La baseline macOS est donc fermée. La prochaine porte est la reproduction Windo
 chemins natifs réversible et `FILE_ID_INFO` Windows avant tout renommage utilisateur. Un Mac ne prouve ni WebView2, ni
 les chemins Windows, ni WGC ; le jalon multiplateforme reste ouvert jusqu'au run Windows réel.
 
+Le candidat local courant ajoute la sélection par `locationKey` jusque dans le viewport, le rafraîchissement catalogue
+ciblé et l'interface de renommage. Les 35 validations de contrat, format/TOML, lint, TypeScript, 80 tests frontend et
+la suite Rust stricte passent. L'E2E navigateur passe 9 scénarios ; l'E2E Tauri macOS en passe 9,
+dont un renommage réel de deux PNG et le parcours natif 10 000 images. Ces résultats ferment la tranche macOS de R11,
+mais ne deviennent une nouvelle baseline `evidenceEligible` qu'après commit propre et profil local SHA-bound. Windows
+reste intégralement dû sur ce même commit.
+
 ## 5. Phase B — baseline et preuves
 
 | ID  | État     | Pilote       | Effort | Dépend de    | Livraison                                                            | Critère de sortie et preuve                                                         |
@@ -247,7 +254,7 @@ L’`asset_id` reste l’identité ; le chemin est une localisation mutable.
 | R08 | EN COURS | Sol          | E3     | R07       | recovery idempotent au démarrage                            | startup/reprise/rollback macOS verts ; hard-kill et Windows restent           |
 | R09 | FAIT     | Terra + Sol  | E2     | R07       | commit catalogue/FTS/cache                                  | transaction atomique, identité/géométrie/rating/tags/cache conservés          |
 | R10 | EN COURS | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | restauration/refus/recovery prouvés macOS ; UI et Windows restent             |
-| R11 | EN COURS | Luna + Terra | E3     | R04       | aperçu exhaustif Base UI                                    | backend opaque + confirmation hashée verts ; surface Base UI reste            |
+| R11 | EN COURS | Luna + Terra | E3     | R04       | aperçu exhaustif Base UI                                    | UI, hash, refresh et E2E macOS verts ; preuve native Windows reste            |
 | R12 | PLANIFIÉ | Luna + Terra | E3     | R07–R10   | progression, annulation, rapport et reprise UX              | pas de mutation avant confirmation ; statut actionnable par entrée            |
 | R13 | PLANIFIÉ | Sol          | E4     | R07–R12   | chaos test 1k+ fichiers macOS/Windows                       | kill process, disque plein, permission, tiers-modification et cycles couverts |
 | R14 | PLANIFIÉ | Terra        | E2     | R01       | trait `FileTypeDetector` et fake déterministe               | timeout/cancel/score/version du modèle ; aucune dépendance renderer/React     |
@@ -268,8 +275,12 @@ R11 dispose désormais de sa frontière native : React soumet uniquement `rootId
 Rust résout les chemins exacts, exige le File ID indexé, revalide taille/date, photographie les dossiers, calcule le plan
 et le préflight natif, puis conserve les capacités dans un registre mémoire borné à 16 aperçus pendant cinq minutes.
 L’IPC ne retourne que les feuilles ancien/nouveau nom, un UUID opaque et les hashes du plan/analyse. L’exécution consomme
-le token une seule fois et exige le hash affiché ; un retry après réponse perdue relit le journal terminal. L’interface
-Base UI, les diagnostics par ligne et le rafraîchissement du Viewer restent à livrer avant de fermer R11/R12.
+le token une seule fois et exige le hash affiché ; un retry après réponse perdue relit ou reprend le journal. L’interface
+Base UI est intégrée sans modal ni carte, virtualise l'aperçu exhaustif, sélectionne chaque occurrence par `locationKey`
+et relit le catalogue après succès afin de restaurer l'ordre et les `layoutIndex` autoritatifs. Le navigateur prouve un
+seul fond actif, les deux thèmes, le clavier et l'accessibilité ; l'E2E Tauri macOS prouve aperçu sans mutation,
+confirmation, publication de deux fichiers et rafraîchissement. Les diagnostics détaillés par ligne, l'UX Undo/reprise
+et la preuve WebView2/NTFS Windows restent à livrer dans R12/R13 avant de fermer la porte R20.
 
 R01 est fixé par l’ADR 0026 : aucun écrasement, staging sibling sur le même volume pour la casse et les cycles, identité
 native exacte, recovery fail-closed et Undo conditionnel à l’empreinte post-opération. R02 livre le parseur pur borné :

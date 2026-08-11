@@ -47,18 +47,18 @@ export async function setViewportScene(payload: ViewportScenePayload): Promise<V
 
 export async function pickViewportAsset(payload: ViewportPickPayload): Promise<ViewportPickResult> {
   if (!hasTauriRuntime()) {
-    return { assetId: null };
+    return { itemId: null };
   }
 
   return invoke<ViewportPickResult>(VIEWPORT_COMMANDS.pick, { payload });
 }
 
-export async function revealViewportAsset(payload: ViewportRevealPayload): Promise<ViewportSyncResult> {
+export async function revealViewportItem(payload: ViewportRevealPayload): Promise<ViewportSyncResult> {
   if (!hasTauriRuntime()) {
     return browserFallback;
   }
 
-  return invoke<ViewportSyncResult>(VIEWPORT_COMMANDS.revealAsset, { payload });
+  return invoke<ViewportSyncResult>(VIEWPORT_COMMANDS.revealItem, { payload });
 }
 
 export async function readViewportAccessibility(): Promise<ViewportAccessibilitySnapshot> {
@@ -79,7 +79,7 @@ export async function readViewportPageWindow(pageSize = 512, maxPages = 2): Prom
 
 export async function readViewportVisibility(): Promise<ViewportVisibilitySnapshot> {
   if (!hasTauriRuntime()) {
-    return { visibleAssetIds: [], overscanAssetIds: [], sceneRevision: 0 };
+    return { visibleItemIds: [], overscanItemIds: [], sceneRevision: 0 };
   }
 
   return invoke<ViewportVisibilitySnapshot>(VIEWPORT_COMMANDS.visibilitySnapshot);

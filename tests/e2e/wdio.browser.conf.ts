@@ -1,5 +1,7 @@
 import { mkdir } from 'node:fs/promises';
 
+import { sanitizeE2EArtifacts } from './desktop-e2e-support';
+
 interface BrowserLogEntry {
   readonly level?: string;
   readonly message?: string;
@@ -30,6 +32,7 @@ export const config: WebdriverIO.Config = {
   framework: 'mocha',
   reporters: ['spec', ['junit', { outputDir: './artifacts/browser', outputFileFormat: () => 'junit.xml' }]],
   mochaOpts: { ui: 'bdd', timeout: 30_000 },
+  onComplete: async () => sanitizeE2EArtifacts(),
   afterTest: async function (test, _context, { passed }) {
     const consoleErrors = ((await browser.getLogs('browser')) as BrowserLogEntry[]).filter(
       ({ level }) => level === 'SEVERE',

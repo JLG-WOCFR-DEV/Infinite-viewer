@@ -5,8 +5,13 @@ import { App } from './app';
 import './global.css';
 
 async function bootstrap(): Promise<void> {
-  if (import.meta.env.MODE === 'e2e' || import.meta.env['VITE_ATLAS_E2E'] === '1') {
+  const e2eMode = import.meta.env.MODE === 'e2e' || import.meta.env['VITE_ATLAS_E2E'] === '1';
+  if (e2eMode && window.__TAURI_INTERNALS__ !== undefined) {
     await import('@wdio/tauri-plugin');
+  }
+  if (e2eMode) {
+    const { installE2EBridge } = await import('./e2e-bridge');
+    installE2EBridge();
   }
 
   const rootElement = document.querySelector('#root');

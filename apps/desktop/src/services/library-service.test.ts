@@ -3,7 +3,34 @@ import { Channel } from '@tauri-apps/api/core';
 import { Effect } from 'effect';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { scanLibraryFolder, searchLibraryAssets } from './library-service';
+import { readBrowseLocations, scanLibraryFolder, searchLibraryAssets } from './library-service';
+
+const ROOT_ID = '00000000-0000-4000-8000-000000000001';
+const ASSET_ID = '00000000-0000-4000-8000-000000000002';
+const LOCATION_ID = '00000000-0000-4000-8000-000000000003';
+
+function browseLocation(locationKey = LOCATION_ID) {
+  return {
+    assetId: ASSET_ID,
+    locationKey,
+    layoutIndex: 4,
+    rootId: ROOT_ID,
+    relativePath: 'renamed.jpg',
+    fileName: 'renamed.jpg',
+    mediaType: 'image/jpeg',
+    width: 4_000,
+    height: 3_000,
+    rating: 0,
+    favorite: false,
+    label: null,
+    missing: false,
+    geometryRevision: 0,
+    quarterTurns: 0,
+    straightenDegrees: 0,
+    crop: null,
+    previewCachePath: null,
+  };
+}
 
 beforeEach(() => {
   Object.defineProperty(globalThis, 'window', {
@@ -46,6 +73,31 @@ describe('library search IPC boundary', () => {
     }));
 
     await expect(Effect.runPromise(searchLibraryAssets('root-1', 'bretagne'))).rejects.toThrow(/Expected/);
+  });
+});
+
+describe('targeted browse refresh IPC boundary', () => {
+  it('returns the authoritative row only when every requested location is present', async () => {
+    mockIPC((command, args) => {
+      expect(command).toBe('library_browse_locations');
+      expect(args).toEqual({ rootId: ROOT_ID, locationKeys: [LOCATION_ID] });
+      return { rootId: ROOT_ID, total: 5, assets: [browseLocation()] };
+    });
+    await expect(Effect.runPromise(readBrowseLocations(ROOT_ID, [LOCATION_ID]))).resolves.toMatchObject({
+      total: 5,
+      assets: [{ locationKey: LOCATION_ID, layoutIndex: 4 }],
+    });
+  });
+
+  it('rejects a substituted location before it can enter the store', async () => {
+    mockIPC(() => ({
+      rootId: ROOT_ID,
+      total: 5,
+      assets: [browseLocation('00000000-0000-4000-8000-000000000099')],
+    }));
+    await expect(Effect.runPromise(readBrowseLocations(ROOT_ID, [LOCATION_ID]))).rejects.toThrow(
+      /exactement/,
+    );
   });
 });
 

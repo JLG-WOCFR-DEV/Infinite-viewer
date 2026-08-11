@@ -81,6 +81,7 @@ export async function restartMediaWorker(): Promise<MediaWorkerStatus> {
 
 export async function ingestPreviewIntoViewport(input: {
   assetId: string;
+  locationKey: string;
   geometryRevision: number;
   lod: number;
   image: ImageBufferDescriptor;
@@ -89,7 +90,7 @@ export async function ingestPreviewIntoViewport(input: {
   if (!hasTauriRuntime()) {
     throw new Error('L’ingestion de previews nécessite l’application Tauri.');
   }
-  return invoke<PreviewIngestResult>(VIEWPORT_COMMANDS.ingestPreview, input);
+  return invoke<PreviewIngestResult>(VIEWPORT_COMMANDS.ingestPreview, { payload: input });
 }
 
 export async function loadCachedPreviewIntoViewport(input: {

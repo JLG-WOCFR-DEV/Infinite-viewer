@@ -269,7 +269,7 @@ def validate_tauri_commands() -> None:
         "viewport_benchmark_snapshot",
         "viewport_set_scene",
         "viewport_pick",
-        "viewport_reveal_asset",
+        "viewport_reveal_item",
         "viewport_visibility_snapshot",
         "viewport_accessibility_snapshot",
         "viewport_page_window",

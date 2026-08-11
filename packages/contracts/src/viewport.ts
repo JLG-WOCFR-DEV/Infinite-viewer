@@ -28,6 +28,7 @@ export const ViewportSyncPayloadSchema = Schema.Struct({
 export type ViewportSyncPayload = typeof ViewportSyncPayloadSchema.Type;
 
 export const ViewportSceneAssetSchema = Schema.Struct({
+  itemId: Schema.UUID,
   assetId: Schema.String,
   layoutIndex: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
   aspectRatio: Schema.Number.pipe(Schema.positive()),
@@ -58,12 +59,12 @@ export const ViewportPickPayloadSchema = Schema.Struct({
 export type ViewportPickPayload = typeof ViewportPickPayloadSchema.Type;
 
 export const ViewportPickResultSchema = Schema.Struct({
-  assetId: Schema.NullOr(Schema.String),
+  itemId: Schema.NullOr(Schema.UUID),
 });
 export type ViewportPickResult = typeof ViewportPickResultSchema.Type;
 
 export const ViewportRevealPayloadSchema = Schema.Struct({
-  assetId: Schema.String,
+  itemId: Schema.UUID,
 });
 export type ViewportRevealPayload = typeof ViewportRevealPayloadSchema.Type;
 
@@ -77,14 +78,14 @@ export const ViewportPageWindowSchema = Schema.Struct({
 export type ViewportPageWindow = typeof ViewportPageWindowSchema.Type;
 
 export const ViewportVisibilitySnapshotSchema = Schema.Struct({
-  visibleAssetIds: Schema.Array(Schema.String),
-  overscanAssetIds: Schema.Array(Schema.String),
+  visibleItemIds: Schema.Array(Schema.UUID),
+  overscanItemIds: Schema.Array(Schema.UUID),
   sceneRevision: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
 });
 export type ViewportVisibilitySnapshot = typeof ViewportVisibilitySnapshotSchema.Type;
 
 export const ViewportAccessibilityNodeSchema = Schema.Struct({
-  assetId: Schema.String,
+  itemId: Schema.UUID,
   label: Schema.String,
   selected: Schema.Boolean,
   focused: Schema.Boolean,
@@ -192,7 +193,7 @@ export const VIEWPORT_COMMANDS = {
   benchmarkSnapshot: 'viewport_benchmark_snapshot',
   setScene: 'viewport_set_scene',
   pick: 'viewport_pick',
-  revealAsset: 'viewport_reveal_asset',
+  revealItem: 'viewport_reveal_item',
   visibilitySnapshot: 'viewport_visibility_snapshot',
   accessibilitySnapshot: 'viewport_accessibility_snapshot',
   pageWindow: 'viewport_page_window',

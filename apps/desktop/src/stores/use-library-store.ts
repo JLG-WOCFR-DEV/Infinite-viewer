@@ -2,6 +2,7 @@ import type {
   AssetClassification,
   AssetGeometry,
   BrowseAsset,
+  BrowseLocationsPage,
   BrowsePage,
   ScanIssue,
   ScanProgress,
@@ -9,9 +10,9 @@ import type {
 import { create } from 'zustand';
 
 import {
-  applyAssetSelection,
-  moveAssetSelection,
-  moveAssetSelectionToBoundary,
+  applyLocationSelection,
+  moveLocationSelection,
+  moveLocationSelectionToBoundary,
   selectAllAssets,
   type AssetSelectionMode,
 } from './library-selection';
@@ -28,13 +29,14 @@ interface LibraryState {
   readonly total: number;
   readonly windowOffset: number;
   readonly windowLimit: number;
+  readonly catalogRevision: number;
   readonly assets: ReadonlyArray<BrowseAsset>;
   readonly issues: ReadonlyArray<ScanIssue>;
   readonly scanProgress: ScanProgress | null;
   readonly error: string | null;
-  readonly selectedAssetId: string | null;
-  readonly selectedAssetIds: ReadonlyArray<string>;
-  readonly selectionAnchorId: string | null;
+  readonly selectedLocationKey: string | null;
+  readonly selectedLocationKeys: ReadonlyArray<string>;
+  readonly selectionAnchorLocationKey: string | null;
   readonly setStatus: (status: LibraryStatus) => void;
   readonly setScanProgress: (progress: ScanProgress | null) => void;
   readonly setLibrary: (payload: {
@@ -45,14 +47,15 @@ interface LibraryState {
     assets: ReadonlyArray<BrowseAsset>;
     issues: ReadonlyArray<ScanIssue>;
   }) => void;
-  readonly setBrowseWindow: (page: BrowsePage) => void;
-  readonly setFocusWindow: (page: BrowsePage) => void;
+  readonly setBrowseWindow: (page: BrowsePage, expectedCatalogRevision: number) => void;
+  readonly setFocusWindow: (page: BrowsePage, expectedCatalogRevision: number) => void;
+  readonly reconcileRenameRefresh: (page: BrowsePage, renamed: BrowseLocationsPage) => void;
   readonly setError: (error: string) => void;
-  readonly selectAsset: (assetId: string | null, mode?: AssetSelectionMode) => void;
+  readonly selectLocation: (locationKey: string | null, mode?: AssetSelectionMode) => void;
   readonly moveSelection: (delta: number, extend: boolean) => void;
   readonly moveSelectionToBoundary: (boundary: 'first' | 'last', extend: boolean) => void;
   readonly selectAll: () => void;
-  readonly markPreviewCached: (assetId: string, cachePath: string | null) => void;
+  readonly markPreviewCached: (locationKey: string, cachePath: string | null) => void;
   readonly updateClassification: (payload: AssetClassification) => void;
   readonly updateClassifications: (payloads: ReadonlyArray<AssetClassification>) => void;
   readonly updateGeometry: (payload: AssetGeometry) => void;
@@ -66,13 +69,14 @@ export const useLibraryStore = create<LibraryState>((set) => ({
   total: 0,
   windowOffset: 0,
   windowLimit: 0,
+  catalogRevision: 0,
   assets: [],
   issues: [],
   scanProgress: null,
   error: null,
-  selectedAssetId: null,
-  selectedAssetIds: [],
-  selectionAnchorId: null,
+  selectedLocationKey: null,
+  selectedLocationKeys: [],
+  selectionAnchorLocationKey: null,
   setStatus: (status) => set({ status, error: null, scanProgress: null }),
   setScanProgress: (scanProgress) => set({ scanProgress }),
   setLibrary: ({ rootId, rootPath, total, offset, assets, issues }) =>
@@ -83,51 +87,76 @@ export const useLibraryStore = create<LibraryState>((set) => ({
       total,
       windowOffset: offset,
       windowLimit: assets.length,
+      catalogRevision: 0,
       assets,
       issues,
       scanProgress: null,
       error: null,
-      selectedAssetId: assets[0]?.assetId ?? null,
-      selectedAssetIds: assets[0] ? [assets[0].assetId] : [],
-      selectionAnchorId: assets[0]?.assetId ?? null,
+      selectedLocationKey: assets[0]?.locationKey ?? null,
+      selectedLocationKeys: assets[0] ? [assets[0].locationKey] : [],
+      selectionAnchorLocationKey: assets[0]?.locationKey ?? null,
     }),
-  setBrowseWindow: (page) =>
+  setBrowseWindow: (page, expectedCatalogRevision) =>
     set((state) => {
-      if (state.rootId !== page.rootId) return {};
+      if (state.rootId !== page.rootId || state.catalogRevision !== expectedCatalogRevision) return {};
       return {
         total: page.total,
         windowOffset: page.offset,
         windowLimit: page.assets.length,
-        assets: mergeBrowseWindowAssets(state.assets, page.assets, state.selectedAssetIds),
+        assets: mergeBrowseWindowAssets(state.assets, page.assets, state.selectedLocationKeys),
       };
     }),
-  setFocusWindow: (page) =>
+  setFocusWindow: (page, expectedCatalogRevision) =>
     set((state) => {
-      if (state.rootId !== page.rootId) return {};
+      if (state.rootId !== page.rootId || state.catalogRevision !== expectedCatalogRevision) return {};
       const residentStart = state.windowOffset;
       const residentEnd = residentStart + state.windowLimit;
-      const selectedIds = new Set(state.selectedAssetIds);
+      const selectedKeys = new Set(state.selectedLocationKeys);
       const merged = new Map<string, BrowseAsset>();
       for (const asset of state.assets) {
         const isResident = asset.layoutIndex >= residentStart && asset.layoutIndex < residentEnd;
-        if (isResident || selectedIds.has(asset.assetId)) merged.set(asset.assetId, asset);
+        if (isResident || selectedKeys.has(asset.locationKey)) merged.set(asset.locationKey, asset);
       }
-      for (const asset of page.assets) merged.set(asset.assetId, asset);
+      for (const asset of page.assets) merged.set(asset.locationKey, asset);
       return {
         total: page.total,
         assets: [...merged.values()].toSorted((left, right) => left.layoutIndex - right.layoutIndex),
       };
     }),
+  reconcileRenameRefresh: (page, renamed) =>
+    set((state) => {
+      if (state.rootId !== page.rootId || state.rootId !== renamed.rootId) return {};
+      const merged = new Map(
+        mergeBrowseWindowAssets(state.assets, page.assets, state.selectedLocationKeys).map((asset) => [
+          asset.locationKey,
+          asset,
+        ]),
+      );
+      const selected = new Set(state.selectedLocationKeys);
+      for (const asset of renamed.assets) {
+        if (selected.has(asset.locationKey) || merged.has(asset.locationKey)) {
+          merged.set(asset.locationKey, asset);
+        }
+      }
+      return {
+        total: page.total,
+        windowOffset: page.offset,
+        windowLimit: page.assets.length,
+        assets: [...merged.values()].toSorted((left, right) => left.layoutIndex - right.layoutIndex),
+        catalogRevision: state.catalogRevision + 1,
+      };
+    }),
   setError: (error) => set({ status: 'error', error, scanProgress: null }),
-  selectAsset: (assetId, mode = 'replace') => set((state) => applyAssetSelection(state, assetId, mode)),
-  moveSelection: (delta, extend) => set((state) => moveAssetSelection(state, delta, extend)),
+  selectLocation: (locationKey, mode = 'replace') =>
+    set((state) => applyLocationSelection(state, locationKey, mode)),
+  moveSelection: (delta, extend) => set((state) => moveLocationSelection(state, delta, extend)),
   moveSelectionToBoundary: (boundary, extend) =>
-    set((state) => moveAssetSelectionToBoundary(state, boundary, extend)),
+    set((state) => moveLocationSelectionToBoundary(state, boundary, extend)),
   selectAll: () => set((state) => selectAllAssets(state)),
-  markPreviewCached: (assetId, cachePath) =>
+  markPreviewCached: (locationKey, cachePath) =>
     set((state) => ({
       assets: state.assets.map((asset) =>
-        asset.assetId === assetId ? { ...asset, previewCachePath: cachePath } : asset,
+        asset.locationKey === locationKey ? { ...asset, previewCachePath: cachePath } : asset,
       ),
     })),
   updateClassification: (payload) =>

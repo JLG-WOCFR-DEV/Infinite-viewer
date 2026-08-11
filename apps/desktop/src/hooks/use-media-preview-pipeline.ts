@@ -34,18 +34,20 @@ const VISIBILITY_POLL_INTERVAL_MS = 250;
 interface MediaPreviewPipelineOptions {
   readonly assets: ReadonlyArray<BrowseAsset>;
   readonly layoutMode: LayoutMode;
-  readonly activeAssetId: string | null;
+  readonly activeItemId: string | null;
   readonly onViewportSync: (result: ViewportSyncResult) => void;
 }
 
 interface PreviewJobDescriptor {
   readonly key: string;
   readonly lod: number;
+  readonly assetId: string;
+  readonly locationKey: string;
 }
 
 const EMPTY_VISIBILITY: ViewportVisibilitySnapshot = {
-  visibleAssetIds: [],
-  overscanAssetIds: [],
+  visibleItemIds: [],
+  overscanItemIds: [],
   sceneRevision: 0,
 };
 
@@ -56,7 +58,7 @@ function canSubmit(status: MediaWorkerStatus): boolean {
 export function useMediaPreviewPipeline({
   assets,
   layoutMode,
-  activeAssetId,
+  activeItemId,
   onViewportSync,
 }: MediaPreviewPipelineOptions): void {
   const workerStatus = useMediaWorkerStore((state) => state.status);
@@ -75,10 +77,13 @@ export function useMediaPreviewPipeline({
   const workerGenerationRef = useRef(0);
   const lastEventSequenceRef = useRef<number | null>(null);
   const [visibility, setVisibility] = useState<ViewportVisibilitySnapshot>(EMPTY_VISIBILITY);
-  const assetIdentity = useMemo(() => assets.map((asset) => asset.assetId).join('|'), [assets]);
+  const assetIdentity = useMemo(
+    () => assets.map((asset) => `${asset.locationKey}:${asset.assetId}`).join('|'),
+    [assets],
+  );
   const candidates = useMemo(
-    () => buildPreviewCandidates(assets, visibility, layoutMode, activeAssetId),
-    [activeAssetId, assets, layoutMode, visibility],
+    () => buildPreviewCandidates(assets, visibility, layoutMode, activeItemId),
+    [activeItemId, assets, layoutMode, visibility],
   );
 
   useEffect(() => {
@@ -96,8 +101,8 @@ export function useMediaPreviewPipeline({
         const snapshot = await readViewportVisibility();
         const key = [
           snapshot.sceneRevision > 0 ? 'ready' : 'pending',
-          snapshot.visibleAssetIds.join(','),
-          snapshot.overscanAssetIds.join(','),
+          snapshot.visibleItemIds.join(','),
+          snapshot.overscanItemIds.join(','),
         ].join('|');
         if (!disposed && key !== visibilityKeyRef.current) {
           visibilityKeyRef.current = key;
@@ -182,7 +187,14 @@ export function useMediaPreviewPipeline({
                 await releaseMediaLease(event.result.lease.leaseId).catch(() => undefined);
                 continue;
               }
-              const asset = assetsRef.current.find((candidate) => candidate.assetId === event.assetId);
+              const asset = descriptor
+                ? assetsRef.current.find(
+                    (candidate) =>
+                      descriptor.assetId === event.assetId &&
+                      candidate.assetId === descriptor.assetId &&
+                      candidate.locationKey === descriptor.locationKey,
+                  )
+                : undefined;
               if (!asset || lod === undefined || key !== previewKey(asset, lod)) {
                 if (key) submittedKeysRef.current.delete(key);
                 // oxlint-disable-next-line eslint/no-await-in-loop -- Event order and lease lifetime must stay serialized.
@@ -193,13 +205,14 @@ export function useMediaPreviewPipeline({
                 // oxlint-disable-next-line eslint/no-await-in-loop -- Preview ingestion is serialized to respect renderer backpressure.
                 const result = await ingestPreviewIntoViewport({
                   assetId: event.assetId,
+                  locationKey: asset.locationKey,
                   geometryRevision: asset.geometryRevision,
                   lod,
                   image: event.result.image,
                   lease: event.result.lease,
                 });
                 if (result.cachePath && lod === BROWSE_PREVIEW_EDGE) {
-                  markPreviewCached(event.assetId, result.cachePath);
+                  markPreviewCached(asset.locationKey, result.cachePath);
                 }
                 if (result.cacheWarning) {
                   console.warn('Preview rendered without persistent cache', result.cacheWarning);
@@ -295,7 +308,7 @@ export function useMediaPreviewPipeline({
             }
           } catch (error: unknown) {
             if (lod === BROWSE_PREVIEW_EDGE && relativePath) {
-              markPreviewCached(asset.assetId, null);
+              markPreviewCached(asset.locationKey, null);
             }
             console.warn(`Cached preview was invalid for ${asset.fileName}; decoding again.`, error);
           }
@@ -307,7 +320,12 @@ export function useMediaPreviewPipeline({
             maxEdge: lod,
             priority,
           });
-          jobKeysRef.current.set(jobId, { key, lod });
+          jobKeysRef.current.set(jobId, {
+            key,
+            lod,
+            assetId: asset.assetId,
+            locationKey: asset.locationKey,
+          });
           activeJobIdsRef.current.add(jobId);
         } catch (error: unknown) {
           submittedKeysRef.current.delete(key);

@@ -20,10 +20,10 @@ use atlas_app::{
 };
 use atlas_media_protocol::{BufferLease, ColorSpace, ImageBufferDescriptor, PixelFormat};
 use library_commands::{
-    LibraryScanState, library_browse_page, library_cancel_scan, library_choose_folder, library_rotate_asset,
-    library_rotate_assets, library_scan_folder, library_search_assets, library_set_crop,
-    library_set_geometry, library_update_classification, library_update_classifications,
-    library_wait_scan_idle,
+    LibraryScanState, library_browse_locations, library_browse_page, library_cancel_scan,
+    library_choose_folder, library_rotate_asset, library_rotate_assets, library_scan_folder,
+    library_search_assets, library_set_crop, library_set_geometry, library_update_classification,
+    library_update_classifications, library_wait_scan_idle,
 };
 #[cfg(feature = "e2e")]
 use library_commands::{
@@ -38,6 +38,7 @@ use media_worker_host::{media_worker_e2e_job_outcome, media_worker_e2e_reject_st
 use preview_cache::{find_preview_path, load_preview, persist_preview, schedule_preview_cache_maintenance};
 use rename_commands::{RenameCommandState, rename_execute, rename_preview};
 use rename_recovery::recover_startup_renames;
+use serde::Deserialize;
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tokio::sync::{Mutex, Notify};
 use tokio::time::{Instant as TokioInstant, MissedTickBehavior};
@@ -53,7 +54,7 @@ macro_rules! desktop_invoke_handler {
             viewport_benchmark_snapshot,
             viewport_set_scene,
             viewport_pick,
-            viewport_reveal_asset,
+            viewport_reveal_item,
             viewport_visibility_snapshot,
             viewport_accessibility_snapshot,
             viewport_page_window,
@@ -64,6 +65,7 @@ macro_rules! desktop_invoke_handler {
             library_cancel_scan,
             library_wait_scan_idle,
             library_browse_page,
+            library_browse_locations,
             library_search_assets,
             library_update_classification,
             library_update_classifications,
@@ -249,19 +251,19 @@ async fn viewport_pick(
     let host_guard = state.host.lock().await;
     host_guard
         .as_ref()
-        .map_or(Ok(ViewportPickResult { asset_id: None }), |host| {
+        .map_or(Ok(ViewportPickResult { item_id: None }), |host| {
             Ok(host.pick(payload))
         })
 }
 
 #[tauri::command]
-async fn viewport_reveal_asset(
+async fn viewport_reveal_item(
     state: State<'_, ViewportState>,
     payload: ViewportRevealPayload,
 ) -> Result<ViewportSyncResult, String> {
     let mut host_guard = state.host.lock().await;
     match host_guard.as_mut() {
-        Some(host) => host.reveal_asset(&payload.asset_id),
+        Some(host) => host.reveal_item(&payload.item_id),
         None => Err("viewport host must be initialized before revealing an asset".to_owned()),
     }
 }
@@ -273,8 +275,8 @@ async fn viewport_visibility_snapshot(
     let mut host_guard = state.host.lock().await;
     Ok(host_guard.as_mut().map_or_else(
         || ViewportVisibilitySnapshot {
-            visible_asset_ids: Vec::new(),
-            overscan_asset_ids: Vec::new(),
+            visible_item_ids: Vec::new(),
+            overscan_item_ids: Vec::new(),
             scene_revision: 0,
         },
         ViewportHost::visibility_snapshot,
@@ -315,17 +317,32 @@ async fn viewport_page_window(
     ))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ViewportIngestPreviewPayload {
+    asset_id: uuid::Uuid,
+    location_key: uuid::Uuid,
+    geometry_revision: u64,
+    lod: u16,
+    image: ImageBufferDescriptor,
+    lease: BufferLease,
+}
+
 #[tauri::command]
 async fn viewport_ingest_preview(
     app: AppHandle,
     viewport_state: State<'_, ViewportState>,
     media_state: State<'_, MediaWorkerState>,
-    asset_id: uuid::Uuid,
-    geometry_revision: u64,
-    lod: u16,
-    image: ImageBufferDescriptor,
-    lease: BufferLease,
+    payload: ViewportIngestPreviewPayload,
 ) -> Result<PreviewIngestResult, String> {
+    let ViewportIngestPreviewPayload {
+        asset_id,
+        location_key,
+        geometry_revision,
+        lod,
+        image,
+        lease,
+    } = payload;
     let release_with_error = |message: String| {
         let _release_result = media_state.release_lease(lease.lease_id);
         Err(message)
@@ -349,6 +366,9 @@ async fn viewport_ingest_preview(
         Ok(verified) => verified,
         Err(error) => return release_with_error(error),
     };
+    if verified.source.location_key != location_key {
+        return release_with_error("media lease capability does not match the requested location".to_owned());
+    }
     let bytes = verified.bytes;
     let actual_content_hash = format!("blake3:{}", blake3::hash(&bytes).to_hex());
     if actual_content_hash != image.content_hash {
@@ -358,9 +378,13 @@ async fn viewport_ingest_preview(
     let render_result = {
         let mut host_guard = viewport_state.host.lock().await;
         match host_guard.as_mut() {
-            Some(host) => {
-                host.queue_preview(asset_id.as_u128(), lod, image.width, image.height, bytes.clone())
-            }
+            Some(host) => host.queue_preview(
+                location_key.as_u128(),
+                lod,
+                image.width,
+                image.height,
+                bytes.clone(),
+            ),
             None => Err("viewport host must be initialized before preview ingestion".to_owned()),
         }
     };
@@ -434,7 +458,7 @@ async fn viewport_load_cached_preview(
     match host_guard.as_mut() {
         Some(host) => host
             .queue_preview(
-                asset_id.as_u128(),
+                location_key.as_u128(),
                 lod,
                 preview.width,
                 preview.height,

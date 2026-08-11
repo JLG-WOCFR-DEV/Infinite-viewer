@@ -14,10 +14,14 @@ import {
 
 const assets = Array.from({ length: 120 }, (_, index) => asset(index));
 
+function locationKey(index: number): string {
+  return `00000000-0000-4000-8000-${index.toString().padStart(12, '0')}`;
+}
+
 function asset(index: number): BrowseAsset {
   return {
     assetId: `asset-${index}`,
-    locationKey: `00000000-0000-4000-8000-${index.toString().padStart(12, '0')}`,
+    locationKey: locationKey(index),
     layoutIndex: index,
     rootId: 'root',
     relativePath: `${index}.jpg`,
@@ -40,8 +44,8 @@ function asset(index: number): BrowseAsset {
 describe('browse and preview scheduling', () => {
   it('uses a bounded fallback before native visibility is ready', () => {
     const candidates = buildPreviewCandidates(assets, {
-      visibleAssetIds: [],
-      overscanAssetIds: [],
+      visibleItemIds: [],
+      overscanItemIds: [],
       sceneRevision: 0,
     });
     expect(candidates).toHaveLength(96);
@@ -51,8 +55,8 @@ describe('browse and preview scheduling', () => {
 
   it('deduplicates visible and overscan assets without changing priority order', () => {
     const candidates = buildPreviewCandidates(assets, {
-      visibleAssetIds: ['asset-2', 'asset-1'],
-      overscanAssetIds: ['asset-1', 'asset-4'],
+      visibleItemIds: [locationKey(2), locationKey(1)],
+      overscanItemIds: [locationKey(1), locationKey(4)],
       sceneRevision: 12,
     });
     expect(candidates.map(({ asset: item, priority }) => [item.assetId, priority])).toEqual([
@@ -65,9 +69,9 @@ describe('browse and preview scheduling', () => {
   it('schedules progressive Focus previews and immediate neighbours', () => {
     const candidates = buildPreviewCandidates(
       assets.slice(0, 3),
-      { visibleAssetIds: [], overscanAssetIds: [], sceneRevision: 2 },
+      { visibleItemIds: [], overscanItemIds: [], sceneRevision: 2 },
       'focus',
-      'asset-1',
+      locationKey(1),
     );
     expect(candidates.map(({ asset: item, lod }) => [item.assetId, lod])).toEqual([
       ['asset-1', BROWSE_PREVIEW_EDGE],
@@ -80,7 +84,7 @@ describe('browse and preview scheduling', () => {
     const thirdAsset = assets[2];
     expect(thirdAsset).toBeDefined();
     if (!thirdAsset) throw new TypeError('The third scheduling fixture is missing');
-    expect(previewKey(thirdAsset)).toBe('asset-2:7:160');
+    expect(previewKey(thirdAsset)).toBe(`${locationKey(2)}:asset-2:7:160`);
   });
 
   it('bounds active media jobs and virtual window reloads', () => {

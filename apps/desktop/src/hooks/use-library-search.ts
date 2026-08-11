@@ -21,7 +21,12 @@ const IDLE_SEARCH_STATE: LibrarySearchState = {
   error: null,
 };
 
-export function useLibrarySearch(enabled: boolean, rootId: string | null, query: string): LibrarySearchState {
+export function useLibrarySearch(
+  enabled: boolean,
+  rootId: string | null,
+  query: string,
+  catalogRevision = 0,
+): LibrarySearchState {
   const [state, setState] = useState<LibrarySearchState>(IDLE_SEARCH_STATE);
 
   useEffect(() => {
@@ -59,7 +64,7 @@ export function useLibrarySearch(enabled: boolean, rootId: string | null, query:
       window.clearTimeout(timeoutId);
       interruptSearch();
     };
-  }, [enabled, query, rootId]);
+  }, [catalogRevision, enabled, query, rootId]);
 
   return state;
 }

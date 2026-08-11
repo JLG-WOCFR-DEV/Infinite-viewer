@@ -10,8 +10,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use atlas_app::{
     AssetClassificationBatchPayload, AssetClassificationPayload, AssetCropPayload, AssetGeometryPayload,
     AssetGeometryUpdatePayload, AssetRotationBatchPayload, AssetRotationPayload, BrowseAssetPayload,
-    BrowsePagePayload, NormalizedCropPayload, RotationDirection, ScanFolderResult, ScanIssuePayload,
-    ScanProgressPayload, SearchBrowsePagePayload,
+    BrowseLocationsPagePayload, BrowsePagePayload, NormalizedCropPayload, RotationDirection,
+    ScanFolderResult, ScanIssuePayload, ScanProgressPayload, SearchBrowsePagePayload,
 };
 use catalog_store::{AssetClassificationUpdate, BrowseAssetRecord, CatalogStore, CatalogStoreConfig};
 use library_scanner::{ScanCancellationToken, ScanOptions, ScanProgress, ScanSession};
@@ -21,6 +21,7 @@ use tokio::sync::Notify;
 use uuid::Uuid;
 
 const MAX_BROWSE_PAGE_SIZE: usize = 5_000;
+const MAX_BROWSE_LOCATION_KEYS: usize = 10_000;
 const MAX_SEARCH_PAGE_SIZE: usize = 100;
 const MAX_REPORTED_SCAN_ISSUES: usize = 100;
 const SCAN_BATCH_SIZE: usize = 256;
@@ -787,6 +788,47 @@ pub async fn library_browse_page(
     })
     .await
     .map_err(|error| format!("browse page task failed: {error}"))?
+}
+
+#[tauri::command]
+pub async fn library_browse_locations(
+    app: AppHandle,
+    root_id: String,
+    location_keys: Vec<String>,
+) -> Result<BrowseLocationsPagePayload, String> {
+    if location_keys.len() > MAX_BROWSE_LOCATION_KEYS {
+        return Err(format!(
+            "at most {MAX_BROWSE_LOCATION_KEYS} browse locations may be requested at once"
+        ));
+    }
+    let database_path = catalog_database_path(&app)?;
+    tokio::task::spawn_blocking(move || {
+        let root_id =
+            Uuid::parse_str(&root_id).map_err(|error| format!("invalid root identifier: {error}"))?;
+        let location_keys = location_keys
+            .into_iter()
+            .map(|location_key| {
+                Uuid::parse_str(&location_key)
+                    .map_err(|error| format!("invalid location capability: {error}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+            .map_err(|error| error.to_string())?;
+        let page = store
+            .list_browse_locations(root_id, &location_keys)
+            .map_err(|error| error.to_string())?;
+        Ok(BrowseLocationsPagePayload {
+            root_id: page.root_id.to_string(),
+            total: page.total,
+            assets: page
+                .assets
+                .into_iter()
+                .map(|result| map_browse_asset(result.asset, result.layout_index))
+                .collect(),
+        })
+    })
+    .await
+    .map_err(|error| format!("browse locations task failed: {error}"))?
 }
 
 #[tauri::command]

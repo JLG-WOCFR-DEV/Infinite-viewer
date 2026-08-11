@@ -66,24 +66,27 @@ function validateScheduling(schedulingModule) {
 
 function validateSelectionRetention(windowMergeModule) {
   const current = [
-    { assetId: 'old-unselected', layoutIndex: 4 },
-    { assetId: 'selected-outside', layoutIndex: 17 },
-    { assetId: 'shared', layoutIndex: 512 },
+    { assetId: 'old-unselected', locationKey: 'old-location', layoutIndex: 4 },
+    { assetId: 'shared-asset', locationKey: 'selected-outside', layoutIndex: 17 },
+    { assetId: 'shared-asset', locationKey: 'shared-location', layoutIndex: 512 },
   ];
   const incoming = [
-    { assetId: 'shared', layoutIndex: 512 },
-    { assetId: 'new', layoutIndex: 513 },
+    { assetId: 'shared-asset', locationKey: 'shared-location', layoutIndex: 512 },
+    { assetId: 'new', locationKey: 'new-location', layoutIndex: 513 },
   ];
-  const merged = windowMergeModule.mergeBrowseWindowAssets(current, incoming, ['selected-outside', 'shared']);
+  const merged = windowMergeModule.mergeBrowseWindowAssets(current, incoming, [
+    'selected-outside',
+    'shared-location',
+  ]);
 
   assertDeepEqual(
-    merged.map((asset) => [asset.assetId, asset.layoutIndex]),
+    merged.map((asset) => [asset.locationKey, asset.assetId, asset.layoutIndex]),
     [
-      ['selected-outside', 17],
-      ['shared', 512],
-      ['new', 513],
+      ['selected-outside', 'shared-asset', 17],
+      ['shared-location', 'shared-asset', 512],
+      ['new-location', 'new', 513],
     ],
-    'the new page must replace stale assets while preserving selected assets outside the window',
+    'the new page must replace stale locations while preserving selected hardlink locations outside the window',
   );
 }
 
@@ -153,11 +156,18 @@ async function validateSourceContracts() {
   const files = Object.fromEntries(entries);
 
   assert(files.browseContract.includes('layoutIndex'), 'Browse assets need a global layout index');
+  assert(files.browseContract.includes('locationKey'), 'Browse assets need a stable location identity');
   assert(
     files.viewportContract.includes("pageWindow: 'viewport_page_window'"),
     'typed viewport page command is missing',
   );
+  assert(files.viewportContract.includes('itemId: Schema.UUID'), 'Viewport items must use location UUIDs');
+  assert(
+    files.viewportContract.includes('visibleItemIds: Schema.Array(Schema.UUID)'),
+    'Viewport visibility must report item identities',
+  );
   assert(files.appContract.includes('pub layout_index: usize'), 'Rust payload layout index is missing');
+  assert(files.appContract.includes('pub item_id: String'), 'Rust scene item identity is missing');
   assert(
     files.catalog.includes('page_offset.saturating_add(index)'),
     'catalogue pages must derive stable global layout indices',
@@ -176,12 +186,23 @@ async function validateSourceContracts() {
   assert(files.region.includes('totalAssets'), 'scene payload total is missing');
   assert(files.region.includes('windowOffset'), 'scene payload window offset is missing');
   assert(files.region.includes('windowLimit'), 'scene payload window limit is missing');
+  assert(files.region.includes('itemId: asset.locationKey'), 'scene items must be keyed by location');
+  assert(files.region.includes('selectedItemIds'), 'viewport selection must use item identities');
   assert(files.hook.includes('pageGeneration'), 'stale catalogue page results must be rejected');
   assert(files.hook.includes('requestedKey'), 'duplicate page requests must be suppressed');
+  assert(
+    files.hook.includes('expectedCatalogRevision = catalogRevision'),
+    'browse requests must capture the catalogue revision they started from',
+  );
   assert(files.atlas.includes('free_slots'), 'atlas allocator needs reusable released slots');
   assert(files.atlas.includes('pub fn deallocate'), 'atlas deallocation contract is missing');
   assert(files.renderer.includes('atlas_allocator.deallocate'), 'scene eviction must return atlas slots');
   assert(files.store.includes('mergeBrowseWindowAssets'), 'selection retention merge is missing');
+  assert(files.store.includes('selectedLocationKeys'), 'store selection must retain location identities');
+  assert(
+    files.store.includes('state.catalogRevision !== expectedCatalogRevision'),
+    'late browse pages must not overwrite a newer authoritative catalogue refresh',
+  );
 }
 
 function assert(condition, message) {
