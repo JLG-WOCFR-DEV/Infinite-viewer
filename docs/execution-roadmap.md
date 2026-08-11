@@ -119,7 +119,7 @@ les chemins Windows, ni WGC ; le jalon multiplateforme reste ouvert jusqu'au run
 | V07 | PLANIFIÉ | Luna         | E2     | V06       | inspector métadonnées/notes                     | édition clavier, état vide/erreur, `data-testid` stables                                      |
 | V08 | EN COURS | Terra + Luna | E3     | B04       | erreurs worker structurées et action de reprise | macOS natif corrompu/restart/original vert ; même preuve Windows due                          |
 | V09 | EN COURS | Sol + Terra  | E3     | V08       | source modifiée pendant decode + cache stale    | macOS natif/cœur/catalogue verts ; même matrice Windows due                                   |
-| V10 | PLANIFIÉ | Sol          | E3     | B05, V01  | parcours réel 10k froid/chaud                   | dossier → grille → Focus sans budget dépassé ni croissance mémoire non bornée                 |
+| V10 | EN COURS | Sol          | E3     | B05, V01  | parcours réel 10k froid/chaud                   | macOS natif 10k → page 512 → grille virtualisée → Focus vert ; preuve Windows due             |
 | V11 | PLANIFIÉ | Luna + Terra | E2     | V10       | E2E classement/transformation/redémarrage       | rating, labels, crop/rotation/straighten reviennent après restart                             |
 | V12 | PLANIFIÉ | Sol          | E3     | V10       | mixed-DPI, trackpad, surface/device loss        | matrice native et tests des transitions supportées                                            |
 | V13 | PLANIFIÉ | Sol          | E2     | V12       | veille/reprise et changement d’écran            | pas de fenêtre noire, boucle perdue ou input décalé                                           |
@@ -221,6 +221,14 @@ empreinte et ne sont donc jamais prises pour des hits. Les tests macOS couvrent 
 place après décodage, migration idempotente, invalidation catalogue et remplacement après résolution. Le scénario Tauri
 attend une vraie lease, remplace atomiquement la source via deux capacités opaques puis prouve son rejet avant rendu/cache.
 V09 reste `EN COURS` jusqu'à la même preuve native sur Windows.
+
+V10 possède désormais une preuve native macOS distincte du benchmark de catalogue. Le scénario crée 10 000 PNG,
+les indexe par lots dans le vrai catalogue, charge une fenêtre de 512 assets, vérifie que la grille demande au plus
+deux pages de 512, puis passe le même scene graph en Focus. Focus ne conserve qu'une instance GPU ; l'arbre virtuel
+reste plafonné à 256 nœuds tout en annonçant les 10 000 éléments. Le test borne également le scan à 30 s, chaque
+transition Grid/Focus à 5 s, le p95 CPU des frames à 8,34 ms et leur maximum à 50 ms dans le binaire E2E natif. Cette
+preuve ferme la tranche macOS mais pas V10 : le scénario doit encore être rejoué localement sur Windows au même SHA,
+avec WebView2, NTFS et le backend GPU Windows réels.
 
 ## 7. Phase R — renommage sûr et Magika
 

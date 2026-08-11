@@ -74,6 +74,24 @@ function isScanProgress(value: unknown): value is ScanProgress {
   );
 }
 
+async function writeTinyPngCorpus(root: string, count: number): Promise<void> {
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64',
+  );
+  const batchSize = 256;
+  for (let offset = 0; offset < count; offset += batchSize) {
+    const end = Math.min(offset + batchSize, count);
+    // oxlint-disable-next-line eslint/no-await-in-loop -- Bounded batches avoid opening 10k files concurrently on Windows.
+    await Promise.all(
+      Array.from({ length: end - offset }, (_, index) => {
+        const sequence = offset + index;
+        return writeFile(join(root, `image-${sequence.toString().padStart(5, '0')}.png`), png);
+      }),
+    );
+  }
+}
+
 describe('Infinite Viewer native desktop smoke', () => {
   it('boots the Tauri shell and exposes the native viewport boundary', async () => {
     const app = $('[data-testid="atlas-app"]');
@@ -456,6 +474,156 @@ describe('Infinite Viewer native desktop smoke', () => {
       expect(outcome.afterGeneration).toBeGreaterThan(outcome.beforeGeneration);
       expect(outcome.staleRejected).toBe(true);
       expect(await readFile(corruptPath)).toEqual(corruptPng);
+    } finally {
+      await rm(scanRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('indexes ten thousand images and keeps Grid to Focus native state bounded', async () => {
+    const scanRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-10k-'));
+    try {
+      await writeTinyPngCorpus(scanRoot, 10_000);
+      const outcome = await browser.tauri.execute(async ({ core }, path) => {
+        const startedAt = performance.now();
+        const scanId = crypto.randomUUID();
+        const internals = Reflect.get(window, '__TAURI_INTERNALS__');
+        const transformCallback = Reflect.get(internals ?? {}, 'transformCallback');
+        if (typeof transformCallback !== 'function') throw new TypeError('Tauri callback API is unavailable');
+        const callbackId = Number(Reflect.apply(transformCallback, internals, [() => undefined]));
+        if (!Number.isInteger(callbackId)) throw new TypeError('Tauri callback identifier is invalid');
+        const folderGrantId = await core.invoke('library_e2e_grant_folder', { path });
+        const scan = await core.invoke('library_scan_folder', {
+          folderGrantId,
+          scanId,
+          onProgress: `__CHANNEL__:${callbackId}`,
+        });
+        const scanElapsedMs = performance.now() - startedAt;
+        const rootId = Reflect.get(scan ?? {}, 'rootId');
+        if (typeof rootId !== 'string') throw new TypeError('Scan did not return a root identifier');
+
+        const page = await core.invoke('library_browse_page', { rootId, offset: 0, limit: 512 });
+        const assets = Reflect.get(page ?? {}, 'assets');
+        if (!Array.isArray(assets) || assets.length !== 512) {
+          throw new TypeError('Browse did not return the bounded 512-asset window');
+        }
+        const viewportElement = document.querySelector<HTMLElement>('[data-testid="atlas-viewport"]');
+        if (!viewportElement) throw new TypeError('Viewport element is unavailable');
+        const viewport = viewportElement.getBoundingClientRect();
+        const syncPayload = {
+          windowWidth: window.innerWidth,
+          windowHeight: window.innerHeight,
+          viewport: { x: viewport.x, y: viewport.y, width: viewport.width, height: viewport.height },
+          dpiScale: window.devicePixelRatio,
+          layoutMode: 'grid',
+          theme: 'dark',
+          instanceCount: 10_000,
+        };
+        const sceneAssets = assets.map((asset, index) => {
+          const width = Number(Reflect.get(asset ?? {}, 'width'));
+          const height = Number(Reflect.get(asset ?? {}, 'height'));
+          const crop = Reflect.get(asset ?? {}, 'crop');
+          const cropRect =
+            typeof crop === 'object' && crop !== null
+              ? [
+                  Number(Reflect.get(crop, 'x')),
+                  Number(Reflect.get(crop, 'y')),
+                  Number(Reflect.get(crop, 'width')),
+                  Number(Reflect.get(crop, 'height')),
+                ]
+              : [0, 0, 1, 1];
+          return {
+            assetId: String(Reflect.get(asset ?? {}, 'assetId')),
+            layoutIndex: Number(Reflect.get(asset ?? {}, 'layoutIndex')),
+            aspectRatio: width > 0 && height > 0 ? width / height : 1,
+            quarterTurns: Number(Reflect.get(asset ?? {}, 'quarterTurns')),
+            straightenDegrees: Number(Reflect.get(asset ?? {}, 'straightenDegrees')),
+            cropRect,
+            cropEditing: false,
+            cropAspectRatio: null,
+            selected: index === 0,
+            active: index === 0,
+            accessibilityLabel: String(Reflect.get(asset ?? {}, 'fileName')),
+          };
+        });
+        const gridStartedAt = performance.now();
+        await core.invoke('viewport_sync', { payload: syncPayload });
+        const grid = await core.invoke('viewport_set_scene', {
+          payload: {
+            totalAssets: 10_000,
+            windowOffset: 0,
+            windowLimit: sceneAssets.length,
+            assets: sceneAssets,
+          },
+        });
+        const gridElapsedMs = performance.now() - gridStartedAt;
+        const gridWindow = await core.invoke('viewport_page_window', { pageSize: 512, maxPages: 2 });
+        const gridVisibility = await core.invoke('viewport_visibility_snapshot');
+
+        const active = sceneAssets.at(-1);
+        if (!active) throw new TypeError('Focus asset is unavailable');
+        const focusAssets = sceneAssets.map((asset) => ({
+          ...asset,
+          selected: asset.assetId === active.assetId,
+          active: asset.assetId === active.assetId,
+        }));
+        const focusStartedAt = performance.now();
+        await core.invoke('viewport_sync', {
+          payload: { ...syncPayload, layoutMode: 'focus' },
+        });
+        const focus = await core.invoke('viewport_set_scene', {
+          payload: {
+            totalAssets: 10_000,
+            windowOffset: 0,
+            windowLimit: focusAssets.length,
+            assets: focusAssets,
+          },
+        });
+        const focusElapsedMs = performance.now() - focusStartedAt;
+        const accessibility = await core.invoke('viewport_accessibility_snapshot');
+        const benchmark = await core.invoke('viewport_benchmark_snapshot');
+        return {
+          accessibility,
+          benchmark,
+          discoveredCount: Reflect.get(scan ?? {}, 'discoveredCount'),
+          focus,
+          focusElapsedMs,
+          grid,
+          gridElapsedMs,
+          gridVisibility,
+          gridWindow,
+          pageAssetCount: assets.length,
+          pageTotal: Reflect.get(page ?? {}, 'total'),
+          scanElapsedMs,
+        };
+      }, scanRoot);
+
+      expect(outcome.discoveredCount).toBe(10_000);
+      expect(outcome.pageTotal).toBe(10_000);
+      expect(outcome.pageAssetCount).toBe(512);
+      expect(Reflect.get(outcome.gridWindow ?? {}, 'total')).toBe(10_000);
+      expect(Reflect.get(outcome.gridWindow ?? {}, 'virtualized')).toBe(true);
+      expect(Number(Reflect.get(outcome.gridWindow ?? {}, 'limit'))).toBeLessThanOrEqual(1024);
+      expect(Array.isArray(Reflect.get(outcome.gridVisibility ?? {}, 'visibleAssetIds'))).toBe(true);
+      expect(Number(Reflect.get(outcome.grid ?? {}, 'instanceCount'))).toBe(512);
+      expect(Number(Reflect.get(outcome.focus ?? {}, 'instanceCount'))).toBe(1);
+      expect(Reflect.get(outcome.accessibility ?? {}, 'totalAssets')).toBe(10_000);
+      const nodes = Reflect.get(outcome.accessibility ?? {}, 'nodes');
+      expect(Array.isArray(nodes)).toBe(true);
+      expect(Array.isArray(nodes) ? nodes.length : Number.POSITIVE_INFINITY).toBeLessThanOrEqual(256);
+      expect(Array.isArray(nodes) && nodes.some((node) => Reflect.get(node ?? {}, 'focused') === true)).toBe(
+        true,
+      );
+      expect(Number(Reflect.get(outcome.benchmark ?? {}, 'instanceCount'))).toBe(1);
+      const frameP95Ms = Number(Reflect.get(outcome.benchmark ?? {}, 'frameCpuP95Ms'));
+      const frameP99Ms = Number(Reflect.get(outcome.benchmark ?? {}, 'frameCpuP99Ms'));
+      const frameMaxMs = Number(Reflect.get(outcome.benchmark ?? {}, 'frameCpuMaxMs'));
+      expect(frameP95Ms).toBeLessThanOrEqual(frameP99Ms);
+      expect(frameP99Ms).toBeLessThanOrEqual(frameMaxMs);
+      expect(frameP95Ms).toBeLessThanOrEqual(8.34);
+      expect(frameMaxMs).toBeLessThanOrEqual(50);
+      expect(outcome.scanElapsedMs).toBeLessThan(30_000);
+      expect(outcome.gridElapsedMs).toBeLessThan(5_000);
+      expect(outcome.focusElapsedMs).toBeLessThan(5_000);
     } finally {
       await rm(scanRoot, { recursive: true, force: true });
     }
