@@ -1,0 +1,45 @@
+{
+  "schema": "infinite-viewer/file-type-benchmark",
+  "schemaVersion": 1,
+  "gitSha": "f9ef7e3e65610a461de070a623eee8746a93a9a9",
+  "gitDirty": false,
+  "machine": "macos-26.6.1-arm64-apple-m4-24gb",
+  "os": "macos",
+  "arch": "aarch64",
+  "rustVersion": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+  "labReleaseBuild": true,
+  "workload": {
+    "method": "singleSourceWarmRepeated",
+    "inputBytes": 7357
+  },
+  "detector": {
+    "magikaVersion": "1.1.0",
+    "onnxRuntimeVersion": "1.24.2",
+    "modelName": "standard_v3_3",
+    "modelSha256": "fe2d2eb49c5f88a9e0a6c048e15d6ffdf86235519c2afc535044de433169ec8c",
+    "adapterVersion": "0.0.1",
+    "mode": "high-confidence"
+  },
+  "startupUs": 850160,
+  "latencyUs": {
+    "p50": 5051,
+    "p95": 7631,
+    "p99": 10233,
+    "max": 77979
+  },
+  "samples": 10000,
+  "durationMs": 45320.147959,
+  "throughputPerSecond": 220.65241289694703,
+  "artifacts": {
+    "sidecarBytes": 3949584,
+    "sidecarSha256": "d712f971a6fe5b1fb75128409ba9bab1018893015c1e3c18951c3856c90d6eb6",
+    "runtimeBytes": 35361512,
+    "stageBytes": 39687532,
+    "manifestSha256": "aaeb290d6aa969b002fc603c6fa8e90ecd245d1fb94fecdd77d6d05fe524b8bc"
+  },
+  "supervisor": {
+    "starts": 1,
+    "kills": 0,
+    "reaps": 1
+  }
+}

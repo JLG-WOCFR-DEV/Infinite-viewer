@@ -27,6 +27,7 @@ def validate(instance_path: str, schema_path: str) -> None:
 
 def main() -> None:
     Draft202012Validator.check_schema(load("schemas/media-corpus-manifest.schema.json"))
+    Draft202012Validator.check_schema(load("benchmarks/file-type-report.schema.json"))
     validate("benchmarks/budgets.json", "benchmarks/budgets.schema.json")
     validate("benchmarks/fixtures/report-valid.json", "benchmarks/report.schema.json")
     for corpus_report in (
@@ -35,6 +36,10 @@ def main() -> None:
     ):
         if (ROOT / corpus_report).exists():
             validate(corpus_report, "benchmarks/report.schema.json")
+
+    file_type_report = "artifacts/benchmarks/file-type-r16-macos.json"
+    if (ROOT / file_type_report).exists():
+        validate(file_type_report, "benchmarks/file-type-report.schema.json")
 
     invalid = load("benchmarks/fixtures/report-valid.json")
     assert isinstance(invalid, dict)

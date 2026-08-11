@@ -141,3 +141,9 @@ The development cache is not a production trust boundary. Hash verification dete
 artifacts, but a same-user process could still replace a pathname between verification and OS loading. The desktop must
 not expose this sidecar from `.cache`: product integration remains gated on an immutable app-owned bundle, macOS code
 signature/notarization checks, and the equivalent signed adjacent executable/DLL policy on Windows.
+
+The interim optimized macOS report is tracked at
+`artifacts/benchmarks/file-type-r16-macos.json`. On an Apple M4 with 24 GiB it records one cold startup at 850.160 ms,
+then 10,000 repeated detections of the same 7,357-byte source at p50 5.051 ms, p95 7.631 ms, p99 10.233 ms and maximum
+77.979 ms. This is deliberately labelled `singleSourceWarmRepeated`; it is not evidence for a 10,000-file corpus and
+does not close the missing process-tree RSS or Windows measurements.

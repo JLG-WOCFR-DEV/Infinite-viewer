@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://infinite-viewer.local/schemas/file-type-report.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "schemaVersion",
+    "gitSha",
+    "gitDirty",
+    "machine",
+    "os",
+    "arch",
+    "rustVersion",
+    "labReleaseBuild",
+    "workload",
+    "detector",
+    "startupUs",
+    "latencyUs",
+    "samples",
+    "durationMs",
+    "throughputPerSecond",
+    "artifacts",
+    "supervisor"
+  ],
+  "properties": {
+    "schema": { "const": "infinite-viewer/file-type-benchmark" },
+    "schemaVersion": { "const": 1 },
+    "gitSha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "gitDirty": { "const": false },
+    "machine": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$" },
+    "os": { "enum": ["macos", "windows"] },
+    "arch": { "enum": ["aarch64", "x86_64"] },
+    "rustVersion": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "labReleaseBuild": { "const": true },
+    "workload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method", "inputBytes"],
+      "properties": {
+        "method": { "const": "singleSourceWarmRepeated" },
+        "inputBytes": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "detector": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "magikaVersion",
+        "onnxRuntimeVersion",
+        "modelName",
+        "modelSha256",
+        "adapterVersion",
+        "mode"
+      ],
+      "properties": {
+        "magikaVersion": { "const": "1.1.0" },
+        "onnxRuntimeVersion": { "const": "1.24.2" },
+        "modelName": { "const": "standard_v3_3" },
+        "modelSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "adapterVersion": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "mode": { "const": "high-confidence" }
+      }
+    },
+    "startupUs": { "type": "integer", "minimum": 1 },
+    "latencyUs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["p50", "p95", "p99", "max"],
+      "properties": {
+        "p50": { "type": "integer", "minimum": 0 },
+        "p95": { "type": "integer", "minimum": 0 },
+        "p99": { "type": "integer", "minimum": 0 },
+        "max": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "samples": { "type": "integer", "minimum": 1, "maximum": 100000 },
+    "durationMs": { "type": "number", "exclusiveMinimum": 0 },
+    "throughputPerSecond": { "type": "number", "exclusiveMinimum": 0 },
+    "artifacts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sidecarBytes", "sidecarSha256", "runtimeBytes", "stageBytes", "manifestSha256"],
+      "properties": {
+        "sidecarBytes": { "type": "integer", "minimum": 1 },
+        "sidecarSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "runtimeBytes": { "type": "integer", "minimum": 1 },
+        "stageBytes": { "type": "integer", "minimum": 1 },
+        "manifestSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "supervisor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["starts", "kills", "reaps"],
+      "properties": {
+        "starts": { "type": "integer", "minimum": 1 },
+        "kills": { "type": "integer", "minimum": 0 },
+        "reaps": { "type": "integer", "minimum": 1 }
+      }
+    }
+  }
+}
