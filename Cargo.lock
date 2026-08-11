@@ -311,6 +311,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-file-type-scheduler"
+version = "0.0.1"
+dependencies = [
+ "atlas-file-type-core",
+ "atlas-native-file-id",
+ "atlas-native-path-key",
+ "thiserror 2.0.20",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "atlas-file-type-supervisor"
 version = "0.0.1"
 dependencies = [

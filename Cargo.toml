@@ -17,6 +17,7 @@ members = [
   "crates/delivery-runtime",
   "crates/file-type-core",
   "crates/file-type-protocol",
+  "crates/file-type-scheduler",
   "crates/file-type-supervisor",
   "crates/file-type-worker",
   "crates/geometry-core",
