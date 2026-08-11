@@ -6,13 +6,19 @@ use std::time::Duration;
 
 use atlas_geometry_core::{GeometryEdit, GeometryError, NormalizedRect, PixelSize};
 use atlas_library_scanner::{ScanBatch, ScanCompletion, ScanReport, ScannedAsset};
-use atlas_native_file_id::{NativeFileIdKey, NativeFileIdKeyError, NativeFileIdProbe, probe_path};
-use atlas_native_path_key::{NativePathKey, NativePathKeyError, NativePathKind};
+use atlas_native_file_id::{
+    NativeFileIdKey, NativeFileIdKeyError, NativeFileIdPlatform, NativeFileIdProbe, probe_path,
+};
+use atlas_native_path_key::{NativePathKey, NativePathKeyError, NativePathKind, NativePathPlatform};
 use atlas_reconciliation_core::{
     AssetId as PlannerAssetId, AssetTarget, ExistingLocation as PlannerExistingLocation, FileIdDisposition,
     FileIdKey as PlannerFileIdKey, LocationId as PlannerLocationId, NewAssetToken,
     Observation as PlannerObservation, PathKey as PlannerPathKey, ReconciliationAction, ReconciliationError,
     ReconciliationInputError, ReconciliationPlan, plan_conservative_merge, plan_reconciliation,
+};
+use atlas_rename_core::{
+    NativeTimestamp, PreparedRenameEntry, PreparedRenameOperation, RenameEntryState, RenameFingerprint,
+    RenameJournalError, RenameOperationState, TransitionKind,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -172,6 +178,47 @@ pub struct ScanClaim {
     pub recovered_scan_id: Option<Uuid>,
 }
 
+/// One strictly decoded entry from a non-terminal rename journal operation.
+///
+/// The type is intentionally not serializable or printable because its native path keys are local
+/// capabilities.
+#[derive(Clone, Eq, PartialEq)]
+pub struct RenameJournalEntryRecord {
+    pub entry_index: usize,
+    pub publish_order: usize,
+    pub asset_id: Uuid,
+    pub location_id: Uuid,
+    pub source_path: NativePathKey,
+    pub target_path: NativePathKey,
+    pub staging_path: NativePathKey,
+    pub source_fingerprint: RenameFingerprint,
+    pub transition_kind: TransitionKind,
+    pub depends_on_location_id: Option<Uuid>,
+    pub cycle_ordinal: Option<usize>,
+    pub state: RenameEntryState,
+    pub post_fingerprint: Option<RenameFingerprint>,
+    pub failure_code: Option<String>,
+    pub updated_at_ms: i64,
+}
+
+/// One strictly decoded, non-terminal rename operation and all of its recovery evidence.
+///
+/// The type is intentionally not serializable or printable because entries contain local native
+/// path capabilities.
+#[derive(Clone, Eq, PartialEq)]
+pub struct RenameJournalOperationRecord {
+    pub operation_id: Uuid,
+    pub root_id: Uuid,
+    pub plan_hash: [u8; 32],
+    pub analysis_hash: [u8; 32],
+    pub state: RenameOperationState,
+    pub revision: u64,
+    pub failure_code: Option<String>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+    pub entries: Vec<RenameJournalEntryRecord>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CacheEntryRecord {
     pub cache_key: String,
@@ -258,6 +305,16 @@ pub enum CatalogError {
     ScanBatchProgressConflict { scan_id: Uuid },
     #[error("scan reconciliation is ambiguous or malformed: {0}")]
     Reconciliation(#[from] ReconciliationError),
+    #[error("rename journal input is invalid: {0}")]
+    RenameJournal(#[from] RenameJournalError),
+    #[error("rename journal contains malformed durable data")]
+    MalformedRenameJournal,
+    #[error("rename journal checkpoint lost optimistic ownership for operation {operation_id}")]
+    RenameCheckpointConflict { operation_id: Uuid },
+    #[error("rename source evidence changed for location {location_id}")]
+    RenameSourceChanged { location_id: Uuid },
+    #[error("rename journal failure code is invalid")]
+    InvalidRenameFailureCode,
 }
 
 impl CatalogError {
@@ -1560,6 +1617,310 @@ impl CatalogStore {
         })
     }
 
+    /// Atomically inserts an immutable rename plan and every recovery entry in the prepared state.
+    ///
+    /// After insertion, a set-based catalogue binding check proves that every selected
+    /// `(root, asset, location, source path)` still names the durable location used to build the
+    /// plan. Filesystem identity is revalidated again by the native executor immediately before
+    /// mutation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the operation is invalid, another unresolved operation already owns
+    /// the root, a selected location changed, or the transaction cannot commit. No partial journal
+    /// survives an error.
+    pub fn prepare_rename_operation(
+        &mut self,
+        operation: &PreparedRenameOperation,
+    ) -> Result<(), CatalogError> {
+        let entry_count = sqlite_usize(operation.entries().len(), "rename journal entry count")?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        transaction.execute(
+            "INSERT INTO rename_operations (
+               operation_id, root_id, plan_hash, analysis_hash, state, entry_count,
+               revision, failure_code, created_at_ms, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, NULL, ?7, ?7)",
+            params![
+                operation.operation_id(),
+                operation.root_id(),
+                operation.plan_hash().as_slice(),
+                operation.analysis_hash().as_slice(),
+                RenameOperationState::Prepared.storage_code(),
+                entry_count,
+                operation.created_at_ms(),
+            ],
+        )?;
+        {
+            let mut insert = transaction.prepare_cached(
+                "INSERT INTO rename_entries (
+                   operation_id, entry_index, publish_order, asset_id, location_id,
+                   source_path_key, target_path_key, staging_path_key, source_file_id_key,
+                   source_byte_size, source_modified_at_seconds, source_modified_at_nanoseconds,
+                   transition_kind, depends_on_location_id, cycle_ordinal, state,
+                   post_file_id_key, post_byte_size, post_modified_at_seconds,
+                   post_modified_at_nanoseconds, failure_code, updated_at_ms
+                 ) VALUES (
+                   ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                   NULL, NULL, NULL, NULL, NULL, ?17
+                 )",
+            )?;
+            for (entry_index, entry) in operation.entries().iter().enumerate() {
+                insert.execute(params![
+                    operation.operation_id(),
+                    sqlite_usize(entry_index, "rename journal entry index")?,
+                    sqlite_usize(entry.publish_order(), "rename journal publish order")?,
+                    entry.asset_id(),
+                    entry.location_id(),
+                    entry.source_path().as_blob(),
+                    entry.target_path().as_blob(),
+                    entry.staging_path().as_blob(),
+                    entry.source_fingerprint().file_id().as_blob(),
+                    sqlite_integer(entry.source_fingerprint().byte_size(), "rename source byte size")?,
+                    entry.source_fingerprint().modified_at().seconds(),
+                    i64::from(entry.source_fingerprint().modified_at().nanoseconds()),
+                    rename_transition_storage_code(entry.transition_kind()),
+                    entry.depends_on_location_id(),
+                    entry
+                        .cycle_ordinal()
+                        .map(|ordinal| sqlite_usize(ordinal, "rename cycle ordinal"))
+                        .transpose()?,
+                    RenameEntryState::Planned.storage_code(),
+                    operation.created_at_ms(),
+                ])?;
+            }
+        }
+        validate_prepared_rename_catalogue_bindings(&transaction, operation)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Loads every non-terminal rename operation with all of its exact recovery evidence.
+    ///
+    /// Two bulk queries are used regardless of the number of operations. Every state code, hash,
+    /// native path, native file identity, timestamp, count and cross-entry invariant is decoded
+    /// strictly before any record is returned.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError::MalformedRenameJournal`] when durable evidence is incomplete or
+    /// contradictory, and a database error when the read fails.
+    pub fn load_unresolved_rename_operations(
+        &mut self,
+    ) -> Result<Vec<RenameJournalOperationRecord>, CatalogError> {
+        let transaction = self.connection.transaction()?;
+        let mut operations = load_unresolved_rename_operation_headers(&transaction)?;
+        load_unresolved_rename_entries(&transaction, &mut operations)?;
+        validate_loaded_rename_operations(&operations)?;
+        transaction.commit()?;
+        Ok(operations.into_iter().map(|(_, operation)| operation).collect())
+    }
+
+    /// Optimistically advances one operation state and revision in a single transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns a validation error for an illegal state edge, a checkpoint conflict when the
+    /// expected revision/state no longer owns the operation, or a database error.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the checkpoint fence is intentionally explicit"
+    )]
+    pub fn transition_rename_operation(
+        &mut self,
+        operation_id: Uuid,
+        expected_revision: u64,
+        expected_state: RenameOperationState,
+        next_state: RenameOperationState,
+        updated_at_ms: i64,
+        failure_code: Option<&str>,
+    ) -> Result<u64, CatalogError> {
+        if !expected_state.can_transition_to(next_state) {
+            return Err(RenameJournalError::InvalidOperationTransition.into());
+        }
+        validate_failure_code(failure_code)?;
+        if updated_at_ms < 0 {
+            return Err(RenameJournalError::InvalidTimestamp.into());
+        }
+        let expected_revision = sqlite_integer(expected_revision, "rename operation revision")?;
+        let next_revision = expected_revision
+            .checked_add(1)
+            .ok_or(CatalogError::IntegerOverflow {
+                field: "rename operation revision",
+            })?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let changed = transaction.execute(
+            "UPDATE rename_operations
+             SET state = ?1, revision = ?2,
+                 failure_code = COALESCE(?3, failure_code), updated_at_ms = ?4
+             WHERE operation_id = ?5 AND revision = ?6 AND state = ?7 AND updated_at_ms <= ?4",
+            params![
+                next_state.storage_code(),
+                next_revision,
+                failure_code,
+                updated_at_ms,
+                operation_id,
+                expected_revision,
+                expected_state.storage_code(),
+            ],
+        )?;
+        if changed != 1 {
+            return Err(CatalogError::RenameCheckpointConflict { operation_id });
+        }
+        validate_rename_operation_phase_boundary(&transaction, operation_id, expected_state, next_state)?;
+        finalize_terminal_rename_entries(
+            &transaction,
+            operation_id,
+            expected_state,
+            next_state,
+            updated_at_ms,
+        )?;
+        transaction.commit()?;
+        strict_u64(next_revision)
+    }
+
+    /// Atomically checkpoints one entry and bumps the owning operation revision.
+    ///
+    /// The operation state itself does not change. Supplying both expected states and the expected
+    /// revision prevents a stale recovery worker from overwriting newer evidence.
+    ///
+    /// # Errors
+    ///
+    /// Returns a validation error for an illegal entry edge, a checkpoint conflict when ownership
+    /// was lost, or a database error. Entry and operation changes always roll back together.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the checkpoint fence is intentionally explicit"
+    )]
+    pub fn checkpoint_rename_entry(
+        &mut self,
+        operation_id: Uuid,
+        entry_index: usize,
+        expected_revision: u64,
+        expected_operation_state: RenameOperationState,
+        expected_entry_state: RenameEntryState,
+        next_entry_state: RenameEntryState,
+        updated_at_ms: i64,
+        post_fingerprint: Option<&RenameFingerprint>,
+        failure_code: Option<&str>,
+    ) -> Result<u64, CatalogError> {
+        if !expected_entry_state.can_transition_to(next_entry_state) {
+            return Err(RenameJournalError::InvalidEntryTransition.into());
+        }
+        if !rename_operation_allows_entry_checkpoint(
+            expected_operation_state,
+            expected_entry_state,
+            next_entry_state,
+        ) {
+            return Err(RenameJournalError::InvalidEntryTransition.into());
+        }
+        if expected_entry_state != RenameEntryState::Published
+            && next_entry_state == RenameEntryState::Published
+            && post_fingerprint.is_none()
+        {
+            return Err(RenameJournalError::MissingPostFingerprint.into());
+        }
+        validate_failure_code(failure_code)?;
+        if updated_at_ms < 0 {
+            return Err(RenameJournalError::InvalidTimestamp.into());
+        }
+        let expected_revision = sqlite_integer(expected_revision, "rename operation revision")?;
+        let next_revision = expected_revision
+            .checked_add(1)
+            .ok_or(CatalogError::IntegerOverflow {
+                field: "rename operation revision",
+            })?;
+        let entry_index = sqlite_usize(entry_index, "rename journal entry index")?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let operation_changed = transaction.execute(
+            "UPDATE rename_operations
+             SET revision = ?1, updated_at_ms = ?2
+             WHERE operation_id = ?3 AND revision = ?4 AND state = ?5 AND updated_at_ms <= ?2",
+            params![
+                next_revision,
+                updated_at_ms,
+                operation_id,
+                expected_revision,
+                expected_operation_state.storage_code(),
+            ],
+        )?;
+        if operation_changed != 1 {
+            return Err(CatalogError::RenameCheckpointConflict { operation_id });
+        }
+        if let Some(fingerprint) = post_fingerprint {
+            let source_evidence = transaction
+                .query_row(
+                    "SELECT source_path_key, source_file_id_key, source_byte_size,
+                            source_modified_at_seconds, source_modified_at_nanoseconds
+                     FROM rename_entries
+                     WHERE operation_id = ?1 AND entry_index = ?2 AND state = ?3",
+                    params![operation_id, entry_index, expected_entry_state.storage_code()],
+                    |row| {
+                        Ok((
+                            row.get::<_, Vec<u8>>(0)?,
+                            row.get::<_, Vec<u8>>(1)?,
+                            row.get::<_, i64>(2)?,
+                            row.get::<_, i64>(3)?,
+                            row.get::<_, i64>(4)?,
+                        ))
+                    },
+                )
+                .optional()?
+                .ok_or(CatalogError::RenameCheckpointConflict { operation_id })?;
+            let source_platform = NativePathKey::from_blob(source_evidence.0)?.platform();
+            let expected_file_platform = match source_platform {
+                NativePathPlatform::Unix => NativeFileIdPlatform::Unix,
+                NativePathPlatform::Windows => NativeFileIdPlatform::Windows,
+            };
+            if fingerprint.file_id().platform() != expected_file_platform {
+                return Err(RenameJournalError::InconsistentIdentityPlatform.into());
+            }
+            let source_fingerprint = RenameFingerprint::new(
+                NativeFileIdKey::try_from_blob(&source_evidence.1)?,
+                strict_u64(source_evidence.2)?,
+                strict_native_timestamp(source_evidence.3, source_evidence.4)?,
+            );
+            if *fingerprint != source_fingerprint {
+                return Err(RenameJournalError::PostFingerprintChanged.into());
+            }
+        }
+        let entry_changed = transaction.execute(
+            "UPDATE rename_entries
+             SET state = ?1,
+                 post_file_id_key = COALESCE(?2, post_file_id_key),
+                 post_byte_size = COALESCE(?3, post_byte_size),
+                 post_modified_at_seconds = COALESCE(?4, post_modified_at_seconds),
+                 post_modified_at_nanoseconds = COALESCE(?5, post_modified_at_nanoseconds),
+                 failure_code = COALESCE(?6, failure_code),
+                 updated_at_ms = ?7
+             WHERE operation_id = ?8 AND entry_index = ?9 AND state = ?10 AND updated_at_ms <= ?7",
+            params![
+                next_entry_state.storage_code(),
+                post_fingerprint.map(|fingerprint| fingerprint.file_id().as_blob()),
+                post_fingerprint
+                    .map(|fingerprint| sqlite_integer(fingerprint.byte_size(), "rename post byte size"))
+                    .transpose()?,
+                post_fingerprint.map(|fingerprint| fingerprint.modified_at().seconds()),
+                post_fingerprint.map(|fingerprint| i64::from(fingerprint.modified_at().nanoseconds())),
+                failure_code,
+                updated_at_ms,
+                operation_id,
+                entry_index,
+                expected_entry_state.storage_code(),
+            ],
+        )?;
+        if entry_changed != 1 {
+            return Err(CatalogError::RenameCheckpointConflict { operation_id });
+        }
+        transaction.commit()?;
+        strict_u64(next_revision)
+    }
+
     /// Counts assets in the catalogue.
     ///
     /// # Errors
@@ -1644,6 +2005,467 @@ impl CatalogStore {
             .is_some();
         Ok(exists)
     }
+}
+
+fn load_unresolved_rename_operation_headers(
+    connection: &Connection,
+) -> Result<Vec<(usize, RenameJournalOperationRecord)>, CatalogError> {
+    let mut statement = connection.prepare(
+        "SELECT operation_id, root_id, plan_hash, analysis_hash, state, entry_count,
+                revision, failure_code, created_at_ms, updated_at_ms
+         FROM rename_operations
+         WHERE state NOT IN ('completed', 'rolled_back', 'cancelled')
+         ORDER BY created_at_ms, operation_id",
+    )?;
+    let mut rows = statement.query([])?;
+    let mut operations = Vec::new();
+    while let Some(row) = rows.next()? {
+        let state_code = row.get::<_, String>(4)?;
+        let state = RenameOperationState::from_storage_code(&state_code)
+            .ok_or(CatalogError::MalformedRenameJournal)?;
+        let entry_count = strict_usize(row.get::<_, i64>(5)?)?;
+        let failure_code = row.get::<_, Option<String>>(7)?;
+        validate_stored_failure_code(failure_code.as_deref())?;
+        let created_at_ms = row.get::<_, i64>(8)?;
+        let updated_at_ms = row.get::<_, i64>(9)?;
+        if created_at_ms < 0 || updated_at_ms < created_at_ms {
+            return Err(CatalogError::MalformedRenameJournal);
+        }
+        operations.push((
+            entry_count,
+            RenameJournalOperationRecord {
+                operation_id: row.get(0)?,
+                root_id: row.get(1)?,
+                plan_hash: strict_hash(row.get::<_, Vec<u8>>(2)?)?,
+                analysis_hash: strict_hash(row.get::<_, Vec<u8>>(3)?)?,
+                state,
+                revision: strict_u64(row.get::<_, i64>(6)?)?,
+                failure_code,
+                created_at_ms,
+                updated_at_ms,
+                entries: Vec::with_capacity(entry_count),
+            },
+        ));
+    }
+    Ok(operations)
+}
+
+fn load_unresolved_rename_entries(
+    connection: &Connection,
+    operations: &mut [(usize, RenameJournalOperationRecord)],
+) -> Result<(), CatalogError> {
+    let operation_indices = operations
+        .iter()
+        .enumerate()
+        .map(|(index, (_, operation))| (operation.operation_id, index))
+        .collect::<HashMap<_, _>>();
+    let mut statement = connection.prepare(
+        "SELECT entries.operation_id, entries.entry_index, entries.publish_order,
+                entries.asset_id, entries.location_id, entries.source_path_key,
+                entries.target_path_key, entries.staging_path_key,
+                entries.source_file_id_key, entries.source_byte_size,
+                entries.source_modified_at_seconds, entries.source_modified_at_nanoseconds,
+                entries.transition_kind, entries.depends_on_location_id,
+                entries.cycle_ordinal, entries.state, entries.post_file_id_key,
+                entries.post_byte_size, entries.post_modified_at_seconds,
+                entries.post_modified_at_nanoseconds, entries.failure_code,
+                entries.updated_at_ms
+         FROM rename_entries AS entries
+         JOIN rename_operations AS operations
+           ON operations.operation_id = entries.operation_id
+         WHERE operations.state NOT IN ('completed', 'rolled_back', 'cancelled')
+         ORDER BY operations.created_at_ms, operations.operation_id, entries.entry_index",
+    )?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let operation_id = row.get::<_, Uuid>(0)?;
+        let operation_index = operation_indices
+            .get(&operation_id)
+            .copied()
+            .ok_or(CatalogError::MalformedRenameJournal)?;
+        let source_fingerprint = RenameFingerprint::new(
+            strict_stored_file_id(&row.get::<_, Vec<u8>>(8)?)?,
+            strict_u64(row.get::<_, i64>(9)?)?,
+            strict_native_timestamp(row.get(10)?, row.get(11)?)?,
+        );
+        let failure_code = row.get::<_, Option<String>>(20)?;
+        validate_stored_failure_code(failure_code.as_deref())?;
+        let state_code = row.get::<_, String>(15)?;
+        operations[operation_index]
+            .1
+            .entries
+            .push(RenameJournalEntryRecord {
+                entry_index: strict_usize(row.get(1)?)?,
+                publish_order: strict_usize(row.get(2)?)?,
+                asset_id: row.get(3)?,
+                location_id: row.get(4)?,
+                source_path: strict_stored_path(row.get(5)?)?,
+                target_path: strict_stored_path(row.get(6)?)?,
+                staging_path: strict_stored_path(row.get(7)?)?,
+                source_fingerprint,
+                transition_kind: rename_transition_from_storage_code(&row.get::<_, String>(12)?)?,
+                depends_on_location_id: row.get(13)?,
+                cycle_ordinal: row.get::<_, Option<i64>>(14)?.map(strict_usize).transpose()?,
+                state: RenameEntryState::from_storage_code(&state_code)
+                    .ok_or(CatalogError::MalformedRenameJournal)?,
+                post_fingerprint: decode_stored_post_fingerprint(
+                    row.get(16)?,
+                    row.get(17)?,
+                    row.get(18)?,
+                    row.get(19)?,
+                )?,
+                failure_code,
+                updated_at_ms: row.get(21)?,
+            });
+    }
+    Ok(())
+}
+
+fn validate_loaded_rename_operations(
+    operations: &[(usize, RenameJournalOperationRecord)],
+) -> Result<(), CatalogError> {
+    for (expected_count, operation) in operations {
+        let malformed_entry = operation.entries.iter().enumerate().any(|(index, entry)| {
+            entry.entry_index != index
+                || entry.updated_at_ms < operation.created_at_ms
+                || entry.updated_at_ms > operation.updated_at_ms
+                || !rename_journal_entry_matches_operation_phase(operation.state, entry.state)
+                || (matches!(
+                    entry.state,
+                    RenameEntryState::Published | RenameEntryState::Catalogued
+                ) && entry.post_fingerprint.is_none())
+        });
+        if operation.entries.len() != *expected_count || malformed_entry {
+            return Err(CatalogError::MalformedRenameJournal);
+        }
+        let prepared_entries = operation
+            .entries
+            .iter()
+            .map(|entry| {
+                PreparedRenameEntry::new(
+                    entry.asset_id,
+                    entry.location_id,
+                    entry.source_path.clone(),
+                    entry.target_path.clone(),
+                    entry.staging_path.clone(),
+                    entry.source_fingerprint.clone(),
+                    entry.transition_kind,
+                    entry.depends_on_location_id,
+                    entry.cycle_ordinal,
+                    entry.publish_order,
+                )
+            })
+            .collect();
+        PreparedRenameOperation::new(
+            operation.operation_id,
+            operation.root_id,
+            operation.plan_hash,
+            operation.analysis_hash,
+            operation.created_at_ms,
+            prepared_entries,
+        )
+        .map_err(|_| CatalogError::MalformedRenameJournal)?;
+    }
+    Ok(())
+}
+
+const fn rename_journal_entry_matches_operation_phase(
+    operation_state: RenameOperationState,
+    entry_state: RenameEntryState,
+) -> bool {
+    use RenameEntryState::{
+        Cancelled, Catalogued, Completed, NeedsAttention, Planned, Published, RolledBack, RollingBack, Staged,
+    };
+    use RenameOperationState::{
+        CatalogPending, NeedsAttention as OperationNeedsAttention, Prepared, Publishing,
+        RollingBack as OperationRollingBack, Staging,
+    };
+
+    match operation_state {
+        Prepared => matches!(entry_state, Planned),
+        Staging => matches!(entry_state, Planned | Staged | NeedsAttention),
+        Publishing => matches!(entry_state, Staged | Published | NeedsAttention),
+        CatalogPending => matches!(entry_state, Published | Catalogued | NeedsAttention),
+        OperationRollingBack => matches!(
+            entry_state,
+            Planned | Staged | Published | Catalogued | RollingBack | RolledBack | Cancelled | NeedsAttention
+        ),
+        OperationNeedsAttention => !matches!(entry_state, Completed),
+        _ => false,
+    }
+}
+
+fn decode_stored_post_fingerprint(
+    file_id: Option<Vec<u8>>,
+    byte_size: Option<i64>,
+    seconds: Option<i64>,
+    nanoseconds: Option<i64>,
+) -> Result<Option<RenameFingerprint>, CatalogError> {
+    match (file_id, byte_size, seconds, nanoseconds) {
+        (None, None, None, None) => Ok(None),
+        (Some(file_id), Some(byte_size), Some(seconds), Some(nanoseconds)) => {
+            Ok(Some(RenameFingerprint::new(
+                strict_stored_file_id(&file_id)?,
+                strict_u64(byte_size)?,
+                strict_native_timestamp(seconds, nanoseconds)?,
+            )))
+        }
+        _ => Err(CatalogError::MalformedRenameJournal),
+    }
+}
+
+fn strict_stored_path(blob: Vec<u8>) -> Result<NativePathKey, CatalogError> {
+    NativePathKey::from_blob(blob).map_err(|_| CatalogError::MalformedRenameJournal)
+}
+
+fn strict_stored_file_id(blob: &[u8]) -> Result<NativeFileIdKey, CatalogError> {
+    NativeFileIdKey::try_from_blob(blob).map_err(|_| CatalogError::MalformedRenameJournal)
+}
+
+fn validate_prepared_rename_catalogue_bindings(
+    transaction: &Transaction<'_>,
+    operation: &PreparedRenameOperation,
+) -> Result<(), CatalogError> {
+    let mut statement = transaction.prepare(
+        "SELECT entries.entry_index, locations.asset_id, locations.root_id,
+                roots.path_key, locations.relative_path_key, locations.file_id_key,
+                locations.byte_size, locations.modified_at
+         FROM rename_entries AS entries
+         JOIN asset_locations AS locations ON locations.location_id = entries.location_id
+         JOIN roots ON roots.id = locations.root_id
+         WHERE entries.operation_id = ?1
+         ORDER BY entries.entry_index",
+    )?;
+    let mut rows = statement.query([operation.operation_id()])?;
+    let mut matched = 0_usize;
+    while let Some(row) = rows.next()? {
+        let entry_index = strict_usize(row.get(0)?)?;
+        let entry = operation
+            .entries()
+            .get(entry_index)
+            .ok_or(CatalogError::MalformedRenameJournal)?;
+        let root_key = NativePathKey::from_blob(row.get::<_, Vec<u8>>(3)?)?;
+        let relative_key = NativePathKey::from_blob(row.get::<_, Vec<u8>>(4)?)?;
+        if root_key.kind() != NativePathKind::Absolute || relative_key.kind() != NativePathKind::Relative {
+            return Err(CatalogError::RenameSourceChanged {
+                location_id: entry.location_id(),
+            });
+        }
+        let actual_source =
+            NativePathKey::from_absolute_path(&root_key.to_path_buf()?.join(relative_key.to_path_buf()?))?;
+        let file_id_blob = row.get::<_, Option<Vec<u8>>>(5)?;
+        let file_id_matches = file_id_blob
+            .as_deref()
+            .map(NativeFileIdKey::try_from_blob)
+            .transpose()?
+            .as_ref()
+            .is_some_and(|file_id| file_id == entry.source_fingerprint().file_id());
+        let byte_size = strict_u64(row.get(6)?)?;
+        let modified_at_ms = row.get::<_, i64>(7)?;
+        let expected_modified_at_ms = timestamp_to_milliseconds(entry.source_fingerprint().modified_at())?;
+        if row.get::<_, Uuid>(1)? != entry.asset_id()
+            || row.get::<_, Uuid>(2)? != operation.root_id()
+            || actual_source != *entry.source_path()
+            || !file_id_matches
+            || byte_size != entry.source_fingerprint().byte_size()
+            || modified_at_ms != expected_modified_at_ms
+        {
+            return Err(CatalogError::RenameSourceChanged {
+                location_id: entry.location_id(),
+            });
+        }
+        matched += 1;
+    }
+    if matched != operation.entries().len() {
+        let location_id = operation
+            .entries()
+            .get(matched)
+            .map_or(Uuid::nil(), PreparedRenameEntry::location_id);
+        return Err(CatalogError::RenameSourceChanged { location_id });
+    }
+    Ok(())
+}
+
+const fn rename_transition_storage_code(kind: TransitionKind) -> &'static str {
+    match kind {
+        TransitionKind::Unchanged => "unchanged",
+        TransitionKind::CaseOnly => "case_only",
+        TransitionKind::Rename => "rename",
+    }
+}
+
+fn rename_transition_from_storage_code(code: &str) -> Result<TransitionKind, CatalogError> {
+    match code {
+        "case_only" => Ok(TransitionKind::CaseOnly),
+        "rename" => Ok(TransitionKind::Rename),
+        _ => Err(CatalogError::MalformedRenameJournal),
+    }
+}
+
+fn finalize_terminal_rename_entries(
+    transaction: &Transaction<'_>,
+    operation_id: Uuid,
+    expected_state: RenameOperationState,
+    next_state: RenameOperationState,
+    updated_at_ms: i64,
+) -> Result<(), CatalogError> {
+    if expected_state == next_state || !next_state.is_terminal() {
+        return Ok(());
+    }
+    let entry_count = strict_usize(transaction.query_row(
+        "SELECT entry_count FROM rename_operations WHERE operation_id = ?1",
+        [operation_id],
+        |row| row.get::<_, i64>(0),
+    )?)?;
+    let valid_entries = match next_state {
+        RenameOperationState::Cancelled => transaction.execute(
+            "UPDATE rename_entries SET state = 'cancelled', updated_at_ms = ?1
+             WHERE operation_id = ?2 AND state = 'planned' AND updated_at_ms <= ?1",
+            params![updated_at_ms, operation_id],
+        )?,
+        RenameOperationState::Completed => transaction.execute(
+            "UPDATE rename_entries SET state = 'completed', updated_at_ms = ?1
+             WHERE operation_id = ?2 AND state = 'catalogued' AND updated_at_ms <= ?1",
+            params![updated_at_ms, operation_id],
+        )?,
+        RenameOperationState::RolledBack => {
+            let count = strict_usize(transaction.query_row(
+                "SELECT COUNT(*) FROM rename_entries
+                 WHERE operation_id = ?1 AND state IN ('rolled_back', 'cancelled')
+                   AND updated_at_ms <= ?2",
+                params![operation_id, updated_at_ms],
+                |row| row.get::<_, i64>(0),
+            )?)?;
+            if count == entry_count {
+                transaction.execute(
+                    "UPDATE rename_entries SET updated_at_ms = ?1 WHERE operation_id = ?2",
+                    params![updated_at_ms, operation_id],
+                )?;
+            }
+            count
+        }
+        _ => entry_count,
+    };
+    if valid_entries != entry_count {
+        return Err(CatalogError::RenameCheckpointConflict { operation_id });
+    }
+    Ok(())
+}
+
+fn validate_rename_operation_phase_boundary(
+    transaction: &Transaction<'_>,
+    operation_id: Uuid,
+    expected_state: RenameOperationState,
+    next_state: RenameOperationState,
+) -> Result<(), CatalogError> {
+    let required_entry_state = match (expected_state, next_state) {
+        (RenameOperationState::Staging, RenameOperationState::Publishing) => Some(RenameEntryState::Staged),
+        (RenameOperationState::Publishing, RenameOperationState::CatalogPending) => {
+            Some(RenameEntryState::Published)
+        }
+        _ => None,
+    };
+    let Some(required_entry_state) = required_entry_state else {
+        return Ok(());
+    };
+    let incomplete = transaction.query_row(
+        "SELECT EXISTS(
+           SELECT 1 FROM rename_entries
+           WHERE operation_id = ?1 AND state != ?2
+         )",
+        params![operation_id, required_entry_state.storage_code()],
+        |row| row.get::<_, i64>(0),
+    )? != 0;
+    if incomplete {
+        return Err(CatalogError::RenameCheckpointConflict { operation_id });
+    }
+    Ok(())
+}
+
+fn rename_operation_allows_entry_checkpoint(
+    operation_state: RenameOperationState,
+    expected_entry_state: RenameEntryState,
+    next_entry_state: RenameEntryState,
+) -> bool {
+    use RenameEntryState::{
+        Cancelled, Catalogued, Completed, NeedsAttention, Planned, Published, RolledBack, RollingBack, Staged,
+    };
+    use RenameOperationState::{
+        CatalogPending, NeedsAttention as OperationNeedsAttention, Prepared, Publishing,
+        RollingBack as OperationRollingBack, Staging,
+    };
+
+    match operation_state {
+        Prepared => expected_entry_state == Planned && next_entry_state == Planned,
+        Staging => {
+            matches!(expected_entry_state, Planned | Staged)
+                && matches!(next_entry_state, Staged | NeedsAttention)
+        }
+        Publishing => {
+            matches!(expected_entry_state, Staged | Published)
+                && matches!(next_entry_state, Published | NeedsAttention)
+        }
+        CatalogPending => {
+            matches!(expected_entry_state, Published | Catalogued)
+                && matches!(next_entry_state, Catalogued | NeedsAttention)
+        }
+        OperationRollingBack => match expected_entry_state {
+            Planned => matches!(next_entry_state, Cancelled | NeedsAttention),
+            Staged | Published => matches!(next_entry_state, RollingBack | NeedsAttention),
+            RollingBack => matches!(next_entry_state, RolledBack | NeedsAttention),
+            Cancelled | RolledBack => next_entry_state == expected_entry_state,
+            Catalogued | NeedsAttention => next_entry_state == NeedsAttention,
+            Completed => false,
+        },
+        OperationNeedsAttention => {
+            expected_entry_state == NeedsAttention && next_entry_state == NeedsAttention
+        }
+        _ => false,
+    }
+}
+
+fn strict_hash(bytes: Vec<u8>) -> Result<[u8; 32], CatalogError> {
+    bytes.try_into().map_err(|_| CatalogError::MalformedRenameJournal)
+}
+
+fn strict_u64(value: i64) -> Result<u64, CatalogError> {
+    u64::try_from(value).map_err(|_| CatalogError::MalformedRenameJournal)
+}
+
+fn strict_usize(value: i64) -> Result<usize, CatalogError> {
+    usize::try_from(value).map_err(|_| CatalogError::MalformedRenameJournal)
+}
+
+fn strict_native_timestamp(seconds: i64, nanoseconds: i64) -> Result<NativeTimestamp, CatalogError> {
+    let nanoseconds = u32::try_from(nanoseconds).map_err(|_| CatalogError::MalformedRenameJournal)?;
+    NativeTimestamp::new(seconds, nanoseconds).ok_or(CatalogError::MalformedRenameJournal)
+}
+
+fn timestamp_to_milliseconds(timestamp: NativeTimestamp) -> Result<i64, CatalogError> {
+    timestamp
+        .seconds()
+        .checked_mul(1_000)
+        .and_then(|milliseconds| milliseconds.checked_add(i64::from(timestamp.nanoseconds() / 1_000_000)))
+        .ok_or(CatalogError::IntegerOverflow {
+            field: "rename source modified timestamp",
+        })
+}
+
+fn validate_failure_code(code: Option<&str>) -> Result<(), CatalogError> {
+    if code.is_some_and(|value| {
+        value.is_empty()
+            || value.len() > 64
+            || !value.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-' | b'.')
+            })
+    }) {
+        return Err(CatalogError::InvalidRenameFailureCode);
+    }
+    Ok(())
+}
+
+fn validate_stored_failure_code(code: Option<&str>) -> Result<(), CatalogError> {
+    validate_failure_code(code).map_err(|_| CatalogError::MalformedRenameJournal)
 }
 
 #[derive(Debug)]
@@ -3759,8 +4581,12 @@ mod tests {
     };
     use atlas_geometry_core::{GeometryEdit, NormalizedRect};
     use atlas_library_scanner::{ObservedPath, ScanReport, ScannedAsset};
+    use atlas_native_file_id::{NativeFileIdProbe, probe_path};
     use atlas_native_path_key::NativePathKey;
-    use atlas_rename_core::{RenameEntryState, RenameOperationState};
+    use atlas_rename_core::{
+        NativeTimestamp, PreparedRenameEntry, PreparedRenameOperation, RenameEntryState, RenameFingerprint,
+        RenameJournalError, RenameOperationState, TransitionKind,
+    };
     use rusqlite::{Connection, OptionalExtension, params};
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
@@ -3832,6 +4658,549 @@ mod tests {
                 state.storage_code(),
             ],
         )?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn prepared_operation_for_single_location(
+        store: &CatalogStore,
+        _directory: &Path,
+        operation_id: Uuid,
+        created_at_ms: i64,
+    ) -> Result<PreparedRenameOperation, Box<dyn std::error::Error>> {
+        let page = store.list_browse_assets(
+            store.connection.query_row(
+                "SELECT id FROM roots ORDER BY created_at DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )?,
+            0,
+            10,
+        )?;
+        let asset = page.assets.first().ok_or("missing test asset")?;
+        let source_path = store
+            .resolve_native_location(asset.asset_id, asset.location_key)?
+            .path;
+        let parent = source_path.parent().ok_or("source has no parent")?;
+        let source_key = NativePathKey::from_absolute_path(&source_path)?;
+        let target_key = NativePathKey::from_absolute_path(&parent.join("after.png"))?;
+        let staging_key = NativePathKey::from_absolute_path(&parent.join(".iv-rename-stage-0001"))?;
+        let probe = match probe_path(&source_path)? {
+            NativeFileIdProbe::Supported(file_id) => file_id,
+            NativeFileIdProbe::Unsupported(_) => return Err("native file ID unavailable".into()),
+        };
+        let modified_at_ms = store.connection.query_row(
+            "SELECT modified_at FROM asset_locations WHERE location_id = ?1",
+            [asset.location_key],
+            |row| row.get::<_, i64>(0),
+        )?;
+        let timestamp = NativeTimestamp::new(
+            modified_at_ms.div_euclid(1_000),
+            u32::try_from(modified_at_ms.rem_euclid(1_000))? * 1_000_000,
+        )
+        .ok_or("invalid timestamp")?;
+        let fingerprint = RenameFingerprint::new(probe, std::fs::metadata(source_path)?.len(), timestamp);
+        let entry = PreparedRenameEntry::new(
+            asset.asset_id,
+            asset.location_key,
+            source_key,
+            target_key,
+            staging_key,
+            fingerprint,
+            TransitionKind::Rename,
+            None,
+            None,
+            0,
+        );
+        Ok(PreparedRenameOperation::new(
+            operation_id,
+            asset.root_id,
+            [0x31; 32],
+            [0x42; 32],
+            created_at_ms,
+            vec![entry],
+        )?)
+    }
+
+    #[cfg(unix)]
+    fn rename_journal_store_fixture() -> Result<(tempfile::TempDir, CatalogStore), Box<dyn std::error::Error>>
+    {
+        use image::{ImageBuffer, ImageFormat, Rgba};
+
+        let directory = tempfile::tempdir()?;
+        ImageBuffer::from_pixel(7, 5, Rgba([11_u8, 23, 37, 255]))
+            .save_with_format(directory.path().join("before.png"), ImageFormat::Png)?;
+        let mut store = CatalogStore::open_in_memory(true)?;
+        reconcile_directory_snapshot(&mut store, directory.path(), 10)?;
+        Ok((directory, store))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rename_runtime_journal_round_trips_and_checkpoints_optimistically()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (directory, mut store) = rename_journal_store_fixture()?;
+        let operation_id = Uuid::new_v4();
+        let operation = prepared_operation_for_single_location(&store, directory.path(), operation_id, 100)?;
+        store.prepare_rename_operation(&operation)?;
+
+        let loaded = store.load_unresolved_rename_operations()?;
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].operation_id, operation_id);
+        assert_eq!(loaded[0].state, RenameOperationState::Prepared);
+        assert_eq!(loaded[0].revision, 0);
+        assert_eq!(loaded[0].entries.len(), 1);
+        assert_eq!(loaded[0].entries[0].state, RenameEntryState::Planned);
+        assert_eq!(
+            loaded[0].entries[0].source_path,
+            *operation.entries()[0].source_path()
+        );
+
+        let revision = store.transition_rename_operation(
+            operation_id,
+            0,
+            RenameOperationState::Prepared,
+            RenameOperationState::Staging,
+            101,
+            None,
+        )?;
+        assert_eq!(revision, 1);
+        let revision = store.checkpoint_rename_entry(
+            operation_id,
+            0,
+            revision,
+            RenameOperationState::Staging,
+            RenameEntryState::Planned,
+            RenameEntryState::Staged,
+            102,
+            None,
+            None,
+        )?;
+        assert_eq!(revision, 2);
+        assert!(matches!(
+            store.checkpoint_rename_entry(
+                operation_id,
+                0,
+                revision,
+                RenameOperationState::Staging,
+                RenameEntryState::Planned,
+                RenameEntryState::Staged,
+                103,
+                None,
+                None,
+            ),
+            Err(CatalogError::RenameCheckpointConflict { .. })
+        ));
+
+        let loaded = store.load_unresolved_rename_operations()?;
+        assert_eq!(loaded[0].revision, 2);
+        assert_eq!(loaded[0].entries[0].state, RenameEntryState::Staged);
+        assert!(foreign_key_check_is_clean(&store.connection)?);
+        store.quick_check()?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rename_runtime_journal_requires_post_fingerprint_and_finishes_atomically()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (directory, mut store) = rename_journal_store_fixture()?;
+        let operation_id = Uuid::new_v4();
+        let operation = prepared_operation_for_single_location(&store, directory.path(), operation_id, 100)?;
+        store.prepare_rename_operation(&operation)?;
+        let revision = store.transition_rename_operation(
+            operation_id,
+            0,
+            RenameOperationState::Prepared,
+            RenameOperationState::Staging,
+            101,
+            None,
+        )?;
+        let revision = store.checkpoint_rename_entry(
+            operation_id,
+            0,
+            revision,
+            RenameOperationState::Staging,
+            RenameEntryState::Planned,
+            RenameEntryState::Staged,
+            102,
+            None,
+            None,
+        )?;
+        let revision = store.transition_rename_operation(
+            operation_id,
+            revision,
+            RenameOperationState::Staging,
+            RenameOperationState::Publishing,
+            103,
+            None,
+        )?;
+        assert!(matches!(
+            store.checkpoint_rename_entry(
+                operation_id,
+                0,
+                revision,
+                RenameOperationState::Publishing,
+                RenameEntryState::Staged,
+                RenameEntryState::Published,
+                104,
+                None,
+                None,
+            ),
+            Err(CatalogError::RenameJournal(
+                RenameJournalError::MissingPostFingerprint
+            ))
+        ));
+        let source = operation.entries()[0].source_fingerprint();
+        let changed = RenameFingerprint::new(
+            source.file_id().clone(),
+            source.byte_size() + 1,
+            source.modified_at(),
+        );
+        assert!(matches!(
+            store.checkpoint_rename_entry(
+                operation_id,
+                0,
+                revision,
+                RenameOperationState::Publishing,
+                RenameEntryState::Staged,
+                RenameEntryState::Published,
+                104,
+                Some(&changed),
+                None,
+            ),
+            Err(CatalogError::RenameJournal(
+                RenameJournalError::PostFingerprintChanged
+            ))
+        ));
+        let revision = store.checkpoint_rename_entry(
+            operation_id,
+            0,
+            revision,
+            RenameOperationState::Publishing,
+            RenameEntryState::Staged,
+            RenameEntryState::Published,
+            104,
+            Some(source),
+            None,
+        )?;
+        let revision = store.transition_rename_operation(
+            operation_id,
+            revision,
+            RenameOperationState::Publishing,
+            RenameOperationState::CatalogPending,
+            105,
+            None,
+        )?;
+        let revision = store.checkpoint_rename_entry(
+            operation_id,
+            0,
+            revision,
+            RenameOperationState::CatalogPending,
+            RenameEntryState::Published,
+            RenameEntryState::Catalogued,
+            106,
+            None,
+            None,
+        )?;
+        assert_eq!(
+            store.transition_rename_operation(
+                operation_id,
+                revision,
+                RenameOperationState::CatalogPending,
+                RenameOperationState::Completed,
+                107,
+                None,
+            )?,
+            7
+        );
+        assert!(store.load_unresolved_rename_operations()?.is_empty());
+        let states = store.connection.query_row(
+            "SELECT operations.state, entries.state FROM rename_operations AS operations
+             JOIN rename_entries AS entries USING(operation_id) WHERE operations.operation_id = ?1",
+            [operation_id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )?;
+        assert_eq!(states, ("completed".to_owned(), "completed".to_owned()));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rename_runtime_journal_fences_every_operation_phase_boundary() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (directory, mut store) = rename_journal_store_fixture()?;
+        let operation_id = Uuid::new_v4();
+        let operation = prepared_operation_for_single_location(&store, directory.path(), operation_id, 100)?;
+        store.prepare_rename_operation(&operation)?;
+
+        let revision = store.transition_rename_operation(
+            operation_id,
+            0,
+            RenameOperationState::Prepared,
+            RenameOperationState::Staging,
+            101,
+            None,
+        )?;
+        assert!(matches!(
+            store.transition_rename_operation(
+                operation_id,
+                revision,
+                RenameOperationState::Staging,
+                RenameOperationState::Publishing,
+                102,
+                None,
+            ),
+            Err(CatalogError::RenameCheckpointConflict { .. })
+        ));
+        assert!(matches!(
+            store.checkpoint_rename_entry(
+                operation_id,
+                0,
+                revision,
+                RenameOperationState::Staging,
+                RenameEntryState::Planned,
+                RenameEntryState::Published,
+                102,
+                Some(operation.entries()[0].source_fingerprint()),
+                None,
+            ),
+            Err(CatalogError::RenameJournal(
+                RenameJournalError::InvalidEntryTransition
+            ))
+        ));
+        let stored = store.connection.query_row(
+            "SELECT state, revision FROM rename_operations WHERE operation_id = ?1",
+            [operation_id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+        )?;
+        assert_eq!(stored, ("staging".to_owned(), 1));
+
+        let revision = store.checkpoint_rename_entry(
+            operation_id,
+            0,
+            revision,
+            RenameOperationState::Staging,
+            RenameEntryState::Planned,
+            RenameEntryState::Staged,
+            103,
+            None,
+            None,
+        )?;
+        let revision = store.transition_rename_operation(
+            operation_id,
+            revision,
+            RenameOperationState::Staging,
+            RenameOperationState::Publishing,
+            104,
+            None,
+        )?;
+        assert!(matches!(
+            store.transition_rename_operation(
+                operation_id,
+                revision,
+                RenameOperationState::Publishing,
+                RenameOperationState::CatalogPending,
+                105,
+                None,
+            ),
+            Err(CatalogError::RenameCheckpointConflict { .. })
+        ));
+        assert!(matches!(
+            store.checkpoint_rename_entry(
+                operation_id,
+                0,
+                revision,
+                RenameOperationState::Publishing,
+                RenameEntryState::Staged,
+                RenameEntryState::Catalogued,
+                105,
+                None,
+                None,
+            ),
+            Err(CatalogError::RenameJournal(
+                RenameJournalError::InvalidEntryTransition
+            ))
+        ));
+        let stored = store.connection.query_row(
+            "SELECT state, revision FROM rename_operations WHERE operation_id = ?1",
+            [operation_id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+        )?;
+        assert_eq!(stored, ("publishing".to_owned(), 3));
+
+        let revision = store.checkpoint_rename_entry(
+            operation_id,
+            0,
+            revision,
+            RenameOperationState::Publishing,
+            RenameEntryState::Staged,
+            RenameEntryState::Published,
+            106,
+            Some(operation.entries()[0].source_fingerprint()),
+            None,
+        )?;
+        assert_eq!(
+            store.transition_rename_operation(
+                operation_id,
+                revision,
+                RenameOperationState::Publishing,
+                RenameOperationState::CatalogPending,
+                107,
+                None,
+            )?,
+            5
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rename_runtime_journal_rolls_back_stale_source_and_excludes_active_root()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (directory, mut store) = rename_journal_store_fixture()?;
+        let first = prepared_operation_for_single_location(&store, directory.path(), Uuid::new_v4(), 100)?;
+        store.prepare_rename_operation(&first)?;
+        let second = prepared_operation_for_single_location(&store, directory.path(), Uuid::new_v4(), 101)?;
+        assert!(matches!(
+            store.prepare_rename_operation(&second),
+            Err(CatalogError::Sqlite(_))
+        ));
+        assert_eq!(
+            store
+                .connection
+                .query_row("SELECT COUNT(*) FROM rename_operations", [], |row| row
+                    .get::<_, i64>(0))?,
+            1
+        );
+
+        store.transition_rename_operation(
+            first.operation_id(),
+            0,
+            RenameOperationState::Prepared,
+            RenameOperationState::Cancelled,
+            102,
+            None,
+        )?;
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT state FROM rename_entries WHERE operation_id = ?1",
+                [first.operation_id()],
+                |row| row.get::<_, String>(0),
+            )?,
+            "cancelled"
+        );
+        let stale = prepared_operation_for_single_location(&store, directory.path(), Uuid::new_v4(), 103)?;
+        store.connection.execute(
+            "UPDATE asset_locations SET byte_size = byte_size + 1 WHERE location_id = ?1",
+            [stale.entries()[0].location_id()],
+        )?;
+        assert!(matches!(
+            store.prepare_rename_operation(&stale),
+            Err(CatalogError::RenameSourceChanged { .. })
+        ));
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT COUNT(*) FROM rename_operations WHERE operation_id = ?1",
+                [stale.operation_id()],
+                |row| row.get::<_, i64>(0),
+            )?,
+            0
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rename_runtime_journal_rejects_illegal_transitions_and_corrupt_native_evidence()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (directory, mut store) = rename_journal_store_fixture()?;
+        let operation =
+            prepared_operation_for_single_location(&store, directory.path(), Uuid::new_v4(), 100)?;
+        store.prepare_rename_operation(&operation)?;
+        assert!(matches!(
+            store.transition_rename_operation(
+                operation.operation_id(),
+                0,
+                RenameOperationState::Prepared,
+                RenameOperationState::Completed,
+                101,
+                None,
+            ),
+            Err(CatalogError::RenameJournal(
+                RenameJournalError::InvalidOperationTransition
+            ))
+        ));
+        store.connection.execute(
+            "UPDATE rename_entries SET staging_path_key = X'01' WHERE operation_id = ?1",
+            [operation.operation_id()],
+        )?;
+        assert!(store.load_unresolved_rename_operations().is_err());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rename_runtime_journal_rejects_a_persisted_phase_entry_mismatch()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (directory, mut store) = rename_journal_store_fixture()?;
+        let operation =
+            prepared_operation_for_single_location(&store, directory.path(), Uuid::new_v4(), 100)?;
+        store.prepare_rename_operation(&operation)?;
+        store.transition_rename_operation(
+            operation.operation_id(),
+            0,
+            RenameOperationState::Prepared,
+            RenameOperationState::Staging,
+            101,
+            None,
+        )?;
+
+        // The schema transition graph deliberately mirrors the coarse Rust graph. Strict runtime
+        // rehydration must still reject a journal that bypassed the phase-boundary API.
+        store.connection.execute(
+            "UPDATE rename_operations SET state = 'publishing', revision = 2, updated_at_ms = 102
+             WHERE operation_id = ?1",
+            [operation.operation_id()],
+        )?;
+        assert!(matches!(
+            store.load_unresolved_rename_operations(),
+            Err(CatalogError::MalformedRenameJournal)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn rename_runtime_journal_finalizes_an_already_restored_operation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut store = CatalogStore::open_in_memory(false)?;
+        let operation_id = Uuid::new_v4();
+        insert_rename_operation(
+            &store.connection,
+            operation_id,
+            Uuid::new_v4(),
+            RenameOperationState::RollingBack,
+        )?;
+        insert_rename_entry(&store.connection, operation_id, RenameEntryState::RolledBack)?;
+        assert_eq!(
+            store.transition_rename_operation(
+                operation_id,
+                0,
+                RenameOperationState::RollingBack,
+                RenameOperationState::RolledBack,
+                11,
+                Some("recovered"),
+            )?,
+            1
+        );
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT state FROM rename_operations WHERE operation_id = ?1",
+                [operation_id],
+                |row| row.get::<_, String>(0),
+            )?,
+            "rolled_back"
+        );
         Ok(())
     }
 

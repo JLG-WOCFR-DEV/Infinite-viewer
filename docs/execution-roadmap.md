@@ -243,7 +243,7 @@ L’`asset_id` reste l’identité ; le chemin est une localisation mutable.
 | R04 | FAIT     | Terra        | E3     | R03       | planificateur stable sur snapshot catalogue/FS              | ordre stable ; hash de plan ; limite batch ; aucun écrasement                      |
 | R05 | EN COURS | Sol          | E3     | R04       | collisions intra-lot, externes, casse et cycles             | couvre `a→b`, `b→a`, case-only et cible créée par un tiers                         |
 | R06 | FAIT     | Terra        | E3     | R04       | migration journal `rename_operations/entries`               | transitions validées, indexes/FK, `quick_check`, migration N−1                     |
-| R07 | PLANIFIÉ | Sol + Terra  | E4     | R05, R06  | staging même volume et checkpoints durables                 | fault injection avant/après chaque rename ; aucune perte/duplication               |
+| R07 | EN COURS | Sol + Terra  | E4     | R05, R06  | staging même volume et checkpoints durables                 | fault injection avant/après chaque rename ; aucune perte/duplication               |
 | R08 | PLANIFIÉ | Sol          | E3     | R07       | recovery idempotent au démarrage                            | source/staging/cible inspectés par empreinte ; conflit tiers bloqué, jamais deviné |
 | R09 | PLANIFIÉ | Terra        | E2     | R07       | commit catalogue/FTS/cache                                  | chemin mis à jour, identité/géométrie/rating/cache conservés                       |
 | R10 | PLANIFIÉ | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | autorisé seulement si empreinte post-opération inchangée                           |
@@ -292,6 +292,29 @@ des chemins d’affichage. Des triggers refusent tout saut de checkpoint, une FK
 et un index partiel interdit deux sagas non résolues sur la même racine. Les tests comparent exhaustivement le graphe
 Rust au graphe SQLite, rejettent les empreintes partielles et les orphelins, puis prouvent l’upgrade v10→v11,
 l’idempotence, `foreign_key_check` et `quick_check`.
+
+R07 est découpé en checkpoints qui doivent rester indépendamment relisibles après arrêt brutal :
+
+| ID   | État     | Pilote      | Effort | Dépend de | Livraison                                                   | Critère de sortie et preuve                                                            |
+| ---- | -------- | ----------- | ------ | --------- | ----------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| R07A | FAIT     | Terra + Sol | E2     | R06       | API runtime du journal, relecture stricte et révisions CAS  | préparation atomique ; corruption rouge ; checkpoint entrée/opération indivisible      |
+| R07B | PLANIFIÉ | Sol         | E3     | R05, R07A | classificateurs APFS/NTFS et noms de staging sibling privés | cible tierce/case-only/cycle classés depuis handles ; aucun nom prévisible réutilisé   |
+| R07C | PLANIFIÉ | Sol + Terra | E4     | R07B      | staging et publication natives sans écrasement              | source revalidée sur handle ; no-replace ; flush dossier ; post-empreinte checkpointée |
+| R07D | PLANIFIÉ | Sol         | E3     | R07C      | injection de faute à chaque frontière syscall/journal       | kill avant/après chaque move/checkpoint : aucune perte, duplication ou supposition     |
+
+R07A conserve les clés IVPK/IVFI uniquement dans Rust, limite chaque saga à 10 000 entrées, vérifie en une lecture
+set-based que root/asset/location/source correspondent encore au catalogue, puis persiste plan et entrées dans une
+transaction `IMMEDIATE`. Les transitions exigent état et révision attendus ; une publication sans empreinte après
+mutation est refusée. `staging → publishing` exige toutes les entrées `staged`, et
+`publishing → catalog_pending` exige toutes les entrées `published` ; une tentative prématurée restaure aussi la
+révision par rollback transactionnel. Les états terminaux d’opération et d’entrées sont finalisés ensemble afin qu’une
+reprise ne masque jamais une entrée non résolue.
+
+La tranche pure de R07B refuse déjà les composants vides, traversals, NUL et séparateurs ; Windows ajoute caractères
+réservés, ADS, suffixe point/espace et familles de devices, extension comprise. La limite de composant reste fournie
+par le futur backend après requête sur le dossier réel : aucune constante universelle n’est inventée. Les noms de
+staging sont des composants ASCII opaques construits depuis 128 bits d’entropie OS et ne contiennent aucun UUID ou nom
+source ; leur réservation exclusive et leur classification APFS/NTFS restent les critères natifs de sortie de R07B.
 
 ## 8. Phase C — capture native 0.1
 

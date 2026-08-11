@@ -1,3 +1,12 @@
+use std::collections::HashSet;
+
+use atlas_native_file_id::NativeFileIdPlatform;
+use atlas_native_path_key::{NativePathKey, NativePathKind, NativePathPlatform};
+use thiserror::Error;
+use uuid::Uuid;
+
+use crate::{MAX_RENAME_BATCH_ENTRIES, RenameFingerprint, TransitionKind};
+
 /// Durable state of one recoverable batch-rename operation.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum RenameOperationState {
@@ -49,6 +58,12 @@ impl RenameOperationState {
             Self::Cancelled => "cancelled",
             Self::NeedsAttention => "needs_attention",
         }
+    }
+
+    /// Parses the stable `SQLite` representation without accepting aliases.
+    #[must_use]
+    pub fn from_storage_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|state| state.storage_code() == code)
     }
 
     /// Returns whether no automatic work remains in this state.
@@ -133,6 +148,12 @@ impl RenameEntryState {
         }
     }
 
+    /// Parses the stable `SQLite` representation without accepting aliases.
+    #[must_use]
+    pub fn from_storage_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|state| state.storage_code() == code)
+    }
+
     /// Returns whether no automatic work remains in this state.
     #[must_use]
     pub const fn is_terminal(self) -> bool {
@@ -161,9 +182,404 @@ impl RenameEntryState {
     }
 }
 
+/// One immutable entry ready to be inserted in the durable rename journal.
+///
+/// This type intentionally does not implement `Debug` or Serde: exact native paths are local
+/// capabilities and must not leak into logs or frontend IPC.
+#[derive(Clone, Eq, PartialEq)]
+pub struct PreparedRenameEntry {
+    asset_id: Uuid,
+    location_id: Uuid,
+    source_path: NativePathKey,
+    target_path: NativePathKey,
+    staging_path: NativePathKey,
+    source_fingerprint: RenameFingerprint,
+    transition_kind: TransitionKind,
+    depends_on_location_id: Option<Uuid>,
+    cycle_ordinal: Option<usize>,
+    publish_order: usize,
+}
+
+impl PreparedRenameEntry {
+    /// Creates one journal entry. Cross-entry invariants are checked by
+    /// [`PreparedRenameOperation::new`].
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "every argument is immutable recovery evidence"
+    )]
+    #[must_use]
+    pub const fn new(
+        asset_id: Uuid,
+        location_id: Uuid,
+        source_path: NativePathKey,
+        target_path: NativePathKey,
+        staging_path: NativePathKey,
+        source_fingerprint: RenameFingerprint,
+        transition_kind: TransitionKind,
+        depends_on_location_id: Option<Uuid>,
+        cycle_ordinal: Option<usize>,
+        publish_order: usize,
+    ) -> Self {
+        Self {
+            asset_id,
+            location_id,
+            source_path,
+            target_path,
+            staging_path,
+            source_fingerprint,
+            transition_kind,
+            depends_on_location_id,
+            cycle_ordinal,
+            publish_order,
+        }
+    }
+
+    /// Returns the persistent asset identity.
+    #[must_use]
+    pub const fn asset_id(&self) -> Uuid {
+        self.asset_id
+    }
+
+    /// Returns the persistent location identity.
+    #[must_use]
+    pub const fn location_id(&self) -> Uuid {
+        self.location_id
+    }
+
+    /// Returns the exact source path key.
+    #[must_use]
+    pub const fn source_path(&self) -> &NativePathKey {
+        &self.source_path
+    }
+
+    /// Returns the exact target path key.
+    #[must_use]
+    pub const fn target_path(&self) -> &NativePathKey {
+        &self.target_path
+    }
+
+    /// Returns the private sibling staging path key.
+    #[must_use]
+    pub const fn staging_path(&self) -> &NativePathKey {
+        &self.staging_path
+    }
+
+    /// Returns the source identity fence.
+    #[must_use]
+    pub const fn source_fingerprint(&self) -> &RenameFingerprint {
+        &self.source_fingerprint
+    }
+
+    /// Returns the native transition classification.
+    #[must_use]
+    pub const fn transition_kind(&self) -> TransitionKind {
+        self.transition_kind
+    }
+
+    /// Returns the selected location that currently occupies this target, when any.
+    #[must_use]
+    pub const fn depends_on_location_id(&self) -> Option<Uuid> {
+        self.depends_on_location_id
+    }
+
+    /// Returns the stable cycle ordinal, when the entry belongs to a cycle.
+    #[must_use]
+    pub const fn cycle_ordinal(&self) -> Option<usize> {
+        self.cycle_ordinal
+    }
+
+    /// Returns the dependency-safe publication order.
+    #[must_use]
+    pub const fn publish_order(&self) -> usize {
+        self.publish_order
+    }
+}
+
+/// An immutable, validated rename operation ready for an atomic journal insert.
+///
+/// Exact path keys remain private to Rust and are deliberately not serializable or printable.
+#[derive(Clone, Eq, PartialEq)]
+pub struct PreparedRenameOperation {
+    operation_id: Uuid,
+    root_id: Uuid,
+    plan_hash: [u8; 32],
+    analysis_hash: [u8; 32],
+    created_at_ms: i64,
+    entries: Box<[PreparedRenameEntry]>,
+}
+
+impl PreparedRenameOperation {
+    /// Validates and creates one operation for durable preparation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RenameJournalError`] when the batch is empty or too large, contains duplicate
+    /// identities/paths/orders, references an unknown dependency, or does not use current-platform
+    /// absolute sibling paths with matching native file identities.
+    pub fn new(
+        operation_id: Uuid,
+        root_id: Uuid,
+        plan_hash: [u8; 32],
+        analysis_hash: [u8; 32],
+        created_at_ms: i64,
+        entries: Vec<PreparedRenameEntry>,
+    ) -> Result<Self, RenameJournalError> {
+        if created_at_ms < 0 {
+            return Err(RenameJournalError::InvalidTimestamp);
+        }
+        if operation_id.is_nil() || root_id.is_nil() {
+            return Err(RenameJournalError::InvalidPersistentIdentity);
+        }
+        if entries.is_empty() {
+            return Err(RenameJournalError::EmptyBatch);
+        }
+        if entries.len() > MAX_RENAME_BATCH_ENTRIES {
+            return Err(RenameJournalError::BatchTooLarge);
+        }
+
+        let location_ids = entries
+            .iter()
+            .map(PreparedRenameEntry::location_id)
+            .collect::<HashSet<_>>();
+        if location_ids.len() != entries.len() {
+            return Err(RenameJournalError::DuplicateLocation);
+        }
+        let mut sources = HashSet::with_capacity(entries.len());
+        let mut targets = HashSet::with_capacity(entries.len());
+        let mut staging = HashSet::with_capacity(entries.len());
+        let mut publish_orders = HashSet::with_capacity(entries.len());
+
+        for entry in &entries {
+            if entry.asset_id.is_nil()
+                || entry.location_id.is_nil()
+                || entry
+                    .depends_on_location_id
+                    .is_some_and(|dependency| dependency.is_nil())
+            {
+                return Err(RenameJournalError::InvalidPersistentIdentity);
+            }
+            validate_entry(entry)?;
+            if !sources.insert(entry.source_path.clone()) {
+                return Err(RenameJournalError::DuplicateSource);
+            }
+            if !targets.insert(entry.target_path.clone()) {
+                return Err(RenameJournalError::DuplicateTarget);
+            }
+            if !staging.insert(entry.staging_path.clone()) {
+                return Err(RenameJournalError::DuplicateStaging);
+            }
+            if !publish_orders.insert(entry.publish_order) || entry.publish_order >= entries.len() {
+                return Err(RenameJournalError::InvalidPublishOrder);
+            }
+            if entry
+                .cycle_ordinal
+                .is_some_and(|ordinal| ordinal >= entries.len())
+            {
+                return Err(RenameJournalError::InvalidCycleOrdinal);
+            }
+            if entry
+                .depends_on_location_id
+                .is_some_and(|dependency| !location_ids.contains(&dependency))
+            {
+                return Err(RenameJournalError::UnknownDependency);
+            }
+        }
+        if staging
+            .iter()
+            .any(|path| sources.contains(path) || targets.contains(path))
+        {
+            return Err(RenameJournalError::StagingCollision);
+        }
+
+        Ok(Self {
+            operation_id,
+            root_id,
+            plan_hash,
+            analysis_hash,
+            created_at_ms,
+            entries: entries.into_boxed_slice(),
+        })
+    }
+
+    /// Returns the durable operation identifier.
+    #[must_use]
+    pub const fn operation_id(&self) -> Uuid {
+        self.operation_id
+    }
+
+    /// Returns the durable catalogue root identifier.
+    #[must_use]
+    pub const fn root_id(&self) -> Uuid {
+        self.root_id
+    }
+
+    /// Returns the confirmed plan hash.
+    #[must_use]
+    pub const fn plan_hash(&self) -> [u8; 32] {
+        self.plan_hash
+    }
+
+    /// Returns the native collision-analysis hash.
+    #[must_use]
+    pub const fn analysis_hash(&self) -> [u8; 32] {
+        self.analysis_hash
+    }
+
+    /// Returns the creation timestamp in Unix milliseconds.
+    #[must_use]
+    pub const fn created_at_ms(&self) -> i64 {
+        self.created_at_ms
+    }
+
+    /// Returns entries in their immutable journal order.
+    #[must_use]
+    pub fn entries(&self) -> &[PreparedRenameEntry] {
+        &self.entries
+    }
+}
+
+/// A fail-closed journal validation error that never embeds native path contents.
+#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
+pub enum RenameJournalError {
+    /// The operation contains no filesystem mutation.
+    #[error("rename journal batch is empty")]
+    EmptyBatch,
+    /// The operation exceeds the global hard cap.
+    #[error("rename journal batch exceeds its entry limit")]
+    BatchTooLarge,
+    /// A persisted timestamp is outside the accepted range.
+    #[error("rename journal timestamp is invalid")]
+    InvalidTimestamp,
+    /// A durable UUID is nil and therefore cannot identify a real operation, root, asset or location.
+    #[error("rename journal persistent identity is invalid")]
+    InvalidPersistentIdentity,
+    /// Two entries reference the same persistent location.
+    #[error("rename journal contains a duplicate location")]
+    DuplicateLocation,
+    /// Two entries share the same source path.
+    #[error("rename journal contains a duplicate source")]
+    DuplicateSource,
+    /// Two entries share the same target path.
+    #[error("rename journal contains a duplicate target")]
+    DuplicateTarget,
+    /// Two entries share the same private staging path.
+    #[error("rename journal contains a duplicate staging path")]
+    DuplicateStaging,
+    /// A staging capability aliases a source or final target in the same operation.
+    #[error("rename journal staging path collides with a source or target")]
+    StagingCollision,
+    /// Publication ordinals are not a permutation of the entry range.
+    #[error("rename journal publish order is invalid")]
+    InvalidPublishOrder,
+    /// A cycle ordinal exceeds the operation bounds.
+    #[error("rename journal cycle ordinal is invalid")]
+    InvalidCycleOrdinal,
+    /// A dependency points outside the operation.
+    #[error("rename journal dependency is not part of the operation")]
+    UnknownDependency,
+    /// An entry contains an unchanged transition.
+    #[error("rename journal entry does not change its path")]
+    UnchangedEntry,
+    /// A source, target, or staging path is not a current-platform absolute path.
+    #[error("rename journal contains an invalid native path")]
+    InvalidPath,
+    /// The source, target, and staging paths do not share one parent directory.
+    #[error("rename journal paths are not sibling entries")]
+    DifferentParent,
+    /// Native path and file identity evidence came from different platforms.
+    #[error("rename journal native identity platform is inconsistent")]
+    InconsistentIdentityPlatform,
+    /// A durable operation transition is not allowed by the state graph.
+    #[error("rename operation state transition is invalid")]
+    InvalidOperationTransition,
+    /// A durable entry transition is not allowed by the state graph.
+    #[error("rename entry state transition is invalid")]
+    InvalidEntryTransition,
+    /// Publication must persist the exact post-operation identity in the same checkpoint.
+    #[error("rename publication checkpoint is missing its post-operation fingerprint")]
+    MissingPostFingerprint,
+    /// A sibling rename changed file identity or content evidence unexpectedly.
+    #[error("rename publication changed the source fingerprint")]
+    PostFingerprintChanged,
+}
+
+fn validate_entry(entry: &PreparedRenameEntry) -> Result<(), RenameJournalError> {
+    if entry.transition_kind == TransitionKind::Unchanged {
+        return Err(RenameJournalError::UnchangedEntry);
+    }
+    let paths = [&entry.source_path, &entry.target_path, &entry.staging_path];
+    let platform = entry.source_path.platform();
+    if paths
+        .iter()
+        .any(|path| path.kind() != NativePathKind::Absolute || path.platform() != platform)
+    {
+        return Err(RenameJournalError::InvalidPath);
+    }
+    let expected_file_platform = match platform {
+        NativePathPlatform::Unix => NativeFileIdPlatform::Unix,
+        NativePathPlatform::Windows => NativeFileIdPlatform::Windows,
+    };
+    if entry.source_fingerprint.file_id().platform() != expected_file_platform {
+        return Err(RenameJournalError::InconsistentIdentityPlatform);
+    }
+    if entry.source_path == entry.target_path
+        || entry.source_path == entry.staging_path
+        || entry.target_path == entry.staging_path
+    {
+        return Err(RenameJournalError::InvalidPath);
+    }
+    let decoded = paths
+        .map(NativePathKey::to_path_buf)
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| RenameJournalError::InvalidPath)?;
+    let Some(parent) = decoded[0].parent() else {
+        return Err(RenameJournalError::DifferentParent);
+    };
+    if decoded[1..].iter().any(|path| path.parent() != Some(parent)) {
+        return Err(RenameJournalError::DifferentParent);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{RenameEntryState, RenameOperationState};
+    use super::{
+        PreparedRenameEntry, PreparedRenameOperation, RenameEntryState, RenameJournalError,
+        RenameOperationState,
+    };
+
+    #[cfg(unix)]
+    fn prepared_entry(
+        location_id: uuid::Uuid,
+        target_name: &str,
+        staging_name: &str,
+        publish_order: usize,
+    ) -> Result<PreparedRenameEntry, Box<dyn std::error::Error>> {
+        use atlas_native_file_id::{NativeFileIdKey, NativeFileIdParts};
+        use atlas_native_path_key::NativePathKey;
+
+        use crate::{NativeTimestamp, RenameFingerprint, TransitionKind};
+
+        let fingerprint = RenameFingerprint::new(
+            NativeFileIdKey::from_parts(NativeFileIdParts::Unix { device: 1, inode: 2 })?,
+            42,
+            NativeTimestamp::new(7, 8).ok_or("test timestamp should be valid")?,
+        );
+        let source_path = format!("/tmp/source-{location_id}.png");
+        Ok(PreparedRenameEntry::new(
+            uuid::Uuid::new_v4(),
+            location_id,
+            NativePathKey::from_absolute_path(std::path::Path::new(&source_path))?,
+            NativePathKey::from_absolute_path(std::path::Path::new(target_name))?,
+            NativePathKey::from_absolute_path(std::path::Path::new(staging_name))?,
+            fingerprint,
+            TransitionKind::Rename,
+            None,
+            None,
+            publish_order,
+        ))
+    }
 
     #[test]
     fn operation_transition_graph_is_fail_closed() {
@@ -222,5 +638,115 @@ mod tests {
         entry_codes.sort_unstable();
         entry_codes.dedup();
         assert_eq!(entry_codes.len(), RenameEntryState::ALL.len());
+        for state in RenameOperationState::ALL {
+            assert_eq!(
+                RenameOperationState::from_storage_code(state.storage_code()),
+                Some(state)
+            );
+        }
+        for state in RenameEntryState::ALL {
+            assert_eq!(
+                RenameEntryState::from_storage_code(state.storage_code()),
+                Some(state)
+            );
+        }
+        assert_eq!(RenameOperationState::from_storage_code("PREPARED"), None);
+        assert_eq!(RenameEntryState::from_storage_code("unknown"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prepared_operation_validates_sibling_paths_orders_and_dependencies()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let first_id = uuid::Uuid::new_v4();
+        let second_id = uuid::Uuid::new_v4();
+        let valid = PreparedRenameOperation::new(
+            uuid::Uuid::new_v4(),
+            uuid::Uuid::new_v4(),
+            [1; 32],
+            [2; 32],
+            10,
+            vec![prepared_entry(first_id, "/tmp/target.png", "/tmp/.stage", 0)?],
+        );
+        assert!(valid.is_ok());
+
+        let duplicate_order = PreparedRenameOperation::new(
+            uuid::Uuid::new_v4(),
+            uuid::Uuid::new_v4(),
+            [1; 32],
+            [2; 32],
+            10,
+            vec![
+                prepared_entry(first_id, "/tmp/first.png", "/tmp/.stage-1", 0)?,
+                prepared_entry(second_id, "/tmp/second.png", "/tmp/.stage-2", 0)?,
+            ],
+        );
+        assert!(matches!(
+            duplicate_order,
+            Err(RenameJournalError::InvalidPublishOrder)
+        ));
+
+        let different_parent = PreparedRenameOperation::new(
+            uuid::Uuid::new_v4(),
+            uuid::Uuid::new_v4(),
+            [1; 32],
+            [2; 32],
+            10,
+            vec![prepared_entry(
+                first_id,
+                "/tmp/other/target.png",
+                "/tmp/.stage",
+                0,
+            )?],
+        );
+        assert!(matches!(
+            different_parent,
+            Err(RenameJournalError::DifferentParent)
+        ));
+
+        let mut dependency = prepared_entry(first_id, "/tmp/target.png", "/tmp/.stage", 0)?;
+        dependency.depends_on_location_id = Some(second_id);
+        let unknown_dependency = PreparedRenameOperation::new(
+            uuid::Uuid::new_v4(),
+            uuid::Uuid::new_v4(),
+            [1; 32],
+            [2; 32],
+            10,
+            vec![dependency],
+        );
+        assert!(matches!(
+            unknown_dependency,
+            Err(RenameJournalError::UnknownDependency)
+        ));
+
+        let staging_collision = PreparedRenameOperation::new(
+            uuid::Uuid::new_v4(),
+            uuid::Uuid::new_v4(),
+            [1; 32],
+            [2; 32],
+            10,
+            vec![
+                prepared_entry(first_id, "/tmp/first.png", "/tmp/second.png", 0)?,
+                prepared_entry(second_id, "/tmp/second.png", "/tmp/.stage-2", 1)?,
+            ],
+        );
+        assert!(matches!(
+            staging_collision,
+            Err(RenameJournalError::StagingCollision)
+        ));
+
+        let nil_operation = PreparedRenameOperation::new(
+            uuid::Uuid::nil(),
+            uuid::Uuid::new_v4(),
+            [1; 32],
+            [2; 32],
+            10,
+            vec![prepared_entry(first_id, "/tmp/target.png", "/tmp/.stage", 0)?],
+        );
+        assert!(matches!(
+            nil_operation,
+            Err(RenameJournalError::InvalidPersistentIdentity)
+        ));
+        Ok(())
     }
 }

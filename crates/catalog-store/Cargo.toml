@@ -13,6 +13,7 @@ atlas-geometry-core = { path = "../geometry-core" }
 atlas-library-scanner = { path = "../library-scanner" }
 atlas-native-path-key = { path = "../native-path-key" }
 atlas-reconciliation-core = { path = "../reconciliation-core" }
+atlas-rename-core = { path = "../rename-core" }
 rusqlite.workspace = true
 serde.workspace = true
 thiserror.workspace = true
@@ -22,6 +23,5 @@ uuid.workspace = true
 workspace = true
 
 [dev-dependencies]
-atlas-rename-core = { path = "../rename-core" }
 image.workspace = true
 tempfile.workspace = true

@@ -9,6 +9,7 @@ use thiserror::Error;
 
 mod collision;
 mod journal;
+mod native_name;
 mod planner;
 mod render;
 
@@ -17,7 +18,10 @@ pub use collision::{
     CollisionSnapshot, CollisionTransition, TransitionKind, analyze_collisions,
 };
 
-pub use journal::{RenameEntryState, RenameOperationState};
+pub use journal::{
+    PreparedRenameEntry, PreparedRenameOperation, RenameEntryState, RenameJournalError, RenameOperationState,
+};
+pub use native_name::{NativeNameError, StagingNonce, staging_leaf_name, validate_native_leaf};
 
 pub use planner::{
     MAX_RENAME_BATCH_ENTRIES, NativeTimestamp, PlanAction, PlanError, PlanOptions, RenameCandidate,
