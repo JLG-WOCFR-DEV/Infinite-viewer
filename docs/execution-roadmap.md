@@ -191,9 +191,10 @@ en O(n) et publié dans une transaction unique. Les étapes ci-dessous restent s
 La sonde actuelle ouvre encore le chemin séparément de la lecture metadata et du decode. Elle est une observation
 additive, pas une preuve TOCTOU : V21F5/V21G doivent revalider l'identité depuis un handle privé avant tout effet sensible.
 
-La première mesure optimisée macOS du nouveau protocole sur 10 000 fichiers donne un apply catalogue froid à environ
-360 ms et un apply chaud p95 à environ 217 ms, avec browse p95 à 6,8 ms et recherche p95 à 3,7 ms. La preuve de jalon
-doit encore être régénérée depuis le commit propre et répétée sur Windows ; ces chiffres ne ferment donc pas V21F6.
+La preuve optimisée macOS du nouveau protocole sur 10 000 fichiers est verte depuis un commit propre : l'apply
+catalogue froid reste sous 0,4 s, l'apply chaud p95 sous 0,3 s, et browse/recherche p95 sous 10 ms. Le benchmark démarre
+explicitement depuis une base v8 et mesure sa mise à niveau v9. La même preuve reste due sur Windows ; V21F6 reste donc
+ouvert.
 
 ## 7. Phase R — renommage sûr et Magika
 
