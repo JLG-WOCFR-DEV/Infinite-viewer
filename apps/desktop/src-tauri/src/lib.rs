@@ -1,3 +1,4 @@
+mod file_type_host;
 mod library_commands;
 mod media_worker_host;
 mod preview_cache;
@@ -19,6 +20,7 @@ use atlas_app::{
     ViewportVisibilitySnapshot,
 };
 use atlas_media_protocol::{BufferLease, ColorSpace, ImageBufferDescriptor, PixelFormat};
+use file_type_host::FileTypeHostState;
 use library_commands::{
     LibraryScanState, library_browse_locations, library_browse_page, library_cancel_scan,
     library_choose_folder, library_rotate_asset, library_rotate_assets, library_scan_folder,
@@ -551,6 +553,7 @@ pub fn run() -> Result<(), tauri::Error> {
             Ok(())
         })
         .manage(ViewportState::default())
+        .manage(FileTypeHostState::default())
         .manage(LibraryScanState::default())
         .manage(RenameCommandState::default());
     #[cfg(feature = "e2e")]

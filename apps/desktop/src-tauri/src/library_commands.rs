@@ -20,6 +20,8 @@ use tauri_plugin_dialog::DialogExt;
 use tokio::sync::Notify;
 use uuid::Uuid;
 
+use crate::file_type_host::FileTypeHostState;
+
 const MAX_BROWSE_PAGE_SIZE: usize = 5_000;
 const MAX_BROWSE_LOCATION_KEYS: usize = 10_000;
 const MAX_SEARCH_PAGE_SIZE: usize = 100;
@@ -542,6 +544,7 @@ pub async fn library_scan_folder(
     scan_id: String,
     on_progress: Channel<ScanProgressPayload>,
     state: State<'_, LibraryScanState>,
+    file_type_host: State<'_, FileTypeHostState>,
 ) -> Result<ScanFolderResult, String> {
     let scan_id = Uuid::parse_str(&scan_id).map_err(|error| format!("invalid scan identifier: {error}"))?;
     let folder_grant_id = Uuid::parse_str(&folder_grant_id)
@@ -549,7 +552,7 @@ pub async fn library_scan_folder(
     let path = state.take_folder_grant(folder_grant_id)?;
     let registration = state.register(scan_id)?;
     let database_path = catalog_database_path(&app)?;
-    tokio::task::spawn_blocking(move || {
+    let result = tokio::task::spawn_blocking(move || {
         let cancellation = registration.cancellation.clone();
         let mut session =
             ScanSession::start_cancellable(&path, ScanOptions::default(), scan_id, &cancellation)
@@ -650,9 +653,13 @@ pub async fn library_scan_folder(
         })();
         let heartbeat_result = heartbeat.stop();
         resolve_scan_shutdown(&store, root_id, scan_id, scan_result, heartbeat_result)
+            .map(|result| (result, root_id, scan_id))
     })
     .await
-    .map_err(|error| format!("folder scan task failed: {error}"))?
+    .map_err(|error| format!("folder scan task failed: {error}"))??;
+    let (result, root_id, generation) = result;
+    let _ = file_type_host.notify_completed_generation(root_id, generation);
+    Ok(result)
 }
 
 const fn durable_scan_progress(mut progress: ScanProgress, root_id: Uuid) -> ScanProgress {
