@@ -1,6 +1,6 @@
 # Infinite Viewer — roadmap d’exécution détaillée
 
-> Baseline de planification : 11 août 2026, commit local `08813f7`
+> Baseline de planification : 11 août 2026, commit local `5cedf95`
 >
 > Ce document décompose la roadmap produit en unités exécutables. La
 > [roadmap produit](product-roadmap.md) reste la vue stratégique ; ce fichier est la source de vérité opérationnelle.
@@ -60,28 +60,27 @@ code sans décision de licence explicite.
 - `PLANIFIÉ` : dépend d’un autre item ;
 - `BLOQUÉ` : attend une décision, un secret, un certificat ou du matériel spécifique.
 
-Chemin critique courant : `B19 → B05 → B15 → V21 → V10 → V15 → R01…R13 → C01…C15 → G01…G08`.
+Chemin critique courant : `B15 → V21 → V10 → V15 → R01…R13 → C01…C15 → G01…G08`.
 La capture peut avancer après la baseline et le contrat de chemins natifs en parallèle du renommage, mais la porte
 Viewer reste prioritaire.
 
 ### Baseline d'exécution au 11 août 2026
 
-Le commit local propre `08813f7` est en avance de deux commits sur `origin/main` et n'a pas été poussé. Son profil
-`full` macOS est une preuve diagnostique valide (`gitDirty=false`, `evidenceEligible=true`), mais pas une porte verte :
+Le commit local propre `5cedf95` est en avance de trois commits sur `origin/main` et n'a pas été poussé. Son profil
+`full` macOS est une preuve de baseline valide (`gitDirty=false`, `evidenceEligible=true`) :
 
-- 44 étapes passent, une échoue et trois sont sautées ;
+- les 48 étapes passent, sans échec ni étape sautée ;
 - l'E2E navigateur passe 8 scénarios et l'E2E Tauri macOS en passe 5 ;
-- le seul budget rouge est `corpus-catalog-apply-warm`, à 44,18 s pour un plafond de 30 s ;
-- les résumés `corpus-decode` et `ci` ont pu relire des fichiers d'un ancien SHA après l'échec de leur producteur ;
+- les 150 tests Rust passent, ainsi que format, Clippy strict, documentation, couverture et politique de dépendances ;
+- `corpus-catalog-apply-warm`, auparavant à 44,18 s, mesure 315 ms p95 sur le profil `full` ;
+- deux répétitions `performance` indépendantes mesurent ensuite 281 ms et 331 ms p95, sans desserrer le plafond de 30 s ;
+- chaque sortie de benchmark est supprimée avant production puis refusée si son SHA diffère du manifeste courant ;
+- le binaire E2E natif est supprimé avant build, donc un exécutable résiduel ne peut plus être rejoué ;
 - aucune preuve Windows locale au même SHA n'existe encore.
 
-Le correctif en cours remplace les suppressions FTS5 par asset par un rafraîchissement groupé. Un run diagnostique
-depuis l'arbre modifié ramène `corpus-catalog-apply-warm` à 354 ms p95/max et passe le profil `performance` 8/8. Cette
-mesure n'est pas encore une preuve de jalon : elle doit être répétée après commit sur un arbre propre, puis sur Windows.
-
-La prochaine exécution est donc strictement ordonnée ainsi : hygiène/fraîcheur des preuves, diagnostic et optimisation
-SQLite/FTS, profil `full` macOS entièrement vert, puis reproduction Windows au même SHA. Un retry peut mesurer la
-variabilité, mais ne transforme pas le run rouge ci-dessus en succès.
+La baseline macOS est donc fermée. La prochaine porte est la reproduction Windows du même commit, puis le contrat de
+chemins natifs réversible et `FILE_ID_INFO` Windows avant tout renommage utilisateur. Un Mac ne prouve ni WebView2, ni
+les chemins Windows, ni WGC ; le jalon multiplateforme reste ouvert jusqu'au run Windows réel.
 
 ## 5. Phase B — baseline et preuves
 
@@ -91,7 +90,7 @@ variabilité, mais ne transforme pas le run rouge ci-dessus en succès.
 | B02 | FAIT     | Sol + Luna   | E2     | B01          | Rust 1.96, Node 22, Python 3.12, npm/Cargo verrouillés               | fmt/check/tests/Clippy Rust verts ; gates frontend locaux verts                     |
 | B03 | FAIT     | Luna         | E2     | B02          | générateur de corpus synthétique déterministe et manifeste JSON      | deux générations même seed = mêmes hashes et manifeste ; aucun octet utilisateur    |
 | B04 | FAIT     | Sol + Luna   | E3     | B03          | profils `smoke`, `load-10k`, `decode-range`, erreurs contrôlées      | ≥10k JPEG/PNG ; EXIF 1/3/6/8, doublons, tronqué, extension trompeuse, 1–40 MP       |
-| B05 | EN COURS | Sol + Terra  | E3     | B04, B19     | runner optimisé catalogue/worker/cache, froid et chaud               | trois runs 10k sous budgets ; JSON p50/p95/p99/max, RAM, durée, SHA et machine      |
+| B05 | FAIT     | Sol + Terra  | E3     | B04, B19     | runner optimisé catalogue/worker/cache, froid et chaud               | trois runs 10k sous budgets ; JSON p50/p95/p99/max, RAM, durée, SHA et machine      |
 | B06 | FAIT     | Luna         | E1     | B02          | matrice de vérité `fait / non prouvé / OS restant`                   | aucune revendication sans commande, run local ou rapport associé                    |
 | B07 | FAIT     | Luna         | E1     | B06          | guide clone neuf et prérequis par OS                                 | procédure sans installation implicite ; `npm ci`, `--locked`, Python choisi         |
 | B08 | FAIT     | Luna         | E2     | B03          | validation et assainissement des artefacts                           | zéro secret, token, chemin de bibliothèque, chemin personnel ou pixel utilisateur   |
@@ -105,7 +104,7 @@ variabilité, mais ne transforme pas le run rouge ci-dessus en succès.
 | B16 | EN COURS | Luna + Sol   | E2     | B02          | réduction visuelle Quiet Gallery du chrome                           | shell aplati et invariant actif prouvés navigateur/macOS ; preuve Windows à rejouer |
 | B17 | PLANIFIÉ | Sol + Luna   | E2     | B05          | benchmark bout-en-bout du processus complet                          | froid→utilisable, action→visible, RAM groupe, CPU idle et bundle, données brutes    |
 | B18 | PLANIFIÉ | Luna + Sol   | E1     | C05, C07     | routage d’instructions par feature                                   | invariants Capture observés consignés sans dupliquer les règles racine              |
-| B19 | EN COURS | Terra + Sol  | E2     | B02, B08     | runner qualité local multiplateforme                                 | aucun JSON/binaire périmé accepté ; dépendances strictes ; 5 profils ; zéro upload  |
+| B19 | FAIT     | Terra + Sol  | E2     | B02, B08     | runner qualité local multiplateforme                                 | aucun JSON/binaire périmé accepté ; dépendances strictes ; 5 profils ; zéro upload  |
 
 ## 6. Phase V — Viewer 0.1
 

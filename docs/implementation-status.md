@@ -267,21 +267,20 @@ The lexical Rust validator is not a compiler.
 
 ## 4. Validation still required per platform
 
-The versioned local runner replaces hosted automation. The clean macOS `full` run for local commit `08813f7` currently
-reports 44 passes, one failure and three skipped steps. Browser and native macOS E2E pass, but
-`corpus-catalog-apply-warm` reaches 44.18 seconds against a 30-second budget. The baseline is therefore red, and no
-retry may be used to relabel it as green.
+The versioned local runner replaces hosted automation. The clean macOS `full` run for local commit `5cedf95` passes
+all 48 steps with no failure or skip. Browser E2E passes 8/8, native macOS E2E passes 5/5, and 150 Rust tests pass.
+The manifest is SHA-bound, clean (`gitDirty=false`) and evidence-eligible.
 
-The runner also needs to delete expected outputs before their producer runs and reject any benchmark JSON whose SHA
-does not match the current manifest. The interrupted run left `corpus-decode.json` and `ci.json` from the older
-`d35fc0f` commit; those files are not evidence for `08813f7`.
+Grouped FTS5 refresh and unchanged-row elision reduce `corpus-catalog-apply-warm` from 44.18 seconds to 315 ms p95 in
+the clean `full` run. Two additional independent `performance` runs at the same SHA measure 281 ms and 331 ms p95;
+the 30-second budget was not loosened. A deterministic SQLite VM-step regression test prevents the former quadratic
+per-asset FTS deletion pattern from returning.
 
-The in-progress grouped FTS5 refresh reduces a dirty-tree diagnostic run of the same 10k scenario to 354 ms p95/max
-and makes the local `performance` profile pass 8/8. This is a strong fix signal, not milestone evidence until the
-change is committed and the clean profile is repeated.
+The runner now removes every expected benchmark report and the native E2E binary before its producer runs. It rejects
+missing reports and benchmark JSON whose SHA differs from the current manifest, so an interrupted step cannot be
+summarized from residual evidence.
 
-After those two issues are corrected, macOS must replay the full profile and Windows must replay the exact same clean
-commit before a cross-platform milestone is accepted:
+Windows must still replay the exact same clean commit before a cross-platform milestone is accepted:
 
 ```bash
 npm ci
@@ -345,21 +344,17 @@ NVDA behavior, focus announcements and large-selection ergonomics still require 
 
 ## 6. Next implementation sequence
 
-1. Make local evidence freshness structural: remove expected outputs before producers, enforce SHA matching, and reject
-   stale native E2E binaries and benchmark reports with regression tests.
-2. Instrument the 10k catalogue application by SQLite/FTS phase, remove redundant writes, and keep the existing 30-second
-   ceiling. Preserve before/after JSON rather than converting a retry into a pass.
-3. Obtain a clean macOS `full` run, then reproduce the same commit locally on Windows with dependency audits kept as an
+1. Reproduce the clean macOS `full` baseline locally on Windows at commit `5cedf95`, with dependency audits kept as an
    explicit network-enabled profile.
-4. Replace lossy path identities with a reversible native `PathKey`, migrate the catalogue, and implement Windows
+2. Replace lossy path identities with a reversible native `PathKey`, migrate the catalogue, and implement Windows
    `FILE_ID_INFO` before any user-facing filesystem rename.
-5. Complete the bounded scanner, source-change/cache recovery and the native 10k folder → grid → Focus E2E on macOS and
+3. Complete the bounded scanner, source-change/cache recovery and the native 10k folder → grid → Focus E2E on macOS and
    Windows, including RAM/VRAM plateau and optimized percentile evidence.
-6. Implement the pure rename planner, durable journal, same-volume staging, crash recovery and Undo-by-fingerprint;
+4. Implement the pure rename planner, durable journal, same-volume staging, crash recovery and Undo-by-fingerprint;
    then add the optional local Magika type detector outside the critical scan/render loops.
-7. In parallel after the baseline and path contracts are stable, implement isolated ScreenCaptureKit and WGC/D3D11
+5. In parallel after the baseline and path contracts are stable, implement isolated ScreenCaptureKit and WGC/D3D11
    backends, native region overlays, atomic save and persistent clipboard publication.
-8. Join the three vertical slices and build internal unsigned artifacts only. Signing, notarization, remote generative
+6. Join the three vertical slices and build internal unsigned artifacts only. Signing, notarization, remote generative
    AI and the complete annotation suite remain outside the current milestone.
 
 ## 7. Target-machine acceptance corpus
