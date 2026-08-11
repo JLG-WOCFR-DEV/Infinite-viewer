@@ -69,6 +69,9 @@ pub struct ObservedPath {
     pub relative_path_key: NativePathKey,
     /// Display-only text; `observed_paths` remains for the current TEXT catalogue migration.
     pub relative_path_display: String,
+    pub file_id_key: Option<NativeFileIdKey>,
+    pub byte_size: u64,
+    pub modified_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -376,10 +379,27 @@ impl ScanSession {
             let relative_path = path
                 .strip_prefix(&self.canonical_root)
                 .map_err(|error| ScanError::InvalidRoot(error.to_string()))?;
-            let observation = observed_path(relative_path).map_err(ScanError::NativePath)?;
-            observed_paths.push(observation.relative_path_display.clone());
-            observed_path_keys.push(observation);
-            match scan_file(&self.canonical_root, self.root_id, path) {
+            let file_observation = match observe_file(path, relative_path) {
+                Ok(observation) => observation,
+                Err(message) => {
+                    self.reconciliation_safe = false;
+                    issues.push(ScanIssue {
+                        path: path.to_string_lossy().into_owned(),
+                        message,
+                    });
+                    continue;
+                }
+            };
+            observed_paths.push(file_observation.observed.relative_path_display.clone());
+            observed_path_keys.push(file_observation.observed.clone());
+            if let Some(message) = &file_observation.probe_issue {
+                self.reconciliation_safe = false;
+                issues.push(ScanIssue {
+                    path: path.to_string_lossy().into_owned(),
+                    message: message.clone(),
+                });
+            }
+            match scan_file(&self.canonical_root, self.root_id, path, &file_observation) {
                 Ok(asset) => assets.push(asset),
                 Err(message) => issues.push(ScanIssue {
                     path: path.to_string_lossy().into_owned(),
@@ -460,31 +480,59 @@ pub fn scan_root(root: &Path, options: ScanOptions) -> Result<ScanReport, ScanEr
     })
 }
 
-fn scan_file(root: &Path, root_id: Uuid, path: &Path) -> Result<ScannedAsset, String> {
-    let relative_path = path.strip_prefix(root).map_err(|error| error.to_string())?;
+struct FileObservation {
+    observed: ObservedPath,
+    native_paths: NativePathFields,
+    metadata: fs::Metadata,
+    file_id: Option<String>,
+    probe_issue: Option<String>,
+}
+
+fn observe_file(path: &Path, relative_path: &Path) -> Result<FileObservation, String> {
     let native_paths = native_path_fields(path, relative_path)?;
-    // The current catalogue still stores UTF-8 TEXT and derives fallback `asset_id`s from it.
-    // V21E migrates this compatibility path to the exact BLOB keys above.
-    let relative_path_text = normalized_relative_path(relative_path);
     let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
     let modified_at_ms = metadata
         .modified()
         .map_err(|error| error.to_string())?
         .duration_since(UNIX_EPOCH)
-        .map_err(|error| error.to_string())?
-        .as_millis();
-    let modified_at_ms =
-        i64::try_from(modified_at_ms).map_err(|_| "file timestamp does not fit into i64".to_owned())?;
-    let file_id = platform_file_id(&metadata);
-    // V21C is additive: metadata, native-ID probing and decoding are separate filesystem
-    // observations and can race with a rename/replacement. V21F must revalidate an exact native
-    // key before using it to reconcile a catalogue row; this tuple is not a reconciliation proof.
-    let file_id_key = match probe_path(path).map_err(|error| error.to_string())? {
-        NativeFileIdProbe::Supported(key) => Some(key),
-        // Unsupported capability is an expected observation, not an I/O failure and not a scan
-        // issue. The legacy value remains available for the transitional catalogue schema.
-        NativeFileIdProbe::Unsupported(_) => None,
+        .map_err(|error| error.to_string())
+        .and_then(|duration| {
+            i64::try_from(duration.as_millis()).map_err(|_| "file timestamp does not fit into i64".to_owned())
+        })?;
+    let (file_id_key, probe_issue) = match probe_path(path) {
+        Ok(NativeFileIdProbe::Supported(key)) => (Some(key), None),
+        Ok(NativeFileIdProbe::Unsupported(_)) => (None, None),
+        Err(error) => (None, Some(error.to_string())),
     };
+    Ok(FileObservation {
+        observed: ObservedPath {
+            relative_path_key: native_paths.relative_key.clone(),
+            relative_path_display: native_paths.relative_display.clone(),
+            file_id_key,
+            byte_size: metadata.len(),
+            modified_at_ms,
+        },
+        native_paths,
+        file_id: platform_file_id(&metadata),
+        metadata,
+        probe_issue,
+    })
+}
+
+fn scan_file(
+    root: &Path,
+    root_id: Uuid,
+    path: &Path,
+    observation: &FileObservation,
+) -> Result<ScannedAsset, String> {
+    let relative_path = path.strip_prefix(root).map_err(|error| error.to_string())?;
+    // The current catalogue still stores UTF-8 TEXT and derives fallback `asset_id`s from it.
+    // V21E migrates this compatibility path to the exact BLOB keys above.
+    let relative_path_text = normalized_relative_path(relative_path);
+    let metadata = &observation.metadata;
+    let modified_at_ms = observation.observed.modified_at_ms;
+    let file_id = &observation.file_id;
+    let file_id_key = &observation.observed.file_id_key;
 
     let reader = ImageReader::open(path)
         .map_err(|error| error.to_string())?
@@ -520,11 +568,11 @@ fn scan_file(root: &Path, root_id: Uuid, path: &Path) -> Result<ScannedAsset, St
     Ok(ScannedAsset {
         asset_id: stable_uuid(&identity),
         root_id,
-        absolute_path_key: native_paths.absolute_key,
-        absolute_path_display: native_paths.absolute_display.clone(),
-        relative_path_key: native_paths.relative_key,
-        relative_path_display: native_paths.relative_display,
-        absolute_path: native_paths.absolute_display,
+        absolute_path_key: observation.native_paths.absolute_key.clone(),
+        absolute_path_display: observation.native_paths.absolute_display.clone(),
+        relative_path_key: observation.native_paths.relative_key.clone(),
+        relative_path_display: observation.native_paths.relative_display.clone(),
+        absolute_path: observation.native_paths.absolute_display.clone(),
         relative_path: relative_path_text,
         file_name: path
             .file_name()
@@ -534,8 +582,8 @@ fn scan_file(root: &Path, root_id: Uuid, path: &Path) -> Result<ScannedAsset, St
         height,
         byte_size: metadata.len(),
         modified_at_ms,
-        file_id_key,
-        file_id,
+        file_id_key: file_id_key.clone(),
+        file_id: file_id.clone(),
     })
 }
 
@@ -554,16 +602,6 @@ fn native_path_fields(path: &Path, relative_path: &Path) -> Result<NativePathFie
         relative_display: relative_key.display_lossy(),
         absolute_key,
         relative_key,
-    })
-}
-
-fn observed_path(relative_path: &Path) -> Result<ObservedPath, String> {
-    let relative_path_key =
-        NativePathKey::from_relative_path(relative_path).map_err(|error| error.to_string())?;
-    let relative_path_display = relative_path_key.display_lossy();
-    Ok(ObservedPath {
-        relative_path_key,
-        relative_path_display,
     })
 }
 
@@ -911,6 +949,45 @@ mod tests {
             .and_then(|asset| asset.file_id_key.clone())
             .ok_or("replacement observation must expose a native file identity")?;
         assert_ne!(original_key, replacement_key);
+        Ok(())
+    }
+
+    #[test]
+    fn corrupt_image_keeps_complete_observation_but_reports_decode_issue()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let corrupt = directory.path().join("corrupt.png");
+        fs::write(&corrupt, b"not an image")?;
+
+        let report = scan_root(directory.path(), ScanOptions::default())?;
+        assert!(report.assets.is_empty());
+        assert_eq!(report.observed_path_keys.len(), 1);
+        let observed = &report.observed_path_keys[0];
+        assert_eq!(observed.relative_path_display, "corrupt.png");
+        assert_eq!(observed.byte_size, 12);
+        assert!(observed.modified_at_ms > 0);
+        assert!(observed.file_id_key.is_some());
+        assert_eq!(report.issues.len(), 1);
+        assert!(!report.issues[0].message.is_empty());
+        assert!(report.reconciliation_safe);
+        Ok(())
+    }
+
+    #[test]
+    fn deleted_after_enumeration_reports_issue_without_inventing_observation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let image_path = directory.path().join("gone.png");
+        ImageBuffer::from_pixel(8, 8, Rgba([1_u8, 2, 3, 255]))
+            .save_with_format(&image_path, ImageFormat::Png)?;
+
+        let mut session = ScanSession::start(directory.path(), ScanOptions::default())?;
+        fs::remove_file(&image_path)?;
+        let batch = session.next_batch(1).ok_or("expected deleted candidate batch")?;
+        assert!(batch.assets.is_empty());
+        assert!(batch.observed_path_keys.is_empty());
+        assert_eq!(batch.issues.len(), 1);
+        assert!(!session.reconciliation_safe);
         Ok(())
     }
 }
