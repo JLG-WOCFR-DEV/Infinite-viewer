@@ -55,6 +55,10 @@ pub struct ScannedAsset {
     pub height: u32,
     pub byte_size: u64,
     pub modified_at_ms: i64,
+    /// Exact whole seconds captured from the same metadata observation as `modified_at_ms`.
+    pub modified_at_seconds: i64,
+    /// Exact subsecond nanoseconds captured from the filesystem, never reconstructed from millis.
+    pub modified_at_nanoseconds: u32,
     /// Exact native filesystem identity when the filesystem supports it. This is distinct from
     /// the legacy text field and is never serialized through the scanner boundary.
     pub file_id_key: Option<NativeFileIdKey>,
@@ -72,6 +76,10 @@ pub struct ObservedPath {
     pub file_id_key: Option<NativeFileIdKey>,
     pub byte_size: u64,
     pub modified_at_ms: i64,
+    /// Exact whole seconds captured from the filesystem metadata observation.
+    pub modified_at_seconds: i64,
+    /// Exact subsecond nanoseconds, never reconstructed from `modified_at_ms`.
+    pub modified_at_nanoseconds: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -509,14 +517,11 @@ struct FileObservation {
 fn observe_file(path: &Path, relative_path: &Path) -> Result<FileObservation, String> {
     let native_paths = native_path_fields(path, relative_path)?;
     let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
-    let modified_at_ms = metadata
-        .modified()
-        .map_err(|error| error.to_string())?
-        .duration_since(UNIX_EPOCH)
-        .map_err(|error| error.to_string())
-        .and_then(|duration| {
-            i64::try_from(duration.as_millis()).map_err(|_| "file timestamp does not fit into i64".to_owned())
-        })?;
+    let modified_at = metadata.modified().map_err(|error| error.to_string())?;
+    let (modified_at_seconds, modified_at_nanoseconds) = native_timestamp(modified_at)
+        .ok_or_else(|| "file timestamp does not fit into the native timestamp range".to_owned())?;
+    let modified_at_ms = timestamp_to_milliseconds(modified_at_seconds, modified_at_nanoseconds)
+        .ok_or_else(|| "file timestamp milliseconds do not fit into i64".to_owned())?;
     let (file_id_key, probe_issue) = match probe_path(path) {
         Ok(NativeFileIdProbe::Supported(key)) => (Some(key), None),
         Ok(NativeFileIdProbe::Unsupported(_)) => (None, None),
@@ -529,12 +534,39 @@ fn observe_file(path: &Path, relative_path: &Path) -> Result<FileObservation, St
             file_id_key,
             byte_size: metadata.len(),
             modified_at_ms,
+            modified_at_seconds,
+            modified_at_nanoseconds,
         },
         native_paths,
         file_id: platform_file_id(&metadata),
         metadata,
         probe_issue,
     })
+}
+
+fn timestamp_to_milliseconds(seconds: i64, nanoseconds: u32) -> Option<i64> {
+    seconds
+        .checked_mul(1_000)
+        .and_then(|milliseconds| milliseconds.checked_add(i64::from(nanoseconds / 1_000_000)))
+}
+
+fn native_timestamp(time: SystemTime) -> Option<(i64, u32)> {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(duration) => Some((i64::try_from(duration.as_secs()).ok()?, duration.subsec_nanos())),
+        Err(error) => {
+            let duration = error.duration();
+            let seconds = i64::try_from(duration.as_secs()).ok()?;
+            let nanoseconds = duration.subsec_nanos();
+            if nanoseconds == 0 {
+                Some((seconds.checked_neg()?, 0))
+            } else {
+                Some((
+                    seconds.checked_neg()?.checked_sub(1)?,
+                    1_000_000_000 - nanoseconds,
+                ))
+            }
+        }
+    }
 }
 
 fn scan_file(
@@ -600,6 +632,8 @@ fn scan_file(
         height,
         byte_size: metadata.len(),
         modified_at_ms,
+        modified_at_seconds: observation.observed.modified_at_seconds,
+        modified_at_nanoseconds: observation.observed.modified_at_nanoseconds,
         file_id_key: file_id_key.clone(),
         file_id: file_id.clone(),
     })
@@ -690,13 +724,69 @@ const fn platform_file_id(_metadata: &fs::Metadata) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::fs::{self, FileTimes};
+    #[cfg(unix)]
     use std::path::{Path, PathBuf};
+    use std::time::{Duration, UNIX_EPOCH};
 
     use image::{ImageBuffer, ImageFormat, Rgba};
     use tempfile::tempdir;
 
-    use super::{ScanCancellationToken, ScanError, ScanOptions, ScanSession, native_path_fields, scan_root};
+    #[cfg(unix)]
+    use super::native_path_fields;
+    use super::{
+        ScanCancellationToken, ScanError, ScanOptions, ScanSession, native_timestamp, scan_root,
+        timestamp_to_milliseconds,
+    };
+
+    #[test]
+    fn native_timestamp_uses_floor_seconds_before_the_epoch() {
+        let one_nanosecond_before_epoch = UNIX_EPOCH
+            .checked_sub(Duration::from_nanos(1))
+            .unwrap_or_else(|| unreachable!("the Unix epoch must support subtraction"));
+        assert_eq!(
+            native_timestamp(one_nanosecond_before_epoch),
+            Some((-1, 999_999_999))
+        );
+        assert_eq!(timestamp_to_milliseconds(-1, 999_999_999), Some(-1));
+    }
+
+    #[test]
+    fn scanner_carries_filesystem_nanoseconds_without_millisecond_reconstruction()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let image_path = directory.path().join("exact.png");
+        ImageBuffer::from_pixel(8, 8, Rgba([1_u8, 2, 3, 255]))
+            .save_with_format(&image_path, ImageFormat::Png)?;
+        let requested = UNIX_EPOCH + Duration::new(1_700_000_000, 123_456_789);
+        let file = fs::OpenOptions::new().write(true).open(&image_path)?;
+        file.set_times(FileTimes::new().set_modified(requested))?;
+        let observed_time = fs::metadata(&image_path)?.modified()?;
+        let expected = native_timestamp(observed_time).ok_or("fixture timestamp must fit")?;
+
+        let report = scan_root(directory.path(), ScanOptions::default())?;
+        let observation = report
+            .observed_path_keys
+            .first()
+            .ok_or("missing exact scan observation")?;
+        let asset = report.assets.first().ok_or("missing decoded asset")?;
+        assert_eq!(
+            (
+                observation.modified_at_seconds,
+                observation.modified_at_nanoseconds
+            ),
+            expected
+        );
+        assert_eq!(
+            (asset.modified_at_seconds, asset.modified_at_nanoseconds),
+            expected
+        );
+        assert_eq!(
+            observation.modified_at_ms,
+            timestamp_to_milliseconds(expected.0, expected.1).ok_or("fixture milliseconds must fit")?
+        );
+        Ok(())
+    }
 
     #[test]
     fn scans_supported_images_and_preserves_stable_ids() -> Result<(), Box<dyn std::error::Error>> {

@@ -39,10 +39,11 @@ const LOCATION_OWNER_INDEX_MIGRATION_VERSION: i64 = 9;
 const CACHE_SOURCE_FINGERPRINT_MIGRATION_VERSION: i64 = 10;
 const RENAME_JOURNAL_MIGRATION_VERSION: i64 = 11;
 const RENAME_LINEAGE_MIGRATION_VERSION: i64 = 12;
+const SCAN_SOURCE_FINGERPRINT_MIGRATION_VERSION: i64 = 13;
 const MAX_BROWSE_LOCATION_KEYS: usize = 10_000;
 const MAX_USER_RENAME_OPERATION_PAGE_SIZE: usize = 100;
 #[cfg(test)]
-const CURRENT_SCHEMA_VERSION: i64 = RENAME_LINEAGE_MIGRATION_VERSION;
+const CURRENT_SCHEMA_VERSION: i64 = SCAN_SOURCE_FINGERPRINT_MIGRATION_VERSION;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogStoreConfig {
@@ -800,6 +801,8 @@ impl CatalogStore {
                path_key_verified = excluded.path_key_verified,
                byte_size = excluded.byte_size,
                modified_at = excluded.modified_at,
+               modified_at_seconds = NULL,
+               modified_at_nanoseconds = NULL,
                last_seen_at = excluded.last_seen_at,
                asset_id_search = excluded.asset_id_search",
             params![
@@ -868,19 +871,24 @@ impl CatalogStore {
         };
         transaction.execute(
             "INSERT INTO root_scan_state (
-               root_id, last_scan_started_at, last_scan_completed_at, discovered_count, issue_count
-             ) VALUES (?1, ?2, ?3, ?4, ?5)
+               root_id, last_scan_started_at, last_scan_completed_at, discovered_count, issue_count,
+               last_completed_scan_id
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(root_id) DO UPDATE SET
                last_scan_started_at = excluded.last_scan_started_at,
                last_scan_completed_at = excluded.last_scan_completed_at,
                discovered_count = excluded.discovered_count,
-               issue_count = excluded.issue_count",
+               issue_count = excluded.issue_count,
+               last_completed_scan_id = excluded.last_completed_scan_id",
             params![
                 durable_root_id,
                 report.started_at_ms,
                 report.completed_at_ms,
                 sqlite_usize(report.discovered_count, "discovered count")?,
                 sqlite_usize(report.issues.len(), "issue count")?,
+                // The legacy whole-report path cannot refresh exact fingerprints for observed
+                // decode failures. Only staged `complete_scan` publishes an authoritative scan.
+                Option::<Uuid>::None,
             ],
         )?;
         transaction.commit()?;
@@ -2932,6 +2940,8 @@ fn commit_published_rename_with_hook(
              path_key_verified = 1,
              byte_size = pending.post_byte_size,
              modified_at = pending.post_modified_at,
+             modified_at_seconds = pending.post_modified_at_seconds,
+             modified_at_nanoseconds = pending.post_modified_at_nanoseconds,
              asset_id_search = lower(
                substr(hex(pending.asset_id), 1, 8) || '-' || substr(hex(pending.asset_id), 9, 4) || '-' ||
                substr(hex(pending.asset_id), 13, 4) || '-' || substr(hex(pending.asset_id), 17, 4) || '-' ||
@@ -3053,7 +3063,10 @@ fn stage_rename_catalogue_evidence(
            target_path_display TEXT NOT NULL,
            post_file_id_key BLOB NOT NULL,
            post_byte_size INTEGER NOT NULL CHECK(post_byte_size >= 0),
-           post_modified_at INTEGER NOT NULL
+           post_modified_at INTEGER NOT NULL,
+           post_modified_at_seconds INTEGER NOT NULL,
+           post_modified_at_nanoseconds INTEGER NOT NULL
+             CHECK(post_modified_at_nanoseconds BETWEEN 0 AND 999999999)
          ) STRICT;
          DELETE FROM pending_rename_catalogue;",
     )?;
@@ -3070,8 +3083,9 @@ fn stage_rename_catalogue_evidence(
     let mut stage = transaction.prepare_cached(
         "INSERT INTO pending_rename_catalogue (
            entry_index, location_id, asset_id, target_path_key, target_path_display,
-           post_file_id_key, post_byte_size, post_modified_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+           post_file_id_key, post_byte_size, post_modified_at,
+           post_modified_at_seconds, post_modified_at_nanoseconds
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
     )?;
     let mut staged_count = 0_usize;
     while let Some(row) = rows.next()? {
@@ -3158,6 +3172,8 @@ fn stage_rename_catalogue_target(
         post_fingerprint.file_id().as_blob(),
         sqlite_integer(post_fingerprint.byte_size(), "rename post byte size")?,
         timestamp_to_milliseconds(post_fingerprint.modified_at())?,
+        post_fingerprint.modified_at().seconds(),
+        i64::from(post_fingerprint.modified_at().nanoseconds()),
     ])?;
     Ok(())
 }
@@ -4242,6 +4258,8 @@ fn apply_scan_batch_in_transaction(
            file_id_key BLOB,
            byte_size INTEGER NOT NULL,
            modified_at INTEGER NOT NULL,
+           modified_at_seconds INTEGER NOT NULL,
+           modified_at_nanoseconds INTEGER NOT NULL CHECK(modified_at_nanoseconds BETWEEN 0 AND 999999999),
            media_type TEXT,
            width INTEGER,
            height INTEGER
@@ -4254,8 +4272,8 @@ fn apply_scan_batch_in_transaction(
         let mut stage = transaction.prepare_cached(
             "INSERT INTO pending_scan_observations (
                relative_path_key, relative_path_display, file_id_key, byte_size, modified_at,
-               media_type, width, height
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+               modified_at_seconds, modified_at_nanoseconds, media_type, width, height
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         )?;
         for observation in &batch.observed_path_keys {
             let key = observation.relative_path_key.as_blob().to_vec();
@@ -4269,7 +4287,9 @@ fn apply_scan_batch_in_transaction(
                 && (decoded.relative_path_display != observation.relative_path_display
                     || decoded.file_id_key != observation.file_id_key
                     || decoded.byte_size != observation.byte_size
-                    || decoded.modified_at_ms != observation.modified_at_ms)
+                    || decoded.modified_at_ms != observation.modified_at_ms
+                    || decoded.modified_at_seconds != observation.modified_at_seconds
+                    || decoded.modified_at_nanoseconds != observation.modified_at_nanoseconds)
             {
                 return Err(CatalogError::ConflictingScanObservation {
                     scan_id: batch.progress.scan_id,
@@ -4288,6 +4308,8 @@ fn apply_scan_batch_in_transaction(
                 observation.file_id_key.as_ref().map(NativeFileIdKey::as_blob),
                 sqlite_integer(observation.byte_size, "observed byte size")?,
                 observation.modified_at_ms,
+                observation.modified_at_seconds,
+                i64::from(observation.modified_at_nanoseconds),
                 media_type,
                 width,
                 height,
@@ -4308,6 +4330,8 @@ fn apply_scan_batch_in_transaction(
               OR existing.file_id_key IS NOT pending.file_id_key
               OR existing.byte_size IS NOT pending.byte_size
               OR existing.modified_at IS NOT pending.modified_at
+              OR existing.modified_at_seconds IS NOT pending.modified_at_seconds
+              OR existing.modified_at_nanoseconds IS NOT pending.modified_at_nanoseconds
               OR existing.media_type IS NOT pending.media_type
               OR existing.width IS NOT pending.width
               OR existing.height IS NOT pending.height
@@ -4323,9 +4347,11 @@ fn apply_scan_batch_in_transaction(
     transaction.execute(
         "INSERT INTO scan_observations (
            root_id, scan_id, relative_path_key, relative_path_display, file_id_key,
-           byte_size, modified_at, media_type, width, height
+           byte_size, modified_at, modified_at_seconds, modified_at_nanoseconds,
+           media_type, width, height
          ) SELECT ?1, ?2, relative_path_key, relative_path_display, file_id_key,
-                  byte_size, modified_at, media_type, width, height
+                  byte_size, modified_at, modified_at_seconds, modified_at_nanoseconds,
+                  media_type, width, height
            FROM pending_scan_observations
            WHERE TRUE
            ON CONFLICT(scan_id, relative_path_key) DO NOTHING",
@@ -4523,12 +4549,20 @@ fn complete_scan_in_transaction(
         completion.completed_at_ms,
     )?;
     transaction.execute(
-        "INSERT INTO root_scan_state (root_id, last_scan_started_at, last_scan_completed_at, discovered_count, issue_count)
-         VALUES (?1, ?2, ?3, ?4, ?5)
+        "INSERT INTO root_scan_state (root_id, last_scan_started_at, last_scan_completed_at, discovered_count, issue_count,
+           last_completed_scan_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT(root_id) DO UPDATE SET last_scan_started_at=excluded.last_scan_started_at,
            last_scan_completed_at=excluded.last_scan_completed_at, discovered_count=excluded.discovered_count,
-           issue_count=excluded.issue_count",
-        params![progress.root_id, progress.started_at_ms, completion.completed_at_ms, expected.3, expected.4],
+           issue_count=excluded.issue_count, last_completed_scan_id=excluded.last_completed_scan_id",
+        params![
+            progress.root_id,
+            progress.started_at_ms,
+            completion.completed_at_ms,
+            expected.3,
+            expected.4,
+            completion.reconciliation_safe.then_some(progress.scan_id)
+        ],
     )?;
     transaction.execute(
         "DELETE FROM active_root_scans WHERE root_id = ?1 AND scan_id = ?2",
@@ -4560,6 +4594,8 @@ struct StagedReconciliationRow {
     file_id_key: Option<Vec<u8>>,
     byte_size: i64,
     modified_at: i64,
+    modified_at_seconds: i64,
+    modified_at_nanoseconds: i64,
     media_type: Option<String>,
     width: Option<i64>,
     height: Option<i64>,
@@ -4591,7 +4627,7 @@ fn load_staged_for_reconciliation(
 ) -> Result<Vec<StagedReconciliationRow>, CatalogError> {
     let mut statement = transaction.prepare_cached(
         "SELECT relative_path_key, relative_path_display, file_id_key, byte_size, modified_at,
-                media_type, width, height
+                modified_at_seconds, modified_at_nanoseconds, media_type, width, height
          FROM scan_observations
          WHERE root_id = ?1 AND scan_id = ?2
          ORDER BY relative_path_key",
@@ -4603,9 +4639,11 @@ fn load_staged_for_reconciliation(
             file_id_key: row.get(2)?,
             byte_size: row.get(3)?,
             modified_at: row.get(4)?,
-            media_type: row.get(5)?,
-            width: row.get(6)?,
-            height: row.get(7)?,
+            modified_at_seconds: row.get(5)?,
+            modified_at_nanoseconds: row.get(6)?,
+            media_type: row.get(7)?,
+            width: row.get(8)?,
+            height: row.get(9)?,
         })
     })?;
     rows.collect::<Result<Vec<_>, _>>().map_err(CatalogError::from)
@@ -4855,11 +4893,14 @@ fn update_reconciled_location(
         transaction.execute(
             "UPDATE asset_locations SET asset_id = ?2, relative_path = ?3, relative_path_key = ?4,
                relative_path_display = ?5, path_key_verified = 1, byte_size = ?6, modified_at = ?7,
-               last_seen_at = ?8, asset_id_search = ?9, last_seen_scan_id = NULL
-             WHERE root_id = ?1 AND location_id = ?10 AND (
+               modified_at_seconds = ?8, modified_at_nanoseconds = ?9,
+               last_seen_at = ?10, asset_id_search = ?11, last_seen_scan_id = NULL
+             WHERE root_id = ?1 AND location_id = ?12 AND (
                asset_id IS NOT ?2 OR relative_path IS NOT ?3 OR relative_path_key IS NOT ?4 OR
                relative_path_display IS NOT ?5 OR path_key_verified != 1 OR byte_size IS NOT ?6 OR
-               modified_at IS NOT ?7 OR asset_id_search IS NOT ?9 OR last_seen_scan_id IS NOT NULL
+               modified_at IS NOT ?7 OR modified_at_seconds IS NOT ?8 OR
+               modified_at_nanoseconds IS NOT ?9 OR asset_id_search IS NOT ?11 OR
+               last_seen_scan_id IS NOT NULL
              )",
             params![
                 root_id,
@@ -4869,6 +4910,8 @@ fn update_reconciled_location(
                 observation.display,
                 observation.byte_size,
                 observation.modified_at,
+                observation.modified_at_seconds,
+                observation.modified_at_nanoseconds,
                 now_ms,
                 asset_id.to_string(),
                 location_id
@@ -4878,12 +4921,14 @@ fn update_reconciled_location(
         transaction.execute(
             "UPDATE asset_locations SET asset_id = ?2, relative_path = ?3, relative_path_key = ?4,
                relative_path_display = ?5, file_id = NULL, file_id_key = ?6, path_key_verified = 1, byte_size = ?7,
-               modified_at = ?8, last_seen_at = ?9, asset_id_search = ?10, last_seen_scan_id = NULL
-             WHERE root_id = ?1 AND location_id = ?11 AND (
+               modified_at = ?8, modified_at_seconds = ?9, modified_at_nanoseconds = ?10,
+               last_seen_at = ?11, asset_id_search = ?12, last_seen_scan_id = NULL
+             WHERE root_id = ?1 AND location_id = ?13 AND (
                asset_id IS NOT ?2 OR relative_path IS NOT ?3 OR relative_path_key IS NOT ?4 OR
                relative_path_display IS NOT ?5 OR file_id IS NOT NULL OR file_id_key IS NOT ?6 OR
                path_key_verified != 1 OR byte_size IS NOT ?7 OR modified_at IS NOT ?8 OR
-               asset_id_search IS NOT ?10 OR last_seen_scan_id IS NOT NULL
+               modified_at_seconds IS NOT ?9 OR modified_at_nanoseconds IS NOT ?10 OR
+               asset_id_search IS NOT ?12 OR last_seen_scan_id IS NOT NULL
              )",
             params![
                 root_id,
@@ -4894,6 +4939,8 @@ fn update_reconciled_location(
                 observation.file_id_key,
                 observation.byte_size,
                 observation.modified_at,
+                observation.modified_at_seconds,
+                observation.modified_at_nanoseconds,
                 now_ms,
                 asset_id.to_string(),
                 location_id
@@ -4918,8 +4965,8 @@ fn insert_reconciled_location(
     transaction.execute(
         "INSERT INTO asset_locations (location_id, asset_id, root_id, relative_path, relative_path_key,
            relative_path_display, file_id, file_id_key, path_key_verified, byte_size, modified_at,
-           last_seen_at, asset_id_search, last_seen_scan_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?4, NULL, ?6, 1, ?7, ?8, ?9, ?10, NULL)",
+           modified_at_seconds, modified_at_nanoseconds, last_seen_at, asset_id_search, last_seen_scan_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?4, NULL, ?6, 1, ?7, ?8, ?9, ?10, ?11, ?12, NULL)",
         params![
             Uuid::new_v4(),
             asset_id,
@@ -4929,6 +4976,8 @@ fn insert_reconciled_location(
             observation.file_id_key,
             observation.byte_size,
             observation.modified_at,
+            observation.modified_at_seconds,
+            observation.modified_at_nanoseconds,
             now_ms,
             asset_id.to_string()
         ],
@@ -5339,9 +5388,10 @@ fn upsert_scanned_asset_in_transaction(
     transaction.execute(
         "INSERT INTO asset_locations (
            location_id, asset_id, root_id, relative_path, relative_path_key, relative_path_display,
-           file_id, file_id_key, path_key_verified, byte_size, modified_at, last_seen_at,
+           file_id, file_id_key, path_key_verified, byte_size, modified_at,
+           modified_at_seconds, modified_at_nanoseconds, last_seen_at,
            asset_id_search, last_seen_scan_id
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
          ON CONFLICT(root_id, relative_path_key) WHERE relative_path_key IS NOT NULL DO UPDATE SET
            asset_id = excluded.asset_id,
            relative_path_key = excluded.relative_path_key,
@@ -5351,6 +5401,8 @@ fn upsert_scanned_asset_in_transaction(
            path_key_verified = excluded.path_key_verified,
            byte_size = excluded.byte_size,
            modified_at = excluded.modified_at,
+           modified_at_seconds = excluded.modified_at_seconds,
+           modified_at_nanoseconds = excluded.modified_at_nanoseconds,
            last_seen_at = excluded.last_seen_at,
            asset_id_search = excluded.asset_id_search,
            last_seen_scan_id = excluded.last_seen_scan_id",
@@ -5366,6 +5418,8 @@ fn upsert_scanned_asset_in_transaction(
             1_i64,
             sqlite_integer(scanned.byte_size, "scanned byte size")?,
             scanned.modified_at_ms,
+            scanned.modified_at_seconds,
+            i64::from(scanned.modified_at_nanoseconds),
             started_at_ms,
             scanned.asset_id.to_string(),
             scan_id,
@@ -5632,6 +5686,11 @@ fn apply_migrations_with_hook(
         connection,
         RENAME_LINEAGE_MIGRATION_VERSION,
         include_str!("../migrations/0012_rename_lineage.sql"),
+    )?;
+    apply_migration(
+        connection,
+        SCAN_SOURCE_FINGERPRINT_MIGRATION_VERSION,
+        include_str!("../migrations/0013_scan_source_fingerprint.sql"),
     )?;
 
     Ok(())
@@ -6029,10 +6088,10 @@ mod tests {
         CacheEntryRecord, CatalogError, CatalogStore, CatalogStoreConfig, FTS5_MIGRATION_VERSION,
         LOCATION_OWNER_INDEX_MIGRATION_VERSION, NativePathMigrationStep, RENAME_JOURNAL_MIGRATION_VERSION,
         RENAME_LINEAGE_MIGRATION_VERSION, ReconciliationError, RenameCatalogCommitBoundary, RootRecord,
-        SCAN_LEASE_MIGRATION_VERSION, SNAPSHOT_STAGING_MIGRATION_VERSION, SearchDocument,
-        UserRenameOperation, UserRenameOperationAction, UserRenameOperationCursor, apply_migration,
-        apply_migrations_with_hook, apply_native_path_migration, apply_snapshot_staging_migration,
-        commit_published_rename_with_hook, configure_connection,
+        SCAN_LEASE_MIGRATION_VERSION, SCAN_SOURCE_FINGERPRINT_MIGRATION_VERSION,
+        SNAPSHOT_STAGING_MIGRATION_VERSION, SearchDocument, UserRenameOperation, UserRenameOperationAction,
+        UserRenameOperationCursor, apply_migration, apply_migrations_with_hook, apply_native_path_migration,
+        apply_snapshot_staging_migration, commit_published_rename_with_hook, configure_connection,
     };
     use atlas_geometry_core::{GeometryEdit, NormalizedRect};
     use atlas_library_scanner::{ObservedPath, ScanReport, ScannedAsset};
@@ -6175,6 +6234,16 @@ mod tests {
             &mut connection,
             RENAME_JOURNAL_MIGRATION_VERSION,
             include_str!("../migrations/0011_rename_journal.sql"),
+        )?;
+        Ok(connection)
+    }
+
+    fn prepare_v12_catalog(database_path: &Path) -> Result<Connection, CatalogError> {
+        let mut connection = prepare_v11_catalog(database_path)?;
+        apply_migration(
+            &mut connection,
+            RENAME_LINEAGE_MIGRATION_VERSION,
+            include_str!("../migrations/0012_rename_lineage.sql"),
         )?;
         Ok(connection)
     }
@@ -7124,6 +7193,18 @@ mod tests {
             "preview",
             Path::new("previews/rename-catalog.rgba"),
         )?);
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT modified_at_seconds, modified_at_nanoseconds
+                 FROM asset_locations WHERE location_id = ?1",
+                [entry.location_id()],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, u32>(1)?)),
+            )?,
+            (
+                entry.source_fingerprint().modified_at().seconds(),
+                entry.source_fingerprint().modified_at().nanoseconds()
+            )
+        );
         assert_eq!(store.search_asset_ids("keep", 10)?, [entry.asset_id()]);
         assert_eq!(
             store.connection.query_row(
@@ -7908,6 +7989,8 @@ mod tests {
                     height: 4_000,
                     byte_size: 2_000_000,
                     modified_at_ms: 1,
+                    modified_at_seconds: 0,
+                    modified_at_nanoseconds: 1_234_567,
                     file_id_key: None,
                     file_id: Some(format!("fixture-{index}")),
                 })
@@ -7921,6 +8004,8 @@ mod tests {
                 file_id_key: asset.file_id_key.clone(),
                 byte_size: asset.byte_size,
                 modified_at_ms: asset.modified_at_ms,
+                modified_at_seconds: asset.modified_at_seconds,
+                modified_at_nanoseconds: asset.modified_at_nanoseconds,
             })
             .collect();
         Ok(ScanReport {
@@ -7983,6 +8068,15 @@ mod tests {
                 })?;
         assert_eq!(search_document_count, 32);
         assert_eq!(store.search_asset_ids("image", 64)?.len(), 32);
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT last_completed_scan_id FROM root_scan_state WHERE root_id = ?1",
+                [Uuid::from_u128(1)],
+                |row| row.get::<_, Option<Uuid>>(0),
+            )?,
+            None,
+            "legacy whole-report scans must not publish an exact fingerprint generation"
+        );
         Ok(())
     }
 
@@ -8316,17 +8410,24 @@ mod tests {
             modified_at: 2,
             last_seen_at: 2,
         })?;
-        let (location_id_after, key_len_after, display_after, verified_after): (Uuid, i64, String, i64) =
-            store.connection.query_row(
-                "SELECT location_id, length(relative_path_key), relative_path_display, path_key_verified
+        let (location_id_after, key_len_after, display_after, verified_after, exact_cleared): (
+            Uuid,
+            i64,
+            String,
+            i64,
+            i64,
+        ) = store.connection.query_row(
+            "SELECT location_id, length(relative_path_key), relative_path_display, path_key_verified,
+                        modified_at_seconds IS NULL AND modified_at_nanoseconds IS NULL
                  FROM asset_locations WHERE root_id = ?1 AND relative_path = 'observed.png'",
-                [root_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )?;
+            [root_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        )?;
         assert_eq!(location_id_after, observed_location_id);
         assert!(key_len_after > 0);
         assert_eq!(display_after, "observed.png");
         assert_eq!(verified_after, 1);
+        assert_eq!(exact_cleared, 1);
         assert_eq!(
             store
                 .connection
@@ -8812,8 +8913,12 @@ mod tests {
              DELETE FROM schema_migrations WHERE version IN (11, 12);",
         )?;
         assert_eq!(
-            store.schema_version()?,
-            CACHE_SOURCE_FINGERPRINT_MIGRATION_VERSION
+            store.connection.query_row(
+                "SELECT COUNT(*) FROM schema_migrations WHERE version IN (11, 12)",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?,
+            0
         );
         drop(store);
 
@@ -9021,6 +9126,194 @@ mod tests {
             enable_fts5: false,
         };
         let reopened = CatalogStore::open(&config)?;
+        assert_eq!(reopened.schema_version()?, CURRENT_SCHEMA_VERSION);
+        assert!(foreign_key_check_is_clean(&reopened.connection)?);
+        reopened.quick_check()?;
+        Ok(())
+    }
+
+    #[test]
+    fn upgrades_v12_scan_fingerprints_additively_and_rejects_partial_pairs()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temporary = tempfile::tempdir()?;
+        let database_path = temporary.path().join("catalog.sqlite3");
+        let mut connection = prepare_v12_catalog(&database_path)?;
+        let root_id = Uuid::new_v4();
+        let asset_id = Uuid::new_v4();
+        let location_id = Uuid::new_v4();
+        let scan_id = Uuid::new_v4();
+        connection.execute(
+            "INSERT INTO roots (id, path, created_at) VALUES (?1, '/legacy-v12', 1)",
+            [root_id],
+        )?;
+        connection.execute(
+            "INSERT INTO assets (id, media_type, width, height, created_at, updated_at)
+             VALUES (?1, 'image/png', 8, 8, 1, 1)",
+            [asset_id],
+        )?;
+        connection.execute(
+            "INSERT INTO asset_locations (
+               location_id, asset_id, root_id, relative_path, relative_path_display,
+               byte_size, modified_at, last_seen_at
+             ) VALUES (?1, ?2, ?3, 'legacy.png', 'legacy.png', 12, 1234, 2)",
+            params![location_id, asset_id, root_id],
+        )?;
+        connection.execute(
+            "INSERT INTO root_scan_state (
+               root_id, last_scan_started_at, last_scan_completed_at, discovered_count, issue_count
+             ) VALUES (?1, 1, 2, 1, 0)",
+            [root_id],
+        )?;
+        connection.execute(
+            "INSERT INTO active_root_scans (
+               root_id, scan_id, started_at, lease_expires_at, processed_count, total_count,
+               discovered_count, issue_count
+             ) VALUES (?1, ?2, 3, 9999999999999, 0, 1, 0, 0)",
+            params![root_id, scan_id],
+        )?;
+        connection.execute(
+            "INSERT INTO scan_observations (
+               root_id, scan_id, relative_path_key, relative_path_display, byte_size, modified_at
+             ) VALUES (?1, ?2, X'01', 'legacy.png', 12, 1234)",
+            params![root_id, scan_id],
+        )?;
+
+        apply_migration(
+            &mut connection,
+            SCAN_SOURCE_FINGERPRINT_MIGRATION_VERSION,
+            include_str!("../migrations/0013_scan_source_fingerprint.sql"),
+        )?;
+        assert_eq!(
+            connection.query_row(
+                "SELECT modified_at_seconds IS NULL, modified_at_nanoseconds IS NULL
+                 FROM asset_locations WHERE location_id = ?1",
+                [location_id],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )?,
+            (1, 1)
+        );
+        assert_eq!(
+            connection.query_row(
+                "SELECT modified_at_seconds IS NULL, modified_at_nanoseconds IS NULL
+                 FROM scan_observations WHERE scan_id = ?1",
+                [scan_id],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )?,
+            (1, 1)
+        );
+        assert_eq!(
+            connection.query_row(
+                "SELECT last_completed_scan_id IS NULL FROM root_scan_state WHERE root_id = ?1",
+                [root_id],
+                |row| row.get::<_, i64>(0),
+            )?,
+            1
+        );
+
+        for assignment in [
+            "modified_at_seconds = 1, modified_at_nanoseconds = NULL",
+            "modified_at_seconds = NULL, modified_at_nanoseconds = 1",
+            "modified_at_seconds = 1, modified_at_nanoseconds = 1000000000",
+        ] {
+            assert!(
+                connection
+                    .execute(
+                        &format!("UPDATE asset_locations SET {assignment} WHERE location_id = ?1"),
+                        [location_id],
+                    )
+                    .is_err(),
+                "asset location accepted invalid exact timestamp: {assignment}"
+            );
+            assert!(
+                connection
+                    .execute(
+                        &format!("UPDATE scan_observations SET {assignment} WHERE scan_id = ?1"),
+                        [scan_id],
+                    )
+                    .is_err(),
+                "scan observation accepted invalid exact timestamp: {assignment}"
+            );
+        }
+        connection.execute(
+            "UPDATE asset_locations
+             SET modified_at_seconds = 1, modified_at_nanoseconds = 234567890
+             WHERE location_id = ?1",
+            [location_id],
+        )?;
+        connection.execute(
+            "UPDATE scan_observations
+             SET modified_at_seconds = 1, modified_at_nanoseconds = 234567890
+             WHERE scan_id = ?1",
+            [scan_id],
+        )?;
+        assert!(
+            connection
+                .execute(
+                    "UPDATE root_scan_state SET last_completed_scan_id = X'01' WHERE root_id = ?1",
+                    [root_id],
+                )
+                .is_err()
+        );
+        assert!(foreign_key_check_is_clean(&connection)?);
+        let quick_check: String = connection.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+        assert_eq!(quick_check, "ok");
+        drop(connection);
+
+        let reopened = CatalogStore::open(&CatalogStoreConfig {
+            database_path,
+            enable_wal: false,
+            enable_fts5: false,
+        })?;
+        assert_eq!(reopened.schema_version()?, CURRENT_SCHEMA_VERSION);
+        reopened.quick_check()?;
+        Ok(())
+    }
+
+    #[test]
+    fn v13_scan_fingerprint_migration_rolls_back_atomically_and_retries_on_reopen()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temporary = tempfile::tempdir()?;
+        let database_path = temporary.path().join("catalog.sqlite3");
+        let mut connection = prepare_v12_catalog(&database_path)?;
+        let faulty_migration = format!(
+            "{}\nSELECT missing_column FROM asset_locations;",
+            include_str!("../migrations/0013_scan_source_fingerprint.sql")
+        );
+        assert!(
+            apply_migration(
+                &mut connection,
+                SCAN_SOURCE_FINGERPRINT_MIGRATION_VERSION,
+                &faulty_migration,
+            )
+            .is_err()
+        );
+        assert_eq!(
+            connection.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row
+                .get::<_, i64>(0))?,
+            RENAME_LINEAGE_MIGRATION_VERSION
+        );
+        for (table, columns) in [
+            ("asset_locations", "modified_at_seconds','modified_at_nanoseconds"),
+            (
+                "scan_observations",
+                "modified_at_seconds','modified_at_nanoseconds",
+            ),
+            ("root_scan_state", "last_completed_scan_id"),
+        ] {
+            let count = connection.query_row(
+                &format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name IN ('{columns}')"),
+                [],
+                |row| row.get::<_, i64>(0),
+            )?;
+            assert_eq!(count, 0, "partial v13 columns survived rollback in {table}");
+        }
+        drop(connection);
+
+        let reopened = CatalogStore::open(&CatalogStoreConfig {
+            database_path,
+            enable_wal: false,
+            enable_fts5: false,
+        })?;
         assert_eq!(reopened.schema_version()?, CURRENT_SCHEMA_VERSION);
         assert!(foreign_key_check_is_clean(&reopened.connection)?);
         reopened.quick_check()?;
@@ -10037,8 +10330,9 @@ mod tests {
         store.connection.execute(
             "INSERT INTO scan_observations (
                root_id, scan_id, relative_path_key, relative_path_display, file_id_key,
-               byte_size, modified_at, media_type, width, height
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'image/png', 8, 8)",
+               byte_size, modified_at, modified_at_seconds, modified_at_nanoseconds,
+               media_type, width, height
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'image/png', 8, 8)",
             params![
                 conflict_batch.progress.root_id,
                 conflict_batch.progress.scan_id,
@@ -10048,8 +10342,14 @@ mod tests {
                     .file_id_key
                     .as_ref()
                     .map(atlas_native_file_id::NativeFileIdKey::as_blob),
-                i64::try_from(existing.byte_size.saturating_add(1))?,
+                i64::try_from(existing.byte_size)?,
                 existing.modified_at_ms,
+                existing.modified_at_seconds,
+                i64::from(if existing.modified_at_nanoseconds == 999_999_999 {
+                    999_999_998
+                } else {
+                    existing.modified_at_nanoseconds + 1
+                }),
             ],
         )?;
         assert!(matches!(
@@ -10113,6 +10413,226 @@ mod tests {
         let empty_completion = empty.finish()?;
         store.complete_scan_at(&empty_completion, 40)?;
         assert!(foreign_key_check_is_clean(&store.connection)?);
+        store.quick_check()?;
+        Ok(())
+    }
+
+    #[test]
+    fn staged_completion_persists_exact_nanos_and_only_safe_owner_publishes_generation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::fs::FileTimes;
+        use std::time::{Duration, UNIX_EPOCH};
+
+        use atlas_library_scanner::{ScanOptions, ScanSession};
+        use image::{ImageBuffer, ImageFormat, Rgba};
+
+        let directory = tempfile::tempdir()?;
+        let image_path = directory.path().join("exact.png");
+        ImageBuffer::from_pixel(8, 8, Rgba([1_u8, 2, 3, 255]))
+            .save_with_format(&image_path, ImageFormat::Png)?;
+        let set_modified = |nanoseconds| -> Result<(), Box<dyn std::error::Error>> {
+            let file = std::fs::OpenOptions::new().write(true).open(&image_path)?;
+            file.set_times(
+                FileTimes::new().set_modified(UNIX_EPOCH + Duration::new(1_700_000_000, nanoseconds)),
+            )?;
+            Ok(())
+        };
+        set_modified(123_456_789)?;
+
+        let mut store = CatalogStore::open_in_memory(false)?;
+        let mut first = ScanSession::start(directory.path(), ScanOptions::default())?;
+        let root_id = first.progress().root_id;
+        store.begin_scan_at(&first.progress(), 10, 100)?;
+        let first_batch = first.next_batch(256).ok_or("expected first exact batch")?;
+        let first_observation = first_batch
+            .observed_path_keys
+            .first()
+            .ok_or("expected first exact observation")?
+            .clone();
+        assert_ne!(first_observation.modified_at_nanoseconds % 1_000_000, 0);
+        store.apply_scan_batch_at(&first_batch, 11, 101)?;
+        let first_completion = first.finish()?;
+        store.complete_scan_at(&first_completion, 12)?;
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT modified_at_seconds, modified_at_nanoseconds
+                 FROM asset_locations WHERE root_id = ?1",
+                [root_id],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, u32>(1)?)),
+            )?,
+            (
+                first_observation.modified_at_seconds,
+                first_observation.modified_at_nanoseconds
+            )
+        );
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT last_completed_scan_id FROM root_scan_state WHERE root_id = ?1",
+                [root_id],
+                |row| row.get::<_, Option<Uuid>>(0),
+            )?,
+            Some(first_completion.progress.scan_id)
+        );
+
+        set_modified(987_654_321)?;
+        let mut second = ScanSession::start(directory.path(), ScanOptions::default())?;
+        store.begin_scan_at(&second.progress(), 20, 110)?;
+        let second_batch = second.next_batch(256).ok_or("expected rescan batch")?;
+        let second_observation = second_batch
+            .observed_path_keys
+            .first()
+            .ok_or("expected rescan observation")?
+            .clone();
+        assert_ne!(
+            first_observation.modified_at_nanoseconds,
+            second_observation.modified_at_nanoseconds
+        );
+        store.apply_scan_batch_at(&second_batch, 21, 111)?;
+        let second_completion = second.finish()?;
+        store.complete_scan_at(&second_completion, 22)?;
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT modified_at_seconds, modified_at_nanoseconds
+                 FROM asset_locations WHERE root_id = ?1",
+                [root_id],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, u32>(1)?)),
+            )?,
+            (
+                second_observation.modified_at_seconds,
+                second_observation.modified_at_nanoseconds
+            )
+        );
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT last_completed_scan_id FROM root_scan_state WHERE root_id = ?1",
+                [root_id],
+                |row| row.get::<_, Option<Uuid>>(0),
+            )?,
+            Some(second_completion.progress.scan_id)
+        );
+
+        let mut stale = ScanSession::start(directory.path(), ScanOptions::default())?;
+        store.begin_scan_at(&stale.progress(), 30, 120)?;
+        let stale_batch = stale.next_batch(256).ok_or("expected stale batch")?;
+        store.apply_scan_batch_at(&stale_batch, 31, 121)?;
+        let stale_completion = stale.finish()?;
+        let replacement = ScanSession::start(directory.path(), ScanOptions::default())?;
+        store.begin_scan_at(&replacement.progress(), 121, 220)?;
+        assert!(matches!(
+            store.complete_scan_at(&stale_completion, 122),
+            Err(CatalogError::ScanLeaseLost { scan_id, .. }) if scan_id == stale_completion.progress.scan_id
+        ));
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT last_completed_scan_id FROM root_scan_state WHERE root_id = ?1",
+                [root_id],
+                |row| row.get::<_, Option<Uuid>>(0),
+            )?,
+            Some(second_completion.progress.scan_id)
+        );
+        assert!(store.cancel_scan(root_id, replacement.progress().scan_id)?);
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT last_completed_scan_id FROM root_scan_state WHERE root_id = ?1",
+                [root_id],
+                |row| row.get::<_, Option<Uuid>>(0),
+            )?,
+            Some(second_completion.progress.scan_id)
+        );
+
+        let mut unsafe_scan = ScanSession::start(directory.path(), ScanOptions::default())?;
+        store.begin_scan_at(&unsafe_scan.progress(), 130, 230)?;
+        let unsafe_batch = unsafe_scan.next_batch(256).ok_or("expected unsafe batch")?;
+        store.apply_scan_batch_at(&unsafe_batch, 131, 231)?;
+        let mut unsafe_completion = unsafe_scan.finish()?;
+        unsafe_completion.reconciliation_safe = false;
+        store.complete_scan_at(&unsafe_completion, 132)?;
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT last_completed_scan_id FROM root_scan_state WHERE root_id = ?1",
+                [root_id],
+                |row| row.get::<_, Option<Uuid>>(0),
+            )?,
+            None
+        );
+        store.quick_check()?;
+        Ok(())
+    }
+
+    #[test]
+    fn failed_completion_rolls_back_generation_and_exact_location_fingerprint()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::fs::FileTimes;
+        use std::time::{Duration, UNIX_EPOCH};
+
+        use atlas_library_scanner::{ScanOptions, ScanSession};
+        use image::{ImageBuffer, ImageFormat, Rgba};
+
+        let directory = tempfile::tempdir()?;
+        let image_path = directory.path().join("rollback.png");
+        ImageBuffer::from_pixel(8, 8, Rgba([1_u8, 2, 3, 255]))
+            .save_with_format(&image_path, ImageFormat::Png)?;
+        let file = std::fs::OpenOptions::new().write(true).open(&image_path)?;
+        file.set_times(
+            FileTimes::new().set_modified(UNIX_EPOCH + Duration::new(1_700_000_000, 111_222_333)),
+        )?;
+        let mut store = CatalogStore::open_in_memory(false)?;
+        let first = reconcile_directory_snapshot(&mut store, directory.path(), 10)?;
+        let root_id = first.progress.root_id;
+        let before: (i64, i64, Option<Uuid>) = store.connection.query_row(
+            "SELECT locations.modified_at_seconds, locations.modified_at_nanoseconds,
+                    state.last_completed_scan_id
+             FROM asset_locations AS locations
+             JOIN root_scan_state AS state ON state.root_id = locations.root_id
+             WHERE locations.root_id = ?1",
+            [root_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        assert_eq!(before.2, Some(first.progress.scan_id));
+
+        let file = std::fs::OpenOptions::new().write(true).open(&image_path)?;
+        file.set_times(
+            FileTimes::new().set_modified(UNIX_EPOCH + Duration::new(1_700_000_001, 777_888_999)),
+        )?;
+        let mut failed = ScanSession::start(directory.path(), ScanOptions::default())?;
+        store.begin_scan_at(&failed.progress(), 20, 120)?;
+        let batch = failed.next_batch(256).ok_or("expected rollback batch")?;
+        store.apply_scan_batch_at(&batch, 21, 121)?;
+        let completion = failed.finish()?;
+        store.connection.execute_batch(
+            "CREATE TRIGGER fail_scan_completion
+             BEFORE DELETE ON active_root_scans
+             BEGIN
+               SELECT RAISE(ABORT, 'injected scan completion failure');
+             END;",
+        )?;
+        assert!(store.complete_scan_at(&completion, 22).is_err());
+        let after: (i64, i64, Option<Uuid>) = store.connection.query_row(
+            "SELECT locations.modified_at_seconds, locations.modified_at_nanoseconds,
+                    state.last_completed_scan_id
+             FROM asset_locations AS locations
+             JOIN root_scan_state AS state ON state.root_id = locations.root_id
+             WHERE locations.root_id = ?1",
+            [root_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        assert_eq!(after, before);
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT COUNT(*) FROM active_root_scans WHERE root_id = ?1 AND scan_id = ?2",
+                params![root_id, completion.progress.scan_id],
+                |row| row.get::<_, i64>(0),
+            )?,
+            1
+        );
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT COUNT(*) FROM scan_observations WHERE root_id = ?1 AND scan_id = ?2",
+                params![root_id, completion.progress.scan_id],
+                |row| row.get::<_, i64>(0),
+            )?,
+            1
+        );
         store.quick_check()?;
         Ok(())
     }
