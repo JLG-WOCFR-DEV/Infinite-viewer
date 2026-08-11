@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+atlas-native-path-key = { path = "../native-path-key" }
 blake3.workspace = true
 image.workspace = true
 serde.workspace = true

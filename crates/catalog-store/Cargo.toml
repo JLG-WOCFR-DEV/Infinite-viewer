@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 atlas-geometry-core = { path = "../geometry-core" }
 atlas-library-scanner = { path = "../library-scanner" }
+atlas-native-path-key = { path = "../native-path-key" }
 rusqlite.workspace = true
 serde.workspace = true
 thiserror.workspace = true

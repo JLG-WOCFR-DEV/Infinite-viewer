@@ -6,6 +6,7 @@ use std::sync::{
 };
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use atlas_native_path_key::NativePathKey;
 use image::metadata::Orientation;
 use image::{ImageDecoder, ImageFormat, ImageReader};
 use serde::{Deserialize, Serialize};
@@ -31,12 +32,21 @@ impl Default for ScanOptions {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScannedAsset {
     pub asset_id: Uuid,
     pub root_id: Uuid,
+    /// Exact native BLOB key. This is the forward-compatible filesystem identity.
+    pub absolute_path_key: NativePathKey,
+    /// Display-only text for native UI. Never use this as identity or persistence input.
+    pub absolute_path_display: String,
+    /// Exact native BLOB key relative to the scanned root.
+    pub relative_path_key: NativePathKey,
+    /// Display-only text for native UI. Never use this as identity or persistence input.
+    pub relative_path_display: String,
+    /// Transitional legacy string consumed by the current catalogue schema.
     pub absolute_path: String,
+    /// Transitional legacy string consumed by the current catalogue schema and `asset_id` fallback.
     pub relative_path: String,
     pub file_name: String,
     pub media_type: String,
@@ -47,6 +57,14 @@ pub struct ScannedAsset {
     pub file_id: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObservedPath {
+    /// Exact native BLOB key relative to the scanned root.
+    pub relative_path_key: NativePathKey,
+    /// Display-only text; `observed_paths` remains for the current TEXT catalogue migration.
+    pub relative_path_display: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanIssue {
@@ -54,11 +72,15 @@ pub struct ScanIssue {
     pub message: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScanReport {
     pub scan_id: Uuid,
     pub root_id: Uuid,
+    /// Exact native BLOB key for the canonical scan root.
+    pub root_path_key: NativePathKey,
+    /// Display-only root path.
+    pub root_path_display: String,
+    /// Transitional legacy root text used by the v6 catalogue.
     pub root_path: String,
     pub started_at_ms: i64,
     pub completed_at_ms: i64,
@@ -66,15 +88,19 @@ pub struct ScanReport {
     pub skipped_count: usize,
     pub reconciliation_safe: bool,
     pub assets: Vec<ScannedAsset>,
+    /// Exact native observations to be adopted by the catalogue BLOB migration.
+    pub observed_path_keys: Vec<ObservedPath>,
+    /// Transitional legacy observations used by the current TEXT catalogue schema.
     pub observed_paths: Vec<String>,
     pub issues: Vec<ScanIssue>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScanProgress {
     pub scan_id: Uuid,
     pub root_id: Uuid,
+    pub root_path_key: NativePathKey,
+    pub root_path_display: String,
     pub root_path: String,
     pub started_at_ms: i64,
     pub processed_count: usize,
@@ -84,17 +110,16 @@ pub struct ScanProgress {
     pub issue_count: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScanBatch {
     pub progress: ScanProgress,
     pub assets: Vec<ScannedAsset>,
+    pub observed_path_keys: Vec<ObservedPath>,
     pub observed_paths: Vec<String>,
     pub issues: Vec<ScanIssue>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScanCompletion {
     pub progress: ScanProgress,
     pub completed_at_ms: i64,
@@ -106,6 +131,8 @@ pub struct ScanSession {
     canonical_root: PathBuf,
     scan_id: Uuid,
     root_id: Uuid,
+    root_path_key: NativePathKey,
+    root_path_display: String,
     root_path: String,
     started_at_ms: i64,
     candidates: Vec<PathBuf>,
@@ -125,6 +152,8 @@ pub enum ScanError {
     Io(#[from] std::io::Error),
     #[error("system timestamp does not fit into the catalogue range")]
     TimestampOverflow,
+    #[error("native path key could not be created: {0}")]
+    NativePath(String),
     #[error("scan {scan_id} was cancelled")]
     Cancelled { scan_id: Uuid },
     #[error(
@@ -204,8 +233,13 @@ impl ScanSession {
         }
 
         let started_at_ms = now_ms()?;
-        let root_id = stable_uuid(canonical_root.to_string_lossy().as_bytes());
-        let root_path = canonical_root.to_string_lossy().into_owned();
+        let root_path_key = NativePathKey::from_absolute_path(&canonical_root)
+            .map_err(|error| ScanError::NativePath(error.to_string()))?;
+        let root_path_display = root_path_key.display_lossy();
+        // V21E will replace this legacy root identity with the persistent catalogue UUID. Keeping
+        // it during the additive scanner transition avoids duplicating every existing UTF-8 root.
+        let root_id = stable_uuid(root_path_display.as_bytes());
+        let root_path = root_path_display.clone();
         let max_depth = if options.recursive { usize::MAX } else { 1 };
         let mut candidates = Vec::new();
         let mut pending_issues = Vec::new();
@@ -250,9 +284,9 @@ impl ScanSession {
             }
         }
         candidates.sort_by(|left, right| {
-            normalized_relative_path(left.strip_prefix(&canonical_root).unwrap_or(left)).cmp(
-                &normalized_relative_path(right.strip_prefix(&canonical_root).unwrap_or(right)),
-            )
+            left.strip_prefix(&canonical_root)
+                .unwrap_or(left)
+                .cmp(right.strip_prefix(&canonical_root).unwrap_or(right))
         });
         let issue_count = pending_issues.len();
 
@@ -260,6 +294,8 @@ impl ScanSession {
             canonical_root,
             scan_id,
             root_id,
+            root_path_key,
+            root_path_display,
             root_path,
             started_at_ms,
             candidates,
@@ -277,6 +313,8 @@ impl ScanSession {
         ScanProgress {
             scan_id: self.scan_id,
             root_id: self.root_id,
+            root_path_key: self.root_path_key.clone(),
+            root_path_display: self.root_path_display.clone(),
             root_path: self.root_path.clone(),
             started_at_ms: self.started_at_ms,
             processed_count: self.next_candidate,
@@ -318,6 +356,7 @@ impl ScanSession {
             .saturating_add(batch_size.max(1))
             .min(self.candidates.len());
         let mut assets = Vec::with_capacity(batch_end.saturating_sub(self.next_candidate));
+        let mut observed_path_keys = Vec::with_capacity(batch_end.saturating_sub(self.next_candidate));
         let mut observed_paths = Vec::with_capacity(batch_end.saturating_sub(self.next_candidate));
         let mut issues = std::mem::take(&mut self.pending_issues);
         let carried_issue_count = issues.len();
@@ -328,9 +367,12 @@ impl ScanSession {
                     scan_id: self.scan_id,
                 });
             }
-            observed_paths.push(normalized_relative_path(
-                path.strip_prefix(&self.canonical_root).unwrap_or(path),
-            ));
+            let relative_path = path
+                .strip_prefix(&self.canonical_root)
+                .map_err(|error| ScanError::InvalidRoot(error.to_string()))?;
+            let observation = observed_path(relative_path).map_err(ScanError::NativePath)?;
+            observed_paths.push(observation.relative_path_display.clone());
+            observed_path_keys.push(observation);
             match scan_file(&self.canonical_root, self.root_id, path) {
                 Ok(asset) => assets.push(asset),
                 Err(message) => issues.push(ScanIssue {
@@ -348,6 +390,7 @@ impl ScanSession {
         Ok(Some(ScanBatch {
             progress: self.progress(),
             assets,
+            observed_path_keys,
             observed_paths,
             issues,
         }))
@@ -383,10 +426,12 @@ impl ScanSession {
 pub fn scan_root(root: &Path, options: ScanOptions) -> Result<ScanReport, ScanError> {
     let mut session = ScanSession::start(root, options)?;
     let mut assets = Vec::new();
+    let mut observed_path_keys = Vec::new();
     let mut observed_paths = Vec::new();
     let mut issues = Vec::new();
     while let Some(mut batch) = session.next_batch(usize::MAX) {
         assets.append(&mut batch.assets);
+        observed_path_keys.append(&mut batch.observed_path_keys);
         observed_paths.append(&mut batch.observed_paths);
         issues.append(&mut batch.issues);
     }
@@ -394,6 +439,8 @@ pub fn scan_root(root: &Path, options: ScanOptions) -> Result<ScanReport, ScanEr
     Ok(ScanReport {
         scan_id: completion.progress.scan_id,
         root_id: completion.progress.root_id,
+        root_path_key: completion.progress.root_path_key,
+        root_path_display: completion.progress.root_path_display,
         root_path: completion.progress.root_path,
         started_at_ms: completion.progress.started_at_ms,
         completed_at_ms: completion.completed_at_ms,
@@ -401,6 +448,7 @@ pub fn scan_root(root: &Path, options: ScanOptions) -> Result<ScanReport, ScanEr
         skipped_count: completion.progress.skipped_count,
         reconciliation_safe: completion.reconciliation_safe,
         assets,
+        observed_path_keys,
         observed_paths,
         issues,
     })
@@ -408,6 +456,9 @@ pub fn scan_root(root: &Path, options: ScanOptions) -> Result<ScanReport, ScanEr
 
 fn scan_file(root: &Path, root_id: Uuid, path: &Path) -> Result<ScannedAsset, String> {
     let relative_path = path.strip_prefix(root).map_err(|error| error.to_string())?;
+    let native_paths = native_path_fields(path, relative_path)?;
+    // The current catalogue still stores UTF-8 TEXT and derives fallback `asset_id`s from it.
+    // V21E migrates this compatibility path to the exact BLOB keys above.
     let relative_path_text = normalized_relative_path(relative_path);
     let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
     let modified_at_ms = metadata
@@ -451,7 +502,11 @@ fn scan_file(root: &Path, root_id: Uuid, path: &Path) -> Result<ScannedAsset, St
     Ok(ScannedAsset {
         asset_id: stable_uuid(&identity),
         root_id,
-        absolute_path: path.to_string_lossy().into_owned(),
+        absolute_path_key: native_paths.absolute_key,
+        absolute_path_display: native_paths.absolute_display.clone(),
+        relative_path_key: native_paths.relative_key,
+        relative_path_display: native_paths.relative_display,
+        absolute_path: native_paths.absolute_display,
         relative_path: relative_path_text,
         file_name: path
             .file_name()
@@ -462,6 +517,34 @@ fn scan_file(root: &Path, root_id: Uuid, path: &Path) -> Result<ScannedAsset, St
         byte_size: metadata.len(),
         modified_at_ms,
         file_id,
+    })
+}
+
+struct NativePathFields {
+    absolute_key: NativePathKey,
+    absolute_display: String,
+    relative_key: NativePathKey,
+    relative_display: String,
+}
+
+fn native_path_fields(path: &Path, relative_path: &Path) -> Result<NativePathFields, String> {
+    let absolute_key = NativePathKey::from_absolute_path(path).map_err(|error| error.to_string())?;
+    let relative_key = NativePathKey::from_relative_path(relative_path).map_err(|error| error.to_string())?;
+    Ok(NativePathFields {
+        absolute_display: absolute_key.display_lossy(),
+        relative_display: relative_key.display_lossy(),
+        absolute_key,
+        relative_key,
+    })
+}
+
+fn observed_path(relative_path: &Path) -> Result<ObservedPath, String> {
+    let relative_path_key =
+        NativePathKey::from_relative_path(relative_path).map_err(|error| error.to_string())?;
+    let relative_path_display = relative_path_key.display_lossy();
+    Ok(ObservedPath {
+        relative_path_key,
+        relative_path_display,
     })
 }
 
@@ -532,10 +615,12 @@ const fn platform_file_id(_metadata: &fs::Metadata) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+
     use image::{ImageBuffer, ImageFormat, Rgba};
     use tempfile::tempdir;
 
-    use super::{ScanCancellationToken, ScanError, ScanOptions, ScanSession, scan_root};
+    use super::{ScanCancellationToken, ScanError, ScanOptions, ScanSession, native_path_fields, scan_root};
 
     #[test]
     fn scans_supported_images_and_preserves_stable_ids() -> Result<(), Box<dyn std::error::Error>> {
@@ -702,6 +787,34 @@ mod tests {
                 pending_issue_count: 1,
             })
         ));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn invalid_utf8_names_keep_distinct_native_keys_without_panicking()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::ffi::OsStringExt;
+
+        let first_name = std::ffi::OsString::from_vec(vec![b'a', 0xff, b'.', b'p', b'n', b'g']);
+        let second_name = std::ffi::OsString::from_vec(vec![b'a', 0xfe, b'.', b'p', b'n', b'g']);
+        let root = Path::new("/library");
+        let first = native_path_fields(&root.join(&first_name), Path::new(&first_name))?;
+        let second = native_path_fields(&root.join(&second_name), Path::new(&second_name))?;
+        assert_eq!(first.relative_display, second.relative_display);
+        assert_ne!(first.relative_key, second.relative_key);
+        assert_ne!(first.absolute_key, second.absolute_key);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_relative_key_round_trips_the_scanned_relative_path() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::ffi::OsStringExt;
+
+        let name = std::ffi::OsString::from_vec(vec![b'r', 0xff, b'.', b'p', b'n', b'g']);
+        let fields = native_path_fields(&Path::new("/library").join(&name), Path::new(&name))?;
+        assert_eq!(fields.relative_key.to_path_buf()?, PathBuf::from(name));
         Ok(())
     }
 }

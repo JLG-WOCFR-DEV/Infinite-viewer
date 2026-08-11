@@ -167,6 +167,7 @@ version = "0.0.1"
 dependencies = [
  "atlas-geometry-core",
  "atlas-library-scanner",
+ "atlas-native-path-key",
  "image",
  "rusqlite",
  "serde",
@@ -285,6 +286,7 @@ dependencies = [
 name = "atlas-library-scanner"
 version = "0.0.1"
 dependencies = [
+ "atlas-native-path-key",
  "blake3",
  "image",
  "serde",
@@ -315,6 +317,14 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "uuid",
+]
+
+[[package]]
+name = "atlas-native-file-id"
+version = "0.0.1"
+dependencies = [
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

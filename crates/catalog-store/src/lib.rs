@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use atlas_geometry_core::{GeometryEdit, GeometryError, NormalizedRect, PixelSize};
 use atlas_library_scanner::{ScanBatch, ScanCompletion, ScanReport, ScannedAsset};
+use atlas_native_path_key::NativePathKeyError;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -193,6 +194,8 @@ pub enum CatalogError {
     MissingAssetDimensions(Uuid),
     #[error("catalogue contains a malformed geometry row for asset {0}")]
     MalformedGeometry(Uuid),
+    #[error("catalogue native path key is invalid: {0}")]
+    NativePath(#[from] NativePathKeyError),
     #[error("scan lease expiry must be later than its claim time")]
     InvalidScanLease,
     #[error("root {root_id} is already scanned by {scan_id} until {lease_expires_at_ms}")]
@@ -2252,7 +2255,8 @@ mod tests {
         configure_connection,
     };
     use atlas_geometry_core::{GeometryEdit, NormalizedRect};
-    use atlas_library_scanner::{ScanReport, ScannedAsset};
+    use atlas_library_scanner::{ObservedPath, ScanReport, ScannedAsset};
+    use atlas_native_path_key::NativePathKey;
     use rusqlite::{Connection, params};
     use std::path::{Path, PathBuf};
     use std::sync::{
@@ -2310,16 +2314,24 @@ mod tests {
         Ok(())
     }
 
-    fn synthetic_scan_report(asset_count: usize, scan_number: u128) -> ScanReport {
+    fn synthetic_scan_report(asset_count: usize, scan_number: u128) -> Result<ScanReport, CatalogError> {
         let root_id = Uuid::from_u128(1);
+        let root_path = Path::new("/benchmark");
+        let root_path_key = NativePathKey::from_absolute_path(root_path)?;
         let assets = (0..asset_count)
             .map(|index| {
                 let relative_path = format!("batch/image-{index:06}.jpg");
                 let file_name = format!("image-{index:06}.jpg");
-                ScannedAsset {
+                let relative_path_key = NativePathKey::from_relative_path(Path::new(&relative_path))?;
+                let absolute_path = format!("/benchmark/{relative_path}");
+                Ok(ScannedAsset {
                     asset_id: Uuid::from_u128(index as u128 + 10),
                     root_id,
-                    absolute_path: format!("/benchmark/{relative_path}"),
+                    absolute_path_key: NativePathKey::from_absolute_path(Path::new(&absolute_path))?,
+                    absolute_path_display: absolute_path.clone(),
+                    relative_path_key,
+                    relative_path_display: relative_path.clone(),
+                    absolute_path,
                     relative_path,
                     file_name,
                     media_type: "image/jpeg".to_owned(),
@@ -2328,12 +2340,21 @@ mod tests {
                     byte_size: 2_000_000,
                     modified_at_ms: 1,
                     file_id: Some(format!("fixture-{index}")),
-                }
+                })
             })
-            .collect::<Vec<_>>();
-        ScanReport {
+            .collect::<Result<Vec<_>, CatalogError>>()?;
+        let observed_path_keys = assets
+            .iter()
+            .map(|asset| ObservedPath {
+                relative_path_key: asset.relative_path_key.clone(),
+                relative_path_display: asset.relative_path_display.clone(),
+            })
+            .collect();
+        Ok(ScanReport {
             scan_id: Uuid::from_u128(scan_number),
             root_id,
+            root_path_key,
+            root_path_display: root_path.display().to_string(),
             root_path: "/benchmark".to_owned(),
             started_at_ms: i64::try_from(scan_number).unwrap_or(i64::MAX - 1),
             completed_at_ms: i64::try_from(scan_number).unwrap_or(i64::MAX),
@@ -2341,14 +2362,15 @@ mod tests {
             skipped_count: 0,
             reconciliation_safe: true,
             observed_paths: assets.iter().map(|asset| asset.relative_path.clone()).collect(),
+            observed_path_keys,
             assets,
             issues: Vec::new(),
-        }
+        })
     }
 
     fn warm_scan_vm_steps(asset_count: usize) -> Result<u64, CatalogError> {
         let mut store = CatalogStore::open_in_memory(true)?;
-        store.apply_scan_report(&synthetic_scan_report(asset_count, 100))?;
+        store.apply_scan_report(&synthetic_scan_report(asset_count, 100)?)?;
         let callbacks = Arc::new(AtomicU64::new(0));
         let observed_callbacks = Arc::clone(&callbacks);
         store.connection.progress_handler(
@@ -2358,7 +2380,7 @@ mod tests {
                 false
             }),
         )?;
-        store.apply_scan_report(&synthetic_scan_report(asset_count, 200))?;
+        store.apply_scan_report(&synthetic_scan_report(asset_count, 200)?)?;
         store.connection.progress_handler(0, None::<fn() -> bool>)?;
         Ok(callbacks.load(Ordering::Relaxed).saturating_mul(100))
     }
@@ -2377,8 +2399,8 @@ mod tests {
     #[test]
     fn bulk_scan_search_refresh_replaces_documents_without_duplicates() -> Result<(), CatalogError> {
         let mut store = CatalogStore::open_in_memory(true)?;
-        store.apply_scan_report(&synthetic_scan_report(32, 100))?;
-        store.apply_scan_report(&synthetic_scan_report(32, 200))?;
+        store.apply_scan_report(&synthetic_scan_report(32, 100)?)?;
+        store.apply_scan_report(&synthetic_scan_report(32, 200)?)?;
         let search_document_count =
             store
                 .connection
