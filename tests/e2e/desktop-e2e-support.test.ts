@@ -1,4 +1,4 @@
-import { access, mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -31,5 +31,19 @@ describe('desktop E2E support', () => {
         expect(access(resolve(artifactRoot, directory))).resolves.toBeUndefined(),
       ),
     );
+  });
+
+  it('builds the real media worker before the native test shell', async () => {
+    const packageJson: unknown = JSON.parse(
+      await readFile(resolve(import.meta.dirname, '../..', 'package.json'), 'utf8'),
+    );
+    const scripts =
+      typeof packageJson === 'object' && packageJson !== null ? Reflect.get(packageJson, 'scripts') : null;
+    const buildCommand =
+      typeof scripts === 'object' && scripts !== null ? Reflect.get(scripts, 'build:e2e:desktop') : null;
+
+    expect(typeof buildCommand).toBe('string');
+    expect(buildCommand).toContain('cargo build --locked -p atlas-media-worker');
+    expect(buildCommand).toContain('tauri build');
   });
 });

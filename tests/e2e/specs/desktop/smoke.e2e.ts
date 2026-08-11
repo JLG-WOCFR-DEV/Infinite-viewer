@@ -1,9 +1,10 @@
 import { expect } from '@wdio/globals';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 interface WorkerStatus {
+  readonly available: boolean;
   readonly health: string;
   readonly workerGeneration: number;
 }
@@ -36,6 +37,7 @@ interface ScanProgress {
 function isWorkerStatus(value: unknown): value is WorkerStatus {
   if (typeof value !== 'object' || value === null) return false;
   return (
+    typeof Reflect.get(value, 'available') === 'boolean' &&
     typeof Reflect.get(value, 'health') === 'string' &&
     typeof Reflect.get(value, 'workerGeneration') === 'number'
   );
@@ -91,7 +93,8 @@ describe('Infinite Viewer native desktop smoke', () => {
     const workerStatus = await browser.tauri.execute(async ({ core }) => core.invoke('media_worker_status'));
     expect(isWorkerStatus(workerStatus)).toBe(true);
     if (!isWorkerStatus(workerStatus)) throw new TypeError('Unexpected media worker status payload');
-    expect(workerStatus.health).toBeTruthy();
+    expect(workerStatus.available).toBe(true);
+    expect(['ready', 'busy']).toContain(workerStatus.health);
     expect(workerStatus.workerGeneration).toBeGreaterThanOrEqual(0);
     const benchmark = await browser.tauri.execute(async ({ core }) =>
       core.invoke('viewport_benchmark_snapshot'),
@@ -310,6 +313,136 @@ describe('Infinite Viewer native desktop smoke', () => {
       expect(Reflect.get(outcome.retryResult ?? {}, 'scanId')).toBe(outcome.retryScanId);
       expect(Reflect.get(outcome.retryResult ?? {}, 'discoveredCount')).toBe(257);
       expect(Reflect.get(outcome.retryPage ?? {}, 'total')).toBe(257);
+    } finally {
+      await rm(scanRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a corrupt preview, restarts explicitly, and preserves the source', async () => {
+    const scanRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-corrupt-preview-'));
+    const corruptPath = join(scanRoot, 'corrupt.png');
+    try {
+      const validPng = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        'base64',
+      );
+      const corruptPng = Buffer.from(validPng.subarray(0, validPng.length - 12));
+      await Promise.all([
+        writeFile(join(scanRoot, 'valid.png'), validPng),
+        writeFile(corruptPath, corruptPng),
+      ]);
+
+      const outcome = await browser.tauri.execute(async ({ core }, path) => {
+        // oxlint-disable-next-line unicorn/consistent-function-scoping -- Tauri serializes this closure into the WebView; helpers must remain self-contained.
+        const delay = (milliseconds: number) =>
+          new Promise<void>((resolve) => {
+            window.setTimeout(resolve, milliseconds);
+          });
+        const eventForJob = async (jobId: string, expectedType: 'jobFailed' | 'jobFinished') => {
+          const deadline = Date.now() + 10_000;
+          while (Date.now() < deadline) {
+            // oxlint-disable-next-line eslint/no-await-in-loop -- Bounded polling observes the test-only non-consuming outcome mirror.
+            const jobOutcome = await core.invoke('media_worker_e2e_job_outcome', { jobId });
+            if (typeof jobOutcome === 'object' && jobOutcome !== null) {
+              const expectedOutcome = expectedType === 'jobFailed' ? 'failed' : 'finished';
+              if (Reflect.get(jobOutcome, 'type') === expectedOutcome) return jobOutcome;
+            }
+            // oxlint-disable-next-line eslint/no-await-in-loop -- A short backoff avoids busy-polling the worker process.
+            await delay(25);
+          }
+          throw new Error(`Timed out waiting for ${expectedType}`);
+        };
+        const waitUntilReady = async () => {
+          const deadline = Date.now() + 10_000;
+          let lastStatus: unknown = null;
+          while (Date.now() < deadline) {
+            // oxlint-disable-next-line eslint/no-await-in-loop -- Worker readiness is an asynchronous process boundary with a fixed deadline.
+            const status = await core.invoke('media_worker_status');
+            lastStatus = status;
+            if (
+              typeof status === 'object' &&
+              status !== null &&
+              Reflect.get(status, 'available') === true &&
+              ['ready', 'busy'].includes(String(Reflect.get(status, 'health')))
+            ) {
+              return status;
+            }
+            // oxlint-disable-next-line eslint/no-await-in-loop -- A short backoff avoids busy-polling the supervisor.
+            await delay(25);
+          }
+          throw new Error(`Timed out waiting for the media worker: ${JSON.stringify(lastStatus)}`);
+        };
+
+        const scanId = crypto.randomUUID();
+        const internals = Reflect.get(window, '__TAURI_INTERNALS__');
+        const transformCallback = Reflect.get(internals ?? {}, 'transformCallback');
+        if (typeof transformCallback !== 'function') throw new TypeError('Tauri callback API is unavailable');
+        const callbackId = Number(Reflect.apply(transformCallback, internals, [() => undefined]));
+        if (!Number.isInteger(callbackId)) throw new TypeError('Tauri callback identifier is invalid');
+        const folderGrantId = await core.invoke('library_e2e_grant_folder', { path });
+        const scan = await core.invoke('library_scan_folder', {
+          folderGrantId,
+          scanId,
+          onProgress: `__CHANNEL__:${callbackId}`,
+        });
+        const rootId = Reflect.get(scan ?? {}, 'rootId');
+        if (typeof rootId !== 'string') throw new TypeError('Scan did not return a root identifier');
+        const page = await core.invoke('library_browse_page', { rootId, offset: 0, limit: 10 });
+        const assets = Reflect.get(page ?? {}, 'assets');
+        if (!Array.isArray(assets)) throw new TypeError('Browse did not return assets');
+        const corrupt = assets.find((asset) => Reflect.get(asset ?? {}, 'fileName') === 'corrupt.png');
+        const valid = assets.find((asset) => Reflect.get(asset ?? {}, 'fileName') === 'valid.png');
+        if (!corrupt || !valid) throw new TypeError('Preview fixtures were not indexed');
+
+        await core.invoke('media_worker_poll_events', { maxEvents: 256 });
+        const before = await waitUntilReady();
+        const corruptJobId = await core.invoke('media_worker_submit_preview', {
+          assetId: Reflect.get(corrupt, 'assetId'),
+          locationKey: Reflect.get(corrupt, 'locationKey'),
+          geometryRevision: Reflect.get(corrupt, 'geometryRevision'),
+          maxEdge: 160,
+          priority: 'visible',
+        });
+        if (typeof corruptJobId !== 'string') throw new TypeError('Corrupt preview job id is invalid');
+        const failure = await eventForJob(corruptJobId, 'jobFailed');
+
+        const restarting = await core.invoke('media_worker_restart');
+        const after = await waitUntilReady();
+        const validJobId = await core.invoke('media_worker_submit_preview', {
+          assetId: Reflect.get(valid, 'assetId'),
+          locationKey: Reflect.get(valid, 'locationKey'),
+          geometryRevision: Reflect.get(valid, 'geometryRevision'),
+          maxEdge: 160,
+          priority: 'visible',
+        });
+        if (typeof validJobId !== 'string') throw new TypeError('Valid preview job id is invalid');
+        const finished = await eventForJob(validJobId, 'jobFinished');
+        const leaseId = Reflect.get(
+          Reflect.get(Reflect.get(finished, 'result') ?? {}, 'lease') ?? {},
+          'leaseId',
+        );
+        if (typeof leaseId === 'string') await core.invoke('media_worker_release_lease', { leaseId });
+
+        if (typeof restarting !== 'object' || restarting === null) {
+          throw new TypeError('Restart status payload is invalid');
+        }
+        return {
+          afterGeneration: Number(Reflect.get(after, 'workerGeneration')),
+          beforeGeneration: Number(Reflect.get(before, 'workerGeneration')),
+          beforeRestartCount: Number(Reflect.get(before, 'restartCount')),
+          failureCode: Reflect.get(failure, 'code'),
+          failureRetryable: Reflect.get(failure, 'retryable'),
+          finishedType: Reflect.get(finished, 'type'),
+          restartingRestartCount: Number(Reflect.get(restarting, 'restartCount')),
+        };
+      }, scanRoot);
+
+      expect(outcome.failureCode).toBe('decodeFailed');
+      expect(outcome.failureRetryable).toBe(false);
+      expect(outcome.finishedType).toBe('finished');
+      expect(outcome.restartingRestartCount).toBeGreaterThan(outcome.beforeRestartCount);
+      expect(outcome.afterGeneration).toBeGreaterThan(outcome.beforeGeneration);
+      expect(await readFile(corruptPath)).toEqual(corruptPng);
     } finally {
       await rm(scanRoot, { recursive: true, force: true });
     }

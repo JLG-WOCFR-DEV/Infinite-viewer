@@ -64,6 +64,17 @@ pub struct MediaWorkerStatus {
     pub orphaned_lease_sessions_removed: u64,
 }
 
+#[cfg(feature = "e2e")]
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum E2eMediaJobOutcome {
+    Finished,
+    Failed {
+        retryable: bool,
+        code: atlas_media_protocol::WorkerFailureCode,
+    },
+}
+
 impl MediaWorkerStatus {
     #[cfg(test)]
     const fn unavailable() -> Self {
@@ -97,6 +108,8 @@ struct SharedWorkerState {
     stopping: bool,
     last_heartbeat_received_at: Option<Instant>,
     heartbeat_degraded: bool,
+    #[cfg(feature = "e2e")]
+    e2e_job_outcomes: VecDeque<(Uuid, E2eMediaJobOutcome)>,
 }
 
 impl SharedWorkerState {
@@ -105,6 +118,8 @@ impl SharedWorkerState {
             return;
         }
         self.apply_event(&event);
+        #[cfg(feature = "e2e")]
+        self.record_e2e_job_outcome(&event);
         if self.events.len() >= EVENT_QUEUE_CAPACITY {
             self.events.pop_front();
         }
@@ -114,6 +129,29 @@ impl SharedWorkerState {
             event,
         });
         self.next_event_sequence = self.next_event_sequence.wrapping_add(1);
+    }
+
+    #[cfg(feature = "e2e")]
+    fn record_e2e_job_outcome(&mut self, event: &WorkerEvent) {
+        let outcome = match event {
+            WorkerEvent::JobFinished { job_id, .. } => (*job_id, E2eMediaJobOutcome::Finished),
+            WorkerEvent::JobFailed {
+                job_id,
+                retryable,
+                code,
+            } => (
+                *job_id,
+                E2eMediaJobOutcome::Failed {
+                    retryable: *retryable,
+                    code: *code,
+                },
+            ),
+            _ => return,
+        };
+        if self.e2e_job_outcomes.len() >= EVENT_QUEUE_CAPACITY {
+            self.e2e_job_outcomes.pop_front();
+        }
+        self.e2e_job_outcomes.push_back(outcome);
     }
 
     fn apply_event(&mut self, event: &WorkerEvent) {
@@ -317,6 +355,8 @@ impl MediaWorkerSupervisor {
             stopping: false,
             last_heartbeat_received_at: None,
             heartbeat_degraded: false,
+            #[cfg(feature = "e2e")]
+            e2e_job_outcomes: VecDeque::new(),
         }));
         let mut supervisor = Self {
             process: None,
@@ -888,6 +928,36 @@ pub fn media_worker_restart(state: State<'_, MediaWorkerState>) -> Result<MediaW
         .lock()
         .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?
         .restart()
+}
+
+#[cfg(feature = "e2e")]
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri command state is injected through the owned State wrapper"
+)]
+pub fn media_worker_e2e_job_outcome(
+    state: State<'_, MediaWorkerState>,
+    job_id: Uuid,
+) -> Result<Option<E2eMediaJobOutcome>, String> {
+    let mut supervisor = state
+        .supervisor
+        .lock()
+        .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?;
+    supervisor.refresh_process_state()?;
+    let shared = Arc::clone(&supervisor.shared);
+    drop(supervisor);
+    shared
+        .lock()
+        .map(|shared| {
+            shared
+                .e2e_job_outcomes
+                .iter()
+                .rev()
+                .find(|(candidate, _)| *candidate == job_id)
+                .map(|(_, outcome)| outcome.clone())
+        })
+        .map_err(|_| "media worker state lock is poisoned".to_owned())
 }
 
 fn system_time_to_epoch_ms(time: SystemTime) -> Option<i64> {

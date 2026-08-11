@@ -27,6 +27,8 @@ use library_commands::{
 use library_commands::{
     library_e2e_arm_scan_pause, library_e2e_grant_folder, library_e2e_release_scan_pause,
 };
+#[cfg(feature = "e2e")]
+use media_worker_host::media_worker_e2e_job_outcome;
 use media_worker_host::{
     MediaWorkerState, media_worker_cancel, media_worker_poll_events, media_worker_release_lease,
     media_worker_restart, media_worker_status, media_worker_submit_preview,
@@ -495,6 +497,7 @@ pub fn run() -> Result<(), tauri::Error> {
         library_e2e_arm_scan_pause,
         library_e2e_grant_folder,
         library_e2e_release_scan_pause,
+        media_worker_e2e_job_outcome,
     ]);
     #[cfg(not(feature = "e2e"))]
     let builder = builder.invoke_handler(desktop_invoke_handler![]);
