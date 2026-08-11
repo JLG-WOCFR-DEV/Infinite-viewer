@@ -14,6 +14,7 @@ members = [
   "crates/delivery-core",
   "crates/delivery-queue",
   "crates/delivery-runtime",
+  "crates/file-type-core",
   "crates/geometry-core",
   "crates/library-scanner",
   "crates/media-protocol",

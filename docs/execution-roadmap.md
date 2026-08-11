@@ -257,7 +257,7 @@ L’`asset_id` reste l’identité ; le chemin est une localisation mutable.
 | R11 | EN COURS | Luna + Terra | E3     | R04       | aperçu exhaustif Base UI                                    | UI, hash, refresh et E2E macOS verts ; preuve native Windows reste            |
 | R12 | EN COURS | Luna + Terra | E3     | R07–R10   | historique, rapport et reprise UX persistants               | Undo/Resume UI synthétiques verts ; restart natif et rapport restent          |
 | R13 | PLANIFIÉ | Sol          | E4     | R07–R12   | chaos test 1k+ fichiers macOS/Windows                       | kill process, disque plein, permission, tiers-modification et cycles couverts |
-| R14 | PLANIFIÉ | Terra        | E2     | R01       | trait `FileTypeDetector` et fake déterministe               | timeout/cancel/score/version du modèle ; aucune dépendance renderer/React     |
+| R14 | FAIT     | Terra        | E2     | R01       | trait `FileTypeDetector` et fake déterministe               | timeout/cancel/score/version du modèle ; aucune dépendance renderer/React     |
 | R15 | PLANIFIÉ | Sol + Terra  | E2     | R14       | spike Magika embarqué vs sidecar worker                     | mémoire, latence, licences, taille modèle, isolation et mise à jour comparées |
 | R16 | PLANIFIÉ | Terra        | E3     | R15       | adapter Magika local borné                                  | résultat label/MIME/groupe/score/mode/version ; erreurs normalisées           |
 | R17 | PLANIFIÉ | Terra        | E2     | R16, V01  | intégration différée au scanner                             | détection hors boucle renderer, concurrence bornée, cache par empreinte       |
@@ -270,6 +270,13 @@ transaction catalogue/FTS → `completed`. Un déplacement inter-volume est hors
 
 Magika ne génère pas de noms : il détecte un type réel. Une proposition sémantique future utilisera un pipeline distinct
 et ne pourra jamais appliquer une mutation sans aperçu et confirmation.
+
+R14 livre la frontière pure `atlas-file-type-core`, sans moteur Magika ni réseau. Le chemin natif reste une capacité
+Rust privée ; tout résultat recopie l'empreinte source. Le runner borne délai total, concurrence et file d'attente,
+transmet deadline et annulation coopérative à l'adapter, et normalise les erreurs sans chemin. Un adapter bloquant devra
+utiliser un pool dédié borné ou un sidecar interrompable, jamais l'exécuteur async. Le score entier est informatif : seule la décision explicite
+`Trusted` de l'adapter autorise une comparaison d'extension ; `GenericFallback` reste toujours inconclusif. Le faux
+détecteur est scripté par UUID et utilise le temps Tokio déterministe. L'ADR 0027 fixe cette frontière avant le spike R15.
 
 R11 dispose désormais de sa frontière native : React soumet uniquement `rootId`, `assetId`, `locationKey` et le modèle.
 Rust résout les chemins exacts, exige le File ID indexé, revalide taille/date, photographie les dossiers, calcule le plan
