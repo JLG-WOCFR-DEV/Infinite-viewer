@@ -162,7 +162,7 @@ Chaque tranche reste livrable et réversible séparément ; aucune tranche ne re
 | V21C | EN COURS | Sol          | E2     | V21B      | sonde `NativeFileId` Unix et Windows `FILE_ID_INFO`                       | code/golden/Unix verts ; compilation et cas filesystem Windows restent               |
 | V21D | FAIT     | Terra        | E2     | V21B      | observations scanner additives avec path key et display séparés           | anciens champs encore lisibles ; deux noms lossy distincts restent deux observations |
 | V21E | EN COURS | Terra + Sol  | E3     | V21C–V21D | migration catalogue v6→v7 transactionnelle                                | macOS 22/22 + rollback/FK/quick ; scénario séparateurs Windows écrit, run natif dû   |
-| V21F | PLANIFIÉ | Terra + Sol  | E3     | V21E      | staging/reconciliation par scan, location UUID, hardlinks et replacement  | rename/case-only conserve ; remplacement sépare ; ambiguïté bloque                   |
+| V21F | EN COURS | Terra + Sol  | E4     | V21E      | staging/reconciliation par scan, location UUID, hardlinks et replacement  | rename/case-only conserve ; remplacement sépare ; ambiguïté bloque                   |
 | V21G | PLANIFIÉ | Terra        | E2     | V21E      | protocole worker v3 avec wire path privé, borné et File ID attendu        | limite JSONL, mismatch plateforme, stale/TOCTOU, aucune clé dans les erreurs         |
 | V21H | PLANIFIÉ | Terra        | E2     | V21F–V21G | commandes Tauri racine/location en parallèle des anciennes                | ownership `assetId + locationKey`, résolution/stat côté Rust                         |
 | V21I | PLANIFIÉ | Luna + Terra | E2     | V21H      | Browse/preview TypeScript migrés vers `locationKey`                       | `absolutePath` absent des contrats/UI ; unitaires et E2E navigateur                  |
@@ -179,17 +179,21 @@ ADR 0025 interdit toute réconciliation autoritaire pendant un lot : un snapshot
 en O(n) et publié dans une transaction unique. Les étapes ci-dessous restent séparées pour que chaque invariant puisse
 être revu et annulé indépendamment.
 
-| ID    | État     | Pilote      | Effort | Dépend de | Livraison                                                           | Preuve locale minimale                                                          |
-| ----- | -------- | ----------- | ------ | --------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| V21F1 | EN COURS | Terra + Sol | E2     | V21C–V21E | observation `file_id_key` additive, non-Serde, writer v7            | macOS rename/hardlink/replacement verts ; compilation et exécution Windows dues |
-| V21F2 | PLANIFIÉ | Terra + Sol | E3     | V21F1     | migration v8 : staging, FK de lease, fin des uniques TEXT           | base vide/N−1, rollback injecté, FK/quick, takeover cascade                     |
-| V21F3 | PLANIFIÉ | Sol + Terra | E3     | V21F2     | planificateur pur exact-path → File ID unique → ambiguïté bloquante | matrice unchanged/rename/replacement/hardlink/many-to-many                      |
-| V21F4 | PLANIFIÉ | Terra       | E3     | V21F2–F3  | batches idempotents vers staging uniquement                         | replay identique vert, conflit rouge, aucune mutation asset/FTS avant complete  |
-| V21F5 | PLANIFIÉ | Terra + Sol | E4     | V21F4     | completion atomique, stale/missing/FTS et root durable              | fault injection, tags/géométrie/cache préservés, decode rouge présent           |
-| V21F6 | PLANIFIÉ | Sol + Luna  | E3     | V21F5     | preuves natives et performance                                      | Unix non-UTF8, Windows case/slash, 10k O(n), WAL/RAM/percentiles                |
+| ID    | État     | Pilote      | Effort | Dépend de | Livraison                                                      | Preuve locale minimale                                                         |
+| ----- | -------- | ----------- | ------ | --------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| V21F1 | EN COURS | Terra + Sol | E2     | V21C–V21E | présence + `file_id_key` avant decode, non-Serde               | 15 tests macOS verts ; compilation et exécution Windows dues                   |
+| V21F2 | EN COURS | Terra + Sol | E3     | V21F1     | migrations v8/v9 : staging, FK de lease, indexes natifs        | base vide/N−1, v8→v9, rollback/FK/quick/takeover verts ; run Windows dû        |
+| V21F3 | FAIT     | Sol + Terra | E3     | V21F2     | planificateurs pur complet + conservateur, ambiguïté bloquante | 29 tests, swaps/displaced/hardlinks/unsafe/10k O(n), Clippy strict             |
+| V21F4 | FAIT     | Terra       | E3     | V21F2–F3  | batches idempotents vers staging uniquement                    | replay identique vert, conflit rouge, aucune mutation asset/FTS avant complete |
+| V21F5 | FAIT     | Terra + Sol | E4     | V21F4     | completion atomique, stale/missing/FTS, rollback intégral      | 42 tests catalogue : rename/swap/replacement/fault/decode/FTS/migration        |
+| V21F6 | EN COURS | Sol + Luna  | E3     | V21F5     | preuves natives et performance                                 | macOS 10k vert ; Windows case/slash et benchmark même SHA restent dus          |
 
 La sonde actuelle ouvre encore le chemin séparément de la lecture metadata et du decode. Elle est une observation
 additive, pas une preuve TOCTOU : V21F5/V21G doivent revalider l'identité depuis un handle privé avant tout effet sensible.
+
+La première mesure optimisée macOS du nouveau protocole sur 10 000 fichiers donne un apply catalogue froid à environ
+360 ms et un apply chaud p95 à environ 217 ms, avec browse p95 à 6,8 ms et recherche p95 à 3,7 ms. La preuve de jalon
+doit encore être régénérée depuis le commit propre et répétée sur Windows ; ces chiffres ne ferment donc pas V21F6.
 
 ## 7. Phase R — renommage sûr et Magika
 

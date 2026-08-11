@@ -53,8 +53,8 @@ Matches are reserved in this order:
    - if exactly one unmatched old location has that file ID and the group contains exactly this one observation, the
      incoming location is renamed onto the occupied path and preserves its asset/location UUIDs;
    - if no old location has that file ID, it is a true replacement and receives a new asset and location UUID.
-   In every case the previous path occupant is stale only when no other reconciliation action reserves it. This also
-   permits deterministic file swaps without discarding either location UUID.
+     In every case the previous path occupant is stale only when no other reconciliation action reserves it. This also
+     permits deterministic file swaps without discarding either location UUID.
 3. One unmatched old location and one unmatched observation with the same file ID is rename or case-only rename and
    preserves both UUIDs and metadata, including when the destination displaces another exact-path occupant.
 4. A new path whose file ID already has an exact-path match is a hardlink: it shares the asset but receives a new location.

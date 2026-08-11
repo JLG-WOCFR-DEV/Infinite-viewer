@@ -6,8 +6,14 @@ use std::time::Duration;
 
 use atlas_geometry_core::{GeometryEdit, GeometryError, NormalizedRect, PixelSize};
 use atlas_library_scanner::{ScanBatch, ScanCompletion, ScanReport, ScannedAsset};
-use atlas_native_file_id::NativeFileIdKey;
-use atlas_native_path_key::{NativePathKey, NativePathKeyError};
+use atlas_native_file_id::{NativeFileIdKey, NativeFileIdKeyError};
+use atlas_native_path_key::{NativePathKey, NativePathKeyError, NativePathKind};
+use atlas_reconciliation_core::{
+    AssetId as PlannerAssetId, AssetTarget, ExistingLocation as PlannerExistingLocation, FileIdDisposition,
+    FileIdKey as PlannerFileIdKey, LocationId as PlannerLocationId, NewAssetToken,
+    Observation as PlannerObservation, PathKey as PlannerPathKey, ReconciliationAction, ReconciliationError,
+    ReconciliationInputError, ReconciliationPlan, plan_conservative_merge, plan_reconciliation,
+};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -23,8 +29,9 @@ const SEARCH_LAYOUT_MIGRATION_VERSION: i64 = 5;
 const SCAN_LEASE_MIGRATION_VERSION: i64 = 6;
 const NATIVE_PATH_MIGRATION_VERSION: i64 = 7;
 const SNAPSHOT_STAGING_MIGRATION_VERSION: i64 = 8;
+const LOCATION_OWNER_INDEX_MIGRATION_VERSION: i64 = 9;
 #[cfg(test)]
-const CURRENT_SCHEMA_VERSION: i64 = SNAPSHOT_STAGING_MIGRATION_VERSION;
+const CURRENT_SCHEMA_VERSION: i64 = LOCATION_OWNER_INDEX_MIGRATION_VERSION;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogStoreConfig {
@@ -203,6 +210,10 @@ pub enum CatalogError {
     MalformedGeometry(Uuid),
     #[error("catalogue native path key is invalid: {0}")]
     NativePath(#[from] NativePathKeyError),
+    #[error("catalogue native file identity key is invalid: {0}")]
+    NativeFileId(#[from] NativeFileIdKeyError),
+    #[error("catalogue reconciliation input is invalid: {0}")]
+    ReconciliationInput(#[from] ReconciliationInputError),
     #[error("scan lease expiry must be later than its claim time")]
     InvalidScanLease,
     #[error("root {root_id} is already scanned by {scan_id} until {lease_expires_at_ms}")]
@@ -213,6 +224,18 @@ pub enum CatalogError {
     },
     #[error("scan {scan_id} no longer owns the lease for root {root_id}")]
     ScanLeaseLost { root_id: Uuid, scan_id: Uuid },
+    #[error("scan {scan_id} contains a successful decode without one matching native path observation")]
+    ScanAssetWithoutObservation { scan_id: Uuid },
+    #[error("scan {scan_id} replays conflicting data for an observed native path")]
+    ConflictingScanObservation { scan_id: Uuid },
+    #[error("scan {scan_id} has staged observations that require V21F reconciliation before completion")]
+    StagedReconciliationPending { scan_id: Uuid },
+    #[error("scan {scan_id} batch starts after the durable scan cursor")]
+    ScanBatchGap { scan_id: Uuid },
+    #[error("scan {scan_id} batch regresses, overlaps, or changes immutable progress")]
+    ScanBatchProgressConflict { scan_id: Uuid },
+    #[error("scan reconciliation is ambiguous or malformed: {0}")]
+    Reconciliation(#[from] ReconciliationError),
 }
 
 impl CatalogError {
@@ -597,7 +620,7 @@ impl CatalogStore {
         Ok(claim)
     }
 
-    /// Commits one bounded scanner batch without reconciling locations not yet visited.
+    /// Stages one bounded scanner batch without mutating catalogue assets, locations, or FTS.
     ///
     /// # Errors
     ///
@@ -610,12 +633,24 @@ impl CatalogStore {
         if lease_duration_ms <= 0 {
             return Err(CatalogError::InvalidScanLease);
         }
-        let fts5_enabled = self.fts5_enabled;
         let transaction = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        renew_scan_lease_live_in_transaction(&transaction, &batch.progress, lease_duration_ms)?;
-        apply_scan_batch_in_transaction(&transaction, batch, fts5_enabled)?;
+        let disposition = classify_live_scan_batch_in_transaction(&transaction, batch)?;
+        let staged_count = apply_scan_batch_in_transaction(&transaction, batch)?;
+        match disposition {
+            ScanBatchDisposition::New => {
+                renew_scan_lease_live_in_transaction(&transaction, &batch.progress, lease_duration_ms)?;
+            }
+            ScanBatchDisposition::Replay => {
+                heartbeat_scan_live_in_transaction(
+                    &transaction,
+                    batch.progress.root_id,
+                    batch.progress.scan_id,
+                    lease_duration_ms,
+                )?;
+            }
+        }
         extend_scan_lease_before_commit_in_transaction(
             &transaction,
             batch.progress.root_id,
@@ -623,7 +658,7 @@ impl CatalogStore {
             lease_duration_ms,
         )?;
         transaction.commit()?;
-        Ok(batch.assets.len())
+        Ok(staged_count)
     }
 
     #[cfg(test)]
@@ -636,12 +671,30 @@ impl CatalogStore {
         if lease_expires_at_ms <= renewed_at_ms {
             return Err(CatalogError::InvalidScanLease);
         }
-        let fts5_enabled = self.fts5_enabled;
         let transaction = self.connection.transaction()?;
-        renew_scan_lease_in_transaction(&transaction, &batch.progress, renewed_at_ms, lease_expires_at_ms)?;
-        apply_scan_batch_in_transaction(&transaction, batch, fts5_enabled)?;
+        let disposition = classify_scan_batch_at_in_transaction(&transaction, batch, renewed_at_ms)?;
+        let staged_count = apply_scan_batch_in_transaction(&transaction, batch)?;
+        match disposition {
+            ScanBatchDisposition::New => {
+                renew_scan_lease_in_transaction(
+                    &transaction,
+                    &batch.progress,
+                    renewed_at_ms,
+                    lease_expires_at_ms,
+                )?;
+            }
+            ScanBatchDisposition::Replay => {
+                heartbeat_scan_at_in_transaction(
+                    &transaction,
+                    batch.progress.root_id,
+                    batch.progress.scan_id,
+                    renewed_at_ms,
+                    lease_expires_at_ms,
+                )?;
+            }
+        }
         transaction.commit()?;
-        Ok(batch.assets.len())
+        Ok(staged_count)
     }
 
     /// Finalizes a fully consumed batched scan and reconciles locations no longer present.
@@ -1666,35 +1719,229 @@ fn begin_scan_in_transaction(
 fn apply_scan_batch_in_transaction(
     transaction: &Transaction<'_>,
     batch: &ScanBatch,
-    fts5_enabled: bool,
-) -> Result<(), CatalogError> {
-    upsert_scan_root_in_transaction(
-        transaction,
-        batch.progress.root_id,
-        &batch.progress.root_path_key,
-        &batch.progress.root_path_display,
-        &batch.progress.root_path,
-        batch.progress.started_at_ms,
-    )?;
+) -> Result<usize, CatalogError> {
+    let mut decoded_by_path = HashMap::with_capacity(batch.assets.len());
+    let observed_path_keys = batch
+        .observed_path_keys
+        .iter()
+        .map(|observation| observation.relative_path_key.as_blob().to_vec())
+        .collect::<HashSet<_>>();
     for scanned in &batch.assets {
-        upsert_scanned_asset_in_transaction(
-            transaction,
-            scanned,
-            batch.progress.scan_id,
-            batch.progress.started_at_ms,
-            batch.progress.started_at_ms,
-        )?;
+        let key = scanned.relative_path_key.as_blob().to_vec();
+        if !observed_path_keys.contains(&key) {
+            return Err(CatalogError::ScanAssetWithoutObservation {
+                scan_id: batch.progress.scan_id,
+            });
+        }
+        if decoded_by_path.insert(key, scanned).is_some() {
+            return Err(CatalogError::ConflictingScanObservation {
+                scan_id: batch.progress.scan_id,
+            });
+        }
     }
-    if fts5_enabled {
-        replace_scanned_search_documents_in_transaction(transaction, &batch.assets)?;
-    }
-    touch_observed_paths_in_transaction(
-        transaction,
-        batch.progress.root_id,
-        batch.progress.scan_id,
-        &batch.observed_paths,
+
+    transaction.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS pending_scan_observations (
+           relative_path_key BLOB PRIMARY KEY NOT NULL,
+           relative_path_display TEXT NOT NULL,
+           file_id_key BLOB,
+           byte_size INTEGER NOT NULL,
+           modified_at INTEGER NOT NULL,
+           media_type TEXT,
+           width INTEGER,
+           height INTEGER
+         ) WITHOUT ROWID;
+         DELETE FROM pending_scan_observations;",
     )?;
-    Ok(())
+    let mut pending_count = 0_usize;
+    let mut staged_path_keys = HashSet::with_capacity(batch.observed_path_keys.len());
+    {
+        let mut stage = transaction.prepare_cached(
+            "INSERT INTO pending_scan_observations (
+               relative_path_key, relative_path_display, file_id_key, byte_size, modified_at,
+               media_type, width, height
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        )?;
+        for observation in &batch.observed_path_keys {
+            let key = observation.relative_path_key.as_blob().to_vec();
+            if !staged_path_keys.insert(key.clone()) {
+                return Err(CatalogError::ConflictingScanObservation {
+                    scan_id: batch.progress.scan_id,
+                });
+            }
+            let decoded = decoded_by_path.get(&key).copied();
+            if let Some(decoded) = decoded
+                && (decoded.relative_path_display != observation.relative_path_display
+                    || decoded.file_id_key != observation.file_id_key
+                    || decoded.byte_size != observation.byte_size
+                    || decoded.modified_at_ms != observation.modified_at_ms)
+            {
+                return Err(CatalogError::ConflictingScanObservation {
+                    scan_id: batch.progress.scan_id,
+                });
+            }
+            let (media_type, width, height) = decoded.map_or((None, None, None), |asset| {
+                (
+                    Some(asset.media_type.as_str()),
+                    Some(i64::from(asset.width)),
+                    Some(i64::from(asset.height)),
+                )
+            });
+            stage.execute(params![
+                key,
+                observation.relative_path_display,
+                observation.file_id_key.as_ref().map(NativeFileIdKey::as_blob),
+                sqlite_integer(observation.byte_size, "observed byte size")?,
+                observation.modified_at_ms,
+                media_type,
+                width,
+                height,
+            ])?;
+            pending_count = pending_count.saturating_add(1);
+        }
+    }
+
+    let conflicts = transaction.query_row(
+        "SELECT EXISTS(
+           SELECT 1
+           FROM pending_scan_observations pending
+           JOIN scan_observations existing
+             ON existing.scan_id = ?1
+            AND existing.relative_path_key = pending.relative_path_key
+           WHERE existing.root_id IS NOT ?2
+              OR existing.relative_path_display IS NOT pending.relative_path_display
+              OR existing.file_id_key IS NOT pending.file_id_key
+              OR existing.byte_size IS NOT pending.byte_size
+              OR existing.modified_at IS NOT pending.modified_at
+              OR existing.media_type IS NOT pending.media_type
+              OR existing.width IS NOT pending.width
+              OR existing.height IS NOT pending.height
+         )",
+        params![batch.progress.scan_id, batch.progress.root_id],
+        |row| row.get::<_, i64>(0),
+    )? != 0;
+    if conflicts {
+        return Err(CatalogError::ConflictingScanObservation {
+            scan_id: batch.progress.scan_id,
+        });
+    }
+    transaction.execute(
+        "INSERT INTO scan_observations (
+           root_id, scan_id, relative_path_key, relative_path_display, file_id_key,
+           byte_size, modified_at, media_type, width, height
+         ) SELECT ?1, ?2, relative_path_key, relative_path_display, file_id_key,
+                  byte_size, modified_at, media_type, width, height
+           FROM pending_scan_observations
+           WHERE TRUE
+           ON CONFLICT(scan_id, relative_path_key) DO NOTHING",
+        params![batch.progress.root_id, batch.progress.scan_id],
+    )?;
+    Ok(pending_count)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScanBatchDisposition {
+    New,
+    Replay,
+}
+
+fn classify_live_scan_batch_in_transaction(
+    transaction: &Transaction<'_>,
+    batch: &ScanBatch,
+) -> Result<ScanBatchDisposition, CatalogError> {
+    let active = transaction
+        .query_row(
+            "SELECT processed_count, total_count, discovered_count, issue_count
+             FROM active_root_scans
+             WHERE root_id = ?1
+               AND scan_id = ?2
+               AND lease_expires_at > CAST(unixepoch('subsec') * 1000 AS INTEGER)",
+            params![batch.progress.root_id, batch.progress.scan_id],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            },
+        )
+        .optional()?
+        .ok_or(CatalogError::ScanLeaseLost {
+            root_id: batch.progress.root_id,
+            scan_id: batch.progress.scan_id,
+        })?;
+    classify_scan_batch_progress(active, batch)
+}
+
+#[cfg(test)]
+fn classify_scan_batch_at_in_transaction(
+    transaction: &Transaction<'_>,
+    batch: &ScanBatch,
+    observed_at_ms: i64,
+) -> Result<ScanBatchDisposition, CatalogError> {
+    let active = transaction
+        .query_row(
+            "SELECT processed_count, total_count, discovered_count, issue_count
+             FROM active_root_scans
+             WHERE root_id = ?1 AND scan_id = ?2 AND lease_expires_at > ?3",
+            params![batch.progress.root_id, batch.progress.scan_id, observed_at_ms],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            },
+        )
+        .optional()?
+        .ok_or(CatalogError::ScanLeaseLost {
+            root_id: batch.progress.root_id,
+            scan_id: batch.progress.scan_id,
+        })?;
+    classify_scan_batch_progress(active, batch)
+}
+
+fn classify_scan_batch_progress(
+    active: (i64, i64, i64, i64),
+    batch: &ScanBatch,
+) -> Result<ScanBatchDisposition, CatalogError> {
+    let (processed, total, discovered, issues) = active;
+    let to_usize = |value| {
+        usize::try_from(value).map_err(|_| CatalogError::ScanBatchProgressConflict {
+            scan_id: batch.progress.scan_id,
+        })
+    };
+    let processed = to_usize(processed)?;
+    let total = to_usize(total)?;
+    let discovered = to_usize(discovered)?;
+    let issues = to_usize(issues)?;
+    let progress = &batch.progress;
+    if progress.total_count != total
+        || batch.start_processed_count > progress.processed_count
+        || progress.processed_count > total
+        || progress.discovered_count < discovered
+        || progress.issue_count < issues
+    {
+        return Err(CatalogError::ScanBatchProgressConflict {
+            scan_id: progress.scan_id,
+        });
+    }
+    if batch.start_processed_count > processed {
+        return Err(CatalogError::ScanBatchGap {
+            scan_id: progress.scan_id,
+        });
+    }
+    if batch.start_processed_count == processed {
+        return Ok(ScanBatchDisposition::New);
+    }
+    if progress.processed_count <= processed {
+        return Ok(ScanBatchDisposition::Replay);
+    }
+    Err(CatalogError::ScanBatchProgressConflict {
+        scan_id: progress.scan_id,
+    })
 }
 
 fn complete_scan_in_transaction(
@@ -1702,40 +1949,91 @@ fn complete_scan_in_transaction(
     completion: &ScanCompletion,
 ) -> Result<ScanApplySummary, CatalogError> {
     let progress = &completion.progress;
-    upsert_scan_root_in_transaction(
+    let active = transaction.query_row(
+        "SELECT started_at, processed_count, total_count, discovered_count, issue_count
+         FROM active_root_scans WHERE root_id = ?1 AND scan_id = ?2",
+        params![progress.root_id, progress.scan_id],
+        |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        },
+    )?;
+    let expected = (
+        progress.started_at_ms,
+        sqlite_usize(progress.total_count, "scan total count")?,
+        sqlite_usize(progress.total_count, "scan total count")?,
+        sqlite_usize(progress.discovered_count, "scan discovered count")?,
+        sqlite_usize(progress.issue_count, "scan issue count")?,
+    );
+    if active != expected {
+        return Err(CatalogError::ScanBatchProgressConflict {
+            scan_id: progress.scan_id,
+        });
+    }
+    let staging_count: i64 = transaction.query_row(
+        "SELECT COUNT(*) FROM scan_observations WHERE root_id = ?1 AND scan_id = ?2",
+        params![progress.root_id, progress.scan_id],
+        |row| row.get(0),
+    )?;
+    if completion.reconciliation_safe && staging_count != expected.1 {
+        return Err(CatalogError::ScanBatchProgressConflict {
+            scan_id: progress.scan_id,
+        });
+    }
+    if !completion.reconciliation_safe && staging_count > expected.1 {
+        return Err(CatalogError::ScanBatchProgressConflict {
+            scan_id: progress.scan_id,
+        });
+    }
+
+    let existing = load_existing_for_reconciliation(transaction, progress.root_id)?;
+    let observations = load_staged_for_reconciliation(transaction, progress.root_id, progress.scan_id)?;
+    let planner_existing = existing
+        .iter()
+        .map(|row| {
+            Ok(PlannerExistingLocation {
+                location_id: planner_location_id(row.location_id),
+                asset_id: planner_asset_id(row.asset_id),
+                path_key: row.path_key.clone().map(planner_path_key).transpose()?,
+                file_id_key: row.file_id_key.clone().map(planner_file_id_key).transpose()?,
+            })
+        })
+        .collect::<Result<Vec<_>, CatalogError>>()?;
+    let planner_observations = observations
+        .iter()
+        .map(|row| {
+            Ok(PlannerObservation {
+                path_key: planner_path_key(row.path_key.clone())?,
+                file_id_key: row.file_id_key.clone().map(planner_file_id_key).transpose()?,
+            })
+        })
+        .collect::<Result<Vec<_>, CatalogError>>()?;
+    let plan = if completion.reconciliation_safe {
+        plan_reconciliation(&planner_existing, &planner_observations)?
+    } else {
+        plan_conservative_merge(&planner_existing, &planner_observations)?
+    };
+    let removed_location_count = apply_reconciliation_plan(
         transaction,
         progress.root_id,
-        &progress.root_path_key,
-        &progress.root_path_display,
-        &progress.root_path,
-        progress.started_at_ms,
+        &existing,
+        &observations,
+        &plan,
+        completion.reconciliation_safe,
+        completion.completed_at_ms,
     )?;
-    let removed_location_count = if completion.reconciliation_safe {
-        reconcile_stale_locations_in_transaction(
-            transaction,
-            progress.root_id,
-            progress.scan_id,
-            completion.completed_at_ms,
-        )?
-    } else {
-        0
-    };
     transaction.execute(
-        "INSERT INTO root_scan_state (
-           root_id, last_scan_started_at, last_scan_completed_at, discovered_count, issue_count
-         ) VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT(root_id) DO UPDATE SET
-           last_scan_started_at = excluded.last_scan_started_at,
-           last_scan_completed_at = excluded.last_scan_completed_at,
-           discovered_count = excluded.discovered_count,
-           issue_count = excluded.issue_count",
-        params![
-            progress.root_id,
-            progress.started_at_ms,
-            completion.completed_at_ms,
-            sqlite_usize(progress.discovered_count, "discovered count")?,
-            sqlite_usize(progress.issue_count, "issue count")?,
-        ],
+        "INSERT INTO root_scan_state (root_id, last_scan_started_at, last_scan_completed_at, discovered_count, issue_count)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(root_id) DO UPDATE SET last_scan_started_at=excluded.last_scan_started_at,
+           last_scan_completed_at=excluded.last_scan_completed_at, discovered_count=excluded.discovered_count,
+           issue_count=excluded.issue_count",
+        params![progress.root_id, progress.started_at_ms, completion.completed_at_ms, expected.3, expected.4],
     )?;
     transaction.execute(
         "DELETE FROM active_root_scans WHERE root_id = ?1 AND scan_id = ?2",
@@ -1747,6 +2045,529 @@ fn complete_scan_in_transaction(
         issue_count: progress.issue_count,
         removed_location_count,
     })
+}
+
+/// The rows that form the planner's only view of a root.  Native key validation happens while
+/// loading these rows, before the pure planner is called, so malformed durable data cannot be
+/// mistaken for an opaque but valid identity.
+#[derive(Debug)]
+struct ExistingReconciliationRow {
+    location_id: Uuid,
+    asset_id: Uuid,
+    path_key: Option<Vec<u8>>,
+    file_id_key: Option<Vec<u8>>,
+}
+
+#[derive(Debug)]
+struct StagedReconciliationRow {
+    path_key: Vec<u8>,
+    display: String,
+    file_id_key: Option<Vec<u8>>,
+    byte_size: i64,
+    modified_at: i64,
+    media_type: Option<String>,
+    width: Option<i64>,
+    height: Option<i64>,
+}
+
+fn load_existing_for_reconciliation(
+    transaction: &Transaction<'_>,
+    root_id: Uuid,
+) -> Result<Vec<ExistingReconciliationRow>, CatalogError> {
+    let mut statement = transaction.prepare_cached(
+        "SELECT location_id, asset_id, relative_path_key, file_id_key
+         FROM asset_locations WHERE root_id = ?1 ORDER BY location_id",
+    )?;
+    let rows = statement.query_map([root_id], |row| {
+        Ok(ExistingReconciliationRow {
+            location_id: row.get(0)?,
+            asset_id: row.get(1)?,
+            path_key: row.get(2)?,
+            file_id_key: row.get(3)?,
+        })
+    })?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(CatalogError::from)
+}
+
+fn load_staged_for_reconciliation(
+    transaction: &Transaction<'_>,
+    root_id: Uuid,
+    scan_id: Uuid,
+) -> Result<Vec<StagedReconciliationRow>, CatalogError> {
+    let mut statement = transaction.prepare_cached(
+        "SELECT relative_path_key, relative_path_display, file_id_key, byte_size, modified_at,
+                media_type, width, height
+         FROM scan_observations
+         WHERE root_id = ?1 AND scan_id = ?2
+         ORDER BY relative_path_key",
+    )?;
+    let rows = statement.query_map(params![root_id, scan_id], |row| {
+        Ok(StagedReconciliationRow {
+            path_key: row.get(0)?,
+            display: row.get(1)?,
+            file_id_key: row.get(2)?,
+            byte_size: row.get(3)?,
+            modified_at: row.get(4)?,
+            media_type: row.get(5)?,
+            width: row.get(6)?,
+            height: row.get(7)?,
+        })
+    })?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(CatalogError::from)
+}
+
+const fn planner_asset_id(id: Uuid) -> PlannerAssetId {
+    PlannerAssetId::from_bytes(*id.as_bytes())
+}
+
+const fn planner_location_id(id: Uuid) -> PlannerLocationId {
+    PlannerLocationId::from_bytes(*id.as_bytes())
+}
+
+const fn uuid_from_planner_asset(id: PlannerAssetId) -> Uuid {
+    Uuid::from_bytes(*id.as_bytes())
+}
+
+const fn uuid_from_planner_location(id: PlannerLocationId) -> Uuid {
+    Uuid::from_bytes(*id.as_bytes())
+}
+
+fn validate_relative_path_key(blob: &[u8]) -> Result<(), CatalogError> {
+    let key = NativePathKey::from_blob(Box::<[u8]>::from(blob))?;
+    if key.kind() != NativePathKind::Relative {
+        return Err(CatalogError::NativePath(NativePathKeyError::KindMismatch {
+            expected: NativePathKind::Relative,
+            actual: key.kind(),
+        }));
+    }
+    Ok(())
+}
+
+fn planner_path_key(blob: Vec<u8>) -> Result<PlannerPathKey, CatalogError> {
+    validate_relative_path_key(&blob)?;
+    PlannerPathKey::new(blob.into_boxed_slice()).map_err(CatalogError::from)
+}
+
+fn planner_file_id_key(blob: Vec<u8>) -> Result<PlannerFileIdKey, CatalogError> {
+    NativeFileIdKey::try_from_blob(&blob)?;
+    PlannerFileIdKey::new(blob.into_boxed_slice()).map_err(CatalogError::from)
+}
+
+#[allow(clippy::too_many_lines)] // The single transaction's ordered phases are its atomicity contract.
+fn apply_reconciliation_plan(
+    transaction: &Transaction<'_>,
+    root_id: Uuid,
+    existing: &[ExistingReconciliationRow],
+    observations: &[StagedReconciliationRow],
+    plan: &ReconciliationPlan,
+    reconciliation_safe: bool,
+    completed_at_ms: i64,
+) -> Result<usize, CatalogError> {
+    let existing_by_location = existing
+        .iter()
+        .map(|row| (row.location_id, row))
+        .collect::<HashMap<_, _>>();
+    let existing_asset_ids = existing.iter().map(|row| row.asset_id).collect::<HashSet<_>>();
+    let observation_by_path = observations
+        .iter()
+        .map(|row| (row.path_key.as_slice(), row))
+        .collect::<HashMap<_, _>>();
+
+    // Release moved keys first.  This is deliberately separate from the updates below:
+    // a case-only rename or A<->B swap otherwise trips the partial native-key uniqueness index.
+    let mut preserved_locations = HashSet::new();
+    let mut locations_to_release = HashSet::new();
+    let mut candidates_for_removal = HashSet::new();
+    for planned in &plan.observations {
+        match &planned.action {
+            ReconciliationAction::Unchanged { location_id, .. } => {
+                preserved_locations.insert(uuid_from_planner_location(*location_id));
+            }
+            ReconciliationAction::Rename { location_id, .. } => {
+                let location_id = uuid_from_planner_location(*location_id);
+                preserved_locations.insert(location_id);
+                locations_to_release.insert(location_id);
+            }
+            ReconciliationAction::DisplacedRename {
+                displaced_location_id,
+                location_id,
+                ..
+            } => {
+                let location_id = uuid_from_planner_location(*location_id);
+                preserved_locations.insert(location_id);
+                locations_to_release.insert(location_id);
+                candidates_for_removal.insert(uuid_from_planner_location(*displaced_location_id));
+            }
+            ReconciliationAction::Replacement {
+                previous_location_id, ..
+            } => {
+                candidates_for_removal.insert(uuid_from_planner_location(*previous_location_id));
+            }
+            ReconciliationAction::Hardlink { .. } | ReconciliationAction::New { .. } => {}
+        }
+    }
+    if reconciliation_safe {
+        candidates_for_removal.extend(
+            plan.stale_locations
+                .iter()
+                .copied()
+                .map(uuid_from_planner_location),
+        );
+    }
+    candidates_for_removal.retain(|location_id| !preserved_locations.contains(location_id));
+
+    for location_id in &locations_to_release {
+        transaction.execute(
+            "UPDATE asset_locations SET relative_path_key = NULL, path_key_verified = 0
+             WHERE root_id = ?1 AND location_id = ?2",
+            params![root_id, location_id],
+        )?;
+    }
+    let mut removed_location_count = 0;
+    let mut presence_changed_assets = HashSet::<Uuid>::new();
+    let mut search_changed_assets = HashSet::<Uuid>::new();
+    for location_id in &candidates_for_removal {
+        if let Some(row) = existing_by_location.get(location_id) {
+            presence_changed_assets.insert(row.asset_id);
+            search_changed_assets.insert(row.asset_id);
+        }
+        removed_location_count += transaction.execute(
+            "DELETE FROM asset_locations WHERE root_id = ?1 AND location_id = ?2",
+            params![root_id, location_id],
+        )?;
+    }
+
+    let mut new_assets = HashMap::<NewAssetToken, Uuid>::new();
+    let mut inserted_new_assets = HashSet::<Uuid>::new();
+    for planned in &plan.observations {
+        let observation =
+            observation_by_path
+                .get(planned.path_key.as_bytes())
+                .ok_or(CatalogError::Reconciliation(
+                    ReconciliationError::DuplicateObservationPath,
+                ))?;
+        let (asset_id, existing_location, keep_file_id) = match &planned.action {
+            ReconciliationAction::Unchanged {
+                location_id,
+                asset_id,
+                file_id,
+            } => (
+                uuid_from_planner_asset(*asset_id),
+                Some(uuid_from_planner_location(*location_id)),
+                *file_id == FileIdDisposition::KeepExisting,
+            ),
+            ReconciliationAction::Rename {
+                location_id,
+                asset_id,
+            }
+            | ReconciliationAction::DisplacedRename {
+                location_id,
+                asset_id,
+                ..
+            } => (
+                uuid_from_planner_asset(*asset_id),
+                Some(uuid_from_planner_location(*location_id)),
+                false,
+            ),
+            ReconciliationAction::Replacement { asset, .. } | ReconciliationAction::Hardlink { asset } => {
+                (resolve_asset_target(asset, &mut new_assets), None, false)
+            }
+            ReconciliationAction::New { asset } => (
+                *new_assets.entry(asset.clone()).or_insert_with(Uuid::new_v4),
+                None,
+                false,
+            ),
+        };
+        if !existing_asset_ids.contains(&asset_id) && inserted_new_assets.insert(asset_id) {
+            insert_reconciled_asset(transaction, asset_id, observation, completed_at_ms)?;
+            search_changed_assets.insert(asset_id);
+        } else if observation.media_type.is_some() {
+            transaction.execute(
+                "UPDATE assets SET media_type = ?2, width = ?3, height = ?4, missing = 0,
+                 updated_at = ?5
+                 WHERE id = ?1 AND (
+                   media_type IS NOT ?2 OR width IS NOT ?3 OR height IS NOT ?4 OR missing != 0
+                 )",
+                params![
+                    asset_id,
+                    observation.media_type,
+                    observation.width,
+                    observation.height,
+                    completed_at_ms
+                ],
+            )?;
+        }
+        if let Some(location_id) = existing_location {
+            update_reconciled_location(
+                transaction,
+                location_id,
+                asset_id,
+                root_id,
+                observation,
+                keep_file_id,
+                completed_at_ms,
+            )?;
+        } else {
+            insert_reconciled_location(transaction, asset_id, root_id, observation, completed_at_ms)?;
+        }
+        if !matches!(&planned.action, ReconciliationAction::Unchanged { .. }) {
+            search_changed_assets.insert(asset_id);
+        }
+    }
+    update_reconciled_missing_state(transaction, &presence_changed_assets, completed_at_ms)?;
+    refresh_reconciled_search_documents(transaction, root_id, &search_changed_assets)?;
+    Ok(removed_location_count)
+}
+
+fn resolve_asset_target(target: &AssetTarget, new_assets: &mut HashMap<NewAssetToken, Uuid>) -> Uuid {
+    match target {
+        AssetTarget::Existing(asset_id) => uuid_from_planner_asset(*asset_id),
+        AssetTarget::New(token) => *new_assets.entry(token.clone()).or_insert_with(Uuid::new_v4),
+    }
+}
+
+fn insert_reconciled_asset(
+    transaction: &Transaction<'_>,
+    asset_id: Uuid,
+    observation: &StagedReconciliationRow,
+    now_ms: i64,
+) -> Result<(), CatalogError> {
+    let (media_type, width, height) = observation
+        .media_type
+        .as_ref()
+        .map_or(("application/octet-stream", None, None), |media_type| {
+            (media_type.as_str(), observation.width, observation.height)
+        });
+    transaction.execute(
+        "INSERT INTO assets (id, content_hash, media_type, width, height, captured_at,
+           rating, favorite, label, missing, geometry_revision, created_at, updated_at)
+         VALUES (?1, NULL, ?2, ?3, ?4, NULL, 0, 0, NULL, 0, 0, ?5, ?5)",
+        params![asset_id, media_type, width, height, now_ms],
+    )?;
+    Ok(())
+}
+
+fn update_reconciled_location(
+    transaction: &Transaction<'_>,
+    location_id: Uuid,
+    asset_id: Uuid,
+    root_id: Uuid,
+    observation: &StagedReconciliationRow,
+    keep_file_id: bool,
+    now_ms: i64,
+) -> Result<(), CatalogError> {
+    let updated = if keep_file_id {
+        transaction.execute(
+            "UPDATE asset_locations SET asset_id = ?2, relative_path = ?3, relative_path_key = ?4,
+               relative_path_display = ?5, path_key_verified = 1, byte_size = ?6, modified_at = ?7,
+               last_seen_at = ?8, asset_id_search = ?9, last_seen_scan_id = NULL
+             WHERE root_id = ?1 AND location_id = ?10 AND (
+               asset_id IS NOT ?2 OR relative_path IS NOT ?3 OR relative_path_key IS NOT ?4 OR
+               relative_path_display IS NOT ?5 OR path_key_verified != 1 OR byte_size IS NOT ?6 OR
+               modified_at IS NOT ?7 OR asset_id_search IS NOT ?9 OR last_seen_scan_id IS NOT NULL
+             )",
+            params![
+                root_id,
+                asset_id,
+                observation.display,
+                observation.path_key,
+                observation.display,
+                observation.byte_size,
+                observation.modified_at,
+                now_ms,
+                asset_id.to_string(),
+                location_id
+            ],
+        )?
+    } else {
+        transaction.execute(
+            "UPDATE asset_locations SET asset_id = ?2, relative_path = ?3, relative_path_key = ?4,
+               relative_path_display = ?5, file_id = NULL, file_id_key = ?6, path_key_verified = 1, byte_size = ?7,
+               modified_at = ?8, last_seen_at = ?9, asset_id_search = ?10, last_seen_scan_id = NULL
+             WHERE root_id = ?1 AND location_id = ?11 AND (
+               asset_id IS NOT ?2 OR relative_path IS NOT ?3 OR relative_path_key IS NOT ?4 OR
+               relative_path_display IS NOT ?5 OR file_id IS NOT NULL OR file_id_key IS NOT ?6 OR
+               path_key_verified != 1 OR byte_size IS NOT ?7 OR modified_at IS NOT ?8 OR
+               asset_id_search IS NOT ?10 OR last_seen_scan_id IS NOT NULL
+             )",
+            params![
+                root_id,
+                asset_id,
+                observation.display,
+                observation.path_key,
+                observation.display,
+                observation.file_id_key,
+                observation.byte_size,
+                observation.modified_at,
+                now_ms,
+                asset_id.to_string(),
+                location_id
+            ],
+        )?
+    };
+    if updated > 1 {
+        return Err(CatalogError::IntegrityCheckFailed(
+            "reconciliation updated more than one location for one identity".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn insert_reconciled_location(
+    transaction: &Transaction<'_>,
+    asset_id: Uuid,
+    root_id: Uuid,
+    observation: &StagedReconciliationRow,
+    now_ms: i64,
+) -> Result<(), CatalogError> {
+    transaction.execute(
+        "INSERT INTO asset_locations (location_id, asset_id, root_id, relative_path, relative_path_key,
+           relative_path_display, file_id, file_id_key, path_key_verified, byte_size, modified_at,
+           last_seen_at, asset_id_search, last_seen_scan_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?4, NULL, ?6, 1, ?7, ?8, ?9, ?10, NULL)",
+        params![
+            Uuid::new_v4(),
+            asset_id,
+            root_id,
+            observation.display,
+            observation.path_key,
+            observation.file_id_key,
+            observation.byte_size,
+            observation.modified_at,
+            now_ms,
+            asset_id.to_string()
+        ],
+    )?;
+    Ok(())
+}
+
+fn update_reconciled_missing_state(
+    transaction: &Transaction<'_>,
+    affected_assets: &HashSet<Uuid>,
+    now_ms: i64,
+) -> Result<(), CatalogError> {
+    for asset_id in affected_assets {
+        transaction.execute(
+            "UPDATE assets SET missing = NOT EXISTS(SELECT 1 FROM asset_locations WHERE asset_id = ?1),
+             updated_at = ?2
+             WHERE id = ?1 AND missing != NOT EXISTS(
+               SELECT 1 FROM asset_locations WHERE asset_id = ?1
+             )",
+            params![asset_id, now_ms],
+        )?;
+    }
+    Ok(())
+}
+
+fn refresh_reconciled_search_documents(
+    transaction: &Transaction<'_>,
+    _root_id: Uuid,
+    affected_assets: &HashSet<Uuid>,
+) -> Result<(), CatalogError> {
+    let fts_available = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'asset_search')",
+        [],
+        |row| row.get::<_, i64>(0),
+    )? != 0;
+    if !fts_available || affected_assets.is_empty() {
+        return Ok(());
+    }
+    transaction.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS reconciliation_search_affected (
+           asset_id BLOB PRIMARY KEY NOT NULL CHECK(length(asset_id) = 16)
+         ) WITHOUT ROWID;
+         CREATE TEMP TABLE IF NOT EXISTS reconciliation_search_backup (
+           asset_id TEXT PRIMARY KEY NOT NULL, file_name TEXT NOT NULL, path TEXT NOT NULL,
+           tags TEXT NOT NULL, metadata TEXT NOT NULL
+         ) WITHOUT ROWID;
+         CREATE TEMP TABLE IF NOT EXISTS reconciliation_search_canonical (
+           asset_id BLOB PRIMARY KEY NOT NULL CHECK(length(asset_id) = 16),
+           file_name TEXT NOT NULL, path TEXT NOT NULL
+         ) WITHOUT ROWID;
+         DELETE FROM reconciliation_search_affected;
+         DELETE FROM reconciliation_search_backup;
+         DELETE FROM reconciliation_search_canonical;",
+    )?;
+    {
+        let mut stage = transaction
+            .prepare_cached("INSERT INTO reconciliation_search_affected (asset_id) VALUES (?1)")?;
+        for asset_id in affected_assets {
+            stage.execute([asset_id])?;
+        }
+    }
+    // SQLite's CAST(TEXT AS BLOB) is not UUID bytes, so use the canonical hex projection in the
+    // set-based join.  This preserves user tags and metadata while refreshing only changed paths.
+    transaction.execute(
+        "INSERT OR IGNORE INTO reconciliation_search_backup (asset_id, file_name, path, tags, metadata)
+         SELECT search.asset_id, search.file_name, search.path, search.tags, search.metadata
+         FROM asset_search AS search
+         WHERE replace(search.asset_id, '-', '') IN
+               (SELECT lower(hex(asset_id)) FROM reconciliation_search_affected)",
+        [],
+    )?;
+    transaction.execute(
+        "DELETE FROM asset_search
+         WHERE replace(asset_id, '-', '') IN
+               (SELECT lower(hex(asset_id)) FROM reconciliation_search_affected)",
+        [],
+    )?;
+    {
+        let mut canonical_locations = transaction.prepare_cached(
+            "WITH ranked_locations AS (
+               SELECT l.asset_id, COALESCE(l.relative_path_display, l.relative_path) AS path,
+                      row_number() OVER (
+                        PARTITION BY l.asset_id
+                        ORDER BY l.root_id, l.relative_path_key, l.location_id
+                      ) AS rank
+               FROM asset_locations AS l
+               JOIN reconciliation_search_affected AS affected ON affected.asset_id = l.asset_id
+             )
+             SELECT asset_id, path FROM ranked_locations WHERE rank = 1",
+        )?;
+        let rows = canonical_locations
+            .query_map([], |row| Ok((row.get::<_, Uuid>(0)?, row.get::<_, String>(1)?)))?;
+        let mut canonical = transaction.prepare_cached(
+            "INSERT INTO reconciliation_search_canonical (asset_id, file_name, path)
+             VALUES (?1, ?2, ?3)",
+        )?;
+        for row in rows {
+            let (asset_id, path) = row?;
+            let file_name = Path::new(&path)
+                .file_name()
+                .and_then(std::ffi::OsStr::to_str)
+                .unwrap_or(&path);
+            canonical.execute(params![asset_id, file_name, path])?;
+        }
+    }
+    transaction.execute(
+        "INSERT INTO asset_search (asset_id, file_name, path, tags, metadata)
+         SELECT lower(substr(hex(a.id), 1, 8) || '-' || substr(hex(a.id), 9, 4) || '-' ||
+                      substr(hex(a.id), 13, 4) || '-' || substr(hex(a.id), 17, 4) || '-' ||
+                      substr(hex(a.id), 21)),
+                COALESCE(loc.file_name, backup.file_name), COALESCE(loc.path, backup.path),
+                COALESCE(backup.tags, ''),
+                COALESCE(
+                  backup.metadata,
+                  a.media_type || CASE
+                    WHEN a.width IS NOT NULL AND a.height IS NOT NULL
+                    THEN ' ' || a.width || 'x' || a.height
+                    ELSE ''
+                  END
+                )
+         FROM reconciliation_search_affected AS affected
+         JOIN assets AS a ON a.id = affected.asset_id
+         LEFT JOIN reconciliation_search_canonical AS loc ON loc.asset_id = a.id
+         LEFT JOIN reconciliation_search_backup AS backup
+           ON replace(backup.asset_id, '-', '') = lower(hex(a.id))
+         WHERE loc.asset_id IS NOT NULL OR backup.asset_id IS NOT NULL",
+        [],
+    )?;
+    transaction.execute_batch(
+        "DELETE FROM reconciliation_search_affected;
+         DELETE FROM reconciliation_search_backup;
+         DELETE FROM reconciliation_search_canonical",
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1810,6 +2631,28 @@ fn heartbeat_scan_live_in_transaction(
            AND scan_id = ?2
            AND lease_expires_at > (SELECT now_ms FROM clock)",
         params![root_id, scan_id, lease_duration_ms],
+    )?;
+    if updated == 0 {
+        return Err(CatalogError::ScanLeaseLost { root_id, scan_id });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn heartbeat_scan_at_in_transaction(
+    transaction: &Transaction<'_>,
+    root_id: Uuid,
+    scan_id: Uuid,
+    renewed_at_ms: i64,
+    lease_expires_at_ms: i64,
+) -> Result<(), CatalogError> {
+    let updated = transaction.execute(
+        "UPDATE active_root_scans
+         SET lease_expires_at = MAX(lease_expires_at, ?4)
+         WHERE root_id = ?1
+           AND scan_id = ?2
+           AND lease_expires_at > ?3",
+        params![root_id, scan_id, renewed_at_ms, lease_expires_at_ms],
     )?;
     if updated == 0 {
         return Err(CatalogError::ScanLeaseLost { root_id, scan_id });
@@ -2275,6 +3118,11 @@ fn apply_migrations_with_hook(
     )?;
     apply_native_path_migration(connection, hook)?;
     apply_snapshot_staging_migration(connection, hook)?;
+    apply_migration(
+        connection,
+        LOCATION_OWNER_INDEX_MIGRATION_VERSION,
+        include_str!("../migrations/0009_asset_location_owner_index.sql"),
+    )?;
 
     Ok(())
 }
@@ -2654,14 +3502,16 @@ mod tests {
     use super::{
         AssetClassificationUpdate, AssetLocationRecord, AssetRecord, BROWSE_MIGRATION_VERSION,
         CORE_MIGRATION_VERSION, CURRENT_SCHEMA_VERSION, CacheEntryRecord, CatalogError, CatalogStore,
-        CatalogStoreConfig, FTS5_MIGRATION_VERSION, NativePathMigrationStep, RootRecord,
-        SCAN_LEASE_MIGRATION_VERSION, SearchDocument, apply_migration, apply_migrations_with_hook,
-        apply_native_path_migration, configure_connection,
+        CatalogStoreConfig, FTS5_MIGRATION_VERSION, NativePathMigrationStep, ReconciliationError, RootRecord,
+        SCAN_LEASE_MIGRATION_VERSION, SNAPSHOT_STAGING_MIGRATION_VERSION, SearchDocument, apply_migration,
+        apply_migrations_with_hook, apply_native_path_migration, apply_snapshot_staging_migration,
+        configure_connection,
     };
     use atlas_geometry_core::{GeometryEdit, NormalizedRect};
     use atlas_library_scanner::{ObservedPath, ScanReport, ScannedAsset};
     use atlas_native_path_key::NativePathKey;
     use rusqlite::{Connection, OptionalExtension, params};
+    use std::collections::HashMap;
     use std::path::{Path, PathBuf};
     use std::sync::{
         Arc,
@@ -2784,6 +3634,23 @@ mod tests {
             .is_none())
     }
 
+    fn reconcile_directory_snapshot(
+        store: &mut CatalogStore,
+        root: &Path,
+        clock_ms: i64,
+    ) -> Result<atlas_library_scanner::ScanCompletion, Box<dyn std::error::Error>> {
+        use atlas_library_scanner::{ScanOptions, ScanSession};
+
+        let mut session = ScanSession::start(root, ScanOptions::default())?;
+        store.begin_scan_at(&session.progress(), clock_ms, clock_ms.saturating_add(100))?;
+        while let Some(batch) = session.next_batch(256) {
+            store.apply_scan_batch_at(&batch, clock_ms.saturating_add(1), clock_ms.saturating_add(101))?;
+        }
+        let completion = session.finish()?;
+        store.complete_scan_at(&completion, clock_ms.saturating_add(2))?;
+        Ok(completion)
+    }
+
     fn prepare_v7_snapshot_fixture(
         database_path: &Path,
         root_path: &Path,
@@ -2891,6 +3758,9 @@ mod tests {
             .map(|asset| ObservedPath {
                 relative_path_key: asset.relative_path_key.clone(),
                 relative_path_display: asset.relative_path_display.clone(),
+                file_id_key: asset.file_id_key.clone(),
+                byte_size: asset.byte_size,
+                modified_at_ms: asset.modified_at_ms,
             })
             .collect();
         Ok(ScanReport {
@@ -3525,6 +4395,7 @@ mod tests {
                 "SELECT COUNT(*) FROM sqlite_master
                  WHERE type = 'index' AND name IN (
                    'asset_locations_native_key_unique', 'asset_locations_file_id_key_idx',
+                   'asset_locations_asset_id_idx',
                    'asset_locations_root_layout_idx', 'asset_locations_root_display_layout_idx',
                    'roots_native_path_key_unique',
                    'scan_observations_scan_file_id_key_idx'
@@ -3532,7 +4403,7 @@ mod tests {
                 [],
                 |row| row.get::<_, i64>(0),
             )?,
-            6
+            7
         );
 
         let observed_path_key: Vec<u8> = connection.query_row(
@@ -3593,6 +4464,54 @@ mod tests {
         assert!(foreign_key_check_is_clean(&connection)?);
         let quick_check: String = connection.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
         assert_eq!(quick_check, "ok");
+        Ok(())
+    }
+
+    #[test]
+    fn upgrades_existing_v8_database_with_asset_owner_index_used_by_missing_lookup()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temporary = tempfile::tempdir()?;
+        let root_path = temporary.path().join("library");
+        std::fs::create_dir(&root_path)?;
+        std::fs::write(root_path.join("observed.png"), b"fixture")?;
+        let database_path = temporary.path().join("catalog.sqlite3");
+        let (_root_id, asset_id, _scan_id) = prepare_v7_snapshot_fixture(&database_path, &root_path)?;
+        let mut connection = Connection::open(&database_path)?;
+        configure_connection(&connection, false)?;
+        apply_snapshot_staging_migration(&mut connection, &mut |_| Ok(()))?;
+        assert_eq!(
+            connection.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row
+                .get::<_, i64>(0))?,
+            SNAPSHOT_STAGING_MIGRATION_VERSION
+        );
+        assert_eq!(
+            connection.query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'index' AND name = 'asset_locations_asset_id_idx'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?,
+            0
+        );
+        drop(connection);
+
+        let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))?;
+        assert_eq!(store.schema_version()?, CURRENT_SCHEMA_VERSION);
+        let query_plan = {
+            let mut statement = store
+                .connection
+                .prepare("EXPLAIN QUERY PLAN SELECT 1 FROM asset_locations WHERE asset_id = ?1 LIMIT 1")?;
+            statement
+                .query_map([asset_id], |row| row.get::<_, String>(3))?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        assert!(
+            query_plan
+                .iter()
+                .any(|detail| detail.contains("asset_locations_asset_id_idx")),
+            "missing-state lookup did not use owner index: {query_plan:?}"
+        );
+        store.quick_check()?;
         Ok(())
     }
 
@@ -3900,7 +4819,8 @@ mod tests {
     }
 
     #[test]
-    fn commits_scan_batches_before_final_location_reconciliation() -> Result<(), Box<dyn std::error::Error>> {
+    fn staged_batches_do_not_expose_locations_before_reconciliation() -> Result<(), Box<dyn std::error::Error>>
+    {
         use atlas_library_scanner::{ScanOptions, ScanSession, scan_root};
         use image::{ImageBuffer, ImageFormat, Rgba};
 
@@ -3936,28 +4856,32 @@ mod tests {
         assert_eq!(store.apply_scan_batch_at(&first_batch, 101, 1_001)?, 1);
 
         let visible_mid_scan = store.list_browse_assets(root_id, 0, 20)?;
-        assert_eq!(visible_mid_scan.total, 4);
+        assert_eq!(visible_mid_scan.total, 3);
         assert!(
             visible_mid_scan
                 .assets
                 .iter()
-                .any(|asset| asset.relative_path == "00-new.png")
+                .all(|asset| asset.relative_path != "00-new.png")
         );
         while let Some(batch) = session.next_batch(1) {
             store.apply_scan_batch_at(&batch, 102, 1_002)?;
         }
         let completion = session.finish()?;
         let summary = store.complete_scan_at(&completion, 103)?;
-
-        assert_eq!(summary.discovered_count, 3);
         assert_eq!(summary.removed_location_count, 1);
         let reconciled = store.list_browse_assets(root_id, 0, 20)?;
         assert_eq!(reconciled.total, 3);
         assert!(
-            !reconciled
+            reconciled
                 .assets
                 .iter()
-                .any(|asset| asset.relative_path == "image-0.png")
+                .any(|asset| asset.relative_path == "00-new.png")
+        );
+        assert!(
+            reconciled
+                .assets
+                .iter()
+                .all(|asset| asset.relative_path != "image-0.png")
         );
         let unrelated_updated_at: i64 = store.connection.query_row(
             "SELECT updated_at FROM assets WHERE id = ?1",
@@ -3965,6 +4889,351 @@ mod tests {
             |row| row.get(0),
         )?;
         assert_eq!(unrelated_updated_at, 2);
+        Ok(())
+    }
+
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the regression intentionally proves the complete batch lifecycle: staging, replay, conflict, cancellation, and takeover"
+    )]
+    fn scan_batches_stage_presence_idempotently_without_mutating_catalogue()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use atlas_library_scanner::{ScanOptions, ScanSession, scan_root};
+        use image::{ImageBuffer, ImageFormat, Rgba};
+
+        let directory = tempfile::tempdir()?;
+        let image = ImageBuffer::from_pixel(12, 8, Rgba([10_u8, 20, 30, 255]));
+        image.save_with_format(directory.path().join("existing.png"), ImageFormat::Png)?;
+        let initial = scan_root(directory.path(), ScanOptions::default())?;
+        let root_id = initial.root_id;
+        let mut store = CatalogStore::open_in_memory(true)?;
+        store.apply_scan_report(&initial)?;
+        let before = (
+            store.asset_count()?,
+            store
+                .connection
+                .query_row("SELECT COUNT(*) FROM asset_locations", [], |row| {
+                    row.get::<_, i64>(0)
+                })?,
+            store
+                .connection
+                .query_row("SELECT COUNT(*) FROM asset_search", [], |row| {
+                    row.get::<_, i64>(0)
+                })?,
+        );
+
+        image.save_with_format(directory.path().join("decoded.png"), ImageFormat::Png)?;
+        std::fs::write(directory.path().join("decode-red.png"), b"not a PNG")?;
+        let mut session = ScanSession::start(directory.path(), ScanOptions::default())?;
+        store.begin_scan_at(&session.progress(), 10, 100)?;
+        let batch = session.next_batch(256).ok_or("expected staged batch")?;
+        assert_eq!(batch.observed_path_keys.len(), 3);
+        assert_eq!(batch.assets.len(), 2);
+        assert_eq!(store.apply_scan_batch_at(&batch, 20, 110)?, 3);
+        let after_first_stage = (
+            store.asset_count()?,
+            store
+                .connection
+                .query_row("SELECT COUNT(*) FROM asset_locations", [], |row| {
+                    row.get::<_, i64>(0)
+                })?,
+            store
+                .connection
+                .query_row("SELECT COUNT(*) FROM asset_search", [], |row| {
+                    row.get::<_, i64>(0)
+                })?,
+        );
+        assert_eq!(after_first_stage, before);
+        let decode_red: (Option<String>, Option<i64>, Option<i64>) = store.connection.query_row(
+            "SELECT media_type, width, height FROM scan_observations
+             WHERE root_id = ?1 AND scan_id = ?2 AND relative_path_display = 'decode-red.png'",
+            params![root_id, batch.progress.scan_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        assert_eq!(decode_red, (None, None, None));
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT COUNT(*) FROM scan_observations WHERE root_id = ?1 AND scan_id = ?2",
+                params![root_id, batch.progress.scan_id],
+                |row| row.get::<_, i64>(0),
+            )?,
+            3
+        );
+
+        assert_eq!(store.apply_scan_batch_at(&batch, 21, 120)?, 3);
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT COUNT(*) FROM scan_observations WHERE root_id = ?1 AND scan_id = ?2",
+                params![root_id, batch.progress.scan_id],
+                |row| row.get::<_, i64>(0),
+            )?,
+            3
+        );
+        let mut conflicting = batch.clone();
+        let decoded_index = conflicting
+            .assets
+            .iter()
+            .position(|asset| asset.relative_path == "decoded.png")
+            .ok_or("missing decoded observation")?;
+        let decoded_key = conflicting.assets[decoded_index].relative_path_key.clone();
+        conflicting.assets[decoded_index].byte_size =
+            conflicting.assets[decoded_index].byte_size.saturating_add(1);
+        let observed_index = conflicting
+            .observed_path_keys
+            .iter()
+            .position(|observation| observation.relative_path_key == decoded_key)
+            .ok_or("missing matching native observation")?;
+        conflicting.observed_path_keys[observed_index].byte_size = conflicting.observed_path_keys
+            [observed_index]
+            .byte_size
+            .saturating_add(1);
+        assert!(matches!(
+            store.apply_scan_batch_at(&conflicting, 22, 130),
+            Err(CatalogError::ConflictingScanObservation { scan_id }) if scan_id == batch.progress.scan_id
+        ));
+        assert_eq!(
+            store
+                .connection
+                .query_row("SELECT COUNT(*) FROM scan_observations", [], |row| {
+                    row.get::<_, i64>(0)
+                })?,
+            3
+        );
+        assert_eq!(
+            (
+                store.asset_count()?,
+                store
+                    .connection
+                    .query_row("SELECT COUNT(*) FROM asset_locations", [], |row| {
+                        row.get::<_, i64>(0)
+                    })?,
+                store
+                    .connection
+                    .query_row("SELECT COUNT(*) FROM asset_search", [], |row| {
+                        row.get::<_, i64>(0)
+                    })?,
+            ),
+            before
+        );
+        assert!(foreign_key_check_is_clean(&store.connection)?);
+        store.quick_check()?;
+
+        assert!(store.cancel_scan(root_id, batch.progress.scan_id)?);
+        assert_eq!(
+            store
+                .connection
+                .query_row("SELECT COUNT(*) FROM scan_observations", [], |row| {
+                    row.get::<_, i64>(0)
+                })?,
+            0
+        );
+        let mut retry = ScanSession::start(directory.path(), ScanOptions::default())?;
+        store.begin_scan_at(&retry.progress(), 30, 100)?;
+        let retry_batch = retry.next_batch(256).ok_or("expected retry batch")?;
+        store.apply_scan_batch_at(&retry_batch, 40, 110)?;
+        let takeover = ScanSession::start(directory.path(), ScanOptions::default())?;
+        let claim = store.begin_scan_at(&takeover.progress(), 110, 210)?;
+        assert_eq!(claim.recovered_scan_id, Some(retry_batch.progress.scan_id));
+        assert_eq!(
+            store
+                .connection
+                .query_row("SELECT COUNT(*) FROM scan_observations", [], |row| {
+                    row.get::<_, i64>(0)
+                })?,
+            0
+        );
+        assert!(foreign_key_check_is_clean(&store.connection)?);
+        store.quick_check()?;
+        Ok(())
+    }
+
+    #[test]
+    fn staging_constraint_and_conflict_failures_roll_back_progress_and_rows()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use atlas_library_scanner::{ScanOptions, ScanSession};
+        use image::{ImageBuffer, ImageFormat, Rgba};
+
+        let directory = tempfile::tempdir()?;
+        let image = ImageBuffer::from_pixel(8, 8, Rgba([1_u8, 2, 3, 255]));
+        image.save_with_format(directory.path().join("first.png"), ImageFormat::Png)?;
+        image.save_with_format(directory.path().join("second.png"), ImageFormat::Png)?;
+        let mut store = CatalogStore::open_in_memory(false)?;
+        let mut invalid_session = ScanSession::start(directory.path(), ScanOptions::default())?;
+        store.begin_scan_at(&invalid_session.progress(), 10, 100)?;
+        let mut invalid_batch = invalid_session.next_batch(256).ok_or("expected invalid batch")?;
+        invalid_batch.assets[0].width = 0;
+        assert!(matches!(
+            store.apply_scan_batch_at(&invalid_batch, 20, 110),
+            Err(CatalogError::Sqlite(error))
+                if matches!(
+                    error.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::ConstraintViolation)
+                )
+        ));
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT lease_expires_at, processed_count, discovered_count FROM active_root_scans
+                 WHERE root_id = ?1",
+                [invalid_batch.progress.root_id],
+                |row| Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?
+                )),
+            )?,
+            (100, 0, 0)
+        );
+        assert_eq!(
+            store
+                .connection
+                .query_row("SELECT COUNT(*) FROM scan_observations", [], |row| {
+                    row.get::<_, i64>(0)
+                })?,
+            0
+        );
+        assert!(store.cancel_scan(invalid_batch.progress.root_id, invalid_batch.progress.scan_id)?);
+
+        let mut conflict_session = ScanSession::start(directory.path(), ScanOptions::default())?;
+        store.begin_scan_at(&conflict_session.progress(), 30, 120)?;
+        let conflict_batch = conflict_session
+            .next_batch(256)
+            .ok_or("expected conflict batch")?;
+        let existing = conflict_batch
+            .observed_path_keys
+            .last()
+            .ok_or("expected second observation")?;
+        store.connection.execute(
+            "INSERT INTO scan_observations (
+               root_id, scan_id, relative_path_key, relative_path_display, file_id_key,
+               byte_size, modified_at, media_type, width, height
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'image/png', 8, 8)",
+            params![
+                conflict_batch.progress.root_id,
+                conflict_batch.progress.scan_id,
+                existing.relative_path_key.as_blob(),
+                existing.relative_path_display,
+                existing
+                    .file_id_key
+                    .as_ref()
+                    .map(atlas_native_file_id::NativeFileIdKey::as_blob),
+                i64::try_from(existing.byte_size.saturating_add(1))?,
+                existing.modified_at_ms,
+            ],
+        )?;
+        assert!(matches!(
+            store.apply_scan_batch_at(&conflict_batch, 40, 130),
+            Err(CatalogError::ConflictingScanObservation { scan_id }) if scan_id == conflict_batch.progress.scan_id
+        ));
+        // The first pending row was only in the temp table, so a conflict on the second durable
+        // row cannot partially persist it or the lease/progress refresh.
+        assert_eq!(
+            store
+                .connection
+                .query_row("SELECT COUNT(*) FROM scan_observations", [], |row| {
+                    row.get::<_, i64>(0)
+                })?,
+            1
+        );
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT lease_expires_at, processed_count, discovered_count FROM active_root_scans
+                 WHERE root_id = ?1",
+                [conflict_batch.progress.root_id],
+                |row| Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?
+                )),
+            )?,
+            (120, 0, 0)
+        );
+        assert!(foreign_key_check_is_clean(&store.connection)?);
+        store.quick_check()?;
+        Ok(())
+    }
+
+    #[test]
+    fn completion_reconciles_complete_and_empty_snapshots() -> Result<(), Box<dyn std::error::Error>> {
+        use atlas_library_scanner::{ScanOptions, ScanSession, scan_root};
+        use image::{ImageBuffer, ImageFormat, Rgba};
+
+        let directory = tempfile::tempdir()?;
+        let image = ImageBuffer::from_pixel(8, 8, Rgba([1_u8, 2, 3, 255]));
+        image.save_with_format(directory.path().join("keep.png"), ImageFormat::Png)?;
+        let initial = scan_root(directory.path(), ScanOptions::default())?;
+        let root_id = initial.root_id;
+        let mut store = CatalogStore::open_in_memory(false)?;
+        store.apply_scan_report(&initial)?;
+        std::fs::remove_file(directory.path().join("keep.png"))?;
+        image.save_with_format(directory.path().join("unapplied.png"), ImageFormat::Png)?;
+        let mut unapplied = ScanSession::start(directory.path(), ScanOptions::default())?;
+        store.begin_scan_at(&unapplied.progress(), 10, 100)?;
+        while let Some(batch) = unapplied.next_batch(256) {
+            store.apply_scan_batch_at(&batch, 15, 105)?;
+        }
+        let completion = unapplied.finish()?;
+        store.complete_scan_at(&completion, 20)?;
+        assert_eq!(store.list_browse_assets(root_id, 0, 10)?.total, 1);
+
+        let empty_directory = tempfile::tempdir()?;
+        let empty = ScanSession::start(empty_directory.path(), ScanOptions::default())?;
+        store.begin_scan_at(&empty.progress(), 30, 120)?;
+        let empty_completion = empty.finish()?;
+        store.complete_scan_at(&empty_completion, 40)?;
+        assert!(foreign_key_check_is_clean(&store.connection)?);
+        store.quick_check()?;
+        Ok(())
+    }
+
+    #[test]
+    fn staged_batch_cursor_is_contiguous_and_replay_never_regresses_progress()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use atlas_library_scanner::{ScanOptions, ScanSession};
+        use image::{ImageBuffer, ImageFormat, Rgba};
+
+        let directory = tempfile::tempdir()?;
+        let image = ImageBuffer::from_pixel(8, 8, Rgba([1_u8, 2, 3, 255]));
+        image.save_with_format(directory.path().join("first.png"), ImageFormat::Png)?;
+        image.save_with_format(directory.path().join("second.png"), ImageFormat::Png)?;
+        let mut store = CatalogStore::open_in_memory(false)?;
+        let mut session = ScanSession::start(directory.path(), ScanOptions::default())?;
+        store.begin_scan_at(&session.progress(), 10, 100)?;
+        let first = session.next_batch(1).ok_or("expected first batch")?;
+        assert_eq!(first.start_processed_count, 0);
+        store.apply_scan_batch_at(&first, 20, 110)?;
+        assert_eq!(store.apply_scan_batch_at(&first, 21, 120)?, 1);
+        let second = session.next_batch(1).ok_or("expected second batch")?;
+        assert_eq!(second.start_processed_count, 1);
+        let mut gap = second.clone();
+        gap.start_processed_count = 2;
+        assert!(matches!(
+            store.apply_scan_batch_at(&gap, 22, 130),
+            Err(CatalogError::ScanBatchGap { scan_id }) if scan_id == second.progress.scan_id
+        ));
+        let mut changed_total = second.clone();
+        changed_total.progress.total_count = changed_total.progress.total_count.saturating_add(1);
+        assert!(matches!(
+            store.apply_scan_batch_at(&changed_total, 22, 130),
+            Err(CatalogError::ScanBatchProgressConflict { scan_id }) if scan_id == second.progress.scan_id
+        ));
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT processed_count, total_count FROM active_root_scans WHERE root_id = ?1",
+                [second.progress.root_id],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )?,
+            (1, 2)
+        );
+        store.apply_scan_batch_at(&second, 23, 130)?;
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT processed_count, total_count FROM active_root_scans WHERE root_id = ?1",
+                [second.progress.root_id],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )?,
+            (2, 2)
+        );
         Ok(())
     }
 
@@ -4016,9 +5285,8 @@ mod tests {
         ));
         let retry_batch = second.next_batch(256).ok_or("expected takeover retry batch")?;
         assert_eq!(store.apply_scan_batch_at(&retry_batch, 151, 300)?, 1);
-        let summary = store.complete_scan_at(&second.finish()?, 152)?;
-        assert_eq!(summary.root_id, retry_batch.progress.root_id);
-        assert_eq!(summary.discovered_count, 1);
+        let completion = second.finish()?;
+        store.complete_scan_at(&completion, 152)?;
         assert!(!store.cancel_scan(retry_batch.progress.root_id, second_id)?);
         Ok(())
     }
@@ -4044,8 +5312,8 @@ mod tests {
             store.apply_scan_batch(&batch, 30_000)?;
         }
         let completion = session.finish()?;
-        let summary = store.complete_scan(&completion)?;
-        assert_eq!(summary.discovered_count, 1);
+        store.complete_scan(&completion)?;
+        assert!(!store.cancel_scan(completion.progress.root_id, completion.progress.scan_id)?);
 
         let expired = ScanSession::start(directory.path(), ScanOptions::default())?;
         store.begin_scan(&expired.progress(), 30_000)?;
@@ -4138,8 +5406,9 @@ mod tests {
         while let Some(retry_batch) = retry.next_batch(256) {
             store.apply_scan_batch_at(&retry_batch, 130, 230)?;
         }
-        let summary = store.complete_scan_at(&retry.finish()?, 140)?;
-        assert_eq!(summary.removed_location_count, 1);
+        let completion = retry.finish()?;
+        store.complete_scan_at(&completion, 140)?;
+        assert!(!store.cancel_scan(root_id, completion.progress.scan_id)?);
         assert_eq!(store.list_browse_assets(root_id, 0, 10)?.total, 1);
         Ok(())
     }
@@ -4327,6 +5596,562 @@ mod tests {
 
         let result = store.upsert_asset(&asset);
         assert!(matches!(result, Err(CatalogError::InvalidRating(6))));
+        Ok(())
+    }
+
+    #[test]
+    fn completion_preserves_search_metadata_after_the_last_location_disappears()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use image::{ImageBuffer, ImageFormat, Rgba};
+
+        let directory = tempfile::tempdir()?;
+        let nested = directory.path().join("nested");
+        std::fs::create_dir(&nested)?;
+        ImageBuffer::from_pixel(9, 7, Rgba([2_u8, 4, 6, 255]))
+            .save_with_format(nested.join("tagged.png"), ImageFormat::Png)?;
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let first = reconcile_directory_snapshot(&mut store, directory.path(), 10)?;
+        let asset_id = store.list_browse_assets(first.progress.root_id, 0, 10)?.assets[0].asset_id;
+        store.replace_search_document(&SearchDocument {
+            asset_id,
+            file_name: "tagged.png".to_owned(),
+            path: "nested/tagged.png".to_owned(),
+            tags: "irreplaceable-tag".to_owned(),
+            metadata: "user-note".to_owned(),
+        })?;
+
+        std::fs::remove_file(nested.join("tagged.png"))?;
+        let removed = reconcile_directory_snapshot(&mut store, directory.path(), 30)?;
+        assert_eq!(removed.progress.total_count, 0);
+        assert_eq!(store.search_asset_ids("irreplaceable", 10)?, [asset_id]);
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT file_name, path, tags, metadata FROM asset_search WHERE asset_id = ?1",
+                [asset_id.to_string()],
+                |row| Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?
+                )),
+            )?,
+            (
+                "tagged.png".to_owned(),
+                "nested/tagged.png".to_owned(),
+                "irreplaceable-tag".to_owned(),
+                "user-note".to_owned(),
+            )
+        );
+        assert_eq!(
+            store
+                .connection
+                .query_row("SELECT missing FROM assets WHERE id = ?1", [asset_id], |row| row
+                    .get::<_, i64>(
+                    0
+                ))?,
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unchanged_completion_avoids_timestamp_only_catalogue_writes() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use image::{ImageBuffer, ImageFormat, Rgba};
+
+        let directory = tempfile::tempdir()?;
+        ImageBuffer::from_pixel(9, 7, Rgba([2_u8, 4, 6, 255]))
+            .save_with_format(directory.path().join("warm.png"), ImageFormat::Png)?;
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let first = reconcile_directory_snapshot(&mut store, directory.path(), 10)?;
+        let asset_id = store.list_browse_assets(first.progress.root_id, 0, 10)?.assets[0].asset_id;
+        let before: (i64, i64) = store.connection.query_row(
+            "SELECT a.updated_at, l.last_seen_at
+             FROM assets AS a JOIN asset_locations AS l ON l.asset_id = a.id WHERE a.id = ?1",
+            [asset_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+
+        reconcile_directory_snapshot(&mut store, directory.path(), 1_000)?;
+        let after: (i64, i64) = store.connection.query_row(
+            "SELECT a.updated_at, l.last_seen_at
+             FROM assets AS a JOIN asset_locations AS l ON l.asset_id = a.id WHERE a.id = ?1",
+            [asset_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(after, before);
+        Ok(())
+    }
+
+    #[test]
+    fn native_rename_preserves_asset_location_edits_cache_and_search_tags()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use image::{ImageBuffer, ImageFormat, Rgba};
+
+        let directory = tempfile::tempdir()?;
+        let old_path = directory.path().join("old.png");
+        ImageBuffer::from_pixel(9, 7, Rgba([2_u8, 4, 6, 255]))
+            .save_with_format(&old_path, ImageFormat::Png)?;
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let first = reconcile_directory_snapshot(&mut store, directory.path(), 10)?;
+        let asset_id = store.list_browse_assets(first.progress.root_id, 0, 10)?.assets[0].asset_id;
+        let location_id: Uuid = store.connection.query_row(
+            "SELECT location_id FROM asset_locations WHERE asset_id = ?1",
+            [asset_id],
+            |row| row.get(0),
+        )?;
+        store.update_asset_classification(asset_id, 5, true, Some("yellow"), 20)?;
+        store.rotate_asset(asset_id, true, 21)?;
+        store.upsert_cache_entry(&CacheEntryRecord {
+            cache_key: "rename-preview".to_owned(),
+            asset_id,
+            representation: "preview".to_owned(),
+            lod: 320,
+            geometry_revision: 1,
+            color_space: "srgb".to_owned(),
+            relative_path: PathBuf::from("previews/rename.rgba"),
+            byte_size: 64,
+            last_accessed_at: 21,
+            created_at: 21,
+        })?;
+        store.replace_search_document(&SearchDocument {
+            asset_id,
+            file_name: "old.png".to_owned(),
+            path: "old.png".to_owned(),
+            tags: "keep-this-tag".to_owned(),
+            metadata: "keep-this-note".to_owned(),
+        })?;
+
+        std::fs::rename(&old_path, directory.path().join("folder-new.png"))?;
+        reconcile_directory_snapshot(&mut store, directory.path(), 30)?;
+        let page = store.list_browse_assets(first.progress.root_id, 0, 10)?;
+        assert_eq!(page.total, 1);
+        assert_eq!(page.assets[0].asset_id, asset_id);
+        assert_eq!(page.assets[0].relative_path, "folder-new.png");
+        assert_eq!(page.assets[0].rating, 5);
+        assert!(page.assets[0].favorite);
+        assert_eq!(page.assets[0].quarter_turns, 1);
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT location_id FROM asset_locations WHERE asset_id = ?1",
+                [asset_id],
+                |row| row.get::<_, Uuid>(0),
+            )?,
+            location_id
+        );
+        assert!(store.cache_entry_is_current(asset_id, "preview", Path::new("previews/rename.rgba"))?);
+        assert_eq!(store.search_asset_ids("keep", 10)?, [asset_id]);
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT file_name, path FROM asset_search WHERE asset_id = ?1",
+                [asset_id.to_string()],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )?,
+            ("folder-new.png".to_owned(), "folder-new.png".to_owned())
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unsafe_completion_never_consumes_an_unobserved_location_as_a_rename()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use atlas_library_scanner::{ScanOptions, ScanSession};
+        use image::{ImageBuffer, ImageFormat, Rgba};
+        use std::collections::HashSet;
+
+        let directory = tempfile::tempdir()?;
+        let original = directory.path().join("original.png");
+        ImageBuffer::from_pixel(9, 7, Rgba([2_u8, 4, 6, 255]))
+            .save_with_format(&original, ImageFormat::Png)?;
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let first = reconcile_directory_snapshot(&mut store, directory.path(), 10)?;
+        let asset_id = store.list_browse_assets(first.progress.root_id, 0, 10)?.assets[0].asset_id;
+
+        std::fs::rename(&original, directory.path().join("renamed.png"))?;
+        let mut session = ScanSession::start(directory.path(), ScanOptions::default())?;
+        store.begin_scan_at(&session.progress(), 30, 130)?;
+        while let Some(batch) = session.next_batch(256) {
+            store.apply_scan_batch_at(&batch, 31, 131)?;
+        }
+        let mut completion = session.finish()?;
+        completion.reconciliation_safe = false;
+        store.complete_scan_at(&completion, 32)?;
+
+        let page = store.list_browse_assets(first.progress.root_id, 0, 10)?;
+        assert_eq!(page.total, 2);
+        assert!(page.assets.iter().all(|asset| asset.asset_id == asset_id));
+        let paths = page
+            .assets
+            .iter()
+            .map(|asset| asset.relative_path.as_str())
+            .collect::<HashSet<_>>();
+        assert_eq!(paths, HashSet::from(["original.png", "renamed.png"]));
+        Ok(())
+    }
+
+    #[test]
+    fn replacement_at_the_same_path_allocates_new_asset_and_location_identities()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use image::{ImageBuffer, ImageFormat, Rgba};
+
+        let directory = tempfile::tempdir()?;
+        let archive = tempfile::tempdir()?;
+        let path = directory.path().join("replace.png");
+        ImageBuffer::from_pixel(9, 7, Rgba([2_u8, 4, 6, 255])).save_with_format(&path, ImageFormat::Png)?;
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let first = reconcile_directory_snapshot(&mut store, directory.path(), 10)?;
+        let old_asset_id = store.list_browse_assets(first.progress.root_id, 0, 10)?.assets[0].asset_id;
+        let old_location_id: Uuid = store.connection.query_row(
+            "SELECT location_id FROM asset_locations WHERE asset_id = ?1",
+            [old_asset_id],
+            |row| row.get(0),
+        )?;
+        store.update_asset_classification(old_asset_id, 5, true, Some("yellow"), 20)?;
+
+        std::fs::rename(&path, archive.path().join("old-replace.png"))?;
+        ImageBuffer::from_pixel(13, 11, Rgba([8_u8, 6, 4, 255])).save_with_format(&path, ImageFormat::Png)?;
+        reconcile_directory_snapshot(&mut store, directory.path(), 30)?;
+
+        let page = store.list_browse_assets(first.progress.root_id, 0, 10)?;
+        assert_eq!(page.total, 1);
+        let new_asset_id = page.assets[0].asset_id;
+        assert_ne!(new_asset_id, old_asset_id);
+        assert_eq!(
+            (page.assets[0].width, page.assets[0].height),
+            (Some(13), Some(11))
+        );
+        let new_location_id: Uuid = store.connection.query_row(
+            "SELECT location_id FROM asset_locations WHERE asset_id = ?1",
+            [new_asset_id],
+            |row| row.get(0),
+        )?;
+        assert_ne!(new_location_id, old_location_id);
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT missing, rating, favorite FROM assets WHERE id = ?1",
+                [old_asset_id],
+                |row| Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?
+                )),
+            )?,
+            (1, 5, 1)
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_two_file_swap_preserves_the_identities_attached_to_each_file()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use image::{ImageBuffer, ImageFormat, Rgba};
+
+        let directory = tempfile::tempdir()?;
+        let first_path = directory.path().join("first.png");
+        let second_path = directory.path().join("second.png");
+        ImageBuffer::from_pixel(9, 7, Rgba([1_u8, 2, 3, 255]))
+            .save_with_format(&first_path, ImageFormat::Png)?;
+        ImageBuffer::from_pixel(13, 11, Rgba([4_u8, 5, 6, 255]))
+            .save_with_format(&second_path, ImageFormat::Png)?;
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let initial = reconcile_directory_snapshot(&mut store, directory.path(), 10)?;
+        let identities = {
+            let mut statement = store.connection.prepare(
+                "SELECT relative_path_display, asset_id, location_id
+                 FROM asset_locations WHERE root_id = ?1",
+            )?;
+            statement
+                .query_map([initial.progress.root_id], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        (row.get::<_, Uuid>(1)?, row.get::<_, Uuid>(2)?),
+                    ))
+                })?
+                .collect::<Result<HashMap<_, _>, _>>()?
+        };
+        let first_identity = identities
+            .get("first.png")
+            .copied()
+            .ok_or("missing first identity")?;
+        let second_identity = identities
+            .get("second.png")
+            .copied()
+            .ok_or("missing second identity")?;
+
+        let temporary_path = directory.path().join("swap.tmp");
+        std::fs::rename(&first_path, &temporary_path)?;
+        std::fs::rename(&second_path, &first_path)?;
+        std::fs::rename(&temporary_path, &second_path)?;
+        reconcile_directory_snapshot(&mut store, directory.path(), 30)?;
+
+        let swapped = {
+            let mut statement = store.connection.prepare(
+                "SELECT relative_path_display, asset_id, location_id
+                 FROM asset_locations WHERE root_id = ?1",
+            )?;
+            statement
+                .query_map([initial.progress.root_id], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        (row.get::<_, Uuid>(1)?, row.get::<_, Uuid>(2)?),
+                    ))
+                })?
+                .collect::<Result<HashMap<_, _>, _>>()?
+        };
+        assert_eq!(swapped.get("first.png"), Some(&second_identity));
+        assert_eq!(swapped.get("second.png"), Some(&first_identity));
+        assert!(foreign_key_check_is_clean(&store.connection)?);
+        store.quick_check()?;
+        Ok(())
+    }
+
+    #[test]
+    fn decode_failure_preserves_existing_media_and_creates_a_presence_placeholder()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use image::{ImageBuffer, ImageFormat, Rgba};
+
+        let directory = tempfile::tempdir()?;
+        let existing_path = directory.path().join("existing.png");
+        ImageBuffer::from_pixel(9, 7, Rgba([2_u8, 4, 6, 255]))
+            .save_with_format(&existing_path, ImageFormat::Png)?;
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let initial = reconcile_directory_snapshot(&mut store, directory.path(), 10)?;
+        let existing_asset_id = store.list_browse_assets(initial.progress.root_id, 0, 10)?.assets[0].asset_id;
+
+        std::fs::write(&existing_path, b"corrupt but still present")?;
+        std::fs::write(directory.path().join("new-corrupt.png"), b"also not decodable")?;
+        let completion = reconcile_directory_snapshot(&mut store, directory.path(), 30)?;
+        assert_eq!(completion.progress.discovered_count, 0);
+        assert_eq!(completion.progress.issue_count, 2);
+
+        let existing: (String, Option<i64>, Option<i64>, i64) = store.connection.query_row(
+            "SELECT media_type, width, height, missing FROM assets WHERE id = ?1",
+            [existing_asset_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+        assert_eq!(existing, ("image/png".to_owned(), Some(9), Some(7), 0));
+        let placeholder: (String, Option<i64>, Option<i64>, i64) = store.connection.query_row(
+            "SELECT a.media_type, a.width, a.height, a.missing
+             FROM assets AS a JOIN asset_locations AS l ON l.asset_id = a.id
+             WHERE l.root_id = ?1 AND l.relative_path_display = 'new-corrupt.png'",
+            [initial.progress.root_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+        assert_eq!(
+            placeholder,
+            ("application/octet-stream".to_owned(), None, None, 0)
+        );
+        assert_eq!(
+            store.list_browse_assets(initial.progress.root_id, 0, 10)?.total,
+            2
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reconciliation_fault_after_key_release_rolls_back_catalogue_and_retains_staging()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use atlas_library_scanner::{ScanOptions, ScanSession};
+        use image::{ImageBuffer, ImageFormat, Rgba};
+
+        let directory = tempfile::tempdir()?;
+        let old_path = directory.path().join("before.png");
+        ImageBuffer::from_pixel(9, 7, Rgba([2_u8, 4, 6, 255]))
+            .save_with_format(&old_path, ImageFormat::Png)?;
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let initial = reconcile_directory_snapshot(&mut store, directory.path(), 10)?;
+        let before = store.list_browse_assets(initial.progress.root_id, 0, 10)?.assets[0].clone();
+
+        std::fs::rename(&old_path, directory.path().join("after.png"))?;
+        let mut session = ScanSession::start(directory.path(), ScanOptions::default())?;
+        store.begin_scan_at(&session.progress(), 30, 130)?;
+        while let Some(batch) = session.next_batch(256) {
+            store.apply_scan_batch_at(&batch, 31, 131)?;
+        }
+        let completion = session.finish()?;
+        store.connection.execute_batch(
+            "CREATE TEMP TRIGGER fail_reconciliation_after_release
+             BEFORE UPDATE OF relative_path_display ON asset_locations
+             WHEN NEW.relative_path_display = 'after.png'
+             BEGIN SELECT RAISE(ABORT, 'injected reconciliation fault'); END;",
+        )?;
+        assert!(matches!(
+            store.complete_scan_at(&completion, 32),
+            Err(CatalogError::Sqlite(_))
+        ));
+        store
+            .connection
+            .execute_batch("DROP TRIGGER fail_reconciliation_after_release")?;
+
+        let after = store.list_browse_assets(initial.progress.root_id, 0, 10)?;
+        assert_eq!(after.assets, [before]);
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT COUNT(*) FROM active_root_scans WHERE root_id = ?1 AND scan_id = ?2",
+                params![completion.progress.root_id, completion.progress.scan_id],
+                |row| row.get::<_, i64>(0),
+            )?,
+            1
+        );
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT COUNT(*) FROM scan_observations WHERE root_id = ?1 AND scan_id = ?2",
+                params![completion.progress.root_id, completion.progress.scan_id],
+                |row| row.get::<_, i64>(0),
+            )?,
+            1
+        );
+        assert!(foreign_key_check_is_clean(&store.connection)?);
+        store.quick_check()?;
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_staged_native_key_fails_closed_and_retains_the_scan_evidence()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use atlas_library_scanner::{ScanOptions, ScanSession};
+        use image::{ImageBuffer, ImageFormat, Rgba};
+
+        let directory = tempfile::tempdir()?;
+        ImageBuffer::from_pixel(9, 7, Rgba([2_u8, 4, 6, 255]))
+            .save_with_format(directory.path().join("stable.png"), ImageFormat::Png)?;
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let initial = reconcile_directory_snapshot(&mut store, directory.path(), 10)?;
+        let before = store.list_browse_assets(initial.progress.root_id, 0, 10)?;
+
+        let mut session = ScanSession::start(directory.path(), ScanOptions::default())?;
+        store.begin_scan_at(&session.progress(), 30, 130)?;
+        while let Some(batch) = session.next_batch(256) {
+            store.apply_scan_batch_at(&batch, 31, 131)?;
+        }
+        let completion = session.finish()?;
+        store.connection.execute(
+            "UPDATE scan_observations SET relative_path_key = X'01'
+             WHERE root_id = ?1 AND scan_id = ?2",
+            params![completion.progress.root_id, completion.progress.scan_id],
+        )?;
+        assert!(matches!(
+            store.complete_scan_at(&completion, 32),
+            Err(CatalogError::NativePath(_))
+        ));
+        assert_eq!(store.list_browse_assets(initial.progress.root_id, 0, 10)?, before);
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT COUNT(*) FROM active_root_scans WHERE root_id = ?1 AND scan_id = ?2",
+                params![completion.progress.root_id, completion.progress.scan_id],
+                |row| row.get::<_, i64>(0),
+            )?,
+            1
+        );
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT COUNT(*) FROM scan_observations WHERE root_id = ?1 AND scan_id = ?2",
+                params![completion.progress.root_id, completion.progress.scan_id],
+                |row| row.get::<_, i64>(0),
+            )?,
+            1
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ambiguous_file_identity_rolls_back_completion_and_retains_staging()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use atlas_library_scanner::{ScanOptions, ScanSession};
+        use image::{ImageBuffer, ImageFormat, Rgba};
+
+        let directory = tempfile::tempdir()?;
+        let first = directory.path().join("first.png");
+        ImageBuffer::from_pixel(9, 7, Rgba([2_u8, 4, 6, 255])).save_with_format(&first, ImageFormat::Png)?;
+        std::fs::hard_link(&first, directory.path().join("second.png"))?;
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let initial = reconcile_directory_snapshot(&mut store, directory.path(), 10)?;
+        let original_asset = store.list_browse_assets(initial.progress.root_id, 0, 10)?.assets[0].asset_id;
+        let split_asset = Uuid::new_v4();
+        let mut split_record = test_asset(split_asset);
+        split_record.content_hash = None;
+        store.upsert_asset(&split_record)?;
+        store.connection.execute(
+            "UPDATE asset_locations SET asset_id = ?1, asset_id_search = ?2
+             WHERE root_id = ?3 AND relative_path_display = 'second.png'",
+            params![split_asset, split_asset.to_string(), initial.progress.root_id],
+        )?;
+        let before = store.list_browse_assets(initial.progress.root_id, 0, 10)?;
+
+        let mut session = ScanSession::start(directory.path(), ScanOptions::default())?;
+        store.begin_scan_at(&session.progress(), 30, 130)?;
+        while let Some(batch) = session.next_batch(256) {
+            store.apply_scan_batch_at(&batch, 31, 131)?;
+        }
+        let completion = session.finish()?;
+        assert!(matches!(
+            store.complete_scan_at(&completion, 32),
+            Err(CatalogError::Reconciliation(
+                ReconciliationError::AmbiguousReconciliation { .. }
+            ))
+        ));
+        assert_eq!(store.list_browse_assets(initial.progress.root_id, 0, 10)?, before);
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT COUNT(*) FROM active_root_scans WHERE root_id = ?1 AND scan_id = ?2",
+                params![completion.progress.root_id, completion.progress.scan_id],
+                |row| row.get::<_, i64>(0),
+            )?,
+            1
+        );
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT COUNT(*) FROM scan_observations WHERE root_id = ?1 AND scan_id = ?2",
+                params![completion.progress.root_id, completion.progress.scan_id],
+                |row| row.get::<_, i64>(0),
+            )?,
+            2
+        );
+        assert!(
+            store.connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM assets WHERE id = ?1)",
+                [original_asset],
+                |row| row.get::<_, i64>(0),
+            )? != 0
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn completion_groups_new_hardlinks_under_one_asset() -> Result<(), Box<dyn std::error::Error>> {
+        use atlas_library_scanner::{ScanOptions, ScanSession};
+        use image::{ImageBuffer, ImageFormat, Rgba};
+
+        let directory = tempfile::tempdir()?;
+        let first = directory.path().join("first.png");
+        ImageBuffer::from_pixel(7, 5, Rgba([2_u8, 4, 6, 255])).save_with_format(&first, ImageFormat::Png)?;
+        std::fs::hard_link(&first, directory.path().join("second.png"))?;
+
+        let mut session = ScanSession::start(directory.path(), ScanOptions::default())?;
+        let mut store = CatalogStore::open_in_memory(true)?;
+        store.begin_scan_at(&session.progress(), 10, 100)?;
+        while let Some(batch) = session.next_batch(16) {
+            store.apply_scan_batch_at(&batch, 20, 110)?;
+        }
+        let completion = session.finish()?;
+        store.complete_scan_at(&completion, 30)?;
+
+        let page = store.list_browse_assets(completion.progress.root_id, 0, 10)?;
+        assert_eq!(page.total, 2);
+        assert_eq!(page.assets[0].asset_id, page.assets[1].asset_id);
+        let (assets, locations): (i64, i64) = store.connection.query_row(
+            "SELECT (SELECT COUNT(*) FROM assets), (SELECT COUNT(*) FROM asset_locations)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!((assets, locations), (1, 2));
+        assert!(foreign_key_check_is_clean(&store.connection)?);
+        store.quick_check()?;
         Ok(())
     }
 }

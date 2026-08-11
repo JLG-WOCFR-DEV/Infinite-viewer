@@ -10,7 +10,7 @@ use atlas_cache_store::{
     CacheFormat, CacheKey, CacheRepresentation, CacheStore, ColorTarget, ContentHash, encode_rgba_preview,
 };
 use atlas_catalog_store::{CatalogStore, CatalogStoreConfig};
-use atlas_library_scanner::{ScanOptions, ScanReport, scan_root};
+use atlas_library_scanner::{ScanBatch, ScanCompletion, ScanOptions, ScanProgress, ScanReport, scan_root};
 use atlas_media_protocol::MediaSource;
 use atlas_media_worker::decode_preview;
 use serde::Deserialize;
@@ -114,7 +114,20 @@ pub fn run(root: &Path, budgets: &BTreeMap<String, Budget>) -> Result<Vec<Scenar
 
     let temporary = tempfile::tempdir().context("failed to create corpus benchmark workspace")?;
     let database_path = temporary.path().join("catalog.sqlite3");
-    let mut catalog = CatalogStore::open(&CatalogStoreConfig::local_default(database_path.clone()))?;
+    let catalog_config = CatalogStoreConfig::local_default(database_path.clone());
+    let bootstrap = CatalogStore::open(&catalog_config)?;
+    drop(bootstrap);
+    let upgrade_fixture = rusqlite::Connection::open(&database_path)?;
+    upgrade_fixture.execute_batch(
+        "DROP INDEX asset_locations_asset_id_idx;
+         DELETE FROM schema_migrations WHERE version = 9;",
+    )?;
+    drop(upgrade_fixture);
+    let mut catalog = CatalogStore::open(&catalog_config)?;
+    ensure!(
+        catalog.schema_version()? == 9,
+        "catalogue did not upgrade its v8 fixture"
+    );
     let catalog_cold = measure_catalog_apply(
         &mut catalog,
         &cold_scan,
@@ -275,14 +288,18 @@ fn measure_catalog_apply(
     let mut samples = ExactSamples::default();
     let measured = Instant::now();
     for _ in 0..passes.max(1) {
+        let (initial_progress, batch, completion) = staged_snapshot(scan);
         let started = Instant::now();
-        let summary = catalog.apply_scan_report(scan)?;
+        catalog.begin_scan(&initial_progress, 300_000)?;
+        catalog.apply_scan_batch(&batch, 300_000)?;
+        let summary = catalog.complete_scan(&completion)?;
         samples.observe(started.elapsed().as_secs_f64() * 1_000_000.0);
         ensure!(summary.discovered_count == scan.discovered_count);
         ensure!(summary.issue_count == scan.issues.len());
     }
     let mut details = BTreeMap::new();
     details.insert("assetCount".to_owned(), scan.discovered_count.into());
+    details.insert("catalogUpgradedFromSchema".to_owned(), 8.into());
     details.insert("passCount".to_owned(), passes.into());
     details.insert(
         "databaseBytes".to_owned(),
@@ -298,6 +315,45 @@ fn measure_catalog_apply(
         budget,
         details,
     ))
+}
+
+fn staged_snapshot(scan: &ScanReport) -> (ScanProgress, ScanBatch, ScanCompletion) {
+    let scan_id = uuid::Uuid::new_v4();
+    let total_count = scan.observed_path_keys.len();
+    let initial_progress = ScanProgress {
+        scan_id,
+        root_id: scan.root_id,
+        root_path_key: scan.root_path_key.clone(),
+        root_path_display: scan.root_path_display.clone(),
+        root_path: scan.root_path.clone(),
+        started_at_ms: scan.started_at_ms,
+        processed_count: 0,
+        total_count,
+        discovered_count: 0,
+        skipped_count: 0,
+        issue_count: 0,
+    };
+    let final_progress = ScanProgress {
+        processed_count: total_count,
+        discovered_count: scan.discovered_count,
+        skipped_count: scan.skipped_count,
+        issue_count: scan.issues.len(),
+        ..initial_progress.clone()
+    };
+    let batch = ScanBatch {
+        progress: final_progress.clone(),
+        start_processed_count: 0,
+        assets: scan.assets.clone(),
+        observed_path_keys: scan.observed_path_keys.clone(),
+        observed_paths: scan.observed_paths.clone(),
+        issues: scan.issues.clone(),
+    };
+    let completion = ScanCompletion {
+        progress: final_progress,
+        completed_at_ms: scan.completed_at_ms,
+        reconciliation_safe: scan.reconciliation_safe,
+    };
+    (initial_progress, batch, completion)
 }
 
 fn measure_browse(

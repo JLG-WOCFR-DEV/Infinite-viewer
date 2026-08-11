@@ -255,6 +255,8 @@ pub enum ReconciliationError {
     DuplicateLocationId { location_id: LocationId },
     /// Two staged rows claim one exact path.
     DuplicateObservationPath,
+    /// A partial snapshot observed a different file at an occupied exact path.
+    UnsafeSnapshotReplacement { location_id: LocationId },
     /// The remaining file-ID group cannot be mapped without guessing.
     AmbiguousReconciliation {
         existing_location_count: usize,
@@ -274,6 +276,9 @@ impl fmt::Display for ReconciliationError {
             }
             Self::DuplicateObservationPath => {
                 formatter.write_str("multiple observations claim one native path")
+            }
+            Self::UnsafeSnapshotReplacement { .. } => {
+                formatter.write_str("an unsafe snapshot cannot reconcile an exact-path replacement")
             }
             Self::AmbiguousReconciliation {
                 existing_location_count,
@@ -649,13 +654,167 @@ pub fn plan_reconciliation(
     planner.finish()
 }
 
+struct ConservativePlanner<'a> {
+    existing: &'a [ExistingLocation],
+    observations: &'a [Observation],
+    existing_by_path: HashMap<PathKey, usize>,
+    file_groups: HashMap<FileIdKey, FileGroup>,
+    actions: Vec<Option<ReconciliationAction>>,
+    work_units: usize,
+}
+
+impl<'a> ConservativePlanner<'a> {
+    fn new(
+        existing: &'a [ExistingLocation],
+        observations: &'a [Observation],
+        prepared: PreparedInput,
+    ) -> Self {
+        Self {
+            existing,
+            observations,
+            existing_by_path: prepared.existing_by_path,
+            file_groups: prepared.file_groups,
+            actions: vec![None; observations.len()],
+            work_units: prepared.work_units,
+        }
+    }
+
+    fn preserve_exact_paths(&mut self) -> Result<(), ReconciliationError> {
+        for (index, observation) in self.observations.iter().enumerate() {
+            self.work_units = self.work_units.saturating_add(1);
+            let Some(existing_index) = self.existing_by_path.get(&observation.path_key).copied() else {
+                continue;
+            };
+            let location = &self.existing[existing_index];
+            if is_replacement(location, observation) {
+                return Err(ReconciliationError::UnsafeSnapshotReplacement {
+                    location_id: location.location_id,
+                });
+            }
+            if let Some(file_id_key) = &observation.file_id_key {
+                let group = self.file_groups.entry(file_id_key.clone()).or_default();
+                group.asset_ids.insert(location.asset_id);
+                if group.asset_ids.len() > 1 {
+                    return Err(ReconciliationError::AmbiguousReconciliation {
+                        existing_location_count: group.existing_indices.len().saturating_add(1),
+                        observation_count: group.observation_count,
+                        distinct_asset_count: group.asset_ids.len(),
+                    });
+                }
+            }
+            let file_id = if location.file_id_key.is_some() && observation.file_id_key.is_none() {
+                FileIdDisposition::KeepExisting
+            } else {
+                FileIdDisposition::UseObservation
+            };
+            self.actions[index] = Some(ReconciliationAction::Unchanged {
+                location_id: location.location_id,
+                asset_id: location.asset_id,
+                file_id,
+            });
+        }
+        Ok(())
+    }
+
+    fn add_new_paths(&mut self) -> Result<(), ReconciliationError> {
+        for (index, observation) in self.observations.iter().enumerate() {
+            self.work_units = self.work_units.saturating_add(1);
+            if self.actions[index].is_some() {
+                continue;
+            }
+            self.actions[index] = Some(match &observation.file_id_key {
+                Some(file_id_key) => self.action_for_file_id(file_id_key)?,
+                None => ReconciliationAction::New {
+                    asset: NewAssetToken::Path(observation.path_key.clone()),
+                },
+            });
+        }
+        Ok(())
+    }
+
+    fn action_for_file_id(
+        &self,
+        file_id_key: &FileIdKey,
+    ) -> Result<ReconciliationAction, ReconciliationError> {
+        let group = self.file_groups.get(file_id_key);
+        let distinct_asset_count = group.map_or(0, |group| group.asset_ids.len());
+        if distinct_asset_count > 1 {
+            return Err(ReconciliationError::AmbiguousReconciliation {
+                existing_location_count: group.map_or(0, |group| group.existing_indices.len()),
+                observation_count: group.map_or(0, |group| group.observation_count),
+                distinct_asset_count,
+            });
+        }
+        Ok(group
+            .and_then(|group| group.asset_ids.iter().next().copied())
+            .map_or_else(
+                || ReconciliationAction::New {
+                    asset: NewAssetToken::FileId(file_id_key.clone()),
+                },
+                |asset_id| ReconciliationAction::Hardlink {
+                    asset: AssetTarget::Existing(asset_id),
+                },
+            ))
+    }
+
+    fn finish(mut self) -> Result<ReconciliationPlan, ReconciliationError> {
+        let mut planned = Vec::with_capacity(self.observations.len());
+        for (observation, action) in self.observations.iter().zip(self.actions) {
+            self.work_units = self.work_units.saturating_add(1);
+            let Some(action) = action else {
+                return Err(ReconciliationError::AmbiguousReconciliation {
+                    existing_location_count: 0,
+                    observation_count: 1,
+                    distinct_asset_count: 0,
+                });
+            };
+            planned.push(PlannedObservation {
+                path_key: observation.path_key.clone(),
+                action,
+            });
+        }
+        Ok(ReconciliationPlan {
+            observations: planned,
+            stale_locations: Vec::new(),
+            stats: PlannerStats {
+                existing_location_count: self.existing.len(),
+                observation_count: self.observations.len(),
+                work_units: self.work_units,
+            },
+        })
+    }
+}
+
+/// Builds a conservative merge plan for an incomplete or otherwise unsafe snapshot.
+///
+/// Existing locations are never consumed or marked stale. Exact non-replacements are preserved,
+/// new paths may join one unambiguous existing asset as hardlinks, and unknown identities create
+/// new assets. Exact-path replacements fail closed because absence outside the partial snapshot
+/// cannot prove a rename or removal.
+///
+/// # Errors
+///
+/// Returns [`ReconciliationError`] for malformed input, ambiguous file identities, or an exact
+/// path whose two present file IDs differ.
+pub fn plan_conservative_merge(
+    existing: &[ExistingLocation],
+    observations: &[Observation],
+) -> Result<ReconciliationPlan, ReconciliationError> {
+    let prepared = prepare_input(existing, observations)?;
+    let mut planner = ConservativePlanner::new(existing, observations, prepared);
+    planner.preserve_exact_paths()?;
+    planner.add_new_paths()?;
+    planner.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
 
     use super::{
         AssetId, AssetTarget, ExistingLocation, FileIdDisposition, FileIdKey, LocationId, NewAssetToken,
-        Observation, PathKey, ReconciliationAction, ReconciliationError, plan_reconciliation,
+        Observation, PathKey, ReconciliationAction, ReconciliationError, plan_conservative_merge,
+        plan_reconciliation,
     };
 
     fn asset(value: u128) -> AssetId {
@@ -1226,6 +1385,167 @@ mod tests {
         let rendered = format!("{secret_path:?}");
         assert!(rendered.contains("byte_len"));
         assert!(!rendered.contains("private"));
+        Ok(())
+    }
+
+    #[test]
+    fn conservative_merge_preserves_exact_match_without_marking_unseen_stale()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let shared = file("shared")?;
+        let exact_path = path("exact")?;
+        let plan = plan_conservative_merge(
+            &[
+                existing(1, 10, Some(exact_path.clone()), Some(shared.clone())),
+                existing(2, 20, Some(path("unseen")?), Some(file("unseen-file")?)),
+            ],
+            &[observation(exact_path, Some(shared))],
+        )?;
+
+        assert_eq!(
+            plan.observations[0].action,
+            ReconciliationAction::Unchanged {
+                location_id: location(1),
+                asset_id: asset(10),
+                file_id: FileIdDisposition::UseObservation,
+            }
+        );
+        assert!(plan.stale_locations.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn conservative_merge_adds_known_identity_as_hardlink_without_consuming_location()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let shared = file("shared")?;
+        let plan = plan_conservative_merge(
+            &[existing(1, 10, Some(path("old")?), Some(shared.clone()))],
+            &[observation(path("new")?, Some(shared))],
+        )?;
+
+        assert_eq!(
+            plan.observations[0].action,
+            ReconciliationAction::Hardlink {
+                asset: AssetTarget::Existing(asset(10)),
+            }
+        );
+        assert!(plan.stale_locations.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn conservative_merge_rejects_exact_replacement_instead_of_inferring_displacement()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let error = plan_conservative_merge(
+            &[
+                existing(1, 10, Some(path("x")?), Some(file("file-a")?)),
+                existing(2, 20, Some(path("y")?), Some(file("file-b")?)),
+            ],
+            &[observation(path("x")?, Some(file("file-b")?))],
+        )
+        .err()
+        .ok_or("unsafe exact replacement unexpectedly succeeded")?;
+
+        assert_eq!(
+            error,
+            ReconciliationError::UnsafeSnapshotReplacement {
+                location_id: location(1),
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn conservative_merge_rejects_file_identity_attached_to_multiple_assets()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let shared = file("shared")?;
+        let error = plan_conservative_merge(
+            &[
+                existing(1, 10, Some(path("old-a")?), Some(shared.clone())),
+                existing(2, 20, Some(path("old-b")?), Some(shared.clone())),
+            ],
+            &[observation(path("new")?, Some(shared))],
+        )
+        .err()
+        .ok_or("ambiguous unsafe hardlink unexpectedly succeeded")?;
+
+        assert!(matches!(
+            error,
+            ReconciliationError::AmbiguousReconciliation {
+                distinct_asset_count: 2,
+                ..
+            }
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn conservative_legacy_bootstrap_establishes_asset_for_new_hardlink()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let shared = file("shared")?;
+        let legacy_path = path("legacy")?;
+        let plan = plan_conservative_merge(
+            &[existing(1, 10, Some(legacy_path.clone()), None)],
+            &[
+                observation(legacy_path, Some(shared.clone())),
+                observation(path("new-link")?, Some(shared)),
+            ],
+        )?;
+
+        assert!(matches!(
+            plan.observations[0].action,
+            ReconciliationAction::Unchanged {
+                file_id: FileIdDisposition::UseObservation,
+                ..
+            }
+        ));
+        assert_eq!(
+            plan.observations[1].action,
+            ReconciliationAction::Hardlink {
+                asset: AssetTarget::Existing(asset(10)),
+            }
+        );
+        assert!(plan.stale_locations.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn conservative_unknown_hardlinks_share_token_and_are_order_independent()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let shared = file("new-shared")?;
+        let first = observation(path("first")?, Some(shared.clone()));
+        let second = observation(path("second")?, Some(shared.clone()));
+        let forward = plan_conservative_merge(&[], &[first.clone(), second.clone()])?;
+        let reverse = plan_conservative_merge(&[], &[second, first])?;
+
+        assert_eq!(actions_by_path(&forward), actions_by_path(&reverse));
+        assert!(forward.observations.iter().all(|decision| {
+            decision.action
+                == ReconciliationAction::New {
+                    asset: NewAssetToken::FileId(shared.clone()),
+                }
+        }));
+        assert!(forward.stale_locations.is_empty());
+        assert!(reverse.stale_locations.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn conservative_planner_reports_linear_work_for_ten_thousand_new_paths()
+    -> Result<(), Box<dyn std::error::Error>> {
+        const COUNT: usize = 10_000;
+        let mut observations = Vec::with_capacity(COUNT);
+        for index in 0..COUNT {
+            let value = u128::try_from(index)?.saturating_add(1);
+            observations.push(observation(
+                PathKey::new(value.to_be_bytes().to_vec())?,
+                Some(FileIdKey::new(value.to_le_bytes().to_vec())?),
+            ));
+        }
+
+        let plan = plan_conservative_merge(&[], &observations)?;
+        assert_eq!(plan.observations.len(), COUNT);
+        assert!(plan.stale_locations.is_empty());
+        assert!(plan.stats.work_units <= COUNT.saturating_mul(6));
         Ok(())
     }
 

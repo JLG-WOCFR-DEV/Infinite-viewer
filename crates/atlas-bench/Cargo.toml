@@ -20,6 +20,7 @@ atlas-media-worker = { path = "../media-worker" }
 glam.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+rusqlite.workspace = true
 tempfile.workspace = true
 uuid.workspace = true
 viewport-engine = { package = "atlas-viewport-engine", path = "../viewport-engine" }

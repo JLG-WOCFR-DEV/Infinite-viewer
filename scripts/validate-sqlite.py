@@ -121,6 +121,7 @@ def assert_v8_structure(connection: sqlite3.Connection) -> None:
     assert {
         "asset_locations_file_id_idx",
         "asset_locations_file_id_key_idx",
+        "asset_locations_asset_id_idx",
         "asset_locations_root_relative_path_idx",
         "asset_locations_root_seen_idx",
         "asset_locations_root_search_idx",
@@ -139,6 +140,7 @@ def assert_v8_structure(connection: sqlite3.Connection) -> None:
         if name.startswith("asset_locations_") and name != "asset_locations_native_key_unique"
     )
     expected_index_columns = {
+        "asset_locations_asset_id_idx": ["asset_id"],
         "asset_locations_file_id_key_idx": ["root_id", "file_id_key"],
         "asset_locations_root_relative_path_idx": ["root_id", "relative_path"],
         "asset_locations_root_layout_idx": ["root_id", "relative_path", "asset_id"],
@@ -253,7 +255,7 @@ def main() -> None:
     connection = sqlite3.connect(":memory:")
     connection.execute("PRAGMA foreign_keys = ON")
     latest_version = apply_migrations(connection)
-    assert latest_version == 8, latest_version
+    assert latest_version == 9, latest_version
     assert_v8_structure(connection)
 
     root_id = uuid.uuid4().bytes
@@ -449,14 +451,14 @@ def main() -> None:
         latest_version,
     )
     assert connection.execute("SELECT COUNT(*) FROM asset_locations").fetchone() == (1,)
-    assert latest_version == 8, latest_version
+    assert latest_version == 9, latest_version
     assert connection.execute("PRAGMA foreign_key_check").fetchone() is None
     assert connection.execute("PRAGMA quick_check").fetchone() == ("ok",)
 
     fts5 = connection.execute("SELECT sqlite_compileoption_used('ENABLE_FTS5')").fetchone()[0]
     print(
         f"SQLite catalogue validated: schema={latest_version}, SQLite {sqlite3.sqlite_version}, "
-        f"FTS5={'yes' if fts5 else 'runtime-available'}, browse-cache=ok, v8-structure=ok, "
+        f"FTS5={'yes' if fts5 else 'runtime-available'}, browse-cache=ok, v9-structure=ok, "
         "rotation=ok, crop=ok, foreign-key-check=ok, quick_check=ok."
     )
 
