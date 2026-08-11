@@ -378,27 +378,47 @@ struct ActorLifecycle {
 /// Adapter from the pure detector contract to the isolated native sidecar.
 ///
 /// The adapter carries no path outside Rust and validates the descriptor returned by every worker
-/// response against the descriptor advertised before the request.
+/// response against its protocol descriptor while advertising a separately source-fenced cache
+/// descriptor to schedulers and catalogue readers.
 #[derive(Clone)]
 pub struct SidecarFileTypeDetector {
     supervisor: FileTypeSupervisor,
-    descriptor: DetectorDescriptor,
+    protocol_descriptor: DetectorDescriptor,
+    cache_descriptor: DetectorDescriptor,
 }
 
 impl SidecarFileTypeDetector {
-    /// Creates an adapter with the exact detector/model descriptor expected from the sidecar.
+    /// Creates an adapter whose protocol and cache identities are identical.
+    ///
+    /// This compatibility constructor is appropriate for isolated benchmarks. Product wiring
+    /// must use [`Self::with_descriptors`] so cache identity includes the trusted runtime hashes.
     #[must_use]
-    pub const fn new(supervisor: FileTypeSupervisor, descriptor: DetectorDescriptor) -> Self {
+    pub fn new(supervisor: FileTypeSupervisor, descriptor: DetectorDescriptor) -> Self {
         Self {
             supervisor,
-            descriptor,
+            protocol_descriptor: descriptor.clone(),
+            cache_descriptor: descriptor,
+        }
+    }
+
+    /// Creates an adapter with distinct worker-protocol and durable-cache identities.
+    #[must_use]
+    pub const fn with_descriptors(
+        supervisor: FileTypeSupervisor,
+        protocol_descriptor: DetectorDescriptor,
+        cache_descriptor: DetectorDescriptor,
+    ) -> Self {
+        Self {
+            supervisor,
+            protocol_descriptor,
+            cache_descriptor,
         }
     }
 }
 
 impl FileTypeDetector for SidecarFileTypeDetector {
     fn descriptor(&self) -> DetectorDescriptor {
-        self.descriptor.clone()
+        self.cache_descriptor.clone()
     }
 
     fn detect<'a>(
@@ -419,7 +439,7 @@ impl FileTypeDetector for SidecarFileTypeDetector {
                 }
                 result = &mut detection => result.map_err(map_supervisor_error)?,
             };
-            response_to_candidate(response, &self.descriptor)
+            response_to_candidate(response, &self.protocol_descriptor)
         })
     }
 }

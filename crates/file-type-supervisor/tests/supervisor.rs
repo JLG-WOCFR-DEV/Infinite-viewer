@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use atlas_file_type_core::{
     DetectionCancellation, DetectorDescriptor, FileTypeDetectionOutcome, FileTypeDetectionRequest,
-    FileTypeDetectionRunner, FileTypeDetectionRunnerConfig, FileTypeSourceFingerprint,
+    FileTypeDetectionRunner, FileTypeDetectionRunnerConfig, FileTypeDetector, FileTypeSourceFingerprint,
 };
 use atlas_file_type_protocol::{DetectRequest, NativePathWire, SourceFingerprintWire, WorkerResponse};
 use atlas_file_type_supervisor::{
@@ -441,6 +441,33 @@ async fn pure_detector_adapter_validates_descriptor_and_maps_candidate() {
         outcome,
         FileTypeDetectionOutcome::NotDetected(atlas_file_type_core::DetectionFailure::InvalidOutput)
     ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pure_detector_validates_protocol_identity_but_advertises_cache_identity() {
+    let supervisor = FileTypeSupervisor::new(
+        spec("success", []),
+        config(Duration::from_secs(1), Duration::from_secs(1), 0),
+    );
+    let protocol_descriptor = fixture_descriptor();
+    let cache_descriptor = DetectorDescriptor::new(
+        "magika",
+        "0.0.1+binary.sha256.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "standard_v3_3+sha256.fe2d2eb49c5f88a9e0a6c048e15d6ffdf86235519c2afc535044de433169ec8c",
+        "high-confidence",
+    )
+    .unwrap_or_else(|error| unreachable!("cache descriptor must be valid: {error}"));
+    let detector =
+        SidecarFileTypeDetector::with_descriptors(supervisor, protocol_descriptor, cache_descriptor.clone());
+    assert_eq!(FileTypeDetector::descriptor(&detector), cache_descriptor);
+    let runner = FileTypeDetectionRunner::new(
+        FileTypeDetectionRunnerConfig::new(Duration::from_secs(1), 1, 0)
+            .unwrap_or_else(|error| unreachable!("runner config must be valid: {error}")),
+    );
+    let outcome = runner
+        .detect(&detector, &core_request(), &DetectionCancellation::default())
+        .await;
+    assert!(matches!(outcome, FileTypeDetectionOutcome::Detected(_)));
 }
 
 #[tokio::test(flavor = "multi_thread")]
