@@ -24,7 +24,6 @@ export type JobPriority = typeof JobPrioritySchema.Type;
 export const BufferLeaseSchema = Schema.Struct({
   leaseId: Schema.String,
   byteLen: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
-  mappingName: Schema.String,
   transport: Schema.Literal('file'),
   checksumBlake3: Schema.String,
 });

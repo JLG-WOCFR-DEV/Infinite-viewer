@@ -243,7 +243,9 @@ impl ViewportHost {
         self.renderer.update_camera(&self.queue, uniform);
         self.renderer.process_preview_uploads(&self.queue);
 
-        let output = self.acquire_surface_texture()?;
+        let Some(output) = self.acquire_surface_texture()? else {
+            return Ok(self.sync_result());
+        };
         let target = output
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -652,21 +654,19 @@ impl ViewportHost {
         }
     }
 
-    fn acquire_surface_texture(&self) -> Result<wgpu::SurfaceTexture, String> {
+    fn acquire_surface_texture(&self) -> Result<Option<wgpu::SurfaceTexture>, String> {
         match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(texture)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => Ok(texture),
+            | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => Ok(Some(texture)),
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 self.surface.configure(&self.device, &self.config);
                 match self.surface.get_current_texture() {
                     wgpu::CurrentSurfaceTexture::Success(texture)
-                    | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => Ok(texture),
+                    | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => Ok(Some(texture)),
                     other => Err(format!("surface did not recover after reconfigure: {other:?}")),
                 }
             }
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                Err("surface frame unavailable".to_owned())
-            }
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => Ok(None),
             other @ wgpu::CurrentSurfaceTexture::Validation => {
                 Err(format!("failed to acquire surface texture: {other:?}"))
             }

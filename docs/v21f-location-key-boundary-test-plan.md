@@ -1,10 +1,8 @@
 # V21F–V21J — `locationKey` boundary and negative-test plan
 
-This is a read-only audit and implementation contract for the rename/reconciliation slices. It
-does not change the current IPC or TypeScript contracts. The current code still exposes
-`absolutePath` in `packages/contracts/src/browse.ts`, renders it in `apps/desktop/src/app.tsx`,
-and sends it to the preview pipeline from `apps/desktop/src/hooks/use-media-preview-pipeline.ts`.
-Those are migration findings, not accepted V21I behavior.
+This document is the implementation and negative-test contract for the rename/reconciliation
+slices. V21I/J now use `locationKey` in production Browse/preview contracts; raw filesystem paths
+are confined to the native host and the feature-gated E2E fixture grant.
 
 ## Target boundary
 
@@ -80,10 +78,14 @@ The validator is a review aid, not a substitute for native macOS/Windows E2E. It
 offline, produce deterministic output, and report file/line evidence without copying path bytes
 into artifacts.
 
-## Current audit evidence
+## Current implementation evidence
 
-As of this plan, the following production references remain and must be removed or narrowed in
-V21I/J: `BrowseAssetRecord.absolutePath`, the inspector `title={selectedAsset.absolutePath}`,
-preview request `path: asset.absolutePath`, and corresponding test fixtures. Keep these findings
-visible until the contract migration lands; do not silently rename them in a documentation-only
-change.
+- `BrowseAssetSchema` requires an opaque UUID `locationKey` and no longer contains `absolutePath`.
+- Preview submission accepts `assetId + locationKey`; the host validates catalogue ownership,
+  resolves IVPK/IVFI privately, opens one handle and sends protocol v3 only to the worker.
+- Folder selection returns a single-use opaque grant; the production scan command accepts the
+  grant, never a caller-supplied path.
+- Lease mapping paths remain in a host registry and are cleared before Tauri serialization.
+- `scripts/validate-location-boundary.mjs` enforces these production signatures offline.
+- Browser E2E is 8/8 and native macOS E2E is 5/5. Native Windows path/case/UNC/reparse evidence
+  remains required before V21K closes.

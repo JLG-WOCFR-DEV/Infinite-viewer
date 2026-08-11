@@ -17,11 +17,18 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 atlas-media-protocol = { path = "../media-protocol" }
+atlas-native-file-id = { path = "../native-file-id" }
 blake3.workspace = true
 image.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [ "Win32_Storage_FileSystem" ] }
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -163,12 +163,12 @@ Chaque tranche reste livrable et réversible séparément ; aucune tranche ne re
 | V21D | FAIT     | Terra        | E2     | V21B      | observations scanner additives avec path key et display séparés           | anciens champs encore lisibles ; deux noms lossy distincts restent deux observations |
 | V21E | EN COURS | Terra + Sol  | E3     | V21C–V21D | migration catalogue v6→v7 transactionnelle                                | macOS 22/22 + rollback/FK/quick ; scénario séparateurs Windows écrit, run natif dû   |
 | V21F | EN COURS | Terra + Sol  | E4     | V21E      | staging/reconciliation par scan, location UUID, hardlinks et replacement  | rename/case-only conserve ; remplacement sépare ; ambiguïté bloque                   |
-| V21G | PLANIFIÉ | Terra        | E2     | V21E      | protocole worker v3 avec wire path privé, borné et File ID attendu        | limite JSONL, mismatch plateforme, stale/TOCTOU, aucune clé dans les erreurs         |
-| V21H | PLANIFIÉ | Terra        | E2     | V21F–V21G | commandes Tauri racine/location en parallèle des anciennes                | ownership `assetId + locationKey`, résolution/stat côté Rust                         |
-| V21I | PLANIFIÉ | Luna + Terra | E2     | V21H      | Browse/preview TypeScript migrés vers `locationKey`                       | `absolutePath` absent des contrats/UI ; unitaires et E2E navigateur                  |
-| V21J | PLANIFIÉ | Terra        | E1     | V21I      | suppression des commandes IPC acceptant des chemins bruts                 | validateur structurel + tests négatifs                                               |
+| V21G | EN COURS | Terra        | E2     | V21E      | protocole worker v3 avec wire path privé, borné et File ID attendu        | handle unique, JSONL borné et TOCTOU macOS verts ; erreurs codées/Windows dus        |
+| V21H | EN COURS | Terra        | E2     | V21F–V21G | commandes Tauri racine/location et grants dossiers opaques                | ownership `assetId + locationKey` et résolution Rust prouvés ; Windows dû            |
+| V21I | FAIT     | Luna + Terra | E2     | V21H      | Browse/preview TypeScript migrés vers `locationKey`                       | `absolutePath` absent des contrats/UI ; unitaires et E2E navigateur 8/8              |
+| V21J | FAIT     | Terra        | E1     | V21I      | suppression des commandes IPC production acceptant des chemins bruts      | validator local, grants mono-usage et registre de lease privé prouvés                |
 | V21K | PLANIFIÉ | Sol + Luna   | E3     | V21C–V21J | matrice E2E native chemins et renommages macOS/Windows au même SHA        | non-UTF8 Unix, Unicode/long/UNC Windows, case-only, hardlink, replacement            |
-| V21L | PLANIFIÉ | Sol          | E2     | V21K      | preuve de non-régression 10k                                              | trois rapports optimisés avant/après, RAM et percentiles, budget inchangé            |
+| V21L | EN COURS | Sol          | E2     | V21K      | preuve de non-régression 10k                                              | macOS catalogue vert ; scheduler 100k diagnostique vert ; clean SHA/Windows dus      |
 
 Le code cœur V21B est terminé lorsque son commit est propre ; `V21` reste `EN COURS` tant que V21K et V21L ne sont pas
 verts. L'ancien catalogue lossy est migré sans deviner : toute ligne non vérifiable reste explicitement à réconcilier.
@@ -185,16 +185,22 @@ en O(n) et publié dans une transaction unique. Les étapes ci-dessous restent s
 | V21F2 | EN COURS | Terra + Sol | E3     | V21F1     | migrations v8/v9 : staging, FK de lease, indexes natifs        | base vide/N−1, v8→v9, rollback/FK/quick/takeover verts ; run Windows dû        |
 | V21F3 | FAIT     | Sol + Terra | E3     | V21F2     | planificateurs pur complet + conservateur, ambiguïté bloquante | 29 tests, swaps/displaced/hardlinks/unsafe/10k O(n), Clippy strict             |
 | V21F4 | FAIT     | Terra       | E3     | V21F2–F3  | batches idempotents vers staging uniquement                    | replay identique vert, conflit rouge, aucune mutation asset/FTS avant complete |
-| V21F5 | FAIT     | Terra + Sol | E4     | V21F4     | completion atomique, stale/missing/FTS, rollback intégral      | 42 tests catalogue : rename/swap/replacement/fault/decode/FTS/migration        |
+| V21F5 | FAIT     | Terra + Sol | E4     | V21F4     | completion atomique, stale/missing/FTS, rollback intégral      | 44 tests catalogue : rename/swap/replacement/fault/decode/FTS/migration        |
 | V21F6 | EN COURS | Sol + Luna  | E3     | V21F5     | preuves natives et performance                                 | macOS 10k vert ; Windows case/slash et benchmark même SHA restent dus          |
 
-La sonde actuelle ouvre encore le chemin séparément de la lecture metadata et du decode. Elle est une observation
-additive, pas une preuve TOCTOU : V21F5/V21G doivent revalider l'identité depuis un handle privé avant tout effet sensible.
+Le scanner traite l'identité comme une observation additive. À la frontière sensible, le worker ouvre une seule fois le
+fichier sans suivre le lien final, lit metadata et File ID depuis ce handle, puis décode ce même handle. Taille, horodatage,
+identité native et limites de pixels sont revalidés avant toute publication de lease.
 
 La preuve optimisée macOS du nouveau protocole sur 10 000 fichiers est verte depuis un commit propre : l'apply
 catalogue froid reste sous 0,4 s, l'apply chaud p95 sous 0,3 s, et browse/recherche p95 sous 10 ms. Le benchmark démarre
 explicitement depuis une base v8 et mesure sa mise à niveau v9. La même preuve reste due sur Windows ; V21F6 reste donc
 ouvert.
+
+Le lot V21G–J non committé est validé localement sur macOS : 254 tests Rust, Clippy strict, 49 tests TypeScript/unitaires,
+E2E navigateur 8/8 et E2E Tauri 5/5. Le scheduler borné ne conserve que les jobs actifs ; son diagnostic release 100k
+mesure 168 µs maximum après suppression de la compaction globale à 107,5 ms. Ces nombres restent diagnostiques jusqu'à
+un commit propre et une nouvelle preuve au SHA exact ; ils ne valent pas preuve Windows.
 
 ## 7. Phase R — renommage sûr et Magika
 

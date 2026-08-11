@@ -54,7 +54,7 @@ export async function pollMediaWorkerEvents(maxEvents = 256): Promise<ReadonlyAr
 
 export async function submitPreviewJob(input: {
   assetId: string;
-  path: string;
+  locationKey: string;
   geometryRevision: number;
   maxEdge: number;
   priority: JobPriority;

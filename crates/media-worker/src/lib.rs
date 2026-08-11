@@ -6,7 +6,7 @@ mod scheduler;
 pub use codec::{CodecError, DecodedPreview, decode_preview, inspect_source};
 pub use lease::{LeaseError, LeaseManager};
 pub use runtime::{RuntimeError, WorkerRuntime, default_lease_directory};
-pub use scheduler::{MediaScheduler, SchedulerSnapshot};
+pub use scheduler::{MediaScheduler, SchedulerError, SchedulerSnapshot};
 
 use atlas_media_protocol::{PROTOCOL_VERSION, WorkerCapabilities, WorkerEvent, WorkerHealth};
 

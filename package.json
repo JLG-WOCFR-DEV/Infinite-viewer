@@ -28,6 +28,7 @@
     "validate:typescript-syntax": "node scripts/validate-typescript-syntax.mjs",
     "validate:sqlite": "python3 scripts/validate-sqlite.py",
     "validate:media": "python3 scripts/validate-media-fixtures.py",
+    "validate:location-boundary": "node scripts/validate-location-boundary.mjs",
     "validate:geometry": "python3 scripts/validate-geometry.py",
     "validate:selection": "node scripts/validate-selection.mjs",
     "validate:local": "node scripts/validate-local.mjs",

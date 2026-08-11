@@ -87,6 +87,7 @@ pub struct ScanReport {
     pub root_id: Uuid,
     /// Exact native BLOB key for the canonical scan root.
     pub root_path_key: NativePathKey,
+    pub root_file_id_key: Option<NativeFileIdKey>,
     /// Display-only root path.
     pub root_path_display: String,
     /// Transitional legacy root text used by the v6 catalogue.
@@ -109,6 +110,7 @@ pub struct ScanProgress {
     pub scan_id: Uuid,
     pub root_id: Uuid,
     pub root_path_key: NativePathKey,
+    pub root_file_id_key: Option<NativeFileIdKey>,
     pub root_path_display: String,
     pub root_path: String,
     pub started_at_ms: i64,
@@ -143,6 +145,7 @@ pub struct ScanSession {
     scan_id: Uuid,
     root_id: Uuid,
     root_path_key: NativePathKey,
+    root_file_id_key: Option<NativeFileIdKey>,
     root_path_display: String,
     root_path: String,
     started_at_ms: i64,
@@ -165,6 +168,8 @@ pub enum ScanError {
     TimestampOverflow,
     #[error("native path key could not be created: {0}")]
     NativePath(String),
+    #[error("scan root native file identity could not be read: {0}")]
+    NativeFileIdentity(String),
     #[error("scan {scan_id} was cancelled")]
     Cancelled { scan_id: Uuid },
     #[error(
@@ -246,6 +251,12 @@ impl ScanSession {
         let started_at_ms = now_ms()?;
         let root_path_key = NativePathKey::from_absolute_path(&canonical_root)
             .map_err(|error| ScanError::NativePath(error.to_string()))?;
+        let root_file_id_key = match probe_path(&canonical_root)
+            .map_err(|error| ScanError::NativeFileIdentity(error.to_string()))?
+        {
+            NativeFileIdProbe::Supported(key) => Some(key),
+            NativeFileIdProbe::Unsupported(_) => None,
+        };
         let root_path_display = root_path_key.display_lossy();
         // V21E will replace this legacy root identity with the persistent catalogue UUID. Keeping
         // it during the additive scanner transition avoids duplicating every existing UTF-8 root.
@@ -254,7 +265,7 @@ impl ScanSession {
         let max_depth = if options.recursive { usize::MAX } else { 1 };
         let mut candidates = Vec::new();
         let mut pending_issues = Vec::new();
-        let mut reconciliation_safe = true;
+        let mut reconciliation_safe = root_file_id_key.is_some();
         let mut skipped_count = 0_usize;
         let walker = WalkDir::new(&canonical_root)
             .follow_links(false)
@@ -306,6 +317,7 @@ impl ScanSession {
             scan_id,
             root_id,
             root_path_key,
+            root_file_id_key,
             root_path_display,
             root_path,
             started_at_ms,
@@ -325,6 +337,7 @@ impl ScanSession {
             scan_id: self.scan_id,
             root_id: self.root_id,
             root_path_key: self.root_path_key.clone(),
+            root_file_id_key: self.root_file_id_key.clone(),
             root_path_display: self.root_path_display.clone(),
             root_path: self.root_path.clone(),
             started_at_ms: self.started_at_ms,
@@ -470,6 +483,7 @@ pub fn scan_root(root: &Path, options: ScanOptions) -> Result<ScanReport, ScanEr
         scan_id: completion.progress.scan_id,
         root_id: completion.progress.root_id,
         root_path_key: completion.progress.root_path_key,
+        root_file_id_key: completion.progress.root_file_id_key,
         root_path_display: completion.progress.root_path_display,
         root_path: completion.progress.root_path,
         started_at_ms: completion.progress.started_at_ms,

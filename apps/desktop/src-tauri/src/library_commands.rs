@@ -1,7 +1,7 @@
 #[cfg(feature = "e2e")]
 use std::collections::HashSet;
 use std::collections::{HashMap, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::JoinHandle;
@@ -16,6 +16,7 @@ use atlas_app::{
 use catalog_store::{AssetClassificationUpdate, BrowseAssetRecord, CatalogStore, CatalogStoreConfig};
 use library_scanner::{ScanCancellationToken, ScanOptions, ScanProgress, ScanSession};
 use tauri::{AppHandle, Manager, State, ipc::Channel};
+use tauri_plugin_dialog::DialogExt;
 use tokio::sync::Notify;
 use uuid::Uuid;
 
@@ -28,11 +29,13 @@ const SCAN_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 const SCAN_HEARTBEAT_BUSY_RETRY: Duration = Duration::from_millis(250);
 const SCAN_IDLE_WAIT_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_PRE_CANCELLED_SCANS: usize = 1_024;
+const MAX_FOLDER_GRANTS: usize = 1_024;
 type ScanHeartbeatStop = Arc<(Mutex<bool>, Condvar)>;
 
 #[derive(Debug, Clone, Default)]
 pub struct LibraryScanState {
     registry: Arc<Mutex<LibraryScanRegistry>>,
+    folder_grants: Arc<Mutex<HashMap<Uuid, PathBuf>>>,
     #[cfg(feature = "e2e")]
     e2e_pause: E2eScanPause,
 }
@@ -116,6 +119,30 @@ impl ScanFinishedSignal {
 }
 
 impl LibraryScanState {
+    fn grant_folder(&self, path: PathBuf) -> Result<Uuid, String> {
+        let mut grants = self
+            .folder_grants
+            .lock()
+            .map_err(|_| "library folder grant lock is poisoned".to_owned())?;
+        if grants.len() >= MAX_FOLDER_GRANTS
+            && let Some(expired) = grants.keys().next().copied()
+        {
+            grants.remove(&expired);
+        }
+        let grant_id = Uuid::new_v4();
+        grants.insert(grant_id, path);
+        drop(grants);
+        Ok(grant_id)
+    }
+
+    fn take_folder_grant(&self, grant_id: Uuid) -> Result<PathBuf, String> {
+        self.folder_grants
+            .lock()
+            .map_err(|_| "library folder grant lock is poisoned".to_owned())?
+            .remove(&grant_id)
+            .ok_or_else(|| "library folder grant is unavailable or already consumed".to_owned())
+    }
+
     fn register(&self, scan_id: Uuid) -> Result<ActiveScanRegistration, String> {
         let cancellation = ScanCancellationToken::default();
         let mut registry = self
@@ -192,6 +219,29 @@ impl LibraryScanState {
         drop(registry);
         Ok(finished)
     }
+}
+
+#[tauri::command]
+pub async fn library_choose_folder(
+    app: AppHandle,
+    state: State<'_, LibraryScanState>,
+) -> Result<Option<String>, String> {
+    let state = state.inner().clone();
+    let selected = tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title("Ajouter un dossier à Infinite Viewer")
+            .blocking_pick_folder()
+    })
+    .await
+    .map_err(|error| format!("folder picker task failed: {error}"))?;
+    let Some(selected) = selected else {
+        return Ok(None);
+    };
+    let path = selected
+        .into_path()
+        .map_err(|_| "selected folder capability is invalid".to_owned())?;
+    Ok(Some(state.grant_folder(path)?.to_string()))
 }
 
 struct ActiveScanRegistration {
@@ -487,26 +537,29 @@ fn resolve_scan_shutdown<T>(
 #[tauri::command]
 pub async fn library_scan_folder(
     app: AppHandle,
-    path: String,
+    folder_grant_id: String,
     scan_id: String,
     on_progress: Channel<ScanProgressPayload>,
     state: State<'_, LibraryScanState>,
 ) -> Result<ScanFolderResult, String> {
     let scan_id = Uuid::parse_str(&scan_id).map_err(|error| format!("invalid scan identifier: {error}"))?;
+    let folder_grant_id = Uuid::parse_str(&folder_grant_id)
+        .map_err(|error| format!("invalid folder grant identifier: {error}"))?;
+    let path = state.take_folder_grant(folder_grant_id)?;
     let registration = state.register(scan_id)?;
     let database_path = catalog_database_path(&app)?;
     tokio::task::spawn_blocking(move || {
         let cancellation = registration.cancellation.clone();
         let mut session =
-            ScanSession::start_cancellable(Path::new(&path), ScanOptions::default(), scan_id, &cancellation)
-                .map_err(|error| error.to_string())?;
+            ScanSession::start_cancellable(&path, ScanOptions::default(), scan_id, &cancellation)
+                .map_err(|_| "selected folder could not be indexed".to_owned())?;
         let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path.clone()))
             .map_err(|error| error.to_string())?;
         let claim = store
             .begin_scan(&session.progress(), SCAN_LEASE_DURATION_MS)
             .map_err(|error| error.to_string())?;
         let recovered_from_scan_id = claim.recovered_scan_id;
-        let root_id = session.progress().root_id;
+        let root_id = claim.root_id;
         let mut heartbeat = match ScanLeaseHeartbeat::start(
             database_path,
             root_id,
@@ -524,16 +577,20 @@ pub async fn library_scan_folder(
         let mut issues = Vec::new();
         send_scan_progress(
             &on_progress,
-            &session.progress(),
+            &durable_scan_progress(session.progress(), root_id),
             committed_count,
             recovered_from_scan_id,
             false,
         );
         let scan_result = (|| -> Result<ScanFolderResult, String> {
-            while let Some(batch) = session
+            while let Some(mut batch) = session
                 .next_batch_cancellable(SCAN_BATCH_SIZE, &cancellation)
                 .map_err(|error| error.to_string())?
             {
+                batch.progress.root_id = root_id;
+                for asset in &mut batch.assets {
+                    asset.root_id = root_id;
+                }
                 heartbeat.ensure_healthy()?;
                 committed_count = committed_count.saturating_add(
                     store
@@ -547,8 +604,8 @@ pub async fn library_scan_folder(
                             .iter()
                             .take(MAX_REPORTED_SCAN_ISSUES.saturating_sub(issues.len()))
                             .map(|issue| ScanIssuePayload {
-                                path: issue.path.clone(),
-                                message: issue.message.clone(),
+                                path: issue_display_name(&issue.path),
+                                message: "Le fichier n’a pas pu être indexé.".to_owned(),
                             }),
                     );
                 }
@@ -566,7 +623,8 @@ pub async fn library_scan_folder(
             if !cancellation.try_begin_completion() {
                 return Err(format!("scan {scan_id} was cancelled"));
             }
-            let completion = session.finish().map_err(|error| error.to_string())?;
+            let mut completion = session.finish().map_err(|error| error.to_string())?;
+            completion.progress.root_id = root_id;
             let summary = store
                 .complete_scan(&completion)
                 .map_err(|error| error.to_string())?;
@@ -579,8 +637,8 @@ pub async fn library_scan_folder(
             );
             Ok(ScanFolderResult {
                 scan_id: completion.progress.scan_id.to_string(),
-                root_id: completion.progress.root_id.to_string(),
-                root_path: completion.progress.root_path,
+                root_id: root_id.to_string(),
+                root_path: issue_display_name(&completion.progress.root_path_display),
                 discovered_count: summary.discovered_count,
                 skipped_count: completion.progress.skipped_count,
                 issue_count: summary.issue_count,
@@ -594,6 +652,18 @@ pub async fn library_scan_folder(
     })
     .await
     .map_err(|error| format!("folder scan task failed: {error}"))?
+}
+
+const fn durable_scan_progress(mut progress: ScanProgress, root_id: Uuid) -> ScanProgress {
+    progress.root_id = root_id;
+    progress
+}
+
+fn issue_display_name(path: &str) -> String {
+    PathBuf::from(path).file_name().map_or_else(
+        || "Dossier".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
 }
 
 #[tauri::command]
@@ -649,6 +719,18 @@ pub fn library_e2e_release_scan_pause(
 ) -> Result<bool, String> {
     let scan_id = Uuid::parse_str(&scan_id).map_err(|error| format!("invalid scan identifier: {error}"))?;
     state.e2e_pause.release(scan_id)
+}
+
+#[cfg(feature = "e2e")]
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "feature-gated native E2E command deserializes an owned fixture path and never exists in production builds"
+)]
+pub fn library_e2e_grant_folder(state: State<'_, LibraryScanState>, path: String) -> Result<String, String> {
+    state
+        .grant_folder(PathBuf::from(path))
+        .map(|grant_id| grant_id.to_string())
 }
 
 fn send_scan_progress(
@@ -929,9 +1011,9 @@ pub fn catalog_database_path(app: &AppHandle) -> Result<PathBuf, String> {
 fn map_browse_asset(asset: BrowseAssetRecord, layout_index: usize) -> BrowseAssetPayload {
     BrowseAssetPayload {
         asset_id: asset.asset_id.to_string(),
+        location_key: asset.location_key.to_string(),
         layout_index,
         root_id: asset.root_id.to_string(),
-        absolute_path: asset.absolute_path,
         relative_path: asset.relative_path,
         file_name: asset.file_name,
         media_type: asset.media_type,
@@ -988,6 +1070,7 @@ fn epoch_ms() -> Result<i64, String> {
 
 #[cfg(test)]
 mod scan_state_tests {
+    use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
     use catalog_store::CatalogStore;
@@ -1018,6 +1101,16 @@ mod scan_state_tests {
         drop(registration);
         assert!(state.cancel(scan_id)?);
         assert!(state.register(scan_id).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn folder_grants_are_opaque_and_single_use() -> Result<(), String> {
+        let state = LibraryScanState::default();
+        let selected = PathBuf::from("/private/library");
+        let grant_id = state.grant_folder(selected.clone())?;
+        assert_eq!(state.take_folder_grant(grant_id)?, selected);
+        assert!(state.take_folder_grant(grant_id).is_err());
         Ok(())
     }
 

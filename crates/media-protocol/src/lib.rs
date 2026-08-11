@@ -1,9 +1,285 @@
 use std::cmp::Ordering;
+use std::fmt;
+use std::io::{self, BufRead};
+use std::path::{Path, PathBuf};
 
+use atlas_native_file_id::{NativeFileIdKey, NativeFileIdKeyError};
+use atlas_native_path_key::{MAX_PAYLOAD_LEN, NativePathKey, NativePathKeyError, NativePathKind};
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 use uuid::Uuid;
 
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
+pub const MAX_COMMAND_FRAME_BYTES: usize = 512 * 1024;
+pub const MAX_EVENT_FRAME_BYTES: usize = 128 * 1024;
+pub const MAX_STDERR_FRAME_BYTES: usize = 8 * 1024;
+pub const MAX_PREVIEW_EDGE: u16 = 4_096;
+const NATIVE_WIRE_VERSION: u8 = 1;
+const MAX_NATIVE_WIRE_BLOB_LEN: usize = MAX_PAYLOAD_LEN + 12;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoundedLine {
+    EndOfInput,
+    Line,
+    TooLarge,
+}
+
+/// Reads one newline-delimited frame without allowing the backing buffer to exceed `maximum + 1`.
+/// Oversized input is drained through its newline so the next call starts at a frame boundary.
+///
+/// # Errors
+///
+/// Returns an I/O error from the underlying buffered reader.
+pub fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    buffer: &mut Vec<u8>,
+    maximum: usize,
+) -> io::Result<BoundedLine> {
+    buffer.clear();
+    let mut too_large = false;
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return Ok(if buffer.is_empty() && !too_large {
+                BoundedLine::EndOfInput
+            } else if too_large {
+                BoundedLine::TooLarge
+            } else {
+                BoundedLine::Line
+            });
+        }
+        let newline = available.iter().position(|byte| *byte == b'\n');
+        let payload_len = newline.unwrap_or(available.len());
+        if !too_large {
+            let retained_limit = maximum.saturating_add(1);
+            let remaining = retained_limit.saturating_sub(buffer.len());
+            let retained = payload_len.min(remaining);
+            buffer.extend_from_slice(&available[..retained]);
+            too_large = buffer.len() > maximum || retained < payload_len;
+        }
+        let consumed = newline.map_or(available.len(), |index| index.saturating_add(1));
+        reader.consume(consumed);
+        if newline.is_some() {
+            return Ok(if too_large {
+                BoundedLine::TooLarge
+            } else {
+                BoundedLine::Line
+            });
+        }
+    }
+}
+
+/// A validated native absolute path sent only over the Rust worker transport.
+///
+/// It deliberately has no display string and no conversion to web-facing data. The JSON envelope
+/// carries the exact bounded `IVPK` BLOB, never a lossy or UTF-8 path representation.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct NativePathWire {
+    blob: Box<[u8]>,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct NativeFileIdWire {
+    blob: Box<[u8]>,
+}
+
+impl fmt::Debug for NativePathWire {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("NativePathWire")
+            .field("redacted", &true)
+            .finish()
+    }
+}
+
+impl fmt::Debug for NativeFileIdWire {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("NativeFileIdWire")
+            .field("redacted", &true)
+            .finish()
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum NativeWireError {
+    #[error("native path wire is invalid")]
+    Path(#[from] NativePathKeyError),
+    #[error("native file identity wire is invalid")]
+    FileId(#[from] NativeFileIdKeyError),
+    #[error("native path wire must encode an absolute path")]
+    RelativePath,
+}
+
+impl NativePathWire {
+    /// Encodes an exact native absolute path for the local worker process.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a malformed, relative, traversing, or unrepresentable native path.
+    pub fn from_absolute_path(path: &Path) -> Result<Self, NativeWireError> {
+        let key = NativePathKey::from_absolute_path(path)?;
+        Ok(Self {
+            blob: key.as_blob().into(),
+        })
+    }
+
+    /// Strictly accepts the canonical bounded `IVPK` wire representation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error without embedding path data when its version, platform, kind, or payload
+    /// is invalid.
+    pub fn try_from_blob(blob: impl Into<Box<[u8]>>) -> Result<Self, NativeWireError> {
+        let key = NativePathKey::from_blob(blob)?;
+        if key.kind() != NativePathKind::Absolute {
+            return Err(NativeWireError::RelativePath);
+        }
+        Ok(Self {
+            blob: key.as_blob().into(),
+        })
+    }
+
+    /// Decodes the native path only in the worker process and only on its matching platform.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the encoded platform does not match this worker.
+    pub fn to_path_buf(&self) -> Result<PathBuf, NativeWireError> {
+        Ok(NativePathKey::from_blob(self.blob.clone())?.to_path_buf()?)
+    }
+}
+
+impl NativeFileIdWire {
+    #[must_use]
+    pub fn from_key(key: &NativeFileIdKey) -> Self {
+        Self {
+            blob: key.as_blob().into(),
+        }
+    }
+
+    /// Strictly accepts a canonical bounded `IVFI` BLOB.
+    ///
+    /// # Errors
+    ///
+    /// Returns a path-free error for malformed wire data.
+    pub fn try_from_blob(blob: impl Into<Box<[u8]>>) -> Result<Self, NativeWireError> {
+        let blob = blob.into();
+        NativeFileIdKey::try_from_blob(&blob)?;
+        Ok(Self { blob })
+    }
+
+    /// Returns the validated identity key for worker-side revalidation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the wire data has been corrupted after deserialization.
+    pub fn to_key(&self) -> Result<NativeFileIdKey, NativeWireError> {
+        Ok(NativeFileIdKey::try_from_blob(&self.blob)?)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NativeWireEnvelope {
+    version: u8,
+    #[serde(deserialize_with = "deserialize_bounded_blob")]
+    blob: Vec<u8>,
+}
+
+fn deserialize_bounded_blob<'de, D>(deserializer: D) -> Result<Vec<u8>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct BoundedBlob;
+    impl<'de> serde::de::Visitor<'de> for BoundedBlob {
+        type Value = Vec<u8>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a bounded native wire byte sequence")
+        }
+
+        fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::SeqAccess<'de>,
+        {
+            let mut blob = Vec::new();
+            while let Some(byte) = sequence.next_element::<u8>()? {
+                if blob.len() == MAX_NATIVE_WIRE_BLOB_LEN {
+                    return Err(serde::de::Error::custom("native wire exceeds its maximum size"));
+                }
+                blob.push(byte);
+            }
+            Ok(blob)
+        }
+
+        fn visit_bytes<E>(self, bytes: &[u8]) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            if bytes.len() > MAX_NATIVE_WIRE_BLOB_LEN {
+                return Err(E::custom("native wire exceeds its maximum size"));
+            }
+            Ok(bytes.to_vec())
+        }
+    }
+    deserializer.deserialize_seq(BoundedBlob)
+}
+
+impl Serialize for NativePathWire {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        NativeWireEnvelope {
+            version: NATIVE_WIRE_VERSION,
+            blob: self.blob.to_vec(),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for NativePathWire {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let envelope = NativeWireEnvelope::deserialize(deserializer)?;
+        if envelope.version != NATIVE_WIRE_VERSION {
+            return Err(serde::de::Error::custom("unsupported native path wire version"));
+        }
+        Self::try_from_blob(envelope.blob).map_err(|_| serde::de::Error::custom("invalid native path wire"))
+    }
+}
+
+impl Serialize for NativeFileIdWire {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        NativeWireEnvelope {
+            version: NATIVE_WIRE_VERSION,
+            blob: self.blob.to_vec(),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for NativeFileIdWire {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let envelope = NativeWireEnvelope::deserialize(deserializer)?;
+        if envelope.version != NATIVE_WIRE_VERSION {
+            return Err(serde::de::Error::custom(
+                "unsupported native file identity wire version",
+            ));
+        }
+        Self::try_from_blob(envelope.blob)
+            .map_err(|_| serde::de::Error::custom("invalid native file identity wire"))
+    }
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
@@ -43,7 +319,7 @@ impl PartialOrd for JobPriority {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum MediaJobKind {
     ScanMetadata,
     DecodePreview { max_edge: u16 },
@@ -52,11 +328,44 @@ pub enum MediaJobKind {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MediaSource {
-    pub path: String,
+    native_path: NativePathWire,
+    expected_file_id: Option<NativeFileIdWire>,
     pub expected_byte_size: Option<u64>,
     pub expected_modified_at_ms: Option<i64>,
+}
+
+impl MediaSource {
+    /// Creates a worker source from a trusted local native path. This is intentionally Rust-only:
+    /// frontend calls must never serialize a path to the worker transport.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the path cannot be represented as a strict absolute native wire.
+    pub fn from_absolute_path(
+        path: &Path,
+        expected_file_id: Option<&NativeFileIdKey>,
+        expected_byte_size: Option<u64>,
+        expected_modified_at_ms: Option<i64>,
+    ) -> Result<Self, NativeWireError> {
+        Ok(Self {
+            native_path: NativePathWire::from_absolute_path(path)?,
+            expected_file_id: expected_file_id.map(NativeFileIdWire::from_key),
+            expected_byte_size,
+            expected_modified_at_ms,
+        })
+    }
+
+    #[must_use]
+    pub const fn native_path(&self) -> &NativePathWire {
+        &self.native_path
+    }
+
+    #[must_use]
+    pub const fn expected_file_id(&self) -> Option<&NativeFileIdWire> {
+        self.expected_file_id.as_ref()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -68,7 +377,7 @@ pub struct MediaJobKey {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MediaJob {
     pub id: Uuid,
     pub asset_id: Uuid,
@@ -96,10 +405,11 @@ pub enum LeaseTransport {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BufferLease {
     pub lease_id: Uuid,
     pub byte_len: u64,
+    #[serde(default)]
     pub mapping_name: String,
     pub transport: LeaseTransport,
     pub checksum_blake3: String,
@@ -175,7 +485,7 @@ pub struct WorkerCapabilities {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum WorkerCommand {
     Submit { job: MediaJob },
     Cancel { job_id: Uuid },
@@ -230,7 +540,13 @@ pub enum WorkerEvent {
 
 #[cfg(test)]
 mod tests {
-    use super::{JobPriority, MediaJob, MediaJobKind, MediaSource, WorkerCommand};
+    use std::io::Cursor;
+    use std::path::Path;
+
+    use super::{
+        BoundedLine, JobPriority, MediaJob, MediaJobKind, MediaSource, NativePathWire, WorkerCommand,
+        read_bounded_line,
+    };
     use uuid::Uuid;
 
     #[test]
@@ -241,24 +557,56 @@ mod tests {
     }
 
     #[test]
-    fn commands_round_trip_through_json() -> Result<(), serde_json::Error> {
+    fn bounded_reader_drains_oversized_frames_without_growing_unbounded() -> std::io::Result<()> {
+        let mut reader = Cursor::new(b"123456789\nok\n".as_slice());
+        let mut buffer = Vec::new();
+        assert_eq!(
+            read_bounded_line(&mut reader, &mut buffer, 4)?,
+            BoundedLine::TooLarge
+        );
+        assert!(buffer.len() <= 5);
+        assert_eq!(read_bounded_line(&mut reader, &mut buffer, 4)?, BoundedLine::Line);
+        assert_eq!(buffer, b"ok");
+        assert_eq!(
+            read_bounded_line(&mut reader, &mut buffer, 4)?,
+            BoundedLine::EndOfInput
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn commands_round_trip_through_json() -> Result<(), Box<dyn std::error::Error>> {
         let command = WorkerCommand::Submit {
             job: MediaJob {
                 id: Uuid::new_v4(),
                 asset_id: Uuid::new_v4(),
                 priority: JobPriority::Visible,
                 geometry_revision: 0,
-                source: MediaSource {
-                    path: "/library/photo.jpg".to_owned(),
-                    expected_byte_size: Some(42),
-                    expected_modified_at_ms: Some(123),
-                },
+                source: MediaSource::from_absolute_path(
+                    Path::new("/library/photo.jpg"),
+                    None,
+                    Some(42),
+                    Some(123),
+                )?,
                 kind: MediaJobKind::DecodePreview { max_edge: 320 },
             },
         };
         let encoded = serde_json::to_string(&command)?;
         let decoded: WorkerCommand = serde_json::from_str(&encoded)?;
         assert_eq!(decoded, command);
+        assert!(!encoded.contains("/library/photo.jpg"));
+        assert!(encoded.contains("nativePath"));
+        Ok(())
+    }
+
+    #[test]
+    fn native_path_wire_rejects_relative_or_malformed_json() -> Result<(), Box<dyn std::error::Error>> {
+        assert!(NativePathWire::from_absolute_path(Path::new("relative.png")).is_err());
+        let source = MediaSource::from_absolute_path(Path::new("/library/photo.jpg"), None, None, None)?;
+        let mut encoded = serde_json::to_value(source)?;
+        encoded["nativePath"]["blob"] = serde_json::json!([1, 2, 3]);
+        let malformed = serde_json::from_value::<MediaSource>(encoded);
+        assert!(malformed.is_err());
         Ok(())
     }
 }

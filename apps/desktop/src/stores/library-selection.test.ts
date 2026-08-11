@@ -13,9 +13,9 @@ const assets = Array.from({ length: 5 }, (_, index) => asset(index));
 function asset(index: number): BrowseAsset {
   return {
     assetId: `asset-${index}`,
+    locationKey: `00000000-0000-4000-8000-${index.toString().padStart(12, '0')}`,
     layoutIndex: index,
     rootId: 'root',
-    absolutePath: `/library/${index}.jpg`,
     relativePath: `${index}.jpg`,
     fileName: `${index}.jpg`,
     mediaType: 'image/jpeg',

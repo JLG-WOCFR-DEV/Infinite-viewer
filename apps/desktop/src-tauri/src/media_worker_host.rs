@@ -1,7 +1,7 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::env;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::io::{BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -11,12 +11,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use fs2::FileExt;
 
 use atlas_media_protocol::{
-    BufferLease, JobPriority, LeaseTransport, MediaJob, MediaJobKind, MediaSource, PROTOCOL_VERSION,
-    WorkerCapabilities, WorkerCommand, WorkerEvent, WorkerHealth,
+    BoundedLine, BufferLease, JobPriority, LeaseTransport, MAX_COMMAND_FRAME_BYTES, MAX_EVENT_FRAME_BYTES,
+    MAX_PREVIEW_EDGE, MAX_STDERR_FRAME_BYTES, MediaJob, MediaJobKind, MediaJobResult, MediaSource,
+    PROTOCOL_VERSION, WorkerCapabilities, WorkerCommand, WorkerEvent, WorkerHealth, read_bounded_line,
 };
+use catalog_store::{CatalogStore, CatalogStoreConfig};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 use uuid::Uuid;
+
+use crate::library_commands::catalog_database_path;
 
 const EVENT_QUEUE_CAPACITY: usize = 2_048;
 const DEFAULT_PARALLEL_DECODES: u16 = 4;
@@ -385,12 +389,16 @@ impl MediaWorkerSupervisor {
                 .process
                 .as_mut()
                 .ok_or_else(|| "media worker process is unavailable".to_owned())?;
-            serde_json::to_writer(&mut process.stdin, command)
+            serde_json::to_vec(command)
                 .map_err(|error| error.to_string())
-                .and_then(|()| {
+                .and_then(|frame| {
+                    if frame.len() > MAX_COMMAND_FRAME_BYTES {
+                        return Err("media worker command frame exceeds its maximum size".to_owned());
+                    }
                     process
                         .stdin
-                        .write_all(b"\n")
+                        .write_all(&frame)
+                        .and_then(|()| process.stdin.write_all(b"\n"))
                         .and_then(|()| process.stdin.flush())
                         .map_err(|error| error.to_string())
                 })
@@ -599,6 +607,14 @@ impl Drop for MediaWorkerSupervisor {
 pub struct MediaWorkerState {
     app_handle: AppHandle,
     supervisor: Mutex<MediaWorkerSupervisor>,
+    leases: Mutex<HashMap<Uuid, RegisteredLease>>,
+}
+
+#[derive(Debug, Clone)]
+struct RegisteredLease {
+    asset_id: Uuid,
+    worker_generation: u64,
+    lease: BufferLease,
 }
 
 impl MediaWorkerState {
@@ -606,14 +622,46 @@ impl MediaWorkerState {
         Self {
             app_handle: app_handle.clone(),
             supervisor: Mutex::new(MediaWorkerSupervisor::start(app_handle)),
+            leases: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn register_and_redact_leases(&self, events: &mut [SequencedWorkerEvent]) -> Result<(), String> {
+        let mut leases = self
+            .leases
+            .lock()
+            .map_err(|_| "media lease registry lock is poisoned".to_owned())?;
+        collect_private_leases(events, &mut leases);
+        Ok(())
     }
 
     pub fn read_verified_lease(
         &self,
         lease: &BufferLease,
+        asset_id: Uuid,
         expected_byte_len: u64,
     ) -> Result<Vec<u8>, String> {
+        let registered = self
+            .leases
+            .lock()
+            .map_err(|_| "media lease registry lock is poisoned".to_owned())?
+            .remove(&lease.lease_id)
+            .ok_or_else(|| "media lease capability is unavailable or already consumed".to_owned())?;
+        let current_generation = self
+            .supervisor
+            .lock()
+            .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?
+            .status()?
+            .worker_generation;
+        if registered.worker_generation != current_generation
+            || registered.asset_id != asset_id
+            || registered.lease.byte_len != lease.byte_len
+            || registered.lease.checksum_blake3 != lease.checksum_blake3
+            || registered.lease.transport != lease.transport
+        {
+            return Err("media lease capability does not match the requested preview".to_owned());
+        }
+        let lease = registered.lease;
         if lease.transport != LeaseTransport::File {
             return Err("unsupported media lease transport".to_owned());
         }
@@ -646,10 +694,36 @@ impl MediaWorkerState {
     }
 
     pub fn release_lease(&self, lease_id: Uuid) -> Result<(), String> {
+        if let Ok(mut leases) = self.leases.lock() {
+            leases.remove(&lease_id);
+        }
         self.supervisor
             .lock()
             .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?
             .send(&WorkerCommand::ReleaseLease { lease_id })
+    }
+}
+
+fn collect_private_leases(events: &mut [SequencedWorkerEvent], leases: &mut HashMap<Uuid, RegisteredLease>) {
+    for sequenced in events {
+        let WorkerEvent::JobFinished {
+            asset_id,
+            result: MediaJobResult::Preview { lease, .. },
+            ..
+        } = &mut sequenced.event
+        else {
+            continue;
+        };
+        let private_lease = lease.clone();
+        leases.insert(
+            lease.lease_id,
+            RegisteredLease {
+                asset_id: *asset_id,
+                worker_generation: sequenced.worker_generation,
+                lease: private_lease,
+            },
+        );
+        lease.mapping_name.clear();
     }
 }
 
@@ -659,11 +733,13 @@ impl MediaWorkerState {
     reason = "Tauri command state is injected through the owned State wrapper"
 )]
 pub fn media_worker_status(state: State<'_, MediaWorkerState>) -> Result<MediaWorkerStatus, String> {
-    state
+    let mut status = state
         .supervisor
         .lock()
         .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?
-        .status()
+        .status()?;
+    redact_status_paths(&mut status);
+    Ok(status)
 }
 
 #[tauri::command]
@@ -675,11 +751,13 @@ pub fn media_worker_poll_events(
     state: State<'_, MediaWorkerState>,
     max_events: Option<usize>,
 ) -> Result<Vec<SequencedWorkerEvent>, String> {
-    state
+    let mut events = state
         .supervisor
         .lock()
         .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?
-        .drain_events(max_events.unwrap_or(256))
+        .drain_events(max_events.unwrap_or(256))?;
+    state.register_and_redact_leases(&mut events)?;
+    Ok(events)
 }
 
 #[tauri::command]
@@ -687,16 +765,19 @@ pub fn media_worker_poll_events(
     clippy::needless_pass_by_value,
     reason = "Tauri command state is injected through the owned State wrapper"
 )]
-pub fn media_worker_submit_preview(
+pub async fn media_worker_submit_preview(
+    app: AppHandle,
     state: State<'_, MediaWorkerState>,
     asset_id: Uuid,
-    path: String,
+    location_key: Uuid,
     geometry_revision: u64,
     max_edge: u16,
     priority: JobPriority,
 ) -> Result<Uuid, String> {
     let job_id = Uuid::new_v4();
-    let source = source_from_path(path)?;
+    let source = tokio::task::spawn_blocking(move || source_from_location(&app, asset_id, location_key))
+        .await
+        .map_err(|error| format!("media source resolution task failed: {error}"))??;
     let command = WorkerCommand::Submit {
         job: MediaJob {
             id: job_id,
@@ -705,7 +786,7 @@ pub fn media_worker_submit_preview(
             geometry_revision,
             source,
             kind: MediaJobKind::DecodePreview {
-                max_edge: max_edge.max(32),
+                max_edge: max_edge.clamp(32, MAX_PREVIEW_EDGE),
             },
         },
     };
@@ -745,21 +826,40 @@ pub fn media_worker_release_lease(state: State<'_, MediaWorkerState>, lease_id: 
     reason = "Tauri command state is injected through the owned State wrapper"
 )]
 pub fn media_worker_restart(state: State<'_, MediaWorkerState>) -> Result<MediaWorkerStatus, String> {
-    state
+    if let Ok(mut leases) = state.leases.lock() {
+        leases.clear();
+    }
+    let mut status = state
         .supervisor
         .lock()
         .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?
-        .restart()
+        .restart()?;
+    redact_status_paths(&mut status);
+    Ok(status)
 }
 
-fn source_from_path(path: String) -> Result<MediaSource, String> {
-    let metadata = fs::metadata(&path).map_err(|error| error.to_string())?;
-    let modified_at_ms = metadata.modified().ok().and_then(system_time_to_epoch_ms);
-    Ok(MediaSource {
-        path,
-        expected_byte_size: Some(metadata.len()),
-        expected_modified_at_ms: modified_at_ms,
-    })
+fn redact_status_paths(status: &mut MediaWorkerStatus) {
+    status.executable_path = None;
+    status.lease_directory.clear();
+}
+
+fn source_from_location(app: &AppHandle, asset_id: Uuid, location_key: Uuid) -> Result<MediaSource, String> {
+    let catalog = CatalogStore::open(&CatalogStoreConfig::local_default(catalog_database_path(app)?))
+        .map_err(|_| "media source catalogue is unavailable".to_owned())?;
+    let resolved = catalog
+        .resolve_native_location(asset_id, location_key)
+        .map_err(|_| "media source capability is unavailable".to_owned())?;
+    let expected_file_id = resolved
+        .expected_file_id_key
+        .as_ref()
+        .ok_or_else(|| "media source native identity is unavailable".to_owned())?;
+    MediaSource::from_absolute_path(
+        &resolved.path,
+        Some(expected_file_id),
+        Some(resolved.expected_byte_size),
+        Some(resolved.expected_modified_at_ms),
+    )
+    .map_err(|_| "media source path is invalid".to_owned())
 }
 
 fn system_time_to_epoch_ms(time: SystemTime) -> Option<i64> {
@@ -1023,10 +1123,11 @@ fn spawn_stdout_reader(
     worker_generation: u64,
 ) {
     thread::spawn(move || {
-        let reader = BufReader::new(stdout);
-        for line_result in reader.lines() {
-            match line_result {
-                Ok(line) => match serde_json::from_str::<WorkerEvent>(&line) {
+        let mut reader = BufReader::new(stdout);
+        let mut line = Vec::with_capacity(MAX_EVENT_FRAME_BYTES.saturating_add(1));
+        loop {
+            match read_bounded_line(&mut reader, &mut line, MAX_EVENT_FRAME_BYTES) {
+                Ok(BoundedLine::Line) => match serde_json::from_slice::<WorkerEvent>(&line) {
                     Ok(event) => {
                         if let Ok(mut state) = shared.lock() {
                             state.push_event(worker_generation, event);
@@ -1043,6 +1144,16 @@ fn spawn_stdout_reader(
                         }
                     }
                 },
+                Ok(BoundedLine::TooLarge) => {
+                    if let Ok(mut state) = shared.lock() {
+                        state.mark_process_exit(
+                            worker_generation,
+                            "media worker event exceeded its maximum frame size".to_owned(),
+                        );
+                    }
+                    break;
+                }
+                Ok(BoundedLine::EndOfInput) => break,
                 Err(error) => {
                     if let Ok(mut state) = shared.lock() {
                         state.mark_process_exit(
@@ -1063,17 +1174,26 @@ fn spawn_stderr_reader(
     worker_generation: u64,
 ) {
     thread::spawn(move || {
-        let reader = BufReader::new(stderr);
-        for line_result in reader.lines() {
-            match line_result {
-                Ok(line) if !line.trim().is_empty() => {
+        let mut reader = BufReader::new(stderr);
+        let mut line = Vec::with_capacity(MAX_STDERR_FRAME_BYTES.saturating_add(1));
+        loop {
+            match read_bounded_line(&mut reader, &mut line, MAX_STDERR_FRAME_BYTES) {
+                Ok(BoundedLine::Line) if !line.iter().all(u8::is_ascii_whitespace) => {
                     if let Ok(mut state) = shared.lock()
                         && state.status.worker_generation == worker_generation
                     {
-                        state.status.last_error = Some(line);
+                        state.status.last_error = Some(String::from_utf8_lossy(&line).into_owned());
                     }
                 }
-                Ok(_) => {}
+                Ok(BoundedLine::Line) => {}
+                Ok(BoundedLine::TooLarge) => {
+                    if let Ok(mut state) = shared.lock()
+                        && state.status.worker_generation == worker_generation
+                    {
+                        state.status.last_error = Some("media worker stderr frame was truncated".to_owned());
+                    }
+                }
+                Ok(BoundedLine::EndOfInput) => break,
                 Err(error) => {
                     if let Ok(mut state) = shared.lock()
                         && state.status.worker_generation == worker_generation
@@ -1115,15 +1235,22 @@ fn resolve_worker_executable() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
 
+    use atlas_media_protocol::{
+        BufferLease, ColorSpace, ImageBufferDescriptor, ImageMetadata, LeaseTransport, MediaJobResult,
+        PixelFormat, WorkerEvent,
+    };
     use fs2::FileExt;
     use tempfile::tempdir;
+    use uuid::Uuid;
 
     use super::{
-        MediaWorkerStatus, WorkerHealth, cleanup_lease_session, create_lease_session, duration_millis,
-        prune_orphaned_lease_sessions, restart_delay, system_time_to_epoch_ms,
+        MediaWorkerStatus, SequencedWorkerEvent, WorkerHealth, cleanup_lease_session, collect_private_leases,
+        create_lease_session, duration_millis, prune_orphaned_lease_sessions, restart_delay,
+        system_time_to_epoch_ms,
     };
 
     #[test]
@@ -1179,5 +1306,65 @@ mod tests {
         assert_eq!(status.worker_generation, 0);
         assert_eq!(status.restart_count, 0);
         assert_eq!(status.last_error.as_deref(), Some("missing"));
+    }
+
+    #[test]
+    fn lease_paths_are_registered_privately_and_redacted_before_serialization() -> Result<(), String> {
+        let asset_id = Uuid::new_v4();
+        let lease_id = Uuid::new_v4();
+        let lease = BufferLease {
+            lease_id,
+            byte_len: 4,
+            mapping_name: "/private/cache/session/image.rgba".to_owned(),
+            transport: LeaseTransport::File,
+            checksum_blake3: "blake3:test".to_owned(),
+        };
+        let mut events = [SequencedWorkerEvent {
+            sequence: 1,
+            worker_generation: 7,
+            event: WorkerEvent::JobFinished {
+                job_id: Uuid::new_v4(),
+                asset_id,
+                result: MediaJobResult::Preview {
+                    metadata: ImageMetadata {
+                        media_type: "image/png".to_owned(),
+                        source_width: 1,
+                        source_height: 1,
+                        display_width: 1,
+                        display_height: 1,
+                        orientation: 1,
+                        byte_size: 1,
+                        modified_at_ms: None,
+                    },
+                    image: ImageBufferDescriptor {
+                        width: 1,
+                        height: 1,
+                        stride_bytes: 4,
+                        pixel_format: PixelFormat::Rgba8Unorm,
+                        color_space: ColorSpace::Srgb,
+                        content_hash: "blake3:test".to_owned(),
+                    },
+                    lease,
+                },
+            },
+        }];
+        let mut registry = HashMap::new();
+        collect_private_leases(&mut events, &mut registry);
+
+        let WorkerEvent::JobFinished {
+            result: MediaJobResult::Preview { lease, .. },
+            ..
+        } = &events[0].event
+        else {
+            return Err("expected preview event".to_owned());
+        };
+        assert!(lease.mapping_name.is_empty());
+        let registered = registry
+            .get(&lease_id)
+            .ok_or_else(|| "lease was not registered".to_owned())?;
+        assert_eq!(registered.asset_id, asset_id);
+        assert_eq!(registered.worker_generation, 7);
+        assert_eq!(registered.lease.mapping_name, "/private/cache/session/image.rgba");
+        Ok(())
     }
 }

@@ -11,6 +11,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+atlas-native-file-id = { path = "../native-file-id" }
+atlas-native-path-key = { path = "../native-path-key" }
 serde.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
 uuid.workspace = true

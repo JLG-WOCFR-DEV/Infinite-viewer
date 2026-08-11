@@ -324,6 +324,7 @@ fn staged_snapshot(scan: &ScanReport) -> (ScanProgress, ScanBatch, ScanCompletio
         scan_id,
         root_id: scan.root_id,
         root_path_key: scan.root_path_key.clone(),
+        root_file_id_key: scan.root_file_id_key.clone(),
         root_path_display: scan.root_path_display.clone(),
         root_path: scan.root_path.clone(),
         started_at_ms: scan.started_at_ms,
@@ -460,11 +461,7 @@ fn measure_decode_and_cache(
         .filter(|file| file.expected_decode_outcome == "decoded")
     {
         let path = root.join(&file.relative_path);
-        let source = MediaSource {
-            path: path.to_string_lossy().into_owned(),
-            expected_byte_size: Some(file.byte_length),
-            expected_modified_at_ms: None,
-        };
+        let source = MediaSource::from_absolute_path(&path, None, Some(file.byte_length), None)?;
         let started = Instant::now();
         let preview = decode_preview(&source, 640)?;
         decode_samples.observe(started.elapsed().as_secs_f64() * 1_000_000.0);

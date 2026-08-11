@@ -5,9 +5,9 @@ import { ScanProgressSchema, SearchBrowsePageSchema } from './browse';
 
 const SEARCH_ASSET = {
   assetId: 'asset-1',
+  locationKey: '00000000-0000-4000-8000-000000000001',
   layoutIndex: 42,
   rootId: 'root-1',
-  absolutePath: '/photos/bretagne.jpg',
   relativePath: 'bretagne.jpg',
   fileName: 'bretagne.jpg',
   mediaType: 'image/jpeg',
@@ -47,6 +47,19 @@ describe('SearchBrowsePageSchema', () => {
         assets: [{ ...SEARCH_ASSET, layoutIndex: -1 }],
       }),
     ).toThrow(/layoutIndex|nonNegative/);
+  });
+
+  it('requires an opaque location capability for every browse result', () => {
+    const { locationKey: _, ...withoutLocationKey } = SEARCH_ASSET;
+    expect(() =>
+      Schema.decodeUnknownSync(SearchBrowsePageSchema)({
+        rootId: 'root-1',
+        query: 'bretagne',
+        offset: 0,
+        total: 1,
+        assets: [withoutLocationKey],
+      }),
+    ).toThrow(/locationKey/);
   });
 });
 

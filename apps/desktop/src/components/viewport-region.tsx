@@ -357,12 +357,14 @@ export function ViewportRegion({
     const observer = new ResizeObserver(scheduleSync);
     observer.observe(element);
     window.addEventListener('resize', scheduleSync);
+    window.addEventListener('focus', scheduleSync);
     performSync();
 
     return () => {
       cancelled = true;
       observer.disconnect();
       window.removeEventListener('resize', scheduleSync);
+      window.removeEventListener('focus', scheduleSync);
       if (animationFrame !== null) {
         cancelAnimationFrame(animationFrame);
       }

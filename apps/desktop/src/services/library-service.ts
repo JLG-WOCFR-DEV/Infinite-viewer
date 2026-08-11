@@ -20,7 +20,6 @@ import {
   SearchBrowsePageSchema,
 } from '@atlas/contracts';
 import { Channel, invoke } from '@tauri-apps/api/core';
-import { open } from '@tauri-apps/plugin-dialog';
 import { Effect, Schema } from 'effect';
 
 function hasTauriRuntime(): boolean {
@@ -32,12 +31,7 @@ export async function chooseLibraryFolder(): Promise<string | null> {
     return null;
   }
 
-  const selected = await open({
-    directory: true,
-    multiple: false,
-    title: 'Ajouter un dossier à Atlas',
-  });
-  return typeof selected === 'string' ? selected : null;
+  return invoke<string | null>(LIBRARY_COMMANDS.chooseFolder);
 }
 
 const decodeScanFolderResult = Schema.decodeUnknown(ScanFolderResultSchema);
@@ -69,7 +63,7 @@ function assertScanProgressTransition(previous: ScanProgress | null, current: Sc
   }
 }
 
-export function scanLibraryFolder(path: string, onProgress: (progress: ScanProgress) => void) {
+export function scanLibraryFolder(folderGrantId: string, onProgress: (progress: ScanProgress) => void) {
   return Effect.suspend(() => {
     if (!hasTauriRuntime()) {
       return Effect.fail(new Error('Le scan de dossiers nécessite l’application Tauri.'));
@@ -91,7 +85,11 @@ export function scanLibraryFolder(path: string, onProgress: (progress: ScanProgr
     });
     const nativeScan = Effect.async<unknown, Error>((resume) => {
       let settled = false;
-      void invoke<unknown>(LIBRARY_COMMANDS.scanFolder, { path, scanId, onProgress: progressChannel }).then(
+      void invoke<unknown>(LIBRARY_COMMANDS.scanFolder, {
+        folderGrantId,
+        scanId,
+        onProgress: progressChannel,
+      }).then(
         (result) => {
           if (!acceptProgress) return;
           settled = true;

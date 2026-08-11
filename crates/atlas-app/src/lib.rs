@@ -192,9 +192,9 @@ pub struct NormalizedCropPayload {
 #[serde(rename_all = "camelCase")]
 pub struct BrowseAssetPayload {
     pub asset_id: String,
+    pub location_key: String,
     pub layout_index: usize,
     pub root_id: String,
-    pub absolute_path: String,
     pub relative_path: String,
     pub file_name: String,
     pub media_type: String,

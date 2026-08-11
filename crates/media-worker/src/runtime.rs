@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::io::{BufReader, BufWriter, Write};
 use std::path::PathBuf;
 use std::process;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -7,7 +7,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use atlas_media_protocol::{
-    MediaJob, MediaJobKind, MediaJobResult, WorkerCommand, WorkerEvent, WorkerHealth,
+    BoundedLine, MAX_COMMAND_FRAME_BYTES, MAX_EVENT_FRAME_BYTES, MediaJob, MediaJobKind, MediaJobResult,
+    WorkerCommand, WorkerEvent, WorkerHealth, read_bounded_line,
 };
 use thiserror::Error;
 use uuid::Uuid;
@@ -27,6 +28,8 @@ pub enum RuntimeError {
     Json(#[from] serde_json::Error),
     #[error("worker lease error: {0}")]
     Lease(#[from] LeaseError),
+    #[error("worker protocol frame exceeds its bounded transport size")]
+    FrameTooLarge,
 }
 
 #[derive(Debug)]
@@ -147,7 +150,19 @@ impl WorkerRuntime {
         writer: &mut W,
     ) -> Result<(), RuntimeError> {
         match command {
-            WorkerCommand::Submit { job } => self.scheduler.submit(job),
+            WorkerCommand::Submit { job } => {
+                let job_id = job.id;
+                if self.scheduler.submit(job).is_err() {
+                    Self::emit(
+                        writer,
+                        &WorkerEvent::JobFailed {
+                            job_id,
+                            retryable: true,
+                            message: "media worker queue is full".to_owned(),
+                        },
+                    )?;
+                }
+            }
             WorkerCommand::Cancel { job_id } => {
                 self.scheduler.cancel(job_id);
                 if self.active.contains_key(&job_id) {
@@ -286,7 +301,11 @@ impl WorkerRuntime {
     }
 
     fn emit<W: Write>(writer: &mut W, event: &WorkerEvent) -> Result<(), RuntimeError> {
-        serde_json::to_writer(&mut *writer, event)?;
+        let frame = serde_json::to_vec(event)?;
+        if frame.len() > MAX_EVENT_FRAME_BYTES {
+            return Err(RuntimeError::FrameTooLarge);
+        }
+        writer.write_all(&frame)?;
         writer.write_all(b"\n")?;
         writer.flush()?;
         Ok(())
@@ -297,15 +316,14 @@ fn spawn_stdin_reader(sender: Sender<Inbound>) {
     thread::spawn(move || {
         let stdin = std::io::stdin();
         let mut reader = BufReader::new(stdin.lock());
-        let mut line = String::new();
+        let mut line = Vec::with_capacity(MAX_COMMAND_FRAME_BYTES.saturating_add(1));
         loop {
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) => {
+            match read_bounded_line(&mut reader, &mut line, MAX_COMMAND_FRAME_BYTES) {
+                Ok(BoundedLine::EndOfInput) => {
                     let _send = sender.send(Inbound::EndOfInput);
                     break;
                 }
-                Ok(_) => match serde_json::from_str::<WorkerCommand>(line.trim_end()) {
+                Ok(BoundedLine::Line) => match serde_json::from_slice::<WorkerCommand>(&line) {
                     Ok(command) => {
                         if sender.send(Inbound::Command(command)).is_err() {
                             break;
@@ -317,6 +335,16 @@ fn spawn_stdin_reader(sender: Sender<Inbound>) {
                         }
                     }
                 },
+                Ok(BoundedLine::TooLarge) => {
+                    if sender
+                        .send(Inbound::ProtocolError(
+                            "media worker command frame exceeds its maximum size".to_owned(),
+                        ))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
                 Err(error) => {
                     let _send = sender.send(Inbound::ProtocolError(error.to_string()));
                     let _end = sender.send(Inbound::EndOfInput);

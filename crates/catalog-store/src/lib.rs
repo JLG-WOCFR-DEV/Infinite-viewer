@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use atlas_geometry_core::{GeometryEdit, GeometryError, NormalizedRect, PixelSize};
 use atlas_library_scanner::{ScanBatch, ScanCompletion, ScanReport, ScannedAsset};
-use atlas_native_file_id::{NativeFileIdKey, NativeFileIdKeyError};
+use atlas_native_file_id::{NativeFileIdKey, NativeFileIdKeyError, NativeFileIdProbe, probe_path};
 use atlas_native_path_key::{NativePathKey, NativePathKeyError, NativePathKind};
 use atlas_reconciliation_core::{
     AssetId as PlannerAssetId, AssetTarget, ExistingLocation as PlannerExistingLocation, FileIdDisposition,
@@ -100,6 +100,7 @@ pub struct SearchDocument {
 #[serde(rename_all = "camelCase")]
 pub struct BrowseAssetRecord {
     pub asset_id: Uuid,
+    pub location_key: Uuid,
     pub root_id: Uuid,
     pub absolute_path: String,
     pub relative_path: String,
@@ -116,6 +117,16 @@ pub struct BrowseAssetRecord {
     pub straighten_degrees: f64,
     pub crop: Option<NormalizedRect>,
     pub preview_cache_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedNativeLocation {
+    pub asset_id: Uuid,
+    pub location_key: Uuid,
+    pub path: PathBuf,
+    pub expected_file_id_key: Option<NativeFileIdKey>,
+    pub expected_byte_size: u64,
+    pub expected_modified_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -155,6 +166,7 @@ pub struct ScanApplySummary {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScanClaim {
+    pub root_id: Uuid,
     pub recovered_scan_id: Option<Uuid>,
 }
 
@@ -202,6 +214,8 @@ pub enum CatalogError {
     Geometry(#[from] GeometryError),
     #[error("asset {0} does not exist")]
     AssetNotFound(Uuid),
+    #[error("asset location capability does not exist or is not owned by the requested asset")]
+    AssetLocationNotFound,
     #[error("asset {0} appears more than once in a batch mutation")]
     DuplicateAssetMutation(Uuid),
     #[error("asset {0} does not have valid pixel dimensions")]
@@ -214,6 +228,8 @@ pub enum CatalogError {
     NativeFileId(#[from] NativeFileIdKeyError),
     #[error("catalogue reconciliation input is invalid: {0}")]
     ReconciliationInput(#[from] ReconciliationInputError),
+    #[error("catalogue root identity is ambiguous")]
+    AmbiguousRootIdentity,
     #[error("scan lease expiry must be later than its claim time")]
     InvalidScanLease,
     #[error("root {root_id} is already scanned by {scan_id} until {lease_expires_at_ms}")]
@@ -317,7 +333,7 @@ impl CatalogStore {
                volume_id = excluded.volume_id",
             params![
                 root.id,
-                path_to_database_text(&root.path),
+                native_root_storage_key(root.id),
                 path_key.as_blob(),
                 path_display,
                 1_i64,
@@ -508,19 +524,21 @@ impl CatalogStore {
     /// Returns an error when a count exceeds `SQLite`'s range or any transaction operation fails.
     pub fn apply_scan_report(&mut self, report: &ScanReport) -> Result<ScanApplySummary, CatalogError> {
         let transaction = self.connection.transaction()?;
-        upsert_scan_root_in_transaction(
+        let durable_root_id = resolve_scan_root_in_transaction(
             &transaction,
             report.root_id,
             &report.root_path_key,
+            report.root_file_id_key.as_ref(),
             &report.root_path_display,
-            &report.root_path,
             report.started_at_ms,
         )?;
 
         for scanned in &report.assets {
+            let mut scanned = scanned.clone();
+            scanned.root_id = durable_root_id;
             upsert_scanned_asset_in_transaction(
                 &transaction,
-                scanned,
+                &scanned,
                 report.scan_id,
                 report.started_at_ms,
                 report.completed_at_ms,
@@ -531,7 +549,7 @@ impl CatalogStore {
         }
         touch_observed_paths_in_transaction(
             &transaction,
-            report.root_id,
+            durable_root_id,
             report.scan_id,
             &report.observed_paths,
         )?;
@@ -539,7 +557,7 @@ impl CatalogStore {
         let removed_location_count = if report.reconciliation_safe {
             reconcile_stale_locations_in_transaction(
                 &transaction,
-                report.root_id,
+                durable_root_id,
                 report.scan_id,
                 report.completed_at_ms,
             )?
@@ -556,7 +574,7 @@ impl CatalogStore {
                discovered_count = excluded.discovered_count,
                issue_count = excluded.issue_count",
             params![
-                report.root_id,
+                durable_root_id,
                 report.started_at_ms,
                 report.completed_at_ms,
                 sqlite_usize(report.discovered_count, "discovered count")?,
@@ -566,7 +584,7 @@ impl CatalogStore {
         transaction.commit()?;
 
         Ok(ScanApplySummary {
-            root_id: report.root_id,
+            root_id: durable_root_id,
             discovered_count: report.discovered_count,
             issue_count: report.issues.len(),
             removed_location_count,
@@ -819,7 +837,7 @@ impl CatalogStore {
             "SELECT
                assets.id,
                locations.root_id,
-               roots.path,
+               COALESCE(roots.path_display, roots.path),
                locations.relative_path,
                assets.media_type,
                assets.width,
@@ -843,7 +861,8 @@ impl CatalogStore {
                    AND cache.geometry_revision = assets.geometry_revision
                  ORDER BY ABS(cache.lod - 160), cache.created_at DESC
                  LIMIT 1
-               ) AS preview_cache_path
+               ) AS preview_cache_path,
+               locations.location_id
              FROM asset_locations locations
              JOIN assets ON assets.id = locations.asset_id
              JOIN roots ON roots.id = locations.root_id
@@ -864,6 +883,64 @@ impl CatalogStore {
             offset,
             total,
             assets,
+        })
+    }
+
+    /// Resolves an opaque location capability to a current-platform native path inside Rust.
+    ///
+    /// The lookup verifies `(asset_id, location_key)` ownership and requires both persisted native
+    /// path keys to be verified. Neither key nor the resolved path is serializable by this API.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError::AssetLocationNotFound`] for an unknown, mismatched, or unresolved
+    /// capability, and a native-key error for malformed durable data or another platform.
+    pub fn resolve_native_location(
+        &self,
+        asset_id: Uuid,
+        location_key: Uuid,
+    ) -> Result<ResolvedNativeLocation, CatalogError> {
+        let row = self
+            .connection
+            .query_row(
+                "SELECT roots.path_key, locations.relative_path_key, locations.file_id_key,
+                        locations.byte_size, locations.modified_at
+                 FROM asset_locations AS locations
+                 JOIN roots ON roots.id = locations.root_id
+                 WHERE locations.location_id = ?1
+                   AND locations.asset_id = ?2
+                   AND locations.path_key_verified = 1
+                   AND roots.path_key_verified = 1",
+                params![location_key, asset_id],
+                |row| {
+                    Ok((
+                        row.get::<_, Vec<u8>>(0)?,
+                        row.get::<_, Vec<u8>>(1)?,
+                        row.get::<_, Option<Vec<u8>>>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, i64>(4)?,
+                    ))
+                },
+            )
+            .optional()?
+            .ok_or(CatalogError::AssetLocationNotFound)?;
+        let root_key = NativePathKey::from_blob(row.0)?;
+        let relative_key = NativePathKey::from_blob(row.1)?;
+        if root_key.kind() != NativePathKind::Absolute || relative_key.kind() != NativePathKind::Relative {
+            return Err(CatalogError::AssetLocationNotFound);
+        }
+        let root_path = root_key.to_path_buf()?;
+        let relative_path = relative_key.to_path_buf()?;
+        let expected_file_id_key = row.2.as_deref().map(NativeFileIdKey::try_from_blob).transpose()?;
+        Ok(ResolvedNativeLocation {
+            asset_id,
+            location_key,
+            path: root_path.join(relative_path),
+            expected_file_id_key,
+            expected_byte_size: u64::try_from(row.3).map_err(|_| CatalogError::IntegerOverflow {
+                field: "location byte size",
+            })?,
+            expected_modified_at_ms: row.4,
         })
     }
 
@@ -1328,7 +1405,7 @@ impl CatalogStore {
             "SELECT
                assets.id,
                locations.root_id,
-               roots.path,
+               COALESCE(roots.path_display, roots.path),
                locations.relative_path,
                assets.media_type,
                assets.width,
@@ -1352,7 +1429,8 @@ impl CatalogStore {
                    AND cache.geometry_revision = assets.geometry_revision
                  ORDER BY ABS(cache.lod - 160), cache.created_at DESC
                  LIMIT 1
-               ) AS preview_cache_path
+               ) AS preview_cache_path,
+               locations.location_id
              FROM asset_search
              JOIN asset_locations locations INDEXED BY asset_locations_root_search_idx
                ON locations.root_id = ?1 AND locations.asset_id_search = asset_search.asset_id
@@ -1503,6 +1581,7 @@ impl CatalogStore {
 #[derive(Debug)]
 struct StoredBrowseAsset {
     asset_id: Uuid,
+    location_key: Uuid,
     root_id: Uuid,
     root_path: String,
     relative_path: String,
@@ -1547,6 +1626,7 @@ fn stored_browse_asset_from_row(
         crop_width: row.get(start + 16)?,
         crop_height: row.get(start + 17)?,
         preview_cache_path: row.get(start + 18)?,
+        location_key: row.get(start + 19)?,
     })
 }
 
@@ -1596,6 +1676,7 @@ impl StoredBrowseAsset {
             .into_owned();
         Ok(BrowseAssetRecord {
             asset_id: self.asset_id,
+            location_key: self.location_key,
             root_id: self.root_id,
             absolute_path,
             relative_path: self.relative_path,
@@ -1616,32 +1697,105 @@ impl StoredBrowseAsset {
     }
 }
 
-fn upsert_scan_root_in_transaction(
+fn resolve_scan_root_in_transaction(
     transaction: &Transaction<'_>,
-    root_id: Uuid,
+    provisional_root_id: Uuid,
     root_path_key: &NativePathKey,
+    root_file_id_key: Option<&NativeFileIdKey>,
     root_path_display: &str,
-    root_path: &str,
     started_at_ms: i64,
-) -> Result<(), CatalogError> {
+) -> Result<Uuid, CatalogError> {
+    if root_path_key.kind() != NativePathKind::Absolute {
+        return Err(CatalogError::NativePath(NativePathKeyError::KindMismatch {
+            expected: NativePathKind::Absolute,
+            actual: root_path_key.kind(),
+        }));
+    }
+    let exact = transaction
+        .query_row(
+            "SELECT id, directory_file_id_key
+             FROM roots WHERE path_key = ?1 AND path_key_verified = 1",
+            [root_path_key.as_blob()],
+            |row| Ok((row.get::<_, Uuid>(0)?, row.get::<_, Option<Vec<u8>>>(1)?)),
+        )
+        .optional()?;
+    if let Some((root_id, stored_file_id_blob)) = exact {
+        let stored_file_id = stored_file_id_blob
+            .as_deref()
+            .map(NativeFileIdKey::try_from_blob)
+            .transpose()?;
+        let identity_changed = stored_file_id
+            .as_ref()
+            .zip(root_file_id_key)
+            .is_some_and(|(stored, observed)| stored != observed);
+        if !identity_changed {
+            transaction.execute(
+                "UPDATE roots
+                 SET path_display = ?1,
+                     directory_file_id_key = COALESCE(directory_file_id_key, ?2)
+                 WHERE id = ?3",
+                params![
+                    root_path_display,
+                    root_file_id_key.map(NativeFileIdKey::as_blob),
+                    root_id,
+                ],
+            )?;
+            return Ok(root_id);
+        }
+        transaction.execute(
+            "UPDATE roots SET path_key = NULL, path_key_verified = 0 WHERE id = ?1",
+            [root_id],
+        )?;
+    }
+
+    if let Some(root_file_id_key) = root_file_id_key {
+        let matching_ids = {
+            let mut statement = transaction
+                .prepare("SELECT id FROM roots WHERE directory_file_id_key = ?1 ORDER BY id LIMIT 2")?;
+            statement
+                .query_map([root_file_id_key.as_blob()], |row| row.get::<_, Uuid>(0))?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        match matching_ids.as_slice() {
+            [root_id] => {
+                transaction.execute(
+                    "UPDATE roots
+                     SET path_key = ?1, path_display = ?2, path_key_verified = 1
+                     WHERE id = ?3",
+                    params![root_path_key.as_blob(), root_path_display, root_id],
+                )?;
+                return Ok(*root_id);
+            }
+            [] => {}
+            _ => return Err(CatalogError::AmbiguousRootIdentity),
+        }
+    }
+
+    let provisional_id_is_available = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM roots WHERE id = ?1)",
+        [provisional_root_id],
+        |row| row.get::<_, i64>(0),
+    )? == 0;
+    let root_id = if provisional_id_is_available {
+        provisional_root_id
+    } else {
+        Uuid::new_v4()
+    };
     transaction.execute(
-        "INSERT INTO roots (id, path, path_key, path_display, path_key_verified, volume_id, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6)
-         ON CONFLICT(id) DO UPDATE SET
-           path = excluded.path,
-           path_key = excluded.path_key,
-           path_display = excluded.path_display,
-           path_key_verified = excluded.path_key_verified",
+        "INSERT INTO roots (
+           id, path, path_key, path_display, directory_file_id_key,
+           path_key_verified, volume_id, created_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, 1, NULL, ?6)",
         params![
             root_id,
-            root_path,
+            native_root_storage_key(root_id),
             root_path_key.as_blob(),
             root_path_display,
-            1_i64,
+            root_file_id_key.map(NativeFileIdKey::as_blob),
             started_at_ms,
         ],
     )?;
-    Ok(())
+    Ok(root_id)
 }
 
 fn begin_scan_in_transaction(
@@ -1650,12 +1804,12 @@ fn begin_scan_in_transaction(
     claimed_at_ms: i64,
     lease_expires_at_ms: i64,
 ) -> Result<ScanClaim, CatalogError> {
-    upsert_scan_root_in_transaction(
+    let root_id = resolve_scan_root_in_transaction(
         transaction,
         progress.root_id,
         &progress.root_path_key,
+        progress.root_file_id_key.as_ref(),
         &progress.root_path_display,
-        &progress.root_path,
         progress.started_at_ms,
     )?;
     let active = transaction
@@ -1663,7 +1817,7 @@ fn begin_scan_in_transaction(
             "SELECT scan_id, lease_expires_at
              FROM active_root_scans
              WHERE root_id = ?1",
-            [progress.root_id],
+            [root_id],
             |row| Ok((row.get::<_, Uuid>(0)?, row.get::<_, i64>(1)?)),
         )
         .optional()?;
@@ -1672,7 +1826,7 @@ fn begin_scan_in_transaction(
         && active_expiry > claimed_at_ms
     {
         return Err(CatalogError::ScanAlreadyRunning {
-            root_id: progress.root_id,
+            root_id,
             scan_id,
             lease_expires_at_ms: active_expiry,
         });
@@ -1686,7 +1840,7 @@ fn begin_scan_in_transaction(
         // `scan_id` in place would violate that composite foreign-key contract.
         transaction.execute(
             "DELETE FROM active_root_scans WHERE root_id = ?1 AND scan_id = ?2",
-            params![progress.root_id, recovered_scan_id],
+            params![root_id, recovered_scan_id],
         )?;
     }
     transaction.execute(
@@ -1703,7 +1857,7 @@ fn begin_scan_in_transaction(
            discovered_count = excluded.discovered_count,
            issue_count = excluded.issue_count",
         params![
-            progress.root_id,
+            root_id,
             progress.scan_id,
             progress.started_at_ms,
             lease_expires_at_ms,
@@ -1713,7 +1867,10 @@ fn begin_scan_in_transaction(
             sqlite_usize(progress.issue_count, "scan issue count")?,
         ],
     )?;
-    Ok(ScanClaim { recovered_scan_id })
+    Ok(ScanClaim {
+        root_id,
+        recovered_scan_id,
+    })
 }
 
 fn apply_scan_batch_in_transaction(
@@ -3307,17 +3464,27 @@ fn backfill_native_roots(
         // byte paths. It cannot safely select a new identity during migration.
         let verified = !legacy_path.contains('\u{fffd}')
             && key.as_ref().is_some_and(|_| Path::new(&legacy_path).is_dir());
+        let directory_file_id_key = if verified {
+            match probe_path(Path::new(&legacy_path)) {
+                Ok(NativeFileIdProbe::Supported(key)) => Some(key),
+                Ok(NativeFileIdProbe::Unsupported(_)) | Err(_) => None,
+            }
+        } else {
+            None
+        };
         transaction.execute(
             "UPDATE roots
              SET path_key = ?2,
                  path_display = ?3,
-                 path_key_verified = ?4
+                 path_key_verified = ?4,
+                 directory_file_id_key = ?5
              WHERE id = ?1",
             params![
                 root_id,
                 key.as_ref().filter(|_| verified).map(NativePathKey::as_blob),
                 legacy_path,
                 bool_as_integer(verified),
+                directory_file_id_key.as_ref().map(NativeFileIdKey::as_blob),
             ],
         )?;
         backfilled.insert(
@@ -3495,6 +3662,10 @@ const fn database_boolean(value: i64, asset_id: Uuid) -> Result<bool, CatalogErr
 
 fn path_to_database_text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
+}
+
+fn native_root_storage_key(root_id: Uuid) -> String {
+    format!("native-root:{root_id}")
 }
 
 #[cfg(test)]
@@ -3767,6 +3938,7 @@ mod tests {
             scan_id: Uuid::from_u128(scan_number),
             root_id,
             root_path_key,
+            root_file_id_key: None,
             root_path_display: root_path.display().to_string(),
             root_path: "/benchmark".to_owned(),
             started_at_ms: i64::try_from(scan_number).unwrap_or(i64::MAX - 1),
@@ -4685,6 +4857,112 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn lossily_identical_native_roots_keep_distinct_durable_ids() -> Result<(), Box<dyn std::error::Error>> {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        use atlas_library_scanner::{ScanOptions, ScanSession};
+
+        let temporary = tempfile::tempdir()?;
+        let first_path = temporary.path().join(OsString::from_vec(b"root-\x80".to_vec()));
+        let second_path = temporary.path().join(OsString::from_vec(b"root-\x81".to_vec()));
+        let template =
+            ScanSession::start_with_id(temporary.path(), ScanOptions::default(), Uuid::from_u128(0x701))?;
+        let mut first = template.progress();
+        first.root_path_key = NativePathKey::from_absolute_path(&first_path)?;
+        first.root_path_display = first.root_path_key.display_lossy();
+        first.root_path = first.root_path_display.clone();
+        first.root_file_id_key = None;
+        let mut second = first.clone();
+        second.scan_id = Uuid::from_u128(0x702);
+        second.root_path_key = NativePathKey::from_absolute_path(&second_path)?;
+        second.root_path_display = second.root_path_key.display_lossy();
+        second.root_path = second.root_path_display.clone();
+        assert_eq!(first.root_path_display, second.root_path_display);
+        assert_eq!(first.root_id, second.root_id);
+
+        let mut store = CatalogStore::open_in_memory(false)?;
+        let first_claim = store.begin_scan_at(&first, 10, 100)?;
+        let second_claim = store.begin_scan_at(&second, 10, 100)?;
+        assert_ne!(first_claim.root_id, second_claim.root_id);
+        assert_eq!(
+            store
+                .connection
+                .query_row("SELECT COUNT(*) FROM active_root_scans", [], |row| row
+                    .get::<_, i64>(0))?,
+            2
+        );
+        assert_eq!(
+            store
+                .connection
+                .query_row("SELECT COUNT(DISTINCT path) FROM roots", [], |row| row
+                    .get::<_, i64>(0))?,
+            2
+        );
+
+        assert!(store.cancel_scan(first_claim.root_id, first.scan_id)?);
+        let mut rescan = first.clone();
+        rescan.scan_id = Uuid::from_u128(0x703);
+        let rescan_claim = store.begin_scan_at(&rescan, 20, 120)?;
+        assert_eq!(rescan_claim.root_id, first_claim.root_id);
+        assert!(store.cancel_scan(rescan_claim.root_id, rescan.scan_id)?);
+        assert!(store.cancel_scan(second_claim.root_id, second.scan_id)?);
+        store.quick_check()?;
+        Ok(())
+    }
+
+    #[test]
+    fn durable_root_identity_distinguishes_move_from_replacement() -> Result<(), Box<dyn std::error::Error>> {
+        use atlas_library_scanner::{ScanOptions, ScanSession};
+        use atlas_native_file_id::{NativeFileIdKey, NativeFileIdParts};
+
+        let temporary = tempfile::tempdir()?;
+        let session =
+            ScanSession::start_with_id(temporary.path(), ScanOptions::default(), Uuid::from_u128(0x711))?;
+        let mut original = session.progress();
+        let original_identity = NativeFileIdKey::from_parts(NativeFileIdParts::Windows {
+            volume_serial: 1,
+            file_id: [1; 16],
+        })?;
+        original.root_file_id_key = Some(original_identity);
+        let mut store = CatalogStore::open_in_memory(false)?;
+        let original_claim = store.begin_scan_at(&original, 10, 100)?;
+        assert!(store.cancel_scan(original_claim.root_id, original.scan_id)?);
+
+        let moved_path = temporary.path().join("moved");
+        let mut moved = original.clone();
+        moved.scan_id = Uuid::from_u128(0x712);
+        moved.root_path_key = NativePathKey::from_absolute_path(&moved_path)?;
+        moved.root_path_display = moved.root_path_key.display_lossy();
+        moved.root_path = moved.root_path_display.clone();
+        let moved_claim = store.begin_scan_at(&moved, 20, 120)?;
+        assert_eq!(moved_claim.root_id, original_claim.root_id);
+        assert!(store.cancel_scan(moved_claim.root_id, moved.scan_id)?);
+
+        let replacement_identity = NativeFileIdKey::from_parts(NativeFileIdParts::Windows {
+            volume_serial: 1,
+            file_id: [2; 16],
+        })?;
+        let mut replacement = moved.clone();
+        replacement.scan_id = Uuid::from_u128(0x713);
+        replacement.root_file_id_key = Some(replacement_identity);
+        let replacement_claim = store.begin_scan_at(&replacement, 30, 130)?;
+        assert_ne!(replacement_claim.root_id, original_claim.root_id);
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT path_key IS NULL AND path_key_verified = 0 FROM roots WHERE id = ?1",
+                [original_claim.root_id],
+                |row| row.get::<_, i64>(0),
+            )?,
+            1
+        );
+        assert!(store.cancel_scan(replacement_claim.root_id, replacement.scan_id)?);
+        store.quick_check()?;
+        Ok(())
+    }
+
     #[test]
     fn geometry_update_is_transactional_with_asset_revision() -> Result<(), CatalogError> {
         let mut store = CatalogStore::open_in_memory(false)?;
@@ -4762,6 +5040,21 @@ mod tests {
         let page = store.list_browse_assets(report.root_id, 0, 100)?;
         assert_eq!(page.total, 1);
         assert_eq!(page.assets[0].file_name, "coast.png");
+        let resolved = store.resolve_native_location(asset.asset_id, page.assets[0].location_key)?;
+        assert_eq!(resolved.path, image_path.canonicalize()?);
+        assert_eq!(resolved.expected_byte_size, asset.byte_size);
+        assert_eq!(resolved.expected_modified_at_ms, asset.modified_at_ms);
+        assert_eq!(resolved.expected_file_id_key, asset.file_id_key);
+        let mismatched_asset_id = Uuid::new_v4();
+        let Err(mismatch) = store.resolve_native_location(mismatched_asset_id, page.assets[0].location_key)
+        else {
+            return Err("mismatched asset resolved a location capability".into());
+        };
+        assert!(matches!(&mismatch, CatalogError::AssetLocationNotFound));
+        let public_error = mismatch.to_string();
+        assert!(!public_error.contains(&mismatched_asset_id.to_string()));
+        assert!(!public_error.contains(&page.assets[0].location_key.to_string()));
+        assert!(!public_error.contains("coast.png"));
         let preview_path = Path::new("previews/preview.rgba");
         assert_eq!(
             page.assets[0].preview_cache_path.as_deref(),

@@ -1352,9 +1352,9 @@ export function App() {
     let scanAbort: AbortController | null = null;
     setLibraryStatus('selecting');
     try {
-      const selectedPath = await chooseLibraryFolder();
+      const folderGrantId = await chooseLibraryFolder();
       if (libraryScanGenerationRef.current !== generation) return;
-      if (!selectedPath) {
+      if (!folderGrantId) {
         setLibraryStatus(rootId ? 'ready' : 'idle');
         return;
       }
@@ -1363,7 +1363,7 @@ export function App() {
       scanAbort = new AbortController();
       libraryScanAbortRef.current = scanAbort;
       const scan = await Effect.runPromise(
-        scanLibraryFolder(selectedPath, (progress) => {
+        scanLibraryFolder(folderGrantId, (progress) => {
           if (libraryScanGenerationRef.current === generation) setScanProgress(progress);
         }),
         { signal: scanAbort.signal },
@@ -1770,7 +1770,7 @@ export function App() {
             {selectedAsset ? (
               <>
                 <p {...stylex.props(styles.inspectorName)}>{selectedAsset.fileName}</p>
-                <p {...stylex.props(styles.inspectorPath)} title={selectedAsset.absolutePath}>
+                <p {...stylex.props(styles.inspectorPath)} title={selectedAsset.relativePath}>
                   {selectedAsset.relativePath}
                 </p>
                 {selectedAssetIds.length > 1 ? (

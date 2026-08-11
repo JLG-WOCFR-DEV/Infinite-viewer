@@ -287,7 +287,7 @@ export function useMediaPreviewPipeline({
           // oxlint-disable-next-line eslint/no-await-in-loop -- Submission order encodes viewer priority and backpressure.
           const jobId = await submitPreviewJob({
             assetId: asset.assetId,
-            path: asset.absolutePath,
+            locationKey: asset.locationKey,
             geometryRevision: asset.geometryRevision,
             maxEdge: lod,
             priority,

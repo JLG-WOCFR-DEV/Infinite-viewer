@@ -164,7 +164,7 @@ fn main() -> Result<()> {
         scenarios.push(run_media_scheduler(required_budget(
             profile,
             "media-scheduler-100k",
-        )?));
+        )?)?);
     }
     if matches!(selected, "corpus") {
         let corpus_root = cli
@@ -375,15 +375,15 @@ fn run_spatial_query(budget: Budget) -> ScenarioReport {
     )
 }
 
-fn run_media_scheduler(budget: Budget) -> ScenarioReport {
+fn run_media_scheduler(budget: Budget) -> Result<ScenarioReport> {
     const JOBS_PER_PASS: usize = 100_000;
     const ASSET_COUNT: usize = 10_000;
     const WARMUP_COUNT: usize = 1_000;
 
-    let jobs = scheduler_fixture(JOBS_PER_PASS, ASSET_COUNT);
+    let jobs = scheduler_fixture(JOBS_PER_PASS, ASSET_COUNT)?;
     let mut warmup = MediaScheduler::default();
     for job in jobs.iter().take(WARMUP_COUNT).cloned() {
-        warmup.submit(job);
+        warmup.submit(job)?;
     }
     while warmup.pop_next().is_some() {}
 
@@ -394,7 +394,7 @@ fn run_media_scheduler(budget: Budget) -> ScenarioReport {
         let mut scheduler = MediaScheduler::default();
         for job in jobs.iter().cloned() {
             let started = Instant::now();
-            scheduler.submit(job);
+            scheduler.submit(job)?;
             samples.observe(started.elapsed().as_secs_f64() * 1_000_000.0);
         }
         let snapshot = scheduler.snapshot();
@@ -417,21 +417,21 @@ fn run_media_scheduler(budget: Budget) -> ScenarioReport {
     details.insert("passes".to_owned(), passes.into());
     details.insert("survivingJobs".to_owned(), final_survivors.into());
     details.insert("supersededJobs".to_owned(), final_superseded.into());
-    scenario_report(
+    Ok(scenario_report(
         "media-scheduler-100k",
         &samples,
         WARMUP_COUNT,
         measured_duration_ms,
         budget,
         details,
-    )
+    ))
 }
 
-fn scheduler_fixture(job_count: usize, asset_count: usize) -> Vec<MediaJob> {
+fn scheduler_fixture(job_count: usize, asset_count: usize) -> Result<Vec<MediaJob>> {
     (0..job_count)
         .map(|index| {
             let asset_index = index % asset_count.max(1);
-            MediaJob {
+            Ok(MediaJob {
                 id: Uuid::from_u128(index.saturating_add(1) as u128),
                 asset_id: Uuid::from_u128(asset_index.saturating_add(1) as u128),
                 priority: match index % 6 {
@@ -443,13 +443,14 @@ fn scheduler_fixture(job_count: usize, asset_count: usize) -> Vec<MediaJob> {
                     _ => JobPriority::Metadata,
                 },
                 geometry_revision: 0,
-                source: MediaSource {
-                    path: format!("/fixture/{asset_index}.jpg"),
-                    expected_byte_size: None,
-                    expected_modified_at_ms: None,
-                },
+                source: MediaSource::from_absolute_path(
+                    Path::new(&format!("/fixture/{asset_index}.jpg")),
+                    None,
+                    None,
+                    None,
+                )?,
                 kind: MediaJobKind::DecodePreview { max_edge: 640 },
-            }
+            })
         })
         .collect()
 }
@@ -640,11 +641,12 @@ mod tests {
     }
 
     #[test]
-    fn scheduler_fixture_creates_latest_wins_pressure() {
-        let jobs = scheduler_fixture(100_000, 10_000);
+    fn scheduler_fixture_creates_latest_wins_pressure() -> anyhow::Result<()> {
+        let jobs = scheduler_fixture(100_000, 10_000)?;
         assert_eq!(jobs.len(), 100_000);
         assert_eq!(jobs[0].asset_id, jobs[10_000].asset_id);
         assert_ne!(jobs[0].id, jobs[10_000].id);
+        Ok(())
     }
 
     #[test]

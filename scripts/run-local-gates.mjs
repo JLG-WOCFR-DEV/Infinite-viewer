@@ -45,6 +45,7 @@ const pythonStep = (id, label, args, options = {}) => ({
 const always = { alwaysAfterFailure: true };
 
 const fastSteps = Object.freeze([
+  npmStep('preflight-sanitize', 'Sanitize existing local evidence', 'sanitize:artifacts'),
   npmStep('contracts', 'Repository contracts', 'validate:local'),
   npmStep('toml', 'TOML formatting and schema', 'toml:check'),
   npmStep('format', 'Frontend formatting', 'format:check'),

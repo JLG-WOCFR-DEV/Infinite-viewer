@@ -10,6 +10,7 @@ const checks = [
   ['rust-structure', 'python3', ['scripts/validate-rust-structure.py']],
   ['sqlite', 'python3', ['scripts/validate-sqlite.py']],
   ['media', 'python3', ['scripts/validate-media-fixtures.py']],
+  ['location-boundary', 'node', ['scripts/validate-location-boundary.mjs']],
   ['geometry', 'python3', ['scripts/validate-geometry.py']],
   ['selection', 'node', ['scripts/validate-selection.mjs']],
   ['preview-scheduling', 'node', ['scripts/validate-preview-scheduling.mjs']],

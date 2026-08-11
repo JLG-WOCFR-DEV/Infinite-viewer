@@ -304,8 +304,11 @@ dependencies = [
 name = "atlas-media-protocol"
 version = "0.0.1"
 dependencies = [
+ "atlas-native-file-id",
+ "atlas-native-path-key",
  "serde",
  "serde_json",
+ "thiserror 2.0.20",
  "uuid",
 ]
 
@@ -315,12 +318,15 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "atlas-media-protocol",
+ "atlas-native-file-id",
  "blake3",
  "image",
+ "libc",
  "serde_json",
  "tempfile",
  "thiserror 2.0.20",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

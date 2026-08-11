@@ -60,6 +60,7 @@ uuid = { version = "1.23.0", features = [ "serde", "v4" ] }
 walkdir = "2.5.0"
 wgpu = "29.0.3"
 windows-sys = "0.61.2"
+libc = "0.2.189"
 
 [workspace.lints.rust]
 rust_2018_idioms = { level = "deny", priority = -1 }

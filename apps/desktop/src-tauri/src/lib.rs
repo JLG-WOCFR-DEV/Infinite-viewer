@@ -18,12 +18,15 @@ use atlas_app::{
 };
 use atlas_media_protocol::{BufferLease, ColorSpace, ImageBufferDescriptor, PixelFormat};
 use library_commands::{
-    LibraryScanState, library_browse_page, library_cancel_scan, library_rotate_asset, library_rotate_assets,
-    library_scan_folder, library_search_assets, library_set_crop, library_set_geometry,
-    library_update_classification, library_update_classifications, library_wait_scan_idle,
+    LibraryScanState, library_browse_page, library_cancel_scan, library_choose_folder, library_rotate_asset,
+    library_rotate_assets, library_scan_folder, library_search_assets, library_set_crop,
+    library_set_geometry, library_update_classification, library_update_classifications,
+    library_wait_scan_idle,
 };
 #[cfg(feature = "e2e")]
-use library_commands::{library_e2e_arm_scan_pause, library_e2e_release_scan_pause};
+use library_commands::{
+    library_e2e_arm_scan_pause, library_e2e_grant_folder, library_e2e_release_scan_pause,
+};
 use media_worker_host::{
     MediaWorkerState, media_worker_cancel, media_worker_poll_events, media_worker_release_lease,
     media_worker_restart, media_worker_status, media_worker_submit_preview,
@@ -51,6 +54,7 @@ macro_rules! desktop_invoke_handler {
             viewport_ingest_preview,
             viewport_load_cached_preview,
             library_scan_folder,
+            library_choose_folder,
             library_cancel_scan,
             library_wait_scan_idle,
             library_browse_page,
@@ -333,7 +337,7 @@ async fn viewport_ingest_preview(
     let Some(expected_byte_len) = u64::from(image.stride_bytes).checked_mul(u64::from(image.height)) else {
         return release_with_error("preview byte length overflow".to_owned());
     };
-    let bytes = match media_state.read_verified_lease(&lease, expected_byte_len) {
+    let bytes = match media_state.read_verified_lease(&lease, asset_id, expected_byte_len) {
         Ok(bytes) => bytes,
         Err(error) => return release_with_error(error),
     };
@@ -489,6 +493,7 @@ pub fn run() -> Result<(), tauri::Error> {
     #[cfg(feature = "e2e")]
     let builder = builder.invoke_handler(desktop_invoke_handler![
         library_e2e_arm_scan_pause,
+        library_e2e_grant_folder,
         library_e2e_release_scan_pause,
     ]);
     #[cfg(not(feature = "e2e"))]

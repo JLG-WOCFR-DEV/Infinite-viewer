@@ -13,9 +13,9 @@ export type NormalizedCrop = typeof NormalizedCropSchema.Type;
 
 export const BrowseAssetSchema = Schema.Struct({
   assetId: Schema.String,
+  locationKey: Schema.UUID,
   layoutIndex: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
   rootId: Schema.String,
-  absolutePath: Schema.String,
   relativePath: Schema.String,
   fileName: Schema.String,
   mediaType: Schema.String,
@@ -134,6 +134,7 @@ export const AssetGeometryUpdateSchema = Schema.Struct({
 export type AssetGeometryUpdate = typeof AssetGeometryUpdateSchema.Type;
 
 export const LIBRARY_COMMANDS = {
+  chooseFolder: 'library_choose_folder',
   scanFolder: 'library_scan_folder',
   cancelScan: 'library_cancel_scan',
   waitScanIdle: 'library_wait_scan_idle',

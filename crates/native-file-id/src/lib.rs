@@ -299,11 +299,29 @@ pub fn probe_path(path: &Path) -> Result<NativeFileIdProbe, NativeFileIdProbeErr
     probe_path_platform(path)
 }
 
+/// Probes the identity of an already-open file handle.
+///
+/// This is the race-resistant counterpart to [`probe_path`]: consumers that will read the file
+/// should validate identity from this same handle rather than observing a path and reopening it.
+///
+/// # Errors
+///
+/// Returns an error for a failed native query or malformed native fields. Unsupported filesystem
+/// capabilities are represented by [`NativeFileIdProbe::Unsupported`].
+pub fn probe_file(file: &std::fs::File) -> Result<NativeFileIdProbe, NativeFileIdProbeError> {
+    probe_file_platform(file)
+}
+
 #[cfg(unix)]
 fn probe_path_platform(path: &Path) -> Result<NativeFileIdProbe, NativeFileIdProbeError> {
+    probe_file_platform(&std::fs::File::open(path)?)
+}
+
+#[cfg(unix)]
+fn probe_file_platform(file: &std::fs::File) -> Result<NativeFileIdProbe, NativeFileIdProbeError> {
     use std::os::unix::fs::MetadataExt;
 
-    let metadata = std::fs::metadata(path)?;
+    let metadata = file.metadata()?;
     let key = NativeFileIdKey::from_parts(NativeFileIdParts::Unix {
         device: metadata.dev(),
         inode: metadata.ino(),
@@ -327,8 +345,20 @@ fn probe_path_platform(path: &Path) -> Result<NativeFileIdProbe, NativeFileIdPro
     query_windows_file_id(&file)
 }
 
+#[cfg(windows)]
+fn probe_file_platform(file: &std::fs::File) -> Result<NativeFileIdProbe, NativeFileIdProbeError> {
+    query_windows_file_id(file)
+}
+
 #[cfg(not(any(unix, windows)))]
 fn probe_path_platform(_path: &Path) -> Result<NativeFileIdProbe, NativeFileIdProbeError> {
+    Ok(NativeFileIdProbe::Unsupported(
+        UnsupportedFileIdentityReason::UnsupportedPlatform,
+    ))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn probe_file_platform(_file: &std::fs::File) -> Result<NativeFileIdProbe, NativeFileIdProbeError> {
     Ok(NativeFileIdProbe::Unsupported(
         UnsupportedFileIdentityReason::UnsupportedPlatform,
     ))

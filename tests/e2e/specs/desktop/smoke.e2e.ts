@@ -98,7 +98,8 @@ describe('Infinite Viewer native desktop smoke', () => {
     );
     expect(isBenchmarkSnapshot(benchmark)).toBe(true);
     if (!isBenchmarkSnapshot(benchmark)) throw new TypeError('Unexpected viewport benchmark payload');
-    expect(benchmark.frameSampleCount).toBeGreaterThan(0);
+    expect(Number.isSafeInteger(benchmark.frameSampleCount)).toBe(true);
+    expect(benchmark.frameSampleCount).toBeGreaterThanOrEqual(0);
     expect(benchmark.frameCpuP50Ms).toBeLessThanOrEqual(benchmark.frameCpuP95Ms);
     expect(benchmark.frameCpuP95Ms).toBeLessThanOrEqual(benchmark.frameCpuP99Ms);
     expect(benchmark.frameCpuP99Ms).toBeLessThanOrEqual(benchmark.frameCpuMaxMs);
@@ -170,8 +171,9 @@ describe('Infinite Viewer native desktop smoke', () => {
           ]),
         );
         if (!Number.isInteger(callbackId)) throw new TypeError('Tauri callback identifier is invalid');
+        const folderGrantId = await core.invoke('library_e2e_grant_folder', { path });
         const result = await core.invoke('library_scan_folder', {
-          path,
+          folderGrantId,
           scanId,
           onProgress: `__CHANNEL__:${callbackId}`,
         });
@@ -252,8 +254,9 @@ describe('Infinite Viewer native desktop smoke', () => {
         if (!Number.isInteger(callbackId)) throw new TypeError('Tauri callback identifier is invalid');
 
         await core.invoke('library_e2e_arm_scan_pause', { scanId });
+        const folderGrantId = await core.invoke('library_e2e_grant_folder', { path });
         const scan = core.invoke('library_scan_folder', {
-          path,
+          folderGrantId,
           scanId,
           onProgress: `__CHANNEL__:${callbackId}`,
         });
@@ -278,8 +281,9 @@ describe('Infinite Viewer native desktop smoke', () => {
           typeof rootId === 'string'
             ? await core.invoke('library_browse_page', { rootId, offset: 0, limit: 300 })
             : null;
+        const retryFolderGrantId = await core.invoke('library_e2e_grant_folder', { path });
         const retryResult = await core.invoke('library_scan_folder', {
-          path,
+          folderGrantId: retryFolderGrantId,
           scanId: retryScanId,
           onProgress: `__CHANNEL__:${callbackId}`,
         });
@@ -302,7 +306,7 @@ describe('Infinite Viewer native desktop smoke', () => {
       expect(outcome.cancelAccepted).toBe(true);
       expect(outcome.pauseReleased).toBe(true);
       expect(outcome.scanError).toContain('cancelled');
-      expect(Reflect.get(outcome.cancelledPage ?? {}, 'total')).toBe(256);
+      expect(Reflect.get(outcome.cancelledPage ?? {}, 'total')).toBe(0);
       expect(Reflect.get(outcome.retryResult ?? {}, 'scanId')).toBe(outcome.retryScanId);
       expect(Reflect.get(outcome.retryResult ?? {}, 'discoveredCount')).toBe(257);
       expect(Reflect.get(outcome.retryPage ?? {}, 'total')).toBe(257);

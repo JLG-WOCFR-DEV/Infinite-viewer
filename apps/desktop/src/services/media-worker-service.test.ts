@@ -9,7 +9,7 @@ const workerStatus = {
   executablePath: '/tmp/atlas-media-worker',
   leaseDirectory: '/tmp/atlas-leases',
   health: 'ready' as const,
-  protocolVersion: 2,
+  protocolVersion: 3,
   capabilities: ['decode-preview'],
   maxParallelDecodes: 4,
   queuedJobs: 0,
@@ -49,7 +49,7 @@ describe('media worker IPC service', () => {
     await expect(
       submitPreviewJob({
         assetId: 'asset-1',
-        path: '/library/photo.jpg',
+        locationKey: '00000000-0000-4000-8000-000000000001',
         geometryRevision: 7,
         maxEdge: 640,
         priority: 'focus',
@@ -60,7 +60,7 @@ describe('media worker IPC service', () => {
         command: 'media_worker_submit_preview',
         args: {
           assetId: 'asset-1',
-          path: '/library/photo.jpg',
+          locationKey: '00000000-0000-4000-8000-000000000001',
           geometryRevision: 7,
           maxEdge: 640,
           priority: 'focus',
