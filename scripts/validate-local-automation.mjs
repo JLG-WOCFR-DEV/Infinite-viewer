@@ -1,12 +1,17 @@
 import { existsSync } from 'node:fs';
-import { readdir, readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 
 import {
   LOCAL_GATE_PROFILES,
+  clearStepOutputs,
   createLocalGatePlan,
+  inspectStepEvidence,
   localGateEnvironment,
   nativeBinaryPath,
   sourceEvidenceEligible,
+  summaryProducerWasAttempted,
 } from './run-local-gates.mjs';
 
 assert(
@@ -71,6 +76,10 @@ for (const platform of ['darwin', 'win32']) {
     `native ${platform} build must enable the test-only E2E feature`,
   );
   assert(
+    nativePlan.steps[buildIndex].cleanPaths?.includes(nativeBinaryPath(platform)),
+    `native ${platform} build must remove a stale binary before compiling`,
+  );
+  assert(
     nativePlan.steps[e2eIndex].env.INFINITE_VIEWER_E2E_BINARY === nativeBinaryPath(platform),
     `native ${platform} E2E must use its OS binary`,
   );
@@ -117,6 +126,58 @@ for (const platform of ['darwin', 'win32']) {
     'only dependency audit steps may use the external network',
   );
   assertNoRemoteAutomation(auditedPlan);
+}
+
+const performancePlan = createLocalGatePlan({
+  profile: 'performance',
+  platform: 'darwin',
+  benchmarkMachine: 'local-darwin-test-machine',
+});
+const corpusProducer = performancePlan.steps.find(({ id }) => id === 'benchmark-corpus');
+const loadSummary = performancePlan.steps.find(({ id }) => id === 'benchmark-load-summary');
+const decodeSummary = performancePlan.steps.find(({ id }) => id === 'benchmark-decode-summary');
+assert(
+  corpusProducer.cleanPaths?.includes('artifacts/benchmarks/corpus-load.json') &&
+    corpusProducer.cleanPaths?.includes('artifacts/benchmarks/corpus-decode.json'),
+  'the corpus producer must delete both stale reports before running',
+);
+assert(
+  loadSummary.summarizes?.producerId === 'benchmark-corpus' &&
+    decodeSummary.summarizes?.producerId === 'benchmark-corpus',
+  'corpus summaries must be tied to an attempted producer',
+);
+assert(
+  !summaryProducerWasAttempted(loadSummary, [{ id: 'benchmark-corpus', status: 'skip' }]),
+  'a skipped producer must not permit an old summary to run',
+);
+assert(
+  summaryProducerWasAttempted(loadSummary, [{ id: 'benchmark-corpus', status: 'fail' }]),
+  'a failed producer may summarize the fresh red report it emitted',
+);
+
+const evidenceRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-local-evidence-'));
+try {
+  const evidenceDirectory = resolve(evidenceRoot, 'artifacts/benchmarks');
+  const evidencePath = resolve(evidenceDirectory, 'corpus-load.json');
+  const evidenceStep = {
+    cleanPaths: ['artifacts/benchmarks/corpus-load.json'],
+    summarizes: { producerId: 'producer', path: 'artifacts/benchmarks/corpus-load.json' },
+  };
+  await mkdir(evidenceDirectory, { recursive: true });
+  await writeFile(evidencePath, `${JSON.stringify({ gitSha: 'stale-sha' })}\n`);
+  assert(
+    (await inspectStepEvidence(evidenceStep, 'current-sha', evidenceRoot)).status === 'invalid',
+    'a stale benchmark SHA must fail evidence inspection',
+  );
+  await clearStepOutputs(evidenceStep, evidenceRoot);
+  assert(!existsSync(evidencePath), 'producer cleanup must remove a stale report');
+  await writeFile(evidencePath, `${JSON.stringify({ gitSha: 'current-sha' })}\n`);
+  assert(
+    (await inspectStepEvidence(evidenceStep, 'current-sha', evidenceRoot)).status === 'ok',
+    'fresh benchmark evidence must be accepted',
+  );
+} finally {
+  await rm(evidenceRoot, { recursive: true, force: true });
 }
 
 assert(nativeBinaryPath('darwin') === 'target/debug/atlas-desktop', 'macOS binary path changed');
@@ -181,7 +242,7 @@ assert(auditedEnvironment.CARGO_NET_OFFLINE === 'false', 'explicit audits must a
 assert(auditedEnvironment.npm_config_offline === 'false', 'explicit audits must allow npm network');
 
 console.log(
-  'Local automation validated: five offline profiles, explicit audits only, macOS/Windows native build-before-E2E, no hosted workflows.',
+  'Local automation validated: five offline profiles, fresh SHA-bound evidence, macOS/Windows native build-before-E2E, no hosted workflows.',
 );
 
 function assertNoRemoteAutomation(plan) {

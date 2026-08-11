@@ -8,8 +8,10 @@ let report;
 try {
   report = JSON.parse(await readFile(resolve(reportPath), 'utf8'));
 } catch (error) {
-  console.warn(`Benchmark summary skipped: ${error instanceof Error ? error.message : String(error)}`);
-  process.exit(0);
+  throw new Error(
+    `Benchmark summary requires a fresh readable report: ${error instanceof Error ? error.message : String(error)}`,
+    { cause: error },
+  );
 }
 
 const lines = [

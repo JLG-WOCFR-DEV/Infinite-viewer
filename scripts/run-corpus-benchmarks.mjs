@@ -8,6 +8,12 @@ const pythonExecutable =
   process.env.ATLAS_PYTHON ??
   (process.platform === 'win32' ? 'python' : 'python3');
 const temporaryRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-corpus-bench-'));
+const reportPaths = [
+  resolve('artifacts/benchmarks/corpus-load.json'),
+  resolve('artifacts/benchmarks/corpus-decode.json'),
+];
+
+await Promise.all(reportPaths.map((path) => rm(path, { force: true })));
 
 try {
   const loadRoot = join(temporaryRoot, 'load-10k');
@@ -26,8 +32,8 @@ try {
     '--output',
     decodeRoot,
   ]);
-  await runCorpus(loadRoot, 'artifacts/benchmarks/corpus-load.json');
-  await runCorpus(decodeRoot, 'artifacts/benchmarks/corpus-decode.json');
+  await runCorpus(loadRoot, reportPaths[0]);
+  await runCorpus(decodeRoot, reportPaths[1]);
 } finally {
   await rm(temporaryRoot, { recursive: true, force: true });
 }
@@ -48,7 +54,7 @@ async function runCorpus(corpusRoot, output) {
     corpusRoot,
     '--gate',
     '--output',
-    resolve(output),
+    output,
   ]);
 }
 

@@ -267,8 +267,21 @@ The lexical Rust validator is not a compiler.
 
 ## 4. Validation still required per platform
 
-The versioned local runner replaces hosted automation. The macOS host has current frontend, Rust, browser and native
-evidence; Windows must replay the same commit locally before a cross-platform milestone is accepted:
+The versioned local runner replaces hosted automation. The clean macOS `full` run for local commit `08813f7` currently
+reports 44 passes, one failure and three skipped steps. Browser and native macOS E2E pass, but
+`corpus-catalog-apply-warm` reaches 44.18 seconds against a 30-second budget. The baseline is therefore red, and no
+retry may be used to relabel it as green.
+
+The runner also needs to delete expected outputs before their producer runs and reject any benchmark JSON whose SHA
+does not match the current manifest. The interrupted run left `corpus-decode.json` and `ci.json` from the older
+`d35fc0f` commit; those files are not evidence for `08813f7`.
+
+The in-progress grouped FTS5 refresh reduces a dirty-tree diagnostic run of the same 10k scenario to 354 ms p95/max
+and makes the local `performance` profile pass 8/8. This is a strong fix signal, not milestone evidence until the
+change is committed and the clean profile is repeated.
+
+After those two issues are corrected, macOS must replay the full profile and Windows must replay the exact same clean
+commit before a cross-platform milestone is accepted:
 
 ```bash
 npm ci
@@ -332,21 +345,22 @@ NVDA behavior, focus announcements and large-selection ergonomics still require 
 
 ## 6. Next implementation sequence
 
-1. Compile, format, Clippy and test the complete workspace on the Mac mini; correct errors without changing the accepted
-   Rust/wgpu and process boundaries.
-2. Run `atlas-delivery-lab smoke-local`, then add crash injection before upload, after publication, after receipt, and
-   before completion.
-3. Build deterministic fake-Filen executables for success, failure, timeout, cancellation, oversized output, and
-   inherited-pipe/process-tree cases on macOS and Windows.
-4. Run the Tauri/wgpu compositing, crop-pointer, straighten, and trackpad smoke tests on macOS, then Windows.
-5. Implement Keychain and Windows Credential Manager backends behind `SecretStore` with redacted integration tests.
-6. Add a bounded HTTP transport abstraction and pCloud OAuth/upload/link/delete fixtures before live account testing.
-7. Implement and verify SigV4 against official vectors, then add streaming S3/R2 execution with conditional PUT tests.
-8. Expose queue/list/pause/resume/cancel/progress through semantic Tauri commands and Quiet Gallery UI.
-9. Add 1280 px/tiled Focus representations only after the 640 px path is measured.
-10. Compile and execute `atlas-hdr-lab`; only then start ScreenCaptureKit/Windows Graphics Capture backends.
-11. Connect the virtual accessibility tree to VoiceOver and UI Automation validation.
-12. Build the first signed/notarized packaging smoke artifacts.
+1. Make local evidence freshness structural: remove expected outputs before producers, enforce SHA matching, and reject
+   stale native E2E binaries and benchmark reports with regression tests.
+2. Instrument the 10k catalogue application by SQLite/FTS phase, remove redundant writes, and keep the existing 30-second
+   ceiling. Preserve before/after JSON rather than converting a retry into a pass.
+3. Obtain a clean macOS `full` run, then reproduce the same commit locally on Windows with dependency audits kept as an
+   explicit network-enabled profile.
+4. Replace lossy path identities with a reversible native `PathKey`, migrate the catalogue, and implement Windows
+   `FILE_ID_INFO` before any user-facing filesystem rename.
+5. Complete the bounded scanner, source-change/cache recovery and the native 10k folder → grid → Focus E2E on macOS and
+   Windows, including RAM/VRAM plateau and optimized percentile evidence.
+6. Implement the pure rename planner, durable journal, same-volume staging, crash recovery and Undo-by-fingerprint;
+   then add the optional local Magika type detector outside the critical scan/render loops.
+7. In parallel after the baseline and path contracts are stable, implement isolated ScreenCaptureKit and WGC/D3D11
+   backends, native region overlays, atomic save and persistent clipboard publication.
+8. Join the three vertical slices and build internal unsigned artifacts only. Signing, notarization, remote generative
+   AI and the complete annotation suite remain outside the current milestone.
 
 ## 7. Target-machine acceptance corpus
 

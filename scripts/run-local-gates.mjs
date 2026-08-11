@@ -1,8 +1,8 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { arch, cpus, homedir, hostname, platform as hostPlatform, release, totalmem } from 'node:os';
-import { resolve } from 'node:path';
+import { isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const LOCAL_GATE_PROFILES = Object.freeze(['fast', 'quality', 'native', 'performance', 'full']);
@@ -182,39 +182,61 @@ const qualitySteps = Object.freeze([
 ]);
 
 const performanceSteps = Object.freeze([
-  npmStep('benchmark-smoke', 'Optimized percentile benchmark', 'bench:smoke'),
+  npmStep('benchmark-smoke', 'Optimized percentile benchmark', 'bench:smoke', {
+    cleanPaths: ['artifacts/benchmarks/smoke.json'],
+  }),
   nodeStep(
     'benchmark-smoke-summary',
     'Benchmark summary',
     ['scripts/write-benchmark-summary.mjs', 'artifacts/benchmarks/smoke.json'],
-    always,
+    {
+      ...always,
+      summarizes: { producerId: 'benchmark-smoke', path: 'artifacts/benchmarks/smoke.json' },
+    },
   ),
-  npmStep('benchmark-corpus', 'Optimized 10k and decode-range corpus gates', 'bench:corpus'),
-  pythonStep('benchmark-json-schemas', 'Benchmark JSON schemas', ['scripts/validate-json-schemas.py']),
+  npmStep('benchmark-corpus', 'Optimized 10k and decode-range corpus gates', 'bench:corpus', {
+    cleanPaths: ['artifacts/benchmarks/corpus-load.json', 'artifacts/benchmarks/corpus-decode.json'],
+  }),
+  pythonStep('benchmark-json-schemas', 'Benchmark JSON schemas', ['scripts/validate-json-schemas.py'], {
+    dependsOn: ['benchmark-corpus'],
+  }),
   nodeStep(
     'benchmark-load-summary',
     '10k load benchmark summary',
     ['scripts/write-benchmark-summary.mjs', 'artifacts/benchmarks/corpus-load.json'],
-    always,
+    {
+      ...always,
+      summarizes: { producerId: 'benchmark-corpus', path: 'artifacts/benchmarks/corpus-load.json' },
+    },
   ),
   nodeStep(
     'benchmark-decode-summary',
     'Decode benchmark summary',
     ['scripts/write-benchmark-summary.mjs', 'artifacts/benchmarks/corpus-decode.json'],
-    always,
+    {
+      ...always,
+      summarizes: { producerId: 'benchmark-corpus', path: 'artifacts/benchmarks/corpus-decode.json' },
+    },
   ),
   npmStep('benchmark-sanitize', 'Sanitize benchmark evidence', 'sanitize:artifacts', always),
   npmStep('benchmark-artifact-safety', 'Benchmark artifact safety', 'validate:artifact-safety', always),
 ]);
 
 const soakSteps = Object.freeze([
-  nodeStep('soak-core', 'Strict core soak', ['scripts/smoke-core.mjs', '--strict']),
-  npmStep('soak-benchmark', 'Optimized extended benchmark', 'bench:ci'),
+  nodeStep('soak-core', 'Strict core soak', ['scripts/smoke-core.mjs', '--strict'], {
+    cleanPaths: ['artifacts/smoke/core.json'],
+  }),
+  npmStep('soak-benchmark', 'Optimized extended benchmark', 'bench:ci', {
+    cleanPaths: ['artifacts/benchmarks/ci.json'],
+  }),
   nodeStep(
     'soak-benchmark-summary',
     'Extended benchmark summary',
     ['scripts/write-benchmark-summary.mjs', 'artifacts/benchmarks/ci.json'],
-    always,
+    {
+      ...always,
+      summarizes: { producerId: 'soak-benchmark', path: 'artifacts/benchmarks/ci.json' },
+    },
   ),
   npmStep('soak-sanitize', 'Sanitize soak evidence', 'sanitize:artifacts', always),
   npmStep('soak-artifact-safety', 'Soak artifact safety', 'validate:artifact-safety', always),
@@ -256,6 +278,7 @@ function nativeSteps(platform) {
   const binaryPath = nativeBinaryPath(platform);
   return [
     npmStep('native-e2e-build', 'Build test-only native desktop binary', 'build:e2e:desktop', {
+      cleanPaths: [binaryPath],
       env: { VITE_ATLAS_E2E: '1' },
     }),
     npmStep('native-e2e', 'Native embedded WebDriver E2E', 'test:e2e:desktop', {
@@ -361,6 +384,17 @@ async function main() {
       });
       continue;
     }
+    if (!summaryProducerWasAttempted(step, results)) {
+      results.push({
+        id: step.id,
+        label: step.label,
+        status: 'skip',
+        reason: `producer ${step.summarizes.producerId} did not run`,
+        durationMs: 0,
+        externalNetwork: step.externalNetwork,
+      });
+      continue;
+    }
     if (gateFailed && !options.keepGoing && !step.alwaysAfterFailure) {
       results.push({
         id: step.id,
@@ -377,7 +411,7 @@ async function main() {
     console.log(`\n[${index + 1}/${plan.steps.length}]${networkMarker} ${step.label}`);
     // Local gates are intentionally serialized: several commands share target and artifact directories.
     // oxlint-disable-next-line eslint/no-await-in-loop
-    const result = await runStep(step, plan);
+    const result = await runStep(step, plan, gitSha);
     results.push(result);
     console.log(`${result.status.toUpperCase()} ${step.label} (${formatDuration(result.durationMs)})`);
     if (result.status === 'fail') gateFailed = true;
@@ -413,10 +447,43 @@ async function main() {
   if (!report.passed) process.exitCode = 1;
 }
 
-function runStep(step, plan) {
+export function summaryProducerWasAttempted(step, results) {
+  if (!step.summarizes) return true;
+  const producer = results.find(({ id }) => id === step.summarizes.producerId);
+  return Boolean(producer && producer.status !== 'skip');
+}
+
+async function runStep(step, plan, gitSha) {
   const started = performance.now();
+  try {
+    await clearStepOutputs(step);
+    const evidence = await inspectStepEvidence(step, gitSha);
+    if (evidence.status !== 'ok') {
+      return {
+        id: step.id,
+        label: step.label,
+        status: 'fail',
+        exitCode: null,
+        signal: null,
+        durationMs: performance.now() - started,
+        externalNetwork: step.externalNetwork,
+        error: evidence.error,
+      };
+    }
+  } catch (error) {
+    return {
+      id: step.id,
+      label: step.label,
+      status: 'fail',
+      exitCode: null,
+      signal: null,
+      durationMs: performance.now() - started,
+      externalNetwork: step.externalNetwork,
+      error: sanitize(error instanceof Error ? (error.stack ?? error.message) : String(error)),
+    };
+  }
   if (step.requiredPath && !existsSync(resolve(step.requiredPath))) {
-    return Promise.resolve({
+    return {
       id: step.id,
       label: step.label,
       status: 'fail',
@@ -425,7 +492,7 @@ function runStep(step, plan) {
       durationMs: performance.now() - started,
       externalNetwork: step.externalNetwork,
       error: `Required native binary is missing: ${step.requiredPath}`,
-    });
+    };
   }
 
   const environment = localGateEnvironment(plan, step);
@@ -465,6 +532,50 @@ function runStep(step, plan) {
       });
     });
   });
+}
+
+export async function clearStepOutputs(step, root = workspaceRoot) {
+  for (const path of step.cleanPaths ?? []) {
+    // Local gates are serialized, so deleting each explicit output before its producer is deterministic.
+    // oxlint-disable-next-line eslint/no-await-in-loop
+    await rm(workspacePath(root, path), { force: true, recursive: false });
+  }
+}
+
+export async function inspectStepEvidence(step, expectedGitSha, root = workspaceRoot) {
+  if (!step.summarizes) return { status: 'ok' };
+  const evidencePath = workspacePath(root, step.summarizes.path);
+  let report;
+  try {
+    report = JSON.parse(await readFile(evidencePath, 'utf8'));
+  } catch (error) {
+    return {
+      status: 'invalid',
+      error: `Required fresh evidence is unavailable: ${step.summarizes.path} (${error instanceof Error ? error.message : String(error)})`,
+    };
+  }
+  if (report.gitSha !== expectedGitSha) {
+    return {
+      status: 'invalid',
+      error: `Evidence SHA mismatch for ${step.summarizes.path}: expected ${expectedGitSha}, received ${String(report.gitSha ?? 'missing')}`,
+    };
+  }
+  return { status: 'ok' };
+}
+
+function workspacePath(root, path) {
+  const absoluteRoot = resolve(root);
+  const absolutePath = resolve(absoluteRoot, path);
+  const relativePath = relative(absoluteRoot, absolutePath);
+  if (
+    relativePath === '' ||
+    isAbsolute(relativePath) ||
+    relativePath.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) ||
+    relativePath === '..'
+  ) {
+    throw new Error(`Local gate output must stay inside the workspace: ${path}`);
+  }
+  return absolutePath;
 }
 
 export function localGateEnvironment(plan, step, baseEnvironment = process.env) {

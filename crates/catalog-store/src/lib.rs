@@ -471,8 +471,10 @@ impl CatalogStore {
                 report.scan_id,
                 report.started_at_ms,
                 report.completed_at_ms,
-                self.fts5_enabled,
             )?;
+        }
+        if self.fts5_enabled {
+            replace_scanned_search_documents_in_transaction(&transaction, &report.assets)?;
         }
         touch_observed_paths_in_transaction(
             &transaction,
@@ -1531,26 +1533,6 @@ impl StoredBrowseAsset {
     }
 }
 
-fn replace_search_document_in_transaction(
-    transaction: &Transaction<'_>,
-    document: &SearchDocument,
-) -> Result<(), CatalogError> {
-    let asset_id = document.asset_id.to_string();
-    transaction.execute("DELETE FROM asset_search WHERE asset_id = ?1", [&asset_id])?;
-    transaction.execute(
-        "INSERT INTO asset_search (asset_id, file_name, path, tags, metadata)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![
-            asset_id,
-            document.file_name,
-            document.path,
-            document.tags,
-            document.metadata,
-        ],
-    )?;
-    Ok(())
-}
-
 fn upsert_scan_root_in_transaction(
     transaction: &Transaction<'_>,
     root_id: Uuid,
@@ -1645,8 +1627,10 @@ fn apply_scan_batch_in_transaction(
             batch.progress.scan_id,
             batch.progress.started_at_ms,
             batch.progress.started_at_ms,
-            fts5_enabled,
         )?;
+    }
+    if fts5_enabled {
+        replace_scanned_search_documents_in_transaction(transaction, &batch.assets)?;
     }
     touch_observed_paths_in_transaction(
         transaction,
@@ -1917,7 +1901,7 @@ fn touch_observed_paths_in_transaction(
     let mut statement = transaction.prepare_cached(
         "UPDATE asset_locations
          SET last_seen_scan_id = ?3
-         WHERE root_id = ?1 AND relative_path = ?2",
+         WHERE root_id = ?1 AND relative_path = ?2 AND last_seen_scan_id IS NOT ?3",
     )?;
     for relative_path in observed_paths {
         statement.execute(params![root_id, relative_path, scan_id])?;
@@ -1931,7 +1915,6 @@ fn upsert_scanned_asset_in_transaction(
     scan_id: Uuid,
     started_at_ms: i64,
     updated_at_ms: i64,
-    fts5_enabled: bool,
 ) -> Result<(), CatalogError> {
     transaction.execute(
         "INSERT INTO assets (
@@ -1943,7 +1926,11 @@ fn upsert_scanned_asset_in_transaction(
            width = excluded.width,
            height = excluded.height,
            missing = 0,
-           updated_at = excluded.updated_at",
+           updated_at = excluded.updated_at
+         WHERE assets.media_type IS NOT excluded.media_type
+            OR assets.width IS NOT excluded.width
+            OR assets.height IS NOT excluded.height
+            OR assets.missing != 0",
         params![
             scanned.asset_id,
             scanned.media_type,
@@ -1978,18 +1965,57 @@ fn upsert_scanned_asset_in_transaction(
             scan_id,
         ],
     )?;
-    if fts5_enabled {
-        replace_search_document_in_transaction(
-            transaction,
-            &SearchDocument {
-                asset_id: scanned.asset_id,
-                file_name: scanned.file_name.clone(),
-                path: scanned.relative_path.clone(),
-                tags: String::new(),
-                metadata: format!("{} {}x{}", scanned.media_type, scanned.width, scanned.height),
-            },
-        )?;
+    Ok(())
+}
+
+fn replace_scanned_search_documents_in_transaction(
+    transaction: &Transaction<'_>,
+    assets: &[ScannedAsset],
+) -> Result<(), CatalogError> {
+    if assets.is_empty() {
+        return Ok(());
     }
+    transaction.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS pending_asset_search_documents (
+           asset_id TEXT PRIMARY KEY NOT NULL,
+           file_name TEXT NOT NULL,
+           path TEXT NOT NULL,
+           tags TEXT NOT NULL,
+           metadata TEXT NOT NULL
+         ) WITHOUT ROWID;
+         DELETE FROM pending_asset_search_documents;",
+    )?;
+    {
+        let mut stage = transaction.prepare_cached(
+            "INSERT INTO pending_asset_search_documents (asset_id, file_name, path, tags, metadata)
+             VALUES (?1, ?2, ?3, '', ?4)
+             ON CONFLICT(asset_id) DO UPDATE SET
+               file_name = excluded.file_name,
+               path = excluded.path,
+               tags = excluded.tags,
+               metadata = excluded.metadata",
+        )?;
+        for scanned in assets {
+            stage.execute(params![
+                scanned.asset_id.to_string(),
+                scanned.file_name,
+                scanned.relative_path,
+                format!("{} {}x{}", scanned.media_type, scanned.width, scanned.height),
+            ])?;
+        }
+    }
+    transaction.execute(
+        "DELETE FROM asset_search
+         WHERE asset_id IN (SELECT asset_id FROM pending_asset_search_documents)",
+        [],
+    )?;
+    transaction.execute(
+        "INSERT INTO asset_search (asset_id, file_name, path, tags, metadata)
+         SELECT asset_id, file_name, path, tags, metadata
+         FROM pending_asset_search_documents",
+        [],
+    )?;
+    transaction.execute("DELETE FROM pending_asset_search_documents", [])?;
     Ok(())
 }
 
@@ -2226,8 +2252,13 @@ mod tests {
         configure_connection,
     };
     use atlas_geometry_core::{GeometryEdit, NormalizedRect};
+    use atlas_library_scanner::{ScanReport, ScannedAsset};
     use rusqlite::{Connection, params};
     use std::path::{Path, PathBuf};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    };
     use uuid::Uuid;
 
     fn test_asset(id: Uuid) -> AssetRecord {
@@ -2276,6 +2307,86 @@ mod tests {
             tags: tags.to_owned(),
             metadata: "image/jpeg 6000x4000".to_owned(),
         })?;
+        Ok(())
+    }
+
+    fn synthetic_scan_report(asset_count: usize, scan_number: u128) -> ScanReport {
+        let root_id = Uuid::from_u128(1);
+        let assets = (0..asset_count)
+            .map(|index| {
+                let relative_path = format!("batch/image-{index:06}.jpg");
+                let file_name = format!("image-{index:06}.jpg");
+                ScannedAsset {
+                    asset_id: Uuid::from_u128(index as u128 + 10),
+                    root_id,
+                    absolute_path: format!("/benchmark/{relative_path}"),
+                    relative_path,
+                    file_name,
+                    media_type: "image/jpeg".to_owned(),
+                    width: 6_000,
+                    height: 4_000,
+                    byte_size: 2_000_000,
+                    modified_at_ms: 1,
+                    file_id: Some(format!("fixture-{index}")),
+                }
+            })
+            .collect::<Vec<_>>();
+        ScanReport {
+            scan_id: Uuid::from_u128(scan_number),
+            root_id,
+            root_path: "/benchmark".to_owned(),
+            started_at_ms: i64::try_from(scan_number).unwrap_or(i64::MAX - 1),
+            completed_at_ms: i64::try_from(scan_number).unwrap_or(i64::MAX),
+            discovered_count: assets.len(),
+            skipped_count: 0,
+            reconciliation_safe: true,
+            observed_paths: assets.iter().map(|asset| asset.relative_path.clone()).collect(),
+            assets,
+            issues: Vec::new(),
+        }
+    }
+
+    fn warm_scan_vm_steps(asset_count: usize) -> Result<u64, CatalogError> {
+        let mut store = CatalogStore::open_in_memory(true)?;
+        store.apply_scan_report(&synthetic_scan_report(asset_count, 100))?;
+        let callbacks = Arc::new(AtomicU64::new(0));
+        let observed_callbacks = Arc::clone(&callbacks);
+        store.connection.progress_handler(
+            100,
+            Some(move || {
+                observed_callbacks.fetch_add(1, Ordering::Relaxed);
+                false
+            }),
+        )?;
+        store.apply_scan_report(&synthetic_scan_report(asset_count, 200))?;
+        store.connection.progress_handler(0, None::<fn() -> bool>)?;
+        Ok(callbacks.load(Ordering::Relaxed).saturating_mul(100))
+    }
+
+    #[test]
+    fn warm_scan_search_refresh_has_linear_vm_work() -> Result<(), CatalogError> {
+        let small = warm_scan_vm_steps(128)?;
+        let large = warm_scan_vm_steps(256)?;
+        assert!(
+            large <= small.saturating_mul(3),
+            "doubling a warm scan must remain linear: 128 assets used {small} VM steps, 256 used {large}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn bulk_scan_search_refresh_replaces_documents_without_duplicates() -> Result<(), CatalogError> {
+        let mut store = CatalogStore::open_in_memory(true)?;
+        store.apply_scan_report(&synthetic_scan_report(32, 100))?;
+        store.apply_scan_report(&synthetic_scan_report(32, 200))?;
+        let search_document_count =
+            store
+                .connection
+                .query_row("SELECT COUNT(*) FROM asset_search", [], |row| {
+                    row.get::<_, i64>(0)
+                })?;
+        assert_eq!(search_document_count, 32);
+        assert_eq!(store.search_asset_ids("image", 64)?.len(), 32);
         Ok(())
     }
 
