@@ -260,7 +260,7 @@ L’`asset_id` reste l’identité ; le chemin est une localisation mutable.
 | R14 | FAIT     | Terra        | E2     | R01       | trait `FileTypeDetector` et fake déterministe               | timeout/cancel/score/version du modèle ; aucune dépendance renderer/React     |
 | R15 | FAIT     | Sol + Terra  | E2     | R14       | spike Magika embarqué vs sidecar worker                     | sidecar dédié retenu ; mesures macOS faites, reproduction Windows due en R16  |
 | R16 | EN COURS | Terra + Sol  | E3     | R15       | adapter Magika local borné                                  | sidecar/supervisor macOS + compile Windows verts ; bundle/preuves Windows dus |
-| R17 | EN COURS | Terra + Sol  | E2     | R16, V01  | intégration différée au scanner                             | scheduler pur borné livré ; empreinte ns/génération/cache catalogue dus       |
+| R17 | EN COURS | Terra + Sol  | E2     | R16, V01  | intégration différée au scanner                             | scheduler/cache/coordinator livrés ; wiring hôte et preuves natives dus       |
 | R18 | PLANIFIÉ | Luna + Terra | E2     | R17       | UI mismatch extension/type                                  | signalement uniquement ; jamais de renommage ou acceptation automatique       |
 | R19 | PLANIFIÉ | Sol          | E3     | R13, R17  | benchmark renommage + Magika                                | débit, p95/p99, RAM, annulation et impact viewport mesurés séparément         |
 | R20 | PLANIFIÉ | Sol + Luna   | E5     | R01–R19   | porte Renommage 0.1                                         | crash/collision/undo/restart sans incohérence ni fichier perdu                |
@@ -291,9 +291,10 @@ le bundle signé et la preuve native Windows MSVC au même SHA restent obligatoi
 R17 commence sans connecter Magika au scan : `atlas-file-type-scheduler` admet immédiatement un nombre borné de tâches,
 réutilise uniquement les succès liés à l'identité native, la taille, la date nanoseconde, l'extension réclamée et la
 version complète du détecteur, puis rejette tout résultat tardif après invalidation. La connexion produit reste bloquée
-jusqu'à la migration catalogue qui persistera l'empreinte exacte et le dernier `scan_id` terminé ; aucune date en
-millisecondes complétée artificiellement par des zéros ne sera acceptée. L'ADR 0029 fixe ces fences et le benchmark
-10 000 fichiers.
+jusqu'au wiring hôte et aux preuves natives : les migrations 0013/0014 persistent maintenant l'empreinte exacte, le
+dernier `scan_id` autoritaire et un cache dérivé par `locationKey`. `atlas-file-type-coordinator` parcourt les misses par
+curseur, ferme SQLite avant chaque inférence, publie sous fences et annule proprement un run abandonné. L'ADR 0029 fixe
+les invariants et le benchmark 10 000 fichiers restant.
 
 R11 dispose désormais de sa frontière native : React soumet uniquement `rootId`, `assetId`, `locationKey` et le modèle.
 Rust résout les chemins exacts, exige le File ID indexé, revalide taille/date, photographie les dossiers, calcule le plan

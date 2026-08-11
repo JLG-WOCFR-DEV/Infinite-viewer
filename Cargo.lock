@@ -275,6 +275,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-file-type-coordinator"
+version = "0.0.1"
+dependencies = [
+ "atlas-catalog-store",
+ "atlas-file-type-core",
+ "atlas-file-type-scheduler",
+ "atlas-library-scanner",
+ "image",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "atlas-file-type-core"
 version = "0.0.1"
 dependencies = [

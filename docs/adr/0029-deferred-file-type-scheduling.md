@@ -1,6 +1,6 @@
 # ADR 0029 — Deferred file-type scheduling after catalogue reconciliation
 
-- Status: accepted foundation; product wiring blocked
+- Status: accepted foundation and catalogue coordinator; product wiring blocked
 - Date: 2026-08-11
 - Scope: optional local file-type detection after a completed library scan
 
@@ -21,21 +21,28 @@ The scheduler returns advisory data only. It cannot modify the scanner snapshot,
 rename plan, plan hash, journal, filename, or extension. Native paths remain private Rust capabilities and are absent
 from results, errors and `Debug` output.
 
-## Product-wiring blockers
+## Persisted catalogue fences
 
-The scheduler must remain disconnected from the desktop until all of these catalogue invariants exist:
+Migrations 0013 and 0014 now provide the catalogue invariants required by the scheduler:
 
-1. `asset_locations` persists exact native modification seconds and nanoseconds. The current millisecond field cannot
-   be padded with zeroes or treated as an exact fingerprint; legacy rows remain ineligible until rescanned.
-2. Each root persists the UUID of its last completed authoritative scan. Publication from any older generation is
-   rejected transactionally.
+1. `asset_locations` persists exact native modification seconds and nanoseconds. Legacy rows remain ineligible until
+   rescanned; no value is reconstructed from the millisecond compatibility field.
+2. Each root persists the UUID of its last completed authoritative scan. An unsafe completion clears that authority,
+   and publication from an older generation is rejected transactionally.
 3. The derived cache is keyed by `location_id`, not `asset_id`, and publication revalidates root ownership, exact file
    fingerprint, native relative-path key, claimed extension, and detector descriptor. Hard links therefore keep
    separate extension assessments.
 
-The future catalogue reader uses keyset pagination over cache misses with a maximum page size of 128. It releases every
-SQLite transaction before inference. A newer completed scan, root removal, model change or shutdown cancels the prior
-generation; the durable publication fence remains authoritative if cancellation arrives late.
+`atlas-file-type-coordinator` uses keyset pagination over cache misses with a maximum page size of 128. Every catalogue
+operation runs on the blocking pool and releases its SQLite lock before inference. Runs are sequential and bounded; a
+newer completed scan, model change, explicit cancellation, shutdown, or dropped task cannot publish a late result.
+
+## Remaining product-wiring blockers
+
+The coordinator remains disconnected from the desktop shell. Product wiring requires an immutable locally provisioned
+sidecar/runtime set, lifecycle ownership at application startup/shutdown, and native validation on both supported
+operating systems. The first host integration must invoke coordination only after `complete_scan` commits and must not
+introduce Tauri IPC or React state for raw detections.
 
 ## Evidence required before enabling
 

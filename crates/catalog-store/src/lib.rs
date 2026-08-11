@@ -1632,6 +1632,28 @@ impl CatalogStore {
         })
     }
 
+    /// Reports whether a scan generation remains the root's latest safe completion.
+    ///
+    /// # Errors
+    ///
+    /// Returns a redacted catalogue error if the generation fence cannot be read.
+    pub fn file_type_generation_is_current(
+        &self,
+        root_id: Uuid,
+        generation: Uuid,
+    ) -> Result<bool, CatalogError> {
+        self.connection
+            .query_row(
+                "SELECT EXISTS(
+                   SELECT 1 FROM root_scan_state
+                   WHERE root_id = ?1 AND last_completed_scan_id = ?2
+                 )",
+                params![root_id, generation],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(CatalogError::from)
+    }
+
     /// Publishes one successful advisory result if the scan and every source fence remain current.
     ///
     /// No failure outcome is accepted by this API. The scan UUID authorizes publication but is not

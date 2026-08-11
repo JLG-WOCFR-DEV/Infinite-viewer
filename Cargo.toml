@@ -16,6 +16,7 @@ members = [
   "crates/delivery-queue",
   "crates/delivery-runtime",
   "crates/file-type-core",
+  "crates/file-type-coordinator",
   "crates/file-type-protocol",
   "crates/file-type-scheduler",
   "crates/file-type-supervisor",

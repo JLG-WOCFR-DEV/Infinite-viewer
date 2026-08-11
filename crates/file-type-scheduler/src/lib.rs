@@ -95,6 +95,9 @@ pub enum DeferredScheduleError {
     /// All bounded running and waiting slots are occupied.
     #[error("deferred file type queue is full")]
     QueueFull,
+    /// The detector identity changed after the caller captured its catalogue snapshot.
+    #[error("deferred file type detector changed")]
+    DetectorChanged,
     /// No Tokio runtime is available or internal state is unavailable.
     #[error("deferred file type scheduler is unavailable")]
     Unavailable,
@@ -159,6 +162,25 @@ pub struct DeferredDetectionTicket {
     receiver: oneshot::Receiver<DeferredDetectionResult>,
 }
 
+/// Cloneable, path-free cancellation handle for one admitted detection.
+///
+/// The handle remains usable after the ticket is consumed by [`DeferredDetectionTicket::receive`],
+/// allowing an outer coordinator to cancel and then await deterministic task cleanup.
+#[derive(Clone, Debug)]
+pub struct DeferredDetectionCancellation {
+    cancellation: Option<DetectionCancellation>,
+}
+
+impl DeferredDetectionCancellation {
+    #[must_use]
+    /// Requests cooperative cancellation, returning `false` for cache hits or repeated calls.
+    pub fn cancel(&self) -> bool {
+        self.cancellation
+            .as_ref()
+            .is_some_and(DetectionCancellation::cancel)
+    }
+}
+
 impl fmt::Debug for DeferredDetectionTicket {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -181,6 +203,14 @@ impl DeferredDetectionTicket {
     /// Returns the stable catalogue location identifier.
     pub const fn source_id(&self) -> Uuid {
         self.source_id
+    }
+
+    #[must_use]
+    /// Returns a cancellation handle that outlives consumption of this ticket.
+    pub fn cancellation_handle(&self) -> DeferredDetectionCancellation {
+        DeferredDetectionCancellation {
+            cancellation: self.cancellation.clone(),
+        }
     }
 
     #[must_use]
@@ -235,6 +265,12 @@ impl DeferredFileTypeScheduler {
         }
     }
 
+    #[must_use]
+    /// Returns the path-free detector identity used to query the durable catalogue cache.
+    pub fn detector_descriptor(&self) -> DetectorDescriptor {
+        self.detector.descriptor()
+    }
+
     /// Admits a request without awaiting queue space or inference.
     ///
     /// Exact cache hits complete immediately and do not consume an admission slot. Cache misses
@@ -250,6 +286,32 @@ impl DeferredFileTypeScheduler {
         request: FileTypeDetectionRequest,
     ) -> Result<DeferredDetectionTicket, DeferredScheduleError> {
         let descriptor = self.detector.descriptor();
+        self.try_schedule_with_descriptor(request, descriptor)
+    }
+
+    /// Admits only when the detector still matches a caller-captured descriptor.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DeferredScheduleError::DetectorChanged`] before admission when the model changed,
+    /// plus the same bounded errors as [`Self::try_schedule`].
+    pub fn try_schedule_expected(
+        &self,
+        request: FileTypeDetectionRequest,
+        expected_descriptor: &DetectorDescriptor,
+    ) -> Result<DeferredDetectionTicket, DeferredScheduleError> {
+        let descriptor = self.detector.descriptor();
+        if descriptor != *expected_descriptor {
+            return Err(DeferredScheduleError::DetectorChanged);
+        }
+        self.try_schedule_with_descriptor(request, descriptor)
+    }
+
+    fn try_schedule_with_descriptor(
+        &self,
+        request: FileTypeDetectionRequest,
+        descriptor: DetectorDescriptor,
+    ) -> Result<DeferredDetectionTicket, DeferredScheduleError> {
         let cache_key = CacheKey::from_request(&request);
         if let Some(detected) = self.lookup_cached(request.source_id(), &cache_key, &descriptor)? {
             return Ok(completed_ticket(
@@ -903,6 +965,21 @@ mod tests {
             unreachable!("versioned detector must succeed")
         };
         assert_eq!(detected.descriptor.model_version(), "model-2");
+    }
+
+    #[tokio::test]
+    async fn expected_descriptor_rejects_model_change_before_admission() {
+        let detector = Arc::new(VersionedDetector {
+            version: AtomicUsize::new(2),
+            calls: AtomicUsize::new(0),
+        });
+        let scheduler = DeferredFileTypeScheduler::new(detector.clone(), config(1, 0, 4));
+        let result = scheduler.try_schedule_expected(
+            request(Uuid::new_v4(), Uuid::new_v4(), fingerprint(2, 123, 20)),
+            &descriptor("model-1"),
+        );
+        assert!(matches!(result, Err(DeferredScheduleError::DetectorChanged)));
+        assert_eq!(detector.calls.load(Ordering::Acquire), 0);
     }
 
     struct PendingDetector;
