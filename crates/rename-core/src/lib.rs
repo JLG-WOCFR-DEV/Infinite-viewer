@@ -16,8 +16,8 @@ pub use planner::{
 };
 
 pub use render::{
-    DateValue, DateValueError, MissingValuePolicy, PixelDimensions, RenameValues, RenderError,
-    RenderErrorKind, VariableMap, render_template,
+    DateValue, DateValueError, MAX_RENDERED_NAME_BYTES, MissingValuePolicy, PixelDimensions, RenameValues,
+    RenderError, RenderErrorKind, VariableMap, render_template,
 };
 
 /// Maximum accepted UTF-8 byte length for one template.
