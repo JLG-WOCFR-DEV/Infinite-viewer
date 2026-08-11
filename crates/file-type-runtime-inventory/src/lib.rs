@@ -115,6 +115,30 @@ impl fmt::Debug for Sha256Digest {
     }
 }
 
+/// Externally supplied trust anchor for exact inventory bytes.
+///
+/// A caller must obtain this value from immutable build or bundle metadata, never from the
+/// inventory being validated.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct ExpectedManifestIdentity(Sha256Digest);
+
+impl ExpectedManifestIdentity {
+    /// Parses an externally provisioned lowercase hexadecimal SHA-256 trust anchor.
+    ///
+    /// # Errors
+    ///
+    /// Returns a redacted contract error for malformed or non-canonical input.
+    pub fn from_lower_hex(value: &str) -> Result<Self, RuntimeInventoryError> {
+        Sha256Digest::from_lower_hex(value).map(Self)
+    }
+}
+
+impl fmt::Debug for ExpectedManifestIdentity {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("ExpectedManifestIdentity([redacted])")
+    }
+}
+
 /// One validated executable artifact, identified without a filesystem path.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RuntimeArtifact {
@@ -151,27 +175,54 @@ impl RuntimeArtifact {
 }
 
 /// Exact detector identity bound to the worker binary and embedded model.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct RuntimeDescriptorIdentity {
     detector_id: &'static str,
-    adapter_version: String,
-    model_version: String,
+    cache_adapter_version: String,
+    cache_model_version: String,
     mode: &'static str,
     binary_sha256: Sha256Digest,
     model_sha256: Sha256Digest,
 }
 
+impl fmt::Debug for RuntimeDescriptorIdentity {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("RuntimeDescriptorIdentity")
+            .field("detector_id", &self.detector_id)
+            .field("protocol", &"[identity-redacted]")
+            .field("effective", &"[identity-redacted]")
+            .field("mode", &self.mode)
+            .field("binary_sha256", &self.binary_sha256)
+            .field("model_sha256", &self.model_sha256)
+            .finish_non_exhaustive()
+    }
+}
+
 impl RuntimeDescriptorIdentity {
-    /// Builds the pure detector descriptor expected on every worker response.
+    /// Builds the descriptor emitted by and expected from the current worker protocol.
     ///
     /// # Errors
     ///
-    /// Returns a redacted contract error if the compile-time descriptor becomes invalid.
-    pub fn detector_descriptor(&self) -> Result<DetectorDescriptor, RuntimeInventoryError> {
+    /// Returns a redacted contract error if the pinned protocol descriptor becomes invalid.
+    pub fn protocol_descriptor(&self) -> Result<DetectorDescriptor, RuntimeInventoryError> {
+        DetectorDescriptor::new(self.detector_id, ADAPTER_BASE_VERSION, MODEL_NAME, self.mode)
+            .map_err(|_| RuntimeInventoryError)
+    }
+
+    /// Builds the SHA-enriched descriptor that must key scheduler and catalogue caches.
+    ///
+    /// This value is intentionally distinct from [`Self::protocol_descriptor`]: the worker emits
+    /// the stable protocol version while cache identity must change with either binary or model.
+    ///
+    /// # Errors
+    ///
+    /// Returns a redacted contract error if the canonical cache descriptor becomes invalid.
+    pub fn cache_descriptor(&self) -> Result<DetectorDescriptor, RuntimeInventoryError> {
         DetectorDescriptor::new(
             self.detector_id,
-            self.adapter_version.clone(),
-            self.model_version.clone(),
+            self.cache_adapter_version.clone(),
+            self.cache_model_version.clone(),
             self.mode,
         )
         .map_err(|_| RuntimeInventoryError)
@@ -204,18 +255,25 @@ pub struct RuntimeInventory {
 impl RuntimeInventory {
     /// Parses and validates an inventory for an explicitly expected target.
     ///
-    /// The manifest identity is the SHA-256 of the exact input bytes. The input is strictly
-    /// bounded and unknown JSON fields are rejected at every level.
+    /// The SHA-256 of the exact input bytes must match an externally provisioned identity before
+    /// JSON decoding. The input is strictly bounded and unknown fields are rejected at every level.
     ///
     /// # Errors
     ///
     /// Returns a redacted error for malformed input, target mismatch, unsupported names, duplicate
     /// artifacts, invalid sizes or hashes, or inconsistent source/build/descriptor identities.
-    pub fn parse(bytes: &[u8], expected_target: RuntimeTarget) -> Result<Self, RuntimeInventoryError> {
+    pub fn parse(
+        bytes: &[u8],
+        expected_target: RuntimeTarget,
+        expected_manifest: ExpectedManifestIdentity,
+    ) -> Result<Self, RuntimeInventoryError> {
         if bytes.is_empty() || bytes.len() > MAX_MANIFEST_BYTES {
             return Err(RuntimeInventoryError);
         }
         let manifest_identity = Sha256Digest(Sha256::digest(bytes).into());
+        if manifest_identity != expected_manifest.0 {
+            return Err(RuntimeInventoryError);
+        }
         let wire: InventoryWire = serde_json::from_slice(bytes).map_err(|_| RuntimeInventoryError)?;
         validate_wire(wire, expected_target, manifest_identity)
     }
@@ -282,8 +340,10 @@ struct InventoryWire {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DescriptorWire {
     detector_id: String,
-    adapter_version: String,
-    model_version: String,
+    protocol_adapter_version: String,
+    protocol_model_version: String,
+    cache_adapter_version: String,
+    cache_model_version: String,
     mode: String,
     binary_sha256: String,
     model_sha256: String,
@@ -350,6 +410,8 @@ fn validate_wire(
         || wire.onnx_runtime_version != ONNX_RUNTIME_VERSION
         || !valid_git_sha(&wire.source_git_sha)
         || wire.descriptor.detector_id != DETECTOR_ID
+        || wire.descriptor.protocol_adapter_version != ADAPTER_BASE_VERSION
+        || wire.descriptor.protocol_model_version != MODEL_NAME
         || wire.descriptor.mode != MODE
         || wire.descriptor.model_sha256 != MODEL_SHA256
     {
@@ -358,8 +420,8 @@ fn validate_wire(
     let binary_sha256 = Sha256Digest::from_lower_hex(&wire.descriptor.binary_sha256)?;
     let model_sha256 = Sha256Digest::from_lower_hex(&wire.descriptor.model_sha256)?;
     let descriptor = descriptor_identity(binary_sha256, model_sha256);
-    if wire.descriptor.adapter_version != descriptor.adapter_version
-        || wire.descriptor.model_version != descriptor.model_version
+    if wire.descriptor.cache_adapter_version != descriptor.cache_adapter_version
+        || wire.descriptor.cache_model_version != descriptor.cache_model_version
     {
         return Err(RuntimeInventoryError);
     }
@@ -437,17 +499,14 @@ fn derive_build_identity(
     Sha256Digest(digest.finalize().into())
 }
 
-fn descriptor_identity(
-    binary_sha256: Sha256Digest,
-    model_sha256: Sha256Digest,
-) -> RuntimeDescriptorIdentity {
+fn descriptor_identity(binary_sha256: Sha256Digest, model_sha256: Sha256Digest) -> RuntimeDescriptorIdentity {
     RuntimeDescriptorIdentity {
         detector_id: DETECTOR_ID,
-        adapter_version: format!(
+        cache_adapter_version: format!(
             "{ADAPTER_BASE_VERSION}+binary.sha256.{}",
             binary_sha256.to_lower_hex()
         ),
-        model_version: format!("{MODEL_NAME}+sha256.{}", model_sha256.to_lower_hex()),
+        cache_model_version: format!("{MODEL_NAME}+sha256.{}", model_sha256.to_lower_hex()),
         mode: MODE,
         binary_sha256,
         model_sha256,
@@ -510,8 +569,10 @@ mod tests {
             "onnxRuntimeVersion": ONNX_RUNTIME_VERSION,
             "descriptor": {
                 "detectorId": DETECTOR_ID,
-                "adapterVersion": descriptor.adapter_version,
-                "modelVersion": descriptor.model_version,
+                "protocolAdapterVersion": ADAPTER_BASE_VERSION,
+                "protocolModelVersion": MODEL_NAME,
+                "cacheAdapterVersion": descriptor.cache_adapter_version,
+                "cacheModelVersion": descriptor.cache_model_version,
                 "mode": MODE,
                 "binarySha256": BINARY_SHA256,
                 "modelSha256": MODEL_SHA256,
@@ -523,7 +584,11 @@ mod tests {
     fn parse(value: &Value, target: RuntimeTarget) -> Result<RuntimeInventory, RuntimeInventoryError> {
         let bytes =
             serde_json::to_vec(value).unwrap_or_else(|error| unreachable!("fixture must serialize: {error}"));
-        RuntimeInventory::parse(&bytes, target)
+        RuntimeInventory::parse(&bytes, target, anchor(&bytes))
+    }
+
+    fn anchor(bytes: &[u8]) -> ExpectedManifestIdentity {
+        ExpectedManifestIdentity(Sha256Digest(Sha256::digest(bytes).into()))
     }
 
     #[test]
@@ -532,7 +597,7 @@ mod tests {
             let value = manifest(target);
             let bytes = serde_json::to_vec(&value)
                 .unwrap_or_else(|error| unreachable!("fixture must serialize: {error}"));
-            let inventory = RuntimeInventory::parse(&bytes, target)
+            let inventory = RuntimeInventory::parse(&bytes, target, anchor(&bytes))
                 .unwrap_or_else(|error| unreachable!("inventory must validate: {error}"));
             assert_eq!(inventory.target(), target);
             assert_eq!(inventory.source_git_sha(), SOURCE_GIT_SHA);
@@ -541,20 +606,27 @@ mod tests {
                 inventory.manifest_identity(),
                 Sha256Digest(Sha256::digest(&bytes).into())
             );
-            let descriptor = inventory
+            let protocol_descriptor = inventory
                 .descriptor()
-                .detector_descriptor()
+                .protocol_descriptor()
                 .unwrap_or_else(|error| unreachable!("descriptor must validate: {error}"));
-            assert_eq!(descriptor.detector_id(), DETECTOR_ID);
+            assert_eq!(protocol_descriptor.detector_id(), DETECTOR_ID);
+            assert_eq!(protocol_descriptor.adapter_version(), ADAPTER_BASE_VERSION);
+            assert_eq!(protocol_descriptor.model_version(), MODEL_NAME);
+            assert_eq!(protocol_descriptor.mode(), MODE);
+            let cache_descriptor = inventory
+                .descriptor()
+                .cache_descriptor()
+                .unwrap_or_else(|error| unreachable!("descriptor must validate: {error}"));
             assert_eq!(
-                descriptor.adapter_version(),
+                cache_descriptor.adapter_version(),
                 format!("{ADAPTER_BASE_VERSION}+binary.sha256.{BINARY_SHA256}")
             );
             assert_eq!(
-                descriptor.model_version(),
+                cache_descriptor.model_version(),
                 format!("{MODEL_NAME}+sha256.{MODEL_SHA256}")
             );
-            assert_eq!(descriptor.mode(), MODE);
+            assert_eq!(cache_descriptor.mode(), MODE);
         }
     }
 
@@ -562,20 +634,21 @@ mod tests {
     fn effective_descriptor_changes_with_binary_or_model_identity() {
         let binary_a = Sha256Digest::from_lower_hex(BINARY_SHA256)
             .unwrap_or_else(|error| unreachable!("fixture digest must be valid: {error}"));
-        let binary_b = Sha256Digest::from_lower_hex(&"b".repeat(64))
+        let binary_b_hex = "b".repeat(64);
+        let binary_b = Sha256Digest::from_lower_hex(&binary_b_hex)
             .unwrap_or_else(|error| unreachable!("fixture digest must be valid: {error}"));
         let model_a = Sha256Digest::from_lower_hex(MODEL_SHA256)
             .unwrap_or_else(|error| unreachable!("model digest must be valid: {error}"));
         let model_b = Sha256Digest::from_lower_hex(&"c".repeat(64))
             .unwrap_or_else(|error| unreachable!("fixture digest must be valid: {error}"));
         let cached = descriptor_identity(binary_a, model_a)
-            .detector_descriptor()
+            .cache_descriptor()
             .unwrap_or_else(|error| unreachable!("descriptor must validate: {error}"));
         let changed_binary = descriptor_identity(binary_b, model_a)
-            .detector_descriptor()
+            .cache_descriptor()
             .unwrap_or_else(|error| unreachable!("descriptor must validate: {error}"));
         let changed_model = descriptor_identity(binary_a, model_b)
-            .detector_descriptor()
+            .cache_descriptor()
             .unwrap_or_else(|error| unreachable!("descriptor must validate: {error}"));
         assert_ne!(cached, changed_binary);
         assert_ne!(cached, changed_model);
@@ -590,17 +663,52 @@ mod tests {
                 .iter()
                 .all(|(descriptor, _)| descriptor != &changed_model)
         );
+
+        let old_inventory = parse(&manifest(RuntimeTarget::MacOsArm64), RuntimeTarget::MacOsArm64)
+            .unwrap_or_else(|error| unreachable!("fixture must validate: {error}"));
+        let mut changed_manifest = manifest(RuntimeTarget::MacOsArm64);
+        changed_manifest["descriptor"]["cacheAdapterVersion"] =
+            json!(descriptor_identity(binary_b, model_a).cache_adapter_version);
+        changed_manifest["descriptor"]["binarySha256"] = json!(binary_b_hex);
+        changed_manifest["artifacts"][0]["sha256"] = json!(binary_b_hex);
+        changed_manifest["buildIdentity"] = json!(
+            derive_build_identity(RuntimeTarget::MacOsArm64, SOURCE_GIT_SHA, binary_b, model_a)
+                .to_lower_hex()
+        );
+        let changed_inventory = parse(&changed_manifest, RuntimeTarget::MacOsArm64)
+            .unwrap_or_else(|error| unreachable!("changed binary inventory must validate: {error}"));
+        assert_ne!(
+            old_inventory
+                .descriptor()
+                .cache_descriptor()
+                .unwrap_or_else(|error| unreachable!("descriptor must validate: {error}")),
+            changed_inventory
+                .descriptor()
+                .cache_descriptor()
+                .unwrap_or_else(|error| unreachable!("descriptor must validate: {error}"))
+        );
+        assert_eq!(
+            old_inventory
+                .descriptor()
+                .protocol_descriptor()
+                .unwrap_or_else(|error| unreachable!("descriptor must validate: {error}")),
+            changed_inventory
+                .descriptor()
+                .protocol_descriptor()
+                .unwrap_or_else(|error| unreachable!("descriptor must validate: {error}"))
+        );
     }
 
     #[test]
     fn rejects_malformed_unknown_and_oversized_input() {
-        assert!(RuntimeInventory::parse(b"not-json", RuntimeTarget::MacOsArm64).is_err());
+        assert!(
+            RuntimeInventory::parse(b"not-json", RuntimeTarget::MacOsArm64, anchor(b"not-json")).is_err()
+        );
         let mut value = manifest(RuntimeTarget::MacOsArm64);
         value["cwd"] = json!("/private/secret");
         assert!(parse(&value, RuntimeTarget::MacOsArm64).is_err());
-        assert!(
-            RuntimeInventory::parse(&vec![b' '; MAX_MANIFEST_BYTES + 1], RuntimeTarget::MacOsArm64).is_err()
-        );
+        let oversized = vec![b' '; MAX_MANIFEST_BYTES + 1];
+        assert!(RuntimeInventory::parse(&oversized, RuntimeTarget::MacOsArm64, anchor(&oversized)).is_err());
     }
 
     #[test]
@@ -639,8 +747,50 @@ mod tests {
     }
 
     #[test]
+    fn externally_anchored_manifest_rejects_a_self_consistent_replacement() {
+        let original_bytes = serde_json::to_vec(&manifest(RuntimeTarget::MacOsArm64))
+            .unwrap_or_else(|error| unreachable!("fixture must serialize: {error}"));
+        let original_anchor = anchor(&original_bytes);
+        let binary_hex = "b".repeat(64);
+        let binary = Sha256Digest::from_lower_hex(&binary_hex)
+            .unwrap_or_else(|error| unreachable!("fixture digest must be valid: {error}"));
+        let model = Sha256Digest::from_lower_hex(MODEL_SHA256)
+            .unwrap_or_else(|error| unreachable!("model digest must be valid: {error}"));
+        let mut replacement = manifest(RuntimeTarget::MacOsArm64);
+        replacement["descriptor"]["cacheAdapterVersion"] =
+            json!(descriptor_identity(binary, model).cache_adapter_version);
+        replacement["descriptor"]["binarySha256"] = json!(binary_hex);
+        replacement["artifacts"][0]["sha256"] = json!(binary_hex);
+        replacement["buildIdentity"] = json!(
+            derive_build_identity(RuntimeTarget::MacOsArm64, SOURCE_GIT_SHA, binary, model).to_lower_hex()
+        );
+        let replacement_bytes = serde_json::to_vec(&replacement)
+            .unwrap_or_else(|error| unreachable!("replacement must serialize: {error}"));
+        RuntimeInventory::parse(
+            &replacement_bytes,
+            RuntimeTarget::MacOsArm64,
+            anchor(&replacement_bytes),
+        )
+        .unwrap_or_else(|error| unreachable!("replacement is internally consistent: {error}"));
+        let error = RuntimeInventory::parse(&replacement_bytes, RuntimeTarget::MacOsArm64, original_anchor)
+            .err()
+            .unwrap_or_else(|| unreachable!("old trust anchor must reject replacement"));
+        let rendered = format!("{error:?} {error} {original_anchor:?}");
+        assert!(!rendered.contains(&binary_hex));
+        assert!(!rendered.contains(&Sha256Digest(Sha256::digest(&original_bytes).into()).to_lower_hex()));
+        assert!(ExpectedManifestIdentity::from_lower_hex(&"A".repeat(64)).is_err());
+    }
+
+    #[test]
     fn rejects_wrong_descriptor_and_build_identity() {
-        for field in ["detectorId", "adapterVersion", "modelVersion", "mode"] {
+        for field in [
+            "detectorId",
+            "protocolAdapterVersion",
+            "protocolModelVersion",
+            "cacheAdapterVersion",
+            "cacheModelVersion",
+            "mode",
+        ] {
             let mut value = manifest(RuntimeTarget::MacOsArm64);
             value["descriptor"][field] = json!("wrong");
             assert!(parse(&value, RuntimeTarget::MacOsArm64).is_err());
@@ -650,8 +800,15 @@ mod tests {
         assert!(parse(&value, RuntimeTarget::MacOsArm64).is_err());
 
         let mut stale_binary_descriptor = manifest(RuntimeTarget::MacOsArm64);
+        let binary = Sha256Digest::from_lower_hex(&"b".repeat(64))
+            .unwrap_or_else(|error| unreachable!("fixture digest must be valid: {error}"));
+        let model = Sha256Digest::from_lower_hex(MODEL_SHA256)
+            .unwrap_or_else(|error| unreachable!("model digest must be valid: {error}"));
         stale_binary_descriptor["descriptor"]["binarySha256"] = json!("b".repeat(64));
         stale_binary_descriptor["artifacts"][0]["sha256"] = json!("b".repeat(64));
+        stale_binary_descriptor["buildIdentity"] = json!(
+            derive_build_identity(RuntimeTarget::MacOsArm64, SOURCE_GIT_SHA, binary, model).to_lower_hex()
+        );
         assert!(parse(&stale_binary_descriptor, RuntimeTarget::MacOsArm64).is_err());
     }
 
