@@ -40,6 +40,7 @@ const CACHE_SOURCE_FINGERPRINT_MIGRATION_VERSION: i64 = 10;
 const RENAME_JOURNAL_MIGRATION_VERSION: i64 = 11;
 const RENAME_LINEAGE_MIGRATION_VERSION: i64 = 12;
 const MAX_BROWSE_LOCATION_KEYS: usize = 10_000;
+const MAX_USER_RENAME_OPERATION_PAGE_SIZE: usize = 100;
 #[cfg(test)]
 const CURRENT_SCHEMA_VERSION: i64 = RENAME_LINEAGE_MIGRATION_VERSION;
 
@@ -260,6 +261,191 @@ pub struct TerminalRenameOperation {
     pub entry_count: usize,
 }
 
+/// User-visible action that can be derived without exposing native journal evidence.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UserRenameOperationAction {
+    /// Prepare an exact inverse of a completed forward operation.
+    Undo,
+    /// Resume an existing recoverable forward or rollback saga through the native runtime.
+    Resume,
+    /// Open the affected root for explicit human review.
+    ReviewRoot,
+    /// No safe user action is currently derivable.
+    None,
+}
+
+/// Redacted, root-scoped rename operation status.
+///
+/// Native paths, fingerprints and durable failure codes are deliberately absent.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct UserRenameOperation {
+    /// Opaque durable operation identifier.
+    pub operation_id: Uuid,
+    /// Typed immutable operation provenance.
+    pub lineage: RenameOperationLineage,
+    /// Durable journal state.
+    pub state: RenameOperationState,
+    /// Number of journal entries in the operation.
+    pub entry_count: usize,
+    /// Current optimistic journal revision.
+    pub revision: u64,
+    /// Creation time in Unix milliseconds.
+    pub created_at_ms: i64,
+    /// Last durable update time in Unix milliseconds.
+    pub updated_at_ms: i64,
+    /// Strictly derived action that does not contain native evidence.
+    pub action: UserRenameOperationAction,
+}
+
+/// Opaque stable-page boundary returned by [`CatalogStore::list_user_rename_operations`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct UserRenameOperationCursor {
+    root_id: Uuid,
+    created_at_ms: i64,
+    operation_id: Uuid,
+}
+
+impl UserRenameOperationCursor {
+    const TOKEN_PREFIX: &'static str = "ivr1_";
+    const TOKEN_PAYLOAD_BYTES: usize = 40;
+    const TOKEN_HEX_LENGTH: usize = Self::TOKEN_PAYLOAD_BYTES * 2;
+
+    /// Encodes this boundary as a versioned opaque transport token.
+    #[must_use]
+    pub fn encode_token(self) -> String {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut payload = [0_u8; Self::TOKEN_PAYLOAD_BYTES];
+        payload[..16].copy_from_slice(self.root_id.as_bytes());
+        payload[16..24].copy_from_slice(&self.created_at_ms.to_be_bytes());
+        payload[24..].copy_from_slice(self.operation_id.as_bytes());
+        let mut token = String::with_capacity(Self::TOKEN_PREFIX.len() + Self::TOKEN_HEX_LENGTH);
+        token.push_str(Self::TOKEN_PREFIX);
+        for byte in payload {
+            token.push(char::from(HEX[usize::from(byte >> 4)]));
+            token.push(char::from(HEX[usize::from(byte & 0x0f)]));
+        }
+        token
+    }
+
+    /// Decodes a transport token and proves that it was issued for the expected root.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError::InvalidRenameOperationQuery`] for an unsupported version,
+    /// malformed length or alphabet, nil identity, negative timestamp, or another root.
+    pub fn decode_token(expected_root_id: Uuid, token: &str) -> Result<Self, CatalogError> {
+        let encoded = token
+            .strip_prefix(Self::TOKEN_PREFIX)
+            .filter(|encoded| encoded.len() == Self::TOKEN_HEX_LENGTH && encoded.is_ascii())
+            .ok_or(CatalogError::InvalidRenameOperationQuery)?;
+        let mut payload = [0_u8; Self::TOKEN_PAYLOAD_BYTES];
+        for (target, pair) in payload.iter_mut().zip(encoded.as_bytes().chunks_exact(2)) {
+            let high = decode_cursor_hex_nibble(pair[0])?;
+            let low = decode_cursor_hex_nibble(pair[1])?;
+            *target = (high << 4) | low;
+        }
+        let root_id = Uuid::from_bytes(
+            payload[..16]
+                .try_into()
+                .map_err(|_| CatalogError::InvalidRenameOperationQuery)?,
+        );
+        let created_at_ms = i64::from_be_bytes(
+            payload[16..24]
+                .try_into()
+                .map_err(|_| CatalogError::InvalidRenameOperationQuery)?,
+        );
+        let operation_id = Uuid::from_bytes(
+            payload[24..]
+                .try_into()
+                .map_err(|_| CatalogError::InvalidRenameOperationQuery)?,
+        );
+        if expected_root_id.is_nil()
+            || root_id != expected_root_id
+            || created_at_ms < 0
+            || operation_id.is_nil()
+        {
+            return Err(CatalogError::InvalidRenameOperationQuery);
+        }
+        Ok(Self {
+            root_id,
+            created_at_ms,
+            operation_id,
+        })
+    }
+}
+
+/// One bounded page of root-scoped, redacted rename history.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UserRenameOperationsPage {
+    /// Operations ordered by immutable creation time and operation ID, both descending.
+    pub operations: Vec<UserRenameOperation>,
+    /// Boundary for the next older page, when one exists.
+    pub next_cursor: Option<UserRenameOperationCursor>,
+}
+
+const USER_RENAME_OPERATION_BASE_QUERY: &str = "SELECT operation.operation_id, operation.root_id,
+            operation.operation_kind, operation.parent_operation_id,
+            operation.state, operation.entry_count, operation.revision,
+            operation.created_at_ms, operation.updated_at_ms,
+            operation.failure_code,
+            (SELECT COUNT(*) FROM rename_entries AS entries
+             WHERE entries.operation_id = operation.operation_id),
+            (SELECT COUNT(*) FROM rename_entries AS entries
+             WHERE entries.operation_id = operation.operation_id
+               AND (
+                 NOT (
+                   (operation.state = 'prepared' AND entries.state = 'planned')
+                   OR (operation.state = 'staging'
+                       AND entries.state IN ('planned', 'staged', 'needs_attention'))
+                   OR (operation.state = 'publishing'
+                       AND entries.state IN ('staged', 'published', 'needs_attention'))
+                   OR (operation.state = 'catalog_pending'
+                       AND entries.state IN ('published', 'catalogued', 'needs_attention'))
+                   OR (operation.state = 'rolling_back'
+                       AND entries.state IN (
+                         'planned', 'staged', 'published', 'catalogued', 'rolling_back',
+                         'rolled_back', 'cancelled', 'needs_attention'
+                       ))
+                   OR (operation.state = 'needs_attention' AND entries.state != 'completed')
+                   OR (operation.state = 'completed' AND entries.state = 'completed')
+                   OR (operation.state = 'rolled_back'
+                       AND entries.state IN ('rolled_back', 'cancelled'))
+                   OR (operation.state = 'cancelled' AND entries.state = 'cancelled')
+                 )
+                 OR entries.updated_at_ms < operation.created_at_ms
+                 OR entries.updated_at_ms > operation.updated_at_ms
+               )),
+            (SELECT COUNT(*) FROM rename_entries AS entries
+             WHERE entries.operation_id = operation.operation_id
+               AND (
+                 NOT (
+                   (entries.post_file_id_key IS NULL
+                    AND entries.post_byte_size IS NULL
+                    AND entries.post_modified_at_seconds IS NULL
+                    AND entries.post_modified_at_nanoseconds IS NULL)
+                   OR
+                   (entries.post_file_id_key IS NOT NULL
+                    AND entries.post_byte_size IS NOT NULL
+                    AND entries.post_modified_at_seconds IS NOT NULL
+                    AND entries.post_modified_at_nanoseconds IS NOT NULL)
+                 )
+                 OR (entries.state IN ('published', 'catalogued', 'completed')
+                     AND entries.post_file_id_key IS NULL)
+               )),
+            (SELECT COUNT(*) FROM rename_entries AS entries
+             WHERE entries.operation_id = operation.operation_id
+               AND (entries.state = 'needs_attention' OR entries.failure_code IS NOT NULL)),
+            (SELECT COUNT(*) FROM rename_operations AS child
+             WHERE child.operation_kind = 'undo'
+               AND child.parent_operation_id = operation.operation_id
+               AND child.state NOT IN ('cancelled', 'rolled_back')),
+            parent.root_id, parent.state, parent.operation_kind,
+            parent.parent_operation_id
+     FROM rename_operations AS operation
+     LEFT JOIN rename_operations AS parent
+       ON parent.operation_id = operation.parent_operation_id
+     WHERE operation.root_id = ?1";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CacheEntryRecord {
     pub cache_key: String,
@@ -356,6 +542,8 @@ pub enum CatalogError {
     RenameUndoParentInvalid,
     #[error("rename undo already exists for this parent operation")]
     RenameUndoAlreadyExists,
+    #[error("rename operation history query is invalid")]
+    InvalidRenameOperationQuery,
     #[error("rename journal checkpoint lost optimistic ownership for operation {operation_id}")]
     RenameCheckpointConflict { operation_id: Uuid },
     #[error("rename source evidence changed for location {location_id}")]
@@ -1925,6 +2113,111 @@ impl CatalogStore {
             .transpose()
     }
 
+    /// Lists one stable page of redacted rename history owned by a library root.
+    ///
+    /// The opaque cursor is bound to the requested root and uses immutable operation creation
+    /// evidence, so concurrent journal checkpoints cannot move records between pages. Native
+    /// paths, fingerprints and durable failure codes are never returned.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError::InvalidRenameOperationQuery`] for a nil root, an out-of-range
+    /// limit, or a cursor issued for another root. Malformed durable journal evidence fails the
+    /// entire page closed.
+    pub fn list_user_rename_operations(
+        &self,
+        root_id: Uuid,
+        cursor: Option<UserRenameOperationCursor>,
+        limit: usize,
+    ) -> Result<UserRenameOperationsPage, CatalogError> {
+        if root_id.is_nil()
+            || !(1..=MAX_USER_RENAME_OPERATION_PAGE_SIZE).contains(&limit)
+            || cursor.is_some_and(|cursor| {
+                cursor.root_id != root_id || cursor.created_at_ms < 0 || cursor.operation_id.is_nil()
+            })
+        {
+            return Err(CatalogError::InvalidRenameOperationQuery);
+        }
+        let cursor_created_at_ms = cursor.map(|cursor| cursor.created_at_ms);
+        let cursor_operation_id = cursor.map(|cursor| cursor.operation_id);
+        let query_limit = sqlite_usize(
+            limit
+                .checked_add(1)
+                .ok_or(CatalogError::InvalidRenameOperationQuery)?,
+            "rename operation page size",
+        )?;
+        let query = format!(
+            "{USER_RENAME_OPERATION_BASE_QUERY}
+             AND (
+               ?2 IS NULL
+               OR operation.created_at_ms < ?2
+               OR (operation.created_at_ms = ?2 AND operation.operation_id < ?3)
+             )
+             ORDER BY operation.created_at_ms DESC, operation.operation_id DESC
+             LIMIT ?4"
+        );
+        let mut statement = self.connection.prepare(&query)?;
+        let mut rows = statement.query(params![
+            root_id,
+            cursor_created_at_ms,
+            cursor_operation_id,
+            query_limit
+        ])?;
+        let mut operations = Vec::with_capacity(limit.saturating_add(1));
+        while let Some(row) = rows.next()? {
+            operations.push(user_rename_operation_from_row(row, root_id)?);
+        }
+        let has_more = operations.len() > limit;
+        operations.truncate(limit);
+        let next_cursor = if has_more {
+            operations.last().map(|operation| UserRenameOperationCursor {
+                root_id,
+                created_at_ms: operation.created_at_ms,
+                operation_id: operation.operation_id,
+            })
+        } else {
+            None
+        };
+        Ok(UserRenameOperationsPage {
+            operations,
+            next_cursor,
+        })
+    }
+
+    /// Loads one redacted rename status when it belongs to the requested root.
+    ///
+    /// A missing operation and an operation owned by another root are intentionally
+    /// indistinguishable. Native paths, fingerprints and durable failure codes are never
+    /// returned.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError::InvalidRenameOperationQuery`] for nil identifiers and
+    /// [`CatalogError::MalformedRenameJournal`] when durable evidence is contradictory.
+    pub fn rename_operation_status(
+        &self,
+        root_id: Uuid,
+        operation_id: Uuid,
+    ) -> Result<Option<UserRenameOperation>, CatalogError> {
+        if root_id.is_nil() || operation_id.is_nil() {
+            return Err(CatalogError::InvalidRenameOperationQuery);
+        }
+        let query = format!(
+            "{USER_RENAME_OPERATION_BASE_QUERY}
+             AND operation.operation_id = ?2"
+        );
+        let mut statement = self.connection.prepare(&query)?;
+        let mut rows = statement.query(params![root_id, operation_id])?;
+        let operation = rows
+            .next()?
+            .map(|row| user_rename_operation_from_row(row, root_id))
+            .transpose()?;
+        if rows.next()?.is_some() {
+            return Err(CatalogError::MalformedRenameJournal);
+        }
+        Ok(operation)
+    }
+
     /// Loads redacted terminal evidence for one completed rename operation.
     ///
     /// This makes recovery idempotent when the catalogue transaction committed but the caller did
@@ -3119,6 +3412,94 @@ fn decode_stored_post_fingerprint(
     }
 }
 
+fn user_rename_operation_from_row(
+    row: &rusqlite::Row<'_>,
+    expected_root_id: Uuid,
+) -> Result<UserRenameOperation, CatalogError> {
+    let operation_id = row.get::<_, Uuid>(0)?;
+    let root_id = row.get::<_, Uuid>(1)?;
+    let operation_kind = row.get::<_, String>(2)?;
+    let parent_operation_id = row.get::<_, Option<Uuid>>(3)?;
+    let state = RenameOperationState::from_storage_code(&row.get::<_, String>(4)?)
+        .ok_or(CatalogError::MalformedRenameJournal)?;
+    let entry_count = strict_usize(row.get::<_, i64>(5)?)?;
+    let revision = strict_u64(row.get::<_, i64>(6)?)?;
+    let created_at_ms = row.get::<_, i64>(7)?;
+    let updated_at_ms = row.get::<_, i64>(8)?;
+    let failure_code = row.get::<_, Option<String>>(9)?;
+    let actual_entry_count = strict_usize(row.get::<_, i64>(10)?)?;
+    let phase_mismatch_count = strict_usize(row.get::<_, i64>(11)?)?;
+    let malformed_post_fingerprint_count = strict_usize(row.get::<_, i64>(12)?)?;
+    let unsafe_resume_entry_count = strict_usize(row.get::<_, i64>(13)?)?;
+    let blocking_undo_count = strict_usize(row.get::<_, i64>(14)?)?;
+    let parent_root_id = row.get::<_, Option<Uuid>>(15)?;
+    let parent_state = row.get::<_, Option<String>>(16)?;
+    let parent_kind = row.get::<_, Option<String>>(17)?;
+    let parent_parent_operation_id = row.get::<_, Option<Uuid>>(18)?;
+
+    if operation_id.is_nil()
+        || root_id.is_nil()
+        || root_id != expected_root_id
+        || entry_count == 0
+        || actual_entry_count != entry_count
+        || phase_mismatch_count != 0
+        || malformed_post_fingerprint_count != 0
+        || created_at_ms < 0
+        || updated_at_ms < created_at_ms
+    {
+        return Err(CatalogError::MalformedRenameJournal);
+    }
+    validate_stored_failure_code(failure_code.as_deref())?;
+    let lineage = strict_stored_rename_lineage(operation_id, &operation_kind, parent_operation_id)?;
+    validate_stored_rename_lineage_parent(
+        root_id,
+        lineage,
+        parent_root_id,
+        parent_state.as_deref(),
+        parent_kind.as_deref(),
+        parent_parent_operation_id,
+    )?;
+    if blocking_undo_count > 1
+        || (blocking_undo_count != 0
+            && (lineage != RenameOperationLineage::Forward || state != RenameOperationState::Completed))
+        || (state == RenameOperationState::Completed
+            && (failure_code.is_some() || unsafe_resume_entry_count != 0))
+    {
+        return Err(CatalogError::MalformedRenameJournal);
+    }
+
+    let action = match state {
+        RenameOperationState::NeedsAttention => UserRenameOperationAction::ReviewRoot,
+        RenameOperationState::Prepared
+        | RenameOperationState::Staging
+        | RenameOperationState::Publishing
+        | RenameOperationState::CatalogPending
+        | RenameOperationState::RollingBack
+            if failure_code.is_none()
+                && unsafe_resume_entry_count == 0
+                && lineage != RenameOperationLineage::Legacy =>
+        {
+            UserRenameOperationAction::Resume
+        }
+        RenameOperationState::Completed
+            if lineage == RenameOperationLineage::Forward && blocking_undo_count == 0 =>
+        {
+            UserRenameOperationAction::Undo
+        }
+        _ => UserRenameOperationAction::None,
+    };
+    Ok(UserRenameOperation {
+        operation_id,
+        lineage,
+        state,
+        entry_count,
+        revision,
+        created_at_ms,
+        updated_at_ms,
+        action,
+    })
+}
+
 fn strict_stored_rename_lineage(
     operation_id: Uuid,
     operation_kind: &str,
@@ -3433,6 +3814,14 @@ fn rename_operation_allows_entry_checkpoint(
 
 fn strict_hash(bytes: Vec<u8>) -> Result<[u8; 32], CatalogError> {
     bytes.try_into().map_err(|_| CatalogError::MalformedRenameJournal)
+}
+
+const fn decode_cursor_hex_nibble(byte: u8) -> Result<u8, CatalogError> {
+    match byte {
+        b'0'..=b'9' => Ok(byte - b'0'),
+        b'a'..=b'f' => Ok(byte - b'a' + 10),
+        _ => Err(CatalogError::InvalidRenameOperationQuery),
+    }
 }
 
 fn strict_u64(value: i64) -> Result<u64, CatalogError> {
@@ -5588,7 +5977,8 @@ mod tests {
         CacheEntryRecord, CatalogError, CatalogStore, CatalogStoreConfig, FTS5_MIGRATION_VERSION,
         LOCATION_OWNER_INDEX_MIGRATION_VERSION, NativePathMigrationStep, RENAME_JOURNAL_MIGRATION_VERSION,
         RENAME_LINEAGE_MIGRATION_VERSION, ReconciliationError, RenameCatalogCommitBoundary, RootRecord,
-        SCAN_LEASE_MIGRATION_VERSION, SNAPSHOT_STAGING_MIGRATION_VERSION, SearchDocument, apply_migration,
+        SCAN_LEASE_MIGRATION_VERSION, SNAPSHOT_STAGING_MIGRATION_VERSION, SearchDocument,
+        UserRenameOperation, UserRenameOperationAction, UserRenameOperationCursor, apply_migration,
         apply_migrations_with_hook, apply_native_path_migration, apply_snapshot_staging_migration,
         commit_published_rename_with_hook, configure_connection,
     };
@@ -5759,6 +6149,512 @@ mod tests {
                 state.storage_code(),
             ],
         )?;
+        Ok(())
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the redacted-history fixture makes every persisted status field explicit"
+    )]
+    fn insert_user_rename_operation(
+        connection: &Connection,
+        operation_id: Uuid,
+        root_id: Uuid,
+        state: RenameOperationState,
+        entry_state: RenameEntryState,
+        lineage: RenameOperationLineage,
+        revision: u64,
+        created_at_ms: i64,
+        updated_at_ms: i64,
+        failure_code: Option<&str>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        connection.execute(
+            "INSERT INTO rename_operations (
+               operation_id, root_id, operation_kind, parent_operation_id,
+               plan_hash, analysis_hash, state, entry_count,
+               revision, failure_code, created_at_ms, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?9, ?10, ?11)",
+            params![
+                operation_id,
+                root_id,
+                lineage.storage_code(),
+                lineage.parent_operation_id(),
+                vec![0x11_u8; 32],
+                vec![0x22_u8; 32],
+                state.storage_code(),
+                i64::try_from(revision)?,
+                failure_code,
+                created_at_ms,
+                updated_at_ms,
+            ],
+        )?;
+        let has_post_fingerprint = matches!(
+            entry_state,
+            RenameEntryState::Published | RenameEntryState::Catalogued | RenameEntryState::Completed
+        );
+        connection.execute(
+            "INSERT INTO rename_entries (
+               operation_id, entry_index, publish_order, asset_id, location_id,
+               source_path_key, target_path_key, staging_path_key, source_file_id_key,
+               source_byte_size, source_modified_at_seconds, source_modified_at_nanoseconds,
+               transition_kind, depends_on_location_id, cycle_ordinal, state,
+               post_file_id_key, post_byte_size, post_modified_at_seconds,
+               post_modified_at_nanoseconds, failure_code, updated_at_ms
+             ) VALUES (
+               ?1, 0, 0, ?2, ?3, ?4, ?5, ?6, X'04',
+               5, 6, 7, 'rename', NULL, NULL, ?7,
+               ?8, ?9, ?10, ?11, NULL, ?12
+             )",
+            params![
+                operation_id,
+                Uuid::from_u128(operation_id.as_u128().wrapping_add(1)),
+                Uuid::from_u128(operation_id.as_u128().wrapping_add(2)),
+                b"/private/source-name.jpg".as_slice(),
+                b"/private/target-name.jpg".as_slice(),
+                b"/private/staging-name.jpg".as_slice(),
+                entry_state.storage_code(),
+                has_post_fingerprint.then_some(vec![0x44_u8]),
+                has_post_fingerprint.then_some(50_i64),
+                has_post_fingerprint.then_some(60_i64),
+                has_post_fingerprint.then_some(70_i64),
+                updated_at_ms,
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn required_user_rename_operation(
+        store: &CatalogStore,
+        root_id: Uuid,
+        operation_id: Uuid,
+    ) -> Result<UserRenameOperation, CatalogError> {
+        store
+            .rename_operation_status(root_id, operation_id)?
+            .ok_or(CatalogError::MalformedRenameJournal)
+    }
+
+    #[test]
+    fn user_rename_history_is_root_scoped_and_stably_paginated() -> Result<(), Box<dyn std::error::Error>> {
+        let store = CatalogStore::open_in_memory(false)?;
+        let root_id = Uuid::from_u128(0x100);
+        let other_root_id = Uuid::from_u128(0x200);
+        let newest_high_id = Uuid::from_u128(0x330);
+        let newest_low_id = Uuid::from_u128(0x320);
+        let oldest_id = Uuid::from_u128(0x310);
+        let other_root_operation_id = Uuid::from_u128(0x400);
+        for (operation_id, operation_root_id, revision, created_at_ms, updated_at_ms) in [
+            (newest_low_id, root_id, 3, 30, 35),
+            (oldest_id, root_id, 4, 20, 21),
+            (other_root_operation_id, other_root_id, 5, 40, 41),
+            (newest_high_id, root_id, 6, 30, 31),
+        ] {
+            insert_user_rename_operation(
+                &store.connection,
+                operation_id,
+                operation_root_id,
+                RenameOperationState::Completed,
+                RenameEntryState::Completed,
+                RenameOperationLineage::Forward,
+                revision,
+                created_at_ms,
+                updated_at_ms,
+                None,
+            )?;
+        }
+
+        let first_page = store.list_user_rename_operations(root_id, None, 2)?;
+        assert_eq!(
+            first_page
+                .operations
+                .iter()
+                .map(|operation| operation.operation_id)
+                .collect::<Vec<_>>(),
+            vec![newest_high_id, newest_low_id]
+        );
+        assert_eq!(first_page.operations[0].revision, 6);
+        let cursor = first_page
+            .next_cursor
+            .ok_or(CatalogError::MalformedRenameJournal)?;
+        let cursor_token = cursor.encode_token();
+        assert_eq!(
+            UserRenameOperationCursor::decode_token(root_id, &cursor_token)?,
+            cursor
+        );
+        assert!(matches!(
+            UserRenameOperationCursor::decode_token(other_root_id, &cursor_token),
+            Err(CatalogError::InvalidRenameOperationQuery)
+        ));
+        for malformed in [
+            "",
+            "ivr2_0000",
+            "ivr1_00",
+            "ivr1_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        ] {
+            assert!(matches!(
+                UserRenameOperationCursor::decode_token(root_id, malformed),
+                Err(CatalogError::InvalidRenameOperationQuery)
+            ));
+        }
+        for malformed_cursor in [
+            UserRenameOperationCursor {
+                root_id,
+                created_at_ms: -1,
+                operation_id: newest_low_id,
+            },
+            UserRenameOperationCursor {
+                root_id,
+                created_at_ms: 30,
+                operation_id: Uuid::nil(),
+            },
+        ] {
+            assert!(matches!(
+                UserRenameOperationCursor::decode_token(root_id, &malformed_cursor.encode_token()),
+                Err(CatalogError::InvalidRenameOperationQuery)
+            ));
+            assert!(matches!(
+                store.list_user_rename_operations(root_id, Some(malformed_cursor), 1),
+                Err(CatalogError::InvalidRenameOperationQuery)
+            ));
+        }
+
+        // Checkpoint timestamps are mutable. Moving the unseen operation after page one must not
+        // make it disappear because the cursor is based on immutable creation evidence.
+        store.connection.execute(
+            "UPDATE rename_operations SET updated_at_ms = 100 WHERE operation_id = ?1",
+            [oldest_id],
+        )?;
+        let second_page = store.list_user_rename_operations(root_id, Some(cursor), 2)?;
+        assert_eq!(second_page.operations.len(), 1);
+        assert_eq!(second_page.operations[0].operation_id, oldest_id);
+        assert_eq!(second_page.operations[0].updated_at_ms, 100);
+        assert!(second_page.next_cursor.is_none());
+
+        assert!(
+            store
+                .rename_operation_status(other_root_id, newest_high_id)?
+                .is_none()
+        );
+        assert_eq!(
+            required_user_rename_operation(&store, root_id, newest_high_id)?.operation_id,
+            newest_high_id
+        );
+        assert!(matches!(
+            store.list_user_rename_operations(root_id, None, 0),
+            Err(CatalogError::InvalidRenameOperationQuery)
+        ));
+        assert!(matches!(
+            store.list_user_rename_operations(root_id, None, 101),
+            Err(CatalogError::InvalidRenameOperationQuery)
+        ));
+        assert!(matches!(
+            store.list_user_rename_operations(other_root_id, Some(cursor), 1),
+            Err(CatalogError::InvalidRenameOperationQuery)
+        ));
+        assert!(matches!(
+            store.rename_operation_status(Uuid::nil(), newest_high_id),
+            Err(CatalogError::InvalidRenameOperationQuery)
+        ));
+        assert!(matches!(
+            store.rename_operation_status(root_id, Uuid::nil()),
+            Err(CatalogError::InvalidRenameOperationQuery)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn user_rename_history_derives_only_safe_actions() -> Result<(), Box<dyn std::error::Error>> {
+        let store = CatalogStore::open_in_memory(false)?;
+        let completed_root_id = Uuid::from_u128(0x500);
+        let completed_forward_id = Uuid::from_u128(0x510);
+        insert_user_rename_operation(
+            &store.connection,
+            completed_forward_id,
+            completed_root_id,
+            RenameOperationState::Completed,
+            RenameEntryState::Completed,
+            RenameOperationLineage::Forward,
+            7,
+            10,
+            20,
+            None,
+        )?;
+        assert_eq!(
+            required_user_rename_operation(&store, completed_root_id, completed_forward_id)?.action,
+            UserRenameOperationAction::Undo
+        );
+        let completed_undo_id = Uuid::from_u128(0x520);
+        insert_user_rename_operation(
+            &store.connection,
+            completed_undo_id,
+            completed_root_id,
+            RenameOperationState::Completed,
+            RenameEntryState::Completed,
+            RenameOperationLineage::Undo {
+                parent_operation_id: completed_forward_id,
+            },
+            8,
+            30,
+            40,
+            None,
+        )?;
+        assert_eq!(
+            required_user_rename_operation(&store, completed_root_id, completed_forward_id)?.action,
+            UserRenameOperationAction::None
+        );
+        assert_eq!(
+            required_user_rename_operation(&store, completed_root_id, completed_undo_id)?.action,
+            UserRenameOperationAction::None
+        );
+
+        for (index, (state, entry_state, expected_action, failure_code)) in [
+            (
+                RenameOperationState::Prepared,
+                RenameEntryState::Planned,
+                UserRenameOperationAction::Resume,
+                None,
+            ),
+            (
+                RenameOperationState::Staging,
+                RenameEntryState::Staged,
+                UserRenameOperationAction::Resume,
+                None,
+            ),
+            (
+                RenameOperationState::Publishing,
+                RenameEntryState::Published,
+                UserRenameOperationAction::Resume,
+                None,
+            ),
+            (
+                RenameOperationState::CatalogPending,
+                RenameEntryState::Catalogued,
+                UserRenameOperationAction::Resume,
+                None,
+            ),
+            (
+                RenameOperationState::RollingBack,
+                RenameEntryState::RollingBack,
+                UserRenameOperationAction::Resume,
+                None,
+            ),
+            (
+                RenameOperationState::NeedsAttention,
+                RenameEntryState::NeedsAttention,
+                UserRenameOperationAction::ReviewRoot,
+                Some("recovery_conflict"),
+            ),
+            (
+                RenameOperationState::Staging,
+                RenameEntryState::Staged,
+                UserRenameOperationAction::None,
+                Some("private_failure"),
+            ),
+            (
+                RenameOperationState::Staging,
+                RenameEntryState::NeedsAttention,
+                UserRenameOperationAction::None,
+                None,
+            ),
+            (
+                RenameOperationState::Cancelled,
+                RenameEntryState::Cancelled,
+                UserRenameOperationAction::None,
+                None,
+            ),
+            (
+                RenameOperationState::RolledBack,
+                RenameEntryState::RolledBack,
+                UserRenameOperationAction::None,
+                None,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let root_id = Uuid::from_u128(0x600 + index as u128);
+            let operation_id = Uuid::from_u128(0x700 + index as u128);
+            insert_user_rename_operation(
+                &store.connection,
+                operation_id,
+                root_id,
+                state,
+                entry_state,
+                RenameOperationLineage::Forward,
+                index as u64,
+                50,
+                60,
+                failure_code,
+            )?;
+            let status = required_user_rename_operation(&store, root_id, operation_id)?;
+            assert_eq!(status.action, expected_action, "unexpected action for {state:?}");
+            let redacted_debug = format!("{status:?}");
+            assert!(!redacted_debug.contains("private_failure"));
+            assert!(!redacted_debug.contains("source-name"));
+            assert!(!redacted_debug.contains("target-name"));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn cancelled_or_rolled_back_undo_does_not_block_a_new_undo() -> Result<(), Box<dyn std::error::Error>> {
+        let store = CatalogStore::open_in_memory(false)?;
+        for (terminal_child_state, child_entry_state) in [
+            (RenameOperationState::Cancelled, RenameEntryState::Cancelled),
+            (RenameOperationState::RolledBack, RenameEntryState::RolledBack),
+        ] {
+            let root_id = Uuid::new_v4();
+            let parent_operation_id = Uuid::new_v4();
+            insert_user_rename_operation(
+                &store.connection,
+                parent_operation_id,
+                root_id,
+                RenameOperationState::Completed,
+                RenameEntryState::Completed,
+                RenameOperationLineage::Forward,
+                1,
+                70,
+                80,
+                None,
+            )?;
+            let child_operation_id = Uuid::new_v4();
+            insert_user_rename_operation(
+                &store.connection,
+                child_operation_id,
+                root_id,
+                terminal_child_state,
+                child_entry_state,
+                RenameOperationLineage::Undo { parent_operation_id },
+                1,
+                90,
+                100,
+                None,
+            )?;
+            assert_eq!(
+                required_user_rename_operation(&store, root_id, parent_operation_id)?.action,
+                UserRenameOperationAction::Undo
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn migrated_legacy_rename_history_is_visible_but_not_actionable() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let temporary = tempfile::tempdir()?;
+        let database_path = temporary.path().join("legacy-history.sqlite3");
+        let root_id = Uuid::new_v4();
+        let operation_id = Uuid::new_v4();
+        {
+            let connection = prepare_v11_catalog(&database_path)?;
+            insert_v11_rename_operation(
+                &connection,
+                operation_id,
+                root_id,
+                RenameOperationState::Completed,
+            )?;
+            insert_rename_entry(&connection, operation_id, RenameEntryState::Completed)?;
+            connection.execute(
+                "UPDATE rename_entries
+                 SET post_file_id_key = X'04', post_byte_size = 5,
+                     post_modified_at_seconds = 6, post_modified_at_nanoseconds = 7
+                 WHERE operation_id = ?1",
+                [operation_id],
+            )?;
+        }
+        let store = CatalogStore::open(&CatalogStoreConfig {
+            database_path,
+            enable_wal: false,
+            enable_fts5: false,
+        })?;
+        let status = required_user_rename_operation(&store, root_id, operation_id)?;
+        assert_eq!(status.lineage, RenameOperationLineage::Legacy);
+        assert_eq!(status.action, UserRenameOperationAction::None);
+        assert_eq!(status.revision, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn user_rename_history_fails_closed_on_duplicate_or_malformed_evidence()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let store = CatalogStore::open_in_memory(false)?;
+        let duplicate_root_id = Uuid::new_v4();
+        let parent_operation_id = Uuid::new_v4();
+        insert_user_rename_operation(
+            &store.connection,
+            parent_operation_id,
+            duplicate_root_id,
+            RenameOperationState::Completed,
+            RenameEntryState::Completed,
+            RenameOperationLineage::Forward,
+            1,
+            10,
+            20,
+            None,
+        )?;
+        store
+            .connection
+            .execute_batch("DROP INDEX rename_operations_live_undo_parent_unique;")?;
+        for created_at_ms in [30, 40] {
+            insert_user_rename_operation(
+                &store.connection,
+                Uuid::new_v4(),
+                duplicate_root_id,
+                RenameOperationState::Completed,
+                RenameEntryState::Completed,
+                RenameOperationLineage::Undo { parent_operation_id },
+                1,
+                created_at_ms,
+                created_at_ms + 1,
+                None,
+            )?;
+        }
+        assert!(matches!(
+            store.rename_operation_status(duplicate_root_id, parent_operation_id),
+            Err(CatalogError::MalformedRenameJournal)
+        ));
+
+        let mismatch_root_id = Uuid::new_v4();
+        let mismatch_operation_id = Uuid::new_v4();
+        insert_user_rename_operation(
+            &store.connection,
+            mismatch_operation_id,
+            mismatch_root_id,
+            RenameOperationState::Prepared,
+            RenameEntryState::Published,
+            RenameOperationLineage::Forward,
+            0,
+            50,
+            60,
+            None,
+        )?;
+        assert!(matches!(
+            store.rename_operation_status(mismatch_root_id, mismatch_operation_id),
+            Err(CatalogError::MalformedRenameJournal)
+        ));
+        assert!(matches!(
+            store.list_user_rename_operations(mismatch_root_id, None, 10),
+            Err(CatalogError::MalformedRenameJournal)
+        ));
+
+        let invalid_failure_root_id = Uuid::new_v4();
+        let invalid_failure_operation_id = Uuid::new_v4();
+        insert_user_rename_operation(
+            &store.connection,
+            invalid_failure_operation_id,
+            invalid_failure_root_id,
+            RenameOperationState::NeedsAttention,
+            RenameEntryState::NeedsAttention,
+            RenameOperationLineage::Forward,
+            1,
+            70,
+            80,
+            Some("Not/A-Stable-Code"),
+        )?;
+        assert!(matches!(
+            store.rename_operation_status(invalid_failure_root_id, invalid_failure_operation_id),
+            Err(CatalogError::MalformedRenameJournal)
+        ));
         Ok(())
     }
 
