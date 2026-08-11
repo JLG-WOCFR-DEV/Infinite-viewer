@@ -130,7 +130,7 @@ les chemins Windows, ni WGC ; le jalon multiplateforme reste ouvert jusqu'au run
 | V18 | PLANIFIÉ | Sol + Luna   | E5     | V17       | porte Viewer 0.1                                | tous les gates verts sans flakiness convertie en succès                                       |
 | V19 | PLANIFIÉ | Terra + Sol  | E3     | V02, V04  | watcher root-scopé et rescan borné              | exclusions avant stat, coalescer borné, overflow→rescan, snapshot versionné                   |
 | V20 | EN COURS | Terra + Sol  | E3     | V02       | heartbeat temporel indépendant des lots         | horloge DB + retry BUSY + réveil cancel prouvés localement ; matrice Windows reste            |
-| V21 | PRÊT     | Sol          | E3     | V04, R01  | chemins OS réversibles + File ID Windows        | aucun alias lossy ; rename/case-only conserve identité sur macOS et Windows                   |
+| V21 | EN COURS | Sol + Terra  | E4     | V04, R01  | chemins OS réversibles + File ID Windows        | aucun alias lossy ; rename/case-only conserve identité sur macOS et Windows                   |
 | V22 | PLANIFIÉ | Terra + Sol  | E3     | V01, V20  | énumération réellement bornée/streamée          | mémoire plafonnée sur 1M entrées ; ordre stable ; cancel et backpressure                      |
 | V23 | EN COURS | Sol          | E2     | B02, V02  | ouverture/migrations catalogue sérialisées      | threads locaux verts ; contention multi-process bornée reste à injecter                       |
 | V24 | FAIT     | Terra + Sol  | E2     | V02, V04  | présence par identité de scan                   | même milliseconde, decode rouge et snapshot tronqué ne purgent aucun présent                  |
@@ -149,6 +149,29 @@ les chemins Windows, ni WGC ; le jalon multiplateforme reste ouvert jusqu'au run
   l'élément survolé, focusé ou sélectionné peut recevoir un fond actif discret.
 - Le fallback navigateur n'imite jamais une bibliothèque avec des rectangles synthétiques. Sans surface native, le
   canvas reste continu et n'affiche qu'un statut textuel discret ; l'inspecteur ne fabrique aucun aperçu vide.
+
+### Décomposition V21 — identité filesystem réversible
+
+Le lot V21 est volontairement classé `E4` : il traverse le stockage, le scanner, le worker et les deux plateformes.
+Chaque tranche reste livrable et réversible séparément ; aucune tranche ne remplace la preuve native de l'OS opposé.
+
+| ID   | État     | Pilote       | Effort | Dépend de | Livraison                                                                 | Preuve locale minimale                                                               |
+| ---- | -------- | ------------ | ------ | --------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| V21A | FAIT     | Sol          | E1     | —         | ADR BLOB, UUID persistants, File ID comme indice, frontière `locationKey` | ADR 0024 relu ; formats et invariants explicites                                     |
+| V21B | EN COURS | Terra + Sol  | E2     | V21A      | crate pur `atlas-native-path-key`, BLOB `IVPK/v1`, aucune Serde           | codec, malformed input, collision lossy Unix, surrogate Windows, Clippy strict       |
+| V21C | PLANIFIÉ | Sol          | E2     | V21B      | sonde `NativeFileId` Unix et Windows `FILE_ID_INFO`                       | rename, remplacement, hardlink, dossier et erreurs non supportées                    |
+| V21D | PLANIFIÉ | Terra        | E2     | V21B      | observations scanner additives avec path key et display séparés           | anciens champs encore lisibles ; deux noms lossy distincts restent deux observations |
+| V21E | PLANIFIÉ | Terra + Sol  | E3     | V21C–V21D | migration catalogue v6→v7 transactionnelle                                | base vide/N−1, UUID et compteurs conservés, rollback injecté, FK/quick check         |
+| V21F | PLANIFIÉ | Terra + Sol  | E3     | V21E      | staging/reconciliation par scan, location UUID, hardlinks et replacement  | rename/case-only conserve ; remplacement sépare ; ambiguïté bloque                   |
+| V21G | PLANIFIÉ | Terra        | E2     | V21E      | protocole worker v3 avec wire path privé, borné et File ID attendu        | limite JSONL, mismatch plateforme, stale/TOCTOU, aucune clé dans les erreurs         |
+| V21H | PLANIFIÉ | Terra        | E2     | V21F–V21G | commandes Tauri racine/location en parallèle des anciennes                | ownership `assetId + locationKey`, résolution/stat côté Rust                         |
+| V21I | PLANIFIÉ | Luna + Terra | E2     | V21H      | Browse/preview TypeScript migrés vers `locationKey`                       | `absolutePath` absent des contrats/UI ; unitaires et E2E navigateur                  |
+| V21J | PLANIFIÉ | Terra        | E1     | V21I      | suppression des commandes IPC acceptant des chemins bruts                 | validateur structurel + tests négatifs                                               |
+| V21K | PLANIFIÉ | Sol + Luna   | E3     | V21C–V21J | matrice E2E native chemins et renommages macOS/Windows au même SHA        | non-UTF8 Unix, Unicode/long/UNC Windows, case-only, hardlink, replacement            |
+| V21L | PLANIFIÉ | Sol          | E2     | V21K      | preuve de non-régression 10k                                              | trois rapports optimisés avant/après, RAM et percentiles, budget inchangé            |
+
+Le code cœur V21B est terminé lorsque son commit est propre ; `V21` reste `EN COURS` tant que V21K et V21L ne sont pas
+verts. L'ancien catalogue lossy est migré sans deviner : toute ligne non vérifiable reste explicitement à réconcilier.
 
 ## 7. Phase R — renommage sûr et Magika
 

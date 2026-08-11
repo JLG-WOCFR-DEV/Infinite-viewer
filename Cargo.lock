@@ -318,6 +318,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-native-path-key"
+version = "0.0.1"
+dependencies = [
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "atlas-platform-integration"
 version = "0.0.1"
 
