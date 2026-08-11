@@ -155,20 +155,20 @@ les chemins Windows, ni WGC ; le jalon multiplateforme reste ouvert jusqu'au run
 Le lot V21 est volontairement classé `E4` : il traverse le stockage, le scanner, le worker et les deux plateformes.
 Chaque tranche reste livrable et réversible séparément ; aucune tranche ne remplace la preuve native de l'OS opposé.
 
-| ID   | État     | Pilote       | Effort | Dépend de | Livraison                                                                 | Preuve locale minimale                                                               |
-| ---- | -------- | ------------ | ------ | --------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| V21A | FAIT     | Sol          | E1     | —         | ADR BLOB, UUID persistants, File ID comme indice, frontière `locationKey` | ADR 0024 relu ; formats et invariants explicites                                     |
-| V21B | FAIT     | Terra + Sol  | E2     | V21A      | crate pur `atlas-native-path-key`, BLOB `IVPK/v1`, aucune Serde           | codec, malformed input, collision lossy Unix, surrogate Windows, Clippy strict       |
-| V21C | EN COURS | Sol          | E2     | V21B      | sonde `NativeFileId` Unix et Windows `FILE_ID_INFO`                       | code/golden/Unix verts ; compilation et cas filesystem Windows restent               |
-| V21D | FAIT     | Terra        | E2     | V21B      | observations scanner additives avec path key et display séparés           | anciens champs encore lisibles ; deux noms lossy distincts restent deux observations |
-| V21E | EN COURS | Terra + Sol  | E3     | V21C–V21D | migration catalogue v6→v7 transactionnelle                                | macOS 22/22 + rollback/FK/quick ; scénario séparateurs Windows écrit, run natif dû   |
-| V21F | EN COURS | Terra + Sol  | E4     | V21E      | staging/reconciliation par scan, location UUID, hardlinks et replacement  | rename/case-only conserve ; remplacement sépare ; ambiguïté bloque                   |
-| V21G | EN COURS | Terra        | E2     | V21E      | protocole worker v4 avec wire path privé, borné et File ID attendu        | handle unique, erreurs codées et TOCTOU macOS verts ; Windows dû                     |
-| V21H | EN COURS | Terra        | E2     | V21F–V21G | commandes Tauri racine/location et grants dossiers opaques                | ownership `assetId + locationKey` et résolution Rust prouvés ; Windows dû            |
-| V21I | FAIT     | Luna + Terra | E2     | V21H      | Browse/preview TypeScript migrés vers `locationKey`                       | `absolutePath` absent des contrats/UI ; unitaires et E2E navigateur 8/8              |
-| V21J | FAIT     | Terra        | E1     | V21I      | suppression des commandes IPC production acceptant des chemins bruts      | validator local, grants mono-usage et registre de lease privé prouvés                |
-| V21K | PLANIFIÉ | Sol + Luna   | E3     | V21C–V21J | matrice E2E native chemins et renommages macOS/Windows au même SHA        | non-UTF8 Unix, Unicode/long/UNC Windows, case-only, hardlink, replacement            |
-| V21L | EN COURS | Sol          | E2     | V21K      | preuve de non-régression 10k                                              | macOS catalogue et scheduler 100k verts sur SHA propre ; Windows dû                  |
+| ID   | État     | Pilote       | Effort | Dépend de | Livraison                                                                 | Preuve locale minimale                                                                          |
+| ---- | -------- | ------------ | ------ | --------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| V21A | FAIT     | Sol          | E1     | —         | ADR BLOB, UUID persistants, File ID comme indice, frontière `locationKey` | ADR 0024 relu ; formats et invariants explicites                                                |
+| V21B | FAIT     | Terra + Sol  | E2     | V21A      | crate pur `atlas-native-path-key`, BLOB `IVPK/v1`, aucune Serde           | codec, malformed input, collision lossy Unix, surrogate Windows, Clippy strict                  |
+| V21C | EN COURS | Sol          | E2     | V21B      | sonde `NativeFileId` Unix et Windows `FILE_ID_INFO`                       | code/golden/Unix verts ; compilation et cas filesystem Windows restent                          |
+| V21D | FAIT     | Terra        | E2     | V21B      | observations scanner additives avec path key et display séparés           | anciens champs encore lisibles ; deux noms lossy distincts restent deux observations            |
+| V21E | EN COURS | Terra + Sol  | E3     | V21C–V21D | migration catalogue v6→v7 transactionnelle                                | macOS 22/22 + rollback/FK/quick ; scénario séparateurs Windows écrit, run natif dû              |
+| V21F | EN COURS | Terra + Sol  | E4     | V21E      | staging/reconciliation par scan, location UUID, hardlinks et replacement  | rename/case-only conserve ; remplacement sépare ; ambiguïté bloque                              |
+| V21G | EN COURS | Terra        | E2     | V21E      | protocole worker v4 avec wire path privé, borné et File ID attendu        | handle unique, erreurs codées et TOCTOU macOS verts ; Windows dû                                |
+| V21H | EN COURS | Terra        | E2     | V21F–V21G | commandes Tauri racine/location, grants opaques et résolveur chaud        | ownership `assetId + locationKey`, connexion réutilisée et résolution Rust prouvés ; Windows dû |
+| V21I | FAIT     | Luna + Terra | E2     | V21H      | Browse/preview TypeScript migrés vers `locationKey`                       | `absolutePath` absent des contrats/UI ; unitaires et E2E navigateur 8/8                         |
+| V21J | FAIT     | Terra        | E1     | V21I      | suppression des commandes IPC production acceptant des chemins bruts      | validator local, grants mono-usage et registre de lease privé prouvés                           |
+| V21K | PLANIFIÉ | Sol + Luna   | E3     | V21C–V21J | matrice E2E native chemins et renommages macOS/Windows au même SHA        | non-UTF8 Unix, Unicode/long/UNC Windows, case-only, hardlink, replacement                       |
+| V21L | EN COURS | Sol          | E2     | V21K      | preuve de non-régression 10k                                              | macOS catalogue et scheduler 100k verts sur SHA propre ; Windows dû                             |
 
 Le code cœur V21B est terminé lorsque son commit est propre ; `V21` reste `EN COURS` tant que V21K et V21L ne sont pas
 verts. L'ancien catalogue lossy est migré sans deviner : toute ligne non vérifiable reste explicitement à réconcilier.
@@ -201,7 +201,9 @@ Le lot V21G–J est validé localement sur macOS : 256 tests Rust, Clippy strict
 E2E navigateur 8/8 et E2E Tauri 5/5. Le statut Tauri n'expose plus les chemins du processus, des leases ni les erreurs
 textuelles internes ; le protocole worker v4 ne publie que des codes d'échec stables. Le scheduler borné ne conserve que
 les jobs actifs et son benchmark release 100k reste sous 1 ms maximum après suppression de la compaction globale à
-107,5 ms. Ces preuves macOS ne valent pas preuve Windows.
+107,5 ms. La résolution d'une preview conserve désormais une connexion catalogue côté hôte au lieu de rouvrir SQLite et
+de revérifier les migrations pour chaque image ; l'appel reste exécuté hors du thread UI. Ces preuves macOS ne valent pas
+preuve Windows.
 
 ## 7. Phase R — renommage sûr et Magika
 

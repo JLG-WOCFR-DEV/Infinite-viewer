@@ -4,6 +4,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -599,6 +601,62 @@ pub struct MediaWorkerState {
     app_handle: AppHandle,
     supervisor: Mutex<MediaWorkerSupervisor>,
     leases: Mutex<HashMap<Uuid, RegisteredLease>>,
+    source_resolver: Result<Arc<MediaSourceResolver>, String>,
+}
+
+struct MediaSourceResolver {
+    config: CatalogStoreConfig,
+    catalog: Mutex<Option<CatalogStore>>,
+    #[cfg(test)]
+    open_attempts: AtomicUsize,
+}
+
+impl MediaSourceResolver {
+    const fn new(database_path: PathBuf) -> Self {
+        Self {
+            config: CatalogStoreConfig::local_default(database_path),
+            catalog: Mutex::new(None),
+            #[cfg(test)]
+            open_attempts: AtomicUsize::new(0),
+        }
+    }
+
+    fn source_from_location(&self, asset_id: Uuid, location_key: Uuid) -> Result<MediaSource, String> {
+        let mut cached = self
+            .catalog
+            .lock()
+            .map_err(|_| "media source catalogue lock is poisoned".to_owned())?;
+        if cached.is_none() {
+            #[cfg(test)]
+            self.open_attempts.fetch_add(1, Ordering::Relaxed);
+            *cached = Some(
+                CatalogStore::open(&self.config)
+                    .map_err(|_| "media source catalogue is unavailable".to_owned())?,
+            );
+        }
+        let resolved = cached
+            .as_ref()
+            .ok_or_else(|| "media source catalogue is unavailable".to_owned())?
+            .resolve_native_location(asset_id, location_key)
+            .map_err(|_| "media source capability is unavailable".to_owned())?;
+        drop(cached);
+        let expected_file_id = resolved
+            .expected_file_id_key
+            .as_ref()
+            .ok_or_else(|| "media source native identity is unavailable".to_owned())?;
+        MediaSource::from_absolute_path(
+            &resolved.path,
+            Some(expected_file_id),
+            Some(resolved.expected_byte_size),
+            Some(resolved.expected_modified_at_ms),
+        )
+        .map_err(|_| "media source path is invalid".to_owned())
+    }
+
+    #[cfg(test)]
+    fn open_attempts(&self) -> usize {
+        self.open_attempts.load(Ordering::Relaxed)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -614,6 +672,9 @@ impl MediaWorkerState {
             app_handle: app_handle.clone(),
             supervisor: Mutex::new(MediaWorkerSupervisor::start(app_handle)),
             leases: Mutex::new(HashMap::new()),
+            source_resolver: catalog_database_path(app_handle)
+                .map(MediaSourceResolver::new)
+                .map(Arc::new),
         }
     }
 
@@ -755,7 +816,6 @@ pub fn media_worker_poll_events(
     reason = "Tauri command state is injected through the owned State wrapper"
 )]
 pub async fn media_worker_submit_preview(
-    app: AppHandle,
     state: State<'_, MediaWorkerState>,
     asset_id: Uuid,
     location_key: Uuid,
@@ -764,7 +824,12 @@ pub async fn media_worker_submit_preview(
     priority: JobPriority,
 ) -> Result<Uuid, String> {
     let job_id = Uuid::new_v4();
-    let source = tokio::task::spawn_blocking(move || source_from_location(&app, asset_id, location_key))
+    let resolver = state
+        .source_resolver
+        .as_ref()
+        .map(Arc::clone)
+        .map_err(Clone::clone)?;
+    let source = tokio::task::spawn_blocking(move || resolver.source_from_location(asset_id, location_key))
         .await
         .map_err(|error| format!("media source resolution task failed: {error}"))??;
     let command = WorkerCommand::Submit {
@@ -823,25 +888,6 @@ pub fn media_worker_restart(state: State<'_, MediaWorkerState>) -> Result<MediaW
         .lock()
         .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?
         .restart()
-}
-
-fn source_from_location(app: &AppHandle, asset_id: Uuid, location_key: Uuid) -> Result<MediaSource, String> {
-    let catalog = CatalogStore::open(&CatalogStoreConfig::local_default(catalog_database_path(app)?))
-        .map_err(|_| "media source catalogue is unavailable".to_owned())?;
-    let resolved = catalog
-        .resolve_native_location(asset_id, location_key)
-        .map_err(|_| "media source capability is unavailable".to_owned())?;
-    let expected_file_id = resolved
-        .expected_file_id_key
-        .as_ref()
-        .ok_or_else(|| "media source native identity is unavailable".to_owned())?;
-    MediaSource::from_absolute_path(
-        &resolved.path,
-        Some(expected_file_id),
-        Some(resolved.expected_byte_size),
-        Some(resolved.expected_modified_at_ms),
-    )
-    .map_err(|_| "media source path is invalid".to_owned())
 }
 
 fn system_time_to_epoch_ms(time: SystemTime) -> Option<i64> {
@@ -1217,20 +1263,22 @@ fn resolve_worker_executable() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
 
     use atlas_media_protocol::{
         BufferLease, ColorSpace, ImageBufferDescriptor, ImageMetadata, LeaseTransport, MediaJobResult,
         PixelFormat, WorkerEvent,
     };
+    use catalog_store::{CatalogStore, CatalogStoreConfig};
     use fs2::FileExt;
     use tempfile::tempdir;
     use uuid::Uuid;
 
     use super::{
-        MediaWorkerStatus, SequencedWorkerEvent, WorkerHealth, cleanup_lease_session, collect_private_leases,
-        create_lease_session, duration_millis, prune_orphaned_lease_sessions, restart_delay,
-        system_time_to_epoch_ms,
+        MediaSourceResolver, MediaWorkerStatus, SequencedWorkerEvent, WorkerHealth, cleanup_lease_session,
+        collect_private_leases, create_lease_session, duration_millis, prune_orphaned_lease_sessions,
+        restart_delay, system_time_to_epoch_ms,
     };
 
     #[test]
@@ -1289,6 +1337,53 @@ mod tests {
         assert!(serialized.get("executablePath").is_none());
         assert!(serialized.get("leaseDirectory").is_none());
         assert!(serialized.get("lastError").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn preview_source_resolution_reuses_the_hot_catalogue_connection() -> Result<(), String> {
+        let directory = tempdir().map_err(|error| error.to_string())?;
+        let library = directory.path().join("library");
+        std::fs::create_dir(&library).map_err(|error| error.to_string())?;
+        let image_path = library.join("fixture.png");
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("icons/32x32.png"),
+            &image_path,
+        )
+        .map_err(|error| error.to_string())?;
+        let report = library_scanner::scan_root(&library, library_scanner::ScanOptions::default())
+            .map_err(|error| error.to_string())?;
+        let database_path = directory.path().join("catalog.sqlite3");
+        let mut catalogue = CatalogStore::open(&CatalogStoreConfig::local_default(database_path.clone()))
+            .map_err(|error| error.to_string())?;
+        catalogue
+            .apply_scan_report(&report)
+            .map_err(|error| error.to_string())?;
+        let page = catalogue
+            .list_browse_assets(report.root_id, 0, 10)
+            .map_err(|error| error.to_string())?;
+        let location = page
+            .assets
+            .first()
+            .ok_or_else(|| "fixture was not indexed".to_owned())?;
+        let asset_id = location.asset_id;
+        let location_key = location.location_key;
+        drop(catalogue);
+
+        let resolver = MediaSourceResolver::new(database_path);
+        let first = resolver.source_from_location(asset_id, location_key)?;
+        let second = resolver.source_from_location(asset_id, location_key)?;
+
+        assert_eq!(first, second);
+        assert_eq!(
+            first.expected_byte_size,
+            Some(
+                std::fs::metadata(image_path)
+                    .map_err(|error| error.to_string())?
+                    .len()
+            )
+        );
+        assert_eq!(resolver.open_attempts(), 1);
         Ok(())
     }
 
