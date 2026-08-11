@@ -2,13 +2,36 @@ import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { Effect } from 'effect';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { executeRenamePreview, prepareRenamePreview, prepareRenameUndoPreview } from './rename-service';
+import {
+  RenameOperationQueryServiceError,
+  executeRenamePreview,
+  getRenameOperationStatus,
+  listRenameOperations,
+  prepareRenamePreview,
+  prepareRenameUndoPreview,
+} from './rename-service';
 
 const ROOT_ID = '00000000-0000-4000-8000-000000000001';
 const ASSET_ID = '00000000-0000-4000-8000-000000000002';
 const LOCATION_ID = '00000000-0000-4000-8000-000000000003';
 const PREVIEW_ID = '00000000-0000-4000-8000-000000000004';
 const UNDO_PREVIEW_ID = '00000000-0000-4000-8000-000000000005';
+
+function renameSummary(overrides: Record<string, unknown> = {}) {
+  return {
+    operationId: PREVIEW_ID,
+    rootId: ROOT_ID,
+    kind: 'forward',
+    parentOperationId: null,
+    state: 'completed',
+    entryCount: 1,
+    revision: '7',
+    createdAtMs: '1000',
+    updatedAtMs: '2000',
+    availableAction: 'undo',
+    ...overrides,
+  };
+}
 
 beforeEach(() => {
   Object.defineProperty(globalThis, 'window', {
@@ -22,6 +45,134 @@ afterEach(() => {
 });
 
 describe('rename IPC service', () => {
+  it('lists and loads only decoded root-scoped rename summaries', async () => {
+    const cursor = `ivr1_${'11'.repeat(40)}`;
+    const calls: Array<{ command: string; args: unknown }> = [];
+    mockIPC((command, args) => {
+      calls.push({ command, args });
+      if (command === 'rename_operations_list') {
+        return {
+          operations: [renameSummary()],
+          nextCursor: cursor,
+        };
+      }
+      if (command === 'rename_operation_status') return null;
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    const page = await Effect.runPromise(listRenameOperations({ rootId: ROOT_ID, limit: 25 }));
+    expect(page).toEqual({
+      operations: [
+        {
+          operationId: PREVIEW_ID,
+          rootId: ROOT_ID,
+          kind: 'forward',
+          parentOperationId: null,
+          state: 'completed',
+          entryCount: 1,
+          revision: '7',
+          createdAtMs: '1000',
+          updatedAtMs: '2000',
+          availableAction: 'undo',
+        },
+      ],
+      nextCursor: cursor,
+    });
+    await expect(
+      Effect.runPromise(getRenameOperationStatus({ rootId: ROOT_ID, operationId: PREVIEW_ID })),
+    ).resolves.toBeNull();
+    expect(calls).toEqual([
+      {
+        command: 'rename_operations_list',
+        args: { payload: { rootId: ROOT_ID, limit: 25 } },
+      },
+      {
+        command: 'rename_operation_status',
+        args: { payload: { rootId: ROOT_ID, operationId: PREVIEW_ID } },
+      },
+    ]);
+  });
+
+  it('returns typed generic errors for invalid queries and malformed native summaries', async () => {
+    let invoked = false;
+    mockIPC(() => {
+      invoked = true;
+      return {
+        operations: [renameSummary({ state: 'unknown', availableAction: null })],
+        nextCursor: null,
+      };
+    });
+
+    await expect(
+      Effect.runPromise(Effect.flip(listRenameOperations({ rootId: ROOT_ID, limit: 101 }))),
+    ).resolves.toMatchObject({
+      name: 'RenameOperationQueryServiceError',
+      code: 'invalidRequest',
+    } satisfies Partial<RenameOperationQueryServiceError>);
+    expect(invoked).toBe(false);
+    const requestWithNativePath = { rootId: ROOT_ID, path: '/private/root' };
+    await expect(
+      Effect.runPromise(Effect.flip(listRenameOperations(requestWithNativePath))),
+    ).resolves.toMatchObject({
+      name: 'RenameOperationQueryServiceError',
+      code: 'invalidRequest',
+    } satisfies Partial<RenameOperationQueryServiceError>);
+    expect(invoked).toBe(false);
+
+    await expect(
+      Effect.runPromise(Effect.flip(listRenameOperations({ rootId: ROOT_ID }))),
+    ).resolves.toMatchObject({
+      name: 'RenameOperationQueryServiceError',
+      code: 'unavailable',
+    } satisfies Partial<RenameOperationQueryServiceError>);
+  });
+
+  it('rejects forbidden native response fields instead of silently stripping them', async () => {
+    const extras = [{ sourcePath: '/private/source.png' }, { failureCode: 'private_failure' }];
+    let responseIndex = 0;
+    mockIPC(() => ({
+      operations: [renameSummary(extras[responseIndex++])],
+      nextCursor: null,
+    }));
+
+    const expectRejectedExtra = () =>
+      expect(
+        Effect.runPromise(Effect.flip(listRenameOperations({ rootId: ROOT_ID }))),
+      ).resolves.toMatchObject({
+        name: 'RenameOperationQueryServiceError',
+        code: 'unavailable',
+      } satisfies Partial<RenameOperationQueryServiceError>);
+    await expectRejectedExtra();
+    expect(responseIndex).toBe(1);
+    await expectRejectedExtra();
+    expect(responseIndex).toBe(2);
+  });
+
+  it('rejects list and status responses correlated to another root or operation', async () => {
+    const otherRootId = '00000000-0000-4000-8000-000000000099';
+    const otherOperationId = '00000000-0000-4000-8000-000000000098';
+    let statusResponse = renameSummary({ rootId: otherRootId });
+    mockIPC((command) => {
+      if (command === 'rename_operations_list') {
+        return { operations: [renameSummary({ rootId: otherRootId })], nextCursor: null };
+      }
+      if (command === 'rename_operation_status') return statusResponse;
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    await expect(
+      Effect.runPromise(Effect.flip(listRenameOperations({ rootId: ROOT_ID }))),
+    ).resolves.toMatchObject({ code: 'unavailable' });
+    await expect(
+      Effect.runPromise(Effect.flip(getRenameOperationStatus({ rootId: ROOT_ID, operationId: PREVIEW_ID }))),
+    ).resolves.toMatchObject({ code: 'unavailable' });
+
+    statusResponse = renameSummary({ operationId: otherOperationId });
+    await expect(
+      Effect.runPromise(Effect.flip(getRenameOperationStatus({ rootId: ROOT_ID, operationId: PREVIEW_ID }))),
+    ).resolves.toMatchObject({ code: 'unavailable' });
+  });
+
   it('confirms exactly the opaque preview identifier and plan hash returned by Rust', async () => {
     const planHash = '11'.repeat(32);
     const calls: Array<{ command: string; args: unknown }> = [];

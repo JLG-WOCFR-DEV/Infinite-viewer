@@ -36,7 +36,10 @@ use media_worker_host::{
 #[cfg(feature = "e2e")]
 use media_worker_host::{media_worker_e2e_job_outcome, media_worker_e2e_reject_stale_preview};
 use preview_cache::{find_preview_path, load_preview, persist_preview, schedule_preview_cache_maintenance};
-use rename_commands::{RenameCommandState, rename_execute, rename_preview, rename_undo_preview};
+use rename_commands::{
+    RenameCommandState, rename_execute, rename_operation_status, rename_operations_list, rename_preview,
+    rename_undo_preview,
+};
 use rename_recovery::recover_startup_renames;
 use serde::Deserialize;
 use tauri::{AppHandle, Manager, State, WebviewWindow};
@@ -82,6 +85,8 @@ macro_rules! desktop_invoke_handler {
             rename_preview,
             rename_undo_preview,
             rename_execute,
+            rename_operations_list,
+            rename_operation_status,
             $($extra,)*
         ]
     };

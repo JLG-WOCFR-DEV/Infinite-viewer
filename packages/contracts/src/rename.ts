@@ -1,6 +1,16 @@
 import { Schema } from 'effect';
 
 const RenameHashSchema = Schema.String.pipe(Schema.pattern(/^[0-9a-f]{64}$/));
+const RenameDecimalStringSchema = Schema.String.pipe(Schema.pattern(/^(0|[1-9][0-9]*)$/));
+const RenameOperationsCursorSchema = Schema.String.pipe(Schema.pattern(/^ivr1_[0-9a-f]{80}$/));
+const U64_MAX = 18_446_744_073_709_551_615n;
+const I64_MAX = 9_223_372_036_854_775_807n;
+const RenameRevisionSchema = RenameDecimalStringSchema.pipe(
+  Schema.filter((value) => BigInt(value) <= U64_MAX),
+);
+const RenameTimestampSchema = RenameDecimalStringSchema.pipe(
+  Schema.filter((value) => BigInt(value) <= I64_MAX),
+);
 
 export const RenameSelectionSchema = Schema.Struct({
   assetId: Schema.UUID,
@@ -51,8 +61,87 @@ export const RenameExecutionResultSchema = Schema.Struct({
 });
 export type RenameExecutionResult = typeof RenameExecutionResultSchema.Type;
 
+export const RenameOperationKindSchema = Schema.Literal('legacy', 'forward', 'undo');
+export type RenameOperationKind = typeof RenameOperationKindSchema.Type;
+
+export const RenameOperationStateSchema = Schema.Literal(
+  'prepared',
+  'staging',
+  'publishing',
+  'catalogPending',
+  'rollingBack',
+  'completed',
+  'rolledBack',
+  'cancelled',
+  'needsAttention',
+);
+export type RenameOperationState = typeof RenameOperationStateSchema.Type;
+
+export const RenameOperationAvailableActionSchema = Schema.Literal('undo', 'resume', 'reviewRoot');
+export type RenameOperationAvailableAction = typeof RenameOperationAvailableActionSchema.Type;
+
+export const RenameOperationSummarySchema = Schema.Struct({
+  operationId: Schema.UUID,
+  rootId: Schema.UUID,
+  kind: RenameOperationKindSchema,
+  parentOperationId: Schema.NullOr(Schema.UUID),
+  state: RenameOperationStateSchema,
+  entryCount: Schema.Number.pipe(Schema.int(), Schema.between(1, 10_000)),
+  revision: RenameRevisionSchema,
+  createdAtMs: RenameTimestampSchema,
+  updatedAtMs: RenameTimestampSchema,
+  availableAction: Schema.NullOr(RenameOperationAvailableActionSchema),
+}).pipe(
+  Schema.filter((summary) => {
+    const lineageIsValid =
+      summary.kind === 'undo'
+        ? summary.parentOperationId !== null &&
+          summary.parentOperationId.toLowerCase() !== summary.operationId.toLowerCase()
+        : summary.parentOperationId === null;
+    if (!lineageIsValid || BigInt(summary.createdAtMs) > BigInt(summary.updatedAtMs)) return false;
+    if (summary.availableAction === null) return true;
+    if (summary.availableAction === 'undo') {
+      return summary.kind === 'forward' && summary.state === 'completed';
+    }
+    if (summary.availableAction === 'reviewRoot') return summary.state === 'needsAttention';
+    return (
+      summary.kind !== 'legacy' &&
+      (summary.state === 'prepared' ||
+        summary.state === 'staging' ||
+        summary.state === 'publishing' ||
+        summary.state === 'catalogPending' ||
+        summary.state === 'rollingBack')
+    );
+  }),
+);
+export type RenameOperationSummary = typeof RenameOperationSummarySchema.Type;
+
+export const RenameOperationsListRequestSchema = Schema.Struct({
+  rootId: Schema.UUID,
+  limit: Schema.optional(Schema.Number.pipe(Schema.int(), Schema.between(1, 100))),
+  cursor: Schema.optional(RenameOperationsCursorSchema),
+});
+export type RenameOperationsListRequest = typeof RenameOperationsListRequestSchema.Type;
+
+export const RenameOperationsPageSchema = Schema.Struct({
+  operations: Schema.Array(RenameOperationSummarySchema),
+  nextCursor: Schema.NullOr(RenameOperationsCursorSchema),
+});
+export type RenameOperationsPage = typeof RenameOperationsPageSchema.Type;
+
+export const RenameOperationStatusRequestSchema = Schema.Struct({
+  rootId: Schema.UUID,
+  operationId: Schema.UUID,
+});
+export type RenameOperationStatusRequest = typeof RenameOperationStatusRequestSchema.Type;
+
+export const RenameOperationStatusResultSchema = Schema.NullOr(RenameOperationSummarySchema);
+export type RenameOperationStatusResult = typeof RenameOperationStatusResultSchema.Type;
+
 export const RENAME_COMMANDS = {
   preview: 'rename_preview',
   undoPreview: 'rename_undo_preview',
   execute: 'rename_execute',
+  operationsList: 'rename_operations_list',
+  operationStatus: 'rename_operation_status',
 } as const;
