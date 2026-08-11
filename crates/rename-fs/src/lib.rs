@@ -231,6 +231,61 @@ pub enum NativeRenamePreflightError {
     TimestampOutOfRange,
 }
 
+/// Fail-closed failure from one native, no-replace rename mutation.
+///
+/// The error deliberately carries no path or filename. A caller may persist a stable failure code,
+/// but must keep the native path capabilities inside the Rust recovery boundary.
+#[derive(Debug, Error)]
+pub enum NativeRenameMutationError {
+    /// A current-platform native path could not be decoded.
+    #[error("native rename path evidence is invalid")]
+    Path(#[source] NativePathKeyError),
+    /// A real filesystem operation failed.
+    #[error("native rename mutation I/O failed")]
+    Io(#[source] io::Error),
+    /// A file identity query failed or returned malformed fields.
+    #[error("native rename file identity observation failed")]
+    FileIdentity(#[source] NativeFileIdProbeError),
+    /// The filesystem exposes no stable file identifier required by rename 0.1.
+    #[error("native rename requires filesystem file identifiers")]
+    FileIdentityUnavailable,
+    /// A source or destination is not a supported regular-file leaf.
+    #[error("native rename encountered an unsupported filesystem entry")]
+    UnsupportedEntryType,
+    /// Source and destination are not sibling entries.
+    #[error("native rename source and destination do not share one parent")]
+    DifferentParent,
+    /// Source identity, size, or modification time changed after journaling.
+    #[error("native rename source changed after journaling")]
+    SourceChanged,
+    /// The exclusive native rename found an occupied destination.
+    #[error("native rename destination is occupied")]
+    DestinationOccupied,
+    /// The published destination does not contain the source identity after the syscall.
+    #[error("native rename destination changed during publication")]
+    DestinationChanged,
+    /// The source and destination are not on one filesystem volume.
+    #[error("native rename source and destination are on different volumes")]
+    DifferentVolume,
+    /// The current platform or filesystem cannot provide an exclusive rename primitive.
+    #[error("native rename no-replace semantics are unsupported")]
+    NoReplaceUnsupported,
+    /// A filesystem timestamp cannot be represented by the journal contract.
+    #[error("native rename filesystem timestamp is outside the supported range")]
+    TimestampOutOfRange,
+}
+
+/// Exact recovery observation for one source, staging, or target path.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RenamePathState {
+    /// No directory entry currently exists at the exact native path.
+    Missing,
+    /// The exact path names a supported regular file with the journaled fingerprint.
+    Expected,
+    /// The path is occupied by another identity or by an unsupported entry type.
+    Conflicting,
+}
+
 impl From<NativePathKeyError> for NativeRenamePreflightError {
     fn from(error: NativePathKeyError) -> Self {
         Self::Path(error)
@@ -275,6 +330,95 @@ pub fn fingerprint_regular_file(
 ) -> Result<RenameFingerprint, NativeRenamePreflightError> {
     let path = path.to_path_buf()?;
     fingerprint_regular_path(&path)
+}
+
+/// Inspects one exact native path against a durable rename fingerprint without following a final
+/// symlink/reparse component.
+///
+/// Missing paths and contradictory occupants are returned as data so recovery can reason about all
+/// three journal capabilities without parsing OS error text.
+///
+/// # Errors
+///
+/// Returns an error when the path key is invalid, access is denied, stable identity is unavailable,
+/// or another I/O/timestamp failure prevents a trustworthy observation.
+pub fn inspect_rename_path(
+    path: &NativePathKey,
+    expected: &RenameFingerprint,
+) -> Result<RenamePathState, NativeRenameMutationError> {
+    let path = path.to_path_buf().map_err(NativeRenameMutationError::Path)?;
+    let file = match open_regular_no_follow(&path) {
+        Ok(file) => file,
+        Err(NativeRenamePreflightError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(RenamePathState::Missing);
+        }
+        #[cfg(unix)]
+        Err(NativeRenamePreflightError::Io(error)) if error.raw_os_error() == Some(libc::ELOOP) => {
+            return Ok(RenamePathState::Conflicting);
+        }
+        Err(NativeRenamePreflightError::UnsupportedEntryType) => {
+            return Ok(RenamePathState::Conflicting);
+        }
+        Err(NativeRenamePreflightError::Io(error)) => {
+            return Err(NativeRenameMutationError::Io(error));
+        }
+        Err(NativeRenamePreflightError::FileIdentity(error)) => {
+            return Err(NativeRenameMutationError::FileIdentity(error));
+        }
+        Err(NativeRenamePreflightError::FileIdentityUnavailable) => {
+            return Err(NativeRenameMutationError::FileIdentityUnavailable);
+        }
+        Err(NativeRenamePreflightError::TimestampOutOfRange) => {
+            return Err(NativeRenameMutationError::TimestampOutOfRange);
+        }
+        Err(_) => return Err(NativeRenameMutationError::UnsupportedEntryType),
+    };
+    match fingerprint_open_regular_file(&file) {
+        Ok(observed) if observed == *expected => Ok(RenamePathState::Expected),
+        Ok(_) | Err(NativeRenameMutationError::UnsupportedEntryType) => Ok(RenamePathState::Conflicting),
+        Err(error) => Err(error),
+    }
+}
+
+/// Moves one journaled source to its private sibling staging name without replacing an entry.
+///
+/// The source is opened without following the final symlink/reparse component, fingerprinted from
+/// that handle immediately before the native mutation, and checked again at the staging name after
+/// the parent-directory durability fence.
+///
+/// # Errors
+///
+/// Returns an error without mutating the destination when the source fingerprint changed, the
+/// staging name became occupied, the entries are not siblings/on one volume, or the platform cannot
+/// provide the required exclusive primitive. An error after the native syscall is intentionally
+/// recoverable from the durable journal and exact fingerprints.
+pub fn stage_rename_entry(
+    entry: &PreparedRenameEntry,
+) -> Result<RenameFingerprint, NativeRenameMutationError> {
+    move_regular_file_no_replace(
+        entry.source_path(),
+        entry.staging_path(),
+        entry.source_fingerprint(),
+    )
+}
+
+/// Publishes one staged journal entry at its final target without replacing an entry.
+///
+/// Publication uses the same identity and durability fences as [`stage_rename_entry`]. The returned
+/// fingerprint is suitable for the atomic `Staged -> Published` journal checkpoint.
+///
+/// # Errors
+///
+/// Returns an error when the staged identity changed, the target became occupied, the native
+/// no-replace primitive failed, or post-publication evidence is contradictory.
+pub fn publish_rename_entry(
+    entry: &PreparedRenameEntry,
+) -> Result<RenameFingerprint, NativeRenameMutationError> {
+    move_regular_file_no_replace(
+        entry.staging_path(),
+        entry.target_path(),
+        entry.source_fingerprint(),
+    )
 }
 
 /// Performs complete bounded native preflight for one deterministic plan.
@@ -680,34 +824,93 @@ fn hash_bytes(hasher: &mut blake3::Hasher, bytes: &[u8]) {
 
 fn fingerprint_regular_path(path: &Path) -> Result<RenameFingerprint, NativeRenamePreflightError> {
     let file = open_regular_no_follow(path)?;
-    let metadata = file.metadata()?;
+    fingerprint_open_regular_file(&file).map_err(|error| match error {
+        NativeRenameMutationError::Io(error) => NativeRenamePreflightError::Io(error),
+        NativeRenameMutationError::FileIdentity(error) => NativeRenamePreflightError::FileIdentity(error),
+        NativeRenameMutationError::FileIdentityUnavailable => {
+            NativeRenamePreflightError::FileIdentityUnavailable
+        }
+        NativeRenameMutationError::UnsupportedEntryType => NativeRenamePreflightError::UnsupportedEntryType,
+        NativeRenameMutationError::TimestampOutOfRange => NativeRenamePreflightError::TimestampOutOfRange,
+        NativeRenameMutationError::Path(_)
+        | NativeRenameMutationError::DifferentParent
+        | NativeRenameMutationError::SourceChanged
+        | NativeRenameMutationError::DestinationOccupied
+        | NativeRenameMutationError::DestinationChanged
+        | NativeRenameMutationError::DifferentVolume
+        | NativeRenameMutationError::NoReplaceUnsupported => NativeRenamePreflightError::DirectoryChanged,
+    })
+}
+
+fn fingerprint_open_regular_file(file: &File) -> Result<RenameFingerprint, NativeRenameMutationError> {
+    let metadata = file.metadata().map_err(NativeRenameMutationError::Io)?;
     if !is_supported_regular_metadata(&metadata) {
-        return Err(NativeRenamePreflightError::UnsupportedEntryType);
+        return Err(NativeRenameMutationError::UnsupportedEntryType);
     }
-    let file_id = match probe_file(&file)? {
+    let file_id = match probe_file(file).map_err(NativeRenameMutationError::FileIdentity)? {
         NativeFileIdProbe::Supported(file_id) => file_id,
         NativeFileIdProbe::Unsupported(_) => {
-            return Err(NativeRenamePreflightError::FileIdentityUnavailable);
+            return Err(NativeRenameMutationError::FileIdentityUnavailable);
         }
     };
     Ok(RenameFingerprint::new(
         file_id,
         metadata.len(),
-        native_timestamp(metadata.modified()?)?,
+        native_timestamp_for_mutation(metadata.modified().map_err(NativeRenameMutationError::Io)?)?,
     ))
 }
 
-fn native_timestamp(time: SystemTime) -> Result<NativeTimestamp, NativeRenamePreflightError> {
+fn move_regular_file_no_replace(
+    source: &NativePathKey,
+    destination: &NativePathKey,
+    expected: &RenameFingerprint,
+) -> Result<RenameFingerprint, NativeRenameMutationError> {
+    let source_path = source.to_path_buf().map_err(NativeRenameMutationError::Path)?;
+    let destination_path = destination
+        .to_path_buf()
+        .map_err(NativeRenameMutationError::Path)?;
+    let source_parent = source_path
+        .parent()
+        .ok_or(NativeRenameMutationError::DifferentParent)?;
+    if destination_path.parent() != Some(source_parent) {
+        return Err(NativeRenameMutationError::DifferentParent);
+    }
+    let source_leaf = source_path
+        .file_name()
+        .ok_or(NativeRenameMutationError::DifferentParent)?;
+    let destination_leaf = destination_path
+        .file_name()
+        .ok_or(NativeRenameMutationError::DifferentParent)?;
+
+    let directory = open_directory_for_mutation(source_parent)?;
+    let source_file = open_regular_for_rename_at(&directory, source_leaf, &source_path)?;
+    let observed = fingerprint_open_regular_file(&source_file)?;
+    if observed != *expected {
+        return Err(NativeRenameMutationError::SourceChanged);
+    }
+    native_rename_no_replace(&source_file, &directory, source_leaf, destination_leaf)?;
+    sync_rename_metadata(&directory)?;
+
+    let destination_file = open_regular_for_rename_at(&directory, destination_leaf, &destination_path)?;
+    let post = fingerprint_open_regular_file(&destination_file)?;
+    if post != *expected {
+        return Err(NativeRenameMutationError::DestinationChanged);
+    }
+    Ok(post)
+}
+
+fn native_timestamp_for_mutation(time: SystemTime) -> Result<NativeTimestamp, NativeRenameMutationError> {
+    native_timestamp_value(time).ok_or(NativeRenameMutationError::TimestampOutOfRange)
+}
+
+fn native_timestamp_value(time: SystemTime) -> Option<NativeTimestamp> {
     match time.duration_since(UNIX_EPOCH) {
-        Ok(duration) => NativeTimestamp::new(
-            i64::try_from(duration.as_secs()).map_err(|_| NativeRenamePreflightError::TimestampOutOfRange)?,
-            duration.subsec_nanos(),
-        )
-        .ok_or(NativeRenamePreflightError::TimestampOutOfRange),
+        Ok(duration) => {
+            NativeTimestamp::new(i64::try_from(duration.as_secs()).ok()?, duration.subsec_nanos())
+        }
         Err(error) => {
             let duration = error.duration();
-            let seconds = i64::try_from(duration.as_secs())
-                .map_err(|_| NativeRenamePreflightError::TimestampOutOfRange)?;
+            let seconds = i64::try_from(duration.as_secs()).ok()?;
             let nanoseconds = duration.subsec_nanos();
             let (seconds, nanoseconds) = if nanoseconds == 0 {
                 (seconds.checked_neg(), 0)
@@ -717,11 +920,7 @@ fn native_timestamp(time: SystemTime) -> Result<NativeTimestamp, NativeRenamePre
                     1_000_000_000 - nanoseconds,
                 )
             };
-            NativeTimestamp::new(
-                seconds.ok_or(NativeRenamePreflightError::TimestampOutOfRange)?,
-                nanoseconds,
-            )
-            .ok_or(NativeRenamePreflightError::TimestampOutOfRange)
+            NativeTimestamp::new(seconds?, nanoseconds)
         }
     }
 }
@@ -753,6 +952,55 @@ fn open_regular_no_follow(path: &Path) -> Result<File, NativeRenamePreflightErro
 }
 
 #[cfg(unix)]
+#[allow(
+    unsafe_code,
+    reason = "openat binds the non-following source leaf to the already-open parent directory; the returned owned descriptor is transferred exactly once into File"
+)]
+fn open_regular_for_rename_at(
+    directory: &File,
+    leaf: &OsStr,
+    _absolute_path: &Path,
+) -> Result<File, NativeRenameMutationError> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    let leaf = CString::new(leaf.as_bytes()).map_err(|_| NativeRenameMutationError::UnsupportedEntryType)?;
+    let descriptor = unsafe {
+        libc::openat(
+            directory.as_raw_fd(),
+            leaf.as_ptr(),
+            libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+        )
+    };
+    if descriptor < 0 {
+        return Err(NativeRenameMutationError::Io(io::Error::last_os_error()));
+    }
+    Ok(unsafe { File::from_raw_fd(descriptor) })
+}
+
+#[cfg(windows)]
+fn open_regular_for_rename_at(
+    _directory: &File,
+    _leaf: &OsStr,
+    absolute_path: &Path,
+) -> Result<File, NativeRenameMutationError> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Foundation::GENERIC_READ;
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_WRITE_THROUGH, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE,
+    };
+
+    OpenOptions::new()
+        .access_mode(GENERIC_READ | DELETE)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_WRITE_THROUGH)
+        .open(absolute_path)
+        .map_err(NativeRenameMutationError::Io)
+}
+
+#[cfg(unix)]
 fn open_directory_no_follow(path: &Path) -> Result<File, NativeRenamePreflightError> {
     use std::os::unix::fs::OpenOptionsExt;
 
@@ -762,7 +1010,7 @@ fn open_directory_no_follow(path: &Path) -> Result<File, NativeRenamePreflightEr
     }
     OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+        .custom_flags(libc::O_CLOEXEC | libc::O_DIRECTORY | libc::O_NOFOLLOW)
         .open(path)
         .map_err(NativeRenamePreflightError::Io)
 }
@@ -785,6 +1033,180 @@ fn open_directory_no_follow(path: &Path) -> Result<File, NativeRenamePreflightEr
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
         .map_err(NativeRenamePreflightError::Io)
+}
+
+#[cfg(unix)]
+fn open_directory_for_mutation(path: &Path) -> Result<File, NativeRenameMutationError> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let metadata = fs::symlink_metadata(path).map_err(NativeRenameMutationError::Io)?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err(NativeRenameMutationError::UnsupportedEntryType);
+    }
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_CLOEXEC | libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(NativeRenameMutationError::Io)
+}
+
+#[cfg(windows)]
+fn open_directory_for_mutation(path: &Path) -> Result<File, NativeRenameMutationError> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
+    };
+
+    let metadata = fs::symlink_metadata(path).map_err(NativeRenameMutationError::Io)?;
+    if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(NativeRenameMutationError::UnsupportedEntryType);
+    }
+    OpenOptions::new()
+        .access_mode(FILE_TRAVERSE)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(NativeRenameMutationError::Io)
+}
+
+#[cfg(target_os = "macos")]
+#[allow(
+    unsafe_code,
+    reason = "renameatx_np only reads two NUL-terminated sibling leaf names and two live directory descriptors; RENAME_EXCL supplies the required atomic no-replace contract"
+)]
+fn native_rename_no_replace(
+    _source: &File,
+    directory: &File,
+    source_leaf: &OsStr,
+    destination_leaf: &OsStr,
+) -> Result<(), NativeRenameMutationError> {
+    use std::ffi::CString;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+
+    let source_leaf =
+        CString::new(source_leaf.as_bytes()).map_err(|_| NativeRenameMutationError::UnsupportedEntryType)?;
+    let destination_leaf = CString::new(destination_leaf.as_bytes())
+        .map_err(|_| NativeRenameMutationError::UnsupportedEntryType)?;
+    let directory_fd = directory.as_raw_fd();
+    let result = unsafe {
+        libc::renameatx_np(
+            directory_fd,
+            source_leaf.as_ptr(),
+            directory_fd,
+            destination_leaf.as_ptr(),
+            libc::RENAME_EXCL,
+        )
+    };
+    if result == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(code) if code == libc::EEXIST => Err(NativeRenameMutationError::DestinationOccupied),
+        Some(code) if code == libc::EXDEV => Err(NativeRenameMutationError::DifferentVolume),
+        Some(code) if code == libc::ENOTSUP => Err(NativeRenameMutationError::NoReplaceUnsupported),
+        _ => Err(NativeRenameMutationError::Io(error)),
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn native_rename_no_replace(
+    _source: &File,
+    _directory: &File,
+    _source_leaf: &OsStr,
+    _destination_leaf: &OsStr,
+) -> Result<(), NativeRenameMutationError> {
+    Err(NativeRenameMutationError::NoReplaceUnsupported)
+}
+
+#[cfg(windows)]
+#[allow(
+    unsafe_code,
+    reason = "the FILE_RENAME_INFO buffer is usize-aligned, fully initialized, bounded by the checked UTF-16 byte length, and borrowed only for SetFileInformationByHandle"
+)]
+fn native_rename_no_replace(
+    source: &File,
+    directory: &File,
+    _source_leaf: &OsStr,
+    destination_leaf: &OsStr,
+) -> Result<(), NativeRenameMutationError> {
+    use std::mem::{offset_of, size_of};
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::AsRawHandle;
+
+    use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_NOT_SAME_DEVICE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_RENAME_INFO, FileRenameInfo, SetFileInformationByHandle,
+    };
+
+    let destination = destination_leaf.encode_wide().collect::<Vec<_>>();
+    if destination.is_empty() || destination.contains(&0) {
+        return Err(NativeRenameMutationError::UnsupportedEntryType);
+    }
+    let name_bytes = destination
+        .len()
+        .checked_mul(size_of::<u16>())
+        .ok_or(NativeRenameMutationError::UnsupportedEntryType)?;
+    let name_bytes_u32 =
+        u32::try_from(name_bytes).map_err(|_| NativeRenameMutationError::UnsupportedEntryType)?;
+    let total_bytes = offset_of!(FILE_RENAME_INFO, FileName)
+        .checked_add(name_bytes)
+        .ok_or(NativeRenameMutationError::UnsupportedEntryType)?;
+    let word_count = total_bytes.div_ceil(size_of::<usize>());
+    let mut storage = vec![0_usize; word_count];
+    let information = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    unsafe {
+        (*information).Anonymous.ReplaceIfExists = false;
+        (*information).RootDirectory = directory.as_raw_handle();
+        (*information).FileNameLength = name_bytes_u32;
+        std::ptr::copy_nonoverlapping(
+            destination.as_ptr(),
+            std::ptr::addr_of_mut!((*information).FileName).cast::<u16>(),
+            destination.len(),
+        );
+    }
+    let buffer_size =
+        u32::try_from(total_bytes).map_err(|_| NativeRenameMutationError::UnsupportedEntryType)?;
+    let succeeded = unsafe {
+        SetFileInformationByHandle(
+            source.as_raw_handle(),
+            FileRenameInfo,
+            information.cast(),
+            buffer_size,
+        )
+    };
+    if succeeded != 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    let raw_code = error.raw_os_error().and_then(|code| u32::try_from(code).ok());
+    match raw_code {
+        Some(code) if code == ERROR_ALREADY_EXISTS || code == ERROR_FILE_EXISTS => {
+            Err(NativeRenameMutationError::DestinationOccupied)
+        }
+        Some(ERROR_NOT_SAME_DEVICE) => Err(NativeRenameMutationError::DifferentVolume),
+        _ => Err(NativeRenameMutationError::Io(error)),
+    }
+}
+
+#[cfg(unix)]
+fn sync_rename_metadata(directory: &File) -> Result<(), NativeRenameMutationError> {
+    directory.sync_all().map_err(NativeRenameMutationError::Io)
+}
+
+#[cfg(windows)]
+#[allow(
+    clippy::missing_const_for_fn,
+    clippy::unnecessary_wraps,
+    reason = "Windows has no directory-fsync API; durability is supplied by FILE_FLAG_WRITE_THROUGH on the renamed source handle while this cfg-compatible hook remains infallible"
+)]
+fn sync_rename_metadata(_directory: &File) -> Result<(), NativeRenameMutationError> {
+    // Windows has no supported directory-fsync equivalent. The source handle is opened with
+    // FILE_FLAG_WRITE_THROUGH, which makes the handle-based NTFS/ReFS rename metadata durable
+    // before SetFileInformationByHandle reports success.
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -1247,6 +1669,129 @@ mod tests {
                 .map(PreparedRenameEntry::publish_order)
                 .collect::<BTreeSet<_>>(),
             BTreeSet::from([0, 1])
+        );
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn native_stage_and_publish_preserve_the_exact_fingerprint() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("before.png");
+        let target = directory.path().join("after.png");
+        fs::write(&source, b"source")?;
+        let rename_plan = plan(directory.path(), vec![candidate(&source, "after", 0)?])?;
+        let operation = preflight_rename(&rename_plan)?.prepare_operation(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            10,
+            &rename_plan,
+        )?;
+        let entry = &operation.entries()[0];
+
+        assert_eq!(stage_rename_entry(entry)?, *entry.source_fingerprint());
+        assert!(!source.exists());
+        assert!(entry.staging_path().to_path_buf()?.exists());
+        assert_eq!(publish_rename_entry(entry)?, *entry.source_fingerprint());
+        assert!(!entry.staging_path().to_path_buf()?.exists());
+        assert_eq!(fs::read(target)?, b"source");
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn native_publish_never_replaces_a_target_created_after_preflight()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("source.png");
+        let target = directory.path().join("target.png");
+        fs::write(&source, b"source")?;
+        let rename_plan = plan(directory.path(), vec![candidate(&source, "target", 0)?])?;
+        let operation = preflight_rename(&rename_plan)?.prepare_operation(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            10,
+            &rename_plan,
+        )?;
+        let entry = &operation.entries()[0];
+        stage_rename_entry(entry)?;
+        fs::write(&target, b"third-party")?;
+
+        assert!(matches!(
+            publish_rename_entry(entry),
+            Err(NativeRenameMutationError::DestinationOccupied)
+        ));
+        assert_eq!(fs::read(target)?, b"third-party");
+        assert_eq!(fs::read(entry.staging_path().to_path_buf()?)?, b"source");
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn native_stage_rejects_replacement_with_the_same_size_and_timestamp()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("source.png");
+        fs::write(&source, b"first")?;
+        let original_modified = fs::metadata(&source)?.modified()?;
+        let rename_plan = plan(directory.path(), vec![candidate(&source, "target", 0)?])?;
+        let operation = preflight_rename(&rename_plan)?.prepare_operation(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            10,
+            &rename_plan,
+        )?;
+        fs::remove_file(&source)?;
+        fs::write(&source, b"other")?;
+        fs::File::options()
+            .write(true)
+            .open(&source)?
+            .set_times(fs::FileTimes::new().set_modified(original_modified))?;
+
+        assert!(matches!(
+            stage_rename_entry(&operation.entries()[0]),
+            Err(NativeRenameMutationError::SourceChanged)
+        ));
+        assert_eq!(fs::read(source)?, b"other");
+        assert!(!operation.entries()[0].staging_path().to_path_buf()?.exists());
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn native_staging_resolves_an_exact_swap_without_overwrite() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let first = directory.path().join("a.png");
+        let second = directory.path().join("b.png");
+        fs::write(&first, b"first")?;
+        fs::write(&second, b"second")?;
+        let rename_plan = plan(
+            directory.path(),
+            vec![candidate(&first, "b", 0)?, candidate(&second, "a", 1)?],
+        )?;
+        let operation = preflight_rename(&rename_plan)?.prepare_operation(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            10,
+            &rename_plan,
+        )?;
+
+        for entry in operation.entries() {
+            stage_rename_entry(entry)?;
+        }
+        let mut entries = operation.entries().iter().collect::<Vec<_>>();
+        entries.sort_by_key(|entry| entry.publish_order());
+        for entry in entries {
+            publish_rename_entry(entry)?;
+        }
+
+        assert_eq!(fs::read(first)?, b"second");
+        assert_eq!(fs::read(second)?, b"first");
+        assert!(
+            operation
+                .entries()
+                .iter()
+                .all(|entry| !entry.staging_path().to_path_buf().is_ok_and(|path| path.exists()))
         );
         Ok(())
     }

@@ -1,0 +1,39 @@
+[package]
+name = "atlas-rename-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+atlas-catalog-store = { path = "../catalog-store" }
+atlas-native-path-key = { path = "../native-path-key" }
+atlas-rename-core = { path = "../rename-core" }
+atlas-rename-fs = { path = "../rename-fs" }
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+atlas-library-scanner = { path = "../library-scanner" }
+image.workspace = true
+tempfile.workspace = true
+
+[lints.rust]
+rust_2018_idioms = { level = "deny", priority = -1 }
+unsafe_code = "forbid"
+unsafe_op_in_unsafe_fn = "deny"
+unused_lifetimes = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = "deny"
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"

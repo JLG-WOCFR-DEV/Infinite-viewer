@@ -430,6 +430,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-rename-runtime"
+version = "0.0.1"
+dependencies = [
+ "atlas-catalog-store",
+ "atlas-library-scanner",
+ "atlas-native-path-key",
+ "atlas-rename-core",
+ "atlas-rename-fs",
+ "image",
+ "tempfile",
+ "thiserror 2.0.20",
+ "uuid",
+]
+
+[[package]]
 name = "atlas-renderer-wgpu"
 version = "0.0.1"
 dependencies = [

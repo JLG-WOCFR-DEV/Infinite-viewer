@@ -28,6 +28,7 @@ members = [
   "crates/reconciliation-core",
   "crates/rename-core",
   "crates/rename-fs",
+  "crates/rename-runtime",
   "crates/renderer-wgpu",
   "crates/secret-store",
   "crates/viewport-engine",

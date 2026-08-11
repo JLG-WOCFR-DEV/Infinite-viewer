@@ -235,28 +235,28 @@ avec WebView2, NTFS et le backend GPU Windows réels.
 Le renommage est une saga durable entre filesystem et SQLite, jamais présenté comme une transaction ACID globale.
 L’`asset_id` reste l’identité ; le chemin est une localisation mutable.
 
-| ID  | État     | Pilote       | Effort | Dépend de | Livraison                                                   | Critère de sortie et preuve                                                        |
-| --- | -------- | ------------ | ------ | --------- | ----------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| R01 | FAIT     | Sol          | E2     | B04       | ADR sémantique FS macOS/Windows                             | Unicode, casse, noms réservés, longueur, symlinks, volumes et réseaux décidés      |
-| R02 | FAIT     | Terra        | E3     | R01       | crate pur `rename-core` et AST de modèle                    | aucun I/O ; parser total ; diagnostic positionné ; mêmes entrées = même AST        |
-| R03 | FAIT     | Luna + Terra | E2     | R02       | variables date/séquence/dossier/dimensions/EXIF/métadonnées | golden tests, Unicode et valeurs manquantes explicites                             |
-| R04 | FAIT     | Terra        | E3     | R03       | planificateur stable sur snapshot catalogue/FS              | ordre stable ; hash de plan ; limite batch ; aucun écrasement                      |
-| R05 | EN COURS | Sol          | E3     | R04       | collisions intra-lot, externes, casse et cycles             | couvre `a→b`, `b→a`, case-only et cible créée par un tiers                         |
-| R06 | FAIT     | Terra        | E3     | R04       | migration journal `rename_operations/entries`               | transitions validées, indexes/FK, `quick_check`, migration N−1                     |
-| R07 | EN COURS | Sol + Terra  | E4     | R05, R06  | staging même volume et checkpoints durables                 | fault injection avant/après chaque rename ; aucune perte/duplication               |
-| R08 | PLANIFIÉ | Sol          | E3     | R07       | recovery idempotent au démarrage                            | source/staging/cible inspectés par empreinte ; conflit tiers bloqué, jamais deviné |
-| R09 | PLANIFIÉ | Terra        | E2     | R07       | commit catalogue/FTS/cache                                  | chemin mis à jour, identité/géométrie/rating/cache conservés                       |
-| R10 | PLANIFIÉ | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | autorisé seulement si empreinte post-opération inchangée                           |
-| R11 | PLANIFIÉ | Luna + Terra | E3     | R04       | aperçu exhaustif Base UI                                    | ancien/nouveau nom, erreurs par ligne, résumé et confirmation hashée               |
-| R12 | PLANIFIÉ | Luna + Terra | E3     | R07–R10   | progression, annulation, rapport et reprise UX              | pas de mutation avant confirmation ; statut actionnable par entrée                 |
-| R13 | PLANIFIÉ | Sol          | E4     | R07–R12   | chaos test 1k+ fichiers macOS/Windows                       | kill process, disque plein, permission, tiers-modification et cycles couverts      |
-| R14 | PLANIFIÉ | Terra        | E2     | R01       | trait `FileTypeDetector` et fake déterministe               | timeout/cancel/score/version du modèle ; aucune dépendance renderer/React          |
-| R15 | PLANIFIÉ | Sol + Terra  | E2     | R14       | spike Magika embarqué vs sidecar worker                     | mémoire, latence, licences, taille modèle, isolation et mise à jour comparées      |
-| R16 | PLANIFIÉ | Terra        | E3     | R15       | adapter Magika local borné                                  | résultat label/MIME/groupe/score/mode/version ; erreurs normalisées                |
-| R17 | PLANIFIÉ | Terra        | E2     | R16, V01  | intégration différée au scanner                             | détection hors boucle renderer, concurrence bornée, cache par empreinte            |
-| R18 | PLANIFIÉ | Luna + Terra | E2     | R17       | UI mismatch extension/type                                  | signalement uniquement ; jamais de renommage ou acceptation automatique            |
-| R19 | PLANIFIÉ | Sol          | E3     | R13, R17  | benchmark renommage + Magika                                | débit, p95/p99, RAM, annulation et impact viewport mesurés séparément              |
-| R20 | PLANIFIÉ | Sol + Luna   | E5     | R01–R19   | porte Renommage 0.1                                         | crash/collision/undo/restart sans incohérence ni fichier perdu                     |
+| ID  | État     | Pilote       | Effort | Dépend de | Livraison                                                   | Critère de sortie et preuve                                                   |
+| --- | -------- | ------------ | ------ | --------- | ----------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| R01 | FAIT     | Sol          | E2     | B04       | ADR sémantique FS macOS/Windows                             | Unicode, casse, noms réservés, longueur, symlinks, volumes et réseaux décidés |
+| R02 | FAIT     | Terra        | E3     | R01       | crate pur `rename-core` et AST de modèle                    | aucun I/O ; parser total ; diagnostic positionné ; mêmes entrées = même AST   |
+| R03 | FAIT     | Luna + Terra | E2     | R02       | variables date/séquence/dossier/dimensions/EXIF/métadonnées | golden tests, Unicode et valeurs manquantes explicites                        |
+| R04 | FAIT     | Terra        | E3     | R03       | planificateur stable sur snapshot catalogue/FS              | ordre stable ; hash de plan ; limite batch ; aucun écrasement                 |
+| R05 | EN COURS | Sol          | E3     | R04       | collisions intra-lot, externes, casse et cycles             | couvre `a→b`, `b→a`, case-only et cible créée par un tiers                    |
+| R06 | FAIT     | Terra        | E3     | R04       | migration journal `rename_operations/entries`               | transitions validées, indexes/FK, `quick_check`, migration N−1                |
+| R07 | EN COURS | Sol + Terra  | E4     | R05, R06  | staging même volume et checkpoints durables                 | fault injection avant/après chaque rename ; aucune perte/duplication          |
+| R08 | EN COURS | Sol          | E3     | R07       | recovery idempotent au démarrage                            | reprise forward/empreintes macOS verte ; startup, rollback et Windows restent |
+| R09 | PLANIFIÉ | Terra        | E2     | R07       | commit catalogue/FTS/cache                                  | chemin mis à jour, identité/géométrie/rating/cache conservés                  |
+| R10 | PLANIFIÉ | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | autorisé seulement si empreinte post-opération inchangée                      |
+| R11 | PLANIFIÉ | Luna + Terra | E3     | R04       | aperçu exhaustif Base UI                                    | ancien/nouveau nom, erreurs par ligne, résumé et confirmation hashée          |
+| R12 | PLANIFIÉ | Luna + Terra | E3     | R07–R10   | progression, annulation, rapport et reprise UX              | pas de mutation avant confirmation ; statut actionnable par entrée            |
+| R13 | PLANIFIÉ | Sol          | E4     | R07–R12   | chaos test 1k+ fichiers macOS/Windows                       | kill process, disque plein, permission, tiers-modification et cycles couverts |
+| R14 | PLANIFIÉ | Terra        | E2     | R01       | trait `FileTypeDetector` et fake déterministe               | timeout/cancel/score/version du modèle ; aucune dépendance renderer/React     |
+| R15 | PLANIFIÉ | Sol + Terra  | E2     | R14       | spike Magika embarqué vs sidecar worker                     | mémoire, latence, licences, taille modèle, isolation et mise à jour comparées |
+| R16 | PLANIFIÉ | Terra        | E3     | R15       | adapter Magika local borné                                  | résultat label/MIME/groupe/score/mode/version ; erreurs normalisées           |
+| R17 | PLANIFIÉ | Terra        | E2     | R16, V01  | intégration différée au scanner                             | détection hors boucle renderer, concurrence bornée, cache par empreinte       |
+| R18 | PLANIFIÉ | Luna + Terra | E2     | R17       | UI mismatch extension/type                                  | signalement uniquement ; jamais de renommage ou acceptation automatique       |
+| R19 | PLANIFIÉ | Sol          | E3     | R13, R17  | benchmark renommage + Magika                                | débit, p95/p99, RAM, annulation et impact viewport mesurés séparément         |
+| R20 | PLANIFIÉ | Sol + Luna   | E5     | R01–R19   | porte Renommage 0.1                                         | crash/collision/undo/restart sans incohérence ni fichier perdu                |
 
 Séquence durable : validation snapshot → journal `prepared` → staging local au volume → publication sans écrasement →
 transaction catalogue/FTS → `completed`. Un déplacement inter-volume est hors périmètre 0.1.
@@ -295,12 +295,12 @@ l’idempotence, `foreign_key_check` et `quick_check`.
 
 R07 est découpé en checkpoints qui doivent rester indépendamment relisibles après arrêt brutal :
 
-| ID   | État     | Pilote      | Effort | Dépend de | Livraison                                                   | Critère de sortie et preuve                                                            |
-| ---- | -------- | ----------- | ------ | --------- | ----------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| R07A | FAIT     | Terra + Sol | E2     | R06       | API runtime du journal, relecture stricte et révisions CAS  | préparation atomique ; corruption rouge ; checkpoint entrée/opération indivisible      |
-| R07B | EN COURS | Sol         | E3     | R05, R07A | classificateurs APFS/NTFS et noms de staging sibling privés | macOS handle/casse/Unicode/swap verts ; exécution NTFS Windows réelle reste due        |
-| R07C | PLANIFIÉ | Sol + Terra | E4     | R07B      | staging et publication natives sans écrasement              | source revalidée sur handle ; no-replace ; flush dossier ; post-empreinte checkpointée |
-| R07D | PLANIFIÉ | Sol         | E3     | R07C      | injection de faute à chaque frontière syscall/journal       | kill avant/après chaque move/checkpoint : aucune perte, duplication ou supposition     |
+| ID   | État     | Pilote      | Effort | Dépend de | Livraison                                                   | Critère de sortie et preuve                                                         |
+| ---- | -------- | ----------- | ------ | --------- | ----------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| R07A | FAIT     | Terra + Sol | E2     | R06       | API runtime du journal, relecture stricte et révisions CAS  | préparation atomique ; corruption rouge ; checkpoint entrée/opération indivisible   |
+| R07B | EN COURS | Sol         | E3     | R05, R07A | classificateurs APFS/NTFS et noms de staging sibling privés | macOS handle/casse/Unicode/swap verts ; exécution NTFS Windows réelle reste due     |
+| R07C | EN COURS | Sol + Terra | E4     | R07B      | staging et publication natives sans écrasement              | macOS source/handle/no-replace/flush/checkpoints verts ; exécution NTFS Windows due |
+| R07D | EN COURS | Sol         | E3     | R07C      | injection de faute à chaque frontière syscall/journal       | 16 frontières simulées macOS vertes ; hard-kill et Windows restent                  |
 
 R07A conserve les clés IVPK/IVFI uniquement dans Rust, limite chaque saga à 10 000 entrées, vérifie en une lecture
 set-based que root/asset/location/source correspondent encore au catalogue, puis persiste plan et entrées dans une
@@ -321,9 +321,33 @@ Cette prévalidation ne crée aucun fichier : la réservation exclusive et la pu
 R07C. Les destinations encore absentes sont maintenant triées et regroupées par le comparateur natif du dossier :
 `_PC_CASE_SENSITIVE` et CoreFoundation non littéral sur macOS, `FILE_CASE_SENSITIVE_INFO` et
 `CompareStringOrdinal` sous Windows. Deux noms équivalents sont donc refusés avant journal ou mutation, sans
-`lowercase` ni normalisation inventée par l'application. Les 13 tests natifs macOS passent ; les branches Windows
+`lowercase` ni normalisation inventée par l'application. Les 17 tests natifs macOS passent ; les branches Windows
 passent aussi `check` et Clippy strict sous la cible locale `x86_64-pc-windows-gnu`. R07B reste ouvert jusqu'à leur
 exécution sur un vrai dossier NTFS Windows, notamment sensible et insensible à la casse.
+
+R07C introduit deux frontières distinctes. `atlas-rename-fs` ouvre la source sans suivre le composant final, exige le
+droit de renommage, revalide File ID/taille/mtime depuis le handle puis déplace source → staging ou staging → cible avec
+une primitive atomique no-replace. macOS utilise `renameatx_np(RENAME_EXCL)` entre deux noms relatifs au même descripteur
+de dossier et synchronise le dossier après chaque succès. Windows construit un `FILE_RENAME_INFO` borné et utilise
+`SetFileInformationByHandle(ReplaceIfExists=false)` sur un handle ouvert avec `FILE_FLAG_WRITE_THROUGH` ; cette branche
+compile et passe Clippy sous la cible Windows, mais sa preuve de durabilité et ses cas NTFS restent natifs Windows.
+Après le syscall, la cible est rouverte sans suivre un lien et doit exposer exactement l'empreinte journalée.
+
+`atlas-rename-runtime` orchestre ensuite la saga durable : insertion `prepared`, passage `staging`, checkpoint de chaque
+entrée, passage `publishing`, publication dans l'ordre de dépendance et empreinte post-opération dans le même checkpoint,
+puis arrêt explicite en `catalog_pending`. Il ne simule pas une transaction globale : si un syscall réussit avant un
+échec SQLite, le journal reste volontairement derrière le filesystem pour que R08 tranche par empreintes exactes. Les
+tests macOS prouvent une publication simple et un swap complet sans écrasement. R07D injecte déjà un arrêt avant/après
+la préparation, chaque transition d'opération, chaque move et chaque checkpoint d'entrée : aux 16 frontières, la base se
+rouvre et le contenu existe exactement une fois entre source, staging et cible. La preuve par vrai hard-kill ainsi que la
+matrice Windows restent dues.
+
+La première tranche R08 reprend ensuite chaque état `prepared`, `staging`, `publishing` ou `catalog_pending` depuis les
+trois capacités exactes source/staging/cible. Un journal en retard n'avance que si une unique empreinte prouve le syscall
+déjà réussi ; la reprise est idempotente, y compris au milieu d'un swap. Un occupant tiers ne peut jamais être remplacé :
+l'opération passe en `needs_attention` avec staging et cible intacts. Le branchement au démarrage desktop, la reprise du
+rollback et les preuves hard-kill/Windows restent à livrer. R09 doit aussi effectuer la transaction catalogue/FTS/cache
+avant de déclarer le renommage utilisable.
 
 ## 8. Phase C — capture native 0.1
 

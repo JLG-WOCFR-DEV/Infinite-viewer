@@ -1,0 +1,965 @@
+//! Durable forward execution for native batch renames.
+//!
+//! The runtime deliberately stops at `CatalogPending`: filesystem publication and journal
+//! checkpoints are implemented here, while the later catalogue commit/recovery/Undo layers remain
+//! separate explicit phases. Native paths never cross this crate's API as strings and are never
+//! included in errors.
+
+#![deny(missing_docs)]
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use atlas_catalog_store::{
+    CatalogError, CatalogStore, RenameJournalEntryRecord, RenameJournalOperationRecord,
+};
+use atlas_native_path_key::NativePathKey;
+use atlas_rename_core::{
+    PreparedRenameEntry, PreparedRenameOperation, RenameEntryState, RenameFingerprint, RenameOperationState,
+};
+use atlas_rename_fs::{
+    NativeRenameMutationError, RenamePathState, inspect_rename_path, publish_rename_entry, stage_rename_entry,
+};
+use thiserror::Error;
+use uuid::Uuid;
+
+/// Clock used for durable journal checkpoints.
+///
+/// Production uses [`SystemJournalClock`]. Tests can inject deterministic or fault-aware clocks
+/// without changing filesystem behavior.
+pub trait JournalClock {
+    /// Returns Unix time in milliseconds.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the clock cannot produce a non-negative, representable value.
+    fn now_ms(&mut self) -> Result<i64, RenameExecutionError>;
+}
+
+/// Production wall clock for journal timestamps.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemJournalClock;
+
+impl JournalClock for SystemJournalClock {
+    fn now_ms(&mut self) -> Result<i64, RenameExecutionError> {
+        let elapsed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| RenameExecutionError::ClockUnavailable)?;
+        i64::try_from(elapsed.as_millis()).map_err(|_| RenameExecutionError::ClockUnavailable)
+    }
+}
+
+/// Durable result after every file has reached its final target.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RenamePublicationReceipt {
+    /// Persistent operation identifier.
+    pub operation_id: Uuid,
+    /// Final optimistic journal revision.
+    pub revision: u64,
+    /// Always [`RenameOperationState::CatalogPending`] for a successful forward execution.
+    pub state: RenameOperationState,
+    /// Number of filesystem entries published.
+    pub published_entries: usize,
+}
+
+/// Fail-closed forward-execution failure without native path contents.
+#[derive(Debug, Error)]
+pub enum RenameExecutionError {
+    /// The production or injected journal clock is unavailable.
+    #[error("rename journal clock is unavailable")]
+    ClockUnavailable,
+    /// No non-terminal journal operation has the requested identifier.
+    #[error("rename journal operation was not found")]
+    OperationNotFound,
+    /// Exact recovery evidence is contradictory and the journal was fenced from automatic work.
+    #[error("rename recovery requires explicit attention")]
+    RecoveryConflict,
+    /// A path could not be observed reliably during recovery.
+    #[error("rename recovery observation failed for entry {entry_index}")]
+    Inspect {
+        /// Immutable entry index in the journal.
+        entry_index: usize,
+        /// Redacted native failure.
+        #[source]
+        source: NativeRenameMutationError,
+    },
+    /// The immutable plan could not be inserted or a durable checkpoint failed.
+    #[error("rename journal checkpoint failed")]
+    Catalog(#[source] CatalogError),
+    /// One source could not be moved to its private staging name.
+    #[error("rename staging mutation failed for entry {entry_index}")]
+    Stage {
+        /// Immutable entry index in the journal.
+        entry_index: usize,
+        /// Redacted native failure.
+        #[source]
+        source: NativeRenameMutationError,
+    },
+    /// One staged file could not be published at its final target.
+    #[error("rename publication mutation failed for entry {entry_index}")]
+    Publish {
+        /// Immutable entry index in the journal.
+        entry_index: usize,
+        /// Redacted native failure.
+        #[source]
+        source: NativeRenameMutationError,
+    },
+}
+
+impl From<CatalogError> for RenameExecutionError {
+    fn from(error: CatalogError) -> Self {
+        Self::Catalog(error)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum MutationPhase {
+    Stage,
+    Publish,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ExecutionBoundary {
+    BeforePrepare,
+    AfterPrepare,
+    BeforeOperationCheckpoint(RenameOperationState),
+    AfterOperationCheckpoint(RenameOperationState),
+    BeforeMutation {
+        phase: MutationPhase,
+        entry_index: usize,
+    },
+    AfterMutation {
+        phase: MutationPhase,
+        entry_index: usize,
+    },
+    BeforeEntryCheckpoint {
+        state: RenameEntryState,
+        entry_index: usize,
+    },
+    AfterEntryCheckpoint {
+        state: RenameEntryState,
+        entry_index: usize,
+    },
+}
+
+trait ExecutionHook {
+    fn reach(&mut self, boundary: ExecutionBoundary) -> Result<(), RenameExecutionError>;
+}
+
+struct NoopExecutionHook;
+
+impl ExecutionHook for NoopExecutionHook {
+    fn reach(&mut self, _boundary: ExecutionBoundary) -> Result<(), RenameExecutionError> {
+        Ok(())
+    }
+}
+
+/// Inserts an immutable operation, stages every source, publishes in dependency-safe order, and
+/// checkpoints each successful filesystem mutation.
+///
+/// This is a deliberately durable saga rather than a fictional cross-filesystem/SQLite
+/// transaction. A syscall may succeed immediately before its checkpoint fails; the journal then
+/// remains behind the filesystem and the recovery phase must reconcile exact fingerprints. This
+/// function never retries or guesses in that state.
+///
+/// # Errors
+///
+/// Returns immediately after the first clock, catalogue, staging, or publication failure. The
+/// journal and filesystem are left at their last durable/native boundary for recovery; no target is
+/// overwritten and no compensating rename is attempted implicitly.
+pub fn execute_prepared_rename(
+    store: &mut CatalogStore,
+    operation: &PreparedRenameOperation,
+    clock: &mut impl JournalClock,
+) -> Result<RenamePublicationReceipt, RenameExecutionError> {
+    execute_prepared_rename_with_hook(store, operation, clock, &mut NoopExecutionHook)
+}
+
+fn execute_prepared_rename_with_hook(
+    store: &mut CatalogStore,
+    operation: &PreparedRenameOperation,
+    clock: &mut impl JournalClock,
+    hook: &mut impl ExecutionHook,
+) -> Result<RenamePublicationReceipt, RenameExecutionError> {
+    hook.reach(ExecutionBoundary::BeforePrepare)?;
+    store.prepare_rename_operation(operation)?;
+    hook.reach(ExecutionBoundary::AfterPrepare)?;
+    let mut timestamp = MonotonicTimestamp::new(operation.created_at_ms());
+    let operation_id = operation.operation_id();
+    hook.reach(ExecutionBoundary::BeforeOperationCheckpoint(
+        RenameOperationState::Staging,
+    ))?;
+    let mut revision = store.transition_rename_operation(
+        operation_id,
+        0,
+        RenameOperationState::Prepared,
+        RenameOperationState::Staging,
+        timestamp.next(clock)?,
+        None,
+    )?;
+    hook.reach(ExecutionBoundary::AfterOperationCheckpoint(
+        RenameOperationState::Staging,
+    ))?;
+
+    for (entry_index, entry) in operation.entries().iter().enumerate() {
+        hook.reach(ExecutionBoundary::BeforeMutation {
+            phase: MutationPhase::Stage,
+            entry_index,
+        })?;
+        stage_rename_entry(entry).map_err(|source| RenameExecutionError::Stage { entry_index, source })?;
+        hook.reach(ExecutionBoundary::AfterMutation {
+            phase: MutationPhase::Stage,
+            entry_index,
+        })?;
+        hook.reach(ExecutionBoundary::BeforeEntryCheckpoint {
+            state: RenameEntryState::Staged,
+            entry_index,
+        })?;
+        revision = store.checkpoint_rename_entry(
+            operation_id,
+            entry_index,
+            revision,
+            RenameOperationState::Staging,
+            RenameEntryState::Planned,
+            RenameEntryState::Staged,
+            timestamp.next(clock)?,
+            None,
+            None,
+        )?;
+        hook.reach(ExecutionBoundary::AfterEntryCheckpoint {
+            state: RenameEntryState::Staged,
+            entry_index,
+        })?;
+    }
+
+    hook.reach(ExecutionBoundary::BeforeOperationCheckpoint(
+        RenameOperationState::Publishing,
+    ))?;
+    revision = store.transition_rename_operation(
+        operation_id,
+        revision,
+        RenameOperationState::Staging,
+        RenameOperationState::Publishing,
+        timestamp.next(clock)?,
+        None,
+    )?;
+    hook.reach(ExecutionBoundary::AfterOperationCheckpoint(
+        RenameOperationState::Publishing,
+    ))?;
+
+    let mut publication_order = operation.entries().iter().enumerate().collect::<Vec<_>>();
+    publication_order.sort_by_key(|(_, entry)| entry.publish_order());
+    for (entry_index, entry) in publication_order {
+        hook.reach(ExecutionBoundary::BeforeMutation {
+            phase: MutationPhase::Publish,
+            entry_index,
+        })?;
+        let post_fingerprint = publish_rename_entry(entry)
+            .map_err(|source| RenameExecutionError::Publish { entry_index, source })?;
+        hook.reach(ExecutionBoundary::AfterMutation {
+            phase: MutationPhase::Publish,
+            entry_index,
+        })?;
+        hook.reach(ExecutionBoundary::BeforeEntryCheckpoint {
+            state: RenameEntryState::Published,
+            entry_index,
+        })?;
+        revision = store.checkpoint_rename_entry(
+            operation_id,
+            entry_index,
+            revision,
+            RenameOperationState::Publishing,
+            RenameEntryState::Staged,
+            RenameEntryState::Published,
+            timestamp.next(clock)?,
+            Some(&post_fingerprint),
+            None,
+        )?;
+        hook.reach(ExecutionBoundary::AfterEntryCheckpoint {
+            state: RenameEntryState::Published,
+            entry_index,
+        })?;
+    }
+
+    hook.reach(ExecutionBoundary::BeforeOperationCheckpoint(
+        RenameOperationState::CatalogPending,
+    ))?;
+    revision = store.transition_rename_operation(
+        operation_id,
+        revision,
+        RenameOperationState::Publishing,
+        RenameOperationState::CatalogPending,
+        timestamp.next(clock)?,
+        None,
+    )?;
+    hook.reach(ExecutionBoundary::AfterOperationCheckpoint(
+        RenameOperationState::CatalogPending,
+    ))?;
+    Ok(RenamePublicationReceipt {
+        operation_id,
+        revision,
+        state: RenameOperationState::CatalogPending,
+        published_entries: operation.entries().len(),
+    })
+}
+
+/// Resumes one non-terminal forward rename from exact journal and filesystem evidence.
+///
+/// Recovery is idempotent. A journal checkpoint that lags a successful native move is advanced only
+/// when exactly one expected fingerprint proves that move. Contradictory or ambiguous evidence is
+/// fenced into `needs_attention` (or cancelled before the first mutation) and is never guessed.
+/// This forward recovery also stops at `CatalogPending`; catalogue commit and rollback recovery are
+/// separate milestones.
+///
+/// # Errors
+///
+/// Returns [`RenameExecutionError::OperationNotFound`] when no unresolved operation exists,
+/// [`RenameExecutionError::RecoveryConflict`] after fencing contradictory evidence, or a redacted
+/// catalogue/native error when evidence cannot be read or a safe resumed mutation fails.
+pub fn recover_forward_rename(
+    store: &mut CatalogStore,
+    operation_id: Uuid,
+    clock: &mut impl JournalClock,
+) -> Result<RenamePublicationReceipt, RenameExecutionError> {
+    let mut operation = store
+        .load_unresolved_rename_operations()?
+        .into_iter()
+        .find(|operation| operation.operation_id == operation_id)
+        .ok_or(RenameExecutionError::OperationNotFound)?;
+    let mut timestamp = MonotonicTimestamp::new(operation.updated_at_ms);
+
+    if operation.state == RenameOperationState::NeedsAttention
+        || operation.state == RenameOperationState::RollingBack
+    {
+        return Err(RenameExecutionError::RecoveryConflict);
+    }
+    if operation.state == RenameOperationState::Prepared {
+        recover_prepared_phase(store, &mut operation, &mut timestamp, clock)?;
+    }
+    if operation.state == RenameOperationState::Staging {
+        recover_staging_phase(store, &mut operation, &mut timestamp, clock)?;
+    }
+    if operation.state == RenameOperationState::Publishing {
+        recover_publishing_phase(store, &mut operation, &mut timestamp, clock)?;
+    }
+    verify_catalog_pending(store, &operation, &mut timestamp, clock)?;
+    Ok(RenamePublicationReceipt {
+        operation_id: operation.operation_id,
+        revision: operation.revision,
+        state: RenameOperationState::CatalogPending,
+        published_entries: operation.entries.len(),
+    })
+}
+
+fn recover_prepared_phase(
+    store: &mut CatalogStore,
+    operation: &mut RenameJournalOperationRecord,
+    timestamp: &mut MonotonicTimestamp,
+    clock: &mut impl JournalClock,
+) -> Result<(), RenameExecutionError> {
+    for (entry_index, entry) in operation.entries.iter().enumerate() {
+        let source = inspect_recovery_path(entry_index, &entry.source_path, &entry.source_fingerprint)?;
+        let staging = inspect_recovery_path(entry_index, &entry.staging_path, &entry.source_fingerprint)?;
+        if source != RenamePathState::Expected || staging != RenamePathState::Missing {
+            return fence_recovery_conflict(store, operation, timestamp, clock);
+        }
+    }
+    operation.revision = store.transition_rename_operation(
+        operation.operation_id,
+        operation.revision,
+        RenameOperationState::Prepared,
+        RenameOperationState::Staging,
+        timestamp.next(clock)?,
+        None,
+    )?;
+    operation.state = RenameOperationState::Staging;
+    Ok(())
+}
+
+fn recover_staging_phase(
+    store: &mut CatalogStore,
+    operation: &mut RenameJournalOperationRecord,
+    timestamp: &mut MonotonicTimestamp,
+    clock: &mut impl JournalClock,
+) -> Result<(), RenameExecutionError> {
+    for entry_index in 0..operation.entries.len() {
+        let state = operation.entries[entry_index].state;
+        if state == RenameEntryState::Staged {
+            let staging = inspect_recovery_path(
+                entry_index,
+                &operation.entries[entry_index].staging_path,
+                &operation.entries[entry_index].source_fingerprint,
+            )?;
+            if staging != RenamePathState::Expected {
+                return fence_recovery_conflict(store, operation, timestamp, clock);
+            }
+            continue;
+        }
+        if state != RenameEntryState::Planned {
+            return fence_recovery_conflict(store, operation, timestamp, clock);
+        }
+        let entry = prepared_entry_from_record(&operation.entries[entry_index]);
+        let source = inspect_recovery_path(entry_index, entry.source_path(), entry.source_fingerprint())?;
+        let staging = inspect_recovery_path(entry_index, entry.staging_path(), entry.source_fingerprint())?;
+        match (source, staging) {
+            (RenamePathState::Expected, RenamePathState::Missing) => {
+                stage_rename_entry(&entry)
+                    .map_err(|source| RenameExecutionError::Stage { entry_index, source })?;
+            }
+            (RenamePathState::Missing, RenamePathState::Expected) => {}
+            _ => return fence_recovery_conflict(store, operation, timestamp, clock),
+        }
+        operation.revision = store.checkpoint_rename_entry(
+            operation.operation_id,
+            entry_index,
+            operation.revision,
+            RenameOperationState::Staging,
+            RenameEntryState::Planned,
+            RenameEntryState::Staged,
+            timestamp.next(clock)?,
+            None,
+            None,
+        )?;
+        operation.entries[entry_index].state = RenameEntryState::Staged;
+    }
+    operation.revision = store.transition_rename_operation(
+        operation.operation_id,
+        operation.revision,
+        RenameOperationState::Staging,
+        RenameOperationState::Publishing,
+        timestamp.next(clock)?,
+        None,
+    )?;
+    operation.state = RenameOperationState::Publishing;
+    Ok(())
+}
+
+fn recover_publishing_phase(
+    store: &mut CatalogStore,
+    operation: &mut RenameJournalOperationRecord,
+    timestamp: &mut MonotonicTimestamp,
+    clock: &mut impl JournalClock,
+) -> Result<(), RenameExecutionError> {
+    let mut publication_order = (0..operation.entries.len()).collect::<Vec<_>>();
+    publication_order.sort_by_key(|index| operation.entries[*index].publish_order);
+    for entry_index in publication_order {
+        let state = operation.entries[entry_index].state;
+        if state == RenameEntryState::Published {
+            let target = inspect_recovery_path(
+                entry_index,
+                &operation.entries[entry_index].target_path,
+                &operation.entries[entry_index].source_fingerprint,
+            )?;
+            if target != RenamePathState::Expected {
+                return fence_recovery_conflict(store, operation, timestamp, clock);
+            }
+            continue;
+        }
+        if state != RenameEntryState::Staged {
+            return fence_recovery_conflict(store, operation, timestamp, clock);
+        }
+        let entry = prepared_entry_from_record(&operation.entries[entry_index]);
+        let staging = inspect_recovery_path(entry_index, entry.staging_path(), entry.source_fingerprint())?;
+        let target = inspect_recovery_path(entry_index, entry.target_path(), entry.source_fingerprint())?;
+        let post_fingerprint = match (staging, target) {
+            (RenamePathState::Expected, RenamePathState::Missing) => publish_rename_entry(&entry)
+                .map_err(|source| RenameExecutionError::Publish { entry_index, source })?,
+            (RenamePathState::Missing, RenamePathState::Expected) => entry.source_fingerprint().clone(),
+            _ => return fence_recovery_conflict(store, operation, timestamp, clock),
+        };
+        operation.revision = store.checkpoint_rename_entry(
+            operation.operation_id,
+            entry_index,
+            operation.revision,
+            RenameOperationState::Publishing,
+            RenameEntryState::Staged,
+            RenameEntryState::Published,
+            timestamp.next(clock)?,
+            Some(&post_fingerprint),
+            None,
+        )?;
+        operation.entries[entry_index].state = RenameEntryState::Published;
+        operation.entries[entry_index].post_fingerprint = Some(post_fingerprint);
+    }
+    operation.revision = store.transition_rename_operation(
+        operation.operation_id,
+        operation.revision,
+        RenameOperationState::Publishing,
+        RenameOperationState::CatalogPending,
+        timestamp.next(clock)?,
+        None,
+    )?;
+    operation.state = RenameOperationState::CatalogPending;
+    Ok(())
+}
+
+fn verify_catalog_pending(
+    store: &mut CatalogStore,
+    operation: &RenameJournalOperationRecord,
+    timestamp: &mut MonotonicTimestamp,
+    clock: &mut impl JournalClock,
+) -> Result<(), RenameExecutionError> {
+    if operation.state != RenameOperationState::CatalogPending {
+        return fence_recovery_conflict(store, operation, timestamp, clock);
+    }
+    for (entry_index, entry) in operation.entries.iter().enumerate() {
+        if entry.state != RenameEntryState::Published
+            || inspect_recovery_path(entry_index, &entry.target_path, &entry.source_fingerprint)?
+                != RenamePathState::Expected
+        {
+            return fence_recovery_conflict(store, operation, timestamp, clock);
+        }
+    }
+    Ok(())
+}
+
+fn prepared_entry_from_record(entry: &RenameJournalEntryRecord) -> PreparedRenameEntry {
+    PreparedRenameEntry::new(
+        entry.asset_id,
+        entry.location_id,
+        entry.source_path.clone(),
+        entry.target_path.clone(),
+        entry.staging_path.clone(),
+        entry.source_fingerprint.clone(),
+        entry.transition_kind,
+        entry.depends_on_location_id,
+        entry.cycle_ordinal,
+        entry.publish_order,
+    )
+}
+
+fn inspect_recovery_path(
+    entry_index: usize,
+    path: &NativePathKey,
+    expected: &RenameFingerprint,
+) -> Result<RenamePathState, RenameExecutionError> {
+    inspect_rename_path(path, expected)
+        .map_err(|source| RenameExecutionError::Inspect { entry_index, source })
+}
+
+fn fence_recovery_conflict<T>(
+    store: &mut CatalogStore,
+    operation: &RenameJournalOperationRecord,
+    timestamp: &mut MonotonicTimestamp,
+    clock: &mut impl JournalClock,
+) -> Result<T, RenameExecutionError> {
+    if operation.state == RenameOperationState::NeedsAttention
+        || operation.state == RenameOperationState::RollingBack
+    {
+        return Err(RenameExecutionError::RecoveryConflict);
+    }
+    let next_state = if operation.state == RenameOperationState::Prepared {
+        RenameOperationState::Cancelled
+    } else {
+        RenameOperationState::NeedsAttention
+    };
+    store.transition_rename_operation(
+        operation.operation_id,
+        operation.revision,
+        operation.state,
+        next_state,
+        timestamp.next(clock)?,
+        Some("recovery_conflict"),
+    )?;
+    Err(RenameExecutionError::RecoveryConflict)
+}
+
+struct MonotonicTimestamp {
+    last_ms: i64,
+}
+
+impl MonotonicTimestamp {
+    const fn new(initial_ms: i64) -> Self {
+        Self { last_ms: initial_ms }
+    }
+
+    fn next(&mut self, clock: &mut impl JournalClock) -> Result<i64, RenameExecutionError> {
+        self.last_ms = self.last_ms.max(clock.now_ms()?);
+        Ok(self.last_ms)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use atlas_catalog_store::{CatalogStore, CatalogStoreConfig};
+    use atlas_library_scanner::{ScanOptions, scan_root};
+    use atlas_native_path_key::NativePathKey;
+    use atlas_rename_core::{
+        PreparedRenameEntry, PreparedRenameOperation, RenameEntryState, RenameOperationState, TransitionKind,
+    };
+    use atlas_rename_fs::fingerprint_regular_file;
+    use image::{ImageBuffer, Rgba};
+
+    use super::*;
+
+    #[derive(Default)]
+    struct FixedClock {
+        value: i64,
+    }
+
+    impl JournalClock for FixedClock {
+        fn now_ms(&mut self) -> Result<i64, RenameExecutionError> {
+            self.value += 1;
+            Ok(self.value)
+        }
+    }
+
+    fn write_png(path: &Path, value: u8) -> Result<(), Box<dyn std::error::Error>> {
+        ImageBuffer::from_pixel(2, 2, Rgba([value, value, value, u8::MAX])).save(path)?;
+        Ok(())
+    }
+
+    fn journal_fixture(
+        directory: &Path,
+        sources_and_targets: &[(&str, &str)],
+    ) -> Result<(CatalogStore, CatalogStoreConfig, PreparedRenameOperation), Box<dyn std::error::Error>> {
+        for (index, (source, _)) in sources_and_targets.iter().enumerate() {
+            write_png(
+                &directory.join(source),
+                u8::try_from(index + 1).map_err(|_| "fixture index overflow")?,
+            )?;
+        }
+        let report = scan_root(directory, ScanOptions::default())?;
+        let canonical_directory = fs::canonicalize(directory)?;
+        let config = CatalogStoreConfig {
+            database_path: directory.join(".iv-rename-runtime-test.sqlite"),
+            enable_wal: false,
+            enable_fts5: true,
+        };
+        let mut store = CatalogStore::open(&config)?;
+        let summary = store.apply_scan_report(&report)?;
+        let browse = store.list_browse_assets(summary.root_id, 0, sources_and_targets.len())?;
+
+        let mut entries = Vec::with_capacity(sources_and_targets.len());
+        for (entry_index, (source_name, target_name)) in sources_and_targets.iter().enumerate() {
+            let source = canonical_directory.join(source_name);
+            let record = browse
+                .assets
+                .iter()
+                .find(|asset| asset.file_name == *source_name)
+                .ok_or("catalogue source missing")?;
+            let source_key = NativePathKey::from_absolute_path(&source)?;
+            entries.push(PreparedRenameEntry::new(
+                record.asset_id,
+                record.location_key,
+                source_key.clone(),
+                NativePathKey::from_absolute_path(&canonical_directory.join(target_name))?,
+                NativePathKey::from_absolute_path(
+                    &canonical_directory.join(format!(".iv-stage-runtime-{entry_index:04}")),
+                )?,
+                fingerprint_regular_file(&source_key)?,
+                TransitionKind::Rename,
+                None,
+                None,
+                entry_index,
+            ));
+        }
+        Ok((
+            store,
+            config,
+            PreparedRenameOperation::new(
+                Uuid::new_v4(),
+                summary.root_id,
+                [0x11; 32],
+                [0x22; 32],
+                0,
+                entries,
+            )?,
+        ))
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn forward_execution_publishes_and_checkpoints_every_entry() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let (mut store, _config, operation) =
+            journal_fixture(directory.path(), &[("before.png", "after.png")])?;
+        let mut clock = FixedClock::default();
+
+        let receipt = execute_prepared_rename(&mut store, &operation, &mut clock)?;
+
+        assert_eq!(receipt.operation_id, operation.operation_id());
+        assert_eq!(receipt.revision, 5);
+        assert_eq!(receipt.state, RenameOperationState::CatalogPending);
+        assert_eq!(receipt.published_entries, 1);
+        assert!(!directory.path().join("before.png").exists());
+        assert!(directory.path().join("after.png").exists());
+        let unresolved = store.load_unresolved_rename_operations()?;
+        assert_eq!(unresolved.len(), 1);
+        assert_eq!(unresolved[0].state, RenameOperationState::CatalogPending);
+        assert_eq!(unresolved[0].revision, 5);
+        assert_eq!(unresolved[0].entries[0].state, RenameEntryState::Published);
+        assert_eq!(
+            unresolved[0].entries[0].post_fingerprint,
+            Some(unresolved[0].entries[0].source_fingerprint.clone())
+        );
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn forward_execution_uses_staging_to_complete_a_swap() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let first = directory.path().join("a.png");
+        let second = directory.path().join("b.png");
+        let (mut store, _config, operation) =
+            journal_fixture(directory.path(), &[("a.png", "b.png"), ("b.png", "a.png")])?;
+        let first_before = fs::read(&first)?;
+        let second_before = fs::read(&second)?;
+        let mut clock = FixedClock::default();
+
+        let receipt = execute_prepared_rename(&mut store, &operation, &mut clock)?;
+
+        assert_eq!(receipt.revision, 7);
+        assert_eq!(fs::read(first)?, second_before);
+        assert_eq!(fs::read(second)?, first_before);
+        assert!(operation.entries().iter().all(|entry| {
+            entry
+                .staging_path()
+                .to_path_buf()
+                .is_ok_and(|path| !path.exists())
+        }));
+        let unresolved = store.load_unresolved_rename_operations()?;
+        assert!(
+            unresolved[0]
+                .entries
+                .iter()
+                .all(|entry| entry.state == RenameEntryState::Published)
+        );
+        Ok(())
+    }
+
+    struct FailAtBoundary {
+        target: ExecutionBoundary,
+        hit: bool,
+    }
+
+    impl ExecutionHook for FailAtBoundary {
+        fn reach(&mut self, boundary: ExecutionBoundary) -> Result<(), RenameExecutionError> {
+            if boundary == self.target {
+                self.hit = true;
+                return Err(RenameExecutionError::ClockUnavailable);
+            }
+            Ok(())
+        }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn every_forward_boundary_keeps_one_file_and_a_reopenable_journal()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let boundaries = [
+            ExecutionBoundary::BeforePrepare,
+            ExecutionBoundary::AfterPrepare,
+            ExecutionBoundary::BeforeOperationCheckpoint(RenameOperationState::Staging),
+            ExecutionBoundary::AfterOperationCheckpoint(RenameOperationState::Staging),
+            ExecutionBoundary::BeforeMutation {
+                phase: MutationPhase::Stage,
+                entry_index: 0,
+            },
+            ExecutionBoundary::AfterMutation {
+                phase: MutationPhase::Stage,
+                entry_index: 0,
+            },
+            ExecutionBoundary::BeforeEntryCheckpoint {
+                state: RenameEntryState::Staged,
+                entry_index: 0,
+            },
+            ExecutionBoundary::AfterEntryCheckpoint {
+                state: RenameEntryState::Staged,
+                entry_index: 0,
+            },
+            ExecutionBoundary::BeforeOperationCheckpoint(RenameOperationState::Publishing),
+            ExecutionBoundary::AfterOperationCheckpoint(RenameOperationState::Publishing),
+            ExecutionBoundary::BeforeMutation {
+                phase: MutationPhase::Publish,
+                entry_index: 0,
+            },
+            ExecutionBoundary::AfterMutation {
+                phase: MutationPhase::Publish,
+                entry_index: 0,
+            },
+            ExecutionBoundary::BeforeEntryCheckpoint {
+                state: RenameEntryState::Published,
+                entry_index: 0,
+            },
+            ExecutionBoundary::AfterEntryCheckpoint {
+                state: RenameEntryState::Published,
+                entry_index: 0,
+            },
+            ExecutionBoundary::BeforeOperationCheckpoint(RenameOperationState::CatalogPending),
+            ExecutionBoundary::AfterOperationCheckpoint(RenameOperationState::CatalogPending),
+        ];
+
+        for boundary in boundaries {
+            let directory = tempfile::tempdir()?;
+            let (mut store, config, operation) =
+                journal_fixture(directory.path(), &[("before.png", "after.png")])?;
+            let entry = &operation.entries()[0];
+            let source = entry.source_path().to_path_buf()?;
+            let staging = entry.staging_path().to_path_buf()?;
+            let target = entry.target_path().to_path_buf()?;
+            let original_bytes = fs::read(&source)?;
+            let mut clock = FixedClock::default();
+            let mut hook = FailAtBoundary {
+                target: boundary,
+                hit: false,
+            };
+
+            assert!(matches!(
+                execute_prepared_rename_with_hook(&mut store, &operation, &mut clock, &mut hook,),
+                Err(RenameExecutionError::ClockUnavailable)
+            ));
+            assert!(hook.hit, "fault boundary was not reached: {boundary:?}");
+            drop(store);
+
+            let mut reopened = CatalogStore::open(&config)?;
+            let unresolved = reopened.load_unresolved_rename_operations()?;
+            if boundary == ExecutionBoundary::BeforePrepare {
+                assert!(unresolved.is_empty());
+            } else {
+                assert_eq!(unresolved.len(), 1);
+                assert_eq!(unresolved[0].operation_id, operation.operation_id());
+            }
+            let present = [&source, &staging, &target]
+                .into_iter()
+                .filter(|path| path.exists())
+                .collect::<Vec<_>>();
+            assert_eq!(present.len(), 1, "file count changed at {boundary:?}");
+            assert_eq!(fs::read(present[0])?, original_bytes);
+
+            if boundary != ExecutionBoundary::BeforePrepare {
+                let receipt = recover_forward_rename(
+                    &mut reopened,
+                    operation.operation_id(),
+                    &mut FixedClock::default(),
+                )?;
+                assert_eq!(receipt.state, RenameOperationState::CatalogPending);
+                assert!(!source.exists());
+                assert!(!staging.exists());
+                assert_eq!(fs::read(&target)?, original_bytes);
+                let second = recover_forward_rename(
+                    &mut reopened,
+                    operation.operation_id(),
+                    &mut FixedClock::default(),
+                )?;
+                assert_eq!(second, receipt);
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn recovery_never_overwrites_a_third_party_target() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let (mut store, config, operation) =
+            journal_fixture(directory.path(), &[("before.png", "after.png")])?;
+        let entry = &operation.entries()[0];
+        let staging = entry.staging_path().to_path_buf()?;
+        let target = entry.target_path().to_path_buf()?;
+        let original = fs::read(entry.source_path().to_path_buf()?)?;
+        let mut hook = FailAtBoundary {
+            target: ExecutionBoundary::AfterEntryCheckpoint {
+                state: RenameEntryState::Staged,
+                entry_index: 0,
+            },
+            hit: false,
+        };
+        assert!(
+            execute_prepared_rename_with_hook(&mut store, &operation, &mut FixedClock::default(), &mut hook,)
+                .is_err()
+        );
+        fs::write(&target, b"third-party")?;
+        drop(store);
+
+        let mut reopened = CatalogStore::open(&config)?;
+        assert!(matches!(
+            recover_forward_rename(
+                &mut reopened,
+                operation.operation_id(),
+                &mut FixedClock::default(),
+            ),
+            Err(RenameExecutionError::RecoveryConflict)
+        ));
+        assert_eq!(fs::read(target)?, b"third-party");
+        assert_eq!(fs::read(staging)?, original);
+        let unresolved = reopened.load_unresolved_rename_operations()?;
+        assert_eq!(unresolved[0].state, RenameOperationState::NeedsAttention);
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn recovery_completes_a_partially_staged_or_published_swap() -> Result<(), Box<dyn std::error::Error>> {
+        let boundaries = [
+            ExecutionBoundary::AfterEntryCheckpoint {
+                state: RenameEntryState::Staged,
+                entry_index: 0,
+            },
+            ExecutionBoundary::AfterMutation {
+                phase: MutationPhase::Publish,
+                entry_index: 0,
+            },
+        ];
+        for boundary in boundaries {
+            let directory = tempfile::tempdir()?;
+            let first = directory.path().join("a.png");
+            let second = directory.path().join("b.png");
+            let (mut store, config, operation) =
+                journal_fixture(directory.path(), &[("a.png", "b.png"), ("b.png", "a.png")])?;
+            let first_before = fs::read(&first)?;
+            let second_before = fs::read(&second)?;
+            let mut hook = FailAtBoundary {
+                target: boundary,
+                hit: false,
+            };
+            assert!(
+                execute_prepared_rename_with_hook(
+                    &mut store,
+                    &operation,
+                    &mut FixedClock::default(),
+                    &mut hook,
+                )
+                .is_err()
+            );
+            drop(store);
+
+            let mut reopened = CatalogStore::open(&config)?;
+            recover_forward_rename(
+                &mut reopened,
+                operation.operation_id(),
+                &mut FixedClock::default(),
+            )?;
+            assert_eq!(fs::read(&first)?, second_before);
+            assert_eq!(fs::read(&second)?, first_before);
+            assert!(operation.entries().iter().all(|entry| {
+                entry
+                    .staging_path()
+                    .to_path_buf()
+                    .is_ok_and(|path| !path.exists())
+            }));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn journal_timestamps_never_regress_when_the_wall_clock_moves_backwards()
+    -> Result<(), Box<dyn std::error::Error>> {
+        struct BackwardsClock(i64);
+        impl JournalClock for BackwardsClock {
+            fn now_ms(&mut self) -> Result<i64, RenameExecutionError> {
+                self.0 -= 1;
+                Ok(self.0)
+            }
+        }
+
+        let mut clock = BackwardsClock(50);
+        let mut timestamp = MonotonicTimestamp::new(100);
+        assert_eq!(timestamp.next(&mut clock)?, 100);
+        assert_eq!(timestamp.next(&mut clock)?, 100);
+        Ok(())
+    }
+}
