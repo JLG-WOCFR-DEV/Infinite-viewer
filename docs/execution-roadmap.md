@@ -258,7 +258,7 @@ L’`asset_id` reste l’identité ; le chemin est une localisation mutable.
 | R12 | EN COURS | Luna + Terra | E3     | R07–R10   | historique, rapport et reprise UX persistants               | Undo/Resume UI synthétiques verts ; restart natif et rapport restent          |
 | R13 | PLANIFIÉ | Sol          | E4     | R07–R12   | chaos test 1k+ fichiers macOS/Windows                       | kill process, disque plein, permission, tiers-modification et cycles couverts |
 | R14 | FAIT     | Terra        | E2     | R01       | trait `FileTypeDetector` et fake déterministe               | timeout/cancel/score/version du modèle ; aucune dépendance renderer/React     |
-| R15 | PLANIFIÉ | Sol + Terra  | E2     | R14       | spike Magika embarqué vs sidecar worker                     | mémoire, latence, licences, taille modèle, isolation et mise à jour comparées |
+| R15 | FAIT     | Sol + Terra  | E2     | R14       | spike Magika embarqué vs sidecar worker                     | sidecar dédié retenu ; mesures macOS faites, reproduction Windows due en R16  |
 | R16 | PLANIFIÉ | Terra        | E3     | R15       | adapter Magika local borné                                  | résultat label/MIME/groupe/score/mode/version ; erreurs normalisées           |
 | R17 | PLANIFIÉ | Terra        | E2     | R16, V01  | intégration différée au scanner                             | détection hors boucle renderer, concurrence bornée, cache par empreinte       |
 | R18 | PLANIFIÉ | Luna + Terra | E2     | R17       | UI mismatch extension/type                                  | signalement uniquement ; jamais de renommage ou acceptation automatique       |

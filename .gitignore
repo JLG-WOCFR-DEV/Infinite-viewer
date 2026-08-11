@@ -35,5 +35,8 @@ __pycache__/
 # Generated test, coverage and benchmark evidence
 /artifacts/*
 !/artifacts/.gitkeep
+!/artifacts/benchmarks/
+/artifacts/benchmarks/*
+!/artifacts/benchmarks/magika-r15-macos.json
 /tests/e2e/artifacts/*
 !/tests/e2e/artifacts/.gitkeep

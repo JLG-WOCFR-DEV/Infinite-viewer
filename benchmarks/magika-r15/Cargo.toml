@@ -1,0 +1,11 @@
+[package]
+name = "infinite-viewer-magika-r15-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+magika = "=1.1.0"
+ort = "=2.0.0-rc.12"
+
+[workspace]

@@ -1,0 +1,131 @@
+{
+  "schemaVersion": 1,
+  "reportKind": "aggregate",
+  "benchmark": "magika-r15-embedded-vs-persistent-sidecar",
+  "capturedAt": "2026-08-11",
+  "machine": "macos-26.6.1-arm64-apple-m4-24gb",
+  "gitSha": "632862fcd51822b68312819b7bfcad8dd0c2a38b",
+  "rust": "1.96.0",
+  "magika": "1.1.0",
+  "onnxRuntimeBinding": "ort-2.0.0-rc.12",
+  "onnxRuntimeDistributions": [
+    {
+      "target": "aarch64-apple-darwin",
+      "version": "1.24.2",
+      "archiveBytes": 31604221,
+      "archiveSha256": "0af4fa503e8ea285245b47ee42d0a7461b8156a81270857da0c1d4ecf858abde",
+      "libraryBytes": 35361512,
+      "librarySha256": "87df6f94dd559ea958748adc80fd4c46d91c52bc025771f513291d155539590a",
+      "licenseSha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c",
+      "thirdPartyNoticesSha256": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2"
+    },
+    {
+      "target": "x86_64-pc-windows-msvc",
+      "version": "1.24.2",
+      "archiveBytes": 74075355,
+      "archiveSha256": "8e3e9c826375352e29cb2614fe44f3d7a4b0ff7b8028ad7a456af9d949a7e8b0",
+      "libraryBytes": 14148680,
+      "librarySha256": "114947d633e6844ce3c4b51ef6678f776628571d08a5763859c61642c8dcca9c",
+      "providerLibraryBytes": 22048,
+      "providerLibrarySha256": "c10763a3764f5c292072533560c341565be64f38fd2807ed5035cd177d3bbb26",
+      "licenseSha256": "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674",
+      "thirdPartyNoticesSha256": "fb0af774b4d7cffc5b9d046f2aaeade2f37df2f80abf8033c95dfffcc77a8866"
+    }
+  ],
+  "model": {
+    "name": "standard_v3_3",
+    "bytes": 3163737,
+    "sha256": "fe2d2eb49c5f88a9e0a6c048e15d6ffdf86235519c2afc535044de433169ec8c"
+  },
+  "binary": {
+    "releaseBytes": 27457616,
+    "strippedBytes": 20120120,
+    "sha256": "4b2d53e4aedca95006f049cca1195192dbfefd4edd61361fe8e99d3a8e7103c0"
+  },
+  "runner": {
+    "source": "benchmarks/magika-r15/src/main.rs",
+    "sourceSha256": "6c9045c43ddecddaf4897e4f344b900916214d1e4ee7b8ef1dfb9f098e11923f",
+    "lockSha256": "70a1f4b165bd95ee26aa743ca8e0ae1cbda6318407ee7959240ec5d76a159bb4",
+    "build": "CARGO_TARGET_DIR=/tmp/infinite-viewer-magika-r15-target cargo build --release --locked",
+    "run": "for mode in embedded sidecar; do for run in 1 2 3; do $SPIKE $mode; done; done"
+  },
+  "method": {
+    "samplesPerRun": 500,
+    "runs": 3,
+    "input": "4096-byte synthetic JavaScript-like buffer",
+    "sidecarTransport": "persistent local line-framed request/response spike",
+    "notes": [
+      "The same release binary and embedded model were used for both modes.",
+      "RSS is an observed whole-process value, not an allocation delta.",
+      "R16 replaces the spike transport with bounded binary framing."
+    ]
+  },
+  "runs": [
+    {
+      "mode": "embedded",
+      "samples": 500,
+      "startupUs": 17397,
+      "durationUs": 915603,
+      "rssKiB": 43792,
+      "p50Us": 1753,
+      "p95Us": 2258,
+      "p99Us": 2931,
+      "maxUs": 3552
+    },
+    {
+      "mode": "embedded",
+      "samples": 500,
+      "startupUs": 11337,
+      "durationUs": 927874,
+      "rssKiB": 44416,
+      "p50Us": 1760,
+      "p95Us": 2325,
+      "p99Us": 3197,
+      "maxUs": 4790
+    },
+    {
+      "mode": "embedded",
+      "samples": 500,
+      "startupUs": 11469,
+      "durationUs": 1023876,
+      "rssKiB": 44128,
+      "p50Us": 1784,
+      "p95Us": 2820,
+      "p99Us": 5897,
+      "maxUs": 17759
+    },
+    {
+      "mode": "persistent-sidecar",
+      "samples": 500,
+      "startupUs": 15183,
+      "durationUs": 950731,
+      "rssKiB": 44304,
+      "p50Us": 1791,
+      "p95Us": 2465,
+      "p99Us": 3503,
+      "maxUs": 5075
+    },
+    {
+      "mode": "persistent-sidecar",
+      "samples": 500,
+      "startupUs": 14539,
+      "durationUs": 918324,
+      "rssKiB": 44032,
+      "p50Us": 1752,
+      "p95Us": 2287,
+      "p99Us": 2815,
+      "maxUs": 3627
+    },
+    {
+      "mode": "persistent-sidecar",
+      "samples": 500,
+      "startupUs": 15308,
+      "durationUs": 928664,
+      "rssKiB": 44336,
+      "p50Us": 1776,
+      "p95Us": 2283,
+      "p99Us": 2531,
+      "maxUs": 3417
+    }
+  ]
+}
