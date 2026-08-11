@@ -1,6 +1,7 @@
 mod library_commands;
 mod media_worker_host;
 mod preview_cache;
+mod rename_recovery;
 mod viewport_host;
 
 use std::future::Future;
@@ -34,6 +35,7 @@ use media_worker_host::{
 #[cfg(feature = "e2e")]
 use media_worker_host::{media_worker_e2e_job_outcome, media_worker_e2e_reject_stale_preview};
 use preview_cache::{find_preview_path, load_preview, persist_preview, schedule_preview_cache_maintenance};
+use rename_recovery::recover_startup_renames;
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tokio::sync::{Mutex, Notify};
 use tokio::time::{Instant as TokioInstant, MissedTickBehavior};
@@ -494,6 +496,17 @@ pub fn run() -> Result<(), tauri::Error> {
         .plugin(tauri_plugin_wdio_webdriver::init());
     let builder = builder
         .setup(|app| {
+            let database_path =
+                library_commands::catalog_database_path(app.handle()).map_err(std::io::Error::other)?;
+            let recovery = recover_startup_renames(&database_path)
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
+            if recovery != atlas_rename_runtime::RenameStartupRecoveryReport::default() {
+                eprintln!(
+                    "rename startup recovery: recovered={}, cancelled={}, attention_required={}",
+                    recovery.recovered, recovery.cancelled, recovery.attention_required
+                );
+            }
+            app.manage(recovery);
             schedule_preview_cache_maintenance(app.handle().clone());
             app.manage(MediaWorkerState::start(app.handle()));
             Ok(())

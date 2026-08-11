@@ -35,6 +35,7 @@ catalog-store = { package = "atlas-catalog-store", path = "../../../crates/catal
 library-scanner = { package = "atlas-library-scanner", path = "../../../crates/library-scanner" }
 atlas-media-protocol = { path = "../../../crates/media-protocol" }
 atlas-native-file-id = { path = "../../../crates/native-file-id" }
+atlas-rename-runtime = { path = "../../../crates/rename-runtime" }
 blake3.workspace = true
 fs2.workspace = true
 renderer-wgpu = { package = "atlas-renderer-wgpu", path = "../../../crates/renderer-wgpu" }

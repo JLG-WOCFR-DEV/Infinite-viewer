@@ -249,6 +249,7 @@ dependencies = [
  "atlas-library-scanner",
  "atlas-media-protocol",
  "atlas-native-file-id",
+ "atlas-rename-runtime",
  "atlas-renderer-wgpu",
  "atlas-viewport-engine",
  "blake3",

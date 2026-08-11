@@ -63,6 +63,22 @@ pub struct RenamePublicationReceipt {
     pub published_entries: usize,
 }
 
+/// Aggregate result of the mandatory rename-journal pass performed before the desktop shell is
+/// exposed.
+///
+/// Contradictory native evidence is not a process failure: the affected operation is fenced into
+/// `needs_attention`, or cancelled when it was still prepared and no filesystem mutation had
+/// started. Catalogue, clock, or native observation failures still abort the pass.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RenameStartupRecoveryReport {
+    /// Operations whose filesystem publication and catalogue commit were completed.
+    pub recovered: usize,
+    /// Prepared operations safely cancelled before their first filesystem mutation.
+    pub cancelled: usize,
+    /// Mutated operations retained for explicit human attention instead of being guessed.
+    pub attention_required: usize,
+}
+
 /// Fail-closed forward-execution failure without native path contents.
 #[derive(Debug, Error)]
 pub enum RenameExecutionError {
@@ -407,7 +423,7 @@ pub fn recover_forward_rename(
     clock: &mut impl JournalClock,
 ) -> Result<RenamePublicationReceipt, RenameExecutionError> {
     let unresolved = store.load_unresolved_rename_operations()?;
-    let Some(mut operation) = unresolved
+    let Some(operation) = unresolved
         .into_iter()
         .find(|operation| operation.operation_id == operation_id)
     else {
@@ -421,6 +437,54 @@ pub fn recover_forward_rename(
             })
             .ok_or(RenameExecutionError::OperationNotFound);
     };
+    recover_unresolved_forward_rename(store, operation, clock)
+}
+
+/// Recovers every non-terminal forward rename before other desktop catalogue consumers start.
+///
+/// The unresolved journal is loaded once in its stable database order. Operations with
+/// contradictory evidence are fenced and counted, while an infrastructure or observation error
+/// aborts the pass so the application cannot expose a catalogue that may lag the filesystem.
+/// Calling this function again is safe: completed and cancelled operations are terminal and no
+/// longer appear in the unresolved set.
+///
+/// # Errors
+///
+/// Returns a redacted catalogue, clock, or native observation error when a safe decision could not
+/// be made for every unresolved operation. A conflict that was durably fenced is reported in the
+/// returned counts rather than as an error.
+pub fn recover_all_forward_renames(
+    store: &mut CatalogStore,
+    clock: &mut impl JournalClock,
+) -> Result<RenameStartupRecoveryReport, RenameExecutionError> {
+    let unresolved = store.load_unresolved_rename_operations()?;
+    let mut report = RenameStartupRecoveryReport::default();
+    for operation in unresolved {
+        let operation_id = operation.operation_id;
+        match recover_unresolved_forward_rename(store, operation, clock) {
+            Ok(_) => report.recovered += 1,
+            Err(RenameExecutionError::RecoveryConflict) => {
+                let remains_unresolved = store
+                    .load_unresolved_rename_operations()?
+                    .into_iter()
+                    .any(|operation| operation.operation_id == operation_id);
+                if remains_unresolved {
+                    report.attention_required += 1;
+                } else {
+                    report.cancelled += 1;
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(report)
+}
+
+fn recover_unresolved_forward_rename(
+    store: &mut CatalogStore,
+    mut operation: RenameJournalOperationRecord,
+    clock: &mut impl JournalClock,
+) -> Result<RenamePublicationReceipt, RenameExecutionError> {
     let mut timestamp = MonotonicTimestamp::new(operation.updated_at_ms);
 
     if operation.state == RenameOperationState::NeedsAttention
@@ -767,6 +831,48 @@ mod tests {
                 entries,
             )?,
         ))
+    }
+
+    fn single_entry_operation_in_store(
+        store: &mut CatalogStore,
+        directory: &Path,
+        source_name: &str,
+        target_name: &str,
+        created_at_ms: i64,
+    ) -> Result<PreparedRenameOperation, Box<dyn std::error::Error>> {
+        let report = scan_root(directory, ScanOptions::default())?;
+        let summary = store.apply_scan_report(&report)?;
+        let source = fs::canonicalize(directory)?.join(source_name);
+        let source_key = NativePathKey::from_absolute_path(&source)?;
+        let record = store
+            .list_browse_assets(summary.root_id, 0, 10)?
+            .assets
+            .into_iter()
+            .find(|asset| asset.file_name == source_name)
+            .ok_or("catalogue source missing")?;
+        PreparedRenameOperation::new(
+            Uuid::new_v4(),
+            summary.root_id,
+            [0x31; 32],
+            [0x32; 32],
+            created_at_ms,
+            vec![PreparedRenameEntry::new(
+                record.asset_id,
+                record.location_key,
+                source_key.clone(),
+                NativePathKey::from_absolute_path(&fs::canonicalize(directory)?.join(target_name))?,
+                NativePathKey::from_absolute_path(
+                    &fs::canonicalize(directory)?
+                        .join(format!(".iv-stage-startup-{}", Uuid::new_v4().simple())),
+                )?,
+                fingerprint_regular_file(&source_key)?,
+                TransitionKind::Rename,
+                None,
+                None,
+                0,
+            )],
+        )
+        .map_err(Into::into)
     }
 
     #[cfg(any(target_os = "macos", windows))]
@@ -1139,6 +1245,175 @@ mod tests {
         assert_eq!(fs::read(target)?, b"third-party");
         assert_eq!(fs::read(staging)?, original);
         let unresolved = reopened.load_unresolved_rename_operations()?;
+        assert_eq!(unresolved[0].state, RenameOperationState::NeedsAttention);
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn startup_recovery_completes_an_interrupted_operation_once() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("before.png");
+        let target = directory.path().join("after.png");
+        let (mut store, config, operation) =
+            journal_fixture(directory.path(), &[("before.png", "after.png")])?;
+        let original = fs::read(&source)?;
+        let mut hook = FailAtBoundary {
+            target: ExecutionBoundary::AfterMutation {
+                phase: MutationPhase::Stage,
+                entry_index: 0,
+            },
+            hit: false,
+        };
+        assert!(
+            execute_prepared_rename_with_hook(&mut store, &operation, &mut FixedClock::default(), &mut hook,)
+                .is_err()
+        );
+        assert!(hook.hit);
+        drop(store);
+
+        let mut reopened = CatalogStore::open(&config)?;
+        let report = recover_all_forward_renames(&mut reopened, &mut FixedClock::default())?;
+        assert_eq!(
+            report,
+            RenameStartupRecoveryReport {
+                recovered: 1,
+                cancelled: 0,
+                attention_required: 0,
+            }
+        );
+        assert_eq!(fs::read(target)?, original);
+        assert!(!source.exists());
+        assert!(reopened.load_unresolved_rename_operations()?.is_empty());
+        assert_eq!(
+            recover_all_forward_renames(&mut reopened, &mut FixedClock::default())?,
+            RenameStartupRecoveryReport::default()
+        );
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn startup_recovery_counts_safe_cancellation_and_attention_without_guessing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let cancelled_directory = tempfile::tempdir()?;
+        let (mut cancelled_store, _config, cancelled_operation) =
+            journal_fixture(cancelled_directory.path(), &[("before.png", "after.png")])?;
+        cancelled_store.prepare_rename_operation(&cancelled_operation)?;
+        fs::remove_file(cancelled_directory.path().join("before.png"))?;
+
+        let cancelled_report = recover_all_forward_renames(&mut cancelled_store, &mut FixedClock::default())?;
+        assert_eq!(cancelled_report.recovered, 0);
+        assert_eq!(cancelled_report.cancelled, 1);
+        assert_eq!(cancelled_report.attention_required, 0);
+        assert!(cancelled_store.load_unresolved_rename_operations()?.is_empty());
+
+        let attention_directory = tempfile::tempdir()?;
+        let (mut attention_store, _config, attention_operation) =
+            journal_fixture(attention_directory.path(), &[("before.png", "after.png")])?;
+        let mut hook = FailAtBoundary {
+            target: ExecutionBoundary::AfterEntryCheckpoint {
+                state: RenameEntryState::Staged,
+                entry_index: 0,
+            },
+            hit: false,
+        };
+        assert!(
+            execute_prepared_rename_with_hook(
+                &mut attention_store,
+                &attention_operation,
+                &mut FixedClock::default(),
+                &mut hook,
+            )
+            .is_err()
+        );
+        fs::write(attention_directory.path().join("after.png"), b"third-party")?;
+
+        let attention_report = recover_all_forward_renames(&mut attention_store, &mut FixedClock::default())?;
+        assert_eq!(attention_report.recovered, 0);
+        assert_eq!(attention_report.cancelled, 0);
+        assert_eq!(attention_report.attention_required, 1);
+        let unresolved = attention_store.load_unresolved_rename_operations()?;
+        assert_eq!(unresolved.len(), 1);
+        assert_eq!(unresolved[0].state, RenameOperationState::NeedsAttention);
+        assert_eq!(
+            fs::read(attention_directory.path().join("after.png"))?,
+            b"third-party"
+        );
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn startup_recovery_continues_across_independent_roots_after_a_fenced_conflict()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let conflicted_root = directory.path().join("conflicted");
+        let recoverable_root = directory.path().join("recoverable");
+        fs::create_dir(&conflicted_root)?;
+        fs::create_dir(&recoverable_root)?;
+        write_png(&conflicted_root.join("before.png"), 1)?;
+        write_png(&recoverable_root.join("before.png"), 2)?;
+        let config = CatalogStoreConfig {
+            database_path: directory.path().join("catalog.sqlite3"),
+            enable_wal: false,
+            enable_fts5: true,
+        };
+        let mut store = CatalogStore::open(&config)?;
+        let conflicted =
+            single_entry_operation_in_store(&mut store, &conflicted_root, "before.png", "after.png", 1)?;
+        let recoverable =
+            single_entry_operation_in_store(&mut store, &recoverable_root, "before.png", "after.png", 2)?;
+
+        let mut conflicted_hook = FailAtBoundary {
+            target: ExecutionBoundary::AfterEntryCheckpoint {
+                state: RenameEntryState::Staged,
+                entry_index: 0,
+            },
+            hit: false,
+        };
+        assert!(
+            execute_prepared_rename_with_hook(
+                &mut store,
+                &conflicted,
+                &mut FixedClock::default(),
+                &mut conflicted_hook,
+            )
+            .is_err()
+        );
+        fs::write(conflicted_root.join("after.png"), b"third-party")?;
+
+        let mut recoverable_hook = FailAtBoundary {
+            target: ExecutionBoundary::AfterMutation {
+                phase: MutationPhase::Stage,
+                entry_index: 0,
+            },
+            hit: false,
+        };
+        assert!(
+            execute_prepared_rename_with_hook(
+                &mut store,
+                &recoverable,
+                &mut FixedClock::default(),
+                &mut recoverable_hook,
+            )
+            .is_err()
+        );
+
+        let report = recover_all_forward_renames(&mut store, &mut FixedClock::default())?;
+        assert_eq!(
+            report,
+            RenameStartupRecoveryReport {
+                recovered: 1,
+                cancelled: 0,
+                attention_required: 1,
+            }
+        );
+        assert_eq!(fs::read(conflicted_root.join("after.png"))?, b"third-party");
+        assert!(recoverable_root.join("after.png").exists());
+        let unresolved = store.load_unresolved_rename_operations()?;
+        assert_eq!(unresolved.len(), 1);
+        assert_eq!(unresolved[0].operation_id, conflicted.operation_id());
         assert_eq!(unresolved[0].state, RenameOperationState::NeedsAttention);
         Ok(())
     }

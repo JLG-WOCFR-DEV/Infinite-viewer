@@ -244,7 +244,7 @@ L’`asset_id` reste l’identité ; le chemin est une localisation mutable.
 | R05 | EN COURS | Sol          | E3     | R04       | collisions intra-lot, externes, casse et cycles             | couvre `a→b`, `b→a`, case-only et cible créée par un tiers                    |
 | R06 | FAIT     | Terra        | E3     | R04       | migration journal `rename_operations/entries`               | transitions validées, indexes/FK, `quick_check`, migration N−1                |
 | R07 | EN COURS | Sol + Terra  | E4     | R05, R06  | staging même volume et checkpoints durables                 | fault injection avant/après chaque rename ; aucune perte/duplication          |
-| R08 | EN COURS | Sol          | E3     | R07       | recovery idempotent au démarrage                            | reprise forward/empreintes macOS verte ; startup, rollback et Windows restent |
+| R08 | EN COURS | Sol          | E3     | R07       | recovery idempotent au démarrage                            | startup/reprise macOS verts ; rollback, hard-kill et Windows restent          |
 | R09 | FAIT     | Terra + Sol  | E2     | R07       | commit catalogue/FTS/cache                                  | transaction atomique, identité/géométrie/rating/tags/cache conservés          |
 | R10 | EN COURS | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | restauration/refus/recovery prouvés macOS ; UI et Windows restent             |
 | R11 | PLANIFIÉ | Luna + Terra | E3     | R04       | aperçu exhaustif Base UI                                    | ancien/nouveau nom, erreurs par ligne, résumé et confirmation hashée          |
@@ -345,8 +345,13 @@ matrice Windows restent dues.
 La première tranche R08 reprend ensuite chaque état `prepared`, `staging`, `publishing` ou `catalog_pending` depuis les
 trois capacités exactes source/staging/cible. Un journal en retard n'avance que si une unique empreinte prouve le syscall
 déjà réussi ; la reprise est idempotente, y compris au milieu d'un swap. Un occupant tiers ne peut jamais être remplacé :
-l'opération passe en `needs_attention` avec staging et cible intacts. Le branchement au démarrage desktop, la reprise du
-rollback et les preuves hard-kill/Windows restent à livrer. R09 effectue maintenant la transaction catalogue/FTS/cache
+l'opération passe en `needs_attention` avec staging et cible intacts. Le shell desktop exécute désormais ce passage de
+façon synchrone avant le cache, le worker et l'exposition du Viewer. Les opérations non terminales sont chargées une
+seule fois ; une racine conflictuelle est clôturée sans mutation si elle était encore `prepared`, ou reste en
+`needs_attention`, puis les autres racines indépendantes continuent. Une panne catalogue/horloge/observation arrête en
+revanche le démarrage afin de ne jamais exposer un catalogue en retard sur le filesystem. Le rapport borné
+`recovered/cancelled/attention_required` est conservé dans l'état Tauri sans chemin natif. La reprise du rollback et les
+preuves par vrai hard-kill/Windows restent à livrer. R09 effectue maintenant la transaction catalogue/FTS/cache
 avant de déclarer le renommage terminé. Elle revalide les liaisons du journal, libère ensemble les clés natives des swaps,
 réécrit les localisations exactes, rafraîchit seulement les documents FTS touchés et ferme toutes les entrées dans la
 même transaction `IMMEDIATE`. Les UUID d'asset/localisation, classements, transformations, tags, notes et cache restent

@@ -16,8 +16,9 @@ abstraction commune dégraderait les performances ou l’intégration native.
 > benchmark synthétique optimisé respecte aussi les budgets déclarés sur cet hôte ; cela ne prouve encore ni les mêmes
 > résultats sur Windows, ni les performances longue durée. La preuve Windows doit être rejouée localement sur Windows
 > au même commit. La capture native et l’interface utilisateur de renommage ne sont pas implémentées. Le moteur de
-> renommage possède désormais planification, journal, staging/publication sans écrasement, reprise forward et commit
-> catalogue sur macOS ; ses preuves natives Windows, l’Undo et l’intégration Tauri/React restent à livrer. Le renommage interne d’Atlas vers
+> renommage possède désormais planification, journal, staging/publication sans écrasement, reprise automatique au
+> démarrage, commit catalogue et Undo vérifié sur macOS ; ses preuves natives Windows et l’intégration Tauri/React
+> restent à livrer. Le renommage interne d’Atlas vers
 > Infinite Viewer reste progressif : les noms `atlas-*`, `@atlas/*` et `ATLAS_*` sont conservés temporairement dans le
 > code.
 
@@ -58,7 +59,9 @@ publier par staging sibling sans écrasement, reprendre une interruption par emp
 localisations, FTS et journal dans une transaction SQLite. Les UUID d’asset/localisation, transformations, classements,
 tags, notes et caches sont conservés. Undo est déjà un nouveau plan inverse vérifié : un fichier remplacé par un tiers
 le bloque avant toute mutation. La reprise d'un Undo interrompu est idempotente. Cette fondation est prouvée sur
-macOS ; le runtime NTFS réel, les commandes Tauri et l’aperçu/confirmation utilisateur restent à construire.
+macOS ; au démarrage, le shell termine les opérations cohérentes avant d'exposer le Viewer et conserve les conflits
+pour intervention sans les deviner. Le rollback pré-achèvement, le runtime NTFS réel, les commandes Tauri et
+l’aperçu/confirmation utilisateur restent à construire.
 
 [Google Magika](https://github.com/google/magika) est envisagé uniquement comme détecteur rapide du **type réel d’un
 fichier** : validation à l’import, détection d’une extension incorrecte ou routage vers le bon décodeur. Magika ne
