@@ -478,7 +478,7 @@ fn validate_manifest_header(manifest: &StageManifest) -> Result<(), LabError> {
     }
     if manifest.rust_dependencies.iter().any(|dependency| {
         !safe_identifier(&dependency.name)
-            || !safe_identifier(&dependency.version)
+            || !safe_version(&dependency.version)
             || dependency.source.is_empty()
             || dependency
                 .license
@@ -488,6 +488,15 @@ fn validate_manifest_header(manifest: &StageManifest) -> Result<(), LabError> {
         return Err(LabError::Manifest);
     }
     Ok(())
+}
+
+fn safe_version(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value.is_ascii()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'+'))
 }
 
 const fn expected_sidecar_name() -> &'static str {
