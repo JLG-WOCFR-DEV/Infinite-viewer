@@ -22,6 +22,9 @@ const SEARCH_JOIN_MIGRATION_VERSION: i64 = 4;
 const SEARCH_LAYOUT_MIGRATION_VERSION: i64 = 5;
 const SCAN_LEASE_MIGRATION_VERSION: i64 = 6;
 const NATIVE_PATH_MIGRATION_VERSION: i64 = 7;
+const SNAPSHOT_STAGING_MIGRATION_VERSION: i64 = 8;
+#[cfg(test)]
+const CURRENT_SCHEMA_VERSION: i64 = SNAPSHOT_STAGING_MIGRATION_VERSION;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogStoreConfig {
@@ -448,7 +451,7 @@ impl CatalogStore {
                file_id, file_id_key, path_key_verified, byte_size, modified_at, last_seen_at,
                asset_id_search
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, 1, ?8, ?9, ?10, ?11)
-             ON CONFLICT(root_id, relative_path) DO UPDATE SET
+             ON CONFLICT(root_id, relative_path_key) WHERE relative_path_key IS NOT NULL DO UPDATE SET
                asset_id = excluded.asset_id,
                relative_path_key = excluded.relative_path_key,
                relative_path_display = excluded.relative_path_display,
@@ -1624,6 +1627,15 @@ fn begin_scan_in_transaction(
     let recovered_scan_id = active
         .map(|(scan_id, _)| scan_id)
         .filter(|scan_id| *scan_id != progress.scan_id);
+    if let Some(recovered_scan_id) = recovered_scan_id {
+        // Staging is owned by the `(root_id, scan_id)` parent. Deleting an expired owner before
+        // creating the new fenced lease makes SQLite cascade every stale observation; rewriting
+        // `scan_id` in place would violate that composite foreign-key contract.
+        transaction.execute(
+            "DELETE FROM active_root_scans WHERE root_id = ?1 AND scan_id = ?2",
+            params![progress.root_id, recovered_scan_id],
+        )?;
+    }
     transaction.execute(
         "INSERT INTO active_root_scans (
            root_id, scan_id, started_at, lease_expires_at,
@@ -1992,7 +2004,7 @@ fn upsert_scanned_asset_in_transaction(
            file_id, file_id_key, path_key_verified, byte_size, modified_at, last_seen_at,
            asset_id_search, last_seen_scan_id
          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
-         ON CONFLICT(root_id, relative_path) DO UPDATE SET
+         ON CONFLICT(root_id, relative_path_key) WHERE relative_path_key IS NOT NULL DO UPDATE SET
            asset_id = excluded.asset_id,
            relative_path_key = excluded.relative_path_key,
            relative_path_display = excluded.relative_path_display,
@@ -2205,8 +2217,10 @@ fn configure_connection(connection: &Connection, enable_wal: bool) -> Result<(),
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NativePathMigrationStep {
-    AfterBackfill,
-    AfterReplacement,
+    NativeBackfill,
+    NativeReplacement,
+    SnapshotBackfill,
+    SnapshotReplacement,
 }
 
 fn apply_migrations(connection: &mut Connection, enable_fts5: bool) -> Result<(), CatalogError> {
@@ -2260,6 +2274,7 @@ fn apply_migrations_with_hook(
         include_str!("../migrations/0006_scan_leases.sql"),
     )?;
     apply_native_path_migration(connection, hook)?;
+    apply_snapshot_staging_migration(connection, hook)?;
 
     Ok(())
 }
@@ -2292,7 +2307,7 @@ fn apply_native_path_migration(
             "native path migration changed location count from {source_location_count} to {backfilled_location_count}"
         )));
     }
-    hook(NativePathMigrationStep::AfterBackfill)?;
+    hook(NativePathMigrationStep::NativeBackfill)?;
 
     transaction.execute_batch(
         "DROP TABLE asset_locations_v6;
@@ -2314,13 +2329,111 @@ fn apply_native_path_migration(
            ON asset_locations(root_id, relative_path_key)
            WHERE relative_path_key IS NOT NULL;",
     )?;
-    hook(NativePathMigrationStep::AfterReplacement)?;
+    hook(NativePathMigrationStep::NativeReplacement)?;
     ensure_transaction_integrity(&transaction)?;
     transaction.execute(
         "INSERT INTO schema_migrations (version) VALUES (?1)",
         [NATIVE_PATH_MIGRATION_VERSION],
     )?;
     transaction.commit()?;
+    Ok(())
+}
+
+fn apply_snapshot_staging_migration(
+    connection: &mut Connection,
+    hook: &mut dyn FnMut(NativePathMigrationStep) -> Result<(), CatalogError>,
+) -> Result<(), CatalogError> {
+    let transaction = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let already_applied = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
+        [SNAPSHOT_STAGING_MIGRATION_VERSION],
+        |row| row.get::<_, i64>(0),
+    )? != 0;
+    if already_applied {
+        transaction.commit()?;
+        return Ok(());
+    }
+
+    transaction.execute_batch(include_str!("../migrations/0008_snapshot_staging.sql"))?;
+    let source_location_count: i64 =
+        transaction.query_row("SELECT COUNT(*) FROM asset_locations_v7", [], |row| row.get(0))?;
+    transaction.execute(
+        "INSERT INTO asset_locations_v8 (
+           location_id, asset_id, root_id, relative_path, relative_path_key, relative_path_display,
+           file_id, file_id_key, path_key_verified, byte_size, modified_at, last_seen_at,
+           asset_id_search, last_seen_scan_id
+         ) SELECT
+           location_id, asset_id, root_id, relative_path, relative_path_key, relative_path_display,
+           file_id, file_id_key, path_key_verified, byte_size, modified_at, last_seen_at,
+           asset_id_search, last_seen_scan_id
+         FROM asset_locations_v7",
+        [],
+    )?;
+    let backfilled_location_count: i64 =
+        transaction.query_row("SELECT COUNT(*) FROM asset_locations_v8", [], |row| row.get(0))?;
+    if source_location_count != backfilled_location_count {
+        return Err(CatalogError::IntegrityCheckFailed(format!(
+            "snapshot staging migration changed location count from {source_location_count} to {backfilled_location_count}"
+        )));
+    }
+    clear_ambiguous_root_path_keys(&transaction)?;
+    hook(NativePathMigrationStep::SnapshotBackfill)?;
+
+    transaction.execute_batch(
+        "DROP TABLE asset_locations_v7;
+         ALTER TABLE asset_locations_v8 RENAME TO asset_locations;
+         CREATE INDEX asset_locations_file_id_idx
+           ON asset_locations(root_id, file_id)
+           WHERE file_id IS NOT NULL;
+         CREATE INDEX asset_locations_file_id_key_idx
+           ON asset_locations(root_id, file_id_key)
+           WHERE file_id_key IS NOT NULL;
+         CREATE INDEX asset_locations_root_relative_path_idx
+           ON asset_locations(root_id, relative_path);
+         CREATE INDEX asset_locations_root_seen_idx
+           ON asset_locations(root_id, last_seen_at);
+         CREATE INDEX asset_locations_root_search_idx
+           ON asset_locations(root_id, asset_id_search);
+         CREATE INDEX asset_locations_root_layout_idx
+           ON asset_locations(root_id, relative_path COLLATE NOCASE, asset_id);
+         CREATE INDEX asset_locations_root_display_layout_idx
+           ON asset_locations(root_id, relative_path_display COLLATE NOCASE, location_id);
+         CREATE INDEX asset_locations_root_scan_idx
+           ON asset_locations(root_id, last_seen_scan_id);
+         CREATE UNIQUE INDEX asset_locations_native_key_unique
+           ON asset_locations(root_id, relative_path_key)
+           WHERE relative_path_key IS NOT NULL;
+         CREATE UNIQUE INDEX roots_native_path_key_unique
+           ON roots(path_key)
+           WHERE path_key IS NOT NULL;
+         CREATE INDEX scan_observations_scan_file_id_key_idx
+           ON scan_observations(scan_id, file_id_key)
+           WHERE file_id_key IS NOT NULL;",
+    )?;
+    hook(NativePathMigrationStep::SnapshotReplacement)?;
+    ensure_transaction_integrity(&transaction)?;
+    transaction.execute(
+        "INSERT INTO schema_migrations (version) VALUES (?1)",
+        [SNAPSHOT_STAGING_MIGRATION_VERSION],
+    )?;
+    transaction.commit()?;
+    Ok(())
+}
+
+fn clear_ambiguous_root_path_keys(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
+    transaction.execute(
+        "UPDATE roots AS root
+         SET path_key = NULL,
+             path_key_verified = 0
+         WHERE path_key IS NOT NULL
+           AND EXISTS (
+             SELECT 1
+             FROM roots AS duplicate
+             WHERE duplicate.path_key = root.path_key
+               AND duplicate.id != root.id
+           )",
+        [],
+    )?;
     Ok(())
 }
 
@@ -2540,10 +2653,10 @@ fn path_to_database_text(path: &Path) -> String {
 mod tests {
     use super::{
         AssetClassificationUpdate, AssetLocationRecord, AssetRecord, BROWSE_MIGRATION_VERSION,
-        CORE_MIGRATION_VERSION, CacheEntryRecord, CatalogError, CatalogStore, CatalogStoreConfig,
-        FTS5_MIGRATION_VERSION, NATIVE_PATH_MIGRATION_VERSION, NativePathMigrationStep, RootRecord,
+        CORE_MIGRATION_VERSION, CURRENT_SCHEMA_VERSION, CacheEntryRecord, CatalogError, CatalogStore,
+        CatalogStoreConfig, FTS5_MIGRATION_VERSION, NativePathMigrationStep, RootRecord,
         SCAN_LEASE_MIGRATION_VERSION, SearchDocument, apply_migration, apply_migrations_with_hook,
-        configure_connection,
+        apply_native_path_migration, configure_connection,
     };
     use atlas_geometry_core::{GeometryEdit, NormalizedRect};
     use atlas_library_scanner::{ObservedPath, ScanReport, ScannedAsset};
@@ -2669,6 +2782,27 @@ mod tests {
             .query_row("PRAGMA foreign_key_check", [], |row| row.get::<_, String>(0))
             .optional()?
             .is_none())
+    }
+
+    fn prepare_v7_snapshot_fixture(
+        database_path: &Path,
+        root_path: &Path,
+    ) -> Result<(Uuid, Uuid, Uuid), CatalogError> {
+        let (root_id, asset_id) = prepare_v6_native_path_fixture(database_path, root_path)?;
+        let mut connection = Connection::open(database_path)?;
+        configure_connection(&connection, false)?;
+        apply_native_path_migration(&mut connection, &mut |_| Ok(()))?;
+        assert_eq!(
+            connection.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row
+                .get::<_, i64>(0))?,
+            7
+        );
+        let scan_id = connection.query_row(
+            "SELECT scan_id FROM active_root_scans WHERE root_id = ?1",
+            [root_id],
+            |row| row.get::<_, Uuid>(0),
+        )?;
+        Ok((root_id, asset_id, scan_id))
     }
 
     fn assert_native_path_fixture_counts(connection: &Connection) -> Result<(), CatalogError> {
@@ -2851,7 +2985,7 @@ mod tests {
             metadata: "Nikon 50mm".to_owned(),
         })?;
 
-        assert_eq!(store.schema_version()?, NATIVE_PATH_MIGRATION_VERSION);
+        assert_eq!(store.schema_version()?, CURRENT_SCHEMA_VERSION);
         assert_eq!(store.asset_count()?, 1);
         assert!(store.asset_exists(asset_id)?);
         assert_eq!(store.search_asset_ids("Bretagne", 10)?, vec![asset_id]);
@@ -3004,7 +3138,7 @@ mod tests {
         }
 
         let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))?;
-        assert_eq!(store.schema_version()?, NATIVE_PATH_MIGRATION_VERSION);
+        assert_eq!(store.schema_version()?, CURRENT_SCHEMA_VERSION);
         let page = store.search_browse_assets(root_id, "archive", 0, 20)?;
         assert_eq!(page.total, 1);
         assert_eq!(page.assets[0].asset.asset_id, asset_id);
@@ -3024,7 +3158,7 @@ mod tests {
         let (root_id, asset_id) = prepare_v6_native_path_fixture(&database_path, &root_path)?;
 
         let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))?;
-        assert_eq!(store.schema_version()?, NATIVE_PATH_MIGRATION_VERSION);
+        assert_eq!(store.schema_version()?, CURRENT_SCHEMA_VERSION);
         assert_native_path_fixture_counts(&store.connection)?;
         assert_eq!(
             store
@@ -3137,11 +3271,11 @@ mod tests {
         let reopened = CatalogStore::open(&CatalogStoreConfig::local_default(
             temporary.path().join("catalog.sqlite3"),
         ))?;
-        assert_eq!(reopened.schema_version()?, NATIVE_PATH_MIGRATION_VERSION);
+        assert_eq!(reopened.schema_version()?, CURRENT_SCHEMA_VERSION);
         assert_eq!(
             reopened.connection.query_row(
                 "SELECT COUNT(*) FROM schema_migrations WHERE version = ?1",
-                [NATIVE_PATH_MIGRATION_VERSION],
+                [CURRENT_SCHEMA_VERSION],
                 |row| row.get::<_, i64>(0),
             )?,
             1
@@ -3215,8 +3349,8 @@ mod tests {
     #[test]
     fn v7_faults_roll_back_v6_and_retry_idempotently() -> Result<(), Box<dyn std::error::Error>> {
         for fault_step in [
-            NativePathMigrationStep::AfterBackfill,
-            NativePathMigrationStep::AfterReplacement,
+            NativePathMigrationStep::NativeBackfill,
+            NativePathMigrationStep::NativeReplacement,
         ] {
             let temporary = tempfile::tempdir()?;
             let root_path = temporary.path().join("library");
@@ -3292,7 +3426,7 @@ mod tests {
             drop(connection);
 
             let reopened = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))?;
-            assert_eq!(reopened.schema_version()?, NATIVE_PATH_MIGRATION_VERSION);
+            assert_eq!(reopened.schema_version()?, CURRENT_SCHEMA_VERSION);
             assert_eq!(
                 reopened
                     .connection
@@ -3301,6 +3435,334 @@ mod tests {
                 3
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn empty_catalog_creates_v8_snapshot_staging_schema() -> Result<(), CatalogError> {
+        let store = CatalogStore::open_in_memory(false)?;
+        assert_eq!(store.schema_version()?, CURRENT_SCHEMA_VERSION);
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'scan_observations'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?,
+            1
+        );
+        store.quick_check()?;
+        Ok(())
+    }
+
+    #[test]
+    fn migrates_v7_to_v8_without_text_path_uniques_and_preserves_locations()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temporary = tempfile::tempdir()?;
+        let root_path = temporary.path().join("library");
+        std::fs::create_dir(&root_path)?;
+        std::fs::write(root_path.join("observed.png"), b"fixture")?;
+        let database_path = temporary.path().join("catalog.sqlite3");
+        let (root_id, _asset_id, scan_id) = prepare_v7_snapshot_fixture(&database_path, &root_path)?;
+        let mut connection = Connection::open(&database_path)?;
+        configure_connection(&connection, false)?;
+        let location_ids = {
+            let mut statement =
+                connection.prepare("SELECT location_id FROM asset_locations ORDER BY location_id")?;
+            statement
+                .query_map([], |row| row.get::<_, Uuid>(0))?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let root_path_key: Vec<u8> =
+            connection.query_row("SELECT path_key FROM roots WHERE id = ?1", [root_id], |row| {
+                row.get(0)
+            })?;
+        let duplicate_root_id = Uuid::from_u128(0x400);
+        connection.execute(
+            "INSERT INTO roots (
+               id, path, path_key, path_display, directory_file_id_key, path_key_verified, volume_id, created_at
+             ) VALUES (?1, ?2, ?3, ?4, NULL, 1, NULL, 1)",
+            params![
+                duplicate_root_id,
+                root_path.join("legacy-duplicate").to_string_lossy(),
+                &root_path_key,
+                root_path.join("legacy-duplicate").to_string_lossy(),
+            ],
+        )?;
+
+        apply_migrations_with_hook(&mut connection, false, &mut |_| Ok(()))?;
+        assert_eq!(
+            connection.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row
+                .get::<_, i64>(0))?,
+            CURRENT_SCHEMA_VERSION
+        );
+        let migrated_location_ids = {
+            let mut statement =
+                connection.prepare("SELECT location_id FROM asset_locations ORDER BY location_id")?;
+            statement
+                .query_map([], |row| row.get::<_, Uuid>(0))?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        assert_eq!(migrated_location_ids, location_ids);
+        assert_eq!(
+            connection.query_row(
+                "SELECT COUNT(*) FROM roots WHERE id IN (?1, ?2) AND path_key IS NULL AND path_key_verified = 0",
+                params![root_id, duplicate_root_id],
+                |row| row.get::<_, i64>(0),
+            )?,
+            2
+        );
+        assert_eq!(
+            connection.query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'index' AND name = 'asset_locations_path_unique'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?,
+            0
+        );
+        assert_eq!(
+            connection.query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'index' AND name IN (
+                   'asset_locations_native_key_unique', 'asset_locations_file_id_key_idx',
+                   'asset_locations_root_layout_idx', 'asset_locations_root_display_layout_idx',
+                   'roots_native_path_key_unique',
+                   'scan_observations_scan_file_id_key_idx'
+                 )",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?,
+            6
+        );
+
+        let observed_path_key: Vec<u8> = connection.query_row(
+            "SELECT relative_path_key FROM asset_locations
+             WHERE root_id = ?1 AND relative_path = 'observed.png'",
+            [root_id],
+            |row| row.get(0),
+        )?;
+        let second_asset_id = Uuid::from_u128(0x500);
+        connection.execute(
+            "INSERT INTO assets (id, media_type, width, height, created_at, updated_at)
+             VALUES (?1, 'image/png', 1, 1, 1, 1)",
+            [second_asset_id],
+        )?;
+        // The same display text is no longer a database identity when it has no exact key.
+        connection.execute(
+            "INSERT INTO asset_locations (
+               location_id, asset_id, root_id, relative_path, relative_path_key, relative_path_display,
+               file_id, file_id_key, path_key_verified, byte_size, modified_at, last_seen_at
+             ) VALUES (?1, ?2, ?3, 'observed.png', NULL, 'observed.png', NULL, NULL, 0, 1, 1, 1)",
+            params![Uuid::new_v4(), second_asset_id, root_id],
+        )?;
+        let native_collision = connection.execute(
+            "INSERT INTO asset_locations (
+               location_id, asset_id, root_id, relative_path, relative_path_key, relative_path_display,
+               file_id, file_id_key, path_key_verified, byte_size, modified_at, last_seen_at
+             ) VALUES (?1, ?2, ?3, 'native-clash.png', ?4, 'native-clash.png', NULL, NULL, 1, 1, 1, 1)",
+            params![Uuid::new_v4(), second_asset_id, root_id, observed_path_key],
+        );
+        assert!(native_collision.is_err());
+
+        // A native file identity is a rename/hardlink hint, never a unique location identity.
+        for display in ["hardlink-a.png", "hardlink-b.png"] {
+            connection.execute(
+                "INSERT INTO asset_locations (
+                   location_id, asset_id, root_id, relative_path, relative_path_key, relative_path_display,
+                   file_id, file_id_key, path_key_verified, byte_size, modified_at, last_seen_at
+                 ) VALUES (?1, ?2, ?3, ?4, NULL, ?4, NULL, X'F1', 0, 1, 1, 1)",
+                params![Uuid::new_v4(), second_asset_id, root_id, display],
+            )?;
+        }
+        assert_eq!(
+            connection.query_row(
+                "SELECT COUNT(*) FROM asset_locations WHERE root_id = ?1 AND file_id_key = X'F1'",
+                [root_id],
+                |row| row.get::<_, i64>(0),
+            )?,
+            2
+        );
+
+        connection.execute(
+            "INSERT INTO scan_observations (
+               root_id, scan_id, relative_path_key, relative_path_display, file_id_key,
+               byte_size, modified_at, media_type, width, height
+             ) VALUES (?1, ?2, ?3, 'observed.png', X'01', 1, 1, 'image/png', 1, 1)",
+            params![root_id, scan_id, observed_path_key],
+        )?;
+        assert!(foreign_key_check_is_clean(&connection)?);
+        let quick_check: String = connection.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+        assert_eq!(quick_check, "ok");
+        Ok(())
+    }
+
+    #[test]
+    fn v8_faults_roll_back_v7_and_retry_idempotently() -> Result<(), Box<dyn std::error::Error>> {
+        for fault_step in [
+            NativePathMigrationStep::SnapshotBackfill,
+            NativePathMigrationStep::SnapshotReplacement,
+        ] {
+            let temporary = tempfile::tempdir()?;
+            let root_path = temporary.path().join("library");
+            std::fs::create_dir(&root_path)?;
+            std::fs::write(root_path.join("observed.png"), b"fixture")?;
+            let database_path = temporary.path().join("catalog.sqlite3");
+            let (root_id, _, _) = prepare_v7_snapshot_fixture(&database_path, &root_path)?;
+            let mut connection = Connection::open(&database_path)?;
+            configure_connection(&connection, false)?;
+            let original_location_ids = {
+                let mut statement =
+                    connection.prepare("SELECT location_id FROM asset_locations ORDER BY location_id")?;
+                statement
+                    .query_map([], |row| row.get::<_, Uuid>(0))?
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            let original_location_indexes = {
+                let mut statement = connection.prepare(
+                    "SELECT name FROM sqlite_master
+                     WHERE type = 'index' AND tbl_name = 'asset_locations' AND sql IS NOT NULL
+                     ORDER BY name",
+                )?;
+                statement
+                    .query_map([], |row| row.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            let failure = apply_migrations_with_hook(&mut connection, false, &mut |step| {
+                if step == fault_step {
+                    return Err(CatalogError::IntegrityCheckFailed("injected v8 fault".to_owned()));
+                }
+                Ok(())
+            });
+            assert!(failure.is_err());
+            assert_eq!(
+                connection.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row
+                    .get::<_, i64>(0))?,
+                7
+            );
+            assert_eq!(
+                connection.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master
+                     WHERE type = 'table' AND name IN ('asset_locations_v7', 'asset_locations_v8', 'scan_observations')",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )?,
+                0
+            );
+            let restored_location_ids = {
+                let mut statement =
+                    connection.prepare("SELECT location_id FROM asset_locations ORDER BY location_id")?;
+                statement
+                    .query_map([], |row| row.get::<_, Uuid>(0))?
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            assert_eq!(restored_location_ids, original_location_ids);
+            let restored_location_indexes = {
+                let mut statement = connection.prepare(
+                    "SELECT name FROM sqlite_master
+                     WHERE type = 'index' AND tbl_name = 'asset_locations' AND sql IS NOT NULL
+                     ORDER BY name",
+                )?;
+                statement
+                    .query_map([], |row| row.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            assert_eq!(restored_location_indexes, original_location_indexes);
+            assert_eq!(
+                connection.query_row("SELECT COUNT(*) FROM roots WHERE id = ?1", [root_id], |row| {
+                    row.get::<_, i64>(0)
+                })?,
+                1
+            );
+            assert!(foreign_key_check_is_clean(&connection)?);
+            let quick_check: String = connection.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+            assert_eq!(quick_check, "ok");
+            drop(connection);
+
+            let reopened = CatalogStore::open(&CatalogStoreConfig::local_default(database_path.clone()))?;
+            assert_eq!(reopened.schema_version()?, CURRENT_SCHEMA_VERSION);
+            let migrated_location_ids = {
+                let mut statement = reopened
+                    .connection
+                    .prepare("SELECT location_id FROM asset_locations ORDER BY location_id")?;
+                statement
+                    .query_map([], |row| row.get::<_, Uuid>(0))?
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            assert_eq!(migrated_location_ids, original_location_ids);
+            drop(reopened);
+            let reopened_again = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))?;
+            assert_eq!(reopened_again.schema_version()?, CURRENT_SCHEMA_VERSION);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn expired_takeover_cascades_staged_observations() -> Result<(), Box<dyn std::error::Error>> {
+        use atlas_library_scanner::{ScanOptions, ScanSession};
+
+        let directory = tempfile::tempdir()?;
+        let mut store = CatalogStore::open_in_memory(false)?;
+        let first =
+            ScanSession::start_with_id(directory.path(), ScanOptions::default(), Uuid::from_u128(0x601))?;
+        let first_progress = first.progress();
+        store.begin_scan_at(&first_progress, 10, 100)?;
+        let staged_path_key = NativePathKey::from_relative_path(Path::new("staged.png"))?;
+        let incoherent_decode = store.connection.execute(
+            "INSERT INTO scan_observations (
+               root_id, scan_id, relative_path_key, relative_path_display, file_id_key,
+               byte_size, modified_at, media_type, width, height
+             ) VALUES (?1, ?2, ?3, 'staged.png', NULL, 1, 1, 'image/png', NULL, NULL)",
+            params![
+                first_progress.root_id,
+                first_progress.scan_id,
+                staged_path_key.as_blob()
+            ],
+        );
+        assert!(incoherent_decode.is_err());
+        store.connection.execute(
+            "INSERT INTO scan_observations (
+               root_id, scan_id, relative_path_key, relative_path_display, file_id_key,
+               byte_size, modified_at, media_type, width, height
+             ) VALUES (?1, ?2, ?3, 'staged.png', X'01', 1, 1, 'image/png', 1, 1)",
+            params![
+                first_progress.root_id,
+                first_progress.scan_id,
+                staged_path_key.as_blob()
+            ],
+        )?;
+        // Renewing the same owner must not replace its composite FK parent.
+        store.begin_scan_at(&first_progress, 20, 100)?;
+        assert_eq!(
+            store
+                .connection
+                .query_row("SELECT COUNT(*) FROM scan_observations", [], |row| {
+                    row.get::<_, i64>(0)
+                })?,
+            1
+        );
+
+        let second =
+            ScanSession::start_with_id(directory.path(), ScanOptions::default(), Uuid::from_u128(0x602))?;
+        let claim = store.begin_scan_at(&second.progress(), 100, 200)?;
+        assert_eq!(claim.recovered_scan_id, Some(first_progress.scan_id));
+        assert_eq!(
+            store
+                .connection
+                .query_row("SELECT COUNT(*) FROM scan_observations", [], |row| {
+                    row.get::<_, i64>(0)
+                })?,
+            0
+        );
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT scan_id FROM active_root_scans WHERE root_id = ?1",
+                [second.progress().root_id],
+                |row| row.get::<_, Uuid>(0),
+            )?,
+            second.progress().scan_id
+        );
+        assert!(foreign_key_check_is_clean(&store.connection)?);
+        store.quick_check()?;
         Ok(())
     }
 
@@ -3334,7 +3796,7 @@ mod tests {
         store.upsert_asset(&asset)?;
 
         assert_eq!(store.asset_count()?, 1);
-        assert_eq!(store.schema_version()?, NATIVE_PATH_MIGRATION_VERSION);
+        assert_eq!(store.schema_version()?, CURRENT_SCHEMA_VERSION);
         Ok(())
     }
 
@@ -3737,7 +4199,7 @@ mod tests {
             handle.join().map_err(|_| "catalog migration worker panicked")??;
         }
         let store = CatalogStore::open(&config)?;
-        assert_eq!(store.schema_version()?, NATIVE_PATH_MIGRATION_VERSION);
+        assert_eq!(store.schema_version()?, CURRENT_SCHEMA_VERSION);
         Ok(())
     }
 

@@ -21,11 +21,16 @@ def apply_migrations(connection: sqlite3.Connection) -> int:
         """
     )
     versions: list[int] = []
-    for path in sorted(MIGRATIONS.glob("[0-9][0-9][0-9][0-9]_*.sql")):
+    paths = sorted(MIGRATIONS.glob("[0-9][0-9][0-9][0-9]_*.sql"))
+    for path in paths:
         version = int(path.name.split("_", 1)[0])
         connection.executescript(path.read_text(encoding="utf-8"))
         connection.execute("INSERT INTO schema_migrations(version) VALUES (?)", (version,))
         versions.append(version)
+        if version == 7:
+            finalize_v7_sql_contract(connection)
+        elif version == 8:
+            finalize_v8_sql_contract(connection)
     assert versions == list(range(1, max(versions) + 1)), versions
     return max(versions)
 
@@ -99,6 +104,105 @@ def assert_v7_structure(connection: sqlite3.Connection) -> None:
     } <= indexes
 
 
+def assert_v8_structure(connection: sqlite3.Connection) -> None:
+    """Check the final v8 shape; native key encoding remains Rust-owned."""
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(asset_locations)")}
+    assert {"location_id", "relative_path_key", "relative_path_display", "file_id_key"} <= columns
+    assert connection.execute(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN "
+        "('asset_locations_v7', 'asset_locations_v8')"
+    ).fetchone() == (0,)
+    indexes = {
+        row[1]
+        for row in connection.execute(
+            "SELECT type, name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'asset_locations'"
+        )
+    }
+    assert {
+        "asset_locations_file_id_idx",
+        "asset_locations_file_id_key_idx",
+        "asset_locations_root_relative_path_idx",
+        "asset_locations_root_seen_idx",
+        "asset_locations_root_search_idx",
+        "asset_locations_root_layout_idx",
+        "asset_locations_root_display_layout_idx",
+        "asset_locations_root_scan_idx",
+        "asset_locations_native_key_unique",
+    } <= indexes
+    index_uniqueness = {
+        row[1]: row[2] for row in connection.execute("PRAGMA index_list(asset_locations)")
+    }
+    assert index_uniqueness["asset_locations_native_key_unique"] == 1
+    assert all(
+        unique == 0
+        for name, unique in index_uniqueness.items()
+        if name.startswith("asset_locations_") and name != "asset_locations_native_key_unique"
+    )
+    expected_index_columns = {
+        "asset_locations_file_id_key_idx": ["root_id", "file_id_key"],
+        "asset_locations_root_relative_path_idx": ["root_id", "relative_path"],
+        "asset_locations_root_layout_idx": ["root_id", "relative_path", "asset_id"],
+        "asset_locations_root_display_layout_idx": ["root_id", "relative_path_display", "location_id"],
+        "asset_locations_native_key_unique": ["root_id", "relative_path_key"],
+    }
+    for name, expected_columns in expected_index_columns.items():
+        columns = [row[2] for row in connection.execute(f"PRAGMA index_info('{name}')")]
+        assert columns == expected_columns, (name, columns)
+    native_index_sql = connection.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'asset_locations_native_key_unique'"
+    ).fetchone()[0]
+    assert "WHERE relative_path_key IS NOT NULL" in native_index_sql
+    assert connection.execute(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'scan_observations'"
+    ).fetchone() == (1,)
+    fk_rows = [
+        row
+        for row in connection.execute("PRAGMA foreign_key_list(scan_observations)")
+        if row[2] == "active_root_scans"
+    ]
+    assert {(row[3], row[4]) for row in fk_rows} == {
+        ("root_id", "root_id"),
+        ("scan_id", "scan_id"),
+    }
+    assert {row[6] for row in fk_rows} == {"CASCADE"}
+
+
+def finalize_v8_sql_contract(connection: sqlite3.Connection) -> None:
+    """Emulate the Rust v8 copy/swap and exact production index set."""
+    connection.execute(
+        """INSERT INTO asset_locations_v8(
+          location_id, asset_id, root_id, relative_path, relative_path_key, relative_path_display,
+          file_id, file_id_key, path_key_verified, byte_size, modified_at, last_seen_at,
+          asset_id_search, last_seen_scan_id
+        ) SELECT location_id, asset_id, root_id, relative_path, relative_path_key, relative_path_display,
+          file_id, file_id_key, path_key_verified, byte_size, modified_at, last_seen_at,
+          asset_id_search, last_seen_scan_id FROM asset_locations_v7"""
+    )
+    connection.executescript(
+        """
+        DROP TABLE asset_locations_v7;
+        ALTER TABLE asset_locations_v8 RENAME TO asset_locations;
+        CREATE INDEX asset_locations_file_id_idx ON asset_locations(root_id, file_id)
+          WHERE file_id IS NOT NULL;
+        CREATE INDEX asset_locations_file_id_key_idx ON asset_locations(root_id, file_id_key)
+          WHERE file_id_key IS NOT NULL;
+        CREATE INDEX asset_locations_root_relative_path_idx ON asset_locations(root_id, relative_path);
+        CREATE INDEX asset_locations_root_seen_idx ON asset_locations(root_id, last_seen_at);
+        CREATE INDEX asset_locations_root_search_idx ON asset_locations(root_id, asset_id_search);
+        CREATE INDEX asset_locations_root_layout_idx
+          ON asset_locations(root_id, relative_path COLLATE NOCASE, asset_id);
+        CREATE INDEX asset_locations_root_display_layout_idx
+          ON asset_locations(root_id, relative_path_display COLLATE NOCASE, location_id);
+        CREATE INDEX asset_locations_root_scan_idx ON asset_locations(root_id, last_seen_scan_id);
+        CREATE UNIQUE INDEX asset_locations_native_key_unique
+          ON asset_locations(root_id, relative_path_key) WHERE relative_path_key IS NOT NULL;
+        CREATE UNIQUE INDEX roots_native_path_key_unique ON roots(path_key) WHERE path_key IS NOT NULL;
+        CREATE INDEX scan_observations_scan_file_id_key_idx
+          ON scan_observations(scan_id, file_id_key) WHERE file_id_key IS NOT NULL;
+        """
+    )
+
+
 def finalize_v7_sql_contract(connection: sqlite3.Connection) -> None:
     """Emulate the Rust swap using the v7 SQL phase-1 table, without encoding paths."""
     connection.executescript(
@@ -149,9 +253,8 @@ def main() -> None:
     connection = sqlite3.connect(":memory:")
     connection.execute("PRAGMA foreign_keys = ON")
     latest_version = apply_migrations(connection)
-    assert latest_version == 7, latest_version
-    finalize_v7_sql_contract(connection)
-    assert_v7_structure(connection)
+    assert latest_version == 8, latest_version
+    assert_v8_structure(connection)
 
     root_id = uuid.uuid4().bytes
     asset_id = uuid.uuid4().bytes
@@ -200,6 +303,36 @@ def main() -> None:
         """,
         (root_id, 10, 20, 1, 0),
     )
+    scan_id = uuid.uuid4().bytes
+    connection.execute(
+        """INSERT INTO active_root_scans(
+          root_id, scan_id, started_at, lease_expires_at, processed_count,
+          total_count, discovered_count, issue_count
+        ) VALUES (?, ?, 10, 100, 0, 1, 0, 0)""",
+        (root_id, scan_id),
+    )
+    connection.execute(
+        """INSERT INTO scan_observations(
+          root_id, scan_id, relative_path_key, relative_path_display,
+          file_id_key, byte_size, modified_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+        (root_id, scan_id, b"staged-relative-key", "Bretagne/staged.jpg", b"staged-file-key", 100, 11),
+    )
+    try:
+        connection.execute(
+            """INSERT INTO scan_observations(
+              root_id, scan_id, relative_path_key, relative_path_display,
+              file_id_key, byte_size, modified_at, media_type, width, height
+            ) VALUES (?, ?, ?, ?, NULL, 100, 11, 'image/jpeg', NULL, NULL)""",
+            (root_id, scan_id, b"invalid-decode-key", "Bretagne/invalid.jpg"),
+        )
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("v8 accepted an incoherent partially decoded observation")
+    assert connection.execute("SELECT COUNT(*) FROM scan_observations").fetchone() == (1,)
+    connection.execute("DELETE FROM active_root_scans WHERE scan_id = ?", (scan_id,))
+    assert connection.execute("SELECT COUNT(*) FROM scan_observations").fetchone() == (0,)
     connection.execute(
         """
         INSERT INTO geometry_edits(
@@ -316,14 +449,14 @@ def main() -> None:
         latest_version,
     )
     assert connection.execute("SELECT COUNT(*) FROM asset_locations").fetchone() == (1,)
-    assert latest_version == 7, latest_version
+    assert latest_version == 8, latest_version
     assert connection.execute("PRAGMA foreign_key_check").fetchone() is None
     assert connection.execute("PRAGMA quick_check").fetchone() == ("ok",)
 
     fts5 = connection.execute("SELECT sqlite_compileoption_used('ENABLE_FTS5')").fetchone()[0]
     print(
         f"SQLite catalogue validated: schema={latest_version}, SQLite {sqlite3.sqlite_version}, "
-        f"FTS5={'yes' if fts5 else 'runtime-available'}, browse-cache=ok, v7-structure=ok, "
+        f"FTS5={'yes' if fts5 else 'runtime-available'}, browse-cache=ok, v8-structure=ok, "
         "rotation=ok, crop=ok, foreign-key-check=ok, quick_check=ok."
     )
 
