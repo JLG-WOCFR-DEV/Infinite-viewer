@@ -988,7 +988,7 @@ fn epoch_ms() -> Result<i64, String> {
 
 #[cfg(test)]
 mod scan_state_tests {
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     use catalog_store::CatalogStore;
     use library_scanner::{ScanCancellationToken, ScanOptions, ScanSession};
@@ -1058,6 +1058,38 @@ mod scan_state_tests {
 
         let blocked = std::sync::Arc::new(ScanFinishedSignal::default());
         assert!(!wait_for_scan_idle(Some(blocked), std::time::Duration::ZERO).await);
+    }
+
+    #[tokio::test]
+    async fn cancelled_old_registration_stops_its_heartbeat_and_releases_a_new_scan_id() -> Result<(), String>
+    {
+        let state = LibraryScanState::default();
+        let old_scan_id = Uuid::new_v4();
+        let new_scan_id = Uuid::new_v4();
+        let old = state.register(old_scan_id)?;
+        let old_finished = state
+            .finished_signal(old_scan_id)?
+            .ok_or_else(|| "missing old scan registration".to_owned())?;
+
+        assert!(state.cancel(old_scan_id)?);
+        assert!(old.cancellation.is_cancelled());
+        assert!(
+            *old.heartbeat_stop
+                .0
+                .lock()
+                .map_err(|_| "heartbeat stop lock is poisoned")?
+        );
+        assert!(state.finished_signal(old_scan_id)?.is_some());
+        assert!(!wait_for_scan_idle(Some(Arc::clone(&old_finished)), std::time::Duration::ZERO).await);
+
+        let new = state.register(new_scan_id)?;
+        assert!(state.finished_signal(new_scan_id)?.is_some());
+
+        drop(old);
+        assert!(wait_for_scan_idle(Some(old_finished), std::time::Duration::ZERO).await);
+        drop(new);
+        assert!(wait_for_scan_idle(state.finished_signal(new_scan_id)?, std::time::Duration::ZERO).await);
+        Ok(())
     }
 
     #[test]

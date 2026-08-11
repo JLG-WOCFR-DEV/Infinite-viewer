@@ -65,26 +65,6 @@ const styles = stylex.create({
     position: 'absolute',
     inset: 0,
   },
-  fallback: {
-    position: 'absolute',
-    inset: 0,
-    display: 'grid',
-    gridTemplateColumns: 'repeat(8, minmax(72px, 1fr))',
-    gap: 12,
-    padding: 24,
-    overflow: 'hidden',
-    pointerEvents: 'none',
-  },
-  fallbackCard: {
-    minHeight: 88,
-    border: '1px solid rgb(255 255 255 / 8%)',
-    borderRadius: 5,
-    backgroundColor: 'rgb(255 255 255 / 4%)',
-  },
-  fallbackLight: {
-    borderColor: 'rgb(0 0 0 / 8%)',
-    backgroundColor: 'rgb(0 0 0 / 4%)',
-  },
   notice: {
     position: 'absolute',
     left: 18,
@@ -92,10 +72,7 @@ const styles = stylex.create({
     display: 'flex',
     alignItems: 'center',
     gap: 8,
-    padding: '7px 10px',
-    borderRadius: 7,
-    backgroundColor: 'rgb(17 17 16 / 88%)',
-    color: '#b7b6ae',
+    color: atlasTokens.textMuted,
     fontSize: 11,
     letterSpacing: '0.01em',
     pointerEvents: 'none',
@@ -141,15 +118,15 @@ const styles = stylex.create({
     gap: 8,
     marginTop: 4,
     padding: '0 16px',
-    border: `1px solid ${atlasTokens.accent}`,
+    border: 0,
     borderRadius: 7,
-    backgroundColor: atlasTokens.accent,
-    color: atlasTokens.accentText,
+    backgroundColor: 'transparent',
+    color: atlasTokens.text,
     cursor: 'pointer',
     fontSize: 12,
     fontWeight: 650,
     ':hover': {
-      backgroundColor: atlasTokens.accentStrong,
+      backgroundColor: atlasTokens.surfaceSelected,
     },
     ':focus-visible': {
       outline: `2px solid ${atlasTokens.focus}`,
@@ -380,7 +357,7 @@ export function ViewportRegion({
     const observer = new ResizeObserver(scheduleSync);
     observer.observe(element);
     window.addEventListener('resize', scheduleSync);
-    scheduleSync();
+    performSync();
 
     return () => {
       cancelled = true;
@@ -509,20 +486,10 @@ export function ViewportRegion({
           )}
         </div>
         {!nativeReady ? (
-          <>
-            <div {...stylex.props(styles.fallback)} aria-hidden="true">
-              {Array.from({ length: Math.min(Math.max(assets.length, 48), 96) }, (_, index) => (
-                <div
-                  key={`placeholder-${index.toString()}`}
-                  {...stylex.props(styles.fallbackCard, theme === 'light' && styles.fallbackLight)}
-                />
-              ))}
-            </div>
-            <div {...stylex.props(styles.notice)}>
-              <span {...stylex.props(styles.dot)} />
-              Aperçu navigateur · la surface wgpu apparaît dans Tauri
-            </div>
-          </>
+          <div data-testid="viewport-native-status" {...stylex.props(styles.notice)}>
+            <span {...stylex.props(styles.dot)} />
+            Aperçu navigateur · la surface wgpu apparaît dans Tauri
+          </div>
         ) : null}
       </div>
     </main>

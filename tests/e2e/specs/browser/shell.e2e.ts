@@ -23,6 +23,61 @@ describe('Infinite Viewer browser shell', () => {
     await expect(app).toHaveAttribute('data-layout-mode', 'grid');
   });
 
+  it('keeps resting chrome flat and reserves fill for active state', async () => {
+    const restingChrome = await browser.execute(() => {
+      const selectors = [
+        '[data-testid="layout-switcher"]',
+        '[data-testid="command-palette-trigger"]',
+        '[data-testid="app-mark"]',
+      ];
+      return selectors.map((selector) => {
+        const element = document.querySelector(selector);
+        if (!(element instanceof HTMLElement)) throw new TypeError(`Missing ${selector}`);
+        const style = getComputedStyle(element);
+        return { backgroundColor: style.backgroundColor, borderWidth: style.borderWidth };
+      });
+    });
+    expect(
+      restingChrome.every(
+        ({ backgroundColor }) => backgroundColor === 'rgba(0, 0, 0, 0)' || backgroundColor === 'transparent',
+      ),
+    ).toBe(true);
+    expect(restingChrome.every(({ borderWidth }) => borderWidth === '0px')).toBe(true);
+
+    const modeBackgrounds = await browser.execute(() =>
+      [...document.querySelectorAll('[data-testid^="layout-"]')]
+        .filter((element): element is HTMLButtonElement => element instanceof HTMLButtonElement)
+        .map((button) => ({
+          active: button.getAttribute('aria-pressed') === 'true',
+          backgroundColor: getComputedStyle(button).backgroundColor,
+        })),
+    );
+    expect(modeBackgrounds.filter(({ active }) => active)).toHaveLength(1);
+    expect(
+      modeBackgrounds
+        .filter(({ active }) => !active)
+        .every(
+          ({ backgroundColor }) =>
+            backgroundColor === 'rgba(0, 0, 0, 0)' || backgroundColor === 'transparent',
+        ),
+    ).toBe(true);
+    const inspectorSurfaces = await browser.execute(() => {
+      const inspector = document.querySelector('[data-testid="atlas-inspector"]');
+      if (!(inspector instanceof HTMLElement)) throw new TypeError('Missing inspector');
+      return [...inspector.children].map((child) => {
+        const style = getComputedStyle(child);
+        return { backgroundColor: style.backgroundColor, borderWidth: style.borderWidth };
+      });
+    });
+    expect(
+      inspectorSurfaces.every(
+        ({ backgroundColor, borderWidth }) =>
+          (backgroundColor === 'rgba(0, 0, 0, 0)' || backgroundColor === 'transparent') &&
+          borderWidth === '0px',
+      ),
+    ).toBe(true);
+  });
+
   it('opens and filters the command palette', async () => {
     await $('[data-testid="command-palette-trigger"]').click();
     await expect($('[data-testid="command-palette"]')).toBeDisplayed();

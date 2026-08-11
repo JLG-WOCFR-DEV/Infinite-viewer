@@ -3,6 +3,7 @@ mod media_worker_host;
 mod preview_cache;
 mod viewport_host;
 
+use std::future::Future;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -73,16 +74,50 @@ macro_rules! desktop_invoke_handler {
 
 struct ViewportState {
     host: Arc<Mutex<Option<ViewportHost>>>,
+    initialization: PersistentInitialization<ViewportHost>,
     animation_loop_started: AtomicBool,
     animation_notify: Arc<Notify>,
 }
 
 const VIEWPORT_INITIALIZATION_TIMEOUT: Duration = Duration::from_secs(5);
 
+struct PersistentInitialization<T> {
+    task: Mutex<Option<tauri::async_runtime::JoinHandle<Result<T, String>>>>,
+}
+
+impl<T> Default for PersistentInitialization<T> {
+    fn default() -> Self {
+        Self {
+            task: Mutex::new(None),
+        }
+    }
+}
+
+impl<T: Send + 'static> PersistentInitialization<T> {
+    async fn wait<F, Fut>(&self, timeout: Duration, start: F) -> Result<T, String>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<T, String>> + Send + 'static,
+    {
+        let mut task_slot = self.task.lock().await;
+        let task = task_slot.get_or_insert_with(|| tauri::async_runtime::spawn(start()));
+        let Ok(completed) = tokio::time::timeout(timeout, task).await else {
+            return Err(format!(
+                "viewport initialization exceeded {} ms; initialization continues in background",
+                timeout.as_millis()
+            ));
+        };
+        task_slot.take();
+        drop(task_slot);
+        completed.map_err(|error| format!("viewport initialization task failed: {error}"))?
+    }
+}
+
 impl Default for ViewportState {
     fn default() -> Self {
         Self {
             host: Arc::new(Mutex::new(None)),
+            initialization: PersistentInitialization::default(),
             animation_loop_started: AtomicBool::new(false),
             animation_notify: Arc::new(Notify::new()),
         }
@@ -142,26 +177,18 @@ async fn viewport_sync(
 ) -> Result<ViewportSyncResult, String> {
     let mut host_guard = state.host.lock().await;
     if host_guard.is_none() {
-        let host = match tokio::time::timeout(
-            VIEWPORT_INITIALIZATION_TIMEOUT,
-            ViewportHost::new(window, &payload),
-        )
-        .await
-        {
-            Ok(Ok(host)) => host,
-            Ok(Err(error)) => {
+        let initial_window = window.clone();
+        let initial_payload = payload.clone();
+        let host = state
+            .initialization
+            .wait(VIEWPORT_INITIALIZATION_TIMEOUT, move || async move {
+                ViewportHost::new(initial_window, &initial_payload).await
+            })
+            .await
+            .map_err(|error| {
                 eprintln!("viewport initialization failed: {error}");
-                return Err(error);
-            }
-            Err(_) => {
-                let error = format!(
-                    "viewport initialization exceeded {} ms",
-                    VIEWPORT_INITIALIZATION_TIMEOUT.as_millis()
-                );
-                eprintln!("{error}");
-                return Err(error);
-            }
-        };
+                error
+            })?;
         *host_guard = Some(host);
     }
     ensure_viewport_animation_loop(state.inner());
@@ -468,4 +495,54 @@ pub fn run() -> Result<(), tauri::Error> {
     let builder = builder.invoke_handler(desktop_invoke_handler![]);
 
     builder.run(tauri::generate_context!())
+}
+
+#[cfg(test)]
+mod viewport_initialization_tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use std::time::Duration;
+
+    use tokio::sync::Notify;
+
+    use super::PersistentInitialization;
+
+    #[tokio::test]
+    async fn timeout_keeps_the_same_initialization_work_alive() -> Result<(), String> {
+        let initialization = PersistentInitialization::default();
+        let starts = Arc::new(AtomicUsize::new(0));
+        let release = Arc::new(Notify::new());
+
+        let first_starts = Arc::clone(&starts);
+        let first_release = Arc::clone(&release);
+        let first = initialization
+            .wait(Duration::ZERO, || {
+                first_starts.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    first_release.notified().await;
+                    Ok(7_u8)
+                }
+            })
+            .await;
+        assert!(first.is_err());
+
+        release.notify_one();
+        let second_starts = Arc::clone(&starts);
+        let second_release = Arc::clone(&release);
+        let value = initialization
+            .wait(Duration::from_secs(1), || {
+                second_starts.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    second_release.notified().await;
+                    Ok(7_u8)
+                }
+            })
+            .await?;
+
+        assert_eq!(value, 7);
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
 }

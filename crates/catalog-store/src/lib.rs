@@ -2660,7 +2660,8 @@ mod tests {
     }
 
     #[test]
-    fn scan_lease_rejects_overlap_and_fences_an_expired_owner() -> Result<(), Box<dyn std::error::Error>> {
+    fn abandoned_scan_lease_fences_old_owner_and_allows_takeover_retry()
+    -> Result<(), Box<dyn std::error::Error>> {
         use atlas_library_scanner::{ScanOptions, ScanSession};
         use image::{ImageBuffer, ImageFormat, Rgba};
 
@@ -2670,7 +2671,7 @@ mod tests {
         let first_id = Uuid::new_v4();
         let second_id = Uuid::new_v4();
         let mut first = ScanSession::start_with_id(directory.path(), ScanOptions::default(), first_id)?;
-        let second = ScanSession::start_with_id(directory.path(), ScanOptions::default(), second_id)?;
+        let mut second = ScanSession::start_with_id(directory.path(), ScanOptions::default(), second_id)?;
         let mut store = CatalogStore::open_in_memory(true)?;
 
         store.begin_scan_at(&first.progress(), 10, 100)?;
@@ -2698,10 +2699,18 @@ mod tests {
         let recovered = store.begin_scan_at(&second.progress(), 150, 250)?;
         assert_eq!(recovered.recovered_scan_id, Some(first_id));
 
+        assert!(!store.cancel_scan(first.progress().root_id, first_id)?);
+
         assert!(matches!(
             store.apply_scan_batch_at(&stale_batch, 151, 300),
             Err(CatalogError::ScanLeaseLost { scan_id, .. }) if scan_id == first_id
         ));
+        let retry_batch = second.next_batch(256).ok_or("expected takeover retry batch")?;
+        assert_eq!(store.apply_scan_batch_at(&retry_batch, 151, 300)?, 1);
+        let summary = store.complete_scan_at(&second.finish()?, 152)?;
+        assert_eq!(summary.root_id, retry_batch.progress.root_id);
+        assert_eq!(summary.discovered_count, 1);
+        assert!(!store.cancel_scan(retry_batch.progress.root_id, second_id)?);
         Ok(())
     }
 

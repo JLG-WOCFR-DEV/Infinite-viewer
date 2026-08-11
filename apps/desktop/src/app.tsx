@@ -129,10 +129,6 @@ const styles = stylex.create({
     display: 'flex',
     alignItems: 'center',
     gap: 2,
-    padding: 3,
-    border: `1px solid ${atlasTokens.border}`,
-    borderRadius: 8,
-    backgroundColor: atlasTokens.surface,
   },
   toolbarEnd: {
     display: 'flex',
@@ -145,9 +141,7 @@ const styles = stylex.create({
     height: 22,
     display: 'grid',
     placeItems: 'center',
-    borderRadius: 6,
-    backgroundColor: atlasTokens.accent,
-    color: atlasTokens.accentText,
+    color: atlasTokens.accent,
     fontSize: 11,
     fontWeight: 750,
     letterSpacing: '-0.04em',
@@ -175,9 +169,9 @@ const styles = stylex.create({
     alignItems: 'center',
     gap: 8,
     padding: '0 10px',
-    border: `1px solid ${atlasTokens.border}`,
+    border: 0,
     borderRadius: 7,
-    backgroundColor: atlasTokens.surface,
+    backgroundColor: 'transparent',
     color: atlasTokens.textMuted,
     cursor: 'pointer',
     ':hover': {
@@ -272,13 +266,6 @@ const styles = stylex.create({
     color: atlasTokens.textMuted,
     fontFamily: atlasTokens.fontMono,
     fontSize: 10,
-  },
-  inspectorHero: {
-    aspectRatio: '4 / 3',
-    margin: 12,
-    border: `1px solid ${atlasTokens.border}`,
-    borderRadius: 8,
-    backgroundColor: atlasTokens.surface,
   },
   definitionList: {
     display: 'grid',
@@ -521,9 +508,9 @@ const styles = stylex.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 7,
-    border: `1px solid ${atlasTokens.border}`,
+    border: '1px solid transparent',
     borderRadius: atlasTokens.radiusSmall,
-    backgroundColor: atlasTokens.surface,
+    backgroundColor: 'transparent',
     color: atlasTokens.textMuted,
     fontSize: 10,
     cursor: 'pointer',
@@ -587,9 +574,9 @@ const styles = stylex.create({
     minWidth: 0,
     height: 30,
     padding: '0 5px',
-    border: `1px solid ${atlasTokens.border}`,
+    border: '1px solid transparent',
     borderRadius: atlasTokens.radiusSmall,
-    backgroundColor: atlasTokens.surface,
+    backgroundColor: 'transparent',
     color: atlasTokens.textMuted,
     fontFamily: atlasTokens.fontMono,
     fontSize: 9,
@@ -608,9 +595,8 @@ const styles = stylex.create({
     },
   },
   cropPresetButtonActive: {
-    borderColor: atlasTokens.accent,
-    backgroundColor: atlasTokens.surfaceSelected,
-    color: atlasTokens.text,
+    backgroundColor: atlasTokens.accent,
+    color: atlasTokens.accentText,
   },
   cropPending: {
     margin: '8px 0 0',
@@ -625,12 +611,10 @@ const styles = stylex.create({
     marginTop: 8,
   },
   cropApplyButton: {
-    borderColor: atlasTokens.accent,
-    backgroundColor: atlasTokens.accent,
-    color: atlasTokens.accentText,
+    color: atlasTokens.text,
     ':hover': {
-      backgroundColor: atlasTokens.accentStrong,
-      color: atlasTokens.accentText,
+      backgroundColor: atlasTokens.surfaceRaised,
+      color: atlasTokens.text,
     },
   },
   geometryError: {
@@ -697,9 +681,9 @@ const styles = stylex.create({
     justifyContent: 'center',
     gap: 7,
     marginBottom: 10,
-    border: `1px solid ${atlasTokens.border}`,
+    border: '1px solid transparent',
     borderRadius: atlasTokens.radiusSmall,
-    backgroundColor: atlasTokens.surface,
+    backgroundColor: 'transparent',
     color: atlasTokens.textMuted,
     fontSize: 11,
     cursor: 'pointer',
@@ -717,9 +701,8 @@ const styles = stylex.create({
     },
   },
   favoriteButtonActive: {
-    borderColor: atlasTokens.accent,
-    backgroundColor: atlasTokens.surfaceSelected,
-    color: atlasTokens.text,
+    backgroundColor: atlasTokens.accent,
+    color: atlasTokens.accentText,
   },
   labelRow: {
     display: 'flex',
@@ -1613,7 +1596,7 @@ export function App() {
           aria-label="Outils Infinite Viewer"
         >
           <div {...stylex.props(styles.toolbarStart)}>
-            <div {...stylex.props(styles.mark)} aria-hidden="true">
+            <div data-testid="app-mark" {...stylex.props(styles.mark)} aria-hidden="true">
               ∞
             </div>
             <div {...stylex.props(styles.titleGroup)}>
@@ -1622,7 +1605,12 @@ export function App() {
             </div>
           </div>
 
-          <div {...stylex.props(styles.toolbarCenter)} role="group" aria-label="Mode de disposition">
+          <div
+            data-testid="layout-switcher"
+            {...stylex.props(styles.toolbarCenter)}
+            role="group"
+            aria-label="Mode de disposition"
+          >
             {layoutMode === 'focus' ? (
               <IconButton
                 label="Image précédente"
@@ -1733,10 +1721,7 @@ export function App() {
               <p {...stylex.props(styles.sectionLabel)}>Sources</p>
               <div {...stylex.props(styles.navList)}>
                 {rootPath ? (
-                  <div
-                    {...stylex.props(styles.navItem, styles.navItemActive, styles.navItemStatic)}
-                    title={rootPath}
-                  >
+                  <div {...stylex.props(styles.navItem, styles.navItemStatic)} title={rootPath}>
                     <span {...stylex.props(styles.sourcePath)}>{displayRootName(rootPath)}</span>
                     <span {...stylex.props(styles.count)}>LOCAL</span>
                   </div>
@@ -1776,7 +1761,6 @@ export function App() {
             aria-hidden={!inspectorVisible}
             inert={!inspectorVisible}
           >
-            <div {...stylex.props(styles.inspectorHero)} aria-hidden="true" />
             <section {...stylex.props(styles.section)}>
               <p {...stylex.props(styles.sectionLabel)}>Sélection</p>
             </section>
