@@ -46,18 +46,27 @@ then removes staging and the lease. No query is executed once per observation.
 Matches are reserved in this order:
 
 1. Exact native path plus equal file ID, or an explicitly bootstrapped legacy `None → Some`, preserves asset and location.
-2. Exact path with two different present file IDs is replacement: both asset and location receive new UUIDs.
+2. An exact path with two different present file IDs joins the unmatched group for the observed file ID instead of
+   bypassing its cardinality checks:
+   - if that file ID already has a reserved exact-path match, the occupied path becomes a new hardlink location for the
+     established asset;
+   - if exactly one unmatched old location has that file ID and the group contains exactly this one observation, the
+     incoming location is renamed onto the occupied path and preserves its asset/location UUIDs;
+   - if no old location has that file ID, it is a true replacement and receives a new asset and location UUID.
+   In every case the previous path occupant is stale only when no other reconciliation action reserves it. This also
+   permits deterministic file swaps without discarding either location UUID.
 3. One unmatched old location and one unmatched observation with the same file ID is rename or case-only rename and
-   preserves both UUIDs and metadata.
+   preserves both UUIDs and metadata, including when the destination displaces another exact-path occupant.
 4. A new path whose file ID already has an exact-path match is a hardlink: it shares the asset but receives a new location.
 5. Multiple new paths with one previously unseen file ID create one asset with distinct locations.
 6. A changed path without a file ID is never guessed; it creates a new asset/location and the old location becomes stale.
-7. Remaining many-to-many groups, or one file ID already attached to several asset IDs, return
+7. Remaining many-to-many, one-to-many or many-to-one groups, or one file ID already attached to several asset IDs, return
    `AmbiguousReconciliation`. Completion rolls back and retains staging for inspection, retry or explicit cancellation.
 
-Stale locations are selected by anti-joining exact staged path keys, never display text. An asset becomes missing only
-after it has no remaining location. Search refresh preserves tags and metadata and chooses a deterministic canonical
-display path when an asset has hardlinks.
+Stale locations are selected from the planner's unreserved location IDs after exact-path and file-ID reconciliation,
+never from display text. Exact path presence alone does not preserve the previous occupant when both file IDs differ.
+An asset becomes missing only after it has no remaining location. Search refresh preserves tags and metadata and chooses
+a deterministic canonical display path when an asset has hardlinks.
 
 ## Required schema properties
 

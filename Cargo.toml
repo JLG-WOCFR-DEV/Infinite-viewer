@@ -25,6 +25,7 @@ members = [
   "crates/provider-local-folder",
   "crates/provider-pcloud",
   "crates/provider-s3",
+  "crates/reconciliation-core",
   "crates/renderer-wgpu",
   "crates/secret-store",
   "crates/viewport-engine",
