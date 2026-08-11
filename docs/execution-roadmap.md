@@ -298,7 +298,7 @@ R07 est découpé en checkpoints qui doivent rester indépendamment relisibles a
 | ID   | État     | Pilote      | Effort | Dépend de | Livraison                                                   | Critère de sortie et preuve                                                            |
 | ---- | -------- | ----------- | ------ | --------- | ----------------------------------------------------------- | -------------------------------------------------------------------------------------- |
 | R07A | FAIT     | Terra + Sol | E2     | R06       | API runtime du journal, relecture stricte et révisions CAS  | préparation atomique ; corruption rouge ; checkpoint entrée/opération indivisible      |
-| R07B | PLANIFIÉ | Sol         | E3     | R05, R07A | classificateurs APFS/NTFS et noms de staging sibling privés | cible tierce/case-only/cycle classés depuis handles ; aucun nom prévisible réutilisé   |
+| R07B | EN COURS | Sol         | E3     | R05, R07A | classificateurs APFS/NTFS et noms de staging sibling privés | macOS handle/casse/Unicode/swap verts ; exécution NTFS Windows réelle reste due        |
 | R07C | PLANIFIÉ | Sol + Terra | E4     | R07B      | staging et publication natives sans écrasement              | source revalidée sur handle ; no-replace ; flush dossier ; post-empreinte checkpointée |
 | R07D | PLANIFIÉ | Sol         | E3     | R07C      | injection de faute à chaque frontière syscall/journal       | kill avant/après chaque move/checkpoint : aucune perte, duplication ou supposition     |
 
@@ -314,7 +314,16 @@ La tranche pure de R07B refuse déjà les composants vides, traversals, NUL et s
 réservés, ADS, suffixe point/espace et familles de devices, extension comprise. La limite de composant reste fournie
 par le futur backend après requête sur le dossier réel : aucune constante universelle n’est inventée. Les noms de
 staging sont des composants ASCII opaques construits depuis 128 bits d’entropie OS et ne contiennent aucun UUID ou nom
-source ; leur réservation exclusive et leur classification APFS/NTFS restent les critères natifs de sortie de R07B.
+source. `atlas-rename-fs` ouvre déjà les sources sans suivre le dernier symlink, exige File ID + taille + timestamp,
+interroge la limite de composant du dossier, énumère les noms exacts et délègue les lookups case-only/Unicode au
+filesystem réel. Il relie ensuite analyse, staging et hash du plan dans l'unique chemin de préparation du journal.
+Cette prévalidation ne crée aucun fichier : la réservation exclusive et la publication no-replace appartiennent à
+R07C. Les destinations encore absentes sont maintenant triées et regroupées par le comparateur natif du dossier :
+`_PC_CASE_SENSITIVE` et CoreFoundation non littéral sur macOS, `FILE_CASE_SENSITIVE_INFO` et
+`CompareStringOrdinal` sous Windows. Deux noms équivalents sont donc refusés avant journal ou mutation, sans
+`lowercase` ni normalisation inventée par l'application. Les 13 tests natifs macOS passent ; les branches Windows
+passent aussi `check` et Clippy strict sous la cible locale `x86_64-pc-windows-gnu`. R07B reste ouvert jusqu'à leur
+exécution sur un vrai dossier NTFS Windows, notamment sensible et insensible à la casse.
 
 ## 8. Phase C — capture native 0.1
 

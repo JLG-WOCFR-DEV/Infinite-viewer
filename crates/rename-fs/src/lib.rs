@@ -1,0 +1,1402 @@
+//! Native, fail-closed preflight for recoverable batch renames.
+//!
+//! This crate owns filesystem I/O that must not enter `atlas-rename-core`. It observes exact
+//! directory entries, validates regular-file identity through non-following handles, classifies
+//! occupied and case-equivalent targets through the filesystem itself, and allocates private
+//! sibling staging candidates. It does not mutate a user file; publication belongs to the later
+//! native executor.
+
+#![deny(missing_docs)]
+
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::OsStr;
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use atlas_native_file_id::{NativeFileIdKey, NativeFileIdProbe, NativeFileIdProbeError, probe_file};
+use atlas_native_path_key::{NativePathKey, NativePathKeyError};
+use atlas_rename_core::{
+    CollisionAnalysis, CollisionClass, CollisionError, CollisionObservation, CollisionSnapshot,
+    NativeNameError, NativeTimestamp, PlanAction, PreparedRenameEntry, PreparedRenameOperation,
+    RenameFingerprint, RenameJournalError, RenamePlan, StagingNonce, TransitionKind, analyze_collisions,
+    staging_leaf_name, validate_native_leaf,
+};
+use thiserror::Error;
+use uuid::Uuid;
+
+const COLLISION_CLASS_DOMAIN: &[u8] = b"infinite-viewer/native-rename-class/v1\0";
+const MAX_STAGING_ATTEMPTS: usize = 64;
+
+/// Maximum number of siblings inspected in one rename source directory.
+pub const MAX_PREFLIGHT_DIRECTORY_ENTRIES: usize = 100_000;
+
+/// A complete native preflight bound to one immutable rename plan.
+///
+/// Exact paths and staging capabilities intentionally remain non-serializable and non-printable.
+pub struct NativeRenamePreflight {
+    plan_hash: [u8; 32],
+    analysis: CollisionAnalysis,
+    staging_paths: BTreeMap<Uuid, NativePathKey>,
+}
+
+impl NativeRenamePreflight {
+    /// Returns the deterministic collision-analysis hash used by confirmation and journaling.
+    #[must_use]
+    pub const fn analysis_hash(&self) -> [u8; 32] {
+        self.analysis.hash()
+    }
+
+    /// Returns the confirmed transition analysis without exposing native path capabilities.
+    #[must_use]
+    pub const fn analysis(&self) -> &CollisionAnalysis {
+        &self.analysis
+    }
+
+    /// Consumes this preflight and constructs the only journal operation accepted by the native
+    /// executor path.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `plan` differs from the preflighted plan, analysis/staging evidence is
+    /// incomplete, or the resulting durable operation violates a journal invariant.
+    pub fn prepare_operation(
+        self,
+        operation_id: Uuid,
+        root_id: Uuid,
+        created_at_ms: i64,
+        plan: &RenamePlan,
+    ) -> Result<PreparedRenameOperation, NativeRenamePreflightError> {
+        if plan.hash() != self.plan_hash {
+            return Err(NativeRenamePreflightError::PlanChanged);
+        }
+        let mut transition_by_location = self
+            .analysis
+            .transitions()
+            .iter()
+            .map(|transition| (transition.location_id(), *transition))
+            .collect::<BTreeMap<_, _>>();
+        let renamed_locations = plan
+            .entries()
+            .iter()
+            .filter(|entry| entry.action() == PlanAction::Rename)
+            .map(atlas_rename_core::RenamePlanEntry::location_id)
+            .collect::<BTreeSet<_>>();
+        if renamed_locations.is_empty() {
+            return Err(NativeRenamePreflightError::NoMutations);
+        }
+
+        let mut cycle_ordinals = BTreeMap::new();
+        let mut complete_publish_order = Vec::with_capacity(renamed_locations.len());
+        for cycle in self.analysis.cycles() {
+            for (ordinal, location_id) in cycle.location_ids().iter().copied().enumerate() {
+                if renamed_locations.contains(&location_id) {
+                    if cycle_ordinals.insert(location_id, ordinal).is_some() {
+                        return Err(NativeRenamePreflightError::InconsistentAnalysis);
+                    }
+                    complete_publish_order.push(location_id);
+                }
+            }
+        }
+        complete_publish_order.extend(
+            self.analysis
+                .publish_order()
+                .iter()
+                .copied()
+                .filter(|location_id| renamed_locations.contains(location_id)),
+        );
+        let publish_positions = complete_publish_order
+            .into_iter()
+            .enumerate()
+            .map(|(position, location_id)| (location_id, position))
+            .collect::<BTreeMap<_, _>>();
+        if publish_positions.len() != renamed_locations.len()
+            || publish_positions.keys().copied().collect::<BTreeSet<_>>() != renamed_locations
+            || self.staging_paths.keys().copied().collect::<BTreeSet<_>>() != renamed_locations
+        {
+            return Err(NativeRenamePreflightError::InconsistentAnalysis);
+        }
+
+        let mut staging_paths = self.staging_paths;
+        let mut entries = Vec::with_capacity(renamed_locations.len());
+        for plan_entry in plan
+            .entries()
+            .iter()
+            .filter(|entry| entry.action() == PlanAction::Rename)
+        {
+            let location_id = plan_entry.location_id();
+            let transition = transition_by_location
+                .remove(&location_id)
+                .ok_or(NativeRenamePreflightError::InconsistentAnalysis)?;
+            if transition.kind() == TransitionKind::Unchanged {
+                return Err(NativeRenamePreflightError::InconsistentAnalysis);
+            }
+            entries.push(PreparedRenameEntry::new(
+                plan_entry.asset_id(),
+                location_id,
+                plan_entry.source_path().clone(),
+                plan_entry.target_path().clone(),
+                staging_paths
+                    .remove(&location_id)
+                    .ok_or(NativeRenamePreflightError::InconsistentAnalysis)?,
+                plan_entry.fingerprint().clone(),
+                transition.kind(),
+                transition.depends_on(),
+                cycle_ordinals.get(&location_id).copied(),
+                publish_positions
+                    .get(&location_id)
+                    .copied()
+                    .ok_or(NativeRenamePreflightError::InconsistentAnalysis)?,
+            ));
+        }
+        PreparedRenameOperation::new(
+            operation_id,
+            root_id,
+            plan.hash(),
+            self.analysis.hash(),
+            created_at_ms,
+            entries,
+        )
+        .map_err(NativeRenamePreflightError::Journal)
+    }
+}
+
+/// Fail-closed native preflight failure that never embeds a native path or filename.
+#[derive(Debug, Error)]
+pub enum NativeRenamePreflightError {
+    /// A current-platform native path could not be decoded or constructed.
+    #[error("native rename path evidence is invalid")]
+    Path(#[source] NativePathKeyError),
+    /// A real filesystem operation failed.
+    #[error("native rename preflight I/O failed")]
+    Io(#[source] io::Error),
+    /// A file identity query failed or returned malformed fields.
+    #[error("native rename file identity observation failed")]
+    FileIdentity(#[source] NativeFileIdProbeError),
+    /// The filesystem exposes no stable file identifier required by rename 0.1.
+    #[error("native rename requires filesystem file identifiers")]
+    FileIdentityUnavailable,
+    /// A source or destination is not a regular file leaf under the supported contract.
+    #[error("native rename encountered an unsupported filesystem entry")]
+    UnsupportedEntryType,
+    /// The exact source name disappeared from its enumerated parent.
+    #[error("native rename source is missing from its exact directory snapshot")]
+    SourceMissing,
+    /// Source identity, size, or modification time changed after planning.
+    #[error("native rename source changed after planning")]
+    SourceChanged,
+    /// Source and target are not sibling entries.
+    #[error("native rename source and target do not share one parent")]
+    DifferentParent,
+    /// A directory exceeded the bounded preflight cap.
+    #[error("native rename directory exceeds the preflight entry limit")]
+    DirectoryTooLarge,
+    /// Directory contents changed or could not be correlated during inspection.
+    #[error("native rename directory changed during preflight")]
+    DirectoryChanged,
+    /// Several exact directory entries share the identity resolved by an inexact lookup.
+    #[error("native rename target lookup is ambiguous")]
+    AmbiguousTargetLookup,
+    /// The real filesystem component limit could not be obtained.
+    #[error("native rename filesystem component limit is unavailable")]
+    ComponentLimitUnavailable,
+    /// The active directory's native name-comparison policy could not be obtained or applied.
+    #[error("native rename filesystem name semantics are unavailable")]
+    NameSemanticsUnavailable,
+    /// A rendered or private staging leaf is invalid on this directory.
+    #[error("native rename leaf name is invalid")]
+    NativeName(#[source] NativeNameError),
+    /// Native collision analysis rejected occupancy or dependency evidence.
+    #[error("native rename collision analysis failed")]
+    Collision(#[source] CollisionError),
+    /// No file would change in this plan.
+    #[error("native rename plan contains no filesystem mutation")]
+    NoMutations,
+    /// Private staging names could not be allocated within the bounded retry count.
+    #[error("native rename private staging allocation was exhausted")]
+    StagingExhausted,
+    /// The plan supplied for journal preparation differs from the preflighted plan.
+    #[error("native rename confirmed plan changed before journaling")]
+    PlanChanged,
+    /// Analysis or staging evidence is internally incomplete.
+    #[error("native rename analysis evidence is inconsistent")]
+    InconsistentAnalysis,
+    /// The durable operation violates a journal invariant.
+    #[error("native rename journal preparation failed")]
+    Journal(#[source] RenameJournalError),
+    /// A filesystem timestamp cannot be represented by the journal contract.
+    #[error("native rename filesystem timestamp is outside the supported range")]
+    TimestampOutOfRange,
+}
+
+impl From<NativePathKeyError> for NativeRenamePreflightError {
+    fn from(error: NativePathKeyError) -> Self {
+        Self::Path(error)
+    }
+}
+
+impl From<io::Error> for NativeRenamePreflightError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+impl From<NativeFileIdProbeError> for NativeRenamePreflightError {
+    fn from(error: NativeFileIdProbeError) -> Self {
+        Self::FileIdentity(error)
+    }
+}
+
+impl From<NativeNameError> for NativeRenamePreflightError {
+    fn from(error: NativeNameError) -> Self {
+        Self::NativeName(error)
+    }
+}
+
+impl From<CollisionError> for NativeRenamePreflightError {
+    fn from(error: CollisionError) -> Self {
+        Self::Collision(error)
+    }
+}
+
+/// Observes one regular file through a final-component non-following handle.
+///
+/// This helper is intended to construct the immutable [`RenamePlan`] fingerprint later consumed
+/// by [`preflight_rename`].
+///
+/// # Errors
+///
+/// Returns an error for malformed/current-platform-incompatible paths, symlinks, reparse points,
+/// non-regular files, unsupported file IDs, I/O failures, or unrepresentable timestamps.
+pub fn fingerprint_regular_file(
+    path: &NativePathKey,
+) -> Result<RenameFingerprint, NativeRenamePreflightError> {
+    let path = path.to_path_buf()?;
+    fingerprint_regular_path(&path)
+}
+
+/// Performs complete bounded native preflight for one deterministic plan.
+///
+/// The result owns private staging candidates but does not create, move, replace, or delete a user
+/// filesystem entry. The later executor must create every staging destination with a native
+/// no-replace primitive and revalidate source identity immediately before the move.
+///
+/// # Errors
+///
+/// Returns an error when a source changed, directory enumeration is incomplete, a target is
+/// occupied/ambiguous, a native name is invalid, stable file IDs are unavailable, or private
+/// staging allocation cannot find an unused sibling.
+pub fn preflight_rename(plan: &RenamePlan) -> Result<NativeRenamePreflight, NativeRenamePreflightError> {
+    let mut nonce_source = OsNonceSource;
+    preflight_rename_with_nonce_source(plan, &mut nonce_source)
+}
+
+trait NonceSource {
+    fn next_nonce_bytes(&mut self) -> [u8; 16];
+}
+
+struct OsNonceSource;
+
+impl NonceSource for OsNonceSource {
+    fn next_nonce_bytes(&mut self) -> [u8; 16] {
+        *Uuid::new_v4().as_bytes()
+    }
+}
+
+fn preflight_rename_with_nonce_source(
+    plan: &RenamePlan,
+    nonce_source: &mut impl NonceSource,
+) -> Result<NativeRenamePreflight, NativeRenamePreflightError> {
+    if !plan
+        .entries()
+        .iter()
+        .any(|entry| entry.action() == PlanAction::Rename)
+    {
+        return Err(NativeRenamePreflightError::NoMutations);
+    }
+
+    let mut directories = BTreeMap::<NativePathKey, DirectorySnapshot>::new();
+    let mut entry_parents = BTreeMap::<Uuid, NativePathKey>::new();
+    for entry in plan.entries() {
+        let source = entry.source_path().to_path_buf()?;
+        let target = entry.target_path().to_path_buf()?;
+        let source_parent = source
+            .parent()
+            .ok_or(NativeRenamePreflightError::DifferentParent)?;
+        if target.parent() != Some(source_parent) {
+            return Err(NativeRenamePreflightError::DifferentParent);
+        }
+        let parent_key = NativePathKey::from_absolute_path(source_parent)?;
+        if !directories.contains_key(&parent_key) {
+            directories.insert(
+                parent_key.clone(),
+                DirectorySnapshot::load(source_parent.to_path_buf())?,
+            );
+        }
+        entry_parents.insert(entry.location_id(), parent_key);
+    }
+
+    let mut observations = BTreeMap::<NativePathKey, (CollisionClass, bool)>::new();
+    let collision_classes = classify_planned_paths(plan, &entry_parents, &directories)?;
+    for entry in plan.entries() {
+        let parent_key = entry_parents
+            .get(&entry.location_id())
+            .ok_or(NativeRenamePreflightError::DirectoryChanged)?;
+        let directory = directories
+            .get_mut(parent_key)
+            .ok_or(NativeRenamePreflightError::DirectoryChanged)?;
+        directory.validate_target_leaf(entry.target_path())?;
+
+        if !directory.entries.contains_key(entry.source_path()) {
+            return Err(NativeRenamePreflightError::SourceMissing);
+        }
+        let source_fingerprint = fingerprint_regular_file(entry.source_path())?;
+        if source_fingerprint != *entry.fingerprint() {
+            return Err(NativeRenamePreflightError::SourceChanged);
+        }
+        insert_observation(
+            &mut observations,
+            entry.source_path().clone(),
+            planned_collision_class(&collision_classes, entry.source_path())?,
+            true,
+        )?;
+
+        if directory.entries.contains_key(entry.target_path()) {
+            insert_observation(
+                &mut observations,
+                entry.target_path().clone(),
+                planned_collision_class(&collision_classes, entry.target_path())?,
+                true,
+            )?;
+            continue;
+        }
+        match directory.lookup_target(entry.target_path())? {
+            TargetLookup::Vacant => insert_observation(
+                &mut observations,
+                entry.target_path().clone(),
+                planned_collision_class(&collision_classes, entry.target_path())?,
+                false,
+            )?,
+            TargetLookup::Resolved(owner) => {
+                let class = planned_collision_class(&collision_classes, entry.target_path())?;
+                insert_observation(&mut observations, owner, class, true)?;
+                insert_observation(&mut observations, entry.target_path().clone(), class, false)?;
+            }
+            TargetLookup::OccupiedUnsupported => insert_observation(
+                &mut observations,
+                entry.target_path().clone(),
+                planned_collision_class(&collision_classes, entry.target_path())?,
+                true,
+            )?,
+        }
+    }
+
+    let analysis = analyze_collisions(
+        plan,
+        CollisionSnapshot::new(
+            observations
+                .into_iter()
+                .map(|(path, (class, occupied))| CollisionObservation::new(path, class, occupied))
+                .collect(),
+        ),
+    )?;
+    let reserved_paths = plan
+        .entries()
+        .iter()
+        .flat_map(|entry| [entry.source_path().clone(), entry.target_path().clone()])
+        .collect::<HashSet<_>>();
+    let mut staging_paths = BTreeMap::new();
+    let mut allocated = HashSet::new();
+    for entry in plan
+        .entries()
+        .iter()
+        .filter(|entry| entry.action() == PlanAction::Rename)
+    {
+        let parent_key = entry_parents
+            .get(&entry.location_id())
+            .ok_or(NativeRenamePreflightError::DirectoryChanged)?;
+        let directory = directories
+            .get(parent_key)
+            .ok_or(NativeRenamePreflightError::DirectoryChanged)?;
+        let staging = directory.allocate_staging(nonce_source, &reserved_paths, &allocated)?;
+        allocated.insert(staging.clone());
+        staging_paths.insert(entry.location_id(), staging);
+    }
+    Ok(NativeRenamePreflight {
+        plan_hash: plan.hash(),
+        analysis,
+        staging_paths,
+    })
+}
+
+struct DirectorySnapshot {
+    parent_path: PathBuf,
+    component_limit: usize,
+    name_policy: DirectoryNamePolicy,
+    entries: BTreeMap<NativePathKey, PathBuf>,
+    identity_owners: Option<HashMap<NativeFileIdKey, Vec<NativePathKey>>>,
+}
+
+impl DirectorySnapshot {
+    fn load(parent_path: PathBuf) -> Result<Self, NativeRenamePreflightError> {
+        let directory = open_directory_no_follow(&parent_path)?;
+        let component_limit = query_component_limit(&directory)?;
+        if component_limit == 0 {
+            return Err(NativeRenamePreflightError::ComponentLimitUnavailable);
+        }
+        let name_policy = query_directory_name_policy(&directory)?;
+        let mut entries = BTreeMap::new();
+        for (index, entry) in fs::read_dir(&parent_path)?.enumerate() {
+            if index >= MAX_PREFLIGHT_DIRECTORY_ENTRIES {
+                return Err(NativeRenamePreflightError::DirectoryTooLarge);
+            }
+            let path = entry?.path();
+            let key = NativePathKey::from_absolute_path(&path)?;
+            if entries.insert(key, path).is_some() {
+                return Err(NativeRenamePreflightError::DirectoryChanged);
+            }
+        }
+        Ok(Self {
+            parent_path,
+            component_limit,
+            name_policy,
+            entries,
+            identity_owners: None,
+        })
+    }
+
+    fn classify_paths(
+        &self,
+        parent: &NativePathKey,
+        paths: &mut Vec<NativePathKey>,
+    ) -> Result<BTreeMap<NativePathKey, CollisionClass>, NativeRenamePreflightError> {
+        paths.sort();
+        paths.dedup();
+
+        let mut comparison_failed = false;
+        paths.sort_by(|left, right| match self.name_policy.compare_paths(left, right) {
+            Ok(Ordering::Equal) => left.cmp(right),
+            Ok(ordering) => ordering,
+            Err(()) => {
+                comparison_failed = true;
+                left.cmp(right)
+            }
+        });
+        if comparison_failed {
+            return Err(NativeRenamePreflightError::NameSemanticsUnavailable);
+        }
+
+        let mut classes = BTreeMap::new();
+        let mut previous = None::<(&NativePathKey, CollisionClass)>;
+        for path in paths {
+            let class = match previous {
+                Some((previous_path, previous_class)) => {
+                    match self.name_policy.compare_paths(previous_path, path) {
+                        Ok(Ordering::Equal) => previous_class,
+                        Ok(Ordering::Less | Ordering::Greater) => collision_class(parent, path),
+                        Err(()) => return Err(NativeRenamePreflightError::NameSemanticsUnavailable),
+                    }
+                }
+                _ => collision_class(parent, path),
+            };
+            classes.insert(path.clone(), class);
+            previous = Some((path, class));
+        }
+        Ok(classes)
+    }
+
+    fn validate_target_leaf(&self, target: &NativePathKey) -> Result<(), NativeRenamePreflightError> {
+        let target = target.to_path_buf()?;
+        let leaf = target
+            .file_name()
+            .ok_or(NativeRenamePreflightError::DifferentParent)?;
+        validate_native_leaf(leaf, self.component_limit)?;
+        Ok(())
+    }
+
+    fn lookup_target(&mut self, target: &NativePathKey) -> Result<TargetLookup, NativeRenamePreflightError> {
+        let target_path = target.to_path_buf()?;
+        let metadata = match fs::symlink_metadata(&target_path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(TargetLookup::Vacant),
+            Err(error) => return Err(error.into()),
+        };
+        if !is_supported_regular_metadata(&metadata) {
+            return Ok(TargetLookup::OccupiedUnsupported);
+        }
+        let fingerprint = fingerprint_regular_path(&target_path)?;
+        self.ensure_identity_index()?;
+        let owners = self
+            .identity_owners
+            .as_ref()
+            .and_then(|owners| owners.get(fingerprint.file_id()))
+            .ok_or(NativeRenamePreflightError::DirectoryChanged)?;
+        if owners.len() != 1 {
+            return Err(NativeRenamePreflightError::AmbiguousTargetLookup);
+        }
+        Ok(TargetLookup::Resolved(owners[0].clone()))
+    }
+
+    fn ensure_identity_index(&mut self) -> Result<(), NativeRenamePreflightError> {
+        if self.identity_owners.is_some() {
+            return Ok(());
+        }
+        let mut identity_owners = HashMap::<NativeFileIdKey, Vec<NativePathKey>>::new();
+        for (key, path) in &self.entries {
+            let metadata = fs::symlink_metadata(path)?;
+            if !is_supported_regular_metadata(&metadata) {
+                continue;
+            }
+            let fingerprint = fingerprint_regular_path(path)?;
+            identity_owners
+                .entry(fingerprint.file_id().clone())
+                .or_default()
+                .push(key.clone());
+        }
+        self.identity_owners = Some(identity_owners);
+        Ok(())
+    }
+
+    fn allocate_staging(
+        &self,
+        nonce_source: &mut impl NonceSource,
+        reserved_paths: &HashSet<NativePathKey>,
+        allocated_paths: &HashSet<NativePathKey>,
+    ) -> Result<NativePathKey, NativeRenamePreflightError> {
+        for _ in 0..MAX_STAGING_ATTEMPTS {
+            let Some(nonce) = StagingNonce::new(nonce_source.next_nonce_bytes()) else {
+                continue;
+            };
+            let leaf = staging_leaf_name(nonce);
+            validate_native_leaf(&leaf, self.component_limit)?;
+            let path = self.parent_path.join(leaf);
+            let key = NativePathKey::from_absolute_path(&path)?;
+            if reserved_paths.contains(&key)
+                || allocated_paths.contains(&key)
+                || self.entries.contains_key(&key)
+            {
+                continue;
+            }
+            match fs::symlink_metadata(path) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(key),
+                Ok(_) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Err(NativeRenamePreflightError::StagingExhausted)
+    }
+}
+
+enum TargetLookup {
+    Vacant,
+    Resolved(NativePathKey),
+    OccupiedUnsupported,
+}
+
+#[derive(Clone, Copy)]
+struct DirectoryNamePolicy {
+    case_sensitive: bool,
+}
+
+impl DirectoryNamePolicy {
+    fn compare_paths(self, left: &NativePathKey, right: &NativePathKey) -> Result<Ordering, ()> {
+        let left = left.to_path_buf().map_err(|_| ())?;
+        let right = right.to_path_buf().map_err(|_| ())?;
+        let left = left.file_name().ok_or(())?;
+        let right = right.file_name().ok_or(())?;
+        native_name_compare(left, right, self.case_sensitive)
+    }
+}
+
+fn classify_planned_paths(
+    plan: &RenamePlan,
+    entry_parents: &BTreeMap<Uuid, NativePathKey>,
+    directories: &BTreeMap<NativePathKey, DirectorySnapshot>,
+) -> Result<BTreeMap<NativePathKey, CollisionClass>, NativeRenamePreflightError> {
+    let mut paths_by_parent = BTreeMap::<NativePathKey, Vec<NativePathKey>>::new();
+    for entry in plan.entries() {
+        let parent = entry_parents
+            .get(&entry.location_id())
+            .ok_or(NativeRenamePreflightError::DirectoryChanged)?;
+        let paths = paths_by_parent.entry(parent.clone()).or_default();
+        paths.push(entry.source_path().clone());
+        paths.push(entry.target_path().clone());
+    }
+
+    let mut classes = BTreeMap::new();
+    for (parent, mut paths) in paths_by_parent {
+        let directory = directories
+            .get(&parent)
+            .ok_or(NativeRenamePreflightError::DirectoryChanged)?;
+        for (path, class) in directory.classify_paths(&parent, &mut paths)? {
+            if classes.insert(path, class).is_some() {
+                return Err(NativeRenamePreflightError::DirectoryChanged);
+            }
+        }
+    }
+    Ok(classes)
+}
+
+fn planned_collision_class(
+    classes: &BTreeMap<NativePathKey, CollisionClass>,
+    path: &NativePathKey,
+) -> Result<CollisionClass, NativeRenamePreflightError> {
+    classes
+        .get(path)
+        .copied()
+        .ok_or(NativeRenamePreflightError::DirectoryChanged)
+}
+
+fn insert_observation(
+    observations: &mut BTreeMap<NativePathKey, (CollisionClass, bool)>,
+    path: NativePathKey,
+    class: CollisionClass,
+    occupied: bool,
+) -> Result<(), NativeRenamePreflightError> {
+    match observations.get(&path) {
+        Some(existing) if *existing != (class, occupied) => Err(NativeRenamePreflightError::DirectoryChanged),
+        Some(_) => Ok(()),
+        None => {
+            observations.insert(path, (class, occupied));
+            Ok(())
+        }
+    }
+}
+
+fn collision_class(parent: &NativePathKey, exact_path: &NativePathKey) -> CollisionClass {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(COLLISION_CLASS_DOMAIN);
+    hash_bytes(&mut hasher, parent.as_blob());
+    hash_bytes(&mut hasher, exact_path.as_blob());
+    CollisionClass::new(*hasher.finalize().as_bytes())
+}
+
+fn hash_bytes(hasher: &mut blake3::Hasher, bytes: &[u8]) {
+    hasher.update(&u64::try_from(bytes.len()).unwrap_or(u64::MAX).to_le_bytes());
+    hasher.update(bytes);
+}
+
+fn fingerprint_regular_path(path: &Path) -> Result<RenameFingerprint, NativeRenamePreflightError> {
+    let file = open_regular_no_follow(path)?;
+    let metadata = file.metadata()?;
+    if !is_supported_regular_metadata(&metadata) {
+        return Err(NativeRenamePreflightError::UnsupportedEntryType);
+    }
+    let file_id = match probe_file(&file)? {
+        NativeFileIdProbe::Supported(file_id) => file_id,
+        NativeFileIdProbe::Unsupported(_) => {
+            return Err(NativeRenamePreflightError::FileIdentityUnavailable);
+        }
+    };
+    Ok(RenameFingerprint::new(
+        file_id,
+        metadata.len(),
+        native_timestamp(metadata.modified()?)?,
+    ))
+}
+
+fn native_timestamp(time: SystemTime) -> Result<NativeTimestamp, NativeRenamePreflightError> {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(duration) => NativeTimestamp::new(
+            i64::try_from(duration.as_secs()).map_err(|_| NativeRenamePreflightError::TimestampOutOfRange)?,
+            duration.subsec_nanos(),
+        )
+        .ok_or(NativeRenamePreflightError::TimestampOutOfRange),
+        Err(error) => {
+            let duration = error.duration();
+            let seconds = i64::try_from(duration.as_secs())
+                .map_err(|_| NativeRenamePreflightError::TimestampOutOfRange)?;
+            let nanoseconds = duration.subsec_nanos();
+            let (seconds, nanoseconds) = if nanoseconds == 0 {
+                (seconds.checked_neg(), 0)
+            } else {
+                (
+                    seconds.checked_neg().and_then(|value| value.checked_sub(1)),
+                    1_000_000_000 - nanoseconds,
+                )
+            };
+            NativeTimestamp::new(
+                seconds.ok_or(NativeRenamePreflightError::TimestampOutOfRange)?,
+                nanoseconds,
+            )
+            .ok_or(NativeRenamePreflightError::TimestampOutOfRange)
+        }
+    }
+}
+
+#[cfg(unix)]
+fn open_regular_no_follow(path: &Path) -> Result<File, NativeRenamePreflightError> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(NativeRenamePreflightError::Io)
+}
+
+#[cfg(windows)]
+fn open_regular_no_follow(path: &Path) -> Result<File, NativeRenamePreflightError> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(NativeRenamePreflightError::Io)
+}
+
+#[cfg(unix)]
+fn open_directory_no_follow(path: &Path) -> Result<File, NativeRenamePreflightError> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err(NativeRenamePreflightError::UnsupportedEntryType);
+    }
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(NativeRenamePreflightError::Io)
+}
+
+#[cfg(windows)]
+fn open_directory_no_follow(path: &Path) -> Result<File, NativeRenamePreflightError> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(NativeRenamePreflightError::UnsupportedEntryType);
+    }
+    OpenOptions::new()
+        .access_mode(0)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(NativeRenamePreflightError::Io)
+}
+
+#[cfg(unix)]
+fn is_supported_regular_metadata(metadata: &fs::Metadata) -> bool {
+    metadata.is_file() && !metadata.file_type().is_symlink()
+}
+
+#[cfg(windows)]
+fn is_supported_regular_metadata(metadata: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+    metadata.is_file() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+}
+
+#[cfg(unix)]
+#[allow(
+    unsafe_code,
+    reason = "fpathconf only borrows the live directory descriptor and writes no memory; the return is validated before conversion"
+)]
+fn query_component_limit(directory: &File) -> Result<usize, NativeRenamePreflightError> {
+    use std::os::fd::AsRawFd;
+
+    let limit = unsafe { libc::fpathconf(directory.as_raw_fd(), libc::_PC_NAME_MAX) };
+    if limit <= 0 {
+        return Err(NativeRenamePreflightError::ComponentLimitUnavailable);
+    }
+    usize::try_from(limit).map_err(|_| NativeRenamePreflightError::ComponentLimitUnavailable)
+}
+
+#[cfg(target_os = "macos")]
+#[allow(
+    unsafe_code,
+    reason = "fpathconf only inspects the live directory descriptor; the documented _PC_CASE_SENSITIVE result is validated as exactly zero or one"
+)]
+fn query_directory_name_policy(directory: &File) -> Result<DirectoryNamePolicy, NativeRenamePreflightError> {
+    use std::os::fd::AsRawFd;
+
+    let case_sensitive = unsafe { libc::fpathconf(directory.as_raw_fd(), libc::_PC_CASE_SENSITIVE) };
+    match case_sensitive {
+        0 => Ok(DirectoryNamePolicy {
+            case_sensitive: false,
+        }),
+        1 => Ok(DirectoryNamePolicy { case_sensitive: true }),
+        _ => Err(NativeRenamePreflightError::NameSemanticsUnavailable),
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn query_directory_name_policy(_directory: &File) -> Result<DirectoryNamePolicy, NativeRenamePreflightError> {
+    Ok(DirectoryNamePolicy { case_sensitive: true })
+}
+
+#[cfg(windows)]
+#[allow(
+    unsafe_code,
+    reason = "GetVolumeInformationByHandleW borrows one live directory HANDLE; optional output buffers are null and the scalar output pointers remain valid for the call"
+)]
+fn query_component_limit(directory: &File) -> Result<usize, NativeRenamePreflightError> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
+
+    let mut maximum_component_length = 0_u32;
+    let succeeded = unsafe {
+        GetVolumeInformationByHandleW(
+            directory.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            &raw mut maximum_component_length,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if succeeded == 0 || maximum_component_length == 0 {
+        return Err(NativeRenamePreflightError::ComponentLimitUnavailable);
+    }
+    usize::try_from(maximum_component_length)
+        .map_err(|_| NativeRenamePreflightError::ComponentLimitUnavailable)
+}
+
+#[cfg(windows)]
+#[allow(
+    unsafe_code,
+    reason = "GetFileInformationByHandleEx writes one fixed-size FILE_CASE_SENSITIVE_INFO value through a valid live directory HANDLE"
+)]
+fn query_directory_name_policy(directory: &File) -> Result<DirectoryNamePolicy, NativeRenamePreflightError> {
+    use std::mem::size_of;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_CASE_SENSITIVE_INFO, FileCaseSensitiveInfo, GetFileInformationByHandleEx,
+    };
+
+    const FILE_CS_FLAG_CASE_SENSITIVE_DIR: u32 = 1;
+    let mut information = FILE_CASE_SENSITIVE_INFO::default();
+    let buffer_size = u32::try_from(size_of::<FILE_CASE_SENSITIVE_INFO>())
+        .map_err(|_| NativeRenamePreflightError::NameSemanticsUnavailable)?;
+    let succeeded = unsafe {
+        GetFileInformationByHandleEx(
+            directory.as_raw_handle(),
+            FileCaseSensitiveInfo,
+            (&raw mut information).cast(),
+            buffer_size,
+        )
+    };
+    if succeeded == 0 {
+        return Err(NativeRenamePreflightError::NameSemanticsUnavailable);
+    }
+    Ok(DirectoryNamePolicy {
+        case_sensitive: information.Flags & FILE_CS_FLAG_CASE_SENSITIVE_DIR != 0,
+    })
+}
+
+#[cfg(target_os = "macos")]
+#[allow(
+    unsafe_code,
+    reason = "CoreFoundation owns both temporary immutable strings; pointers and byte lengths are valid for each call and both create-rule references are released before return"
+)]
+fn native_name_compare(left: &OsStr, right: &OsStr, case_sensitive: bool) -> Result<Ordering, ()> {
+    use std::os::unix::ffi::OsStrExt;
+
+    use core_foundation_sys::base::{CFRelease, kCFAllocatorDefault};
+    use core_foundation_sys::string::{
+        CFStringCompare, CFStringCreateWithBytes, kCFCompareCaseInsensitive, kCFCompareNonliteral,
+        kCFStringEncodingUTF8,
+    };
+
+    let left = std::str::from_utf8(left.as_bytes()).map_err(|_| ())?;
+    let right = std::str::from_utf8(right.as_bytes()).map_err(|_| ())?;
+    let left_length = isize::try_from(left.len()).map_err(|_| ())?;
+    let right_length = isize::try_from(right.len()).map_err(|_| ())?;
+    let left_string = unsafe {
+        CFStringCreateWithBytes(
+            kCFAllocatorDefault,
+            left.as_ptr(),
+            left_length,
+            kCFStringEncodingUTF8,
+            0,
+        )
+    };
+    if left_string.is_null() {
+        return Err(());
+    }
+    let right_string = unsafe {
+        CFStringCreateWithBytes(
+            kCFAllocatorDefault,
+            right.as_ptr(),
+            right_length,
+            kCFStringEncodingUTF8,
+            0,
+        )
+    };
+    if right_string.is_null() {
+        unsafe { CFRelease(left_string.cast()) };
+        return Err(());
+    }
+
+    let mut flags = kCFCompareNonliteral;
+    if !case_sensitive {
+        flags |= kCFCompareCaseInsensitive;
+    }
+    let comparison = unsafe { CFStringCompare(left_string, right_string, flags) };
+    unsafe {
+        CFRelease(right_string.cast());
+        CFRelease(left_string.cast());
+    }
+    Ok(comparison.into())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn native_name_compare(left: &OsStr, right: &OsStr, _case_sensitive: bool) -> Result<Ordering, ()> {
+    use std::os::unix::ffi::OsStrExt;
+
+    Ok(left.as_bytes().cmp(right.as_bytes()))
+}
+
+#[cfg(windows)]
+#[allow(
+    unsafe_code,
+    reason = "CompareStringOrdinal only reads the two bounded UTF-16 buffers for the supplied lengths and returns an ordinal result"
+)]
+fn native_name_compare(left: &OsStr, right: &OsStr, case_sensitive: bool) -> Result<Ordering, ()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    use windows_sys::Win32::Globalization::{
+        CSTR_EQUAL, CSTR_GREATER_THAN, CSTR_LESS_THAN, CompareStringOrdinal,
+    };
+
+    let left = left.encode_wide().collect::<Vec<_>>();
+    let right = right.encode_wide().collect::<Vec<_>>();
+    let left_length = i32::try_from(left.len()).map_err(|_| ())?;
+    let right_length = i32::try_from(right.len()).map_err(|_| ())?;
+    let result = unsafe {
+        CompareStringOrdinal(
+            left.as_ptr(),
+            left_length,
+            right.as_ptr(),
+            right_length,
+            i32::from(!case_sensitive),
+        )
+    };
+    match result {
+        CSTR_LESS_THAN => Ok(Ordering::Less),
+        CSTR_EQUAL => Ok(Ordering::Equal),
+        CSTR_GREATER_THAN => Ok(Ordering::Greater),
+        _ => Err(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::ffi::OsString;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use atlas_native_path_key::NativePathKey;
+    use atlas_rename_core::{
+        MissingValuePolicy, PixelDimensions, PlanOptions, RenameCandidate, RenameSnapshot, RenameValues,
+        VariableMap, parse_template, plan_renames,
+    };
+
+    use super::*;
+
+    struct SequenceNonceSource {
+        values: std::vec::IntoIter<[u8; 16]>,
+    }
+
+    impl NonceSource for SequenceNonceSource {
+        fn next_nonce_bytes(&mut self) -> [u8; 16] {
+            self.values.next().unwrap_or([0; 16])
+        }
+    }
+
+    fn values(name: &str) -> RenameValues {
+        RenameValues {
+            original_stem: OsString::from(name),
+            extension: Some(OsString::from("png")),
+            folder: None,
+            sequence: 0,
+            date: None,
+            dimensions: PixelDimensions::new(4, 3),
+            exif: VariableMap::new(),
+            metadata: VariableMap::new(),
+        }
+    }
+
+    fn candidate(
+        path: &Path,
+        target_stem: &str,
+        order: u64,
+    ) -> Result<RenameCandidate, Box<dyn std::error::Error>> {
+        let path_key = NativePathKey::from_absolute_path(path)?;
+        Ok(RenameCandidate::new(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            path_key.clone(),
+            fingerprint_regular_file(&path_key)?,
+            order,
+            values(target_stem),
+        ))
+    }
+
+    fn plan(
+        directory: &Path,
+        candidates: Vec<RenameCandidate>,
+    ) -> Result<RenamePlan, Box<dyn std::error::Error>> {
+        let occupied = fs::read_dir(directory)?
+            .map(|entry| Ok(NativePathKey::from_absolute_path(&entry?.path())?))
+            .collect::<Result<BTreeSet<_>, Box<dyn std::error::Error>>>()?;
+        Ok(plan_renames(
+            &parse_template("{name}.{ext}")?,
+            RenameSnapshot::new(candidates, occupied),
+            PlanOptions {
+                missing_value_policy: MissingValuePolicy::Error,
+                ..PlanOptions::default()
+            },
+        )?)
+    }
+
+    #[test]
+    fn preflight_builds_a_bound_journal_operation_without_mutating_files()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("before.png");
+        fs::write(&source, b"source")?;
+        let rename_plan = plan(directory.path(), vec![candidate(&source, "after", 0)?])?;
+        let mut nonce_source = SequenceNonceSource {
+            values: vec![[0xa5; 16]].into_iter(),
+        };
+        let preflight = preflight_rename_with_nonce_source(&rename_plan, &mut nonce_source)?;
+        assert_eq!(
+            preflight.analysis().transitions()[0].kind(),
+            TransitionKind::Rename
+        );
+        let operation = preflight.prepare_operation(Uuid::new_v4(), Uuid::new_v4(), 10, &rename_plan)?;
+        assert_eq!(operation.entries().len(), 1);
+        assert_eq!(
+            operation.entries()[0].staging_path().to_path_buf()?,
+            directory
+                .path()
+                .join(".iv-stage-a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5")
+        );
+        assert!(source.exists());
+        assert!(!directory.path().join("after.png").exists());
+        assert!(!operation.entries()[0].staging_path().to_path_buf()?.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn preflight_rejects_a_third_party_target_created_after_planning()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("source.png");
+        fs::write(&source, b"source")?;
+        let rename_plan = plan(directory.path(), vec![candidate(&source, "target", 0)?])?;
+        fs::write(directory.path().join("target.png"), b"third-party")?;
+        assert!(matches!(
+            preflight_rename(&rename_plan),
+            Err(NativeRenamePreflightError::Collision(
+                CollisionError::ExternalCollision
+            ))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn preflight_rejects_source_replacement_after_planning() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("source.png");
+        fs::write(&source, b"first")?;
+        let original_modified = fs::metadata(&source)?.modified()?;
+        let rename_plan = plan(directory.path(), vec![candidate(&source, "target", 0)?])?;
+        fs::remove_file(&source)?;
+        fs::write(&source, b"other")?;
+        fs::File::options()
+            .write(true)
+            .open(&source)?
+            .set_times(fs::FileTimes::new().set_modified(original_modified))?;
+        assert!(matches!(
+            preflight_rename(&rename_plan),
+            Err(NativeRenamePreflightError::SourceChanged)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn native_lookup_classifies_case_only_from_the_real_directory() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("Photo.png");
+        let target = directory.path().join("photo.png");
+        fs::write(&source, b"source")?;
+        let rename_plan = plan(directory.path(), vec![candidate(&source, "photo", 0)?])?;
+        let target_resolves_source = fs::symlink_metadata(&target).is_ok();
+        let preflight = preflight_rename(&rename_plan)?;
+        let expected = if target_resolves_source {
+            TransitionKind::CaseOnly
+        } else {
+            TransitionKind::Rename
+        };
+        assert_eq!(preflight.analysis().transitions()[0].kind(), expected);
+        assert_eq!(
+            preflight.analysis().cycles().len(),
+            usize::from(target_resolves_source)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn two_absent_targets_follow_the_live_directory_case_policy() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let first = directory.path().join("source-one.png");
+        let second = directory.path().join("source-two.png");
+        fs::write(&first, b"first")?;
+        fs::write(&second, b"second")?;
+        let rename_plan = plan(
+            directory.path(),
+            vec![candidate(&first, "Target", 0)?, candidate(&second, "target", 1)?],
+        )?;
+
+        let snapshot = DirectorySnapshot::load(directory.path().to_path_buf())?;
+        let upper = NativePathKey::from_absolute_path(&directory.path().join("Target.png"))?;
+        let lower = NativePathKey::from_absolute_path(&directory.path().join("target.png"))?;
+        let equivalent = snapshot
+            .name_policy
+            .compare_paths(&upper, &lower)
+            .map_err(|()| "native comparison failed")?
+            == Ordering::Equal;
+        let result = preflight_rename(&rename_plan);
+        if equivalent {
+            assert!(matches!(
+                result,
+                Err(NativeRenamePreflightError::Collision(
+                    CollisionError::EquivalentTargets
+                ))
+            ));
+        } else {
+            assert!(result.is_ok());
+        }
+        assert!(!directory.path().join("Target.png").exists());
+        assert!(!directory.path().join("target.png").exists());
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn two_absent_canonical_unicode_variants_are_rejected_on_macos() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let directory = tempfile::tempdir()?;
+        let first = directory.path().join("source-one.png");
+        let second = directory.path().join("source-two.png");
+        fs::write(&first, b"first")?;
+        fs::write(&second, b"second")?;
+        let rename_plan = plan(
+            directory.path(),
+            vec![
+                candidate(&first, "caf\u{e9}", 0)?,
+                candidate(&second, "cafe\u{301}", 1)?,
+            ],
+        )?;
+
+        assert!(matches!(
+            preflight_rename(&rename_plan),
+            Err(NativeRenamePreflightError::Collision(
+                CollisionError::EquivalentTargets
+            ))
+        ));
+        assert!(!directory.path().join("caf\u{e9}.png").exists());
+        assert!(!directory.path().join("cafe\u{301}.png").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn exact_swap_receives_distinct_staging_paths_and_a_complete_publish_order()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let first = directory.path().join("a.png");
+        let second = directory.path().join("b.png");
+        fs::write(&first, b"first")?;
+        fs::write(&second, b"second")?;
+        let rename_plan = plan(
+            directory.path(),
+            vec![candidate(&first, "b", 0)?, candidate(&second, "a", 1)?],
+        )?;
+        let preflight = preflight_rename(&rename_plan)?;
+        assert_eq!(preflight.analysis().cycles().len(), 1);
+        assert_eq!(preflight.analysis().cycles()[0].location_ids().len(), 2);
+        let operation = preflight.prepare_operation(Uuid::new_v4(), Uuid::new_v4(), 10, &rename_plan)?;
+        assert_eq!(operation.entries().len(), 2);
+        assert_ne!(
+            operation.entries()[0].staging_path(),
+            operation.entries()[1].staging_path()
+        );
+        assert_eq!(
+            operation
+                .entries()
+                .iter()
+                .map(PreparedRenameEntry::publish_order)
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([0, 1])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn case_equivalent_third_party_target_is_rejected_when_the_filesystem_resolves_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("source.png");
+        let occupied = directory.path().join("Taken.png");
+        let requested = directory.path().join("taken.png");
+        fs::write(&source, b"source")?;
+        fs::write(&occupied, b"third-party")?;
+        let rename_plan = plan(directory.path(), vec![candidate(&source, "taken", 0)?])?;
+        let result = preflight_rename(&rename_plan);
+        if fs::symlink_metadata(requested).is_ok() {
+            assert!(matches!(
+                result,
+                Err(NativeRenamePreflightError::Collision(
+                    CollisionError::ExternalCollision
+                ))
+            ));
+        } else {
+            assert!(result.is_ok());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn staging_allocation_skips_an_existing_private_name() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("source.png");
+        fs::write(&source, b"source")?;
+        fs::write(
+            directory
+                .path()
+                .join(".iv-stage-11111111111111111111111111111111"),
+            b"occupied",
+        )?;
+        let rename_plan = plan(directory.path(), vec![candidate(&source, "target", 0)?])?;
+        let mut nonce_source = SequenceNonceSource {
+            values: vec![[0x11; 16], [0x22; 16]].into_iter(),
+        };
+        let preflight = preflight_rename_with_nonce_source(&rename_plan, &mut nonce_source)?;
+        let operation = preflight.prepare_operation(Uuid::new_v4(), Uuid::new_v4(), 10, &rename_plan)?;
+        assert_eq!(
+            operation.entries()[0].staging_path().to_path_buf()?,
+            directory
+                .path()
+                .join(".iv-stage-22222222222222222222222222222222")
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preflight_rejects_a_symlink_source_and_preserves_it() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir()?;
+        let real = directory.path().join("real.png");
+        let link = directory.path().join("link.png");
+        fs::write(&real, b"source")?;
+        symlink(&real, &link)?;
+        let link_key = NativePathKey::from_absolute_path(&link)?;
+        assert!(matches!(
+            fingerprint_regular_file(&link_key),
+            Err(NativeRenamePreflightError::Io(_) | NativeRenamePreflightError::UnsupportedEntryType)
+        ));
+        assert!(link.symlink_metadata()?.file_type().is_symlink());
+        Ok(())
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn exact_non_utf8_source_survives_preflight_without_loss() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::ffi::OsStringExt;
+
+        let directory = tempfile::tempdir()?;
+        let source = directory
+            .path()
+            .join(OsString::from_vec(b"raw-\x80.png".to_vec()));
+        fs::write(&source, b"source")?;
+        let rename_plan = plan(directory.path(), vec![candidate(&source, "after", 0)?])?;
+        let operation = preflight_rename(&rename_plan)?.prepare_operation(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            10,
+            &rename_plan,
+        )?;
+        assert_eq!(operation.entries()[0].source_path().to_path_buf()?, source);
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn enumerated_unicode_source_survives_macos_preflight_without_reencoding()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        fs::write(directory.path().join("café.png"), b"source")?;
+        let source = fs::read_dir(directory.path())?
+            .next()
+            .ok_or("missing enumerated source")??
+            .path();
+        let rename_plan = plan(directory.path(), vec![candidate(&source, "after", 0)?])?;
+        let operation = preflight_rename(&rename_plan)?.prepare_operation(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            10,
+            &rename_plan,
+        )?;
+        assert_eq!(operation.entries()[0].source_path().to_path_buf()?, source);
+        Ok(())
+    }
+
+    #[test]
+    fn no_op_plan_never_allocates_a_journal_operation() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("same.png");
+        fs::write(&source, b"source")?;
+        let rename_plan = plan(directory.path(), vec![candidate(&source, "same", 0)?])?;
+        assert!(matches!(
+            preflight_rename(&rename_plan),
+            Err(NativeRenamePreflightError::NoMutations)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn plan_binding_rejects_a_different_confirmed_plan() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let first = directory.path().join("first.png");
+        let second = directory.path().join("second.png");
+        fs::write(&first, b"first")?;
+        fs::write(&second, b"second")?;
+        let first_plan = plan(directory.path(), vec![candidate(&first, "one", 0)?])?;
+        let second_plan = plan(directory.path(), vec![candidate(&second, "two", 0)?])?;
+        let preflight = preflight_rename(&first_plan)?;
+        assert!(matches!(
+            preflight.prepare_operation(Uuid::new_v4(), Uuid::new_v4(), 10, &second_plan),
+            Err(NativeRenamePreflightError::PlanChanged)
+        ));
+        Ok(())
+    }
+
+    #[allow(
+        dead_code,
+        reason = "keeps the Windows path construction type checked in native builds"
+    )]
+    fn absolute(directory: &Path, name: &str) -> PathBuf {
+        directory.join(name)
+    }
+}

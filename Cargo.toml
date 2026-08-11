@@ -27,6 +27,7 @@ members = [
   "crates/provider-s3",
   "crates/reconciliation-core",
   "crates/rename-core",
+  "crates/rename-fs",
   "crates/renderer-wgpu",
   "crates/secret-store",
   "crates/viewport-engine",
@@ -44,6 +45,7 @@ publish = false
 anyhow = "1.0.103"
 bytemuck = { version = "1.25.0", features = [ "derive" ] }
 blake3 = { version = "1.8.5", features = [ "serde" ] }
+core-foundation-sys = "0.8.7"
 fs2 = "0.4.3"
 glam = { version = "0.33.2", features = [ "serde" ] }
 image = { version = "0.25.10", default-features = false, features = [ "jpeg", "png" ] }

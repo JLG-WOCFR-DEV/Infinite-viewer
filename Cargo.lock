@@ -414,6 +414,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-rename-fs"
+version = "0.0.1"
+dependencies = [
+ "atlas-native-file-id",
+ "atlas-native-path-key",
+ "atlas-rename-core",
+ "blake3",
+ "core-foundation-sys",
+ "libc",
+ "tempfile",
+ "thiserror 2.0.20",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "atlas-renderer-wgpu"
 version = "0.0.1"
 dependencies = [
