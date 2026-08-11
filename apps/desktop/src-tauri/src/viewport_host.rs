@@ -243,9 +243,11 @@ impl ViewportHost {
         self.renderer.update_camera(&self.queue, uniform);
         self.renderer.process_preview_uploads(&self.queue);
 
+        let surface_wait_started = Instant::now();
         let Some(output) = self.acquire_surface_texture()? else {
             return Ok(self.sync_result());
         };
+        let surface_wait = surface_wait_started.elapsed();
         let target = output
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -257,8 +259,9 @@ impl ViewportHost {
         self.renderer
             .encode(&mut encoder, &target, clear_color(payload.theme), viewport);
         self.queue.submit(Some(encoder.finish()));
+        self.renderer
+            .record_frame_time(frame_started.elapsed().saturating_sub(surface_wait));
         output.present();
-        self.renderer.record_frame_time(frame_started.elapsed());
 
         Ok(self.sync_result())
     }
