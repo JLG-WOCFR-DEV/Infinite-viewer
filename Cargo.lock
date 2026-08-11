@@ -247,11 +247,13 @@ dependencies = [
  "atlas-geometry-core",
  "atlas-library-scanner",
  "atlas-media-protocol",
+ "atlas-native-file-id",
  "atlas-renderer-wgpu",
  "atlas-viewport-engine",
  "blake3",
  "fs2",
  "glam",
+ "libc",
  "serde",
  "serde_json",
  "tauri",
@@ -263,6 +265,7 @@ dependencies = [
  "tokio",
  "uuid",
  "wgpu",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

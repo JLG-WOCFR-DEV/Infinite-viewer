@@ -34,6 +34,7 @@ cache-store = { package = "atlas-cache-store", path = "../../../crates/cache-sto
 catalog-store = { package = "atlas-catalog-store", path = "../../../crates/catalog-store" }
 library-scanner = { package = "atlas-library-scanner", path = "../../../crates/library-scanner" }
 atlas-media-protocol = { path = "../../../crates/media-protocol" }
+atlas-native-file-id = { path = "../../../crates/native-file-id" }
 blake3.workspace = true
 fs2.workspace = true
 renderer-wgpu = { package = "atlas-renderer-wgpu", path = "../../../crates/renderer-wgpu" }
@@ -52,3 +53,9 @@ wgpu.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 tokio = { workspace = true, features = [ "macros" ] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [ "Win32_Storage_FileSystem" ] }

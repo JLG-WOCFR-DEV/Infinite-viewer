@@ -94,6 +94,7 @@ export async function ingestPreviewIntoViewport(input: {
 
 export async function loadCachedPreviewIntoViewport(input: {
   assetId: string;
+  locationKey: string;
   geometryRevision: number;
   lod: number;
   relativePath: string | null;

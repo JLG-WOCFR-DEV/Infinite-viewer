@@ -1,7 +1,12 @@
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { pollMediaWorkerEvents, readMediaWorkerStatus, submitPreviewJob } from './media-worker-service';
+import {
+  loadCachedPreviewIntoViewport,
+  pollMediaWorkerEvents,
+  readMediaWorkerStatus,
+  submitPreviewJob,
+} from './media-worker-service';
 
 const workerStatus = {
   available: true,
@@ -80,5 +85,33 @@ describe('media worker IPC service', () => {
     await expect(readMediaWorkerStatus()).resolves.toEqual(workerStatus);
     await expect(pollMediaWorkerEvents(12)).resolves.toEqual([]);
     expect(pollArguments).toEqual({ maxEvents: 12 });
+  });
+
+  it('keeps the opaque location capability on cached preview reads', async () => {
+    let argumentsSeen: unknown;
+    mockIPC((command, args) => {
+      if (command === 'viewport_load_cached_preview') {
+        argumentsSeen = args;
+        return null;
+      }
+      return undefined;
+    });
+
+    await expect(
+      loadCachedPreviewIntoViewport({
+        assetId: 'asset-1',
+        locationKey: '00000000-0000-4000-8000-000000000001',
+        geometryRevision: 2,
+        lod: 160,
+        relativePath: 'aa/bb/preview.rgba',
+      }),
+    ).resolves.toBeNull();
+    expect(argumentsSeen).toEqual({
+      assetId: 'asset-1',
+      locationKey: '00000000-0000-4000-8000-000000000001',
+      geometryRevision: 2,
+      lod: 160,
+      relativePath: 'aa/bb/preview.rgba',
+    });
   });
 });

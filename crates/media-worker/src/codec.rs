@@ -1,11 +1,11 @@
 use std::fs::{self, OpenOptions};
 use std::io::BufReader;
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use atlas_media_protocol::{
     ColorSpace, ImageBufferDescriptor, ImageMetadata, MAX_PREVIEW_EDGE, MediaSource, PixelFormat,
 };
-use atlas_native_file_id::{NativeFileIdProbe, probe_file};
+use atlas_native_file_id::{NativeFileIdKey, NativeFileIdProbe, probe_file};
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 use thiserror::Error;
@@ -32,6 +32,8 @@ pub enum CodecError {
     SourceModified { expected: i64, actual: i64 },
     #[error("source native file identity changed")]
     SourceIdentityChanged,
+    #[error("source changed while it was being decoded")]
+    SourceChangedDuringDecode,
     #[error("source native file identity is no longer available")]
     SourceIdentityUnavailable,
     #[error("source is not a regular file")]
@@ -49,6 +51,13 @@ pub struct DecodedPreview {
     pub rgba: Vec<u8>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SourceFingerprint {
+    file_id: Option<NativeFileIdKey>,
+    byte_size: u64,
+    modified_at: Option<SystemTime>,
+}
+
 const MAX_SOURCE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_SOURCE_PIXELS: u64 = 250_000_000;
 
@@ -59,7 +68,8 @@ const MAX_SOURCE_PIXELS: u64 = 250_000_000;
 /// Returns an error when the source changed, file access or decoding fails, the format is
 /// unsupported, or its timestamp cannot be represented by the media protocol.
 pub fn inspect_source(source: &MediaSource) -> Result<ImageMetadata, CodecError> {
-    let (file, file_metadata) = open_validated_source(source)?;
+    let (file, file_metadata, initial_fingerprint) = open_validated_source(source)?;
+    let validation_file = file.try_clone()?;
     let reader = ImageReader::new(BufReader::new(file)).with_guessed_format()?;
     let format = reader.format().ok_or(CodecError::UnsupportedFormat)?;
     ensure_supported(format)?;
@@ -67,6 +77,7 @@ pub fn inspect_source(source: &MediaSource) -> Result<ImageMetadata, CodecError>
     let (source_width, source_height) = decoder.dimensions();
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let (display_width, display_height) = oriented_dimensions(source_width, source_height, orientation);
+    validate_source_unchanged(source, &validation_file, &initial_fingerprint)?;
 
     Ok(ImageMetadata {
         media_type: media_type(format)?.to_owned(),
@@ -87,6 +98,14 @@ pub fn inspect_source(source: &MediaSource) -> Result<ImageMetadata, CodecError>
 /// Returns an error when the edge is zero, the source changed, file access or decoding fails, the
 /// format is unsupported, or derived metadata exceeds protocol limits.
 pub fn decode_preview(source: &MediaSource, max_edge: u16) -> Result<DecodedPreview, CodecError> {
+    decode_preview_with_hook(source, max_edge, || {})
+}
+
+fn decode_preview_with_hook(
+    source: &MediaSource,
+    max_edge: u16,
+    before_revalidation: impl FnOnce(),
+) -> Result<DecodedPreview, CodecError> {
     if max_edge == 0 {
         return Err(CodecError::InvalidPreviewEdge);
     }
@@ -94,7 +113,8 @@ pub fn decode_preview(source: &MediaSource, max_edge: u16) -> Result<DecodedPrev
         return Err(CodecError::PreviewEdgeTooLarge);
     }
 
-    let (file, file_metadata) = open_validated_source(source)?;
+    let (file, file_metadata, initial_fingerprint) = open_validated_source(source)?;
+    let validation_file = file.try_clone()?;
     let reader = ImageReader::new(BufReader::new(file)).with_guessed_format()?;
     let format = reader.format().ok_or(CodecError::UnsupportedFormat)?;
     ensure_supported(format)?;
@@ -112,6 +132,8 @@ pub fn decode_preview(source: &MediaSource, max_edge: u16) -> Result<DecodedPrev
     let stride_bytes = width.checked_mul(4).ok_or(CodecError::StrideOverflow)?;
     let rgba = preview.into_raw();
     let content_hash = format!("blake3:{}", blake3::hash(&rgba).to_hex());
+    before_revalidation();
+    validate_source_unchanged(source, &validation_file, &initial_fingerprint)?;
 
     Ok(DecodedPreview {
         metadata: ImageMetadata {
@@ -136,7 +158,9 @@ pub fn decode_preview(source: &MediaSource, max_edge: u16) -> Result<DecodedPrev
     })
 }
 
-fn open_validated_source(source: &MediaSource) -> Result<(fs::File, fs::Metadata), CodecError> {
+fn open_validated_source(
+    source: &MediaSource,
+) -> Result<(fs::File, fs::Metadata, SourceFingerprint), CodecError> {
     let path = source
         .native_path()
         .to_path_buf()
@@ -149,14 +173,15 @@ fn open_validated_source(source: &MediaSource) -> Result<(fs::File, fs::Metadata
     if metadata.len() > MAX_SOURCE_BYTES {
         return Err(CodecError::SourceTooLarge);
     }
+    let fingerprint = source_fingerprint(&file, &metadata)?;
     if let Some(expected) = source.expected_file_id() {
         let expected = expected
             .to_key()
             .map_err(|_| CodecError::SourceIdentityUnavailable)?;
-        match probe_file(&file).map_err(|_| CodecError::SourceIdentityUnavailable)? {
-            NativeFileIdProbe::Supported(actual) if actual == expected => {}
-            NativeFileIdProbe::Supported(_) => return Err(CodecError::SourceIdentityChanged),
-            NativeFileIdProbe::Unsupported(_) => return Err(CodecError::SourceIdentityUnavailable),
+        match fingerprint.file_id.as_ref() {
+            Some(actual) if *actual == expected => {}
+            Some(_) => return Err(CodecError::SourceIdentityChanged),
+            None => return Err(CodecError::SourceIdentityUnavailable),
         }
     }
     if let Some(expected) = source.expected_byte_size
@@ -174,7 +199,46 @@ fn open_validated_source(source: &MediaSource) -> Result<(fs::File, fs::Metadata
     {
         return Err(CodecError::SourceModified { expected, actual });
     }
-    Ok((file, metadata))
+    Ok((file, metadata, fingerprint))
+}
+
+fn source_fingerprint(file: &fs::File, metadata: &fs::Metadata) -> Result<SourceFingerprint, CodecError> {
+    let file_id = match probe_file(file).map_err(|_| CodecError::SourceIdentityUnavailable)? {
+        NativeFileIdProbe::Supported(file_id) => Some(file_id),
+        NativeFileIdProbe::Unsupported(_) => None,
+    };
+    Ok(SourceFingerprint {
+        file_id,
+        byte_size: metadata.len(),
+        modified_at: metadata.modified().ok(),
+    })
+}
+
+fn validate_source_unchanged(
+    source: &MediaSource,
+    validation_file: &fs::File,
+    initial: &SourceFingerprint,
+) -> Result<(), CodecError> {
+    let open_metadata = validation_file.metadata()?;
+    let open_fingerprint = source_fingerprint(validation_file, &open_metadata)?;
+    if open_fingerprint != *initial {
+        return Err(CodecError::SourceChangedDuringDecode);
+    }
+
+    let path = source
+        .native_path()
+        .to_path_buf()
+        .map_err(|_| CodecError::SourceIdentityUnavailable)?;
+    let current_file = open_source_without_following_final_link(&path)?;
+    let current_metadata = current_file.metadata()?;
+    if !current_metadata.file_type().is_file() {
+        return Err(CodecError::SourceNotRegularFile);
+    }
+    let current_fingerprint = source_fingerprint(&current_file, &current_metadata)?;
+    if current_fingerprint != *initial {
+        return Err(CodecError::SourceChangedDuringDecode);
+    }
+    Ok(())
 }
 
 fn ensure_source_pixels(width: u32, height: u32) -> Result<(), CodecError> {
@@ -261,7 +325,7 @@ mod tests {
     use image::{ImageBuffer, ImageFormat, Rgba};
     use tempfile::tempdir;
 
-    use super::{CodecError, decode_preview, inspect_source};
+    use super::{CodecError, decode_preview, decode_preview_with_hook, inspect_source};
 
     #[test]
     fn inspects_and_decodes_png_without_exceeding_requested_edge() -> Result<(), Box<dyn std::error::Error>> {
@@ -329,6 +393,56 @@ mod tests {
             inspect_source(&source),
             Err(CodecError::SourceIdentityChanged)
         ));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_a_file_replaced_after_decode_before_publication() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let selected = directory.path().join("selected.png");
+        let replacement = directory.path().join("replacement.png");
+        ImageBuffer::from_pixel(64, 64, Rgba([1_u8, 2, 3, 255]))
+            .save_with_format(&selected, ImageFormat::Png)?;
+        ImageBuffer::from_pixel(64, 64, Rgba([3_u8, 2, 1, 255]))
+            .save_with_format(&replacement, ImageFormat::Png)?;
+        let NativeFileIdProbe::Supported(identity) = probe_path(&selected)? else {
+            return Ok(());
+        };
+        let source = MediaSource::from_absolute_path(&selected, Some(&identity), None, None)?;
+        let retired = directory.path().join("retired.png");
+        let mut replacement_result = Ok(());
+
+        let decoded = decode_preview_with_hook(&source, 32, || {
+            replacement_result =
+                std::fs::rename(&selected, &retired).and_then(|()| std::fs::rename(&replacement, &selected));
+        });
+
+        replacement_result?;
+        assert!(matches!(decoded, Err(CodecError::SourceChangedDuringDecode)));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_an_in_place_write_after_decode_before_publication() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let selected = directory.path().join("selected.png");
+        ImageBuffer::from_pixel(64, 64, Rgba([1_u8, 2, 3, 255]))
+            .save_with_format(&selected, ImageFormat::Png)?;
+        let NativeFileIdProbe::Supported(identity) = probe_path(&selected)? else {
+            return Ok(());
+        };
+        let source = MediaSource::from_absolute_path(&selected, Some(&identity), None, None)?;
+        let mut rewrite_result = Ok(());
+
+        let decoded = decode_preview_with_hook(&source, 32, || {
+            rewrite_result = ImageBuffer::from_pixel(96, 64, Rgba([4_u8, 5, 6, 255]))
+                .save_with_format(&selected, ImageFormat::Png);
+        });
+
+        rewrite_result?;
+        assert!(matches!(decoded, Err(CodecError::SourceChangedDuringDecode)));
         Ok(())
     }
 }

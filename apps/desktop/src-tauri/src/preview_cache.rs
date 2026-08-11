@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use atlas_media_protocol::ImageBufferDescriptor;
+use atlas_native_file_id::NativeFileIdKey;
 use cache_store::{
     CacheError, CacheFormat, CacheKey, CacheRepresentation, CacheStore, ColorTarget, ContentHash,
     RgbaPreview, decode_rgba_preview, encode_rgba_preview,
@@ -39,6 +40,14 @@ struct CacheBlobGroup {
 
 pub struct PersistedPreview {
     pub relative_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewSourceFingerprint {
+    pub location_key: Uuid,
+    pub file_id_key: NativeFileIdKey,
+    pub byte_size: u64,
+    pub modified_at_ms: i64,
 }
 
 pub fn schedule_preview_cache_maintenance(app: AppHandle) {
@@ -213,6 +222,7 @@ pub fn persist_preview(
     asset_id: Uuid,
     geometry_revision: u64,
     lod: u16,
+    source: &PreviewSourceFingerprint,
     descriptor: &ImageBufferDescriptor,
     pixels: &[u8],
 ) -> Result<PersistedPreview, String> {
@@ -263,6 +273,10 @@ pub fn persist_preview(
             color_space: "srgb".to_owned(),
             relative_path: relative_path.clone(),
             byte_size: outcome.entry.byte_size,
+            source_location_key: Some(source.location_key),
+            source_file_id_key: Some(source.file_id_key.clone()),
+            source_byte_size: Some(source.byte_size),
+            source_modified_at_ms: Some(source.modified_at_ms),
             last_accessed_at: now,
             created_at: now,
         })
@@ -275,21 +289,33 @@ pub fn persist_preview(
 pub fn find_preview_path(
     app: &AppHandle,
     asset_id: Uuid,
+    location_key: Uuid,
     geometry_revision: u64,
     lod: u16,
 ) -> Result<Option<PathBuf>, String> {
     let catalog = CatalogStore::open(&CatalogStoreConfig::local_default(catalog_database_path(app)?))
         .map_err(|error| error.to_string())?;
     catalog
-        .cache_entry_path(asset_id, "preview", u32::from(lod.max(1)), geometry_revision)
+        .cache_entry_path(
+            asset_id,
+            location_key,
+            "preview",
+            u32::from(lod.max(1)),
+            geometry_revision,
+        )
         .map_err(|error| error.to_string())
 }
 
-pub fn load_preview(app: &AppHandle, asset_id: Uuid, relative_path: &Path) -> Result<RgbaPreview, String> {
+pub fn load_preview(
+    app: &AppHandle,
+    asset_id: Uuid,
+    location_key: Uuid,
+    relative_path: &Path,
+) -> Result<RgbaPreview, String> {
     let catalog = CatalogStore::open(&CatalogStoreConfig::local_default(catalog_database_path(app)?))
         .map_err(|error| error.to_string())?;
     if !catalog
-        .cache_entry_is_current(asset_id, "preview", relative_path)
+        .cache_entry_is_current(asset_id, location_key, "preview", relative_path)
         .map_err(|error| error.to_string())?
     {
         return Err("preview cache entry is stale or does not belong to the asset".to_owned());
@@ -382,6 +408,10 @@ mod tests {
                 color_space: "srgb".to_owned(),
                 relative_path: PathBuf::from("old.rgba"),
                 byte_size: 50,
+                source_location_key: None,
+                source_file_id_key: None,
+                source_byte_size: None,
+                source_modified_at_ms: None,
                 last_accessed_at: 1,
                 created_at: 1,
             },
@@ -394,6 +424,10 @@ mod tests {
                 color_space: "srgb".to_owned(),
                 relative_path: PathBuf::from("shared.rgba"),
                 byte_size: 60,
+                source_location_key: None,
+                source_file_id_key: None,
+                source_byte_size: None,
+                source_modified_at_ms: None,
                 last_accessed_at: 10,
                 created_at: 2,
             },
@@ -406,6 +440,10 @@ mod tests {
                 color_space: "srgb".to_owned(),
                 relative_path: PathBuf::from("shared.rgba"),
                 byte_size: 60,
+                source_location_key: None,
+                source_file_id_key: None,
+                source_byte_size: None,
+                source_modified_at_ms: None,
                 last_accessed_at: 100,
                 created_at: 3,
             },
@@ -418,6 +456,10 @@ mod tests {
                 color_space: "srgb".to_owned(),
                 relative_path: PathBuf::from("missing.rgba"),
                 byte_size: 15,
+                source_location_key: None,
+                source_file_id_key: None,
+                source_byte_size: None,
+                source_modified_at_ms: None,
                 last_accessed_at: 5,
                 created_at: 4,
             },
@@ -430,6 +472,10 @@ mod tests {
                 color_space: "srgb".to_owned(),
                 relative_path: PathBuf::from("mismatch.rgba"),
                 byte_size: 30,
+                source_location_key: None,
+                source_file_id_key: None,
+                source_byte_size: None,
+                source_modified_at_ms: None,
                 last_accessed_at: 6,
                 created_at: 5,
             },

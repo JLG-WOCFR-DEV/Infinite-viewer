@@ -30,11 +30,14 @@ location.
    collision rather than silently replacing the file.
 
 The caller receives the payload BLAKE3 hash and byte size for persistence in
-`cache_entries`. Verified reads detect later corruption.
+`cache_entries`. Each entry is also bound to an opaque location UUID plus the
+native file identity, source byte size and source modification time observed by
+the worker. A cache hit is accepted only while the catalogue and the current
+filesystem handle still match that fingerprint. Verified reads detect later
+payload corruption without exposing a source path to React.
 
 ## Remaining work
 
-- LRU cleanup coordinated with `catalog-store`;
 - global and per-representation disk budgets;
 - stale temporary-file scavenging after worker crashes;
 - batch verification and repair reports;

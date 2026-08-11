@@ -169,6 +169,28 @@ def assert_v8_structure(connection: sqlite3.Connection) -> None:
     assert {row[6] for row in fk_rows} == {"CASCADE"}
 
 
+def assert_v10_structure(connection: sqlite3.Connection) -> None:
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(cache_entries)")}
+    assert {
+        "source_location_id",
+        "source_file_id_key",
+        "source_byte_size",
+        "source_modified_at",
+    } <= columns
+    assert connection.execute(
+        "SELECT COUNT(*) FROM sqlite_master "
+        "WHERE type = 'index' AND name = 'cache_entries_source_location_idx'"
+    ).fetchone() == (1,)
+    foreign_keys = list(connection.execute("PRAGMA foreign_key_list(cache_entries)"))
+    assert any(
+        row[2] == "asset_locations"
+        and row[3] == "source_location_id"
+        and row[4] == "location_id"
+        and row[6] == "CASCADE"
+        for row in foreign_keys
+    )
+
+
 def finalize_v8_sql_contract(connection: sqlite3.Connection) -> None:
     """Emulate the Rust v8 copy/swap and exact production index set."""
     connection.execute(
@@ -240,10 +262,15 @@ def selected_preview(connection: sqlite3.Connection, asset_id: bytes) -> str | N
           WHERE cache.asset_id = assets.id
             AND cache.representation = 'preview'
             AND cache.geometry_revision = assets.geometry_revision
+            AND cache.source_location_id = locations.location_id
+            AND cache.source_file_id_key IS locations.file_id_key
+            AND cache.source_byte_size = locations.byte_size
+            AND cache.source_modified_at = locations.modified_at
           ORDER BY ABS(cache.lod - 160), cache.created_at DESC
           LIMIT 1
         )
         FROM assets
+        JOIN asset_locations locations ON locations.asset_id = assets.id
         WHERE assets.id = ?
         """,
         (asset_id,),
@@ -255,11 +282,13 @@ def main() -> None:
     connection = sqlite3.connect(":memory:")
     connection.execute("PRAGMA foreign_keys = ON")
     latest_version = apply_migrations(connection)
-    assert latest_version == 9, latest_version
+    assert latest_version == 10, latest_version
     assert_v8_structure(connection)
+    assert_v10_structure(connection)
 
     root_id = uuid.uuid4().bytes
     asset_id = uuid.uuid4().bytes
+    location_id = uuid.uuid4().bytes
     connection.execute(
         "INSERT INTO roots(id, path, volume_id, created_at) VALUES (?, ?, ?, ?)",
         (root_id, "/library", "volume-1", 1),
@@ -282,7 +311,7 @@ def main() -> None:
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
-            uuid.uuid4().bytes,
+            location_id,
             asset_id,
             root_id,
             "Bretagne/cote.jpg",
@@ -359,10 +388,21 @@ def main() -> None:
             """
             INSERT INTO cache_entries(
               cache_key, asset_id, representation, lod, geometry_revision, color_space,
-              relative_path, byte_size, last_accessed_at, created_at
-            ) VALUES (?, ?, 'preview', ?, 0, 'srgb', ?, ?, ?, ?)
+              relative_path, byte_size, source_location_id, source_file_id_key,
+              source_byte_size, source_modified_at, last_accessed_at, created_at
+            ) VALUES (?, ?, 'preview', ?, 0, 'srgb', ?, ?, ?, ?, 12000, 2, ?, ?)
             """,
-            (key, asset_id, lod, path, 1024, created_at, created_at),
+            (
+                key,
+                asset_id,
+                lod,
+                path,
+                1024,
+                location_id,
+                b"fixture-file-id-key",
+                created_at,
+                created_at,
+            ),
         )
 
     result = connection.execute(
@@ -383,10 +423,17 @@ def main() -> None:
         """
         INSERT INTO cache_entries(
           cache_key, asset_id, representation, lod, geometry_revision, color_space,
-          relative_path, byte_size, last_accessed_at, created_at
-        ) VALUES (?, ?, 'preview', 320, 1, 'srgb', ?, 2048, 30, 30)
+          relative_path, byte_size, source_location_id, source_file_id_key,
+          source_byte_size, source_modified_at, last_accessed_at, created_at
+        ) VALUES (?, ?, 'preview', 320, 1, 'srgb', ?, 2048, ?, ?, 12000, 2, 30, 30)
         """,
-        ("asset:preview:g1", asset_id, "cc/dd/current.rgba"),
+        (
+            "asset:preview:g1",
+            asset_id,
+            "cc/dd/current.rgba",
+            location_id,
+            b"fixture-file-id-key",
+        ),
     )
     assert selected_preview(connection, asset_id) == "cc/dd/current.rgba"
 
@@ -451,14 +498,14 @@ def main() -> None:
         latest_version,
     )
     assert connection.execute("SELECT COUNT(*) FROM asset_locations").fetchone() == (1,)
-    assert latest_version == 9, latest_version
+    assert latest_version == 10, latest_version
     assert connection.execute("PRAGMA foreign_key_check").fetchone() is None
     assert connection.execute("PRAGMA quick_check").fetchone() == ("ok",)
 
     fts5 = connection.execute("SELECT sqlite_compileoption_used('ENABLE_FTS5')").fetchone()[0]
     print(
         f"SQLite catalogue validated: schema={latest_version}, SQLite {sqlite3.sqlite_version}, "
-        f"FTS5={'yes' if fts5 else 'runtime-available'}, browse-cache=ok, v9-structure=ok, "
+        f"FTS5={'yes' if fts5 else 'runtime-available'}, browse-cache=ok, v10-structure=ok, "
         "rotation=ok, crop=ok, foreign-key-check=ok, quick_check=ok."
     )
 

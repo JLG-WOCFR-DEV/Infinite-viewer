@@ -27,12 +27,12 @@ use library_commands::{
 use library_commands::{
     library_e2e_arm_scan_pause, library_e2e_grant_folder, library_e2e_release_scan_pause,
 };
-#[cfg(feature = "e2e")]
-use media_worker_host::media_worker_e2e_job_outcome;
 use media_worker_host::{
     MediaWorkerState, media_worker_cancel, media_worker_poll_events, media_worker_release_lease,
     media_worker_restart, media_worker_status, media_worker_submit_preview,
 };
+#[cfg(feature = "e2e")]
+use media_worker_host::{media_worker_e2e_job_outcome, media_worker_e2e_reject_stale_preview};
 use preview_cache::{find_preview_path, load_preview, persist_preview, schedule_preview_cache_maintenance};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tokio::sync::{Mutex, Notify};
@@ -339,10 +339,11 @@ async fn viewport_ingest_preview(
     let Some(expected_byte_len) = u64::from(image.stride_bytes).checked_mul(u64::from(image.height)) else {
         return release_with_error("preview byte length overflow".to_owned());
     };
-    let bytes = match media_state.read_verified_lease(&lease, asset_id, expected_byte_len) {
-        Ok(bytes) => bytes,
+    let verified = match media_state.read_verified_lease(&lease, asset_id, expected_byte_len) {
+        Ok(verified) => verified,
         Err(error) => return release_with_error(error),
     };
+    let bytes = verified.bytes;
     let actual_content_hash = format!("blake3:{}", blake3::hash(&bytes).to_hex());
     if actual_content_hash != image.content_hash {
         return release_with_error("preview descriptor hash does not match the lease payload".to_owned());
@@ -370,6 +371,7 @@ async fn viewport_ingest_preview(
             asset_id,
             geometry_revision,
             lod,
+            &verified.source,
             &cache_descriptor,
             &bytes,
         )
@@ -396,7 +398,9 @@ async fn viewport_ingest_preview(
 async fn viewport_load_cached_preview(
     app: AppHandle,
     state: State<'_, ViewportState>,
+    media_state: State<'_, MediaWorkerState>,
     asset_id: uuid::Uuid,
+    location_key: uuid::Uuid,
     geometry_revision: u64,
     lod: u16,
     relative_path: Option<String>,
@@ -404,7 +408,7 @@ async fn viewport_load_cached_preview(
     let lookup_app = app.clone();
     let path = tokio::task::spawn_blocking(move || -> Result<Option<std::path::PathBuf>, String> {
         relative_path.map_or_else(
-            || find_preview_path(&lookup_app, asset_id, geometry_revision, lod),
+            || find_preview_path(&lookup_app, asset_id, location_key, geometry_revision, lod),
             |path| Ok(Some(std::path::PathBuf::from(path))),
         )
     })
@@ -413,7 +417,11 @@ async fn viewport_load_cached_preview(
     let Some(path) = path else {
         return Ok(None);
     };
-    let preview = tokio::task::spawn_blocking(move || load_preview(&app, asset_id, &path))
+    let resolver = media_state.source_resolver()?;
+    tokio::task::spawn_blocking(move || resolver.validate_location(asset_id, location_key))
+        .await
+        .map_err(|error| format!("media source validation task failed: {error}"))??;
+    let preview = tokio::task::spawn_blocking(move || load_preview(&app, asset_id, location_key, &path))
         .await
         .map_err(|error| format!("cached preview task failed: {error}"))??;
     let mut host_guard = state.host.lock().await;
@@ -498,6 +506,7 @@ pub fn run() -> Result<(), tauri::Error> {
         library_e2e_grant_folder,
         library_e2e_release_scan_pause,
         media_worker_e2e_job_outcome,
+        media_worker_e2e_reject_stale_preview,
     ]);
     #[cfg(not(feature = "e2e"))]
     let builder = builder.invoke_handler(desktop_invoke_handler![]);

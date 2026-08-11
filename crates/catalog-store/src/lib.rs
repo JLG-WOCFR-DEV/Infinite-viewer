@@ -30,8 +30,9 @@ const SCAN_LEASE_MIGRATION_VERSION: i64 = 6;
 const NATIVE_PATH_MIGRATION_VERSION: i64 = 7;
 const SNAPSHOT_STAGING_MIGRATION_VERSION: i64 = 8;
 const LOCATION_OWNER_INDEX_MIGRATION_VERSION: i64 = 9;
+const CACHE_SOURCE_FINGERPRINT_MIGRATION_VERSION: i64 = 10;
 #[cfg(test)]
-const CURRENT_SCHEMA_VERSION: i64 = LOCATION_OWNER_INDEX_MIGRATION_VERSION;
+const CURRENT_SCHEMA_VERSION: i64 = CACHE_SOURCE_FINGERPRINT_MIGRATION_VERSION;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogStoreConfig {
@@ -180,6 +181,10 @@ pub struct CacheEntryRecord {
     pub color_space: String,
     pub relative_path: PathBuf,
     pub byte_size: u64,
+    pub source_location_key: Option<Uuid>,
+    pub source_file_id_key: Option<NativeFileIdKey>,
+    pub source_byte_size: Option<u64>,
+    pub source_modified_at_ms: Option<i64>,
     pub last_accessed_at: i64,
     pub created_at: i64,
 }
@@ -859,6 +864,10 @@ impl CatalogStore {
                  WHERE cache.asset_id = assets.id
                    AND cache.representation = 'preview'
                    AND cache.geometry_revision = assets.geometry_revision
+                   AND cache.source_location_id = locations.location_id
+                   AND cache.source_file_id_key IS locations.file_id_key
+                   AND cache.source_byte_size = locations.byte_size
+                   AND cache.source_modified_at = locations.modified_at
                  ORDER BY ABS(cache.lod - 160), cache.created_at DESC
                  LIMIT 1
                ) AS preview_cache_path,
@@ -953,11 +962,16 @@ impl CatalogStore {
         self.connection.execute(
             "INSERT INTO cache_entries (
                cache_key, asset_id, representation, lod, geometry_revision, color_space,
-               relative_path, byte_size, last_accessed_at, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+               relative_path, byte_size, source_location_id, source_file_id_key,
+               source_byte_size, source_modified_at, last_accessed_at, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
              ON CONFLICT(cache_key) DO UPDATE SET
                relative_path = excluded.relative_path,
                byte_size = excluded.byte_size,
+               source_location_id = excluded.source_location_id,
+               source_file_id_key = excluded.source_file_id_key,
+               source_byte_size = excluded.source_byte_size,
+               source_modified_at = excluded.source_modified_at,
                last_accessed_at = excluded.last_accessed_at",
             params![
                 entry.cache_key,
@@ -968,6 +982,13 @@ impl CatalogStore {
                 entry.color_space,
                 path_to_database_text(&entry.relative_path),
                 sqlite_integer(entry.byte_size, "cache byte size")?,
+                entry.source_location_key,
+                entry.source_file_id_key.as_ref().map(NativeFileIdKey::as_blob),
+                entry
+                    .source_byte_size
+                    .map(|value| sqlite_integer(value, "cache source byte size"))
+                    .transpose()?,
+                entry.source_modified_at_ms,
                 entry.last_accessed_at,
                 entry.created_at,
             ],
@@ -983,6 +1004,7 @@ impl CatalogStore {
     pub fn cache_entry_path(
         &self,
         asset_id: Uuid,
+        location_key: Uuid,
         representation: &str,
         lod: u32,
         geometry_revision: u64,
@@ -990,15 +1012,27 @@ impl CatalogStore {
         let geometry_revision = sqlite_integer(geometry_revision, "cache geometry revision")?;
         self.connection
             .query_row(
-                "SELECT relative_path
-                 FROM cache_entries
-                 WHERE asset_id = ?1
-                   AND representation = ?2
-                   AND lod = ?3
-                   AND geometry_revision = ?4
-                 ORDER BY last_accessed_at DESC
+                "SELECT cache.relative_path
+                 FROM cache_entries cache
+                 JOIN asset_locations location ON location.location_id = cache.source_location_id
+                 WHERE cache.asset_id = ?1
+                   AND location.location_id = ?2
+                   AND location.asset_id = cache.asset_id
+                   AND cache.representation = ?3
+                   AND cache.lod = ?4
+                   AND cache.geometry_revision = ?5
+                   AND cache.source_file_id_key IS location.file_id_key
+                   AND cache.source_byte_size = location.byte_size
+                   AND cache.source_modified_at = location.modified_at
+                 ORDER BY cache.last_accessed_at DESC
                  LIMIT 1",
-                params![asset_id, representation, i64::from(lod), geometry_revision],
+                params![
+                    asset_id,
+                    location_key,
+                    representation,
+                    i64::from(lod),
+                    geometry_revision,
+                ],
                 |row| row.get::<_, String>(0),
             )
             .optional()
@@ -1017,7 +1051,8 @@ impl CatalogStore {
     ) -> Result<Vec<CacheEntryRecord>, CatalogError> {
         let mut statement = self.connection.prepare_cached(
             "SELECT cache_key, asset_id, representation, lod, geometry_revision, color_space,
-                    relative_path, byte_size, last_accessed_at, created_at
+                    relative_path, byte_size, last_accessed_at, created_at,
+                    source_location_id, source_file_id_key, source_byte_size, source_modified_at
              FROM cache_entries
              WHERE representation = ?1
              ORDER BY last_accessed_at ASC, created_at ASC, cache_key ASC",
@@ -1025,6 +1060,7 @@ impl CatalogStore {
         let rows = statement.query_map([representation], |row| {
             let geometry_revision = row.get::<_, i64>(4)?;
             let byte_size = row.get::<_, i64>(7)?;
+            let source_byte_size = row.get::<_, Option<i64>>(12)?;
             Ok(CacheEntryRecord {
                 cache_key: row.get(0)?,
                 asset_id: row.get(1)?,
@@ -1038,6 +1074,25 @@ impl CatalogStore {
                     .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(7, byte_size))?,
                 last_accessed_at: row.get(8)?,
                 created_at: row.get(9)?,
+                source_location_key: row.get(10)?,
+                source_file_id_key: row
+                    .get::<_, Option<Vec<u8>>>(11)?
+                    .as_deref()
+                    .map(NativeFileIdKey::try_from_blob)
+                    .transpose()
+                    .map_err(|error| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            11,
+                            rusqlite::types::Type::Blob,
+                            Box::new(error),
+                        )
+                    })?,
+                source_byte_size: source_byte_size
+                    .map(|value| {
+                        u64::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(12, value))
+                    })
+                    .transpose()?,
+                source_modified_at_ms: row.get(13)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(CatalogError::from)
@@ -1063,6 +1118,7 @@ impl CatalogStore {
     pub fn cache_entry_is_current(
         &self,
         asset_id: Uuid,
+        location_key: Uuid,
         representation: &str,
         relative_path: &Path,
     ) -> Result<bool, CatalogError> {
@@ -1072,12 +1128,23 @@ impl CatalogStore {
                 "SELECT 1
                  FROM cache_entries cache
                  JOIN assets ON assets.id = cache.asset_id
+                 JOIN asset_locations location ON location.location_id = cache.source_location_id
                  WHERE cache.asset_id = ?1
                    AND cache.representation = ?2
                    AND cache.relative_path = ?3
                    AND cache.geometry_revision = assets.geometry_revision
+                   AND location.location_id = ?4
+                   AND location.asset_id = cache.asset_id
+                   AND cache.source_file_id_key IS location.file_id_key
+                   AND cache.source_byte_size = location.byte_size
+                   AND cache.source_modified_at = location.modified_at
                  LIMIT 1",
-                params![asset_id, representation, path_to_database_text(relative_path)],
+                params![
+                    asset_id,
+                    representation,
+                    path_to_database_text(relative_path),
+                    location_key,
+                ],
                 |_row| Ok(()),
             )
             .optional()?
@@ -3280,6 +3347,11 @@ fn apply_migrations_with_hook(
         LOCATION_OWNER_INDEX_MIGRATION_VERSION,
         include_str!("../migrations/0009_asset_location_owner_index.sql"),
     )?;
+    apply_migration(
+        connection,
+        CACHE_SOURCE_FINGERPRINT_MIGRATION_VERSION,
+        include_str!("../migrations/0010_cache_source_fingerprint.sql"),
+    )?;
 
     Ok(())
 }
@@ -3672,8 +3744,9 @@ fn native_root_storage_key(root_id: Uuid) -> String {
 mod tests {
     use super::{
         AssetClassificationUpdate, AssetLocationRecord, AssetRecord, BROWSE_MIGRATION_VERSION,
-        CORE_MIGRATION_VERSION, CURRENT_SCHEMA_VERSION, CacheEntryRecord, CatalogError, CatalogStore,
-        CatalogStoreConfig, FTS5_MIGRATION_VERSION, NativePathMigrationStep, ReconciliationError, RootRecord,
+        CACHE_SOURCE_FINGERPRINT_MIGRATION_VERSION, CORE_MIGRATION_VERSION, CURRENT_SCHEMA_VERSION,
+        CacheEntryRecord, CatalogError, CatalogStore, CatalogStoreConfig, FTS5_MIGRATION_VERSION,
+        LOCATION_OWNER_INDEX_MIGRATION_VERSION, NativePathMigrationStep, ReconciliationError, RootRecord,
         SCAN_LEASE_MIGRATION_VERSION, SNAPSHOT_STAGING_MIGRATION_VERSION, SearchDocument, apply_migration,
         apply_migrations_with_hook, apply_native_path_migration, apply_snapshot_staging_migration,
         configure_connection,
@@ -4688,6 +4761,79 @@ mod tests {
     }
 
     #[test]
+    fn upgrades_existing_v9_cache_entries_with_nullable_source_fingerprints()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temporary = tempfile::tempdir()?;
+        let root_path = temporary.path().join("library");
+        std::fs::create_dir(&root_path)?;
+        std::fs::write(root_path.join("observed.png"), b"fixture")?;
+        let database_path = temporary.path().join("catalog.sqlite3");
+        prepare_v7_snapshot_fixture(&database_path, &root_path)?;
+        let mut connection = Connection::open(&database_path)?;
+        configure_connection(&connection, false)?;
+        apply_snapshot_staging_migration(&mut connection, &mut |_| Ok(()))?;
+        apply_migration(
+            &mut connection,
+            LOCATION_OWNER_INDEX_MIGRATION_VERSION,
+            include_str!("../migrations/0009_asset_location_owner_index.sql"),
+        )?;
+        assert_eq!(
+            connection.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row
+                .get::<_, i64>(0))?,
+            LOCATION_OWNER_INDEX_MIGRATION_VERSION
+        );
+        assert_eq!(
+            connection.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('cache_entries')
+                 WHERE name IN (
+                   'source_location_id', 'source_file_id_key', 'source_byte_size', 'source_modified_at'
+                 )",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?,
+            0
+        );
+        drop(connection);
+
+        let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path.clone()))?;
+        assert_eq!(
+            store.schema_version()?,
+            CACHE_SOURCE_FINGERPRINT_MIGRATION_VERSION
+        );
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('cache_entries')
+                 WHERE name IN (
+                   'source_location_id', 'source_file_id_key', 'source_byte_size', 'source_modified_at'
+                 )",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?,
+            4
+        );
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT source_location_id IS NULL
+                   AND source_file_id_key IS NULL
+                   AND source_byte_size IS NULL
+                   AND source_modified_at IS NULL
+                 FROM cache_entries WHERE cache_key = 'fixture-preview'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?,
+            1
+        );
+        assert!(foreign_key_check_is_clean(&store.connection)?);
+        store.quick_check()?;
+        drop(store);
+
+        let reopened = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))?;
+        assert_eq!(reopened.schema_version()?, CURRENT_SCHEMA_VERSION);
+        reopened.quick_check()?;
+        Ok(())
+    }
+
+    #[test]
     fn v8_faults_roll_back_v7_and_retry_idempotently() -> Result<(), Box<dyn std::error::Error>> {
         for fault_step in [
             NativePathMigrationStep::SnapshotBackfill,
@@ -5024,6 +5170,11 @@ mod tests {
                 .as_ref()
                 .map(|file_id_key| file_id_key.as_blob().to_vec())
         );
+        let source_location_key: Uuid = store.connection.query_row(
+            "SELECT location_id FROM asset_locations WHERE asset_id = ?1",
+            [asset.asset_id],
+            |row| row.get(0),
+        )?;
         store.upsert_cache_entry(&CacheEntryRecord {
             cache_key: "preview-key".to_owned(),
             asset_id: asset.asset_id,
@@ -5033,6 +5184,10 @@ mod tests {
             color_space: "srgb".to_owned(),
             relative_path: PathBuf::from("previews/preview.rgba"),
             byte_size: 320,
+            source_location_key: Some(source_location_key),
+            source_file_id_key: asset.file_id_key.clone(),
+            source_byte_size: Some(asset.byte_size),
+            source_modified_at_ms: Some(asset.modified_at_ms),
             last_accessed_at: 20,
             created_at: 10,
         })?;
@@ -5065,7 +5220,12 @@ mod tests {
         assert_eq!(classified.assets[0].rating, 5);
         assert!(classified.assets[0].favorite);
         assert_eq!(classified.assets[0].label.as_deref(), Some("yellow"));
-        assert!(store.cache_entry_is_current(asset.asset_id, "preview", preview_path)?);
+        assert!(store.cache_entry_is_current(
+            asset.asset_id,
+            source_location_key,
+            "preview",
+            preview_path
+        )?);
         assert!(store.touch_cache_entry(asset.asset_id, "preview", preview_path, 30)?);
         store.upsert_cache_entry(&CacheEntryRecord {
             cache_key: "older-preview-key".to_owned(),
@@ -5076,6 +5236,10 @@ mod tests {
             color_space: "srgb".to_owned(),
             relative_path: PathBuf::from("previews/older.rgba"),
             byte_size: 160,
+            source_location_key: Some(source_location_key),
+            source_file_id_key: asset.file_id_key.clone(),
+            source_byte_size: Some(asset.byte_size),
+            source_modified_at_ms: Some(asset.modified_at_ms),
             last_accessed_at: 5,
             created_at: 4,
         })?;
@@ -5084,7 +5248,12 @@ mod tests {
         assert_eq!(cache_entries[0].cache_key, "older-preview-key");
         assert!(store.remove_cache_entry_by_key("older-preview-key")?);
         assert!(store.remove_cache_entry(asset.asset_id, "preview", preview_path)?);
-        assert!(!store.cache_entry_is_current(asset.asset_id, "preview", preview_path)?);
+        assert!(!store.cache_entry_is_current(
+            asset.asset_id,
+            source_location_key,
+            "preview",
+            preview_path
+        )?);
 
         let rotated = store.rotate_asset(asset.asset_id, true, 50)?;
         assert_eq!(rotated.quarter_turns, 1);
@@ -5108,6 +5277,60 @@ mod tests {
         let reset_page = store.list_browse_assets(report.root_id, 0, 100)?;
         assert!(reset_page.assets[0].crop.is_none());
         assert_eq!(reset_page.assets[0].geometry_revision, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn source_fingerprint_invalidates_a_cache_entry_before_browse_exposes_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let image_path = directory.path().join("source.png");
+        image::ImageBuffer::from_pixel(8, 6, image::Rgba([1_u8, 2, 3, 255]))
+            .save_with_format(&image_path, image::ImageFormat::Png)?;
+        let report = atlas_library_scanner::scan_root(
+            directory.path(),
+            atlas_library_scanner::ScanOptions::default(),
+        )?;
+        let mut store = CatalogStore::open_in_memory(true)?;
+        store.apply_scan_report(&report)?;
+        let asset = &report.assets[0];
+        let page = store.list_browse_assets(report.root_id, 0, 10)?;
+        let location_key = page.assets[0].location_key;
+        let preview_path = PathBuf::from("previews/fingerprinted.rgba");
+        store.upsert_cache_entry(&CacheEntryRecord {
+            cache_key: "fingerprinted-preview".to_owned(),
+            asset_id: asset.asset_id,
+            representation: "preview".to_owned(),
+            lod: 160,
+            geometry_revision: 0,
+            color_space: "srgb".to_owned(),
+            relative_path: preview_path.clone(),
+            byte_size: 64,
+            source_location_key: Some(location_key),
+            source_file_id_key: asset.file_id_key.clone(),
+            source_byte_size: Some(asset.byte_size),
+            source_modified_at_ms: Some(asset.modified_at_ms),
+            last_accessed_at: 2,
+            created_at: 1,
+        })?;
+        assert!(store.cache_entry_is_current(asset.asset_id, location_key, "preview", &preview_path)?);
+        assert_eq!(
+            store.list_browse_assets(report.root_id, 0, 10)?.assets[0]
+                .preview_cache_path
+                .as_deref(),
+            Some("previews/fingerprinted.rgba")
+        );
+
+        store.connection.execute(
+            "UPDATE asset_locations SET modified_at = modified_at + 1 WHERE location_id = ?1",
+            [location_key],
+        )?;
+        assert!(!store.cache_entry_is_current(asset.asset_id, location_key, "preview", &preview_path)?);
+        assert!(
+            store.list_browse_assets(report.root_id, 0, 10)?.assets[0]
+                .preview_cache_path
+                .is_none()
+        );
         Ok(())
     }
 
@@ -5993,6 +6216,16 @@ mod tests {
             [asset_id],
             |row| row.get(0),
         )?;
+        let (source_file_id_blob, source_byte_size, source_modified_at_ms): (Option<Vec<u8>>, i64, i64) =
+            store.connection.query_row(
+                "SELECT file_id_key, byte_size, modified_at FROM asset_locations WHERE location_id = ?1",
+                [location_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+        let source_file_id_key = source_file_id_blob
+            .as_deref()
+            .map(atlas_native_file_id::NativeFileIdKey::try_from_blob)
+            .transpose()?;
         store.update_asset_classification(asset_id, 5, true, Some("yellow"), 20)?;
         store.rotate_asset(asset_id, true, 21)?;
         store.upsert_cache_entry(&CacheEntryRecord {
@@ -6004,6 +6237,10 @@ mod tests {
             color_space: "srgb".to_owned(),
             relative_path: PathBuf::from("previews/rename.rgba"),
             byte_size: 64,
+            source_location_key: Some(location_id),
+            source_file_id_key,
+            source_byte_size: Some(u64::try_from(source_byte_size)?),
+            source_modified_at_ms: Some(source_modified_at_ms),
             last_accessed_at: 21,
             created_at: 21,
         })?;
@@ -6032,7 +6269,12 @@ mod tests {
             )?,
             location_id
         );
-        assert!(store.cache_entry_is_current(asset_id, "preview", Path::new("previews/rename.rgba"))?);
+        assert!(store.cache_entry_is_current(
+            asset_id,
+            location_id,
+            "preview",
+            Path::new("previews/rename.rgba")
+        )?);
         assert_eq!(store.search_asset_ids("keep", 10)?, [asset_id]);
         assert_eq!(
             store.connection.query_row(

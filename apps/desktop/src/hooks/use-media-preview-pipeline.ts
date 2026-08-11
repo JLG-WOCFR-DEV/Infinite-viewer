@@ -284,6 +284,7 @@ export function useMediaPreviewPipeline({
             // oxlint-disable-next-line eslint/no-await-in-loop -- Candidate work is serialized to enforce the slot budget.
             const result = await loadCachedPreviewIntoViewport({
               assetId: asset.assetId,
+              locationKey: asset.locationKey,
               geometryRevision: asset.geometryRevision,
               lod,
               relativePath,

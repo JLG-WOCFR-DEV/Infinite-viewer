@@ -118,7 +118,7 @@ les chemins Windows, ni WGC ; le jalon multiplateforme reste ouvert jusqu'au run
 | V06 | PLANIFIÉ | Terra        | E2     | V05       | notes Unicode et indexation FTS atomique        | note persiste après redémarrage et reste liée à l’asset                                       |
 | V07 | PLANIFIÉ | Luna         | E2     | V06       | inspector métadonnées/notes                     | édition clavier, état vide/erreur, `data-testid` stables                                      |
 | V08 | EN COURS | Terra + Luna | E3     | B04       | erreurs worker structurées et action de reprise | macOS natif corrompu/restart/original vert ; même preuve Windows due                          |
-| V09 | PLANIFIÉ | Sol + Terra  | E3     | V08       | source modifiée pendant decode + cache stale    | empreinte revalidée avant publication ; cache invalidé au plus bas niveau                     |
+| V09 | EN COURS | Sol + Terra  | E3     | V08       | source modifiée pendant decode + cache stale    | macOS natif/cœur/catalogue verts ; même matrice Windows due                                   |
 | V10 | PLANIFIÉ | Sol          | E3     | B05, V01  | parcours réel 10k froid/chaud                   | dossier → grille → Focus sans budget dépassé ni croissance mémoire non bornée                 |
 | V11 | PLANIFIÉ | Luna + Terra | E2     | V10       | E2E classement/transformation/redémarrage       | rating, labels, crop/rotation/straighten reviennent après restart                             |
 | V12 | PLANIFIÉ | Sol          | E3     | V10       | mixed-DPI, trackpad, surface/device loss        | matrice native et tests des transitions supportées                                            |
@@ -212,6 +212,15 @@ ni fond décoratif. Le profil natif construit maintenant le vrai worker avant le
 processus n'est pas disponible. Sur macOS, un PNG reconnu mais tronqué produit `decodeFailed`, le redémarrage augmente la
 génération, une preview valide termine ensuite et les octets de l'original corrompu restent identiques. V08 restera
 `EN COURS` jusqu'au même test natif sur Windows.
+
+V09 lie maintenant chaque preview persistée à `locationKey`, File ID natif, taille et date de modification. Le worker
+décode depuis un seul handle, garde un handle jumeau sur le même objet et revalide ce handle ainsi que le chemin courant
+juste avant publication. L'hôte refait la validation native avant rendu et le catalogue rejette le cache dès que la
+localisation ou son empreinte change ; les entrées historiques de la migration v9→v10 restent volontairement sans
+empreinte et ne sont donc jamais prises pour des hits. Les tests macOS couvrent remplacement atomique et écriture en
+place après décodage, migration idempotente, invalidation catalogue et remplacement après résolution. Le scénario Tauri
+attend une vraie lease, remplace atomiquement la source via deux capacités opaques puis prouve son rejet avant rendu/cache.
+V09 reste `EN COURS` jusqu'à la même preuve native sur Windows.
 
 ## 7. Phase R — renommage sûr et Magika
 

@@ -392,7 +392,8 @@ fn failure_code(error: &CodecError) -> WorkerFailureCode {
         }
         CodecError::SourceSizeChanged { .. }
         | CodecError::SourceModified { .. }
-        | CodecError::SourceIdentityChanged => WorkerFailureCode::SourceChanged,
+        | CodecError::SourceIdentityChanged
+        | CodecError::SourceChangedDuringDecode => WorkerFailureCode::SourceChanged,
         CodecError::SourceIdentityUnavailable => WorkerFailureCode::SourceIdentityUnavailable,
         CodecError::SourceNotRegularFile => WorkerFailureCode::SourceNotRegular,
     }

@@ -318,7 +318,7 @@ describe('Infinite Viewer native desktop smoke', () => {
     }
   });
 
-  it('rejects a corrupt preview, restarts explicitly, and preserves the source', async () => {
+  it('rejects corrupt and stale previews, restarts explicitly, and preserves source bytes', async () => {
     const scanRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-corrupt-preview-'));
     const corruptPath = join(scanRoot, 'corrupt.png');
     try {
@@ -329,6 +329,7 @@ describe('Infinite Viewer native desktop smoke', () => {
       const corruptPng = Buffer.from(validPng.subarray(0, validPng.length - 12));
       await Promise.all([
         writeFile(join(scanRoot, 'valid.png'), validPng),
+        writeFile(join(scanRoot, 'replacement.png'), validPng),
         writeFile(corruptPath, corruptPng),
       ]);
 
@@ -392,7 +393,10 @@ describe('Infinite Viewer native desktop smoke', () => {
         if (!Array.isArray(assets)) throw new TypeError('Browse did not return assets');
         const corrupt = assets.find((asset) => Reflect.get(asset ?? {}, 'fileName') === 'corrupt.png');
         const valid = assets.find((asset) => Reflect.get(asset ?? {}, 'fileName') === 'valid.png');
-        if (!corrupt || !valid) throw new TypeError('Preview fixtures were not indexed');
+        const replacement = assets.find(
+          (asset) => Reflect.get(asset ?? {}, 'fileName') === 'replacement.png',
+        );
+        if (!corrupt || !valid || !replacement) throw new TypeError('Preview fixtures were not indexed');
 
         await core.invoke('media_worker_poll_events', { maxEvents: 256 });
         const before = await waitUntilReady();
@@ -422,6 +426,13 @@ describe('Infinite Viewer native desktop smoke', () => {
           'leaseId',
         );
         if (typeof leaseId === 'string') await core.invoke('media_worker_release_lease', { leaseId });
+        const staleRejected = await core.invoke('media_worker_e2e_reject_stale_preview', {
+          assetId: Reflect.get(valid, 'assetId'),
+          locationKey: Reflect.get(valid, 'locationKey'),
+          replacementAssetId: Reflect.get(replacement, 'assetId'),
+          replacementLocationKey: Reflect.get(replacement, 'locationKey'),
+          geometryRevision: Reflect.get(valid, 'geometryRevision'),
+        });
 
         if (typeof restarting !== 'object' || restarting === null) {
           throw new TypeError('Restart status payload is invalid');
@@ -434,6 +445,7 @@ describe('Infinite Viewer native desktop smoke', () => {
           failureRetryable: Reflect.get(failure, 'retryable'),
           finishedType: Reflect.get(finished, 'type'),
           restartingRestartCount: Number(Reflect.get(restarting, 'restartCount')),
+          staleRejected,
         };
       }, scanRoot);
 
@@ -442,6 +454,7 @@ describe('Infinite Viewer native desktop smoke', () => {
       expect(outcome.finishedType).toBe('finished');
       expect(outcome.restartingRestartCount).toBeGreaterThan(outcome.beforeRestartCount);
       expect(outcome.afterGeneration).toBeGreaterThan(outcome.beforeGeneration);
+      expect(outcome.staleRejected).toBe(true);
       expect(await readFile(corruptPath)).toEqual(corruptPng);
     } finally {
       await rm(scanRoot, { recursive: true, force: true });
