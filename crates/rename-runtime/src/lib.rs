@@ -1,9 +1,9 @@
 //! Durable forward execution for native batch renames.
 //!
-//! The runtime deliberately stops at `CatalogPending`: filesystem publication and journal
-//! checkpoints are implemented here, while the later catalogue commit/recovery/Undo layers remain
-//! separate explicit phases. Native paths never cross this crate's API as strings and are never
-//! included in errors.
+//! Filesystem publication and the catalogue/FTS journal commit form one recoverable saga: native
+//! moves are checkpointed individually, then one `SQLite` transaction updates locations and closes
+//! the operation. Native paths never cross this crate's API as strings and are never included in
+//! errors.
 
 #![deny(missing_docs)]
 
@@ -48,14 +48,14 @@ impl JournalClock for SystemJournalClock {
     }
 }
 
-/// Durable result after every file has reached its final target.
+/// Durable result after every file and catalogue location reached the final target.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RenamePublicationReceipt {
     /// Persistent operation identifier.
     pub operation_id: Uuid,
     /// Final optimistic journal revision.
     pub revision: u64,
-    /// Always [`RenameOperationState::CatalogPending`] for a successful forward execution.
+    /// Always [`RenameOperationState::Completed`] for a successful forward execution.
     pub state: RenameOperationState,
     /// Number of filesystem entries published.
     pub published_entries: usize,
@@ -139,6 +139,8 @@ enum ExecutionBoundary {
         state: RenameEntryState,
         entry_index: usize,
     },
+    BeforeCatalogCommit,
+    AfterCatalogCommit,
 }
 
 trait ExecutionHook {
@@ -154,7 +156,7 @@ impl ExecutionHook for NoopExecutionHook {
 }
 
 /// Inserts an immutable operation, stages every source, publishes in dependency-safe order, and
-/// checkpoints each successful filesystem mutation.
+/// checkpoints each successful filesystem mutation, then commits catalogue/FTS state atomically.
 ///
 /// This is a deliberately durable saga rather than a fictional cross-filesystem/SQLite
 /// transaction. A syscall may succeed immediately before its checkpoint fails; the journal then
@@ -163,7 +165,8 @@ impl ExecutionHook for NoopExecutionHook {
 ///
 /// # Errors
 ///
-/// Returns immediately after the first clock, catalogue, staging, or publication failure. The
+/// Returns immediately after the first clock, catalogue, staging, publication, or catalogue-commit
+/// failure. The
 /// journal and filesystem are left at their last durable/native boundary for recovery; no target is
 /// overwritten and no compensating rename is attempted implicitly.
 pub fn execute_prepared_rename(
@@ -294,10 +297,13 @@ fn execute_prepared_rename_with_hook(
     hook.reach(ExecutionBoundary::AfterOperationCheckpoint(
         RenameOperationState::CatalogPending,
     ))?;
+    hook.reach(ExecutionBoundary::BeforeCatalogCommit)?;
+    revision = store.commit_published_rename(operation_id, revision, timestamp.next(clock)?)?;
+    hook.reach(ExecutionBoundary::AfterCatalogCommit)?;
     Ok(RenamePublicationReceipt {
         operation_id,
         revision,
-        state: RenameOperationState::CatalogPending,
+        state: RenameOperationState::Completed,
         published_entries: operation.entries().len(),
     })
 }
@@ -307,12 +313,13 @@ fn execute_prepared_rename_with_hook(
 /// Recovery is idempotent. A journal checkpoint that lags a successful native move is advanced only
 /// when exactly one expected fingerprint proves that move. Contradictory or ambiguous evidence is
 /// fenced into `needs_attention` (or cancelled before the first mutation) and is never guessed.
-/// This forward recovery also stops at `CatalogPending`; catalogue commit and rollback recovery are
-/// separate milestones.
+/// A catalogue transaction that committed immediately before a lost response is recognized from
+/// redacted terminal evidence and returns the same receipt.
 ///
 /// # Errors
 ///
-/// Returns [`RenameExecutionError::OperationNotFound`] when no unresolved operation exists,
+/// Returns [`RenameExecutionError::OperationNotFound`] when neither unresolved nor completed
+/// evidence exists,
 /// [`RenameExecutionError::RecoveryConflict`] after fencing contradictory evidence, or a redacted
 /// catalogue/native error when evidence cannot be read or a safe resumed mutation fails.
 pub fn recover_forward_rename(
@@ -320,11 +327,21 @@ pub fn recover_forward_rename(
     operation_id: Uuid,
     clock: &mut impl JournalClock,
 ) -> Result<RenamePublicationReceipt, RenameExecutionError> {
-    let mut operation = store
-        .load_unresolved_rename_operations()?
+    let unresolved = store.load_unresolved_rename_operations()?;
+    let Some(mut operation) = unresolved
         .into_iter()
         .find(|operation| operation.operation_id == operation_id)
-        .ok_or(RenameExecutionError::OperationNotFound)?;
+    else {
+        return store
+            .completed_rename_operation(operation_id)?
+            .map(|completed| RenamePublicationReceipt {
+                operation_id: completed.operation_id,
+                revision: completed.revision,
+                state: RenameOperationState::Completed,
+                published_entries: completed.entry_count,
+            })
+            .ok_or(RenameExecutionError::OperationNotFound);
+    };
     let mut timestamp = MonotonicTimestamp::new(operation.updated_at_ms);
 
     if operation.state == RenameOperationState::NeedsAttention
@@ -342,10 +359,13 @@ pub fn recover_forward_rename(
         recover_publishing_phase(store, &mut operation, &mut timestamp, clock)?;
     }
     verify_catalog_pending(store, &operation, &mut timestamp, clock)?;
+    operation.revision =
+        store.commit_published_rename(operation.operation_id, operation.revision, timestamp.next(clock)?)?;
+    operation.state = RenameOperationState::Completed;
     Ok(RenamePublicationReceipt {
         operation_id: operation.operation_id,
         revision: operation.revision,
-        state: RenameOperationState::CatalogPending,
+        state: RenameOperationState::Completed,
         published_entries: operation.entries.len(),
     })
 }
@@ -681,20 +701,25 @@ mod tests {
         let receipt = execute_prepared_rename(&mut store, &operation, &mut clock)?;
 
         assert_eq!(receipt.operation_id, operation.operation_id());
-        assert_eq!(receipt.revision, 5);
-        assert_eq!(receipt.state, RenameOperationState::CatalogPending);
+        assert_eq!(receipt.revision, 6);
+        assert_eq!(receipt.state, RenameOperationState::Completed);
         assert_eq!(receipt.published_entries, 1);
         assert!(!directory.path().join("before.png").exists());
         assert!(directory.path().join("after.png").exists());
-        let unresolved = store.load_unresolved_rename_operations()?;
-        assert_eq!(unresolved.len(), 1);
-        assert_eq!(unresolved[0].state, RenameOperationState::CatalogPending);
-        assert_eq!(unresolved[0].revision, 5);
-        assert_eq!(unresolved[0].entries[0].state, RenameEntryState::Published);
+        assert!(store.load_unresolved_rename_operations()?.is_empty());
         assert_eq!(
-            unresolved[0].entries[0].post_fingerprint,
-            Some(unresolved[0].entries[0].source_fingerprint.clone())
+            store.completed_rename_operation(operation.operation_id())?,
+            Some(atlas_catalog_store::CompletedRenameOperation {
+                operation_id: operation.operation_id(),
+                revision: 6,
+                entry_count: 1,
+            })
         );
+        let page = store.list_browse_assets(operation.root_id(), 0, 10)?;
+        assert_eq!(page.total, 1);
+        assert_eq!(page.assets[0].relative_path, "after.png");
+        assert_eq!(page.assets[0].asset_id, operation.entries()[0].asset_id());
+        assert_eq!(page.assets[0].location_key, operation.entries()[0].location_id());
         Ok(())
     }
 
@@ -712,7 +737,7 @@ mod tests {
 
         let receipt = execute_prepared_rename(&mut store, &operation, &mut clock)?;
 
-        assert_eq!(receipt.revision, 7);
+        assert_eq!(receipt.revision, 8);
         assert_eq!(fs::read(first)?, second_before);
         assert_eq!(fs::read(second)?, first_before);
         assert!(operation.entries().iter().all(|entry| {
@@ -721,13 +746,20 @@ mod tests {
                 .to_path_buf()
                 .is_ok_and(|path| !path.exists())
         }));
-        let unresolved = store.load_unresolved_rename_operations()?;
-        assert!(
-            unresolved[0]
-                .entries
-                .iter()
-                .all(|entry| entry.state == RenameEntryState::Published)
-        );
+        assert!(store.load_unresolved_rename_operations()?.is_empty());
+        let page = store.list_browse_assets(operation.root_id(), 0, 10)?;
+        let first_entry = &operation.entries()[0];
+        let second_entry = &operation.entries()[1];
+        assert!(page.assets.iter().any(|asset| {
+            asset.relative_path == "b.png"
+                && asset.asset_id == first_entry.asset_id()
+                && asset.location_key == first_entry.location_id()
+        }));
+        assert!(page.assets.iter().any(|asset| {
+            asset.relative_path == "a.png"
+                && asset.asset_id == second_entry.asset_id()
+                && asset.location_key == second_entry.location_id()
+        }));
         Ok(())
     }
 
@@ -791,6 +823,8 @@ mod tests {
             },
             ExecutionBoundary::BeforeOperationCheckpoint(RenameOperationState::CatalogPending),
             ExecutionBoundary::AfterOperationCheckpoint(RenameOperationState::CatalogPending),
+            ExecutionBoundary::BeforeCatalogCommit,
+            ExecutionBoundary::AfterCatalogCommit,
         ];
 
         for boundary in boundaries {
@@ -817,7 +851,10 @@ mod tests {
 
             let mut reopened = CatalogStore::open(&config)?;
             let unresolved = reopened.load_unresolved_rename_operations()?;
-            if boundary == ExecutionBoundary::BeforePrepare {
+            if matches!(
+                boundary,
+                ExecutionBoundary::BeforePrepare | ExecutionBoundary::AfterCatalogCommit
+            ) {
                 assert!(unresolved.is_empty());
             } else {
                 assert_eq!(unresolved.len(), 1);
@@ -836,7 +873,7 @@ mod tests {
                     operation.operation_id(),
                     &mut FixedClock::default(),
                 )?;
-                assert_eq!(receipt.state, RenameOperationState::CatalogPending);
+                assert_eq!(receipt.state, RenameOperationState::Completed);
                 assert!(!source.exists());
                 assert!(!staging.exists());
                 assert_eq!(fs::read(&target)?, original_bytes);

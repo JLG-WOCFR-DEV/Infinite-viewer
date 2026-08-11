@@ -245,7 +245,7 @@ L’`asset_id` reste l’identité ; le chemin est une localisation mutable.
 | R06 | FAIT     | Terra        | E3     | R04       | migration journal `rename_operations/entries`               | transitions validées, indexes/FK, `quick_check`, migration N−1                |
 | R07 | EN COURS | Sol + Terra  | E4     | R05, R06  | staging même volume et checkpoints durables                 | fault injection avant/après chaque rename ; aucune perte/duplication          |
 | R08 | EN COURS | Sol          | E3     | R07       | recovery idempotent au démarrage                            | reprise forward/empreintes macOS verte ; startup, rollback et Windows restent |
-| R09 | PLANIFIÉ | Terra        | E2     | R07       | commit catalogue/FTS/cache                                  | chemin mis à jour, identité/géométrie/rating/cache conservés                  |
+| R09 | FAIT     | Terra + Sol  | E2     | R07       | commit catalogue/FTS/cache                                  | transaction atomique, identité/géométrie/rating/tags/cache conservés          |
 | R10 | PLANIFIÉ | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | autorisé seulement si empreinte post-opération inchangée                      |
 | R11 | PLANIFIÉ | Luna + Terra | E3     | R04       | aperçu exhaustif Base UI                                    | ancien/nouveau nom, erreurs par ligne, résumé et confirmation hashée          |
 | R12 | PLANIFIÉ | Luna + Terra | E3     | R07–R10   | progression, annulation, rapport et reprise UX              | pas de mutation avant confirmation ; statut actionnable par entrée            |
@@ -335,10 +335,10 @@ Après le syscall, la cible est rouverte sans suivre un lien et doit exposer exa
 
 `atlas-rename-runtime` orchestre ensuite la saga durable : insertion `prepared`, passage `staging`, checkpoint de chaque
 entrée, passage `publishing`, publication dans l'ordre de dépendance et empreinte post-opération dans le même checkpoint,
-puis arrêt explicite en `catalog_pending`. Il ne simule pas une transaction globale : si un syscall réussit avant un
+passage `catalog_pending`, puis commit catalogue et fermeture `completed`. Il ne simule pas une transaction globale : si un syscall réussit avant un
 échec SQLite, le journal reste volontairement derrière le filesystem pour que R08 tranche par empreintes exactes. Les
 tests macOS prouvent une publication simple et un swap complet sans écrasement. R07D injecte déjà un arrêt avant/après
-la préparation, chaque transition d'opération, chaque move et chaque checkpoint d'entrée : aux 16 frontières, la base se
+la préparation, chaque transition d'opération, chaque move, chaque checkpoint d'entrée et le commit catalogue : aux 18 frontières, la base se
 rouvre et le contenu existe exactement une fois entre source, staging et cible. La preuve par vrai hard-kill ainsi que la
 matrice Windows restent dues.
 
@@ -346,8 +346,11 @@ La première tranche R08 reprend ensuite chaque état `prepared`, `staging`, `pu
 trois capacités exactes source/staging/cible. Un journal en retard n'avance que si une unique empreinte prouve le syscall
 déjà réussi ; la reprise est idempotente, y compris au milieu d'un swap. Un occupant tiers ne peut jamais être remplacé :
 l'opération passe en `needs_attention` avec staging et cible intacts. Le branchement au démarrage desktop, la reprise du
-rollback et les preuves hard-kill/Windows restent à livrer. R09 doit aussi effectuer la transaction catalogue/FTS/cache
-avant de déclarer le renommage utilisable.
+rollback et les preuves hard-kill/Windows restent à livrer. R09 effectue maintenant la transaction catalogue/FTS/cache
+avant de déclarer le renommage terminé. Elle revalide les liaisons du journal, libère ensemble les clés natives des swaps,
+réécrit les localisations exactes, rafraîchit seulement les documents FTS touchés et ferme toutes les entrées dans la
+même transaction `IMMEDIATE`. Les UUID d'asset/localisation, classements, transformations, tags, notes et cache restent
+inchangés ; six frontières internes injectées prouvent le rollback intégral.
 
 ## 8. Phase C — capture native 0.1
 

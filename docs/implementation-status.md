@@ -126,6 +126,22 @@
 - Unreferenced files receive a one-hour grace period before deletion.
 - A cache-write failure is non-fatal: the verified preview still renders.
 
+### Batch rename foundation
+
+- Pure bounded template parser, deterministic rendering and stable plan hashes.
+- Native-path/File-ID snapshots keep filesystem identity out of lossy display strings.
+- Collision analysis covers external occupants, case-only changes, chains, swaps and cycles.
+- SQLite journal records immutable source/target/staging capabilities and optimistic revisions for up to 10,000 entries.
+- macOS staging/publication uses sibling no-clobber renames, handle identity revalidation and directory durability fences.
+- The Windows implementation uses `FILE_RENAME_INFO`, `ReplaceIfExists=false` and write-through handles; native NTFS
+  execution remains to be proved on Windows.
+- Forward recovery reconciles source/staging/target with exact fingerprints and fences contradictions into
+  `needs_attention` without overwriting third-party files.
+- The terminal catalogue transaction releases swap keys together, updates exact location keys, refreshes affected FTS
+  documents and completes the journal atomically while preserving asset/location UUIDs, classification, geometry,
+  tags, notes and cache bindings.
+- Native Rename UI, startup recovery wiring, rollback/Undo, hard-kill/NTFS chaos tests and Magika remain open.
+
 ### Delivery foundation
 
 - `ArtifactSet` distinguishes SDR preview, HDR master, and editable project outputs.

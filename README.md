@@ -15,7 +15,9 @@ abstraction commune dégraderait les performances ou l’intégration native.
 > reprise macOS, le workspace compile sous Rust 1.96 et les contrôles Rust, frontend, navigateur et Tauri passent. Un
 > benchmark synthétique optimisé respecte aussi les budgets déclarés sur cet hôte ; cela ne prouve encore ni les mêmes
 > résultats sur Windows, ni les performances longue durée. La preuve Windows doit être rejouée localement sur Windows
-> au même commit. La capture native et le renommage produit ne sont pas implémentés. Le renommage interne d’Atlas vers
+> au même commit. La capture native et l’interface utilisateur de renommage ne sont pas implémentées. Le moteur de
+> renommage possède désormais planification, journal, staging/publication sans écrasement, reprise forward et commit
+> catalogue sur macOS ; ses preuves natives Windows, l’Undo et l’intégration Tauri/React restent à livrer. Le renommage interne d’Atlas vers
 > Infinite Viewer reste progressif : les noms `atlas-*`, `@atlas/*` et `ATLAS_*` sont conservés temporairement dans le
 > code.
 
@@ -51,8 +53,11 @@ les permissions du viewer.
 
 ### Renommage et IA
 
-Le renommage d’assets n’est pas implémenté. Les occurrences actuelles de `Rename` concernent surtout la résolution de
-collisions lors d’une livraison de fichiers.
+Le socle Rust sait produire un plan déterministe, détecter collisions/cycles, journaliser jusqu’à 10 000 entrées,
+publier par staging sibling sans écrasement, reprendre une interruption par empreinte native exacte puis mettre à jour
+localisations, FTS et journal dans une transaction SQLite. Les UUID d’asset/localisation, transformations, classements,
+tags, notes et caches sont conservés. Cette fondation est prouvée sur macOS ; le runtime NTFS réel, l’Undo, les commandes
+Tauri et l’aperçu/confirmation utilisateur restent à construire.
 
 [Google Magika](https://github.com/google/magika) est envisagé uniquement comme détecteur rapide du **type réel d’un
 fichier** : validation à l’import, détection d’une extension incorrecte ou routage vers le bon décodeur. Magika ne

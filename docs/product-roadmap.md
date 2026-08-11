@@ -45,7 +45,7 @@ partager. Chaque étape doit rester utilisable hors ligne pour les fonctions pri
 | Catalogue et média | SQLite, scan JPEG/PNG, worker et cache testés localement | corpus réel, erreurs de fichiers et pression mémoire à éprouver    |
 | Capture            | contrats Rust et laboratoire HDR synthétique             | aucun backend ScreenCaptureKit ou Windows Graphics Capture         |
 | Annotation         | intention architecturale seulement                       | aucun document ni outil utilisateur                                |
-| Renommage          | non implémenté                                           | `Rename` actuel = politique de collision de livraison              |
+| Renommage          | moteur Rust journalisé et récupérable prouvé sur macOS   | UI, Undo, chaos/NTFS et Magika restent à livrer                    |
 | IA                 | non implémentée                                          | aucune donnée utilisateur ne doit quitter la machine implicitement |
 | Distribution       | non implémentée                                          | bundle, signature, notarisation, installateur et updater absents   |
 
