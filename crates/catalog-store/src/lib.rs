@@ -1,9 +1,14 @@
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use atlas_file_type_core::{
+    ConfidenceScore, DetectedFileType, DetectionDecision, DetectorDescriptor, ExtensionAssessment,
+    FileTypeCandidate, FileTypeSourceFingerprint,
+};
 use atlas_geometry_core::{GeometryEdit, GeometryError, NormalizedRect, PixelSize};
 use atlas_library_scanner::{ScanBatch, ScanCompletion, ScanReport, ScannedAsset};
 use atlas_native_file_id::{
@@ -40,10 +45,53 @@ const CACHE_SOURCE_FINGERPRINT_MIGRATION_VERSION: i64 = 10;
 const RENAME_JOURNAL_MIGRATION_VERSION: i64 = 11;
 const RENAME_LINEAGE_MIGRATION_VERSION: i64 = 12;
 const SCAN_SOURCE_FINGERPRINT_MIGRATION_VERSION: i64 = 13;
+const FILE_TYPE_DETECTION_CACHE_MIGRATION_VERSION: i64 = 14;
 const MAX_BROWSE_LOCATION_KEYS: usize = 10_000;
 const MAX_USER_RENAME_OPERATION_PAGE_SIZE: usize = 100;
 #[cfg(test)]
-const CURRENT_SCHEMA_VERSION: i64 = SCAN_SOURCE_FINGERPRINT_MIGRATION_VERSION;
+const CURRENT_SCHEMA_VERSION: i64 = FILE_TYPE_DETECTION_CACHE_MIGRATION_VERSION;
+const MAX_FILE_TYPE_CANDIDATE_PAGE_SIZE: usize = 128;
+const FILE_TYPE_CANDIDATES_FROM_START_SQL: &str =
+    "SELECT locations.location_id, locations.relative_path_key, locations.file_id_key,
+            locations.byte_size, locations.modified_at_seconds,
+            locations.modified_at_nanoseconds,
+            cache.root_id, cache.relative_path_key, cache.claimed_extension,
+            cache.file_id_key, cache.byte_size, cache.modified_at_seconds,
+            cache.modified_at_nanoseconds, cache.detector_id, cache.adapter_version,
+            cache.model_version, cache.detector_mode, cache.label, cache.mime_type,
+            cache.type_group, cache.score, cache.decision, cache.extension_assessment,
+            cache.created_at_ms, cache.updated_at_ms
+     FROM asset_locations AS locations
+     LEFT JOIN file_type_detections AS cache ON cache.location_id = locations.location_id
+     WHERE locations.root_id = ?1
+       AND locations.path_key_verified = 1
+       AND locations.relative_path_key IS NOT NULL
+       AND locations.file_id_key IS NOT NULL
+       AND locations.modified_at_seconds IS NOT NULL
+       AND locations.modified_at_nanoseconds IS NOT NULL
+     ORDER BY locations.location_id
+     LIMIT ?2";
+const FILE_TYPE_CANDIDATES_AFTER_SQL: &str =
+    "SELECT locations.location_id, locations.relative_path_key, locations.file_id_key,
+            locations.byte_size, locations.modified_at_seconds,
+            locations.modified_at_nanoseconds,
+            cache.root_id, cache.relative_path_key, cache.claimed_extension,
+            cache.file_id_key, cache.byte_size, cache.modified_at_seconds,
+            cache.modified_at_nanoseconds, cache.detector_id, cache.adapter_version,
+            cache.model_version, cache.detector_mode, cache.label, cache.mime_type,
+            cache.type_group, cache.score, cache.decision, cache.extension_assessment,
+            cache.created_at_ms, cache.updated_at_ms
+     FROM asset_locations AS locations
+     LEFT JOIN file_type_detections AS cache ON cache.location_id = locations.location_id
+     WHERE locations.root_id = ?1
+       AND locations.location_id > ?2
+       AND locations.path_key_verified = 1
+       AND locations.relative_path_key IS NOT NULL
+       AND locations.file_id_key IS NOT NULL
+       AND locations.modified_at_seconds IS NOT NULL
+       AND locations.modified_at_nanoseconds IS NOT NULL
+     ORDER BY locations.location_id
+     LIMIT ?3";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogStoreConfig {
@@ -142,6 +190,114 @@ pub struct ResolvedNativeLocation {
     pub expected_modified_at_ms: i64,
     pub width: Option<u32>,
     pub height: Option<u32>,
+}
+
+/// One exact, path-private location eligible for deferred file-type detection.
+#[derive(Clone, Eq, PartialEq)]
+pub struct FileTypeDetectionCandidate {
+    root_id: Uuid,
+    location_id: Uuid,
+    absolute_path: NativePathKey,
+    relative_path_key: NativePathKey,
+    fingerprint: FileTypeSourceFingerprint,
+    claimed_extension: Option<String>,
+}
+
+impl fmt::Debug for FileTypeDetectionCandidate {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("FileTypeDetectionCandidate")
+            .field("root_id", &self.root_id)
+            .field("location_id", &self.location_id)
+            .field("absolute_path", &"[redacted]")
+            .field("relative_path_key", &"[redacted]")
+            .field("fingerprint", &"[redacted]")
+            .field("claimed_extension", &self.claimed_extension)
+            .finish()
+    }
+}
+
+impl FileTypeDetectionCandidate {
+    #[must_use]
+    /// Returns the owning catalogue root.
+    pub const fn root_id(&self) -> Uuid {
+        self.root_id
+    }
+
+    #[must_use]
+    /// Returns the stable catalogue location identifier.
+    pub const fn location_id(&self) -> Uuid {
+        self.location_id
+    }
+
+    #[must_use]
+    /// Returns the Rust-only absolute native path capability.
+    pub const fn absolute_path(&self) -> &NativePathKey {
+        &self.absolute_path
+    }
+
+    #[must_use]
+    /// Returns the exact relative path fence.
+    pub const fn relative_path_key(&self) -> &NativePathKey {
+        &self.relative_path_key
+    }
+
+    #[must_use]
+    /// Returns the exact file identity, size, and timestamp fence.
+    pub const fn fingerprint(&self) -> &FileTypeSourceFingerprint {
+        &self.fingerprint
+    }
+
+    #[must_use]
+    /// Returns the conservative ASCII extension claim, without a leading dot.
+    pub fn claimed_extension(&self) -> Option<&str> {
+        self.claimed_extension.as_deref()
+    }
+}
+
+/// One keyset page of cache misses eligible for deferred detection.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FileTypeDetectionCandidatePage {
+    /// At most 128 path-private candidates.
+    pub candidates: Vec<FileTypeDetectionCandidate>,
+    /// Resume key after the last returned miss when another miss exists.
+    pub next_after_location_id: Option<Uuid>,
+}
+
+/// Path-free cached advisory detection that still matches current catalogue evidence.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StoredFileTypeDetection {
+    /// Owning catalogue root.
+    pub root_id: Uuid,
+    /// Stable catalogue location identifier.
+    pub location_id: Uuid,
+    /// Exact detector identity.
+    pub descriptor: DetectorDescriptor,
+    /// Bounded detector label.
+    pub label: String,
+    /// Bounded MIME type.
+    pub mime_type: String,
+    /// Bounded broad type group.
+    pub group: String,
+    /// Informative confidence in millionths.
+    pub score: ConfidenceScore,
+    /// Explicit adapter trust decision.
+    pub decision: DetectionDecision,
+    /// Advisory extension comparison.
+    pub extension_assessment: ExtensionAssessment,
+    /// Cache creation timestamp from `SQLite`.
+    pub created_at_ms: i64,
+    /// Last replacement timestamp from `SQLite`.
+    pub updated_at_ms: i64,
+}
+
+/// Result of a source-fenced cache publication attempt.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FileTypeDetectionPublishStatus {
+    /// The successful advisory result was inserted or replaced.
+    Stored,
+    /// Root generation, ownership, path, extension, fingerprint, or descriptor changed.
+    Stale,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -535,6 +691,12 @@ pub enum CatalogError {
     ScanBatchProgressConflict { scan_id: Uuid },
     #[error("scan reconciliation is ambiguous or malformed: {0}")]
     Reconciliation(#[from] ReconciliationError),
+    #[error("file type candidate page must contain between 1 and 128 entries")]
+    InvalidFileTypeCandidateQuery,
+    #[error("file type scan generation {generation} is stale for root {root_id}")]
+    FileTypeScanGenerationStale { root_id: Uuid, generation: Uuid },
+    #[error("catalogue contains malformed file type detection evidence")]
+    MalformedFileTypeDetection,
     #[error("rename journal input is invalid: {0}")]
     RenameJournal(#[from] RenameJournalError),
     #[error("rename journal contains malformed durable data")]
@@ -1391,6 +1553,246 @@ impl CatalogStore {
                 })
                 .transpose()?,
         })
+    }
+
+    /// Lists source-fenced cache misses for one authoritative completed scan generation.
+    ///
+    /// The query uses `(location_id > after)` keyset pagination and never exposes native paths in
+    /// serialization or debug output. A read transaction captures the root key once for the page.
+    /// Existing cache rows remain valid across later scans when every path and fingerprint fence
+    /// still matches; the generation only authorizes this scheduling snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns an explicit stale-generation error when `generation` is not the root's latest safe
+    /// staged completion, a query error outside `1..=128`, or a fail-closed native/cache decode
+    /// error for malformed durable evidence.
+    pub fn list_file_type_candidates(
+        &self,
+        root_id: Uuid,
+        descriptor: &DetectorDescriptor,
+        generation: Uuid,
+        after_location_id: Option<Uuid>,
+        limit: usize,
+    ) -> Result<FileTypeDetectionCandidatePage, CatalogError> {
+        if limit == 0 || limit > MAX_FILE_TYPE_CANDIDATE_PAGE_SIZE {
+            return Err(CatalogError::InvalidFileTypeCandidateQuery);
+        }
+        let transaction = self.connection.unchecked_transaction()?;
+        let root_key = load_file_type_generation_root(&transaction, root_id, generation)?;
+        let root_path = root_key.to_path_buf()?;
+        let chunk_limit = sqlite_usize(MAX_FILE_TYPE_CANDIDATE_PAGE_SIZE + 1, "file type candidate chunk")?;
+        let mut cursor = after_location_id;
+        let mut candidates = Vec::with_capacity(limit.saturating_add(1));
+        let mut exhausted = false;
+        while candidates.len() <= limit && !exhausted {
+            let mut statement = transaction.prepare_cached(if cursor.is_some() {
+                FILE_TYPE_CANDIDATES_AFTER_SQL
+            } else {
+                FILE_TYPE_CANDIDATES_FROM_START_SQL
+            })?;
+            let mut rows = if let Some(after_location_id) = cursor {
+                statement.query(params![root_id, after_location_id, chunk_limit])?
+            } else {
+                statement.query(params![root_id, chunk_limit])?
+            };
+            let mut scanned = 0_usize;
+            let mut last_scanned = None;
+            while let Some(row) = rows.next()? {
+                scanned = scanned.saturating_add(1);
+                let candidate = decode_file_type_candidate_row(row, root_id, &root_path)?;
+                last_scanned = Some(candidate.location_id());
+                if decode_file_type_cache_row(row, 6, &candidate, descriptor)?.is_none() {
+                    candidates.push(candidate);
+                    if candidates.len() > limit {
+                        break;
+                    }
+                }
+            }
+            if candidates.len() > limit {
+                break;
+            }
+            exhausted = scanned < MAX_FILE_TYPE_CANDIDATE_PAGE_SIZE + 1;
+            if let Some(last_scanned) = last_scanned {
+                cursor = Some(last_scanned);
+            } else {
+                exhausted = true;
+            }
+        }
+        let next_after_location_id = if candidates.len() > limit {
+            candidates.truncate(limit);
+            candidates.last().map(FileTypeDetectionCandidate::location_id)
+        } else {
+            None
+        };
+        transaction.commit()?;
+        Ok(FileTypeDetectionCandidatePage {
+            candidates,
+            next_after_location_id,
+        })
+    }
+
+    /// Publishes one successful advisory result if the scan and every source fence remain current.
+    ///
+    /// No failure outcome is accepted by this API. The scan UUID authorizes publication but is not
+    /// stored as cache validity: later scans may reuse the row when exact evidence is unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns a catalogue error for malformed caller output, native evidence, integer overflow,
+    /// or a failed transaction. Ordinary concurrent changes return `Stale` without writing.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "every provenance fence is explicit at the cache publication boundary"
+    )]
+    pub fn publish_file_type_detection(
+        &mut self,
+        root_id: Uuid,
+        generation: Uuid,
+        expected_relative_path_key: &NativePathKey,
+        expected_claimed_extension: Option<&str>,
+        expected_fingerprint: &FileTypeSourceFingerprint,
+        expected_descriptor: &DetectorDescriptor,
+        result: &DetectedFileType,
+    ) -> Result<FileTypeDetectionPublishStatus, CatalogError> {
+        validate_file_type_result(result)?;
+        let location_id = result.source_id();
+        if result.descriptor != *expected_descriptor
+            || result.source_fingerprint() != expected_fingerprint
+            || expected_relative_path_key.kind() != NativePathKind::Relative
+            || claimed_extension_for_relative_path(expected_relative_path_key)?
+                != expected_claimed_extension.map(ToOwned::to_owned)
+            || (expected_claimed_extension.is_none()
+                && result.extension_assessment != ExtensionAssessment::Inconclusive)
+        {
+            return Ok(FileTypeDetectionPublishStatus::Stale);
+        }
+        let transaction = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let current = load_publishable_file_type_location(&transaction, root_id, generation, location_id)?;
+        let Some((current_path, current_fingerprint)) = current else {
+            transaction.commit()?;
+            return Ok(FileTypeDetectionPublishStatus::Stale);
+        };
+        let current_claimed_extension = claimed_extension_for_relative_path(&current_path)?;
+        if current_path != *expected_relative_path_key
+            || current_claimed_extension.as_deref() != expected_claimed_extension
+            || current_fingerprint != *expected_fingerprint
+        {
+            transaction.commit()?;
+            return Ok(FileTypeDetectionPublishStatus::Stale);
+        }
+        let now_ms =
+            transaction.query_row("SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER)", [], |row| {
+                row.get::<_, i64>(0)
+            })?;
+        transaction.execute(
+            "INSERT INTO file_type_detections (
+               location_id, root_id, relative_path_key, claimed_extension, file_id_key,
+               byte_size, modified_at_seconds, modified_at_nanoseconds,
+               detector_id, adapter_version, model_version, detector_mode,
+               label, mime_type, type_group, score, decision, extension_assessment,
+               created_at_ms, updated_at_ms
+             ) VALUES (
+               ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+               ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?19
+             )
+             ON CONFLICT(location_id) DO UPDATE SET
+               root_id = excluded.root_id,
+               relative_path_key = excluded.relative_path_key,
+               claimed_extension = excluded.claimed_extension,
+               file_id_key = excluded.file_id_key,
+               byte_size = excluded.byte_size,
+               modified_at_seconds = excluded.modified_at_seconds,
+               modified_at_nanoseconds = excluded.modified_at_nanoseconds,
+               detector_id = excluded.detector_id,
+               adapter_version = excluded.adapter_version,
+               model_version = excluded.model_version,
+               detector_mode = excluded.detector_mode,
+               label = excluded.label,
+               mime_type = excluded.mime_type,
+               type_group = excluded.type_group,
+               score = excluded.score,
+               decision = excluded.decision,
+               extension_assessment = excluded.extension_assessment,
+               updated_at_ms = excluded.updated_at_ms",
+            params![
+                location_id,
+                root_id,
+                current_path.as_blob(),
+                current_claimed_extension,
+                current_fingerprint.file_id().as_blob(),
+                sqlite_integer(current_fingerprint.byte_size(), "file type source byte size")?,
+                current_fingerprint.modified_seconds(),
+                i64::from(current_fingerprint.modified_nanoseconds()),
+                expected_descriptor.detector_id(),
+                expected_descriptor.adapter_version(),
+                expected_descriptor.model_version(),
+                expected_descriptor.mode(),
+                result.label.as_str(),
+                result.mime_type.as_str(),
+                result.group.as_str(),
+                i64::from(result.score.parts()),
+                detection_decision_storage_code(result.decision),
+                extension_assessment_storage_code(result.extension_assessment),
+                now_ms,
+            ],
+        )?;
+        transaction.commit()?;
+        Ok(FileTypeDetectionPublishStatus::Stored)
+    }
+
+    /// Loads a cached advisory result only when every current path, extension, source, and model
+    /// fence still matches. Scan generation is intentionally not a cache-validity condition.
+    ///
+    /// # Errors
+    ///
+    /// Returns a fail-closed native/cache decode error for malformed durable evidence.
+    pub fn get_current_file_type_detection(
+        &self,
+        root_id: Uuid,
+        location_id: Uuid,
+        descriptor: &DetectorDescriptor,
+    ) -> Result<Option<StoredFileTypeDetection>, CatalogError> {
+        let root_path = self
+            .connection
+            .query_row(
+                "SELECT path_key FROM roots WHERE id = ?1 AND path_key_verified = 1",
+                [root_id],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
+            .optional()?
+            .map(NativePathKey::from_blob)
+            .transpose()?
+            .filter(|key| key.kind() == NativePathKind::Absolute)
+            .ok_or(CatalogError::AssetLocationNotFound)?
+            .to_path_buf()?;
+        let mut statement = self.connection.prepare_cached(
+            "SELECT locations.location_id, locations.relative_path_key, locations.file_id_key,
+                    locations.byte_size, locations.modified_at_seconds,
+                    locations.modified_at_nanoseconds,
+                    cache.root_id, cache.relative_path_key, cache.claimed_extension,
+                    cache.file_id_key, cache.byte_size, cache.modified_at_seconds,
+                    cache.modified_at_nanoseconds, cache.detector_id, cache.adapter_version,
+                    cache.model_version, cache.detector_mode, cache.label, cache.mime_type,
+                    cache.type_group, cache.score, cache.decision, cache.extension_assessment,
+                    cache.created_at_ms, cache.updated_at_ms
+             FROM asset_locations AS locations
+             LEFT JOIN file_type_detections AS cache ON cache.location_id = locations.location_id
+             WHERE locations.root_id = ?1 AND locations.location_id = ?2
+               AND locations.path_key_verified = 1
+               AND locations.relative_path_key IS NOT NULL
+               AND locations.file_id_key IS NOT NULL
+               AND locations.modified_at_seconds IS NOT NULL
+               AND locations.modified_at_nanoseconds IS NOT NULL",
+        )?;
+        let mut rows = statement.query(params![root_id, location_id])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        let candidate = decode_file_type_candidate_row(row, root_id, &root_path)?;
+        decode_file_type_cache_row(row, 6, &candidate, descriptor)
     }
 
     /// Inserts or refreshes a cache-entry record.
@@ -2877,6 +3279,279 @@ impl CatalogStore {
             .optional()?
             .is_some();
         Ok(exists)
+    }
+}
+
+fn load_file_type_generation_root(
+    transaction: &Transaction<'_>,
+    root_id: Uuid,
+    generation: Uuid,
+) -> Result<NativePathKey, CatalogError> {
+    let root_key = transaction
+        .query_row(
+            "SELECT roots.path_key
+             FROM roots
+             JOIN root_scan_state AS state ON state.root_id = roots.id
+             WHERE roots.id = ?1
+               AND roots.path_key_verified = 1
+               AND state.last_completed_scan_id = ?2",
+            params![root_id, generation],
+            |row| row.get::<_, Vec<u8>>(0),
+        )
+        .optional()?
+        .ok_or(CatalogError::FileTypeScanGenerationStale { root_id, generation })?;
+    let root_key = NativePathKey::from_blob(root_key)?;
+    if root_key.kind() != NativePathKind::Absolute {
+        return Err(CatalogError::MalformedFileTypeDetection);
+    }
+    Ok(root_key)
+}
+
+fn decode_file_type_candidate_row(
+    row: &rusqlite::Row<'_>,
+    root_id: Uuid,
+    root_path: &Path,
+) -> Result<FileTypeDetectionCandidate, CatalogError> {
+    let location_id = row.get::<_, Uuid>(0)?;
+    let relative_path_key = NativePathKey::from_blob(row.get::<_, Vec<u8>>(1)?)?;
+    if relative_path_key.kind() != NativePathKind::Relative {
+        return Err(CatalogError::MalformedFileTypeDetection);
+    }
+    let file_id = NativeFileIdKey::try_from_blob(&row.get::<_, Vec<u8>>(2)?)?;
+    let byte_size = strict_u64(row.get::<_, i64>(3)?)?;
+    let modified_seconds = row.get::<_, i64>(4)?;
+    let modified_nanoseconds =
+        u32::try_from(row.get::<_, i64>(5)?).map_err(|_| CatalogError::MalformedFileTypeDetection)?;
+    let fingerprint =
+        FileTypeSourceFingerprint::new(file_id, byte_size, modified_seconds, modified_nanoseconds)
+            .map_err(|_| CatalogError::MalformedFileTypeDetection)?;
+    let claimed_extension = claimed_extension_for_relative_path(&relative_path_key)?;
+    let relative_path = relative_path_key.to_path_buf()?;
+    let absolute_path = NativePathKey::from_absolute_path(&root_path.join(relative_path))?;
+    Ok(FileTypeDetectionCandidate {
+        root_id,
+        location_id,
+        absolute_path,
+        relative_path_key,
+        fingerprint,
+        claimed_extension,
+    })
+}
+
+fn decode_file_type_cache_row(
+    row: &rusqlite::Row<'_>,
+    start: usize,
+    candidate: &FileTypeDetectionCandidate,
+    expected_descriptor: &DetectorDescriptor,
+) -> Result<Option<StoredFileTypeDetection>, CatalogError> {
+    let Some(root_id) = row.get::<_, Option<Uuid>>(start)? else {
+        return Ok(None);
+    };
+    let relative_path_key = NativePathKey::from_blob(row.get::<_, Vec<u8>>(start + 1)?)?;
+    let claimed_extension = row.get::<_, Option<String>>(start + 2)?;
+    let file_id = NativeFileIdKey::try_from_blob(&row.get::<_, Vec<u8>>(start + 3)?)?;
+    let fingerprint = FileTypeSourceFingerprint::new(
+        file_id,
+        strict_u64(row.get::<_, i64>(start + 4)?)?,
+        row.get(start + 5)?,
+        u32::try_from(row.get::<_, i64>(start + 6)?).map_err(|_| CatalogError::MalformedFileTypeDetection)?,
+    )
+    .map_err(|_| CatalogError::MalformedFileTypeDetection)?;
+    let descriptor = DetectorDescriptor::new(
+        row.get::<_, String>(start + 7)?,
+        row.get::<_, String>(start + 8)?,
+        row.get::<_, String>(start + 9)?,
+        row.get::<_, String>(start + 10)?,
+    )
+    .map_err(|_| CatalogError::MalformedFileTypeDetection)?;
+    let label = row.get::<_, String>(start + 11)?;
+    let mime_type = row.get::<_, String>(start + 12)?;
+    let group = row.get::<_, String>(start + 13)?;
+    let score_parts = u32::try_from(row.get::<_, i64>(start + 14)?)
+        .map_err(|_| CatalogError::MalformedFileTypeDetection)?;
+    let score =
+        ConfidenceScore::from_parts(score_parts).map_err(|_| CatalogError::MalformedFileTypeDetection)?;
+    let decision = detection_decision_from_storage_code(&row.get::<_, String>(start + 15)?)?;
+    let extension_assessment = extension_assessment_from_storage_code(&row.get::<_, String>(start + 16)?)?;
+    FileTypeCandidate::new(
+        label.clone(),
+        mime_type.clone(),
+        group.clone(),
+        score,
+        decision,
+        std::iter::empty::<String>(),
+    )
+    .map_err(|_| CatalogError::MalformedFileTypeDetection)?;
+    if (decision == DetectionDecision::GenericFallback || claimed_extension.is_none())
+        && extension_assessment != ExtensionAssessment::Inconclusive
+    {
+        return Err(CatalogError::MalformedFileTypeDetection);
+    }
+    let created_at_ms = row.get::<_, i64>(start + 17)?;
+    let updated_at_ms = row.get::<_, i64>(start + 18)?;
+    if updated_at_ms < created_at_ms {
+        return Err(CatalogError::MalformedFileTypeDetection);
+    }
+    let current = root_id == candidate.root_id
+        && relative_path_key == candidate.relative_path_key
+        && claimed_extension.as_deref() == candidate.claimed_extension()
+        && fingerprint == candidate.fingerprint
+        && descriptor == *expected_descriptor;
+    if !current {
+        return Ok(None);
+    }
+    Ok(Some(StoredFileTypeDetection {
+        root_id,
+        location_id: candidate.location_id,
+        descriptor,
+        label,
+        mime_type,
+        group,
+        score,
+        decision,
+        extension_assessment,
+        created_at_ms,
+        updated_at_ms,
+    }))
+}
+
+fn load_publishable_file_type_location(
+    transaction: &Transaction<'_>,
+    root_id: Uuid,
+    generation: Uuid,
+    location_id: Uuid,
+) -> Result<Option<(NativePathKey, FileTypeSourceFingerprint)>, CatalogError> {
+    let row = transaction
+        .query_row(
+            "SELECT locations.relative_path_key, locations.file_id_key, locations.byte_size,
+                    locations.modified_at_seconds, locations.modified_at_nanoseconds
+             FROM asset_locations AS locations
+             JOIN root_scan_state AS state ON state.root_id = locations.root_id
+             WHERE locations.root_id = ?1
+               AND locations.location_id = ?2
+               AND locations.path_key_verified = 1
+               AND locations.relative_path_key IS NOT NULL
+               AND locations.file_id_key IS NOT NULL
+               AND locations.modified_at_seconds IS NOT NULL
+               AND locations.modified_at_nanoseconds IS NOT NULL
+               AND state.last_completed_scan_id = ?3",
+            params![root_id, location_id, generation],
+            |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, i64>(4)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((relative_path_key, file_id, byte_size, modified_seconds, modified_nanoseconds)) = row else {
+        return Ok(None);
+    };
+    let relative_path_key = NativePathKey::from_blob(relative_path_key)?;
+    if relative_path_key.kind() != NativePathKind::Relative {
+        return Err(CatalogError::MalformedFileTypeDetection);
+    }
+    let fingerprint = FileTypeSourceFingerprint::new(
+        NativeFileIdKey::try_from_blob(&file_id)?,
+        strict_u64(byte_size)?,
+        modified_seconds,
+        u32::try_from(modified_nanoseconds).map_err(|_| CatalogError::MalformedFileTypeDetection)?,
+    )
+    .map_err(|_| CatalogError::MalformedFileTypeDetection)?;
+    Ok(Some((relative_path_key, fingerprint)))
+}
+
+fn claimed_extension_for_relative_path(path_key: &NativePathKey) -> Result<Option<String>, CatalogError> {
+    if path_key.kind() != NativePathKind::Relative {
+        return Err(CatalogError::MalformedFileTypeDetection);
+    }
+    let path = path_key.to_path_buf()?;
+    let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+        return Ok(None);
+    };
+    if !file_name.is_ascii() {
+        return Ok(None);
+    }
+    let normalized = file_name.to_ascii_lowercase();
+    let dot_count = normalized.bytes().filter(|byte| *byte == b'.').count();
+    if dot_count != 1 || normalized.starts_with('.') || normalized.ends_with('.') {
+        return Ok(None);
+    }
+    // Until the detector contract carries all suffix alternatives, known compound archives and
+    // every multi-dot basename fail closed instead of manufacturing a false mismatch.
+    if matches!(normalized.as_str(), "tar.gz" | "tar.bz2" | "tar.xz" | "tar.zst") {
+        return Ok(None);
+    }
+    let extension = normalized
+        .rsplit_once('.')
+        .map(|(_, extension)| extension)
+        .ok_or(CatalogError::MalformedFileTypeDetection)?;
+    let probe_score = ConfidenceScore::from_parts(0).map_err(|_| CatalogError::MalformedFileTypeDetection)?;
+    if FileTypeCandidate::new(
+        "extension-probe",
+        "application/octet-stream",
+        "unknown",
+        probe_score,
+        DetectionDecision::GenericFallback,
+        [extension],
+    )
+    .is_err()
+    {
+        return Ok(None);
+    }
+    Ok(Some(extension.to_owned()))
+}
+
+fn validate_file_type_result(result: &DetectedFileType) -> Result<(), CatalogError> {
+    FileTypeCandidate::new(
+        result.label.clone(),
+        result.mime_type.clone(),
+        result.group.clone(),
+        result.score,
+        result.decision,
+        std::iter::empty::<String>(),
+    )
+    .map_err(|_| CatalogError::MalformedFileTypeDetection)?;
+    if result.decision == DetectionDecision::GenericFallback
+        && result.extension_assessment != ExtensionAssessment::Inconclusive
+    {
+        return Err(CatalogError::MalformedFileTypeDetection);
+    }
+    Ok(())
+}
+
+const fn detection_decision_storage_code(decision: DetectionDecision) -> &'static str {
+    match decision {
+        DetectionDecision::Trusted => "trusted",
+        DetectionDecision::GenericFallback => "generic_fallback",
+    }
+}
+
+fn detection_decision_from_storage_code(code: &str) -> Result<DetectionDecision, CatalogError> {
+    match code {
+        "trusted" => Ok(DetectionDecision::Trusted),
+        "generic_fallback" => Ok(DetectionDecision::GenericFallback),
+        _ => Err(CatalogError::MalformedFileTypeDetection),
+    }
+}
+
+const fn extension_assessment_storage_code(assessment: ExtensionAssessment) -> &'static str {
+    match assessment {
+        ExtensionAssessment::Match => "match",
+        ExtensionAssessment::Mismatch => "mismatch",
+        ExtensionAssessment::Inconclusive => "inconclusive",
+    }
+}
+
+fn extension_assessment_from_storage_code(code: &str) -> Result<ExtensionAssessment, CatalogError> {
+    match code {
+        "match" => Ok(ExtensionAssessment::Match),
+        "mismatch" => Ok(ExtensionAssessment::Mismatch),
+        "inconclusive" => Ok(ExtensionAssessment::Inconclusive),
+        _ => Err(CatalogError::MalformedFileTypeDetection),
     }
 }
 
@@ -5692,6 +6367,11 @@ fn apply_migrations_with_hook(
         SCAN_SOURCE_FINGERPRINT_MIGRATION_VERSION,
         include_str!("../migrations/0013_scan_source_fingerprint.sql"),
     )?;
+    apply_migration(
+        connection,
+        FILE_TYPE_DETECTION_CACHE_MIGRATION_VERSION,
+        include_str!("../migrations/0014_file_type_detection_cache.sql"),
+    )?;
 
     Ok(())
 }
@@ -6085,17 +6765,24 @@ mod tests {
     use super::{
         AssetClassificationUpdate, AssetLocationRecord, AssetRecord, BROWSE_MIGRATION_VERSION,
         CACHE_SOURCE_FINGERPRINT_MIGRATION_VERSION, CORE_MIGRATION_VERSION, CURRENT_SCHEMA_VERSION,
-        CacheEntryRecord, CatalogError, CatalogStore, CatalogStoreConfig, FTS5_MIGRATION_VERSION,
+        CacheEntryRecord, CatalogError, CatalogStore, CatalogStoreConfig,
+        FILE_TYPE_DETECTION_CACHE_MIGRATION_VERSION, FTS5_MIGRATION_VERSION, FileTypeDetectionPublishStatus,
         LOCATION_OWNER_INDEX_MIGRATION_VERSION, NativePathMigrationStep, RENAME_JOURNAL_MIGRATION_VERSION,
         RENAME_LINEAGE_MIGRATION_VERSION, ReconciliationError, RenameCatalogCommitBoundary, RootRecord,
         SCAN_LEASE_MIGRATION_VERSION, SCAN_SOURCE_FINGERPRINT_MIGRATION_VERSION,
         SNAPSHOT_STAGING_MIGRATION_VERSION, SearchDocument, UserRenameOperation, UserRenameOperationAction,
         UserRenameOperationCursor, apply_migration, apply_migrations_with_hook, apply_native_path_migration,
-        apply_snapshot_staging_migration, commit_published_rename_with_hook, configure_connection,
+        apply_snapshot_staging_migration, claimed_extension_for_relative_path,
+        commit_published_rename_with_hook, configure_connection,
+    };
+    use atlas_file_type_core::{
+        ConfidenceScore, DetectionCancellation, DetectionDecision, DetectorDescriptor, DetectorErrorKind,
+        FakeDetectionResponse, FakeFileTypeDetector, FileTypeCandidate, FileTypeDetectionOutcome,
+        FileTypeDetectionRequest, FileTypeDetectionRunner, FileTypeDetectionRunnerConfig,
     };
     use atlas_geometry_core::{GeometryEdit, NormalizedRect};
     use atlas_library_scanner::{ObservedPath, ScanReport, ScannedAsset};
-    use atlas_native_file_id::{NativeFileIdProbe, probe_path};
+    use atlas_native_file_id::{NativeFileIdKey, NativeFileIdParts, NativeFileIdProbe, probe_path};
     use atlas_native_path_key::NativePathKey;
     use atlas_rename_core::{
         NativeTimestamp, PreparedRenameEntry, PreparedRenameOperation, RenameEntryState, RenameFingerprint,
@@ -6108,6 +6795,7 @@ mod tests {
         Arc,
         atomic::{AtomicU64, Ordering},
     };
+    use std::time::Duration;
     use uuid::Uuid;
 
     fn test_asset(id: Uuid) -> AssetRecord {
@@ -6244,6 +6932,16 @@ mod tests {
             &mut connection,
             RENAME_LINEAGE_MIGRATION_VERSION,
             include_str!("../migrations/0012_rename_lineage.sql"),
+        )?;
+        Ok(connection)
+    }
+
+    fn prepare_v13_catalog(database_path: &Path) -> Result<Connection, CatalogError> {
+        let mut connection = prepare_v12_catalog(database_path)?;
+        apply_migration(
+            &mut connection,
+            SCAN_SOURCE_FINGERPRINT_MIGRATION_VERSION,
+            include_str!("../migrations/0013_scan_source_fingerprint.sql"),
         )?;
         Ok(connection)
     }
@@ -11622,6 +12320,607 @@ mod tests {
         assert_eq!((assets, locations), (1, 2));
         assert!(foreign_key_check_is_clean(&store.connection)?);
         store.quick_check()?;
+        Ok(())
+    }
+
+    fn file_type_descriptor(
+        model: &str,
+    ) -> Result<DetectorDescriptor, atlas_file_type_core::FileTypeContractError> {
+        DetectorDescriptor::new("magika", "1.1.0", model, "high-confidence")
+    }
+
+    async fn detect_file_type_candidate(
+        candidate: &super::FileTypeDetectionCandidate,
+        descriptor: &DetectorDescriptor,
+    ) -> Result<Box<super::DetectedFileType>, Box<dyn std::error::Error>> {
+        let request_id = Uuid::new_v4();
+        let request = FileTypeDetectionRequest::new(
+            request_id,
+            candidate.location_id(),
+            candidate.absolute_path().clone(),
+            candidate.fingerprint().clone(),
+            candidate.claimed_extension().map(ToOwned::to_owned),
+        )?;
+        let response = FileTypeCandidate::new(
+            "png",
+            "image/png",
+            "image",
+            ConfidenceScore::from_parts(990_000)?,
+            DetectionDecision::Trusted,
+            ["png"],
+        )?;
+        let detector = FakeFileTypeDetector::scripted(
+            descriptor.clone(),
+            [(request_id, FakeDetectionResponse::detected(response))],
+        );
+        let runner =
+            FileTypeDetectionRunner::new(FileTypeDetectionRunnerConfig::new(Duration::from_secs(1), 1, 0)?);
+        match runner
+            .detect(&detector, &request, &DetectionCancellation::default())
+            .await
+        {
+            FileTypeDetectionOutcome::Detected(result) => Ok(result),
+            FileTypeDetectionOutcome::NotDetected(failure) => {
+                Err(format!("unexpected redacted detection failure: {failure:?}").into())
+            }
+        }
+    }
+
+    #[test]
+    fn v14_file_type_cache_migration_is_additive_atomic_and_reopenable()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temporary = tempfile::tempdir()?;
+        let database_path = temporary.path().join("catalog.sqlite3");
+        let mut connection = prepare_v13_catalog(&database_path)?;
+        let faulty_migration = format!(
+            "{}\nSELECT missing_column FROM file_type_detections;",
+            include_str!("../migrations/0014_file_type_detection_cache.sql")
+        );
+        assert!(
+            apply_migration(
+                &mut connection,
+                FILE_TYPE_DETECTION_CACHE_MIGRATION_VERSION,
+                &faulty_migration,
+            )
+            .is_err()
+        );
+        assert_eq!(
+            connection.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row
+                .get::<_, i64>(0))?,
+            SCAN_SOURCE_FINGERPRINT_MIGRATION_VERSION
+        );
+        assert_eq!(
+            connection.query_row(
+                "SELECT COUNT(*) FROM sqlite_schema WHERE name = 'file_type_detections'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?,
+            0
+        );
+        drop(connection);
+
+        let reopened = CatalogStore::open(&CatalogStoreConfig {
+            database_path,
+            enable_wal: false,
+            enable_fts5: false,
+        })?;
+        assert_eq!(
+            reopened.schema_version()?,
+            FILE_TYPE_DETECTION_CACHE_MIGRATION_VERSION
+        );
+        assert_eq!(
+            reopened
+                .connection
+                .query_row("SELECT COUNT(*) FROM file_type_detections", [], |row| row
+                    .get::<_, i64>(0),)?,
+            0
+        );
+        assert!(foreign_key_check_is_clean(&reopened.connection)?);
+        reopened.quick_check()?;
+        Ok(())
+    }
+
+    #[test]
+    fn claimed_extension_is_conservative_for_compounds_and_canonical_for_simple_ascii()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for (name, expected) in [
+            ("photo.JPG", Some("jpg")),
+            ("tar.gz", None),
+            ("photo.final.jpg", None),
+            (".hidden", None),
+        ] {
+            let key = NativePathKey::from_relative_path(Path::new(name))?;
+            assert_eq!(claimed_extension_for_relative_path(&key)?.as_deref(), expected);
+        }
+        Ok(())
+    }
+
+    fn file_type_candidate_store(
+        location_count: usize,
+    ) -> Result<(CatalogStore, Uuid, Uuid), Box<dyn std::error::Error>> {
+        #[cfg(unix)]
+        let root_path = Path::new("/private/infinite-viewer-file-type-benchmark");
+        #[cfg(windows)]
+        let root_path = Path::new(r"C:\infinite-viewer-file-type-benchmark");
+        let root_key = NativePathKey::from_absolute_path(root_path)?;
+        let root_id = Uuid::from_u128(u128::MAX - 2);
+        let asset_id = Uuid::from_u128(u128::MAX - 1);
+        let scan_id = Uuid::from_u128(u128::MAX);
+        #[cfg(unix)]
+        let file_id = NativeFileIdKey::from_parts(NativeFileIdParts::Unix { device: 1, inode: 1 })?;
+        #[cfg(windows)]
+        let file_id = NativeFileIdKey::from_parts(NativeFileIdParts::Windows {
+            volume_serial: 1,
+            file_id: [1; 16],
+        })?;
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let transaction = store.connection.transaction()?;
+        transaction.execute(
+            "INSERT INTO roots (
+               id, path, created_at, path_key, path_display, path_key_verified
+             ) VALUES (?1, ?2, 1, ?3, ?2, 1)",
+            params![root_id, root_key.display_lossy(), root_key.as_blob()],
+        )?;
+        transaction.execute(
+            "INSERT INTO assets (id, media_type, created_at, updated_at)
+             VALUES (?1, 'image/png', 1, 1)",
+            [asset_id],
+        )?;
+        transaction.execute(
+            "INSERT INTO root_scan_state (
+               root_id, last_scan_started_at, last_scan_completed_at,
+               discovered_count, issue_count, last_completed_scan_id
+             ) VALUES (?1, 1, 2, ?2, 0, ?3)",
+            params![root_id, i64::try_from(location_count)?, scan_id],
+        )?;
+        {
+            let mut insert = transaction.prepare(
+                "INSERT INTO asset_locations (
+                   location_id, asset_id, root_id, relative_path, relative_path_key,
+                   relative_path_display, file_id_key, path_key_verified, byte_size,
+                   modified_at, modified_at_seconds, modified_at_nanoseconds,
+                   last_seen_at, asset_id_search
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?4, ?6, 1, 1, 1, 1, 1, 1, ?7)",
+            )?;
+            for index in 0..location_count {
+                let display = format!("candidate-{index:05}.png");
+                let relative_path_key = NativePathKey::from_relative_path(Path::new(&display))?;
+                insert.execute(params![
+                    Uuid::from_u128(u128::try_from(index)?.saturating_add(1)),
+                    asset_id,
+                    root_id,
+                    display,
+                    relative_path_key.as_blob(),
+                    file_id.as_blob(),
+                    asset_id.to_string(),
+                ])?;
+            }
+        }
+        transaction.commit()?;
+        Ok((store, root_id, scan_id))
+    }
+
+    fn file_type_candidate_sweep_vm_steps(location_count: usize) -> Result<u64, Box<dyn std::error::Error>> {
+        let (store, root_id, scan_id) = file_type_candidate_store(location_count)?;
+        let descriptor = file_type_descriptor("vm-steps")?;
+        let callbacks = Arc::new(AtomicU64::new(0));
+        let observed_callbacks = Arc::clone(&callbacks);
+        store.connection.progress_handler(
+            100,
+            Some(move || {
+                observed_callbacks.fetch_add(1, Ordering::Relaxed);
+                false
+            }),
+        )?;
+        let mut cursor = None;
+        let mut seen = 0_usize;
+        loop {
+            let page = store.list_file_type_candidates(root_id, &descriptor, scan_id, cursor, 128)?;
+            seen = seen.saturating_add(page.candidates.len());
+            let Some(next) = page.next_after_location_id else {
+                break;
+            };
+            cursor = Some(next);
+        }
+        store.connection.progress_handler(0, None::<fn() -> bool>)?;
+        assert_eq!(seen, location_count);
+        Ok(callbacks.load(Ordering::Relaxed).saturating_mul(100))
+    }
+
+    #[test]
+    fn file_type_cursor_uses_index_range_and_ten_thousand_sweep_is_linear()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (store, root_id, _scan_id) = file_type_candidate_store(2)?;
+        let explain = format!("EXPLAIN QUERY PLAN {}", super::FILE_TYPE_CANDIDATES_AFTER_SQL);
+        let details = store
+            .connection
+            .prepare(&explain)?
+            .query_map(params![root_id, Uuid::from_u128(1), 129_i64], |row| {
+                row.get::<_, String>(3)
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        assert!(
+            details.iter().any(|detail| {
+                detail.contains("asset_locations_root_location_unique") && detail.contains("location_id>?")
+            }),
+            "cursor query must use a location ID range seek: {details:?}"
+        );
+
+        let small = file_type_candidate_sweep_vm_steps(5_000)?;
+        let large = file_type_candidate_sweep_vm_steps(10_000)?;
+        assert!(
+            large <= small.saturating_mul(3),
+            "doubling the candidate sweep must remain linear: 5k used {small} VM steps, 10k used {large}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one end-to-end cache test keeps every independent stale fence visible"
+    )]
+    async fn file_type_cache_is_exact_model_scoped_and_fail_closed() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use image::{ImageBuffer, ImageFormat, Rgb};
+
+        let directory = tempfile::tempdir()?;
+        ImageBuffer::from_pixel(7, 5, Rgb([2_u8, 4, 6]))
+            .save_with_format(directory.path().join("photo.JPG"), ImageFormat::Jpeg)?;
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let first = reconcile_directory_snapshot(&mut store, directory.path(), 10)?;
+        let descriptor = file_type_descriptor("model-a")?;
+        assert!(matches!(
+            store.list_file_type_candidates(
+                first.progress.root_id,
+                &descriptor,
+                first.progress.scan_id,
+                None,
+                0,
+            ),
+            Err(CatalogError::InvalidFileTypeCandidateQuery)
+        ));
+        assert!(matches!(
+            store.list_file_type_candidates(
+                first.progress.root_id,
+                &descriptor,
+                first.progress.scan_id,
+                None,
+                129,
+            ),
+            Err(CatalogError::InvalidFileTypeCandidateQuery)
+        ));
+        let page = store.list_file_type_candidates(
+            first.progress.root_id,
+            &descriptor,
+            first.progress.scan_id,
+            None,
+            8,
+        )?;
+        assert_eq!(page.candidates.len(), 1);
+        let candidate = &page.candidates[0];
+        assert_eq!(candidate.claimed_extension(), Some("jpg"));
+        let debug = format!("{candidate:?}");
+        assert!(!debug.contains("photo.JPG"));
+        assert!(debug.contains("[redacted]"));
+
+        let failed_request_id = Uuid::new_v4();
+        let failed_request = FileTypeDetectionRequest::new(
+            failed_request_id,
+            candidate.location_id(),
+            candidate.absolute_path().clone(),
+            candidate.fingerprint().clone(),
+            candidate.claimed_extension().map(ToOwned::to_owned),
+        )?;
+        let failed_detector = FakeFileTypeDetector::scripted(
+            descriptor.clone(),
+            [(
+                failed_request_id,
+                FakeDetectionResponse::failed(DetectorErrorKind::Internal),
+            )],
+        );
+        let failed_runner =
+            FileTypeDetectionRunner::new(FileTypeDetectionRunnerConfig::new(Duration::from_secs(1), 1, 0)?);
+        assert!(matches!(
+            failed_runner
+                .detect(
+                    &failed_detector,
+                    &failed_request,
+                    &DetectionCancellation::default(),
+                )
+                .await,
+            FileTypeDetectionOutcome::NotDetected(_)
+        ));
+        assert_eq!(
+            store
+                .connection
+                .query_row("SELECT COUNT(*) FROM file_type_detections", [], |row| row
+                    .get::<_, i64>(0))?,
+            0,
+            "failed outcomes cannot be published"
+        );
+
+        let detected = detect_file_type_candidate(candidate, &descriptor).await?;
+        assert_eq!(
+            store.publish_file_type_detection(
+                first.progress.root_id,
+                first.progress.scan_id,
+                candidate.relative_path_key(),
+                candidate.claimed_extension(),
+                candidate.fingerprint(),
+                &descriptor,
+                &detected,
+            )?,
+            FileTypeDetectionPublishStatus::Stored
+        );
+        let stored = store
+            .get_current_file_type_detection(first.progress.root_id, candidate.location_id(), &descriptor)?
+            .ok_or(CatalogError::MalformedFileTypeDetection)?;
+        assert_eq!(stored.label, "png");
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT claimed_extension FROM file_type_detections WHERE location_id = ?1",
+                [candidate.location_id()],
+                |row| row.get::<_, String>(0),
+            )?,
+            "jpg"
+        );
+        assert!(
+            store
+                .list_file_type_candidates(
+                    first.progress.root_id,
+                    &descriptor,
+                    first.progress.scan_id,
+                    None,
+                    8,
+                )?
+                .candidates
+                .is_empty()
+        );
+        let model_b = file_type_descriptor("model-b")?;
+        assert_eq!(
+            store
+                .list_file_type_candidates(
+                    first.progress.root_id,
+                    &model_b,
+                    first.progress.scan_id,
+                    None,
+                    8,
+                )?
+                .candidates
+                .len(),
+            1
+        );
+
+        assert!(
+            store
+                .connection
+                .execute(
+                    "UPDATE file_type_detections
+                     SET claimed_extension = NULL, extension_assessment = 'mismatch'",
+                    [],
+                )
+                .is_err()
+        );
+        assert!(
+            store
+                .connection
+                .execute(
+                    "UPDATE file_type_detections
+                     SET decision = 'generic_fallback', extension_assessment = 'mismatch'",
+                    [],
+                )
+                .is_err()
+        );
+
+        let second = reconcile_directory_snapshot(&mut store, directory.path(), 30)?;
+        assert!(matches!(
+            store.list_file_type_candidates(
+                first.progress.root_id,
+                &descriptor,
+                first.progress.scan_id,
+                None,
+                8,
+            ),
+            Err(CatalogError::FileTypeScanGenerationStale { .. })
+        ));
+        assert!(
+            store
+                .get_current_file_type_detection(
+                    second.progress.root_id,
+                    candidate.location_id(),
+                    &descriptor
+                )?
+                .is_some(),
+            "unchanged exact evidence keeps cache valid across scans"
+        );
+
+        let changed_path_key = NativePathKey::from_relative_path(Path::new("renamed.JPG"))?;
+        store.connection.execute(
+            "UPDATE asset_locations SET relative_path_key = ?2 WHERE location_id = ?1",
+            params![candidate.location_id(), changed_path_key.as_blob()],
+        )?;
+        assert!(
+            store
+                .get_current_file_type_detection(
+                    second.progress.root_id,
+                    candidate.location_id(),
+                    &descriptor
+                )?
+                .is_none()
+        );
+        assert_eq!(
+            store.publish_file_type_detection(
+                second.progress.root_id,
+                second.progress.scan_id,
+                candidate.relative_path_key(),
+                candidate.claimed_extension(),
+                candidate.fingerprint(),
+                &descriptor,
+                &detected,
+            )?,
+            FileTypeDetectionPublishStatus::Stale
+        );
+        store.connection.execute(
+            "UPDATE asset_locations SET relative_path_key = ?2 WHERE location_id = ?1",
+            params![candidate.location_id(), candidate.relative_path_key().as_blob()],
+        )?;
+
+        store.connection.execute(
+            "UPDATE asset_locations
+             SET modified_at_nanoseconds = (modified_at_nanoseconds + 1) % 1000000000
+             WHERE location_id = ?1",
+            [candidate.location_id()],
+        )?;
+        assert!(
+            store
+                .get_current_file_type_detection(
+                    second.progress.root_id,
+                    candidate.location_id(),
+                    &descriptor
+                )?
+                .is_none()
+        );
+        assert_eq!(
+            store.publish_file_type_detection(
+                second.progress.root_id,
+                second.progress.scan_id,
+                candidate.relative_path_key(),
+                candidate.claimed_extension(),
+                candidate.fingerprint(),
+                &descriptor,
+                &detected,
+            )?,
+            FileTypeDetectionPublishStatus::Stale
+        );
+
+        store
+            .connection
+            .execute_batch("PRAGMA ignore_check_constraints = ON;")?;
+        store.connection.execute(
+            "UPDATE file_type_detections SET score = 1000001 WHERE location_id = ?1",
+            [candidate.location_id()],
+        )?;
+        store
+            .connection
+            .execute_batch("PRAGMA ignore_check_constraints = OFF;")?;
+        assert!(matches!(
+            store.get_current_file_type_detection(
+                second.progress.root_id,
+                candidate.location_id(),
+                &descriptor
+            ),
+            Err(CatalogError::MalformedFileTypeDetection)
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn file_type_candidate_keyset_pagination_has_no_skip_and_hardlinks_are_independent()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use image::{ImageBuffer, ImageFormat, Rgba};
+
+        let directory = tempfile::tempdir()?;
+        let first = directory.path().join("image-000.png");
+        ImageBuffer::from_pixel(2, 2, Rgba([1_u8, 2, 3, 255])).save_with_format(&first, ImageFormat::Png)?;
+        for index in 1..140 {
+            std::fs::copy(&first, directory.path().join(format!("image-{index:03}.png")))?;
+        }
+        #[cfg(unix)]
+        std::fs::hard_link(&first, directory.path().join("hardlink.png"))?;
+
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let completion = reconcile_directory_snapshot(&mut store, directory.path(), 10)?;
+        let descriptor = file_type_descriptor("pagination")?;
+        let expected = if cfg!(unix) { 141 } else { 140 };
+        let mut cursor = None;
+        let mut location_ids = Vec::new();
+        loop {
+            let page = store.list_file_type_candidates(
+                completion.progress.root_id,
+                &descriptor,
+                completion.progress.scan_id,
+                cursor,
+                17,
+            )?;
+            let next = page.next_after_location_id;
+            for candidate in page.candidates {
+                location_ids.push(candidate.location_id());
+                let detected = detect_file_type_candidate(&candidate, &descriptor).await?;
+                assert_eq!(
+                    store.publish_file_type_detection(
+                        completion.progress.root_id,
+                        completion.progress.scan_id,
+                        candidate.relative_path_key(),
+                        candidate.claimed_extension(),
+                        candidate.fingerprint(),
+                        &descriptor,
+                        &detected,
+                    )?,
+                    FileTypeDetectionPublishStatus::Stored
+                );
+            }
+            let Some(next) = next else {
+                break;
+            };
+            cursor = Some(next);
+        }
+        assert_eq!(location_ids.len(), expected);
+        let unique = location_ids
+            .iter()
+            .copied()
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(unique.len(), expected);
+        assert!(location_ids.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(
+            store
+                .list_file_type_candidates(
+                    completion.progress.root_id,
+                    &descriptor,
+                    completion.progress.scan_id,
+                    None,
+                    128,
+                )?
+                .candidates
+                .is_empty(),
+            "publishing while sweeping never skips or repeats a miss"
+        );
+
+        #[cfg(unix)]
+        {
+            let hardlink_file_id = store.connection.query_row(
+                "SELECT file_id_key FROM asset_locations
+                 WHERE root_id = ?1 AND relative_path_display = 'hardlink.png'",
+                [completion.progress.root_id],
+                |row| row.get::<_, Vec<u8>>(0),
+            )?;
+            let hardlink_location_ids = store
+                .connection
+                .prepare(
+                    "SELECT location_id FROM asset_locations
+                     WHERE root_id = ?1 AND file_id_key = ?2 ORDER BY location_id",
+                )?
+                .query_map(params![completion.progress.root_id, &hardlink_file_id], |row| {
+                    row.get::<_, Uuid>(0)
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(hardlink_location_ids.len(), 2);
+            assert!(
+                hardlink_location_ids
+                    .iter()
+                    .all(|location_id| location_ids.contains(location_id)),
+                "each hardlink location owns an independent cache row"
+            );
+            assert_eq!(
+                store.connection.query_row(
+                    "SELECT COUNT(*) FROM asset_locations
+                     WHERE root_id = ?1 AND file_id_key = ?2",
+                    params![completion.progress.root_id, &hardlink_file_id],
+                    |row| row.get::<_, i64>(0),
+                )?,
+                2
+            );
+        }
         Ok(())
     }
 }
