@@ -94,6 +94,41 @@ pub struct RenameCandidate {
     values: RenameValues,
 }
 
+/// One immutable entry used to construct the exact inverse of a completed rename.
+///
+/// The current source is the completed operation's destination and `target_path` is its former
+/// source. Exact native paths intentionally remain non-serializable and non-printable.
+pub struct UndoRenameCandidate {
+    asset_id: Uuid,
+    location_id: Uuid,
+    source_path: NativePathKey,
+    target_path: NativePathKey,
+    fingerprint: RenameFingerprint,
+    stable_order: u64,
+}
+
+impl UndoRenameCandidate {
+    /// Creates inverse planning evidence from one completed journal entry.
+    #[must_use]
+    pub const fn new(
+        asset_id: Uuid,
+        location_id: Uuid,
+        source_path: NativePathKey,
+        target_path: NativePathKey,
+        fingerprint: RenameFingerprint,
+        stable_order: u64,
+    ) -> Self {
+        Self {
+            asset_id,
+            location_id,
+            source_path,
+            target_path,
+            fingerprint,
+            stable_order,
+        }
+    }
+}
+
 impl RenameCandidate {
     /// Creates a candidate from an immutable catalogue/filesystem snapshot.
     #[must_use]
@@ -272,6 +307,9 @@ pub enum PlanError {
     /// Two entries identify the same persistent location.
     #[error("rename snapshot contains a duplicate location")]
     DuplicateLocation,
+    /// An asset or location does not have a durable non-nil identity.
+    #[error("rename snapshot contains an invalid persistent identity")]
+    InvalidPersistentIdentity,
     /// Two entries identify the same exact source path.
     #[error("rename snapshot contains a duplicate source path")]
     DuplicateSource,
@@ -287,6 +325,9 @@ pub enum PlanError {
     /// Rendering did not produce exactly one native leaf component.
     #[error("rendered rename target is not one native leaf component")]
     InvalidTargetName,
+    /// An exact inverse target is not a current-platform absolute sibling path.
+    #[error("rename inverse target path is invalid")]
+    InvalidUndoTarget,
     /// Two entries produce the same exact destination.
     #[error("rename plan contains duplicate exact destinations")]
     DuplicateTarget,
@@ -371,6 +412,68 @@ pub fn plan_renames(
     Ok(RenamePlan { entries, hash })
 }
 
+/// Builds the exact inverse plan for a previously completed operation without filesystem I/O.
+///
+/// Candidates are sorted by their durable journal order, exact source key and location UUID. The
+/// result deliberately goes through the ordinary collision preflight and forward executor: Undo
+/// is a new no-clobber operation, never a rewind of catalogue state.
+///
+/// # Errors
+///
+/// Returns [`PlanError`] when the batch is empty or oversized, identities or exact paths collide,
+/// a source fingerprint belongs to another platform, or a former source is not an absolute sibling
+/// of the current source.
+pub fn plan_undo_rename(
+    mut candidates: Vec<UndoRenameCandidate>,
+    max_entries: usize,
+) -> Result<RenamePlan, PlanError> {
+    validate_batch_limits(candidates.len(), max_entries)?;
+    candidates.sort_by(|left, right| {
+        left.stable_order
+            .cmp(&right.stable_order)
+            .then_with(|| left.source_path.cmp(&right.source_path))
+            .then_with(|| left.location_id.cmp(&right.location_id))
+    });
+
+    let mut locations = HashSet::with_capacity(candidates.len());
+    let mut sources = BTreeSet::new();
+    let mut targets = BTreeSet::new();
+    let mut entries = Vec::with_capacity(candidates.len());
+    for (index, candidate) in candidates.into_iter().enumerate() {
+        if candidate.asset_id.is_nil() || candidate.location_id.is_nil() {
+            return Err(PlanError::InvalidPersistentIdentity);
+        }
+        if !locations.insert(candidate.location_id) {
+            return Err(PlanError::DuplicateLocation);
+        }
+        validate_source_identity(&candidate.source_path, &candidate.fingerprint)?;
+        if !sources.insert(candidate.source_path.clone()) {
+            return Err(PlanError::DuplicateSource);
+        }
+        let target_name = inverse_target_name(&candidate.source_path, &candidate.target_path)?;
+        if !targets.insert(candidate.target_path.clone()) {
+            return Err(PlanError::DuplicateTarget);
+        }
+        let sequence = u64::try_from(index)
+            .ok()
+            .and_then(|value| value.checked_add(1))
+            .ok_or(PlanError::SequenceOverflow)?;
+        entries.push(RenamePlanEntry {
+            asset_id: candidate.asset_id,
+            location_id: candidate.location_id,
+            sequence,
+            source_path: candidate.source_path,
+            target_path: candidate.target_path,
+            target_name,
+            fingerprint: candidate.fingerprint,
+            action: PlanAction::Rename,
+        });
+    }
+    let entries = entries.into_boxed_slice();
+    let hash = hash_plan(&entries);
+    Ok(RenamePlan { entries, hash })
+}
+
 const fn validate_batch_limits(count: usize, maximum: usize) -> Result<(), PlanError> {
     if count == 0 {
         return Err(PlanError::EmptyBatch);
@@ -391,20 +494,7 @@ fn validate_snapshot_identity(snapshot: &RenameSnapshot) -> Result<(), PlanError
         if !locations.insert(candidate.location_id) {
             return Err(PlanError::DuplicateLocation);
         }
-        if candidate.source_path.kind() != NativePathKind::Absolute {
-            return Err(PlanError::InvalidSourcePath);
-        }
-        let platform_matches = matches!(
-            (
-                candidate.source_path.platform(),
-                candidate.fingerprint.file_id.platform()
-            ),
-            (NativePathPlatform::Unix, NativeFileIdPlatform::Unix)
-                | (NativePathPlatform::Windows, NativeFileIdPlatform::Windows)
-        );
-        if !platform_matches {
-            return Err(PlanError::InconsistentIdentityPlatform);
-        }
+        validate_source_identity(&candidate.source_path, &candidate.fingerprint)?;
         if !sources.insert(candidate.source_path.clone()) {
             return Err(PlanError::DuplicateSource);
         }
@@ -413,6 +503,47 @@ fn validate_snapshot_identity(snapshot: &RenameSnapshot) -> Result<(), PlanError
         }
     }
     Ok(())
+}
+
+fn validate_source_identity(
+    source_path: &NativePathKey,
+    fingerprint: &RenameFingerprint,
+) -> Result<(), PlanError> {
+    if source_path.kind() != NativePathKind::Absolute {
+        return Err(PlanError::InvalidSourcePath);
+    }
+    let platform_matches = matches!(
+        (source_path.platform(), fingerprint.file_id.platform()),
+        (NativePathPlatform::Unix, NativeFileIdPlatform::Unix)
+            | (NativePathPlatform::Windows, NativeFileIdPlatform::Windows)
+    );
+    if !platform_matches {
+        return Err(PlanError::InconsistentIdentityPlatform);
+    }
+    Ok(())
+}
+
+fn inverse_target_name(
+    source_key: &NativePathKey,
+    target_key: &NativePathKey,
+) -> Result<NativePathKey, PlanError> {
+    if target_key.kind() != NativePathKind::Absolute
+        || target_key.platform() != source_key.platform()
+        || target_key == source_key
+    {
+        return Err(PlanError::InvalidUndoTarget);
+    }
+    let source = source_key
+        .to_path_buf()
+        .map_err(|_| PlanError::InvalidSourcePath)?;
+    let target = target_key
+        .to_path_buf()
+        .map_err(|_| PlanError::InvalidUndoTarget)?;
+    if source.parent().is_none() || source.parent() != target.parent() {
+        return Err(PlanError::InvalidUndoTarget);
+    }
+    let leaf = target.file_name().ok_or(PlanError::InvalidUndoTarget)?;
+    NativePathKey::from_relative_path(Path::new(leaf)).map_err(|_| PlanError::InvalidUndoTarget)
 }
 
 fn build_target_keys(
@@ -644,6 +775,109 @@ mod tests {
                 .iter()
                 .all(|entry| entry.action() == PlanAction::Rename)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn inverse_plan_is_stable_and_reverses_an_exact_swap() -> Result<(), Box<dyn std::error::Error>> {
+        let left_source = NativePathKey::from_absolute_path(&absolute_path("b.png"))?;
+        let left_target = NativePathKey::from_absolute_path(&absolute_path("a.png"))?;
+        let right_source = NativePathKey::from_absolute_path(&absolute_path("a.png"))?;
+        let right_target = NativePathKey::from_absolute_path(&absolute_path("b.png"))?;
+        let left = UndoRenameCandidate::new(
+            Uuid::from_u128(101),
+            Uuid::from_u128(201),
+            left_source,
+            left_target,
+            RenameFingerprint::new(
+                file_id(1)?,
+                100,
+                NativeTimestamp::new(1_700_000_000, 123).ok_or("invalid timestamp")?,
+            ),
+            0,
+        );
+        let right = UndoRenameCandidate::new(
+            Uuid::from_u128(102),
+            Uuid::from_u128(202),
+            right_source,
+            right_target,
+            RenameFingerprint::new(
+                file_id(2)?,
+                200,
+                NativeTimestamp::new(1_700_000_001, 456).ok_or("invalid timestamp")?,
+            ),
+            1,
+        );
+        let plan = plan_undo_rename(vec![left, right], MAX_RENAME_BATCH_ENTRIES)?;
+
+        assert_eq!(plan.entries().len(), 2);
+        assert_eq!(plan.entries()[0].sequence(), 1);
+        assert_eq!(plan.entries()[1].sequence(), 2);
+        assert_eq!(
+            plan.entries()[0].source_path().to_path_buf()?,
+            absolute_path("b.png")
+        );
+        assert_eq!(
+            plan.entries()[0].target_path().to_path_buf()?,
+            absolute_path("a.png")
+        );
+        assert!(
+            plan.entries()
+                .iter()
+                .all(|entry| entry.action() == PlanAction::Rename)
+        );
+        assert_ne!(plan.hash(), [0; 32]);
+        Ok(())
+    }
+
+    #[test]
+    fn inverse_plan_rejects_non_sibling_and_duplicate_targets() -> Result<(), Box<dyn std::error::Error>> {
+        let fingerprint = RenameFingerprint::new(
+            file_id(1)?,
+            100,
+            NativeTimestamp::new(1_700_000_000, 0).ok_or("invalid timestamp")?,
+        );
+        let nested_target = NativePathKey::from_absolute_path(&absolute_path("nested/a.png"))?;
+        let non_sibling = plan_undo_rename(
+            vec![UndoRenameCandidate::new(
+                Uuid::from_u128(101),
+                Uuid::from_u128(201),
+                NativePathKey::from_absolute_path(&absolute_path("b.png"))?,
+                nested_target,
+                fingerprint.clone(),
+                0,
+            )],
+            MAX_RENAME_BATCH_ENTRIES,
+        );
+        assert!(matches!(non_sibling, Err(PlanError::InvalidUndoTarget)));
+
+        let duplicate_target = NativePathKey::from_absolute_path(&absolute_path("old.png"))?;
+        let duplicate = plan_undo_rename(
+            vec![
+                UndoRenameCandidate::new(
+                    Uuid::from_u128(101),
+                    Uuid::from_u128(201),
+                    NativePathKey::from_absolute_path(&absolute_path("first.png"))?,
+                    duplicate_target.clone(),
+                    fingerprint,
+                    0,
+                ),
+                UndoRenameCandidate::new(
+                    Uuid::from_u128(102),
+                    Uuid::from_u128(202),
+                    NativePathKey::from_absolute_path(&absolute_path("second.png"))?,
+                    duplicate_target,
+                    RenameFingerprint::new(
+                        file_id(2)?,
+                        200,
+                        NativeTimestamp::new(1_700_000_001, 0).ok_or("invalid timestamp")?,
+                    ),
+                    1,
+                ),
+            ],
+            MAX_RENAME_BATCH_ENTRIES,
+        );
+        assert!(matches!(duplicate, Err(PlanError::DuplicateTarget)));
         Ok(())
     }
 

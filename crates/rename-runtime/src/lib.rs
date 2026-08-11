@@ -14,10 +14,12 @@ use atlas_catalog_store::{
 };
 use atlas_native_path_key::NativePathKey;
 use atlas_rename_core::{
-    PreparedRenameEntry, PreparedRenameOperation, RenameEntryState, RenameFingerprint, RenameOperationState,
+    MAX_RENAME_BATCH_ENTRIES, PlanError, PreparedRenameEntry, PreparedRenameOperation, RenameEntryState,
+    RenameFingerprint, RenameOperationState, UndoRenameCandidate, plan_undo_rename,
 };
 use atlas_rename_fs::{
-    NativeRenameMutationError, RenamePathState, inspect_rename_path, publish_rename_entry, stage_rename_entry,
+    NativeRenameMutationError, NativeRenamePreflightError, RenamePathState, inspect_rename_path,
+    preflight_rename, publish_rename_entry, stage_rename_entry,
 };
 use thiserror::Error;
 use uuid::Uuid;
@@ -70,6 +72,18 @@ pub enum RenameExecutionError {
     /// No non-terminal journal operation has the requested identifier.
     #[error("rename journal operation was not found")]
     OperationNotFound,
+    /// The completed operation and its inverse cannot share one durable identifier.
+    #[error("rename undo operation identity is invalid")]
+    InvalidUndoOperationIdentity,
+    /// Completed journal evidence cannot form an exact inverse operation.
+    #[error("rename undo evidence is incomplete")]
+    InvalidUndoEvidence,
+    /// Pure inverse planning rejected contradictory terminal evidence.
+    #[error("rename undo planning failed")]
+    UndoPlan(#[source] PlanError),
+    /// Current filesystem evidence no longer permits the exact inverse operation.
+    #[error("rename undo preflight failed")]
+    UndoPreflight(#[source] NativeRenamePreflightError),
     /// Exact recovery evidence is contradictory and the journal was fenced from automatic work.
     #[error("rename recovery requires explicit attention")]
     RecoveryConflict,
@@ -109,6 +123,71 @@ impl From<CatalogError> for RenameExecutionError {
     fn from(error: CatalogError) -> Self {
         Self::Catalog(error)
     }
+}
+
+/// Constructs a new, exact inverse operation from one completed rename.
+///
+/// This function reads private terminal evidence, reverses source and target paths, then runs the
+/// ordinary bounded native collision preflight. Every current destination fingerprint and every
+/// former-source target is checked before a journal row or filesystem entry is mutated.
+///
+/// # Errors
+///
+/// Returns [`RenameExecutionError::OperationNotFound`] when the source operation is not completed,
+/// [`RenameExecutionError::UndoPreflight`] when a file changed or a target became occupied, and a
+/// redacted planning/catalogue error for malformed durable evidence.
+pub fn prepare_rename_undo(
+    store: &mut CatalogStore,
+    completed_operation_id: Uuid,
+    undo_operation_id: Uuid,
+    created_at_ms: i64,
+) -> Result<PreparedRenameOperation, RenameExecutionError> {
+    if completed_operation_id == undo_operation_id || undo_operation_id.is_nil() {
+        return Err(RenameExecutionError::InvalidUndoOperationIdentity);
+    }
+    let completed = store
+        .completed_rename_operation_evidence(completed_operation_id)?
+        .ok_or(RenameExecutionError::OperationNotFound)?;
+    let mut candidates = Vec::with_capacity(completed.entries.len());
+    for entry in completed.entries {
+        let fingerprint = entry
+            .post_fingerprint
+            .ok_or(RenameExecutionError::InvalidUndoEvidence)?;
+        candidates.push(UndoRenameCandidate::new(
+            entry.asset_id,
+            entry.location_id,
+            entry.target_path,
+            entry.source_path,
+            fingerprint,
+            u64::try_from(entry.entry_index).map_err(|_| RenameExecutionError::InvalidUndoEvidence)?,
+        ));
+    }
+    let plan =
+        plan_undo_rename(candidates, MAX_RENAME_BATCH_ENTRIES).map_err(RenameExecutionError::UndoPlan)?;
+    preflight_rename(&plan)
+        .map_err(RenameExecutionError::UndoPreflight)?
+        .prepare_operation(undo_operation_id, completed.root_id, created_at_ms, &plan)
+        .map_err(RenameExecutionError::UndoPreflight)
+}
+
+/// Executes Undo as a new journaled, no-clobber forward rename.
+///
+/// A successful result is independently recoverable through [`recover_forward_rename`] using the
+/// new operation ID. The completed source operation remains immutable audit evidence.
+///
+/// # Errors
+///
+/// Returns before any mutation when inverse preparation fails, or leaves the new operation at its
+/// last recoverable boundary when ordinary forward execution fails.
+pub fn execute_rename_undo(
+    store: &mut CatalogStore,
+    completed_operation_id: Uuid,
+    undo_operation_id: Uuid,
+    created_at_ms: i64,
+    clock: &mut impl JournalClock,
+) -> Result<RenamePublicationReceipt, RenameExecutionError> {
+    let operation = prepare_rename_undo(store, completed_operation_id, undo_operation_id, created_at_ms)?;
+    execute_prepared_rename(store, &operation, clock)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -760,6 +839,142 @@ mod tests {
                 && asset.asset_id == second_entry.asset_id()
                 && asset.location_key == second_entry.location_id()
         }));
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn undo_is_a_new_operation_that_restores_a_swap_and_catalogue_identities()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let first = directory.path().join("a.png");
+        let second = directory.path().join("b.png");
+        let (mut store, _config, operation) =
+            journal_fixture(directory.path(), &[("a.png", "b.png"), ("b.png", "a.png")])?;
+        let first_before = fs::read(&first)?;
+        let second_before = fs::read(&second)?;
+        let first_asset = operation.entries()[0].asset_id();
+        let first_location = operation.entries()[0].location_id();
+        let second_asset = operation.entries()[1].asset_id();
+        let second_location = operation.entries()[1].location_id();
+        let mut clock = FixedClock::default();
+
+        execute_prepared_rename(&mut store, &operation, &mut clock)?;
+        let undo_operation_id = Uuid::new_v4();
+        let receipt = execute_rename_undo(
+            &mut store,
+            operation.operation_id(),
+            undo_operation_id,
+            100,
+            &mut clock,
+        )?;
+
+        assert_eq!(receipt.operation_id, undo_operation_id);
+        assert_eq!(receipt.state, RenameOperationState::Completed);
+        assert_eq!(receipt.published_entries, 2);
+        assert_eq!(fs::read(&first)?, first_before);
+        assert_eq!(fs::read(&second)?, second_before);
+        assert!(store.load_unresolved_rename_operations()?.is_empty());
+        assert!(
+            store
+                .completed_rename_operation(operation.operation_id())?
+                .is_some()
+        );
+        assert!(store.completed_rename_operation(undo_operation_id)?.is_some());
+        let page = store.list_browse_assets(operation.root_id(), 0, 10)?;
+        assert!(page.assets.iter().any(|asset| {
+            asset.relative_path == "a.png"
+                && asset.asset_id == first_asset
+                && asset.location_key == first_location
+        }));
+        assert!(page.assets.iter().any(|asset| {
+            asset.relative_path == "b.png"
+                && asset.asset_id == second_asset
+                && asset.location_key == second_location
+        }));
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn undo_rejects_same_size_timestamp_third_party_replacement_before_any_mutation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("before.png");
+        let target = directory.path().join("after.png");
+        let (mut store, _config, operation) =
+            journal_fixture(directory.path(), &[("before.png", "after.png")])?;
+        let mut clock = FixedClock::default();
+        execute_prepared_rename(&mut store, &operation, &mut clock)?;
+        let original_metadata = fs::metadata(&target)?;
+        let replacement = directory.path().join("replacement.png");
+        let replacement_bytes = vec![0xA5; usize::try_from(original_metadata.len())?];
+        fs::write(&replacement, &replacement_bytes)?;
+        fs::File::options()
+            .write(true)
+            .open(&replacement)?
+            .set_times(fs::FileTimes::new().set_modified(original_metadata.modified()?))?;
+        fs::remove_file(&target)?;
+        fs::rename(&replacement, &target)?;
+        assert_eq!(fs::metadata(&target)?.len(), original_metadata.len());
+        assert_eq!(fs::metadata(&target)?.modified()?, original_metadata.modified()?);
+        let undo_operation_id = Uuid::new_v4();
+
+        assert!(matches!(
+            prepare_rename_undo(&mut store, operation.operation_id(), undo_operation_id, 100,),
+            Err(RenameExecutionError::UndoPreflight(
+                NativeRenamePreflightError::SourceChanged
+            ))
+        ));
+        assert!(!source.exists());
+        assert_eq!(fs::read(&target)?, replacement_bytes);
+        assert!(store.load_unresolved_rename_operations()?.is_empty());
+        assert!(store.completed_rename_operation(undo_operation_id)?.is_none());
+        let page = store.list_browse_assets(operation.root_id(), 0, 10)?;
+        assert_eq!(page.total, 1);
+        assert_eq!(page.assets[0].relative_path, "after.png");
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn interrupted_undo_recovers_idempotently_from_its_new_operation_id()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("before.png");
+        let target = directory.path().join("after.png");
+        let (mut store, config, operation) =
+            journal_fixture(directory.path(), &[("before.png", "after.png")])?;
+        let original_bytes = fs::read(&source)?;
+        execute_prepared_rename(&mut store, &operation, &mut FixedClock::default())?;
+        let undo_operation_id = Uuid::new_v4();
+        let undo = prepare_rename_undo(&mut store, operation.operation_id(), undo_operation_id, 100)?;
+        let mut hook = FailAtBoundary {
+            target: ExecutionBoundary::AfterMutation {
+                phase: MutationPhase::Publish,
+                entry_index: 0,
+            },
+            hit: false,
+        };
+        assert!(matches!(
+            execute_prepared_rename_with_hook(&mut store, &undo, &mut FixedClock::default(), &mut hook,),
+            Err(RenameExecutionError::ClockUnavailable)
+        ));
+        assert!(hook.hit);
+        assert!(source.exists());
+        assert!(!target.exists());
+        drop(store);
+
+        let mut reopened = CatalogStore::open(&config)?;
+        let receipt = recover_forward_rename(&mut reopened, undo_operation_id, &mut FixedClock::default())?;
+        assert_eq!(receipt.operation_id, undo_operation_id);
+        assert_eq!(receipt.state, RenameOperationState::Completed);
+        assert_eq!(fs::read(&source)?, original_bytes);
+        assert!(!target.exists());
+        assert_eq!(
+            recover_forward_rename(&mut reopened, undo_operation_id, &mut FixedClock::default(),)?,
+            receipt
+        );
         Ok(())
     }
 

@@ -25,7 +25,8 @@ pub use native_name::{NativeNameError, StagingNonce, staging_leaf_name, validate
 
 pub use planner::{
     MAX_RENAME_BATCH_ENTRIES, NativeTimestamp, PlanAction, PlanError, PlanOptions, RenameCandidate,
-    RenameFingerprint, RenamePlan, RenamePlanEntry, RenameSnapshot, plan_renames,
+    RenameFingerprint, RenamePlan, RenamePlanEntry, RenameSnapshot, UndoRenameCandidate, plan_renames,
+    plan_undo_rename,
 };
 
 pub use render::{

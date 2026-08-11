@@ -246,7 +246,7 @@ L’`asset_id` reste l’identité ; le chemin est une localisation mutable.
 | R07 | EN COURS | Sol + Terra  | E4     | R05, R06  | staging même volume et checkpoints durables                 | fault injection avant/après chaque rename ; aucune perte/duplication          |
 | R08 | EN COURS | Sol          | E3     | R07       | recovery idempotent au démarrage                            | reprise forward/empreintes macOS verte ; startup, rollback et Windows restent |
 | R09 | FAIT     | Terra + Sol  | E2     | R07       | commit catalogue/FTS/cache                                  | transaction atomique, identité/géométrie/rating/tags/cache conservés          |
-| R10 | PLANIFIÉ | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | autorisé seulement si empreinte post-opération inchangée                      |
+| R10 | EN COURS | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | restauration/refus/recovery prouvés macOS ; UI et Windows restent             |
 | R11 | PLANIFIÉ | Luna + Terra | E3     | R04       | aperçu exhaustif Base UI                                    | ancien/nouveau nom, erreurs par ligne, résumé et confirmation hashée          |
 | R12 | PLANIFIÉ | Luna + Terra | E3     | R07–R10   | progression, annulation, rapport et reprise UX              | pas de mutation avant confirmation ; statut actionnable par entrée            |
 | R13 | PLANIFIÉ | Sol          | E4     | R07–R12   | chaos test 1k+ fichiers macOS/Windows                       | kill process, disque plein, permission, tiers-modification et cycles couverts |
@@ -351,6 +351,15 @@ avant de déclarer le renommage terminé. Elle revalide les liaisons du journal,
 réécrit les localisations exactes, rafraîchit seulement les documents FTS touchés et ferme toutes les entrées dans la
 même transaction `IMMEDIATE`. Les UUID d'asset/localisation, classements, transformations, tags, notes et cache restent
 inchangés ; six frontières internes injectées prouvent le rollback intégral.
+
+La première tranche R10 charge uniquement une opération `completed` dont chaque entrée possède une empreinte
+post-publication complète, construit un plan inverse pur puis repasse par le préflight natif, le staging no-clobber et
+le commit catalogue ordinaires. Undo est donc une nouvelle saga auditée et récupérable, jamais une réécriture de
+l'historique. Un swap retrouve ses octets, chemins, `asset_id` et `location_id` d'origine ; le remplacement d'une
+destination par un tiers est refusé avant insertion du nouveau journal même avec une taille et un timestamp identiques,
+car le File ID diffère. Une interruption après le syscall de publication reprend idempotemment depuis le nouvel
+identifiant d'opération après réouverture de la base. R10 reste `EN COURS` jusqu'au câblage Tauri/UX et à l'exécution
+native NTFS Windows.
 
 ## 8. Phase C — capture native 0.1
 

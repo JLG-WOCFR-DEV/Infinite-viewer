@@ -56,8 +56,9 @@ les permissions du viewer.
 Le socle Rust sait produire un plan déterministe, détecter collisions/cycles, journaliser jusqu’à 10 000 entrées,
 publier par staging sibling sans écrasement, reprendre une interruption par empreinte native exacte puis mettre à jour
 localisations, FTS et journal dans une transaction SQLite. Les UUID d’asset/localisation, transformations, classements,
-tags, notes et caches sont conservés. Cette fondation est prouvée sur macOS ; le runtime NTFS réel, l’Undo, les commandes
-Tauri et l’aperçu/confirmation utilisateur restent à construire.
+tags, notes et caches sont conservés. Undo est déjà un nouveau plan inverse vérifié : un fichier remplacé par un tiers
+le bloque avant toute mutation. La reprise d'un Undo interrompu est idempotente. Cette fondation est prouvée sur
+macOS ; le runtime NTFS réel, les commandes Tauri et l’aperçu/confirmation utilisateur restent à construire.
 
 [Google Magika](https://github.com/google/magika) est envisagé uniquement comme détecteur rapide du **type réel d’un
 fichier** : validation à l’import, détection d’une extension incorrecte ou routage vers le bon décodeur. Magika ne

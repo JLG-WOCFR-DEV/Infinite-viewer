@@ -140,7 +140,12 @@
 - The terminal catalogue transaction releases swap keys together, updates exact location keys, refreshes affected FTS
   documents and completes the journal atomically while preserving asset/location UUIDs, classification, geometry,
   tags, notes and cache bindings.
-- Native Rename UI, startup recovery wiring, rollback/Undo, hard-kill/NTFS chaos tests and Magika remain open.
+- Undo is constructed as a new inverse plan from completed post-operation fingerprints, then uses the same native
+  preflight, no-clobber staging and catalogue commit. A macOS swap restores bytes and persistent identities; a
+  same-size/same-timestamp third-party replacement is rejected by File ID before a new journal or mutation exists.
+- An interrupted Undo resumes idempotently after database reopen through its own operation ID.
+- Native Rename UI, startup recovery wiring, pre-completion rollback, hard-kill/NTFS chaos tests and Magika remain
+  open.
 
 ### Delivery foundation
 

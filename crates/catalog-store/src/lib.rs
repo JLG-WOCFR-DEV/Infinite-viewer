@@ -178,7 +178,7 @@ pub struct ScanClaim {
     pub recovered_scan_id: Option<Uuid>,
 }
 
-/// One strictly decoded entry from a non-terminal rename journal operation.
+/// One strictly decoded entry from a rename journal operation.
 ///
 /// The type is intentionally not serializable or printable because its native path keys are local
 /// capabilities.
@@ -201,7 +201,7 @@ pub struct RenameJournalEntryRecord {
     pub updated_at_ms: i64,
 }
 
-/// One strictly decoded, non-terminal rename operation and all of its recovery evidence.
+/// One strictly decoded rename operation and all of its recovery evidence.
 ///
 /// The type is intentionally not serializable or printable because entries contain local native
 /// path capabilities.
@@ -1778,6 +1778,127 @@ impl CatalogStore {
         }))
     }
 
+    /// Loads the private, exact evidence required to create an inverse operation.
+    ///
+    /// Only a fully completed operation is returned. Every entry must be terminal, have one
+    /// complete post-publication fingerprint, and still satisfy the immutable journal structure.
+    /// Native paths and file identities remain inside Rust and are never serialized or printed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError::MalformedRenameJournal`] for incomplete or contradictory terminal
+    /// evidence, and a database error when the read transaction fails.
+    pub fn completed_rename_operation_evidence(
+        &mut self,
+        operation_id: Uuid,
+    ) -> Result<Option<RenameJournalOperationRecord>, CatalogError> {
+        let transaction = self.connection.transaction()?;
+        let header = transaction
+            .query_row(
+                "SELECT root_id, plan_hash, analysis_hash, entry_count, revision,
+                        failure_code, created_at_ms, updated_at_ms
+                 FROM rename_operations
+                 WHERE operation_id = ?1 AND state = 'completed'",
+                [operation_id],
+                |row| {
+                    Ok((
+                        row.get::<_, Uuid>(0)?,
+                        row.get::<_, Vec<u8>>(1)?,
+                        row.get::<_, Vec<u8>>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, i64>(4)?,
+                        row.get::<_, Option<String>>(5)?,
+                        row.get::<_, i64>(6)?,
+                        row.get::<_, i64>(7)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((
+            root_id,
+            plan_hash,
+            analysis_hash,
+            expected_count,
+            revision,
+            failure_code,
+            created_at_ms,
+            updated_at_ms,
+        )) = header
+        else {
+            transaction.commit()?;
+            return Ok(None);
+        };
+        validate_stored_failure_code(failure_code.as_deref())?;
+        if failure_code.is_some() || created_at_ms < 0 || updated_at_ms < created_at_ms {
+            return Err(CatalogError::MalformedRenameJournal);
+        }
+        let expected_count = strict_usize(expected_count)?;
+        let mut operation = RenameJournalOperationRecord {
+            operation_id,
+            root_id,
+            plan_hash: strict_hash(plan_hash)?,
+            analysis_hash: strict_hash(analysis_hash)?,
+            state: RenameOperationState::Completed,
+            revision: strict_u64(revision)?,
+            failure_code,
+            created_at_ms,
+            updated_at_ms,
+            entries: Vec::with_capacity(expected_count),
+        };
+
+        let mut statement = transaction.prepare(
+            "SELECT entry_index, publish_order, asset_id, location_id,
+                    source_path_key, target_path_key, staging_path_key,
+                    source_file_id_key, source_byte_size,
+                    source_modified_at_seconds, source_modified_at_nanoseconds,
+                    transition_kind, depends_on_location_id, cycle_ordinal, state,
+                    post_file_id_key, post_byte_size, post_modified_at_seconds,
+                    post_modified_at_nanoseconds, failure_code, updated_at_ms
+             FROM rename_entries
+             WHERE operation_id = ?1
+             ORDER BY entry_index",
+        )?;
+        let mut rows = statement.query([operation_id])?;
+        while let Some(row) = rows.next()? {
+            let source_fingerprint = RenameFingerprint::new(
+                strict_stored_file_id(&row.get::<_, Vec<u8>>(7)?)?,
+                strict_u64(row.get::<_, i64>(8)?)?,
+                strict_native_timestamp(row.get(9)?, row.get(10)?)?,
+            );
+            let entry_failure_code = row.get::<_, Option<String>>(19)?;
+            validate_stored_failure_code(entry_failure_code.as_deref())?;
+            let state = RenameEntryState::from_storage_code(&row.get::<_, String>(14)?)
+                .ok_or(CatalogError::MalformedRenameJournal)?;
+            operation.entries.push(RenameJournalEntryRecord {
+                entry_index: strict_usize(row.get(0)?)?,
+                publish_order: strict_usize(row.get(1)?)?,
+                asset_id: row.get(2)?,
+                location_id: row.get(3)?,
+                source_path: strict_stored_path(row.get(4)?)?,
+                target_path: strict_stored_path(row.get(5)?)?,
+                staging_path: strict_stored_path(row.get(6)?)?,
+                source_fingerprint,
+                transition_kind: rename_transition_from_storage_code(&row.get::<_, String>(11)?)?,
+                depends_on_location_id: row.get(12)?,
+                cycle_ordinal: row.get::<_, Option<i64>>(13)?.map(strict_usize).transpose()?,
+                state,
+                post_fingerprint: decode_stored_post_fingerprint(
+                    row.get(15)?,
+                    row.get(16)?,
+                    row.get(17)?,
+                    row.get(18)?,
+                )?,
+                failure_code: entry_failure_code,
+                updated_at_ms: row.get(20)?,
+            });
+        }
+        drop(rows);
+        drop(statement);
+        validate_completed_rename_evidence(expected_count, &operation)?;
+        transaction.commit()?;
+        Ok(Some(operation))
+    }
+
     /// Optimistically advances one operation state and revision in a single transaction.
     ///
     /// # Errors
@@ -2568,6 +2689,57 @@ fn validate_loaded_rename_operations(
         )
         .map_err(|_| CatalogError::MalformedRenameJournal)?;
     }
+    Ok(())
+}
+
+fn validate_completed_rename_evidence(
+    expected_count: usize,
+    operation: &RenameJournalOperationRecord,
+) -> Result<(), CatalogError> {
+    if operation.state != RenameOperationState::Completed
+        || operation.failure_code.is_some()
+        || operation.entries.len() != expected_count
+    {
+        return Err(CatalogError::MalformedRenameJournal);
+    }
+    for (index, entry) in operation.entries.iter().enumerate() {
+        if entry.entry_index != index
+            || entry.state != RenameEntryState::Completed
+            || entry.post_fingerprint.is_none()
+            || entry.failure_code.is_some()
+            || entry.updated_at_ms < operation.created_at_ms
+            || entry.updated_at_ms > operation.updated_at_ms
+        {
+            return Err(CatalogError::MalformedRenameJournal);
+        }
+    }
+    let prepared_entries = operation
+        .entries
+        .iter()
+        .map(|entry| {
+            PreparedRenameEntry::new(
+                entry.asset_id,
+                entry.location_id,
+                entry.source_path.clone(),
+                entry.target_path.clone(),
+                entry.staging_path.clone(),
+                entry.source_fingerprint.clone(),
+                entry.transition_kind,
+                entry.depends_on_location_id,
+                entry.cycle_ordinal,
+                entry.publish_order,
+            )
+        })
+        .collect();
+    PreparedRenameOperation::new(
+        operation.operation_id,
+        operation.root_id,
+        operation.plan_hash,
+        operation.analysis_hash,
+        operation.created_at_ms,
+        prepared_entries,
+    )
+    .map_err(|_| CatalogError::MalformedRenameJournal)?;
     Ok(())
 }
 
@@ -5384,6 +5556,24 @@ mod tests {
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
         )?;
         assert_eq!(states, ("completed".to_owned(), "completed".to_owned()));
+        let evidence = store
+            .completed_rename_operation_evidence(operation_id)?
+            .ok_or("completed rename evidence missing")?;
+        assert_eq!(evidence.entries.len(), 1);
+        assert_eq!(evidence.entries[0].state, RenameEntryState::Completed);
+        assert_eq!(evidence.entries[0].post_fingerprint.as_ref(), Some(source));
+
+        store.connection.execute(
+            "UPDATE rename_entries
+             SET post_file_id_key = NULL, post_byte_size = NULL,
+                 post_modified_at_seconds = NULL, post_modified_at_nanoseconds = NULL
+             WHERE operation_id = ?1",
+            [operation_id],
+        )?;
+        assert!(matches!(
+            store.completed_rename_operation_evidence(operation_id),
+            Err(CatalogError::MalformedRenameJournal)
+        ));
         Ok(())
     }
 
