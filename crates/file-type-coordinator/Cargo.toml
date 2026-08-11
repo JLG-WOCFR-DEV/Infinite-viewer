@@ -19,7 +19,7 @@ uuid.workspace = true
 atlas-library-scanner = { path = "../library-scanner" }
 image.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "test-util"] }
+tokio = { workspace = true, features = [ "macros", "test-util" ] }
 
 [lints]
 workspace = true

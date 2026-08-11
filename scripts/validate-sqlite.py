@@ -137,7 +137,12 @@ def assert_v8_structure(connection: sqlite3.Connection) -> None:
     assert all(
         unique == 0
         for name, unique in index_uniqueness.items()
-        if name.startswith("asset_locations_") and name != "asset_locations_native_key_unique"
+        if name.startswith("asset_locations_")
+        and name
+        not in {
+            "asset_locations_native_key_unique",
+            "asset_locations_root_location_unique",
+        }
     )
     expected_index_columns = {
         "asset_locations_asset_id_idx": ["asset_id"],
@@ -260,6 +265,55 @@ def assert_v12_structure(connection: sqlite3.Connection) -> None:
     )
 
 
+def assert_v13_structure(connection: sqlite3.Connection) -> None:
+    location_columns = {row[1] for row in connection.execute("PRAGMA table_info(asset_locations)")}
+    observation_columns = {
+        row[1] for row in connection.execute("PRAGMA table_info(scan_observations)")
+    }
+    scan_state_columns = {row[1] for row in connection.execute("PRAGMA table_info(root_scan_state)")}
+    assert {"modified_at_seconds", "modified_at_nanoseconds"} <= location_columns
+    assert {"modified_at_seconds", "modified_at_nanoseconds"} <= observation_columns
+    assert "last_completed_scan_id" in scan_state_columns
+
+
+def assert_v14_structure(connection: sqlite3.Connection) -> None:
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(file_type_detections)")}
+    assert {
+        "location_id",
+        "root_id",
+        "relative_path_key",
+        "claimed_extension",
+        "file_id_key",
+        "modified_at_seconds",
+        "modified_at_nanoseconds",
+        "detector_id",
+        "adapter_version",
+        "model_version",
+        "detector_mode",
+        "decision",
+        "extension_assessment",
+    } <= columns
+    indexes = {
+        row[0]
+        for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN "
+            "('asset_locations_root_location_unique', "
+            "'file_type_detections_root_location_idx', "
+            "'file_type_detections_root_descriptor_idx')"
+        )
+    }
+    assert indexes == {
+        "asset_locations_root_location_unique",
+        "file_type_detections_root_location_idx",
+        "file_type_detections_root_descriptor_idx",
+    }
+    foreign_keys = list(connection.execute("PRAGMA foreign_key_list(file_type_detections)"))
+    assert {(row[3], row[4], row[6]) for row in foreign_keys} == {
+        ("root_id", "root_id", "CASCADE"),
+        ("location_id", "location_id", "CASCADE"),
+    }
+
+
 def finalize_v8_sql_contract(connection: sqlite3.Connection) -> None:
     """Emulate the Rust v8 copy/swap and exact production index set."""
     connection.execute(
@@ -351,11 +405,13 @@ def main() -> None:
     connection = sqlite3.connect(":memory:")
     connection.execute("PRAGMA foreign_keys = ON")
     latest_version = apply_migrations(connection)
-    assert latest_version == 12, latest_version
+    assert latest_version == 14, latest_version
     assert_v8_structure(connection)
     assert_v10_structure(connection)
     assert_v11_structure(connection)
     assert_v12_structure(connection)
+    assert_v13_structure(connection)
+    assert_v14_structure(connection)
 
     root_id = uuid.uuid4().bytes
     asset_id = uuid.uuid4().bytes
@@ -378,8 +434,9 @@ def main() -> None:
         INSERT INTO asset_locations(
           location_id, asset_id, root_id, relative_path, relative_path_key,
           relative_path_display, file_id, file_id_key, path_key_verified,
-          byte_size, modified_at, last_seen_at, asset_id_search
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          byte_size, modified_at, modified_at_seconds, modified_at_nanoseconds,
+          last_seen_at, asset_id_search
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             location_id,
@@ -393,6 +450,8 @@ def main() -> None:
             1,
             12_000,
             2,
+            2,
+            123_456_789,
             3,
             str(uuid.UUID(bytes=asset_id)),
         ),
@@ -400,10 +459,11 @@ def main() -> None:
     connection.execute(
         """
         INSERT INTO root_scan_state(
-          root_id, last_scan_started_at, last_scan_completed_at, discovered_count, issue_count
-        ) VALUES (?, ?, ?, ?, ?)
+          root_id, last_scan_started_at, last_scan_completed_at, discovered_count, issue_count,
+          last_completed_scan_id
+        ) VALUES (?, ?, ?, ?, ?, ?)
         """,
-        (root_id, 10, 20, 1, 0),
+        (root_id, 10, 20, 1, 0, uuid.uuid4().bytes),
     )
     scan_id = uuid.uuid4().bytes
     connection.execute(
@@ -416,9 +476,19 @@ def main() -> None:
     connection.execute(
         """INSERT INTO scan_observations(
           root_id, scan_id, relative_path_key, relative_path_display,
-          file_id_key, byte_size, modified_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)""",
-        (root_id, scan_id, b"staged-relative-key", "Bretagne/staged.jpg", b"staged-file-key", 100, 11),
+          file_id_key, byte_size, modified_at, modified_at_seconds, modified_at_nanoseconds
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            root_id,
+            scan_id,
+            b"staged-relative-key",
+            "Bretagne/staged.jpg",
+            b"staged-file-key",
+            100,
+            11,
+            11,
+            987_654_321,
+        ),
     )
     try:
         connection.execute(
@@ -569,7 +639,7 @@ def main() -> None:
         latest_version,
     )
     assert connection.execute("SELECT COUNT(*) FROM asset_locations").fetchone() == (1,)
-    assert latest_version == 12, latest_version
+    assert latest_version == 14, latest_version
     operation_id = uuid.uuid4().bytes
     connection.execute(
         """INSERT INTO rename_operations(
@@ -618,7 +688,7 @@ def main() -> None:
     fts5 = connection.execute("SELECT sqlite_compileoption_used('ENABLE_FTS5')").fetchone()[0]
     print(
         f"SQLite catalogue validated: schema={latest_version}, SQLite {sqlite3.sqlite_version}, "
-        f"FTS5={'yes' if fts5 else 'runtime-available'}, browse-cache=ok, v12-structure=ok, "
+        f"FTS5={'yes' if fts5 else 'runtime-available'}, browse-cache=ok, v14-structure=ok, "
         "rotation=ok, crop=ok, foreign-key-check=ok, quick_check=ok."
     )
 
