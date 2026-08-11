@@ -402,6 +402,13 @@ name = "atlas-reconciliation-core"
 version = "0.0.1"
 
 [[package]]
+name = "atlas-rename-core"
+version = "0.0.1"
+dependencies = [
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "atlas-renderer-wgpu"
 version = "0.0.1"
 dependencies = [
