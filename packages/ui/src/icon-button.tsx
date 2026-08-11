@@ -17,7 +17,7 @@ const styles = stylex.create({
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
-    border: '1px solid transparent',
+    border: 0,
     borderRadius: atlasTokens.radiusSmall,
     backgroundColor: 'transparent',
     color: atlasTokens.textMuted,

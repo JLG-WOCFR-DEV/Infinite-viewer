@@ -93,7 +93,7 @@ const styles = stylex.create({
     textAlign: 'center',
   },
   emptyMark: {
-    color: atlasTokens.accent,
+    color: atlasTokens.textMuted,
     fontSize: 34,
     fontWeight: 650,
     lineHeight: 1,
@@ -137,7 +137,7 @@ const styles = stylex.create({
     width: 6,
     height: 6,
     borderRadius: 999,
-    backgroundColor: '#e8d879',
+    backgroundColor: atlasTokens.textMuted,
   },
   accessibilityTree: {
     position: 'absolute',

@@ -26,9 +26,13 @@ describe('Infinite Viewer browser shell', () => {
   it('keeps resting chrome flat and reserves fill for active state', async () => {
     const restingChrome = await browser.execute(() => {
       const selectors = [
+        '[data-testid="atlas-toolbar"]',
         '[data-testid="layout-switcher"]',
         '[data-testid="command-palette-trigger"]',
         '[data-testid="app-mark"]',
+        '[data-testid="atlas-sidebar"]',
+        '[data-testid="atlas-inspector"]',
+        '[data-testid="atlas-status"]',
       ];
       return selectors.map((selector) => {
         const element = document.querySelector(selector);
@@ -53,6 +57,9 @@ describe('Infinite Viewer browser shell', () => {
         })),
     );
     expect(modeBackgrounds.filter(({ active }) => active)).toHaveLength(1);
+    expect(modeBackgrounds.find(({ active }) => active)?.backgroundColor).not.toMatch(
+      /transparent|rgba\(0, 0, 0, 0\)/,
+    );
     expect(
       modeBackgrounds
         .filter(({ active }) => !active)
@@ -76,6 +83,36 @@ describe('Infinite Viewer browser shell', () => {
           borderWidth === '0px',
       ),
     ).toBe(true);
+
+    await $('[data-testid="command-palette-trigger"]').click();
+    const paletteSurfaces = await browser.execute(() => {
+      const palette = document.querySelector('[data-testid="command-palette"]');
+      const header = palette?.querySelector('div');
+      if (!(palette instanceof HTMLElement) || !(header instanceof HTMLElement)) {
+        throw new TypeError('Missing command palette surface');
+      }
+      const controls = [...palette.querySelectorAll('button')].map((button) => {
+        const style = getComputedStyle(button);
+        return { backgroundColor: style.backgroundColor, borderWidth: style.borderWidth };
+      });
+      const paletteStyle = getComputedStyle(palette);
+      const headerStyle = getComputedStyle(header);
+      return {
+        palette: { backgroundColor: paletteStyle.backgroundColor },
+        header: { borderBottomWidth: headerStyle.borderBottomWidth },
+        controls,
+      };
+    });
+    expect(paletteSurfaces.palette.backgroundColor).not.toMatch(/transparent|rgba\(0, 0, 0, 0\)/);
+    expect(paletteSurfaces.header.borderBottomWidth).toBe('0px');
+    expect(
+      paletteSurfaces.controls.every(
+        ({ backgroundColor, borderWidth }) =>
+          (backgroundColor === 'rgba(0, 0, 0, 0)' || backgroundColor === 'transparent') &&
+          borderWidth === '0px',
+      ),
+    ).toBe(true);
+    await browser.keys('Escape');
   });
 
   it('opens and filters the command palette', async () => {

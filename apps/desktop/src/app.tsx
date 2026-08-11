@@ -106,7 +106,7 @@ const styles = stylex.create({
     height: '100%',
     display: 'grid',
     gridTemplateRows: `${atlasTokens.toolbarHeight} minmax(0, 1fr) ${atlasTokens.statusHeight}`,
-    backgroundColor: 'transparent',
+    backgroundColor: atlasTokens.canvas,
     color: atlasTokens.text,
     fontFamily: atlasTokens.fontSans,
   },
@@ -115,8 +115,7 @@ const styles = stylex.create({
     gridTemplateColumns: '1fr auto 1fr',
     alignItems: 'center',
     padding: '0 10px',
-    borderBottom: `1px solid ${atlasTokens.border}`,
-    backgroundColor: atlasTokens.chrome,
+    backgroundColor: 'transparent',
     userSelect: 'none',
   },
   toolbarStart: {
@@ -141,7 +140,7 @@ const styles = stylex.create({
     height: 22,
     display: 'grid',
     placeItems: 'center',
-    color: atlasTokens.accent,
+    color: atlasTokens.textMuted,
     fontSize: 11,
     fontWeight: 750,
     letterSpacing: '-0.04em',
@@ -208,14 +207,14 @@ const styles = stylex.create({
     minWidth: 0,
     minHeight: 0,
     overflow: 'hidden',
-    backgroundColor: atlasTokens.chrome,
+    backgroundColor: 'transparent',
     transition: 'opacity 120ms ease',
   },
   sidebar: {
-    borderRight: `1px solid ${atlasTokens.border}`,
+    borderRight: 0,
   },
   inspector: {
-    borderLeft: `1px solid ${atlasTokens.border}`,
+    borderLeft: 0,
   },
   hiddenPanel: {
     opacity: 0,
@@ -427,8 +426,7 @@ const styles = stylex.create({
     alignItems: 'center',
     gap: 12,
     padding: '0 10px',
-    borderTop: `1px solid ${atlasTokens.border}`,
-    backgroundColor: atlasTokens.chrome,
+    backgroundColor: 'transparent',
     color: atlasTokens.textMuted,
     fontSize: 10,
     userSelect: 'none',
@@ -495,7 +493,6 @@ const styles = stylex.create({
   geometryControls: {
     margin: '14px 12px 0',
     paddingTop: 12,
-    borderTop: `1px solid ${atlasTokens.border}`,
   },
   geometryButtonRow: {
     display: 'grid',
@@ -508,7 +505,7 @@ const styles = stylex.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 7,
-    border: '1px solid transparent',
+    border: 0,
     borderRadius: atlasTokens.radiusSmall,
     backgroundColor: 'transparent',
     color: atlasTokens.textMuted,
@@ -574,7 +571,7 @@ const styles = stylex.create({
     minWidth: 0,
     height: 30,
     padding: '0 5px',
-    border: '1px solid transparent',
+    border: 0,
     borderRadius: atlasTokens.radiusSmall,
     backgroundColor: 'transparent',
     color: atlasTokens.textMuted,
@@ -626,7 +623,6 @@ const styles = stylex.create({
   classification: {
     margin: '14px 12px 0',
     paddingTop: 12,
-    borderTop: `1px solid ${atlasTokens.border}`,
   },
   controlHeader: {
     display: 'flex',
@@ -652,7 +648,7 @@ const styles = stylex.create({
     display: 'grid',
     placeItems: 'center',
     padding: 0,
-    border: '1px solid transparent',
+    border: 0,
     borderRadius: atlasTokens.radiusSmall,
     backgroundColor: 'transparent',
     color: atlasTokens.textMuted,
@@ -681,7 +677,7 @@ const styles = stylex.create({
     justifyContent: 'center',
     gap: 7,
     marginBottom: 10,
-    border: '1px solid transparent',
+    border: 0,
     borderRadius: atlasTokens.radiusSmall,
     backgroundColor: 'transparent',
     color: atlasTokens.textMuted,
@@ -710,12 +706,22 @@ const styles = stylex.create({
     gap: 9,
   },
   labelButton: {
-    width: 18,
-    height: 18,
+    width: 24,
+    height: 24,
+    display: 'inline-grid',
+    placeItems: 'center',
     padding: 0,
-    border: `2px solid ${atlasTokens.chrome}`,
+    border: 0,
     borderRadius: 999,
+    backgroundColor: 'transparent',
+    color: atlasTokens.textMuted,
+    fontFamily: atlasTokens.fontMono,
+    fontSize: 10,
+    fontWeight: 650,
     cursor: 'pointer',
+    ':hover': {
+      color: atlasTokens.text,
+    },
     ':focus-visible': {
       outline: `2px solid ${atlasTokens.focus}`,
       outlineOffset: 2,
@@ -726,12 +732,9 @@ const styles = stylex.create({
     },
   },
   labelButtonActive: {
-    boxShadow: `0 0 0 2px ${atlasTokens.text}`,
+    backgroundColor: atlasTokens.accent,
+    color: atlasTokens.accentText,
   },
-  labelYellow: { backgroundColor: '#d7c55f' },
-  labelRed: { backgroundColor: '#c7655d' },
-  labelBlue: { backgroundColor: '#678db8' },
-  labelGreen: { backgroundColor: '#6f9b73' },
   classificationError: {
     margin: '8px 0 0',
     color: atlasTokens.danger,
@@ -1967,24 +1970,21 @@ export function App() {
                 <div {...stylex.props(styles.labelRow)} role="group" aria-label="Étiquette">
                   {ASSET_LABELS.map((entry) => {
                     const active = selectedAsset.label === entry.value;
-                    const labelStyle = {
-                      yellow: styles.labelYellow,
-                      red: styles.labelRed,
-                      blue: styles.labelBlue,
-                      green: styles.labelGreen,
-                    }[entry.value];
                     return (
                       <button
                         key={entry.value}
                         type="button"
-                        {...stylex.props(styles.labelButton, labelStyle, active && styles.labelButtonActive)}
+                        {...stylex.props(styles.labelButton, active && styles.labelButtonActive)}
                         aria-label={`Étiquette ${entry.label}`}
                         aria-pressed={active}
+                        title={entry.label}
                         disabled={classificationSaving}
                         onClick={() =>
                           void handleClassificationChange({ label: active ? null : entry.value })
                         }
-                      />
+                      >
+                        <span aria-hidden="true">{entry.label.slice(0, 1)}</span>
+                      </button>
                     );
                   })}
                 </div>
