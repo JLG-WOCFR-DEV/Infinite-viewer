@@ -246,6 +246,20 @@ describe('Infinite Viewer browser shell', () => {
           },
           execution: { operationId: previewId, state: 'completed', renamedCount: 1 },
           executionDelayMs: 250,
+          operationsAfterForward: [
+            {
+              operationId: previewId,
+              rootId,
+              kind: 'forward',
+              parentOperationId: null,
+              state: 'completed',
+              entryCount: 1,
+              revision: '7',
+              createdAtMs: '1000',
+              updatedAtMs: '2000',
+              availableAction: 'undo',
+            },
+          ],
           undo: {
             preview: {
               previewId: undoPreviewId,
@@ -262,7 +276,7 @@ describe('Infinite Viewer browser shell', () => {
               ],
             },
             execution: { operationId: undoPreviewId, state: 'completed', renamedCount: 1 },
-            executionDelayMs: 250,
+            executionDelayMs: 1_000,
           },
         },
       },
@@ -317,14 +331,36 @@ describe('Infinite Viewer browser shell', () => {
     const hoveredPrimaryColor = await confirm.getCSSProperty('color');
     expect(hoveredPrimaryColor.value).toBe(primaryColor.value);
 
+    await browser.execute(() => {
+      const bridge = Reflect.get(window, 'infiniteViewerE2E');
+      const setLibraryReadDelay =
+        bridge && typeof bridge === 'object' ? Reflect.get(bridge, 'setLibraryReadDelay') : null;
+      if (typeof setLibraryReadDelay !== 'function') throw new TypeError('Missing read delay bridge');
+      Reflect.apply(setLibraryReadDelay, bridge, [800]);
+    });
     await confirm.click();
     await expect($('[data-testid="open-folder"]')).toBeDisabled();
     await expect($('[data-testid="rename-complete"]')).toHaveText(
       expect.stringContaining('1 fichier renommé'),
     );
-    await expect($('[data-testid="rename-panel"]')).not.toHaveText(
-      expect.stringContaining('Rouvrez le dossier'),
-    );
+    await browser.execute(() => {
+      const bridge = Reflect.get(window, 'infiniteViewerE2E');
+      const navigateBrowseWindow =
+        bridge && typeof bridge === 'object' ? Reflect.get(bridge, 'navigateBrowseWindow') : null;
+      if (typeof navigateBrowseWindow !== 'function') throw new TypeError('Missing navigation bridge');
+      Reflect.apply(navigateBrowseWindow, bridge, [1, 1]);
+    });
+    await expect($('[data-testid="rename-panel"]')).toHaveText(expect.stringContaining('Rouvrez le dossier'));
+    await browser.execute(() => {
+      const bridge = Reflect.get(window, 'infiniteViewerE2E');
+      const setLibraryReadDelay =
+        bridge && typeof bridge === 'object' ? Reflect.get(bridge, 'setLibraryReadDelay') : null;
+      if (typeof setLibraryReadDelay !== 'function') throw new TypeError('Missing read delay bridge');
+      Reflect.apply(setLibraryReadDelay, bridge, [0]);
+    });
+    await $('[data-testid="rename-close"]').click();
+    await expect($('[data-testid="rename-history-undo"]')).toBeDisplayed();
+    await $('[data-testid="rename-history-undo"]').click();
     await $('[data-testid="rename-undo-preview"]').click();
     await expect($('[data-testid="rename-preview-row"]')).toHaveText(expect.stringContaining('avant-a.png'));
     await expect($('[data-testid="rename-undo-confirm"]')).toBeDisplayed();
@@ -360,5 +396,149 @@ describe('Infinite Viewer browser shell', () => {
       Reflect.apply(selectLocation, bridge, [locationKey]);
     }, secondLocation);
     await expect($('[data-testid="inspector-name"]')).toHaveText('avant-b.png');
+  });
+
+  it('synthetically rehydrates a persisted Undo without a previous React preview', async () => {
+    const rootId = '00000000-0000-4000-8000-000000000011';
+    const assetId = '00000000-0000-4000-8000-000000000012';
+    const locationKey = '00000000-0000-4000-8000-000000000013';
+    const operationId = '00000000-0000-4000-8000-000000000014';
+    const undoPreviewId = '00000000-0000-4000-8000-000000000015';
+    await browser.waitUntil(() => browser.execute(() => Boolean(Reflect.get(window, 'infiniteViewerE2E'))));
+    await browser.execute(
+      (payload) => {
+        const bridge = Reflect.get(window, 'infiniteViewerE2E');
+        if (!bridge || typeof bridge !== 'object') throw new TypeError('Missing E2E bridge');
+        const installRenameScenario = Reflect.get(bridge, 'installRenameScenario');
+        const hydrateLibrary = Reflect.get(bridge, 'hydrateLibrary');
+        if (typeof installRenameScenario !== 'function' || typeof hydrateLibrary !== 'function') {
+          throw new TypeError('Incomplete E2E bridge');
+        }
+        Reflect.apply(installRenameScenario, bridge, [payload.rename]);
+        Reflect.apply(hydrateLibrary, bridge, [payload.library]);
+      },
+      {
+        library: {
+          rootId,
+          rootPath: '/private/synthetic/library',
+          total: 1,
+          offset: 0,
+          assets: [
+            {
+              assetId,
+              locationKey,
+              layoutIndex: 0,
+              rootId,
+              relativePath: 'apres-001.png',
+              fileName: 'apres-001.png',
+              mediaType: 'image/png',
+              width: 1_200,
+              height: 800,
+              rating: 0,
+              favorite: false,
+              label: null,
+              missing: false,
+              geometryRevision: 0,
+              quarterTurns: 0,
+              straightenDegrees: 0,
+              crop: null,
+              previewCachePath: null,
+            },
+          ],
+        },
+        rename: {
+          operations: [
+            {
+              operationId,
+              rootId,
+              kind: 'forward',
+              parentOperationId: null,
+              state: 'completed',
+              entryCount: 1,
+              revision: '7',
+              createdAtMs: '1000',
+              updatedAtMs: '2000',
+              availableAction: 'undo',
+            },
+          ],
+          undo: {
+            preview: {
+              previewId: undoPreviewId,
+              planHash: '77'.repeat(32),
+              analysisHash: '88'.repeat(32),
+              entryCount: 1,
+              entries: [
+                {
+                  assetId,
+                  locationKey,
+                  sourceName: 'apres-001.png',
+                  targetName: 'avant.png',
+                },
+              ],
+            },
+            execution: { operationId: undoPreviewId, state: 'completed', renamedCount: 1 },
+          },
+        },
+      },
+    );
+
+    const historyAction = $('[data-testid="rename-history-undo"]');
+    await expect(historyAction).toHaveText('Rétablir le dernier renommage');
+    await historyAction.click();
+
+    await expect($('[data-testid="rename-panel"]')).toBeDisplayed();
+    await expect($('[data-testid="rename-panel-title"]')).toBeFocused();
+    await $('[data-testid="rename-close"]').click();
+    await expect($('[data-testid="rename-history-undo"]')).toBeFocused();
+    await $('[data-testid="rename-history-undo"]').click();
+    await expect($('[data-testid="rename-preview-row"]')).not.toExist();
+    await $('[data-testid="rename-undo-preview"]').click();
+    await expect($('[data-testid="rename-preview-row"]')).toHaveText(expect.stringContaining('avant.png'));
+    await expect($('[data-testid="rename-undo-confirm"]')).toBeDisplayed();
+    const rehydratedUi = await browser.execute(() => {
+      const panel = document.querySelector('[data-testid="rename-panel"]');
+      if (!(panel instanceof HTMLElement)) throw new TypeError('Missing persisted Undo panel');
+      return {
+        panelMarkup: panel.outerHTML,
+        backgrounds: [panel, ...panel.querySelectorAll('button')].map(
+          (element) => getComputedStyle(element).backgroundColor,
+        ),
+      };
+    });
+    expect(rehydratedUi.panelMarkup).not.toContain('/private/synthetic/library');
+    expect(
+      rehydratedUi.backgrounds.every(
+        (backgroundColor) => backgroundColor === 'rgba(0, 0, 0, 0)' || backgroundColor === 'transparent',
+      ),
+    ).toBe(true);
+    const accessibility = await new AxeBuilder({ client: browser })
+      .include('[data-testid="rename-panel"]')
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'])
+      .analyze();
+    expect(accessibility.violations).toEqual([]);
+
+    await $('[data-testid="rename-undo-confirm"]').click();
+    await expect($('[data-testid="rename-undo-complete"]')).toHaveText(
+      expect.stringContaining('1 nom d’origine rétabli'),
+    );
+    await browser.execute(() => {
+      const bridge = Reflect.get(window, 'infiniteViewerE2E');
+      const clearSelection =
+        bridge && typeof bridge === 'object' ? Reflect.get(bridge, 'clearSelection') : null;
+      if (typeof clearSelection !== 'function') throw new TypeError('Missing clear selection bridge');
+      Reflect.apply(clearSelection, bridge, []);
+    });
+    await $('[data-testid="rename-close"]').click();
+    await expect($('[data-testid="rename-history-undo"]')).not.toExist();
+    await expect($('[data-testid="rename-open"]')).toBeDisabled();
+    await expect($('[data-testid="inspector-selection-label"]')).toBeFocused();
+    await browser.execute((selectedLocationKey) => {
+      const bridge = Reflect.get(window, 'infiniteViewerE2E');
+      const selectLocation =
+        bridge && typeof bridge === 'object' ? Reflect.get(bridge, 'selectLocation') : null;
+      if (typeof selectLocation !== 'function') throw new TypeError('Missing location selection bridge');
+      Reflect.apply(selectLocation, bridge, [selectedLocationKey]);
+    }, locationKey);
+    await expect($('[data-testid="inspector-name"]')).toHaveText('avant.png');
   });
 });

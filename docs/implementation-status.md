@@ -161,8 +161,12 @@
 - The same flat inspector now prepares a root-scoped inverse preview, asks for a second confirmation, executes it
   through the original hash-fenced command, and refreshes the authoritative catalogue after restoring the names. The
   preview itself does not insert a journal row or mutate the filesystem.
-- Root-scoped history/status IPC, per-row recovery diagnostics, persistent Undo discovery after restart,
-  hard-kill/NTFS chaos tests, native Windows execution and Magika remain open.
+- The root-scoped redacted history/status IPC now lets the flat inspector discover the first actionable operation in a
+  bounded 100-row window, prepare a persisted Undo's native inverse preview without a previous React preview, and
+  remove the action after success. Browser E2E proves synthetic state rehydration rather than a real Tauri process
+  restart. A `needs_attention` summary exposes only a generic review state; native macOS/Windows restart proof, per-row
+  recovery diagnostics, explicit in-progress resume UX, hard-kill/NTFS chaos tests, native Windows execution and
+  Magika remain open.
 
 ### Delivery foundation
 

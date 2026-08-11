@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   RenameOperationQueryServiceError,
   executeRenamePreview,
+  findLatestActionableRenameOperation,
   getRenameOperationStatus,
   listRenameOperations,
   prepareRenamePreview,
@@ -16,6 +17,8 @@ const ASSET_ID = '00000000-0000-4000-8000-000000000002';
 const LOCATION_ID = '00000000-0000-4000-8000-000000000003';
 const PREVIEW_ID = '00000000-0000-4000-8000-000000000004';
 const UNDO_PREVIEW_ID = '00000000-0000-4000-8000-000000000005';
+const CASE_ASSET_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const CASE_LOCATION_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 
 function renameSummary(overrides: Record<string, unknown> = {}) {
   return {
@@ -91,6 +94,52 @@ describe('rename IPC service', () => {
         args: { payload: { rootId: ROOT_ID, operationId: PREVIEW_ID } },
       },
     ]);
+  });
+
+  it('stops discovery at a newer resumable operation instead of exposing an older Undo', async () => {
+    const cursor = `ivr1_${'22'.repeat(40)}`;
+    const calls: unknown[] = [];
+    mockIPC((command, args) => {
+      if (command !== 'rename_operations_list') throw new Error(`Unexpected command: ${command}`);
+      calls.push(args);
+      return {
+        operations: [renameSummary({ state: 'prepared', availableAction: 'resume' })],
+        nextCursor: cursor,
+      };
+    });
+
+    await expect(Effect.runPromise(findLatestActionableRenameOperation(ROOT_ID))).resolves.toBeNull();
+    expect(calls).toEqual([{ payload: { rootId: ROOT_ID, limit: 25 } }]);
+  });
+
+  it('skips newer cancelled and rolled-back rows to find their actionable parent', async () => {
+    mockIPC(() => ({
+      operations: [
+        renameSummary({ state: 'cancelled', availableAction: null }),
+        renameSummary({ state: 'rolledBack', availableAction: null }),
+        renameSummary(),
+      ],
+      nextCursor: null,
+    }));
+
+    await expect(Effect.runPromise(findLatestActionableRenameOperation(ROOT_ID))).resolves.toMatchObject({
+      operationId: PREVIEW_ID,
+      availableAction: 'undo',
+    });
+  });
+
+  it('stops actionable history discovery after four pages', async () => {
+    let pageIndex = 0;
+    mockIPC(() => {
+      pageIndex += 1;
+      return {
+        operations: [renameSummary({ state: 'cancelled', availableAction: null })],
+        nextCursor: `ivr1_${pageIndex.toString(16).padStart(80, '0')}`,
+      };
+    });
+
+    await expect(Effect.runPromise(findLatestActionableRenameOperation(ROOT_ID))).resolves.toBeNull();
+    expect(pageIndex).toBe(4);
   });
 
   it('returns typed generic errors for invalid queries and malformed native summaries', async () => {
@@ -283,7 +332,10 @@ describe('rename IPC service', () => {
 
     await expect(
       Effect.runPromise(
-        prepareRenameUndoPreview({ rootId: ROOT_ID, completedOperationId: PREVIEW_ID }, forwardPreview),
+        prepareRenameUndoPreview(
+          { rootId: ROOT_ID, completedOperationId: PREVIEW_ID },
+          { expectedEntryCount: 1, completedPreview: forwardPreview },
+        ),
       ),
     ).resolves.toMatchObject({ previewId: UNDO_PREVIEW_ID, entryCount: 1 });
     expect(calls).toEqual([
@@ -294,7 +346,124 @@ describe('rename IPC service', () => {
     ]);
   });
 
-  it('rejects an Undo preview that substitutes a location or does not reverse the names', async () => {
+  it('prepares a persisted Undo preview without a previous React preview', async () => {
+    mockIPC(() => ({
+      previewId: UNDO_PREVIEW_ID,
+      planHash: '33'.repeat(32),
+      analysisHash: '44'.repeat(32),
+      entryCount: 1,
+      entries: [
+        {
+          assetId: ASSET_ID,
+          locationKey: LOCATION_ID,
+          sourceName: 'après.png',
+          targetName: 'avant.png',
+        },
+      ],
+    }));
+
+    await expect(
+      Effect.runPromise(
+        prepareRenameUndoPreview(
+          { rootId: ROOT_ID, completedOperationId: PREVIEW_ID },
+          { expectedEntryCount: 1 },
+        ),
+      ),
+    ).resolves.toMatchObject({ previewId: UNDO_PREVIEW_ID, entryCount: 1 });
+  });
+
+  it('requires a persisted Undo preview to match the history entry count exactly', async () => {
+    mockIPC(() => ({
+      previewId: UNDO_PREVIEW_ID,
+      planHash: '33'.repeat(32),
+      analysisHash: '44'.repeat(32),
+      entryCount: 1,
+      entries: [
+        {
+          assetId: ASSET_ID,
+          locationKey: LOCATION_ID,
+          sourceName: 'après.png',
+          targetName: 'avant.png',
+        },
+      ],
+    }));
+
+    await expect(
+      Effect.runPromise(
+        prepareRenameUndoPreview(
+          { rootId: ROOT_ID, completedOperationId: PREVIEW_ID },
+          { expectedEntryCount: 2 },
+        ),
+      ),
+    ).rejects.toThrow(/ne correspondent pas/);
+  });
+
+  it('normalizes UUID casing while preserving the asset/location bijection', async () => {
+    const completedPreview = {
+      previewId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      planHash: '11'.repeat(32),
+      analysisHash: '22'.repeat(32),
+      entryCount: 1,
+      entries: [
+        {
+          assetId: CASE_ASSET_ID,
+          locationKey: CASE_LOCATION_ID,
+          sourceName: 'avant.png',
+          targetName: 'après.png',
+        },
+      ],
+    } as const;
+    mockIPC(() => ({
+      previewId: UNDO_PREVIEW_ID,
+      planHash: '33'.repeat(32),
+      analysisHash: '44'.repeat(32),
+      entryCount: 1,
+      entries: [
+        {
+          assetId: CASE_ASSET_ID.toUpperCase(),
+          locationKey: CASE_LOCATION_ID.toUpperCase(),
+          sourceName: 'après.png',
+          targetName: 'avant.png',
+        },
+      ],
+    }));
+
+    await expect(
+      Effect.runPromise(
+        prepareRenameUndoPreview(
+          { rootId: ROOT_ID, completedOperationId: completedPreview.previewId.toUpperCase() },
+          { expectedEntryCount: 1, completedPreview },
+        ),
+      ),
+    ).resolves.toMatchObject({ entryCount: 1 });
+  });
+
+  it('rejects an internally inconsistent persisted Undo preview', async () => {
+    const duplicate = {
+      assetId: ASSET_ID,
+      locationKey: LOCATION_ID,
+      sourceName: 'après.png',
+      targetName: 'avant.png',
+    };
+    mockIPC(() => ({
+      previewId: UNDO_PREVIEW_ID,
+      planHash: '33'.repeat(32),
+      analysisHash: '44'.repeat(32),
+      entryCount: 2,
+      entries: [duplicate, duplicate],
+    }));
+
+    await expect(
+      Effect.runPromise(
+        prepareRenameUndoPreview(
+          { rootId: ROOT_ID, completedOperationId: PREVIEW_ID },
+          { expectedEntryCount: 2 },
+        ),
+      ),
+    ).rejects.toThrow(/ne correspondent pas/);
+  });
+
+  it('rejects an Undo preview that substitutes a location, asset, or reversed name', async () => {
     const forwardPreview = {
       previewId: PREVIEW_ID,
       planHash: '11'.repeat(32),
@@ -322,6 +491,12 @@ describe('rename IPC service', () => {
         sourceName: 'après.png',
         targetName: 'autre.png',
       },
+      {
+        assetId: CASE_ASSET_ID,
+        locationKey: LOCATION_ID,
+        sourceName: 'après.png',
+        targetName: 'avant.png',
+      },
     ];
     let responseIndex = 0;
     mockIPC(() => ({
@@ -334,8 +509,12 @@ describe('rename IPC service', () => {
 
     const prepareUndo = () =>
       Effect.runPromise(
-        prepareRenameUndoPreview({ rootId: ROOT_ID, completedOperationId: PREVIEW_ID }, forwardPreview),
+        prepareRenameUndoPreview(
+          { rootId: ROOT_ID, completedOperationId: PREVIEW_ID },
+          { expectedEntryCount: 1, completedPreview: forwardPreview },
+        ),
       );
+    await expect(prepareUndo()).rejects.toThrow(/ne correspondent pas/);
     await expect(prepareUndo()).rejects.toThrow(/ne correspondent pas/);
     await expect(prepareUndo()).rejects.toThrow(/ne correspondent pas/);
   });
@@ -373,12 +552,15 @@ describe('rename IPC service', () => {
       planHash: '33'.repeat(32),
       analysisHash: '44'.repeat(32),
       entryCount: 2,
-      entries: [duplicate, duplicate],
+      entries: [duplicate, { ...duplicate, assetId: CASE_ASSET_ID }],
     }));
 
     await expect(
       Effect.runPromise(
-        prepareRenameUndoPreview({ rootId: ROOT_ID, completedOperationId: PREVIEW_ID }, forwardPreview),
+        prepareRenameUndoPreview(
+          { rootId: ROOT_ID, completedOperationId: PREVIEW_ID },
+          { expectedEntryCount: 2, completedPreview: forwardPreview },
+        ),
       ),
     ).rejects.toThrow(/ne correspondent pas/);
   });
@@ -395,7 +577,7 @@ describe('rename IPC service', () => {
           rootId: ROOT_ID,
           template: '{name}.{ext}',
           selections: [
-            { assetId: ASSET_ID, locationKey: LOCATION_ID },
+            { assetId: CASE_ASSET_ID, locationKey: LOCATION_ID },
             { assetId: ASSET_ID, locationKey: LOCATION_ID },
           ],
         }),

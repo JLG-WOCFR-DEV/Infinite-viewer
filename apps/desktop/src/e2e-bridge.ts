@@ -1,4 +1,10 @@
-import type { BrowseAsset, RenameExecutionResult, RenamePreviewResult, ScanIssue } from '@atlas/contracts';
+import type {
+  BrowseAsset,
+  RenameExecutionResult,
+  RenameOperationSummary,
+  RenamePreviewResult,
+  ScanIssue,
+} from '@atlas/contracts';
 
 import { installLibraryServiceE2EAdapter } from './services/library-service';
 import { installRenameServiceE2EAdapter } from './services/rename-service';
@@ -14,9 +20,11 @@ interface E2ELibraryPayload {
 }
 
 interface E2ERenameScenario {
-  readonly preview: RenamePreviewResult;
-  readonly execution: RenameExecutionResult;
+  readonly preview?: RenamePreviewResult;
+  readonly execution?: RenameExecutionResult;
   readonly executionDelayMs?: number;
+  readonly operations?: ReadonlyArray<RenameOperationSummary>;
+  readonly operationsAfterForward?: ReadonlyArray<RenameOperationSummary>;
   readonly undo?: {
     readonly preview: RenamePreviewResult;
     readonly execution: RenameExecutionResult;
@@ -27,7 +35,26 @@ interface E2ERenameScenario {
 interface InfiniteViewerE2EBridge {
   readonly hydrateLibrary: (payload: E2ELibraryPayload) => void;
   readonly installRenameScenario: (scenario: E2ERenameScenario | null) => void;
+  readonly setLibraryReadDelay: (delayMs: number) => void;
+  readonly navigateBrowseWindow: (offset: number, limit: number) => void;
+  readonly clearSelection: () => void;
   readonly selectLocation: (locationKey: string) => void;
+}
+
+const E2E_RENAME_CURSOR_PREFIX = 'ivr1_';
+
+function encodeRenameCursor(offset: number): string {
+  return `${E2E_RENAME_CURSOR_PREFIX}${offset.toString(16).padStart(80, '0')}`;
+}
+
+function decodeRenameCursor(cursor: string | undefined): number {
+  if (!cursor) return 0;
+  if (!cursor.startsWith(E2E_RENAME_CURSOR_PREFIX)) throw new Error('Unexpected rename cursor.');
+  return Number.parseInt(cursor.slice(-8), 16);
+}
+
+function sameUuid(left: string, right: string): boolean {
+  return left.toLowerCase() === right.toLowerCase();
 }
 
 declare global {
@@ -39,6 +66,13 @@ declare global {
 export function installE2EBridge(): void {
   let catalogRootId: string | null = null;
   let catalogAssets: ReadonlyArray<BrowseAsset> = [];
+  let renameOperations: ReadonlyArray<RenameOperationSummary> = [];
+  let libraryReadDelayMs = 0;
+  const waitForLibraryRead = async () => {
+    if (libraryReadDelayMs > 0) {
+      await new Promise((resolve) => window.setTimeout(resolve, libraryReadDelayMs));
+    }
+  };
   const sortedCatalogAssets = () =>
     catalogAssets
       .toSorted((left, right) => {
@@ -49,10 +83,12 @@ export function installE2EBridge(): void {
 
   installLibraryServiceE2EAdapter({
     browsePage: async (rootId, offset, limit) => {
+      await waitForLibraryRead();
       const assets = rootId === catalogRootId ? sortedCatalogAssets() : [];
       return { rootId, offset, total: assets.length, assets: assets.slice(offset, offset + limit) };
     },
     browseLocations: async (rootId, locationKeys) => {
+      await waitForLibraryRead();
       const requested = new Set(locationKeys);
       const assets = rootId === catalogRootId ? sortedCatalogAssets() : [];
       return {
@@ -73,19 +109,49 @@ export function installE2EBridge(): void {
       });
     },
     installRenameScenario: (scenario) => {
+      renameOperations = scenario?.operations ?? [];
       installRenameServiceE2EAdapter(
         scenario
           ? {
-              preview: async () => scenario.preview,
-              undoPreview: async () => {
+              preview: async () => {
+                if (!scenario.preview)
+                  throw new Error('No forward preview is installed for this E2E scenario.');
+                return scenario.preview;
+              },
+              undoPreview: async (payload) => {
                 if (!scenario.undo) throw new Error('No Undo preview is installed for this E2E scenario.');
+                const expectedOperationId =
+                  scenario.operationsAfterForward?.find((operation) => operation.availableAction === 'undo')
+                    ?.operationId ??
+                  scenario.operations?.find((operation) => operation.availableAction === 'undo')
+                    ?.operationId ??
+                  scenario.execution?.operationId;
+                if (
+                  !catalogRootId ||
+                  !sameUuid(payload.rootId, catalogRootId) ||
+                  !expectedOperationId ||
+                  !sameUuid(payload.completedOperationId, expectedOperationId)
+                ) {
+                  throw new Error('Undo preview payload does not match the installed root and operation.');
+                }
                 return scenario.undo.preview;
+              },
+              listOperations: async ({ rootId, limit = 25, cursor }) => {
+                const offset = decodeRenameCursor(cursor);
+                const operations = renameOperations.filter((operation) => sameUuid(operation.rootId, rootId));
+                const end = Math.min(offset + limit, operations.length);
+                return {
+                  operations: operations.slice(offset, end),
+                  nextCursor: end < operations.length ? encodeRenameCursor(end) : null,
+                };
               },
               execute: async (preview) => {
                 const executionScenario =
-                  preview.previewId === scenario.preview.previewId
+                  scenario.preview &&
+                  scenario.execution &&
+                  sameUuid(preview.previewId, scenario.preview.previewId)
                     ? { result: scenario.execution, delayMs: scenario.executionDelayMs }
-                    : preview.previewId === scenario.undo?.preview.previewId
+                    : scenario.undo && sameUuid(preview.previewId, scenario.undo.preview.previewId)
                       ? { result: scenario.undo.execution, delayMs: scenario.undo.executionDelayMs }
                       : null;
                 if (!executionScenario) {
@@ -107,12 +173,59 @@ export function installE2EBridge(): void {
                   const prefix = separatorIndex < 0 ? '' : asset.relativePath.slice(0, separatorIndex + 1);
                   return { ...asset, relativePath: `${prefix}${targetName}`, fileName: targetName };
                 });
+                if (scenario.undo && sameUuid(preview.previewId, scenario.undo.preview.previewId)) {
+                  const parentOperationId =
+                    renameOperations.find((operation) => operation.availableAction === 'undo')?.operationId ??
+                    scenario.execution?.operationId;
+                  if (!catalogRootId || !parentOperationId) {
+                    throw new Error('Undo terminal history lacks its root or parent operation.');
+                  }
+                  renameOperations = [
+                    {
+                      operationId: scenario.undo.execution.operationId,
+                      rootId: catalogRootId,
+                      kind: 'undo',
+                      parentOperationId,
+                      state: 'completed',
+                      entryCount: scenario.undo.preview.entryCount,
+                      revision: '1',
+                      createdAtMs: '3000',
+                      updatedAtMs: '4000',
+                      availableAction: null,
+                    },
+                    ...renameOperations.map((operation) =>
+                      operation.availableAction === 'undo'
+                        ? { ...operation, availableAction: null }
+                        : operation,
+                    ),
+                  ];
+                } else {
+                  renameOperations = scenario.operationsAfterForward ?? renameOperations;
+                }
                 return executionScenario.result;
               },
             }
           : null,
       );
     },
+    setLibraryReadDelay: (delayMs) => {
+      libraryReadDelayMs = Math.max(0, delayMs);
+    },
+    navigateBrowseWindow: (offset, limit) => {
+      if (!catalogRootId) throw new Error('No E2E catalogue root is installed.');
+      const state = useLibraryStore.getState();
+      const assets = sortedCatalogAssets();
+      state.setBrowseWindow(
+        {
+          rootId: catalogRootId,
+          offset,
+          total: assets.length,
+          assets: assets.slice(offset, offset + limit),
+        },
+        state.catalogRevision,
+      );
+    },
+    clearSelection: () => useLibraryStore.getState().selectLocation(null),
     selectLocation: (locationKey) => useLibraryStore.getState().selectLocation(locationKey, 'replace'),
   };
 }

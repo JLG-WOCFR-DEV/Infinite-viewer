@@ -1,5 +1,6 @@
 import type {
   RenameExecutionResult,
+  RenameOperationSummary,
   RenameOperationStatusRequest,
   RenameOperationStatusResult,
   RenameOperationsListRequest,
@@ -38,6 +39,17 @@ const decodeOperationStatusRequest = Schema.decodeUnknown(RenameOperationStatusR
 const decodeOperationStatus = Schema.decodeUnknown(RenameOperationStatusResultSchema, {
   onExcessProperty: 'error',
 });
+const RENAME_HISTORY_PAGE_SIZE = 25;
+const RENAME_HISTORY_MAX_PAGES = 4;
+
+type ActionableRenameOperation = RenameOperationSummary & {
+  readonly availableAction: 'undo' | 'reviewRoot';
+};
+
+interface RenameUndoPreviewExpectation {
+  readonly expectedEntryCount: number;
+  readonly completedPreview?: RenamePreviewResult;
+}
 
 interface RenameServiceE2EAdapter {
   readonly preview: (payload: RenamePreviewRequest) => Promise<unknown>;
@@ -120,6 +132,24 @@ function sameUuid(left: string, right: string): boolean {
   return left.toLowerCase() === right.toLowerCase();
 }
 
+function indexByLocation<T extends { readonly assetId: string; readonly locationKey: string }>(
+  entries: ReadonlyArray<T>,
+): ReadonlyMap<string, T> | null {
+  const indexed = new Map<string, T>();
+  for (const entry of entries) {
+    const locationKey = entry.locationKey.toLowerCase();
+    if (indexed.has(locationKey)) return null;
+    indexed.set(locationKey, entry);
+  }
+  return indexed;
+}
+
+function isActionableRenameOperation(
+  operation: RenameOperationSummary,
+): operation is ActionableRenameOperation {
+  return operation.availableAction === 'undo' || operation.availableAction === 'reviewRoot';
+}
+
 function isRenameExecutionErrorCode(value: unknown): value is RenameExecutionErrorCode {
   return (
     value === 'expiredPreview' ||
@@ -184,6 +214,36 @@ export function listRenameOperations(payload: RenameOperationsListRequest) {
   );
 }
 
+export function findLatestActionableRenameOperation(rootId: string) {
+  return Effect.gen(function* () {
+    let cursor: string | undefined;
+    const seenCursors = new Set<string>();
+    for (let pageIndex = 0; pageIndex < RENAME_HISTORY_MAX_PAGES; pageIndex += 1) {
+      const page = yield* listRenameOperations(
+        cursor
+          ? { rootId, limit: RENAME_HISTORY_PAGE_SIZE, cursor }
+          : { rootId, limit: RENAME_HISTORY_PAGE_SIZE },
+      );
+      for (const operation of page.operations) {
+        if (isActionableRenameOperation(operation)) return operation;
+        if (operation.availableAction === 'resume') return null;
+      }
+      if (!page.nextCursor) return null;
+      if (seenCursors.has(page.nextCursor)) {
+        return yield* Effect.fail(
+          new RenameOperationQueryServiceError(
+            'unavailable',
+            'La pagination de l’historique de renommage est incohérente.',
+          ),
+        );
+      }
+      seenCursors.add(page.nextCursor);
+      cursor = page.nextCursor;
+    }
+    return null;
+  });
+}
+
 export function getRenameOperationStatus(payload: RenameOperationStatusRequest) {
   if (!hasTauriRuntime() && !e2eAdapter?.operationStatus) {
     return Effect.fail(
@@ -238,10 +298,8 @@ export function prepareRenamePreview(payload: RenamePreviewRequest) {
   if (new TextEncoder().encode(payload.template).byteLength > 4_096) {
     return Effect.fail(new Error('Le modèle de renommage dépasse la limite autorisée.'));
   }
-  const requestedSelections = new Map(
-    payload.selections.map((selection) => [`${selection.assetId}:${selection.locationKey}`, selection]),
-  );
-  if (requestedSelections.size !== payload.selections.length) {
+  const requestedSelections = indexByLocation(payload.selections);
+  if (requestedSelections === null) {
     return Effect.fail(new Error('La sélection de renommage contient un emplacement en double.'));
   }
   return Effect.tryPromise({
@@ -251,14 +309,15 @@ export function prepareRenamePreview(payload: RenamePreviewRequest) {
   }).pipe(
     Effect.flatMap(decodePreview),
     Effect.flatMap((preview) => {
-      const returnedSelections = new Set(
-        preview.entries.map((entry) => `${entry.assetId}:${entry.locationKey}`),
-      );
+      const returnedSelections = indexByLocation(preview.entries);
       if (
         preview.entryCount !== preview.entries.length ||
         preview.entries.length !== requestedSelections.size ||
-        returnedSelections.size !== preview.entries.length ||
-        [...requestedSelections.keys()].some((selection) => !returnedSelections.has(selection))
+        returnedSelections === null ||
+        [...requestedSelections].some(([locationKey, selection]) => {
+          const returned = returnedSelections.get(locationKey);
+          return !returned || !sameUuid(returned.assetId, selection.assetId);
+        })
       ) {
         return Effect.fail(new Error('Les fichiers de l’aperçu ne correspondent pas à la sélection.'));
       }
@@ -269,18 +328,23 @@ export function prepareRenamePreview(payload: RenamePreviewRequest) {
 
 export function prepareRenameUndoPreview(
   payload: RenameUndoPreviewRequest,
-  completedPreview: RenamePreviewResult,
+  expectation: RenameUndoPreviewExpectation,
 ) {
   if (!hasTauriRuntime() && !e2eAdapter) {
     return Effect.fail(new Error('Le rétablissement des noms nécessite l’application Tauri.'));
   }
-  if (payload.completedOperationId !== completedPreview.previewId) {
+  const { completedPreview, expectedEntryCount } = expectation;
+  if (!Number.isInteger(expectedEntryCount) || expectedEntryCount < 1 || expectedEntryCount > 10_000) {
+    return Effect.fail(new Error('Le nombre de noms à rétablir est hors limites.'));
+  }
+  if (completedPreview && !sameUuid(payload.completedOperationId, completedPreview.previewId)) {
     return Effect.fail(new Error('L’opération terminée ne correspond pas à l’aperçu affiché.'));
   }
-  const completedEntries = new Map(
-    completedPreview.entries.map((entry) => [`${entry.assetId}:${entry.locationKey}`, entry]),
-  );
-  if (completedEntries.size !== completedPreview.entries.length) {
+  if (completedPreview && completedPreview.entryCount !== expectedEntryCount) {
+    return Effect.fail(new Error('Le nombre de noms ne correspond pas à l’aperçu terminé.'));
+  }
+  const completedEntries = completedPreview ? indexByLocation(completedPreview.entries) : null;
+  if (completedPreview && completedEntries === null) {
     return Effect.fail(new Error('L’aperçu terminé contient un emplacement en double.'));
   }
   return Effect.tryPromise({
@@ -295,19 +359,21 @@ export function prepareRenameUndoPreview(
   }).pipe(
     Effect.flatMap(decodePreview),
     Effect.flatMap((preview) => {
-      const returnedSelections = new Set(
-        preview.entries.map((entry) => `${entry.assetId}:${entry.locationKey}`),
-      );
-      const namesAreReversed = preview.entries.every((entry) => {
-        const completed = completedEntries.get(`${entry.assetId}:${entry.locationKey}`);
-        return completed?.sourceName === entry.targetName && completed.targetName === entry.sourceName;
-      });
+      const returnedSelections = indexByLocation(preview.entries);
       if (
         preview.entryCount !== preview.entries.length ||
-        preview.entries.length !== completedPreview.entryCount ||
-        returnedSelections.size !== preview.entries.length ||
-        [...completedEntries.keys()].some((selection) => !returnedSelections.has(selection)) ||
-        !namesAreReversed
+        preview.entryCount !== expectedEntryCount ||
+        returnedSelections === null ||
+        (completedEntries !== null &&
+          [...completedEntries].some(([locationKey, completed]) => {
+            const returned = returnedSelections.get(locationKey);
+            return (
+              !returned ||
+              !sameUuid(returned.assetId, completed.assetId) ||
+              completed.sourceName !== returned.targetName ||
+              completed.targetName !== returned.sourceName
+            );
+          }))
       ) {
         return Effect.fail(
           new Error('Les fichiers de l’aperçu de rétablissement ne correspondent pas au renommage terminé.'),
@@ -347,7 +413,7 @@ export function executeRenamePreview(preview: RenamePreviewResult) {
   }).pipe(
     Effect.flatMap(decodeExecution),
     Effect.flatMap((result) => {
-      if (result.operationId !== preview.previewId || result.renamedCount > preview.entryCount) {
+      if (!sameUuid(result.operationId, preview.previewId) || result.renamedCount > preview.entryCount) {
         return Effect.fail(new Error('Le résultat du renommage ne correspond pas à l’aperçu confirmé.'));
       }
       return Effect.succeed<RenameExecutionResult>(result);
