@@ -1,4 +1,4 @@
-import type { MediaWorkerStatus, WorkerEvent } from '@atlas/contracts';
+import type { MediaWorkerStatus, WorkerEvent, WorkerFailureCode } from '@atlas/contracts';
 import { create } from 'zustand';
 
 const INITIAL_STATUS: MediaWorkerStatus = {
@@ -25,8 +25,17 @@ interface MediaWorkerStore {
   readonly completedJobs: number;
   readonly failedJobs: number;
   readonly lastEvent: WorkerEvent | null;
+  readonly lastFailure: MediaWorkerFailure | null;
+  readonly retryGeneration: number;
   readonly setStatus: (status: MediaWorkerStatus) => void;
   readonly observeEvent: (event: WorkerEvent) => void;
+  readonly clearFailure: () => void;
+  readonly retryFailedPreviews: () => void;
+}
+
+export interface MediaWorkerFailure {
+  readonly code: WorkerFailureCode;
+  readonly retryable: boolean;
 }
 
 export const useMediaWorkerStore = create<MediaWorkerStore>((set) => ({
@@ -34,11 +43,21 @@ export const useMediaWorkerStore = create<MediaWorkerStore>((set) => ({
   completedJobs: 0,
   failedJobs: 0,
   lastEvent: null,
+  lastFailure: null,
+  retryGeneration: 0,
   setStatus: (status) => set({ status }),
   observeEvent: (event) =>
     set((state) => ({
       lastEvent: event,
       completedJobs: state.completedJobs + (event.type === 'jobFinished' ? 1 : 0),
       failedJobs: state.failedJobs + (event.type === 'jobFailed' ? 1 : 0),
+      lastFailure:
+        event.type === 'jobFailed' ? { code: event.code, retryable: event.retryable } : state.lastFailure,
+    })),
+  clearFailure: () => set({ lastFailure: null }),
+  retryFailedPreviews: () =>
+    set((state) => ({
+      lastFailure: null,
+      retryGeneration: state.retryGeneration + 1,
     })),
 }));

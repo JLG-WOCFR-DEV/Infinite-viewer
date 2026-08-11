@@ -23,7 +23,9 @@ import {
   BROWSE_PREVIEW_EDGE,
   availablePreviewSlots,
   buildPreviewCandidates,
+  holdFailedPreviewKey,
   previewKey,
+  releaseFailedPreviewKeys,
 } from './preview-scheduling';
 
 const POLL_INTERVAL_MS = 350;
@@ -60,10 +62,13 @@ export function useMediaPreviewPipeline({
   const workerStatus = useMediaWorkerStore((state) => state.status);
   const setStatus = useMediaWorkerStore((state) => state.setStatus);
   const observeEvent = useMediaWorkerStore((state) => state.observeEvent);
+  const clearFailure = useMediaWorkerStore((state) => state.clearFailure);
+  const retryGeneration = useMediaWorkerStore((state) => state.retryGeneration);
   const markPreviewCached = useLibraryStore((state) => state.markPreviewCached);
   const submittedKeysRef = useRef(new Set<string>());
   const jobKeysRef = useRef(new Map<string, PreviewJobDescriptor>());
   const activeJobIdsRef = useRef(new Set<string>());
+  const failedKeysRef = useRef(new Set<string>());
   const wantedKeysRef = useRef(new Set<string>());
   const assetsRef = useRef(assets);
   const visibilityKeyRef = useRef('');
@@ -160,7 +165,10 @@ export function useMediaPreviewPipeline({
           } else if (event.type === 'jobCancelled' || event.type === 'jobFailed') {
             activeJobIdsRef.current.delete(event.jobId);
             const descriptor = jobKeysRef.current.get(event.jobId);
-            if (descriptor) submittedKeysRef.current.delete(descriptor.key);
+            if (descriptor && event.type === 'jobCancelled') submittedKeysRef.current.delete(descriptor.key);
+            if (descriptor && event.type === 'jobFailed') {
+              holdFailedPreviewKey(submittedKeysRef.current, failedKeysRef.current, descriptor.key);
+            }
             jobKeysRef.current.delete(event.jobId);
           } else if (event.type === 'jobFinished') {
             activeJobIdsRef.current.delete(event.jobId);
@@ -230,8 +238,14 @@ export function useMediaPreviewPipeline({
     submittedKeysRef.current.clear();
     jobKeysRef.current.clear();
     activeJobIdsRef.current.clear();
+    failedKeysRef.current.clear();
     wantedKeysRef.current.clear();
-  }, [assetIdentity]);
+    clearFailure();
+  }, [assetIdentity, clearFailure]);
+
+  useEffect(() => {
+    releaseFailedPreviewKeys(submittedKeysRef.current, failedKeysRef.current);
+  }, [retryGeneration]);
 
   useEffect(() => {
     if (!canSubmit(workerStatus)) return undefined;
@@ -306,7 +320,7 @@ export function useMediaPreviewPipeline({
     return () => {
       disposed = true;
     };
-  }, [candidates, markPreviewCached, onViewportSync, workerStatus]);
+  }, [candidates, markPreviewCached, onViewportSync, retryGeneration, workerStatus]);
 
   useEffect(
     () => () => {

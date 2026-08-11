@@ -9,6 +9,7 @@ export {
   SequencedWorkerEventSchema,
   WorkerCapabilitiesSchema,
   WorkerEventSchema,
+  WorkerFailureCodeSchema,
   WorkerHealthSchema,
 } from './media';
 export type {
@@ -21,6 +22,7 @@ export type {
   SequencedWorkerEvent,
   WorkerCapabilities,
   WorkerEvent,
+  WorkerFailureCode,
   WorkerHealth,
 } from './media';
 export {

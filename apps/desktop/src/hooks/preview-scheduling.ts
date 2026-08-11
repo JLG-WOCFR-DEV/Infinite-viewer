@@ -2,7 +2,6 @@ import type { BrowseAsset, JobPriority, LayoutMode, ViewportVisibilitySnapshot }
 
 export const BROWSE_PREVIEW_EDGE = 160;
 export const FOCUS_PREVIEW_EDGE = 640;
-export const PREVIEW_EDGE = BROWSE_PREVIEW_EDGE;
 export const FALLBACK_PREVIEW_WINDOW = 96;
 export const FALLBACK_VISIBLE_WINDOW = 32;
 export const MAX_ACTIVE_PREVIEW_JOBS = 24;
@@ -61,6 +60,16 @@ export function buildPreviewCandidates(
 
 export function availablePreviewSlots(activeJobs: number): number {
   return Math.max(MAX_ACTIVE_PREVIEW_JOBS - Math.max(activeJobs, 0), 0);
+}
+
+export function holdFailedPreviewKey(submittedKeys: Set<string>, failedKeys: Set<string>, key: string): void {
+  submittedKeys.add(key);
+  failedKeys.add(key);
+}
+
+export function releaseFailedPreviewKeys(submittedKeys: Set<string>, failedKeys: Set<string>): void {
+  for (const key of failedKeys) submittedKeys.delete(key);
+  failedKeys.clear();
 }
 
 function appendCandidates(

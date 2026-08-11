@@ -7,7 +7,9 @@ import {
   FOCUS_PREVIEW_EDGE,
   availablePreviewSlots,
   buildPreviewCandidates,
+  holdFailedPreviewKey,
   previewKey,
+  releaseFailedPreviewKeys,
 } from './preview-scheduling';
 
 const assets = Array.from({ length: 120 }, (_, index) => asset(index));
@@ -96,5 +98,19 @@ describe('browse and preview scheduling', () => {
     expect(browseWindowKey(target)).toBe('512:512:50000');
     expect(shouldLoadBrowseWindow(target, { offset: 0, limit: 512 })).toBe(true);
     expect(shouldLoadBrowseWindow(target, { offset: 512, limit: 512 })).toBe(false);
+  });
+
+  it('holds failed previews until recovery is explicitly requested', () => {
+    const submitted = new Set(['preview-a', 'preview-b']);
+    const failed = new Set<string>();
+
+    holdFailedPreviewKey(submitted, failed, 'preview-a');
+    expect(submitted.has('preview-a')).toBe(true);
+    expect(failed).toEqual(new Set(['preview-a']));
+
+    releaseFailedPreviewKeys(submitted, failed);
+    expect(submitted.has('preview-a')).toBe(false);
+    expect(submitted.has('preview-b')).toBe(true);
+    expect(failed.size).toBe(0);
   });
 });

@@ -6,6 +6,7 @@ import type {
   NormalizedCrop,
   RotationDirection,
   ViewportSyncResult,
+  WorkerFailureCode,
 } from '@atlas/contracts';
 import { AtlasTooltipProvider, IconButton } from '@atlas/ui';
 import { atlasLightTheme, atlasTokens } from '@atlas/ui/tokens.stylex';
@@ -89,6 +90,34 @@ interface CropDraft {
   readonly lockedAspectRatio: number | null;
   readonly crop: NormalizedCrop | null;
   readonly straightenDegrees: number;
+}
+
+function mediaFailureLabel(code: WorkerFailureCode): string {
+  switch (code) {
+    case 'queueFull':
+      return 'File média saturée.';
+    case 'sourceMissing':
+      return 'Fichier introuvable. Réindexez le dossier.';
+    case 'sourceDenied':
+      return 'Accès au fichier refusé.';
+    case 'sourceChanged':
+      return 'Fichier modifié. Réindexez le dossier.';
+    case 'sourceIdentityUnavailable':
+      return 'Identité native indisponible. Réindexez le dossier.';
+    case 'sourceNotRegular':
+      return 'Source non prise en charge.';
+    case 'sourceLimitExceeded':
+      return 'Image trop volumineuse.';
+    case 'unsupportedFormat':
+      return 'Format non pris en charge.';
+    case 'decodeFailed':
+      return 'Décodage de la preview impossible.';
+    case 'io':
+      return 'Lecture du fichier impossible.';
+    case 'invalidRequest':
+      return 'Demande de preview invalide.';
+  }
+  return 'Erreur de preview.';
 }
 
 const EMPTY_RENDERER_STATE: ViewportSyncResult = {
@@ -843,7 +872,9 @@ export function App() {
   const updateGeometry = useLibraryStore((state) => state.updateGeometry);
   const updateGeometries = useLibraryStore((state) => state.updateGeometries);
   const mediaWorkerStatus = useMediaWorkerStore((state) => state.status);
+  const mediaWorkerFailure = useMediaWorkerStore((state) => state.lastFailure);
   const setMediaWorkerStatus = useMediaWorkerStore((state) => state.setStatus);
+  const retryFailedPreviews = useMediaWorkerStore((state) => state.retryFailedPreviews);
   const [rendererState, setRendererState] = useState(EMPTY_RENDERER_STATE);
   const [paletteQuery, setPaletteQuery] = useState('');
   const paletteInputRef = useRef<HTMLInputElement>(null);
@@ -1340,10 +1371,11 @@ export function App() {
   const handleRestartMediaWorker = useCallback(async () => {
     try {
       setMediaWorkerStatus(await restartMediaWorker());
+      retryFailedPreviews();
     } catch (error: unknown) {
       console.error('Media worker restart failed', error);
     }
-  }, [setMediaWorkerStatus]);
+  }, [retryFailedPreviews, setMediaWorkerStatus]);
 
   const handleOpenFolder = useCallback(async () => {
     libraryScanAbortRef.current?.abort();
@@ -2041,6 +2073,21 @@ export function App() {
               <AlertTriangle size={12} /> {scanIssues.length.toLocaleString('fr-FR')} avertissement(s)
             </span>
           ) : null}
+          {mediaWorkerFailure ? (
+            <span role="status" aria-live="polite" {...stylex.props(styles.statusWarning)}>
+              <AlertTriangle size={12} /> {mediaFailureLabel(mediaWorkerFailure.code)}
+              {mediaWorkerFailure.retryable ? (
+                <button
+                  type="button"
+                  data-testid="media-preview-retry"
+                  {...stylex.props(styles.statusAction)}
+                  onClick={retryFailedPreviews}
+                >
+                  Réessayer
+                </button>
+              ) : null}
+            </span>
+          ) : null}
           <span>
             Média{' '}
             <strong data-testid="media-worker-health" {...stylex.props(styles.statusStrong)}>
@@ -2053,6 +2100,16 @@ export function App() {
                 : ' · indisponible'}
             {mediaWorkerStatus.restartCount > 0 ? ` · r${mediaWorkerStatus.restartCount}` : ''}
           </span>
+          {mediaWorkerStatus.health === 'crashed' || mediaWorkerStatus.health === 'degraded' ? (
+            <button
+              type="button"
+              data-testid="media-worker-restart"
+              {...stylex.props(styles.statusAction)}
+              onClick={() => void handleRestartMediaWorker()}
+            >
+              Relancer
+            </button>
+          ) : null}
           <span>
             Catalogue{' '}
             <strong {...stylex.props(styles.statusStrong)}>{libraryTotal.toLocaleString('fr-FR')}</strong>

@@ -85,6 +85,7 @@ export const WorkerFailureCodeSchema = Schema.Literal(
   'io',
   'invalidRequest',
 );
+export type WorkerFailureCode = typeof WorkerFailureCodeSchema.Type;
 
 export const WorkerProtocolErrorCodeSchema = Schema.Literal('invalidCommand', 'frameTooLarge', 'inputIo');
 

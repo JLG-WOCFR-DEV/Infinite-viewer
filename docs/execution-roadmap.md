@@ -117,7 +117,7 @@ les chemins Windows, ni WGC ; le jalon multiplateforme reste ouvert jusqu'au run
 | V05 | EN COURS | Terra + Luna | E3     | V01       | recherche FTS root-scopée et paginée            | local macOS prouvé ; profil natif Windows à rejouer localement                                |
 | V06 | PLANIFIÉ | Terra        | E2     | V05       | notes Unicode et indexation FTS atomique        | note persiste après redémarrage et reste liée à l’asset                                       |
 | V07 | PLANIFIÉ | Luna         | E2     | V06       | inspector métadonnées/notes                     | édition clavier, état vide/erreur, `data-testid` stables                                      |
-| V08 | PLANIFIÉ | Terra        | E3     | B04       | erreurs worker structurées et action de reprise | preview corrompue rejetée, worker relancé, original intact                                    |
+| V08 | EN COURS | Terra + Luna | E3     | B04       | erreurs worker structurées et action de reprise | codes stables, reprise explicite sans boucle et UI sobre livrés ; preuve native corrompue due |
 | V09 | PLANIFIÉ | Sol + Terra  | E3     | V08       | source modifiée pendant decode + cache stale    | empreinte revalidée avant publication ; cache invalidé au plus bas niveau                     |
 | V10 | PLANIFIÉ | Sol          | E3     | B05, V01  | parcours réel 10k froid/chaud                   | dossier → grille → Focus sans budget dépassé ni croissance mémoire non bornée                 |
 | V11 | PLANIFIÉ | Luna + Terra | E2     | V10       | E2E classement/transformation/redémarrage       | rating, labels, crop/rotation/straighten reviennent après restart                             |
@@ -204,6 +204,12 @@ les jobs actifs et son benchmark release 100k reste sous 1 ms maximum après sup
 107,5 ms. La résolution d'une preview conserve désormais une connexion catalogue côté hôte au lieu de rouvrir SQLite et
 de revérifier les migrations pour chaque image ; l'appel reste exécuté hors du thread UI. Ces preuves macOS ne valent pas
 preuve Windows.
+
+La reprise V08 est désormais explicite : un échec de preview reste bloqué jusqu'à l'action « Réessayer » et ne relance
+plus le même job à chaque rafraîchissement du statut worker. Les codes d'échec sont traduits en messages courts sans
+chemin local ; « Réessayer » et « Relancer » restent des actions texte transparentes dans le pied de fenêtre, sans carte
+ni fond décoratif. V08 restera `EN COURS` jusqu'au test natif d'une image corrompue prouvant le redémarrage du worker et
+l'intégrité de l'original sur macOS et Windows.
 
 ## 7. Phase R — renommage sûr et Magika
 
