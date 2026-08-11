@@ -131,10 +131,13 @@ pub struct BrowseAssetRecord {
 pub struct ResolvedNativeLocation {
     pub asset_id: Uuid,
     pub location_key: Uuid,
+    pub root_id: Uuid,
     pub path: PathBuf,
     pub expected_file_id_key: Option<NativeFileIdKey>,
     pub expected_byte_size: u64,
     pub expected_modified_at_ms: i64,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1002,9 +1005,11 @@ impl CatalogStore {
             .connection
             .query_row(
                 "SELECT roots.path_key, locations.relative_path_key, locations.file_id_key,
-                        locations.byte_size, locations.modified_at
+                        locations.byte_size, locations.modified_at, locations.root_id,
+                        assets.width, assets.height
                  FROM asset_locations AS locations
                  JOIN roots ON roots.id = locations.root_id
+                 JOIN assets ON assets.id = locations.asset_id
                  WHERE locations.location_id = ?1
                    AND locations.asset_id = ?2
                    AND locations.path_key_verified = 1
@@ -1017,6 +1022,9 @@ impl CatalogStore {
                         row.get::<_, Option<Vec<u8>>>(2)?,
                         row.get::<_, i64>(3)?,
                         row.get::<_, i64>(4)?,
+                        row.get::<_, Uuid>(5)?,
+                        row.get::<_, Option<i64>>(6)?,
+                        row.get::<_, Option<i64>>(7)?,
                     ))
                 },
             )
@@ -1033,12 +1041,27 @@ impl CatalogStore {
         Ok(ResolvedNativeLocation {
             asset_id,
             location_key,
+            root_id: row.5,
             path: root_path.join(relative_path),
             expected_file_id_key,
             expected_byte_size: u64::try_from(row.3).map_err(|_| CatalogError::IntegerOverflow {
                 field: "location byte size",
             })?,
             expected_modified_at_ms: row.4,
+            width: row
+                .6
+                .map(|value| {
+                    u32::try_from(value).map_err(|_| CatalogError::IntegerOverflow { field: "asset width" })
+                })
+                .transpose()?,
+            height: row
+                .7
+                .map(|value| {
+                    u32::try_from(value).map_err(|_| CatalogError::IntegerOverflow {
+                        field: "asset height",
+                    })
+                })
+                .transpose()?,
         })
     }
 
@@ -7719,10 +7742,13 @@ mod tests {
         assert_eq!(page.total, 1);
         assert_eq!(page.assets[0].file_name, "coast.png");
         let resolved = store.resolve_native_location(asset.asset_id, page.assets[0].location_key)?;
+        assert_eq!(resolved.root_id, report.root_id);
         assert_eq!(resolved.path, image_path.canonicalize()?);
         assert_eq!(resolved.expected_byte_size, asset.byte_size);
         assert_eq!(resolved.expected_modified_at_ms, asset.modified_at_ms);
         assert_eq!(resolved.expected_file_id_key, asset.file_id_key);
+        assert_eq!(resolved.width, Some(asset.width));
+        assert_eq!(resolved.height, Some(asset.height));
         let mismatched_asset_id = Uuid::new_v4();
         let Err(mismatch) = store.resolve_native_location(mismatched_asset_id, page.assets[0].location_key)
         else {

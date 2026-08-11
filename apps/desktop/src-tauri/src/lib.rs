@@ -1,6 +1,7 @@
 mod library_commands;
 mod media_worker_host;
 mod preview_cache;
+mod rename_commands;
 mod rename_recovery;
 mod viewport_host;
 
@@ -35,6 +36,7 @@ use media_worker_host::{
 #[cfg(feature = "e2e")]
 use media_worker_host::{media_worker_e2e_job_outcome, media_worker_e2e_reject_stale_preview};
 use preview_cache::{find_preview_path, load_preview, persist_preview, schedule_preview_cache_maintenance};
+use rename_commands::{RenameCommandState, rename_execute, rename_preview};
 use rename_recovery::recover_startup_renames;
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tokio::sync::{Mutex, Notify};
@@ -75,6 +77,8 @@ macro_rules! desktop_invoke_handler {
             media_worker_cancel,
             media_worker_release_lease,
             media_worker_restart,
+            rename_preview,
+            rename_execute,
             $($extra,)*
         ]
     };
@@ -515,7 +519,8 @@ pub fn run() -> Result<(), tauri::Error> {
             Ok(())
         })
         .manage(ViewportState::default())
-        .manage(LibraryScanState::default());
+        .manage(LibraryScanState::default())
+        .manage(RenameCommandState::default());
     #[cfg(feature = "e2e")]
     let builder = builder.invoke_handler(desktop_invoke_handler![
         library_e2e_arm_scan_pause,

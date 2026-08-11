@@ -44,6 +44,23 @@ export {
   ScanIssueSchema,
   ScanProgressSchema,
 } from './browse';
+export {
+  RENAME_COMMANDS,
+  RenameExecuteRequestSchema,
+  RenameExecutionResultSchema,
+  RenamePreviewEntrySchema,
+  RenamePreviewRequestSchema,
+  RenamePreviewResultSchema,
+  RenameSelectionSchema,
+} from './rename';
+export type {
+  RenameExecuteRequest,
+  RenameExecutionResult,
+  RenamePreviewEntry,
+  RenamePreviewRequest,
+  RenamePreviewResult,
+  RenameSelection,
+} from './rename';
 export type {
   AssetClassification,
   AssetClassificationBatch,

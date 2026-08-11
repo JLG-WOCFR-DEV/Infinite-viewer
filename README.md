@@ -62,7 +62,9 @@ le bloque avant toute mutation. La reprise d'un Undo interrompu est idempotente.
 macOS ; au démarrage, le shell termine les opérations cohérentes avant d'exposer le Viewer et conserve les conflits
 pour intervention sans les deviner. Un rollback pré-achèvement remet d'abord les publications en staging, puis restaure
 les noms sources sans écraser d'occupant tiers ; une interruption du rollback est elle aussi reprise au démarrage. Le
-runtime NTFS réel, les commandes Tauri et l’aperçu/confirmation utilisateur restent à construire.
+shell possède maintenant les commandes Tauri d’aperçu/exécution : les chemins restent privés dans Rust, l’aperçu est
+un token mémoire borné confirmé par le hash exact du plan, et un retry relit le journal terminal. La surface Base UI et
+le rafraîchissement de la grille après succès restent à construire, tout comme la preuve NTFS réelle.
 
 [Google Magika](https://github.com/google/magika) est envisagé uniquement comme détecteur rapide du **type réel d’un
 fichier** : validation à l’import, détection d’une extension incorrecte ou routage vers le bon décodeur. Magika ne

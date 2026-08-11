@@ -247,7 +247,7 @@ L’`asset_id` reste l’identité ; le chemin est une localisation mutable.
 | R08 | EN COURS | Sol          | E3     | R07       | recovery idempotent au démarrage                            | startup/reprise/rollback macOS verts ; hard-kill et Windows restent           |
 | R09 | FAIT     | Terra + Sol  | E2     | R07       | commit catalogue/FTS/cache                                  | transaction atomique, identité/géométrie/rating/tags/cache conservés          |
 | R10 | EN COURS | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | restauration/refus/recovery prouvés macOS ; UI et Windows restent             |
-| R11 | PLANIFIÉ | Luna + Terra | E3     | R04       | aperçu exhaustif Base UI                                    | ancien/nouveau nom, erreurs par ligne, résumé et confirmation hashée          |
+| R11 | EN COURS | Luna + Terra | E3     | R04       | aperçu exhaustif Base UI                                    | backend opaque + confirmation hashée verts ; surface Base UI reste            |
 | R12 | PLANIFIÉ | Luna + Terra | E3     | R07–R10   | progression, annulation, rapport et reprise UX              | pas de mutation avant confirmation ; statut actionnable par entrée            |
 | R13 | PLANIFIÉ | Sol          | E4     | R07–R12   | chaos test 1k+ fichiers macOS/Windows                       | kill process, disque plein, permission, tiers-modification et cycles couverts |
 | R14 | PLANIFIÉ | Terra        | E2     | R01       | trait `FileTypeDetector` et fake déterministe               | timeout/cancel/score/version du modèle ; aucune dépendance renderer/React     |
@@ -263,6 +263,13 @@ transaction catalogue/FTS → `completed`. Un déplacement inter-volume est hors
 
 Magika ne génère pas de noms : il détecte un type réel. Une proposition sémantique future utilisera un pipeline distinct
 et ne pourra jamais appliquer une mutation sans aperçu et confirmation.
+
+R11 dispose désormais de sa frontière native : React soumet uniquement `rootId`, `assetId`, `locationKey` et le modèle.
+Rust résout les chemins exacts, exige le File ID indexé, revalide taille/date, photographie les dossiers, calcule le plan
+et le préflight natif, puis conserve les capacités dans un registre mémoire borné à 16 aperçus pendant cinq minutes.
+L’IPC ne retourne que les feuilles ancien/nouveau nom, un UUID opaque et les hashes du plan/analyse. L’exécution consomme
+le token une seule fois et exige le hash affiché ; un retry après réponse perdue relit le journal terminal. L’interface
+Base UI, les diagnostics par ligne et le rafraîchissement du Viewer restent à livrer avant de fermer R11/R12.
 
 R01 est fixé par l’ADR 0026 : aucun écrasement, staging sibling sur le même volume pour la casse et les cycles, identité
 native exacte, recovery fail-closed et Undo conditionnel à l’empreinte post-opération. R02 livre le parseur pur borné :

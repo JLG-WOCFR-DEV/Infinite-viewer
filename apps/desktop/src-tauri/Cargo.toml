@@ -35,6 +35,7 @@ catalog-store = { package = "atlas-catalog-store", path = "../../../crates/catal
 library-scanner = { package = "atlas-library-scanner", path = "../../../crates/library-scanner" }
 atlas-media-protocol = { path = "../../../crates/media-protocol" }
 atlas-native-file-id = { path = "../../../crates/native-file-id" }
+atlas-rename-core = { path = "../../../crates/rename-core" }
 atlas-rename-runtime = { path = "../../../crates/rename-runtime" }
 blake3.workspace = true
 fs2.workspace = true
@@ -52,6 +53,7 @@ uuid.workspace = true
 wgpu.workspace = true
 
 [dev-dependencies]
+atlas-native-path-key = { path = "../../../crates/native-path-key" }
 tempfile.workspace = true
 tokio = { workspace = true, features = [ "macros" ] }
 

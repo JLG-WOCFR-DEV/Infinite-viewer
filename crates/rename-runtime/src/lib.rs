@@ -7,20 +7,26 @@
 
 #![deny(missing_docs)]
 
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::fs;
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use atlas_catalog_store::{
     CatalogError, CatalogStore, RenameJournalEntryRecord, RenameJournalOperationRecord,
 };
-use atlas_native_path_key::NativePathKey;
+use atlas_native_path_key::{NativePathKey, NativePathKeyError};
 use atlas_rename_core::{
-    MAX_RENAME_BATCH_ENTRIES, PlanError, PreparedRenameEntry, PreparedRenameOperation, RenameEntryState,
-    RenameFingerprint, RenameOperationState, UndoRenameCandidate, plan_undo_rename,
+    MAX_RENAME_BATCH_ENTRIES, MissingValuePolicy, ParseError, PixelDimensions, PlanError, PlanOptions,
+    PreparedRenameEntry, PreparedRenameOperation, RenameCandidate, RenameEntryState, RenameFingerprint,
+    RenameOperationState, RenameSnapshot, RenameValues, UndoRenameCandidate, VariableMap, parse_template,
+    plan_renames, plan_undo_rename,
 };
 use atlas_rename_fs::{
-    NativeRenameMutationError, NativeRenamePreflightError, RenamePathState, inspect_rename_path,
-    preflight_rename, publish_rename_entry, restage_published_rename_entry, restore_staged_rename_entry,
-    stage_rename_entry,
+    MAX_PREFLIGHT_DIRECTORY_ENTRIES, NativeRenameMutationError, NativeRenamePreflightError, RenamePathState,
+    fingerprint_regular_file, inspect_rename_path, preflight_rename, publish_rename_entry,
+    restage_published_rename_entry, restore_staged_rename_entry, stage_rename_entry,
 };
 use thiserror::Error;
 use uuid::Uuid;
@@ -78,6 +84,70 @@ pub struct RenameRollbackReceipt {
     pub closed_entries: usize,
 }
 
+/// Opaque catalogue selection submitted for a native batch-rename preview.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BatchRenameSelection {
+    /// Persistent asset identifier.
+    pub asset_id: Uuid,
+    /// Opaque persistent location capability previously returned by browse.
+    pub location_id: Uuid,
+}
+
+/// One redacted row shown in a batch-rename preview.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BatchRenamePreviewEntry {
+    /// Persistent asset identifier.
+    pub asset_id: Uuid,
+    /// Opaque persistent location capability.
+    pub location_id: Uuid,
+    /// Lossy display-only source leaf; never used as an identity or mutation input.
+    pub source_name: String,
+    /// Lossy display-only target leaf; never used as an identity or mutation input.
+    pub target_name: String,
+}
+
+/// Native preflight plus the redacted rows required for explicit user confirmation.
+///
+/// This type intentionally does not implement `Debug` or Serde because the prepared operation
+/// retains native path capabilities. Callers may serialize only [`Self::entries`], operation ID and
+/// the two confirmation hashes.
+pub struct PreparedBatchRename {
+    operation: PreparedRenameOperation,
+    entries: Box<[BatchRenamePreviewEntry]>,
+}
+
+impl PreparedBatchRename {
+    /// Returns the durable operation identifier that also acts as the opaque preview token.
+    #[must_use]
+    pub const fn operation_id(&self) -> Uuid {
+        self.operation.operation_id()
+    }
+
+    /// Returns the deterministic plan hash confirmed by the preview.
+    #[must_use]
+    pub const fn plan_hash(&self) -> [u8; 32] {
+        self.operation.plan_hash()
+    }
+
+    /// Returns the native collision-analysis hash confirmed by the preview.
+    #[must_use]
+    pub const fn analysis_hash(&self) -> [u8; 32] {
+        self.operation.analysis_hash()
+    }
+
+    /// Returns display-only preview rows without exposing native path capabilities.
+    #[must_use]
+    pub fn entries(&self) -> &[BatchRenamePreviewEntry] {
+        &self.entries
+    }
+
+    /// Consumes the preview and returns the exact operation accepted by the journaled executor.
+    #[must_use]
+    pub fn into_operation(self) -> PreparedRenameOperation {
+        self.operation
+    }
+}
+
 /// Aggregate result of the mandatory rename-journal pass performed before the desktop shell is
 /// exposed.
 ///
@@ -102,6 +172,33 @@ pub enum RenameExecutionError {
     /// The production or injected journal clock is unavailable.
     #[error("rename journal clock is unavailable")]
     ClockUnavailable,
+    /// The requested root, asset or location identifier is nil or belongs to another root.
+    #[error("rename preview selection identity is invalid")]
+    InvalidSelectionIdentity,
+    /// The selected source no longer matches the catalogue identity fence.
+    #[error("rename preview source changed since it was indexed")]
+    SourceChanged,
+    /// The selected catalogue location has no stable native file identity.
+    #[error("rename preview requires a stable native file identity")]
+    SourceIdentityUnavailable,
+    /// The template syntax is invalid.
+    #[error("rename preview template is invalid")]
+    PreviewTemplate(#[source] ParseError),
+    /// Deterministic planning rejected the requested batch.
+    #[error("rename preview planning failed")]
+    PreviewPlan(#[source] PlanError),
+    /// Native collision and filesystem validation rejected the preview.
+    #[error("rename preview native preflight failed")]
+    PreviewPreflight(#[source] NativeRenamePreflightError),
+    /// An exact native path could not be represented or decoded on this platform.
+    #[error("rename preview native path is invalid")]
+    PreviewPath(#[source] NativePathKeyError),
+    /// A source directory could not be enumerated completely.
+    #[error("rename preview directory snapshot failed")]
+    PreviewIo(#[source] std::io::Error),
+    /// A source directory exceeds the bounded preview snapshot limit.
+    #[error("rename preview directory exceeds its entry limit")]
+    PreviewDirectoryTooLarge,
     /// No non-terminal journal operation has the requested identifier.
     #[error("rename journal operation was not found")]
     OperationNotFound,
@@ -120,6 +217,9 @@ pub enum RenameExecutionError {
     /// Exact recovery evidence is contradictory and the journal was fenced from automatic work.
     #[error("rename recovery requires explicit attention")]
     RecoveryConflict,
+    /// A previewed source or private staging name changed before journal insertion.
+    #[error("rename execution preview is stale")]
+    ExecutionPreviewStale,
     /// The requested operation was already published into the catalogue and requires Undo rather
     /// than a pre-completion rollback.
     #[error("completed rename requires a new undo operation")]
@@ -181,6 +281,185 @@ impl From<CatalogError> for RenameExecutionError {
     fn from(error: CatalogError) -> Self {
         Self::Catalog(error)
     }
+}
+
+/// Resolves catalogue capabilities, snapshots current native occupancy and prepares an exact,
+/// confirmable batch rename without mutating files or the journal.
+///
+/// The catalogue root and location identities are verified for every selection. Each file is then
+/// reopened without following its final symlink/reparse component and compared with the indexed
+/// native File ID, byte size and millisecond timestamp. Planning uses exact OS-native path keys;
+/// only leaf names are retained for display.
+///
+/// # Errors
+///
+/// Returns a redacted [`RenameExecutionError`] for invalid selections, stale catalogue evidence,
+/// incomplete directory enumeration, template/rendering failures, collisions or native preflight
+/// failures. No journal or filesystem mutation occurs on error.
+pub fn prepare_batch_rename(
+    store: &CatalogStore,
+    root_id: Uuid,
+    selections: &[BatchRenameSelection],
+    template_source: &str,
+    operation_id: Uuid,
+    created_at_ms: i64,
+) -> Result<PreparedBatchRename, RenameExecutionError> {
+    if root_id.is_nil()
+        || operation_id.is_nil()
+        || selections
+            .iter()
+            .any(|selection| selection.asset_id.is_nil() || selection.location_id.is_nil())
+    {
+        return Err(RenameExecutionError::InvalidSelectionIdentity);
+    }
+    if selections.is_empty() {
+        return Err(RenameExecutionError::PreviewPlan(PlanError::EmptyBatch));
+    }
+    if selections.len() > MAX_RENAME_BATCH_ENTRIES {
+        return Err(RenameExecutionError::PreviewPlan(PlanError::BatchTooLarge));
+    }
+    let template = parse_template(template_source).map_err(RenameExecutionError::PreviewTemplate)?;
+    let mut candidates = Vec::with_capacity(selections.len());
+    let mut source_parents = BTreeSet::new();
+
+    for (index, selection) in selections.iter().copied().enumerate() {
+        let resolved = store.resolve_native_location(selection.asset_id, selection.location_id)?;
+        if resolved.root_id != root_id {
+            return Err(RenameExecutionError::InvalidSelectionIdentity);
+        }
+        let source_path =
+            NativePathKey::from_absolute_path(&resolved.path).map_err(RenameExecutionError::PreviewPath)?;
+        let fingerprint =
+            fingerprint_regular_file(&source_path).map_err(RenameExecutionError::PreviewPreflight)?;
+        let Some(expected_file_id) = resolved.expected_file_id_key.as_ref() else {
+            return Err(RenameExecutionError::SourceIdentityUnavailable);
+        };
+        if fingerprint.file_id() != expected_file_id
+            || fingerprint.byte_size() != resolved.expected_byte_size
+            || timestamp_to_milliseconds(fingerprint.modified_at()) != Some(resolved.expected_modified_at_ms)
+        {
+            return Err(RenameExecutionError::SourceChanged);
+        }
+        let parent = resolved
+            .path
+            .parent()
+            .ok_or(RenameExecutionError::InvalidSelectionIdentity)?;
+        source_parents.insert(parent.to_path_buf());
+        let file_name = resolved
+            .path
+            .file_name()
+            .ok_or(RenameExecutionError::InvalidSelectionIdentity)?;
+        let stable_order =
+            u64::try_from(index).map_err(|_| RenameExecutionError::InvalidSelectionIdentity)?;
+        candidates.push(RenameCandidate::new(
+            selection.asset_id,
+            selection.location_id,
+            source_path,
+            fingerprint,
+            stable_order,
+            RenameValues {
+                original_stem: Path::new(file_name)
+                    .file_stem()
+                    .map_or_else(OsString::new, OsString::from),
+                extension: Path::new(file_name).extension().map(OsString::from),
+                folder: parent.file_name().map(OsString::from),
+                sequence: 0,
+                date: None,
+                dimensions: resolved
+                    .width
+                    .zip(resolved.height)
+                    .and_then(|(width, height)| PixelDimensions::new(width, height)),
+                exif: VariableMap::new(),
+                metadata: VariableMap::new(),
+            },
+        ));
+    }
+
+    let occupied_paths = snapshot_occupied_paths(&source_parents)?;
+    let plan = plan_renames(
+        &template,
+        RenameSnapshot::new(candidates, occupied_paths),
+        PlanOptions {
+            max_entries: MAX_RENAME_BATCH_ENTRIES,
+            missing_value_policy: MissingValuePolicy::Error,
+            ..PlanOptions::default()
+        },
+    )
+    .map_err(RenameExecutionError::PreviewPlan)?;
+    let entries = plan
+        .entries()
+        .iter()
+        .map(|entry| {
+            Ok(BatchRenamePreviewEntry {
+                asset_id: entry.asset_id(),
+                location_id: entry.location_id(),
+                source_name: display_leaf(entry.source_path())?,
+                target_name: display_leaf(entry.target_path())?,
+            })
+        })
+        .collect::<Result<Vec<_>, RenameExecutionError>>()?;
+    let preflight = preflight_rename(&plan).map_err(RenameExecutionError::PreviewPreflight)?;
+    let operation = preflight
+        .prepare_operation(operation_id, root_id, created_at_ms, &plan)
+        .map_err(RenameExecutionError::PreviewPreflight)?;
+    Ok(PreparedBatchRename {
+        operation,
+        entries: entries.into_boxed_slice(),
+    })
+}
+
+fn snapshot_occupied_paths(
+    source_parents: &BTreeSet<std::path::PathBuf>,
+) -> Result<BTreeSet<NativePathKey>, RenameExecutionError> {
+    let mut occupied = BTreeSet::new();
+    for parent in source_parents {
+        let mut count = 0_usize;
+        for entry in fs::read_dir(parent).map_err(RenameExecutionError::PreviewIo)? {
+            let entry = entry.map_err(RenameExecutionError::PreviewIo)?;
+            count = count.saturating_add(1);
+            if count > MAX_PREFLIGHT_DIRECTORY_ENTRIES {
+                return Err(RenameExecutionError::PreviewDirectoryTooLarge);
+            }
+            occupied.insert(
+                NativePathKey::from_absolute_path(&entry.path())
+                    .map_err(RenameExecutionError::PreviewPath)?,
+            );
+        }
+    }
+    Ok(occupied)
+}
+
+fn display_leaf(path: &NativePathKey) -> Result<String, RenameExecutionError> {
+    let decoded = path.to_path_buf().map_err(RenameExecutionError::PreviewPath)?;
+    decoded
+        .file_name()
+        .map(|name| {
+            name.to_string_lossy()
+                .chars()
+                .map(|character| {
+                    if character.is_control() || is_bidi_control(character) {
+                        '\u{fffd}'
+                    } else {
+                        character
+                    }
+                })
+                .collect()
+        })
+        .ok_or(RenameExecutionError::InvalidSelectionIdentity)
+}
+
+const fn is_bidi_control(character: char) -> bool {
+    matches!(
+        character,
+        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+fn timestamp_to_milliseconds(timestamp: atlas_rename_core::NativeTimestamp) -> Option<i64> {
+    timestamp
+        .seconds()
+        .checked_mul(1_000)
+        .and_then(|milliseconds| milliseconds.checked_add(i64::from(timestamp.nanoseconds() / 1_000_000)))
 }
 
 /// Constructs a new, exact inverse operation from one completed rename.
@@ -360,6 +639,7 @@ fn execute_prepared_rename_with_hook(
     clock: &mut impl JournalClock,
     hook: &mut impl ExecutionHook,
 ) -> Result<RenamePublicationReceipt, RenameExecutionError> {
+    validate_unmutated_operation(operation)?;
     hook.reach(ExecutionBoundary::BeforePrepare)?;
     store.prepare_rename_operation(operation)?;
     hook.reach(ExecutionBoundary::AfterPrepare)?;
@@ -483,6 +763,17 @@ fn execute_prepared_rename_with_hook(
         state: RenameOperationState::Completed,
         published_entries: operation.entries().len(),
     })
+}
+
+fn validate_unmutated_operation(operation: &PreparedRenameOperation) -> Result<(), RenameExecutionError> {
+    for (entry_index, entry) in operation.entries().iter().enumerate() {
+        let source = inspect_recovery_path(entry_index, entry.source_path(), entry.source_fingerprint())?;
+        let staging = inspect_recovery_path(entry_index, entry.staging_path(), entry.source_fingerprint())?;
+        if source != RenamePathState::Expected || staging != RenamePathState::Missing {
+            return Err(RenameExecutionError::ExecutionPreviewStale);
+        }
+    }
+    Ok(())
 }
 
 /// Cancels an unmutated operation or restores every pre-catalogue filesystem entry to its exact
@@ -1261,6 +1552,16 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn preview_leaf_display_neutralizes_controls_without_changing_native_identity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let key = NativePathKey::from_absolute_path(Path::new("/tmp/left\n\u{202e}right.png"))?;
+        assert_eq!(display_leaf(&key)?, "left��right.png");
+        assert_eq!(key.to_path_buf()?, Path::new("/tmp/left\n\u{202e}right.png"));
+        Ok(())
+    }
+
     fn journal_fixture(
         directory: &Path,
         sources_and_targets: &[(&str, &str)],
@@ -1360,6 +1661,125 @@ mod tests {
             )],
         )
         .map_err(Into::into)
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn batch_preview_resolves_opaque_locations_and_executes_the_confirmed_plan()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        write_png(&directory.path().join("first.png"), 1)?;
+        write_png(&directory.path().join("second.png"), 2)?;
+        let report = scan_root(directory.path(), ScanOptions::default())?;
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let summary = store.apply_scan_report(&report)?;
+        let browse = store.list_browse_assets(summary.root_id, 0, 10)?;
+        let selections = browse
+            .assets
+            .iter()
+            .map(|asset| BatchRenameSelection {
+                asset_id: asset.asset_id,
+                location_id: asset.location_key,
+            })
+            .collect::<Vec<_>>();
+
+        let template = ["photo-", "{seq:00}", ".", "{ext}"].concat();
+        let preview = prepare_batch_rename(
+            &store,
+            summary.root_id,
+            &selections,
+            &template,
+            Uuid::new_v4(),
+            10,
+        )?;
+
+        assert_eq!(preview.entries().len(), 2);
+        assert_eq!(preview.entries()[0].source_name, "first.png");
+        assert_eq!(preview.entries()[0].target_name, "photo-01.png");
+        assert_eq!(preview.entries()[1].source_name, "second.png");
+        assert_eq!(preview.entries()[1].target_name, "photo-02.png");
+        let operation_id = preview.operation_id();
+        let receipt = execute_prepared_rename(
+            &mut store,
+            &preview.into_operation(),
+            &mut FixedClock { value: 10 },
+        )?;
+        assert_eq!(receipt.operation_id, operation_id);
+        assert!(directory.path().join("photo-01.png").exists());
+        assert!(directory.path().join("photo-02.png").exists());
+        assert!(!directory.path().join("first.png").exists());
+        assert!(!directory.path().join("second.png").exists());
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn batch_preview_rejects_stale_or_cross_root_location_capabilities()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let first_directory = tempfile::tempdir()?;
+        let second_directory = tempfile::tempdir()?;
+        write_png(&first_directory.path().join("first.png"), 1)?;
+        write_png(&second_directory.path().join("second.png"), 2)?;
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let first_summary =
+            store.apply_scan_report(&scan_root(first_directory.path(), ScanOptions::default())?)?;
+        let second_summary =
+            store.apply_scan_report(&scan_root(second_directory.path(), ScanOptions::default())?)?;
+        let first = store.list_browse_assets(first_summary.root_id, 0, 1)?.assets[0].clone();
+        let second = store.list_browse_assets(second_summary.root_id, 0, 1)?.assets[0].clone();
+
+        assert!(matches!(
+            prepare_batch_rename(
+                &store,
+                first_summary.root_id,
+                &[BatchRenameSelection {
+                    asset_id: second.asset_id,
+                    location_id: second.location_key,
+                }],
+                "renamed.{ext}",
+                Uuid::new_v4(),
+                10,
+            ),
+            Err(RenameExecutionError::InvalidSelectionIdentity)
+        ));
+
+        let preview = prepare_batch_rename(
+            &store,
+            first_summary.root_id,
+            &[BatchRenameSelection {
+                asset_id: first.asset_id,
+                location_id: first.location_key,
+            }],
+            "renamed.{ext}",
+            Uuid::new_v4(),
+            10,
+        )?;
+        write_png(&first_directory.path().join("first.png"), 9)?;
+        assert!(matches!(
+            execute_prepared_rename(
+                &mut store,
+                &preview.into_operation(),
+                &mut FixedClock { value: 10 },
+            ),
+            Err(RenameExecutionError::ExecutionPreviewStale)
+        ));
+        assert!(store.load_unresolved_rename_operations()?.is_empty());
+        assert!(!first_directory.path().join("renamed.png").exists());
+        assert!(matches!(
+            prepare_batch_rename(
+                &store,
+                first_summary.root_id,
+                &[BatchRenameSelection {
+                    asset_id: first.asset_id,
+                    location_id: first.location_key,
+                }],
+                "renamed.{ext}",
+                Uuid::new_v4(),
+                10,
+            ),
+            Err(RenameExecutionError::SourceChanged)
+        ));
+        Ok(())
     }
 
     #[cfg(any(target_os = "macos", windows))]

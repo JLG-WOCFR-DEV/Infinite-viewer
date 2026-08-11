@@ -150,7 +150,10 @@
 - Desktop startup synchronously loads the unresolved journal once and recovers independent roots before cache/worker
   startup. Safe prepared conflicts are cancelled, interrupted rollbacks are completed, mutated contradictions remain
   `needs_attention`, and a technical recovery failure prevents the shell from exposing a stale catalogue.
-- Native Rename UI, hard-kill/NTFS chaos tests and Magika remain open.
+- The desktop now exposes a bounded two-command preview/execute boundary. Native paths remain in Rust, preview tokens
+  expire after five minutes, execution requires the exact plan hash, and a lost successful response is idempotently
+  recovered from the terminal journal.
+- The Base UI rename surface, per-row diagnostics, Viewer refresh, hard-kill/NTFS chaos tests and Magika remain open.
 
 ### Delivery foundation
 
