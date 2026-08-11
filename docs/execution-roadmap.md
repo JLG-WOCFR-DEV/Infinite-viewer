@@ -239,7 +239,7 @@ L’`asset_id` reste l’identité ; le chemin est une localisation mutable.
 | --- | -------- | ------------ | ------ | --------- | ----------------------------------------------------------- | ---------------------------------------------------------------------------------- |
 | R01 | FAIT     | Sol          | E2     | B04       | ADR sémantique FS macOS/Windows                             | Unicode, casse, noms réservés, longueur, symlinks, volumes et réseaux décidés      |
 | R02 | FAIT     | Terra        | E3     | R01       | crate pur `rename-core` et AST de modèle                    | aucun I/O ; parser total ; diagnostic positionné ; mêmes entrées = même AST        |
-| R03 | PLANIFIÉ | Luna + Terra | E2     | R02       | variables date/séquence/dossier/dimensions/EXIF/métadonnées | golden tests, Unicode et valeurs manquantes explicites                             |
+| R03 | FAIT     | Luna + Terra | E2     | R02       | variables date/séquence/dossier/dimensions/EXIF/métadonnées | golden tests, Unicode et valeurs manquantes explicites                             |
 | R04 | PLANIFIÉ | Terra        | E3     | R03       | planificateur stable sur snapshot catalogue/FS              | ordre stable ; hash de plan ; limite batch ; aucun écrasement                      |
 | R05 | PLANIFIÉ | Sol          | E3     | R04       | collisions intra-lot, externes, casse et cycles             | couvre `a→b`, `b→a`, case-only et cible créée par un tiers                         |
 | R06 | PLANIFIÉ | Terra        | E3     | R04       | migration journal `rename_operations/entries`               | transitions validées, indexes/FK, `quick_check`, migration N−1                     |
@@ -268,6 +268,12 @@ R01 est fixé par l’ADR 0026 : aucun écrasement, staging sibling sur le même
 native exacte, recovery fail-closed et Undo conditionnel à l’empreinte post-opération. R02 livre le parseur pur borné :
 `{{`/`}}` échappent les accolades, `{variable}` et `{variable:format}` produisent un AST positionné, sans résoudre une
 variable ni toucher au filesystem. Les variables et leur sémantique commencent en R03.
+
+R03 résout `{name}`, `{ext}`, `{folder}`, `{seq}`, `{width}`, `{height}`, `{date}`, `{exif:clé}` et `{meta:clé}` vers
+un `OsString` natif borné. `{name}` préserve les octets Unix non-UTF-8 au lieu de les convertir en texte lossy ; la date
+est une valeur murale déjà choisie en amont, avec les jetons stricts `%Y`, `%m`, `%d`, `%H`, `%M` et `%S`. Une valeur
+absente suit une politique explicite `Error` ou `Empty` ; aucun fallback implicite ne rend deux plans différents selon
+l’environnement.
 
 ## 8. Phase C — capture native 0.1
 

@@ -7,6 +7,13 @@
 
 use thiserror::Error;
 
+mod render;
+
+pub use render::{
+    DateValue, DateValueError, MissingValuePolicy, PixelDimensions, RenameValues, RenderError,
+    RenderErrorKind, VariableMap, render_template,
+};
+
 /// Maximum accepted UTF-8 byte length for one template.
 pub const MAX_TEMPLATE_BYTES: usize = 4_096;
 /// Maximum number of literal and variable parts in one parsed template.
