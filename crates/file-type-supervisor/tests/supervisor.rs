@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 use std::path::Path;
+use std::sync::{Arc, Barrier};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use atlas_file_type_core::{
@@ -198,6 +199,212 @@ async fn lazy_success_and_bounded_stderr_are_redacted() {
     assert_eq!(metrics.starts(), 1);
     assert_eq!(metrics.stderr_retained_bytes(), 1024);
     assert!(metrics.stderr_discarded_bytes() > 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lazy_shutdown_is_idempotent_and_never_spawns() {
+    let supervisor = FileTypeSupervisor::new(
+        spec("success", []),
+        config(Duration::from_secs(1), Duration::from_secs(1), 0),
+    );
+    let metrics = supervisor.metrics();
+    supervisor
+        .shutdown()
+        .unwrap_or_else(|error| unreachable!("lazy shutdown must join: {error}"));
+    supervisor
+        .shutdown()
+        .unwrap_or_else(|error| unreachable!("repeated shutdown must be idempotent: {error}"));
+    assert_eq!(metrics.starts(), 0);
+    assert_eq!(metrics.reaps(), 0);
+    assert_eq!(metrics.shutdown_acks(), 0);
+    assert_eq!(
+        supervisor
+            .detect(request(), &SupervisorCancellation::default())
+            .await,
+        Err(SupervisorError::Unavailable)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn explicit_shutdown_observes_ack_reaps_and_joins_before_return() {
+    let supervisor = FileTypeSupervisor::new(
+        spec("success", []),
+        config(Duration::from_secs(1), Duration::from_secs(1), 0),
+    );
+    let metrics = supervisor.metrics();
+    supervisor
+        .detect(request(), &SupervisorCancellation::default())
+        .await
+        .unwrap_or_else(|error| unreachable!("fixture must succeed: {error}"));
+    supervisor
+        .shutdown()
+        .unwrap_or_else(|error| unreachable!("graceful shutdown must join: {error}"));
+    assert!(!metrics.is_running());
+    assert_eq!(metrics.starts(), 1);
+    assert_eq!(metrics.shutdown_acks(), 1);
+    assert_eq!(metrics.kills(), 0);
+    assert_eq!(metrics.reaps(), 1);
+    supervisor
+        .shutdown()
+        .unwrap_or_else(|error| unreachable!("terminal shutdown must remain idempotent: {error}"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_shutdown_callers_share_one_join_and_acknowledgement() {
+    const CALLERS: usize = 8;
+    let supervisor = FileTypeSupervisor::new(
+        spec("success", []),
+        config(Duration::from_secs(1), Duration::from_secs(1), 0),
+    );
+    let metrics = supervisor.metrics();
+    supervisor
+        .detect(request(), &SupervisorCancellation::default())
+        .await
+        .unwrap_or_else(|error| unreachable!("fixture must succeed: {error}"));
+    let barrier = Arc::new(Barrier::new(CALLERS));
+    let callers = (0..CALLERS)
+        .map(|_| {
+            let supervisor = supervisor.clone();
+            let barrier = Arc::clone(&barrier);
+            tokio::task::spawn_blocking(move || {
+                barrier.wait();
+                supervisor.shutdown()
+            })
+        })
+        .collect::<Vec<_>>();
+    for caller in callers {
+        let result = tokio::time::timeout(Duration::from_secs(1), caller)
+            .await
+            .unwrap_or_else(|_| unreachable!("concurrent shutdown must not deadlock"))
+            .unwrap_or_else(|error| unreachable!("shutdown task must join: {error}"));
+        result.unwrap_or_else(|error| unreachable!("all shutdown callers must succeed: {error}"));
+    }
+    assert!(!metrics.is_running());
+    assert_eq!(metrics.starts(), 1);
+    assert_eq!(metrics.shutdown_acks(), 1);
+    assert_eq!(metrics.reaps(), 1);
+    assert_eq!(metrics.queued(), 0);
+    assert_eq!(
+        supervisor
+            .detect(request(), &SupervisorCancellation::default())
+            .await,
+        Err(SupervisorError::Unavailable)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_interrupts_active_hang_kills_reaps_and_rejects_submissions() {
+    let supervisor = FileTypeSupervisor::new(
+        spec("hang", []),
+        config(Duration::from_secs(2), Duration::from_secs(1), 0),
+    );
+    let metrics = supervisor.metrics();
+    let active_supervisor = supervisor.clone();
+    let active = tokio::spawn(async move {
+        active_supervisor
+            .detect(request(), &SupervisorCancellation::default())
+            .await
+    });
+    wait_for(&metrics, SupervisorMetrics::is_running).await;
+    let queued_supervisor = supervisor.clone();
+    let queued = tokio::spawn(async move {
+        queued_supervisor
+            .detect(request(), &SupervisorCancellation::default())
+            .await
+    });
+    wait_for(&metrics, |value| value.queued() == 1).await;
+    let started = tokio::time::Instant::now();
+    supervisor
+        .shutdown()
+        .unwrap_or_else(|error| unreachable!("active shutdown must join: {error}"));
+    assert!(started.elapsed() < Duration::from_millis(250));
+    assert_eq!(
+        active
+            .await
+            .unwrap_or_else(|error| unreachable!("active request task must join: {error}")),
+        Err(SupervisorError::Unavailable)
+    );
+    assert_eq!(
+        queued
+            .await
+            .unwrap_or_else(|error| unreachable!("queued request task must join: {error}")),
+        Err(SupervisorError::Unavailable)
+    );
+    assert!(!metrics.is_running());
+    assert_eq!(metrics.starts(), 1);
+    assert_eq!(metrics.shutdown_acks(), 0);
+    assert_eq!(metrics.kills(), 1);
+    assert_eq!(metrics.reaps(), 1);
+    assert_eq!(metrics.queued(), 0);
+    assert_eq!(
+        supervisor
+            .detect(request(), &SupervisorCancellation::default())
+            .await,
+        Err(SupervisorError::Unavailable)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_linearizes_with_concurrent_submissions_without_queue_leak() {
+    const SUBMITTERS: usize = 8;
+    let supervisor = FileTypeSupervisor::new(
+        spec("hang", []),
+        config(Duration::from_secs(2), Duration::from_secs(1), 0),
+    );
+    let metrics = supervisor.metrics();
+    let active_supervisor = supervisor.clone();
+    let active = tokio::spawn(async move {
+        active_supervisor
+            .detect(request(), &SupervisorCancellation::default())
+            .await
+    });
+    wait_for(&metrics, SupervisorMetrics::is_running).await;
+
+    let barrier = Arc::new(tokio::sync::Barrier::new(SUBMITTERS + 1));
+    let submissions = (0..SUBMITTERS)
+        .map(|_| {
+            let supervisor = supervisor.clone();
+            let barrier = Arc::clone(&barrier);
+            tokio::spawn(async move {
+                barrier.wait().await;
+                supervisor
+                    .detect(request(), &SupervisorCancellation::default())
+                    .await
+            })
+        })
+        .collect::<Vec<_>>();
+    let shutdown_supervisor = supervisor.clone();
+    let shutdown_barrier = Arc::clone(&barrier);
+    let shutdown = tokio::spawn(async move {
+        shutdown_barrier.wait().await;
+        tokio::task::spawn_blocking(move || shutdown_supervisor.shutdown())
+            .await
+            .unwrap_or_else(|error| unreachable!("shutdown task must join: {error}"))
+    });
+
+    shutdown
+        .await
+        .unwrap_or_else(|error| unreachable!("shutdown future must join: {error}"))
+        .unwrap_or_else(|error| unreachable!("shutdown must complete: {error}"));
+    assert_eq!(
+        active
+            .await
+            .unwrap_or_else(|error| unreachable!("active request task must join: {error}")),
+        Err(SupervisorError::Unavailable)
+    );
+    for submission in submissions {
+        let result = submission
+            .await
+            .unwrap_or_else(|error| unreachable!("submission task must join: {error}"));
+        assert!(matches!(
+            result,
+            Err(SupervisorError::Busy | SupervisorError::Unavailable)
+        ));
+    }
+    assert!(!metrics.is_running());
+    assert_eq!(metrics.starts(), 1);
+    assert_eq!(metrics.reaps(), 1);
+    assert_eq!(metrics.queued(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -432,6 +639,7 @@ async fn idle_timeout_and_last_supervisor_drop_stop_and_reap_children() {
         .unwrap_or_else(|error| unreachable!("fixture must succeed: {error}"));
     wait_for(&metrics, |value| value.reaps() == 1).await;
     assert!(!metrics.is_running());
+    assert_eq!(metrics.shutdown_acks(), 1);
 
     let supervisor = FileTypeSupervisor::new(
         spec("success", []),
@@ -443,8 +651,9 @@ async fn idle_timeout_and_last_supervisor_drop_stop_and_reap_children() {
         .await
         .unwrap_or_else(|error| unreachable!("fixture must succeed: {error}"));
     drop(supervisor);
-    wait_for(&metrics, |value| value.reaps() == 1).await;
     assert!(!metrics.is_running());
+    assert_eq!(metrics.shutdown_acks(), 1);
+    assert_eq!(metrics.reaps(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

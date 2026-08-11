@@ -7,9 +7,9 @@ use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -220,6 +220,11 @@ pub enum SupervisorError {
     Integrity,
 }
 
+/// Redacted failure to complete deterministic supervisor shutdown.
+#[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
+#[error("file type sidecar shutdown failed")]
+pub struct SupervisorShutdownError;
+
 /// Cloneable cooperative cancellation signal for one invocation.
 #[derive(Clone, Debug)]
 pub struct SupervisorCancellation {
@@ -266,6 +271,7 @@ struct Metrics {
     queued: AtomicU64,
     stderr_retained: AtomicU64,
     stderr_discarded: AtomicU64,
+    shutdown_acks: AtomicU64,
 }
 
 /// Read-only lifecycle counters containing no path, stderr content, or detector output.
@@ -322,6 +328,12 @@ impl SupervisorMetrics {
     pub fn stderr_discarded_bytes(&self) -> u64 {
         self.inner.stderr_discarded.load(Ordering::Acquire)
     }
+
+    /// Returns orderly worker shutdown acknowledgements observed before process exit.
+    #[must_use]
+    pub fn shutdown_acks(&self) -> u64 {
+        self.inner.shutdown_acks.load(Ordering::Acquire)
+    }
 }
 
 struct Invocation {
@@ -333,11 +345,34 @@ struct Invocation {
 }
 
 /// Lazy actor-backed supervisor. Clones share one process and one bounded queue.
-#[derive(Clone)]
 pub struct FileTypeSupervisor {
-    requests: SyncSender<Invocation>,
+    ownership: Arc<SupervisorOwnership>,
     config: SupervisorConfig,
     metrics: SupervisorMetrics,
+}
+
+impl Clone for FileTypeSupervisor {
+    fn clone(&self) -> Self {
+        Self {
+            ownership: Arc::clone(&self.ownership),
+            config: self.config,
+            metrics: self.metrics.clone(),
+        }
+    }
+}
+
+struct SupervisorOwnership {
+    requests: Mutex<Option<SyncSender<Invocation>>>,
+    shutdown: Arc<AtomicBool>,
+    lifecycle: Mutex<ActorLifecycle>,
+    stopped: Condvar,
+}
+
+struct ActorLifecycle {
+    handle: Option<thread::JoinHandle<()>>,
+    joining: bool,
+    stopped: bool,
+    failed: bool,
 }
 
 /// Adapter from the pure detector contract to the isolated native sidecar.
@@ -472,9 +507,22 @@ impl FileTypeSupervisor {
             inner: Arc::new(Metrics::default()),
         };
         let actor_metrics = metrics.clone();
-        thread::spawn(move || run_actor(spec, config, actor_metrics, &receiver));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let actor_shutdown = Arc::clone(&shutdown);
+        let handle =
+            thread::spawn(move || run_actor(spec, config, actor_metrics, &receiver, &actor_shutdown));
         Self {
-            requests,
+            ownership: Arc::new(SupervisorOwnership {
+                requests: Mutex::new(Some(requests)),
+                shutdown,
+                lifecycle: Mutex::new(ActorLifecycle {
+                    handle: Some(handle),
+                    joining: false,
+                    stopped: false,
+                    failed: false,
+                }),
+                stopped: Condvar::new(),
+            }),
             config,
             metrics,
         }
@@ -484,6 +532,18 @@ impl FileTypeSupervisor {
     #[must_use]
     pub fn metrics(&self) -> SupervisorMetrics {
         self.metrics.clone()
+    }
+
+    /// Stops new submissions, terminates and reaps any child, and joins the lifecycle actor.
+    ///
+    /// Repeated and concurrent calls wait for the same terminal acknowledgement and succeed once
+    /// the actor has joined.
+    ///
+    /// # Errors
+    ///
+    /// Returns a redacted error if lifecycle synchronization is poisoned or the actor panicked.
+    pub fn shutdown(&self) -> Result<(), SupervisorShutdownError> {
+        self.ownership.shutdown()
     }
 
     /// Detects one source with total deadline, cancellation, and drop safety.
@@ -499,6 +559,9 @@ impl FileTypeSupervisor {
         if cancellation.is_cancelled() {
             return Err(SupervisorError::Cancelled);
         }
+        if self.ownership.shutdown.load(Ordering::Acquire) {
+            return Err(SupervisorError::Unavailable);
+        }
         let (response, receiver) = oneshot::channel();
         let (abandoned, abandoned_receiver) = watch::channel(false);
         let mut guard = InvocationGuard {
@@ -511,8 +574,22 @@ impl FileTypeSupervisor {
             abandoned: abandoned_receiver,
             response,
         };
-        self.metrics.inner.queued.fetch_add(1, Ordering::AcqRel);
-        if let Err(error) = self.requests.try_send(invocation) {
+        let send_result = {
+            let requests = self
+                .ownership
+                .requests
+                .lock()
+                .map_err(|_| SupervisorError::Unavailable)?;
+            if self.ownership.shutdown.load(Ordering::Acquire) {
+                return Err(SupervisorError::Unavailable);
+            }
+            let sender = requests.as_ref().ok_or(SupervisorError::Unavailable)?;
+            self.metrics.inner.queued.fetch_add(1, Ordering::AcqRel);
+            let send_result = sender.try_send(invocation);
+            drop(requests);
+            send_result
+        };
+        if let Err(error) = send_result {
             self.metrics.inner.queued.fetch_sub(1, Ordering::AcqRel);
             return Err(match error {
                 TrySendError::Full(_) => SupervisorError::Busy,
@@ -522,6 +599,56 @@ impl FileTypeSupervisor {
         let result = receiver.await.map_err(|_| SupervisorError::Unavailable)?;
         guard.disarm();
         result
+    }
+}
+
+impl SupervisorOwnership {
+    fn shutdown(&self) -> Result<(), SupervisorShutdownError> {
+        let requests = {
+            let mut requests = self.requests.lock().map_err(|_| SupervisorShutdownError)?;
+            self.shutdown.store(true, Ordering::Release);
+            requests.take()
+        };
+        drop(requests);
+
+        let handle = {
+            let mut lifecycle = self.lifecycle.lock().map_err(|_| SupervisorShutdownError)?;
+            loop {
+                if lifecycle.stopped {
+                    return if lifecycle.failed {
+                        Err(SupervisorShutdownError)
+                    } else {
+                        Ok(())
+                    };
+                }
+                if !lifecycle.joining {
+                    lifecycle.joining = true;
+                    break lifecycle.handle.take();
+                }
+                lifecycle = self
+                    .stopped
+                    .wait(lifecycle)
+                    .map_err(|_| SupervisorShutdownError)?;
+            }
+        };
+        let joined = handle.is_none_or(|handle| handle.join().is_ok());
+        let mut lifecycle = self.lifecycle.lock().map_err(|_| SupervisorShutdownError)?;
+        lifecycle.stopped = true;
+        lifecycle.joining = false;
+        lifecycle.failed = !joined;
+        self.stopped.notify_all();
+        drop(lifecycle);
+        if joined {
+            Ok(())
+        } else {
+            Err(SupervisorShutdownError)
+        }
+    }
+}
+
+impl Drop for SupervisorOwnership {
+    fn drop(&mut self) {
+        let _ = self.shutdown();
     }
 }
 
@@ -571,6 +698,7 @@ fn run_actor(
     config: SupervisorConfig,
     metrics: SupervisorMetrics,
     requests: &Receiver<Invocation>,
+    shutdown: &AtomicBool,
 ) {
     let mut actor = Actor {
         spec,
@@ -580,6 +708,11 @@ fn run_actor(
         idle_deadline: None,
     };
     loop {
+        if shutdown.load(Ordering::Acquire) {
+            actor.terminate(true);
+            reject_pending(requests, &actor.metrics);
+            return;
+        }
         let invocation = if let Some(deadline) = actor.idle_deadline {
             match requests.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                 Ok(request) => Some(request),
@@ -595,11 +728,12 @@ fn run_actor(
         };
         let Some(invocation) = invocation else {
             actor.terminate(true);
+            reject_pending(requests, &actor.metrics);
             return;
         };
         actor.metrics.inner.queued.fetch_sub(1, Ordering::AcqRel);
         actor.idle_deadline = None;
-        let result = actor.execute(&invocation);
+        let result = actor.execute(&invocation, shutdown);
         if actor.process.is_some() {
             actor.idle_deadline = Some(Instant::now() + actor.config.idle_timeout);
         }
@@ -607,8 +741,22 @@ fn run_actor(
     }
 }
 
+fn reject_pending(requests: &Receiver<Invocation>, metrics: &SupervisorMetrics) {
+    while let Ok(invocation) = requests.try_recv() {
+        metrics.inner.queued.fetch_sub(1, Ordering::AcqRel);
+        let _ = invocation.response.send(Err(SupervisorError::Unavailable));
+    }
+}
+
 impl Actor {
-    fn execute(&mut self, invocation: &Invocation) -> Result<WorkerResponse, SupervisorError> {
+    fn execute(
+        &mut self,
+        invocation: &Invocation,
+        shutdown: &AtomicBool,
+    ) -> Result<WorkerResponse, SupervisorError> {
+        if shutdown.load(Ordering::Acquire) {
+            return Err(SupervisorError::Unavailable);
+        }
         if *invocation.cancellation.borrow() || *invocation.abandoned.borrow() {
             return Err(SupervisorError::Cancelled);
         }
@@ -618,6 +766,7 @@ impl Actor {
         let result = exchange(
             self.process.as_mut().ok_or(SupervisorError::Unavailable)?,
             invocation,
+            shutdown,
         );
         if result.is_err() {
             self.terminate(true);
@@ -665,11 +814,10 @@ impl Actor {
             return;
         };
         self.metrics.inner.generation.fetch_add(1, Ordering::AcqRel);
-        if cooperative && let Ok(payload) = encode_command(&WorkerCommand::Shutdown) {
-            let (completion, _receipt) = mpsc::sync_channel(1);
-            let _ = process.writes.try_send(WriteRequest { payload, completion });
-        }
         let deadline = Instant::now() + self.config.termination_grace;
+        if cooperative && request_shutdown_ack(&process, deadline) {
+            self.metrics.inner.shutdown_acks.fetch_add(1, Ordering::AcqRel);
+        }
         let exited = loop {
             match process.child.try_wait() {
                 Ok(Some(_)) => break true,
@@ -689,6 +837,42 @@ impl Actor {
         let _ = process.stderr_thread.join();
         self.metrics.inner.reaps.fetch_add(1, Ordering::AcqRel);
         self.metrics.inner.running.store(false, Ordering::Release);
+    }
+}
+
+fn request_shutdown_ack(process: &ManagedChild, deadline: Instant) -> bool {
+    let Ok(payload) = encode_command(&WorkerCommand::Shutdown) else {
+        return false;
+    };
+    let (completion, receipt) = mpsc::sync_channel(1);
+    if process
+        .writes
+        .try_send(WriteRequest { payload, completion })
+        .is_err()
+    {
+        return false;
+    }
+    loop {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        match receipt.try_recv() {
+            Ok(Ok(())) => break,
+            Ok(Err(_)) | Err(TryRecvError::Disconnected) => return false,
+            Err(TryRecvError::Empty) => thread::sleep(Duration::from_millis(2)),
+        }
+    }
+    loop {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        match process.responses.try_recv() {
+            Ok(Ok(payload)) => {
+                return matches!(decode_response(&payload), Ok(WorkerResponse::ShutdownAck));
+            }
+            Ok(Err(_)) | Err(TryRecvError::Disconnected) => return false,
+            Err(TryRecvError::Empty) => thread::sleep(Duration::from_millis(2)),
+        }
     }
 }
 
@@ -731,7 +915,11 @@ fn verify_artifact(artifact: &ExpectedArtifact) -> Result<(), SupervisorError> {
     }
 }
 
-fn exchange(process: &ManagedChild, invocation: &Invocation) -> Result<WorkerResponse, SupervisorError> {
+fn exchange(
+    process: &ManagedChild,
+    invocation: &Invocation,
+    shutdown: &AtomicBool,
+) -> Result<WorkerResponse, SupervisorError> {
     let generation = process.generation;
     let payload = encode_command(&WorkerCommand::Detect(invocation.request.clone()))
         .map_err(|_| SupervisorError::Protocol)?;
@@ -743,8 +931,11 @@ fn exchange(process: &ManagedChild, invocation: &Invocation) -> Result<WorkerRes
             completion: write_completion,
         })
         .map_err(|_| SupervisorError::Unavailable)?;
-    wait_for_write(&write_receipt, invocation)?;
+    wait_for_write(&write_receipt, invocation, shutdown)?;
     let payload = loop {
+        if shutdown.load(Ordering::Acquire) {
+            return Err(SupervisorError::Unavailable);
+        }
         if *invocation.abandoned.borrow() || *invocation.cancellation.borrow() {
             return Err(SupervisorError::Cancelled);
         }
@@ -776,8 +967,12 @@ fn exchange(process: &ManagedChild, invocation: &Invocation) -> Result<WorkerRes
 fn wait_for_write(
     receipt: &Receiver<Result<(), SupervisorError>>,
     invocation: &Invocation,
+    shutdown: &AtomicBool,
 ) -> Result<(), SupervisorError> {
     loop {
+        if shutdown.load(Ordering::Acquire) {
+            return Err(SupervisorError::Unavailable);
+        }
         if *invocation.abandoned.borrow() || *invocation.cancellation.borrow() {
             return Err(SupervisorError::Cancelled);
         }
