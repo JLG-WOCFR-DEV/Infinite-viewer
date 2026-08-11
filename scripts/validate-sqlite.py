@@ -58,6 +58,73 @@ def browse_crop(connection: sqlite3.Connection, asset_id: bytes) -> tuple[float,
     return row
 
 
+def assert_v7_structure(connection: sqlite3.Connection) -> None:
+    """Check v7 SQL shape only; native-key encoding belongs to Rust tests."""
+    root_columns = {row[1] for row in connection.execute("PRAGMA table_info(roots)")}
+    assert {
+        "path_key",
+        "path_display",
+        "directory_file_id_key",
+        "path_key_verified",
+    } <= root_columns
+    location_columns = {row[1] for row in connection.execute("PRAGMA table_info(asset_locations)")}
+    assert {
+        "location_id",
+        "relative_path_key",
+        "relative_path_display",
+        "file_id_key",
+        "path_key_verified",
+    } <= location_columns
+    assert connection.execute(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'asset_locations_v6'"
+    ).fetchone() == (0,)
+    assert connection.execute(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'asset_locations_v7'"
+    ).fetchone() == (0,)
+    indexes = {
+        row[1]
+        for row in connection.execute(
+            "SELECT type, name FROM sqlite_master "
+            "WHERE type = 'index' AND tbl_name = 'asset_locations'"
+        )
+    }
+    assert {
+        "asset_locations_path_unique",
+        "asset_locations_file_id_idx",
+        "asset_locations_root_seen_idx",
+        "asset_locations_root_search_idx",
+        "asset_locations_root_layout_idx",
+        "asset_locations_root_scan_idx",
+        "asset_locations_native_key_unique",
+    } <= indexes
+
+
+def finalize_v7_sql_contract(connection: sqlite3.Connection) -> None:
+    """Emulate the Rust swap using the v7 SQL phase-1 table, without encoding paths."""
+    connection.executescript(
+        """
+        DROP TABLE asset_locations_v6;
+        ALTER TABLE asset_locations_v7 RENAME TO asset_locations;
+        CREATE UNIQUE INDEX asset_locations_path_unique
+          ON asset_locations(root_id, relative_path);
+        CREATE INDEX asset_locations_file_id_idx
+          ON asset_locations(root_id, file_id)
+          WHERE file_id IS NOT NULL;
+        CREATE INDEX asset_locations_root_seen_idx
+          ON asset_locations(root_id, last_seen_at);
+        CREATE INDEX asset_locations_root_search_idx
+          ON asset_locations(root_id, asset_id_search);
+        CREATE INDEX asset_locations_root_layout_idx
+          ON asset_locations(root_id, relative_path COLLATE NOCASE, asset_id);
+        CREATE INDEX asset_locations_root_scan_idx
+          ON asset_locations(root_id, last_seen_scan_id);
+        CREATE UNIQUE INDEX asset_locations_native_key_unique
+          ON asset_locations(root_id, relative_path_key)
+          WHERE relative_path_key IS NOT NULL;
+        """
+    )
+
+
 def selected_preview(connection: sqlite3.Connection, asset_id: bytes) -> str | None:
     row = connection.execute(
         """
@@ -82,6 +149,9 @@ def main() -> None:
     connection = sqlite3.connect(":memory:")
     connection.execute("PRAGMA foreign_keys = ON")
     latest_version = apply_migrations(connection)
+    assert latest_version == 7, latest_version
+    finalize_v7_sql_contract(connection)
+    assert_v7_structure(connection)
 
     root_id = uuid.uuid4().bytes
     asset_id = uuid.uuid4().bytes
@@ -101,11 +171,26 @@ def main() -> None:
     connection.execute(
         """
         INSERT INTO asset_locations(
-          asset_id, root_id, relative_path, file_id, byte_size, modified_at, last_seen_at,
-          asset_id_search
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          location_id, asset_id, root_id, relative_path, relative_path_key,
+          relative_path_display, file_id, file_id_key, path_key_verified,
+          byte_size, modified_at, last_seen_at, asset_id_search
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (asset_id, root_id, "Bretagne/cote.jpg", "file-1", 12_000, 2, 3, str(uuid.UUID(bytes=asset_id))),
+        (
+            uuid.uuid4().bytes,
+            asset_id,
+            root_id,
+            "Bretagne/cote.jpg",
+            b"fixture-native-relative-key",
+            "Bretagne/cote.jpg",
+            "file-1",
+            b"fixture-file-id-key",
+            1,
+            12_000,
+            2,
+            3,
+            str(uuid.UUID(bytes=asset_id)),
+        ),
     )
     connection.execute(
         """
@@ -230,14 +315,16 @@ def main() -> None:
     assert connection.execute("SELECT MAX(version) FROM schema_migrations").fetchone() == (
         latest_version,
     )
-    assert latest_version == 6, latest_version
+    assert connection.execute("SELECT COUNT(*) FROM asset_locations").fetchone() == (1,)
+    assert latest_version == 7, latest_version
+    assert connection.execute("PRAGMA foreign_key_check").fetchone() is None
     assert connection.execute("PRAGMA quick_check").fetchone() == ("ok",)
 
     fts5 = connection.execute("SELECT sqlite_compileoption_used('ENABLE_FTS5')").fetchone()[0]
     print(
         f"SQLite catalogue validated: schema={latest_version}, SQLite {sqlite3.sqlite_version}, "
-        f"FTS5={'yes' if fts5 else 'runtime-available'}, browse-cache=ok, "
-        "rotation=ok, crop=ok, quick_check=ok."
+        f"FTS5={'yes' if fts5 else 'runtime-available'}, browse-cache=ok, v7-structure=ok, "
+        "rotation=ok, crop=ok, foreign-key-check=ok, quick_check=ok."
     )
 
 

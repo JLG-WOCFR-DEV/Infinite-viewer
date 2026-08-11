@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use atlas_geometry_core::{GeometryEdit, GeometryError, NormalizedRect, PixelSize};
 use atlas_library_scanner::{ScanBatch, ScanCompletion, ScanReport, ScannedAsset};
-use atlas_native_path_key::NativePathKeyError;
+use atlas_native_path_key::{NativePathKey, NativePathKeyError};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -20,6 +20,7 @@ const BROWSE_MIGRATION_VERSION: i64 = 3;
 const SEARCH_JOIN_MIGRATION_VERSION: i64 = 4;
 const SEARCH_LAYOUT_MIGRATION_VERSION: i64 = 5;
 const SCAN_LEASE_MIGRATION_VERSION: i64 = 6;
+const NATIVE_PATH_MIGRATION_VERSION: i64 = 7;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogStoreConfig {
@@ -184,6 +185,8 @@ pub enum CatalogError {
     InvalidAssetIdentifier(String),
     #[error("SQLite quick_check returned {0}")]
     IntegrityCheckFailed(String),
+    #[error("SQLite foreign_key_check returned {0}")]
+    ForeignKeyCheckFailed(String),
     #[error("geometry error: {0}")]
     Geometry(#[from] GeometryError),
     #[error("asset {0} does not exist")]
@@ -274,15 +277,23 @@ impl CatalogStore {
     ///
     /// Returns [`CatalogError`] when the `SQLite` write fails.
     pub fn upsert_root(&self, root: &RootRecord) -> Result<(), CatalogError> {
+        let path_key = NativePathKey::from_absolute_path(&root.path)?;
+        let path_display = path_key.display_lossy();
         self.connection.execute(
-            "INSERT INTO roots (id, path, volume_id, created_at)
-             VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO roots (id, path, path_key, path_display, path_key_verified, volume_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(id) DO UPDATE SET
                path = excluded.path,
+               path_key = excluded.path_key,
+               path_display = excluded.path_display,
+               path_key_verified = excluded.path_key_verified,
                volume_id = excluded.volume_id",
             params![
                 root.id,
                 path_to_database_text(&root.path),
+                path_key.as_blob(),
+                path_display,
+                1_i64,
                 root.volume_id,
                 root.created_at
             ],
@@ -427,22 +438,32 @@ impl CatalogStore {
     /// Returns an error when the byte size exceeds `SQLite`'s range or the write fails.
     pub fn upsert_asset_location(&self, location: &AssetLocationRecord) -> Result<(), CatalogError> {
         let byte_size = sqlite_integer(location.byte_size, "byte_size")?;
+        let relative_path_key = NativePathKey::from_relative_path(&location.relative_path)?;
+        let relative_path_display = relative_path_key.display_lossy();
 
         self.connection.execute(
             "INSERT INTO asset_locations (
-               asset_id, root_id, relative_path, file_id, byte_size, modified_at, last_seen_at,
+               location_id, asset_id, root_id, relative_path, relative_path_key, relative_path_display,
+               file_id, file_id_key, path_key_verified, byte_size, modified_at, last_seen_at,
                asset_id_search
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(asset_id, root_id, relative_path) DO UPDATE SET
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, 1, ?8, ?9, ?10, ?11)
+             ON CONFLICT(root_id, relative_path) DO UPDATE SET
+               asset_id = excluded.asset_id,
+               relative_path_key = excluded.relative_path_key,
+               relative_path_display = excluded.relative_path_display,
                file_id = excluded.file_id,
+               path_key_verified = excluded.path_key_verified,
                byte_size = excluded.byte_size,
                modified_at = excluded.modified_at,
                last_seen_at = excluded.last_seen_at,
                asset_id_search = excluded.asset_id_search",
             params![
+                Uuid::new_v4(),
                 location.asset_id,
                 location.root_id,
                 path_to_database_text(&location.relative_path),
+                relative_path_key.as_blob(),
+                relative_path_display,
                 location.file_id,
                 byte_size,
                 location.modified_at,
@@ -463,6 +484,8 @@ impl CatalogStore {
         upsert_scan_root_in_transaction(
             &transaction,
             report.root_id,
+            &report.root_path_key,
+            &report.root_path_display,
             &report.root_path,
             report.started_at_ms,
         )?;
@@ -1539,14 +1562,27 @@ impl StoredBrowseAsset {
 fn upsert_scan_root_in_transaction(
     transaction: &Transaction<'_>,
     root_id: Uuid,
+    root_path_key: &NativePathKey,
+    root_path_display: &str,
     root_path: &str,
     started_at_ms: i64,
 ) -> Result<(), CatalogError> {
     transaction.execute(
-        "INSERT INTO roots (id, path, volume_id, created_at)
-         VALUES (?1, ?2, NULL, ?3)
-         ON CONFLICT(id) DO UPDATE SET path = excluded.path",
-        params![root_id, root_path, started_at_ms],
+        "INSERT INTO roots (id, path, path_key, path_display, path_key_verified, volume_id, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6)
+         ON CONFLICT(id) DO UPDATE SET
+           path = excluded.path,
+           path_key = excluded.path_key,
+           path_display = excluded.path_display,
+           path_key_verified = excluded.path_key_verified",
+        params![
+            root_id,
+            root_path,
+            root_path_key.as_blob(),
+            root_path_display,
+            1_i64,
+            started_at_ms,
+        ],
     )?;
     Ok(())
 }
@@ -1560,6 +1596,8 @@ fn begin_scan_in_transaction(
     upsert_scan_root_in_transaction(
         transaction,
         progress.root_id,
+        &progress.root_path_key,
+        &progress.root_path_display,
         &progress.root_path,
         progress.started_at_ms,
     )?;
@@ -1620,6 +1658,8 @@ fn apply_scan_batch_in_transaction(
     upsert_scan_root_in_transaction(
         transaction,
         batch.progress.root_id,
+        &batch.progress.root_path_key,
+        &batch.progress.root_path_display,
         &batch.progress.root_path,
         batch.progress.started_at_ms,
     )?;
@@ -1652,6 +1692,8 @@ fn complete_scan_in_transaction(
     upsert_scan_root_in_transaction(
         transaction,
         progress.root_id,
+        &progress.root_path_key,
+        &progress.root_path_display,
         &progress.root_path,
         progress.started_at_ms,
     )?;
@@ -1945,22 +1987,30 @@ fn upsert_scanned_asset_in_transaction(
     )?;
     transaction.execute(
         "INSERT INTO asset_locations (
-           asset_id, root_id, relative_path, file_id, byte_size, modified_at, last_seen_at,
+           location_id, asset_id, root_id, relative_path, relative_path_key, relative_path_display,
+           file_id, file_id_key, path_key_verified, byte_size, modified_at, last_seen_at,
            asset_id_search, last_seen_scan_id
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT(root_id, relative_path) DO UPDATE SET
            asset_id = excluded.asset_id,
+           relative_path_key = excluded.relative_path_key,
+           relative_path_display = excluded.relative_path_display,
            file_id = excluded.file_id,
+           path_key_verified = excluded.path_key_verified,
            byte_size = excluded.byte_size,
            modified_at = excluded.modified_at,
            last_seen_at = excluded.last_seen_at,
            asset_id_search = excluded.asset_id_search,
            last_seen_scan_id = excluded.last_seen_scan_id",
         params![
+            Uuid::new_v4(),
             scanned.asset_id,
             scanned.root_id,
             scanned.relative_path,
+            scanned.relative_path_key.as_blob(),
+            scanned.relative_path_display,
             scanned.file_id,
+            1_i64,
             sqlite_integer(scanned.byte_size, "scanned byte size")?,
             scanned.modified_at_ms,
             started_at_ms,
@@ -2150,7 +2200,21 @@ fn configure_connection(connection: &Connection, enable_wal: bool) -> Result<(),
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NativePathMigrationStep {
+    AfterBackfill,
+    AfterReplacement,
+}
+
 fn apply_migrations(connection: &mut Connection, enable_fts5: bool) -> Result<(), CatalogError> {
+    apply_migrations_with_hook(connection, enable_fts5, &mut |_| Ok(()))
+}
+
+fn apply_migrations_with_hook(
+    connection: &mut Connection,
+    enable_fts5: bool,
+    hook: &mut dyn FnMut(NativePathMigrationStep) -> Result<(), CatalogError>,
+) -> Result<(), CatalogError> {
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
            version INTEGER PRIMARY KEY NOT NULL,
@@ -2192,7 +2256,230 @@ fn apply_migrations(connection: &mut Connection, enable_fts5: bool) -> Result<()
         SCAN_LEASE_MIGRATION_VERSION,
         include_str!("../migrations/0006_scan_leases.sql"),
     )?;
+    apply_native_path_migration(connection, hook)?;
 
+    Ok(())
+}
+
+fn apply_native_path_migration(
+    connection: &mut Connection,
+    hook: &mut dyn FnMut(NativePathMigrationStep) -> Result<(), CatalogError>,
+) -> Result<(), CatalogError> {
+    let transaction = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let already_applied = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
+        [NATIVE_PATH_MIGRATION_VERSION],
+        |row| row.get::<_, i64>(0),
+    )? != 0;
+    if already_applied {
+        transaction.commit()?;
+        return Ok(());
+    }
+
+    transaction.execute_batch(include_str!("../migrations/0007_native_paths.sql"))?;
+    let source_location_count: i64 =
+        transaction.query_row("SELECT COUNT(*) FROM asset_locations_v6", [], |row| row.get(0))?;
+    let root_paths = backfill_native_roots(&transaction)?;
+    backfill_native_locations(&transaction, &root_paths)?;
+    clear_ambiguous_native_location_keys(&transaction)?;
+    let backfilled_location_count: i64 =
+        transaction.query_row("SELECT COUNT(*) FROM asset_locations_v7", [], |row| row.get(0))?;
+    if source_location_count != backfilled_location_count {
+        return Err(CatalogError::IntegrityCheckFailed(format!(
+            "native path migration changed location count from {source_location_count} to {backfilled_location_count}"
+        )));
+    }
+    hook(NativePathMigrationStep::AfterBackfill)?;
+
+    transaction.execute_batch(
+        "DROP TABLE asset_locations_v6;
+         ALTER TABLE asset_locations_v7 RENAME TO asset_locations;
+         CREATE UNIQUE INDEX asset_locations_path_unique
+           ON asset_locations(root_id, relative_path);
+         CREATE INDEX asset_locations_file_id_idx
+           ON asset_locations(root_id, file_id)
+           WHERE file_id IS NOT NULL;
+         CREATE INDEX asset_locations_root_seen_idx
+           ON asset_locations(root_id, last_seen_at);
+         CREATE INDEX asset_locations_root_search_idx
+           ON asset_locations(root_id, asset_id_search);
+         CREATE INDEX asset_locations_root_layout_idx
+           ON asset_locations(root_id, relative_path COLLATE NOCASE, asset_id);
+         CREATE INDEX asset_locations_root_scan_idx
+           ON asset_locations(root_id, last_seen_scan_id);
+         CREATE UNIQUE INDEX asset_locations_native_key_unique
+           ON asset_locations(root_id, relative_path_key)
+           WHERE relative_path_key IS NOT NULL;",
+    )?;
+    hook(NativePathMigrationStep::AfterReplacement)?;
+    ensure_transaction_integrity(&transaction)?;
+    transaction.execute(
+        "INSERT INTO schema_migrations (version) VALUES (?1)",
+        [NATIVE_PATH_MIGRATION_VERSION],
+    )?;
+    transaction.commit()?;
+    Ok(())
+}
+
+#[derive(Debug)]
+struct LegacyRootPath {
+    path: String,
+    verified: bool,
+}
+
+fn backfill_native_roots(
+    transaction: &Transaction<'_>,
+) -> Result<HashMap<Uuid, LegacyRootPath>, CatalogError> {
+    let roots = {
+        let mut statement = transaction.prepare("SELECT id, path FROM roots")?;
+        statement
+            .query_map([], |row| Ok((row.get::<_, Uuid>(0)?, row.get::<_, String>(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    let mut backfilled = HashMap::with_capacity(roots.len());
+    for (root_id, legacy_path) in roots {
+        let key = NativePathKey::from_absolute_path(Path::new(&legacy_path)).ok();
+        // A v6 TEXT value containing U+FFFD may be a lossy rendering of one or more native
+        // byte paths. It cannot safely select a new identity during migration.
+        let verified = !legacy_path.contains('\u{fffd}')
+            && key.as_ref().is_some_and(|_| Path::new(&legacy_path).is_dir());
+        transaction.execute(
+            "UPDATE roots
+             SET path_key = ?2,
+                 path_display = ?3,
+                 path_key_verified = ?4
+             WHERE id = ?1",
+            params![
+                root_id,
+                key.as_ref().filter(|_| verified).map(NativePathKey::as_blob),
+                legacy_path,
+                bool_as_integer(verified),
+            ],
+        )?;
+        backfilled.insert(
+            root_id,
+            LegacyRootPath {
+                path: legacy_path,
+                verified,
+            },
+        );
+    }
+    Ok(backfilled)
+}
+
+fn backfill_native_locations(
+    transaction: &Transaction<'_>,
+    roots: &HashMap<Uuid, LegacyRootPath>,
+) -> Result<(), CatalogError> {
+    type LegacyLocation = (
+        Uuid,
+        Uuid,
+        String,
+        Option<String>,
+        i64,
+        i64,
+        i64,
+        Option<String>,
+        Option<Uuid>,
+    );
+    let locations = {
+        let mut statement = transaction.prepare(
+            "SELECT asset_id, root_id, relative_path, file_id, byte_size, modified_at, last_seen_at,
+                    asset_id_search, last_seen_scan_id
+             FROM asset_locations_v6",
+        )?;
+        statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, Uuid>(0)?,
+                    row.get::<_, Uuid>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, i64>(6)?,
+                    row.get::<_, Option<String>>(7)?,
+                    row.get::<_, Option<Uuid>>(8)?,
+                ))
+            })?
+            .collect::<Result<Vec<LegacyLocation>, _>>()?
+    };
+    for (
+        asset_id,
+        root_id,
+        relative_path,
+        file_id,
+        byte_size,
+        modified_at,
+        last_seen_at,
+        asset_id_search,
+        last_seen_scan_id,
+    ) in locations
+    {
+        let key = NativePathKey::from_relative_path(Path::new(&relative_path)).ok();
+        let root = roots.get(&root_id);
+        let verified = root.is_some_and(|root| {
+            root.verified
+                && !relative_path.contains('\u{fffd}')
+                && key.is_some()
+                && Path::new(&root.path).join(&relative_path).is_file()
+        });
+        let display = relative_path.clone();
+        transaction.execute(
+            "INSERT INTO asset_locations_v7 (
+               location_id, asset_id, root_id, relative_path, relative_path_key, relative_path_display,
+               file_id, file_id_key, path_key_verified, byte_size, modified_at, last_seen_at,
+               asset_id_search, last_seen_scan_id
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                Uuid::new_v4(),
+                asset_id,
+                root_id,
+                relative_path,
+                key.as_ref().filter(|_| verified).map(NativePathKey::as_blob),
+                display,
+                file_id,
+                bool_as_integer(verified),
+                byte_size,
+                modified_at,
+                last_seen_at,
+                asset_id_search,
+                last_seen_scan_id,
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+fn clear_ambiguous_native_location_keys(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
+    transaction.execute(
+        "UPDATE asset_locations_v7 AS location
+         SET relative_path_key = NULL,
+             path_key_verified = 0
+         WHERE relative_path_key IS NOT NULL
+           AND EXISTS (
+             SELECT 1
+             FROM asset_locations_v7 AS duplicate
+             WHERE duplicate.root_id = location.root_id
+               AND duplicate.relative_path_key = location.relative_path_key
+               AND duplicate.location_id != location.location_id
+           )",
+        [],
+    )?;
+    Ok(())
+}
+
+fn ensure_transaction_integrity(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
+    let foreign_key_issue = transaction
+        .query_row("PRAGMA foreign_key_check", [], |row| row.get::<_, String>(0))
+        .optional()?;
+    if let Some(issue) = foreign_key_issue {
+        return Err(CatalogError::ForeignKeyCheckFailed(issue));
+    }
+    let quick_check: String = transaction.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+    if quick_check != "ok" {
+        return Err(CatalogError::IntegrityCheckFailed(quick_check));
+    }
     Ok(())
 }
 
@@ -2251,13 +2538,14 @@ mod tests {
     use super::{
         AssetClassificationUpdate, AssetLocationRecord, AssetRecord, BROWSE_MIGRATION_VERSION,
         CORE_MIGRATION_VERSION, CacheEntryRecord, CatalogError, CatalogStore, CatalogStoreConfig,
-        FTS5_MIGRATION_VERSION, RootRecord, SCAN_LEASE_MIGRATION_VERSION, SearchDocument, apply_migration,
+        FTS5_MIGRATION_VERSION, NATIVE_PATH_MIGRATION_VERSION, NativePathMigrationStep, RootRecord,
+        SCAN_LEASE_MIGRATION_VERSION, SearchDocument, apply_migration, apply_migrations_with_hook,
         configure_connection,
     };
     use atlas_geometry_core::{GeometryEdit, NormalizedRect};
     use atlas_library_scanner::{ObservedPath, ScanReport, ScannedAsset};
     use atlas_native_path_key::NativePathKey;
-    use rusqlite::{Connection, params};
+    use rusqlite::{Connection, OptionalExtension, params};
     use std::path::{Path, PathBuf};
     use std::sync::{
         Arc,
@@ -2281,6 +2569,123 @@ mod tests {
             created_at: 1,
             updated_at: 2,
         }
+    }
+
+    fn prepare_v6_native_path_fixture(
+        database_path: &Path,
+        root_path: &Path,
+    ) -> Result<(Uuid, Uuid), CatalogError> {
+        let root_id = Uuid::from_u128(0x100);
+        let asset_id = Uuid::from_u128(0x200);
+        let mut connection = Connection::open(database_path)?;
+        configure_connection(&connection, false)?;
+        connection.execute_batch(
+            "CREATE TABLE schema_migrations (
+               version INTEGER PRIMARY KEY NOT NULL,
+               applied_at INTEGER NOT NULL DEFAULT (unixepoch('subsec') * 1000)
+             ) STRICT;",
+        )?;
+        for (version, sql) in [
+            (
+                CORE_MIGRATION_VERSION,
+                include_str!("../migrations/0001_core.sql"),
+            ),
+            (
+                FTS5_MIGRATION_VERSION,
+                include_str!("../migrations/0002_fts5.sql"),
+            ),
+            (
+                BROWSE_MIGRATION_VERSION,
+                include_str!("../migrations/0003_browse.sql"),
+            ),
+            (4, include_str!("../migrations/0004_search_join.sql")),
+            (5, include_str!("../migrations/0005_search_layout.sql")),
+            (
+                SCAN_LEASE_MIGRATION_VERSION,
+                include_str!("../migrations/0006_scan_leases.sql"),
+            ),
+        ] {
+            apply_migration(&mut connection, version, sql)?;
+        }
+        connection.execute(
+            "INSERT INTO roots (id, path, created_at) VALUES (?1, ?2, 1)",
+            params![root_id, root_path.to_string_lossy()],
+        )?;
+        connection.execute(
+            "INSERT INTO assets (id, media_type, width, height, created_at, updated_at)
+             VALUES (?1, 'image/png', 16, 16, 1, 1)",
+            [asset_id],
+        )?;
+        for relative_path in ["observed.png", "missing.png", "lossy�.png"] {
+            connection.execute(
+                "INSERT INTO asset_locations (
+                   asset_id, root_id, relative_path, byte_size, modified_at, last_seen_at, asset_id_search
+                 ) VALUES (?1, ?2, ?3, 32, 1, 1, ?4)",
+                params![asset_id, root_id, relative_path, asset_id.to_string()],
+            )?;
+        }
+        connection.execute(
+            "INSERT INTO asset_search (asset_id, file_name, path, tags, metadata)
+             VALUES (?1, 'observed.png', 'observed.png', 'fixture', 'image/png')",
+            [asset_id.to_string()],
+        )?;
+        connection.execute(
+            "INSERT INTO asset_metadata (asset_id, namespace, key, value_json)
+             VALUES (?1, 'fixture', 'camera', '\"test\"')",
+            [asset_id],
+        )?;
+        connection.execute(
+            "INSERT INTO geometry_edits (asset_id, revision, updated_at) VALUES (?1, 0, 1)",
+            [asset_id],
+        )?;
+        connection.execute(
+            "INSERT INTO cache_entries (
+               cache_key, asset_id, representation, lod, geometry_revision, color_space,
+               relative_path, byte_size, last_accessed_at, created_at
+             ) VALUES ('fixture-preview', ?1, 'preview', 160, 0, 'srgb', 'fixture.rgba', 64, 1, 1)",
+            [asset_id],
+        )?;
+        connection.execute(
+            "INSERT INTO root_scan_state (
+               root_id, last_scan_started_at, last_scan_completed_at, discovered_count, issue_count
+             ) VALUES (?1, 1, 2, 3, 0)",
+            [root_id],
+        )?;
+        connection.execute(
+            "INSERT INTO active_root_scans (
+               root_id, scan_id, started_at, lease_expires_at, processed_count, total_count,
+               discovered_count, issue_count
+             ) VALUES (?1, ?2, 1, 9999999999999, 0, 3, 0, 0)",
+            params![root_id, Uuid::from_u128(0x300)],
+        )?;
+        Ok((root_id, asset_id))
+    }
+
+    fn foreign_key_check_is_clean(connection: &Connection) -> Result<bool, CatalogError> {
+        Ok(connection
+            .query_row("PRAGMA foreign_key_check", [], |row| row.get::<_, String>(0))
+            .optional()?
+            .is_none())
+    }
+
+    fn assert_native_path_fixture_counts(connection: &Connection) -> Result<(), CatalogError> {
+        for (table, expected) in [
+            ("roots", 1),
+            ("assets", 1),
+            ("asset_locations", 3),
+            ("asset_metadata", 1),
+            ("geometry_edits", 1),
+            ("cache_entries", 1),
+            ("asset_search", 1),
+            ("root_scan_state", 1),
+            ("active_root_scans", 1),
+        ] {
+            let count = connection.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get::<_, i64>(0)
+            })?;
+            assert_eq!(count, expected, "unexpected fixture row count for {table}");
+        }
+        Ok(())
     }
 
     fn add_searchable_asset(
@@ -2442,7 +2847,7 @@ mod tests {
             metadata: "Nikon 50mm".to_owned(),
         })?;
 
-        assert_eq!(store.schema_version()?, SCAN_LEASE_MIGRATION_VERSION);
+        assert_eq!(store.schema_version()?, NATIVE_PATH_MIGRATION_VERSION);
         assert_eq!(store.asset_count()?, 1);
         assert!(store.asset_exists(asset_id)?);
         assert_eq!(store.search_asset_ids("Bretagne", 10)?, vec![asset_id]);
@@ -2595,10 +3000,303 @@ mod tests {
         }
 
         let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))?;
-        assert_eq!(store.schema_version()?, SCAN_LEASE_MIGRATION_VERSION);
+        assert_eq!(store.schema_version()?, NATIVE_PATH_MIGRATION_VERSION);
         let page = store.search_browse_assets(root_id, "archive", 0, 20)?;
         assert_eq!(page.total, 1);
         assert_eq!(page.assets[0].asset.asset_id, asset_id);
+        Ok(())
+    }
+
+    #[test]
+    fn migrates_v6_native_paths_conservatively_and_keeps_writer_identity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temporary = tempfile::tempdir()?;
+        let root_path = temporary.path().join("library");
+        std::fs::create_dir(&root_path)?;
+        let image_path = root_path.join("observed.png");
+        image::ImageBuffer::from_pixel(16, 16, image::Rgba([1_u8, 2, 3, 255]))
+            .save_with_format(&image_path, image::ImageFormat::Png)?;
+        let database_path = temporary.path().join("catalog.sqlite3");
+        let (root_id, asset_id) = prepare_v6_native_path_fixture(&database_path, &root_path)?;
+
+        let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))?;
+        assert_eq!(store.schema_version()?, NATIVE_PATH_MIGRATION_VERSION);
+        assert_native_path_fixture_counts(&store.connection)?;
+        assert_eq!(
+            store
+                .connection
+                .query_row("SELECT id FROM roots WHERE id = ?1", [root_id], |row| row
+                    .get::<_, Uuid>(0))?,
+            root_id
+        );
+        assert_eq!(
+            store
+                .connection
+                .query_row("SELECT id FROM assets WHERE id = ?1", [asset_id], |row| row
+                    .get::<_, Uuid>(0))?,
+            asset_id
+        );
+        let (observed_location_id, observed_key, observed_verified): (Uuid, Vec<u8>, i64) =
+            store.connection.query_row(
+                "SELECT location_id, relative_path_key, path_key_verified
+             FROM asset_locations WHERE root_id = ?1 AND relative_path = 'observed.png'",
+                [root_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+        assert_eq!(
+            NativePathKey::from_blob(observed_key)?.to_path_buf()?,
+            PathBuf::from("observed.png")
+        );
+        assert_eq!(observed_verified, 1);
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT COUNT(DISTINCT location_id) FROM asset_locations",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?,
+            3
+        );
+        let (missing_key, missing_verified): (Option<Vec<u8>>, i64) = store.connection.query_row(
+            "SELECT relative_path_key, path_key_verified
+             FROM asset_locations WHERE root_id = ?1 AND relative_path = 'missing.png'",
+            [root_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(missing_key, None);
+        assert_eq!(missing_verified, 0);
+        let (lossy_key, lossy_verified): (Option<Vec<u8>>, i64) = store.connection.query_row(
+            "SELECT relative_path_key, path_key_verified
+             FROM asset_locations WHERE root_id = ?1 AND relative_path = 'lossy�.png'",
+            [root_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(lossy_key, None);
+        assert_eq!(lossy_verified, 0);
+        assert!(foreign_key_check_is_clean(&store.connection)?);
+        store.quick_check()?;
+
+        let mut report =
+            atlas_library_scanner::scan_root(&root_path, atlas_library_scanner::ScanOptions::default())?;
+        report.root_id = root_id;
+        report.reconciliation_safe = false;
+        for scanned in &mut report.assets {
+            scanned.root_id = root_id;
+            scanned.asset_id = asset_id;
+        }
+        store.apply_scan_report(&report)?;
+        store.apply_scan_report(&report)?;
+        store.upsert_asset_location(&AssetLocationRecord {
+            asset_id: report.assets[0].asset_id,
+            root_id: report.root_id,
+            relative_path: PathBuf::from("observed.png"),
+            file_id: Some("manual-file-id".to_owned()),
+            byte_size: 32,
+            modified_at: 2,
+            last_seen_at: 2,
+        })?;
+        let (location_id_after, key_len_after, display_after, verified_after): (Uuid, i64, String, i64) =
+            store.connection.query_row(
+                "SELECT location_id, length(relative_path_key), relative_path_display, path_key_verified
+                 FROM asset_locations WHERE root_id = ?1 AND relative_path = 'observed.png'",
+                [root_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )?;
+        assert_eq!(location_id_after, observed_location_id);
+        assert!(key_len_after > 0);
+        assert_eq!(display_after, "observed.png");
+        assert_eq!(verified_after, 1);
+        assert_eq!(
+            store
+                .connection
+                .query_row("SELECT COUNT(*) FROM asset_locations", [], |row| row
+                    .get::<_, i64>(0))?,
+            3
+        );
+        assert_eq!(
+            store
+                .connection
+                .query_row("SELECT COUNT(*) FROM asset_search", [], |row| row
+                    .get::<_, i64>(0))?,
+            1
+        );
+        assert_eq!(
+            store
+                .connection
+                .query_row("SELECT COUNT(*) FROM active_root_scans", [], |row| row
+                    .get::<_, i64>(0))?,
+            1
+        );
+        assert!(foreign_key_check_is_clean(&store.connection)?);
+        store.quick_check()?;
+        drop(store);
+
+        let reopened = CatalogStore::open(&CatalogStoreConfig::local_default(
+            temporary.path().join("catalog.sqlite3"),
+        ))?;
+        assert_eq!(reopened.schema_version()?, NATIVE_PATH_MIGRATION_VERSION);
+        assert_eq!(
+            reopened.connection.query_row(
+                "SELECT COUNT(*) FROM schema_migrations WHERE version = ?1",
+                [NATIVE_PATH_MIGRATION_VERSION],
+                |row| row.get::<_, i64>(0),
+            )?,
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn native_path_backfill_never_commits_colliding_platform_keys() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let temporary = tempfile::tempdir()?;
+        let root_path = temporary.path().join("library");
+        std::fs::create_dir_all(root_path.join("a"))?;
+        std::fs::write(root_path.join("a/b.png"), b"fixture")?;
+        #[cfg(unix)]
+        std::fs::write(root_path.join(r"a\b.png"), b"fixture")?;
+
+        let database_path = temporary.path().join("catalog.sqlite3");
+        let (root_id, asset_id) = prepare_v6_native_path_fixture(&database_path, &root_path)?;
+        let connection = Connection::open(&database_path)?;
+        for relative_path in ["a/b.png", r"a\b.png"] {
+            connection.execute(
+                "INSERT INTO asset_locations (
+                   asset_id, root_id, relative_path, byte_size, modified_at, last_seen_at,
+                   asset_id_search
+                 ) VALUES (?1, ?2, ?3, 7, 1, 1, ?4)",
+                params![asset_id, root_id, relative_path, asset_id.to_string()],
+            )?;
+        }
+        drop(connection);
+
+        let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))?;
+        let rows = {
+            let mut statement = store.connection.prepare(
+                "SELECT relative_path, relative_path_key, path_key_verified
+                 FROM asset_locations
+                 WHERE root_id = ?1 AND relative_path IN (?2, ?3)
+                 ORDER BY relative_path",
+            )?;
+            statement
+                .query_map(params![root_id, "a/b.png", r"a\b.png"], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<Vec<u8>>>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        assert_eq!(rows.len(), 2);
+
+        #[cfg(windows)]
+        assert!(
+            rows.iter()
+                .all(|(_, key, verified)| key.is_none() && *verified == 0),
+            "Windows separator aliases must remain explicitly unverified"
+        );
+        #[cfg(unix)]
+        {
+            assert!(
+                rows.iter()
+                    .all(|(_, key, verified)| key.is_some() && *verified == 1),
+                "Unix backslashes are ordinary filename bytes"
+            );
+            assert_ne!(rows[0].1, rows[1].1);
+        }
+        store.quick_check()?;
+        Ok(())
+    }
+
+    #[test]
+    fn v7_faults_roll_back_v6_and_retry_idempotently() -> Result<(), Box<dyn std::error::Error>> {
+        for fault_step in [
+            NativePathMigrationStep::AfterBackfill,
+            NativePathMigrationStep::AfterReplacement,
+        ] {
+            let temporary = tempfile::tempdir()?;
+            let root_path = temporary.path().join("library");
+            std::fs::create_dir(&root_path)?;
+            let database_path = temporary.path().join("catalog.sqlite3");
+            let (root_id, asset_id) = prepare_v6_native_path_fixture(&database_path, &root_path)?;
+            let mut connection = Connection::open(&database_path)?;
+            configure_connection(&connection, false)?;
+            let failure = apply_migrations_with_hook(&mut connection, false, &mut |step| {
+                if step == fault_step {
+                    return Err(CatalogError::IntegrityCheckFailed("injected v7 fault".to_owned()));
+                }
+                Ok(())
+            });
+            assert!(failure.is_err());
+            assert_eq!(
+                connection.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row
+                    .get::<_, i64>(0),)?,
+                SCAN_LEASE_MIGRATION_VERSION
+            );
+            assert_eq!(
+                connection.query_row("SELECT COUNT(*) FROM asset_locations", [], |row| row
+                    .get::<_, i64>(0))?,
+                3
+            );
+            assert_eq!(
+                connection.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master
+                     WHERE type = 'table' AND name IN ('asset_locations_v6', 'asset_locations_v7')",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )?,
+                0
+            );
+            assert_eq!(
+                connection.query_row(
+                    "SELECT COUNT(*) FROM pragma_table_info('roots') WHERE name = 'path_key'",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )?,
+                0
+            );
+            assert_eq!(
+                connection.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master
+                     WHERE type = 'index' AND name IN (
+                       'asset_locations_path_unique',
+                       'asset_locations_file_id_idx',
+                       'asset_locations_root_seen_idx',
+                       'asset_locations_root_search_idx',
+                       'asset_locations_root_layout_idx',
+                       'asset_locations_root_scan_idx'
+                     )",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )?,
+                6
+            );
+            assert_native_path_fixture_counts(&connection)?;
+            assert_eq!(
+                connection.query_row("SELECT id FROM roots WHERE id = ?1", [root_id], |row| row
+                    .get::<_, Uuid>(0))?,
+                root_id
+            );
+            assert_eq!(
+                connection.query_row("SELECT id FROM assets WHERE id = ?1", [asset_id], |row| row
+                    .get::<_, Uuid>(0))?,
+                asset_id
+            );
+            assert!(foreign_key_check_is_clean(&connection)?);
+            let quick_check: String = connection.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+            assert_eq!(quick_check, "ok");
+            drop(connection);
+
+            let reopened = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))?;
+            assert_eq!(reopened.schema_version()?, NATIVE_PATH_MIGRATION_VERSION);
+            assert_eq!(
+                reopened
+                    .connection
+                    .query_row("SELECT COUNT(*) FROM asset_locations", [], |row| row
+                        .get::<_, i64>(0))?,
+                3
+            );
+        }
         Ok(())
     }
 
@@ -2632,7 +3330,7 @@ mod tests {
         store.upsert_asset(&asset)?;
 
         assert_eq!(store.asset_count()?, 1);
-        assert_eq!(store.schema_version()?, SCAN_LEASE_MIGRATION_VERSION);
+        assert_eq!(store.schema_version()?, NATIVE_PATH_MIGRATION_VERSION);
         Ok(())
     }
 
@@ -3023,7 +3721,7 @@ mod tests {
             handle.join().map_err(|_| "catalog migration worker panicked")??;
         }
         let store = CatalogStore::open(&config)?;
-        assert_eq!(store.schema_version()?, SCAN_LEASE_MIGRATION_VERSION);
+        assert_eq!(store.schema_version()?, NATIVE_PATH_MIGRATION_VERSION);
         Ok(())
     }
 

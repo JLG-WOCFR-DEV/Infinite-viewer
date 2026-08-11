@@ -84,6 +84,8 @@ The test runner should print a compact machine-readable summary containing `sche
 `unverified_count`, `foreign_key_check`, `quick_check`, rollback stage and target OS. Store any
 large output under `artifacts/`; never include source path bytes, local library paths or secrets.
 
-Until v7 exists, this document is the executable test contract rather than a passing test: the
-current catalog-store stops at schema v6 and has no v7 columns or migration hook to compile
-against.
+The Python SQLite validator intentionally exercises only the v7 SQL structure: it emulates the
+final table swap/index set and injects explicit fixture BLOBs into `asset_locations`; it does not
+claim to encode or backfill native paths. The Rust catalog-store migration tests remain
+authoritative for transactionality, filesystem verification, UUID/row preservation, codec
+correctness, and rollback hooks.
