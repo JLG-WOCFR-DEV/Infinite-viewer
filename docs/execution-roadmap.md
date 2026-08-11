@@ -255,7 +255,7 @@ L’`asset_id` reste l’identité ; le chemin est une localisation mutable.
 | R09 | FAIT     | Terra + Sol  | E2     | R07       | commit catalogue/FTS/cache                                  | transaction atomique, identité/géométrie/rating/tags/cache conservés          |
 | R10 | EN COURS | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | moteur, aperçu, confirmation, refresh et recovery macOS verts ; Windows reste |
 | R11 | EN COURS | Luna + Terra | E3     | R04       | aperçu exhaustif Base UI                                    | UI, hash, refresh et E2E macOS verts ; preuve native Windows reste            |
-| R12 | PLANIFIÉ | Luna + Terra | E3     | R07–R10   | progression, annulation, rapport et reprise UX              | pas de mutation avant confirmation ; statut actionnable par entrée            |
+| R12 | EN COURS | Luna + Terra | E3     | R07–R10   | historique, rapport et reprise UX persistants               | lineage v12 verte ; liste/statut/reprise root-scopés et UI restent            |
 | R13 | PLANIFIÉ | Sol          | E4     | R07–R12   | chaos test 1k+ fichiers macOS/Windows                       | kill process, disque plein, permission, tiers-modification et cycles couverts |
 | R14 | PLANIFIÉ | Terra        | E2     | R01       | trait `FileTypeDetector` et fake déterministe               | timeout/cancel/score/version du modèle ; aucune dépendance renderer/React     |
 | R15 | PLANIFIÉ | Sol + Terra  | E2     | R14       | spike Magika embarqué vs sidecar worker                     | mémoire, latence, licences, taille modèle, isolation et mise à jour comparées |
@@ -285,6 +285,11 @@ porte R20. L'Undo immédiat est désormais une seconde opération confirmée : R
 de l'UUID terminé, Rust génère un nouvel UUID, inverse les feuilles redacted, puis réutilise strictement le même
 registre borné, le même hash, `rename_execute`, le journal et le recovery. L'E2E Tauri macOS prouve que l'aperçu inverse
 ne touche pas au disque, que la confirmation restaure les deux noms et que les `locationKey` restent identiques.
+R12 a maintenant sa fondation durable : la migration v12 classe sans ambiguïté les nouvelles opérations en Forward ou
+Undo, lie chaque Undo à un unique parent Forward terminé de la même racine et fige cette provenance en SQLite. Les
+anciennes lignes restent `Legacy` plutôt que d'être devinées. Les lecteurs de recovery, y compris le reçu terminal
+idempotent, valident cette chaîne. La liste root-scopée, le statut redacted, la reprise explicite et leur surface UI
+restent à implémenter ; aucune progression ou annulation simulée ne sera affichée avant un contrat natif réel.
 
 R01 est fixé par l’ADR 0026 : aucun écrasement, staging sibling sur le même volume pour la casse et les cycles, identité
 native exacte, recovery fail-closed et Undo conditionnel à l’empreinte post-opération. R02 livre le parseur pur borné :

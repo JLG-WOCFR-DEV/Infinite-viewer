@@ -19,7 +19,8 @@ pub use collision::{
 };
 
 pub use journal::{
-    PreparedRenameEntry, PreparedRenameOperation, RenameEntryState, RenameJournalError, RenameOperationState,
+    PreparedRenameEntry, PreparedRenameOperation, RenameEntryState, RenameJournalError,
+    RenameOperationLineage, RenameOperationState,
 };
 pub use native_name::{NativeNameError, StagingNonce, staging_leaf_name, validate_native_leaf};
 

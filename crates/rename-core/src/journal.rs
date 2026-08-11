@@ -7,6 +7,63 @@ use uuid::Uuid;
 
 use crate::{MAX_RENAME_BATCH_ENTRIES, RenameFingerprint, TransitionKind};
 
+/// Immutable provenance of one durable rename operation.
+///
+/// `Legacy` is reserved for rows created before schema version 12. Newly prepared operations are
+/// always `Forward` or an `Undo` linked to one completed forward parent.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum RenameOperationLineage {
+    /// Operation persisted before lineage was recorded.
+    Legacy,
+    /// User-confirmed forward rename.
+    Forward,
+    /// Exact inverse of one completed forward rename.
+    Undo {
+        /// Immutable completed forward operation being reversed.
+        parent_operation_id: Uuid,
+    },
+}
+
+impl RenameOperationLineage {
+    /// Returns the stable `SQLite` operation-kind code.
+    #[must_use]
+    pub const fn storage_code(self) -> &'static str {
+        match self {
+            Self::Legacy => "legacy",
+            Self::Forward => "forward",
+            Self::Undo { .. } => "undo",
+        }
+    }
+
+    /// Returns the linked forward operation for Undo.
+    #[must_use]
+    pub const fn parent_operation_id(self) -> Option<Uuid> {
+        match self {
+            Self::Legacy | Self::Forward => None,
+            Self::Undo { parent_operation_id } => Some(parent_operation_id),
+        }
+    }
+
+    /// Strictly decodes persisted lineage fields and rejects aliases, nil parents and self-links.
+    #[must_use]
+    pub fn from_storage_fields(
+        operation_id: Uuid,
+        operation_kind: &str,
+        parent_operation_id: Option<Uuid>,
+    ) -> Option<Self> {
+        match (operation_kind, parent_operation_id) {
+            ("legacy", None) => Some(Self::Legacy),
+            ("forward", None) => Some(Self::Forward),
+            ("undo", Some(parent_operation_id))
+                if !parent_operation_id.is_nil() && parent_operation_id != operation_id =>
+            {
+                Some(Self::Undo { parent_operation_id })
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Durable state of one recoverable batch-rename operation.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum RenameOperationState {
@@ -302,6 +359,7 @@ impl PreparedRenameEntry {
 pub struct PreparedRenameOperation {
     operation_id: Uuid,
     root_id: Uuid,
+    lineage: RenameOperationLineage,
     plan_hash: [u8; 32],
     analysis_hash: [u8; 32],
     created_at_ms: i64,
@@ -394,6 +452,7 @@ impl PreparedRenameOperation {
         Ok(Self {
             operation_id,
             root_id,
+            lineage: RenameOperationLineage::Forward,
             plan_hash,
             analysis_hash,
             created_at_ms,
@@ -411,6 +470,29 @@ impl PreparedRenameOperation {
     #[must_use]
     pub const fn root_id(&self) -> Uuid {
         self.root_id
+    }
+
+    /// Marks this newly prepared forward operation as the inverse of one completed forward parent.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RenameJournalError::InvalidUndoParentIdentity`] for a nil/self parent or when the
+    /// operation already carries Undo lineage.
+    pub fn with_undo_parent(mut self, parent_operation_id: Uuid) -> Result<Self, RenameJournalError> {
+        if parent_operation_id.is_nil()
+            || parent_operation_id == self.operation_id
+            || self.lineage != RenameOperationLineage::Forward
+        {
+            return Err(RenameJournalError::InvalidUndoParentIdentity);
+        }
+        self.lineage = RenameOperationLineage::Undo { parent_operation_id };
+        Ok(self)
+    }
+
+    /// Returns immutable operation provenance.
+    #[must_use]
+    pub const fn lineage(&self) -> RenameOperationLineage {
+        self.lineage
     }
 
     /// Returns the confirmed plan hash.
@@ -453,6 +535,9 @@ pub enum RenameJournalError {
     /// A durable UUID is nil and therefore cannot identify a real operation, root, asset or location.
     #[error("rename journal persistent identity is invalid")]
     InvalidPersistentIdentity,
+    /// Undo lineage has a nil/self parent or attempts to replace existing lineage.
+    #[error("rename undo parent identity is invalid")]
+    InvalidUndoParentIdentity,
     /// Two entries reference the same persistent location.
     #[error("rename journal contains a duplicate location")]
     DuplicateLocation,
@@ -546,7 +631,7 @@ fn validate_entry(entry: &PreparedRenameEntry) -> Result<(), RenameJournalError>
 mod tests {
     use super::{
         PreparedRenameEntry, PreparedRenameOperation, RenameEntryState, RenameJournalError,
-        RenameOperationState,
+        RenameOperationLineage, RenameOperationState,
     };
 
     #[cfg(unix)]
@@ -652,6 +737,33 @@ mod tests {
         }
         assert_eq!(RenameOperationState::from_storage_code("PREPARED"), None);
         assert_eq!(RenameEntryState::from_storage_code("unknown"), None);
+
+        let operation_id = uuid::Uuid::from_u128(1);
+        let parent_operation_id = uuid::Uuid::from_u128(2);
+        assert_eq!(
+            RenameOperationLineage::from_storage_fields(operation_id, "legacy", None),
+            Some(RenameOperationLineage::Legacy)
+        );
+        assert_eq!(
+            RenameOperationLineage::from_storage_fields(operation_id, "forward", None),
+            Some(RenameOperationLineage::Forward)
+        );
+        assert_eq!(
+            RenameOperationLineage::from_storage_fields(operation_id, "undo", Some(parent_operation_id),),
+            Some(RenameOperationLineage::Undo { parent_operation_id })
+        );
+        assert_eq!(
+            RenameOperationLineage::from_storage_fields(operation_id, "undo", None),
+            None
+        );
+        assert_eq!(
+            RenameOperationLineage::from_storage_fields(operation_id, "undo", Some(operation_id)),
+            None
+        );
+        assert_eq!(
+            RenameOperationLineage::from_storage_fields(operation_id, "FORWARD", None),
+            None
+        );
     }
 
     #[cfg(unix)]
@@ -746,6 +858,47 @@ mod tests {
         assert!(matches!(
             nil_operation,
             Err(RenameJournalError::InvalidPersistentIdentity)
+        ));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prepared_operations_default_to_forward_and_validate_undo_parent()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let operation_id = uuid::Uuid::new_v4();
+        let parent_operation_id = uuid::Uuid::new_v4();
+        let operation = PreparedRenameOperation::new(
+            operation_id,
+            uuid::Uuid::new_v4(),
+            [1; 32],
+            [2; 32],
+            10,
+            vec![prepared_entry(
+                uuid::Uuid::new_v4(),
+                "/tmp/target.png",
+                "/tmp/.stage",
+                0,
+            )?],
+        )?;
+        assert_eq!(operation.lineage(), RenameOperationLineage::Forward);
+        assert!(matches!(
+            operation.clone().with_undo_parent(uuid::Uuid::nil()),
+            Err(RenameJournalError::InvalidUndoParentIdentity)
+        ));
+        assert!(matches!(
+            operation.clone().with_undo_parent(operation_id),
+            Err(RenameJournalError::InvalidUndoParentIdentity)
+        ));
+
+        let undo = operation.with_undo_parent(parent_operation_id)?;
+        assert_eq!(
+            undo.lineage(),
+            RenameOperationLineage::Undo { parent_operation_id }
+        );
+        assert!(matches!(
+            undo.with_undo_parent(uuid::Uuid::new_v4()),
+            Err(RenameJournalError::InvalidUndoParentIdentity)
         ));
         Ok(())
     }

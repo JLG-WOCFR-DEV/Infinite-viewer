@@ -144,6 +144,8 @@
   preflight, no-clobber staging and catalogue commit. A macOS swap restores bytes and persistent identities; a
   same-size/same-timestamp third-party replacement is rejected by File ID before a new journal or mutation exists.
 - An interrupted Undo resumes idempotently after database reopen through its own operation ID.
+- Schema v12 records immutable typed lineage for every new operation (`Forward` or `Undo` with a completed same-root
+  parent). Pre-v12 rows remain explicitly `Legacy`; recovery and terminal receipts reject malformed parent evidence.
 - A pre-completion rollback first returns every published entry to private staging, then restores
   all original source names. The journal resumes that rollback after every syscall/checkpoint
   boundary; swaps remain lossless and a third-party source occupant is never overwritten.
@@ -159,8 +161,8 @@
 - The same flat inspector now prepares a root-scoped inverse preview, asks for a second confirmation, executes it
   through the original hash-fenced command, and refreshes the authoritative catalogue after restoring the names. The
   preview itself does not insert a journal row or mutate the filesystem.
-- Per-row recovery diagnostics, persistent Undo history after restart, hard-kill/NTFS chaos tests, native Windows
-  execution and Magika remain open.
+- Root-scoped history/status IPC, per-row recovery diagnostics, persistent Undo discovery after restart,
+  hard-kill/NTFS chaos tests, native Windows execution and Magika remain open.
 
 ### Delivery foundation
 

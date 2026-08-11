@@ -568,7 +568,9 @@ fn prepare_rename_undo_preview_inner(
     let operation = preflight_rename(&plan)
         .map_err(RenameExecutionError::UndoPreflight)?
         .prepare_operation(undo_operation_id, root_id, created_at_ms, &plan)
-        .map_err(RenameExecutionError::UndoPreflight)?;
+        .map_err(RenameExecutionError::UndoPreflight)?
+        .with_undo_parent(completed_operation_id)
+        .map_err(|error| RenameExecutionError::UndoPreflight(NativeRenamePreflightError::Journal(error)))?;
     Ok(PreparedBatchRename {
         operation,
         entries: entries.into_boxed_slice(),
@@ -1596,7 +1598,8 @@ mod tests {
     use atlas_library_scanner::{ScanOptions, scan_root};
     use atlas_native_path_key::NativePathKey;
     use atlas_rename_core::{
-        PreparedRenameEntry, PreparedRenameOperation, RenameEntryState, RenameOperationState, TransitionKind,
+        PreparedRenameEntry, PreparedRenameOperation, RenameEntryState, RenameOperationLineage,
+        RenameOperationState, TransitionKind,
     };
     use atlas_rename_fs::fingerprint_regular_file;
     use image::{ImageBuffer, Rgba};
@@ -1962,6 +1965,12 @@ mod tests {
         assert_eq!(fs::read(second)?, second_after_forward);
         assert!(store.load_unresolved_rename_operations()?.is_empty());
         assert!(store.completed_rename_operation(undo_operation_id)?.is_none());
+        assert_eq!(
+            preview.into_operation().lineage(),
+            RenameOperationLineage::Undo {
+                parent_operation_id: operation.operation_id(),
+            }
+        );
         Ok(())
     }
 
@@ -2150,9 +2159,23 @@ mod tests {
         assert!(hook.hit);
         assert!(source.exists());
         assert!(!target.exists());
+        let unresolved = store.load_unresolved_rename_operations()?;
+        assert_eq!(unresolved.len(), 1);
+        assert_eq!(
+            unresolved[0].lineage,
+            RenameOperationLineage::Undo {
+                parent_operation_id: operation.operation_id(),
+            }
+        );
         drop(store);
 
         let mut reopened = CatalogStore::open(&config)?;
+        assert_eq!(
+            reopened.load_unresolved_rename_operations()?[0].lineage,
+            RenameOperationLineage::Undo {
+                parent_operation_id: operation.operation_id(),
+            }
+        );
         let receipt = recover_forward_rename(&mut reopened, undo_operation_id, &mut FixedClock::default())?;
         assert_eq!(receipt.operation_id, undo_operation_id);
         assert_eq!(receipt.state, RenameOperationState::Completed);
@@ -2161,6 +2184,15 @@ mod tests {
         assert_eq!(
             recover_forward_rename(&mut reopened, undo_operation_id, &mut FixedClock::default(),)?,
             receipt
+        );
+        assert_eq!(
+            reopened
+                .completed_rename_operation_evidence(undo_operation_id)?
+                .ok_or("completed Undo evidence missing")?
+                .lineage,
+            RenameOperationLineage::Undo {
+                parent_operation_id: operation.operation_id(),
+            }
         );
         Ok(())
     }
