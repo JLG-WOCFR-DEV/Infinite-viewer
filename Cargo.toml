@@ -18,6 +18,7 @@ members = [
   "crates/file-type-core",
   "crates/file-type-coordinator",
   "crates/file-type-protocol",
+  "crates/file-type-runtime-inventory",
   "crates/file-type-scheduler",
   "crates/file-type-supervisor",
   "crates/file-type-worker",

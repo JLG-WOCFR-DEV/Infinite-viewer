@@ -328,6 +328,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-file-type-runtime-inventory"
+version = "0.0.1"
+dependencies = [
+ "atlas-file-type-core",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "atlas-file-type-scheduler"
 version = "0.0.1"
 dependencies = [
