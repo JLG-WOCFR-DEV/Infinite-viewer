@@ -19,7 +19,8 @@ use atlas_rename_core::{
 };
 use atlas_rename_fs::{
     NativeRenameMutationError, NativeRenamePreflightError, RenamePathState, inspect_rename_path,
-    preflight_rename, publish_rename_entry, stage_rename_entry,
+    preflight_rename, publish_rename_entry, restage_published_rename_entry, restore_staged_rename_entry,
+    stage_rename_entry,
 };
 use thiserror::Error;
 use uuid::Uuid;
@@ -63,6 +64,20 @@ pub struct RenamePublicationReceipt {
     pub published_entries: usize,
 }
 
+/// Durable result after a pre-catalogue rename was cancelled or fully restored.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RenameRollbackReceipt {
+    /// Persistent operation identifier.
+    pub operation_id: Uuid,
+    /// Final optimistic journal revision.
+    pub revision: u64,
+    /// [`RenameOperationState::Cancelled`] before mutation or
+    /// [`RenameOperationState::RolledBack`] after restoration.
+    pub state: RenameOperationState,
+    /// Number of entries closed by cancellation or restoration.
+    pub closed_entries: usize,
+}
+
 /// Aggregate result of the mandatory rename-journal pass performed before the desktop shell is
 /// exposed.
 ///
@@ -75,6 +90,8 @@ pub struct RenameStartupRecoveryReport {
     pub recovered: usize,
     /// Prepared operations safely cancelled before their first filesystem mutation.
     pub cancelled: usize,
+    /// Interrupted rollbacks whose original names were restored.
+    pub rolled_back: usize,
     /// Mutated operations retained for explicit human attention instead of being guessed.
     pub attention_required: usize,
 }
@@ -103,6 +120,13 @@ pub enum RenameExecutionError {
     /// Exact recovery evidence is contradictory and the journal was fenced from automatic work.
     #[error("rename recovery requires explicit attention")]
     RecoveryConflict,
+    /// The requested operation was already published into the catalogue and requires Undo rather
+    /// than a pre-completion rollback.
+    #[error("completed rename requires a new undo operation")]
+    RollbackRequiresUndo,
+    /// Exact rollback evidence is contradictory and the journal was fenced from automatic work.
+    #[error("rename rollback requires explicit attention")]
+    RollbackConflict,
     /// A path could not be observed reliably during recovery.
     #[error("rename recovery observation failed for entry {entry_index}")]
     Inspect {
@@ -127,6 +151,24 @@ pub enum RenameExecutionError {
     /// One staged file could not be published at its final target.
     #[error("rename publication mutation failed for entry {entry_index}")]
     Publish {
+        /// Immutable entry index in the journal.
+        entry_index: usize,
+        /// Redacted native failure.
+        #[source]
+        source: NativeRenameMutationError,
+    },
+    /// One published file could not be moved back to its private staging name.
+    #[error("rename rollback re-staging failed for entry {entry_index}")]
+    RollbackRestage {
+        /// Immutable entry index in the journal.
+        entry_index: usize,
+        /// Redacted native failure.
+        #[source]
+        source: NativeRenameMutationError,
+    },
+    /// One staged file could not be restored to its original source name.
+    #[error("rename rollback restoration failed for entry {entry_index}")]
+    RollbackRestore {
         /// Immutable entry index in the journal.
         entry_index: usize,
         /// Redacted native failure.
@@ -246,6 +288,46 @@ struct NoopExecutionHook;
 
 impl ExecutionHook for NoopExecutionHook {
     fn reach(&mut self, _boundary: ExecutionBoundary) -> Result<(), RenameExecutionError> {
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RollbackMutationPhase {
+    Restage,
+    Restore,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RollbackBoundary {
+    BeforeOperationCheckpoint(RenameOperationState),
+    AfterOperationCheckpoint(RenameOperationState),
+    BeforeMutation {
+        phase: RollbackMutationPhase,
+        entry_index: usize,
+    },
+    AfterMutation {
+        phase: RollbackMutationPhase,
+        entry_index: usize,
+    },
+    BeforeEntryCheckpoint {
+        state: RenameEntryState,
+        entry_index: usize,
+    },
+    AfterEntryCheckpoint {
+        state: RenameEntryState,
+        entry_index: usize,
+    },
+}
+
+trait RollbackHook {
+    fn reach(&mut self, boundary: RollbackBoundary) -> Result<(), RenameExecutionError>;
+}
+
+struct NoopRollbackHook;
+
+impl RollbackHook for NoopRollbackHook {
+    fn reach(&mut self, _boundary: RollbackBoundary) -> Result<(), RenameExecutionError> {
         Ok(())
     }
 }
@@ -403,6 +485,398 @@ fn execute_prepared_rename_with_hook(
     })
 }
 
+/// Cancels an unmutated operation or restores every pre-catalogue filesystem entry to its exact
+/// original source name.
+///
+/// Rollback is a durable two-phase saga. Published entries are first moved back to their private
+/// staging names; only after every mutated entry is staged are sources restored. This makes chains,
+/// swaps and cycles reversible without overwriting another entry. Every native move is fenced by
+/// the immutable source fingerprint and checkpointed before the next phase. Calling the function
+/// again after a lost response returns the same terminal outcome.
+///
+/// A completed catalogue commit is deliberately outside this API: callers must create a verified
+/// Undo operation instead.
+///
+/// # Errors
+///
+/// Returns [`RenameExecutionError::OperationNotFound`] for an unknown operation,
+/// [`RenameExecutionError::RollbackRequiresUndo`] for a completed operation, or a redacted
+/// catalogue/native error. Contradictory evidence is fenced into `needs_attention` and returned as
+/// [`RenameExecutionError::RollbackConflict`].
+pub fn rollback_forward_rename(
+    store: &mut CatalogStore,
+    operation_id: Uuid,
+    clock: &mut impl JournalClock,
+) -> Result<RenameRollbackReceipt, RenameExecutionError> {
+    rollback_forward_rename_with_hook(store, operation_id, clock, &mut NoopRollbackHook)
+}
+
+fn rollback_forward_rename_with_hook(
+    store: &mut CatalogStore,
+    operation_id: Uuid,
+    clock: &mut impl JournalClock,
+    hook: &mut impl RollbackHook,
+) -> Result<RenameRollbackReceipt, RenameExecutionError> {
+    let unresolved = store.load_unresolved_rename_operations()?;
+    let Some(mut operation) = unresolved
+        .into_iter()
+        .find(|operation| operation.operation_id == operation_id)
+    else {
+        let terminal = store
+            .terminal_rename_operation(operation_id)?
+            .ok_or(RenameExecutionError::OperationNotFound)?;
+        return match terminal.state {
+            RenameOperationState::Completed => Err(RenameExecutionError::RollbackRequiresUndo),
+            RenameOperationState::Cancelled | RenameOperationState::RolledBack => Ok(RenameRollbackReceipt {
+                operation_id,
+                revision: terminal.revision,
+                state: terminal.state,
+                closed_entries: terminal.entry_count,
+            }),
+            _ => Err(RenameExecutionError::OperationNotFound),
+        };
+    };
+    let mut timestamp = MonotonicTimestamp::new(operation.updated_at_ms);
+
+    if operation.state == RenameOperationState::Prepared {
+        hook.reach(RollbackBoundary::BeforeOperationCheckpoint(
+            RenameOperationState::Cancelled,
+        ))?;
+        operation.revision = store.transition_rename_operation(
+            operation.operation_id,
+            operation.revision,
+            RenameOperationState::Prepared,
+            RenameOperationState::Cancelled,
+            timestamp.next(clock)?,
+            None,
+        )?;
+        hook.reach(RollbackBoundary::AfterOperationCheckpoint(
+            RenameOperationState::Cancelled,
+        ))?;
+        return Ok(RenameRollbackReceipt {
+            operation_id,
+            revision: operation.revision,
+            state: RenameOperationState::Cancelled,
+            closed_entries: operation.entries.len(),
+        });
+    }
+
+    if operation.state == RenameOperationState::Staging {
+        reconcile_staging_before_rollback(store, &mut operation, &mut timestamp, clock, hook)?;
+    }
+    if operation.state != RenameOperationState::RollingBack {
+        if !matches!(
+            operation.state,
+            RenameOperationState::Staging
+                | RenameOperationState::Publishing
+                | RenameOperationState::CatalogPending
+                | RenameOperationState::NeedsAttention
+        ) {
+            return Err(RenameExecutionError::RollbackConflict);
+        }
+        let expected_state = operation.state;
+        hook.reach(RollbackBoundary::BeforeOperationCheckpoint(
+            RenameOperationState::RollingBack,
+        ))?;
+        operation.revision = store.transition_rename_operation(
+            operation.operation_id,
+            operation.revision,
+            expected_state,
+            RenameOperationState::RollingBack,
+            timestamp.next(clock)?,
+            None,
+        )?;
+        operation.state = RenameOperationState::RollingBack;
+        hook.reach(RollbackBoundary::AfterOperationCheckpoint(
+            RenameOperationState::RollingBack,
+        ))?;
+    }
+
+    move_rollback_entries_to_staging(store, &mut operation, &mut timestamp, clock, hook)?;
+    restore_rollback_sources(store, &mut operation, &mut timestamp, clock, hook)?;
+    hook.reach(RollbackBoundary::BeforeOperationCheckpoint(
+        RenameOperationState::RolledBack,
+    ))?;
+    operation.revision = store.transition_rename_operation(
+        operation.operation_id,
+        operation.revision,
+        RenameOperationState::RollingBack,
+        RenameOperationState::RolledBack,
+        timestamp.next(clock)?,
+        None,
+    )?;
+    operation.state = RenameOperationState::RolledBack;
+    hook.reach(RollbackBoundary::AfterOperationCheckpoint(
+        RenameOperationState::RolledBack,
+    ))?;
+    Ok(RenameRollbackReceipt {
+        operation_id,
+        revision: operation.revision,
+        state: RenameOperationState::RolledBack,
+        closed_entries: operation.entries.len(),
+    })
+}
+
+fn reconcile_staging_before_rollback(
+    store: &mut CatalogStore,
+    operation: &mut RenameJournalOperationRecord,
+    timestamp: &mut MonotonicTimestamp,
+    clock: &mut impl JournalClock,
+    hook: &mut impl RollbackHook,
+) -> Result<(), RenameExecutionError> {
+    for entry_index in 0..operation.entries.len() {
+        let state = operation.entries[entry_index].state;
+        let source = inspect_recovery_path(
+            entry_index,
+            &operation.entries[entry_index].source_path,
+            &operation.entries[entry_index].source_fingerprint,
+        )?;
+        let staging = inspect_recovery_path(
+            entry_index,
+            &operation.entries[entry_index].staging_path,
+            &operation.entries[entry_index].source_fingerprint,
+        )?;
+        match (state, source, staging) {
+            (RenameEntryState::Planned, RenamePathState::Expected, RenamePathState::Missing)
+            | (RenameEntryState::Staged, _, RenamePathState::Expected) => {}
+            (RenameEntryState::Planned, RenamePathState::Missing, RenamePathState::Expected) => {
+                hook.reach(RollbackBoundary::BeforeEntryCheckpoint {
+                    state: RenameEntryState::Staged,
+                    entry_index,
+                })?;
+                operation.revision = store.checkpoint_rename_entry(
+                    operation.operation_id,
+                    entry_index,
+                    operation.revision,
+                    RenameOperationState::Staging,
+                    RenameEntryState::Planned,
+                    RenameEntryState::Staged,
+                    timestamp.next(clock)?,
+                    None,
+                    None,
+                )?;
+                operation.entries[entry_index].state = RenameEntryState::Staged;
+                hook.reach(RollbackBoundary::AfterEntryCheckpoint {
+                    state: RenameEntryState::Staged,
+                    entry_index,
+                })?;
+            }
+            _ => return fence_rollback_conflict(store, operation, timestamp, clock),
+        }
+    }
+    Ok(())
+}
+
+fn move_rollback_entries_to_staging(
+    store: &mut CatalogStore,
+    operation: &mut RenameJournalOperationRecord,
+    timestamp: &mut MonotonicTimestamp,
+    clock: &mut impl JournalClock,
+    hook: &mut impl RollbackHook,
+) -> Result<(), RenameExecutionError> {
+    for entry_index in 0..operation.entries.len() {
+        let state = operation.entries[entry_index].state;
+        match state {
+            RenameEntryState::Planned => {
+                let source = inspect_recovery_path(
+                    entry_index,
+                    &operation.entries[entry_index].source_path,
+                    &operation.entries[entry_index].source_fingerprint,
+                )?;
+                let staging = inspect_recovery_path(
+                    entry_index,
+                    &operation.entries[entry_index].staging_path,
+                    &operation.entries[entry_index].source_fingerprint,
+                )?;
+                if source != RenamePathState::Expected || staging != RenamePathState::Missing {
+                    return fence_rollback_conflict(store, operation, timestamp, clock);
+                }
+                checkpoint_rollback_entry(
+                    store,
+                    operation,
+                    timestamp,
+                    clock,
+                    hook,
+                    entry_index,
+                    RenameEntryState::Planned,
+                    RenameEntryState::Cancelled,
+                )?;
+            }
+            RenameEntryState::Staged | RenameEntryState::Published | RenameEntryState::NeedsAttention => {
+                let entry = prepared_entry_from_record(&operation.entries[entry_index]);
+                let staging =
+                    inspect_recovery_path(entry_index, entry.staging_path(), entry.source_fingerprint())?;
+                let target =
+                    inspect_recovery_path(entry_index, entry.target_path(), entry.source_fingerprint())?;
+                match (staging, target) {
+                    (RenamePathState::Expected, RenamePathState::Expected) => {
+                        return fence_rollback_conflict(store, operation, timestamp, clock);
+                    }
+                    (RenamePathState::Expected, _) => {}
+                    (RenamePathState::Missing, RenamePathState::Expected) => {
+                        hook.reach(RollbackBoundary::BeforeMutation {
+                            phase: RollbackMutationPhase::Restage,
+                            entry_index,
+                        })?;
+                        restage_published_rename_entry(&entry).map_err(|source| {
+                            RenameExecutionError::RollbackRestage { entry_index, source }
+                        })?;
+                        hook.reach(RollbackBoundary::AfterMutation {
+                            phase: RollbackMutationPhase::Restage,
+                            entry_index,
+                        })?;
+                    }
+                    _ => return fence_rollback_conflict(store, operation, timestamp, clock),
+                }
+                checkpoint_rollback_entry(
+                    store,
+                    operation,
+                    timestamp,
+                    clock,
+                    hook,
+                    entry_index,
+                    state,
+                    RenameEntryState::RollingBack,
+                )?;
+            }
+            RenameEntryState::RollingBack => {
+                let staging = inspect_recovery_path(
+                    entry_index,
+                    &operation.entries[entry_index].staging_path,
+                    &operation.entries[entry_index].source_fingerprint,
+                )?;
+                let source = inspect_recovery_path(
+                    entry_index,
+                    &operation.entries[entry_index].source_path,
+                    &operation.entries[entry_index].source_fingerprint,
+                )?;
+                if !matches!(
+                    (staging, source),
+                    (RenamePathState::Expected, RenamePathState::Missing)
+                        | (RenamePathState::Missing, RenamePathState::Expected)
+                ) {
+                    return fence_rollback_conflict(store, operation, timestamp, clock);
+                }
+            }
+            RenameEntryState::Cancelled | RenameEntryState::RolledBack => {
+                if inspect_recovery_path(
+                    entry_index,
+                    &operation.entries[entry_index].source_path,
+                    &operation.entries[entry_index].source_fingerprint,
+                )? != RenamePathState::Expected
+                {
+                    return fence_rollback_conflict(store, operation, timestamp, clock);
+                }
+            }
+            RenameEntryState::Catalogued | RenameEntryState::Completed => {
+                return fence_rollback_conflict(store, operation, timestamp, clock);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn restore_rollback_sources(
+    store: &mut CatalogStore,
+    operation: &mut RenameJournalOperationRecord,
+    timestamp: &mut MonotonicTimestamp,
+    clock: &mut impl JournalClock,
+    hook: &mut impl RollbackHook,
+) -> Result<(), RenameExecutionError> {
+    for entry_index in 0..operation.entries.len() {
+        if operation.entries[entry_index].state != RenameEntryState::RollingBack {
+            continue;
+        }
+        let entry = prepared_entry_from_record(&operation.entries[entry_index]);
+        let staging = inspect_recovery_path(entry_index, entry.staging_path(), entry.source_fingerprint())?;
+        let source = inspect_recovery_path(entry_index, entry.source_path(), entry.source_fingerprint())?;
+        match (staging, source) {
+            (RenamePathState::Expected, RenamePathState::Missing) => {
+                hook.reach(RollbackBoundary::BeforeMutation {
+                    phase: RollbackMutationPhase::Restore,
+                    entry_index,
+                })?;
+                restore_staged_rename_entry(&entry)
+                    .map_err(|source| RenameExecutionError::RollbackRestore { entry_index, source })?;
+                hook.reach(RollbackBoundary::AfterMutation {
+                    phase: RollbackMutationPhase::Restore,
+                    entry_index,
+                })?;
+            }
+            (RenamePathState::Missing, RenamePathState::Expected) => {}
+            _ => return fence_rollback_conflict(store, operation, timestamp, clock),
+        }
+        checkpoint_rollback_entry(
+            store,
+            operation,
+            timestamp,
+            clock,
+            hook,
+            entry_index,
+            RenameEntryState::RollingBack,
+            RenameEntryState::RolledBack,
+        )?;
+    }
+    Ok(())
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the rollback checkpoint fence is intentionally explicit"
+)]
+fn checkpoint_rollback_entry(
+    store: &mut CatalogStore,
+    operation: &mut RenameJournalOperationRecord,
+    timestamp: &mut MonotonicTimestamp,
+    clock: &mut impl JournalClock,
+    hook: &mut impl RollbackHook,
+    entry_index: usize,
+    expected_state: RenameEntryState,
+    next_state: RenameEntryState,
+) -> Result<(), RenameExecutionError> {
+    hook.reach(RollbackBoundary::BeforeEntryCheckpoint {
+        state: next_state,
+        entry_index,
+    })?;
+    operation.revision = store.checkpoint_rename_entry(
+        operation.operation_id,
+        entry_index,
+        operation.revision,
+        RenameOperationState::RollingBack,
+        expected_state,
+        next_state,
+        timestamp.next(clock)?,
+        None,
+        None,
+    )?;
+    operation.entries[entry_index].state = next_state;
+    hook.reach(RollbackBoundary::AfterEntryCheckpoint {
+        state: next_state,
+        entry_index,
+    })?;
+    Ok(())
+}
+
+fn fence_rollback_conflict<T>(
+    store: &mut CatalogStore,
+    operation: &mut RenameJournalOperationRecord,
+    timestamp: &mut MonotonicTimestamp,
+    clock: &mut impl JournalClock,
+) -> Result<T, RenameExecutionError> {
+    if operation.state != RenameOperationState::NeedsAttention {
+        operation.revision = store.transition_rename_operation(
+            operation.operation_id,
+            operation.revision,
+            operation.state,
+            RenameOperationState::NeedsAttention,
+            timestamp.next(clock)?,
+            Some("rollback_conflict"),
+        )?;
+        operation.state = RenameOperationState::NeedsAttention;
+    }
+    Err(RenameExecutionError::RollbackConflict)
+}
+
 /// Resumes one non-terminal forward rename from exact journal and filesystem evidence.
 ///
 /// Recovery is idempotent. A journal checkpoint that lags a successful native move is advanced only
@@ -461,6 +935,19 @@ pub fn recover_all_forward_renames(
     let mut report = RenameStartupRecoveryReport::default();
     for operation in unresolved {
         let operation_id = operation.operation_id;
+        if operation.state == RenameOperationState::RollingBack {
+            match rollback_forward_rename(store, operation_id, clock) {
+                Ok(receipt) if receipt.state == RenameOperationState::RolledBack => {
+                    report.rolled_back += 1;
+                }
+                Ok(_) => report.cancelled += 1,
+                Err(RenameExecutionError::RollbackConflict) => {
+                    report.attention_required += 1;
+                }
+                Err(error) => return Err(error),
+            }
+            continue;
+        }
         match recover_unresolved_forward_rename(store, operation, clock) {
             Ok(_) => report.recovered += 1,
             Err(RenameExecutionError::RecoveryConflict) => {
@@ -1099,6 +1586,425 @@ mod tests {
         }
     }
 
+    struct FailAtRollbackBoundary {
+        target: RollbackBoundary,
+        hit: bool,
+    }
+
+    impl RollbackHook for FailAtRollbackBoundary {
+        fn reach(&mut self, boundary: RollbackBoundary) -> Result<(), RenameExecutionError> {
+            if boundary == self.target {
+                self.hit = true;
+                return Err(RenameExecutionError::ClockUnavailable);
+            }
+            Ok(())
+        }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn rollback_cancels_prepared_idempotently_and_requires_undo_after_completion()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("before.png");
+        let (mut store, _config, operation) =
+            journal_fixture(directory.path(), &[("before.png", "after.png")])?;
+        let original = fs::read(&source)?;
+        store.prepare_rename_operation(&operation)?;
+
+        let receipt =
+            rollback_forward_rename(&mut store, operation.operation_id(), &mut FixedClock::default())?;
+        assert_eq!(receipt.state, RenameOperationState::Cancelled);
+        assert_eq!(receipt.closed_entries, 1);
+        assert_eq!(fs::read(&source)?, original);
+        assert_eq!(
+            rollback_forward_rename(&mut store, operation.operation_id(), &mut FixedClock::default(),)?,
+            receipt
+        );
+
+        let second_directory = tempfile::tempdir()?;
+        let (mut second_store, _config, completed) =
+            journal_fixture(second_directory.path(), &[("before.png", "after.png")])?;
+        execute_prepared_rename(&mut second_store, &completed, &mut FixedClock::default())?;
+        assert!(matches!(
+            rollback_forward_rename(
+                &mut second_store,
+                completed.operation_id(),
+                &mut FixedClock::default(),
+            ),
+            Err(RenameExecutionError::RollbackRequiresUndo)
+        ));
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn rollback_restores_partial_staging_and_publication_of_a_swap() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let forward_boundaries = [
+            ExecutionBoundary::AfterEntryCheckpoint {
+                state: RenameEntryState::Staged,
+                entry_index: 0,
+            },
+            ExecutionBoundary::AfterEntryCheckpoint {
+                state: RenameEntryState::Published,
+                entry_index: 0,
+            },
+        ];
+        for forward_boundary in forward_boundaries {
+            let directory = tempfile::tempdir()?;
+            let first = directory.path().join("a.png");
+            let second = directory.path().join("b.png");
+            let (mut store, config, operation) =
+                journal_fixture(directory.path(), &[("a.png", "b.png"), ("b.png", "a.png")])?;
+            let first_before = fs::read(&first)?;
+            let second_before = fs::read(&second)?;
+            let mut forward_hook = FailAtBoundary {
+                target: forward_boundary,
+                hit: false,
+            };
+            assert!(
+                execute_prepared_rename_with_hook(
+                    &mut store,
+                    &operation,
+                    &mut FixedClock::default(),
+                    &mut forward_hook,
+                )
+                .is_err()
+            );
+            assert!(forward_hook.hit);
+            drop(store);
+
+            let mut reopened = CatalogStore::open(&config)?;
+            let receipt = rollback_forward_rename(
+                &mut reopened,
+                operation.operation_id(),
+                &mut FixedClock::default(),
+            )?;
+            assert_eq!(receipt.state, RenameOperationState::RolledBack);
+            assert_eq!(receipt.closed_entries, 2);
+            assert_eq!(fs::read(&first)?, first_before);
+            assert_eq!(fs::read(&second)?, second_before);
+            assert!(operation.entries().iter().all(|entry| {
+                entry
+                    .staging_path()
+                    .to_path_buf()
+                    .is_ok_and(|path| !path.exists())
+            }));
+            let page = reopened.list_browse_assets(operation.root_id(), 0, 10)?;
+            assert!(page.assets.iter().any(|asset| asset.relative_path == "a.png"));
+            assert!(page.assets.iter().any(|asset| asset.relative_path == "b.png"));
+            assert_eq!(
+                rollback_forward_rename(
+                    &mut reopened,
+                    operation.operation_id(),
+                    &mut FixedClock::default(),
+                )?,
+                receipt
+            );
+        }
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn rollback_restores_a_catalog_pending_three_file_cycle() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let first = directory.path().join("a.png");
+        let second = directory.path().join("b.png");
+        let third = directory.path().join("c.png");
+        let (mut store, config, operation) = journal_fixture(
+            directory.path(),
+            &[("a.png", "b.png"), ("b.png", "c.png"), ("c.png", "a.png")],
+        )?;
+        let before = [fs::read(&first)?, fs::read(&second)?, fs::read(&third)?];
+        let mut forward_hook = FailAtBoundary {
+            target: ExecutionBoundary::AfterOperationCheckpoint(RenameOperationState::CatalogPending),
+            hit: false,
+        };
+        assert!(
+            execute_prepared_rename_with_hook(
+                &mut store,
+                &operation,
+                &mut FixedClock::default(),
+                &mut forward_hook,
+            )
+            .is_err()
+        );
+        assert!(forward_hook.hit);
+        drop(store);
+
+        let mut reopened = CatalogStore::open(&config)?;
+        let receipt = rollback_forward_rename(
+            &mut reopened,
+            operation.operation_id(),
+            &mut FixedClock::default(),
+        )?;
+        assert_eq!(receipt.state, RenameOperationState::RolledBack);
+        assert_eq!(receipt.closed_entries, 3);
+        assert_eq!(fs::read(first)?, before[0]);
+        assert_eq!(fs::read(second)?, before[1]);
+        assert_eq!(fs::read(third)?, before[2]);
+        assert!(operation.entries().iter().all(|entry| {
+            entry
+                .staging_path()
+                .to_path_buf()
+                .is_ok_and(|path| !path.exists())
+        }));
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn every_rollback_boundary_resumes_without_losing_or_duplicating_a_file()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let boundaries = [
+            RollbackBoundary::BeforeOperationCheckpoint(RenameOperationState::RollingBack),
+            RollbackBoundary::AfterOperationCheckpoint(RenameOperationState::RollingBack),
+            RollbackBoundary::BeforeMutation {
+                phase: RollbackMutationPhase::Restage,
+                entry_index: 0,
+            },
+            RollbackBoundary::AfterMutation {
+                phase: RollbackMutationPhase::Restage,
+                entry_index: 0,
+            },
+            RollbackBoundary::BeforeEntryCheckpoint {
+                state: RenameEntryState::RollingBack,
+                entry_index: 0,
+            },
+            RollbackBoundary::AfterEntryCheckpoint {
+                state: RenameEntryState::RollingBack,
+                entry_index: 0,
+            },
+            RollbackBoundary::BeforeMutation {
+                phase: RollbackMutationPhase::Restore,
+                entry_index: 0,
+            },
+            RollbackBoundary::AfterMutation {
+                phase: RollbackMutationPhase::Restore,
+                entry_index: 0,
+            },
+            RollbackBoundary::BeforeEntryCheckpoint {
+                state: RenameEntryState::RolledBack,
+                entry_index: 0,
+            },
+            RollbackBoundary::AfterEntryCheckpoint {
+                state: RenameEntryState::RolledBack,
+                entry_index: 0,
+            },
+            RollbackBoundary::BeforeOperationCheckpoint(RenameOperationState::RolledBack),
+            RollbackBoundary::AfterOperationCheckpoint(RenameOperationState::RolledBack),
+        ];
+
+        for boundary in boundaries {
+            let directory = tempfile::tempdir()?;
+            let (mut store, config, operation) =
+                journal_fixture(directory.path(), &[("before.png", "after.png")])?;
+            let entry = &operation.entries()[0];
+            let source = entry.source_path().to_path_buf()?;
+            let staging = entry.staging_path().to_path_buf()?;
+            let target = entry.target_path().to_path_buf()?;
+            let original = fs::read(&source)?;
+            let mut forward_hook = FailAtBoundary {
+                target: ExecutionBoundary::AfterEntryCheckpoint {
+                    state: RenameEntryState::Published,
+                    entry_index: 0,
+                },
+                hit: false,
+            };
+            assert!(
+                execute_prepared_rename_with_hook(
+                    &mut store,
+                    &operation,
+                    &mut FixedClock::default(),
+                    &mut forward_hook,
+                )
+                .is_err()
+            );
+            let mut rollback_hook = FailAtRollbackBoundary {
+                target: boundary,
+                hit: false,
+            };
+            assert!(matches!(
+                rollback_forward_rename_with_hook(
+                    &mut store,
+                    operation.operation_id(),
+                    &mut FixedClock::default(),
+                    &mut rollback_hook,
+                ),
+                Err(RenameExecutionError::ClockUnavailable)
+            ));
+            assert!(rollback_hook.hit, "fault boundary was not reached: {boundary:?}");
+            let copies = [&source, &staging, &target]
+                .into_iter()
+                .filter(|path| path.exists())
+                .count();
+            assert_eq!(
+                copies, 1,
+                "rollback boundary duplicated or lost the file: {boundary:?}"
+            );
+            drop(store);
+
+            let mut reopened = CatalogStore::open(&config)?;
+            let receipt = rollback_forward_rename(
+                &mut reopened,
+                operation.operation_id(),
+                &mut FixedClock::default(),
+            )?;
+            assert_eq!(receipt.state, RenameOperationState::RolledBack);
+            assert_eq!(fs::read(&source)?, original);
+            assert!(!staging.exists());
+            assert!(!target.exists());
+        }
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn startup_recovery_resumes_an_interrupted_rollback() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let (mut store, config, operation) =
+            journal_fixture(directory.path(), &[("before.png", "after.png")])?;
+        let source = operation.entries()[0].source_path().to_path_buf()?;
+        let original = fs::read(&source)?;
+        let mut forward_hook = FailAtBoundary {
+            target: ExecutionBoundary::AfterEntryCheckpoint {
+                state: RenameEntryState::Published,
+                entry_index: 0,
+            },
+            hit: false,
+        };
+        assert!(
+            execute_prepared_rename_with_hook(
+                &mut store,
+                &operation,
+                &mut FixedClock::default(),
+                &mut forward_hook,
+            )
+            .is_err()
+        );
+        let mut rollback_hook = FailAtRollbackBoundary {
+            target: RollbackBoundary::AfterMutation {
+                phase: RollbackMutationPhase::Restore,
+                entry_index: 0,
+            },
+            hit: false,
+        };
+        assert!(
+            rollback_forward_rename_with_hook(
+                &mut store,
+                operation.operation_id(),
+                &mut FixedClock::default(),
+                &mut rollback_hook,
+            )
+            .is_err()
+        );
+        drop(store);
+
+        let mut reopened = CatalogStore::open(&config)?;
+        assert_eq!(
+            recover_all_forward_renames(&mut reopened, &mut FixedClock::default())?,
+            RenameStartupRecoveryReport {
+                recovered: 0,
+                cancelled: 0,
+                rolled_back: 1,
+                attention_required: 0,
+            }
+        );
+        assert_eq!(fs::read(source)?, original);
+        assert!(reopened.load_unresolved_rename_operations()?.is_empty());
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn rollback_never_overwrites_a_third_party_source_and_can_resolve_a_target_conflict()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let conflicted_directory = tempfile::tempdir()?;
+        let (mut conflicted_store, _config, conflicted_operation) =
+            journal_fixture(conflicted_directory.path(), &[("before.png", "after.png")])?;
+        let conflicted_entry = &conflicted_operation.entries()[0];
+        let source = conflicted_entry.source_path().to_path_buf()?;
+        let staging = conflicted_entry.staging_path().to_path_buf()?;
+        let target = conflicted_entry.target_path().to_path_buf()?;
+        let original = fs::read(&source)?;
+        let mut forward_hook = FailAtBoundary {
+            target: ExecutionBoundary::AfterEntryCheckpoint {
+                state: RenameEntryState::Published,
+                entry_index: 0,
+            },
+            hit: false,
+        };
+        assert!(
+            execute_prepared_rename_with_hook(
+                &mut conflicted_store,
+                &conflicted_operation,
+                &mut FixedClock::default(),
+                &mut forward_hook,
+            )
+            .is_err()
+        );
+        fs::write(&source, b"third-party")?;
+        assert!(matches!(
+            rollback_forward_rename(
+                &mut conflicted_store,
+                conflicted_operation.operation_id(),
+                &mut FixedClock::default(),
+            ),
+            Err(RenameExecutionError::RollbackConflict)
+        ));
+        assert_eq!(fs::read(&source)?, b"third-party");
+        assert_eq!(fs::read(&staging)?, original);
+        assert!(!target.exists());
+        assert_eq!(
+            conflicted_store.load_unresolved_rename_operations()?[0].state,
+            RenameOperationState::NeedsAttention
+        );
+
+        let resolvable_directory = tempfile::tempdir()?;
+        let (mut resolvable_store, _config, resolvable_operation) =
+            journal_fixture(resolvable_directory.path(), &[("before.png", "after.png")])?;
+        let resolvable_entry = &resolvable_operation.entries()[0];
+        let resolvable_source = resolvable_entry.source_path().to_path_buf()?;
+        let resolvable_target = resolvable_entry.target_path().to_path_buf()?;
+        let resolvable_original = fs::read(&resolvable_source)?;
+        let mut staged_hook = FailAtBoundary {
+            target: ExecutionBoundary::AfterEntryCheckpoint {
+                state: RenameEntryState::Staged,
+                entry_index: 0,
+            },
+            hit: false,
+        };
+        assert!(
+            execute_prepared_rename_with_hook(
+                &mut resolvable_store,
+                &resolvable_operation,
+                &mut FixedClock::default(),
+                &mut staged_hook,
+            )
+            .is_err()
+        );
+        fs::write(&resolvable_target, b"third-party")?;
+        assert!(matches!(
+            recover_forward_rename(
+                &mut resolvable_store,
+                resolvable_operation.operation_id(),
+                &mut FixedClock::default(),
+            ),
+            Err(RenameExecutionError::RecoveryConflict)
+        ));
+        let receipt = rollback_forward_rename(
+            &mut resolvable_store,
+            resolvable_operation.operation_id(),
+            &mut FixedClock::default(),
+        )?;
+        assert_eq!(receipt.state, RenameOperationState::RolledBack);
+        assert_eq!(fs::read(&resolvable_source)?, resolvable_original);
+        assert_eq!(fs::read(&resolvable_target)?, b"third-party");
+        Ok(())
+    }
+
     #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn every_forward_boundary_keeps_one_file_and_a_reopenable_journal()
@@ -1279,6 +2185,7 @@ mod tests {
             RenameStartupRecoveryReport {
                 recovered: 1,
                 cancelled: 0,
+                rolled_back: 0,
                 attention_required: 0,
             }
         );
@@ -1406,6 +2313,7 @@ mod tests {
             RenameStartupRecoveryReport {
                 recovered: 1,
                 cancelled: 0,
+                rolled_back: 0,
                 attention_required: 1,
             }
         );

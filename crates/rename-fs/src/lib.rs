@@ -421,6 +421,48 @@ pub fn publish_rename_entry(
     )
 }
 
+/// Moves one already-published entry back to its private staging name without replacing an entry.
+///
+/// This is the first half of a safe rollback. Every published entry is re-staged before any source
+/// name is restored, so chains, swaps and cycles cannot block one another at their original names.
+/// The exact source fingerprint is revalidated from the open target handle immediately before the
+/// move and again at the staging destination.
+///
+/// # Errors
+///
+/// Returns an error when the published target changed, the private staging name is occupied, or the
+/// native no-replace/durability primitive fails. The target is never overwritten.
+pub fn restage_published_rename_entry(
+    entry: &PreparedRenameEntry,
+) -> Result<RenameFingerprint, NativeRenameMutationError> {
+    move_regular_file_no_replace(
+        entry.target_path(),
+        entry.staging_path(),
+        entry.source_fingerprint(),
+    )
+}
+
+/// Restores one staged entry to its exact original source name without replacing an entry.
+///
+/// Callers must first ensure that every mutated entry in the operation is held at its private
+/// staging name. The native mutation then revalidates identity from the open staging handle and
+/// publishes to the original source with the same exclusive and durability guarantees used by the
+/// forward executor.
+///
+/// # Errors
+///
+/// Returns an error when staging evidence changed, the original source name is occupied, or the
+/// native no-replace/durability primitive fails. The source is never overwritten.
+pub fn restore_staged_rename_entry(
+    entry: &PreparedRenameEntry,
+) -> Result<RenameFingerprint, NativeRenameMutationError> {
+    move_regular_file_no_replace(
+        entry.staging_path(),
+        entry.source_path(),
+        entry.source_fingerprint(),
+    )
+}
+
 /// Performs complete bounded native preflight for one deterministic plan.
 ///
 /// The result owns private staging candidates but does not create, move, replace, or delete a user

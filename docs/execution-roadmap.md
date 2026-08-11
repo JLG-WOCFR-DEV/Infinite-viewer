@@ -244,7 +244,7 @@ L’`asset_id` reste l’identité ; le chemin est une localisation mutable.
 | R05 | EN COURS | Sol          | E3     | R04       | collisions intra-lot, externes, casse et cycles             | couvre `a→b`, `b→a`, case-only et cible créée par un tiers                    |
 | R06 | FAIT     | Terra        | E3     | R04       | migration journal `rename_operations/entries`               | transitions validées, indexes/FK, `quick_check`, migration N−1                |
 | R07 | EN COURS | Sol + Terra  | E4     | R05, R06  | staging même volume et checkpoints durables                 | fault injection avant/après chaque rename ; aucune perte/duplication          |
-| R08 | EN COURS | Sol          | E3     | R07       | recovery idempotent au démarrage                            | startup/reprise macOS verts ; rollback, hard-kill et Windows restent          |
+| R08 | EN COURS | Sol          | E3     | R07       | recovery idempotent au démarrage                            | startup/reprise/rollback macOS verts ; hard-kill et Windows restent           |
 | R09 | FAIT     | Terra + Sol  | E2     | R07       | commit catalogue/FTS/cache                                  | transaction atomique, identité/géométrie/rating/tags/cache conservés          |
 | R10 | EN COURS | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | restauration/refus/recovery prouvés macOS ; UI et Windows restent             |
 | R11 | PLANIFIÉ | Luna + Terra | E3     | R04       | aperçu exhaustif Base UI                                    | ancien/nouveau nom, erreurs par ligne, résumé et confirmation hashée          |
@@ -350,8 +350,12 @@ façon synchrone avant le cache, le worker et l'exposition du Viewer. Les opéra
 seule fois ; une racine conflictuelle est clôturée sans mutation si elle était encore `prepared`, ou reste en
 `needs_attention`, puis les autres racines indépendantes continuent. Une panne catalogue/horloge/observation arrête en
 revanche le démarrage afin de ne jamais exposer un catalogue en retard sur le filesystem. Le rapport borné
-`recovered/cancelled/attention_required` est conservé dans l'état Tauri sans chemin natif. La reprise du rollback et les
-preuves par vrai hard-kill/Windows restent à livrer. R09 effectue maintenant la transaction catalogue/FTS/cache
+`recovered/cancelled/rolled_back/attention_required` est conservé dans l'état Tauri sans chemin natif. Un rollback
+pré-achèvement replace d'abord toutes les entrées publiées dans leur staging privé, puis restaure les noms sources :
+les chaînes, swaps et cycles ne peuvent donc pas se bloquer mutuellement. Chaque syscall et checkpoint est repris
+idempotemment après réouverture ; un occupant tiers du nom source est préservé et clôture l'opération en
+`needs_attention`. Le démarrage reprend aussi un journal resté en `rolling_back`. Les preuves par vrai hard-kill et
+Windows restent à livrer. R09 effectue maintenant la transaction catalogue/FTS/cache
 avant de déclarer le renommage terminé. Elle revalide les liaisons du journal, libère ensemble les clés natives des swaps,
 réécrit les localisations exactes, rafraîchit seulement les documents FTS touchés et ferme toutes les entrées dans la
 même transaction `IMMEDIATE`. Les UUID d'asset/localisation, classements, transformations, tags, notes et cache restent

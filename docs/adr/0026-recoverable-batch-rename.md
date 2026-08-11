@@ -80,6 +80,12 @@ foreign-key parents of recovery evidence: deleting catalogue data must not erase
 Cancellation before the first filesystem mutation is immediate. Once staging begins, cancellation means “stop after
 the current durable checkpoint, then recover or roll back”; the UI must not claim that the whole batch was ACID.
 
+Rollback before the catalogue commit is two-phase. First, every already-published file returns to its immutable private
+staging name using the same identity fence and no-replace primitive. Only when all mutated entries are staged are the
+original source names restored. This ordering handles chains, swaps and cycles without temporary replacement. Each
+successful syscall and entry transition is checkpointed; startup resumes `rolling_back` after a lost response. A
+third-party source occupant blocks restoration, remains untouched and fences the operation into `needs_attention`.
+
 Undo is a new journaled operation, not a database rewind. It is offered only while every current destination still
 matches the recorded post-operation identity. If a user or another process has replaced or modified a destination,
 Undo fails closed and leaves all files untouched.

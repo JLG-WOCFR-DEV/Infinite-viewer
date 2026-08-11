@@ -144,10 +144,13 @@
   preflight, no-clobber staging and catalogue commit. A macOS swap restores bytes and persistent identities; a
   same-size/same-timestamp third-party replacement is rejected by File ID before a new journal or mutation exists.
 - An interrupted Undo resumes idempotently after database reopen through its own operation ID.
+- A pre-completion rollback first returns every published entry to private staging, then restores
+  all original source names. The journal resumes that rollback after every syscall/checkpoint
+  boundary; swaps remain lossless and a third-party source occupant is never overwritten.
 - Desktop startup synchronously loads the unresolved journal once and recovers independent roots before cache/worker
-  startup. Safe prepared conflicts are cancelled, mutated contradictions remain `needs_attention`, and a technical
-  recovery failure prevents the shell from exposing a stale catalogue.
-- Native Rename UI, pre-completion rollback, hard-kill/NTFS chaos tests and Magika remain open.
+  startup. Safe prepared conflicts are cancelled, interrupted rollbacks are completed, mutated contradictions remain
+  `needs_attention`, and a technical recovery failure prevents the shell from exposing a stale catalogue.
+- Native Rename UI, hard-kill/NTFS chaos tests and Magika remain open.
 
 ### Delivery foundation
 

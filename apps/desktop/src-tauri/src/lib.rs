@@ -502,8 +502,11 @@ pub fn run() -> Result<(), tauri::Error> {
                 .map_err(|error| std::io::Error::other(error.to_string()))?;
             if recovery != atlas_rename_runtime::RenameStartupRecoveryReport::default() {
                 eprintln!(
-                    "rename startup recovery: recovered={}, cancelled={}, attention_required={}",
-                    recovery.recovered, recovery.cancelled, recovery.attention_required
+                    "rename startup recovery: recovered={}, cancelled={}, rolled_back={}, attention_required={}",
+                    recovery.recovered,
+                    recovery.cancelled,
+                    recovery.rolled_back,
+                    recovery.attention_required
                 );
             }
             app.manage(recovery);

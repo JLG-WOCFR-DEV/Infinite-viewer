@@ -230,6 +230,22 @@ pub struct CompletedRenameOperation {
     pub entry_count: usize,
 }
 
+/// Redacted terminal evidence for one rename operation.
+///
+/// Native paths and fingerprints intentionally remain private. This receipt is sufficient for an
+/// idempotent retry to distinguish a completed publication from a cancellation or rollback.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TerminalRenameOperation {
+    /// Persistent operation identifier.
+    pub operation_id: Uuid,
+    /// Final terminal state.
+    pub state: RenameOperationState,
+    /// Final optimistic journal revision.
+    pub revision: u64,
+    /// Number of entries closed by the terminal transition.
+    pub entry_count: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CacheEntryRecord {
     pub cache_key: String,
@@ -1744,35 +1760,82 @@ impl CatalogStore {
         &self,
         operation_id: Uuid,
     ) -> Result<Option<CompletedRenameOperation>, CatalogError> {
+        let Some(terminal) = self.terminal_rename_operation(operation_id)? else {
+            return Ok(None);
+        };
+        if terminal.state != RenameOperationState::Completed {
+            return Ok(None);
+        }
+        Ok(Some(CompletedRenameOperation {
+            operation_id,
+            revision: terminal.revision,
+            entry_count: terminal.entry_count,
+        }))
+    }
+
+    /// Loads redacted evidence for a completed, cancelled, or rolled-back rename operation.
+    ///
+    /// Entry counts and terminal entry states are checked before a receipt is returned. This lets
+    /// forward recovery and rollback retries remain idempotent without exposing native path
+    /// capabilities.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError::MalformedRenameJournal`] when the terminal operation and its entries
+    /// disagree, and a database error when the read fails.
+    pub fn terminal_rename_operation(
+        &self,
+        operation_id: Uuid,
+    ) -> Result<Option<TerminalRenameOperation>, CatalogError> {
         let stored = self
             .connection
             .query_row(
-                "SELECT operations.revision, operations.entry_count,
+                "SELECT operations.state, operations.revision, operations.entry_count,
                         COUNT(entries.entry_index),
-                        SUM(CASE WHEN entries.state = 'completed' THEN 1 ELSE 0 END)
+                        SUM(CASE WHEN entries.state = 'completed' THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN entries.state = 'rolled_back' THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN entries.state = 'cancelled' THEN 1 ELSE 0 END)
                  FROM rename_operations AS operations
                  JOIN rename_entries AS entries USING(operation_id)
-                 WHERE operations.operation_id = ?1 AND operations.state = 'completed'
-                 GROUP BY operations.operation_id, operations.revision, operations.entry_count",
+                 WHERE operations.operation_id = ?1
+                   AND operations.state IN ('completed', 'rolled_back', 'cancelled')
+                 GROUP BY operations.operation_id, operations.state, operations.revision,
+                          operations.entry_count",
                 [operation_id],
                 |row| {
                     Ok((
-                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(0)?,
                         row.get::<_, i64>(1)?,
                         row.get::<_, i64>(2)?,
                         row.get::<_, i64>(3)?,
+                        row.get::<_, i64>(4)?,
+                        row.get::<_, i64>(5)?,
+                        row.get::<_, i64>(6)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((revision, expected_count, actual_count, completed_count)) = stored else {
+        let Some((state, revision, expected_count, actual_count, completed, rolled_back, cancelled)) = stored
+        else {
             return Ok(None);
         };
-        if expected_count != actual_count || expected_count != completed_count {
+        let state = RenameOperationState::from_storage_code(&state)
+            .filter(|state| state.is_terminal())
+            .ok_or(CatalogError::MalformedRenameJournal)?;
+        let valid_count = match state {
+            RenameOperationState::Completed => completed,
+            RenameOperationState::RolledBack => rolled_back
+                .checked_add(cancelled)
+                .ok_or(CatalogError::MalformedRenameJournal)?,
+            RenameOperationState::Cancelled => cancelled,
+            _ => return Err(CatalogError::MalformedRenameJournal),
+        };
+        if expected_count != actual_count || expected_count != valid_count {
             return Err(CatalogError::MalformedRenameJournal);
         }
-        Ok(Some(CompletedRenameOperation {
+        Ok(Some(TerminalRenameOperation {
             operation_id,
+            state,
             revision: strict_u64(revision)?,
             entry_count: strict_usize(expected_count)?,
         }))
