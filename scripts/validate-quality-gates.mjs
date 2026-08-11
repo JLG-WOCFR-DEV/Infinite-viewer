@@ -11,6 +11,8 @@ const requiredFiles = [
   'benchmarks/budgets.json',
   'benchmarks/budgets.schema.json',
   'scripts/validate-local.mjs',
+  'scripts/run-local-gates.mjs',
+  'scripts/validate-local-automation.mjs',
   'scripts/validate-artifact-safety.mjs',
   'scripts/sanitize-text-artifacts.mjs',
   '.nvmrc',
@@ -19,10 +21,6 @@ const requiredFiles = [
   'tests/e2e/wdio.browser.conf.ts',
   'tests/e2e/wdio.desktop.conf.ts',
   'tests/e2e/tauri.e2e.conf.json',
-  '.github/workflows/quality.yml',
-  '.github/workflows/native-e2e.yml',
-  '.github/workflows/performance.yml',
-  '.github/workflows/nightly.yml',
 ];
 for (const path of requiredFiles) {
   assert(existsSync(path), `quality artifact is missing: ${path}`);
@@ -35,6 +33,15 @@ assert(
   packageJson.scripts['validate:local'] === 'node scripts/validate-local.mjs',
   'concurrent local validator missing',
 );
+assert(
+  packageJson.scripts['verify:local'] === 'node scripts/run-local-gates.mjs',
+  'local gate runner missing',
+);
+assert(
+  packageJson.scripts['validate:local-automation'] === 'node scripts/validate-local-automation.mjs',
+  'local automation contract missing',
+);
+assert(!packageJson.scripts['validate:ci-workflows'], 'deleted hosted workflows must not be validated');
 for (const script of [
   'quality:fast',
   'toml:check',

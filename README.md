@@ -11,13 +11,16 @@ Le cap produit combine l’échelle spatiale d’un viewer comme Atlas avec la r
 Flameshot. Le projet privilégie la fluidité et accepte des implémentations macOS et Windows différentes lorsqu’une
 abstraction commune dégraderait les performances ou l’intégration native.
 
-> **État au 9 août 2026 : prototype technique stabilisé localement, pas application distribuable.** Sur la machine de
-> reprise macOS, le workspace compile sous Rust 1.96, les 144 tests Rust et les contrôles frontend passent, l’E2E
-> navigateur ne relève aucune violation Axe A/AA automatisée et la matrice E2E Tauri valide le viewport natif sur
-> macOS/Metal comme sur Windows. Un benchmark synthétique optimisé respecte aussi les budgets déclarés sur l’hôte de
-> reprise ; cela ne prouve encore ni un corpus réel, ni les performances longue durée. La capture native et le renommage
-> produit ne sont pas implémentés. Le renommage interne d’Atlas vers Infinite Viewer reste progressif : les noms
-> `atlas-*`, `@atlas/*` et `ATLAS_*` sont conservés temporairement dans le code.
+> **État au 11 août 2026 : prototype technique stabilisé localement, pas application distribuable.** Sur la machine de
+> reprise macOS, le workspace compile sous Rust 1.96 et les contrôles Rust, frontend, navigateur et Tauri passent. Un
+> benchmark synthétique optimisé respecte aussi les budgets déclarés sur cet hôte ; cela ne prouve encore ni les mêmes
+> résultats sur Windows, ni les performances longue durée. La preuve Windows doit être rejouée localement sur Windows
+> au même commit. La capture native et le renommage produit ne sont pas implémentés. Le renommage interne d’Atlas vers
+> Infinite Viewer reste progressif : les noms `atlas-*`, `@atlas/*` et `ATLAS_*` sont conservés temporairement dans le
+> code.
+
+Le dépôt n’utilise ni GitHub Actions ni Dependabot. Un push ne lance aucun calcul et n’envoie aucun artefact : les
+validations s’exécutent avec le runner local versionné, séparément sur macOS et Windows.
 
 Le [bilan daté](docs/audit-2026-08-09.md) détaille cette frontière de vérité. La
 [roadmap produit vivante](docs/product-roadmap.md) remplace l’ancienne roadmap Atlas comme ordre d’exécution.
@@ -35,9 +38,9 @@ Le [bilan daté](docs/audit-2026-08-09.md) détaille cette frontière de vérit�
 - worker média Rust séparé, relançable, avec previews 160/640 px et cache disque ;
 - socle de tests, E2E navigateur/Tauri et benchmarks synthétiques.
 
-Ces éléments compilent et passent leurs tests sur la machine de reprise macOS. La matrice Tauri GitHub exerce aussi le
-viewport GPU, l’IPC et le worker sur macOS et Windows ; les corpus réels, le mixed-DPI et les mesures prolongées restent
-à établir.
+Ces éléments compilent et passent leurs tests sur la machine de reprise macOS. Le viewport GPU, l’IPC et le worker
+doivent également passer le profil natif local sur Windows au même commit ; les corpus réels, le mixed-DPI et les
+mesures prolongées restent à établir.
 
 ### Capture
 
@@ -86,6 +89,7 @@ fichier `.nvmrc` permet de sélectionner la branche Node testée ; Node 26 n’e
 nvm install 22
 nvm use 22
 npm ci
+cargo fetch --locked
 python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements-dev.txt
@@ -93,8 +97,21 @@ npm run doctor
 npm run dev
 ```
 
+Le profil `quality` requiert les versions contrôlées de `taplo-cli`, `cargo-nextest`, `cargo-deny`, `cargo-llvm-cov`
+et `cargo-machete`. Les audits réseau ajoutent `cargo-audit`; la couverture requiert aussi le composant Rust LLVM :
+
+```bash
+rustup component add llvm-tools-preview
+npm run quality:tools
+```
+
+Sur macOS, les cinq binaires Cargo sont disponibles via Homebrew, sauf `cargo-machete` qui s’installe avec Cargo. Sous
+Windows, installez les versions indiquées par `npm run quality:tools`; le runner n’installe jamais un outil ou une
+dépendance implicitement.
+
 Sous PowerShell, activez l’environnement avec `.venv\Scripts\Activate.ps1`. Sans activation, le Python des validations
-peut être choisi explicitement avec `INFINITE_VIEWER_PYTHON=/chemin/vers/python npm run validate:local`.
+peut être choisi explicitement avec
+`INFINITE_VIEWER_PYTHON=/chemin/vers/python npm run verify:local -- --profile fast`.
 
 `npm run dev` ouvre le chrome dans le navigateur avec des réponses natives simulées lorsque Tauri est absent.
 
@@ -104,20 +121,50 @@ Pour le shell desktop, après installation des prérequis Tauri :
 npm run tauri:dev --workspace @atlas/desktop
 ```
 
-Les commandes suivantes passent sur la machine de reprise macOS. Des benchmarks sur corpus réel et matériel cible
-restent nécessaires avant de parler de baseline de performance multiplateforme :
+## Validation locale sans crédit GitHub
+
+Le runner local expose cinq profils : `fast`, `quality`, `native`, `performance` et `full`. Il échoue au premier gate
+rouge, assainit les rapports et écrit son manifeste dans `artifacts/validation/local-gates-<profil>.json`, dossier
+ignoré par Git. Le manifeste distingue `passed` de `evidenceEligible` : un arbre Git sale peut servir au diagnostic,
+jamais à prouver un jalon. Aucun profil ne pousse de code, ne publie de rapport et ne déclenche de service hébergé.
+
+Pour une boucle courte puis une revue complète hors ligne de la qualité statique et des tests :
 
 ```bash
-npm run quality:fast
-cargo fmt --all -- --check
-cargo check --locked --workspace --all-targets --all-features
-cargo test --locked --workspace --all-features
-npm run test:e2e:browser
-npm run build:e2e:desktop
-INFINITE_VIEWER_E2E_BINARY=target/debug/atlas-desktop npm run test:e2e:desktop
-npm run bench:smoke
-npm run bench:corpus
+npm run verify:local -- --profile fast
+npm run verify:local -- --profile quality
 ```
+
+Les preuves natives et de performance sont propres à l’OS. Choisissez un alias de machine stable et non personnel,
+par exemple le modèle CPU/GPU et la quantité de RAM, puis gardez le même alias pour comparer deux commits.
+
+Sous macOS :
+
+```bash
+export ATLAS_BENCH_MACHINE="iv-macos-arm64-m3-36gb"
+npm run verify:local -- --profile native
+npm run verify:local -- --profile performance
+```
+
+Sous PowerShell Windows :
+
+```powershell
+$env:ATLAS_BENCH_MACHINE = "iv-windows-x64-r7-32gb-rtx4070"
+npm run verify:local -- --profile native
+npm run verify:local -- --profile performance
+```
+
+Avant un jalon, `npm run verify:local -- --profile full` exécute toutes les couches sur l’hôte courant. Une livraison
+macOS **et** Windows exige deux exécutions `full` au même SHA ; le résultat d’un OS ne prouve jamais l’autre.
+
+Le runner force ses sous-processus hors ligne par défaut. La commande suivante ajoute explicitement les audits npm/Rust
+susceptibles de consulter les registres ; ils ne publient aucun artefact.
+
+```bash
+npm run verify:local -- --profile quality --with-dependency-audits
+```
+
+`npm run verify:local -- --profile full --plan` affiche la séquence sans l’exécuter.
 
 ### Générer un corpus synthétique
 
@@ -131,8 +178,8 @@ npm run generate:corpus -- --profile decode-range --output generated-corpora/dec
 ```
 
 `load-10k` exerce l’indexation avec de petits médias ; `decode-range` couvre séparément des dimensions de 1 à 40 MP
-sans imposer 10 000 images haute résolution. Les fichiers générés et les pixels de test ne doivent pas être envoyés
-comme artefacts CI ; seul un rapport agrégé et assaini peut l’être.
+sans imposer 10 000 images haute résolution. Les fichiers générés, les pixels de test et les rapports restent sur la
+machine qui les a produits. Les rapports agrégés et assainis sont conservés sous `artifacts/` pour comparaison locale.
 
 ## Structure du dépôt
 

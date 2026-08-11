@@ -60,10 +60,11 @@ Le détail et les risques de reprise sont consignés dans l’[audit du 9 août 
 Avancement au 9 août 2026 :
 
 - acquis : dépôt Git privé, lockfiles, Python 3.12 déclaré, garde de publication des crates et gates locales vertes ;
-- acquis : matrice Tauri GitHub macOS/Windows, surface GPU, IPC et worker exercés sur les deux runners ;
+- acquis : surface GPU, IPC et worker exercés historiquement sur macOS et Windows ;
 - acquis sur l’hôte macOS : benchmark synthétique optimisé et attaché au commit de stabilisation ;
-- restant : identité interne définitive, licence, corpus réel, mesures longue durée et éventuelle récupération de
-  l’historique antérieur au déplacement.
+- restant : reproduire la preuve native localement sur le même commit macOS/Windows, fixer l’identité interne
+  définitive, la licence, le corpus réel, les mesures longue durée et éventuellement récupérer l’historique antérieur au
+  déplacement.
 
 Travail :
 
@@ -78,8 +79,8 @@ Travail :
 - produire une première baseline de benchmark optimisée et identifiable ;
 - réconcilier README, statut d’implémentation, ADR et preuves réellement disponibles.
 
-**Porte de sortie :** clone neuf reproductible, CI verte, lancement natif sur les deux OS, aucune revendication non
-mesurée et aucun secret ou chemin personnel dans les artefacts.
+**Porte de sortie :** clone neuf reproductible, profils locaux verts sur le même commit macOS/Windows, lancement natif
+sur les deux OS, aucune revendication non mesurée et aucun secret ou chemin personnel dans les artefacts.
 
 ### Phase 1 — Viewer 0.1 utilisable
 

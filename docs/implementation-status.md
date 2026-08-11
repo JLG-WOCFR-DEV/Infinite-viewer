@@ -1,6 +1,6 @@
 # Infinite Viewer — implementation status and handoff
 
-> Snapshot: execution baseline on 9 August 2026.
+> Snapshot: execution baseline updated on 11 August 2026.
 >
 > Scope: existing Viewer/Geometry/Delivery foundations plus observable batched library scans, root-scoped Browse,
 > deterministic local-folder replay, bounded Filen CLI execution and repository quality evidence.
@@ -265,30 +265,19 @@ or per-frame camera JSON synchronization.
 
 The lexical Rust validator is not a compiler.
 
-## 4. Validation not completed here
+## 4. Validation still required per platform
 
-This environment has neither Cargo/rustc nor a usable npm package mirror. The following remain mandatory on a
-normal development machine and in CI:
+The versioned local runner replaces hosted automation. The macOS host has current frontend, Rust, browser and native
+evidence; Windows must replay the same commit locally before a cross-platform milestone is accepted:
 
 ```bash
-npm install
-npm run format:check
-npm run lint
-npm run typecheck
-npm run test
-npm run react:doctor
-
-cargo fmt --all -- --check
-cargo check --workspace
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-
-npm run build --workspace @atlas/desktop
-cargo check -p atlas-desktop
+npm ci
+npm run verify:local -- --profile full
+npm run verify:local -- --profile full --with-dependency-audits
 ```
 
-No compiled desktop binary or measured frame-rate claim is made from this environment. The first successful
-`npm install` must produce and commit `package-lock.json`.
+The audited run may contact npm and Rust advisory registries but uploads nothing. Native WebView2, WGC, Windows file
+identity, mixed-DPI and representative hardware behavior cannot be inferred from the macOS result.
 
 ## 5. Known limits
 

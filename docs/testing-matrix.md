@@ -1,32 +1,63 @@
 # Testing matrix
 
+Toutes les couches sont lancées manuellement par `npm run verify:local` sur l’hôte à valider. Le dépôt ne possède ni
+GitHub Actions ni Dependabot ; un push ne déclenche rien et aucune preuve n’est téléversée automatiquement.
+
 ## Required layers
 
-| Layer                        | Runner                             | Trigger                     | Evidence                        |
-| ---------------------------- | ---------------------------------- | --------------------------- | ------------------------------- |
-| Repository contracts         | Node/Python validators             | every PR                    | console + optional artifact     |
-| TOML manifests/configuration | Taplo format + schema lint         | every PR                    | zero failure                    |
-| Frontend format/lint/types   | oxfmt, oxlint, TypeScript          | every PR                    | zero warning/failure            |
-| Rust format/check/lint       | rustfmt, rustc, Clippy             | every PR                    | zero warning/failure            |
-| Frontend units               | Vitest                             | every PR                    | test report + coverage baseline |
-| Rust units/integration       | Nextest                            | every PR                    | JUnit XML                       |
-| Browser E2E                  | WebdriverIO + Chrome               | every PR                    | JUnit + screenshots on failure  |
-| Native desktop E2E           | embedded Tauri WebDriver           | desktop-impacting PRs, main | platform JUnit + logs           |
-| Dependency policy            | cargo-deny, RustSec                | every PR/main               | advisories/licenses/sources     |
-| Benchmark smoke              | optimized atlas-bench              | viewport-impacting PRs      | versioned JSON                  |
-| Soak                         | core labs + CI/workstation profile | scheduled                   | JSON + memory/latency traces    |
+| Couche                       | Runner                        | Déclenchement local                            | Preuve locale                        |
+| ---------------------------- | ----------------------------- | ---------------------------------------------- | ------------------------------------ |
+| Contrats du dépôt            | validateurs Node/Python       | profil `fast`, avant tout handoff              | manifeste + sortie sans échec        |
+| Manifests/configuration TOML | format et schémas Taplo       | profil `fast`                                  | zéro échec                           |
+| Format/lint/types frontend   | oxfmt, oxlint, TypeScript     | profil `fast`                                  | zéro avertissement/échec             |
+| Format/check/lint Rust       | rustfmt, rustc, Clippy        | profil `quality`                               | zéro avertissement/échec             |
+| Unitaires frontend           | Vitest                        | profil `fast`                                  | rapport de tests                     |
+| Unitaires/intégration Rust   | Nextest                       | profil `quality`                               | JUnit local                          |
+| E2E navigateur               | WebdriverIO + Chrome          | profil `quality`, avant handoff UI             | JUnit + captures d’échec locales     |
+| E2E desktop natif            | WebdriverIO Tauri embarqué    | profil `native` sur chaque OS affecté          | JUnit + logs propres à la plateforme |
+| Politique des dépendances    | cargo-deny                    | profils `quality`/`full`, hors ligne           | bans/licences/sources                |
+| Avis de vulnérabilité        | npm audit, cargo-deny/RustSec | flag explicite `--with-dependency-audits`      | avis locaux, résultat bloquant       |
+| Benchmark smoke              | atlas-bench optimisé          | profil `performance` après changement sensible | JSON versionné sous `artifacts/`     |
+| Soak core/prolongé           | smoke-core + atlas-bench      | profil `full`                                  | JSON optimisé local                  |
+| Soak matériel interactif     | labs + profil workstation     | session manuelle avant jalon performance       | JSON + traces mémoire/latence        |
 
 ## Platform matrix
 
-| Behavior                     |               Linux CI |    macOS Apple Silicon |                  Windows x64 | Windows ARM64 |
-| ---------------------------- | ---------------------: | ---------------------: | ---------------------------: | ------------: |
-| Pure Rust core               |               required |               required |                     required |       planned |
-| Browser shell                |               required |               optional |                     optional |      optional |
-| Native process/WebView smoke |              secondary |               required |                     required |       planned |
-| Trackpad gestures            |     not representative | required real hardware |  required Precision Touchpad |       planned |
-| Display P3/HDR               |            corpus only |  required real display | required HDR-capable machine |       planned |
-| Mixed DPI                    | virtual where possible |               required |                     required |       planned |
-| Signed packaging             |                     no |          notarized DMG |             signed installer |       planned |
+| Comportement            | Linux local (secondaire) |  macOS Apple Silicon |               Windows x64 |  Windows ARM64 |
+| ----------------------- | -----------------------: | -------------------: | ------------------------: | -------------: |
+| Cœur Rust pur           |                    utile |               requis |                    requis |       planifié |
+| Shell navigateur        |                    utile |               requis |                    requis |      optionnel |
+| Processus/WebView natif |        non représentatif |               requis |                    requis |       planifié |
+| Gestes trackpad         |        non représentatif | matériel réel requis | Precision Touchpad requis |       planifié |
+| Écran P3/HDR            |              corpus seul |    écran réel requis |       machine HDR requise |       planifié |
+| Mixed DPI               |    virtuel si disponible |               requis |                    requis |       planifié |
+| Packaging signé         |           hors périmètre |       hors périmètre |            hors périmètre | hors périmètre |
+
+Une porte macOS/Windows n’est verte que si les profils requis passent localement sur les deux OS au **même SHA**. Une
+VM Windows convient aux gates génériques ; le mixed-DPI, le HDR, le Precision Touchpad et les API de capture exigent le
+matériel représentatif indiqué.
+
+## Commandes par plateforme
+
+La commande est identique sur macOS et Windows ; le runner résout lui-même `atlas-desktop` ou `atlas-desktop.exe`.
+
+Sous macOS :
+
+```bash
+export ATLAS_BENCH_MACHINE="iv-macos-arm64-m3-36gb"
+npm run verify:local -- --profile full
+```
+
+Sous PowerShell Windows :
+
+```powershell
+$env:ATLAS_BENCH_MACHINE = "iv-windows-x64-r7-32gb-rtx4070"
+npm run verify:local -- --profile full
+```
+
+`npm run verify:local -- --profile full --plan` affiche la séquence sans l’exécuter. Les audits qui peuvent consulter
+les registres réseau sont opt-in : ajoutez `--with-dependency-audits` lors de la revue manuelle dédiée. Toutes les
+autres étapes sont forcées hors ligne par le runner.
 
 ## Regression placement
 
@@ -43,7 +74,7 @@ Do not write a slow E2E test for a rule that can be proven by a deterministic un
 
 ## Failure artifacts
 
-A failing native or browser E2E run stores:
+Un échec E2E natif ou navigateur conserve localement :
 
 - JUnit XML;
 - screenshot at failure;
@@ -52,4 +83,6 @@ A failing native or browser E2E run stores:
 - OS and WebView versions;
 - commit SHA.
 
-Artifacts must be scrubbed of access tokens, absolute personal paths, source media and OCR text.
+Les fichiers restent sous `artifacts/` ou `tests/e2e/artifacts/`, tous deux ignorés par Git. Le manifeste du runner est
+écrit sous `artifacts/validation/local-gates-<profil>.json`. Ils doivent être assainis des tokens, chemins personnels
+absolus, médias source, texte OCR, hostnames et numéros de série, puis ne sont pas téléversés automatiquement.

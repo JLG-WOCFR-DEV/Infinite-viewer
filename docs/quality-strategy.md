@@ -1,5 +1,15 @@
 # Infinite Viewer quality strategy
 
+## Exécution locale uniquement
+
+Infinite Viewer n’utilise ni runner GitHub Actions ni Dependabot. Les mêmes commandes versionnées s’exécutent sur les
+machines de développement et de validation ; un push ou une pull request n’est donc jamais une preuve en soi. Un
+handoff cite le SHA exact, l’OS, l’alias matériel et les chemins locaux des rapports.
+
+Les preuves restent sous `artifacts/`, dossier ignoré par Git. Le runner les assainit et ne les téléverse pas. Une
+validation multiplateforme est la réunion de deux exécutions indépendantes au même SHA, une sous macOS et une sous
+Windows.
+
 ## Tool mapping
 
 | Frontend role     | Rust role                                         | Gate                                        |
@@ -59,9 +69,10 @@ Runs the compiled application with the WebdriverIO Tauri service on macOS and Wi
 
 ### L5 — performance and soak
 
-- Pull requests: benchmark contract and short smoke profile.
-- Main branch: CI profile and stored JSON.
-- Scheduled controlled machine: workstation profile, 60-second pan/zoom soak, RAM/VRAM plateau and input-to-frame measurements.
+- Chaque changement sensible au viewport : contrat de benchmark et profil court `smoke` sur l’hôte concerné.
+- Avant un jalon : profil local `performance` et JSON conservé sur la machine de validation.
+- Manuellement sur machine contrôlée : profil workstation, soak pan/zoom 60 secondes, plateau RAM/VRAM et mesures
+  input-to-frame.
 
 ## Percentile policy
 
@@ -76,26 +87,59 @@ A benchmark is invalid when:
 - the scenario configuration is absent;
 - the process performed a first-time dependency build during measurement.
 
+`ATLAS_BENCH_MACHINE` est le nom de transition du champ d’identité. Sa valeur doit être un alias stable, non personnel
+et assez précis pour empêcher une comparaison entre matériels différents, par exemple
+`iv-macos-arm64-m3-36gb` ou `iv-windows-x64-r7-32gb-rtx4070`. Le rapport conserve séparément le SHA ; l’alias ne doit
+contenir ni nom d’utilisateur, ni hostname, ni numéro de série.
+
 ## Flaky test policy
 
-Nextest may retry once in CI to identify nondeterminism, but `flaky-result = "fail"` keeps the run red. A known flaky test must be quarantined with an owner, issue, expiry date and narrow filter; blanket retries are prohibited.
+Nextest may retry once locally to identify nondeterminism, but `flaky-result = "fail"` keeps the run red. A known flaky
+test must be quarantined with an owner, issue, expiry date and narrow filter; blanket retries are prohibited.
 
-## Required local commands
+## Profils du runner local
+
+| Profil        | Usage                                                                     |
+| ------------- | ------------------------------------------------------------------------- |
+| `fast`        | contrats, format, lint, types et tests unitaires pour la boucle courte    |
+| `quality`     | gates frontend/Rust/navigateur et politiques offline ; avis réseau opt-in |
+| `native`      | build debug E2E et WebView/Tauri réels de l’OS courant                    |
+| `performance` | benchmarks optimisés smoke/corpus et contrats JSON                        |
+| `full`        | toutes les couches précédentes + soak core et benchmark prolongé          |
+
+Boucle locale commune :
 
 ```bash
-npm run quality:fast
-npm run quality:rust
-npm run test:e2e:browser
-npm run bench:smoke
+npm run verify:local -- --profile fast
+npm run verify:local -- --profile quality
 ```
 
-Before a milestone:
+Preuve macOS :
 
 ```bash
-npm run quality:ci
-npm run test:e2e:desktop
-npm run bench:ci
+export ATLAS_BENCH_MACHINE="iv-macos-arm64-m3-36gb"
+npm run verify:local -- --profile native
+npm run verify:local -- --profile performance
 ```
+
+Preuve Windows PowerShell :
+
+```powershell
+$env:ATLAS_BENCH_MACHINE = "iv-windows-x64-r7-32gb-rtx4070"
+npm run verify:local -- --profile native
+npm run verify:local -- --profile performance
+```
+
+Avant un jalon, lancez `npm run verify:local -- --profile full` sur les deux OS au même SHA.
+
+Le runner force les sous-processus hors ligne par défaut. Ajoutez `--with-dependency-audits` à `quality` ou `full`
+pour la revue manuelle qui peut consulter les registres npm/Rust ; sans ce flag, le manifeste signale explicitement que
+les audits réseau n’ont pas été exécutés. `--plan` affiche la séquence sans lancer les gates. Chaque run écrit
+`artifacts/validation/local-gates-<profil>.json`. Ce manifeste enregistre `gitDirty` et n’accorde
+`evidenceEligible: true` qu’à un arbre propre rattaché à un SHA connu.
+
+Les profils échouent au premier gate rouge. Le runner local est l’unique point d’entrée documenté afin que chaque
+exécution produise un manifeste relié au commit et à la machine.
 
 ## Additional evidence
 
@@ -114,6 +158,12 @@ GTK ajoutées au lockfile par Tauri pour Linux ne font pas partie de ce graphe. 
 privées sont autorisées, tandis que les versions wildcard provenant d’un registre restent interdites.
 
 `cargo audit` analyse tout le lockfile et échoue sur les vulnérabilités. Ses avis informatifs restent visibles sans
-mettre la CI en échec ; `cargo-deny` continue en parallèle de refuser les avis `unsound` et les versions yanked sur les
-plateformes supportées. La chaîne transitive `tauri-utils` → `urlpattern` → `unic-*`, actuellement non maintenue, doit
-être réévaluée lors de chaque mise à jour Tauri.
+faire échouer le gate local ; `cargo-deny` continue en parallèle de refuser les avis `unsound` et les versions yanked
+sur les plateformes supportées. La chaîne transitive `tauri-utils` → `urlpattern` → `unic-*`, actuellement non
+maintenue, doit être réévaluée lors de chaque mise à jour Tauri.
+
+Sans Dependabot, les mises à jour sont déclenchées et revues manuellement. Les bans, licences et sources sont contrôlés
+hors ligne dans `quality` et `full`. Les avis de vulnérabilité deviennent bloquants lorsque
+`--with-dependency-audits` est demandé ; ils peuvent télécharger ou interroger les bases officielles, sans modifier
+automatiquement les lockfiles ni publier un rapport du projet. Une porte de jalon n’est complète qu’après un run dédié
+avec ces audits, sauf indisponibilité réseau consignée comme preuve manquante et jamais comme succès.

@@ -1,24 +1,24 @@
 # Phase 0 — baseline reproductible
 
-> État vérifié le 9 août 2026 sur la baseline `5cd4c94`. Ce document distingue volontairement ce qui est prouvé, ce
-> qui reste à mesurer et ce qui dépend d’un système externe.
+> Baseline historique vérifiée le 9 août 2026 au commit `5cd4c94`, puis politique d’exécution locale adoptée le 11
+> août 2026. Ce document distingue volontairement ce qui est prouvé sur chaque hôte de ce qui reste à rejouer.
 
 ## Matrice de vérité
 
-| Sujet             | Verdict            | Preuve disponible                                                           | Frontière                                                               |
-| ----------------- | ------------------ | --------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| dépôt             | prouvé             | dépôt GitHub privé `JLG-WOCFR-DEV/Infinite-viewer`, branche `main`          | historique antérieur au déplacement non récupéré                        |
-| Rust local        | prouvé             | Rust 1.96 : fmt, check, 144 tests et Clippy `-D warnings` verts             | mesure sur corpus réel non incluse                                      |
-| frontend local    | prouvé             | format, oxlint type-aware, types et tests unitaires verts                   | React Doctor conserve des avertissements non bloquants                  |
-| navigateur        | prouvé             | six scénarios WebdriverIO et Axe A/AA verts                                 | ne remplace pas l’intégration Tauri native                              |
-| desktop natif     | prouvé             | E2E Tauri macOS 15 et Windows 2025 verts au commit de baseline              | couvre boot/GPU/IPC/worker, pas le parcours bibliothèque 10k            |
-| performance       | partiel            | micro-benchmarks et runner corpus optimisés verts sur l’hôte macOS          | baseline corpus Windows et mesures longue durée encore requises         |
-| corpus média      | prouvé localement  | profils 10k/décode-range branchés à scanner/catalogue/worker/cache          | CI externe refusée par Billing ; matrice matérielle encore à exécuter   |
-| Viewer            | présent, incomplet | scan JPEG/PNG, grille, Focus, classement, géométrie et cache en source/test | progression, recherche UI, erreurs et parcours restart complet manquent |
-| renommage produit | absent             | roadmap et invariants seulement                                             | ne pas confondre avec les politiques de collision de livraison          |
-| capture native    | absent             | contrats `capture-core` et laboratoire HDR synthétique                      | aucun ScreenCaptureKit, WGC, overlay, save ou clipboard                 |
-| packaging         | absent             | checklist préparatoire                                                      | bundle désactivé, CSP et identité finale non décidés                    |
-| CI du HEAD        | externe            | performance et E2E natifs verts                                             | Quality n’a pas démarré : compte GitHub/billing, aucun verdict code     |
+| Sujet               | Verdict            | Preuve disponible                                                           | Frontière                                                                    |
+| ------------------- | ------------------ | --------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| dépôt               | prouvé             | dépôt GitHub privé `JLG-WOCFR-DEV/Infinite-viewer`, branche `main`          | historique antérieur au déplacement non récupéré                             |
+| Rust local          | prouvé             | Rust 1.96 : fmt, check, tests et Clippy `-D warnings` verts sur macOS       | même profil à rejouer localement sous Windows                                |
+| frontend local      | prouvé             | format, oxlint type-aware, types et tests unitaires verts sur macOS         | React Doctor conserve des avertissements non bloquants                       |
+| navigateur          | prouvé             | scénarios WebdriverIO et Axe A/AA verts sur macOS                           | ne remplace pas l’intégration Tauri native                                   |
+| desktop natif       | partiel            | E2E Tauri macOS local vert                                                  | ancienne preuve Windows hébergée historique ; preuve Windows locale requise  |
+| performance         | partiel            | micro-benchmarks et runner corpus optimisés verts sur l’hôte macOS          | baseline corpus Windows et mesures longue durée encore requises              |
+| corpus média        | prouvé sur macOS   | profils 10k/décode-range branchés à scanner/catalogue/worker/cache          | matrice matérielle Windows encore à exécuter                                 |
+| Viewer              | présent, incomplet | scan JPEG/PNG, grille, Focus, classement, géométrie et cache en source/test | progression, recherche UI, erreurs et parcours restart complet manquent      |
+| renommage produit   | absent             | roadmap et invariants seulement                                             | ne pas confondre avec les politiques de collision de livraison               |
+| capture native      | absent             | contrats `capture-core` et laboratoire HDR synthétique                      | aucun ScreenCaptureKit, WGC, overlay, save ou clipboard                      |
+| packaging           | absent             | checklist préparatoire                                                      | bundle désactivé, CSP et identité finale non décidés                         |
+| automation hébergée | désactivée         | aucun workflow GitHub Actions ni configuration Dependabot                   | un push ne constitue aucune preuve ; les profils locaux sont seuls autorisés |
 
 L’[audit de reprise](audit-2026-08-09.md) est une photographie historique du début de l’intervention. Les corrections
 postérieures sont décrites par le README, la roadmap produit et cette matrice ; on ne doit pas transformer les constats
@@ -26,13 +26,13 @@ initiaux de l’audit en état courant.
 
 ## Versions supportées
 
-| Outil   | Version attendue                                  | Fichier d’autorité                        |
-| ------- | ------------------------------------------------- | ----------------------------------------- |
-| Rust    | 1.96                                              | `rust-toolchain.toml`                     |
-| Node.js | branche LTS 22, minimum 22.18                     | `.nvmrc`, `package.json#engines`          |
-| npm     | 10.9.2                                            | `package.json#packageManager`             |
-| Python  | 3.12                                              | `.python-version`, `requirements-dev.txt` |
-| Taplo   | version déclarée par les workflows/outils qualité | workflow Quality                          |
+| Outil   | Version attendue                       | Fichier d’autorité                        |
+| ------- | -------------------------------------- | ----------------------------------------- |
+| Rust    | 1.96                                   | `rust-toolchain.toml`                     |
+| Node.js | branche LTS 22, minimum 22.18          | `.nvmrc`, `package.json#engines`          |
+| npm     | 10.9.2                                 | `package.json#packageManager`             |
+| Python  | 3.12                                   | `.python-version`, `requirements-dev.txt` |
+| Taplo   | installation locale vérifiée au départ | `.taplo.toml`, `npm run quality:tools`    |
 
 Node 26, le Python système 3.9 de macOS et un Cargo sans `--locked` ne sont pas des environnements de preuve.
 
@@ -46,6 +46,7 @@ cd Infinite-viewer
 nvm install 22
 nvm use 22
 npm ci
+cargo fetch --locked
 python3.12 -m venv .venv
 ```
 
@@ -55,6 +56,16 @@ Sous macOS/Linux :
 source .venv/bin/activate
 python -m pip install --requirement requirements-dev.txt
 ```
+
+Installez ensuite les versions exactes annoncées par `npm run quality:tools` et le composant de couverture :
+
+```bash
+rustup component add llvm-tools-preview
+npm run quality:tools
+```
+
+Le diagnostic sans argument liste les outils absents. Les profils `quality` et `full` les traitent comme bloquants ;
+aucune installation réseau n’est lancée implicitement.
 
 Sous PowerShell :
 
@@ -69,27 +80,82 @@ Les dépendances système Tauri restent propres à l’OS. Le diagnostic ne les 
 npm run doctor:strict
 ```
 
-### Gates rapides
+### Gates locales
 
 ```bash
-npm run quality:fast
-cargo fmt --all -- --check
-cargo check --locked --workspace --all-targets --all-features
-cargo test --locked --workspace --all-features
-cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+npm run verify:local -- --profile fast
+npm run verify:local -- --profile quality
 ```
 
-### Gates d’intégration
+Le profil `quality` est le point d’entrée de preuve : son manifeste relie les commandes au commit et à l’hôte courants.
+
+Le runner force ses sous-processus hors ligne. Pour la revue de dépendances manuelle, exécutez séparément :
 
 ```bash
-npm run test:e2e:browser
-npm run build:e2e:desktop
-INFINITE_VIEWER_E2E_BINARY=target/debug/atlas-desktop npm run test:e2e:desktop
-npm run bench:smoke
+npm run verify:local -- --profile quality --with-dependency-audits
 ```
 
-Le binaire Windows utilise l’extension `.exe`. Une preuve d’une autre machine doit conserver le SHA, l’OS, le CPU,
-le GPU et les caractéristiques d’écran utiles, mais jamais un chemin de bibliothèque ou un contenu média utilisateur.
+Ce flag autorise les audits à consulter les registres npm/Rust ; il n’autorise aucun upload d’artefact. `--plan`
+permet d’inspecter la séquence avant exécution.
+
+### Gates natives et performance
+
+Sous macOS :
+
+```bash
+export ATLAS_BENCH_MACHINE="iv-macos-arm64-m3-36gb"
+npm run verify:local -- --profile native
+npm run verify:local -- --profile performance
+```
+
+Sous PowerShell Windows :
+
+```powershell
+$env:ATLAS_BENCH_MACHINE = "iv-windows-x64-r7-32gb-rtx4070"
+npm run verify:local -- --profile native
+npm run verify:local -- --profile performance
+```
+
+Le binaire Windows utilise l’extension `.exe`, gérée par le runner. Avant un jalon, le profil `full` doit passer sur les
+deux plateformes au même SHA :
+
+```bash
+npm run verify:local -- --profile full
+```
+
+## Identité machine et conservation
+
+Une preuve conserve le SHA, l’OS, l’architecture, le CPU, le GPU, la RAM, les caractéristiques d’écran utiles et les
+versions des outils. `ATLAS_BENCH_MACHINE` fournit un alias stable et non personnel ; il ne doit contenir ni hostname,
+ni nom d’utilisateur, ni numéro de série. Les commandes suivantes permettent de contrôler les données avant le run.
+
+Sous macOS :
+
+```bash
+git rev-parse HEAD
+sw_vers
+uname -m
+sysctl -n machdep.cpu.brand_string
+sysctl -n hw.memsize
+system_profiler SPDisplaysDataType | awk -F': ' '/Chipset Model|Resolution|Metal Support/ { print $1 ": " $2 }'
+node --version && npm --version && rustc --version
+```
+
+Sous PowerShell Windows :
+
+```powershell
+git rev-parse HEAD
+Get-ComputerInfo | Select-Object WindowsProductName, WindowsVersion, OsArchitecture
+Get-CimInstance Win32_Processor | Select-Object Name
+Get-CimInstance Win32_PhysicalMemory | Measure-Object Capacity -Sum
+Get-CimInstance Win32_VideoController | Select-Object Name
+node --version; npm --version; rustc --version
+```
+
+Les manifestes (`artifacts/validation/local-gates-<profil>.json`), logs, captures d’échec et JSON restent sous
+`artifacts/`, répertoire ignoré par Git. Ils sont assainis localement et ne sont jamais envoyés automatiquement. Ne
+copiez pas dans ces preuves un chemin de bibliothèque, un contenu média utilisateur ou les identifiants matériels
+exclus ci-dessus.
 
 ## Corpus synthétiques
 
@@ -97,8 +163,7 @@ le GPU et les caractéristiques d’écran utiles, mais jamais un chemin de bibl
 npm run generate:corpus -- --profile smoke --output generated-corpora/smoke
 npm run generate:corpus -- --profile load-10k --output generated-corpora/load-10k
 npm run generate:corpus -- --profile decode-range --output generated-corpora/decode-range
-npm run validate:media
-npm run bench:corpus
+npm run verify:local -- --profile performance
 ```
 
 Le générateur refuse un dossier non vide. `load-10k` mesure l’indexation avec de petits JPEG/PNG ; `decode-range`
@@ -107,7 +172,8 @@ attendus et hashes. Les images générées restent locales et ignorées par Git.
 
 ## Règle de verdict
 
-- `PASS` signifie que la commande exacte a terminé sur le commit cité.
-- `FAIL externe` est réservé à un job qui n’a exécuté aucune étape de code, comme le refus GitHub Billing constaté.
+- `PASS local` signifie que le profil exact a terminé sur le commit, l’OS et la machine cités.
+- `FAIL` signifie qu’au moins un gate exécuté a échoué ; le run reste rouge après tout retry de diagnostic.
 - `non prouvé` n’est ni un succès ni un échec ; la fonctionnalité ne franchit pas sa porte tant que la preuve manque.
 - Un retry peut produire des logs supplémentaires, jamais changer le verdict d’une exécution flaky.
+- Un résultat macOS ne peut pas être extrapolé à Windows, et réciproquement.

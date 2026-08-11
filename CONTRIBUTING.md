@@ -19,13 +19,11 @@ After lockfiles have been generated on a connected development machine:
 
 ```bash
 npm ci
-npm run quality:fast
-cargo fmt --all -- --check
-cargo check --workspace --all-targets
-cargo clippy --workspace --all-targets -- -D warnings
-cargo nextest run --workspace --profile ci
-node scripts/smoke-core.mjs
+npm run verify:local -- --profile fast
 ```
+
+Use `quality`, `native`, `performance` or `full` instead of `fast` when the change reaches those surfaces. Hosted
+GitHub Actions and Dependabot are intentionally disabled; a push never replaces a local proof.
 
 For viewport, cache, scheduler or rendering changes:
 
@@ -58,7 +56,9 @@ A pull request must include:
 
 ## Performance evidence
 
-Do not optimize from average FPS alone. Reports must include p50, p95, p99, maximum, sample count, measured duration, commit, profile and hardware identity. p95 is the principal interactive gate; p99 and maximum expose tail stalls. Shared CI is a smoke gate, not a stable hardware baseline.
+Do not optimize from average FPS alone. Reports must include p50, p95, p99, maximum, sample count, measured duration,
+commit, profile and hardware identity. p95 is the principal interactive gate; p99 and maximum expose tail stalls. The
+portable local smoke profile is a compatibility gate, not a stable hardware baseline.
 
 ## Flaky tests
 

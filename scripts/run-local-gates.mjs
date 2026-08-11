@@ -1,0 +1,615 @@
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { arch, cpus, homedir, hostname, platform as hostPlatform, release, totalmem } from 'node:os';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const LOCAL_GATE_PROFILES = Object.freeze(['fast', 'quality', 'native', 'performance', 'full']);
+
+const workspaceRoot = resolve(fileURLToPath(new URL('../', import.meta.url)));
+const nativePlatforms = new Set(['darwin', 'win32']);
+
+const npmStep = (id, label, script, options = {}) => ({
+  id,
+  label,
+  command: 'npm',
+  args: ['run', script],
+  externalNetwork: false,
+  ...options,
+});
+const cargoStep = (id, label, args, options = {}) => ({
+  id,
+  label,
+  command: 'cargo',
+  args,
+  externalNetwork: false,
+  ...options,
+});
+const nodeStep = (id, label, args, options = {}) => ({
+  id,
+  label,
+  command: 'node',
+  args,
+  externalNetwork: false,
+  ...options,
+});
+const pythonStep = (id, label, args, options = {}) => ({
+  id,
+  label,
+  command: 'python',
+  args,
+  externalNetwork: false,
+  ...options,
+});
+const always = { alwaysAfterFailure: true };
+
+const fastSteps = Object.freeze([
+  npmStep('contracts', 'Repository contracts', 'validate:local'),
+  npmStep('toml', 'TOML formatting and schema', 'toml:check'),
+  npmStep('format', 'Frontend formatting', 'format:check'),
+  npmStep('lint', 'Frontend lint', 'lint'),
+  npmStep('typecheck', 'TypeScript typecheck', 'typecheck'),
+  npmStep('unit', 'Workspace unit tests', 'test'),
+]);
+
+const qualitySteps = Object.freeze([
+  npmStep('quality-tools', 'Required local quality tools', 'quality:tools', {
+    args: ['run', 'quality:tools', '--', '--strict-quality'],
+  }),
+  npmStep('frontend-coverage', 'Frontend coverage', 'coverage:frontend'),
+  npmStep('frontend-artifact-safety', 'Frontend artifact safety', 'validate:artifact-safety', always),
+  npmStep('react-doctor', 'React Doctor', 'react:doctor'),
+  npmStep('browser-e2e', 'Browser E2E', 'test:e2e:browser'),
+  npmStep('browser-sanitize', 'Sanitize browser evidence', 'sanitize:artifacts', always),
+  npmStep('browser-artifact-safety', 'Browser artifact safety', 'validate:artifact-safety', always),
+  npmStep('rust-format', 'Rust formatting', 'cargo:fmt'),
+  cargoStep('rust-core-check', 'Rust core check', [
+    'check',
+    '--locked',
+    '--workspace',
+    '--exclude',
+    'atlas-desktop',
+    '--all-targets',
+    '--all-features',
+  ]),
+  cargoStep('rust-core-clippy', 'Rust core Clippy', [
+    'clippy',
+    '--locked',
+    '--workspace',
+    '--exclude',
+    'atlas-desktop',
+    '--all-targets',
+    '--all-features',
+    '--',
+    '-D',
+    'warnings',
+  ]),
+  cargoStep('rust-core-nextest', 'Rust core Nextest', [
+    'nextest',
+    'run',
+    '--locked',
+    '--workspace',
+    '--exclude',
+    'atlas-desktop',
+    '--all-features',
+    '--profile',
+    'ci',
+  ]),
+  cargoStep('delivery-smoke', 'Local delivery smoke', [
+    'run',
+    '--locked',
+    '-p',
+    'atlas-delivery-lab',
+    '--',
+    'smoke-local',
+  ]),
+  cargoStep('hdr-smoke', 'HDR synthetic inspection', [
+    'run',
+    '--locked',
+    '-p',
+    'atlas-hdr-lab',
+    '--',
+    'inspect-synthetic',
+  ]),
+  cargoStep('rust-core-doc-tests', 'Rust core documentation tests', [
+    'test',
+    '--locked',
+    '--workspace',
+    '--exclude',
+    'atlas-desktop',
+    '--all-features',
+    '--doc',
+  ]),
+  cargoStep('cargo-machete', 'Unused Rust dependencies', ['machete', '--with-metadata']),
+  cargoStep('cargo-deny-policy', 'Rust dependency policy', ['deny', 'check', 'bans', 'licenses', 'sources']),
+  nodeStep('rust-core-doc', 'Rust core documentation', [
+    'scripts/cargo-doc.mjs',
+    '--exclude',
+    'atlas-desktop',
+  ]),
+  cargoStep('rust-coverage', 'Rust core coverage', [
+    'llvm-cov',
+    'nextest',
+    '--locked',
+    '--workspace',
+    '--exclude',
+    'atlas-desktop',
+    '--all-features',
+    '--profile',
+    'ci',
+    '--lcov',
+    '--output-path',
+    'artifacts/coverage/rust.lcov',
+  ]),
+  npmStep('rust-evidence-sanitize', 'Sanitize Rust evidence', 'sanitize:artifacts', always),
+  npmStep('rust-artifact-safety', 'Rust artifact safety', 'validate:artifact-safety', always),
+  npmStep('desktop-web-build', 'Desktop WebView build', 'build', {
+    args: ['run', 'build', '--workspace', '@atlas/desktop'],
+  }),
+  cargoStep('desktop-check', 'Native desktop check', [
+    'check',
+    '--locked',
+    '-p',
+    'atlas-desktop',
+    '--all-targets',
+    '--all-features',
+  ]),
+  cargoStep('desktop-clippy', 'Native desktop Clippy', [
+    'clippy',
+    '--locked',
+    '-p',
+    'atlas-desktop',
+    '--all-targets',
+    '--all-features',
+    '--',
+    '-D',
+    'warnings',
+  ]),
+  cargoStep('desktop-tests', 'Native desktop unit tests', [
+    'test',
+    '--locked',
+    '-p',
+    'atlas-desktop',
+    '--lib',
+    '--all-features',
+  ]),
+  nodeStep('desktop-doc', 'Native desktop documentation', [
+    'scripts/cargo-doc.mjs',
+    '--package',
+    'atlas-desktop',
+  ]),
+]);
+
+const performanceSteps = Object.freeze([
+  npmStep('benchmark-smoke', 'Optimized percentile benchmark', 'bench:smoke'),
+  nodeStep(
+    'benchmark-smoke-summary',
+    'Benchmark summary',
+    ['scripts/write-benchmark-summary.mjs', 'artifacts/benchmarks/smoke.json'],
+    always,
+  ),
+  npmStep('benchmark-corpus', 'Optimized 10k and decode-range corpus gates', 'bench:corpus'),
+  pythonStep('benchmark-json-schemas', 'Benchmark JSON schemas', ['scripts/validate-json-schemas.py']),
+  nodeStep(
+    'benchmark-load-summary',
+    '10k load benchmark summary',
+    ['scripts/write-benchmark-summary.mjs', 'artifacts/benchmarks/corpus-load.json'],
+    always,
+  ),
+  nodeStep(
+    'benchmark-decode-summary',
+    'Decode benchmark summary',
+    ['scripts/write-benchmark-summary.mjs', 'artifacts/benchmarks/corpus-decode.json'],
+    always,
+  ),
+  npmStep('benchmark-sanitize', 'Sanitize benchmark evidence', 'sanitize:artifacts', always),
+  npmStep('benchmark-artifact-safety', 'Benchmark artifact safety', 'validate:artifact-safety', always),
+]);
+
+const soakSteps = Object.freeze([
+  nodeStep('soak-core', 'Strict core soak', ['scripts/smoke-core.mjs', '--strict']),
+  npmStep('soak-benchmark', 'Optimized extended benchmark', 'bench:ci'),
+  nodeStep(
+    'soak-benchmark-summary',
+    'Extended benchmark summary',
+    ['scripts/write-benchmark-summary.mjs', 'artifacts/benchmarks/ci.json'],
+    always,
+  ),
+  npmStep('soak-sanitize', 'Sanitize soak evidence', 'sanitize:artifacts', always),
+  npmStep('soak-artifact-safety', 'Soak artifact safety', 'validate:artifact-safety', always),
+]);
+
+const dependencyAuditSteps = Object.freeze([
+  {
+    ...npmStep('audit-frontend', 'Frontend dependency audit', 'audit:frontend'),
+    externalNetwork: true,
+  },
+  {
+    ...cargoStep('audit-rust-advisories', 'Rust advisory policy', ['deny', 'check', 'advisories']),
+    externalNetwork: true,
+  },
+  {
+    ...cargoStep('audit-rustsec', 'RustSec audit', ['audit']),
+    externalNetwork: true,
+  },
+]);
+
+const dependencyAuditToolStep = Object.freeze(
+  npmStep('audit-tools', 'Required dependency audit tools', 'quality:tools', {
+    args: ['run', 'quality:tools', '--', '--strict-audits'],
+  }),
+);
+
+export function nativeBinaryPath(platform) {
+  if (!nativePlatforms.has(platform)) {
+    throw new Error(`Native E2E is supported on macOS and Windows, not ${platform}.`);
+  }
+  return platform === 'win32' ? 'target/debug/atlas-desktop.exe' : 'target/debug/atlas-desktop';
+}
+
+export function sourceEvidenceEligible(gitSha, gitDirty) {
+  return gitSha !== 'unknown' && !gitDirty;
+}
+
+function nativeSteps(platform) {
+  const binaryPath = nativeBinaryPath(platform);
+  return [
+    npmStep('native-e2e-build', 'Build test-only native desktop binary', 'build:e2e:desktop', {
+      env: { VITE_ATLAS_E2E: '1' },
+    }),
+    npmStep('native-e2e', 'Native embedded WebDriver E2E', 'test:e2e:desktop', {
+      dependsOn: ['native-e2e-build'],
+      env: { INFINITE_VIEWER_E2E_BINARY: binaryPath },
+      requiredPath: binaryPath,
+    }),
+    npmStep('native-sanitize', 'Sanitize native E2E evidence', 'sanitize:artifacts', always),
+    npmStep('native-artifact-safety', 'Native E2E artifact safety', 'validate:artifact-safety', always),
+  ];
+}
+
+export function createLocalGatePlan({
+  profile = 'fast',
+  platform = hostPlatform(),
+  architecture = arch(),
+  benchmarkMachine,
+  withDependencyAudits = false,
+} = {}) {
+  if (!LOCAL_GATE_PROFILES.includes(profile)) {
+    throw new Error(
+      `Unknown local gate profile ${JSON.stringify(profile)}. Expected ${LOCAL_GATE_PROFILES.join(', ')}.`,
+    );
+  }
+
+  const machine = validateMachineIdentity(
+    benchmarkMachine ?? process.env.ATLAS_BENCH_MACHINE ?? localMachineIdentity(platform, architecture),
+  );
+  const benchmarkEnvironment = { ATLAS_BENCH_MACHINE: machine };
+  const steps = [];
+  if (profile === 'fast' || profile === 'quality' || profile === 'full') steps.push(...fastSteps);
+  if (profile === 'quality' || profile === 'full') steps.push(...qualitySteps);
+  if (profile === 'native' || profile === 'full') steps.push(...nativeSteps(platform));
+  if (profile === 'performance' || profile === 'full') {
+    steps.push(...performanceSteps.map((step) => ({ ...step, env: benchmarkEnvironment })));
+  }
+  if (profile === 'full') {
+    steps.push(...soakSteps.map((step) => ({ ...step, env: benchmarkEnvironment })));
+  }
+  if (withDependencyAudits) steps.push(dependencyAuditToolStep, ...dependencyAuditSteps);
+
+  const ids = new Set();
+  for (const step of steps) {
+    if (ids.has(step.id)) throw new Error(`Duplicate local gate step id: ${step.id}`);
+    for (const dependency of step.dependsOn ?? []) {
+      if (!ids.has(dependency)) {
+        throw new Error(`${step.id} depends on missing or later step ${dependency}.`);
+      }
+    }
+    ids.add(step.id);
+  }
+
+  return {
+    schemaVersion: 1,
+    profile,
+    platform,
+    architecture,
+    machine,
+    withDependencyAudits,
+    externalNetworkPolicy: withDependencyAudits ? 'explicit-audits-only' : 'offline',
+    steps,
+  };
+}
+
+async function main() {
+  const options = parseArguments(process.argv.slice(2));
+  if (options.help) {
+    printHelp();
+    return;
+  }
+
+  const plan = createLocalGatePlan({
+    profile: options.profile,
+    withDependencyAudits: options.withDependencyAudits,
+  });
+  printPlan(plan);
+  if (options.planOnly) return;
+
+  const startedAt = new Date().toISOString();
+  const gitSha = localGitValue(['rev-parse', 'HEAD']) || 'unknown';
+  const gitDirty = Boolean(localGitValue(['status', '--porcelain=v1', '--untracked-files=normal']));
+  const evidenceEligible = sourceEvidenceEligible(gitSha, gitDirty);
+  if (!evidenceEligible) {
+    console.warn(
+      'This run can diagnose the working tree, but it is not milestone evidence until it is repeated from a clean commit.',
+    );
+  }
+  const results = [];
+  let gateFailed = false;
+
+  for (const [index, step] of plan.steps.entries()) {
+    const unmetDependency = (step.dependsOn ?? []).find(
+      (dependency) => results.find(({ id }) => id === dependency)?.status !== 'pass',
+    );
+    if (unmetDependency) {
+      results.push({
+        id: step.id,
+        label: step.label,
+        status: 'skip',
+        reason: `required step ${unmetDependency} did not pass`,
+        durationMs: 0,
+        externalNetwork: step.externalNetwork,
+      });
+      continue;
+    }
+    if (gateFailed && !options.keepGoing && !step.alwaysAfterFailure) {
+      results.push({
+        id: step.id,
+        label: step.label,
+        status: 'skip',
+        reason: 'a previous gate failed',
+        durationMs: 0,
+        externalNetwork: step.externalNetwork,
+      });
+      continue;
+    }
+
+    const networkMarker = step.externalNetwork ? ' NETWORK' : '';
+    console.log(`\n[${index + 1}/${plan.steps.length}]${networkMarker} ${step.label}`);
+    // Local gates are intentionally serialized: several commands share target and artifact directories.
+    // oxlint-disable-next-line eslint/no-await-in-loop
+    const result = await runStep(step, plan);
+    results.push(result);
+    console.log(`${result.status.toUpperCase()} ${step.label} (${formatDuration(result.durationMs)})`);
+    if (result.status === 'fail') gateFailed = true;
+  }
+
+  const failures = results.filter(({ status }) => status === 'fail');
+  const report = {
+    schemaVersion: 1,
+    profile: plan.profile,
+    startedAt,
+    completedAt: new Date().toISOString(),
+    gitSha,
+    gitDirty,
+    evidenceEligible,
+    platform: plan.platform,
+    architecture: plan.architecture,
+    machine: plan.machine,
+    externalNetworkPolicy: plan.externalNetworkPolicy,
+    withDependencyAudits: plan.withDependencyAudits,
+    keepGoing: options.keepGoing,
+    passed: failures.length === 0,
+    summary: {
+      pass: results.filter(({ status }) => status === 'pass').length,
+      fail: failures.length,
+      skip: results.filter(({ status }) => status === 'skip').length,
+    },
+    steps: results,
+  };
+  const reportPath = resolve(`artifacts/validation/local-gates-${plan.profile}.json`);
+  await mkdir(resolve('artifacts/validation'), { recursive: true });
+  await writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`);
+  console.log(`\nLocal evidence: ${reportPath}`);
+  if (!report.passed) process.exitCode = 1;
+}
+
+function runStep(step, plan) {
+  const started = performance.now();
+  if (step.requiredPath && !existsSync(resolve(step.requiredPath))) {
+    return Promise.resolve({
+      id: step.id,
+      label: step.label,
+      status: 'fail',
+      exitCode: null,
+      signal: null,
+      durationMs: performance.now() - started,
+      externalNetwork: step.externalNetwork,
+      error: `Required native binary is missing: ${step.requiredPath}`,
+    });
+  }
+
+  const environment = localGateEnvironment(plan, step);
+  return new Promise((resolveResult) => {
+    const command = step.command === 'python' ? environment.INFINITE_VIEWER_PYTHON : step.command;
+    const child = spawn(command, step.args, {
+      cwd: workspaceRoot,
+      env: environment,
+      shell: process.platform === 'win32',
+      stdio: 'inherit',
+    });
+    let settled = false;
+    const settle = (result) => {
+      if (settled) return;
+      settled = true;
+      resolveResult({
+        id: step.id,
+        label: step.label,
+        durationMs: performance.now() - started,
+        externalNetwork: step.externalNetwork,
+        ...result,
+      });
+    };
+    child.once('error', (error) => {
+      settle({
+        status: 'fail',
+        exitCode: null,
+        signal: null,
+        error: sanitize(error.stack ?? error.message),
+      });
+    });
+    child.once('exit', (code, signal) => {
+      settle({
+        status: code === 0 ? 'pass' : 'fail',
+        exitCode: code,
+        signal,
+      });
+    });
+  });
+}
+
+export function localGateEnvironment(plan, step, baseEnvironment = process.env) {
+  const environment = {
+    ...baseEnvironment,
+    CI: 'true',
+    CARGO_NET_OFFLINE: step.externalNetwork ? 'false' : 'true',
+    CARGO_TERM_COLOR: 'always',
+    RUST_BACKTRACE: '1',
+    npm_config_audit: step.externalNetwork ? 'true' : 'false',
+    npm_config_fund: 'false',
+    npm_config_offline: step.externalNetwork ? 'false' : 'true',
+    npm_config_update_notifier: 'false',
+    NO_UPDATE_NOTIFIER: '1',
+    ATLAS_BENCH_MACHINE: plan.machine,
+    INFINITE_VIEWER_PYTHON: localPythonExecutable(baseEnvironment),
+    ...step.env,
+  };
+  delete environment.GITHUB_STEP_SUMMARY;
+  delete environment.GITHUB_OUTPUT;
+  delete environment.GITHUB_ENV;
+  for (const key of Object.keys(environment)) {
+    if (key.startsWith('GITHUB_') || key.startsWith('GH_')) delete environment[key];
+  }
+  return environment;
+}
+
+function parseArguments(arguments_) {
+  const options = {
+    profile: 'fast',
+    withDependencyAudits: false,
+    keepGoing: false,
+    planOnly: false,
+    help: false,
+  };
+  for (let index = 0; index < arguments_.length; index += 1) {
+    const argument = arguments_[index];
+    if (argument === '--profile') {
+      options.profile = arguments_[index + 1];
+      index += 1;
+    } else if (argument.startsWith('--profile=')) {
+      options.profile = argument.slice('--profile='.length);
+    } else if (argument === '--with-dependency-audits') {
+      options.withDependencyAudits = true;
+    } else if (argument === '--keep-going') {
+      options.keepGoing = true;
+    } else if (argument === '--plan') {
+      options.planOnly = true;
+    } else if (argument === '--help' || argument === '-h') {
+      options.help = true;
+    } else {
+      throw new Error(`Unknown argument: ${argument}`);
+    }
+  }
+  if (!options.profile) throw new Error('--profile requires a value');
+  return options;
+}
+
+function printPlan(plan) {
+  console.log(
+    `Infinite Viewer local gates: ${plan.profile} · ${plan.platform}/${plan.architecture} · ${plan.externalNetworkPolicy}`,
+  );
+  for (const [index, step] of plan.steps.entries()) {
+    const networkMarker = step.externalNetwork ? ' [external network: dependency audit]' : '';
+    console.log(`${String(index + 1).padStart(2, ' ')}. ${step.label}${networkMarker}`);
+  }
+}
+
+function printHelp() {
+  console.log(`Usage: npm run verify:local -- --profile <profile> [options]
+
+Profiles: ${LOCAL_GATE_PROFILES.join(', ')}
+  full runs every deterministic gate and the soak offline; dependency audits remain opt-in.
+
+Options:
+  --plan                       Print the resolved local plan without executing it
+  --keep-going                 Continue independent gates after a failure
+  --with-dependency-audits     Explicitly allow external network for dependency audits
+  --help                       Show this help
+
+Without --with-dependency-audits, npm and Cargo are forced offline. No profile uploads artifacts.`);
+}
+
+function localGitValue(args) {
+  const result = spawnSync('git', args, {
+    cwd: workspaceRoot,
+    encoding: 'utf8',
+    shell: process.platform === 'win32',
+  });
+  return result.status === 0 ? result.stdout.trim() : '';
+}
+
+function sanitize(value) {
+  return value.replaceAll(workspaceRoot, '<workspace>').replaceAll(homedir(), '<home>');
+}
+
+function formatDuration(durationMs) {
+  return durationMs >= 1_000 ? `${(durationMs / 1_000).toFixed(1)} s` : `${durationMs.toFixed(0)} ms`;
+}
+
+function localMachineIdentity(platform, architecture) {
+  const cpuModel = cpus()[0]?.model ?? 'unknown-cpu';
+  const memoryGiB = Math.max(1, Math.round(totalmem() / 1024 ** 3));
+  return ['local', platform, release(), architecture, cpuModel, `${memoryGiB}gb`]
+    .map((part) => slug(String(part)))
+    .filter(Boolean)
+    .join('-')
+    .slice(0, 120)
+    .replaceAll(/-$/gu, '');
+}
+
+function slug(value) {
+  return value
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9]+/gu, '-')
+    .replaceAll(/^-|-$/gu, '')
+    .slice(0, 80);
+}
+
+function validateMachineIdentity(value) {
+  if (!/^[a-z0-9][a-z0-9._-]{2,119}$/iu.test(value)) {
+    throw new Error(
+      'ATLAS_BENCH_MACHINE must be a 3-120 character non-personal alias using letters, digits, dots, underscores or hyphens.',
+    );
+  }
+  const normalized = slug(value);
+  const personalIdentifiers = [homedir().split(/[\\/]/u).at(-1), hostname()]
+    .map((identifier) => slug(identifier ?? ''))
+    .filter((identifier) => identifier.length >= 3);
+  if (personalIdentifiers.some((identifier) => normalized.includes(identifier))) {
+    throw new Error('ATLAS_BENCH_MACHINE must not contain the current user name or hostname.');
+  }
+  return value;
+}
+
+function localPythonExecutable(environment) {
+  const configured = environment.INFINITE_VIEWER_PYTHON ?? environment.ATLAS_PYTHON;
+  if (configured) return configured;
+  const workspacePython =
+    process.platform === 'win32'
+      ? resolve(workspaceRoot, '.venv/Scripts/python.exe')
+      : resolve(workspaceRoot, '.venv/bin/python');
+  if (existsSync(workspacePython)) return workspacePython;
+  return process.platform === 'win32' ? 'python' : 'python3';
+}
+
+const invokedPath = process.argv[1] ? resolve(process.argv[1]) : '';
+if (invokedPath === fileURLToPath(import.meta.url)) await main();

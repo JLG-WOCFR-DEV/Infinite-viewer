@@ -40,8 +40,13 @@ Luna puis implémentation Rust/IPC pour Terra. Aucun état caméra par frame, pi
 | **E4 — critique**   |              2–4 sem. | OS, filesystem, reprise ou performance                | fault injection + matrice macOS/Windows + rapport        |
 | **E5 — programme**  |              4–8 sem. | jalon composé et stabilisation                        | toutes les portes du jalon, sans retry masquant un rouge |
 
-Les durées sont des charges d’ingénierie, pas des dates promises. Elles excluent l’attente de matériel, de certificats,
-de quota CI ou d’une décision humaine. Une tâche n’est terminée que lorsque son critère et sa preuve sont satisfaits.
+Les durées sont des charges d’ingénierie, pas des dates promises. Elles excluent les délais liés au matériel, aux
+certificats ou à une décision humaine. Une tâche n’est terminée que lorsque son critère et sa preuve locale sont
+satisfaits.
+
+L’exécution qualité est entièrement locale : aucun GitHub Actions, aucun Dependabot et aucun upload automatique. Les
+profils `fast`, `quality`, `native`, `performance` et `full` produisent leurs manifestes sous `artifacts/`. Une preuve
+multiplateforme réunit deux runs indépendants au même SHA, un sur macOS et un sur Windows ; aucun OS ne prouve l’autre.
 
 La [revue des architectures de référence](architecture-reference-review.md) précise ce qui est retenu de ShareX,
 Tinycast, Sol, Asyar et OBS. Les licences copyleft imposent de reprendre les principes et les cas limites, jamais du
@@ -60,26 +65,27 @@ La capture peut avancer après `B04` en parallèle du renommage, mais la porte V
 
 ## 5. Phase B — baseline et preuves
 
-| ID  | État     | Pilote       | Effort | Dépend de | Livraison                                                            | Critère de sortie et preuve                                                            |
-| --- | -------- | ------------ | ------ | --------- | -------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| B01 | FAIT     | Sol          | E1     | —         | dépôt Git privé `Infinite-viewer`, `main`, garde `publish=false`     | remote privé accessible ; lockfiles suivis                                             |
-| B02 | FAIT     | Sol + Luna   | E2     | B01       | Rust 1.96, Node 22, Python 3.12, npm/Cargo verrouillés               | fmt/check/tests/Clippy Rust verts ; gates frontend locaux verts                        |
-| B03 | FAIT     | Luna         | E2     | B02       | générateur de corpus synthétique déterministe et manifeste JSON      | deux générations même seed = mêmes hashes et manifeste ; aucun octet utilisateur       |
-| B04 | FAIT     | Sol + Luna   | E3     | B03       | profils `smoke`, `load-10k`, `decode-range`, erreurs contrôlées      | ≥10k JPEG/PNG ; EXIF 1/3/6/8, doublons, tronqué, extension trompeuse, 1–40 MP          |
-| B05 | FAIT     | Sol          | E2     | B04       | runner optimisé catalogue/worker/cache, froid et chaud               | JSON p50/p95/p99/max, RAM, cache, durée, échantillons, SHA, machine                    |
-| B06 | FAIT     | Luna         | E1     | B02       | matrice de vérité `fait / non prouvé / externe`                      | aucune revendication sans commande, run ou rapport associé                             |
-| B07 | FAIT     | Luna         | E1     | B06       | guide clone neuf et prérequis par OS                                 | procédure sans installation implicite ; `npm ci`, `--locked`, Python choisi            |
-| B08 | FAIT     | Luna         | E2     | B03       | validation et assainissement des artefacts                           | zéro secret, token, chemin de bibliothèque, chemin personnel ou pixel utilisateur      |
-| B09 | FAIT     | Luna         | E1     | B02       | validateur des manifests et noms publics                             | détecte workspace absent, publication accidentelle et identifiant invalide             |
-| B10 | PLANIFIÉ | Terra + Luna | E2     | B06       | inventaire de rebranding ciblé                                       | sépare marque Atlas, alias compatibles et vrais atlas GPU                              |
-| B11 | PLANIFIÉ | Terra        | E3     | B10       | migration des variables, chemins de stockage et identifiants runtime | ancienne valeur lue de façon bornée ; données existantes conservées                    |
-| B12 | BLOQUÉ   | humain + Sol | E0     | —         | décision de licence                                                  | `UNLICENSED` reste en place jusqu’à décision explicite                                 |
-| B13 | BLOQUÉ   | humain + Sol | E1     | B10       | identifiant bundle définitif et politique de distribution            | aucune activation du bundle avant validation                                           |
-| B14 | FAIT     | Luna         | E1     | B02       | checklist packaging non activé                                       | icônes, CSP, permissions, migration, signature et rollback documentés                  |
-| B15 | PLANIFIÉ | Sol          | E3     | B04–B09   | reproduction dans un clone neuf macOS et Windows                     | toutes les commandes passent sur HEAD, rapports nettoyés joints                        |
-| B16 | EN COURS | Luna + Sol   | E2     | B02       | réduction visuelle Quiet Gallery du chrome                           | aucune carte imbriquée ni cadre répété ; une seule ligne active ; preuve macOS/Windows |
-| B17 | PRÊT     | Sol + Luna   | E2     | B05       | benchmark externe du processus complet                               | froid→utilisable, action→visible, RAM groupe, CPU idle et bundle, données brutes       |
-| B18 | PLANIFIÉ | Luna + Sol   | E1     | C05, C07  | routage d’instructions par feature                                   | invariants Capture observés consignés sans dupliquer les règles racine                 |
+| ID  | État     | Pilote       | Effort | Dépend de | Livraison                                                            | Critère de sortie et preuve                                                         |
+| --- | -------- | ------------ | ------ | --------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| B01 | FAIT     | Sol          | E1     | —         | dépôt Git privé `Infinite-viewer`, `main`, garde `publish=false`     | remote privé accessible ; lockfiles suivis                                          |
+| B02 | FAIT     | Sol + Luna   | E2     | B01       | Rust 1.96, Node 22, Python 3.12, npm/Cargo verrouillés               | fmt/check/tests/Clippy Rust verts ; gates frontend locaux verts                     |
+| B03 | FAIT     | Luna         | E2     | B02       | générateur de corpus synthétique déterministe et manifeste JSON      | deux générations même seed = mêmes hashes et manifeste ; aucun octet utilisateur    |
+| B04 | FAIT     | Sol + Luna   | E3     | B03       | profils `smoke`, `load-10k`, `decode-range`, erreurs contrôlées      | ≥10k JPEG/PNG ; EXIF 1/3/6/8, doublons, tronqué, extension trompeuse, 1–40 MP       |
+| B05 | FAIT     | Sol          | E2     | B04       | runner optimisé catalogue/worker/cache, froid et chaud               | JSON p50/p95/p99/max, RAM, cache, durée, échantillons, SHA, machine                 |
+| B06 | FAIT     | Luna         | E1     | B02       | matrice de vérité `fait / non prouvé / OS restant`                   | aucune revendication sans commande, run local ou rapport associé                    |
+| B07 | FAIT     | Luna         | E1     | B06       | guide clone neuf et prérequis par OS                                 | procédure sans installation implicite ; `npm ci`, `--locked`, Python choisi         |
+| B08 | FAIT     | Luna         | E2     | B03       | validation et assainissement des artefacts                           | zéro secret, token, chemin de bibliothèque, chemin personnel ou pixel utilisateur   |
+| B09 | FAIT     | Luna         | E1     | B02       | validateur des manifests et noms publics                             | détecte workspace absent, publication accidentelle et identifiant invalide          |
+| B10 | PLANIFIÉ | Terra + Luna | E2     | B06       | inventaire de rebranding ciblé                                       | sépare marque Atlas, alias compatibles et vrais atlas GPU                           |
+| B11 | PLANIFIÉ | Terra        | E3     | B10       | migration des variables, chemins de stockage et identifiants runtime | ancienne valeur lue de façon bornée ; données existantes conservées                 |
+| B12 | BLOQUÉ   | humain + Sol | E0     | —         | décision de licence                                                  | `UNLICENSED` reste en place jusqu’à décision explicite                              |
+| B13 | BLOQUÉ   | humain + Sol | E1     | B10       | identifiant bundle définitif et politique de distribution            | aucune activation du bundle avant validation                                        |
+| B14 | FAIT     | Luna         | E1     | B02       | checklist packaging non activé                                       | icônes, CSP, permissions, migration, signature et rollback documentés               |
+| B15 | PLANIFIÉ | Sol          | E3     | B04–B09   | reproduction dans un clone neuf macOS et Windows                     | profil `full` vert au même SHA sur les deux OS ; rapports nettoyés conservés locaux |
+| B16 | EN COURS | Luna + Sol   | E2     | B02       | réduction visuelle Quiet Gallery du chrome                           | shell aplati et invariant actif prouvés navigateur/macOS ; preuve Windows à rejouer |
+| B17 | PRÊT     | Sol + Luna   | E2     | B05       | benchmark bout-en-bout du processus complet                          | froid→utilisable, action→visible, RAM groupe, CPU idle et bundle, données brutes    |
+| B18 | PLANIFIÉ | Luna + Sol   | E1     | C05, C07  | routage d’instructions par feature                                   | invariants Capture observés consignés sans dupliquer les règles racine              |
+| B19 | FAIT     | Terra + Sol  | E2     | B02, B08  | runner qualité local multiplateforme                                 | 5 profils, offline par défaut, audits opt-in, manifeste SHA/OS/machine, zéro upload |
 
 ## 6. Phase V — Viewer 0.1
 
@@ -89,7 +95,7 @@ La capture peut avancer après `B04` en parallèle du renommage, mais la porte V
 | V02 | EN COURS | Terra + Sol  | E3     | V01       | annulation coopérative et reprise du scan       | macOS : fencing, pré-annulation et reprise normale prouvés ; I/O OS bloquée + Windows restent |
 | V03 | EN COURS | Luna + Terra | E2     | V01       | état de scan Quiet Gallery                      | progrès et annulation texte livrés ; résumé détaillé reste à livrer                           |
 | V04 | PLANIFIÉ | Terra        | E2     | V01       | détection des fichiers disparus/revenus         | identité d’asset et transformations conservées après réconciliation                           |
-| V05 | EN COURS | Terra + Luna | E3     | V01       | recherche FTS root-scopée et paginée            | local macOS prouvé ; matrice Windows à rejouer après déblocage GitHub                         |
+| V05 | EN COURS | Terra + Luna | E3     | V01       | recherche FTS root-scopée et paginée            | local macOS prouvé ; profil natif Windows à rejouer localement                                |
 | V06 | PLANIFIÉ | Terra        | E2     | V05       | notes Unicode et indexation FTS atomique        | note persiste après redémarrage et reste liée à l’asset                                       |
 | V07 | PLANIFIÉ | Luna         | E2     | V06       | inspector métadonnées/notes                     | édition clavier, état vide/erreur, `data-testid` stables                                      |
 | V08 | PLANIFIÉ | Terra        | E3     | B04       | erreurs worker structurées et action de reprise | preview corrompue rejetée, worker relancé, original intact                                    |
@@ -109,8 +115,8 @@ La capture peut avancer après `B04` en parallèle du renommage, mais la porte V
 | V22 | PLANIFIÉ | Terra + Sol  | E3     | V01, V20  | énumération réellement bornée/streamée          | mémoire plafonnée sur 1M entrées ; ordre stable ; cancel et backpressure                      |
 | V23 | EN COURS | Sol          | E2     | B02, V02  | ouverture/migrations catalogue sérialisées      | threads locaux verts ; contention multi-process bornée reste à injecter                       |
 | V24 | FAIT     | Terra + Sol  | E2     | V02, V04  | présence par identité de scan                   | même milliseconde, decode rouge et snapshot tronqué ne purgent aucun présent                  |
-| V25 | EN COURS | Terra + Sol  | E2     | V02, V20  | ack d'abandon borné sur I/O fichier bloquée     | wait 1s + multi-waiter + abandon explicite prouvés ; retry après TTL reste à injecter         |
-| V26 | EN COURS | Terra + Sol  | E2     | B04       | initialisation viewport native récupérable      | timeout natif 5s + backoff UI 100–5000ms ; macOS/Windows quitte toujours `initializing`       |
+| V25 | EN COURS | Terra + Sol  | E2     | V02, V20  | ack d'abandon borné sur I/O fichier bloquée     | abandon, takeover après TTL et fencing prouvés localement ; preuve Windows reste              |
+| V26 | EN COURS | Terra + Sol  | E2     | B04       | initialisation viewport native récupérable      | premier sync hors rAF + tâche persistante prouvés sur macOS ; preuve Windows reste            |
 
 ### Contrats Viewer
 
@@ -122,6 +128,8 @@ La capture peut avancer après `B04` en parallèle du renommage, mais la porte V
   preuve sans remplacer le test de complexité.
 - Une palette, une barre ou un panneau forme une surface unique. Ses lignes n'ont ni bordure ni fond au repos ; seul
   l'élément survolé, focusé ou sélectionné peut recevoir un fond actif discret.
+- Le fallback navigateur n'imite jamais une bibliothèque avec des rectangles synthétiques. Sans surface native, le
+  canvas reste continu et n'affiche qu'un statut textuel discret ; l'inspecteur ne fabrique aucun aperçu vide.
 
 ## 7. Phase R — renommage sûr et Magika
 
@@ -162,33 +170,33 @@ et ne pourra jamais appliquer une mutation sans aperçu et confirmation.
 La capture vit dans un sibling/helper séparé pour isoler permissions, cycle de fenêtre et API native. Les deux backends
 partagent des contrats étroits, pas une abstraction qui cacherait les coûts de ScreenCaptureKit ou D3D11/WGC.
 
-| ID  | État     | Pilote       | Effort | Dépend de             | Livraison                                             | Critère de sortie et preuve                                                        |
-| --- | -------- | ------------ | ------ | --------------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| C01 | PLANIFIÉ | Sol          | E2     | B04                   | ADR processus, permissions et frontières IPC          | aucune permission capture ajoutée silencieusement au viewer                        |
-| C02 | PLANIFIÉ | Terra        | E2     | C01                   | contrats `CaptureTarget/Request/Result/Error`         | handles/artefacts bornés ; jamais de pixels/base64 via Tauri                       |
-| C03 | PLANIFIÉ | Luna + Terra | E2     | C02                   | state machine permission/idle/select/capturing/export | transitions totales, annulation et erreurs normalisées testées                     |
-| C04 | PLANIFIÉ | Sol          | E3     | C02                   | découverte écrans/fenêtres macOS                      | `SCShareableContent`/filter, exclusion overlay/app, changements dynamiques         |
-| C05 | PLANIFIÉ | Sol          | E4     | C04                   | capture écran/fenêtre macOS                           | `SCScreenshotManager` still ; `SCStream` seulement si justifié et mesuré           |
-| C06 | PLANIFIÉ | Sol          | E3     | C02                   | découverte écrans/fenêtres Windows                    | picker WGC d’abord ; HWND/moniteur interop après décision identité/capability      |
-| C07 | PLANIFIÉ | Sol          | E4     | C06                   | capture écran/fenêtre Windows                         | D3D11/WGC free-threaded, `ContentSize`, device loss, row pitch et leases testés    |
-| C08 | PLANIFIÉ | Sol + Luna   | E3     | C04, C06              | overlay région multi-écran natif                      | coordonnées physiques/logiques correctes, clavier/Escape, focus fiable             |
-| C09 | PLANIFIÉ | Terra        | E2     | C05, C07, C08         | crop/composition région hors UI                       | résultat exact aux bords et sur échelles différentes                               |
-| C10 | PLANIFIÉ | Sol          | E2     | C05, C07              | sauvegarde atomique locale                            | temp même volume, flush, rename sans écrasement, nettoyage/recovery                |
-| C11 | PLANIFIÉ | Sol          | E2     | C05, C07              | presse-papiers natif par plateforme                   | PNG et format natif compatible ; durée de vie après fermeture testée               |
-| C12 | PLANIFIÉ | Sol          | E2     | C01                   | raccourci global et conflits                          | enregistrement/échec/rebinding explicites ; aucun vol silencieux de raccourci      |
-| C13 | PLANIFIÉ | Luna + Terra | E2     | C03                   | chrome capture minimal Quiet Gallery                  | écran/fenêtre/région, copier/enregistrer, état permission et erreur accessibles    |
-| C14 | PLANIFIÉ | Sol          | E3     | C05–C13               | veille/reprise, hot-plug et changement DPI            | state machine repart ou explique l’erreur ; aucune capture décalée                 |
-| C15 | PLANIFIÉ | Sol          | E4     | C05–C14               | E2E natifs macOS/Windows sur matériel                 | écran, fenêtre, région, save, clipboard, cancel et permission refusée              |
-| C16 | PLANIFIÉ | Terra        | E2     | C10                   | projet d’annotation non destructif versionné          | document séparé de l’original, sérialisation/migration testées                     |
-| C17 | PLANIFIÉ | Luna + Terra | E3     | C16                   | rectangle, flèche, texte et surlignage                | hit testing, clavier, undo/redo et export aplati déterministes                     |
-| C18 | PLANIFIÉ | Sol + Terra  | E3     | C16                   | redaction réellement aplatie                          | pixels couverts dans l’export ; métadonnées/preview ne révèlent pas la zone        |
-| C19 | PLANIFIÉ | Terra        | E2     | C16                   | crop et historique récent                             | projet rouvrable ; origine et export distingués                                    |
-| C20 | PLANIFIÉ | Sol          | E3     | C05, C07              | pipeline SDR explicite                                | profil couleur/alpha/format documentés et testés bout en bout                      |
-| C21 | PLANIFIÉ | Sol          | E4     | C20                   | spike HDR matériel                                    | aucune conversion 8 bits cachée ; rapport écran/OS/GPU joint                       |
-| C22 | PLANIFIÉ | Luna         | E2     | C13, C17              | accessibilité capture/annotation                      | focus, labels, contraste et reduced motion, tests clavier                          |
-| C23 | PLANIFIÉ | Sol          | E3     | C15                   | benchmark latence/mémoire/énergie                     | externe + signpost/ETW : raccourci→overlay et validation→clipboard p50/p95/p99/max |
-| C24 | PLANIFIÉ | Terra + Sol  | E2     | C10, V01              | ouverture immédiate dans le Viewer                    | passage d’un chemin/asset, jamais des pixels via IPC                               |
-| C25 | PLANIFIÉ | Sol + Luna   | E5     | C01–C15, C20, C22–C24 | porte Capture 0.1                                     | slice écran/fenêtre/région fiable sur les deux OS ; annotation avancée peut suivre |
+| ID  | État     | Pilote       | Effort | Dépend de             | Livraison                                             | Critère de sortie et preuve                                                              |
+| --- | -------- | ------------ | ------ | --------------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| C01 | PLANIFIÉ | Sol          | E2     | B04                   | ADR processus, permissions et frontières IPC          | aucune permission capture ajoutée silencieusement au viewer                              |
+| C02 | PLANIFIÉ | Terra        | E2     | C01                   | contrats `CaptureTarget/Request/Result/Error`         | handles/artefacts bornés ; jamais de pixels/base64 via Tauri                             |
+| C03 | PLANIFIÉ | Luna + Terra | E2     | C02                   | state machine permission/idle/select/capturing/export | transitions totales, annulation et erreurs normalisées testées                           |
+| C04 | PLANIFIÉ | Sol          | E3     | C02                   | découverte écrans/fenêtres macOS                      | `SCShareableContent`/filter, exclusion overlay/app, changements dynamiques               |
+| C05 | PLANIFIÉ | Sol          | E4     | C04                   | capture écran/fenêtre macOS                           | `SCScreenshotManager` still ; `SCStream` seulement si justifié et mesuré                 |
+| C06 | PLANIFIÉ | Sol          | E3     | C02                   | découverte écrans/fenêtres Windows                    | picker WGC d’abord ; HWND/moniteur interop après décision identité/capability            |
+| C07 | PLANIFIÉ | Sol          | E4     | C06                   | capture écran/fenêtre Windows                         | D3D11/WGC free-threaded, `ContentSize`, device loss, row pitch et leases testés          |
+| C08 | PLANIFIÉ | Sol + Luna   | E3     | C04, C06              | overlay région multi-écran natif                      | coordonnées physiques/logiques correctes, clavier/Escape, focus fiable                   |
+| C09 | PLANIFIÉ | Terra        | E2     | C05, C07, C08         | crop/composition région hors UI                       | résultat exact aux bords et sur échelles différentes                                     |
+| C10 | PLANIFIÉ | Sol          | E2     | C05, C07              | sauvegarde atomique locale                            | temp même volume, flush, rename sans écrasement, nettoyage/recovery                      |
+| C11 | PLANIFIÉ | Sol          | E2     | C05, C07              | presse-papiers natif par plateforme                   | PNG et format natif compatible ; durée de vie après fermeture testée                     |
+| C12 | PLANIFIÉ | Sol          | E2     | C01                   | raccourci global et conflits                          | enregistrement/échec/rebinding explicites ; aucun vol silencieux de raccourci            |
+| C13 | PLANIFIÉ | Luna + Terra | E2     | C03                   | chrome capture minimal Quiet Gallery                  | écran/fenêtre/région, copier/enregistrer, état permission et erreur accessibles          |
+| C14 | PLANIFIÉ | Sol          | E3     | C05–C13               | veille/reprise, hot-plug et changement DPI            | state machine repart ou explique l’erreur ; aucune capture décalée                       |
+| C15 | PLANIFIÉ | Sol          | E4     | C05–C14               | E2E natifs macOS/Windows sur matériel                 | écran, fenêtre, région, save, clipboard, cancel et permission refusée                    |
+| C16 | PLANIFIÉ | Terra        | E2     | C10                   | projet d’annotation non destructif versionné          | document séparé de l’original, sérialisation/migration testées                           |
+| C17 | PLANIFIÉ | Luna + Terra | E3     | C16                   | rectangle, flèche, texte et surlignage                | hit testing, clavier, undo/redo et export aplati déterministes                           |
+| C18 | PLANIFIÉ | Sol + Terra  | E3     | C16                   | redaction réellement aplatie                          | pixels couverts dans l’export ; métadonnées/preview ne révèlent pas la zone              |
+| C19 | PLANIFIÉ | Terra        | E2     | C16                   | crop et historique récent                             | projet rouvrable ; origine et export distingués                                          |
+| C20 | PLANIFIÉ | Sol          | E3     | C05, C07              | pipeline SDR explicite                                | profil couleur/alpha/format documentés et testés bout en bout                            |
+| C21 | PLANIFIÉ | Sol          | E4     | C20                   | spike HDR matériel                                    | aucune conversion 8 bits cachée ; rapport écran/OS/GPU joint                             |
+| C22 | PLANIFIÉ | Luna         | E2     | C13, C17              | accessibilité capture/annotation                      | focus, labels, contraste et reduced motion, tests clavier                                |
+| C23 | PLANIFIÉ | Sol          | E3     | C15                   | benchmark latence/mémoire/énergie                     | mesure locale + signpost/ETW : raccourci→overlay et validation→clipboard p50/p95/p99/max |
+| C24 | PLANIFIÉ | Terra + Sol  | E2     | C10, V01              | ouverture immédiate dans le Viewer                    | passage d’un chemin/asset, jamais des pixels via IPC                                     |
+| C25 | PLANIFIÉ | Sol + Luna   | E5     | C01–C15, C20, C22–C24 | porte Capture 0.1                                     | slice écran/fenêtre/région fiable sur les deux OS ; annotation avancée peut suivre       |
 
 Les items C16–C19 forment le lot Annotation 0.2. Ils ne bloquent pas la première porte Capture si le produit confirme
 que sauvegarde et presse-papiers constituent la slice 0.1.
@@ -225,25 +233,29 @@ que sauvegarde et presse-papiers constituent la slice 0.1.
 
 ## 10. Ordonnancement d’exécution
 
-| Vague               | Travaux                     | IA en tête               | Sortie observable                                                |
-| ------------------- | --------------------------- | ------------------------ | ---------------------------------------------------------------- |
-| **W0 — maintenant** | B03, B06–B09, B14, B16, B17 | Luna, revue Sol          | corpus, réduction visuelle et preuves externes de baseline       |
-| **W1**              | B04, B05, V01–V05           | Terra/Sol                | scan observable et recherche sur corpus 10k                      |
-| **W2**              | V06–V15                     | Terra/Sol + Luna UI      | parcours Viewer réel, reprise et performances                    |
-| **W3A**             | R01–R13                     | Sol/Terra                | renommage déterministe, journalisé et récupérable                |
-| **W3B**             | C01–C15, C20                | Sol, en parallèle de W3A | capture native minimale sur les deux OS                          |
-| **W4**              | R14–R20, C22–C25            | Terra/Sol + Luna         | Magika optionnelle et portes produit                             |
-| **W5**              | G01–G08                     | Sol/Terra                | flux unifié et RC interne ; items externes explicitement bloqués |
+| Vague               | Travaux                          | IA en tête               | Sortie observable                                                |
+| ------------------- | -------------------------------- | ------------------------ | ---------------------------------------------------------------- |
+| **W0 — maintenant** | B03, B06–B09, B14, B16, B17, B19 | Luna/Terra, revue Sol    | corpus, réduction visuelle et preuves locales de baseline        |
+| **W1**              | B04, B05, V01–V05                | Terra/Sol                | scan observable et recherche sur corpus 10k                      |
+| **W2**              | V06–V15                          | Terra/Sol + Luna UI      | parcours Viewer réel, reprise et performances                    |
+| **W3A**             | R01–R13                          | Sol/Terra                | renommage déterministe, journalisé et récupérable                |
+| **W3B**             | C01–C15, C20                     | Sol, en parallèle de W3A | capture native minimale sur les deux OS                          |
+| **W4**              | R14–R20, C22–C25                 | Terra/Sol + Luna         | Magika optionnelle et portes produit                             |
+| **W5**              | G01–G08                          | Sol/Terra                | flux unifié et RC interne ; items externes explicitement bloqués |
 
 ## 11. Règles d’exécution et d’arrêt
 
 1. Chaque bug reçoit un test au niveau utile le plus bas avant d’être déclaré corrigé.
 2. Toute modification viewport/cache/scheduler/rendu produit un rapport optimisé conforme au contrat de benchmark.
 3. Un budget ne peut être desserré sans ancien et nouveau rapports bruts et explication de la régression.
-4. Les E2E navigateur tournent sur chaque PR ; une modification Tauri/IPC/fenêtre/permission exige aussi l’E2E natif.
+4. Les E2E navigateur tournent avant chaque handoff ; une modification Tauri/IPC/fenêtre/permission exige aussi le
+   profil natif local sur chaque OS affecté.
 5. Une flakiness reste rouge. Un retry peut collecter un artefact, jamais transformer le verdict.
-6. Les artefacts restent sous `artifacts/` et excluent secrets, chemins locaux, pixels source et contenu utilisateur.
+6. Les artefacts restent sous `artifacts/`, ne sont jamais uploadés automatiquement et excluent secrets, chemins
+   locaux, pixels source et contenu utilisateur.
 7. L’exécution s’arrête pour demander une décision si elle atteint licence, identité bundle, certificat, consentement IA
    distante, déplacement inter-volume ou politique de données.
 8. Les différences de code macOS/Windows sont acceptées dès qu’elles préservent le contrat utilisateur et améliorent
    performance, fiabilité ou intégration native.
+9. Réactiver un runner hébergé ou un bot de dépendances exige une décision explicite du propriétaire couvrant coût,
+   déclencheurs, permissions et rétention ; un push seul n’autorise aucune automation.

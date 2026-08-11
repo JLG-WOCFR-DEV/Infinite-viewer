@@ -30,10 +30,13 @@ atlases are also a legitimate renderer concept.
 
 ## Quality and evidence
 
+- All quality automation is local-only. Do not add or enable GitHub Actions, Dependabot or another hosted runner without
+  the user's explicit approval.
 - Rust formatting is owned by `rustfmt`; linting is owned by rustc warnings and Clippy.
 - Do not silence a workspace lint globally to fix one module. Use a narrow, justified local allowance only when the conversion is intentional.
 - Every bug fix needs a regression test at the lowest useful layer.
-- Browser E2E runs on every pull request; native Tauri E2E is required for window, WebView, IPC or platform behavior.
+- Browser E2E is required before a handoff or push; native Tauri E2E is required locally on each affected OS for window,
+  WebView, IPC or platform behavior.
 - Stable `data-testid` attributes are public test contracts. Do not bind E2E tests to generated StyleX classes.
 - Flaky tests stay red. A retry may collect evidence but cannot convert nondeterminism into a pass.
 - Viewport, cache, scheduler and rendering changes require optimized benchmark JSON with p50, p95, p99, maximum, sample count, duration, git SHA and machine identity.
