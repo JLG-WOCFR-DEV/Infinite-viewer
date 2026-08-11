@@ -9,6 +9,9 @@ import {
   RenameOperationsListRequestSchema,
   RenameOperationsPageSchema,
   RenamePreviewResultSchema,
+  RenameResumeExecuteRequestSchema,
+  RenameResumePrepareResultSchema,
+  RenameResumeResultSchema,
   RenameUndoPreviewRequestSchema,
 } from './rename';
 
@@ -84,6 +87,42 @@ describe('rename IPC boundary', () => {
       }),
     ).toEqual({ rootId: FIRST_ID, completedOperationId: SECOND_ID });
     expect(RENAME_COMMANDS.undoPreview).toBe('rename_undo_preview');
+  });
+
+  it('keeps Resume capability payloads opaque, redacted, and internally complete', () => {
+    expect(
+      Schema.decodeUnknownSync(RenameResumeExecuteRequestSchema)({
+        rootId: FIRST_ID,
+        operationId: SECOND_ID,
+        revision: '7',
+        resumeToken: THIRD_ID,
+      }),
+    ).toBeDefined();
+    expect(Schema.decodeUnknownSync(RenameResumePrepareResultSchema)({ resumeToken: THIRD_ID })).toEqual({
+      resumeToken: THIRD_ID,
+    });
+    expect(
+      Schema.decodeUnknownSync(RenameResumeResultSchema)({
+        rootId: FIRST_ID,
+        operationId: SECOND_ID,
+        state: 'rolledBack',
+        revision: '8',
+        entryCount: 1,
+        locationKeys: [THIRD_ID],
+      }),
+    ).toBeDefined();
+    expect(() =>
+      Schema.decodeUnknownSync(RenameResumeResultSchema)({
+        rootId: FIRST_ID,
+        operationId: SECOND_ID,
+        state: 'completed',
+        revision: '8',
+        entryCount: 2,
+        locationKeys: [THIRD_ID, THIRD_ID],
+      }),
+    ).toThrow(/filter/);
+    expect(RENAME_COMMANDS.resumePrepare).toBe('rename_resume_prepare');
+    expect(RENAME_COMMANDS.resumeExecute).toBe('rename_resume_execute');
   });
 
   it('decodes the exact redacted rename history summary with decimal counters', () => {

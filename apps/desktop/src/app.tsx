@@ -8,6 +8,7 @@ import type {
   RenameExecutionResult,
   RenameOperationSummary,
   RenamePreviewResult,
+  RenameResumeResult,
   RotationDirection,
   ViewportSyncResult,
   WorkerFailureCode,
@@ -104,7 +105,7 @@ interface RenameSession {
   readonly rootId: string;
   readonly selections: ReadonlyArray<{ readonly assetId: string; readonly locationKey: string }>;
   readonly historyOperation?: RenameOperationSummary & {
-    readonly availableAction: 'undo' | 'reviewRoot';
+    readonly availableAction: 'undo' | 'resume' | 'reviewRoot';
   };
 }
 
@@ -977,6 +978,11 @@ export function App() {
   const selectionLabelRef = useRef<HTMLParagraphElement>(null);
   const restoreRenameHistoryFocusRef = useRef(false);
   const renameHistoryGenerationRef = useRef(0);
+  const invalidatedRenameResumeRef = useRef<{
+    readonly rootId: string;
+    readonly operationId: string;
+    readonly revision: string;
+  } | null>(null);
   const focusNavigationGenerationRef = useRef(0);
   const focusTargetIndexRef = useRef<number | null>(null);
   const libraryScanGenerationRef = useRef(0);
@@ -1016,7 +1022,19 @@ export function App() {
       ) {
         return;
       }
-      setLatestRenameOperation(operation);
+      const invalidated = invalidatedRenameResumeRef.current;
+      if (
+        operation?.availableAction === 'resume' &&
+        invalidated &&
+        operation.rootId.toLowerCase() === invalidated.rootId.toLowerCase() &&
+        operation.operationId.toLowerCase() === invalidated.operationId.toLowerCase() &&
+        operation.revision === invalidated.revision
+      ) {
+        setLatestRenameOperation(null);
+      } else {
+        invalidatedRenameResumeRef.current = null;
+        setLatestRenameOperation(operation);
+      }
     } catch {
       if (
         renameHistoryGenerationRef.current === generation &&
@@ -1051,7 +1069,7 @@ export function App() {
       !rootId ||
       !latestRenameOperation ||
       latestRenameOperation.rootId.toLowerCase() !== rootId.toLowerCase() ||
-      (availableAction !== 'undo' && availableAction !== 'reviewRoot')
+      (availableAction !== 'undo' && availableAction !== 'resume' && availableAction !== 'reviewRoot')
     ) {
       return;
     }
@@ -1115,6 +1133,75 @@ export function App() {
       reconcileRenameRefresh(page, renamed);
     },
     [reconcileRenameRefresh, refreshRenameHistory, renameSession],
+  );
+
+  const handleRenameResumeCompleted = useCallback(
+    async (result: RenameResumeResult) => {
+      const current = useLibraryStore.getState();
+      const session = renameSession;
+      if (
+        !session?.historyOperation ||
+        session.historyOperation.availableAction !== 'resume' ||
+        result.rootId.toLowerCase() !== session.rootId.toLowerCase() ||
+        result.operationId.toLowerCase() !== session.historyOperation.operationId.toLowerCase() ||
+        result.entryCount !== session.historyOperation.entryCount ||
+        current.rootId?.toLowerCase() !== session.rootId.toLowerCase()
+      ) {
+        throw new Error('Le contexte de la bibliothèque a changé pendant la reprise.');
+      }
+      const expectedWindowOffset = current.windowOffset;
+      const expectedWindowLimit = current.windowLimit;
+      const expectedCatalogRevision = current.catalogRevision;
+      const [resumed, page] = await Promise.all([
+        Effect.runPromise(readBrowseLocations(session.rootId, result.locationKeys)),
+        readBrowsePage(
+          session.rootId,
+          expectedWindowOffset,
+          Math.max(expectedWindowLimit, BROWSE_WINDOW_PAGE_SIZE),
+        ),
+        refreshRenameHistory(session.rootId),
+      ]);
+      const latest = useLibraryStore.getState();
+      if (latest.rootId?.toLowerCase() !== session.rootId.toLowerCase()) {
+        throw new Error('La bibliothèque active a changé avant son rafraîchissement.');
+      }
+      if (
+        latest.windowOffset !== expectedWindowOffset ||
+        latest.windowLimit !== expectedWindowLimit ||
+        latest.catalogRevision !== expectedCatalogRevision
+      ) {
+        throw new Error('La fenêtre de navigation a changé avant le rafraîchissement de la reprise.');
+      }
+      reconcileRenameRefresh(page, resumed);
+    },
+    [reconcileRenameRefresh, refreshRenameHistory, renameSession],
+  );
+
+  const handleRenameResumeInvalidated = useCallback(
+    async (invalidatedRootId: string, invalidatedOperationId: string) => {
+      const session = renameSessionRef.current;
+      if (
+        !session?.historyOperation ||
+        session.historyOperation.availableAction !== 'resume' ||
+        session.rootId.toLowerCase() !== invalidatedRootId.toLowerCase() ||
+        session.historyOperation.operationId.toLowerCase() !== invalidatedOperationId.toLowerCase() ||
+        useLibraryStore.getState().rootId?.toLowerCase() !== invalidatedRootId.toLowerCase()
+      ) {
+        return;
+      }
+      invalidatedRenameResumeRef.current = {
+        rootId: invalidatedRootId,
+        operationId: invalidatedOperationId,
+        revision: session.historyOperation.revision,
+      };
+      setLatestRenameOperation(null);
+      await refreshRenameHistory(invalidatedRootId);
+      if (renameSessionRef.current !== session) return;
+      restoreRenameHistoryFocusRef.current = true;
+      renameSessionRef.current = null;
+      setRenameSession(null);
+    },
+    [refreshRenameHistory],
   );
 
   const cropDisplayAsset = useMemo(() => {
@@ -1227,6 +1314,7 @@ export function App() {
     focusNavigationGenerationRef.current += 1;
     setFocusNavigationError(null);
     renameSessionRef.current = null;
+    invalidatedRenameResumeRef.current = null;
     restoreRenameHistoryFocusRef.current = false;
     setRenameSession(null);
     void refreshRenameHistory(rootId);
@@ -2087,6 +2175,8 @@ export function App() {
                   : {})}
                 onClose={handleCloseRename}
                 onCompleted={handleRenameCompleted}
+                onResumeCompleted={handleRenameResumeCompleted}
+                onResumeInvalidated={handleRenameResumeInvalidated}
               />
             ) : (
               <>
@@ -2111,7 +2201,17 @@ export function App() {
                       <FilePenLine size={12} aria-hidden="true" /> Renommer
                     </button>
                   </div>
-                  {latestRenameOperation?.availableAction === 'undo' ? (
+                  {latestRenameOperation?.availableAction === 'resume' ? (
+                    <button
+                      ref={renameHistoryTriggerRef}
+                      type="button"
+                      data-testid="rename-history-resume"
+                      {...stylex.props(styles.renameHistoryAction)}
+                      onClick={handleOpenRenameHistory}
+                    >
+                      Reprendre le renommage interrompu
+                    </button>
+                  ) : latestRenameOperation?.availableAction === 'undo' ? (
                     <button
                       ref={renameHistoryTriggerRef}
                       type="button"

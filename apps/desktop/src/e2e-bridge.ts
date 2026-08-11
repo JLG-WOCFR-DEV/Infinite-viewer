@@ -3,6 +3,7 @@ import type {
   RenameExecutionResult,
   RenameOperationSummary,
   RenamePreviewResult,
+  RenameResumeResult,
   ScanIssue,
 } from '@atlas/contracts';
 
@@ -30,6 +31,14 @@ interface E2ERenameScenario {
     readonly execution: RenameExecutionResult;
     readonly executionDelayMs?: number;
   };
+  readonly resume?: {
+    readonly resumeToken: string;
+    readonly result: RenameResumeResult;
+    readonly assetsAfterResume?: ReadonlyArray<BrowseAsset>;
+    readonly executionDelayMs?: number;
+    readonly failFirstExecute?: boolean;
+    readonly executeFailureCode?: 'manualAttention' | 'resumeUnavailable' | 'staleResume';
+  };
 }
 
 interface InfiniteViewerE2EBridge {
@@ -38,6 +47,8 @@ interface InfiniteViewerE2EBridge {
   readonly setLibraryReadDelay: (delayMs: number) => void;
   readonly navigateBrowseWindow: (offset: number, limit: number) => void;
   readonly clearSelection: () => void;
+  readonly getCatalogAssets: () => ReadonlyArray<BrowseAsset>;
+  readonly getResumeExecuteCount: () => number;
   readonly selectLocation: (locationKey: string) => void;
 }
 
@@ -68,6 +79,7 @@ export function installE2EBridge(): void {
   let catalogAssets: ReadonlyArray<BrowseAsset> = [];
   let renameOperations: ReadonlyArray<RenameOperationSummary> = [];
   let libraryReadDelayMs = 0;
+  let resumeExecuteCount = 0;
   const waitForLibraryRead = async () => {
     if (libraryReadDelayMs > 0) {
       await new Promise((resolve) => window.setTimeout(resolve, libraryReadDelayMs));
@@ -110,6 +122,7 @@ export function installE2EBridge(): void {
     },
     installRenameScenario: (scenario) => {
       renameOperations = scenario?.operations ?? [];
+      resumeExecuteCount = 0;
       installRenameServiceE2EAdapter(
         scenario
           ? {
@@ -144,6 +157,68 @@ export function installE2EBridge(): void {
                   operations: operations.slice(offset, end),
                   nextCursor: end < operations.length ? encodeRenameCursor(end) : null,
                 };
+              },
+              resumePrepare: async (payload) => {
+                const operation = renameOperations.find(
+                  (candidate) => candidate.availableAction === 'resume',
+                );
+                if (
+                  !scenario.resume ||
+                  !operation ||
+                  !sameUuid(payload.rootId, operation.rootId) ||
+                  !sameUuid(payload.operationId, operation.operationId) ||
+                  payload.revision !== operation.revision
+                ) {
+                  throw new Error('Resume prepare payload does not match the installed operation.');
+                }
+                return { resumeToken: scenario.resume.resumeToken };
+              },
+              resumeExecute: async (payload) => {
+                const operation = renameOperations.find(
+                  (candidate) => candidate.availableAction === 'resume',
+                );
+                if (
+                  !scenario.resume ||
+                  !operation ||
+                  !sameUuid(payload.rootId, operation.rootId) ||
+                  !sameUuid(payload.operationId, operation.operationId) ||
+                  payload.revision !== operation.revision ||
+                  !sameUuid(payload.resumeToken, scenario.resume.resumeToken)
+                ) {
+                  throw new Error('Resume execute payload does not match the prepared capability.');
+                }
+                resumeExecuteCount += 1;
+                if (scenario.resume.failFirstExecute && resumeExecuteCount === 1) {
+                  throw { code: 'indeterminate', message: 'Synthetic lost Resume response.' };
+                }
+                if (scenario.resume.executeFailureCode) {
+                  throw {
+                    code: scenario.resume.executeFailureCode,
+                    message: 'Synthetic invalidated Resume capability.',
+                  };
+                }
+                if (scenario.resume.executionDelayMs && scenario.resume.executionDelayMs > 0) {
+                  await new Promise((resolve) =>
+                    window.setTimeout(resolve, scenario.resume?.executionDelayMs),
+                  );
+                }
+                if (scenario.resume.assetsAfterResume) {
+                  catalogAssets = scenario.resume.assetsAfterResume.map((asset) => ({ ...asset }));
+                }
+                renameOperations = [
+                  {
+                    ...operation,
+                    state: scenario.resume.result.state,
+                    revision: scenario.resume.result.revision,
+                    availableAction:
+                      scenario.resume.result.state === 'needsAttention'
+                        ? 'reviewRoot'
+                        : scenario.resume.result.state === 'completed' && operation.kind === 'forward'
+                          ? 'undo'
+                          : null,
+                  },
+                ];
+                return scenario.resume.result;
               },
               execute: async (preview) => {
                 const executionScenario =
@@ -226,6 +301,8 @@ export function installE2EBridge(): void {
       );
     },
     clearSelection: () => useLibraryStore.getState().selectLocation(null),
+    getResumeExecuteCount: () => resumeExecuteCount,
+    getCatalogAssets: () => sortedCatalogAssets(),
     selectLocation: (locationKey) => useLibraryStore.getState().selectLocation(locationKey, 'replace'),
   };
 }

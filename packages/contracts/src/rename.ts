@@ -138,10 +138,49 @@ export type RenameOperationStatusRequest = typeof RenameOperationStatusRequestSc
 export const RenameOperationStatusResultSchema = Schema.NullOr(RenameOperationSummarySchema);
 export type RenameOperationStatusResult = typeof RenameOperationStatusResultSchema.Type;
 
+export const RenameResumePrepareRequestSchema = Schema.Struct({
+  rootId: Schema.UUID,
+  operationId: Schema.UUID,
+  revision: RenameRevisionSchema,
+});
+export type RenameResumePrepareRequest = typeof RenameResumePrepareRequestSchema.Type;
+
+export const RenameResumePrepareResultSchema = Schema.Struct({
+  resumeToken: Schema.UUID,
+});
+export type RenameResumePrepareResult = typeof RenameResumePrepareResultSchema.Type;
+
+export const RenameResumeExecuteRequestSchema = Schema.Struct({
+  rootId: Schema.UUID,
+  operationId: Schema.UUID,
+  revision: RenameRevisionSchema,
+  resumeToken: Schema.UUID,
+});
+export type RenameResumeExecuteRequest = typeof RenameResumeExecuteRequestSchema.Type;
+
+export const RenameResumeResultSchema = Schema.Struct({
+  rootId: Schema.UUID,
+  operationId: Schema.UUID,
+  state: Schema.Literal('completed', 'rolledBack', 'cancelled', 'needsAttention'),
+  revision: RenameRevisionSchema,
+  entryCount: Schema.Number.pipe(Schema.int(), Schema.between(1, 10_000)),
+  locationKeys: Schema.Array(Schema.UUID),
+}).pipe(
+  Schema.filter(
+    (result) =>
+      result.locationKeys.length === result.entryCount &&
+      new Set(result.locationKeys.map((locationKey) => locationKey.toLowerCase())).size ===
+        result.locationKeys.length,
+  ),
+);
+export type RenameResumeResult = typeof RenameResumeResultSchema.Type;
+
 export const RENAME_COMMANDS = {
   preview: 'rename_preview',
   undoPreview: 'rename_undo_preview',
   execute: 'rename_execute',
   operationsList: 'rename_operations_list',
   operationStatus: 'rename_operation_status',
+  resumePrepare: 'rename_resume_prepare',
+  resumeExecute: 'rename_resume_execute',
 } as const;

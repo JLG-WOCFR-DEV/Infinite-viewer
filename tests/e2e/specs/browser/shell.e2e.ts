@@ -541,4 +541,325 @@ describe('Infinite Viewer browser shell', () => {
     }, locationKey);
     await expect($('[data-testid="inspector-name"]')).toHaveText('avant.png');
   });
+
+  it('confirms a flat persistent Resume once and fences navigation and root changes', async () => {
+    const rootId = '10000000-0000-4000-8000-000000000001';
+    const nextRootId = '10000000-0000-4000-8000-000000000002';
+    const finalRootId = '10000000-0000-4000-8000-000000000008';
+    const raceRootId = '10000000-0000-4000-8000-000000000009';
+    const assetId = '10000000-0000-4000-8000-000000000003';
+    const firstLocation = '10000000-0000-4000-8000-000000000004';
+    const secondLocation = '10000000-0000-4000-8000-000000000005';
+    const operationId = '10000000-0000-4000-8000-000000000006';
+    const resumeToken = '10000000-0000-4000-8000-000000000007';
+    const invalidatedOperationId = '10000000-0000-4000-8000-000000000010';
+    const invalidatedResumeToken = '10000000-0000-4000-8000-000000000011';
+    const rootRaceOperationId = '10000000-0000-4000-8000-000000000012';
+    const rootRaceResumeToken = '10000000-0000-4000-8000-000000000013';
+    const makeAsset = (locationKey: string, layoutIndex: number, fileName: string) => ({
+      assetId,
+      locationKey,
+      layoutIndex,
+      rootId,
+      relativePath: fileName,
+      fileName,
+      mediaType: 'image/png',
+      width: 1_200,
+      height: 800,
+      rating: 0,
+      favorite: false,
+      label: null,
+      missing: false,
+      geometryRevision: 0,
+      quarterTurns: 0,
+      straightenDegrees: 0,
+      crop: null,
+      previewCachePath: null,
+    });
+    const operation = {
+      operationId,
+      rootId,
+      kind: 'forward',
+      parentOperationId: null,
+      state: 'publishing',
+      entryCount: 2,
+      revision: '7',
+      createdAtMs: '1000',
+      updatedAtMs: '2000',
+      availableAction: 'resume',
+    };
+    await browser.execute(
+      (payload) => {
+        const bridge = Reflect.get(window, 'infiniteViewerE2E');
+        if (!bridge || typeof bridge !== 'object') throw new TypeError('Missing E2E bridge');
+        const install = Reflect.get(bridge, 'installRenameScenario');
+        const hydrate = Reflect.get(bridge, 'hydrateLibrary');
+        if (typeof install !== 'function' || typeof hydrate !== 'function') {
+          throw new TypeError('Incomplete E2E bridge');
+        }
+        Reflect.apply(install, bridge, [payload.rename]);
+        Reflect.apply(hydrate, bridge, [payload.library]);
+      },
+      {
+        library: {
+          rootId,
+          rootPath: '/private/synthetic/resume',
+          total: 2,
+          offset: 0,
+          assets: [
+            makeAsset(firstLocation, 0, 'interrompu-a.png'),
+            makeAsset(secondLocation, 1, 'interrompu-b.png'),
+          ],
+        },
+        rename: {
+          operations: [operation],
+          resume: {
+            resumeToken,
+            result: {
+              rootId,
+              operationId,
+              state: 'completed',
+              revision: '8',
+              entryCount: 2,
+              locationKeys: [firstLocation, secondLocation],
+            },
+            assetsAfterResume: [
+              makeAsset(firstLocation, 0, 'termine-z.png'),
+              makeAsset(secondLocation, 1, 'termine-a.png'),
+            ],
+            executionDelayMs: 1_000,
+          },
+        },
+      },
+    );
+
+    await expect($('[data-testid="rename-history-resume"]')).toHaveText('Reprendre le renommage interrompu');
+    await $('[data-testid="rename-history-resume"]').click();
+    await expect($('[data-testid="rename-panel-title"]')).toBeFocused();
+    const resumeSurface = await browser.execute(() => {
+      const panel = document.querySelector('[data-testid="rename-panel"]');
+      if (!(panel instanceof HTMLElement)) throw new TypeError('Missing Resume panel');
+      return {
+        markup: panel.outerHTML,
+        backgrounds: [panel, ...panel.querySelectorAll('button')].map(
+          (element) => getComputedStyle(element).backgroundColor,
+        ),
+      };
+    });
+    expect(resumeSurface.markup).not.toContain('/private/synthetic/resume');
+    expect(
+      resumeSurface.backgrounds.every(
+        (backgroundColor) => backgroundColor === 'rgba(0, 0, 0, 0)' || backgroundColor === 'transparent',
+      ),
+    ).toBe(true);
+    expect(
+      (
+        await new AxeBuilder({ client: browser })
+          .include('[data-testid="rename-panel"]')
+          .withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'])
+          .analyze()
+      ).violations,
+    ).toEqual([]);
+    await browser.execute(() => {
+      const confirm = document.querySelector('[data-testid="rename-resume-confirm"]');
+      if (!(confirm instanceof HTMLButtonElement)) throw new TypeError('Missing Resume confirmation');
+      confirm.click();
+      confirm.click();
+    });
+    await expect($('[data-testid="rename-panel"]')).toHaveText(expect.stringContaining('Reprise…'));
+    await browser.keys('Escape');
+    await expect($('[data-testid="rename-panel"]')).toBeDisplayed();
+    await expect($('[data-testid="rename-resume-complete"]')).toHaveText('Renommage terminé');
+    expect(
+      await browser.execute(() => {
+        const bridge = Reflect.get(window, 'infiniteViewerE2E');
+        const count =
+          bridge && typeof bridge === 'object' ? Reflect.get(bridge, 'getResumeExecuteCount') : null;
+        if (typeof count !== 'function') throw new TypeError('Missing Resume counter');
+        return Reflect.apply(count, bridge, []);
+      }),
+    ).toBe(1);
+    expect(
+      await browser.execute(
+        ({ first, second }) => {
+          const bridge = Reflect.get(window, 'infiniteViewerE2E');
+          const read = bridge && typeof bridge === 'object' ? Reflect.get(bridge, 'getCatalogAssets') : null;
+          if (typeof read !== 'function') throw new TypeError('Missing catalogue bridge');
+          const assets: unknown = Reflect.apply(read, bridge, []);
+          if (!Array.isArray(assets) || assets.length !== 2) return false;
+          return (
+            Reflect.get(assets[0], 'locationKey') === second &&
+            Reflect.get(assets[0], 'fileName') === 'termine-a.png' &&
+            Reflect.get(assets[0], 'layoutIndex') === 0 &&
+            Reflect.get(assets[1], 'locationKey') === first &&
+            Reflect.get(assets[1], 'fileName') === 'termine-z.png' &&
+            Reflect.get(assets[1], 'layoutIndex') === 1
+          );
+        },
+        { first: firstLocation, second: secondLocation },
+      ),
+    ).toBe(true);
+    await $('[data-testid="rename-close"]').click();
+    await expect($('[data-testid="rename-history-undo"]')).toHaveText('Rétablir le dernier renommage');
+    await browser.execute((locationKey) => {
+      const bridge = Reflect.get(window, 'infiniteViewerE2E');
+      const select = bridge && typeof bridge === 'object' ? Reflect.get(bridge, 'selectLocation') : null;
+      if (typeof select !== 'function') throw new TypeError('Missing location selection bridge');
+      Reflect.apply(select, bridge, [locationKey]);
+    }, firstLocation);
+    await expect($('[data-testid="inspector-name"]')).toHaveText('termine-z.png');
+
+    await browser.execute(
+      (payload) => {
+        const bridge = Reflect.get(window, 'infiniteViewerE2E');
+        if (!bridge || typeof bridge !== 'object') throw new TypeError('Missing E2E bridge');
+        Reflect.apply(Reflect.get(bridge, 'installRenameScenario'), bridge, [payload.rename]);
+        Reflect.apply(Reflect.get(bridge, 'hydrateLibrary'), bridge, [payload.library]);
+      },
+      {
+        library: {
+          rootId: nextRootId,
+          rootPath: '/synthetic/resume-root-a',
+          total: 1,
+          offset: 0,
+          assets: [{ ...makeAsset(firstLocation, 0, 'interrompu-a.png'), rootId: nextRootId }],
+        },
+        rename: {
+          operations: [{ ...operation, rootId: nextRootId, entryCount: 1 }],
+          resume: {
+            resumeToken,
+            result: {
+              rootId: nextRootId,
+              operationId,
+              state: 'cancelled',
+              revision: '8',
+              entryCount: 1,
+              locationKeys: [firstLocation],
+            },
+            executionDelayMs: 500,
+          },
+        },
+      },
+    );
+    await browser.execute(() => {
+      const bridge = Reflect.get(window, 'infiniteViewerE2E');
+      const delay = bridge && typeof bridge === 'object' ? Reflect.get(bridge, 'setLibraryReadDelay') : null;
+      if (typeof delay !== 'function') throw new TypeError('Missing read delay bridge');
+      Reflect.apply(delay, bridge, [800]);
+    });
+    await $('[data-testid="rename-history-resume"]').click();
+    await $('[data-testid="rename-resume-confirm"]').click();
+    await expect($('[data-testid="rename-panel"]')).toHaveText(expect.stringContaining('Reprise…'));
+    await expect($('[data-testid="rename-resume-complete"]')).toHaveText('Renommage annulé');
+    await browser.execute(() => {
+      const bridge = Reflect.get(window, 'infiniteViewerE2E');
+      if (!bridge || typeof bridge !== 'object') throw new TypeError('Missing E2E bridge');
+      const navigate = Reflect.get(bridge, 'navigateBrowseWindow');
+      if (typeof navigate !== 'function') throw new TypeError('Missing navigation bridge');
+      Reflect.apply(navigate, bridge, [1, 1]);
+    });
+    await expect($('[data-testid="rename-panel"]')).toHaveText(expect.stringContaining('Rouvrez le dossier'));
+    await browser.execute(() => {
+      const bridge = Reflect.get(window, 'infiniteViewerE2E');
+      const delay = bridge && typeof bridge === 'object' ? Reflect.get(bridge, 'setLibraryReadDelay') : null;
+      if (typeof delay !== 'function') throw new TypeError('Missing read delay bridge');
+      Reflect.apply(delay, bridge, [0]);
+    });
+    await $('[data-testid="rename-close"]').click();
+
+    await browser.execute(
+      (payload) => {
+        const bridge = Reflect.get(window, 'infiniteViewerE2E');
+        if (!bridge || typeof bridge !== 'object') throw new TypeError('Missing E2E bridge');
+        Reflect.apply(Reflect.get(bridge, 'installRenameScenario'), bridge, [payload.rename]);
+        Reflect.apply(Reflect.get(bridge, 'hydrateLibrary'), bridge, [payload.library]);
+      },
+      {
+        library: {
+          rootId: raceRootId,
+          rootPath: '/synthetic/resume-invalidated',
+          total: 1,
+          offset: 0,
+          assets: [{ ...makeAsset(firstLocation, 0, 'interrompu-a.png'), rootId: raceRootId }],
+        },
+        rename: {
+          operations: [
+            { ...operation, rootId: raceRootId, operationId: invalidatedOperationId, entryCount: 1 },
+          ],
+          resume: {
+            resumeToken: invalidatedResumeToken,
+            result: {
+              rootId: raceRootId,
+              operationId: invalidatedOperationId,
+              state: 'cancelled',
+              revision: '8',
+              entryCount: 1,
+              locationKeys: [firstLocation],
+            },
+            executeFailureCode: 'staleResume',
+          },
+        },
+      },
+    );
+    await $('[data-testid="rename-history-resume"]').click();
+    await $('[data-testid="rename-resume-confirm"]').click();
+    await expect($('[data-testid="rename-panel"]')).not.toExist();
+    await expect($('[data-testid="rename-history-resume"]')).not.toExist();
+    await expect($('[data-testid="rename-history-attention"]')).not.toExist();
+
+    await browser.execute(
+      (payload) => {
+        const bridge = Reflect.get(window, 'infiniteViewerE2E');
+        if (!bridge || typeof bridge !== 'object') throw new TypeError('Missing E2E bridge');
+        Reflect.apply(Reflect.get(bridge, 'installRenameScenario'), bridge, [payload.rename]);
+        Reflect.apply(Reflect.get(bridge, 'hydrateLibrary'), bridge, [payload.library]);
+      },
+      {
+        library: {
+          rootId: finalRootId,
+          rootPath: '/synthetic/resume-race-a',
+          total: 1,
+          offset: 0,
+          assets: [{ ...makeAsset(firstLocation, 0, 'interrompu-a.png'), rootId: finalRootId }],
+        },
+        rename: {
+          operations: [
+            { ...operation, rootId: finalRootId, operationId: rootRaceOperationId, entryCount: 1 },
+          ],
+          resume: {
+            resumeToken: rootRaceResumeToken,
+            result: {
+              rootId: finalRootId,
+              operationId: rootRaceOperationId,
+              state: 'cancelled',
+              revision: '8',
+              entryCount: 1,
+              locationKeys: [firstLocation],
+            },
+            executionDelayMs: 500,
+          },
+        },
+      },
+    );
+    await $('[data-testid="rename-history-resume"]').click();
+    await $('[data-testid="rename-resume-confirm"]').click();
+    await expect($('[data-testid="rename-panel"]')).toHaveText(expect.stringContaining('Reprise…'));
+    await browser.execute(
+      (payload) => {
+        const bridge = Reflect.get(window, 'infiniteViewerE2E');
+        if (!bridge || typeof bridge !== 'object') throw new TypeError('Missing E2E bridge');
+        Reflect.apply(Reflect.get(bridge, 'hydrateLibrary'), bridge, [payload]);
+      },
+      {
+        rootId,
+        rootPath: '/synthetic/resume-root-b',
+        total: 0,
+        offset: 0,
+        assets: [],
+      },
+    );
+    await expect($('[data-testid="rename-panel"]')).not.toExist();
+    await browser.pause(600);
+    await expect($('[data-testid="rename-resume-complete"]')).not.toExist();
+  });
 });

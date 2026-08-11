@@ -5,10 +5,14 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   RenameOperationQueryServiceError,
   executeRenamePreview,
+  executeRenameResume,
   findLatestActionableRenameOperation,
   getRenameOperationStatus,
+  isInvalidatingRenameResumeError,
+  isRetryableRenameResumeError,
   listRenameOperations,
   prepareRenamePreview,
+  prepareRenameResume,
   prepareRenameUndoPreview,
 } from './rename-service';
 
@@ -96,7 +100,7 @@ describe('rename IPC service', () => {
     ]);
   });
 
-  it('stops discovery at a newer resumable operation instead of exposing an older Undo', async () => {
+  it('returns a newer resumable operation instead of exposing an older Undo', async () => {
     const cursor = `ivr1_${'22'.repeat(40)}`;
     const calls: unknown[] = [];
     mockIPC((command, args) => {
@@ -108,7 +112,10 @@ describe('rename IPC service', () => {
       };
     });
 
-    await expect(Effect.runPromise(findLatestActionableRenameOperation(ROOT_ID))).resolves.toBeNull();
+    await expect(Effect.runPromise(findLatestActionableRenameOperation(ROOT_ID))).resolves.toMatchObject({
+      availableAction: 'resume',
+      state: 'prepared',
+    });
     expect(calls).toEqual([{ payload: { rootId: ROOT_ID, limit: 25 } }]);
   });
 
@@ -140,6 +147,18 @@ describe('rename IPC service', () => {
 
     await expect(Effect.runPromise(findLatestActionableRenameOperation(ROOT_ID))).resolves.toBeNull();
     expect(pageIndex).toBe(4);
+  });
+
+  it('treats any unsafe non-terminal row without an action as a discovery barrier', async () => {
+    mockIPC(() => ({
+      operations: [
+        renameSummary({ kind: 'legacy', state: 'publishing', availableAction: null }),
+        renameSummary(),
+      ],
+      nextCursor: null,
+    }));
+
+    await expect(Effect.runPromise(findLatestActionableRenameOperation(ROOT_ID))).resolves.toBeNull();
   });
 
   it('returns typed generic errors for invalid queries and malformed native summaries', async () => {
@@ -174,6 +193,118 @@ describe('rename IPC service', () => {
       name: 'RenameOperationQueryServiceError',
       code: 'unavailable',
     } satisfies Partial<RenameOperationQueryServiceError>);
+  });
+
+  it('prepares and retries Resume with the exact same opaque token', async () => {
+    const calls: Array<{ command: string; args: unknown }> = [];
+    let executeAttempts = 0;
+    mockIPC((command, args) => {
+      calls.push({ command, args });
+      if (command === 'rename_resume_prepare') return { resumeToken: UNDO_PREVIEW_ID };
+      if (command === 'rename_resume_execute') {
+        executeAttempts += 1;
+        if (executeAttempts === 1) {
+          throw { code: 'indeterminate', message: 'Lost response.' };
+        }
+        return {
+          rootId: ROOT_ID,
+          operationId: PREVIEW_ID,
+          state: 'rolledBack',
+          revision: '8',
+          entryCount: 1,
+          locationKeys: [LOCATION_ID],
+        };
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    const prepared = await Effect.runPromise(
+      prepareRenameResume({ rootId: ROOT_ID, operationId: PREVIEW_ID, revision: '7' }),
+    );
+    await expect(
+      Effect.runPromise(
+        executeRenameResume(
+          {
+            rootId: ROOT_ID,
+            operationId: PREVIEW_ID,
+            revision: '7',
+            resumeToken: prepared.resumeToken,
+          },
+          1,
+        ),
+      ),
+    ).resolves.toMatchObject({ state: 'rolledBack', locationKeys: [LOCATION_ID] });
+    expect(calls.slice(1)).toEqual([
+      {
+        command: 'rename_resume_execute',
+        args: {
+          payload: {
+            rootId: ROOT_ID,
+            operationId: PREVIEW_ID,
+            revision: '7',
+            resumeToken: UNDO_PREVIEW_ID,
+          },
+        },
+      },
+      {
+        command: 'rename_resume_execute',
+        args: {
+          payload: {
+            rootId: ROOT_ID,
+            operationId: PREVIEW_ID,
+            revision: '7',
+            resumeToken: UNDO_PREVIEW_ID,
+          },
+        },
+      },
+    ]);
+  });
+
+  it('rejects excess Resume fields and responses correlated to another root', async () => {
+    let invoked = false;
+    mockIPC((command) => {
+      invoked = true;
+      return command === 'rename_resume_prepare'
+        ? { resumeToken: UNDO_PREVIEW_ID, sourcePath: '/private/file.png' }
+        : {
+            rootId: CASE_LOCATION_ID,
+            operationId: PREVIEW_ID,
+            state: 'completed',
+            revision: '8',
+            entryCount: 1,
+            locationKeys: [LOCATION_ID],
+          };
+    });
+    await expect(
+      Effect.runPromise(prepareRenameResume({ rootId: ROOT_ID, operationId: PREVIEW_ID, revision: '7' })),
+    ).rejects.toThrow(/reprise/);
+    expect(invoked).toBe(true);
+
+    mockIPC((command) =>
+      command === 'rename_resume_prepare'
+        ? { resumeToken: UNDO_PREVIEW_ID }
+        : {
+            rootId: CASE_LOCATION_ID,
+            operationId: PREVIEW_ID,
+            state: 'completed',
+            revision: '8',
+            entryCount: 1,
+            locationKeys: [LOCATION_ID],
+          },
+    );
+    await expect(
+      Effect.runPromise(
+        executeRenameResume(
+          {
+            rootId: ROOT_ID,
+            operationId: PREVIEW_ID,
+            revision: '7',
+            resumeToken: UNDO_PREVIEW_ID,
+          },
+          1,
+        ),
+      ),
+    ).rejects.toThrow(/ne correspond pas/);
   });
 
   it('rejects forbidden native response fields instead of silently stripping them', async () => {
@@ -708,5 +839,14 @@ describe('rename IPC service', () => {
 
     await expect(Effect.runPromise(executeRenamePreview(preview))).rejects.toThrow(/ne correspond plus/);
     expect(calls).toBe(1);
+  });
+
+  it('classifies structural Resume failures across the Effect and IPC boundary', () => {
+    expect(isInvalidatingRenameResumeError({ code: 'staleResume' })).toBe(true);
+    expect(isInvalidatingRenameResumeError({ code: 'manualAttention' })).toBe(true);
+    expect(isRetryableRenameResumeError({ code: 'indeterminate' })).toBe(true);
+    expect(isRetryableRenameResumeError({ code: 'unavailable' })).toBe(true);
+    expect(isInvalidatingRenameResumeError({ code: 'indeterminate' })).toBe(false);
+    expect(isRetryableRenameResumeError({ code: 'resumeUnavailable' })).toBe(false);
   });
 });

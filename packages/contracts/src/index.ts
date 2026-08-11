@@ -60,6 +60,10 @@ export {
   RenamePreviewEntrySchema,
   RenamePreviewRequestSchema,
   RenamePreviewResultSchema,
+  RenameResumeExecuteRequestSchema,
+  RenameResumePrepareRequestSchema,
+  RenameResumePrepareResultSchema,
+  RenameResumeResultSchema,
   RenameSelectionSchema,
   RenameUndoPreviewRequestSchema,
 } from './rename';
@@ -77,6 +81,10 @@ export type {
   RenamePreviewEntry,
   RenamePreviewRequest,
   RenamePreviewResult,
+  RenameResumeExecuteRequest,
+  RenameResumePrepareRequest,
+  RenameResumePrepareResult,
+  RenameResumeResult,
   RenameSelection,
   RenameUndoPreviewRequest,
 } from './rename';

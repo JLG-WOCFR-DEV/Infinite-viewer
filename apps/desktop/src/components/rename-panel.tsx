@@ -3,18 +3,23 @@ import type {
   RenameOperationSummary,
   RenamePreviewEntry,
   RenamePreviewResult,
+  RenameResumeResult,
   RenameSelection,
 } from '@atlas/contracts';
 import { atlasTokens } from '@atlas/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
-import { Effect } from 'effect';
+import { Effect, Either } from 'effect';
 import { ArrowRight, Check, LoaderCircle, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type UIEvent } from 'react';
 
 import {
   executeRenamePreview,
+  executeRenameResume,
+  isInvalidatingRenameResumeError,
   isRetryableRenameExecutionError,
+  isRetryableRenameResumeError,
   prepareRenamePreview,
+  prepareRenameResume,
   prepareRenameUndoPreview,
 } from '../services/rename-service';
 
@@ -23,13 +28,13 @@ const PREVIEW_ROW_HEIGHT = 44;
 const PREVIEW_VIEWPORT_HEIGHT = 264;
 const PREVIEW_OVERSCAN_ROWS = 5;
 
-type RenameBusyState = 'preview' | 'execute' | 'undoPreview' | 'undoExecute';
+type RenameBusyState = 'preview' | 'execute' | 'undoPreview' | 'undoExecute' | 'resume';
 
 interface RenamePanelProps {
   readonly rootId: string;
   readonly selections: ReadonlyArray<RenameSelection>;
   readonly historyOperation?: RenameOperationSummary & {
-    readonly availableAction: 'undo' | 'reviewRoot';
+    readonly availableAction: 'undo' | 'resume' | 'reviewRoot';
   };
   readonly onClose: () => void;
   readonly onCompleted: (
@@ -37,6 +42,8 @@ interface RenamePanelProps {
     result: RenameExecutionResult,
     kind: 'forward' | 'undo',
   ) => Promise<void>;
+  readonly onResumeCompleted: (result: RenameResumeResult) => Promise<void>;
+  readonly onResumeInvalidated: (rootId: string, operationId: string) => Promise<void>;
 }
 
 export interface RenamePreviewWindow {
@@ -354,6 +361,8 @@ export function RenamePanel({
   historyOperation,
   onClose,
   onCompleted,
+  onResumeCompleted,
+  onResumeInvalidated,
 }: RenamePanelProps) {
   const inputId = useId();
   const helpId = `${inputId}-help`;
@@ -364,6 +373,8 @@ export function RenamePanel({
   const [result, setResult] = useState<RenameExecutionResult | null>(null);
   const [undoPreview, setUndoPreview] = useState<RenamePreviewResult | null>(null);
   const [undoResult, setUndoResult] = useState<RenameExecutionResult | null>(null);
+  const [resumeToken, setResumeToken] = useState<string | null>(null);
+  const [resumeResult, setResumeResult] = useState<RenameResumeResult | null>(null);
   const [busy, setBusy] = useState<RenameBusyState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshWarning, setRefreshWarning] = useState<string | null>(null);
@@ -543,6 +554,76 @@ export function RenamePanel({
     }
   };
 
+  const handleResume = async () => {
+    if (historyOperation?.availableAction !== 'resume' || operationLockRef.current || resumeResult) {
+      return;
+    }
+    operationLockRef.current = 'resume';
+    const generation = requestGenerationRef.current + 1;
+    requestGenerationRef.current = generation;
+    setBusy('resume');
+    setError(null);
+    setRefreshWarning(null);
+    try {
+      let token = resumeToken;
+      if (!token) {
+        const preparedOutcome = await Effect.runPromise(
+          Effect.either(
+            prepareRenameResume({
+              rootId,
+              operationId: historyOperation.operationId,
+              revision: historyOperation.revision,
+            }),
+          ),
+        );
+        if (Either.isLeft(preparedOutcome)) throw preparedOutcome.left;
+        const prepared = preparedOutcome.right;
+        if (!mountedRef.current || requestGenerationRef.current !== generation) return;
+        token = prepared.resumeToken;
+        setResumeToken(token);
+      }
+      const resumedOutcome = await Effect.runPromise(
+        Effect.either(
+          executeRenameResume(
+            {
+              rootId,
+              operationId: historyOperation.operationId,
+              revision: historyOperation.revision,
+              resumeToken: token,
+            },
+            historyOperation.entryCount,
+          ),
+        ),
+      );
+      if (Either.isLeft(resumedOutcome)) throw resumedOutcome.left;
+      const resumed = resumedOutcome.right;
+      if (!mountedRef.current || requestGenerationRef.current !== generation) return;
+      setResumeResult(resumed);
+      try {
+        await onResumeCompleted(resumed);
+      } catch {
+        if (mountedRef.current && requestGenerationRef.current === generation) {
+          setRefreshWarning('Reprise terminée. Rouvrez le dossier pour actualiser les noms affichés.');
+        }
+      }
+    } catch (cause: unknown) {
+      if (!mountedRef.current || requestGenerationRef.current !== generation) return;
+      if (isRetryableRenameResumeError(cause)) {
+        setError(`${displayError(cause, 'La réponse de la reprise a été perdue.')} Réessayez.`);
+      } else {
+        setResumeToken(null);
+        if (isInvalidatingRenameResumeError(cause)) {
+          await onResumeInvalidated(rootId, historyOperation.operationId);
+        } else {
+          setError(displayError(cause, 'Le renommage interrompu ne peut pas être repris.'));
+        }
+      }
+    } finally {
+      operationLockRef.current = null;
+      if (mountedRef.current && requestGenerationRef.current === generation) setBusy(null);
+    }
+  };
+
   const handleUndoBack = () => {
     requestGenerationRef.current += 1;
     setUndoPreview(null);
@@ -550,9 +631,10 @@ export function RenamePanel({
     setRefreshWarning(null);
   };
 
-  const canClose = busy !== 'execute' && busy !== 'undoExecute';
+  const canClose = busy !== 'execute' && busy !== 'undoExecute' && busy !== 'resume';
   const historyMode = historyOperation !== undefined;
   const reviewMode = historyOperation?.availableAction === 'reviewRoot';
+  const resumeMode = historyOperation?.availableAction === 'resume';
   const itemCount = undoPreview?.entryCount ?? historyOperation?.entryCount ?? selections.length;
   const countLabel = itemCount.toLocaleString('fr-FR');
   const undoMode =
@@ -587,18 +669,22 @@ export function RenamePanel({
             tabIndex={historyMode ? -1 : undefined}
             {...stylex.props(styles.title)}
           >
-            {reviewMode
-              ? 'Renommage à vérifier'
-              : `${undoMode ? 'Rétablir' : 'Renommer'} ${countLabel} ${
-                  undoMode ? `nom${itemCount > 1 ? 's' : ''}` : `image${itemCount > 1 ? 's' : ''}`
-                }`}
+            {resumeMode
+              ? 'Reprendre le renommage interrompu'
+              : reviewMode
+                ? 'Renommage à vérifier'
+                : `${undoMode ? 'Rétablir' : 'Renommer'} ${countLabel} ${
+                    undoMode ? `nom${itemCount > 1 ? 's' : ''}` : `image${itemCount > 1 ? 's' : ''}`
+                  }`}
           </h2>
           <p {...stylex.props(styles.subtitle)}>
-            {reviewMode
+            {resumeMode
               ? `${countLabel} fichier${itemCount > 1 ? 's' : ''} concerné${itemCount > 1 ? 's' : ''}`
-              : undoResult
-                ? 'Noms d’origine restaurés'
-                : 'Aucune modification avant confirmation'}
+              : reviewMode
+                ? `${countLabel} fichier${itemCount > 1 ? 's' : ''} concerné${itemCount > 1 ? 's' : ''}`
+                : undoResult
+                  ? 'Noms d’origine restaurés'
+                  : 'Aucune modification avant confirmation'}
           </p>
         </div>
         <button
@@ -608,9 +694,11 @@ export function RenamePanel({
           aria-label={
             reviewMode
               ? 'Fermer le statut du renommage'
-              : undoMode
-                ? 'Fermer le rétablissement des noms'
-                : 'Fermer le renommage'
+              : resumeMode
+                ? 'Fermer la reprise du renommage'
+                : undoMode
+                  ? 'Fermer le rétablissement des noms'
+                  : 'Fermer le renommage'
           }
           disabled={!canClose}
           onClick={onClose}
@@ -664,9 +752,11 @@ export function RenamePanel({
           <p {...stylex.props(styles.emptyPreview)}>
             {reviewMode
               ? 'Le journal de renommage signale une opération qui demande une vérification manuelle.'
-              : historyOperation
-                ? 'Préparez l’aperçu des noms d’origine avant de confirmer leur rétablissement.'
-                : 'Vérifiez le modèle pour afficher tous les noms avant de toucher aux fichiers.'}
+              : resumeMode
+                ? 'Cette opération confirmée a été interrompue. Reprenez-la pour laisser le moteur terminer ou restaurer les noms en sécurité.'
+                : historyOperation
+                  ? 'Préparez l’aperçu des noms d’origine avant de confirmer leur rétablissement.'
+                  : 'Vérifiez le modèle pour afficher tous les noms avant de toucher aux fichiers.'}
           </p>
         )}
       </div>
@@ -695,6 +785,24 @@ export function RenamePanel({
             {undoResult.renamedCount > 1 ? 's' : ''}
           </output>
         ) : null}
+        {resumeResult ? (
+          <output
+            data-testid="rename-resume-complete"
+            aria-live="polite"
+            {...stylex.props(
+              styles.status,
+              resumeResult.state === 'needsAttention' ? styles.warning : styles.success,
+            )}
+          >
+            {resumeResult.state === 'completed'
+              ? 'Renommage terminé'
+              : resumeResult.state === 'rolledBack'
+                ? 'Noms d’origine restaurés'
+                : resumeResult.state === 'cancelled'
+                  ? 'Renommage annulé'
+                  : 'Renommage à vérifier'}
+          </output>
+        ) : null}
         {busy ? (
           <output aria-live="polite" {...stylex.props(styles.status)}>
             <LoaderCircle size={12} aria-hidden="true" {...stylex.props(styles.spinning)} />
@@ -704,7 +812,9 @@ export function RenamePanel({
                 ? 'Renommage en cours…'
                 : busy === 'undoPreview'
                   ? 'Vérification des noms d’origine…'
-                  : 'Rétablissement…'}
+                  : busy === 'undoExecute'
+                    ? 'Rétablissement…'
+                    : 'Reprise…'}
           </output>
         ) : null}
         {refreshWarning ? (
@@ -718,7 +828,26 @@ export function RenamePanel({
           </p>
         ) : null}
         <div {...stylex.props(styles.actionRow)}>
-          {reviewMode ? (
+          {resumeResult ? (
+            <button type="button" {...stylex.props(styles.action, styles.singleAction)} onClick={onClose}>
+              Fermer
+            </button>
+          ) : resumeMode ? (
+            <>
+              <button type="button" {...stylex.props(styles.action)} disabled={!canClose} onClick={onClose}>
+                Fermer
+              </button>
+              <button
+                type="button"
+                data-testid="rename-resume-confirm"
+                {...stylex.props(styles.action, styles.primaryAction)}
+                disabled={busy !== null}
+                onClick={() => void handleResume()}
+              >
+                {error && resumeToken ? 'Réessayer' : 'Reprendre'}
+              </button>
+            </>
+          ) : reviewMode ? (
             <button type="button" {...stylex.props(styles.action, styles.singleAction)} onClick={onClose}>
               Fermer
             </button>

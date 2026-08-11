@@ -1,11 +1,12 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use atlas_rename_core::{PreparedRenameOperation, RenameOperationLineage, RenameOperationState};
 use atlas_rename_runtime::{
     BatchRenameSelection, PreparedBatchRename, RenameExecutionError, SystemJournalClock,
     execute_prepared_rename, prepare_batch_rename, prepare_batch_rename_undo, recover_forward_rename,
+    rollback_forward_rename,
 };
 use catalog_store::{
     CatalogStore, CatalogStoreConfig, UserRenameOperation, UserRenameOperationAction,
@@ -13,18 +14,23 @@ use catalog_store::{
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
+use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 use crate::library_commands::catalog_database_path;
 
 const MAX_PENDING_RENAME_PREVIEWS: usize = 16;
 const RENAME_PREVIEW_TTL: Duration = Duration::from_mins(5);
+const MAX_PENDING_RENAME_RESUMES: usize = 16;
+const RENAME_RESUME_TTL: Duration = Duration::from_mins(5);
 const DEFAULT_RENAME_OPERATIONS_PAGE_SIZE: usize = 25;
 const MAX_RENAME_OPERATIONS_PAGE_SIZE: usize = 100;
 
 #[derive(Default)]
 pub struct RenameCommandState {
-    previews: Mutex<RenamePreviewRegistry>,
+    previews: Arc<Mutex<RenamePreviewRegistry>>,
+    resumes: Arc<Mutex<RenameResumeRegistry>>,
+    mutations: Arc<AsyncMutex<()>>,
 }
 
 #[derive(Default)]
@@ -36,6 +42,37 @@ struct RenamePreviewRegistry {
 struct PendingRenamePreview {
     operation: PreparedRenameOperation,
     created_at: Instant,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct RenameResumeBinding {
+    root_id: Uuid,
+    operation_id: Uuid,
+    revision: u64,
+    plan_hash: [u8; 32],
+    expected_state: RenameOperationState,
+}
+
+#[derive(Default)]
+struct RenameResumeRegistry {
+    pending: HashMap<Uuid, PendingRenameResume>,
+    order: VecDeque<Uuid>,
+}
+
+struct PendingRenameResume {
+    binding: RenameResumeBinding,
+    state: RenameResumeCapabilityState,
+    updated_at: Instant,
+}
+
+enum RenameResumeCapabilityState {
+    Pending,
+    Completed(RenameResumeResultPayload),
+}
+
+enum RenameResumeAuthorization {
+    Execute(RenameResumeBinding),
+    Replay(RenameResumeResultPayload),
 }
 
 #[derive(Clone, Deserialize)]
@@ -101,6 +138,23 @@ pub struct RenameOperationStatusPayload {
     operation_id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RenameResumePreparePayload {
+    root_id: String,
+    operation_id: String,
+    revision: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RenameResumeExecutePayload {
+    root_id: String,
+    operation_id: String,
+    revision: String,
+    resume_token: String,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenameOperationSummaryPayload {
@@ -129,6 +183,23 @@ pub struct RenameExecutionResultPayload {
     operation_id: String,
     state: &'static str,
     renamed_count: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameResumePrepareResultPayload {
+    resume_token: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameResumeResultPayload {
+    operation_id: String,
+    root_id: String,
+    state: &'static str,
+    revision: String,
+    entry_count: usize,
+    location_keys: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -198,6 +269,20 @@ impl RenameCommandError {
             "Les fichiers ont changé depuis le renommage. Aucun fichier n’a été modifié.",
         )
     }
+
+    const fn resume_unavailable() -> Self {
+        Self::new(
+            "resumeUnavailable",
+            "Cette opération ne peut plus être reprise automatiquement.",
+        )
+    }
+
+    const fn stale_resume() -> Self {
+        Self::new(
+            "staleResume",
+            "L’état du renommage a changé. Actualisez son statut avant de reprendre.",
+        )
+    }
 }
 
 #[tauri::command]
@@ -264,6 +349,88 @@ pub async fn rename_operation_status(
     .map_err(|_| RenameCommandError::unavailable())?
 }
 
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects AppHandle/State and deserializes the owned resume request"
+)]
+pub async fn rename_resume_prepare(
+    app: AppHandle,
+    state: State<'_, RenameCommandState>,
+    payload: RenameResumePreparePayload,
+) -> Result<RenameResumePrepareResultPayload, RenameCommandError> {
+    let root_id = parse_query_uuid(&payload.root_id)?;
+    let operation_id = parse_query_uuid(&payload.operation_id)?;
+    let revision = parse_revision(&payload.revision)?;
+    let database_path = catalog_database_path(&app).map_err(|_| RenameCommandError::unavailable())?;
+    let binding = tokio::task::spawn_blocking(move || {
+        let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+            .map_err(|_| RenameCommandError::unavailable())?;
+        load_resume_binding(&store, root_id, operation_id, revision)
+    })
+    .await
+    .map_err(|_| RenameCommandError::unavailable())??;
+    let token = Uuid::new_v4();
+    state
+        .resumes
+        .lock()
+        .map_err(|_| RenameCommandError::unavailable())?
+        .insert(token, binding, Instant::now());
+    Ok(RenameResumePrepareResultPayload {
+        resume_token: token.to_string(),
+    })
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects AppHandle/State and deserializes the owned resume confirmation"
+)]
+pub async fn rename_resume_execute(
+    app: AppHandle,
+    state: State<'_, RenameCommandState>,
+    payload: RenameResumeExecutePayload,
+) -> Result<RenameResumeResultPayload, RenameCommandError> {
+    let root_id = parse_query_uuid(&payload.root_id)?;
+    let operation_id = parse_query_uuid(&payload.operation_id)?;
+    let revision = parse_revision(&payload.revision)?;
+    let token = parse_resume_token(&payload.resume_token)?;
+    let database_path = catalog_database_path(&app).map_err(|_| RenameCommandError::unavailable())?;
+    let resumes = Arc::clone(&state.resumes);
+    let mutations = Arc::clone(&state.mutations);
+    tokio::spawn(async move {
+        let _mutation_guard = mutations.lock_owned().await;
+        let authorization = resumes
+            .lock()
+            .map_err(|_| RenameCommandError::unavailable())?
+            .authorize(token, root_id, operation_id, revision, Instant::now())?;
+        let binding = match authorization {
+            RenameResumeAuthorization::Execute(binding) => binding,
+            RenameResumeAuthorization::Replay(result) => return Ok(result),
+        };
+        let execution =
+            tokio::task::spawn_blocking(move || resume_authorized_operation(database_path, binding))
+                .await
+                .map_err(|_| RenameCommandError::indeterminate())
+                .and_then(|result| result);
+        let mut registry = resumes.lock().map_err(|_| RenameCommandError::indeterminate())?;
+        match execution {
+            Ok(result) => {
+                registry.complete(token, binding, result.clone(), Instant::now());
+                drop(registry);
+                Ok(result)
+            }
+            Err(error) => {
+                registry.restore(token, binding, Instant::now());
+                drop(registry);
+                Err(error)
+            }
+        }
+    })
+    .await
+    .map_err(|_| RenameCommandError::indeterminate())?
+}
+
 impl RenamePreviewRegistry {
     fn insert(&mut self, prepared: PreparedBatchRename, now: Instant) {
         self.insert_operation(prepared.into_operation(), now);
@@ -310,6 +477,94 @@ impl RenamePreviewRegistry {
             .retain(|_, preview| now.saturating_duration_since(preview.created_at) <= RENAME_PREVIEW_TTL);
         self.order
             .retain(|preview_id| self.pending.contains_key(preview_id));
+    }
+}
+
+impl RenameResumeRegistry {
+    fn insert(&mut self, token: Uuid, binding: RenameResumeBinding, now: Instant) {
+        self.upsert(token, binding, RenameResumeCapabilityState::Pending, now);
+    }
+
+    fn authorize(
+        &mut self,
+        token: Uuid,
+        root_id: Uuid,
+        operation_id: Uuid,
+        revision: u64,
+        now: Instant,
+    ) -> Result<RenameResumeAuthorization, RenameCommandError> {
+        self.remove_expired(now);
+        let pending = self
+            .pending
+            .get_mut(&token)
+            .ok_or_else(RenameCommandError::resume_unavailable)?;
+        if pending.binding.root_id != root_id
+            || pending.binding.operation_id != operation_id
+            || pending.binding.revision != revision
+        {
+            return Err(RenameCommandError::stale_resume());
+        }
+        pending.updated_at = now;
+        let authorization = match &pending.state {
+            RenameResumeCapabilityState::Pending => RenameResumeAuthorization::Execute(pending.binding),
+            RenameResumeCapabilityState::Completed(result) => {
+                RenameResumeAuthorization::Replay(result.clone())
+            }
+        };
+        self.order.retain(|candidate| *candidate != token);
+        self.order.push_back(token);
+        Ok(authorization)
+    }
+
+    fn complete(
+        &mut self,
+        token: Uuid,
+        binding: RenameResumeBinding,
+        result: RenameResumeResultPayload,
+        now: Instant,
+    ) {
+        self.upsert(
+            token,
+            binding,
+            RenameResumeCapabilityState::Completed(result),
+            now,
+        );
+    }
+
+    fn restore(&mut self, token: Uuid, binding: RenameResumeBinding, now: Instant) {
+        self.upsert(token, binding, RenameResumeCapabilityState::Pending, now);
+    }
+
+    fn upsert(
+        &mut self,
+        token: Uuid,
+        binding: RenameResumeBinding,
+        state: RenameResumeCapabilityState,
+        now: Instant,
+    ) {
+        self.remove_expired(now);
+        self.pending.insert(
+            token,
+            PendingRenameResume {
+                binding,
+                state,
+                updated_at: now,
+            },
+        );
+        self.order.retain(|candidate| *candidate != token);
+        self.order.push_back(token);
+        while self.pending.len() > MAX_PENDING_RENAME_RESUMES {
+            let Some(evicted) = self.order.pop_front() else {
+                break;
+            };
+            self.pending.remove(&evicted);
+        }
+    }
+
+    fn remove_expired(&mut self, now: Instant) {
+        self.pending
+            .retain(|_, pending| now.saturating_duration_since(pending.updated_at) <= RENAME_RESUME_TTL);
+        self.order.retain(|token| self.pending.contains_key(token));
     }
 }
 
@@ -415,44 +670,50 @@ pub async fn rename_execute(
 ) -> Result<RenameExecutionResultPayload, RenameCommandError> {
     let preview_id = Uuid::parse_str(&payload.preview_id).map_err(|_| RenameCommandError::stale_preview())?;
     let requested_plan_hash = payload.plan_hash;
-    let operation = state
-        .previews
-        .lock()
-        .map_err(|_| RenameCommandError::unavailable())?
-        .take_confirmed(preview_id, &requested_plan_hash, Instant::now())?;
     let database_path = catalog_database_path(&app).map_err(|_| RenameCommandError::unavailable())?;
-    tokio::task::spawn_blocking(move || {
-        let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
-            .map_err(|_| RenameCommandError::unavailable())?;
-        if operation.is_none() {
-            let persisted_plan_hash = store
-                .rename_operation_plan_hash(preview_id)
+    let previews = Arc::clone(&state.previews);
+    let mutations = Arc::clone(&state.mutations);
+    tokio::spawn(async move {
+        let _mutation_guard = mutations.lock_owned().await;
+        let operation = previews
+            .lock()
+            .map_err(|_| RenameCommandError::unavailable())?
+            .take_confirmed(preview_id, &requested_plan_hash, Instant::now())?;
+        tokio::task::spawn_blocking(move || {
+            let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
                 .map_err(|_| RenameCommandError::unavailable())?;
-            validate_recovery_plan_hash(persisted_plan_hash, &requested_plan_hash)?;
-        }
-        if let Some(operation) = operation {
-            let receipt = execute_prepared_rename(&mut store, &operation, &mut SystemJournalClock)
-                .map_err(|error| map_execution_error(&error))?;
-            return Ok(RenameExecutionResultPayload {
-                operation_id: receipt.operation_id.to_string(),
-                state: "completed",
-                renamed_count: receipt.published_entries,
-            });
-        }
-        match recover_forward_rename(&mut store, preview_id, &mut SystemJournalClock) {
-            Ok(receipt) if receipt.state == RenameOperationState::Completed => {
-                Ok(RenameExecutionResultPayload {
+            if operation.is_none() {
+                let persisted_plan_hash = store
+                    .rename_operation_plan_hash(preview_id)
+                    .map_err(|_| RenameCommandError::unavailable())?;
+                validate_recovery_plan_hash(persisted_plan_hash, &requested_plan_hash)?;
+            }
+            if let Some(operation) = operation {
+                let receipt = execute_prepared_rename(&mut store, &operation, &mut SystemJournalClock)
+                    .map_err(|error| map_execution_error(&error))?;
+                return Ok(RenameExecutionResultPayload {
                     operation_id: receipt.operation_id.to_string(),
                     state: "completed",
                     renamed_count: receipt.published_entries,
-                })
+                });
             }
-            Err(RenameExecutionError::OperationNotFound) => Err(RenameCommandError::expired_preview()),
-            Err(RenameExecutionError::RecoveryConflict | RenameExecutionError::RollbackConflict) => {
-                Err(RenameCommandError::manual_attention())
+            match recover_forward_rename(&mut store, preview_id, &mut SystemJournalClock) {
+                Ok(receipt) if receipt.state == RenameOperationState::Completed => {
+                    Ok(RenameExecutionResultPayload {
+                        operation_id: receipt.operation_id.to_string(),
+                        state: "completed",
+                        renamed_count: receipt.published_entries,
+                    })
+                }
+                Err(RenameExecutionError::OperationNotFound) => Err(RenameCommandError::expired_preview()),
+                Err(RenameExecutionError::RecoveryConflict | RenameExecutionError::RollbackConflict) => {
+                    Err(RenameCommandError::manual_attention())
+                }
+                Ok(_) | Err(_) => Err(RenameCommandError::indeterminate()),
             }
-            Ok(_) | Err(_) => Err(RenameCommandError::indeterminate()),
-        }
+        })
+        .await
+        .map_err(|_| RenameCommandError::indeterminate())?
     })
     .await
     .map_err(|_| RenameCommandError::indeterminate())?
@@ -474,6 +735,151 @@ const fn map_execution_error(error: &RenameExecutionError) -> RenameCommandError
     match error {
         RenameExecutionError::ExecutionPreviewStale => RenameCommandError::stale_preview(),
         _ => RenameCommandError::indeterminate(),
+    }
+}
+
+fn load_resume_binding(
+    store: &CatalogStore,
+    root_id: Uuid,
+    operation_id: Uuid,
+    revision: u64,
+) -> Result<RenameResumeBinding, RenameCommandError> {
+    let operation = store
+        .rename_operation_status(root_id, operation_id)
+        .map_err(|_| RenameCommandError::unavailable())?
+        .ok_or_else(RenameCommandError::resume_unavailable)?;
+    if operation.revision != revision || operation.action != UserRenameOperationAction::Resume {
+        return Err(RenameCommandError::stale_resume());
+    }
+    if !matches!(
+        operation.state,
+        RenameOperationState::Prepared
+            | RenameOperationState::Staging
+            | RenameOperationState::Publishing
+            | RenameOperationState::CatalogPending
+            | RenameOperationState::RollingBack
+    ) {
+        return Err(RenameCommandError::resume_unavailable());
+    }
+    let plan_hash = store
+        .rename_operation_plan_hash(operation_id)
+        .map_err(|_| RenameCommandError::unavailable())?
+        .ok_or_else(RenameCommandError::resume_unavailable)?;
+    Ok(RenameResumeBinding {
+        root_id,
+        operation_id,
+        revision,
+        plan_hash,
+        expected_state: operation.state,
+    })
+}
+
+fn resume_authorized_operation(
+    database_path: std::path::PathBuf,
+    authorization: RenameResumeBinding,
+) -> Result<RenameResumeResultPayload, RenameCommandError> {
+    let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+        .map_err(|_| RenameCommandError::unavailable())?;
+    let operation = store
+        .rename_operation_status(authorization.root_id, authorization.operation_id)
+        .map_err(|_| RenameCommandError::unavailable())?
+        .ok_or_else(RenameCommandError::resume_unavailable)?;
+    let current_plan_hash = store
+        .rename_operation_plan_hash(authorization.operation_id)
+        .map_err(|_| RenameCommandError::unavailable())?
+        .ok_or_else(RenameCommandError::resume_unavailable)?;
+    validate_resume_continuation(authorization, operation, current_plan_hash)?;
+    if let Some(result) = resume_terminal_result(&store, authorization.root_id, authorization.operation_id)? {
+        return Ok(result);
+    }
+    if operation.action != UserRenameOperationAction::Resume {
+        return Err(RenameCommandError::stale_resume());
+    }
+
+    let recovery = if operation.state == RenameOperationState::RollingBack {
+        rollback_forward_rename(&mut store, authorization.operation_id, &mut SystemJournalClock).map(|_| ())
+    } else {
+        recover_forward_rename(&mut store, authorization.operation_id, &mut SystemJournalClock).map(|_| ())
+    };
+    match recovery {
+        Ok(()) => resume_terminal_result(&store, authorization.root_id, authorization.operation_id)?
+            .ok_or_else(RenameCommandError::indeterminate),
+        Err(error) => {
+            if let Some(result) =
+                resume_terminal_result(&store, authorization.root_id, authorization.operation_id)?
+            {
+                return Ok(result);
+            }
+            match error {
+                RenameExecutionError::RecoveryConflict | RenameExecutionError::RollbackConflict => {
+                    Err(RenameCommandError::manual_attention())
+                }
+                RenameExecutionError::OperationNotFound => Err(RenameCommandError::resume_unavailable()),
+                _ => Err(RenameCommandError::indeterminate()),
+            }
+        }
+    }
+}
+
+fn validate_resume_continuation(
+    authorization: RenameResumeBinding,
+    operation: UserRenameOperation,
+    current_plan_hash: [u8; 32],
+) -> Result<(), RenameCommandError> {
+    let same_revision_changed_state = match operation.revision.cmp(&authorization.revision) {
+        std::cmp::Ordering::Equal => operation.state != authorization.expected_state,
+        std::cmp::Ordering::Less | std::cmp::Ordering::Greater => false,
+    };
+    if current_plan_hash != authorization.plan_hash
+        || operation.revision < authorization.revision
+        || same_revision_changed_state
+    {
+        return Err(RenameCommandError::stale_resume());
+    }
+    Ok(())
+}
+
+fn resume_terminal_result(
+    store: &CatalogStore,
+    root_id: Uuid,
+    operation_id: Uuid,
+) -> Result<Option<RenameResumeResultPayload>, RenameCommandError> {
+    let Some(operation) = store
+        .rename_operation_status(root_id, operation_id)
+        .map_err(|_| RenameCommandError::unavailable())?
+    else {
+        return Ok(None);
+    };
+    let Some(state) = resume_terminal_state_payload(operation.state) else {
+        return Ok(None);
+    };
+    let location_ids = store
+        .rename_operation_location_ids(root_id, operation_id)
+        .map_err(|_| RenameCommandError::unavailable())?
+        .ok_or_else(RenameCommandError::resume_unavailable)?;
+    if location_ids.len() != operation.entry_count || location_ids.len() > 10_000 {
+        return Err(RenameCommandError::indeterminate());
+    }
+    Ok(Some(RenameResumeResultPayload {
+        operation_id: operation_id.to_string(),
+        root_id: root_id.to_string(),
+        state,
+        revision: operation.revision.to_string(),
+        entry_count: operation.entry_count,
+        location_keys: location_ids
+            .into_iter()
+            .map(|location_id| location_id.to_string())
+            .collect(),
+    }))
+}
+
+const fn resume_terminal_state_payload(state: RenameOperationState) -> Option<&'static str> {
+    match state {
+        RenameOperationState::Completed => Some("completed"),
+        RenameOperationState::RolledBack => Some("rolledBack"),
+        RenameOperationState::Cancelled => Some("cancelled"),
+        RenameOperationState::NeedsAttention => Some("needsAttention"),
+        _ => None,
     }
 }
 
@@ -525,6 +931,21 @@ fn parse_query_uuid(value: &str) -> Result<Uuid, RenameCommandError> {
     Uuid::parse_str(value)
         .ok()
         .filter(|identifier| !identifier.is_nil())
+        .ok_or_else(RenameCommandError::invalid_request)
+}
+
+fn parse_revision(value: &str) -> Result<u64, RenameCommandError> {
+    value
+        .parse::<u64>()
+        .ok()
+        .filter(|revision| revision.to_string() == value)
+        .ok_or_else(RenameCommandError::invalid_request)
+}
+
+fn parse_resume_token(value: &str) -> Result<Uuid, RenameCommandError> {
+    Uuid::parse_str(value)
+        .ok()
+        .filter(|token| !token.is_nil() && token.to_string() == value)
         .ok_or_else(RenameCommandError::invalid_request)
 }
 
@@ -633,6 +1054,27 @@ mod tests {
         .unwrap_or_else(|error| unreachable!("test operation must be valid: {error}"))
     }
 
+    fn resume_binding() -> RenameResumeBinding {
+        RenameResumeBinding {
+            root_id: Uuid::new_v4(),
+            operation_id: Uuid::new_v4(),
+            revision: 7,
+            plan_hash: [0x5a; 32],
+            expected_state: RenameOperationState::Publishing,
+        }
+    }
+
+    fn resume_result(binding: RenameResumeBinding) -> RenameResumeResultPayload {
+        RenameResumeResultPayload {
+            operation_id: binding.operation_id.to_string(),
+            root_id: binding.root_id.to_string(),
+            state: "completed",
+            revision: "8".to_owned(),
+            entry_count: 1,
+            location_keys: vec![Uuid::new_v4().to_string()],
+        }
+    }
+
     #[test]
     fn registry_requires_the_exact_hash_without_consuming_the_preview() {
         let now = Instant::now();
@@ -692,6 +1134,207 @@ mod tests {
                 .unwrap_or_else(|error| unreachable!("expired preview lookup must succeed: {error:?}"))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn resume_registry_binds_root_operation_and_revision_without_consuming_on_mismatch() {
+        let now = Instant::now();
+        let token = Uuid::new_v4();
+        let binding = resume_binding();
+        let mut registry = RenameResumeRegistry::default();
+        registry.insert(token, binding, now);
+
+        for (root_id, operation_id, revision) in [
+            (Uuid::new_v4(), binding.operation_id, binding.revision),
+            (binding.root_id, Uuid::new_v4(), binding.revision),
+            (binding.root_id, binding.operation_id, binding.revision + 1),
+        ] {
+            assert!(matches!(
+                registry.authorize(token, root_id, operation_id, revision, now),
+                Err(RenameCommandError {
+                    code: "staleResume",
+                    ..
+                })
+            ));
+        }
+        assert!(matches!(
+            registry.authorize(
+                Uuid::new_v4(),
+                binding.root_id,
+                binding.operation_id,
+                binding.revision,
+                now
+            ),
+            Err(RenameCommandError {
+                code: "resumeUnavailable",
+                ..
+            })
+        ));
+        assert!(matches!(
+            registry
+                .authorize(
+                    token,
+                    binding.root_id,
+                    binding.operation_id,
+                    binding.revision,
+                    now
+                )
+                .unwrap_or_else(|error| unreachable!("exact resume must be authorized: {error:?}")),
+            RenameResumeAuthorization::Execute(candidate) if candidate == binding
+        ));
+    }
+
+    #[test]
+    fn resume_registry_keeps_an_abandoned_token_retryable_and_replays_the_terminal_receipt() {
+        let now = Instant::now();
+        let token = Uuid::new_v4();
+        let binding = resume_binding();
+        let result = resume_result(binding);
+        let mut registry = RenameResumeRegistry::default();
+        registry.insert(token, binding, now);
+        assert!(matches!(
+            registry.authorize(
+                token,
+                binding.root_id,
+                binding.operation_id,
+                binding.revision,
+                now
+            ),
+            Ok(RenameResumeAuthorization::Execute(candidate)) if candidate == binding
+        ));
+        assert!(matches!(
+            registry.authorize(
+                token,
+                binding.root_id,
+                binding.operation_id,
+                binding.revision,
+                now
+            ),
+            Ok(RenameResumeAuthorization::Execute(candidate)) if candidate == binding
+        ));
+        registry.complete(token, binding, result.clone(), now);
+        assert!(matches!(
+            registry.authorize(
+                token,
+                binding.root_id,
+                binding.operation_id,
+                binding.revision,
+                now
+            ),
+            Ok(RenameResumeAuthorization::Replay(candidate)) if candidate == result
+        ));
+        assert!(matches!(
+            registry.authorize(
+                token,
+                binding.root_id,
+                binding.operation_id,
+                binding.revision,
+                now + RENAME_RESUME_TTL + Duration::from_millis(1)
+            ),
+            Err(RenameCommandError {
+                code: "resumeUnavailable",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn resume_binding_accepts_monotonically_advanced_journal_revision_after_a_lost_response() {
+        let binding = resume_binding();
+        let advanced = UserRenameOperation {
+            operation_id: binding.operation_id,
+            lineage: RenameOperationLineage::Forward,
+            state: RenameOperationState::CatalogPending,
+            entry_count: 1,
+            revision: binding.revision + 3,
+            created_at_ms: 1,
+            updated_at_ms: 2,
+            action: UserRenameOperationAction::Resume,
+        };
+        assert!(validate_resume_continuation(binding, advanced, binding.plan_hash).is_ok());
+        assert!(matches!(
+            validate_resume_continuation(binding, advanced, [0x11; 32]),
+            Err(RenameCommandError {
+                code: "staleResume",
+                ..
+            })
+        ));
+        let contradictory_same_revision = UserRenameOperation {
+            revision: binding.revision,
+            ..advanced
+        };
+        assert!(matches!(
+            validate_resume_continuation(binding, contradictory_same_revision, binding.plan_hash),
+            Err(RenameCommandError {
+                code: "staleResume",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn sixteen_abandoned_resume_attempts_do_not_exhaust_the_bounded_registry() {
+        let now = Instant::now();
+        let mut registry = RenameResumeRegistry::default();
+        let mut tokens = Vec::new();
+        for _ in 0..=MAX_PENDING_RENAME_RESUMES {
+            let token = Uuid::new_v4();
+            let binding = resume_binding();
+            tokens.push(token);
+            registry.insert(token, binding, now);
+            assert!(matches!(
+                registry.authorize(
+                    token,
+                    binding.root_id,
+                    binding.operation_id,
+                    binding.revision,
+                    now
+                ),
+                Ok(RenameResumeAuthorization::Execute(candidate)) if candidate == binding
+            ));
+        }
+        assert!(!registry.pending.contains_key(&tokens[0]));
+        let newest = *tokens
+            .last()
+            .unwrap_or_else(|| unreachable!("newest resume token must exist"));
+        let newest_binding = registry
+            .pending
+            .get(&newest)
+            .unwrap_or_else(|| unreachable!("newest resume token must be retained"))
+            .binding;
+        assert!(matches!(
+            registry.authorize(
+                newest,
+                newest_binding.root_id,
+                newest_binding.operation_id,
+                newest_binding.revision,
+                now + RENAME_RESUME_TTL + Duration::from_millis(1)
+            ),
+            Err(RenameCommandError {
+                code: "resumeUnavailable",
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn dropping_the_caller_handle_keeps_the_detached_mutation_lease_alive() {
+        let mutations = Arc::new(AsyncMutex::new(()));
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let detached_mutations = Arc::clone(&mutations);
+        let detached = tokio::spawn(async move {
+            let _guard = detached_mutations.lock_owned().await;
+            let _ = started_tx.send(());
+            let _ = release_rx.await;
+        });
+        started_rx
+            .await
+            .unwrap_or_else(|_| unreachable!("detached task must acquire the mutation lease"));
+        drop(detached);
+        assert!(mutations.try_lock().is_err());
+        let _ = release_tx.send(());
+        let _guard = mutations.lock().await;
     }
 
     #[test]
@@ -769,6 +1412,108 @@ mod tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn resume_payloads_are_strict_and_never_transport_a_plan_hash() {
+        let root_id = Uuid::new_v4().to_string();
+        let operation_id = Uuid::new_v4().to_string();
+        let resume_token = Uuid::new_v4().to_string();
+        let prepare = serde_json::from_value::<RenameResumePreparePayload>(serde_json::json!({
+            "rootId": root_id,
+            "operationId": operation_id,
+            "revision": "7",
+        }))
+        .unwrap_or_else(|error| unreachable!("valid resume prepare payload must decode: {error}"));
+        assert_eq!(prepare.root_id, root_id);
+        assert_eq!(prepare.operation_id, operation_id);
+        assert_eq!(prepare.revision, "7");
+        let execute = serde_json::from_value::<RenameResumeExecutePayload>(serde_json::json!({
+            "rootId": root_id,
+            "operationId": operation_id,
+            "revision": "7",
+            "resumeToken": resume_token,
+        }))
+        .unwrap_or_else(|error| unreachable!("valid resume execute payload must decode: {error}"));
+        assert_eq!(execute.resume_token, resume_token);
+        for payload in [
+            serde_json::json!({
+                "rootId": root_id,
+                "operationId": operation_id,
+                "revision": "7",
+                "planHash": "11".repeat(32),
+            }),
+            serde_json::json!({
+                "rootId": root_id,
+                "operationId": operation_id,
+                "revision": "7",
+                "resumeToken": resume_token,
+                "path": "/private/native/path.png",
+            }),
+        ] {
+            assert!(
+                serde_json::from_value::<RenameResumePreparePayload>(payload.clone()).is_err()
+                    || serde_json::from_value::<RenameResumeExecutePayload>(payload).is_err()
+            );
+        }
+        assert!(parse_revision("7").is_ok());
+        for invalid in ["", "07", "+7", "-1", "18446744073709551616"] {
+            assert!(parse_revision(invalid).is_err());
+        }
+        assert_eq!(
+            parse_resume_token(&resume_token)
+                .unwrap_or_else(|error| unreachable!("canonical resume token must parse: {error:?}"))
+                .to_string(),
+            resume_token
+        );
+        for invalid in [
+            "",
+            "not-a-token",
+            &Uuid::nil().to_string(),
+            &resume_token.to_uppercase(),
+        ] {
+            assert!(parse_resume_token(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn resume_terminal_payload_contains_only_redacted_refresh_identifiers() {
+        let binding = resume_binding();
+        let result = resume_result(binding);
+        let serialized = serde_json::to_value(result)
+            .unwrap_or_else(|error| unreachable!("resume result must serialize: {error}"));
+        assert_eq!(
+            serialized,
+            serde_json::json!({
+                "operationId": binding.operation_id.to_string(),
+                "rootId": binding.root_id.to_string(),
+                "state": "completed",
+                "revision": "8",
+                "entryCount": 1,
+                "locationKeys": [serialized["locationKeys"][0].clone()],
+            })
+        );
+        let encoded = serialized.to_string().to_ascii_lowercase();
+        for forbidden in [
+            "path",
+            "name",
+            "fingerprint",
+            "failure",
+            "planhash",
+            "analysishash",
+        ] {
+            assert!(!encoded.contains(forbidden));
+        }
+        for (state, expected) in [
+            (RenameOperationState::Completed, Some("completed")),
+            (RenameOperationState::RolledBack, Some("rolledBack")),
+            (RenameOperationState::Cancelled, Some("cancelled")),
+            (RenameOperationState::NeedsAttention, Some("needsAttention")),
+            (RenameOperationState::Prepared, None),
+            (RenameOperationState::RollingBack, None),
+        ] {
+            assert_eq!(resume_terminal_state_payload(state), expected);
+        }
     }
 
     #[test]

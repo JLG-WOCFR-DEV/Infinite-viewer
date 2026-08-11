@@ -2113,6 +2113,58 @@ impl CatalogStore {
             .transpose()
     }
 
+    /// Loads the opaque catalogue location identifiers affected by one root-scoped rename.
+    ///
+    /// Native paths, names and fingerprints are deliberately not selected. The stored entry count,
+    /// ordering and identifier uniqueness are validated before any identifiers are returned.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError::InvalidRenameOperationQuery`] for nil identifiers and
+    /// [`CatalogError::MalformedRenameJournal`] when durable entry evidence is contradictory.
+    pub fn rename_operation_location_ids(
+        &self,
+        root_id: Uuid,
+        operation_id: Uuid,
+    ) -> Result<Option<Vec<Uuid>>, CatalogError> {
+        if root_id.is_nil() || operation_id.is_nil() {
+            return Err(CatalogError::InvalidRenameOperationQuery);
+        }
+        let mut statement = self.connection.prepare(
+            "SELECT operation.entry_count, entry.location_id
+             FROM rename_operations AS operation
+             JOIN rename_entries AS entry USING(operation_id)
+             WHERE operation.root_id = ?1 AND operation.operation_id = ?2
+             ORDER BY entry.entry_index ASC",
+        )?;
+        let mut rows = statement.query(params![root_id, operation_id])?;
+        let mut expected_entry_count = None;
+        let mut location_ids = Vec::new();
+        let mut unique_location_ids = HashSet::new();
+        while let Some(row) = rows.next()? {
+            let entry_count = strict_usize(row.get::<_, i64>(0)?)?;
+            if entry_count == 0
+                || entry_count > MAX_BROWSE_LOCATION_KEYS
+                || expected_entry_count.is_some_and(|expected| expected != entry_count)
+            {
+                return Err(CatalogError::MalformedRenameJournal);
+            }
+            expected_entry_count = Some(entry_count);
+            let location_id = row.get::<_, Uuid>(1)?;
+            if location_id.is_nil() || !unique_location_ids.insert(location_id) {
+                return Err(CatalogError::MalformedRenameJournal);
+            }
+            location_ids.push(location_id);
+        }
+        let Some(expected_entry_count) = expected_entry_count else {
+            return Ok(None);
+        };
+        if location_ids.len() != expected_entry_count {
+            return Err(CatalogError::MalformedRenameJournal);
+        }
+        Ok(Some(location_ids))
+    }
+
     /// Lists one stable page of redacted rename history owned by a library root.
     ///
     /// The opaque cursor is bound to the requested root and uses immutable operation creation
@@ -6804,6 +6856,18 @@ mod tests {
             Some(operation.plan_hash())
         );
         assert_eq!(store.rename_operation_plan_hash(Uuid::new_v4())?, None);
+        assert_eq!(
+            store.rename_operation_location_ids(operation.root_id(), operation_id)?,
+            Some(vec![operation.entries()[0].location_id()])
+        );
+        assert_eq!(
+            store.rename_operation_location_ids(Uuid::new_v4(), operation_id)?,
+            None
+        );
+        assert_eq!(
+            store.rename_operation_location_ids(operation.root_id(), Uuid::new_v4())?,
+            None
+        );
 
         let loaded = store.load_unresolved_rename_operations()?;
         assert_eq!(loaded.len(), 1);

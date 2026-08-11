@@ -163,10 +163,11 @@
   preview itself does not insert a journal row or mutate the filesystem.
 - The root-scoped redacted history/status IPC now lets the flat inspector discover the first actionable operation in a
   bounded 100-row window, prepare a persisted Undo's native inverse preview without a previous React preview, and
-  remove the action after success. Browser E2E proves synthetic state rehydration rather than a real Tauri process
+  remove the action after success. The same inspector explicitly confirms Resume through a root/operation/revision-bound
+  opaque capability, retries the same token after an indeterminate response, and refreshes redacted `locationKey`
+  results with navigation fences. Browser E2E proves synthetic state rehydration rather than a real Tauri process
   restart. A `needs_attention` summary exposes only a generic review state; native macOS/Windows restart proof, per-row
-  recovery diagnostics, explicit in-progress resume UX, hard-kill/NTFS chaos tests, native Windows execution and
-  Magika remain open.
+  recovery diagnostics, hard-kill/NTFS chaos tests, native Windows execution and Magika remain open.
 
 ### Delivery foundation
 

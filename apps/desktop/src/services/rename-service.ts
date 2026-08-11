@@ -7,6 +7,10 @@ import type {
   RenameOperationsPage,
   RenamePreviewRequest,
   RenamePreviewResult,
+  RenameResumeExecuteRequest,
+  RenameResumePrepareRequest,
+  RenameResumePrepareResult,
+  RenameResumeResult,
   RenameUndoPreviewRequest,
 } from '@atlas/contracts';
 import {
@@ -17,6 +21,10 @@ import {
   RenameOperationsListRequestSchema,
   RenameOperationsPageSchema,
   RenamePreviewResultSchema,
+  RenameResumeExecuteRequestSchema,
+  RenameResumePrepareRequestSchema,
+  RenameResumePrepareResultSchema,
+  RenameResumeResultSchema,
 } from '@atlas/contracts';
 import { invoke } from '@tauri-apps/api/core';
 import { Effect, Schema } from 'effect';
@@ -39,11 +47,23 @@ const decodeOperationStatusRequest = Schema.decodeUnknown(RenameOperationStatusR
 const decodeOperationStatus = Schema.decodeUnknown(RenameOperationStatusResultSchema, {
   onExcessProperty: 'error',
 });
+const decodeResumePrepareRequest = Schema.decodeUnknown(RenameResumePrepareRequestSchema, {
+  onExcessProperty: 'error',
+});
+const decodeResumePrepareResult = Schema.decodeUnknown(RenameResumePrepareResultSchema, {
+  onExcessProperty: 'error',
+});
+const decodeResumeExecuteRequest = Schema.decodeUnknown(RenameResumeExecuteRequestSchema, {
+  onExcessProperty: 'error',
+});
+const decodeResumeResult = Schema.decodeUnknown(RenameResumeResultSchema, {
+  onExcessProperty: 'error',
+});
 const RENAME_HISTORY_PAGE_SIZE = 25;
 const RENAME_HISTORY_MAX_PAGES = 4;
 
 type ActionableRenameOperation = RenameOperationSummary & {
-  readonly availableAction: 'undo' | 'reviewRoot';
+  readonly availableAction: 'undo' | 'resume' | 'reviewRoot';
 };
 
 interface RenameUndoPreviewExpectation {
@@ -57,6 +77,8 @@ interface RenameServiceE2EAdapter {
   readonly execute: (preview: RenamePreviewResult) => Promise<unknown>;
   readonly listOperations?: (payload: RenameOperationsListRequest) => Promise<unknown>;
   readonly operationStatus?: (payload: RenameOperationStatusRequest) => Promise<unknown>;
+  readonly resumePrepare?: (payload: RenameResumePrepareRequest) => Promise<unknown>;
+  readonly resumeExecute?: (payload: RenameResumeExecuteRequest) => Promise<unknown>;
 }
 
 let e2eAdapter: RenameServiceE2EAdapter | null = null;
@@ -147,7 +169,73 @@ function indexByLocation<T extends { readonly assetId: string; readonly location
 function isActionableRenameOperation(
   operation: RenameOperationSummary,
 ): operation is ActionableRenameOperation {
-  return operation.availableAction === 'undo' || operation.availableAction === 'reviewRoot';
+  return (
+    operation.availableAction === 'undo' ||
+    operation.availableAction === 'resume' ||
+    operation.availableAction === 'reviewRoot'
+  );
+}
+
+type RenameResumeErrorCode =
+  | 'indeterminate'
+  | 'manualAttention'
+  | 'resumeUnavailable'
+  | 'staleResume'
+  | 'unavailable';
+
+export class RenameResumeServiceError extends Error {
+  readonly code: RenameResumeErrorCode;
+  readonly retryable: boolean;
+
+  constructor(code: RenameResumeErrorCode, message: string, cause?: unknown) {
+    super(message, cause === undefined ? undefined : { cause });
+    this.name = 'RenameResumeServiceError';
+    this.code = code;
+    this.retryable = code === 'indeterminate' || code === 'unavailable';
+  }
+}
+
+function normalizeResumeFailure(cause: unknown): RenameResumeServiceError {
+  if (cause instanceof RenameResumeServiceError) return cause;
+  if (
+    isUnknownRecord(cause) &&
+    (cause['code'] === 'indeterminate' ||
+      cause['code'] === 'manualAttention' ||
+      cause['code'] === 'resumeUnavailable' ||
+      cause['code'] === 'staleResume' ||
+      cause['code'] === 'unavailable') &&
+    typeof cause['message'] === 'string'
+  ) {
+    return new RenameResumeServiceError(cause['code'], cause['message'], cause);
+  }
+  return new RenameResumeServiceError(
+    'indeterminate',
+    'La réponse de la reprise a été interrompue. La même confirmation peut être renvoyée.',
+    cause,
+  );
+}
+
+export function isRetryableRenameResumeError(cause: unknown): boolean {
+  const code = renameResumeErrorCode(cause);
+  return code === 'indeterminate' || code === 'unavailable';
+}
+
+export function isInvalidatingRenameResumeError(cause: unknown): boolean {
+  const code = renameResumeErrorCode(cause);
+  return code === 'manualAttention' || code === 'resumeUnavailable' || code === 'staleResume';
+}
+
+function renameResumeErrorCode(cause: unknown): RenameResumeErrorCode | null {
+  if (cause instanceof RenameResumeServiceError) return cause.code;
+  if (!isUnknownRecord(cause)) return null;
+  const code = cause['code'];
+  return code === 'indeterminate' ||
+    code === 'manualAttention' ||
+    code === 'resumeUnavailable' ||
+    code === 'staleResume' ||
+    code === 'unavailable'
+    ? code
+    : null;
 }
 
 function isRenameExecutionErrorCode(value: unknown): value is RenameExecutionErrorCode {
@@ -226,7 +314,13 @@ export function findLatestActionableRenameOperation(rootId: string) {
       );
       for (const operation of page.operations) {
         if (isActionableRenameOperation(operation)) return operation;
-        if (operation.availableAction === 'resume') return null;
+        if (
+          operation.state !== 'completed' &&
+          operation.state !== 'rolledBack' &&
+          operation.state !== 'cancelled'
+        ) {
+          return null;
+        }
       }
       if (!page.nextCursor) return null;
       if (seenCursors.has(page.nextCursor)) {
@@ -242,6 +336,77 @@ export function findLatestActionableRenameOperation(rootId: string) {
     }
     return null;
   });
+}
+
+export function prepareRenameResume(payload: RenameResumePrepareRequest) {
+  if (!hasTauriRuntime() && !e2eAdapter?.resumePrepare) {
+    return Effect.fail(
+      new RenameResumeServiceError('unavailable', 'La reprise nécessite l’application Tauri.'),
+    );
+  }
+  return decodeResumePrepareRequest(payload).pipe(
+    Effect.mapError(
+      (cause) => new RenameResumeServiceError('staleResume', 'La demande de reprise est invalide.', cause),
+    ),
+    Effect.flatMap((request) =>
+      Effect.tryPromise({
+        try: () =>
+          e2eAdapter?.resumePrepare
+            ? e2eAdapter.resumePrepare(request)
+            : invoke<unknown>(RENAME_COMMANDS.resumePrepare, { payload: request }),
+        catch: normalizeResumeFailure,
+      }),
+    ),
+    Effect.flatMap(decodeResumePrepareResult),
+    Effect.mapError(normalizeResumeFailure),
+    Effect.map((result): RenameResumePrepareResult => result),
+  );
+}
+
+export function executeRenameResume(payload: RenameResumeExecuteRequest, expectedEntryCount: number) {
+  if (!hasTauriRuntime() && !e2eAdapter?.resumeExecute) {
+    return Effect.fail(
+      new RenameResumeServiceError('unavailable', 'La reprise nécessite l’application Tauri.'),
+    );
+  }
+  return decodeResumeExecuteRequest(payload).pipe(
+    Effect.mapError(
+      (cause) =>
+        new RenameResumeServiceError('staleResume', 'La confirmation de reprise est invalide.', cause),
+    ),
+    Effect.flatMap((request) =>
+      Effect.tryPromise({
+        try: async () => {
+          const execute = () =>
+            e2eAdapter?.resumeExecute
+              ? e2eAdapter.resumeExecute(request)
+              : invoke<unknown>(RENAME_COMMANDS.resumeExecute, { payload: request });
+          try {
+            return await execute();
+          } catch (cause: unknown) {
+            if (!normalizeResumeFailure(cause).retryable) throw cause;
+            return execute();
+          }
+        },
+        catch: normalizeResumeFailure,
+      }),
+    ),
+    Effect.flatMap(decodeResumeResult),
+    Effect.flatMap((result) =>
+      sameUuid(result.rootId, payload.rootId) &&
+      sameUuid(result.operationId, payload.operationId) &&
+      result.entryCount === expectedEntryCount
+        ? Effect.succeed(result)
+        : Effect.fail(
+            new RenameResumeServiceError(
+              'indeterminate',
+              'Le résultat de la reprise ne correspond pas à l’opération confirmée.',
+            ),
+          ),
+    ),
+    Effect.mapError(normalizeResumeFailure),
+    Effect.map((result): RenameResumeResult => result),
+  );
 }
 
 export function getRenameOperationStatus(payload: RenameOperationStatusRequest) {

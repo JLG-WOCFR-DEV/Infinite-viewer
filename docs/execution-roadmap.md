@@ -255,7 +255,7 @@ L’`asset_id` reste l’identité ; le chemin est une localisation mutable.
 | R09 | FAIT     | Terra + Sol  | E2     | R07       | commit catalogue/FTS/cache                                  | transaction atomique, identité/géométrie/rating/tags/cache conservés          |
 | R10 | EN COURS | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | moteur, aperçu, confirmation, refresh et recovery macOS verts ; Windows reste |
 | R11 | EN COURS | Luna + Terra | E3     | R04       | aperçu exhaustif Base UI                                    | UI, hash, refresh et E2E macOS verts ; preuve native Windows reste            |
-| R12 | EN COURS | Luna + Terra | E3     | R07–R10   | historique, rapport et reprise UX persistants               | UI rehydratée synthétique verte ; restart natif, reprise et rapport restent   |
+| R12 | EN COURS | Luna + Terra | E3     | R07–R10   | historique, rapport et reprise UX persistants               | Undo/Resume UI synthétiques verts ; restart natif et rapport restent          |
 | R13 | PLANIFIÉ | Sol          | E4     | R07–R12   | chaos test 1k+ fichiers macOS/Windows                       | kill process, disque plein, permission, tiers-modification et cycles couverts |
 | R14 | PLANIFIÉ | Terra        | E2     | R01       | trait `FileTypeDetector` et fake déterministe               | timeout/cancel/score/version du modèle ; aucune dépendance renderer/React     |
 | R15 | PLANIFIÉ | Sol + Terra  | E2     | R14       | spike Magika embarqué vs sidecar worker                     | mémoire, latence, licences, taille modèle, isolation et mise à jour comparées |
@@ -279,8 +279,8 @@ le token une seule fois et exige le hash affiché ; un retry après réponse per
 Base UI est intégrée sans modal ni carte, virtualise l'aperçu exhaustif, sélectionne chaque occurrence par `locationKey`
 et relit le catalogue après succès afin de restaurer l'ordre et les `layoutIndex` autoritatifs. Le navigateur prouve un
 seul fond actif, les deux thèmes, le clavier et l'accessibilité ; l'E2E Tauri macOS prouve aperçu sans mutation,
-confirmation, publication de deux fichiers et rafraîchissement. Les diagnostics détaillés par ligne, l'UX de reprise
-des opérations en cours et la preuve WebView2/NTFS Windows restent à livrer dans R12/R13 avant de fermer la
+confirmation, publication de deux fichiers et rafraîchissement. Les diagnostics détaillés par ligne et la preuve
+WebView2/NTFS Windows restent à livrer dans R12/R13 avant de fermer la
 porte R20. L'Undo immédiat est désormais une seconde opération confirmée : React demande un aperçu root-scopé à partir
 de l'UUID terminé, Rust génère un nouvel UUID, inverse les feuilles redacted, puis réutilise strictement le même
 registre borné, le même hash, `rename_execute`, le journal et le recovery. L'E2E Tauri macOS prouve que l'aperçu inverse
@@ -289,10 +289,11 @@ R12 a maintenant sa fondation durable : la migration v12 classe sans ambiguïté
 Undo, lie chaque Undo à un unique parent Forward terminé de la même racine et fige cette provenance en SQLite. Les
 anciennes lignes restent `Legacy` plutôt que d'être devinées. Les lecteurs de recovery, y compris le reçu terminal
 idempotent, valident cette chaîne. La liste et le statut root-scopés sont redacted ; l'inspecteur expose la première
-opération Undo ou `needs_attention` des cent plus récentes, puis prépare l'aperçu natif d'un Undo réhydraté sans ancien
-aperçu React avant de demander la confirmation existante. Le navigateur couvre cette réhydratation synthétique, pas un
-redémarrage réel du processus Tauri. La preuve restart Tauri macOS/Windows, la reprise explicite et le rapport détaillé
-restent à implémenter ; aucune progression ou annulation simulée ne sera affichée avant un contrat natif réel.
+opération Undo, Resume ou `needs_attention` des cent plus récentes. Undo prépare son aperçu natif sans ancien aperçu
+React ; Resume prépare un token opaque lié à racine/opération/révision, puis l'exécute après confirmation explicite. Le
+navigateur couvre ces réhydratations synthétiques, le retry du même token et les races navigation/racine, pas un vrai
+redémarrage Tauri. La preuve restart macOS/Windows et le rapport détaillé restent à livrer ; aucune progression ou
+annulation simulée n'est affichée.
 
 R01 est fixé par l’ADR 0026 : aucun écrasement, staging sibling sur le même volume pour la casse et les cycles, identité
 native exacte, recovery fail-closed et Undo conditionnel à l’empreinte post-opération. R02 livre le parseur pur borné :
