@@ -122,6 +122,8 @@ pub struct ScanProgress {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScanBatch {
     pub progress: ScanProgress,
+    /// Number of candidates already processed when this batch began.
+    pub start_processed_count: usize,
     pub assets: Vec<ScannedAsset>,
     pub observed_path_keys: Vec<ObservedPath>,
     pub observed_paths: Vec<String>,
@@ -364,6 +366,7 @@ impl ScanSession {
             .next_candidate
             .saturating_add(batch_size.max(1))
             .min(self.candidates.len());
+        let start_processed_count = self.next_candidate;
         let mut assets = Vec::with_capacity(batch_end.saturating_sub(self.next_candidate));
         let mut observed_path_keys = Vec::with_capacity(batch_end.saturating_sub(self.next_candidate));
         let mut observed_paths = Vec::with_capacity(batch_end.saturating_sub(self.next_candidate));
@@ -415,6 +418,7 @@ impl ScanSession {
 
         Ok(Some(ScanBatch {
             progress: self.progress(),
+            start_processed_count,
             assets,
             observed_path_keys,
             observed_paths,
@@ -742,15 +746,19 @@ mod tests {
 
         let mut processed_counts = Vec::new();
         let mut batch_sizes = Vec::new();
+        let mut batch_starts = Vec::new();
         while let Some(batch) = session.next_batch(2) {
             assert_eq!(batch.progress.scan_id, scan_id);
+            assert!(batch.start_processed_count <= batch.progress.processed_count);
             assert!(batch.progress.processed_count <= batch.progress.total_count);
+            batch_starts.push(batch.start_processed_count);
             processed_counts.push(batch.progress.processed_count);
             batch_sizes.push(batch.assets.len());
         }
         let completion = session.finish()?;
 
         assert_eq!(processed_counts, vec![2, 4, 6]);
+        assert_eq!(batch_starts, vec![0, 2, 4]);
         assert_eq!(batch_sizes.iter().sum::<usize>(), 5);
         assert_eq!(completion.progress.discovered_count, 5);
         assert_eq!(completion.progress.scan_id, scan_id);
@@ -788,9 +796,30 @@ mod tests {
         let retry = session
             .next_batch_cancellable(256, &ScanCancellationToken::default())?
             .ok_or("expected retry batch")?;
+        assert_eq!(retry.start_processed_count, 0);
         assert_eq!(retry.progress.processed_count, 1);
         assert_eq!(retry.assets.len(), 1);
         assert_eq!(retry.issues.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn issue_only_batch_advances_cursor_and_keeps_interval_contiguous()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let image_path = directory.path().join("vanished.png");
+        ImageBuffer::from_pixel(8, 8, Rgba([0_u8, 0, 0, 255]))
+            .save_with_format(&image_path, ImageFormat::Png)?;
+        let mut session = ScanSession::start(directory.path(), ScanOptions::default())?;
+        fs::remove_file(image_path)?;
+
+        let batch = session.next_batch(256).ok_or("expected issue-only batch")?;
+        assert_eq!(batch.start_processed_count, 0);
+        assert_eq!(batch.progress.processed_count, 1);
+        assert_eq!(batch.assets.len(), 0);
+        assert_eq!(batch.issues.len(), 1);
+        assert!(batch.start_processed_count <= batch.progress.processed_count);
+        assert!(session.next_batch(256).is_none());
         Ok(())
     }
 
