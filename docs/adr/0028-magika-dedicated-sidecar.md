@@ -126,6 +126,7 @@ supplies either a previously downloaded archive or an explicit network opt-in:
 npm run provision:file-type-runtime -- --target aarch64-apple-darwin --download
 npm run provision:file-type-runtime -- --target x86_64-pc-windows-msvc --archive /absolute/path/to/archive.zip
 npm run stage:file-type-sidecar -- --target aarch64-apple-darwin
+npm run bench:file-type -- --stage "$PWD/.cache/file-type-sidecar/aarch64-apple-darwin" --source "$PWD/package.json" --samples 10000 --output "$PWD/artifacts/benchmarks/file-type-r16-macos.json" --machine <safe-machine-id>
 ```
 
 It writes the verified runtime, license, notices and a content manifest below `.cache/file-type-runtime/<target>/`.

@@ -38,5 +38,6 @@ __pycache__/
 !/artifacts/benchmarks/
 /artifacts/benchmarks/*
 !/artifacts/benchmarks/magika-r15-macos.json
+!/artifacts/benchmarks/file-type-r16-macos.json
 /tests/e2e/artifacts/*
 !/tests/e2e/artifacts/.gitkeep
