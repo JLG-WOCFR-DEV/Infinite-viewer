@@ -114,6 +114,12 @@ impl RenameCandidate {
             values,
         }
     }
+
+    /// Returns the exact absolute source key captured in the snapshot.
+    #[must_use]
+    pub const fn source_path(&self) -> &NativePathKey {
+        &self.source_path
+    }
 }
 
 /// Complete native occupancy snapshot used for exact no-clobber planning.
