@@ -51,6 +51,7 @@ const MAX_USER_RENAME_OPERATION_PAGE_SIZE: usize = 100;
 #[cfg(test)]
 const CURRENT_SCHEMA_VERSION: i64 = FILE_TYPE_DETECTION_CACHE_MIGRATION_VERSION;
 const MAX_FILE_TYPE_CANDIDATE_PAGE_SIZE: usize = 128;
+const MAX_FILE_TYPE_PENDING_GENERATION_PAGE_SIZE: usize = 128;
 const FILE_TYPE_CANDIDATES_FROM_START_SQL: &str =
     "SELECT locations.location_id, locations.relative_path_key, locations.file_id_key,
             locations.byte_size, locations.modified_at_seconds,
@@ -92,6 +93,72 @@ const FILE_TYPE_CANDIDATES_AFTER_SQL: &str =
        AND locations.modified_at_nanoseconds IS NOT NULL
      ORDER BY locations.location_id
      LIMIT ?3";
+const FILE_TYPE_PENDING_GENERATIONS_FROM_START_SQL: &str =
+    "SELECT state.root_id, state.last_completed_scan_id
+     FROM root_scan_state AS state
+     JOIN roots ON roots.id = state.root_id
+     WHERE state.last_completed_scan_id IS NOT NULL
+       AND roots.path_key_verified = 1
+       AND EXISTS (
+         SELECT 1
+         FROM asset_locations AS locations
+         WHERE locations.root_id = state.root_id
+           AND locations.path_key_verified = 1
+           AND locations.relative_path_key IS NOT NULL
+           AND locations.file_id_key IS NOT NULL
+           AND locations.modified_at_seconds IS NOT NULL
+           AND locations.modified_at_nanoseconds IS NOT NULL
+           AND NOT EXISTS (
+             SELECT 1
+             FROM file_type_detections AS cache
+             WHERE cache.location_id = locations.location_id
+               AND cache.root_id = locations.root_id
+               AND cache.relative_path_key = locations.relative_path_key
+               AND cache.file_id_key = locations.file_id_key
+               AND cache.byte_size = locations.byte_size
+               AND cache.modified_at_seconds = locations.modified_at_seconds
+               AND cache.modified_at_nanoseconds = locations.modified_at_nanoseconds
+               AND cache.detector_id = ?1
+               AND cache.adapter_version = ?2
+               AND cache.model_version = ?3
+               AND cache.detector_mode = ?4
+           )
+       )
+     ORDER BY state.root_id
+     LIMIT ?5";
+const FILE_TYPE_PENDING_GENERATIONS_AFTER_SQL: &str = "SELECT state.root_id, state.last_completed_scan_id
+     FROM root_scan_state AS state
+     JOIN roots ON roots.id = state.root_id
+     WHERE state.root_id > ?1
+       AND state.last_completed_scan_id IS NOT NULL
+       AND roots.path_key_verified = 1
+       AND EXISTS (
+         SELECT 1
+         FROM asset_locations AS locations
+         WHERE locations.root_id = state.root_id
+           AND locations.path_key_verified = 1
+           AND locations.relative_path_key IS NOT NULL
+           AND locations.file_id_key IS NOT NULL
+           AND locations.modified_at_seconds IS NOT NULL
+           AND locations.modified_at_nanoseconds IS NOT NULL
+           AND NOT EXISTS (
+             SELECT 1
+             FROM file_type_detections AS cache
+             WHERE cache.location_id = locations.location_id
+               AND cache.root_id = locations.root_id
+               AND cache.relative_path_key = locations.relative_path_key
+               AND cache.file_id_key = locations.file_id_key
+               AND cache.byte_size = locations.byte_size
+               AND cache.modified_at_seconds = locations.modified_at_seconds
+               AND cache.modified_at_nanoseconds = locations.modified_at_nanoseconds
+               AND cache.detector_id = ?2
+               AND cache.adapter_version = ?3
+               AND cache.model_version = ?4
+               AND cache.detector_mode = ?5
+           )
+       )
+     ORDER BY state.root_id
+     LIMIT ?6";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogStoreConfig {
@@ -262,6 +329,24 @@ pub struct FileTypeDetectionCandidatePage {
     pub candidates: Vec<FileTypeDetectionCandidate>,
     /// Resume key after the last returned miss when another miss exists.
     pub next_after_location_id: Option<Uuid>,
+}
+
+/// One path-free authoritative scan generation that still has cache misses.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FileTypePendingGeneration {
+    /// Owning catalogue root.
+    pub root_id: Uuid,
+    /// Current safe `last_completed_scan_id` for the root.
+    pub generation: Uuid,
+}
+
+/// One stable keyset page of authoritative generations requiring deferred work.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FileTypePendingGenerationPage {
+    /// At most 128 generations ordered by root identifier.
+    pub generations: Vec<FileTypePendingGeneration>,
+    /// Resume key after the last returned root when another generation exists.
+    pub next_after_root_id: Option<Uuid>,
 }
 
 /// Path-free cached advisory detection that still matches current catalogue evidence.
@@ -693,6 +778,8 @@ pub enum CatalogError {
     Reconciliation(#[from] ReconciliationError),
     #[error("file type candidate page must contain between 1 and 128 entries")]
     InvalidFileTypeCandidateQuery,
+    #[error("file type pending generation page must contain between 1 and 128 entries")]
+    InvalidFileTypePendingGenerationQuery,
     #[error("file type scan generation {generation} is stale for root {root_id}")]
     FileTypeScanGenerationStale { root_id: Uuid, generation: Uuid },
     #[error("catalogue contains malformed file type detection evidence")]
@@ -1552,6 +1639,74 @@ impl CatalogStore {
                     })
                 })
                 .transpose()?,
+        })
+    }
+
+    /// Lists authoritative root generations that still have misses for one detector descriptor.
+    ///
+    /// Results are path-free and ordered by `root_id`. Pagination uses two explicit range-seek
+    /// statements and a read transaction snapshot; callers must start a new sweep from `None` to
+    /// discover a newer generation committed for a root already passed by the current cursor.
+    ///
+    /// # Errors
+    ///
+    /// Returns a query error outside `1..=128`, a fail-closed decode error for malformed root or
+    /// generation identifiers, or a catalogue error when the snapshot cannot be read.
+    pub fn list_file_type_pending_generations(
+        &self,
+        descriptor: &DetectorDescriptor,
+        after_root_id: Option<Uuid>,
+        limit: usize,
+    ) -> Result<FileTypePendingGenerationPage, CatalogError> {
+        if limit == 0 || limit > MAX_FILE_TYPE_PENDING_GENERATION_PAGE_SIZE {
+            return Err(CatalogError::InvalidFileTypePendingGenerationQuery);
+        }
+        let transaction = self.connection.unchecked_transaction()?;
+        let query_limit = sqlite_usize(limit.saturating_add(1), "file type pending generation page")?;
+        let mut statement = transaction.prepare_cached(if after_root_id.is_some() {
+            FILE_TYPE_PENDING_GENERATIONS_AFTER_SQL
+        } else {
+            FILE_TYPE_PENDING_GENERATIONS_FROM_START_SQL
+        })?;
+        let mut rows = if let Some(after_root_id) = after_root_id {
+            statement.query(params![
+                after_root_id,
+                descriptor.detector_id(),
+                descriptor.adapter_version(),
+                descriptor.model_version(),
+                descriptor.mode(),
+                query_limit,
+            ])?
+        } else {
+            statement.query(params![
+                descriptor.detector_id(),
+                descriptor.adapter_version(),
+                descriptor.model_version(),
+                descriptor.mode(),
+                query_limit,
+            ])?
+        };
+        let mut generations = Vec::with_capacity(limit.saturating_add(1));
+        while let Some(row) = rows.next()? {
+            let root_id = row.get::<_, Uuid>(0)?;
+            let generation = row.get::<_, Uuid>(1)?;
+            if root_id.is_nil() || generation.is_nil() {
+                return Err(CatalogError::MalformedFileTypeDetection);
+            }
+            generations.push(FileTypePendingGeneration { root_id, generation });
+        }
+        drop(rows);
+        drop(statement);
+        let next_after_root_id = if generations.len() > limit {
+            generations.truncate(limit);
+            generations.last().map(|entry| entry.root_id)
+        } else {
+            None
+        };
+        transaction.commit()?;
+        Ok(FileTypePendingGenerationPage {
+            generations,
+            next_after_root_id,
         })
     }
 
@@ -12454,6 +12609,282 @@ mod tests {
             let key = NativePathKey::from_relative_path(Path::new(name))?;
             assert_eq!(claimed_extension_for_relative_path(&key)?.as_deref(), expected);
         }
+        Ok(())
+    }
+
+    fn insert_pending_generation_root(
+        store: &mut CatalogStore,
+        ordinal: u128,
+        authoritative: bool,
+    ) -> Result<(Uuid, Uuid), Box<dyn std::error::Error>> {
+        let root_id = Uuid::from_u128(ordinal.saturating_mul(4).saturating_add(1));
+        let asset_id = Uuid::from_u128(ordinal.saturating_mul(4).saturating_add(2));
+        let location_id = Uuid::from_u128(ordinal.saturating_mul(4).saturating_add(3));
+        let generation = Uuid::from_u128(ordinal.saturating_mul(4).saturating_add(4));
+        #[cfg(unix)]
+        let root_path = PathBuf::from(format!("/private/infinite-viewer-pending-{ordinal}"));
+        #[cfg(windows)]
+        let root_path = PathBuf::from(format!(r"C:\infinite-viewer-pending-{ordinal}"));
+        let root_key = NativePathKey::from_absolute_path(&root_path)?;
+        let relative_display = "image.png";
+        let relative_key = NativePathKey::from_relative_path(Path::new(relative_display))?;
+        #[cfg(unix)]
+        let file_id = NativeFileIdKey::from_parts(NativeFileIdParts::Unix {
+            device: 1,
+            inode: u64::try_from(ordinal.saturating_add(1))?,
+        })?;
+        #[cfg(windows)]
+        let file_id = NativeFileIdKey::from_parts(NativeFileIdParts::Windows {
+            volume_serial: 1,
+            file_id: ordinal.saturating_add(1).to_be_bytes(),
+        })?;
+        let transaction = store.connection.transaction()?;
+        transaction.execute(
+            "INSERT INTO roots (
+               id, path, created_at, path_key, path_display, path_key_verified
+             ) VALUES (?1, ?2, 1, ?3, ?2, 1)",
+            params![root_id, root_key.display_lossy(), root_key.as_blob()],
+        )?;
+        transaction.execute(
+            "INSERT INTO assets (id, media_type, created_at, updated_at)
+             VALUES (?1, 'image/png', 1, 1)",
+            [asset_id],
+        )?;
+        transaction.execute(
+            "INSERT INTO root_scan_state (
+               root_id, last_scan_started_at, last_scan_completed_at,
+               discovered_count, issue_count, last_completed_scan_id
+             ) VALUES (?1, 1, 2, 1, 0, ?2)",
+            params![root_id, authoritative.then_some(generation)],
+        )?;
+        transaction.execute(
+            "INSERT INTO asset_locations (
+               location_id, asset_id, root_id, relative_path, relative_path_key,
+               relative_path_display, file_id_key, path_key_verified, byte_size,
+               modified_at, modified_at_seconds, modified_at_nanoseconds,
+               last_seen_at, asset_id_search
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?4, ?6, 1, 1, 1000, 1, 1, 1, ?7)",
+            params![
+                location_id,
+                asset_id,
+                root_id,
+                relative_display,
+                relative_key.as_blob(),
+                file_id.as_blob(),
+                asset_id.to_string(),
+            ],
+        )?;
+        transaction.commit()?;
+        Ok((root_id, generation))
+    }
+
+    async fn publish_pending_generation_hit(
+        store: &mut CatalogStore,
+        root_id: Uuid,
+        generation: Uuid,
+        descriptor: &DetectorDescriptor,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let page = store.list_file_type_candidates(root_id, descriptor, generation, None, 1)?;
+        let candidate = page.candidates.first().ok_or("missing file type candidate")?;
+        let detected = detect_file_type_candidate(candidate, descriptor).await?;
+        let status = store.publish_file_type_detection(
+            root_id,
+            generation,
+            candidate.relative_path_key(),
+            candidate.claimed_extension(),
+            candidate.fingerprint(),
+            descriptor,
+            &detected,
+        )?;
+        if status != FileTypeDetectionPublishStatus::Stored {
+            return Err("file type fixture publication was stale".into());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pending_generations_are_authoritative_model_scoped_ordered_and_keyset_paginated()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let descriptor_a = file_type_descriptor("resume-model-a")?;
+        let descriptor_b = file_type_descriptor("resume-model-b")?;
+        let mut fixtures = Vec::new();
+        for ordinal in 1..=6 {
+            fixtures.push(insert_pending_generation_root(&mut store, ordinal, true)?);
+        }
+        let unsafe_root = insert_pending_generation_root(&mut store, 7, false)?.0;
+        publish_pending_generation_hit(&mut store, fixtures[1].0, fixtures[1].1, &descriptor_a).await?;
+        publish_pending_generation_hit(&mut store, fixtures[2].0, fixtures[2].1, &descriptor_b).await?;
+
+        let expected_a = fixtures
+            .iter()
+            .copied()
+            .filter(|(root_id, _)| *root_id != fixtures[1].0)
+            .collect::<Vec<_>>();
+        let mut cursor = None;
+        let mut observed = Vec::new();
+        loop {
+            let page = store.list_file_type_pending_generations(&descriptor_a, cursor, 2)?;
+            observed.extend(
+                page.generations
+                    .iter()
+                    .map(|entry| (entry.root_id, entry.generation)),
+            );
+            let Some(next) = page.next_after_root_id else {
+                break;
+            };
+            cursor = Some(next);
+        }
+        assert_eq!(observed, expected_a);
+        assert!(observed.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        assert!(!observed.iter().any(|(root_id, _)| *root_id == unsafe_root));
+
+        let page_b = store.list_file_type_pending_generations(&descriptor_b, None, 128)?;
+        assert!(
+            !page_b
+                .generations
+                .iter()
+                .any(|entry| entry.root_id == fixtures[2].0)
+        );
+        assert!(
+            page_b
+                .generations
+                .iter()
+                .any(|entry| entry.root_id == fixtures[1].0)
+        );
+        assert!(matches!(
+            store.list_file_type_pending_generations(&descriptor_a, None, 0),
+            Err(CatalogError::InvalidFileTypePendingGenerationQuery)
+        ));
+        assert!(matches!(
+            store.list_file_type_pending_generations(&descriptor_a, None, 129),
+            Err(CatalogError::InvalidFileTypePendingGenerationQuery)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn pending_generation_resume_api_is_available_after_v13_migration()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let database_path = directory.path().join("catalog.sqlite3");
+        drop(prepare_v13_catalog(&database_path)?);
+        let mut store = CatalogStore::open(&CatalogStoreConfig {
+            database_path,
+            enable_wal: false,
+            enable_fts5: false,
+        })?;
+        let (root_id, generation) = insert_pending_generation_root(&mut store, 1, true)?;
+        let page = store.list_file_type_pending_generations(&file_type_descriptor("migrated")?, None, 8)?;
+        assert_eq!(
+            page.generations,
+            [super::FileTypePendingGeneration { root_id, generation }]
+        );
+        assert_eq!(
+            store.schema_version()?,
+            FILE_TYPE_DETECTION_CACHE_MIGRATION_VERSION
+        );
+        store.quick_check()?;
+        Ok(())
+    }
+
+    #[test]
+    fn pending_generation_resweep_observes_generation_changes_across_pages()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let first = insert_pending_generation_root(&mut store, 1, true)?;
+        let second = insert_pending_generation_root(&mut store, 2, true)?;
+        let descriptor = file_type_descriptor("race")?;
+        let first_page = store.list_file_type_pending_generations(&descriptor, None, 1)?;
+        assert_eq!(first_page.generations[0].root_id, first.0);
+        let next = first_page.next_after_root_id.ok_or("missing resume cursor")?;
+        let replacement_first = Uuid::from_u128(u128::MAX - 1);
+        let replacement_second = Uuid::from_u128(u128::MAX);
+        store.connection.execute(
+            "UPDATE root_scan_state SET last_completed_scan_id = ?2 WHERE root_id = ?1",
+            params![first.0, replacement_first],
+        )?;
+        store.connection.execute(
+            "UPDATE root_scan_state SET last_completed_scan_id = ?2 WHERE root_id = ?1",
+            params![second.0, replacement_second],
+        )?;
+        let second_page = store.list_file_type_pending_generations(&descriptor, Some(next), 1)?;
+        assert_eq!(
+            second_page.generations,
+            [super::FileTypePendingGeneration {
+                root_id: second.0,
+                generation: replacement_second,
+            }]
+        );
+        let resweep = store.list_file_type_pending_generations(&descriptor, None, 1)?;
+        assert_eq!(resweep.generations[0].generation, replacement_first);
+        Ok(())
+    }
+
+    fn pending_generation_sweep_vm_steps(root_count: usize) -> Result<u64, Box<dyn std::error::Error>> {
+        let mut store = CatalogStore::open_in_memory(true)?;
+        for ordinal in 1..=root_count {
+            insert_pending_generation_root(&mut store, u128::try_from(ordinal)?, true)?;
+        }
+        let callbacks = Arc::new(AtomicU64::new(0));
+        let observed = Arc::clone(&callbacks);
+        store.connection.progress_handler(
+            100,
+            Some(move || {
+                observed.fetch_add(1, Ordering::Relaxed);
+                false
+            }),
+        )?;
+        let descriptor = file_type_descriptor("resume-perf")?;
+        let mut cursor = None;
+        let mut count = 0_usize;
+        loop {
+            let page = store.list_file_type_pending_generations(&descriptor, cursor, 128)?;
+            count = count.saturating_add(page.generations.len());
+            let Some(next) = page.next_after_root_id else {
+                break;
+            };
+            cursor = Some(next);
+        }
+        store.connection.progress_handler(0, None::<fn() -> bool>)?;
+        assert_eq!(count, root_count);
+        Ok(callbacks.load(Ordering::Relaxed).saturating_mul(100))
+    }
+
+    #[test]
+    fn pending_generation_cursor_range_seeks_and_sweep_growth_is_linear()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (store, root_id, _generation) = file_type_candidate_store(1)?;
+        let descriptor = file_type_descriptor("explain")?;
+        let explain = format!(
+            "EXPLAIN QUERY PLAN {}",
+            super::FILE_TYPE_PENDING_GENERATIONS_AFTER_SQL
+        );
+        let details = store
+            .connection
+            .prepare(&explain)?
+            .query_map(
+                params![
+                    root_id,
+                    descriptor.detector_id(),
+                    descriptor.adapter_version(),
+                    descriptor.model_version(),
+                    descriptor.mode(),
+                    2_i64,
+                ],
+                |row| row.get::<_, String>(3),
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        assert!(
+            details.iter().any(|detail| detail.contains("root_id>?")),
+            "pending generation cursor must use a root ID range seek: {details:?}"
+        );
+        let small = pending_generation_sweep_vm_steps(500)?;
+        let large = pending_generation_sweep_vm_steps(1_000)?;
+        assert!(
+            large <= small.saturating_mul(3),
+            "doubling pending roots must remain linear: 500 used {small} VM steps, 1000 used {large}"
+        );
         Ok(())
     }
 

@@ -436,7 +436,7 @@ partagent des contrats étroits, pas une abstraction qui cacherait les coûts de
 
 | ID  | État     | Pilote       | Effort | Dépend de             | Livraison                                             | Critère de sortie et preuve                                                              |
 | --- | -------- | ------------ | ------ | --------------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| C01 | PLANIFIÉ | Sol          | E2     | B04                   | ADR processus, permissions et frontières IPC          | aucune permission capture ajoutée silencieusement au viewer                              |
+| C01 | FAIT     | Sol          | E2     | B04                   | ADR processus, permissions et frontières IPC          | ADR 0030 : sibling explicite, handles/pixels privés et aucune permission dans le viewer  |
 | C02 | PLANIFIÉ | Terra        | E2     | C01                   | contrats `CaptureTarget/Request/Result/Error`         | handles/artefacts bornés ; jamais de pixels/base64 via Tauri                             |
 | C03 | PLANIFIÉ | Luna + Terra | E2     | C02                   | state machine permission/idle/select/capturing/export | transitions totales, annulation et erreurs normalisées testées                           |
 | C04 | PLANIFIÉ | Sol          | E3     | C02                   | découverte écrans/fenêtres macOS                      | `SCShareableContent`/filter, exclusion overlay/app, changements dynamiques               |
