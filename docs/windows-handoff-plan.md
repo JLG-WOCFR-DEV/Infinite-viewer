@@ -1,0 +1,190 @@
+# Plan d'exécution — reprise Windows (agent Cursor / Grok 4.6)
+
+> Rédigé le 13 août 2026 sur la machine macOS, à partir d'une revue complète du dépôt (architecture,
+> code, roadmap, UX). Public visé : un agent IA exécutant dans Cursor sur la machine Windows x64.
+>
+> Source de vérité des statuts : [execution-roadmap.md](execution-roadmap.md). Ce plan ne remplace
+> pas la roadmap ; il ordonne la reprise Windows et liste les pièges connus.
+
+## 0. Contexte en quatre phrases
+
+Le viewer (catalogue SQLite v14, viewport wgpu, worker média JPEG/PNG, renommage journalisé avec
+Undo) est prouvé localement sur macOS ; **aucune preuve Windows n'existe au même SHA** (item B15).
+Le risque technique n°1 est la composition fenêtre : `transparent: true` + `macOSPrivateApi: true`
+dans `apps/desktop/src-tauri/tauri.conf.json`, jamais exercée sur WebView2/DX12. Le risque
+outillage n°1 : ~21 scripts npm de `package.json` invoquent `python3`, introuvable sur un Windows
+standard. Les îlots non câblés (delivery/cloud, Magika, capture/HDR) sont hors périmètre de cette
+reprise.
+
+## 1. Règles impératives (résumé exécutable d'AGENTS.md)
+
+- Ne pas renommer `atlas-*`, `@atlas/*`, `ATLAS_*` ; « atlas » est aussi un concept GPU légitime.
+- Jamais de caméra par frame, de pixels ou de base64 à travers l'IPC Tauri.
+- Aucune GitHub Action, Dependabot ou runner hébergé. Toute la qualité est locale.
+- Un test flaky reste rouge ; un retry documente, il ne convertit jamais en vert.
+- Chaque bug corrigé reçoit un test de régression au niveau le plus bas utile.
+- Changement viewport/cache/scheduler/rendu ⇒ rapport de benchmark optimisé (p50/p95/p99/max,
+  échantillons, durée, SHA, machine) via les profils locaux.
+- Une preuve macOS ne prouve jamais Windows, et réciproquement. Ne marquer `FAIT` dans
+  `docs/execution-roadmap.md` qu'avec un manifeste local `evidenceEligible` au SHA propre.
+- Artefacts sous `artifacts/` uniquement, sans secret, chemin personnel ni pixel utilisateur.
+- S'arrêter et demander à Jérôme pour : licence (B12), identifiant de bundle/distribution (B13),
+  activation du bundle/signature, secrets, ou toute décision produit non listée ici.
+
+## 2. Phase W0 — Environnement (E1, ~0,5 j)
+
+Installer, dans cet ordre, sans rien laisser d'implicite :
+
+1. **Visual Studio Build Tools 2022** : workload « Développement Desktop en C++ » + Windows 11 SDK.
+2. **Rust via rustup** (hôte `x86_64-pc-windows-msvc`). `rust-toolchain.toml` épinglera 1.96.0
+   avec clippy/rustfmt automatiquement.
+3. **Node 22.18+ LTS 22** (`.nvmrc` = 22, `engines` = ^22.18.0 ; Node 26 non supporté par l'E2E)
+   et npm 10 (`packageManager` npm@10.9.2).
+4. **Python 3.12** (le lanceur `py -3.12` suffit ; sert uniquement aux validateurs).
+5. **WebView2 Evergreen Runtime** (préinstallé sur Windows 11 ; vérifier sinon).
+6. Git : `git config core.longpaths true` (corpus et target génèrent des chemins longs).
+
+Puis, à la racine du dépôt (PowerShell) :
+
+```powershell
+npm ci
+cargo fetch --locked
+py -3.12 -m venv .venv
+.venv\Scripts\Activate.ps1
+python -m pip install -r requirements-dev.txt
+npm run doctor
+npm run quality:tools   # liste les versions exigées de taplo, nextest, deny, llvm-cov, machete
+```
+
+`quality:tools` n'installe rien : installer manuellement les versions exactes qu'il affiche
+(`cargo install --locked <outil> --version <x>`), plus `rustup component add llvm-tools-preview`.
+
+Note performance : si les benchmarks sont anormalement lents, une exclusion Windows Defender pour
+`target/` et `generated-corpora/` est une décision de Jérôme, pas de l'agent — la proposer,
+ne pas l'appliquer.
+
+## 3. Phase W1 — Premier lancement natif (E2, le vrai test)
+
+```powershell
+cargo build -p atlas-media-worker   # l'hôte cherche target/debug/atlas-media-worker.exe
+npm run tauri:dev --workspace @atlas/desktop
+```
+
+Résolution du worker : `apps/desktop/src-tauri/src/media_worker_host.rs` (voisin du binaire, puis
+`target/{debug,release}`, sinon variable `ATLAS_MEDIA_WORKER_PATH`).
+
+**Scénario de diagnostic si la fenêtre est noire, blanche ou sans viewport :**
+
+1. Isoler la cause : chrome React visible mais canvas vide ⇒ surface wgpu ; rien du tout ⇒
+   composition WebView2/transparence.
+2. La création de surface est dans `apps/desktop/src-tauri/src/viewport_host.rs` (le chemin
+   main-thread est macOS-only ; Windows crée en direct — vérifier backend DX12 retenu et
+   `preferred_alpha_mode`, qui préfère déjà `Opaque`).
+3. Si la transparence est le problème : créer une **config par plateforme**
+   `apps/desktop/src-tauri/tauri.windows.conf.json` (fusionnée par Tauri 2) qui surcharge
+   `"transparent": false` — ne pas toucher au comportement macOS, ne pas retirer
+   `macOSPrivateApi` du fichier principal. Documenter la décision dans
+   `docs/execution-roadmap.md` (B15/V26) avec le symptôme observé.
+4. Valider ensuite : redimensionnement continu, DPI ≠ 100 %, thème clair/sombre, folder picker,
+   scan d'un dossier JPEG/PNG réel, previews affichées, pan/zoom/inertie, Focus, crop.
+
+Sortie de phase : l'app démarre, affiche de vraies previews et le parcours
+dossier → grille → Focus fonctionne à la main. Sinon, corriger ici avant tout le reste.
+
+## 4. Phase W2 — Outillage cross-platform (E1–E2)
+
+1. **Scripts `python3`** : remplacer, dans `package.json`, les invocations directes
+   `python3 scripts/xxx.py` par un lanceur Node unique (par ex. `scripts/run-python.mjs`) qui
+   résout dans l'ordre : `INFINITE_VIEWER_PYTHON` → `.venv` (`Scripts/python.exe` ou
+   `bin/python`) → `python3` → `python` → `py -3.12`. Les runners (`run-local-gates.mjs`,
+   `validate-local.mjs`, `doctor.mjs`) résolvent déjà correctement : s'aligner sur leur logique,
+   ne pas la dupliquer si elle est importable. Test de régression au niveau utile (exécution d'un
+   `npm run validate:sqlite` sur Windows et macOS ensuite).
+2. **E2E desktop** : suivre `tests/e2e/README.md` ; `npm run build:e2e:desktop` puis
+   `npm run test:e2e:desktop` (WebdriverIO + tauri-driver ; nécessite le msedgedriver correspondant
+   à la version WebView2 installée). Ne pas affaiblir les asserts pour « passer ».
+3. Ne PAS toucher aux scripts Magika (`provision-file-type-runtime.mjs`,
+   `stage-file-type-sidecar.mjs`) : hors périmètre, l'hôte file-type est volontairement `Disabled`.
+
+## 5. Phase W3 — Baseline B15 (E3, porte de sortie de la reprise)
+
+Dans l'ordre, en corrigeant chaque gate rouge avant de passer au suivant :
+
+```powershell
+npm run verify:local -- --profile fast
+npm run verify:local -- --profile quality
+$env:ATLAS_BENCH_MACHINE = "iv-windows-x64-<cpu>-<ram>-<gpu>"   # alias stable, non personnel
+npm run verify:local -- --profile native
+npm run verify:local -- --profile performance
+npm run verify:local -- --profile full
+```
+
+- Le manifeste (`artifacts/validation/local-gates-<profil>.json`) doit finir `passed` et
+  `evidenceEligible` (arbre propre, SHA identique à la baseline macOS ou nouvelle baseline
+  commitée puis rejouée sur les deux OS).
+- Benchmarks : si des budgets de `benchmarks/budgets.json` échouent sur ce matériel, **ne pas les
+  desserrer** sans joindre ancien + nouveau rapports bruts et explication (règle AGENTS.md).
+  Les rapports Windows restent locaux ; s'il faut committer une évidence, suivre la convention
+  d'allowlist de `.gitignore` (`artifacts/benchmarks/*-macos.json` → ajouter l'équivalent
+  `*-windows.json`).
+- Mettre à jour B15 (et B16 « preuve Windows à rejouer ») dans `docs/execution-roadmap.md`.
+
+## 6. Phase W4 — Preuves natives Windows dues (E3–E4)
+
+La plupart sont couvertes par le profil `native`/`full` ; le reste demande des scénarios ciblés.
+Items marqués « Windows dû » dans `docs/execution-roadmap.md` à fermer et re-statuer :
+
+- **Viewer** : V01, V02, V05, V08 (worker corrompu/restart), V09 (source modifiée pendant decode),
+  V10 (parcours natif 10 000 images → grille → Focus), V20, V23, V25, V26.
+- **Identité filesystem** : V21C (`FILE_ID_INFO` sur cas réels), V21E (migration), V21F1/F2/F6
+  (staging + benchmark même SHA, séparateurs/casse Windows), V21G/H, V21L.
+- **Renommage** : R05 (équivalences NTFS), R07B/C/D sur **vrais dossiers NTFS** — tester les deux
+  modes de casse (`fsutil.exe file setCaseSensitiveInfo <dir> enable`), noms réservés, ADS,
+  suffixes point/espace ; R08 avec hard-kill réel du process ; R10/R11/R12 (rename + Undo + Resume
+  via l'UI dans le vrai shell Tauri, redémarrage compris).
+
+Méthode : un item = une exécution prouvée + statut mis à jour + éventuels correctifs avec test de
+régression. Ne pas regrouper dix items dans un commit ; suivre le style de commit existant
+(`feat(rename): …`, `fix(viewport): …`).
+
+## 7. Phase W5 — Chantiers produit (optionnels, APRÈS B15 vert)
+
+Recommandations issues de la revue du 13 août ([revue complète en canvas côté Cursor] et synthèse
+en tête de ce fichier). À confirmer avec Jérôme avant d'entamer ; chacun est borné et testable :
+
+1. **Réouverture de la dernière bibliothèque** au démarrage (persistance de la racine + restauration
+   de la fenêtre browse). Critère : cold start → images visibles sans aucun clic.
+2. **Drag-and-drop d'un dossier** sur la fenêtre (API drag-drop Tauri ; même chemin de scan que le
+   picker). Critère : déposer un dossier lance le scan, E2E navigateur + natif.
+3. **Notation au clavier** : 1–5 étoiles, 0 efface, raccourcis favoris/labels, actifs quand le
+   viewport a le focus (`keyboard-shortcuts.ts`). Critère : cull complet possible sans souris.
+4. **Filtres sidebar** : par note minimale, favoris, label (les requêtes catalogue existent déjà
+   côté Rust ; c'est une surface chrome + commande browse). Critère : la sidebar cesse d'être
+   décorative.
+5. **Découpage de `apps/desktop/src/app.tsx`** (2 681 lignes) en composants par surface avant
+   d'ajouter la moindre UI nouvelle — prérequis aux items 3 et 4 s'ils touchent la toolbar/sidebar.
+
+Interdits maintenus pendant W5 : pas de nouveau travail sur delivery/cloud, Magika, capture/HDR ;
+pas de nouvelle crate sans nécessité démontrée ; UI conforme Quiet Gallery (pas de cartes/bordures
+au repos, jaune pastel réservé actif/focus/sélection).
+
+## 8. Pièges Windows connus (à garder ouverts pendant toute la reprise)
+
+- Chemins longs (> 260) : corpus `load-10k` + `target/` ; `core.longpaths` + API larges déjà
+  utilisées dans `rename-fs`, mais vérifier les scripts Node/Python.
+- Casse NTFS : ne jamais « inventer » d'équivalence en lowercase — les comparateurs natifs du
+  dépôt (`CompareStringOrdinal`, `FILE_CASE_SENSITIVE_INFO`) sont la seule référence.
+- Antivirus/Defender : peut fausser les benchmarks I/O ; consigner l'état dans le rapport machine.
+- `bundle.active` reste `false` : aucune activation de packaging sans décision explicite (B13).
+- Écrans : si un seul écran est disponible, noter que mixed-DPI (V12/V13) reste non prouvé —
+  ne pas le marquer fait.
+
+## 9. Definition of done de la reprise
+
+1. `npm run verify:local -- --profile full` vert et `evidenceEligible` sur Windows, au même SHA
+   qu'un run macOS équivalent.
+2. Parcours manuel réel : dossier de photos → grille 10k fluide → Focus → notation → crop →
+   renommage de 2+ fichiers → Undo → redémarrage → état intact.
+3. `docs/execution-roadmap.md` re-statué honnêtement (aucun `FAIT` sans preuve locale).
+4. Ce fichier mis à jour : ce qui a été fait, ce qui reste, décisions prises (ex. transparence
+   Windows) et leur justification.
