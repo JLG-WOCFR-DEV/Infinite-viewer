@@ -17,6 +17,7 @@ import {
   submitPreviewJob,
 } from '../services/media-worker-service';
 import { readViewportVisibility } from '../services/viewport-service';
+import { recordDiagnostic, useDiagnosticLogStore } from '../stores/use-diagnostic-log-store';
 import { useLibraryStore } from '../stores/use-library-store';
 import { useMediaWorkerStore } from '../stores/use-media-worker-store';
 import {
@@ -67,6 +68,7 @@ export function useMediaPreviewPipeline({
   const clearFailure = useMediaWorkerStore((state) => state.clearFailure);
   const retryGeneration = useMediaWorkerStore((state) => state.retryGeneration);
   const markPreviewCached = useLibraryStore((state) => state.markPreviewCached);
+  const setProbe = useDiagnosticLogStore((state) => state.setProbe);
   const submittedKeysRef = useRef(new Set<string>());
   const jobKeysRef = useRef(new Map<string, PreviewJobDescriptor>());
   const activeJobIdsRef = useRef(new Set<string>());
@@ -107,6 +109,11 @@ export function useMediaPreviewPipeline({
         if (!disposed && key !== visibilityKeyRef.current) {
           visibilityKeyRef.current = key;
           setVisibility(snapshot);
+          recordDiagnostic(
+            'info',
+            'visibility',
+            `scène ${snapshot.sceneRevision} · visibles ${snapshot.visibleItemIds.length} · overscan ${snapshot.overscanItemIds.length}`,
+          );
         }
       } catch (error: unknown) {
         console.error('Viewport visibility polling failed', error);
@@ -259,6 +266,23 @@ export function useMediaPreviewPipeline({
   useEffect(() => {
     releaseFailedPreviewKeys(submittedKeysRef.current, failedKeysRef.current);
   }, [retryGeneration]);
+
+  useEffect(() => {
+    setProbe({
+      sceneRevision: visibility.sceneRevision,
+      visibleCount: visibility.visibleItemIds.length,
+      overscanCount: visibility.overscanItemIds.length,
+      candidateCount: candidates.length,
+      assetCount: assets.length,
+    });
+    if (assets.length > 0 && candidates.length === 0) {
+      recordDiagnostic(
+        'warn',
+        'preview',
+        `0 candidat pour ${assets.length} asset(s) (scène ${visibility.sceneRevision}, visibles ${visibility.visibleItemIds.length})`,
+      );
+    }
+  }, [assets.length, candidates.length, setProbe, visibility]);
 
   useEffect(() => {
     if (!canSubmit(workerStatus)) return undefined;

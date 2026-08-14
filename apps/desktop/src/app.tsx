@@ -972,6 +972,7 @@ export function App() {
   const diagnosticErrorCount = useDiagnosticLogStore(
     (state) => state.entries.filter((entry) => entry.level === 'error').length,
   );
+  const diagnosticProbe = useDiagnosticLogStore((state) => state.probe);
   const setMediaWorkerStatus = useMediaWorkerStore((state) => state.setStatus);
   const retryFailedPreviews = useMediaWorkerStore((state) => state.retryFailedPreviews);
   const [rendererState, setRendererState] = useState(EMPTY_RENDERER_STATE);
@@ -1991,12 +1992,16 @@ export function App() {
       mediaCompletedJobs,
       mediaFailedJobs,
       mediaRestartCount: mediaWorkerStatus.restartCount,
+      rendererReady: rendererState.ready,
       rendererBackend: rendererState.backend,
       rendererAdapter: rendererState.adapter,
       instanceCount: rendererState.instanceCount,
+      frameIndex: rendererState.frameIndex,
       lastFrameCpuMs: rendererState.lastFrameCpuMs,
+      probe: diagnosticProbe,
     }),
     [
+      diagnosticProbe,
       libraryError,
       libraryStatus,
       libraryTotal,
@@ -2009,8 +2014,10 @@ export function App() {
       mediaWorkerStatus.restartCount,
       rendererState.adapter,
       rendererState.backend,
+      rendererState.frameIndex,
       rendererState.instanceCount,
       rendererState.lastFrameCpuMs,
+      rendererState.ready,
       scanIssues.length,
       selectedLocationKeys.length,
     ],

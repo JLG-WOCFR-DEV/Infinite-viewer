@@ -8,7 +8,7 @@ import {
   formatDiagnosticLine,
   formatDiagnosticValue,
 } from './diagnostic-log';
-import { formatDiagnosticReport } from './diagnostic-report';
+import { diagnosticReportFileName, formatDiagnosticReport } from './diagnostic-report';
 
 describe('diagnostic log', () => {
   it('serializes errors and drops a bounded oldest prefix', () => {
@@ -54,17 +54,28 @@ describe('diagnostic log', () => {
         mediaCompletedJobs: 0,
         mediaFailedJobs: 0,
         mediaRestartCount: 0,
+        rendererReady: true,
         rendererBackend: 'dx12',
         rendererAdapter: 'test-gpu',
         instanceCount: 3,
+        frameIndex: 12,
         lastFrameCpuMs: 1.25,
+        probe: {
+          sceneRevision: 4,
+          visibleCount: 0,
+          overscanCount: 0,
+          candidateCount: 0,
+          assetCount: 3,
+        },
       },
       second.entries,
     );
 
     expect(report).toContain('Catalogue ready · 3 images');
-    expect(report).toContain('Renderer dx12');
+    expect(report).toContain('Renderer prêt · dx12');
+    expect(report).toContain('visibles 0');
     expect(report).toContain('Viewport synchronization failed');
     expect(report).not.toMatch(/data:image|base64,/i);
+    expect(diagnosticReportFileName(1_700_000_000_000)).toBe('infinite-viewer-diagnostic-1700000000000.txt');
   });
 });

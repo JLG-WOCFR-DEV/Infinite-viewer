@@ -1,7 +1,7 @@
 import { IconButton } from '@atlas/ui';
 import { atlasTokens } from '@atlas/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
-import { ClipboardCopy, Eraser, Terminal } from 'lucide-react';
+import { Eraser, Terminal } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
@@ -9,7 +9,11 @@ import {
   formatDiagnosticLine,
   formatDiagnosticTimestamp,
 } from '../diagnostics/diagnostic-log';
-import { formatDiagnosticReport, type DiagnosticRuntimeSnapshot } from '../diagnostics/diagnostic-report';
+import {
+  diagnosticReportFileName,
+  formatDiagnosticReport,
+  type DiagnosticRuntimeSnapshot,
+} from '../diagnostics/diagnostic-report';
 import { useDiagnosticLogStore } from '../stores/use-diagnostic-log-store';
 
 interface DiagnosticConsoleProps {
@@ -19,7 +23,7 @@ interface DiagnosticConsoleProps {
 const styles = stylex.create({
   root: {
     display: 'grid',
-    gridTemplateRows: '28px minmax(0, 1fr)',
+    gridTemplateRows: '40px minmax(0, 1fr)',
     minHeight: 0,
     backgroundColor: atlasTokens.chrome,
     color: atlasTokens.text,
@@ -56,6 +60,25 @@ const styles = stylex.create({
   },
   copied: {
     color: atlasTokens.accentInk,
+  },
+  exportButton: {
+    minHeight: 28,
+    padding: '0 10px',
+    border: 0,
+    borderRadius: atlasTokens.radiusSmall,
+    backgroundColor: atlasTokens.accent,
+    color: atlasTokens.accentText,
+    fontFamily: atlasTokens.fontSans,
+    fontSize: 11,
+    fontWeight: 650,
+    cursor: 'pointer',
+    ':hover': {
+      backgroundColor: atlasTokens.accentStrong,
+    },
+    ':focus-visible': {
+      outline: `2px solid ${atlasTokens.focus}`,
+      outlineOffset: 1,
+    },
   },
   list: {
     margin: 0,
@@ -104,8 +127,15 @@ export function DiagnosticConsole({ snapshot }: DiagnosticConsoleProps) {
     list.scrollTop = list.scrollHeight;
   }, [entries]);
 
-  const handleCopy = useCallback(async () => {
+  const handleExport = useCallback(async () => {
     const report = formatDiagnosticReport(snapshot, entries);
+    const blob = new Blob([report], { type: 'text/plain;charset=utf-8' });
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = diagnosticReportFileName();
+    link.click();
+    URL.revokeObjectURL(objectUrl);
     try {
       await navigator.clipboard.writeText(report);
       setCopyState('copied');
@@ -137,15 +167,17 @@ export function DiagnosticConsole({ snapshot }: DiagnosticConsoleProps) {
           {entries.length.toLocaleString('fr-FR')} lignes
         </span>
         <span {...stylex.props(styles.spacer)} />
-        {copyState === 'copied' ? <span {...stylex.props(styles.copied)}>Copié</span> : null}
-        {copyState === 'failed' ? <span {...stylex.props(styles.danger)}>Copie impossible</span> : null}
+        {copyState === 'copied' ? <span {...stylex.props(styles.copied)}>Copié + fichier</span> : null}
+        {copyState === 'failed' ? <span {...stylex.props(styles.danger)}>Fichier enregistré, presse-papiers refusé</span> : null}
         <span {...stylex.props(styles.hint)}>Ctrl+Alt+J</span>
-        <IconButton
-          label="Copier le journal pour le coller dans le chat"
-          icon={<ClipboardCopy size={13} />}
+        <button
+          type="button"
           data-testid="diagnostic-console-copy"
-          onClick={() => void handleCopy()}
-        />
+          {...stylex.props(styles.exportButton)}
+          onClick={() => void handleExport()}
+        >
+          Exporter le rapport
+        </button>
         <IconButton
           label="Effacer le journal"
           icon={<Eraser size={13} />}
