@@ -23,7 +23,7 @@ interface DiagnosticConsoleProps {
 const styles = stylex.create({
   root: {
     display: 'grid',
-    gridTemplateRows: '40px minmax(0, 1fr)',
+    gridTemplateRows: '40px auto minmax(0, 1fr)',
     minHeight: 0,
     backgroundColor: atlasTokens.chrome,
     color: atlasTokens.text,
@@ -112,6 +112,21 @@ const styles = stylex.create({
     color: atlasTokens.textMuted,
     padding: '8px 0',
   },
+  report: {
+    margin: 0,
+    padding: '8px 10px',
+    borderTop: `1px solid ${atlasTokens.border}`,
+    borderBottom: `1px solid ${atlasTokens.border}`,
+    maxHeight: 168,
+    overflow: 'auto',
+    color: atlasTokens.text,
+    fontFamily: atlasTokens.fontMono,
+    fontSize: 11,
+    lineHeight: 1.45,
+    userSelect: 'text',
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
+  },
 });
 
 export function DiagnosticConsole({ snapshot }: DiagnosticConsoleProps) {
@@ -120,6 +135,7 @@ export function DiagnosticConsole({ snapshot }: DiagnosticConsoleProps) {
   const listRef = useRef<HTMLUListElement | null>(null);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const counts = useMemo(() => countDiagnosticLevels(entries), [entries]);
+  const report = useMemo(() => formatDiagnosticReport(snapshot, entries), [entries, snapshot]);
 
   useEffect(() => {
     const list = listRef.current;
@@ -128,7 +144,6 @@ export function DiagnosticConsole({ snapshot }: DiagnosticConsoleProps) {
   }, [entries]);
 
   const handleExport = useCallback(async () => {
-    const report = formatDiagnosticReport(snapshot, entries);
     const blob = new Blob([report], { type: 'text/plain;charset=utf-8' });
     const objectUrl = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -142,7 +157,7 @@ export function DiagnosticConsole({ snapshot }: DiagnosticConsoleProps) {
     } catch {
       setCopyState('failed');
     }
-  }, [entries, snapshot]);
+  }, [report]);
 
   useEffect(() => {
     if (copyState === 'idle') return undefined;
@@ -167,8 +182,10 @@ export function DiagnosticConsole({ snapshot }: DiagnosticConsoleProps) {
           {entries.length.toLocaleString('fr-FR')} lignes
         </span>
         <span {...stylex.props(styles.spacer)} />
-        {copyState === 'copied' ? <span {...stylex.props(styles.copied)}>Copié + fichier</span> : null}
-        {copyState === 'failed' ? <span {...stylex.props(styles.danger)}>Fichier enregistré, presse-papiers refusé</span> : null}
+        {copyState === 'copied' ? <span {...stylex.props(styles.copied)}>Copié</span> : null}
+        {copyState === 'failed' ? (
+          <span {...stylex.props(styles.danger)}>Presse-papiers refusé — sélectionnez le rapport ci-dessous</span>
+        ) : null}
         <span {...stylex.props(styles.hint)}>Ctrl+Alt+J</span>
         <button
           type="button"
@@ -176,7 +193,7 @@ export function DiagnosticConsole({ snapshot }: DiagnosticConsoleProps) {
           {...stylex.props(styles.exportButton)}
           onClick={() => void handleExport()}
         >
-          Exporter le rapport
+          Copier le rapport
         </button>
         <IconButton
           label="Effacer le journal"
@@ -185,6 +202,9 @@ export function DiagnosticConsole({ snapshot }: DiagnosticConsoleProps) {
           onClick={clear}
         />
       </header>
+      <pre data-testid="diagnostic-console-report" {...stylex.props(styles.report)}>
+        {report}
+      </pre>
       <ul ref={listRef} data-testid="diagnostic-console-log" {...stylex.props(styles.list)}>
         {entries.length === 0 ? (
           <li {...stylex.props(styles.empty)}>Aucune entrée. Les erreurs, avertissements et infos console apparaissent ici.</li>
