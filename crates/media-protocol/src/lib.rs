@@ -519,7 +519,7 @@ pub enum WorkerCommand {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum WorkerEvent {
     Hello {
         health: WorkerHealth,
@@ -568,8 +568,9 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        BoundedLine, JobPriority, MediaJob, MediaJobKind, MediaSource, NativePathWire, WorkerCommand,
-        WorkerEvent, WorkerFailureCode, WorkerProtocolErrorCode, read_bounded_line,
+        BoundedLine, BufferLease, ColorSpace, ImageBufferDescriptor, ImageMetadata, JobPriority,
+        LeaseTransport, MediaJob, MediaJobKind, MediaJobResult, MediaSource, NativePathWire, PixelFormat,
+        WorkerCommand, WorkerEvent, WorkerFailureCode, WorkerProtocolErrorCode, read_bounded_line,
     };
     use uuid::Uuid;
 
@@ -649,6 +650,62 @@ mod tests {
         })?;
         assert_eq!(protocol["code"], "invalidCommand");
         assert!(protocol.get("message").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn worker_events_expose_camel_case_job_asset_and_lease_ids() -> Result<(), Box<dyn std::error::Error>> {
+        let job_id = Uuid::nil();
+        let asset_id = Uuid::from_u128(1);
+        let lease_id = Uuid::from_u128(2);
+        let finished = serde_json::to_value(WorkerEvent::JobFinished {
+            job_id,
+            asset_id,
+            result: MediaJobResult::Preview {
+                metadata: ImageMetadata {
+                    media_type: "image/png".to_owned(),
+                    source_width: 1,
+                    source_height: 1,
+                    display_width: 1,
+                    display_height: 1,
+                    orientation: 1,
+                    byte_size: 1,
+                    modified_at_ms: None,
+                },
+                image: ImageBufferDescriptor {
+                    width: 1,
+                    height: 1,
+                    stride_bytes: 4,
+                    pixel_format: PixelFormat::Rgba8Unorm,
+                    color_space: ColorSpace::Srgb,
+                    content_hash: "blake3:test".to_owned(),
+                },
+                lease: BufferLease {
+                    lease_id,
+                    byte_len: 4,
+                    mapping_name: String::new(),
+                    transport: LeaseTransport::File,
+                    checksum_blake3: "blake3:test".to_owned(),
+                },
+            },
+        })?;
+        assert_eq!(finished["type"], "jobFinished");
+        assert_eq!(finished["jobId"], job_id.to_string());
+        assert_eq!(finished["assetId"], asset_id.to_string());
+        assert_eq!(finished["result"]["lease"]["leaseId"], lease_id.to_string());
+        assert!(finished.get("job_id").is_none());
+        assert!(finished.get("asset_id").is_none());
+
+        let released = serde_json::to_value(WorkerEvent::LeaseReleased { lease_id })?;
+        assert_eq!(released["leaseId"], lease_id.to_string());
+        assert!(released.get("lease_id").is_none());
+
+        let decoded = serde_json::from_value::<WorkerEvent>(serde_json::json!({
+            "type": "jobStarted",
+            "jobId": job_id,
+            "assetId": asset_id
+        }))?;
+        assert_eq!(decoded, WorkerEvent::JobStarted { job_id, asset_id });
         Ok(())
     }
 }

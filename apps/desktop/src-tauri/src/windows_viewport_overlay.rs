@@ -1,0 +1,220 @@
+//! Sibling HWND that owns the wgpu swapchain above WebView2.
+//!
+//! The parent `WebviewWindow` surface is covered by WebView2. This child is sized from
+//! `ViewportSyncPayload.viewport`, raised above the WebView, and click-through so React keeps
+//! pointer and wheel input.
+
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    unsafe_code,
+    reason = "Win32 overlay creation is the only raw HWND boundary; the parent window owns the process, the child is destroyed in Drop, and wgpu borrows the handle only while the overlay lives"
+)]
+
+use std::ffi::c_void;
+use std::num::NonZeroIsize;
+use std::ptr::{self, NonNull};
+use std::sync::OnceLock;
+
+use raw_window_handle::{
+    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
+    Win32WindowHandle, WindowHandle, WindowsDisplayHandle,
+};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::System::LibraryLoader::{
+    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleHandleExW,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOP, RegisterClassExW, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, SetWindowPos, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE,
+    WS_EX_TRANSPARENT, WS_VISIBLE,
+};
+
+const CLASS_NAME: [u16; 21] = [
+    0x41, 0x74, 0x6c, 0x61, 0x73, 0x56, 0x69, 0x65, 0x77, 0x70, 0x6f, 0x72, 0x74, 0x53, 0x75, 0x72, 0x66,
+    0x61, 0x63, 0x65, 0x00,
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OverlayRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+pub struct WindowsViewportOverlay {
+    hwnd: NonNull<c_void>,
+    hinstance: NonNull<c_void>,
+    last_rect: OverlayRect,
+}
+
+pub struct OverlaySurfaceTarget {
+    hwnd: NonNull<c_void>,
+    hinstance: NonNull<c_void>,
+}
+
+// SAFETY: the HWND is a process-local window. ViewportHost's mutex serializes resize and drop.
+unsafe impl Send for WindowsViewportOverlay {}
+
+impl WindowsViewportOverlay {
+    pub fn create(parent: HWND, rect: OverlayRect) -> Result<Self, String> {
+        let hinstance = module_handle()?;
+        register_class(hinstance)?;
+        let hwnd = create_child_window(parent, hinstance, rect)?;
+        position_overlay(hwnd, rect)?;
+        Ok(Self {
+            hwnd,
+            hinstance,
+            last_rect: rect,
+        })
+    }
+
+    pub fn sync_rect(&mut self, rect: OverlayRect) -> Result<(), String> {
+        if self.last_rect == rect {
+            return Ok(());
+        }
+        position_overlay(self.hwnd, rect)?;
+        self.last_rect = rect;
+        Ok(())
+    }
+
+    #[must_use]
+    pub const fn surface_target(&self) -> OverlaySurfaceTarget {
+        OverlaySurfaceTarget {
+            hwnd: self.hwnd,
+            hinstance: self.hinstance,
+        }
+    }
+}
+
+impl Drop for WindowsViewportOverlay {
+    fn drop(&mut self) {
+        destroy_overlay(self.hwnd.as_ptr());
+    }
+}
+
+impl HasWindowHandle for OverlaySurfaceTarget {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        let hwnd = NonZeroIsize::new(self.hwnd.as_ptr() as isize).ok_or(HandleError::Unavailable)?;
+        let mut handle = Win32WindowHandle::new(hwnd);
+        handle.hinstance = NonZeroIsize::new(self.hinstance.as_ptr() as isize);
+        // SAFETY: the HWND remains valid for the overlay lifetime, which outlives the wgpu surface.
+        Ok(unsafe { WindowHandle::borrow_raw(RawWindowHandle::Win32(handle)) })
+    }
+}
+
+impl HasDisplayHandle for OverlaySurfaceTarget {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        // SAFETY: Windows has a single process-wide display handle.
+        Ok(unsafe { DisplayHandle::borrow_raw(RawDisplayHandle::Windows(WindowsDisplayHandle::new())) })
+    }
+}
+
+fn module_handle() -> Result<NonNull<c_void>, String> {
+    let mut module = ptr::null_mut();
+    // SAFETY: FROM_ADDRESS reads the code pointer only to locate this module; UNCHANGED_REFCOUNT
+    // does not require a matching FreeLibrary.
+    let succeeded = unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            overlay_wnd_proc as *const u16,
+            &mut module,
+        )
+    };
+    if succeeded == 0 {
+        return Err("failed to resolve the desktop module handle for the viewport overlay".to_owned());
+    }
+    NonNull::new(module).ok_or_else(|| "desktop module handle was null".to_owned())
+}
+
+fn register_class(hinstance: NonNull<c_void>) -> Result<(), String> {
+    static REGISTERED: OnceLock<Result<(), String>> = OnceLock::new();
+    REGISTERED
+        .get_or_init(|| {
+            let class = WNDCLASSEXW {
+                cbSize: u32::try_from(size_of::<WNDCLASSEXW>())
+                    .map_err(|_| "WNDCLASSEXW is larger than u32".to_owned())?,
+                style: 0,
+                lpfnWndProc: Some(overlay_wnd_proc),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: hinstance.as_ptr(),
+                hIcon: ptr::null_mut(),
+                hCursor: ptr::null_mut(),
+                hbrBackground: ptr::null_mut(),
+                lpszMenuName: ptr::null(),
+                lpszClassName: CLASS_NAME.as_ptr(),
+                hIconSm: ptr::null_mut(),
+            };
+            // SAFETY: class points at a fully initialized WNDCLASSEXW with a 'static class name
+            // and a valid WndProc; hInstance is this module.
+            let atom = unsafe { RegisterClassExW(&class) };
+            if atom == 0 {
+                Err("failed to register the Atlas viewport overlay window class".to_owned())
+            } else {
+                Ok(())
+            }
+        })
+        .clone()
+}
+
+fn create_child_window(
+    parent: HWND,
+    hinstance: NonNull<c_void>,
+    rect: OverlayRect,
+) -> Result<NonNull<c_void>, String> {
+    // SAFETY: parent is the live Tauri window; class is registered; the child is destroyed in Drop.
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
+            CLASS_NAME.as_ptr(),
+            ptr::null(),
+            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+            parent,
+            ptr::null_mut(),
+            hinstance.as_ptr(),
+            ptr::null(),
+        )
+    };
+    NonNull::new(hwnd).ok_or_else(|| "failed to create the Atlas viewport overlay HWND".to_owned())
+}
+
+fn position_overlay(hwnd: NonNull<c_void>, rect: OverlayRect) -> Result<(), String> {
+    // SAFETY: hwnd is a child we created and have not yet destroyed.
+    let positioned = unsafe {
+        SetWindowPos(
+            hwnd.as_ptr(),
+            HWND_TOP,
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        )
+    };
+    if positioned == 0 {
+        return Err("failed to raise the Atlas viewport overlay above WebView2".to_owned());
+    }
+    Ok(())
+}
+
+fn destroy_overlay(hwnd: HWND) {
+    // SAFETY: hwnd is the child created by this overlay; Drop runs once.
+    let _destroyed = unsafe { DestroyWindow(hwnd) };
+}
+
+unsafe extern "system" fn overlay_wnd_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    // SAFETY: DefWindowProcW is the documented default for an owner-draw child with no extra state.
+    unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+}

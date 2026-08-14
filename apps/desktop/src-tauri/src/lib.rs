@@ -5,6 +5,8 @@ mod preview_cache;
 mod rename_commands;
 mod rename_recovery;
 mod viewport_host;
+#[cfg(windows)]
+mod windows_viewport_overlay;
 
 use std::future::Future;
 use std::sync::{

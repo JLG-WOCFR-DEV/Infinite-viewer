@@ -20,8 +20,23 @@ crate-type = [ "staticlib", "cdylib", "rlib" ]
 default = [  ]
 e2e = [ "dep:tauri-plugin-wdio", "dep:tauri-plugin-wdio-webdriver" ]
 
-[lints]
-workspace = true
+[lints.rust]
+rust_2018_idioms = { level = "deny", priority = -1 }
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unused_lifetimes = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = "deny"
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"
 
 [build-dependencies]
 tauri-build = { version = "2.6.0", features = [  ] }
@@ -61,4 +76,11 @@ tokio = { workspace = true, features = [ "macros" ] }
 libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = [ "Win32_Storage_FileSystem" ] }
+raw-window-handle.workspace = true
+windows-sys = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Storage_FileSystem",
+  "Win32_System_LibraryLoader",
+  "Win32_UI_WindowsAndMessaging",
+] }

@@ -26,6 +26,13 @@ describe('worker media boundary', () => {
         message: '/private/library/photo.png',
       }),
     ).toThrow(/code/);
+    expect(() =>
+      Schema.decodeUnknownSync(WorkerEventSchema)({
+        type: 'jobStarted',
+        job_id: '00000000-0000-4000-8000-000000000001',
+        asset_id: '00000000-0000-4000-8000-000000000002',
+      }),
+    ).toThrow(/jobId/);
   });
 
   it('keeps process and filesystem paths out of worker status', () => {

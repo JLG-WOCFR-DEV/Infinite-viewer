@@ -22,6 +22,18 @@ use renderer_wgpu::{
 use tauri::WebviewWindow;
 use viewport_engine::{Camera, LayoutMode, ViewportController, ViewportInputEvent};
 
+#[cfg(windows)]
+use crate::windows_viewport_overlay::{OverlayRect, WindowsViewportOverlay};
+
+#[cfg(not(windows))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OverlayRect {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
 #[derive(Debug, Clone)]
 struct CropInteraction {
     asset_key: u128,
@@ -57,6 +69,8 @@ pub struct ViewportHost {
     scene_window_limit: usize,
     camera_bookmarks: HashMap<LayoutMode, Camera>,
     crop_interaction: Option<CropInteraction>,
+    #[cfg(windows)]
+    overlay: WindowsViewportOverlay,
 }
 
 fn create_instance_and_surface(
@@ -67,6 +81,51 @@ fn create_instance_and_surface(
         .create_surface(window)
         .map_err(|error| format!("failed to create wgpu surface: {error}"))?;
     Ok((instance, surface))
+}
+
+#[cfg(windows)]
+async fn create_windows_overlay_surface(
+    window: WebviewWindow,
+    payload: &ViewportSyncPayload,
+) -> Result<(wgpu::Instance, wgpu::Surface<'static>, WindowsViewportOverlay), String> {
+    let rect = viewport_overlay_rect(payload);
+    let dispatch_window = window.clone();
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    window
+        .run_on_main_thread(move || {
+            let _send_result = sender.send(create_windows_overlay_surface_on_main_thread(
+                dispatch_window,
+                rect,
+            ));
+        })
+        .map_err(|error| format!("failed to schedule the viewport overlay on the UI thread: {error}"))?;
+    receiver
+        .await
+        .map_err(|error| format!("viewport overlay creation did not return from the UI thread: {error}"))?
+}
+
+#[cfg(windows)]
+fn create_windows_overlay_surface_on_main_thread(
+    window: WebviewWindow,
+    rect: OverlayRect,
+) -> Result<(wgpu::Instance, wgpu::Surface<'static>, WindowsViewportOverlay), String> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Foundation::HWND;
+
+    let parent = match window
+        .window_handle()
+        .map_err(|error| format!("failed to read the Tauri window handle: {error}"))?
+        .as_raw()
+    {
+        RawWindowHandle::Win32(handle) => handle.hwnd.get() as HWND,
+        other => return Err(format!("viewport overlay requires a Win32 window, got {other:?}")),
+    };
+    let overlay = WindowsViewportOverlay::create(parent, rect)?;
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let surface = instance
+        .create_surface(overlay.surface_target())
+        .map_err(|error| format!("failed to create wgpu surface on the viewport overlay: {error}"))?;
+    Ok((instance, surface, overlay))
 }
 
 #[cfg(target_os = "macos")]
@@ -89,7 +148,9 @@ impl ViewportHost {
     pub async fn new(window: WebviewWindow, payload: &ViewportSyncPayload) -> Result<Self, String> {
         #[cfg(target_os = "macos")]
         let (instance, surface) = create_surface_on_main_thread(window).await?;
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        let (instance, surface, overlay) = create_windows_overlay_surface(window, payload).await?;
+        #[cfg(not(any(windows, target_os = "macos")))]
         let (instance, surface) = create_instance_and_surface(window)?;
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
@@ -122,8 +183,7 @@ impl ViewportHost {
             .or_else(|| capabilities.formats.first().copied())
             .ok_or_else(|| "wgpu surface exposed no texture formats".to_owned())?;
         let alpha_mode = preferred_alpha_mode(&capabilities.alpha_modes);
-        let width = physical_dimension(payload.window_width, payload.dpi_scale);
-        let height = physical_dimension(payload.window_height, payload.dpi_scale);
+        let (width, height) = initial_surface_extent(payload);
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
@@ -158,6 +218,8 @@ impl ViewportHost {
             scene_window_limit: 0,
             camera_bookmarks: HashMap::new(),
             crop_interaction: None,
+            #[cfg(windows)]
+            overlay,
         })
     }
 
@@ -171,8 +233,10 @@ impl ViewportHost {
             }
         }
         self.last_payload.clone_from(payload);
-        let target_width = physical_dimension(payload.window_width, payload.dpi_scale);
-        let target_height = physical_dimension(payload.window_height, payload.dpi_scale);
+        #[cfg(windows)]
+        let (target_width, target_height) = self.surface_extent(payload)?;
+        #[cfg(not(windows))]
+        let (target_width, target_height) = Self::surface_extent(payload);
         if self.config.width != target_width || self.config.height != target_height {
             self.config.width = target_width;
             self.config.height = target_height;
@@ -227,10 +291,25 @@ impl ViewportHost {
         self.controller.is_animating()
     }
 
+    #[cfg(windows)]
+    fn surface_extent(&mut self, payload: &ViewportSyncPayload) -> Result<(u32, u32), String> {
+        let rect = viewport_overlay_rect(payload);
+        self.overlay.sync_rect(rect)?;
+        Ok((u32_dimension(rect.width), u32_dimension(rect.height)))
+    }
+
+    #[cfg(not(windows))]
+    fn surface_extent(payload: &ViewportSyncPayload) -> (u32, u32) {
+        (
+            physical_dimension(payload.window_width, payload.dpi_scale),
+            physical_dimension(payload.window_height, payload.dpi_scale),
+        )
+    }
+
     fn render_current(&mut self) -> Result<ViewportSyncResult, String> {
         let frame_started = Instant::now();
         let payload = self.last_payload.clone();
-        let viewport = physical_viewport(&payload, self.config.width, self.config.height);
+        let viewport = self.render_scissor(&payload);
         self.controller.camera.resize(
             Vec2::new(payload.viewport.width, payload.viewport.height),
             payload.dpi_scale,
@@ -676,6 +755,14 @@ impl ViewportHost {
         }
     }
 
+    fn render_scissor(&self, payload: &ViewportSyncPayload) -> [u32; 4] {
+        if cfg!(windows) {
+            [0, 0, self.config.width, self.config.height]
+        } else {
+            physical_viewport(payload, self.config.width, self.config.height)
+        }
+    }
+
     fn sync_result(&self) -> ViewportSyncResult {
         let stats = self.renderer.stats();
         ViewportSyncResult {
@@ -825,6 +912,32 @@ fn physical_dimension(css_pixels: f32, dpi_scale: f32) -> u32 {
     (css_pixels.max(1.0) * dpi_scale.max(0.25)).round() as u32
 }
 
+fn initial_surface_extent(payload: &ViewportSyncPayload) -> (u32, u32) {
+    if cfg!(windows) {
+        let rect = viewport_overlay_rect(payload);
+        (u32_dimension(rect.width), u32_dimension(rect.height))
+    } else {
+        (
+            physical_dimension(payload.window_width, payload.dpi_scale),
+            physical_dimension(payload.window_height, payload.dpi_scale),
+        )
+    }
+}
+
+fn u32_dimension(value: i32) -> u32 {
+    u32::try_from(value.max(1)).unwrap_or(1)
+}
+
+fn viewport_overlay_rect(payload: &ViewportSyncPayload) -> OverlayRect {
+    let scale = payload.dpi_scale.max(0.25);
+    OverlayRect {
+        x: (payload.viewport.x.max(0.0) * scale).floor() as i32,
+        y: (payload.viewport.y.max(0.0) * scale).floor() as i32,
+        width: (payload.viewport.width.max(1.0) * scale).ceil().max(1.0) as i32,
+        height: (payload.viewport.height.max(1.0) * scale).ceil().max(1.0) as i32,
+    }
+}
+
 fn physical_viewport(payload: &ViewportSyncPayload, surface_width: u32, surface_height: u32) -> [u32; 4] {
     let scale = payload.dpi_scale.max(0.25);
     let x = (payload.viewport.x.max(0.0) * scale).floor() as u32;
@@ -860,8 +973,12 @@ mod tests {
     use glam::{DVec2, Vec2};
     use viewport_engine::Camera;
 
+    use atlas_app::{ThemeMode, ViewportRect, ViewportSyncPayload};
+    use viewport_engine::LayoutMode;
+
     use super::{
         crop_interaction_metrics, crop_space_pointer, oriented_source_aspect, revealed_camera_center,
+        viewport_overlay_rect,
     };
 
     #[test]
@@ -912,5 +1029,27 @@ mod tests {
     fn oriented_source_aspect_swaps_on_odd_quarter_turns() {
         assert!((oriented_source_aspect(1.5, 0) - 1.5).abs() < 1.0e-9);
         assert!((oriented_source_aspect(1.5, 1) - (2.0 / 3.0)).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn overlay_rect_uses_viewport_css_pixels_and_dpi() {
+        let rect = viewport_overlay_rect(&ViewportSyncPayload {
+            window_width: 1_440.0,
+            window_height: 900.0,
+            viewport: ViewportRect {
+                x: 240.0,
+                y: 48.0,
+                width: 960.0,
+                height: 720.0,
+            },
+            dpi_scale: 1.5,
+            layout_mode: LayoutMode::Grid,
+            theme: ThemeMode::Dark,
+            instance_count: 3,
+        });
+        assert_eq!(rect.x, 360);
+        assert_eq!(rect.y, 72);
+        assert_eq!(rect.width, 1_440);
+        assert_eq!(rect.height, 1_080);
     }
 }

@@ -260,6 +260,7 @@ dependencies = [
  "fs2",
  "glam",
  "libc",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "tauri",
