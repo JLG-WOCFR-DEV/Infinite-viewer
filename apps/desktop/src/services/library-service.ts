@@ -51,6 +51,14 @@ export async function chooseLibraryFolder(): Promise<string | null> {
   return invoke<string | null>(LIBRARY_COMMANDS.chooseFolder);
 }
 
+export async function openSampleLibrary(): Promise<string | null> {
+  if (!hasTauriRuntime()) {
+    return null;
+  }
+
+  return invoke<string>(LIBRARY_COMMANDS.openSampleLibrary);
+}
+
 const decodeScanFolderResult = Schema.decodeUnknown(ScanFolderResultSchema);
 const decodeScanProgress = Schema.decodeUnknownSync(ScanProgressSchema);
 

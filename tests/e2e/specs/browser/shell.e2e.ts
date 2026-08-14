@@ -11,6 +11,7 @@ describe('Infinite Viewer browser shell', () => {
     await expect($('[data-testid="atlas-toolbar"]')).toBeDisplayed();
     await expect($('[data-testid="atlas-sidebar"]')).toExist();
     await expect($('[data-testid="atlas-viewport"]')).toBeDisplayed();
+    await expect($('[data-testid="atlas-empty-open-samples"]')).toBeDisplayed();
     await expect($('[data-testid="atlas-inspector"]')).toExist();
     await expect($('[data-testid="atlas-status"]')).toBeDisplayed();
     await expect($('[data-testid="atlas-diagnostic-console"]')).toBeDisplayed();

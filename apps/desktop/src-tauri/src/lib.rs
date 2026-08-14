@@ -24,10 +24,11 @@ use atlas_app::{
 use atlas_media_protocol::{BufferLease, ColorSpace, ImageBufferDescriptor, PixelFormat};
 use file_type_host::FileTypeHostState;
 use library_commands::{
-    LibraryScanState, library_browse_locations, library_browse_page, library_cancel_scan,
-    library_choose_folder, library_rotate_asset, library_rotate_assets, library_scan_folder,
-    library_search_assets, library_set_crop, library_set_geometry, library_update_classification,
-    library_update_classifications, library_wait_scan_idle,
+    LIBRARY_DROP_HOVER_EVENT, LIBRARY_FOLDER_GRANTED_EVENT, LIBRARY_FOLDER_REJECTED_EVENT, LibraryScanState,
+    grant_dropped_folder, library_browse_locations, library_browse_page, library_cancel_scan,
+    library_choose_folder, library_open_sample_library, library_rotate_asset, library_rotate_assets,
+    library_scan_folder, library_search_assets, library_set_crop, library_set_geometry,
+    library_update_classification, library_update_classifications, library_wait_scan_idle,
 };
 #[cfg(feature = "e2e")]
 use library_commands::{
@@ -46,7 +47,7 @@ use rename_commands::{
 };
 use rename_recovery::recover_startup_renames;
 use serde::Deserialize;
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri::{AppHandle, DragDropEvent, Emitter, Manager, State, WebviewWindow, WindowEvent};
 use tokio::sync::{Mutex, Notify};
 use tokio::time::{Instant as TokioInstant, MissedTickBehavior};
 use viewport_host::ViewportHost;
@@ -69,6 +70,7 @@ macro_rules! desktop_invoke_handler {
             viewport_load_cached_preview,
             library_scan_folder,
             library_choose_folder,
+            library_open_sample_library,
             library_cancel_scan,
             library_wait_scan_idle,
             library_browse_page,
@@ -523,6 +525,39 @@ async fn viewport_benchmark_snapshot(
     )
 }
 
+fn install_library_drop_target(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let handle = app.clone();
+    window.on_window_event(move |event| {
+        let WindowEvent::DragDrop(drag) = event else {
+            return;
+        };
+        match drag {
+            DragDropEvent::Enter { .. } | DragDropEvent::Over { .. } => {
+                let _ = handle.emit(LIBRARY_DROP_HOVER_EVENT, true);
+            }
+            DragDropEvent::Leave => {
+                let _ = handle.emit(LIBRARY_DROP_HOVER_EVENT, false);
+            }
+            DragDropEvent::Drop { paths, .. } => {
+                let _ = handle.emit(LIBRARY_DROP_HOVER_EVENT, false);
+                let state = handle.state::<LibraryScanState>();
+                match grant_dropped_folder(&state, paths) {
+                    Ok(grant_id) => {
+                        let _ = handle.emit(LIBRARY_FOLDER_GRANTED_EVENT, grant_id);
+                    }
+                    Err(code) => {
+                        let _ = handle.emit(LIBRARY_FOLDER_REJECTED_EVENT, code);
+                    }
+                }
+            }
+            _ => {}
+        }
+    });
+}
+
 /// Starts the desktop application and installs its native commands and plugins.
 ///
 /// # Errors
@@ -552,6 +587,7 @@ pub fn run() -> Result<(), tauri::Error> {
             app.manage(recovery);
             schedule_preview_cache_maintenance(app.handle().clone());
             app.manage(MediaWorkerState::start(app.handle()));
+            install_library_drop_target(app.handle());
             Ok(())
         })
         .manage(ViewportState::default())

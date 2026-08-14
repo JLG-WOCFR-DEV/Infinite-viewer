@@ -1,7 +1,8 @@
 #[cfg(feature = "e2e")]
 use std::collections::HashSet;
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::JoinHandle;
@@ -33,6 +34,65 @@ const SCAN_HEARTBEAT_BUSY_RETRY: Duration = Duration::from_millis(250);
 const SCAN_IDLE_WAIT_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_PRE_CANCELLED_SCANS: usize = 1_024;
 const MAX_FOLDER_GRANTS: usize = 1_024;
+pub const LIBRARY_FOLDER_GRANTED_EVENT: &str = "library://folder-granted";
+pub const LIBRARY_FOLDER_REJECTED_EVENT: &str = "library://folder-rejected";
+pub const LIBRARY_DROP_HOVER_EVENT: &str = "library://drop-hover";
+
+const SAMPLE_LIBRARY_FILES: &[(&str, &[u8])] = &[
+    (
+        "01-horizon.png",
+        include_bytes!("../resources/sample-library/01-horizon.png"),
+    ),
+    (
+        "02-portrait.png",
+        include_bytes!("../resources/sample-library/02-portrait.png"),
+    ),
+    (
+        "03-grid.png",
+        include_bytes!("../resources/sample-library/03-grid.png"),
+    ),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DroppedFolderError {
+    FolderRequired,
+    SingleFolderRequired,
+}
+
+impl DroppedFolderError {
+    #[must_use]
+    pub const fn as_code(self) -> &'static str {
+        match self {
+            Self::FolderRequired => "folderRequired",
+            Self::SingleFolderRequired => "singleFolderRequired",
+        }
+    }
+}
+
+pub fn select_dropped_folder(paths: &[PathBuf]) -> Result<PathBuf, DroppedFolderError> {
+    let mut directories = paths.iter().filter(|path| path.is_dir());
+    match (directories.next(), directories.next()) {
+        (Some(first), None) => Ok(first.clone()),
+        (None, _) => Err(DroppedFolderError::FolderRequired),
+        (Some(_), Some(_)) => Err(DroppedFolderError::SingleFolderRequired),
+    }
+}
+
+pub fn write_sample_library(destination: &Path) -> Result<(), String> {
+    fs::create_dir_all(destination)
+        .map_err(|error| format!("failed to create the sample library: {error}"))?;
+    for (name, bytes) in SAMPLE_LIBRARY_FILES {
+        let path = destination.join(name);
+        let already_written = fs::metadata(&path)
+            .ok()
+            .is_some_and(|metadata| metadata.len() == bytes.len() as u64);
+        if already_written {
+            continue;
+        }
+        fs::write(&path, bytes).map_err(|error| format!("failed to write a sample image: {error}"))?;
+    }
+    Ok(())
+}
 type ScanHeartbeatStop = Arc<(Mutex<bool>, Condvar)>;
 
 #[derive(Debug, Clone, Default)]
@@ -245,6 +305,29 @@ pub async fn library_choose_folder(
         .into_path()
         .map_err(|_| "selected folder capability is invalid".to_owned())?;
     Ok(Some(state.grant_folder(path)?.to_string()))
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects AppHandle and State by value"
+)]
+pub fn library_open_sample_library(
+    app: AppHandle,
+    state: State<'_, LibraryScanState>,
+) -> Result<String, String> {
+    let mut destination = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("failed to resolve the sample library directory: {error}"))?;
+    destination.push("sample-library");
+    write_sample_library(&destination)?;
+    Ok(state.grant_folder(destination)?.to_string())
+}
+
+pub fn grant_dropped_folder(state: &LibraryScanState, paths: &[PathBuf]) -> Result<String, String> {
+    let folder = select_dropped_folder(paths).map_err(|error| error.as_code().to_owned())?;
+    Ok(state.grant_folder(folder)?.to_string())
 }
 
 struct ActiveScanRegistration {
@@ -1119,6 +1202,7 @@ fn epoch_ms() -> Result<i64, String> {
 
 #[cfg(test)]
 mod scan_state_tests {
+    use std::fs;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
@@ -1126,8 +1210,9 @@ mod scan_state_tests {
     use library_scanner::{ScanCancellationToken, ScanOptions, ScanSession};
 
     use super::{
-        LibraryScanState, SCAN_LEASE_DURATION_MS, ScanFinishedSignal, record_heartbeat_failure,
-        resolve_scan_shutdown, wait_for_scan_idle,
+        DroppedFolderError, LibraryScanState, SCAN_LEASE_DURATION_MS, ScanFinishedSignal,
+        record_heartbeat_failure, resolve_scan_shutdown, select_dropped_folder, wait_for_scan_idle,
+        write_sample_library,
     };
     use uuid::Uuid;
 
@@ -1160,6 +1245,42 @@ mod scan_state_tests {
         let grant_id = state.grant_folder(selected.clone())?;
         assert_eq!(state.take_folder_grant(grant_id)?, selected);
         assert!(state.take_folder_grant(grant_id).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn dropped_paths_accept_a_single_directory_and_reject_loose_files() -> Result<(), String> {
+        let root = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let folder = root.path().join("album");
+        let nested = folder.join("nested");
+        let file = root.path().join("loose.png");
+        fs::create_dir_all(&nested).map_err(|error| error.to_string())?;
+        fs::write(&file, [1, 2, 3]).map_err(|error| error.to_string())?;
+
+        assert_eq!(select_dropped_folder(std::slice::from_ref(&folder)), Ok(folder.clone()));
+        assert_eq!(
+            select_dropped_folder(std::slice::from_ref(&file)),
+            Err(DroppedFolderError::FolderRequired)
+        );
+        assert_eq!(
+            select_dropped_folder(&[folder, nested]),
+            Err(DroppedFolderError::SingleFolderRequired)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn sample_library_writes_the_bundled_pngs_once() -> Result<(), String> {
+        let root = tempfile::tempdir().map_err(|error| error.to_string())?;
+        write_sample_library(root.path())?;
+        write_sample_library(root.path())?;
+        let mut names = fs::read_dir(root.path())
+            .map_err(|error| error.to_string())?
+            .map(|entry| entry.map(|item| item.file_name().to_string_lossy().into_owned()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?;
+        names.sort();
+        assert_eq!(names, ["01-horizon.png", "02-portrait.png", "03-grid.png"]);
         Ok(())
     }
 

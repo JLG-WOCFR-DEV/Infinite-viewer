@@ -142,6 +142,7 @@ export type AssetGeometryUpdate = typeof AssetGeometryUpdateSchema.Type;
 
 export const LIBRARY_COMMANDS = {
   chooseFolder: 'library_choose_folder',
+  openSampleLibrary: 'library_open_sample_library',
   scanFolder: 'library_scan_folder',
   cancelScan: 'library_cancel_scan',
   waitScanIdle: 'library_wait_scan_idle',
@@ -154,4 +155,10 @@ export const LIBRARY_COMMANDS = {
   rotateAssets: 'library_rotate_assets',
   setCrop: 'library_set_crop',
   setGeometry: 'library_set_geometry',
+} as const;
+
+export const LIBRARY_EVENTS = {
+  folderGranted: 'library://folder-granted',
+  folderRejected: 'library://folder-rejected',
+  dropHover: 'library://drop-hover',
 } as const;

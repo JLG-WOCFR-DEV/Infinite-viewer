@@ -1,17 +1,18 @@
-import type {
-  AssetClassification,
-  AssetLabel,
-  BrowseAsset,
-  BrowsePage,
-  LayoutMode,
-  NormalizedCrop,
-  RenameExecutionResult,
-  RenameOperationSummary,
-  RenamePreviewResult,
-  RenameResumeResult,
-  RotationDirection,
-  ViewportSyncResult,
-  WorkerFailureCode,
+import {
+  LIBRARY_EVENTS,
+  type AssetClassification,
+  type AssetLabel,
+  type BrowseAsset,
+  type BrowsePage,
+  type LayoutMode,
+  type NormalizedCrop,
+  type RenameExecutionResult,
+  type RenameOperationSummary,
+  type RenamePreviewResult,
+  type RenameResumeResult,
+  type RotationDirection,
+  type ViewportSyncResult,
+  type WorkerFailureCode,
 } from '@atlas/contracts';
 import { AtlasTooltipProvider, IconButton } from '@atlas/ui';
 import { atlasLightTheme, atlasTokens } from '@atlas/ui/tokens.stylex';
@@ -61,6 +62,7 @@ import {
   calculateCenteredCropPreview,
   fitCropPreviewInsideRotation,
   chooseLibraryFolder,
+  openSampleLibrary,
   readBrowsePage,
   readBrowseLocations,
   rotateLibraryAssets,
@@ -71,7 +73,7 @@ import {
 import { restartMediaWorker } from './services/media-worker-service';
 import { findLatestActionableRenameOperation } from './services/rename-service';
 import { resetViewportCamera, revealViewportItem } from './services/viewport-service';
-import { useDiagnosticLogStore } from './stores/use-diagnostic-log-store';
+import { recordDiagnostic, useDiagnosticLogStore } from './stores/use-diagnostic-log-store';
 import { useLibraryStore } from './stores/use-library-store';
 import { useMediaWorkerStore } from './stores/use-media-worker-store';
 import { useUiStore } from './stores/use-ui-store';
@@ -976,6 +978,7 @@ export function App() {
   const setMediaWorkerStatus = useMediaWorkerStore((state) => state.setStatus);
   const retryFailedPreviews = useMediaWorkerStore((state) => state.retryFailedPreviews);
   const [rendererState, setRendererState] = useState(EMPTY_RENDERER_STATE);
+  const [dropHover, setDropHover] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState('');
   const paletteInputRef = useRef<HTMLInputElement>(null);
   const [classificationSaving, setClassificationSaving] = useState(false);
@@ -1740,55 +1743,119 @@ export function App() {
     }
   }, [retryFailedPreviews, setMediaWorkerStatus]);
 
+  const ingestFolderGrant = useCallback(
+    async (folderGrantId: string) => {
+      if (renameSessionRef.current) return;
+      libraryScanAbortRef.current?.abort();
+      const generation = libraryScanGenerationRef.current + 1;
+      libraryScanGenerationRef.current = generation;
+      let scanAbort: AbortController | null = null;
+      setLibraryStatus('scanning');
+      try {
+        scanAbort = new AbortController();
+        libraryScanAbortRef.current = scanAbort;
+        const scan = await Effect.runPromise(
+          scanLibraryFolder(folderGrantId, (progress) => {
+            if (libraryScanGenerationRef.current === generation) setScanProgress(progress);
+          }),
+          { signal: scanAbort.signal },
+        );
+        if (libraryScanGenerationRef.current !== generation || renameSessionRef.current) return;
+        const page = await readBrowsePage(scan.rootId, 0, BROWSE_WINDOW_PAGE_SIZE);
+        if (libraryScanGenerationRef.current !== generation || renameSessionRef.current) return;
+        setLibrary({
+          rootId: scan.rootId,
+          rootPath: scan.rootPath,
+          total: page.total,
+          offset: page.offset,
+          assets: page.assets,
+          issues: scan.issues,
+        });
+      } catch (error: unknown) {
+        if (libraryScanGenerationRef.current !== generation) return;
+        if (scanAbort?.signal.aborted) {
+          setLibraryStatus(rootId ? 'ready' : 'idle');
+          return;
+        }
+        const message = error instanceof Error ? error.message : String(error);
+        setLibraryError(message);
+      } finally {
+        if (libraryScanAbortRef.current === scanAbort) {
+          libraryScanAbortRef.current = null;
+        }
+      }
+    },
+    [rootId, setLibrary, setLibraryError, setLibraryStatus, setScanProgress],
+  );
+
   const handleOpenFolder = useCallback(async () => {
     if (renameSessionRef.current) return;
-    libraryScanAbortRef.current?.abort();
-    const generation = libraryScanGenerationRef.current + 1;
-    libraryScanGenerationRef.current = generation;
-    let scanAbort: AbortController | null = null;
     setLibraryStatus('selecting');
     try {
       const folderGrantId = await chooseLibraryFolder();
-      if (libraryScanGenerationRef.current !== generation || renameSessionRef.current) return;
       if (!folderGrantId) {
         setLibraryStatus(rootId ? 'ready' : 'idle');
         return;
       }
-
-      setLibraryStatus('scanning');
-      scanAbort = new AbortController();
-      libraryScanAbortRef.current = scanAbort;
-      const scan = await Effect.runPromise(
-        scanLibraryFolder(folderGrantId, (progress) => {
-          if (libraryScanGenerationRef.current === generation) setScanProgress(progress);
-        }),
-        { signal: scanAbort.signal },
-      );
-      if (libraryScanGenerationRef.current !== generation || renameSessionRef.current) return;
-      const page = await readBrowsePage(scan.rootId, 0, BROWSE_WINDOW_PAGE_SIZE);
-      if (libraryScanGenerationRef.current !== generation || renameSessionRef.current) return;
-      setLibrary({
-        rootId: scan.rootId,
-        rootPath: scan.rootPath,
-        total: page.total,
-        offset: page.offset,
-        assets: page.assets,
-        issues: scan.issues,
-      });
+      await ingestFolderGrant(folderGrantId);
     } catch (error: unknown) {
-      if (libraryScanGenerationRef.current !== generation) return;
-      if (scanAbort?.signal.aborted) {
+      const message = error instanceof Error ? error.message : String(error);
+      setLibraryError(message);
+    }
+  }, [ingestFolderGrant, rootId, setLibraryError, setLibraryStatus]);
+
+  const handleOpenSamples = useCallback(async () => {
+    if (renameSessionRef.current) return;
+    setLibraryStatus('selecting');
+    try {
+      const folderGrantId = await openSampleLibrary();
+      if (!folderGrantId) {
         setLibraryStatus(rootId ? 'ready' : 'idle');
         return;
       }
+      await ingestFolderGrant(folderGrantId);
+    } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
       setLibraryError(message);
-    } finally {
-      if (libraryScanAbortRef.current === scanAbort) {
-        libraryScanAbortRef.current = null;
-      }
     }
-  }, [rootId, setLibrary, setLibraryError, setLibraryStatus, setScanProgress]);
+  }, [ingestFolderGrant, rootId, setLibraryError, setLibraryStatus]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || window.__TAURI_INTERNALS__ === undefined) return undefined;
+    let disposed = false;
+    const unlisteners: Array<() => void> = [];
+    void import('@tauri-apps/api/event').then(({ listen }) => {
+      if (disposed) return;
+      void listen<string>(LIBRARY_EVENTS.folderGranted, (event) => {
+        void ingestFolderGrant(event.payload);
+      }).then((unlisten) => {
+        if (disposed) unlisten();
+        else unlisteners.push(unlisten);
+      });
+      void listen<string>(LIBRARY_EVENTS.folderRejected, (event) => {
+        recordDiagnostic(
+          'warn',
+          'library',
+          event.payload === 'singleFolderRequired'
+            ? 'Déposez un seul dossier à la fois.'
+            : 'Déposez un dossier, pas des fichiers isolés.',
+        );
+      }).then((unlisten) => {
+        if (disposed) unlisten();
+        else unlisteners.push(unlisten);
+      });
+      void listen<boolean>(LIBRARY_EVENTS.dropHover, (event) => {
+        setDropHover(event.payload);
+      }).then((unlisten) => {
+        if (disposed) unlisten();
+        else unlisteners.push(unlisten);
+      });
+    });
+    return () => {
+      disposed = true;
+      for (const unlisten of unlisteners) unlisten();
+    };
+  }, [ingestFolderGrant]);
 
   const handleCancelLibraryScan = useCallback(() => {
     libraryScanAbortRef.current?.abort();
@@ -1823,6 +1890,15 @@ export function App() {
         icon: <FolderOpen size={15} />,
         disabled: renameSession !== null,
         run: () => void handleOpenFolder(),
+      },
+      {
+        id: 'open-samples',
+        label: 'Ouvrir les images d’exemple',
+        group: 'Bibliothèque',
+        meta: '',
+        icon: <Image size={15} />,
+        disabled: renameSession !== null,
+        run: () => void handleOpenSamples(),
       },
       {
         id: 'restart-media-worker',
@@ -1951,6 +2027,7 @@ export function App() {
       enterFocus,
       exitFocus,
       handleOpenFolder,
+      handleOpenSamples,
       handleOpenRename,
       handleRestartMediaWorker,
       handleRotate,
@@ -2232,6 +2309,8 @@ export function App() {
             onItemSelect={selectLocation}
             onItemActivate={activateFocus}
             onOpenFolder={() => void handleOpenFolder()}
+            onOpenSamples={() => void handleOpenSamples()}
+            dropHover={dropHover}
             onCropPreviewChange={handleCropPreviewChange}
             onRendererStateChange={handleRendererStateChange}
           />

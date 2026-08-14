@@ -39,6 +39,7 @@ export {
   BrowsePageSchema,
   SearchBrowsePageSchema,
   LIBRARY_COMMANDS,
+  LIBRARY_EVENTS,
   NormalizedCropSchema,
   RotationDirectionSchema,
   ScanFolderResultSchema,

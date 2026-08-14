@@ -47,6 +47,8 @@ interface ViewportRegionProps {
   readonly onItemSelect: (itemId: string | null, mode?: AssetSelectionMode) => void;
   readonly onItemActivate: (itemId: string) => void;
   readonly onOpenFolder: () => void;
+  readonly onOpenSamples: () => void;
+  readonly dropHover: boolean;
   readonly onCropPreviewChange: (assetId: string, crop: NormalizedCrop) => void;
   readonly onRendererStateChange: (result: ViewportSyncResult) => void;
 }
@@ -132,6 +134,24 @@ const styles = stylex.create({
       outline: `2px solid ${atlasTokens.focus}`,
       outlineOffset: 2,
     },
+  },
+  emptyActions: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 4,
+  },
+  emptyActionAccent: {
+    backgroundColor: atlasTokens.accent,
+    color: atlasTokens.accentText,
+    ':hover': {
+      backgroundColor: atlasTokens.accentStrong,
+    },
+  },
+  emptyDropTarget: {
+    outline: `2px solid ${atlasTokens.accent}`,
+    outlineOffset: -8,
   },
   dot: {
     width: 6,
@@ -236,6 +256,8 @@ export function ViewportRegion({
   onItemSelect,
   onItemActivate,
   onOpenFolder,
+  onOpenSamples,
+  dropHover,
   onCropPreviewChange,
   onRendererStateChange,
 }: ViewportRegionProps) {
@@ -433,18 +455,38 @@ export function ViewportRegion({
         {...stylex.props(styles.root)}
         aria-label="Viewport Infinite Viewer"
       >
-        <div {...stylex.props(styles.emptyState)}>
+        <div
+          data-testid="atlas-library-drop-target"
+          data-drop-hover={dropHover ? 'true' : 'false'}
+          {...stylex.props(styles.emptyState, dropHover && styles.emptyDropTarget)}
+        >
           <div {...stylex.props(styles.emptyContent)}>
             <span {...stylex.props(styles.emptyMark)} aria-hidden="true">
               ∞
             </span>
             <h1 {...stylex.props(styles.emptyTitle)}>Votre bibliothèque, sans friction</h1>
             <p {...stylex.props(styles.emptyDescription)}>
-              Ajoutez un dossier pour indexer vos images localement. Les originaux restent à leur place.
+              Déposez un dossier d’images, ou ouvrez les trois exemples inclus. Les originaux restent à
+              leur place.
             </p>
-            <button type="button" {...stylex.props(styles.emptyAction)} onClick={onOpenFolder}>
-              Ajouter un dossier
-            </button>
+            <div {...stylex.props(styles.emptyActions)}>
+              <button
+                type="button"
+                data-testid="atlas-empty-open-folder"
+                {...stylex.props(styles.emptyAction)}
+                onClick={onOpenFolder}
+              >
+                Ajouter un dossier
+              </button>
+              <button
+                type="button"
+                data-testid="atlas-empty-open-samples"
+                {...stylex.props(styles.emptyAction, styles.emptyActionAccent)}
+                onClick={onOpenSamples}
+              >
+                Ouvrir les exemples
+              </button>
+            </div>
           </div>
         </div>
       </main>
