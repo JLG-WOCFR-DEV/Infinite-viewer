@@ -91,6 +91,21 @@ Résolution du worker : `apps/desktop/src-tauri/src/media_worker_host.rs` (voisi
 Sortie de phase : l'app démarre, affiche de vraies previews et le parcours
 dossier → grille → Focus fonctionne à la main. Sinon, corriger ici avant tout le reste.
 
+**Constat Windows du 14 août 2026 (clone neuf, Node 22.18 portable, `tauri:dev`) :**
+
+- Vite 403 `I:/I:/...` : `new URL(...).pathname` sur Windows. Corrigé dans
+  `apps/desktop/vite.config.ts` via `fileURLToPath` + `path.resolve` (à commiter depuis macOS
+  si le clone Windows l’a appliqué à la main).
+- Fenêtre Tauri/WebView2 : chrome React visible (pas une fenêtre noire).
+- Scan : 3 images dénombrées, pas d’écran d’erreur.
+- **Previews absentes** : le catalogue et l’IPC métier tiennent ; le chemin worker → lease →
+  ingest wgpu ou la composition DX12/WebView2 ne présente pas les pixels. Distinguer ensuite :
+  barre d’état (backend renderer, file worker) ; rectangles colorés (GPU OK, decode/ingest KO)
+  vs zone vide (surface/scissor/alpha). Ne pas avancer W3 tant que ce trou n’est pas tranché.
+- **Journal de diagnostic** (chrome, ouvert par défaut) : `Ctrl+Shift+J` ou l’icône terminal dans
+  la barre d’état. Il capte `console.error` / `warn` / `info`, les erreurs fenêtre/promesse, et
+  les échecs worker. Bouton **Copier** : coller le rapport dans le chat. Aucun pixel n’y figure.
+
 ## 4. Phase W2 — Outillage cross-platform (E1–E2)
 
 1. **Scripts `python3`** : remplacer, dans `package.json`, les invocations directes
@@ -147,22 +162,24 @@ Méthode : un item = une exécution prouvée + statut mis à jour + éventuels c
 régression. Ne pas regrouper dix items dans un commit ; suivre le style de commit existant
 (`feat(rename): …`, `fix(viewport): …`).
 
-## 7. Phase W5 — Chantiers produit (optionnels, APRÈS B15 vert)
+## 7. Phase W5 — Chantiers produit (APRÈS previews Windows + B15)
 
-Recommandations issues de la revue du 13 août ([revue complète en canvas côté Cursor] et synthèse
-en tête de ce fichier). À confirmer avec Jérôme avant d'entamer ; chacun est borné et testable :
+Le **glisser-déposer d’un dossier** n’est plus optionnel : c’est l’item **V27** de
+`docs/execution-roadmap.md` et une exigence Phase 1. Il peut se coder sur macOS (chrome +
+capability Tauri + même commande de scan que le picker) dès que le contrat IPC est stable ;
+la preuve native Windows reste due.
 
-1. **Réouverture de la dernière bibliothèque** au démarrage (persistance de la racine + restauration
-   de la fenêtre browse). Critère : cold start → images visibles sans aucun clic.
-2. **Drag-and-drop d'un dossier** sur la fenêtre (API drag-drop Tauri ; même chemin de scan que le
-   picker). Critère : déposer un dossier lance le scan, E2E navigateur + natif.
-3. **Notation au clavier** : 1–5 étoiles, 0 efface, raccourcis favoris/labels, actifs quand le
-   viewport a le focus (`keyboard-shortcuts.ts`). Critère : cull complet possible sans souris.
-4. **Filtres sidebar** : par note minimale, favoris, label (les requêtes catalogue existent déjà
-   côté Rust ; c'est une surface chrome + commande browse). Critère : la sidebar cesse d'être
-   décorative.
-5. **Découpage de `apps/desktop/src/app.tsx`** (2 681 lignes) en composants par surface avant
-   d'ajouter la moindre UI nouvelle — prérequis aux items 3 et 4 s'ils touchent la toolbar/sidebar.
+Les autres lots restent après B15, sauf indication contraire de Jérôme :
+
+1. **V27 — Drag-and-drop d’un dossier** (prioritaire). Capability `dialog`/`fs` déjà là ; ajouter
+   le drop Tauri sur la fenêtre, refuser les fichiers isolés en 0.1 (dossier seulement), lancer
+   le scan existant. Critère : déposer un dossier = même résultat que le picker ; E2E navigateur
+   + natif. Aucun chemin brut côté React (`locationKey` / grant opaque).
+2. **Réouverture de la dernière bibliothèque** au démarrage. Critère : cold start → images
+   visibles sans clic.
+3. **Notation au clavier** : 1–5 étoiles, 0 efface, favoris/labels, viewport focusé.
+4. **Filtres sidebar** : note, favoris, label.
+5. **Découpage de `apps/desktop/src/app.tsx`** avant d’ajouter de la UI chrome.
 
 Interdits maintenus pendant W5 : pas de nouveau travail sur delivery/cloud, Magika, capture/HDR ;
 pas de nouvelle crate sans nécessité démontrée ; UI conforme Quiet Gallery (pas de cartes/bordures

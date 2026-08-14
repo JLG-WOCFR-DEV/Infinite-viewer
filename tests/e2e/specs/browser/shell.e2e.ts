@@ -13,6 +13,16 @@ describe('Infinite Viewer browser shell', () => {
     await expect($('[data-testid="atlas-viewport"]')).toBeDisplayed();
     await expect($('[data-testid="atlas-inspector"]')).toExist();
     await expect($('[data-testid="atlas-status"]')).toBeDisplayed();
+    await expect($('[data-testid="atlas-diagnostic-console"]')).toBeDisplayed();
+    await expect($('[data-testid="diagnostic-console-copy"]')).toBeDisplayed();
+  });
+
+  it('toggles the diagnostic journal from the status bar', async () => {
+    await expect($('[data-testid="atlas-diagnostic-console"]')).toBeDisplayed();
+    await $('[data-testid="diagnostic-console-toggle"]').click();
+    await expect($('[data-testid="atlas-diagnostic-console"]')).not.toBeDisplayed();
+    await $('[data-testid="diagnostic-console-toggle"]').click();
+    await expect($('[data-testid="atlas-diagnostic-console"]')).toBeDisplayed();
   });
 
   it('switches Grid and Canvas deterministically', async () => {

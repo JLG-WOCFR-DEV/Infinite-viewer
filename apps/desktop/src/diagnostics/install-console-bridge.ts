@@ -1,0 +1,35 @@
+import { formatDiagnosticArguments } from './diagnostic-log';
+import { recordDiagnostic } from '../stores/use-diagnostic-log-store';
+
+const INSTALLED_FLAG = '__atlasDiagnosticConsoleInstalled';
+
+type ConsoleMethod = 'error' | 'warn' | 'info';
+
+function bindConsole(method: ConsoleMethod, source: string): void {
+  const original = console[method].bind(console);
+  console[method] = (...args: unknown[]) => {
+    original(...args);
+    recordDiagnostic(method === 'info' ? 'info' : method, source, formatDiagnosticArguments(args));
+  };
+}
+
+export function installDiagnosticConsoleBridge(): void {
+  if (typeof window === 'undefined') return;
+  const flaggedWindow = window as Window & { [INSTALLED_FLAG]?: boolean };
+  if (flaggedWindow[INSTALLED_FLAG] === true) return;
+  flaggedWindow[INSTALLED_FLAG] = true;
+
+  bindConsole('error', 'console');
+  bindConsole('warn', 'console');
+  bindConsole('info', 'console');
+
+  window.addEventListener('error', (event) => {
+    const detail = event.error instanceof Error ? event.error : event.message;
+    recordDiagnostic('error', 'window', formatDiagnosticArguments([detail]));
+  });
+  window.addEventListener('unhandledrejection', (event) => {
+    recordDiagnostic('error', 'promise', formatDiagnosticArguments([event.reason]));
+  });
+
+  recordDiagnostic('info', 'app', 'Journal de diagnostic prêt. Ctrl+Shift+J pour ouvrir ou fermer.');
+}

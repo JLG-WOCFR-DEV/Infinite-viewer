@@ -1,8 +1,11 @@
 import babel from '@rolldown/plugin-babel';
 import react from '@vitejs/plugin-react';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 
-const workspaceRoot = new URL('../..', import.meta.url).pathname;
+const desktopRoot = path.dirname(fileURLToPath(import.meta.url));
+const workspaceRoot = path.resolve(desktopRoot, '..', '..');
 
 export default defineConfig(({ mode }) => ({
   clearScreen: false,
@@ -35,7 +38,7 @@ export default defineConfig(({ mode }) => ({
     port: 1420,
     strictPort: true,
     fs: {
-      allow: [workspaceRoot],
+      allow: [workspaceRoot, desktopRoot],
     },
   },
   build: {

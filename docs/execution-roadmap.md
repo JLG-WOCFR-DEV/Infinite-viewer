@@ -143,6 +143,7 @@ reste intégralement dû sur ce même commit.
 | V24 | FAIT     | Terra + Sol  | E2     | V02, V04  | présence par identité de scan                   | même milliseconde, decode rouge et snapshot tronqué ne purgent aucun présent                  |
 | V25 | EN COURS | Terra + Sol  | E2     | V02, V20  | ack d'abandon borné sur I/O fichier bloquée     | abandon, takeover après TTL et fencing prouvés localement ; preuve Windows reste              |
 | V26 | EN COURS | Terra + Sol  | E2     | B04       | initialisation viewport native récupérable      | premier sync hors rAF + tâche persistante prouvés sur macOS ; preuve Windows reste            |
+| V27 | PLANIFIÉ | Luna + Terra | E2     | V01       | glisser-déposer d’un dossier sur la fenêtre     | même scan que le picker ; E2E navigateur + natif macOS/Windows ; aucun chemin brut dans React |
 
 ### Contrats Viewer
 

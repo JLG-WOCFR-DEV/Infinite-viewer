@@ -45,9 +45,11 @@ import {
   SlidersHorizontal,
   Star,
   Sun,
+  Terminal,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
+import { DiagnosticConsole } from './components/diagnostic-console';
 import { RenamePanel } from './components/rename-panel';
 import { ViewportRegion } from './components/viewport-region';
 import { BROWSE_WINDOW_PAGE_SIZE } from './hooks/browse-window-scheduling';
@@ -69,6 +71,7 @@ import {
 import { restartMediaWorker } from './services/media-worker-service';
 import { findLatestActionableRenameOperation } from './services/rename-service';
 import { resetViewportCamera, revealViewportItem } from './services/viewport-service';
+import { useDiagnosticLogStore } from './stores/use-diagnostic-log-store';
 import { useLibraryStore } from './stores/use-library-store';
 import { useMediaWorkerStore } from './stores/use-media-worker-store';
 import { useUiStore } from './stores/use-ui-store';
@@ -165,6 +168,9 @@ const styles = stylex.create({
     backgroundColor: atlasTokens.canvas,
     color: atlasTokens.text,
     fontFamily: atlasTokens.fontSans,
+  },
+  rootWithJournal: {
+    gridTemplateRows: `${atlasTokens.toolbarHeight} minmax(0, 1fr) 220px ${atlasTokens.statusHeight}`,
   },
   toolbar: {
     display: 'grid',
@@ -923,6 +929,7 @@ export function App() {
   const sidebarVisible = useUiStore((state) => state.sidebarVisible);
   const inspectorVisible = useUiStore((state) => state.inspectorVisible);
   const commandPaletteOpen = useUiStore((state) => state.commandPaletteOpen);
+  const diagnosticConsoleOpen = useUiStore((state) => state.diagnosticConsoleOpen);
   const setLayoutMode = useUiStore((state) => state.setLayoutMode);
   const enterFocus = useUiStore((state) => state.enterFocus);
   const exitFocus = useUiStore((state) => state.exitFocus);
@@ -930,6 +937,7 @@ export function App() {
   const toggleSidebar = useUiStore((state) => state.toggleSidebar);
   const toggleInspector = useUiStore((state) => state.toggleInspector);
   const setCommandPaletteOpen = useUiStore((state) => state.setCommandPaletteOpen);
+  const toggleDiagnosticConsole = useUiStore((state) => state.toggleDiagnosticConsole);
   const libraryStatus = useLibraryStore((state) => state.status);
   const rootId = useLibraryStore((state) => state.rootId);
   const rootPath = useLibraryStore((state) => state.rootPath);
@@ -958,7 +966,12 @@ export function App() {
   const updateGeometry = useLibraryStore((state) => state.updateGeometry);
   const updateGeometries = useLibraryStore((state) => state.updateGeometries);
   const mediaWorkerStatus = useMediaWorkerStore((state) => state.status);
+  const mediaCompletedJobs = useMediaWorkerStore((state) => state.completedJobs);
+  const mediaFailedJobs = useMediaWorkerStore((state) => state.failedJobs);
   const mediaWorkerFailure = useMediaWorkerStore((state) => state.lastFailure);
+  const diagnosticErrorCount = useDiagnosticLogStore(
+    (state) => state.entries.filter((entry) => entry.level === 'error').length,
+  );
   const setMediaWorkerStatus = useMediaWorkerStore((state) => state.setStatus);
   const retryFailedPreviews = useMediaWorkerStore((state) => state.retryFailedPreviews);
   const [rendererState, setRendererState] = useState(EMPTY_RENDERER_STATE);
@@ -1330,6 +1343,11 @@ export function App() {
         setCommandPaletteOpen(!commandPaletteOpen);
         return;
       }
+      if (modifier && event.shiftKey && event.key.toLowerCase() === 'j') {
+        event.preventDefault();
+        toggleDiagnosticConsole();
+        return;
+      }
       if (event.key === 'Escape') {
         if (cropDraft) {
           event.preventDefault();
@@ -1369,6 +1387,7 @@ export function App() {
     renameSession,
     selectedLocationKey,
     setCommandPaletteOpen,
+    toggleDiagnosticConsole,
   ]);
 
   useEffect(() => {
@@ -1917,8 +1936,17 @@ export function App() {
         icon: theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />,
         run: () => setTheme(theme === 'dark' ? 'light' : 'dark'),
       },
+      {
+        id: 'diagnostic-console',
+        label: diagnosticConsoleOpen ? 'Masquer le journal de diagnostic' : 'Afficher le journal de diagnostic',
+        group: 'Interface',
+        meta: 'Ctrl+Shift+J',
+        icon: <Terminal size={15} />,
+        run: toggleDiagnosticConsole,
+      },
     ],
     [
+      diagnosticConsoleOpen,
       enterFocus,
       exitFocus,
       handleOpenFolder,
@@ -1936,6 +1964,7 @@ export function App() {
       selectedAssets.length,
       sidebarVisible,
       theme,
+      toggleDiagnosticConsole,
       toggleInspector,
       toggleSidebar,
     ],
@@ -1947,6 +1976,45 @@ export function App() {
   );
 
   const searchActive = normalizedQuery.length >= MIN_LIBRARY_SEARCH_LENGTH;
+
+  const diagnosticSnapshot = useMemo(
+    () => ({
+      libraryStatus,
+      libraryTotal,
+      libraryError,
+      scanIssueCount: scanIssues.length,
+      selectedCount: selectedLocationKeys.length,
+      mediaHealth: mediaWorkerStatus.health,
+      mediaAvailable: mediaWorkerStatus.available,
+      mediaActiveJobs: mediaWorkerStatus.activeJobs,
+      mediaQueuedJobs: mediaWorkerStatus.queuedJobs,
+      mediaCompletedJobs,
+      mediaFailedJobs,
+      mediaRestartCount: mediaWorkerStatus.restartCount,
+      rendererBackend: rendererState.backend,
+      rendererAdapter: rendererState.adapter,
+      instanceCount: rendererState.instanceCount,
+      lastFrameCpuMs: rendererState.lastFrameCpuMs,
+    }),
+    [
+      libraryError,
+      libraryStatus,
+      libraryTotal,
+      mediaCompletedJobs,
+      mediaFailedJobs,
+      mediaWorkerStatus.activeJobs,
+      mediaWorkerStatus.available,
+      mediaWorkerStatus.health,
+      mediaWorkerStatus.queuedJobs,
+      mediaWorkerStatus.restartCount,
+      rendererState.adapter,
+      rendererState.backend,
+      rendererState.instanceCount,
+      rendererState.lastFrameCpuMs,
+      scanIssues.length,
+      selectedLocationKeys.length,
+    ],
+  );
 
   const runPaletteCommand = (command: PaletteCommand) => {
     if (command.disabled) return;
@@ -1983,7 +2051,11 @@ export function App() {
         data-layout-mode={layoutMode}
         data-theme={theme}
         data-webview-ready-ms={WEBVIEW_READY_MS}
-        {...stylex.props(styles.root, theme === 'light' && atlasLightTheme)}
+        {...stylex.props(
+          styles.root,
+          diagnosticConsoleOpen && styles.rootWithJournal,
+          theme === 'light' && atlasLightTheme,
+        )}
       >
         <header
           data-testid="atlas-toolbar"
@@ -2473,7 +2545,22 @@ export function App() {
           </aside>
         </div>
 
+        {diagnosticConsoleOpen ? <DiagnosticConsole snapshot={diagnosticSnapshot} /> : null}
+
         <footer data-testid="atlas-status" {...stylex.props(styles.status)}>
+          <IconButton
+            label={
+              diagnosticConsoleOpen
+                ? 'Masquer le journal de diagnostic'
+                : diagnosticErrorCount > 0
+                  ? `Afficher le journal de diagnostic (${diagnosticErrorCount} erreur(s))`
+                  : 'Afficher le journal de diagnostic'
+            }
+            icon={<Terminal size={14} />}
+            active={diagnosticConsoleOpen}
+            data-testid="diagnostic-console-toggle"
+            onClick={toggleDiagnosticConsole}
+          />
           <IconButton
             label={sidebarVisible ? 'Masquer la barre latérale' : 'Afficher la barre latérale'}
             icon={sidebarVisible ? <PanelLeftClose size={14} /> : <PanelLeftOpen size={14} />}

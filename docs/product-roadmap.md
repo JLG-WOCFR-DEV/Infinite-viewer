@@ -88,7 +88,7 @@ sur les deux OS, aucune revendication non mesurée et aucun secret ou chemin per
 
 Périmètre :
 
-- ouverture d’un dossier et indexation incrémentale JPEG/PNG ;
+- ouverture d’un dossier (sélecteur natif **et** glisser-déposer du dossier sur la fenêtre) et indexation incrémentale JPEG/PNG ;
 - grille virtuelle fluide, mode Focus et navigation clavier/trackpad ;
 - sélection simple, multiple et par plage ;
 - favoris, notes, labels et métadonnées essentielles ;

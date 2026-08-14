@@ -10,6 +10,7 @@ interface UiState {
   readonly sidebarVisible: boolean;
   readonly inspectorVisible: boolean;
   readonly commandPaletteOpen: boolean;
+  readonly diagnosticConsoleOpen: boolean;
   readonly setLayoutMode: (layoutMode: BrowseLayoutMode) => void;
   readonly enterFocus: () => void;
   readonly exitFocus: () => void;
@@ -17,6 +18,8 @@ interface UiState {
   readonly toggleSidebar: () => void;
   readonly toggleInspector: () => void;
   readonly setCommandPaletteOpen: (commandPaletteOpen: boolean) => void;
+  readonly setDiagnosticConsoleOpen: (diagnosticConsoleOpen: boolean) => void;
+  readonly toggleDiagnosticConsole: () => void;
 }
 
 export const useUiStore = create<UiState>((set) => ({
@@ -26,6 +29,7 @@ export const useUiStore = create<UiState>((set) => ({
   sidebarVisible: true,
   inspectorVisible: true,
   commandPaletteOpen: false,
+  diagnosticConsoleOpen: true,
   setLayoutMode: (layoutMode) => set({ layoutMode, browseLayoutMode: layoutMode }),
   enterFocus: () =>
     set((state) => ({
@@ -37,4 +41,6 @@ export const useUiStore = create<UiState>((set) => ({
   toggleSidebar: () => set((state) => ({ sidebarVisible: !state.sidebarVisible })),
   toggleInspector: () => set((state) => ({ inspectorVisible: !state.inspectorVisible })),
   setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
+  setDiagnosticConsoleOpen: (diagnosticConsoleOpen) => set({ diagnosticConsoleOpen }),
+  toggleDiagnosticConsole: () => set((state) => ({ diagnosticConsoleOpen: !state.diagnosticConsoleOpen })),
 }));
