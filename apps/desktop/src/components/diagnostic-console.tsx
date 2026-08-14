@@ -139,7 +139,7 @@ export function DiagnosticConsole({ snapshot }: DiagnosticConsoleProps) {
         <span {...stylex.props(styles.spacer)} />
         {copyState === 'copied' ? <span {...stylex.props(styles.copied)}>Copié</span> : null}
         {copyState === 'failed' ? <span {...stylex.props(styles.danger)}>Copie impossible</span> : null}
-        <span {...stylex.props(styles.hint)}>Ctrl+Shift+J</span>
+        <span {...stylex.props(styles.hint)}>Ctrl+Alt+J</span>
         <IconButton
           label="Copier le journal pour le coller dans le chat"
           icon={<ClipboardCopy size={13} />}

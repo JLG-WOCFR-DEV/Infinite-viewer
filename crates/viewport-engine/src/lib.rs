@@ -103,7 +103,7 @@ impl Camera {
 
 /// Frame-coalesced input expressed in logical viewport pixels.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ViewportInputEvent {
     PointerDown { x: f32, y: f32 },
     PointerMove { x: f32, y: f32, dt_ms: f32 },
@@ -409,5 +409,54 @@ mod tests {
 
         assert_eq!(controller.camera, camera);
         assert!(!controller.is_animating());
+    }
+
+    #[test]
+    fn frontend_camel_case_input_events_deserialize() {
+        let pointer_move = serde_json::from_value::<ViewportInputEvent>(serde_json::json!({
+            "type": "pointerMove",
+            "x": 5.0,
+            "y": 8.0,
+            "dtMs": 10.0
+        }))
+        .expect("pointerMove from the chrome must accept dtMs");
+        assert_eq!(
+            pointer_move,
+            ViewportInputEvent::PointerMove {
+                x: 5.0,
+                y: 8.0,
+                dt_ms: 10.0
+            }
+        );
+
+        let scroll_pan = serde_json::from_value::<ViewportInputEvent>(serde_json::json!({
+            "type": "scrollPan",
+            "deltaX": 1.0,
+            "deltaY": -2.0
+        }))
+        .expect("scrollPan from the chrome must accept deltaX/deltaY");
+        assert_eq!(
+            scroll_pan,
+            ViewportInputEvent::ScrollPan {
+                delta_x: 1.0,
+                delta_y: -2.0
+            }
+        );
+
+        let zoom = serde_json::from_value::<ViewportInputEvent>(serde_json::json!({
+            "type": "zoom",
+            "x": 12.0,
+            "y": 24.0,
+            "deltaLog2": -0.25
+        }))
+        .expect("zoom from the chrome must accept deltaLog2");
+        assert_eq!(
+            zoom,
+            ViewportInputEvent::Zoom {
+                x: 12.0,
+                y: 24.0,
+                delta_log2: -0.25
+            }
+        );
     }
 }

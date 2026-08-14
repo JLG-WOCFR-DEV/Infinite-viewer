@@ -1343,7 +1343,7 @@ export function App() {
         setCommandPaletteOpen(!commandPaletteOpen);
         return;
       }
-      if (modifier && event.shiftKey && event.key.toLowerCase() === 'j') {
+      if (event.altKey && modifier && event.key.toLowerCase() === 'j') {
         event.preventDefault();
         toggleDiagnosticConsole();
         return;
@@ -1940,7 +1940,7 @@ export function App() {
         id: 'diagnostic-console',
         label: diagnosticConsoleOpen ? 'Masquer le journal de diagnostic' : 'Afficher le journal de diagnostic',
         group: 'Interface',
-        meta: 'Ctrl+Shift+J',
+        meta: 'Ctrl+Alt+J',
         icon: <Terminal size={15} />,
         run: toggleDiagnosticConsole,
       },

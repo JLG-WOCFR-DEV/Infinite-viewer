@@ -31,5 +31,5 @@ export function installDiagnosticConsoleBridge(): void {
     recordDiagnostic('error', 'promise', formatDiagnosticArguments([event.reason]));
   });
 
-  recordDiagnostic('info', 'app', 'Journal de diagnostic prêt. Ctrl+Shift+J pour ouvrir ou fermer.');
+  recordDiagnostic('info', 'app', 'Journal de diagnostic prêt. Ctrl+Alt+J pour ouvrir ou fermer.');
 }
