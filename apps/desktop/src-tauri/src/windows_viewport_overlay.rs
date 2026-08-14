@@ -57,6 +57,12 @@ pub struct OverlaySurfaceTarget {
 
 // SAFETY: the HWND is a process-local window. ViewportHost's mutex serializes resize and drop.
 unsafe impl Send for WindowsViewportOverlay {}
+unsafe impl Sync for WindowsViewportOverlay {}
+
+// SAFETY: the target only copies HWND/HINSTANCE integers. wgpu requires Send+Sync on WindowHandle;
+// the live window remains owned by WindowsViewportOverlay.
+unsafe impl Send for OverlaySurfaceTarget {}
+unsafe impl Sync for OverlaySurfaceTarget {}
 
 impl WindowsViewportOverlay {
     pub fn create(parent: HWND, rect: OverlayRect) -> Result<Self, String> {
