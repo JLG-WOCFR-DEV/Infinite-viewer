@@ -1980,6 +1980,7 @@ export function App() {
 
   const diagnosticSnapshot = useMemo(
     () => ({
+      runtime: typeof window !== 'undefined' && window.__TAURI_INTERNALS__ !== undefined ? 'tauri' : 'browser',
       libraryStatus,
       libraryTotal,
       libraryError,

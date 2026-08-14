@@ -9,6 +9,7 @@ export interface DiagnosticViewportProbe {
 }
 
 export interface DiagnosticRuntimeSnapshot {
+  readonly runtime: 'tauri' | 'browser';
   readonly libraryStatus: string;
   readonly libraryTotal: number;
   readonly libraryError: string | null;
@@ -37,6 +38,7 @@ export function formatDiagnosticReport(
   const lines = [
     'Infinite Viewer — journal de diagnostic',
     `Horodatage ${new Date().toISOString()}`,
+    `Runtime ${snapshot.runtime === 'tauri' ? 'tauri (fenêtre native)' : 'navigateur (pas de GPU ni worker)'}`,
     `Catalogue ${snapshot.libraryStatus} · ${snapshot.libraryTotal} images · sélection ${snapshot.selectedCount}`,
     snapshot.libraryError ? `Erreur bibliothèque ${snapshot.libraryError}` : 'Erreur bibliothèque aucune',
     `Scan ${snapshot.scanIssueCount} avertissement(s)`,

@@ -42,6 +42,7 @@ describe('diagnostic log', () => {
 
     const report = formatDiagnosticReport(
       {
+        runtime: 'tauri',
         libraryStatus: 'ready',
         libraryTotal: 3,
         libraryError: null,
@@ -71,6 +72,7 @@ describe('diagnostic log', () => {
       second.entries,
     );
 
+    expect(report).toContain('Runtime tauri (fenêtre native)');
     expect(report).toContain('Catalogue ready · 3 images');
     expect(report).toContain('Renderer prêt · dx12');
     expect(report).toContain('visibles 0');

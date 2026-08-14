@@ -32,4 +32,11 @@ export function installDiagnosticConsoleBridge(): void {
   });
 
   recordDiagnostic('info', 'app', 'Journal de diagnostic prêt. Ctrl+Alt+J pour ouvrir ou fermer.');
+  if (window.__TAURI_INTERNALS__ === undefined) {
+    recordDiagnostic(
+      'error',
+      'app',
+      'Runtime navigateur : pas de fenêtre Tauri. Fermez cet onglet et utilisez la fenêtre desktop Infinite Viewer.',
+    );
+  }
 }
