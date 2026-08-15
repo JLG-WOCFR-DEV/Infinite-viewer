@@ -7,6 +7,7 @@ import json
 import sqlite3
 import tempfile
 import uuid
+from contextlib import closing
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -183,9 +184,9 @@ def resume(connection: sqlite3.Connection, job_id: str, now_ms: int) -> None:
 
 
 def validate_queue_fixture() -> None:
-    with tempfile.TemporaryDirectory() as raw:
-        path = Path(raw) / "delivery.sqlite3"
-        connection = sqlite3.connect(path)
+    with tempfile.TemporaryDirectory() as raw, closing(
+        sqlite3.connect(Path(raw) / "delivery.sqlite3")
+    ) as connection:
         connection.execute("PRAGMA foreign_keys=ON")
         connection.executescript(SCHEMA)
         first, first_artifact = insert_job(connection, 10)
@@ -261,9 +262,9 @@ def validate_queue_fixture() -> None:
 
 
 def validate_schema_two_migration_fixture() -> None:
-    with tempfile.TemporaryDirectory() as raw:
-        path = Path(raw) / "legacy.sqlite3"
-        connection = sqlite3.connect(path)
+    with tempfile.TemporaryDirectory() as raw, closing(
+        sqlite3.connect(Path(raw) / "legacy.sqlite3")
+    ) as connection:
         connection.executescript(
             """
             CREATE TABLE delivery_schema(version INTEGER NOT NULL);

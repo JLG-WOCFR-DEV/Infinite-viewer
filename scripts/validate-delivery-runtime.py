@@ -6,6 +6,7 @@ from __future__ import annotations
 import sqlite3
 import tempfile
 import uuid
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -37,8 +38,9 @@ def validate_retry_policy() -> None:
 
 
 def validate_idempotent_resume_model() -> None:
-    with tempfile.TemporaryDirectory() as raw:
-        connection = sqlite3.connect(Path(raw) / "runtime.sqlite3")
+    with tempfile.TemporaryDirectory() as raw, closing(
+        sqlite3.connect(Path(raw) / "runtime.sqlite3")
+    ) as connection:
         connection.executescript(
             """
             CREATE TABLE jobs(id TEXT PRIMARY KEY, state TEXT NOT NULL, retry_count INTEGER NOT NULL);

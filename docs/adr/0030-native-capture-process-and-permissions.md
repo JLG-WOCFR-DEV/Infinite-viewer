@@ -105,4 +105,3 @@ publier un fichier ni modifier le presse-papiers.
   documentées. Le lint global n'est pas relâché.
 - Annotation avancée, capture multi-écrans composée, raccourci global et HDR n'empêchent pas la porte Capture 0.1.
 - Tant que les E2E natifs ne sont pas verts sur un OS, aucune documentation ne prétend que la capture y est livrée.
-

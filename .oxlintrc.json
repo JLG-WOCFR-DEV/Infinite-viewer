@@ -1,13 +1,6 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": [
-    "typescript",
-    "react",
-    "jsx-a11y",
-    "import",
-    "unicorn",
-    "vitest"
-  ],
+  "plugins": ["typescript", "react", "jsx-a11y", "import", "unicorn", "vitest"],
   "categories": {
     "correctness": "error",
     "suspicious": "error",
@@ -38,9 +31,7 @@
     "eslint/no-underscore-dangle": [
       "error",
       {
-        "allow": [
-          "__TAURI_INTERNALS__"
-        ]
+        "allow": ["__TAURI_INTERNALS__"]
       }
     ],
     "jsx-a11y/role-has-required-aria-props": "error",
@@ -48,35 +39,26 @@
   },
   "overrides": [
     {
-      "files": [
-        "scripts/**/*.{js,mjs,ts}",
-        "tests/**/*.ts"
-      ],
+      "files": ["scripts/**/*.{js,mjs,ts}", "tests/**/*.ts"],
       "rules": {
         "eslint/no-console": "off"
       }
     },
     {
-      "files": [
-        "apps/desktop/src/app.tsx"
-      ],
+      "files": ["apps/desktop/src/app.tsx"],
       "rules": {
         "jsx-a11y/prefer-tag-over-role": "off"
       }
     },
     {
-      "files": [
-        "apps/desktop/src/components/viewport-region.tsx"
-      ],
+      "files": ["apps/desktop/src/components/viewport-region.tsx"],
       "rules": {
         "jsx-a11y/no-noninteractive-element-to-interactive-role": "off",
         "jsx-a11y/prefer-tag-over-role": "off"
       }
     },
     {
-      "files": [
-        "apps/desktop/src/main.tsx"
-      ],
+      "files": ["apps/desktop/src/main.tsx"],
       "rules": {
         "import/no-unassigned-import": "off"
       }
