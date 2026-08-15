@@ -1257,7 +1257,10 @@ mod scan_state_tests {
         fs::create_dir_all(&nested).map_err(|error| error.to_string())?;
         fs::write(&file, [1, 2, 3]).map_err(|error| error.to_string())?;
 
-        assert_eq!(select_dropped_folder(std::slice::from_ref(&folder)), Ok(folder.clone()));
+        assert_eq!(
+            select_dropped_folder(std::slice::from_ref(&folder)),
+            Ok(folder.clone())
+        );
         assert_eq!(
             select_dropped_folder(std::slice::from_ref(&file)),
             Err(DroppedFolderError::FolderRequired)

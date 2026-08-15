@@ -53,6 +53,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { DiagnosticConsole } from './components/diagnostic-console';
 import { RenamePanel } from './components/rename-panel';
 import { ViewportRegion } from './components/viewport-region';
+import type { DiagnosticRuntimeSnapshot } from './diagnostics/diagnostic-report';
 import { BROWSE_WINDOW_PAGE_SIZE } from './hooks/browse-window-scheduling';
 import { useBrowsePageWindow } from './hooks/use-browse-page-window';
 import { useMediaPreviewPipeline } from './hooks/use-media-preview-pipeline';
@@ -2015,7 +2016,9 @@ export function App() {
       },
       {
         id: 'diagnostic-console',
-        label: diagnosticConsoleOpen ? 'Masquer le journal de diagnostic' : 'Afficher le journal de diagnostic',
+        label: diagnosticConsoleOpen
+          ? 'Masquer le journal de diagnostic'
+          : 'Afficher le journal de diagnostic',
         group: 'Interface',
         meta: 'Ctrl+Alt+J',
         icon: <Terminal size={15} />,
@@ -2055,9 +2058,10 @@ export function App() {
 
   const searchActive = normalizedQuery.length >= MIN_LIBRARY_SEARCH_LENGTH;
 
-  const diagnosticSnapshot = useMemo(
+  const diagnosticSnapshot = useMemo<DiagnosticRuntimeSnapshot>(
     () => ({
-      runtime: typeof window !== 'undefined' && window.__TAURI_INTERNALS__ !== undefined ? 'tauri' : 'browser',
+      runtime:
+        typeof window !== 'undefined' && window.__TAURI_INTERNALS__ !== undefined ? 'tauri' : 'browser',
       libraryStatus,
       libraryTotal,
       libraryError,

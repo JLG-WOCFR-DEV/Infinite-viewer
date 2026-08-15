@@ -1,7 +1,7 @@
-//! Sibling HWND that owns the wgpu swapchain above WebView2.
+//! Sibling HWND that owns the wgpu swapchain above `WebView2`.
 //!
-//! The parent `WebviewWindow` surface is covered by WebView2. This child is sized from
-//! `ViewportSyncPayload.viewport`, raised above the WebView, and click-through so React keeps
+//! The parent `WebviewWindow` surface is covered by `WebView2`. This child is sized from
+//! `ViewportSyncPayload.viewport`, raised above the `WebView`, and click-through so React keeps
 //! pointer and wheel input.
 
 #![allow(
@@ -126,7 +126,7 @@ fn module_handle() -> Result<NonNull<c_void>, String> {
         GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
             overlay_wnd_proc as *const u16,
-            &mut module,
+            &raw mut module,
         )
     };
     if succeeded == 0 {
@@ -156,7 +156,7 @@ fn register_class(hinstance: NonNull<c_void>) -> Result<(), String> {
             };
             // SAFETY: class points at a fully initialized WNDCLASSEXW with a 'static class name
             // and a valid WndProc; hInstance is this module.
-            let atom = unsafe { RegisterClassExW(&class) };
+            let atom = unsafe { RegisterClassExW(&raw const class) };
             if atom == 0 {
                 Err("failed to register the Atlas viewport overlay window class".to_owned())
             } else {

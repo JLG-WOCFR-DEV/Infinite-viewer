@@ -73,6 +73,7 @@ pub struct ViewportHost {
     overlay: WindowsViewportOverlay,
 }
 
+#[cfg(not(windows))]
 fn create_instance_and_surface(
     window: WebviewWindow,
 ) -> Result<(wgpu::Instance, wgpu::Surface<'static>), String> {
@@ -94,7 +95,7 @@ async fn create_windows_overlay_surface(
     window
         .run_on_main_thread(move || {
             let _send_result = sender.send(create_windows_overlay_surface_on_main_thread(
-                dispatch_window,
+                &dispatch_window,
                 rect,
             ));
         })
@@ -106,7 +107,7 @@ async fn create_windows_overlay_surface(
 
 #[cfg(windows)]
 fn create_windows_overlay_surface_on_main_thread(
-    window: WebviewWindow,
+    window: &WebviewWindow,
     rect: OverlayRect,
 ) -> Result<(wgpu::Instance, wgpu::Surface<'static>, WindowsViewportOverlay), String> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
