@@ -1,5 +1,5 @@
 import { expect } from '@wdio/globals';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -737,6 +737,49 @@ describe('Infinite Viewer native desktop smoke', () => {
       expect(outcome.scanElapsedMs).toBeLessThan(30_000);
       expect(outcome.gridElapsedMs).toBeLessThan(5_000);
       expect(outcome.focusElapsedMs).toBeLessThan(5_000);
+    } finally {
+      await rm(scanRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('routes one dropped folder through the native grant and rejects every other path set', async () => {
+    const scanRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-drop-'));
+    try {
+      await writeTinyPngCorpus(scanRoot, 1);
+      const nestedFolder = join(scanRoot, 'nested');
+      const looseFile = join(scanRoot, 'loose.txt');
+      await mkdir(nestedFolder);
+      await writeFile(looseFile, 'not an image');
+
+      const dropTarget = $('[data-testid="atlas-viewport"]');
+      await browser.tauri.execute(async ({ core }) => core.invoke('library_e2e_set_drop_hover', { hovering: true }));
+      await expect(dropTarget).toHaveAttribute('data-drop-hover', 'true');
+      await browser.tauri.execute(async ({ core }) => core.invoke('library_e2e_set_drop_hover', { hovering: false }));
+      await expect(dropTarget).toHaveAttribute('data-drop-hover', 'false');
+
+      await $('[data-testid="diagnostic-console-clear"]').click();
+      await browser.tauri.execute(
+        async ({ core }, paths) => core.invoke('library_e2e_drop_paths', { paths }),
+        [looseFile],
+      );
+      await expect($('[data-testid="diagnostic-console-log"]')).toHaveText(
+        expect.stringContaining('Déposez un dossier, pas des fichiers isolés.'),
+      );
+
+      await browser.tauri.execute(
+        async ({ core }, paths) => core.invoke('library_e2e_drop_paths', { paths }),
+        [scanRoot, nestedFolder],
+      );
+      await expect($('[data-testid="diagnostic-console-log"]')).toHaveText(
+        expect.stringContaining('Déposez un seul dossier à la fois.'),
+      );
+
+      await browser.tauri.execute(
+        async ({ core }, paths) => core.invoke('library_e2e_drop_paths', { paths }),
+        [scanRoot],
+      );
+      await expect($('[data-testid="library-total"]')).toHaveText('1');
+      expect(await $('body').getText()).not.toContain(scanRoot);
     } finally {
       await rm(scanRoot, { recursive: true, force: true });
     }

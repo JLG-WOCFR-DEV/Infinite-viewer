@@ -9,6 +9,7 @@ mod viewport_host;
 mod windows_viewport_overlay;
 
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -543,19 +544,43 @@ fn install_library_drop_target(app: &AppHandle) {
             }
             DragDropEvent::Drop { paths, .. } => {
                 let _ = handle.emit(LIBRARY_DROP_HOVER_EVENT, false);
-                let state = handle.state::<LibraryScanState>();
-                match grant_dropped_folder(&state, paths) {
-                    Ok(grant_id) => {
-                        let _ = handle.emit(LIBRARY_FOLDER_GRANTED_EVENT, grant_id);
-                    }
-                    Err(code) => {
-                        let _ = handle.emit(LIBRARY_FOLDER_REJECTED_EVENT, code);
-                    }
-                }
+                emit_library_drop_result(&handle, paths);
             }
             _ => {}
         }
     });
+}
+
+fn emit_library_drop_result(app: &AppHandle, paths: &[PathBuf]) {
+    let state = app.state::<LibraryScanState>();
+    match grant_dropped_folder(&state, paths) {
+        Ok(grant_id) => {
+            let _ = app.emit(LIBRARY_FOLDER_GRANTED_EVENT, grant_id);
+        }
+        Err(code) => {
+            let _ = app.emit(LIBRARY_FOLDER_REJECTED_EVENT, code);
+        }
+    }
+}
+
+#[cfg(feature = "e2e")]
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "feature-gated native E2E command deserializes owned fixture paths"
+)]
+fn library_e2e_drop_paths(app: AppHandle, paths: Vec<PathBuf>) {
+    emit_library_drop_result(&app, &paths);
+}
+
+#[cfg(feature = "e2e")]
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects AppHandle by value for the feature-gated native E2E command"
+)]
+fn library_e2e_set_drop_hover(app: AppHandle, hovering: bool) {
+    let _ = app.emit(LIBRARY_DROP_HOVER_EVENT, hovering);
 }
 
 /// Starts the desktop application and installs its native commands and plugins.
@@ -597,8 +622,10 @@ pub fn run() -> Result<(), tauri::Error> {
     #[cfg(feature = "e2e")]
     let builder = builder.invoke_handler(desktop_invoke_handler![
         library_e2e_arm_scan_pause,
+        library_e2e_drop_paths,
         library_e2e_grant_folder,
         library_e2e_release_scan_pause,
+        library_e2e_set_drop_hover,
         media_worker_e2e_job_outcome,
         media_worker_e2e_reject_stale_preview,
     ]);

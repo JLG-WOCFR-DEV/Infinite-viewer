@@ -2735,7 +2735,9 @@ export function App() {
           ) : null}
           <span>
             Catalogue{' '}
-            <strong {...stylex.props(styles.statusStrong)}>{libraryTotal.toLocaleString('fr-FR')}</strong>
+            <strong data-testid="library-total" {...stylex.props(styles.statusStrong)}>
+              {libraryTotal.toLocaleString('fr-FR')}
+            </strong>
           </span>
           <span>
             Renderer{' '}

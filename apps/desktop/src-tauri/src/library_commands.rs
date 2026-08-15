@@ -70,11 +70,13 @@ impl DroppedFolderError {
 }
 
 pub fn select_dropped_folder(paths: &[PathBuf]) -> Result<PathBuf, DroppedFolderError> {
-    let mut directories = paths.iter().filter(|path| path.is_dir());
-    match (directories.next(), directories.next()) {
-        (Some(first), None) => Ok(first.clone()),
-        (None, _) => Err(DroppedFolderError::FolderRequired),
-        (Some(_), Some(_)) => Err(DroppedFolderError::SingleFolderRequired),
+    if paths.iter().any(|path| !path.is_dir()) {
+        return Err(DroppedFolderError::FolderRequired);
+    }
+    match paths {
+        [folder] => Ok(folder.clone()),
+        [] => Err(DroppedFolderError::FolderRequired),
+        _ => Err(DroppedFolderError::SingleFolderRequired),
     }
 }
 
@@ -1266,8 +1268,12 @@ mod scan_state_tests {
             Err(DroppedFolderError::FolderRequired)
         );
         assert_eq!(
-            select_dropped_folder(&[folder, nested]),
+            select_dropped_folder(&[folder.clone(), nested]),
             Err(DroppedFolderError::SingleFolderRequired)
+        );
+        assert_eq!(
+            select_dropped_folder(&[folder, file]),
+            Err(DroppedFolderError::FolderRequired)
         );
         Ok(())
     }

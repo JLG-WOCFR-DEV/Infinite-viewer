@@ -18,6 +18,14 @@ describe('Infinite Viewer browser shell', () => {
     await expect($('[data-testid="diagnostic-console-copy"]')).toBeDisplayed();
   });
 
+  it('advertises the folder-only native drop contract', async () => {
+    const target = $('[data-testid="atlas-library-drop-target"]');
+    await expect(target).toBeDisplayed();
+    await expect(target).toHaveAttribute('data-drop-hover', 'false');
+    await expect(target).toHaveText(expect.stringContaining('Déposez un dossier d’images'));
+    await expect(target.$('input[type="file"]')).not.toExist();
+  });
+
   it('toggles the diagnostic journal from the status bar', async () => {
     await expect($('[data-testid="atlas-diagnostic-console"]')).toBeDisplayed();
     await $('[data-testid="diagnostic-console-toggle"]').click();

@@ -451,6 +451,7 @@ export function ViewportRegion({
     return (
       <main
         data-testid="atlas-viewport"
+        data-drop-hover={dropHover ? 'true' : 'false'}
         ref={rootRef}
         {...stylex.props(styles.root)}
         aria-label="Viewport Infinite Viewer"
@@ -494,7 +495,12 @@ export function ViewportRegion({
   }
 
   return (
-    <main data-testid="atlas-viewport" {...stylex.props(styles.root)} aria-label="Viewport Infinite Viewer">
+    <main
+      data-testid="atlas-viewport"
+      data-drop-hover={dropHover ? 'true' : 'false'}
+      {...stylex.props(styles.root)}
+      aria-label="Viewport Infinite Viewer"
+    >
       <div
         ref={rootRef}
         {...stylex.props(styles.interactionSurface)}

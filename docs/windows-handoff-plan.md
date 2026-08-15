@@ -182,6 +182,8 @@ Les autres lots restent après B15, sauf indication contraire de Jérôme :
    le drop Tauri sur la fenêtre, refuser les fichiers isolés en 0.1 (dossier seulement), lancer
    le scan existant. Critère : déposer un dossier = même résultat que le picker ; E2E navigateur
    et E2E natif. Aucun chemin brut côté React (`locationKey` / grant opaque).
+   Windows fermé le 15 août 2026 : le test natif couvre hover, fichier et sélection multiple
+   refusés, puis scan réel d'un dossier via le grant opaque ; le rejeu natif macOS reste dû.
 2. **Réouverture de la dernière bibliothèque** au démarrage. Critère : cold start → images
    visibles sans clic.
 3. **Notation au clavier** : 1–5 étoiles, 0 efface, favoris/labels, viewport focusé.
