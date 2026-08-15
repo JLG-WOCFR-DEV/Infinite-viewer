@@ -149,20 +149,107 @@ describe('Infinite Viewer native desktop smoke', () => {
     ).toBe(true);
   });
 
-  it('exposes the root-scoped native library-search command', async () => {
-    const result = await browser.tauri.execute(async ({ core }) =>
-      core.invoke('library_search_assets', {
-        rootId: '00000000-0000-0000-0000-000000000000',
+  it('keeps native library search root-scoped and paginated', async () => {
+    const fixtureRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-search-'));
+    const primaryRoot = join(fixtureRoot, 'primary');
+    const secondaryRoot = join(fixtureRoot, 'secondary');
+    try {
+      await Promise.all([mkdir(primaryRoot), mkdir(secondaryRoot)]);
+      const png = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        'base64',
+      );
+      await Promise.all([
+        writeFile(join(primaryRoot, 'bretagne-alpha.png'), png),
+        writeFile(join(primaryRoot, 'bretagne-beta.png'), png),
+        writeFile(join(primaryRoot, 'normandie.png'), png),
+        writeFile(join(secondaryRoot, 'bretagne-foreign.png'), png),
+      ]);
+
+      const result = await browser.tauri.execute(
+        async ({ core }, roots) => {
+          const scan = async (path: string) => {
+            const internals = Reflect.get(window, '__TAURI_INTERNALS__');
+            const transformCallback = Reflect.get(internals ?? {}, 'transformCallback');
+            if (typeof transformCallback !== 'function') {
+              throw new TypeError('Tauri callback API is unavailable');
+            }
+            const callbackId = Number(Reflect.apply(transformCallback, internals, [() => undefined]));
+            if (!Number.isInteger(callbackId)) throw new TypeError('Tauri callback identifier is invalid');
+            const folderGrantId = await core.invoke('library_e2e_grant_folder', { path });
+            const response = await core.invoke('library_scan_folder', {
+              folderGrantId,
+              scanId: crypto.randomUUID(),
+              onProgress: `__CHANNEL__:${callbackId}`,
+            });
+            const rootId = Reflect.get(response ?? {}, 'rootId');
+            if (typeof rootId !== 'string') throw new TypeError('Scan did not return a root identifier');
+            return rootId;
+          };
+
+          const primaryRootId = await scan(roots.primary);
+          const secondaryRootId = await scan(roots.secondary);
+          const search = (rootId: string, offset: number, limit: number) =>
+            core.invoke('library_search_assets', { rootId, query: 'bretagne', offset, limit });
+          return {
+            primaryRootId,
+            secondaryRootId,
+            primaryFirst: await search(primaryRootId, 0, 1),
+            primarySecond: await search(primaryRootId, 1, 1),
+            primaryBeyond: await search(primaryRootId, 20, 10),
+            secondary: await search(secondaryRootId, 0, 20),
+          };
+        },
+        { primary: primaryRoot, secondary: secondaryRoot },
+      );
+
+      expect(result.primaryRootId).not.toBe(result.secondaryRootId);
+      for (const page of [
+        result.primaryFirst,
+        result.primarySecond,
+        result.primaryBeyond,
+        result.secondary,
+      ]) {
+        expect(isSearchPage(page)).toBe(true);
+      }
+      if (
+        !isSearchPage(result.primaryFirst) ||
+        !isSearchPage(result.primarySecond) ||
+        !isSearchPage(result.primaryBeyond) ||
+        !isSearchPage(result.secondary)
+      ) {
+        throw new TypeError('Unexpected library search payload');
+      }
+      expect(result.primaryFirst).toMatchObject({
+        rootId: result.primaryRootId,
         query: 'bretagne',
         offset: 0,
-        limit: 20,
-      }),
-    );
-    expect(isSearchPage(result)).toBe(true);
-    if (!isSearchPage(result)) throw new TypeError('Unexpected library search payload');
-    expect(result.query).toBe('bretagne');
-    expect(result.total).toBe(0);
-    expect(result.assets).toEqual([]);
+        total: 2,
+      });
+      expect(result.primarySecond).toMatchObject({
+        rootId: result.primaryRootId,
+        query: 'bretagne',
+        offset: 1,
+        total: 2,
+      });
+      expect(result.primaryFirst.assets).toHaveLength(1);
+      expect(result.primarySecond.assets).toHaveLength(1);
+      expect(result.primaryBeyond.assets).toEqual([]);
+      const primaryNames = [...result.primaryFirst.assets, ...result.primarySecond.assets].map((asset) =>
+        Reflect.get(asset ?? {}, 'fileName'),
+      );
+      expect(primaryNames).toEqual(['bretagne-alpha.png', 'bretagne-beta.png']);
+      expect(result.secondary).toMatchObject({
+        rootId: result.secondaryRootId,
+        query: 'bretagne',
+        offset: 0,
+        total: 1,
+      });
+      expect(result.secondary.assets).toHaveLength(1);
+      expect(Reflect.get(result.secondary.assets[0] ?? {}, 'fileName')).toBe('bretagne-foreign.png');
+    } finally {
+      await rm(fixtureRoot, { recursive: true, force: true });
+    }
   });
 
   it('streams bounded scan progress through the native channel', async () => {
@@ -752,9 +839,13 @@ describe('Infinite Viewer native desktop smoke', () => {
       await writeFile(looseFile, 'not an image');
 
       const dropTarget = $('[data-testid="atlas-viewport"]');
-      await browser.tauri.execute(async ({ core }) => core.invoke('library_e2e_set_drop_hover', { hovering: true }));
+      await browser.tauri.execute(async ({ core }) =>
+        core.invoke('library_e2e_set_drop_hover', { hovering: true }),
+      );
       await expect(dropTarget).toHaveAttribute('data-drop-hover', 'true');
-      await browser.tauri.execute(async ({ core }) => core.invoke('library_e2e_set_drop_hover', { hovering: false }));
+      await browser.tauri.execute(async ({ core }) =>
+        core.invoke('library_e2e_set_drop_hover', { hovering: false }),
+      );
       await expect(dropTarget).toHaveAttribute('data-drop-hover', 'false');
 
       await $('[data-testid="diagnostic-console-clear"]').click();
