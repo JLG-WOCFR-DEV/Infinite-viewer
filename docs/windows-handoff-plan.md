@@ -175,13 +175,17 @@ V21C est fermé au SHA propre `cee8b34` sur le volume NTFS du clone : `FILE_ID_I
 même identifiant Windows par chemin et handle, un rename le conserve, un remplacement le change
 et deux hardlinks le partagent. Les 9 tests du crate sont verts.
 
+V21E est fermé au SHA propre `0a36d91` : les 66 tests catalogue Windows valident la migration
+v6→v7, le conflit de séparateurs `a/b` contre `a\b` laissé explicitement non vérifié, le rollback
+injecté, le retry idempotent, les clés étrangères et `quick_check`.
+
 ## 6. Phase W4 — Preuves natives Windows dues (E3–E4)
 
 La plupart sont couvertes par le profil `native`/`full` ; le reste demande des scénarios ciblés.
 Items marqués « Windows dû » dans `docs/execution-roadmap.md` à fermer et re-statuer :
 
 - **Viewer** : V02, V20, V23, V25.
-- **Identité filesystem** : V21E (migration), V21F1/F2/F6
+- **Identité filesystem** : V21F1/F2/F6
   (staging + benchmark même SHA, séparateurs/casse Windows), V21G/H, V21L.
 - **Renommage** : R05 (équivalences NTFS), R07B/C/D sur **vrais dossiers NTFS** — tester les deux
   modes de casse (`fsutil.exe file setCaseSensitiveInfo <dir> enable`), noms réservés, ADS,
