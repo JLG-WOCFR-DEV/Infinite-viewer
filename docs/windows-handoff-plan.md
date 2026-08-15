@@ -205,6 +205,10 @@ mono-usage, résolveur catalogue chaud 7/7 et validator de frontière passent av
 Mauvais asset, clé inconnue ou supprimée renvoient la même erreur expurgée ; le chemin valide est
 exercé dans le profil natif WebView2 `ae069b4`.
 
+La partie performance Windows de V21L est verte : corpus 10k release `0a03219`, parcours natif
+10k `ae069b4`, puis scheduler 100k éligible `30db212` (p95 0 µs, p99 1 µs, max 601,2 µs,
+1,8 million d'échantillons). Ne fermer V21L qu'après la matrice V21K dont il dépend.
+
 ## 6. Phase W4 — Preuves natives Windows dues (E3–E4)
 
 La plupart sont couvertes par le profil `native`/`full` ; le reste demande des scénarios ciblés.

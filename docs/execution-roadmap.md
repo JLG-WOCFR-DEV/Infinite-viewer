@@ -176,7 +176,7 @@ Chaque tranche reste livrable et réversible séparément ; aucune tranche ne re
 | V21I | FAIT     | Luna + Terra | E2     | V21H      | Browse/preview TypeScript migrés vers `locationKey`                       | `absolutePath` absent des contrats/UI ; unitaires et E2E navigateur 8/8                         |
 | V21J | FAIT     | Terra        | E1     | V21I      | suppression des commandes IPC production acceptant des chemins bruts      | validator local, grants mono-usage et registre de lease privé prouvés                           |
 | V21K | PLANIFIÉ | Sol + Luna   | E3     | V21C–V21J | matrice E2E native chemins et renommages macOS/Windows au même SHA        | non-UTF8 Unix, Unicode/long/UNC Windows, case-only, hardlink, replacement                       |
-| V21L | EN COURS | Sol          | E2     | V21K      | preuve de non-régression 10k                                              | macOS catalogue et scheduler 100k verts sur SHA propre ; Windows dû                             |
+| V21L | EN COURS | Sol          | E2     | V21K      | preuve de non-régression 10k                                              | macOS/Windows 10k + scheduler 100k verts ; fermeture après matrice V21K                           |
 
 Le code cœur V21B est terminé lorsque son commit est propre ; `V21` reste `EN COURS` tant que V21K et V21L ne sont pas
 verts. L'ancien catalogue lossy est migré sans deviner : toute ligne non vérifiable reste explicitement à réconcilier.
@@ -223,6 +223,11 @@ traversent Tauri. Clippy strict est vert ; le profil natif `ae069b4` apporte la 
 
 V21I–J restent fermés par leurs preuves macOS et navigateurs existantes. Le scheduler borné ne conserve que les jobs
 actifs et son benchmark release 100k reste sous 1 ms maximum après suppression de la compaction globale à 107,5 ms.
+
+La preuve de performance Windows de V21L est prête, sans desserrer de budget : corpus 10k release éligible à `0a03219`,
+parcours natif 10k Grid/Focus à `ae069b4`, puis scheduler 100k au SHA propre `30db212`. Ce dernier mesure 1,8 million de
+soumissions en 1,015 s, p95 0 µs, p99 1 µs et maximum 601,2 µs, avec 90 000 jobs supersédés pour 10 000 survivants par
+passage. V21L reste `EN COURS`, car sa dépendance V21K exige encore la matrice native Windows des chemins et renommages.
 
 La reprise V08 est désormais explicite : un échec de preview reste bloqué jusqu'à l'action « Réessayer » et ne relance
 plus le même job à chaque rafraîchissement du statut worker. Les codes d'échec sont traduits en messages courts sans
