@@ -142,7 +142,7 @@ reste intégralement dû sur ce même commit.
 | V23 | EN COURS | Sol          | E2     | B02, V02  | ouverture/migrations catalogue sérialisées      | threads locaux verts ; contention multi-process bornée reste à injecter                       |
 | V24 | FAIT     | Terra + Sol  | E2     | V02, V04  | présence par identité de scan                   | même milliseconde, decode rouge et snapshot tronqué ne purgent aucun présent                  |
 | V25 | EN COURS | Terra + Sol  | E2     | V02, V20  | ack d'abandon borné sur I/O fichier bloquée     | abandon, takeover après TTL et fencing prouvés localement ; preuve Windows reste              |
-| V26 | EN COURS | Terra + Sol  | E2     | B04       | initialisation viewport native récupérable      | premier sync hors rAF + tâche persistante prouvés sur macOS ; preuve Windows reste            |
+| V26 | FAIT     | Terra + Sol  | E2     | B04       | initialisation viewport native récupérable      | premier sync + tâche persistante prouvés macOS/Windows ; natif vert à `add3e8b`               |
 | V27 | EN COURS | Luna + Terra | E2     | V01       | glisser-déposer d’un dossier sur la fenêtre     | Chrome 13/13 + natif Windows 11/11 verts ; preuve native macOS au SHA final restant           |
 
 ### Contrats Viewer

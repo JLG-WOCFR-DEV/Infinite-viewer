@@ -151,6 +151,9 @@ Preuve Windows du 15 août 2026 : profil `full` 49/49 vert au SHA propre `6022d8
 benchmarks/soak sous budget sur `iv-windows-x64-rtx4080`. B15 reste `EN COURS` jusqu'au rejeu
 macOS du même SHA ; B16 est fermé par le rejeu visuel Windows.
 
+V26 est fermé au SHA `add3e8b` : le profil natif éligible prouve le premier rendu récupérable et
+le test unitaire conserve la même tâche d'initialisation après timeout.
+
 ## 6. Phase W4 — Preuves natives Windows dues (E3–E4)
 
 La plupart sont couvertes par le profil `native`/`full` ; le reste demande des scénarios ciblés.
