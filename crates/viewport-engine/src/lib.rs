@@ -412,14 +412,13 @@ mod tests {
     }
 
     #[test]
-    fn frontend_camel_case_input_events_deserialize() {
+    fn frontend_camel_case_input_events_deserialize() -> Result<(), serde_json::Error> {
         let pointer_move = serde_json::from_value::<ViewportInputEvent>(serde_json::json!({
             "type": "pointerMove",
             "x": 5.0,
             "y": 8.0,
             "dtMs": 10.0
-        }))
-        .expect("pointerMove from the chrome must accept dtMs");
+        }))?;
         assert_eq!(
             pointer_move,
             ViewportInputEvent::PointerMove {
@@ -433,8 +432,7 @@ mod tests {
             "type": "scrollPan",
             "deltaX": 1.0,
             "deltaY": -2.0
-        }))
-        .expect("scrollPan from the chrome must accept deltaX/deltaY");
+        }))?;
         assert_eq!(
             scroll_pan,
             ViewportInputEvent::ScrollPan {
@@ -448,8 +446,7 @@ mod tests {
             "x": 12.0,
             "y": 24.0,
             "deltaLog2": -0.25
-        }))
-        .expect("zoom from the chrome must accept deltaLog2");
+        }))?;
         assert_eq!(
             zoom,
             ViewportInputEvent::Zoom {
@@ -458,5 +455,6 @@ mod tests {
                 delta_log2: -0.25
             }
         );
+        Ok(())
     }
 }

@@ -1,3 +1,4 @@
+/* oxlint-disable jsx-a11y/no-noninteractive-tabindex -- Axe requires keyboard focus on both bounded scroll regions in this module. */
 import { IconButton } from '@atlas/ui';
 import { atlasTokens } from '@atlas/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
@@ -202,10 +203,21 @@ export function DiagnosticConsole({ snapshot }: DiagnosticConsoleProps) {
           onClick={clear}
         />
       </header>
-      <pre data-testid="diagnostic-console-report" {...stylex.props(styles.report)}>
+      <pre
+        data-testid="diagnostic-console-report"
+        aria-label="Rapport de diagnostic"
+        tabIndex={0}
+        {...stylex.props(styles.report)}
+      >
         {report}
       </pre>
-      <ul ref={listRef} data-testid="diagnostic-console-log" {...stylex.props(styles.list)}>
+      <ul
+        ref={listRef}
+        data-testid="diagnostic-console-log"
+        aria-label="Entrées du journal de diagnostic"
+        tabIndex={0}
+        {...stylex.props(styles.list)}
+      >
         {entries.length === 0 ? (
           <li {...stylex.props(styles.empty)}>Aucune entrée. Les erreurs, avertissements et infos console apparaissent ici.</li>
         ) : (

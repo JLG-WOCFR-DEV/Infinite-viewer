@@ -741,14 +741,14 @@ mod tests {
 
     #[test]
     fn native_timestamp_uses_floor_seconds_before_the_epoch() {
-        let one_nanosecond_before_epoch = UNIX_EPOCH
-            .checked_sub(Duration::from_nanos(1))
+        let one_millisecond_before_epoch = UNIX_EPOCH
+            .checked_sub(Duration::from_millis(1))
             .unwrap_or_else(|| unreachable!("the Unix epoch must support subtraction"));
         assert_eq!(
-            native_timestamp(one_nanosecond_before_epoch),
-            Some((-1, 999_999_999))
+            native_timestamp(one_millisecond_before_epoch),
+            Some((-1, 999_000_000))
         );
-        assert_eq!(timestamp_to_milliseconds(-1, 999_999_999), Some(-1));
+        assert_eq!(timestamp_to_milliseconds(-1, 999_000_000), Some(-1));
     }
 
     #[test]

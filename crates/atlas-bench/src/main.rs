@@ -26,6 +26,10 @@ const DEFAULT_PROFILE: &str = "smoke";
 const TARGET_REFRESH_HZ: u32 = 120;
 const HISTOGRAM_MAX_US: usize = 100_000;
 const HISTOGRAM_RESOLUTION_US: f64 = 1.0;
+#[cfg(windows)]
+const SCHEDULER_FIXTURE_ROOT: &str = r"C:\infinite-viewer-fixture";
+#[cfg(not(windows))]
+const SCHEDULER_FIXTURE_ROOT: &str = "/fixture";
 
 #[derive(Debug)]
 struct Cli {
@@ -444,7 +448,7 @@ fn scheduler_fixture(job_count: usize, asset_count: usize) -> Result<Vec<MediaJo
                 },
                 geometry_revision: 0,
                 source: MediaSource::from_absolute_path(
-                    Path::new(&format!("/fixture/{asset_index}.jpg")),
+                    &Path::new(SCHEDULER_FIXTURE_ROOT).join(format!("{asset_index}.jpg")),
                     None,
                     None,
                     None,

@@ -131,11 +131,22 @@ struct QueuedJob {
 #[cfg(test)]
 mod tests {
     use atlas_media_protocol::{JobPriority, MediaJob, MediaJobKind, MediaSource};
-    use std::path::Path;
+    use std::path::PathBuf;
 
     use uuid::Uuid;
 
     use super::{MAX_QUEUED_MEDIA_JOBS, MediaScheduler, SchedulerError};
+
+    fn test_absolute_path() -> PathBuf {
+        #[cfg(windows)]
+        {
+            PathBuf::from(r"C:\infinite-viewer-fixture\image.jpg")
+        }
+        #[cfg(not(windows))]
+        {
+            PathBuf::from("/tmp/image.jpg")
+        }
+    }
 
     fn job(
         asset_id: Uuid,
@@ -147,7 +158,7 @@ mod tests {
             asset_id,
             priority,
             geometry_revision: 0,
-            source: MediaSource::from_absolute_path(Path::new("/tmp/image.jpg"), None, None, None)?,
+            source: MediaSource::from_absolute_path(&test_absolute_path(), None, None, None)?,
             kind: MediaJobKind::DecodePreview { max_edge },
         })
     }

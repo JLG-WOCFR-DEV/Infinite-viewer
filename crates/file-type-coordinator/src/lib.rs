@@ -600,6 +600,8 @@ mod tests {
     }
 
     fn image_root(count: usize, hardlink: bool) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
+        #[cfg(not(unix))]
+        let _ = hardlink;
         let directory = tempfile::tempdir()?;
         let first = directory.path().join("image-0.png");
         ImageBuffer::from_pixel(3, 2, Rgba([1_u8, 2, 3, 255])).save_with_format(&first, ImageFormat::Png)?;

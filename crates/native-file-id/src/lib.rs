@@ -429,7 +429,9 @@ fn windows_fields_to_probe(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::fs;
+    #[cfg(unix)]
     use std::io;
 
     use super::{

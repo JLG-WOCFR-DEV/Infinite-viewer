@@ -629,10 +629,9 @@ fn validate_entry(entry: &PreparedRenameEntry) -> Result<(), RenameJournalError>
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        PreparedRenameEntry, PreparedRenameOperation, RenameEntryState, RenameJournalError,
-        RenameOperationLineage, RenameOperationState,
-    };
+    #[cfg(unix)]
+    use super::{PreparedRenameEntry, PreparedRenameOperation, RenameJournalError};
+    use super::{RenameEntryState, RenameOperationLineage, RenameOperationState};
 
     #[cfg(unix)]
     fn prepared_entry(

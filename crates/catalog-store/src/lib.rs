@@ -6945,13 +6945,14 @@ mod tests {
         CacheEntryRecord, CatalogError, CatalogStore, CatalogStoreConfig,
         FILE_TYPE_DETECTION_CACHE_MIGRATION_VERSION, FTS5_MIGRATION_VERSION, FileTypeDetectionPublishStatus,
         LOCATION_OWNER_INDEX_MIGRATION_VERSION, NativePathMigrationStep, RENAME_JOURNAL_MIGRATION_VERSION,
-        RENAME_LINEAGE_MIGRATION_VERSION, ReconciliationError, RenameCatalogCommitBoundary, RootRecord,
-        SCAN_LEASE_MIGRATION_VERSION, SCAN_SOURCE_FINGERPRINT_MIGRATION_VERSION,
-        SNAPSHOT_STAGING_MIGRATION_VERSION, SearchDocument, UserRenameOperation, UserRenameOperationAction,
-        UserRenameOperationCursor, apply_migration, apply_migrations_with_hook, apply_native_path_migration,
-        apply_snapshot_staging_migration, claimed_extension_for_relative_path,
-        commit_published_rename_with_hook, configure_connection,
+        RENAME_LINEAGE_MIGRATION_VERSION, RootRecord, SCAN_LEASE_MIGRATION_VERSION,
+        SCAN_SOURCE_FINGERPRINT_MIGRATION_VERSION, SNAPSHOT_STAGING_MIGRATION_VERSION, SearchDocument,
+        UserRenameOperation, UserRenameOperationAction, UserRenameOperationCursor, apply_migration,
+        apply_migrations_with_hook, apply_native_path_migration, apply_snapshot_staging_migration,
+        claimed_extension_for_relative_path, configure_connection,
     };
+    #[cfg(unix)]
+    use super::{ReconciliationError, RenameCatalogCommitBoundary, commit_published_rename_with_hook};
     use atlas_file_type_core::{
         ConfidenceScore, DetectionCancellation, DetectionDecision, DetectorDescriptor, DetectorErrorKind,
         FakeDetectionResponse, FakeFileTypeDetector, FileTypeCandidate, FileTypeDetectionOutcome,
@@ -6959,13 +6960,18 @@ mod tests {
     };
     use atlas_geometry_core::{GeometryEdit, NormalizedRect};
     use atlas_library_scanner::{ObservedPath, ScanReport, ScannedAsset};
-    use atlas_native_file_id::{NativeFileIdKey, NativeFileIdParts, NativeFileIdProbe, probe_path};
+    use atlas_native_file_id::{NativeFileIdKey, NativeFileIdParts};
+    #[cfg(unix)]
+    use atlas_native_file_id::{NativeFileIdProbe, probe_path};
     use atlas_native_path_key::NativePathKey;
+    #[cfg(unix)]
     use atlas_rename_core::{
-        NativeTimestamp, PreparedRenameEntry, PreparedRenameOperation, RenameEntryState, RenameFingerprint,
-        RenameJournalError, RenameOperationLineage, RenameOperationState, TransitionKind,
+        NativeTimestamp, PreparedRenameEntry, PreparedRenameOperation, RenameFingerprint, RenameJournalError,
+        TransitionKind,
     };
+    use atlas_rename_core::{RenameEntryState, RenameOperationLineage, RenameOperationState};
     use rusqlite::{Connection, OptionalExtension, params};
+    #[cfg(unix)]
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
     use std::sync::{
@@ -6974,6 +6980,17 @@ mod tests {
     };
     use std::time::Duration;
     use uuid::Uuid;
+
+    fn test_absolute_root(name: &str) -> PathBuf {
+        #[cfg(windows)]
+        {
+            Path::new(r"C:\").join(name)
+        }
+        #[cfg(not(windows))]
+        {
+            Path::new("/").join(name)
+        }
+    }
 
     fn test_asset(id: Uuid) -> AssetRecord {
         AssetRecord {
@@ -8841,22 +8858,23 @@ mod tests {
 
     fn synthetic_scan_report(asset_count: usize, scan_number: u128) -> Result<ScanReport, CatalogError> {
         let root_id = Uuid::from_u128(1);
-        let root_path = Path::new("/benchmark");
-        let root_path_key = NativePathKey::from_absolute_path(root_path)?;
+        let root_path = test_absolute_root("benchmark");
+        let root_path_key = NativePathKey::from_absolute_path(&root_path)?;
         let assets = (0..asset_count)
             .map(|index| {
                 let relative_path = format!("batch/image-{index:06}.jpg");
                 let file_name = format!("image-{index:06}.jpg");
                 let relative_path_key = NativePathKey::from_relative_path(Path::new(&relative_path))?;
-                let absolute_path = format!("/benchmark/{relative_path}");
+                let absolute_path = root_path.join(&relative_path);
+                let absolute_path_display = absolute_path.display().to_string();
                 Ok(ScannedAsset {
                     asset_id: Uuid::from_u128(index as u128 + 10),
                     root_id,
-                    absolute_path_key: NativePathKey::from_absolute_path(Path::new(&absolute_path))?,
-                    absolute_path_display: absolute_path.clone(),
+                    absolute_path_key: NativePathKey::from_absolute_path(&absolute_path)?,
+                    absolute_path_display: absolute_path_display.clone(),
                     relative_path_key,
                     relative_path_display: relative_path.clone(),
-                    absolute_path,
+                    absolute_path: absolute_path_display,
                     relative_path,
                     file_name,
                     media_type: "image/jpeg".to_owned(),
@@ -8889,7 +8907,7 @@ mod tests {
             root_path_key,
             root_file_id_key: None,
             root_path_display: root_path.display().to_string(),
-            root_path: "/benchmark".to_owned(),
+            root_path: root_path.display().to_string(),
             started_at_ms: i64::try_from(scan_number).unwrap_or(i64::MAX - 1),
             completed_at_ms: i64::try_from(scan_number).unwrap_or(i64::MAX),
             discovered_count: assets.len(),
@@ -8963,7 +8981,7 @@ mod tests {
 
         store.upsert_root(&RootRecord {
             id: root_id,
-            path: PathBuf::from("/library"),
+            path: test_absolute_root("library"),
             volume_id: Some("volume-1".to_owned()),
             created_at: 1,
         })?;
@@ -8998,10 +9016,10 @@ mod tests {
         let mut store = CatalogStore::open_in_memory(true)?;
         let primary_root = Uuid::new_v4();
         let other_root = Uuid::new_v4();
-        for (id, path) in [(primary_root, "/primary"), (other_root, "/other")] {
+        for (id, root_name) in [(primary_root, "primary"), (other_root, "other")] {
             store.upsert_root(&RootRecord {
                 id,
-                path: PathBuf::from(path),
+                path: test_absolute_root(root_name),
                 volume_id: None,
                 created_at: 1,
             })?;
@@ -9090,10 +9108,10 @@ mod tests {
         let mut store = CatalogStore::open_in_memory(true)?;
         let primary_root = Uuid::new_v4();
         let other_root = Uuid::new_v4();
-        for (id, path) in [(primary_root, "/primary"), (other_root, "/other")] {
+        for (id, root_name) in [(primary_root, "primary"), (other_root, "other")] {
             store.upsert_root(&RootRecord {
                 id,
-                path: PathBuf::from(path),
+                path: test_absolute_root(root_name),
                 volume_id: None,
                 created_at: 1,
             })?;

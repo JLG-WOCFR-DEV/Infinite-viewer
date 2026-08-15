@@ -540,6 +540,10 @@ mod tests {
 
     #[test]
     fn absolute_and_relative_apis_enforce_kind_and_traversal() {
+        #[cfg(windows)]
+        let absolute_traversal = Path::new(r"C:\photos\..\private");
+        #[cfg(not(windows))]
+        let absolute_traversal = Path::new("/photos/../private");
         assert!(NativePathKey::from_relative_path(Path::new("nested/photo.png")).is_ok());
         assert_eq!(
             NativePathKey::from_relative_path(Path::new("/photos")),
@@ -553,7 +557,7 @@ mod tests {
             Err(NativePathKeyError::RelativeTraversal)
         );
         assert_eq!(
-            NativePathKey::from_absolute_path(Path::new("/photos/../private")),
+            NativePathKey::from_absolute_path(absolute_traversal),
             Err(NativePathKeyError::AbsoluteTraversal)
         );
         assert_eq!(

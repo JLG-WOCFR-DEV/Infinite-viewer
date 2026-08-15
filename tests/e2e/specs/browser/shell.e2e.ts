@@ -311,7 +311,7 @@ describe('Infinite Viewer browser shell', () => {
         (button) => getComputedStyle(button).backgroundColor,
       );
       const activeBackgrounds = [
-        ...document.querySelectorAll('[aria-current="page"], [aria-pressed="true"]'),
+        ...document.querySelectorAll('[data-testid="layout-switcher"] [aria-pressed="true"]'),
       ].map((element) => getComputedStyle(element).backgroundColor);
       const describedBy = renamePanel
         .querySelector<HTMLInputElement>('[data-testid="rename-template"]')

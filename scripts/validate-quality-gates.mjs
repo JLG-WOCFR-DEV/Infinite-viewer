@@ -60,6 +60,7 @@ for (const script of [
 }
 
 const e2ePackageJson = JSON.parse(await readFile('tests/e2e/package.json', 'utf8'));
+const browserRunner = await readFile('tests/e2e/scripts/run-browser-e2e.mjs', 'utf8');
 assert(
   e2ePackageJson.scripts.test === 'npm run test:unit',
   'the workspace unit gate must not duplicate browser E2E',
@@ -68,6 +69,21 @@ assert(
   e2ePackageJson.scripts['test:browser'] === 'node scripts/run-browser-e2e.mjs',
   'browser E2E must remain an explicit dedicated gate',
 );
+assert(
+  browserRunner.includes(
+    "const viteCli = fileURLToPath(new URL('../../../node_modules/vite/bin/vite.js', import.meta.url));",
+  ) &&
+    browserRunner.includes("const server = spawn(\n  process.execPath,\n  [viteCli,") &&
+    browserRunner.includes('cwd: desktopRoot,'),
+  'browser E2E must launch the hoisted Vite CLI directly with Node',
+);
+assert(
+  browserRunner.includes(
+    "const wdioCli = fileURLToPath(new URL('../../../node_modules/@wdio/cli/bin/wdio.js', import.meta.url));",
+  ) && browserRunner.includes("spawn(process.execPath, [wdioCli,"),
+  'browser E2E must launch the hoisted WDIO CLI directly with Node',
+);
+assert(!browserRunner.includes('shell:'), 'browser E2E spawns must not delegate to a platform shell');
 
 const oxlint = JSON.parse(await readFile('.oxlintrc.json', 'utf8'));
 assert(oxlint.options.typeAware === true, 'Oxlint type-aware mode must remain enabled');

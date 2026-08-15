@@ -325,7 +325,9 @@ mod tests {
     use image::{ImageBuffer, ImageFormat, Rgba};
     use tempfile::tempdir;
 
-    use super::{CodecError, decode_preview, decode_preview_with_hook, inspect_source};
+    #[cfg(unix)]
+    use super::decode_preview_with_hook;
+    use super::{CodecError, decode_preview, inspect_source};
 
     #[test]
     fn inspects_and_decodes_png_without_exceeding_requested_edge() -> Result<(), Box<dyn std::error::Error>> {

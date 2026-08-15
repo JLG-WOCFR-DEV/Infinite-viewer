@@ -565,7 +565,7 @@ pub enum WorkerEvent {
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use super::{
         BoundedLine, BufferLease, ColorSpace, ImageBufferDescriptor, ImageMetadata, JobPriority,
@@ -573,6 +573,17 @@ mod tests {
         WorkerCommand, WorkerEvent, WorkerFailureCode, WorkerProtocolErrorCode, read_bounded_line,
     };
     use uuid::Uuid;
+
+    fn test_absolute_path() -> PathBuf {
+        #[cfg(windows)]
+        {
+            PathBuf::from(r"C:\infinite-viewer-fixture\photo.jpg")
+        }
+        #[cfg(not(windows))]
+        {
+            PathBuf::from("/library/photo.jpg")
+        }
+    }
 
     #[test]
     fn focus_jobs_sort_above_background_jobs() {
@@ -601,25 +612,21 @@ mod tests {
 
     #[test]
     fn commands_round_trip_through_json() -> Result<(), Box<dyn std::error::Error>> {
+        let source_path = test_absolute_path();
         let command = WorkerCommand::Submit {
             job: MediaJob {
                 id: Uuid::new_v4(),
                 asset_id: Uuid::new_v4(),
                 priority: JobPriority::Visible,
                 geometry_revision: 0,
-                source: MediaSource::from_absolute_path(
-                    Path::new("/library/photo.jpg"),
-                    None,
-                    Some(42),
-                    Some(123),
-                )?,
+                source: MediaSource::from_absolute_path(&source_path, None, Some(42), Some(123))?,
                 kind: MediaJobKind::DecodePreview { max_edge: 320 },
             },
         };
         let encoded = serde_json::to_string(&command)?;
         let decoded: WorkerCommand = serde_json::from_str(&encoded)?;
         assert_eq!(decoded, command);
-        assert!(!encoded.contains("/library/photo.jpg"));
+        assert!(!encoded.contains(&source_path.display().to_string()));
         assert!(encoded.contains("nativePath"));
         Ok(())
     }
@@ -627,7 +634,7 @@ mod tests {
     #[test]
     fn native_path_wire_rejects_relative_or_malformed_json() -> Result<(), Box<dyn std::error::Error>> {
         assert!(NativePathWire::from_absolute_path(Path::new("relative.png")).is_err());
-        let source = MediaSource::from_absolute_path(Path::new("/library/photo.jpg"), None, None, None)?;
+        let source = MediaSource::from_absolute_path(&test_absolute_path(), None, None, None)?;
         let mut encoded = serde_json::to_value(source)?;
         encoded["nativePath"]["blob"] = serde_json::json!([1, 2, 3]);
         let malformed = serde_json::from_value::<MediaSource>(encoded);
