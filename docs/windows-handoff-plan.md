@@ -163,12 +163,16 @@ explicitement avec une nouvelle génération, une preview saine termine et la so
 V10 est fermé par le même profil : 10 000 PNG sont indexés, la fenêtre reste bornée à 512,
 Grid puis Focus sont rendus avec un arbre accessible borné et des temps de frame sous budget.
 
+V05 est fermé au SHA propre `29dc567` : le profil natif éligible 4/4 indexe deux dossiers NTFS
+non vides, pagine les deux résultats de la racine primaire et exclut le résultat homonyme de la
+seconde racine. La suite native compte 11/11 scénarios WebView2 verts.
+
 ## 6. Phase W4 — Preuves natives Windows dues (E3–E4)
 
 La plupart sont couvertes par le profil `native`/`full` ; le reste demande des scénarios ciblés.
 Items marqués « Windows dû » dans `docs/execution-roadmap.md` à fermer et re-statuer :
 
-- **Viewer** : V02, V05, V09 (source modifiée pendant decode), V20, V23, V25.
+- **Viewer** : V02, V09 (source modifiée pendant decode), V20, V23, V25.
 - **Identité filesystem** : V21C (`FILE_ID_INFO` sur cas réels), V21E (migration), V21F1/F2/F6
   (staging + benchmark même SHA, séparateurs/casse Windows), V21G/H, V21L.
 - **Renommage** : R05 (équivalences NTFS), R07B/C/D sur **vrais dossiers NTFS** — tester les deux
