@@ -92,6 +92,21 @@ async function writeTinyPngCorpus(root: string, count: number): Promise<void> {
   }
 }
 
+async function waitForNativeInstanceCount(expected: number): Promise<unknown> {
+  return browser.tauri.execute(async ({ core }, target) => {
+    const deadline = Date.now() + 5_000;
+    let lastSnapshot: unknown = null;
+    while (Date.now() < deadline) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- The native renderer owns the asynchronous React-to-Rust transition.
+      lastSnapshot = await core.invoke('viewport_benchmark_snapshot');
+      if (Number(Reflect.get(lastSnapshot ?? {}, 'instanceCount')) === target) return lastSnapshot;
+      // oxlint-disable-next-line eslint/no-await-in-loop -- A frame-sized backoff observes the renderer without busy-polling.
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 16));
+    }
+    throw new Error(`Timed out waiting for ${target} native instances: ${JSON.stringify(lastSnapshot)}`);
+  }, expected);
+}
+
 describe('Infinite Viewer native desktop smoke', () => {
   it('boots the Tauri shell and exposes the native viewport boundary', async () => {
     const app = $('[data-testid="atlas-app"]');
@@ -486,12 +501,12 @@ describe('Infinite Viewer native desktop smoke', () => {
         const callbackId = Number(Reflect.apply(transformCallback, internals, [() => undefined]));
         if (!Number.isInteger(callbackId)) throw new TypeError('Tauri callback identifier is invalid');
         const folderGrantId = await core.invoke('library_e2e_grant_folder', { path });
-        const scan = await core.invoke('library_scan_folder', {
+        const scanResult = await core.invoke('library_scan_folder', {
           folderGrantId,
           scanId,
           onProgress: `__CHANNEL__:${callbackId}`,
         });
-        const rootId = Reflect.get(scan ?? {}, 'rootId');
+        const rootId = Reflect.get(scanResult ?? {}, 'rootId');
         if (typeof rootId !== 'string') throw new TypeError('Scan did not return a root identifier');
         const page = await core.invoke('library_browse_page', { rootId, offset: 0, limit: 10 });
         const assets = Reflect.get(page ?? {}, 'assets');
@@ -682,7 +697,7 @@ describe('Infinite Viewer native desktop smoke', () => {
     const scanRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-10k-'));
     try {
       await writeTinyPngCorpus(scanRoot, 10_000);
-      const outcome = await browser.tauri.execute(async ({ core }, path) => {
+      const scan = await browser.tauri.execute(async ({ core }, path) => {
         const startedAt = performance.now();
         const scanId = crypto.randomUUID();
         const internals = Reflect.get(window, '__TAURI_INTERNALS__');
@@ -691,13 +706,13 @@ describe('Infinite Viewer native desktop smoke', () => {
         const callbackId = Number(Reflect.apply(transformCallback, internals, [() => undefined]));
         if (!Number.isInteger(callbackId)) throw new TypeError('Tauri callback identifier is invalid');
         const folderGrantId = await core.invoke('library_e2e_grant_folder', { path });
-        const scan = await core.invoke('library_scan_folder', {
+        const scanResult = await core.invoke('library_scan_folder', {
           folderGrantId,
           scanId,
           onProgress: `__CHANNEL__:${callbackId}`,
         });
         const scanElapsedMs = performance.now() - startedAt;
-        const rootId = Reflect.get(scan ?? {}, 'rootId');
+        const rootId = Reflect.get(scanResult ?? {}, 'rootId');
         if (typeof rootId !== 'string') throw new TypeError('Scan did not return a root identifier');
 
         const page = await core.invoke('library_browse_page', { rootId, offset: 0, limit: 512 });
@@ -705,97 +720,82 @@ describe('Infinite Viewer native desktop smoke', () => {
         if (!Array.isArray(assets) || assets.length !== 512) {
           throw new TypeError('Browse did not return the bounded 512-asset window');
         }
-        const viewportElement = document.querySelector<HTMLElement>('[data-testid="atlas-viewport"]');
-        if (!viewportElement) throw new TypeError('Viewport element is unavailable');
-        const viewport = viewportElement.getBoundingClientRect();
-        const syncPayload = {
-          windowWidth: window.innerWidth,
-          windowHeight: window.innerHeight,
-          viewport: { x: viewport.x, y: viewport.y, width: viewport.width, height: viewport.height },
-          dpiScale: window.devicePixelRatio,
-          layoutMode: 'grid',
-          theme: 'dark',
-          instanceCount: 10_000,
-        };
-        const sceneAssets = assets.map((asset, index) => {
-          const width = Number(Reflect.get(asset ?? {}, 'width'));
-          const height = Number(Reflect.get(asset ?? {}, 'height'));
-          const crop = Reflect.get(asset ?? {}, 'crop');
-          const cropRect =
-            typeof crop === 'object' && crop !== null
-              ? [
-                  Number(Reflect.get(crop, 'x')),
-                  Number(Reflect.get(crop, 'y')),
-                  Number(Reflect.get(crop, 'width')),
-                  Number(Reflect.get(crop, 'height')),
-                ]
-              : [0, 0, 1, 1];
-          return {
-            itemId: String(Reflect.get(asset ?? {}, 'locationKey')),
-            assetId: String(Reflect.get(asset ?? {}, 'assetId')),
-            layoutIndex: Number(Reflect.get(asset ?? {}, 'layoutIndex')),
-            aspectRatio: width > 0 && height > 0 ? width / height : 1,
-            quarterTurns: Number(Reflect.get(asset ?? {}, 'quarterTurns')),
-            straightenDegrees: Number(Reflect.get(asset ?? {}, 'straightenDegrees')),
-            cropRect,
-            cropEditing: false,
-            cropAspectRatio: null,
-            selected: index === 0,
-            active: index === 0,
-            accessibilityLabel: String(Reflect.get(asset ?? {}, 'fileName')),
-          };
-        });
-        const gridStartedAt = performance.now();
-        await core.invoke('viewport_sync', { payload: syncPayload });
-        const grid = await core.invoke('viewport_set_scene', {
-          payload: {
-            totalAssets: 10_000,
-            windowOffset: 0,
-            windowLimit: sceneAssets.length,
-            assets: sceneAssets,
-          },
-        });
-        const gridElapsedMs = performance.now() - gridStartedAt;
-        const gridWindow = await core.invoke('viewport_page_window', { pageSize: 512, maxPages: 2 });
-        const gridVisibility = await core.invoke('viewport_visibility_snapshot');
-
-        const active = sceneAssets.at(-1);
-        if (!active) throw new TypeError('Focus asset is unavailable');
-        const focusAssets = sceneAssets.map((asset) => ({
-          ...asset,
-          selected: asset.itemId === active.itemId,
-          active: asset.itemId === active.itemId,
-        }));
-        const focusStartedAt = performance.now();
-        await core.invoke('viewport_sync', {
-          payload: { ...syncPayload, layoutMode: 'focus' },
-        });
-        const focus = await core.invoke('viewport_set_scene', {
-          payload: {
-            totalAssets: 10_000,
-            windowOffset: 0,
-            windowLimit: focusAssets.length,
-            assets: focusAssets,
-          },
-        });
-        const focusElapsedMs = performance.now() - focusStartedAt;
-        const accessibility = await core.invoke('viewport_accessibility_snapshot');
-        const benchmark = await core.invoke('viewport_benchmark_snapshot');
         return {
-          accessibility,
-          benchmark,
-          discoveredCount: Reflect.get(scan ?? {}, 'discoveredCount'),
-          focus,
-          focusElapsedMs,
-          grid,
-          gridElapsedMs,
-          gridVisibility,
-          gridWindow,
+          assets,
+          discoveredCount: Reflect.get(scanResult ?? {}, 'discoveredCount'),
           pageAssetCount: assets.length,
           pageTotal: Reflect.get(page ?? {}, 'total'),
+          rootId,
           scanElapsedMs,
         };
       }, scanRoot);
+
+      const active = scan.assets.at(-1);
+      if (!active) throw new TypeError('Focus asset is unavailable');
+      await browser.execute(
+        (payload) => {
+          const bridge = Reflect.get(window, 'infiniteViewerE2E');
+          const hydrateLibrary = Reflect.get(bridge ?? {}, 'hydrateLibrary');
+          const selectLocation = Reflect.get(bridge ?? {}, 'selectLocation');
+          if (typeof hydrateLibrary !== 'function' || typeof selectLocation !== 'function') {
+            throw new TypeError('Missing E2E library bridge');
+          }
+          Reflect.apply(hydrateLibrary, bridge, [
+            {
+              rootId: payload.rootId,
+              rootPath: payload.rootPath,
+              total: payload.total,
+              offset: 0,
+              assets: payload.assets,
+              issues: [],
+            },
+          ]);
+          Reflect.apply(selectLocation, bridge, [payload.activeLocationKey]);
+        },
+        {
+          activeLocationKey: String(Reflect.get(active ?? {}, 'locationKey')),
+          assets: scan.assets,
+          rootId: scan.rootId,
+          rootPath: scanRoot,
+          total: scan.pageTotal,
+        },
+      );
+
+      const app = $('[data-testid="atlas-app"]');
+      const gridStartedAt = performance.now();
+      await $('[data-testid="layout-grid"]').click();
+      await expect(app).toHaveAttribute('data-layout-mode', 'grid');
+      const grid = await waitForNativeInstanceCount(512);
+      const gridElapsedMs = performance.now() - gridStartedAt;
+      const { gridVisibility, gridWindow } = await browser.tauri.execute(async ({ core }) => ({
+        gridVisibility: await core.invoke('viewport_visibility_snapshot'),
+        gridWindow: await core.invoke('viewport_page_window', { pageSize: 512, maxPages: 2 }),
+      }));
+
+      const focusStartedAt = performance.now();
+      await $('[data-testid="layout-focus"]').click();
+      await expect(app).toHaveAttribute('data-layout-mode', 'focus');
+      const focus = await waitForNativeInstanceCount(1);
+      const focusElapsedMs = performance.now() - focusStartedAt;
+      const { accessibility, benchmark } = await browser.tauri.execute(async ({ core }) => ({
+        accessibility: await core.invoke('viewport_accessibility_snapshot'),
+        benchmark: await core.invoke('viewport_benchmark_snapshot'),
+      }));
+
+      const outcome = {
+        accessibility,
+        benchmark,
+        discoveredCount: scan.discoveredCount,
+        focus,
+        focusElapsedMs,
+        grid,
+        gridElapsedMs,
+        gridVisibility,
+        gridWindow,
+        pageAssetCount: scan.pageAssetCount,
+        pageTotal: scan.pageTotal,
+        scanElapsedMs: scan.scanElapsedMs,
+      };
 
       expect(outcome.discoveredCount).toBe(10_000);
       expect(outcome.pageTotal).toBe(10_000);

@@ -77,6 +77,7 @@ declare global {
 export function installE2EBridge(): void {
   let catalogRootId: string | null = null;
   let catalogAssets: ReadonlyArray<BrowseAsset> = [];
+  let catalogTotal = 0;
   let renameOperations: ReadonlyArray<RenameOperationSummary> = [];
   let libraryReadDelayMs = 0;
   let resumeExecuteCount = 0;
@@ -97,7 +98,7 @@ export function installE2EBridge(): void {
     browsePage: async (rootId, offset, limit) => {
       await waitForLibraryRead();
       const assets = rootId === catalogRootId ? sortedCatalogAssets() : [];
-      return { rootId, offset, total: assets.length, assets: assets.slice(offset, offset + limit) };
+      return { rootId, offset, total: catalogTotal, assets: assets.slice(offset, offset + limit) };
     },
     browseLocations: async (rootId, locationKeys) => {
       await waitForLibraryRead();
@@ -105,7 +106,7 @@ export function installE2EBridge(): void {
       const assets = rootId === catalogRootId ? sortedCatalogAssets() : [];
       return {
         rootId,
-        total: assets.length,
+        total: catalogTotal,
         assets: assets.filter((asset) => requested.has(asset.locationKey)),
       };
     },
@@ -114,6 +115,7 @@ export function installE2EBridge(): void {
   window.infiniteViewerE2E = {
     hydrateLibrary: (payload) => {
       catalogRootId = payload.rootId;
+      catalogTotal = payload.total;
       catalogAssets = payload.assets.map((asset) => ({ ...asset }));
       useLibraryStore.getState().setLibrary({
         ...payload,

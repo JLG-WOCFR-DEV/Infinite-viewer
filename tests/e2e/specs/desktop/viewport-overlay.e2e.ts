@@ -45,6 +45,9 @@ describe('Infinite Viewer Windows viewport overlay', () => {
     expect(scan.discoveredCount).toBe(3);
     expect(scan.total).toBe(3);
 
+    await $('[data-testid="layout-grid"]').click();
+    await expect(app).toHaveAttribute('data-layout-mode', 'grid');
+
     let probe: ViewportProbe | null = null;
     await browser.waitUntil(
       async () => {
