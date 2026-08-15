@@ -126,7 +126,7 @@ reste intégralement dû sur ce même commit.
 | V07 | PLANIFIÉ | Luna         | E2     | V06       | inspector métadonnées/notes                     | édition clavier, état vide/erreur, `data-testid` stables                                      |
 | V08 | FAIT     | Terra + Luna | E3     | B04       | erreurs worker structurées et action de reprise | macOS/Windows natifs : corrompu, restart explicite et original intact ; Windows `add3e8b`     |
 | V09 | FAIT     | Sol + Terra  | E3     | V08       | source modifiée pendant decode + cache stale    | macOS/Windows : fencing worker/hôte/cache ; natif `29dc567`, cœur Windows `81a5433`           |
-| V10 | FAIT     | Sol          | E3     | B05, V01  | parcours réel 10k froid/chaud                   | macOS/Windows natifs : 10k → page 512 → grille virtualisée → Focus ; Windows `add3e8b`        |
+| V10 | FAIT     | Sol          | E3     | B05, V01  | parcours réel 10k froid/chaud                   | macOS/Windows natifs : 10k → page 512 → grille virtualisée → Focus ; Windows `ae069b4`        |
 | V11 | PLANIFIÉ | Luna + Terra | E2     | V10       | E2E classement/transformation/redémarrage       | rating, labels, crop/rotation/straighten reviennent après restart                             |
 | V12 | PLANIFIÉ | Sol          | E3     | V10       | mixed-DPI, trackpad, surface/device loss        | matrice native et tests des transitions supportées                                            |
 | V13 | PLANIFIÉ | Sol          | E2     | V12       | veille/reprise et changement d’écran            | pas de fenêtre noire, boucle perdue ou input décalé                                           |
@@ -240,8 +240,11 @@ les indexe par lots dans le vrai catalogue, charge une fenêtre de 512 assets, v
 deux pages de 512, puis passe le même scene graph en Focus. Focus ne conserve qu'une instance GPU ; l'arbre virtuel
 reste plafonné à 256 nœuds tout en annonçant les 10 000 éléments. Le test borne également le scan à 30 s, chaque
 transition Grid/Focus à 5 s, le p95 CPU des frames à 8,34 ms et leur maximum à 50 ms dans le binaire E2E natif. Cette
-preuve est également verte sur Windows dans le profil natif éligible au SHA propre `add3e8b`, avec WebView2, NTFS et
-le backend Vulkan réels. V10 est fermé.
+preuve est également verte sur Windows dans le profil natif éligible au SHA propre `ae069b4`, avec WebView2, NTFS et
+le backend Vulkan réels. Le scénario hydrate le chrome avec la fenêtre bornée, actionne les vrais contrôles Grid puis
+Focus et attend la transition Rust ; aucun second producteur E2E n'écrit directement le layout natif. Le test overlay
+établit explicitement son propre prérequis Grid, donc l'ordre des fichiers ne transforme plus une préférence Focus
+persistée en échec. V10 est fermé.
 
 ## 7. Phase R — renommage sûr et Magika
 

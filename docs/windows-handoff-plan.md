@@ -160,8 +160,11 @@ avec un snapshot intermédiaire non terminal et un total final/catalogue exact d
 V08 est fermé par le même profil : un PNG tronqué produit `decodeFailed`, le worker redémarre
 explicitement avec une nouvelle génération, une preview saine termine et la source reste inchangée.
 
-V10 est fermé par le même profil : 10 000 PNG sont indexés, la fenêtre reste bornée à 512,
-Grid puis Focus sont rendus avec un arbre accessible borné et des temps de frame sous budget.
+V10 est confirmé au SHA propre `ae069b4` : 10 000 PNG sont indexés, la fenêtre reste bornée à
+512, puis les vrais contrôles du chrome établissent Grid et Focus avec respectivement 512 et une
+instance native. Le profil WebView2 passe 11/11 deux fois de suite après suppression de la course
+entre le producteur React et les commandes E2E directes ; l'overlay établit désormais Grid sans
+dépendre de la préférence laissée par le scénario précédent.
 
 V05 est fermé au SHA propre `29dc567` : le profil natif éligible 4/4 indexe deux dossiers NTFS
 non vides, pagine les deux résultats de la racine primaire et exclut le résultat homonyme de la
