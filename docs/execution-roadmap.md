@@ -170,7 +170,7 @@ Chaque tranche reste livrable et réversible séparément ; aucune tranche ne re
 | V21C | FAIT     | Sol          | E2     | V21B      | sonde `NativeFileId` Unix et Windows `FILE_ID_INFO`                       | chemins/handles, rename, replacement et hardlink natifs verts ; Windows `cee8b34`               |
 | V21D | FAIT     | Terra        | E2     | V21B      | observations scanner additives avec path key et display séparés           | anciens champs encore lisibles ; deux noms lossy distincts restent deux observations            |
 | V21E | FAIT     | Terra + Sol  | E3     | V21C–V21D | migration catalogue v6→v7 transactionnelle                                | macOS + Windows : migration/rollback/FK/quick et séparateurs ; Windows `0a36d91`                |
-| V21F | EN COURS | Terra + Sol  | E4     | V21E      | staging/reconciliation par scan, location UUID, hardlinks et replacement  | rename/case-only conserve ; remplacement sépare ; ambiguïté bloque                              |
+| V21F | FAIT     | Terra + Sol  | E4     | V21E      | staging/reconciliation par scan, location UUID, hardlinks et replacement  | F1–F6 verts macOS/Windows ; preuve Windows finale `0a03219`                                     |
 | V21G | EN COURS | Terra        | E2     | V21E      | protocole worker v4 avec wire path privé, borné et File ID attendu        | handle unique, erreurs codées et TOCTOU macOS verts ; Windows dû                                |
 | V21H | EN COURS | Terra        | E2     | V21F–V21G | commandes Tauri racine/location, grants opaques et résolveur chaud        | ownership `assetId + locationKey`, connexion réutilisée et résolution Rust prouvés ; Windows dû |
 | V21I | FAIT     | Luna + Terra | E2     | V21H      | Browse/preview TypeScript migrés vers `locationKey`                       | `absolutePath` absent des contrats/UI ; unitaires et E2E navigateur 8/8                         |
@@ -187,23 +187,25 @@ ADR 0025 interdit toute réconciliation autoritaire pendant un lot : un snapshot
 en O(n) et publié dans une transaction unique. Les étapes ci-dessous restent séparées pour que chaque invariant puisse
 être revu et annulé indépendamment.
 
-| ID    | État     | Pilote      | Effort | Dépend de | Livraison                                                      | Preuve locale minimale                                                         |
-| ----- | -------- | ----------- | ------ | --------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| V21F1 | FAIT     | Terra + Sol | E2     | V21C–V21E | présence + `file_id_key` avant decode, non-Serde               | macOS/Windows : scanner/staging/fail-closed verts ; Windows `c348619`          |
-| V21F2 | FAIT     | Terra + Sol | E3     | V21F1     | migrations v8/v9 : staging, FK de lease, indexes natifs        | macOS/Windows : vide/N−1, rollback/FK/quick/takeover ; Windows `32d1446`       |
-| V21F3 | FAIT     | Sol + Terra | E3     | V21F2     | planificateurs pur complet + conservateur, ambiguïté bloquante | 29 tests, swaps/displaced/hardlinks/unsafe/10k O(n), Clippy strict             |
-| V21F4 | FAIT     | Terra       | E3     | V21F2–F3  | batches idempotents vers staging uniquement                    | replay identique vert, conflit rouge, aucune mutation asset/FTS avant complete |
-| V21F5 | FAIT     | Terra + Sol | E4     | V21F4     | completion atomique, stale/missing/FTS, rollback intégral      | 44 tests catalogue : rename/swap/replacement/fault/decode/FTS/migration        |
-| V21F6 | EN COURS | Sol + Luna  | E3     | V21F5     | preuves natives et performance                                 | macOS 10k vert ; Windows case/slash et benchmark même SHA restent dus          |
+| ID    | État | Pilote      | Effort | Dépend de | Livraison                                                      | Preuve locale minimale                                                         |
+| ----- | ---- | ----------- | ------ | --------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| V21F1 | FAIT | Terra + Sol | E2     | V21C–V21E | présence + `file_id_key` avant decode, non-Serde               | macOS/Windows : scanner/staging/fail-closed verts ; Windows `c348619`          |
+| V21F2 | FAIT | Terra + Sol | E3     | V21F1     | migrations v8/v9 : staging, FK de lease, indexes natifs        | macOS/Windows : vide/N−1, rollback/FK/quick/takeover ; Windows `32d1446`       |
+| V21F3 | FAIT | Sol + Terra | E3     | V21F2     | planificateurs pur complet + conservateur, ambiguïté bloquante | 29 tests, swaps/displaced/hardlinks/unsafe/10k O(n), Clippy strict             |
+| V21F4 | FAIT | Terra       | E3     | V21F2–F3  | batches idempotents vers staging uniquement                    | replay identique vert, conflit rouge, aucune mutation asset/FTS avant complete |
+| V21F5 | FAIT | Terra + Sol | E4     | V21F4     | completion atomique, stale/missing/FTS, rollback intégral      | 44 tests catalogue : rename/swap/replacement/fault/decode/FTS/migration        |
+| V21F6 | FAIT | Sol + Luna  | E3     | V21F5     | preuves natives et performance                                 | macOS/Windows 10k + case/slash verts ; benchmark Windows `0a03219`             |
 
 Le scanner traite l'identité comme une observation additive. À la frontière sensible, le worker ouvre une seule fois le
 fichier sans suivre le lien final, lit metadata et File ID depuis ce handle, puis décode ce même handle. Taille, horodatage,
 identité native et limites de pixels sont revalidés avant toute publication de lease.
 
 La preuve optimisée macOS du nouveau protocole sur 10 000 fichiers est verte depuis un commit propre : l'apply
-catalogue froid reste sous 0,4 s, l'apply chaud p95 sous 0,3 s, et browse/recherche p95 sous 10 ms. Le benchmark démarre
-explicitement depuis une base v8 et mesure sa mise à niveau v9. La même preuve reste due sur Windows ; V21F6 reste donc
-ouvert.
+catalogue froid reste sous 0,4 s, l'apply chaud p95 sous 0,3 s, et browse/recherche p95 sous 10 ms. Sur Windows au SHA
+propre `0a03219`, le scan froid prend 1,406 s, l'apply froid 1,184 s, l'apply chaud p95 806,8 ms, browse p95 24,6 ms et
+recherche p95 18,0 ms. Le rapport release est éligible, identifie `iv-windows-x64-rtx4080`, démarre depuis une base v8
+et mesure sa mise à niveau v9. Les 6 tests de chemins Windows et les 29 tests de réconciliation, dont case-only et 10k
+O(n), sont verts avec Clippy strict. V21F6 et son parent V21F sont fermés.
 
 Le lot V21G–J est validé localement sur macOS : 256 tests Rust, Clippy strict, 53 exécutions TypeScript/unitaires,
 E2E navigateur 8/8 et E2E Tauri 5/5. Le statut Tauri n'expose plus les chemins du processus, des leases ni les erreurs

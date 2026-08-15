@@ -187,14 +187,18 @@ V21F2 est fermé au SHA propre `32d1446` par une exécution catalogue distincte 
 vide, migrations v7→v8 puis v8→v9, rollback injecté, réouverture idempotente, FK, `quick_check`,
 indexes natifs et takeover de lease sont verts sur Windows.
 
+V21F6 et le parent V21F sont fermés au SHA propre `0a03219` : benchmark release 10 000 éligible
+sur `iv-windows-x64-rtx4080`, scan froid 1,406 s, apply froid 1,184 s, apply chaud p95 806,8 ms,
+browse p95 24,6 ms et recherche p95 18,0 ms. Les cas slash Windows, case-only et les deux
+planificateurs 10k O(n) passent 6/6 + 29/29 avec Clippy strict.
+
 ## 6. Phase W4 — Preuves natives Windows dues (E3–E4)
 
 La plupart sont couvertes par le profil `native`/`full` ; le reste demande des scénarios ciblés.
 Items marqués « Windows dû » dans `docs/execution-roadmap.md` à fermer et re-statuer :
 
 - **Viewer** : V02, V20, V23, V25.
-- **Identité filesystem** : V21F6
-  (staging + benchmark même SHA, séparateurs/casse Windows), V21G/H, V21L.
+- **Identité filesystem** : V21G/H, V21L.
 - **Renommage** : R05 (équivalences NTFS), R07B/C/D sur **vrais dossiers NTFS** — tester les deux
   modes de casse (`fsutil.exe file setCaseSensitiveInfo <dir> enable`), noms réservés, ADS,
   suffixes point/espace ; R08 avec hard-kill réel du process ; R10/R11/R12 (rename + Undo + Resume
