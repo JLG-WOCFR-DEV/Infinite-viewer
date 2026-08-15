@@ -92,3 +92,6 @@ into artifacts.
 - Browser E2E is 13/13 on Windows and native macOS E2E remains 5/5. Native Windows E2E is 11/11
   with the real worker and overlay; path/case/UNC/reparse evidence remains required before V21K
   closes.
+- Windows core path/identity/rename coverage is 102/102 at `8bb2a79`, including a real Unicode
+  rename and exact extended-length/UNC codec round-trips. Actual long-path and SMB mutations,
+  case-sensitive NTFS, and the same-SHA macOS replay remain open.

@@ -175,7 +175,7 @@ Chaque tranche reste livrable et réversible séparément ; aucune tranche ne re
 | V21H | FAIT     | Terra        | E2     | V21F–V21G | commandes Tauri racine/location, grants opaques et résolveur chaud        | macOS/Windows : ownership, clé supprimée, grant mono-usage et connexion chaude ; `b674700`       |
 | V21I | FAIT     | Luna + Terra | E2     | V21H      | Browse/preview TypeScript migrés vers `locationKey`                       | `absolutePath` absent des contrats/UI ; unitaires et E2E navigateur 8/8                         |
 | V21J | FAIT     | Terra        | E1     | V21I      | suppression des commandes IPC production acceptant des chemins bruts      | validator local, grants mono-usage et registre de lease privé prouvés                           |
-| V21K | PLANIFIÉ | Sol + Luna   | E3     | V21C–V21J | matrice E2E native chemins et renommages macOS/Windows au même SHA        | non-UTF8 Unix, Unicode/long/UNC Windows, case-only, hardlink, replacement                       |
+| V21K | EN COURS | Sol + Luna   | E3     | V21C–V21J | matrice E2E native chemins et renommages macOS/Windows au même SHA        | Windows cœur 102/102 ; long/UNC réels, dossier sensible à la casse et même SHA macOS restent    |
 | V21L | EN COURS | Sol          | E2     | V21K      | preuve de non-régression 10k                                              | macOS/Windows 10k + scheduler 100k verts ; fermeture après matrice V21K                           |
 
 Le code cœur V21B est terminé lorsque son commit est propre ; `V21` reste `EN COURS` tant que V21K et V21L ne sont pas
@@ -223,6 +223,12 @@ traversent Tauri. Clippy strict est vert ; le profil natif `ae069b4` apporte la 
 
 V21I–J restent fermés par leurs preuves macOS et navigateurs existantes. Le scheduler borné ne conserve que les jobs
 actifs et son benchmark release 100k reste sous 1 ms maximum après suppression de la compaction globale à 107,5 ms.
+
+La tranche cœur Windows de V21K est verte au SHA propre `8bb2a79` sur les volumes NTFS locaux : 102 tests couvrent
+codec UTF-16, formes longues `\\?\` et UNC sans réencodage, identité par chemin/handle, hardlinks, remplacement,
+politique de casse réelle, mutation Unicode, swap/no-clobber et recovery. Clippy strict est vert. V21K reste
+`EN COURS` : la forme longue et UNC doivent encore être ouvertes et mutées sur un vrai chemin/partage, le dossier NTFS
+sensible à la casse doit être exercé, puis macOS doit rejouer la matrice au même SHA avec ses noms non-UTF8.
 
 La preuve de performance Windows de V21L est prête, sans desserrer de budget : corpus 10k release éligible à `0a03219`,
 parcours natif 10k Grid/Focus à `ae069b4`, puis scheduler 100k au SHA propre `30db212`. Ce dernier mesure 1,8 million de

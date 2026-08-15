@@ -209,13 +209,19 @@ La partie performance Windows de V21L est verte : corpus 10k release `0a03219`, 
 10k `ae069b4`, puis scheduler 100k éligible `30db212` (p95 0 µs, p99 1 µs, max 601,2 µs,
 1,8 million d'échantillons). Ne fermer V21L qu'après la matrice V21K dont il dépend.
 
+V21K est en cours au SHA propre `8bb2a79` : 102/102 tests cœur passent avec Clippy strict sur
+les volumes locaux C: et I: identifiés NTFS. Unicode réel, politique de casse courante, hardlink,
+remplacement, swap/no-clobber et round-trip `\\?\`/UNC sont couverts. Restent obligatoires : un
+vrai chemin long muté, un partage UNC/SMB réel, un dossier NTFS sensible à la casse et le rejeu
+macOS au même SHA (dont non-UTF8 Unix).
+
 ## 6. Phase W4 — Preuves natives Windows dues (E3–E4)
 
 La plupart sont couvertes par le profil `native`/`full` ; le reste demande des scénarios ciblés.
 Items marqués « Windows dû » dans `docs/execution-roadmap.md` à fermer et re-statuer :
 
 - **Viewer** : V02, V20, V23, V25.
-- **Identité filesystem** : V21L.
+- **Identité filesystem** : V21K/L.
 - **Renommage** : R05 (équivalences NTFS), R07B/C/D sur **vrais dossiers NTFS** — tester les deux
   modes de casse (`fsutil.exe file setCaseSensitiveInfo <dir> enable`), noms réservés, ADS,
   suffixes point/espace ; R08 avec hard-kill réel du process ; R10/R11/R12 (rename + Undo + Resume
