@@ -320,12 +320,12 @@ const fn oriented_dimensions(width: u32, height: u32, orientation: Orientation) 
 #[cfg(test)]
 mod tests {
     use atlas_media_protocol::MediaSource;
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     use atlas_native_file_id::{NativeFileIdProbe, probe_path};
     use image::{ImageBuffer, ImageFormat, Rgba};
     use tempfile::tempdir;
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     use super::decode_preview_with_hook;
     use super::{CodecError, decode_preview, inspect_source};
 
@@ -372,7 +372,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn rejects_a_file_replaced_after_native_identity_was_captured() -> Result<(), Box<dyn std::error::Error>>
     {
@@ -398,7 +398,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn rejects_a_file_replaced_after_decode_before_publication() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempdir()?;
@@ -425,7 +425,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn rejects_an_in_place_write_after_decode_before_publication() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempdir()?;
