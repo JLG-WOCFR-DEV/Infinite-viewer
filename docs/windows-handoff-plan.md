@@ -171,13 +171,17 @@ V09 est fermé par le natif `29dc567` et les tests Rust au SHA propre `81a5433` 
 atomique et écriture en place après decode sont rejetés par le worker, le remplacement au même
 chemin est rejeté par l'hôte, puis le catalogue masque le cache périmé avant `browse`.
 
+V21C est fermé au SHA propre `cee8b34` sur le volume NTFS du clone : `FILE_ID_INFO` renvoie le
+même identifiant Windows par chemin et handle, un rename le conserve, un remplacement le change
+et deux hardlinks le partagent. Les 9 tests du crate sont verts.
+
 ## 6. Phase W4 — Preuves natives Windows dues (E3–E4)
 
 La plupart sont couvertes par le profil `native`/`full` ; le reste demande des scénarios ciblés.
 Items marqués « Windows dû » dans `docs/execution-roadmap.md` à fermer et re-statuer :
 
 - **Viewer** : V02, V20, V23, V25.
-- **Identité filesystem** : V21C (`FILE_ID_INFO` sur cas réels), V21E (migration), V21F1/F2/F6
+- **Identité filesystem** : V21E (migration), V21F1/F2/F6
   (staging + benchmark même SHA, séparateurs/casse Windows), V21G/H, V21L.
 - **Renommage** : R05 (équivalences NTFS), R07B/C/D sur **vrais dossiers NTFS** — tester les deux
   modes de casse (`fsutil.exe file setCaseSensitiveInfo <dir> enable`), noms réservés, ADS,
