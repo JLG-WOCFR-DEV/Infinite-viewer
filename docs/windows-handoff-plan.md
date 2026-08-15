@@ -160,13 +160,15 @@ avec un snapshot intermédiaire non terminal et un total final/catalogue exact d
 V08 est fermé par le même profil : un PNG tronqué produit `decodeFailed`, le worker redémarre
 explicitement avec une nouvelle génération, une preview saine termine et la source reste inchangée.
 
+V10 est fermé par le même profil : 10 000 PNG sont indexés, la fenêtre reste bornée à 512,
+Grid puis Focus sont rendus avec un arbre accessible borné et des temps de frame sous budget.
+
 ## 6. Phase W4 — Preuves natives Windows dues (E3–E4)
 
 La plupart sont couvertes par le profil `native`/`full` ; le reste demande des scénarios ciblés.
 Items marqués « Windows dû » dans `docs/execution-roadmap.md` à fermer et re-statuer :
 
-- **Viewer** : V02, V05, V09 (source modifiée pendant decode),
-  V10 (parcours natif 10 000 images → grille → Focus), V20, V23, V25, V26.
+- **Viewer** : V02, V05, V09 (source modifiée pendant decode), V20, V23, V25.
 - **Identité filesystem** : V21C (`FILE_ID_INFO` sur cas réels), V21E (migration), V21F1/F2/F6
   (staging + benchmark même SHA, séparateurs/casse Windows), V21G/H, V21L.
 - **Renommage** : R05 (équivalences NTFS), R07B/C/D sur **vrais dossiers NTFS** — tester les deux
