@@ -154,6 +154,9 @@ macOS du même SHA ; B16 est fermé par le rejeu visuel Windows.
 V26 est fermé au SHA `add3e8b` : le profil natif éligible prouve le premier rendu récupérable et
 le test unitaire conserve la même tâche d'initialisation après timeout.
 
+V01 est fermé par le même profil : 257 PNG traversent le canal natif en plusieurs lots monotones,
+avec un snapshot intermédiaire non terminal et un total final/catalogue exact de 257.
+
 ## 6. Phase W4 — Preuves natives Windows dues (E3–E4)
 
 La plupart sont couvertes par le profil `native`/`full` ; le reste demande des scénarios ciblés.

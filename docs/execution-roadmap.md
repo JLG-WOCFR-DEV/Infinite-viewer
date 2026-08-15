@@ -117,7 +117,7 @@ reste intégralement dû sur ce même commit.
 
 | ID  | État     | Pilote       | Effort | Dépend de | Livraison                                       | Critère de sortie et preuve                                                                   |
 | --- | -------- | ------------ | ------ | --------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| V01 | EN COURS | Terra        | E3     | B04       | scan par lots observable                        | lots 256 et canal natif prouvés localement ; matrice Windows à rejouer                        |
+| V01 | FAIT     | Terra        | E3     | B04       | scan par lots observable                        | lots 256 + canal natif prouvés macOS/Windows ; 257 fichiers verts à `add3e8b`                 |
 | V02 | EN COURS | Terra + Sol  | E3     | V01       | annulation coopérative et reprise du scan       | macOS : fencing, pré-annulation et reprise normale prouvés ; I/O OS bloquée + Windows restent |
 | V03 | EN COURS | Luna + Terra | E2     | V01       | état de scan Quiet Gallery                      | progrès et annulation texte livrés ; résumé détaillé reste à livrer                           |
 | V04 | PLANIFIÉ | Terra        | E2     | V01       | détection des fichiers disparus/revenus         | identité d’asset et transformations conservées après réconciliation                           |
