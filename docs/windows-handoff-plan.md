@@ -9,12 +9,13 @@
 ## 0. Contexte en quatre phrases
 
 Le viewer (catalogue SQLite v14, viewport wgpu, worker média JPEG/PNG, renommage journalisé avec
-Undo) est prouvé localement sur macOS ; **aucune preuve Windows n'existe au même SHA** (item B15).
-Le risque technique n°1 est la composition fenêtre : `transparent: true` + `macOSPrivateApi: true`
-dans `apps/desktop/src-tauri/tauri.conf.json`, jamais exercée sur WebView2/DX12. Le risque
-outillage n°1 : ~21 scripts npm de `package.json` invoquent `python3`, introuvable sur un Windows
-standard. Les îlots non câblés (delivery/cloud, Magika, capture/HDR) sont hors périmètre de cette
-reprise.
+Undo) est prouvé localement sur Windows au SHA `6022d8a` ; le rejeu macOS au même SHA reste dû
+(item B15).
+La composition WebView2/Vulkan est corrigée par un HWND enfant dédié, au-dessus du WebView et
+dimensionné par le viewport ; le test natif des trois previews la couvre sur Windows. Le risque
+outillage restant est que ~21 scripts npm directs invoquent encore `python3`, introuvable sur un
+Windows standard, même si les runners de gates résolvent correctement `python`. Les îlots non
+câblés (delivery/cloud, Magika, capture/HDR) sont hors périmètre de cette reprise.
 
 ## 1. Règles impératives (résumé exécutable d'AGENTS.md)
 
@@ -144,6 +145,11 @@ npm run verify:local -- --profile full
   d'allowlist de `.gitignore` (`artifacts/benchmarks/*-macos.json` → ajouter l'équivalent
   `*-windows.json`).
 - Mettre à jour B15 (et B16 « preuve Windows à rejouer ») dans `docs/execution-roadmap.md`.
+
+Preuve Windows du 15 août 2026 : profil `full` 49/49 vert au SHA propre `6022d8a`, manifeste
+`evidenceEligible`, Chrome 151 12/12, WebView2 natif 10/10, Rust core 397/397, desktop 43/43 et
+benchmarks/soak sous budget sur `iv-windows-x64-rtx4080`. B15 reste `EN COURS` jusqu'au rejeu
+macOS du même SHA ; B16 est fermé par le rejeu visuel Windows.
 
 ## 6. Phase W4 — Preuves natives Windows dues (E3–E4)
 
