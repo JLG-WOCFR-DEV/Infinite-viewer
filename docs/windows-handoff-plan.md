@@ -200,13 +200,18 @@ V21G est fermé au SHA propre `03f0c86` : protocole v4 6/6, processus worker 10/
 worker et passe 11/11 avec WebView2 ; les erreurs restent codées et les chemins de lease sont
 retirés avant sérialisation Tauri.
 
+V21H est fermé au SHA propre `b674700` : catalogue 67/67, contrats 21/21, grants opaques
+mono-usage, résolveur catalogue chaud 7/7 et validator de frontière passent avec Clippy strict.
+Mauvais asset, clé inconnue ou supprimée renvoient la même erreur expurgée ; le chemin valide est
+exercé dans le profil natif WebView2 `ae069b4`.
+
 ## 6. Phase W4 — Preuves natives Windows dues (E3–E4)
 
 La plupart sont couvertes par le profil `native`/`full` ; le reste demande des scénarios ciblés.
 Items marqués « Windows dû » dans `docs/execution-roadmap.md` à fermer et re-statuer :
 
 - **Viewer** : V02, V20, V23, V25.
-- **Identité filesystem** : V21H, V21L.
+- **Identité filesystem** : V21L.
 - **Renommage** : R05 (équivalences NTFS), R07B/C/D sur **vrais dossiers NTFS** — tester les deux
   modes de casse (`fsutil.exe file setCaseSensitiveInfo <dir> enable`), noms réservés, ADS,
   suffixes point/espace ; R08 avec hard-kill réel du process ; R10/R11/R12 (rename + Undo + Resume

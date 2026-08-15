@@ -172,7 +172,7 @@ Chaque tranche reste livrable et réversible séparément ; aucune tranche ne re
 | V21E | FAIT     | Terra + Sol  | E3     | V21C–V21D | migration catalogue v6→v7 transactionnelle                                | macOS + Windows : migration/rollback/FK/quick et séparateurs ; Windows `0a36d91`                |
 | V21F | FAIT     | Terra + Sol  | E4     | V21E      | staging/reconciliation par scan, location UUID, hardlinks et replacement  | F1–F6 verts macOS/Windows ; preuve Windows finale `0a03219`                                     |
 | V21G | FAIT     | Terra        | E2     | V21E      | protocole worker v4 avec wire path privé, borné et File ID attendu        | macOS/Windows : wire borné, identité/TOCTOU, erreurs codées et hôte privé ; `03f0c86`            |
-| V21H | EN COURS | Terra        | E2     | V21F–V21G | commandes Tauri racine/location, grants opaques et résolveur chaud        | ownership `assetId + locationKey`, connexion réutilisée et résolution Rust prouvés ; Windows dû |
+| V21H | FAIT     | Terra        | E2     | V21F–V21G | commandes Tauri racine/location, grants opaques et résolveur chaud        | macOS/Windows : ownership, clé supprimée, grant mono-usage et connexion chaude ; `b674700`       |
 | V21I | FAIT     | Luna + Terra | E2     | V21H      | Browse/preview TypeScript migrés vers `locationKey`                       | `absolutePath` absent des contrats/UI ; unitaires et E2E navigateur 8/8                         |
 | V21J | FAIT     | Terra        | E1     | V21I      | suppression des commandes IPC production acceptant des chemins bruts      | validator local, grants mono-usage et registre de lease privé prouvés                           |
 | V21K | PLANIFIÉ | Sol + Luna   | E3     | V21C–V21J | matrice E2E native chemins et renommages macOS/Windows au même SHA        | non-UTF8 Unix, Unicode/long/UNC Windows, case-only, hardlink, replacement                       |
@@ -215,11 +215,14 @@ statut expurgé et réutilisent la connexion catalogue chaude. Clippy strict est
 natif éligible `ae069b4` construit et exerce le vrai worker avec WebView2 : échec `decodeFailed`, restart explicite,
 preview saine et source originale intacte, dans une suite 11/11 verte.
 
-V21H–J restent validés localement sur macOS : le statut Tauri n'expose plus les chemins du processus, des leases ni les
-erreurs textuelles internes. Le scheduler borné ne conserve que les jobs actifs et son benchmark release 100k reste
-sous 1 ms maximum après suppression de la compaction globale à 107,5 ms. La résolution d'une preview conserve désormais
-une connexion catalogue côté hôte au lieu de rouvrir SQLite et de revérifier les migrations pour chaque image ; l'appel
-reste exécuté hors du thread UI. La preuve Windows de V21H reste due.
+V21H est également fermé sur Windows au SHA propre `b674700`. Les 67 tests catalogue rejettent désormais explicitement
+une paire avec mauvais asset, une clé inconnue et une clé supprimée avec la même erreur redacted ; le test de commande
+prouve le grant opaque mono-usage. Les 7 tests hôte conservent la connexion catalogue chaude hors du thread UI et les
+chemins de lease privés. Les 21 tests de contrats et le validator structurel confirment que seuls `assetId + locationKey`
+traversent Tauri. Clippy strict est vert ; le profil natif `ae069b4` apporte la preuve WebView2 du chemin valide.
+
+V21I–J restent fermés par leurs preuves macOS et navigateurs existantes. Le scheduler borné ne conserve que les jobs
+actifs et son benchmark release 100k reste sous 1 ms maximum après suppression de la compaction globale à 107,5 ms.
 
 La reprise V08 est désormais explicite : un échec de preview reste bloqué jusqu'à l'action « Réessayer » et ne relance
 plus le même job à chaque rafraîchissement du statut worker. Les codes d'échec sont traduits en messages courts sans

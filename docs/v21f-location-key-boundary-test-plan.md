@@ -85,6 +85,8 @@ into artifacts.
   resolves IVPK/IVFI privately, opens one handle and sends protocol v4 only to the worker.
 - Folder selection returns a single-use opaque grant; the production scan command accepts the
   grant, never a caller-supplied path.
+- Catalogue resolution rejects a mismatched asset, unknown key and deleted key with the same
+  redacted not-found result; the native host reuses one hot catalogue connection.
 - Lease mapping paths remain in a host registry and are cleared before Tauri serialization.
 - `scripts/validate-location-boundary.mjs` enforces these production signatures offline.
 - Browser E2E is 13/13 on Windows and native macOS E2E remains 5/5. Native Windows E2E is 11/11
