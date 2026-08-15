@@ -429,9 +429,9 @@ fn windows_fields_to_probe(
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     use std::fs;
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     use std::io;
 
     use super::{
@@ -543,7 +543,7 @@ mod tests {
         assert_eq!(MAX_NATIVE_FILE_ID_BLOB_LEN, HEADER_LEN + 24);
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn missing_path_is_io_not_unsupported() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
@@ -562,9 +562,30 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
-    fn unix_rename_preserves_identity() -> Result<(), Box<dyn std::error::Error>> {
+    fn native_path_and_handle_report_the_same_supported_identity() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("identity.png");
+        fs::write(&path, b"identity")?;
+        let NativeFileIdProbe::Supported(path_identity) = super::probe_path(&path)? else {
+            return Err("the local filesystem did not expose a native file identity".into());
+        };
+        let NativeFileIdProbe::Supported(handle_identity) = super::probe_file(&fs::File::open(&path)?)?
+        else {
+            return Err("the opened file handle did not expose a native file identity".into());
+        };
+        assert_eq!(path_identity, handle_identity);
+        #[cfg(unix)]
+        assert_eq!(path_identity.platform(), super::NativeFileIdPlatform::Unix);
+        #[cfg(windows)]
+        assert_eq!(path_identity.platform(), super::NativeFileIdPlatform::Windows);
+        Ok(())
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn native_rename_preserves_identity() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let before = directory.path().join("before.png");
         let after = directory.path().join("after.png");
@@ -576,9 +597,9 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
-    fn unix_replacement_at_same_path_changes_identity() -> Result<(), Box<dyn std::error::Error>> {
+    fn native_replacement_at_same_path_changes_identity() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let selected_path = directory.path().join("selected.png");
         let retired_path = directory.path().join("retired.png");
@@ -593,9 +614,9 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
-    fn unix_hard_links_share_identity() -> Result<(), Box<dyn std::error::Error>> {
+    fn native_hard_links_share_identity() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let first_path = directory.path().join("first.png");
         let linked_path = directory.path().join("linked.png");
