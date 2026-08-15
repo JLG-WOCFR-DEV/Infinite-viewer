@@ -10878,6 +10878,46 @@ mod tests {
         let reset_page = store.list_browse_assets(report.root_id, 0, 100)?;
         assert!(reset_page.assets[0].crop.is_none());
         assert_eq!(reset_page.assets[0].geometry_revision, 3);
+
+        Ok(())
+    }
+
+    #[test]
+    fn native_location_resolution_rejects_unknown_and_deleted_keys_without_leaking_context()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let image_path = directory.path().join("private-source.png");
+        image::ImageBuffer::from_pixel(8, 6, image::Rgba([1_u8, 2, 3, 255]))
+            .save_with_format(&image_path, image::ImageFormat::Png)?;
+        let report = atlas_library_scanner::scan_root(
+            directory.path(),
+            atlas_library_scanner::ScanOptions::default(),
+        )?;
+        let mut store = CatalogStore::open_in_memory(true)?;
+        store.apply_scan_report(&report)?;
+        let asset_id = report.assets[0].asset_id;
+        let page = store.list_browse_assets(report.root_id, 0, 10)?;
+        let location_key = page.assets[0].location_key;
+
+        let unknown_location_key = Uuid::new_v4();
+        let Err(unknown) = store.resolve_native_location(asset_id, unknown_location_key) else {
+            return Err("unknown location capability resolved an asset".into());
+        };
+        assert!(matches!(&unknown, CatalogError::AssetLocationNotFound));
+        assert!(!unknown.to_string().contains(&unknown_location_key.to_string()));
+
+        store.connection.execute(
+            "DELETE FROM asset_locations WHERE location_id = ?1",
+            [location_key],
+        )?;
+        let Err(deleted) = store.resolve_native_location(asset_id, location_key) else {
+            return Err("deleted location capability resolved an asset".into());
+        };
+        assert!(matches!(&deleted, CatalogError::AssetLocationNotFound));
+        let public_error = deleted.to_string();
+        assert!(!public_error.contains(&asset_id.to_string()));
+        assert!(!public_error.contains(&location_key.to_string()));
+        assert!(!public_error.contains("private-source.png"));
         Ok(())
     }
 
