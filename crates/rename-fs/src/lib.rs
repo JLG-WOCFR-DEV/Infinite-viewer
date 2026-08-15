@@ -930,7 +930,13 @@ fn move_regular_file_no_replace(
     if observed != *expected {
         return Err(NativeRenameMutationError::SourceChanged);
     }
-    native_rename_no_replace(&source_file, &directory, source_leaf, destination_leaf)?;
+    native_rename_no_replace(
+        &source_file,
+        &directory,
+        source_leaf,
+        destination_leaf,
+        &destination_path,
+    )?;
     sync_rename_metadata(&directory)?;
 
     let destination_file = open_regular_for_rename_at(&directory, destination_leaf, &destination_path)?;
@@ -1122,6 +1128,7 @@ fn native_rename_no_replace(
     directory: &File,
     source_leaf: &OsStr,
     destination_leaf: &OsStr,
+    _destination_path: &Path,
 ) -> Result<(), NativeRenameMutationError> {
     use std::ffi::CString;
     use std::os::fd::AsRawFd;
@@ -1159,6 +1166,7 @@ fn native_rename_no_replace(
     _directory: &File,
     _source_leaf: &OsStr,
     _destination_leaf: &OsStr,
+    _destination_path: &Path,
 ) -> Result<(), NativeRenameMutationError> {
     Err(NativeRenameMutationError::NoReplaceUnsupported)
 }
@@ -1170,11 +1178,12 @@ fn native_rename_no_replace(
 )]
 fn native_rename_no_replace(
     source: &File,
-    directory: &File,
+    _directory: &File,
     _source_leaf: &OsStr,
-    destination_leaf: &OsStr,
+    _destination_leaf: &OsStr,
+    destination_path: &Path,
 ) -> Result<(), NativeRenameMutationError> {
-    use std::mem::{offset_of, size_of};
+    use std::mem::size_of;
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::AsRawHandle;
 
@@ -1183,7 +1192,7 @@ fn native_rename_no_replace(
         FILE_RENAME_INFO, FileRenameInfo, SetFileInformationByHandle,
     };
 
-    let destination = destination_leaf.encode_wide().collect::<Vec<_>>();
+    let destination = destination_path.as_os_str().encode_wide().collect::<Vec<_>>();
     if destination.is_empty() || destination.contains(&0) {
         return Err(NativeRenameMutationError::UnsupportedEntryType);
     }
@@ -1193,7 +1202,8 @@ fn native_rename_no_replace(
         .ok_or(NativeRenameMutationError::UnsupportedEntryType)?;
     let name_bytes_u32 =
         u32::try_from(name_bytes).map_err(|_| NativeRenameMutationError::UnsupportedEntryType)?;
-    let total_bytes = offset_of!(FILE_RENAME_INFO, FileName)
+    // Win32 requires the fixed structure size plus the complete variable filename payload.
+    let total_bytes = size_of::<FILE_RENAME_INFO>()
         .checked_add(name_bytes)
         .ok_or(NativeRenameMutationError::UnsupportedEntryType)?;
     let word_count = total_bytes.div_ceil(size_of::<usize>());
@@ -1201,7 +1211,8 @@ fn native_rename_no_replace(
     let information = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
     unsafe {
         (*information).Anonymous.ReplaceIfExists = false;
-        (*information).RootDirectory = directory.as_raw_handle();
+        // A null root pairs with the validated absolute destination path below.
+        (*information).RootDirectory = std::ptr::null_mut();
         (*information).FileNameLength = name_bytes_u32;
         std::ptr::copy_nonoverlapping(
             destination.as_ptr(),
