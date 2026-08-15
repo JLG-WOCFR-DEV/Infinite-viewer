@@ -125,7 +125,7 @@ reste intégralement dû sur ce même commit.
 | V06 | PLANIFIÉ | Terra        | E2     | V05       | notes Unicode et indexation FTS atomique        | note persiste après redémarrage et reste liée à l’asset                                       |
 | V07 | PLANIFIÉ | Luna         | E2     | V06       | inspector métadonnées/notes                     | édition clavier, état vide/erreur, `data-testid` stables                                      |
 | V08 | FAIT     | Terra + Luna | E3     | B04       | erreurs worker structurées et action de reprise | macOS/Windows natifs : corrompu, restart explicite et original intact ; Windows `add3e8b`     |
-| V09 | EN COURS | Sol + Terra  | E3     | V08       | source modifiée pendant decode + cache stale    | macOS natif/cœur/catalogue verts ; même matrice Windows due                                   |
+| V09 | FAIT     | Sol + Terra  | E3     | V08       | source modifiée pendant decode + cache stale    | macOS/Windows : fencing worker/hôte/cache ; natif `29dc567`, cœur Windows `81a5433`           |
 | V10 | FAIT     | Sol          | E3     | B05, V01  | parcours réel 10k froid/chaud                   | macOS/Windows natifs : 10k → page 512 → grille virtualisée → Focus ; Windows `add3e8b`        |
 | V11 | PLANIFIÉ | Luna + Terra | E2     | V10       | E2E classement/transformation/redémarrage       | rating, labels, crop/rotation/straighten reviennent après restart                             |
 | V12 | PLANIFIÉ | Sol          | E3     | V10       | mixed-DPI, trackpad, surface/device loss        | matrice native et tests des transitions supportées                                            |
@@ -228,7 +228,10 @@ localisation ou son empreinte change ; les entrées historiques de la migration 
 empreinte et ne sont donc jamais prises pour des hits. Les tests macOS couvrent remplacement atomique et écriture en
 place après décodage, migration idempotente, invalidation catalogue et remplacement après résolution. Le scénario Tauri
 attend une vraie lease, remplace atomiquement la source via deux capacités opaques puis prouve son rejet avant rendu/cache.
-V09 reste `EN COURS` jusqu'à la même preuve native sur Windows.
+Sur Windows, le profil natif éligible `29dc567` remplace physiquement la source sur NTFS après decode et rejette la lease
+avant rendu/cache. Au SHA propre `81a5433`, les tests worker couvrent aussi remplacement atomique et écriture en place
+avant publication, puis les tests hôte et catalogue prouvent le rejet du même chemin et l'invalidation avant `browse`.
+V09 est fermé sans confondre la preuve WebView2 de la lease et la preuve Rust du cache.
 
 V10 possède désormais une preuve native macOS distincte du benchmark de catalogue. Le scénario crée 10 000 PNG,
 les indexe par lots dans le vrai catalogue, charge une fenêtre de 512 assets, vérifie que la grille demande au plus
