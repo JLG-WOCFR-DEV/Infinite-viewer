@@ -190,7 +190,7 @@ en O(n) et publié dans une transaction unique. Les étapes ci-dessous restent s
 | ID    | État     | Pilote      | Effort | Dépend de | Livraison                                                      | Preuve locale minimale                                                         |
 | ----- | -------- | ----------- | ------ | --------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------ |
 | V21F1 | FAIT     | Terra + Sol | E2     | V21C–V21E | présence + `file_id_key` avant decode, non-Serde               | macOS/Windows : scanner/staging/fail-closed verts ; Windows `c348619`          |
-| V21F2 | EN COURS | Terra + Sol | E3     | V21F1     | migrations v8/v9 : staging, FK de lease, indexes natifs        | base vide/N−1, v8→v9, rollback/FK/quick/takeover verts ; run Windows dû        |
+| V21F2 | FAIT     | Terra + Sol | E3     | V21F1     | migrations v8/v9 : staging, FK de lease, indexes natifs        | macOS/Windows : vide/N−1, rollback/FK/quick/takeover ; Windows `32d1446`       |
 | V21F3 | FAIT     | Sol + Terra | E3     | V21F2     | planificateurs pur complet + conservateur, ambiguïté bloquante | 29 tests, swaps/displaced/hardlinks/unsafe/10k O(n), Clippy strict             |
 | V21F4 | FAIT     | Terra       | E3     | V21F2–F3  | batches idempotents vers staging uniquement                    | replay identique vert, conflit rouge, aucune mutation asset/FTS avant complete |
 | V21F5 | FAIT     | Terra + Sol | E4     | V21F4     | completion atomique, stale/missing/FTS, rollback intégral      | 44 tests catalogue : rename/swap/replacement/fault/decode/FTS/migration        |

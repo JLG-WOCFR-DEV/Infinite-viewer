@@ -183,13 +183,17 @@ V21F1 est fermé au SHA propre `c348619` : le scanner Windows passe 12/12 avec i
 les tests catalogue couvrent staging et clé native malformée fail-closed, et le crate IVFI reste
 sans dépendance Serde. Clippy strict est vert sur scanner et catalogue.
 
+V21F2 est fermé au SHA propre `32d1446` par une exécution catalogue distincte 66/66 : schéma
+vide, migrations v7→v8 puis v8→v9, rollback injecté, réouverture idempotente, FK, `quick_check`,
+indexes natifs et takeover de lease sont verts sur Windows.
+
 ## 6. Phase W4 — Preuves natives Windows dues (E3–E4)
 
 La plupart sont couvertes par le profil `native`/`full` ; le reste demande des scénarios ciblés.
 Items marqués « Windows dû » dans `docs/execution-roadmap.md` à fermer et re-statuer :
 
 - **Viewer** : V02, V20, V23, V25.
-- **Identité filesystem** : V21F2/F6
+- **Identité filesystem** : V21F6
   (staging + benchmark même SHA, séparateurs/casse Windows), V21G/H, V21L.
 - **Renommage** : R05 (équivalences NTFS), R07B/C/D sur **vrais dossiers NTFS** — tester les deux
   modes de casse (`fsutil.exe file setCaseSensitiveInfo <dir> enable`), noms réservés, ADS,
