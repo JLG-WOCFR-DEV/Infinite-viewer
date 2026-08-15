@@ -1751,6 +1751,34 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn native_windows_unicode_rename_preserves_name_bytes_and_identity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("café-原本.png");
+        let target = directory.path().join("été-東京.png");
+        fs::write(&source, b"unicode-source")?;
+        let rename_plan = plan(directory.path(), vec![candidate(&source, "été-東京", 0)?])?;
+        let operation = preflight_rename(&rename_plan)?.prepare_operation(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            10,
+            &rename_plan,
+        )?;
+        let entry = &operation.entries()[0];
+
+        assert_eq!(stage_rename_entry(entry)?, *entry.source_fingerprint());
+        assert_eq!(publish_rename_entry(entry)?, *entry.source_fingerprint());
+        assert!(!source.exists());
+        assert_eq!(fs::read(&target)?, b"unicode-source");
+        assert_eq!(
+            fingerprint_regular_file(&NativePathKey::from_absolute_path(&target)?)?,
+            *entry.source_fingerprint()
+        );
+        Ok(())
+    }
+
     #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn native_publish_never_replaces_a_target_created_after_preflight()

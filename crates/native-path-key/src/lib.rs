@@ -682,6 +682,23 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn extended_length_and_unc_paths_round_trip_without_reencoding() -> Result<(), NativePathKeyError> {
+        let long_leaf = format!("{}-東京.png", "é".repeat(180));
+        let paths = [
+            PathBuf::from(format!(r"\\?\C:\photos\{long_leaf}")),
+            PathBuf::from(r"\\server\share\photos\café-東京.png"),
+        ];
+        for path in paths {
+            let key = NativePathKey::from_absolute_path(&path)?;
+            assert_eq!(key.kind(), NativePathKind::Absolute);
+            assert_eq!(key.to_path_buf()?, path);
+            assert_eq!(NativePathKey::from_blob(key.as_blob().to_vec())?, key);
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn legacy_forward_slashes_match_native_windows_components() -> Result<(), NativePathKeyError> {
         let legacy = NativePathKey::from_relative_path(Path::new("nested/photos/image.png"))?;
         let native = NativePathKey::from_relative_path(Path::new("nested\\photos\\image.png"))?;
