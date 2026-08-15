@@ -87,5 +87,6 @@ into artifacts.
   grant, never a caller-supplied path.
 - Lease mapping paths remain in a host registry and are cleared before Tauri serialization.
 - `scripts/validate-location-boundary.mjs` enforces these production signatures offline.
-- Browser E2E is 8/8 and native macOS E2E is 5/5. Native Windows path/case/UNC/reparse evidence
-  remains required before V21K closes.
+- Browser E2E is 13/13 on Windows and native macOS E2E remains 5/5. Native Windows E2E is 11/11
+  with the real worker and overlay; path/case/UNC/reparse evidence remains required before V21K
+  closes.

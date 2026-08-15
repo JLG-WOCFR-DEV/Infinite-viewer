@@ -171,7 +171,7 @@ Chaque tranche reste livrable et réversible séparément ; aucune tranche ne re
 | V21D | FAIT     | Terra        | E2     | V21B      | observations scanner additives avec path key et display séparés           | anciens champs encore lisibles ; deux noms lossy distincts restent deux observations            |
 | V21E | FAIT     | Terra + Sol  | E3     | V21C–V21D | migration catalogue v6→v7 transactionnelle                                | macOS + Windows : migration/rollback/FK/quick et séparateurs ; Windows `0a36d91`                |
 | V21F | FAIT     | Terra + Sol  | E4     | V21E      | staging/reconciliation par scan, location UUID, hardlinks et replacement  | F1–F6 verts macOS/Windows ; preuve Windows finale `0a03219`                                     |
-| V21G | EN COURS | Terra        | E2     | V21E      | protocole worker v4 avec wire path privé, borné et File ID attendu        | handle unique, erreurs codées et TOCTOU macOS verts ; Windows dû                                |
+| V21G | FAIT     | Terra        | E2     | V21E      | protocole worker v4 avec wire path privé, borné et File ID attendu        | macOS/Windows : wire borné, identité/TOCTOU, erreurs codées et hôte privé ; `03f0c86`            |
 | V21H | EN COURS | Terra        | E2     | V21F–V21G | commandes Tauri racine/location, grants opaques et résolveur chaud        | ownership `assetId + locationKey`, connexion réutilisée et résolution Rust prouvés ; Windows dû |
 | V21I | FAIT     | Luna + Terra | E2     | V21H      | Browse/preview TypeScript migrés vers `locationKey`                       | `absolutePath` absent des contrats/UI ; unitaires et E2E navigateur 8/8                         |
 | V21J | FAIT     | Terra        | E1     | V21I      | suppression des commandes IPC production acceptant des chemins bruts      | validator local, grants mono-usage et registre de lease privé prouvés                           |
@@ -207,13 +207,19 @@ recherche p95 18,0 ms. Le rapport release est éligible, identifie `iv-windows-x
 et mesure sa mise à niveau v9. Les 6 tests de chemins Windows et les 29 tests de réconciliation, dont case-only et 10k
 O(n), sont verts avec Clippy strict. V21F6 et son parent V21F sont fermés.
 
-Le lot V21G–J est validé localement sur macOS : 256 tests Rust, Clippy strict, 53 exécutions TypeScript/unitaires,
-E2E navigateur 8/8 et E2E Tauri 5/5. Le statut Tauri n'expose plus les chemins du processus, des leases ni les erreurs
-textuelles internes ; le protocole worker v4 ne publie que des codes d'échec stables. Le scheduler borné ne conserve que
-les jobs actifs et son benchmark release 100k reste sous 1 ms maximum après suppression de la compaction globale à
-107,5 ms. La résolution d'une preview conserve désormais une connexion catalogue côté hôte au lieu de rouvrir SQLite et
-de revérifier les migrations pour chaque image ; l'appel reste exécuté hors du thread UI. Ces preuves macOS ne valent pas
-preuve Windows.
+V21G est fermé sur macOS et Windows. Au SHA propre Windows `03f0c86`, les 6 tests protocole prouvent la version 4, les
+frames bornées, le rejet des chemins natifs invalides, les codes d'échec stables et les champs d'événement camelCase ;
+les 10 tests du processus worker couvrent notamment remplacement après capture d'identité, écriture ou remplacement
+après decode et file bornée. Les 7 tests hôte conservent les chemins de lease dans le registre privé, sérialisent un
+statut expurgé et réutilisent la connexion catalogue chaude. Clippy strict est vert sur les trois frontières. Le profil
+natif éligible `ae069b4` construit et exerce le vrai worker avec WebView2 : échec `decodeFailed`, restart explicite,
+preview saine et source originale intacte, dans une suite 11/11 verte.
+
+V21H–J restent validés localement sur macOS : le statut Tauri n'expose plus les chemins du processus, des leases ni les
+erreurs textuelles internes. Le scheduler borné ne conserve que les jobs actifs et son benchmark release 100k reste
+sous 1 ms maximum après suppression de la compaction globale à 107,5 ms. La résolution d'une preview conserve désormais
+une connexion catalogue côté hôte au lieu de rouvrir SQLite et de revérifier les migrations pour chaque image ; l'appel
+reste exécuté hors du thread UI. La preuve Windows de V21H reste due.
 
 La reprise V08 est désormais explicite : un échec de preview reste bloqué jusqu'à l'action « Réessayer » et ne relance
 plus le même job à chaque rafraîchissement du statut worker. Les codes d'échec sont traduits en messages courts sans

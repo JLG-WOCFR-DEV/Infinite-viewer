@@ -195,13 +195,18 @@ sur `iv-windows-x64-rtx4080`, scan froid 1,406 s, apply froid 1,184 s, apply cha
 browse p95 24,6 ms et recherche p95 18,0 ms. Les cas slash Windows, case-only et les deux
 planificateurs 10k O(n) passent 6/6 + 29/29 avec Clippy strict.
 
+V21G est fermé au SHA propre `03f0c86` : protocole v4 6/6, processus worker 10/10 et hôte privé
+7/7 passent sur Windows avec Clippy strict. Le profil natif éligible `ae069b4` construit le vrai
+worker et passe 11/11 avec WebView2 ; les erreurs restent codées et les chemins de lease sont
+retirés avant sérialisation Tauri.
+
 ## 6. Phase W4 — Preuves natives Windows dues (E3–E4)
 
 La plupart sont couvertes par le profil `native`/`full` ; le reste demande des scénarios ciblés.
 Items marqués « Windows dû » dans `docs/execution-roadmap.md` à fermer et re-statuer :
 
 - **Viewer** : V02, V20, V23, V25.
-- **Identité filesystem** : V21G/H, V21L.
+- **Identité filesystem** : V21H, V21L.
 - **Renommage** : R05 (équivalences NTFS), R07B/C/D sur **vrais dossiers NTFS** — tester les deux
   modes de casse (`fsutil.exe file setCaseSensitiveInfo <dir> enable`), noms réservés, ADS,
   suffixes point/espace ; R08 avec hard-kill réel du process ; R10/R11/R12 (rename + Undo + Resume
