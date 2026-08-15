@@ -124,7 +124,7 @@ reste intégralement dû sur ce même commit.
 | V05 | EN COURS | Terra + Luna | E3     | V01       | recherche FTS root-scopée et paginée            | local macOS prouvé ; profil natif Windows à rejouer localement                                |
 | V06 | PLANIFIÉ | Terra        | E2     | V05       | notes Unicode et indexation FTS atomique        | note persiste après redémarrage et reste liée à l’asset                                       |
 | V07 | PLANIFIÉ | Luna         | E2     | V06       | inspector métadonnées/notes                     | édition clavier, état vide/erreur, `data-testid` stables                                      |
-| V08 | EN COURS | Terra + Luna | E3     | B04       | erreurs worker structurées et action de reprise | macOS natif corrompu/restart/original vert ; même preuve Windows due                          |
+| V08 | FAIT     | Terra + Luna | E3     | B04       | erreurs worker structurées et action de reprise | macOS/Windows natifs : corrompu, restart explicite et original intact ; Windows `add3e8b`     |
 | V09 | EN COURS | Sol + Terra  | E3     | V08       | source modifiée pendant decode + cache stale    | macOS natif/cœur/catalogue verts ; même matrice Windows due                                   |
 | V10 | EN COURS | Sol          | E3     | B05, V01  | parcours réel 10k froid/chaud                   | macOS natif 10k → page 512 → grille virtualisée → Focus vert ; preuve Windows due             |
 | V11 | PLANIFIÉ | Luna + Terra | E2     | V10       | E2E classement/transformation/redémarrage       | rating, labels, crop/rotation/straighten reviennent après restart                             |
@@ -217,9 +217,9 @@ La reprise V08 est désormais explicite : un échec de preview reste bloqué jus
 plus le même job à chaque rafraîchissement du statut worker. Les codes d'échec sont traduits en messages courts sans
 chemin local ; « Réessayer » et « Relancer » restent des actions texte transparentes dans le pied de fenêtre, sans carte
 ni fond décoratif. Le profil natif construit maintenant le vrai worker avant le shell et refuse un faux vert si ce
-processus n'est pas disponible. Sur macOS, un PNG reconnu mais tronqué produit `decodeFailed`, le redémarrage augmente la
-génération, une preview valide termine ensuite et les octets de l'original corrompu restent identiques. V08 restera
-`EN COURS` jusqu'au même test natif sur Windows.
+processus n'est pas disponible. Sur macOS et Windows, un PNG reconnu mais tronqué produit `decodeFailed`, le redémarrage
+augmente la génération, une preview valide termine ensuite et les octets de l'original corrompu restent identiques. Le
+rejeu Windows est vert dans le profil natif éligible au SHA propre `add3e8b` ; V08 est fermé.
 
 V09 lie maintenant chaque preview persistée à `locationKey`, File ID natif, taille et date de modification. Le worker
 décode depuis un seul handle, garde un handle jumeau sur le même objet et revalide ce handle ainsi que le chemin courant
