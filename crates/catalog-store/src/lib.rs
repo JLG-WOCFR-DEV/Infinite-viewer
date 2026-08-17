@@ -25,7 +25,7 @@ use atlas_rename_core::{
     NativeTimestamp, PreparedRenameEntry, PreparedRenameOperation, RenameEntryState, RenameFingerprint,
     RenameJournalError, RenameOperationLineage, RenameOperationState, TransitionKind,
 };
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, functions::FunctionFlags, params};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
@@ -114,6 +114,7 @@ const FILE_TYPE_PENDING_GENERATIONS_FROM_START_SQL: &str =
              WHERE cache.location_id = locations.location_id
                AND cache.root_id = locations.root_id
                AND cache.relative_path_key = locations.relative_path_key
+               AND cache.claimed_extension IS atlas_claimed_extension(locations.relative_path_key)
                AND cache.file_id_key = locations.file_id_key
                AND cache.byte_size = locations.byte_size
                AND cache.modified_at_seconds = locations.modified_at_seconds
@@ -147,6 +148,7 @@ const FILE_TYPE_PENDING_GENERATIONS_AFTER_SQL: &str = "SELECT state.root_id, sta
              WHERE cache.location_id = locations.location_id
                AND cache.root_id = locations.root_id
                AND cache.relative_path_key = locations.relative_path_key
+               AND cache.claimed_extension IS atlas_claimed_extension(locations.relative_path_key)
                AND cache.file_id_key = locations.file_id_key
                AND cache.byte_size = locations.byte_size
                AND cache.modified_at_seconds = locations.modified_at_seconds
@@ -6445,6 +6447,17 @@ fn ensure_parent_directory(database_path: &Path) -> Result<(), CatalogError> {
 
 fn configure_connection(connection: &Connection, enable_wal: bool) -> Result<(), CatalogError> {
     connection.busy_timeout(BUSY_TIMEOUT)?;
+    connection.create_scalar_function(
+        "atlas_claimed_extension",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC | FunctionFlags::SQLITE_INNOCUOUS,
+        |context| {
+            let path_key = NativePathKey::from_blob(context.get::<Vec<u8>>(0)?)
+                .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)))?;
+            claimed_extension_for_relative_path(&path_key)
+                .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)))
+        },
+    )?;
     connection.execute_batch(
         "PRAGMA foreign_keys = ON;
          PRAGMA synchronous = NORMAL;
@@ -12763,6 +12776,38 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn pending_generation_and_candidate_loader_agree_on_claimed_extension_corruption()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let descriptor = file_type_descriptor("claim-fence")?;
+        let (root_id, generation) = insert_pending_generation_root(&mut store, 1, true)?;
+        publish_pending_generation_hit(&mut store, root_id, generation, &descriptor).await?;
+        assert!(
+            store
+                .list_file_type_pending_generations(&descriptor, None, 8)?
+                .generations
+                .is_empty()
+        );
+
+        store.connection.execute(
+            "UPDATE file_type_detections
+             SET claimed_extension = 'jpg'
+             WHERE root_id = ?1",
+            [root_id],
+        )?;
+
+        let pending = store.list_file_type_pending_generations(&descriptor, None, 8)?;
+        assert_eq!(
+            pending.generations,
+            [super::FileTypePendingGeneration { root_id, generation }]
+        );
+        let candidates = store.list_file_type_candidates(root_id, &descriptor, generation, None, 8)?;
+        assert_eq!(candidates.candidates.len(), 1);
+        assert_eq!(candidates.candidates[0].claimed_extension(), Some("png"));
+        Ok(())
+    }
+
     #[test]
     fn pending_generation_resume_api_is_available_after_v13_migration()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -12851,6 +12896,58 @@ mod tests {
         Ok(callbacks.load(Ordering::Relaxed).saturating_mul(100))
     }
 
+    fn cached_pending_generation_vm_steps(
+        location_count: usize,
+        leave_last_miss: bool,
+    ) -> Result<u64, Box<dyn std::error::Error>> {
+        let (store, root_id, _generation) = file_type_candidate_store(location_count)?;
+        let descriptor = file_type_descriptor("resume-cached-perf")?;
+        store.connection.execute(
+            "INSERT INTO file_type_detections (
+               location_id, root_id, relative_path_key, claimed_extension, file_id_key,
+               byte_size, modified_at_seconds, modified_at_nanoseconds,
+               detector_id, adapter_version, model_version, detector_mode,
+               label, mime_type, type_group, score, decision, extension_assessment,
+               created_at_ms, updated_at_ms
+             )
+             SELECT location_id, root_id, relative_path_key, 'png', file_id_key,
+                    byte_size, modified_at_seconds, modified_at_nanoseconds,
+                    ?1, ?2, ?3, ?4, 'png', 'image/png', 'image', 1000000,
+                    'trusted', 'match', 1, 1
+             FROM asset_locations
+             WHERE root_id = ?5",
+            params![
+                descriptor.detector_id(),
+                descriptor.adapter_version(),
+                descriptor.model_version(),
+                descriptor.mode(),
+                root_id,
+            ],
+        )?;
+        if leave_last_miss {
+            store.connection.execute(
+                "DELETE FROM file_type_detections
+                 WHERE location_id = (
+                   SELECT MAX(location_id) FROM asset_locations WHERE root_id = ?1
+                 )",
+                [root_id],
+            )?;
+        }
+        let callbacks = Arc::new(AtomicU64::new(0));
+        let observed = Arc::clone(&callbacks);
+        store.connection.progress_handler(
+            100,
+            Some(move || {
+                observed.fetch_add(1, Ordering::Relaxed);
+                false
+            }),
+        )?;
+        let pending = store.list_file_type_pending_generations(&descriptor, None, 128)?;
+        store.connection.progress_handler(0, None::<fn() -> bool>)?;
+        assert_eq!(pending.generations.is_empty(), !leave_last_miss);
+        Ok(callbacks.load(Ordering::Relaxed).saturating_mul(100))
+    }
+
     #[test]
     fn pending_generation_cursor_range_seeks_and_sweep_growth_is_linear()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -12885,6 +12982,14 @@ mod tests {
             large <= small.saturating_mul(3),
             "doubling pending roots must remain linear: 500 used {small} VM steps, 1000 used {large}"
         );
+        for leave_last_miss in [false, true] {
+            let small = cached_pending_generation_vm_steps(5_000, leave_last_miss)?;
+            let large = cached_pending_generation_vm_steps(10_000, leave_last_miss)?;
+            assert!(
+                large <= small.saturating_mul(3),
+                "doubling a cached root must remain linear (late miss={leave_last_miss}): 5k used {small} VM steps, 10k used {large}"
+            );
+        }
         Ok(())
     }
 
