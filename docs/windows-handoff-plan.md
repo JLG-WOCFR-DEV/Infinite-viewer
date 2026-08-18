@@ -225,9 +225,9 @@ Items marqués « Windows dû » dans `docs/execution-roadmap.md` à fermer et r
 - **Viewer** : V02, V20, V23, V25.
 - **Identité filesystem** : V21K/L.
 - **Renommage** : R07B/C runtime NTFS local, casse sensible et `\\localhost\C$` sont verts à
-  `529c93e`/`6b4ad80` (`rename-fs` 20/20, `rename-runtime` 23/23). Restent : R05 dossier
-  sensible comme classificateur, partage SMB indépendant du `C$`, noms réservés/ADS/suffixes,
-  R08 hard-kill réel, R10/R11/R12 via l'UI WebView2 (rename + Undo + Resume, redémarrage compris).
+  `529c93e`/`6b4ad80`. L'E2E desktop WebView2 passe 12/12, dont rename, Undo et Resume
+  inspecteur réel après interruption `prepared`. Restent : R05 classificateur, SMB hors `C$`,
+  R08 hard-kill, redémarrage processus Tauri, manifeste `evidenceEligible`.
 
 Méthode : un item = une exécution prouvée + statut mis à jour + éventuels correctifs avec test de
 régression. Ne pas regrouper dix items dans un commit ; suivre le style de commit existant

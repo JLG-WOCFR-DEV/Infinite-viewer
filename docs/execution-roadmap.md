@@ -49,8 +49,9 @@ profils `fast`, `quality`, `native`, `performance` et `full` produisent leurs ma
 multiplateforme réunit deux runs indépendants au même SHA, un sur macOS et un sur Windows ; aucun OS ne prouve l’autre.
 
 La [revue des architectures de référence](architecture-reference-review.md) précise ce qui est retenu de ShareX,
-Tinycast, Sol, Asyar et OBS. Les licences copyleft imposent de reprendre les principes et les cas limites, jamais du
-code sans décision de licence explicite.
+Tinycast, Sol, Asyar et OBS. Le [comparatif GPUI vs React chrome](gpui-vs-react-chrome.md) (18 août 2026) écarte GPUI
+comme remplacement de Tauri/React : ce n’est pas le fallback de shell. Les licences copyleft imposent de reprendre les
+principes et les cas limites, jamais du code sans décision de licence explicite.
 
 ## 4. États et chemin critique
 
@@ -112,6 +113,7 @@ reste intégralement dû sur ce même commit.
 | B17 | PLANIFIÉ | Sol + Luna   | E2     | B05          | benchmark bout-en-bout du processus complet                          | froid→utilisable, action→visible, RAM groupe, CPU idle et bundle, données brutes    |
 | B18 | PLANIFIÉ | Luna + Sol   | E1     | C05, C07     | routage d’instructions par feature                                   | invariants Capture observés consignés sans dupliquer les règles racine              |
 | B19 | FAIT     | Terra + Sol  | E2     | B02, B08     | runner qualité local multiplateforme                                 | aucun JSON/binaire périmé accepté ; dépendances strictes ; 5 profils ; zéro upload  |
+| B20 | FAIT     | Sol          | E0     | B06          | comparatif GPUI vs React chrome                                      | GPUI écarté pour 0.1 ; fallback Tauri reste Slint/egui ; [doc](gpui-vs-react-chrome.md) |
 
 ## 6. Phase V — Viewer 0.1
 
@@ -286,9 +288,9 @@ L’`asset_id` reste l’identité ; le chemin est une localisation mutable.
 | R07 | EN COURS | Sol + Terra  | E4     | R05, R06  | staging même volume et checkpoints durables                 | fault injection avant/après chaque rename ; aucune perte/duplication          |
 | R08 | EN COURS | Sol          | E3     | R07       | recovery idempotent au démarrage                            | startup/reprise/rollback macOS + runtime Windows 23/23 à `6b4ad80` ; hard-kill réel reste |
 | R09 | FAIT     | Terra + Sol  | E2     | R07       | commit catalogue/FTS/cache                                  | transaction atomique, identité/géométrie/rating/tags/cache conservés          |
-| R10 | EN COURS | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | moteur/recovery Windows 23/23 à `6b4ad80` ; WebView2 Undo/Resume Windows reste |
-| R11 | EN COURS | Luna + Terra | E3     | R04       | aperçu exhaustif Base UI                                    | UI, hash, refresh et E2E macOS verts ; preuve native Windows reste            |
-| R12 | EN COURS | Luna + Terra | E3     | R07–R10   | historique, rapport et reprise UX persistants               | Undo/Resume UI synthétiques verts ; restart natif et rapport restent          |
+| R10 | EN COURS | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | moteur 23/23 + Undo WebView2 11/11 à `e88712e` ; Resume/restart natif restent |
+| R11 | EN COURS | Luna + Terra | E3     | R04       | aperçu exhaustif Base UI                                    | E2E macOS + WebView2 Windows 11/11 rename/Undo à `e88712e` ; `evidenceEligible` reste |
+| R12 | EN COURS | Luna + Terra | E3     | R07–R10   | historique, rapport et reprise UX persistants               | Resume WebView2 12/12 à working tree ; restart processus et rapport restent   |
 | R13 | PLANIFIÉ | Sol          | E4     | R07–R12   | chaos test 1k+ fichiers macOS/Windows                       | kill process, disque plein, permission, tiers-modification et cycles couverts |
 | R14 | FAIT     | Terra        | E2     | R01       | trait `FileTypeDetector` et fake déterministe               | timeout/cancel/score/version du modèle ; aucune dépendance renderer/React     |
 | R15 | FAIT     | Sol + Terra  | E2     | R14       | spike Magika embarqué vs sidecar worker                     | sidecar dédié retenu ; mesures macOS faites, reproduction Windows due en R16  |
@@ -337,20 +339,24 @@ le token une seule fois et exige le hash affiché ; un retry après réponse per
 Base UI est intégrée sans modal ni carte, virtualise l'aperçu exhaustif, sélectionne chaque occurrence par `locationKey`
 et relit le catalogue après succès afin de restaurer l'ordre et les `layoutIndex` autoritatifs. Le navigateur prouve un
 seul fond actif, les deux thèmes, le clavier et l'accessibilité ; l'E2E Tauri macOS prouve aperçu sans mutation,
-confirmation, publication de deux fichiers et rafraîchissement. Les diagnostics détaillés par ligne et la preuve
-WebView2/NTFS Windows restent à livrer dans R12/R13 avant de fermer la
-porte R20. L'Undo immédiat est désormais une seconde opération confirmée : React demande un aperçu root-scopé à partir
-de l'UUID terminé, Rust génère un nouvel UUID, inverse les feuilles redacted, puis réutilise strictement le même
-registre borné, le même hash, `rename_execute`, le journal et le recovery. L'E2E Tauri macOS prouve que l'aperçu inverse
-ne touche pas au disque, que la confirmation restaure les deux noms et que les `locationKey` restent identiques.
+confirmation, publication de deux fichiers et rafraîchissement. Au SHA `e88712e`, l'E2E desktop Windows WebView2
+(msedge 151) passe 11/11, dont le même parcours inspecteur : aperçu sans mutation, publication de deux PNG, Undo
+confirmé, noms restaurés et `locationKey` identiques. Les diagnostics détaillés par ligne restent à livrer dans R12/R13
+avant de fermer la porte R20. L'Undo immédiat est désormais une seconde opération confirmée : React demande un aperçu
+root-scopé à partir de l'UUID terminé, Rust génère un nouvel UUID, inverse les feuilles redacted, puis réutilise
+strictement le même registre borné, le même hash, `rename_execute`, le journal et le recovery. L'E2E Tauri macOS et
+Windows prouvent que l'aperçu inverse ne touche pas au disque, que la confirmation restaure les deux noms et que les
+`locationKey` restent identiques.
 R12 a maintenant sa fondation durable : la migration v12 classe sans ambiguïté les nouvelles opérations en Forward ou
 Undo, lie chaque Undo à un unique parent Forward terminé de la même racine et fige cette provenance en SQLite. Les
 anciennes lignes restent `Legacy` plutôt que d'être devinées. Les lecteurs de recovery, y compris le reçu terminal
 idempotent, valident cette chaîne. La liste et le statut root-scopés sont redacted ; l'inspecteur expose la première
 opération Undo, Resume ou `needs_attention` des cent plus récentes. Undo prépare son aperçu natif sans ancien aperçu
 React ; Resume prépare un token opaque lié à racine/opération/révision, puis l'exécute après confirmation explicite. Le
-navigateur couvre ces réhydratations synthétiques, le retry du même token et les races navigation/racine, pas un vrai
-redémarrage Tauri. La preuve restart macOS/Windows et le rapport détaillé restent à livrer ; aucune progression ou
+navigateur couvre ces réhydratations synthétiques, le retry du même token et les races navigation/racine. L'E2E
+desktop Windows interrompt maintenant une publication après `prepared`, refuse le retry automatique, puis reprend
+via « Reprendre le renommage interrompu » sans muter avant confirmation. La preuve restart processus et le rapport
+détaillé restent à livrer ; aucune progression ou
 annulation simulée n'est affichée.
 
 R01 est fixé par l’ADR 0026 : aucun écrasement, staging sibling sur le même volume pour la casse et les cycles, identité
