@@ -445,6 +445,34 @@ pub fn rename_e2e_arm_interrupt_after_prepare(state: State<'_, RenameCommandStat
         .store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
+#[cfg(feature = "e2e")]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameE2EStartupRecoveryPayload {
+    recovered: usize,
+    cancelled: usize,
+    rolled_back: usize,
+    attention_required: usize,
+}
+
+#[cfg(feature = "e2e")]
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects AppHandle for a feature-gated command that replays the same startup recovery as process launch"
+)]
+pub fn rename_e2e_run_startup_recovery(app: AppHandle) -> Result<RenameE2EStartupRecoveryPayload, String> {
+    let database_path = catalog_database_path(&app)?;
+    let report =
+        crate::rename_recovery::recover_startup_renames(&database_path).map_err(|error| error.to_string())?;
+    Ok(RenameE2EStartupRecoveryPayload {
+        recovered: report.recovered,
+        cancelled: report.cancelled,
+        rolled_back: report.rolled_back,
+        attention_required: report.attention_required,
+    })
+}
+
 impl RenamePreviewRegistry {
     fn insert(&mut self, prepared: PreparedBatchRename, now: Instant) {
         self.insert_operation(prepared.into_operation(), now);

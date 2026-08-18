@@ -42,12 +42,12 @@ use media_worker_host::{
 #[cfg(feature = "e2e")]
 use media_worker_host::{media_worker_e2e_job_outcome, media_worker_e2e_reject_stale_preview};
 use preview_cache::{find_preview_path, load_preview, persist_preview, schedule_preview_cache_maintenance};
-#[cfg(feature = "e2e")]
-use rename_commands::rename_e2e_arm_interrupt_after_prepare;
 use rename_commands::{
     RenameCommandState, rename_execute, rename_operation_status, rename_operations_list, rename_preview,
     rename_resume_execute, rename_resume_prepare, rename_undo_preview,
 };
+#[cfg(feature = "e2e")]
+use rename_commands::{rename_e2e_arm_interrupt_after_prepare, rename_e2e_run_startup_recovery};
 use rename_recovery::recover_startup_renames;
 use serde::Deserialize;
 use tauri::{AppHandle, DragDropEvent, Emitter, Manager, State, WebviewWindow, WindowEvent};
@@ -631,6 +631,7 @@ pub fn run() -> Result<(), tauri::Error> {
         media_worker_e2e_job_outcome,
         media_worker_e2e_reject_stale_preview,
         rename_e2e_arm_interrupt_after_prepare,
+        rename_e2e_run_startup_recovery,
     ]);
     #[cfg(not(feature = "e2e"))]
     let builder = builder.invoke_handler(desktop_invoke_handler![]);
