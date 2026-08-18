@@ -1174,7 +1174,7 @@ fn native_rename_no_replace(
 #[cfg(windows)]
 #[allow(
     unsafe_code,
-    reason = "the FILE_RENAME_INFO buffer is usize-aligned, fully initialized, bounded by the checked UTF-16 byte length, and borrowed only for SetFileInformationByHandle"
+    reason = "the FILE_RENAME_INFO buffer is usize-aligned, fully initialized, bounded by the checked UTF-16 extended destination length, and borrows only the validated source handle for SetFileInformationByHandle"
 )]
 fn native_rename_no_replace(
     source: &File,
@@ -1184,7 +1184,6 @@ fn native_rename_no_replace(
     destination_path: &Path,
 ) -> Result<(), NativeRenameMutationError> {
     use std::mem::size_of;
-    use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::AsRawHandle;
 
     use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_NOT_SAME_DEVICE};
@@ -1192,7 +1191,7 @@ fn native_rename_no_replace(
         FILE_RENAME_INFO, FileRenameInfo, SetFileInformationByHandle,
     };
 
-    let destination = destination_path.as_os_str().encode_wide().collect::<Vec<_>>();
+    let destination = windows_extended_path(destination_path)?;
     if destination.is_empty() || destination.contains(&0) {
         return Err(NativeRenameMutationError::UnsupportedEntryType);
     }
@@ -1211,7 +1210,6 @@ fn native_rename_no_replace(
     let information = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
     unsafe {
         (*information).Anonymous.ReplaceIfExists = false;
-        // A null root pairs with the validated absolute destination path below.
         (*information).RootDirectory = std::ptr::null_mut();
         (*information).FileNameLength = name_bytes_u32;
         std::ptr::copy_nonoverlapping(
@@ -1242,6 +1240,55 @@ fn native_rename_no_replace(
         Some(ERROR_NOT_SAME_DEVICE) => Err(NativeRenameMutationError::DifferentVolume),
         _ => Err(NativeRenameMutationError::Io(error)),
     }
+}
+
+#[cfg(windows)]
+fn windows_extended_path(path: &Path) -> Result<Vec<u16>, NativeRenameMutationError> {
+    use std::os::windows::ffi::OsStrExt;
+
+    const SEPARATOR: u16 = b'\\' as u16;
+    const SLASH: u16 = b'/' as u16;
+    const VERBATIM_PREFIX: [u16; 4] = [SEPARATOR, SEPARATOR, b'?' as u16, SEPARATOR];
+    const VERBATIM_UNC_PREFIX: [u16; 8] = [
+        SEPARATOR,
+        SEPARATOR,
+        b'?' as u16,
+        SEPARATOR,
+        b'U' as u16,
+        b'N' as u16,
+        b'C' as u16,
+        SEPARATOR,
+    ];
+
+    let mut units = path.as_os_str().encode_wide().collect::<Vec<_>>();
+    if units.is_empty() || units.contains(&0) {
+        return Err(NativeRenameMutationError::UnsupportedEntryType);
+    }
+    for unit in &mut units {
+        if *unit == SLASH {
+            *unit = SEPARATOR;
+        }
+    }
+    if units.starts_with(&VERBATIM_PREFIX) {
+        return Ok(units);
+    }
+    if units.starts_with(&[SEPARATOR, SEPARATOR]) {
+        let mut extended = Vec::with_capacity(VERBATIM_UNC_PREFIX.len().saturating_add(units.len() - 2));
+        extended.extend(VERBATIM_UNC_PREFIX);
+        extended.extend_from_slice(&units[2..]);
+        return Ok(extended);
+    }
+    let is_drive_absolute = units.len() >= 3
+        && matches!(units[0], 65..=90 | 97..=122)
+        && units[1] == u16::from(b':')
+        && units[2] == SEPARATOR;
+    if !is_drive_absolute {
+        return Err(NativeRenameMutationError::UnsupportedEntryType);
+    }
+    let mut extended = Vec::with_capacity(VERBATIM_PREFIX.len().saturating_add(units.len()));
+    extended.extend(VERBATIM_PREFIX);
+    extended.extend(units);
+    Ok(extended)
 }
 
 #[cfg(unix)]
@@ -1343,11 +1390,20 @@ fn query_component_limit(directory: &File) -> Result<usize, NativeRenamePrefligh
 }
 
 #[cfg(windows)]
+fn query_directory_name_policy(directory: &File) -> Result<DirectoryNamePolicy, NativeRenamePreflightError> {
+    match query_file_case_sensitive_info(directory) {
+        Ok(policy) => Ok(policy),
+        Err(error) if windows_info_class_unsupported(&error) => query_volume_case_policy(directory),
+        Err(_) => Err(NativeRenamePreflightError::NameSemanticsUnavailable),
+    }
+}
+
+#[cfg(windows)]
 #[allow(
     unsafe_code,
     reason = "GetFileInformationByHandleEx writes one fixed-size FILE_CASE_SENSITIVE_INFO value through a valid live directory HANDLE"
 )]
-fn query_directory_name_policy(directory: &File) -> Result<DirectoryNamePolicy, NativeRenamePreflightError> {
+fn query_file_case_sensitive_info(directory: &File) -> Result<DirectoryNamePolicy, io::Error> {
     use std::mem::size_of;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
@@ -1357,7 +1413,7 @@ fn query_directory_name_policy(directory: &File) -> Result<DirectoryNamePolicy, 
     const FILE_CS_FLAG_CASE_SENSITIVE_DIR: u32 = 1;
     let mut information = FILE_CASE_SENSITIVE_INFO::default();
     let buffer_size = u32::try_from(size_of::<FILE_CASE_SENSITIVE_INFO>())
-        .map_err(|_| NativeRenamePreflightError::NameSemanticsUnavailable)?;
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
     let succeeded = unsafe {
         GetFileInformationByHandleEx(
             directory.as_raw_handle(),
@@ -1367,10 +1423,56 @@ fn query_directory_name_policy(directory: &File) -> Result<DirectoryNamePolicy, 
         )
     };
     if succeeded == 0 {
-        return Err(NativeRenamePreflightError::NameSemanticsUnavailable);
+        return Err(io::Error::last_os_error());
     }
     Ok(DirectoryNamePolicy {
         case_sensitive: information.Flags & FILE_CS_FLAG_CASE_SENSITIVE_DIR != 0,
+    })
+}
+
+#[cfg(windows)]
+fn windows_info_class_unsupported(error: &io::Error) -> bool {
+    use windows_sys::Win32::Foundation::{
+        ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+    };
+
+    matches!(
+        error.raw_os_error().and_then(|code| u32::try_from(code).ok()),
+        Some(ERROR_INVALID_FUNCTION | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED)
+    )
+}
+
+#[cfg(windows)]
+#[allow(
+    unsafe_code,
+    reason = "GetVolumeInformationByHandleW borrows one live directory HANDLE; optional output buffers are null and the flags pointer remains valid for the call"
+)]
+fn query_volume_case_policy(directory: &File) -> Result<DirectoryNamePolicy, NativeRenamePreflightError> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
+
+    const FILE_CASE_SENSITIVE_SEARCH: u32 = 0x0000_0001;
+
+    // SMB and other redirectors reject FileCaseSensitiveInfo. The volume flag is then the only
+    // OS-reported policy; a case-sensitive NTFS subdirectory seen over UNC stays fail-closed.
+    let mut file_system_flags = 0_u32;
+    let succeeded = unsafe {
+        GetVolumeInformationByHandleW(
+            directory.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &raw mut file_system_flags,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if succeeded == 0 {
+        return Err(NativeRenamePreflightError::NameSemanticsUnavailable);
+    }
+    Ok(DirectoryNamePolicy {
+        case_sensitive: file_system_flags & FILE_CASE_SENSITIVE_SEARCH != 0,
     })
 }
 
@@ -1539,6 +1641,69 @@ mod tests {
                 ..PlanOptions::default()
             },
         )?)
+    }
+
+    #[cfg(windows)]
+    fn enable_ntfs_case_sensitive_directory(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+        let output = std::process::Command::new("fsutil.exe")
+            .args(["file", "setCaseSensitiveInfo"])
+            .arg(path)
+            .arg("enable")
+            .output()?;
+        if !output.status.success() {
+            return Err(format!(
+                "NTFS case-sensitive directory is required for V21K: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+            .into());
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn localhost_admin_unc(path: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+        let units = path.as_os_str().encode_wide().collect::<Vec<_>>();
+        let (drive, rest) = if units.len() >= 3
+            && matches!(units[0], 65..=90 | 97..=122)
+            && units[1] == u16::from(b':')
+            && units[2] == u16::from(b'\\')
+        {
+            (units[0], &units[3..])
+        } else if units.len() >= 7
+            && units[0] == u16::from(b'\\')
+            && units[1] == u16::from(b'\\')
+            && units[2] == u16::from(b'?')
+            && units[3] == u16::from(b'\\')
+            && matches!(units[4], 65..=90 | 97..=122)
+            && units[5] == u16::from(b':')
+            && units[6] == u16::from(b'\\')
+        {
+            (units[4], &units[7..])
+        } else {
+            return Err("V21K UNC proof requires a local drive path".into());
+        };
+
+        let mut unc = vec![
+            u16::from(b'\\'),
+            u16::from(b'\\'),
+            u16::from(b'l'),
+            u16::from(b'o'),
+            u16::from(b'c'),
+            u16::from(b'a'),
+            u16::from(b'l'),
+            u16::from(b'h'),
+            u16::from(b'o'),
+            u16::from(b's'),
+            u16::from(b't'),
+            u16::from(b'\\'),
+            drive,
+            u16::from(b'$'),
+            u16::from(b'\\'),
+        ];
+        unc.extend_from_slice(rest);
+        Ok(PathBuf::from(OsString::from_wide(&unc)))
     }
 
     #[test]
@@ -1772,6 +1937,195 @@ mod tests {
         assert_eq!(publish_rename_entry(entry)?, *entry.source_fingerprint());
         assert!(!source.exists());
         assert_eq!(fs::read(&target)?, b"unicode-source");
+        assert_eq!(
+            fingerprint_regular_file(&NativePathKey::from_absolute_path(&target)?)?,
+            *entry.source_fingerprint()
+        );
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_windows_long_path_is_staged_and_published_beyond_max_path()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::windows::ffi::OsStrExt;
+
+        let directory = tempfile::tempdir()?;
+        let nested = directory
+            .path()
+            .join("a".repeat(80))
+            .join("b".repeat(80))
+            .join("c".repeat(80));
+        fs::create_dir_all(&nested)?;
+        let source = nested.join("before.png");
+        let target = nested.join("after.png");
+        assert!(source.as_os_str().encode_wide().count() > 260);
+        fs::write(&source, b"long-path-source")?;
+        let rename_plan = plan(&nested, vec![candidate(&source, "after", 0)?])?;
+        let preflight = preflight_rename(&rename_plan)
+            .map_err(|error| format!("long-path preflight failed: {error:?}"))?;
+        let operation = preflight.prepare_operation(Uuid::new_v4(), Uuid::new_v4(), 10, &rename_plan)?;
+        let entry = &operation.entries()[0];
+
+        assert_eq!(
+            stage_rename_entry(entry).map_err(|error| format!("long-path staging failed: {error:?}"))?,
+            *entry.source_fingerprint()
+        );
+        assert_eq!(
+            publish_rename_entry(entry)
+                .map_err(|error| format!("long-path publication failed: {error:?}"))?,
+            *entry.source_fingerprint()
+        );
+        assert!(!source.exists());
+        assert_eq!(fs::read(&target)?, b"long-path-source");
+        assert_eq!(
+            fingerprint_regular_file(&NativePathKey::from_absolute_path(&target)?)?,
+            *entry.source_fingerprint()
+        );
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_rename_destination_uses_extended_drive_and_unc_forms() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let drive = windows_extended_path(Path::new(r"C:\photos\café.png"))?;
+        assert_eq!(String::from_utf16(&drive)?, r"\\?\C:\photos\café.png");
+
+        let unc = windows_extended_path(Path::new(r"\\server\share\東京.png"))?;
+        assert_eq!(String::from_utf16(&unc)?, r"\\?\UNC\server\share\東京.png");
+
+        let verbatim = windows_extended_path(Path::new(r"\\?\C:\photos\exact.png"))?;
+        assert_eq!(String::from_utf16(&verbatim)?, r"\\?\C:\photos\exact.png");
+
+        let verbatim_unc = windows_extended_path(Path::new(r"\\?\UNC\server\share\file.png"))?;
+        assert_eq!(
+            String::from_utf16(&verbatim_unc)?,
+            r"\\?\UNC\server\share\file.png"
+        );
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_windows_case_sensitive_directory_renames_photo_to_photo_distinctly()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        enable_ntfs_case_sensitive_directory(directory.path())?;
+        let snapshot = DirectorySnapshot::load(directory.path().to_path_buf())?;
+        assert!(
+            snapshot.name_policy.case_sensitive,
+            "V21K requires a live NTFS case-sensitive directory"
+        );
+
+        let source = directory.path().join("Photo.png");
+        let target = directory.path().join("photo.png");
+        fs::write(&source, b"case-sensitive-source")?;
+        let rename_plan = plan(directory.path(), vec![candidate(&source, "photo", 0)?])?;
+        let preflight = preflight_rename(&rename_plan)?;
+        assert_eq!(
+            preflight.analysis().transitions()[0].kind(),
+            TransitionKind::Rename
+        );
+        assert!(preflight.analysis().cycles().is_empty());
+        let operation = preflight.prepare_operation(Uuid::new_v4(), Uuid::new_v4(), 10, &rename_plan)?;
+        let entry = &operation.entries()[0];
+
+        assert_eq!(stage_rename_entry(entry)?, *entry.source_fingerprint());
+        assert_eq!(publish_rename_entry(entry)?, *entry.source_fingerprint());
+        assert!(!source.exists());
+        assert_eq!(fs::read(&target)?, b"case-sensitive-source");
+
+        fs::write(&source, b"second-photo")?;
+        assert_eq!(fs::read(&source)?, b"second-photo");
+        assert_eq!(fs::read(&target)?, b"case-sensitive-source");
+        assert_ne!(
+            fingerprint_regular_file(&NativePathKey::from_absolute_path(&source)?)?,
+            fingerprint_regular_file(&NativePathKey::from_absolute_path(&target)?)?
+        );
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_windows_case_sensitive_directory_publishes_two_absent_case_variants()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        enable_ntfs_case_sensitive_directory(directory.path())?;
+        let first = directory.path().join("source-one.png");
+        let second = directory.path().join("source-two.png");
+        fs::write(&first, b"first")?;
+        fs::write(&second, b"second")?;
+        let rename_plan = plan(
+            directory.path(),
+            vec![candidate(&first, "Target", 0)?, candidate(&second, "target", 1)?],
+        )?;
+        let operation = preflight_rename(&rename_plan)?.prepare_operation(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            10,
+            &rename_plan,
+        )?;
+
+        for entry in operation.entries() {
+            stage_rename_entry(entry)?;
+        }
+        let mut entries = operation.entries().iter().collect::<Vec<_>>();
+        entries.sort_by_key(|entry| entry.publish_order());
+        for entry in entries {
+            publish_rename_entry(entry)?;
+        }
+
+        assert_eq!(fs::read(directory.path().join("Target.png"))?, b"first");
+        assert_eq!(fs::read(directory.path().join("target.png"))?, b"second");
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_windows_unc_localhost_share_is_staged_and_published() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let directory = tempfile::tempdir()?;
+        let unc_dir = localhost_admin_unc(directory.path())?;
+        if !unc_dir.exists() {
+            return Err(format!(
+                "V21K requires a reachable localhost administrative UNC share, missing {unc_dir:?}"
+            )
+            .into());
+        }
+        let snapshot = DirectorySnapshot::load(unc_dir.clone())?;
+        assert!(
+            !snapshot.name_policy.case_sensitive,
+            "localhost C$ must report the SMB volume case policy"
+        );
+
+        let source = unc_dir.join("before.png");
+        let target = unc_dir.join("after.png");
+        fs::write(&source, b"unc-source")?;
+        assert!(
+            source.as_os_str().to_string_lossy().starts_with(r"\\localhost\"),
+            "rename source must stay on the UNC form, got {source:?}"
+        );
+        let rename_plan = plan(&unc_dir, vec![candidate(&source, "after", 0)?])?;
+        let operation = preflight_rename(&rename_plan)
+            .map_err(|error| format!("UNC preflight failed: {error:?}"))?
+            .prepare_operation(Uuid::new_v4(), Uuid::new_v4(), 10, &rename_plan)?;
+        let entry = &operation.entries()[0];
+
+        assert_eq!(
+            windows_extended_path(&target)?,
+            windows_extended_path(&localhost_admin_unc(&directory.path().join("after.png"))?)?
+        );
+        assert_eq!(
+            stage_rename_entry(entry).map_err(|error| format!("UNC staging failed: {error:?}"))?,
+            *entry.source_fingerprint()
+        );
+        assert_eq!(
+            publish_rename_entry(entry).map_err(|error| format!("UNC publication failed: {error:?}"))?,
+            *entry.source_fingerprint()
+        );
+        assert!(!source.exists());
+        assert_eq!(fs::read(&target)?, b"unc-source");
         assert_eq!(
             fingerprint_regular_file(&NativePathKey::from_absolute_path(&target)?)?,
             *entry.source_fingerprint()
