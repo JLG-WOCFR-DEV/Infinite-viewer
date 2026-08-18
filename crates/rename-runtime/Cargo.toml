@@ -7,11 +7,27 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+default = [  ]
+hard-kill-fixture = [ "dep:atlas-library-scanner", "dep:image" ]
+
+[[bin]]
+name = "atlas-rename-hard-kill-fixture"
+path = "src/bin/hard_kill_fixture.rs"
+required-features = [ "hard-kill-fixture" ]
+
+[[test]]
+name = "hard_kill"
+path = "tests/hard_kill.rs"
+required-features = [ "hard-kill-fixture" ]
+
 [dependencies]
 atlas-catalog-store = { path = "../catalog-store" }
+atlas-library-scanner = { path = "../library-scanner", optional = true }
 atlas-native-path-key = { path = "../native-path-key" }
 atlas-rename-core = { path = "../rename-core" }
 atlas-rename-fs = { path = "../rename-fs" }
+image = { workspace = true, optional = true }
 thiserror.workspace = true
 uuid.workspace = true
 
