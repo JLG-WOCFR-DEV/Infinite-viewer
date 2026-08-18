@@ -249,7 +249,11 @@ function isRenameExecutionErrorCode(value: unknown): value is RenameExecutionErr
 }
 
 export function isRetryableRenameExecutionError(cause: unknown): boolean {
-  return cause instanceof RenameExecutionServiceError && cause.retryable;
+  if (cause instanceof RenameExecutionServiceError) return cause.retryable;
+  return (
+    isUnknownRecord(cause) &&
+    (cause['code'] === 'indeterminate' || cause['code'] === 'unavailable')
+  );
 }
 
 export function installRenameServiceE2EAdapter(adapter: RenameServiceE2EAdapter | null): void {

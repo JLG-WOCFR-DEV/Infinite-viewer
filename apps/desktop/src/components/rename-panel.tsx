@@ -44,6 +44,7 @@ interface RenamePanelProps {
   ) => Promise<void>;
   readonly onResumeCompleted: (result: RenameResumeResult) => Promise<void>;
   readonly onResumeInvalidated: (rootId: string, operationId: string) => Promise<void>;
+  readonly onExecutionLost?: () => Promise<void>;
 }
 
 export interface RenamePreviewWindow {
@@ -363,6 +364,7 @@ export function RenamePanel({
   onCompleted,
   onResumeCompleted,
   onResumeInvalidated,
+  onExecutionLost,
 }: RenamePanelProps) {
   const inputId = useId();
   const helpId = `${inputId}-help`;
@@ -473,6 +475,11 @@ export function RenamePanel({
         setError(
           `${displayError(cause, 'Le renommage n’a pas pu être terminé.')} Vérifiez à nouveau les fichiers avant de recommencer.`,
         );
+      }
+      try {
+        await onExecutionLost?.();
+      } catch {
+        /* History refresh must not hide the execute error. */
       }
     } finally {
       operationLockRef.current = null;

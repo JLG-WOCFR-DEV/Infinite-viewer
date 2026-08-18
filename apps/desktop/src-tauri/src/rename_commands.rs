@@ -31,6 +31,8 @@ pub struct RenameCommandState {
     previews: Arc<Mutex<RenamePreviewRegistry>>,
     resumes: Arc<Mutex<RenameResumeRegistry>>,
     mutations: Arc<AsyncMutex<()>>,
+    #[cfg(feature = "e2e")]
+    e2e_interrupt_after_prepare: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Default)]
@@ -431,6 +433,18 @@ pub async fn rename_resume_execute(
     .map_err(|_| RenameCommandError::indeterminate())?
 }
 
+#[cfg(feature = "e2e")]
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects State for a feature-gated E2E arming command that never exists in production"
+)]
+pub fn rename_e2e_arm_interrupt_after_prepare(state: State<'_, RenameCommandState>) {
+    state
+        .e2e_interrupt_after_prepare
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
 impl RenamePreviewRegistry {
     fn insert(&mut self, prepared: PreparedBatchRename, now: Instant) {
         self.insert_operation(prepared.into_operation(), now);
@@ -673,6 +687,10 @@ pub async fn rename_execute(
     let database_path = catalog_database_path(&app).map_err(|_| RenameCommandError::unavailable())?;
     let previews = Arc::clone(&state.previews);
     let mutations = Arc::clone(&state.mutations);
+    #[cfg(feature = "e2e")]
+    let interrupt_after_prepare = state
+        .e2e_interrupt_after_prepare
+        .load(std::sync::atomic::Ordering::SeqCst);
     tokio::spawn(async move {
         let _mutation_guard = mutations.lock_owned().await;
         let operation = previews
@@ -689,6 +707,13 @@ pub async fn rename_execute(
                 validate_recovery_plan_hash(persisted_plan_hash, &requested_plan_hash)?;
             }
             if let Some(operation) = operation {
+                #[cfg(feature = "e2e")]
+                if interrupt_after_prepare {
+                    store
+                        .prepare_rename_operation(&operation)
+                        .map_err(|_| RenameCommandError::unavailable())?;
+                    return Err(RenameCommandError::indeterminate());
+                }
                 let receipt = execute_prepared_rename(&mut store, &operation, &mut SystemJournalClock)
                     .map_err(|error| map_execution_error(&error))?;
                 return Ok(RenameExecutionResultPayload {
@@ -696,6 +721,10 @@ pub async fn rename_execute(
                     state: "completed",
                     renamed_count: receipt.published_entries,
                 });
+            }
+            #[cfg(feature = "e2e")]
+            if interrupt_after_prepare {
+                return Err(RenameCommandError::indeterminate());
             }
             match recover_forward_rename(&mut store, preview_id, &mut SystemJournalClock) {
                 Ok(receipt) if receipt.state == RenameOperationState::Completed => {

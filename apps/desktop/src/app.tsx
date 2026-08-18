@@ -2340,6 +2340,9 @@ export function App() {
                 onCompleted={handleRenameCompleted}
                 onResumeCompleted={handleRenameResumeCompleted}
                 onResumeInvalidated={handleRenameResumeInvalidated}
+                onExecutionLost={async () => {
+                  if (rootId) await refreshRenameHistory(rootId);
+                }}
               />
             ) : (
               <>

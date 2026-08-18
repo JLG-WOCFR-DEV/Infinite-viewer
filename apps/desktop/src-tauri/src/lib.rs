@@ -42,6 +42,8 @@ use media_worker_host::{
 #[cfg(feature = "e2e")]
 use media_worker_host::{media_worker_e2e_job_outcome, media_worker_e2e_reject_stale_preview};
 use preview_cache::{find_preview_path, load_preview, persist_preview, schedule_preview_cache_maintenance};
+#[cfg(feature = "e2e")]
+use rename_commands::rename_e2e_arm_interrupt_after_prepare;
 use rename_commands::{
     RenameCommandState, rename_execute, rename_operation_status, rename_operations_list, rename_preview,
     rename_resume_execute, rename_resume_prepare, rename_undo_preview,
@@ -628,6 +630,7 @@ pub fn run() -> Result<(), tauri::Error> {
         library_e2e_set_drop_hover,
         media_worker_e2e_job_outcome,
         media_worker_e2e_reject_stale_preview,
+        rename_e2e_arm_interrupt_after_prepare,
     ]);
     #[cfg(not(feature = "e2e"))]
     let builder = builder.invoke_handler(desktop_invoke_handler![]);
