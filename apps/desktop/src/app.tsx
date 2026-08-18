@@ -42,7 +42,6 @@ import {
   RefreshCcw,
   RotateCcw,
   RotateCw,
-  Search,
   SlidersHorizontal,
   Star,
   Sun,
@@ -225,33 +224,6 @@ const styles = stylex.create({
     color: atlasTokens.textMuted,
     fontSize: 10,
     lineHeight: 1.2,
-  },
-  searchButton: {
-    minWidth: 172,
-    height: 30,
-    display: 'flex',
-    alignItems: 'center',
-    gap: 8,
-    padding: '0 10px',
-    border: 0,
-    borderRadius: 7,
-    backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
-    cursor: 'pointer',
-    ':hover': {
-      backgroundColor: atlasTokens.surfaceRaised,
-      color: atlasTokens.text,
-    },
-    ':focus-visible': {
-      outline: `2px solid ${atlasTokens.focus}`,
-      outlineOffset: 1,
-    },
-  },
-  shortcut: {
-    marginLeft: 'auto',
-    color: atlasTokens.textMuted,
-    fontFamily: atlasTokens.fontMono,
-    fontSize: 9,
   },
   workspace: {
     display: 'grid',
@@ -2231,17 +2203,14 @@ export function App() {
               }
               onClick={() => void handleOpenFolder()}
             />
-            <button
-              type="button"
+            <IconButton
               data-testid="command-palette-trigger"
-              {...stylex.props(styles.searchButton)}
-              onClick={() => setCommandPaletteOpen(true)}
+              label="Rechercher ou commander"
+              icon={<Command size={16} strokeWidth={1.7} />}
+              active={commandPaletteOpen}
               aria-expanded={commandPaletteOpen}
-            >
-              <Search size={14} strokeWidth={1.7} />
-              Rechercher ou commander
-              <span {...stylex.props(styles.shortcut)}>⌘/Ctrl K</span>
-            </button>
+              onClick={() => setCommandPaletteOpen(true)}
+            />
             <IconButton
               label="Réinitialiser la caméra"
               icon={<RotateCw size={16} strokeWidth={1.7} />}
