@@ -288,9 +288,9 @@ L’`asset_id` reste l’identité ; le chemin est une localisation mutable.
 | R07 | EN COURS | Sol + Terra  | E4     | R05, R06  | staging même volume et checkpoints durables                 | fault injection avant/après chaque rename ; aucune perte/duplication          |
 | R08 | EN COURS | Sol          | E3     | R07       | recovery idempotent au démarrage                            | startup/reprise/rollback macOS + runtime Windows 23/23 à `6b4ad80` ; hard-kill réel reste |
 | R09 | FAIT     | Terra + Sol  | E2     | R07       | commit catalogue/FTS/cache                                  | transaction atomique, identité/géométrie/rating/tags/cache conservés          |
-| R10 | EN COURS | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | moteur 23/23 + Undo WebView2 11/11 à `e88712e` ; Resume/restart natif restent |
+| R10 | EN COURS | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | moteur 23/23 + Undo/Resume WebView2 13/13 ; hard-kill process reste |
 | R11 | EN COURS | Luna + Terra | E3     | R04       | aperçu exhaustif Base UI                                    | E2E macOS + WebView2 Windows 11/11 rename/Undo à `e88712e` ; `evidenceEligible` reste |
-| R12 | EN COURS | Luna + Terra | E3     | R07–R10   | historique, rapport et reprise UX persistants               | Resume WebView2 12/12 à working tree ; restart processus et rapport restent   |
+| R12 | EN COURS | Luna + Terra | E3     | R07–R10   | historique, rapport et reprise UX persistants               | Resume + reprise `setup()` WebView2 13/13 ; hard-kill process et rapport restent |
 | R13 | PLANIFIÉ | Sol          | E4     | R07–R12   | chaos test 1k+ fichiers macOS/Windows                       | kill process, disque plein, permission, tiers-modification et cycles couverts |
 | R14 | FAIT     | Terra        | E2     | R01       | trait `FileTypeDetector` et fake déterministe               | timeout/cancel/score/version du modèle ; aucune dépendance renderer/React     |
 | R15 | FAIT     | Sol + Terra  | E2     | R14       | spike Magika embarqué vs sidecar worker                     | sidecar dédié retenu ; mesures macOS faites, reproduction Windows due en R16  |
@@ -355,8 +355,10 @@ opération Undo, Resume ou `needs_attention` des cent plus récentes. Undo prép
 React ; Resume prépare un token opaque lié à racine/opération/révision, puis l'exécute après confirmation explicite. Le
 navigateur couvre ces réhydratations synthétiques, le retry du même token et les races navigation/racine. L'E2E
 desktop Windows interrompt maintenant une publication après `prepared`, refuse le retry automatique, puis reprend
-via « Reprendre le renommage interrompu » sans muter avant confirmation. La preuve restart processus et le rapport
-détaillé restent à livrer ; aucune progression ou
+via « Reprendre le renommage interrompu » sans muter avant confirmation. Le même chemin que `setup()`
+(`recover_startup_renames`) complète ensuite une saga `prepared` : fichiers publiés, historique en Undo. Un
+`reloadSession` WebDriver ne tue pas le process Rust ; le hard-kill réel reste R08. Le rapport détaillé reste à
+livrer ; aucune progression ou
 annulation simulée n'est affichée.
 
 R01 est fixé par l’ADR 0026 : aucun écrasement, staging sibling sur le même volume pour la casse et les cycles, identité
