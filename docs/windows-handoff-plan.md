@@ -224,11 +224,9 @@ Items marqués « Windows dû » dans `docs/execution-roadmap.md` à fermer et r
 
 - **Viewer** : V02, V20, V23, V25.
 - **Identité filesystem** : V21K/L.
-- **Renommage** : R07B/C runtime NTFS local, casse sensible et `\\localhost\C$` sont verts à
-  `529c93e`/`6b4ad80`. L'E2E desktop WebView2 passe 13/13, dont rename, Undo, Resume inspecteur
-  et reprise `setup()` d'une saga `prepared`. Hard-kill après staging : fixture process
-  tué, reprise sans perte ni doublon. Restent : R05 classificateur, SMB hors `C$`,
-  hard-kill macOS au même SHA, manifeste `evidenceEligible`.
+- **Renommage** : R07B/C runtime NTFS local, casse sensible et `\\localhost\C$` sont verts.
+  Préflight refuse CON/ADS/suffixes. Hard-kill après staging **et** publication : reprise
+  sans perte ni doublon. Restent : SMB hors `C$`, hard-kill macOS, manifeste `evidenceEligible`.
 
 Méthode : un item = une exécution prouvée + statut mis à jour + éventuels correctifs avec test de
 régression. Ne pas regrouper dix items dans un commit ; suivre le style de commit existant
