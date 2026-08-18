@@ -1014,6 +1014,9 @@ Sinon :
 - remplacer uniquement le shell par Slint ou egui ;
 - ne pas changer le viewport, le catalogue ou le worker.
 
+GPUI / GPUI Component a été évalué le 18 août 2026 et n’est **pas** ce fallback : c’est un second
+renderer GPU, pas un chrome substituable. Voir [gpui-vs-react-chrome.md](gpui-vs-react-chrome.md).
+
 ### Lot 1.2 — Caméra et input
 
 - pan souris ;

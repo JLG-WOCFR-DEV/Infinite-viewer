@@ -13,9 +13,12 @@
 | [Sol](https://github.com/ospfranco/sol)            | inventaire des services macOS et frontière native sémantique                                                           | React Native/JSI, poids du bridge et transport d’illustrations en base64                             |
 | [Asyar](https://github.com/Xoshbin/asyar)          | index borné, snapshots, watcher maîtrisé, benchmark externe de tout le groupe de processus, branches OS explicites     | migration React→Svelte, API WebKit privées, promesse « léger » non démontrée par ses propres mesures |
 | [OBS](https://github.com/obsproject/obs-studio)    | cas limites ScreenCaptureKit et Windows Graphics Capture, durée de vie des surfaces                                    | architecture de studio/streaming et code GPL-2.0                                                     |
+| [GPUI](https://gpui.rs/) / [GPUI Component](https://longbridge.github.io/gpui-component/) | licence Apache-2.0, chrome GPU dense, rappel qu’un toolkit UI n’est pas un viewport | remplacer React *et* wgpu ; dépendance git pré-1.0 ; a11y/E2E à reconstruire ; voir [comparatif](gpui-vs-react-chrome.md) |
 
 La cible Infinite Viewer reste donc : orchestration Rust, React limité au chrome, renderer wgpu natif, SQLite durable,
-worker média séparé et petits adaptateurs natifs différents sur macOS et Windows.
+worker média séparé et petits adaptateurs natifs différents sur macOS et Windows. GPUI a été évalué le 18 août 2026
+comme chrome alternatif et **rejeté** pour la première livraison : ce n’est pas le fallback Tauri (Slint/egui, shell
+seulement).
 
 ## Ce qu’Asyar démontre réellement
 
