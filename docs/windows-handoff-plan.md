@@ -224,10 +224,10 @@ Items marqués « Windows dû » dans `docs/execution-roadmap.md` à fermer et r
 
 - **Viewer** : V02, V20, V23, V25.
 - **Identité filesystem** : V21K/L.
-- **Renommage** : R05 (équivalences NTFS), R07B/C/D sur **vrais dossiers NTFS** — tester les deux
-  modes de casse (`fsutil.exe file setCaseSensitiveInfo <dir> enable`), noms réservés, ADS,
-  suffixes point/espace ; R08 avec hard-kill réel du process ; R10/R11/R12 (rename + Undo + Resume
-  via l'UI dans le vrai shell Tauri, redémarrage compris).
+- **Renommage** : R07B/C runtime NTFS local, casse sensible et `\\localhost\C$` sont verts à
+  `529c93e`/`6b4ad80` (`rename-fs` 20/20, `rename-runtime` 23/23). Restent : R05 dossier
+  sensible comme classificateur, partage SMB indépendant du `C$`, noms réservés/ADS/suffixes,
+  R08 hard-kill réel, R10/R11/R12 via l'UI WebView2 (rename + Undo + Resume, redémarrage compris).
 
 Méthode : un item = une exécution prouvée + statut mis à jour + éventuels correctifs avec test de
 régression. Ne pas regrouper dix items dans un commit ; suivre le style de commit existant

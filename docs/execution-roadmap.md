@@ -284,9 +284,9 @@ L’`asset_id` reste l’identité ; le chemin est une localisation mutable.
 | R05 | EN COURS | Sol          | E3     | R04       | collisions intra-lot, externes, casse et cycles             | couvre `a→b`, `b→a`, case-only et cible créée par un tiers                    |
 | R06 | FAIT     | Terra        | E3     | R04       | migration journal `rename_operations/entries`               | transitions validées, indexes/FK, `quick_check`, migration N−1                |
 | R07 | EN COURS | Sol + Terra  | E4     | R05, R06  | staging même volume et checkpoints durables                 | fault injection avant/après chaque rename ; aucune perte/duplication          |
-| R08 | EN COURS | Sol          | E3     | R07       | recovery idempotent au démarrage                            | startup/reprise/rollback macOS verts ; hard-kill et Windows restent           |
+| R08 | EN COURS | Sol          | E3     | R07       | recovery idempotent au démarrage                            | startup/reprise/rollback macOS + runtime Windows 23/23 à `6b4ad80` ; hard-kill réel reste |
 | R09 | FAIT     | Terra + Sol  | E2     | R07       | commit catalogue/FTS/cache                                  | transaction atomique, identité/géométrie/rating/tags/cache conservés          |
-| R10 | EN COURS | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | moteur, aperçu, confirmation, refresh et recovery macOS verts ; Windows reste |
+| R10 | EN COURS | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | moteur/recovery Windows 23/23 à `6b4ad80` ; WebView2 Undo/Resume Windows reste |
 | R11 | EN COURS | Luna + Terra | E3     | R04       | aperçu exhaustif Base UI                                    | UI, hash, refresh et E2E macOS verts ; preuve native Windows reste            |
 | R12 | EN COURS | Luna + Terra | E3     | R07–R10   | historique, rapport et reprise UX persistants               | Undo/Resume UI synthétiques verts ; restart natif et rapport restent          |
 | R13 | PLANIFIÉ | Sol          | E4     | R07–R12   | chaos test 1k+ fichiers macOS/Windows                       | kill process, disque plein, permission, tiers-modification et cycles couverts |
@@ -387,9 +387,9 @@ R07 est découpé en checkpoints qui doivent rester indépendamment relisibles a
 | ID   | État     | Pilote      | Effort | Dépend de | Livraison                                                   | Critère de sortie et preuve                                                         |
 | ---- | -------- | ----------- | ------ | --------- | ----------------------------------------------------------- | ----------------------------------------------------------------------------------- |
 | R07A | FAIT     | Terra + Sol | E2     | R06       | API runtime du journal, relecture stricte et révisions CAS  | préparation atomique ; corruption rouge ; checkpoint entrée/opération indivisible   |
-| R07B | EN COURS | Sol         | E3     | R05, R07A | classificateurs APFS/NTFS et noms de staging sibling privés | macOS handle/casse/Unicode/swap verts ; exécution NTFS Windows réelle reste due     |
-| R07C | EN COURS | Sol + Terra | E4     | R07B      | staging et publication natives sans écrasement              | macOS source/handle/no-replace/flush/checkpoints verts ; exécution NTFS Windows due |
-| R07D | EN COURS | Sol         | E3     | R07C      | injection de faute à chaque frontière syscall/journal       | 16 frontières simulées macOS vertes ; hard-kill et Windows restent                  |
+| R07B | EN COURS | Sol         | E3     | R05, R07A | classificateurs APFS/NTFS et noms de staging sibling privés | macOS + NTFS local/casse/UNC `C$` à `529c93e` ; SMB indépendant et `evidenceEligible` restent |
+| R07C | EN COURS | Sol + Terra | E4     | R07B      | staging et publication natives sans écrasement              | macOS verts ; runtime Windows 23/23 à `6b4ad80` ; write-through/hard-kill/SMB restent         |
+| R07D | EN COURS | Sol         | E3     | R07C      | injection de faute à chaque frontière syscall/journal       | frontières simulées macOS + Windows 23/23 à `6b4ad80` ; vrai hard-kill reste                 |
 
 R07A conserve les clés IVPK/IVFI uniquement dans Rust, limite chaque saga à 10 000 entrées, vérifie en une lecture
 set-based que root/asset/location/source correspondent encore au catalogue, puis persiste plan et entrées dans une
@@ -429,10 +429,11 @@ Après le syscall, la cible est rouverte sans suivre un lien et doit exposer exa
 entrée, passage `publishing`, publication dans l'ordre de dépendance et empreinte post-opération dans le même checkpoint,
 passage `catalog_pending`, puis commit catalogue et fermeture `completed`. Il ne simule pas une transaction globale : si un syscall réussit avant un
 échec SQLite, le journal reste volontairement derrière le filesystem pour que R08 tranche par empreintes exactes. Les
-tests macOS prouvent une publication simple et un swap complet sans écrasement. R07D injecte déjà un arrêt avant/après
-la préparation, chaque transition d'opération, chaque move, chaque checkpoint d'entrée et le commit catalogue : aux 18 frontières, la base se
-rouvre et le contenu existe exactement une fois entre source, staging et cible. La preuve par vrai hard-kill ainsi que la
-matrice Windows restent dues.
+tests macOS prouvent une publication simple et un swap complet sans écrasement. Au SHA `6b4ad80`, `atlas-rename-runtime`
+passe 23/23 sur NTFS Windows : publication, swap par staging, recovery, rollback, Undo et reprise au démarrage. R07D
+injecte déjà un arrêt avant/après la préparation, chaque transition d'opération, chaque move, chaque checkpoint d'entrée
+et le commit catalogue : aux 18 frontières, la base se rouvre et le contenu existe exactement une fois entre source,
+staging et cible. La preuve par vrai hard-kill reste due.
 
 La première tranche R08 reprend ensuite chaque état `prepared`, `staging`, `publishing` ou `catalog_pending` depuis les
 trois capacités exactes source/staging/cible. Un journal en retard n'avance que si une unique empreinte prouve le syscall
@@ -446,8 +447,8 @@ revanche le démarrage afin de ne jamais exposer un catalogue en retard sur le f
 pré-achèvement replace d'abord toutes les entrées publiées dans leur staging privé, puis restaure les noms sources :
 les chaînes, swaps et cycles ne peuvent donc pas se bloquer mutuellement. Chaque syscall et checkpoint est repris
 idempotemment après réouverture ; un occupant tiers du nom source est préservé et clôture l'opération en
-`needs_attention`. Le démarrage reprend aussi un journal resté en `rolling_back`. Les preuves par vrai hard-kill et
-Windows restent à livrer. R09 effectue maintenant la transaction catalogue/FTS/cache
+`needs_attention`. Le démarrage reprend aussi un journal resté en `rolling_back`. La reprise simulée est verte sur
+Windows à `6b4ad80` ; le vrai hard-kill reste dû. R09 effectue maintenant la transaction catalogue/FTS/cache
 avant de déclarer le renommage terminé. Elle revalide les liaisons du journal, libère ensemble les clés natives des swaps,
 réécrit les localisations exactes, rafraîchit seulement les documents FTS touchés et ferme toutes les entrées dans la
 même transaction `IMMEDIATE`. Les UUID d'asset/localisation, classements, transformations, tags, notes et cache restent
@@ -459,7 +460,8 @@ le commit catalogue ordinaires. Undo est donc une nouvelle saga auditée et réc
 l'historique. Un swap retrouve ses octets, chemins, `asset_id` et `location_id` d'origine ; le remplacement d'une
 destination par un tiers est refusé avant insertion du nouveau journal même avec une taille et un timestamp identiques,
 car le File ID diffère. Une interruption après le syscall de publication reprend idempotemment depuis le nouvel
-identifiant d'opération après réouverture de la base. Le câblage Tauri/UX macOS est livré : l'action plate
+identifiant d'opération après réouverture de la base. Le moteur Undo/recovery est vert sur NTFS Windows à `6b4ad80`.
+Le câblage Tauri/UX macOS est livré : l'action plate
 « Rétablir les noms » ouvre un aperçu inverse
 exhaustif, exige une seconde confirmation, annonce « Rétablissement… », relit le catalogue après succès et conserve
 l'aperçu exact pour une reprise idempotente si la réponse native est perdue. R10 reste ouvert uniquement parce que la
