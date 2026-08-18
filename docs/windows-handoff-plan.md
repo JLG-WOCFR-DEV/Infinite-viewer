@@ -211,9 +211,11 @@ La partie performance Windows de V21L est verte : corpus 10k release `0a03219`, 
 
 V21K est en cours au SHA propre `8bb2a79` : 102/102 tests cœur passent avec Clippy strict sur
 les volumes locaux C: et I: identifiés NTFS. Unicode réel, politique de casse courante, hardlink,
-remplacement, swap/no-clobber et round-trip `\\?\`/UNC sont couverts. Restent obligatoires : un
-vrai chemin long muté, un partage UNC/SMB réel, un dossier NTFS sensible à la casse et le rejeu
-macOS au même SHA (dont non-UTF8 Unix).
+remplacement, swap/no-clobber et round-trip `\\?\`/UNC sont couverts. Au SHA `529c93e`,
+`atlas-rename-fs` 20/20 prouve une mutation réelle > `MAX_PATH`, un dossier NTFS sensible à
+la casse, et une publication via `\\localhost\C$` (fallback volume si SMB refuse
+`FileCaseSensitiveInfo`). Restent obligatoires : un manifeste `evidenceEligible`, un partage
+SMB indépendant du `C$` administratif, et le rejeu macOS au même SHA (dont non-UTF8 Unix).
 
 ## 6. Phase W4 — Preuves natives Windows dues (E3–E4)
 

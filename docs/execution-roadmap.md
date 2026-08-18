@@ -175,7 +175,7 @@ Chaque tranche reste livrable et réversible séparément ; aucune tranche ne re
 | V21H | FAIT     | Terra        | E2     | V21F–V21G | commandes Tauri racine/location, grants opaques et résolveur chaud        | macOS/Windows : ownership, clé supprimée, grant mono-usage et connexion chaude ; `b674700`       |
 | V21I | FAIT     | Luna + Terra | E2     | V21H      | Browse/preview TypeScript migrés vers `locationKey`                       | `absolutePath` absent des contrats/UI ; unitaires et E2E navigateur 8/8                         |
 | V21J | FAIT     | Terra        | E1     | V21I      | suppression des commandes IPC production acceptant des chemins bruts      | validator local, grants mono-usage et registre de lease privé prouvés                           |
-| V21K | EN COURS | Sol + Luna   | E3     | V21C–V21J | matrice E2E native chemins et renommages macOS/Windows au même SHA        | Windows cœur 102/102 ; long/UNC réels, dossier sensible à la casse et même SHA macOS restent    |
+| V21K | EN COURS | Sol + Luna   | E3     | V21C–V21J | matrice E2E native chemins et renommages macOS/Windows au même SHA        | Windows cœur 102/102 ; long/UNC/casse NTFS à `529c93e` ; SMB indépendant et même SHA macOS restent |
 | V21L | EN COURS | Sol          | E2     | V21K      | preuve de non-régression 10k                                              | macOS/Windows 10k + scheduler 100k verts ; fermeture après matrice V21K                           |
 
 Le code cœur V21B est terminé lorsque son commit est propre ; `V21` reste `EN COURS` tant que V21K et V21L ne sont pas
@@ -226,9 +226,13 @@ actifs et son benchmark release 100k reste sous 1 ms maximum après suppression 
 
 La tranche cœur Windows de V21K est verte au SHA propre `8bb2a79` sur les volumes NTFS locaux : 102 tests couvrent
 codec UTF-16, formes longues `\\?\` et UNC sans réencodage, identité par chemin/handle, hardlinks, remplacement,
-politique de casse réelle, mutation Unicode, swap/no-clobber et recovery. Clippy strict est vert. V21K reste
-`EN COURS` : la forme longue et UNC doivent encore être ouvertes et mutées sur un vrai chemin/partage, le dossier NTFS
-sensible à la casse doit être exercé, puis macOS doit rejouer la matrice au même SHA avec ses noms non-UTF8.
+politique de casse réelle, mutation Unicode, swap/no-clobber et recovery. Au SHA `529c93e`, `atlas-rename-fs` passe
+20/20 avec Clippy strict et mute réellement au-delà de `MAX_PATH`, un dossier NTFS sensible à la casse (`Photo.png` et
+`photo.png` distincts) et une publication via `\\localhost\C$`. SMB refuse `FileCaseSensitiveInfo`
+(`ERROR_NOT_SUPPORTED`) : le préflight retombe alors sur le flag volume, ce qui reste fail-closed pour un sous-dossier
+NTFS sensible vu par UNC. V21K reste `EN COURS` : ce SHA n'a pas encore de manifeste `evidenceEligible`, un partage
+UNC/SMB indépendant du `C$` local n'a pas été exercé, et macOS doit rejouer la matrice au même SHA avec ses noms
+non-UTF8.
 
 La preuve de performance Windows de V21L est prête, sans desserrer de budget : corpus 10k release éligible à `0a03219`,
 parcours natif 10k Grid/Focus à `ae069b4`, puis scheduler 100k au SHA propre `30db212`. Ce dernier mesure 1,8 million de
@@ -406,16 +410,19 @@ Cette prévalidation ne crée aucun fichier : la réservation exclusive et la pu
 R07C. Les destinations encore absentes sont maintenant triées et regroupées par le comparateur natif du dossier :
 `_PC_CASE_SENSITIVE` et CoreFoundation non littéral sur macOS, `FILE_CASE_SENSITIVE_INFO` et
 `CompareStringOrdinal` sous Windows. Deux noms équivalents sont donc refusés avant journal ou mutation, sans
-`lowercase` ni normalisation inventée par l'application. Les 17 tests natifs macOS passent ; les branches Windows
-passent aussi `check` et Clippy strict sous la cible locale `x86_64-pc-windows-gnu`. R07B reste ouvert jusqu'à leur
-exécution sur un vrai dossier NTFS Windows, notamment sensible et insensible à la casse.
+`lowercase` ni normalisation inventée par l'application. Les 17 tests natifs macOS passent. Au SHA `529c93e`, NTFS
+Windows exerce un dossier insensible (temp) et un dossier sensible (`fsutil` / Developer Mode), plus une publication
+`\\localhost\C$` après fallback volume si `FileCaseSensitiveInfo` n'est pas supporté. R07B reste ouvert : un partage
+SMB indépendant du `C$` local et le manifeste `evidenceEligible` manquent.
 
 R07C introduit deux frontières distinctes. `atlas-rename-fs` ouvre la source sans suivre le composant final, exige le
 droit de renommage, revalide File ID/taille/mtime depuis le handle puis déplace source → staging ou staging → cible avec
 une primitive atomique no-replace. macOS utilise `renameatx_np(RENAME_EXCL)` entre deux noms relatifs au même descripteur
 de dossier et synchronise le dossier après chaque succès. Windows construit un `FILE_RENAME_INFO` borné et utilise
-`SetFileInformationByHandle(ReplaceIfExists=false)` sur un handle ouvert avec `FILE_FLAG_WRITE_THROUGH` ; cette branche
-compile et passe Clippy sous la cible Windows, mais sa preuve de durabilité et ses cas NTFS restent natifs Windows.
+`SetFileInformationByHandle(ReplaceIfExists=false)` sur un handle ouvert avec `FILE_FLAG_WRITE_THROUGH`. La destination
+est désormais un chemin étendu `\\?\` / `\\?\UNC\` : les tests NTFS locaux prouvent Unicode, chemin > `MAX_PATH`,
+dossier sensible à la casse et publication `\\localhost\C$`. La durabilité write-through, le hard-kill et un partage
+SMB indépendant restent dus.
 Après le syscall, la cible est rouverte sans suivre un lien et doit exposer exactement l'empreinte journalée.
 
 `atlas-rename-runtime` orchestre ensuite la saga durable : insertion `prepared`, passage `staging`, checkpoint de chaque
