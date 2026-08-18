@@ -5,7 +5,7 @@
     reason = "this feature-gated executable is a hard-kill integration fixture"
 )]
 
-//! Parks after a staging syscall and before the staging checkpoint so a parent can kill the process.
+//! Parks after a native rename syscall and before the matching journal checkpoint.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,8 +15,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use atlas_catalog_store::{CatalogStore, CatalogStoreConfig};
 use atlas_library_scanner::{ScanOptions, scan_root};
 use atlas_native_path_key::NativePathKey;
-use atlas_rename_core::{PreparedRenameEntry, PreparedRenameOperation, RenameOperationState, TransitionKind};
-use atlas_rename_fs::{fingerprint_regular_file, stage_rename_entry};
+use atlas_rename_core::{
+    PreparedRenameEntry, PreparedRenameOperation, RenameEntryState, RenameOperationState, TransitionKind,
+};
+use atlas_rename_fs::{fingerprint_regular_file, publish_rename_entry, stage_rename_entry};
 use image::{ImageBuffer, Rgba};
 use uuid::Uuid;
 
@@ -42,6 +44,7 @@ fn main() {
             .nth(1)
             .unwrap_or_else(|| panic!("work directory argument required")),
     );
+    let mode = std::env::args().nth(2).unwrap_or_else(|| "stage".to_owned());
     let source = work.join("before.png");
     write_png(&source);
     let report = scan_root(&work, ScanOptions::default()).unwrap_or_else(|error| panic!("scan: {error}"));
@@ -89,7 +92,7 @@ fn main() {
     store
         .prepare_rename_operation(&operation)
         .unwrap_or_else(|error| panic!("prepare: {error}"));
-    store
+    let mut revision = store
         .transition_rename_operation(
             operation.operation_id(),
             0,
@@ -100,6 +103,32 @@ fn main() {
         )
         .unwrap_or_else(|error| panic!("staging transition: {error}"));
     stage_rename_entry(&operation.entries()[0]).unwrap_or_else(|error| panic!("stage: {error}"));
+    if mode == "publish" {
+        revision = store
+            .checkpoint_rename_entry(
+                operation.operation_id(),
+                0,
+                revision,
+                RenameOperationState::Staging,
+                RenameEntryState::Planned,
+                RenameEntryState::Staged,
+                now_ms(),
+                None,
+                None,
+            )
+            .unwrap_or_else(|error| panic!("staged checkpoint: {error}"));
+        store
+            .transition_rename_operation(
+                operation.operation_id(),
+                revision,
+                RenameOperationState::Staging,
+                RenameOperationState::Publishing,
+                now_ms(),
+                None,
+            )
+            .unwrap_or_else(|error| panic!("publishing transition: {error}"));
+        publish_rename_entry(&operation.entries()[0]).unwrap_or_else(|error| panic!("publish: {error}"));
+    }
     fs::write(work.join("ready"), operation.operation_id().as_bytes())
         .unwrap_or_else(|error| panic!("ready marker: {error}"));
     loop {

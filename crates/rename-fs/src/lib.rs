@@ -1581,8 +1581,8 @@ mod tests {
 
     use atlas_native_path_key::NativePathKey;
     use atlas_rename_core::{
-        MissingValuePolicy, PixelDimensions, PlanOptions, RenameCandidate, RenameSnapshot, RenameValues,
-        VariableMap, parse_template, plan_renames,
+        MissingValuePolicy, NativeNameError, PixelDimensions, PlanOptions, RenameCandidate, RenameSnapshot,
+        RenameValues, VariableMap, parse_template, plan_renames,
     };
 
     use super::*;
@@ -1636,6 +1636,24 @@ mod tests {
         Ok(plan_renames(
             &parse_template("{name}.{ext}")?,
             RenameSnapshot::new(candidates, occupied),
+            PlanOptions {
+                missing_value_policy: MissingValuePolicy::Error,
+                ..PlanOptions::default()
+            },
+        )?)
+    }
+
+    fn plan_literal(
+        directory: &Path,
+        source: &Path,
+        target_leaf: &str,
+    ) -> Result<RenamePlan, Box<dyn std::error::Error>> {
+        let occupied = fs::read_dir(directory)?
+            .map(|entry| Ok(NativePathKey::from_absolute_path(&entry?.path())?))
+            .collect::<Result<BTreeSet<_>, Box<dyn std::error::Error>>>()?;
+        Ok(plan_renames(
+            &parse_template(target_leaf)?,
+            RenameSnapshot::new(vec![candidate(source, "ignored", 0)?], occupied),
             PlanOptions {
                 missing_value_policy: MissingValuePolicy::Error,
                 ..PlanOptions::default()
@@ -2003,6 +2021,39 @@ mod tests {
             String::from_utf16(&verbatim_unc)?,
             r"\\?\UNC\server\share\file.png"
         );
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn preflight_rejects_windows_reserved_ads_and_trailing_target_leaves()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("source.png");
+        fs::write(&source, b"source")?;
+        for target_leaf in [
+            "CON.png",
+            "aux",
+            "COM1.jpg",
+            "lpt9.txt",
+            "file:stream.png",
+            "trailing.png.",
+            "trailing.png ",
+        ] {
+            let rename_plan = plan_literal(directory.path(), &source, target_leaf)?;
+            assert!(
+                matches!(
+                    preflight_rename(&rename_plan),
+                    Err(NativeRenamePreflightError::NativeName(
+                        NativeNameError::ReservedWindowsName
+                            | NativeNameError::ForbiddenComponent
+                            | NativeNameError::WindowsTrailingDotOrSpace
+                    ))
+                ),
+                "preflight must reject {target_leaf:?}"
+            );
+        }
+        assert!(source.exists());
         Ok(())
     }
 
