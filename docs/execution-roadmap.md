@@ -286,7 +286,7 @@ L’`asset_id` reste l’identité ; le chemin est une localisation mutable.
 | R05 | EN COURS | Sol          | E3     | R04       | collisions intra-lot, externes, casse et cycles             | couvre `a→b`, `b→a`, case-only et cible créée par un tiers                    |
 | R06 | FAIT     | Terra        | E3     | R04       | migration journal `rename_operations/entries`               | transitions validées, indexes/FK, `quick_check`, migration N−1                |
 | R07 | EN COURS | Sol + Terra  | E4     | R05, R06  | staging même volume et checkpoints durables                 | fault injection avant/après chaque rename ; aucune perte/duplication          |
-| R08 | EN COURS | Sol          | E3     | R07       | recovery idempotent au démarrage                            | startup/reprise/rollback macOS + runtime Windows 23/23 à `6b4ad80` ; hard-kill réel reste |
+| R08 | EN COURS | Sol          | E3     | R07       | recovery idempotent au démarrage                            | startup + hard-kill staging Windows verts ; preuve macOS du même binaire reste |
 | R09 | FAIT     | Terra + Sol  | E2     | R07       | commit catalogue/FTS/cache                                  | transaction atomique, identité/géométrie/rating/tags/cache conservés          |
 | R10 | EN COURS | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | moteur 23/23 + Undo/Resume WebView2 13/13 ; hard-kill process reste |
 | R11 | EN COURS | Luna + Terra | E3     | R04       | aperçu exhaustif Base UI                                    | E2E macOS + WebView2 Windows 11/11 rename/Undo à `e88712e` ; `evidenceEligible` reste |
@@ -357,8 +357,8 @@ navigateur couvre ces réhydratations synthétiques, le retry du même token et 
 desktop Windows interrompt maintenant une publication après `prepared`, refuse le retry automatique, puis reprend
 via « Reprendre le renommage interrompu » sans muter avant confirmation. Le même chemin que `setup()`
 (`recover_startup_renames`) complète ensuite une saga `prepared` : fichiers publiés, historique en Undo. Un
-`reloadSession` WebDriver ne tue pas le process Rust ; le hard-kill réel reste R08. Le rapport détaillé reste à
-livrer ; aucune progression ou
+`reloadSession` WebDriver ne tue pas le process Rust. Le hard-kill après staging est maintenant un test
+d'intégration Windows ; le rapport détaillé reste à livrer. Aucune progression ou
 annulation simulée n'est affichée.
 
 R01 est fixé par l’ADR 0026 : aucun écrasement, staging sibling sur le même volume pour la casse et les cycles, identité
@@ -397,7 +397,7 @@ R07 est découpé en checkpoints qui doivent rester indépendamment relisibles a
 | R07A | FAIT     | Terra + Sol | E2     | R06       | API runtime du journal, relecture stricte et révisions CAS  | préparation atomique ; corruption rouge ; checkpoint entrée/opération indivisible   |
 | R07B | EN COURS | Sol         | E3     | R05, R07A | classificateurs APFS/NTFS et noms de staging sibling privés | macOS + NTFS local/casse/UNC `C$` à `529c93e` ; SMB indépendant et `evidenceEligible` restent |
 | R07C | EN COURS | Sol + Terra | E4     | R07B      | staging et publication natives sans écrasement              | macOS verts ; runtime Windows 23/23 à `6b4ad80` ; write-through/hard-kill/SMB restent         |
-| R07D | EN COURS | Sol         | E3     | R07C      | injection de faute à chaque frontière syscall/journal       | frontières simulées macOS + Windows 23/23 à `6b4ad80` ; vrai hard-kill reste                 |
+| R07D | EN COURS | Sol         | E3     | R07C      | injection de faute à chaque frontière syscall/journal       | frontières simulées + hard-kill staging Windows ; même binaire macOS reste                   |
 
 R07A conserve les clés IVPK/IVFI uniquement dans Rust, limite chaque saga à 10 000 entrées, vérifie en une lecture
 set-based que root/asset/location/source correspondent encore au catalogue, puis persiste plan et entrées dans une
@@ -441,7 +441,7 @@ tests macOS prouvent une publication simple et un swap complet sans écrasement.
 passe 23/23 sur NTFS Windows : publication, swap par staging, recovery, rollback, Undo et reprise au démarrage. R07D
 injecte déjà un arrêt avant/après la préparation, chaque transition d'opération, chaque move, chaque checkpoint d'entrée
 et le commit catalogue : aux 18 frontières, la base se rouvre et le contenu existe exactement une fois entre source,
-staging et cible. La preuve par vrai hard-kill reste due.
+staging et cible. Un process Windows est aussi tué après le syscall de staging ; macOS doit rejouer le même binaire.
 
 La première tranche R08 reprend ensuite chaque état `prepared`, `staging`, `publishing` ou `catalog_pending` depuis les
 trois capacités exactes source/staging/cible. Un journal en retard n'avance que si une unique empreinte prouve le syscall
@@ -456,7 +456,9 @@ pré-achèvement replace d'abord toutes les entrées publiées dans leur staging
 les chaînes, swaps et cycles ne peuvent donc pas se bloquer mutuellement. Chaque syscall et checkpoint est repris
 idempotemment après réouverture ; un occupant tiers du nom source est préservé et clôture l'opération en
 `needs_attention`. Le démarrage reprend aussi un journal resté en `rolling_back`. La reprise simulée est verte sur
-Windows à `6b4ad80` ; le vrai hard-kill reste dû. R09 effectue maintenant la transaction catalogue/FTS/cache
+Windows à `6b4ad80`. Un process enfant est désormais tué après le syscall de staging et avant le
+checkpoint : la reprise rouvre le journal et publie le fichier unique. La preuve macOS du même
+binaire reste due. R09 effectue maintenant la transaction catalogue/FTS/cache
 avant de déclarer le renommage terminé. Elle revalide les liaisons du journal, libère ensemble les clés natives des swaps,
 réécrit les localisations exactes, rafraîchit seulement les documents FTS touchés et ferme toutes les entrées dans la
 même transaction `IMMEDIATE`. Les UUID d'asset/localisation, classements, transformations, tags, notes et cache restent
