@@ -262,6 +262,7 @@ dependencies = [
  "glam",
  "libc",
  "raw-window-handle",
+ "rusqlite",
  "serde",
  "serde_json",
  "tauri",

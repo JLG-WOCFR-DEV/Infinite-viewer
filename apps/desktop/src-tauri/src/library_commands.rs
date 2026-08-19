@@ -1212,9 +1212,10 @@ mod scan_state_tests {
     use library_scanner::{ScanCancellationToken, ScanOptions, ScanSession};
 
     use super::{
-        DroppedFolderError, LibraryScanState, SAMPLE_LIBRARY_FILES, SCAN_IDLE_WAIT_TIMEOUT,
-        SCAN_LEASE_DURATION_MS, ScanFinishedSignal, record_heartbeat_failure, resolve_scan_shutdown,
-        select_dropped_folder, wait_for_scan_idle, write_sample_library,
+        DroppedFolderError, LibraryScanState, SAMPLE_LIBRARY_FILES, SCAN_HEARTBEAT_INTERVAL,
+        SCAN_IDLE_WAIT_TIMEOUT, SCAN_LEASE_DURATION_MS, ScanFinishedSignal, ScanLeaseHeartbeat,
+        record_heartbeat_failure, resolve_scan_shutdown, select_dropped_folder, wait_for_scan_idle,
+        write_sample_library,
     };
     use uuid::Uuid;
 
@@ -1408,6 +1409,142 @@ mod scan_state_tests {
                 .cancel_scan(root_id, scan_id)
                 .map_err(|error| error.to_string())?
         );
+        Ok(())
+    }
+
+    #[test]
+    fn scan_heartbeat_extends_the_lease_without_a_scan_batch() -> Result<(), String> {
+        use std::thread;
+        use std::time::Duration;
+
+        let library = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let session =
+            ScanSession::start(library.path(), ScanOptions::default()).map_err(|error| error.to_string())?;
+        let catalog_root = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let database_path = catalog_root.path().join("catalog.sqlite3");
+        let config = CatalogStoreConfig::local_default(database_path.clone());
+        let mut owner = CatalogStore::open(&config).map_err(|error| error.to_string())?;
+        let claim = owner
+            .begin_scan(&session.progress(), 2_000)
+            .map_err(|error| error.to_string())?;
+
+        let state = LibraryScanState::default();
+        let registration = state.register(session.progress().scan_id)?;
+        let mut heartbeat = ScanLeaseHeartbeat::start(
+            database_path,
+            claim.root_id,
+            session.progress().scan_id,
+            registration.cancellation.clone(),
+            Arc::clone(&registration.heartbeat_stop),
+        )?;
+
+        thread::sleep(Duration::from_millis(2_500));
+        let contender_session =
+            ScanSession::start(library.path(), ScanOptions::default()).map_err(|error| error.to_string())?;
+        let mut contender = CatalogStore::open(&config).map_err(|error| error.to_string())?;
+        assert!(matches!(
+            contender.begin_scan(&contender_session.progress(), SCAN_LEASE_DURATION_MS),
+            Err(CatalogError::ScanAlreadyRunning { scan_id, .. })
+                if scan_id == session.progress().scan_id
+        ));
+
+        heartbeat.stop()?;
+        drop(registration);
+        Ok(())
+    }
+
+    #[test]
+    fn scan_heartbeat_cancel_wakes_the_interval_wait() -> Result<(), String> {
+        use std::time::{Duration, Instant};
+
+        let library = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let session =
+            ScanSession::start(library.path(), ScanOptions::default()).map_err(|error| error.to_string())?;
+        let catalog_root = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let database_path = catalog_root.path().join("catalog.sqlite3");
+        let config = CatalogStoreConfig::local_default(database_path.clone());
+        let mut owner = CatalogStore::open(&config).map_err(|error| error.to_string())?;
+        let claim = owner
+            .begin_scan(&session.progress(), SCAN_LEASE_DURATION_MS)
+            .map_err(|error| error.to_string())?;
+
+        let state = LibraryScanState::default();
+        let registration = state.register(session.progress().scan_id)?;
+        let mut heartbeat = ScanLeaseHeartbeat::start(
+            database_path,
+            claim.root_id,
+            session.progress().scan_id,
+            registration.cancellation.clone(),
+            Arc::clone(&registration.heartbeat_stop),
+        )?;
+
+        let started = Instant::now();
+        assert!(state.cancel(session.progress().scan_id)?);
+        heartbeat.stop()?;
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "cancel must wake the {}s heartbeat wait instead of finishing the interval",
+            SCAN_HEARTBEAT_INTERVAL.as_secs()
+        );
+        drop(registration);
+        Ok(())
+    }
+
+    #[test]
+    fn scan_heartbeat_retries_busy_startup_without_cancelling() -> Result<(), String> {
+        use std::thread;
+        use std::time::Duration;
+
+        let library = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let session =
+            ScanSession::start(library.path(), ScanOptions::default()).map_err(|error| error.to_string())?;
+        let catalog_root = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let database_path = catalog_root.path().join("catalog.sqlite3");
+        let config = CatalogStoreConfig::local_default(database_path.clone());
+        let mut owner = CatalogStore::open(&config).map_err(|error| error.to_string())?;
+        let claim = owner
+            .begin_scan(&session.progress(), SCAN_LEASE_DURATION_MS)
+            .map_err(|error| error.to_string())?;
+
+        let blocker = rusqlite::Connection::open(&database_path).map_err(|error| error.to_string())?;
+        blocker
+            .busy_timeout(Duration::ZERO)
+            .map_err(|error| error.to_string())?;
+        blocker
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(|error| error.to_string())?;
+
+        let state = LibraryScanState::default();
+        let registration = state.register(session.progress().scan_id)?;
+        let cancellation = registration.cancellation.clone();
+        let heartbeat_stop = Arc::clone(&registration.heartbeat_stop);
+        let root_id = claim.root_id;
+        let scan_id = session.progress().scan_id;
+        let starter = thread::spawn(move || {
+            ScanLeaseHeartbeat::start(database_path, root_id, scan_id, cancellation, heartbeat_stop)
+        });
+
+        thread::sleep(Duration::from_secs(4));
+        assert!(
+            !starter.is_finished(),
+            "heartbeat startup must still be waiting on the contended SQLite writer"
+        );
+        thread::sleep(Duration::from_millis(1_500));
+        blocker
+            .execute_batch("COMMIT")
+            .map_err(|error| error.to_string())?;
+
+        let mut heartbeat = starter
+            .join()
+            .map_err(|_| "heartbeat start thread panicked".to_owned())??;
+        assert!(
+            !registration.cancellation.is_cancelled(),
+            "a healthy writer must not be cancelled because heartbeat hit SQLITE_BUSY"
+        );
+        heartbeat.ensure_healthy()?;
+        heartbeat.stop()?;
+        drop(registration);
+        drop(owner);
         Ok(())
     }
 

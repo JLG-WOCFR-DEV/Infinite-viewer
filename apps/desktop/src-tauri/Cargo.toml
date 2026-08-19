@@ -69,6 +69,7 @@ wgpu.workspace = true
 
 [dev-dependencies]
 atlas-native-path-key = { path = "../../../crates/native-path-key" }
+rusqlite.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = [ "macros" ] }
 
