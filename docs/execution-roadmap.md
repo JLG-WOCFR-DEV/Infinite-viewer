@@ -141,7 +141,7 @@ reste intégralement dû sur ce même commit.
 | V20 | EN COURS | Terra + Sol  | E3     | V02       | heartbeat temporel indépendant des lots         | horloge DB + retry BUSY + réveil cancel prouvés localement ; matrice Windows reste            |
 | V21 | EN COURS | Sol + Terra  | E4     | V04, R01  | chemins OS réversibles + File ID Windows        | aucun alias lossy ; rename/case-only conserve identité sur macOS et Windows                   |
 | V22 | PLANIFIÉ | Terra + Sol  | E3     | V01, V20  | énumération réellement bornée/streamée          | mémoire plafonnée sur 1M entrées ; ordre stable ; cancel et backpressure                      |
-| V23 | EN COURS | Sol          | E2     | B02, V02  | ouverture/migrations catalogue sérialisées      | threads locaux verts ; contention multi-process bornée reste à injecter                       |
+| V23 | EN COURS | Sol          | E2     | B02, V02  | ouverture/migrations catalogue sérialisées      | threads locaux + 4 processus Windows verts à `be43100` ; rejeu macOS et evidenceEligible restent |
 | V24 | FAIT     | Terra + Sol  | E2     | V02, V04  | présence par identité de scan                   | même milliseconde, decode rouge et snapshot tronqué ne purgent aucun présent                  |
 | V25 | EN COURS | Terra + Sol  | E2     | V02, V20  | ack d'abandon borné sur I/O fichier bloquée     | abandon, takeover après TTL et fencing prouvés localement ; preuve Windows reste              |
 | V26 | FAIT     | Terra + Sol  | E2     | B04       | initialisation viewport native récupérable      | premier sync + tâche persistante prouvés macOS/Windows ; natif vert à `add3e8b`               |

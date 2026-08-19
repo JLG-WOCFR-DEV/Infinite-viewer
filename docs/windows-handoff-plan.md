@@ -222,7 +222,9 @@ SMB indépendant du `C$` administratif, et le rejeu macOS au même SHA (dont non
 La plupart sont couvertes par le profil `native`/`full` ; le reste demande des scénarios ciblés.
 Items marqués « Windows dû » dans `docs/execution-roadmap.md` à fermer et re-statuer :
 
-- **Viewer** : V02, V20, V23, V25.
+- **Viewer** : V02, V20, V25 restent. V23 est vert sur Windows au SHA `be43100` :
+  verrou fichier inter-processus et 4 processus (création vide + réouverture).
+  Le rejeu macOS et le manifeste `evidenceEligible` restent dus.
 - **Identité filesystem** : V21K/L.
 - **Renommage** : R07B/C runtime NTFS local, casse sensible et `\\localhost\C$` sont verts.
   Préflight refuse CON/ADS/suffixes. Hard-kill après staging **et** publication : reprise
