@@ -120,7 +120,7 @@ reste intégralement dû sur ce même commit.
 | ID  | État     | Pilote       | Effort | Dépend de | Livraison                                       | Critère de sortie et preuve                                                                   |
 | --- | -------- | ------------ | ------ | --------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | V01 | FAIT     | Terra        | E3     | B04       | scan par lots observable                        | lots 256 + canal natif prouvés macOS/Windows ; 257 fichiers verts à `add3e8b`                 |
-| V02 | EN COURS | Terra + Sol  | E3     | V01       | annulation coopérative et reprise du scan       | macOS : fencing, pré-annulation et reprise normale prouvés ; I/O OS bloquée + Windows restent |
+| V02 | EN COURS | Terra + Sol  | E3     | V01       | annulation coopérative et reprise du scan       | macOS fencing/pré-annulation/reprise ; Windows abandon borné sur I/O bloquée via V25 ; interrupt syscall hors contrat |
 | V03 | EN COURS | Luna + Terra | E2     | V01       | état de scan Quiet Gallery                      | progrès et annulation texte livrés ; résumé détaillé reste à livrer                           |
 | V04 | PLANIFIÉ | Terra        | E2     | V01       | détection des fichiers disparus/revenus         | identité d’asset et transformations conservées après réconciliation                           |
 | V05 | FAIT     | Terra + Luna | E3     | V01       | recherche FTS root-scopée et paginée            | macOS/Windows natifs : deux racines non vides et pagination ; Windows `29dc567`               |
@@ -143,7 +143,7 @@ reste intégralement dû sur ce même commit.
 | V22 | PLANIFIÉ | Terra + Sol  | E3     | V01, V20  | énumération réellement bornée/streamée          | mémoire plafonnée sur 1M entrées ; ordre stable ; cancel et backpressure                      |
 | V23 | EN COURS | Sol          | E2     | B02, V02  | ouverture/migrations catalogue sérialisées      | threads locaux + 4 processus Windows verts à `be43100` ; rejeu macOS et evidenceEligible restent |
 | V24 | FAIT     | Terra + Sol  | E2     | V02, V04  | présence par identité de scan                   | même milliseconde, decode rouge et snapshot tronqué ne purgent aucun présent                  |
-| V25 | EN COURS | Terra + Sol  | E2     | V02, V20  | ack d'abandon borné sur I/O fichier bloquée     | abandon, takeover après TTL et fencing prouvés localement ; preuve Windows reste              |
+| V25 | EN COURS | Terra + Sol  | E2     | V02, V20  | ack d'abandon borné sur I/O fichier bloquée     | Windows NTFS oplock + ack 1 s + takeover verts à `02c77f3` ; rejeu macOS et evidenceEligible restent |
 | V26 | FAIT     | Terra + Sol  | E2     | B04       | initialisation viewport native récupérable      | premier sync + tâche persistante prouvés macOS/Windows ; natif vert à `add3e8b`               |
 | V27 | EN COURS | Luna + Terra | E2     | V01       | glisser-déposer d’un dossier sur la fenêtre     | Chrome 13/13 + natif Windows 11/11 verts ; preuve native macOS au SHA final restant           |
 

@@ -225,13 +225,15 @@
 - Native scan completion now uses a terminal, remembered broadcast signal, so concurrent or late idle waiters cannot
   miss a one-shot notification. The UI-facing idle acknowledgement is bounded to one second and returns `false` when
   ownership has been abandoned but a filesystem metadata/open/decode call still has not returned. The detached scanner
-  then holds no renewing heartbeat and its durable lease expires within the existing TTL; fault-injected retry after
-  that expiry remains to be proved.
+  then holds no renewing heartbeat and its durable lease expires within the existing TTL. Windows proves this with an
+  NTFS batch oplock that keeps `CreateFile` blocked: idle ack stays bounded, takeover after expiry fences the stuck
+  owner, and a late batch from that owner is rejected. macOS replay remains due.
 - Native viewport creation is bounded to five seconds per attempt. A transient surface/adapter/device startup failure
   releases the host lock and the React boundary retries with exponential backoff from 100 ms to five seconds instead of
   leaving the renderer label permanently on `initializing`.
-- Catalogue opens are serialized inside the process and each migration rechecks its exact version under an immediate
-  transaction. Cross-process initialization contention still needs a fault-injected proof.
+- Catalogue opens are serialized inside the process by a mutex and across processes by an exclusive
+  `<db>.open-lock` file. Each migration rechecks its exact version under an immediate transaction.
+  Windows four-process creation and reopen are green at `be43100`; macOS replay remains due.
 - Browse query resolves the current preview nearest the 160 px target and returns normalized crop geometry.
 - Cache reference validation, touch and removal operations.
 - Representation-scoped LRU listing and cache-key deletion support disk maintenance.
