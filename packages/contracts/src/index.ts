@@ -28,6 +28,7 @@ export type {
 export {
   AssetClassificationBatchSchema,
   AssetClassificationSchema,
+  AssetNoteSchema,
   AssetCropSchema,
   AssetGeometrySchema,
   AssetGeometryUpdateSchema,
@@ -92,6 +93,7 @@ export type {
 export type {
   AssetClassification,
   AssetClassificationBatch,
+  AssetNote,
   AssetCrop,
   AssetGeometry,
   AssetGeometryUpdate,

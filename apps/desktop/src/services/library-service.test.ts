@@ -3,7 +3,13 @@ import { Channel } from '@tauri-apps/api/core';
 import { Effect } from 'effect';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { readBrowseLocations, scanLibraryFolder, searchLibraryAssets } from './library-service';
+import {
+  readAssetNote,
+  readBrowseLocations,
+  scanLibraryFolder,
+  searchLibraryAssets,
+  setAssetNote,
+} from './library-service';
 
 const ROOT_ID = '00000000-0000-4000-8000-000000000001';
 const ASSET_ID = '00000000-0000-4000-8000-000000000002';
@@ -73,6 +79,26 @@ describe('library search IPC boundary', () => {
     }));
 
     await expect(Effect.runPromise(searchLibraryAssets('root-1', 'bretagne'))).rejects.toThrow(/Expected/);
+  });
+});
+
+describe('asset note IPC boundary', () => {
+  it('decodes a Unicode note after a native persist', async () => {
+    mockIPC((command, args) => {
+      expect(command).toBe('library_set_asset_note');
+      expect(args).toEqual({
+        payload: { assetId: ASSET_ID, note: 'Café d’été 日本語' },
+      });
+      return { assetId: ASSET_ID, note: 'Café d’été 日本語' };
+    });
+    await expect(
+      Effect.runPromise(setAssetNote({ assetId: ASSET_ID, note: 'Café d’été 日本語' })),
+    ).resolves.toEqual({ assetId: ASSET_ID, note: 'Café d’été 日本語' });
+  });
+
+  it('rejects an oversized native note before it reaches React', async () => {
+    mockIPC(() => ({ assetId: ASSET_ID, note: 'é'.repeat(8_193) }));
+    await expect(Effect.runPromise(readAssetNote(ASSET_ID))).rejects.toThrow(/Expected/);
   });
 });
 

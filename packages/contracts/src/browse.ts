@@ -103,6 +103,12 @@ export const AssetClassificationBatchSchema = Schema.Struct({
 });
 export type AssetClassificationBatch = typeof AssetClassificationBatchSchema.Type;
 
+export const AssetNoteSchema = Schema.Struct({
+  assetId: Schema.String,
+  note: Schema.NullOr(Schema.String.pipe(Schema.maxLength(8_192))),
+});
+export type AssetNote = typeof AssetNoteSchema.Type;
+
 export const RotationDirectionSchema = Schema.Literal('clockwise', 'counterclockwise');
 export type RotationDirection = typeof RotationDirectionSchema.Type;
 
@@ -151,6 +157,8 @@ export const LIBRARY_COMMANDS = {
   searchAssets: 'library_search_assets',
   updateClassification: 'library_update_classification',
   updateClassifications: 'library_update_classifications',
+  setAssetNote: 'library_set_asset_note',
+  readAssetNote: 'library_read_asset_note',
   rotateAsset: 'library_rotate_asset',
   rotateAssets: 'library_rotate_assets',
   setCrop: 'library_set_crop',

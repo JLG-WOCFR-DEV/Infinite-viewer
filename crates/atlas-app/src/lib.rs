@@ -254,6 +254,13 @@ pub struct AssetClassificationBatchPayload {
     pub assets: Vec<AssetClassificationPayload>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetNotePayload {
+    pub asset_id: String,
+    pub note: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum RotationDirection {

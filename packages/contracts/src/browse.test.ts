@@ -1,7 +1,7 @@
 import { Schema } from 'effect';
 import { describe, expect, it } from 'vitest';
 
-import { ScanProgressSchema, SearchBrowsePageSchema } from './browse';
+import { AssetNoteSchema, ScanProgressSchema, SearchBrowsePageSchema } from './browse';
 
 const SEARCH_ASSET = {
   assetId: 'asset-1',
@@ -23,6 +23,25 @@ const SEARCH_ASSET = {
   crop: null,
   previewCachePath: null,
 } as const;
+
+describe('AssetNoteSchema', () => {
+  it('accepts a Unicode note at the durable bound', () => {
+    const note = Schema.decodeUnknownSync(AssetNoteSchema)({
+      assetId: 'asset-1',
+      note: 'Café d’été 日本語',
+    });
+    expect(note.note).toBe('Café d’été 日本語');
+  });
+
+  it('rejects a note longer than 8192 characters', () => {
+    expect(() =>
+      Schema.decodeUnknownSync(AssetNoteSchema)({
+        assetId: 'asset-1',
+        note: 'é'.repeat(8_193),
+      }),
+    ).toThrow(/Expected/);
+  });
+});
 
 describe('SearchBrowsePageSchema', () => {
   it('keeps the canonical layout index attached to each search result', () => {

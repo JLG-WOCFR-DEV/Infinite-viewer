@@ -10,9 +10,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use atlas_app::{
     AssetClassificationBatchPayload, AssetClassificationPayload, AssetCropPayload, AssetGeometryPayload,
-    AssetGeometryUpdatePayload, AssetRotationBatchPayload, AssetRotationPayload, BrowseAssetPayload,
-    BrowseLocationsPagePayload, BrowsePagePayload, NormalizedCropPayload, RotationDirection,
-    ScanFolderResult, ScanIssuePayload, ScanProgressPayload, SearchBrowsePagePayload,
+    AssetGeometryUpdatePayload, AssetNotePayload, AssetRotationBatchPayload, AssetRotationPayload,
+    BrowseAssetPayload, BrowseLocationsPagePayload, BrowsePagePayload, NormalizedCropPayload,
+    RotationDirection, ScanFolderResult, ScanIssuePayload, ScanProgressPayload, SearchBrowsePagePayload,
 };
 use catalog_store::{AssetClassificationUpdate, BrowseAssetRecord, CatalogStore, CatalogStoreConfig};
 use library_scanner::{ScanCancellationToken, ScanOptions, ScanProgress, ScanSession};
@@ -1018,6 +1018,50 @@ pub async fn library_update_classifications(
     })
     .await
     .map_err(|error| format!("classification batch task failed: {error}"))?
+}
+
+#[tauri::command]
+pub async fn library_set_asset_note(
+    app: AppHandle,
+    payload: AssetNotePayload,
+) -> Result<AssetNotePayload, String> {
+    let database_path = catalog_database_path(&app)?;
+    tokio::task::spawn_blocking(move || {
+        let asset_id = Uuid::parse_str(&payload.asset_id)
+            .map_err(|error| format!("invalid asset identifier: {error}"))?;
+        let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+            .map_err(|error| error.to_string())?;
+        store
+            .set_asset_note(asset_id, payload.note.as_deref().unwrap_or(""))
+            .map_err(|error| error.to_string())?;
+        Ok(AssetNotePayload {
+            asset_id: payload.asset_id,
+            note: store.asset_note(asset_id).map_err(|error| error.to_string())?,
+        })
+    })
+    .await
+    .map_err(|error| format!("asset note update task failed: {error}"))?
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri deserializes the asset identifier through an owned command argument"
+)]
+pub async fn library_read_asset_note(app: AppHandle, asset_id: String) -> Result<AssetNotePayload, String> {
+    let database_path = catalog_database_path(&app)?;
+    tokio::task::spawn_blocking(move || {
+        let parsed_id =
+            Uuid::parse_str(&asset_id).map_err(|error| format!("invalid asset identifier: {error}"))?;
+        let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+            .map_err(|error| error.to_string())?;
+        Ok(AssetNotePayload {
+            asset_id,
+            note: store.asset_note(parsed_id).map_err(|error| error.to_string())?,
+        })
+    })
+    .await
+    .map_err(|error| format!("asset note read task failed: {error}"))?
 }
 
 #[tauri::command]

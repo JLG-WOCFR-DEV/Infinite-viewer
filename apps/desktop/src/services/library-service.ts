@@ -4,6 +4,7 @@ import type {
   AssetCrop,
   AssetGeometry,
   AssetGeometryUpdate,
+  AssetNote,
   AssetRotation,
   AssetRotationBatch,
   BrowseAsset,
@@ -16,6 +17,7 @@ import type {
 } from '@atlas/contracts';
 import {
   LIBRARY_COMMANDS,
+  AssetNoteSchema,
   BrowseLocationsPageSchema,
   BrowsePageSchema,
   ScanFolderResultSchema,
@@ -216,6 +218,7 @@ export function readBrowseLocations(rootId: string, locationKeys: ReadonlyArray<
 }
 
 const decodeSearchBrowsePage = Schema.decodeUnknown(SearchBrowsePageSchema);
+const decodeAssetNote = Schema.decodeUnknown(AssetNoteSchema);
 
 export function searchLibraryAssets(rootId: string, query: string, offset = 0, limit = 40) {
   const load = hasTauriRuntime()
@@ -245,6 +248,34 @@ export async function updateAssetClassifications(
     return payload;
   }
   return invoke<AssetClassificationBatch>(LIBRARY_COMMANDS.updateClassifications, { payload });
+}
+
+export function setAssetNote(payload: AssetNote) {
+  const load = hasTauriRuntime()
+    ? Effect.tryPromise({
+        try: () => invoke<unknown>(LIBRARY_COMMANDS.setAssetNote, { payload }),
+        catch: (cause) => new Error('La note n’a pas pu être enregistrée.', { cause }),
+      })
+    : Effect.succeed<unknown>(payload);
+
+  return load.pipe(
+    Effect.flatMap(decodeAssetNote),
+    Effect.map((note): AssetNote => note),
+  );
+}
+
+export function readAssetNote(assetId: string) {
+  const load = hasTauriRuntime()
+    ? Effect.tryPromise({
+        try: () => invoke<unknown>(LIBRARY_COMMANDS.readAssetNote, { assetId }),
+        catch: (cause) => new Error('La note n’a pas pu être lue.', { cause }),
+      })
+    : Effect.succeed<unknown>({ assetId, note: null });
+
+  return load.pipe(
+    Effect.flatMap(decodeAssetNote),
+    Effect.map((note): AssetNote => note),
+  );
 }
 
 export async function rotateLibraryAsset(
