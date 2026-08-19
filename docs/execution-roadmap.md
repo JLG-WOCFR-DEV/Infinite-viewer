@@ -138,7 +138,7 @@ reste intégralement dû sur ce même commit.
 | V17 | PLANIFIÉ | Sol          | E3     | V01–V16   | bundle interne non signé macOS/Windows          | démarre, migre et conserve catalogue ; explicitement non distribuable                         |
 | V18 | PLANIFIÉ | Sol + Luna   | E5     | V17       | porte Viewer 0.1                                | tous les gates verts sans flakiness convertie en succès                                       |
 | V19 | PLANIFIÉ | Terra + Sol  | E3     | V02, V04  | watcher root-scopé et rescan borné              | exclusions avant stat, coalescer borné, overflow→rescan, snapshot versionné                   |
-| V20 | EN COURS | Terra + Sol  | E3     | V02       | heartbeat temporel indépendant des lots         | horloge DB + retry BUSY + réveil cancel prouvés localement ; matrice Windows reste            |
+| V20 | EN COURS | Terra + Sol  | E3     | V02       | heartbeat temporel indépendant des lots         | thread Windows verts à `9fdb583` (sans lot, réveil cancel, retry BUSY) ; macOS/evidenceEligible restent |
 | V21 | EN COURS | Sol + Terra  | E4     | V04, R01  | chemins OS réversibles + File ID Windows        | aucun alias lossy ; rename/case-only conserve identité sur macOS et Windows                   |
 | V22 | PLANIFIÉ | Terra + Sol  | E3     | V01, V20  | énumération réellement bornée/streamée          | mémoire plafonnée sur 1M entrées ; ordre stable ; cancel et backpressure                      |
 | V23 | EN COURS | Sol          | E2     | B02, V02  | ouverture/migrations catalogue sérialisées      | threads locaux + 4 processus Windows verts à `be43100` ; rejeu macOS et evidenceEligible restent |

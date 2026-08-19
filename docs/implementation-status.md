@@ -221,7 +221,10 @@
   ticks retry without cancelling a healthy writer; connection startup retries the same contention and must complete an
   immediate renewal before reporting ready. Batches extend the lease again immediately before commit. Cancellation
   wakes the heartbeat, heartbeat failure preserves its root cause, and finalization stops and joins the worker before
-  deleting the lease.
+  deleting the lease. Windows now runs that worker thread: a 2 s claim survives 2.5 s without any scan batch
+  because the heartbeat renewed it, cancel joins in well under the 10 s interval, and a contended
+  `BEGIN IMMEDIATE` writer causes SQLITE_BUSY startup retries without cancelling a healthy scan.
+  macOS replay remains due.
 - Native scan completion now uses a terminal, remembered broadcast signal, so concurrent or late idle waiters cannot
   miss a one-shot notification. The UI-facing idle acknowledgement is bounded to one second and returns `false` when
   ownership has been abandoned but a filesystem metadata/open/decode call still has not returned. The detached scanner

@@ -222,10 +222,13 @@ SMB indépendant du `C$` administratif, et le rejeu macOS au même SHA (dont non
 La plupart sont couvertes par le profil `native`/`full` ; le reste demande des scénarios ciblés.
 Items marqués « Windows dû » dans `docs/execution-roadmap.md` à fermer et re-statuer :
 
-- **Viewer** : V02 et V20 restent. V23 est vert sur Windows au SHA `be43100`
-  (verrou fichier, 4 processus). V25 est vert sur Windows au SHA `02c77f3` :
-  oplock batch NTFS, idle ack borné à 1 s, takeover après TTL, ancien owner
-  fencé. Le rejeu macOS et le manifeste `evidenceEligible` restent dus.
+- **Viewer** : V02 reste. V20 est vert sur Windows au SHA `9fdb583` : le thread
+  heartbeat renouvelle le lease sans aucun lot, le cancel réveille l'attente
+  10 s, et un `BEGIN IMMEDIATE` concurrent provoque un retry BUSY sans cancel.
+  V23 est vert sur Windows au SHA `be43100` (verrou fichier, 4 processus).
+  V25 est vert sur Windows au SHA `02c77f3` : oplock batch NTFS, idle ack borné
+  à 1 s, takeover après TTL, ancien owner fencé. Le rejeu macOS et le
+  manifeste `evidenceEligible` restent dus.
 - **Identité filesystem** : V21K/L.
 - **Renommage** : R07B/C runtime NTFS local, casse sensible et `\\localhost\C$` sont verts.
   Préflight refuse CON/ADS/suffixes. Hard-kill après staging **et** publication : reprise
