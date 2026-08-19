@@ -212,7 +212,8 @@
   256, then reconcile removed locations only after a complete final batch. Truncated or partially enumerated snapshots
   never purge unseen locations, and paths observed with decode errors retain their catalogue location. After a completed
   scan the Quiet Gallery footer shows a compact summary (indexed, skipped, removed, recovered lease) instead of only
-  a warning count.
+  a warning count. A disappeared file keeps a File ID tombstone; when that NTFS identity returns, the catalogue
+  restores the same asset, rating, favourite, label and geometry instead of minting a duplicate.
 - Scan identities are client-assigned before work begins. Cooperative cancellation covers enumeration and per-file
   scanning; a durable expiring lease fences concurrent writers for the same root and enables deterministic restart.
   Pre-registration cancellation is retained in a bounded tombstone queue, completion races cancellation atomically,

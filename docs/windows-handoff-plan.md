@@ -222,7 +222,8 @@ SMB indépendant du `C$` administratif, et le rejeu macOS au même SHA (dont non
 La plupart sont couvertes par le profil `native`/`full` ; le reste demande des scénarios ciblés.
 Items marqués « Windows dû » dans `docs/execution-roadmap.md` à fermer et re-statuer :
 
-- **Viewer** : V02 reste. V20 est vert sur Windows au SHA `9fdb583` : le thread
+- **Viewer** : V02 reste. V04 : tombstone File ID et retour d’identité verts
+  au SHA `773b0f7` ; E2E et `evidenceEligible` restent. V20 est vert sur Windows au SHA `9fdb583` : le thread
   heartbeat renouvelle le lease sans aucun lot, le cancel réveille l'attente
   10 s, et un `BEGIN IMMEDIATE` concurrent provoque un retry BUSY sans cancel.
   V23 est vert sur Windows au SHA `be43100` (verrou fichier, 4 processus).
