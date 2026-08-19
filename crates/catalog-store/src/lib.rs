@@ -50,6 +50,9 @@ const SCAN_SOURCE_FINGERPRINT_MIGRATION_VERSION: i64 = 13;
 const FILE_TYPE_DETECTION_CACHE_MIGRATION_VERSION: i64 = 14;
 const MAX_BROWSE_LOCATION_KEYS: usize = 10_000;
 const MAX_USER_RENAME_OPERATION_PAGE_SIZE: usize = 100;
+const MAX_ASSET_NOTE_CHARS: usize = 8_192;
+const USER_NOTE_NAMESPACE: &str = "user";
+const USER_NOTE_KEY: &str = "note";
 #[cfg(test)]
 const CURRENT_SCHEMA_VERSION: i64 = FILE_TYPE_DETECTION_CACHE_MIGRATION_VERSION;
 const MAX_FILE_TYPE_CANDIDATE_PAGE_SIZE: usize = 128;
@@ -724,6 +727,8 @@ pub enum CatalogError {
     Sqlite(#[from] rusqlite::Error),
     #[error("rating must be between 0 and 5, received {0}")]
     InvalidRating(u8),
+    #[error("asset notes must contain at most {MAX_ASSET_NOTE_CHARS} characters")]
+    AssetNoteTooLong,
     #[error("{field} does not fit into SQLite's signed integer range")]
     IntegerOverflow { field: &'static str },
     #[error("FTS5 search is disabled for this catalogue")]
@@ -979,6 +984,69 @@ impl CatalogStore {
             ],
         )?;
         Ok(updated > 0)
+    }
+
+    /// Writes a Unicode user note and indexes it in `FTS5` in one transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError::AssetNotFound`] when the asset is missing,
+    /// [`CatalogError::AssetNoteTooLong`] when the note exceeds the durable bound, or another
+    /// catalogue error when the transaction fails.
+    pub fn set_asset_note(&mut self, asset_id: Uuid, note: &str) -> Result<(), CatalogError> {
+        if note.chars().count() > MAX_ASSET_NOTE_CHARS {
+            return Err(CatalogError::AssetNoteTooLong);
+        }
+        if !self.asset_exists(asset_id)? {
+            return Err(CatalogError::AssetNotFound(asset_id));
+        }
+        let transaction = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if note.is_empty() {
+            transaction.execute(
+                "DELETE FROM asset_metadata
+                 WHERE asset_id = ?1 AND namespace = ?2 AND key = ?3",
+                params![asset_id, USER_NOTE_NAMESPACE, USER_NOTE_KEY],
+            )?;
+        } else {
+            transaction.execute(
+                "INSERT INTO asset_metadata (asset_id, namespace, key, value_json)
+                 VALUES (?1, ?2, ?3, json_quote(?4))
+                 ON CONFLICT(asset_id, namespace, key) DO UPDATE SET
+                   value_json = excluded.value_json",
+                params![asset_id, USER_NOTE_NAMESPACE, USER_NOTE_KEY, note],
+            )?;
+        }
+        if self.fts5_enabled {
+            upsert_search_note_in_transaction(&transaction, asset_id, note)?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Reads the Unicode user note attached to an asset.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError::AssetNotFound`] when the asset is missing, or another catalogue
+    /// error when the `SQLite` query fails.
+    pub fn asset_note(&self, asset_id: Uuid) -> Result<Option<String>, CatalogError> {
+        if !self.asset_exists(asset_id)? {
+            return Err(CatalogError::AssetNotFound(asset_id));
+        }
+        let note = self
+            .connection
+            .query_row(
+                "SELECT json_extract(value_json, '$')
+                 FROM asset_metadata
+                 WHERE asset_id = ?1 AND namespace = ?2 AND key = ?3",
+                params![asset_id, USER_NOTE_NAMESPACE, USER_NOTE_KEY],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(note.filter(|value| !value.is_empty()))
     }
 
     /// Atomically updates classification fields for a batch of assets.
@@ -3460,6 +3528,40 @@ impl CatalogStore {
             .is_some();
         Ok(exists)
     }
+}
+
+fn upsert_search_note_in_transaction(
+    transaction: &Transaction<'_>,
+    asset_id: Uuid,
+    note: &str,
+) -> Result<(), CatalogError> {
+    let asset_id_text = asset_id.to_string();
+    let updated = transaction.execute(
+        "UPDATE asset_search SET metadata = ?2 WHERE asset_id = ?1",
+        params![asset_id_text, note],
+    )?;
+    if updated > 0 {
+        return Ok(());
+    }
+    let (file_name, path): (String, String) = transaction
+        .query_row(
+            "SELECT COALESCE(relative_path_display, relative_path),
+                    COALESCE(relative_path_display, relative_path)
+             FROM asset_locations
+             WHERE asset_id = ?1 AND path_key_verified = 1
+             ORDER BY location_id
+             LIMIT 1",
+            [asset_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
+        .unwrap_or_else(|| (String::new(), String::new()));
+    transaction.execute(
+        "INSERT INTO asset_search (asset_id, file_name, path, tags, metadata)
+         VALUES (?1, ?2, ?3, '', ?4)",
+        params![asset_id_text, file_name, path, note],
+    )?;
+    Ok(())
 }
 
 fn load_file_type_generation_root(
@@ -6985,7 +7087,7 @@ mod tests {
         CACHE_SOURCE_FINGERPRINT_MIGRATION_VERSION, CORE_MIGRATION_VERSION, CURRENT_SCHEMA_VERSION,
         CacheEntryRecord, CatalogError, CatalogStore, CatalogStoreConfig,
         FILE_TYPE_DETECTION_CACHE_MIGRATION_VERSION, FTS5_MIGRATION_VERSION, FileTypeDetectionPublishStatus,
-        LOCATION_OWNER_INDEX_MIGRATION_VERSION, NativePathMigrationStep, OpenOptions,
+        LOCATION_OWNER_INDEX_MIGRATION_VERSION, MAX_ASSET_NOTE_CHARS, NativePathMigrationStep, OpenOptions,
         RENAME_JOURNAL_MIGRATION_VERSION, RENAME_LINEAGE_MIGRATION_VERSION, RootRecord,
         SCAN_LEASE_MIGRATION_VERSION, SCAN_SOURCE_FINGERPRINT_MIGRATION_VERSION,
         SNAPSHOT_STAGING_MIGRATION_VERSION, SearchDocument, UserRenameOperation, UserRenameOperationAction,
@@ -9051,6 +9153,49 @@ mod tests {
         assert!(store.asset_exists(asset_id)?);
         assert_eq!(store.search_asset_ids("Bretagne", 10)?, vec![asset_id]);
         store.quick_check()?;
+        Ok(())
+    }
+
+    #[test]
+    fn unicode_note_persists_after_reopen_and_is_indexed_atomically() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let directory = tempfile::tempdir()?;
+        let database_path = directory.path().join("catalog.sqlite3");
+        let config = CatalogStoreConfig::local_default(database_path);
+        let asset_id = Uuid::new_v4();
+        let note = "Café d’été 日本語 🌅 — éclairage rasante";
+        {
+            let mut store = CatalogStore::open(&config)?;
+            store.upsert_asset(&test_asset(asset_id))?;
+            store.set_asset_note(asset_id, note)?;
+            assert_eq!(store.asset_note(asset_id)?.as_deref(), Some(note));
+            assert_eq!(store.search_asset_ids("Café", 10)?, [asset_id]);
+            assert_eq!(store.search_asset_ids("日本語", 10)?, [asset_id]);
+            store.quick_check()?;
+        }
+
+        let reopened = CatalogStore::open(&config)?;
+        assert_eq!(reopened.asset_note(asset_id)?.as_deref(), Some(note));
+        assert_eq!(reopened.search_asset_ids("été", 10)?, [asset_id]);
+        Ok(())
+    }
+
+    #[test]
+    fn asset_note_bounds_and_missing_assets_fail_closed() -> Result<(), CatalogError> {
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let missing = Uuid::new_v4();
+        assert!(matches!(
+            store.set_asset_note(missing, "hello"),
+            Err(CatalogError::AssetNotFound(id)) if id == missing
+        ));
+        let asset_id = Uuid::new_v4();
+        store.upsert_asset(&test_asset(asset_id))?;
+        let too_long = "é".repeat(MAX_ASSET_NOTE_CHARS.saturating_add(1));
+        assert!(matches!(
+            store.set_asset_note(asset_id, &too_long),
+            Err(CatalogError::AssetNoteTooLong)
+        ));
+        assert_eq!(store.asset_note(asset_id)?, None);
         Ok(())
     }
 
