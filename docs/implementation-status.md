@@ -208,7 +208,8 @@
 - Root-scoped, paged FTS5 search with canonical Grid indices and stale-result cancellation. A Unicode user note is
   stored on the asset (`asset_metadata` `user/note`) and indexed in the FTS `metadata` column in the same
   immediate transaction; it survives catalogue reopen. Semantic Tauri commands `library_set_asset_note` and
-  `library_read_asset_note` decode at the Effect boundary. Inspector editing remains V07.
+  `library_read_asset_note` decode at the Effect boundary. The Quiet Gallery inspector edits the note from the
+  keyboard, shows empty and error states, and reloads a persisted Unicode note after a native scan.
 - Roots, assets, locations, metadata, collections, boards, tags, ratings, labels, geometry, cache and imports.
 - Root scan state and per-scan identity reconciliation, independent of wall-clock timestamp collisions.
 - Scan sessions enumerate candidates, publish monotone progress through a Tauri channel, commit assets in batches of
