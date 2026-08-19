@@ -1386,7 +1386,7 @@ impl CatalogStore {
         limit: usize,
     ) -> Result<BrowsePage, CatalogError> {
         let total_i64 = self.connection.query_row(
-            "SELECT COUNT(*) FROM asset_locations WHERE root_id = ?1",
+            "SELECT COUNT(*) FROM asset_locations WHERE root_id = ?1 AND path_key_verified = 1",
             [root_id],
             |row| row.get::<_, i64>(0),
         )?;
@@ -1433,7 +1433,7 @@ impl CatalogStore {
              JOIN assets ON assets.id = locations.asset_id
              JOIN roots ON roots.id = locations.root_id
              LEFT JOIN geometry_edits geometry ON geometry.asset_id = assets.id
-             WHERE locations.root_id = ?1
+             WHERE locations.root_id = ?1 AND locations.path_key_verified = 1
              ORDER BY locations.relative_path COLLATE NOCASE, assets.id
              LIMIT ?2 OFFSET ?3",
         )?;
@@ -1488,7 +1488,7 @@ impl CatalogStore {
         }
 
         let total_i64 = self.connection.query_row(
-            "SELECT COUNT(*) FROM asset_locations WHERE root_id = ?1",
+            "SELECT COUNT(*) FROM asset_locations WHERE root_id = ?1 AND path_key_verified = 1",
             [root_id],
             |row| row.get::<_, i64>(0),
         )?;
@@ -1537,7 +1537,7 @@ impl CatalogStore {
                JOIN assets ON assets.id = locations.asset_id
                JOIN roots ON roots.id = locations.root_id
                LEFT JOIN geometry_edits geometry ON geometry.asset_id = assets.id
-               WHERE locations.root_id = ?1
+               WHERE locations.root_id = ?1 AND locations.path_key_verified = 1
              )
              SELECT ranked.*
              FROM ranked
@@ -5566,6 +5566,7 @@ fn apply_reconciliation_plan(
     let mut preserved_locations = HashSet::new();
     let mut locations_to_release = HashSet::new();
     let mut candidates_for_removal = HashSet::new();
+    let mut replacement_previous = HashSet::new();
     for planned in &plan.observations {
         match &planned.action {
             ReconciliationAction::Unchanged { location_id, .. } => {
@@ -5589,7 +5590,9 @@ fn apply_reconciliation_plan(
             ReconciliationAction::Replacement {
                 previous_location_id, ..
             } => {
-                candidates_for_removal.insert(uuid_from_planner_location(*previous_location_id));
+                let previous = uuid_from_planner_location(*previous_location_id);
+                candidates_for_removal.insert(previous);
+                replacement_previous.insert(previous);
             }
             ReconciliationAction::Hardlink { .. } | ReconciliationAction::New { .. } => {}
         }
@@ -5619,10 +5622,23 @@ fn apply_reconciliation_plan(
             presence_changed_assets.insert(row.asset_id);
             search_changed_assets.insert(row.asset_id);
         }
-        removed_location_count += transaction.execute(
-            "DELETE FROM asset_locations WHERE root_id = ?1 AND location_id = ?2",
-            params![root_id, location_id],
-        )?;
+        let keep_file_identity = existing_by_location
+            .get(location_id)
+            .is_some_and(|row| row.file_id_key.is_some())
+            && !replacement_previous.contains(location_id);
+        if keep_file_identity {
+            removed_location_count += transaction.execute(
+                "UPDATE asset_locations
+                 SET relative_path_key = NULL, path_key_verified = 0
+                 WHERE root_id = ?1 AND location_id = ?2 AND path_key_verified = 1",
+                params![root_id, location_id],
+            )?;
+        } else {
+            removed_location_count += transaction.execute(
+                "DELETE FROM asset_locations WHERE root_id = ?1 AND location_id = ?2",
+                params![root_id, location_id],
+            )?;
+        }
     }
 
     let mut new_assets = HashMap::<NewAssetToken, Uuid>::new();
@@ -5847,10 +5863,14 @@ fn update_reconciled_missing_state(
 ) -> Result<(), CatalogError> {
     for asset_id in affected_assets {
         transaction.execute(
-            "UPDATE assets SET missing = NOT EXISTS(SELECT 1 FROM asset_locations WHERE asset_id = ?1),
+            "UPDATE assets SET missing = NOT EXISTS(
+               SELECT 1 FROM asset_locations
+               WHERE asset_id = ?1 AND path_key_verified = 1
+             ),
              updated_at = ?2
              WHERE id = ?1 AND missing != NOT EXISTS(
-               SELECT 1 FROM asset_locations WHERE asset_id = ?1
+               SELECT 1 FROM asset_locations
+               WHERE asset_id = ?1 AND path_key_verified = 1
              )",
             params![asset_id, now_ms],
         )?;
@@ -5920,6 +5940,7 @@ fn refresh_reconciled_search_documents(
                       ) AS rank
                FROM asset_locations AS l
                JOIN reconciliation_search_affected AS affected ON affected.asset_id = l.asset_id
+               WHERE l.path_key_verified = 1
              )
              SELECT asset_id, path FROM ranked_locations WHERE rank = 1",
         )?;
@@ -12281,6 +12302,58 @@ mod tests {
             )?,
             (1, 5, 1)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn disappeared_file_keeps_classification_and_returns_with_the_same_identity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use image::{ImageBuffer, ImageFormat, Rgba};
+
+        let directory = tempfile::tempdir()?;
+        let archive = tempfile::tempdir()?;
+        let path = directory.path().join("keep.png");
+        ImageBuffer::from_pixel(9, 7, Rgba([2_u8, 4, 6, 255])).save_with_format(&path, ImageFormat::Png)?;
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let first = reconcile_directory_snapshot(&mut store, directory.path(), 10)?;
+        let root_id = first.progress.root_id;
+        let page = store.list_browse_assets(root_id, 0, 10)?;
+        let asset_id = page.assets[0].asset_id;
+        let location_id = page.assets[0].location_key;
+        store.update_asset_classification(asset_id, 5, true, Some("red"), 20)?;
+        let edit = GeometryEdit::default().rotate_clockwise();
+        store.save_geometry_edit(asset_id, &edit, 21)?;
+
+        std::fs::rename(&path, archive.path().join("keep.png"))?;
+        reconcile_directory_snapshot(&mut store, directory.path(), 30)?;
+        assert_eq!(store.list_browse_assets(root_id, 0, 10)?.total, 0);
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT missing, rating, favorite, label FROM assets WHERE id = ?1",
+                [asset_id],
+                |row| Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, Option<String>>(3)?
+                )),
+            )?,
+            (1, 5, 1, Some("red".to_owned()))
+        );
+        assert_eq!(store.geometry_edit(asset_id)?, Some(edit.clone()));
+
+        std::fs::rename(archive.path().join("keep.png"), &path)?;
+        reconcile_directory_snapshot(&mut store, directory.path(), 50)?;
+        let returned = store.list_browse_assets(root_id, 0, 10)?;
+        assert_eq!(returned.total, 1);
+        assert_eq!(returned.assets[0].asset_id, asset_id);
+        assert_eq!(returned.assets[0].location_key, location_id);
+        assert_eq!(returned.assets[0].rating, 5);
+        assert!(returned.assets[0].favorite);
+        assert_eq!(returned.assets[0].label.as_deref(), Some("red"));
+        assert!(!returned.assets[0].missing);
+        assert_eq!(returned.assets[0].quarter_turns, 1);
+        assert_eq!(store.geometry_edit(asset_id)?, Some(edit));
         Ok(())
     }
 
