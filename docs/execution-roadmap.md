@@ -121,7 +121,7 @@ reste intégralement dû sur ce même commit.
 | --- | -------- | ------------ | ------ | --------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | V01 | FAIT     | Terra        | E3     | B04       | scan par lots observable                        | lots 256 + canal natif prouvés macOS/Windows ; 257 fichiers verts à `add3e8b`                 |
 | V02 | EN COURS | Terra + Sol  | E3     | V01       | annulation coopérative et reprise du scan       | macOS fencing/pré-annulation/reprise ; Windows abandon borné sur I/O bloquée via V25 ; interrupt syscall hors contrat |
-| V03 | EN COURS | Luna + Terra | E2     | V01       | état de scan Quiet Gallery                      | progrès et annulation texte livrés ; résumé détaillé reste à livrer                           |
+| V03 | EN COURS | Luna + Terra | E2     | V01       | état de scan Quiet Gallery                      | progrès, annulation et résumé footer verts en E2E navigateur 14/14 à `c4af4f6` ; evidenceEligible reste |
 | V04 | PLANIFIÉ | Terra        | E2     | V01       | détection des fichiers disparus/revenus         | identité d’asset et transformations conservées après réconciliation                           |
 | V05 | FAIT     | Terra + Luna | E3     | V01       | recherche FTS root-scopée et paginée            | macOS/Windows natifs : deux racines non vides et pagination ; Windows `29dc567`               |
 | V06 | PLANIFIÉ | Terra        | E2     | V05       | notes Unicode et indexation FTS atomique        | note persiste après redémarrage et reste liée à l’asset                                       |

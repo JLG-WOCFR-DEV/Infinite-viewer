@@ -210,7 +210,9 @@
 - Root scan state and per-scan identity reconciliation, independent of wall-clock timestamp collisions.
 - Scan sessions enumerate candidates, publish monotone progress through a Tauri channel, commit assets in batches of
   256, then reconcile removed locations only after a complete final batch. Truncated or partially enumerated snapshots
-  never purge unseen locations, and paths observed with decode errors retain their catalogue location.
+  never purge unseen locations, and paths observed with decode errors retain their catalogue location. After a completed
+  scan the Quiet Gallery footer shows a compact summary (indexed, skipped, removed, recovered lease) instead of only
+  a warning count.
 - Scan identities are client-assigned before work begins. Cooperative cancellation covers enumeration and per-file
   scanning; a durable expiring lease fences concurrent writers for the same root and enables deterministic restart.
   Pre-registration cancellation is retained in a bounded tombstone queue, completion races cancellation atomically,
