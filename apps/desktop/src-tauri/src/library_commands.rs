@@ -1208,13 +1208,13 @@ mod scan_state_tests {
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
-    use catalog_store::CatalogStore;
+    use catalog_store::{CatalogError, CatalogStore, CatalogStoreConfig};
     use library_scanner::{ScanCancellationToken, ScanOptions, ScanSession};
 
     use super::{
-        DroppedFolderError, LibraryScanState, SCAN_LEASE_DURATION_MS, ScanFinishedSignal,
-        record_heartbeat_failure, resolve_scan_shutdown, select_dropped_folder, wait_for_scan_idle,
-        write_sample_library,
+        DroppedFolderError, LibraryScanState, SAMPLE_LIBRARY_FILES, SCAN_IDLE_WAIT_TIMEOUT,
+        SCAN_LEASE_DURATION_MS, ScanFinishedSignal, record_heartbeat_failure, resolve_scan_shutdown,
+        select_dropped_folder, wait_for_scan_idle, write_sample_library,
     };
     use uuid::Uuid;
 
@@ -1409,5 +1409,180 @@ mod scan_state_tests {
                 .map_err(|error| error.to_string())?
         );
         Ok(())
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn blocked_ntfs_open_abandon_ack_is_bounded_and_allows_takeover() -> Result<(), String> {
+        use std::thread;
+        use std::time::{Duration, Instant};
+
+        let library = tempfile::tempdir().map_err(|error| error.to_string())?;
+        write_sample_library(library.path())?;
+        let mut session =
+            ScanSession::start(library.path(), ScanOptions::default()).map_err(|error| error.to_string())?;
+        let scan_id = session.progress().scan_id;
+        let takeover_id = Uuid::new_v4();
+        let takeover_session =
+            ScanSession::start_with_id(library.path(), ScanOptions::default(), takeover_id)
+                .map_err(|error| error.to_string())?;
+        let oplocks = hold_batch_oplocks_on_sample_library(library.path())?;
+
+        let catalog_root = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let config = CatalogStoreConfig::local_default(catalog_root.path().join("catalog.sqlite3"));
+        let mut owner = CatalogStore::open(&config).map_err(|error| error.to_string())?;
+        let claim = owner
+            .begin_scan(&session.progress(), 400)
+            .map_err(|error| error.to_string())?;
+
+        let state = LibraryScanState::default();
+        let registration = state.register(scan_id)?;
+        let cancellation = registration.cancellation.clone();
+        let (started_sender, started_receiver) = std::sync::mpsc::sync_channel(1);
+        let scanner = thread::spawn(move || {
+            let _ = started_sender.send(());
+            session.next_batch_cancellable(256, &cancellation)
+        });
+        started_receiver.recv().map_err(|error| error.to_string())?;
+        let blocked_deadline = Instant::now() + Duration::from_secs(1);
+        while !scanner.is_finished() && Instant::now() < blocked_deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            !scanner.is_finished(),
+            "NTFS batch oplock must keep CreateFile blocked inside the scanner"
+        );
+
+        let ack_started = Instant::now();
+        assert!(state.cancel(scan_id)?);
+        assert!(
+            *registration
+                .heartbeat_stop
+                .0
+                .lock()
+                .map_err(|_| "heartbeat stop lock is poisoned")?
+        );
+        let idle = wait_for_scan_idle(state.finished_signal(scan_id)?, SCAN_IDLE_WAIT_TIMEOUT).await;
+        assert!(
+            !idle,
+            "idle ack must return false while file I/O is still blocked"
+        );
+        assert!(
+            ack_started.elapsed() < SCAN_IDLE_WAIT_TIMEOUT + Duration::from_millis(250),
+            "idle ack must stay bounded while the scanner is stuck in NTFS I/O"
+        );
+
+        thread::sleep(Duration::from_millis(500));
+        let mut contender = CatalogStore::open(&config).map_err(|error| error.to_string())?;
+        let recovered = contender
+            .begin_scan(&takeover_session.progress(), SCAN_LEASE_DURATION_MS)
+            .map_err(|error| error.to_string())?;
+        assert_eq!(recovered.recovered_scan_id, Some(scan_id));
+        assert_eq!(recovered.root_id, claim.root_id);
+
+        drop(oplocks);
+        let scanner_batch = scanner
+            .join()
+            .map_err(|_| "blocked scanner thread panicked".to_owned())?;
+        drop(registration);
+        if let Ok(Some(batch)) = scanner_batch {
+            assert!(matches!(
+                owner.apply_scan_batch(&batch, SCAN_LEASE_DURATION_MS),
+                Err(CatalogError::ScanLeaseLost { scan_id: lost, .. }) if lost == scan_id
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn hold_batch_oplocks_on_sample_library(root: &std::path::Path) -> Result<Vec<HeldBatchOplock>, String> {
+        SAMPLE_LIBRARY_FILES
+            .iter()
+            .map(|(name, _)| hold_batch_oplock(&root.join(name)))
+            .collect()
+    }
+
+    #[cfg(windows)]
+    struct HeldBatchOplock {
+        file: Option<std::fs::File>,
+        _overlapped: Box<windows_sys::Win32::System::IO::OVERLAPPED>,
+        event: windows_sys::Win32::Foundation::HANDLE,
+    }
+
+    #[cfg(windows)]
+    #[allow(
+        unsafe_code,
+        reason = "closing the oplock event HANDLE is required after the overlapped file is dropped"
+    )]
+    impl Drop for HeldBatchOplock {
+        fn drop(&mut self) {
+            self.file.take();
+            let _ = unsafe { windows_sys::Win32::Foundation::CloseHandle(self.event) };
+        }
+    }
+
+    #[cfg(windows)]
+    #[allow(
+        unsafe_code,
+        reason = "NTFS batch oplocks are the supported way to keep a later CreateFile blocked until this holder closes"
+    )]
+    fn hold_batch_oplock(path: &std::path::Path) -> Result<HeldBatchOplock, String> {
+        use std::fs::OpenOptions;
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{CloseHandle, ERROR_IO_PENDING, HANDLE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OVERLAPPED, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        use windows_sys::Win32::System::IO::{DeviceIoControl, OVERLAPPED};
+        use windows_sys::Win32::System::Ioctl::FSCTL_REQUEST_BATCH_OPLOCK;
+        use windows_sys::Win32::System::Threading::CreateEventW;
+
+        let file = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OVERLAPPED)
+            .open(path)
+            .map_err(|error| format!("failed to open {path:?} for a batch oplock: {error}"))?;
+        let event: HANDLE = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+        if event.is_null() {
+            return Err(format!(
+                "failed to create the oplock event for {path:?}: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let mut overlapped = Box::new(OVERLAPPED {
+            hEvent: event,
+            ..OVERLAPPED::default()
+        });
+        let mut bytes_returned = 0_u32;
+        let granted = unsafe {
+            DeviceIoControl(
+                file.as_raw_handle(),
+                FSCTL_REQUEST_BATCH_OPLOCK,
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                &raw mut bytes_returned,
+                &raw mut *overlapped,
+            )
+        };
+        if granted != 0 {
+            let _ = unsafe { CloseHandle(event) };
+            return Err(format!(
+                "NTFS batch oplock for {path:?} completed synchronously instead of pending"
+            ));
+        }
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(ERROR_IO_PENDING.cast_signed()) {
+            let _ = unsafe { CloseHandle(event) };
+            return Err(format!("NTFS batch oplock for {path:?} was not granted: {error}"));
+        }
+        Ok(HeldBatchOplock {
+            file: Some(file),
+            _overlapped: overlapped,
+            event,
+        })
     }
 }
