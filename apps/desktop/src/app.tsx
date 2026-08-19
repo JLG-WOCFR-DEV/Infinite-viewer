@@ -50,6 +50,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { DiagnosticConsole } from './components/diagnostic-console';
+import { InspectorNote } from './components/inspector-note';
 import { RenamePanel } from './components/rename-panel';
 import { ViewportRegion } from './components/viewport-region';
 import type { DiagnosticRuntimeSnapshot } from './diagnostics/diagnostic-report';
@@ -2390,8 +2391,11 @@ export function App() {
                         classement et la rotation s’appliquent au lot ; le recadrage concerne l’image active.
                       </p>
                     ) : null}
+                    <InspectorNote assetId={selectedAsset.assetId} />
                   </>
-                ) : null}
+                ) : (
+                  <InspectorNote assetId={null} />
+                )}
                 <dl {...stylex.props(styles.definitionList)}>
                   <dt {...stylex.props(styles.term)}>Éléments</dt>
                   <dd {...stylex.props(styles.value)}>{selectedLocationKeys.length}</dd>
