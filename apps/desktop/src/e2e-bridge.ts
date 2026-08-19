@@ -9,6 +9,7 @@ import type {
 
 import { installLibraryServiceE2EAdapter } from './services/library-service';
 import { installRenameServiceE2EAdapter } from './services/rename-service';
+import type { LibraryScanSummary } from './scan-summary';
 import { useLibraryStore } from './stores/use-library-store';
 
 interface E2ELibraryPayload {
@@ -18,6 +19,7 @@ interface E2ELibraryPayload {
   readonly offset: number;
   readonly assets: ReadonlyArray<BrowseAsset>;
   readonly issues?: ReadonlyArray<ScanIssue>;
+  readonly scanSummary?: LibraryScanSummary | null;
 }
 
 interface E2ERenameScenario {

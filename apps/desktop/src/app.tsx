@@ -58,6 +58,7 @@ import { useBrowsePageWindow } from './hooks/use-browse-page-window';
 import { useMediaPreviewPipeline } from './hooks/use-media-preview-pipeline';
 import { MIN_LIBRARY_SEARCH_LENGTH, useLibrarySearch } from './hooks/use-library-search';
 import { targetBlocksApplicationShortcut, targetIsViewport } from './keyboard-shortcuts';
+import { formatScanSummary } from './scan-summary';
 import {
   calculateCenteredCropPreview,
   fitCropPreviewInsideRotation,
@@ -923,6 +924,7 @@ export function App() {
   const assets = useLibraryStore((state) => state.assets);
   const scanIssues = useLibraryStore((state) => state.issues);
   const scanProgress = useLibraryStore((state) => state.scanProgress);
+  const scanSummary = useLibraryStore((state) => state.scanSummary);
   const libraryError = useLibraryStore((state) => state.error);
   const selectedLocationKey = useLibraryStore((state) => state.selectedLocationKey);
   const selectedLocationKeys = useLibraryStore((state) => state.selectedLocationKeys);
@@ -1743,6 +1745,12 @@ export function App() {
           offset: page.offset,
           assets: page.assets,
           issues: scan.issues,
+          scanSummary: {
+            discoveredCount: scan.discoveredCount,
+            skippedCount: scan.skippedCount,
+            removedLocationCount: scan.removedLocationCount,
+            recoveredFromScanId: scan.recoveredFromScanId,
+          },
         });
       } catch (error: unknown) {
         if (libraryScanGenerationRef.current !== generation) return;
@@ -2652,6 +2660,11 @@ export function App() {
                 Annuler
               </button>
             </>
+          ) : null}
+          {libraryStatus === 'ready' && scanSummary ? (
+            <span role="status" aria-live="polite" data-testid="library-scan-summary">
+              {formatScanSummary(scanSummary)}
+            </span>
           ) : null}
           {libraryStatus === 'error' && libraryError ? (
             <span {...stylex.props(styles.statusError)}>

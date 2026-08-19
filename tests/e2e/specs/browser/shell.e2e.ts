@@ -26,6 +26,59 @@ describe('Infinite Viewer browser shell', () => {
     await expect(target.$('input[type="file"]')).not.toExist();
   });
 
+  it('shows a compact scan summary after a completed library hydrate', async () => {
+    const rootId = '00000000-0000-4000-8000-000000000001';
+    const assetId = '00000000-0000-4000-8000-000000000002';
+    const locationKey = '00000000-0000-4000-8000-000000000003';
+    await browser.waitUntil(() => browser.execute(() => Boolean(Reflect.get(window, 'infiniteViewerE2E'))));
+    await browser.execute(
+      (payload) => {
+        const bridge = Reflect.get(window, 'infiniteViewerE2E');
+        if (!bridge || typeof bridge !== 'object') throw new TypeError('Missing Infinite Viewer E2E bridge');
+        const hydrateLibrary = Reflect.get(bridge, 'hydrateLibrary');
+        if (typeof hydrateLibrary !== 'function') throw new TypeError('Missing hydrateLibrary bridge');
+        Reflect.apply(hydrateLibrary, bridge, [payload]);
+      },
+      {
+        rootId,
+        rootPath: '/synthetic/library',
+        total: 1,
+        offset: 0,
+        assets: [
+          {
+            assetId,
+            locationKey,
+            layoutIndex: 0,
+            rootId,
+            relativePath: 'horizon.png',
+            fileName: 'horizon.png',
+            mediaType: 'image/png',
+            width: 1_200,
+            height: 800,
+            rating: 0,
+            favorite: false,
+            label: null,
+            missing: false,
+            geometryRevision: 0,
+            quarterTurns: 0,
+            straightenDegrees: 0,
+            crop: null,
+            previewCachePath: null,
+          },
+        ],
+        scanSummary: {
+          discoveredCount: 3,
+          skippedCount: 1,
+          removedLocationCount: 2,
+          recoveredFromScanId: '00000000-0000-4000-8000-000000000099',
+        },
+      },
+    );
+    const summary = $('[data-testid="library-scan-summary"]');
+    await expect(summary).toBeDisplayed();
+    await expect(summary).toHaveText('3 indexées · 1 ignorée · 2 disparues · reprise');
+  });
+
   it('toggles the diagnostic journal from the status bar', async () => {
     await expect($('[data-testid="atlas-diagnostic-console"]')).toBeDisplayed();
     await $('[data-testid="diagnostic-console-toggle"]').click();

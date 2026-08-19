@@ -36,6 +36,38 @@ beforeEach(() => {
   useLibraryStore.setState(useLibraryStore.getInitialState(), true);
 });
 
+describe('library scan summary', () => {
+  it('keeps a completed scan summary until a new folder selection starts', () => {
+    const first = asset(0, 'a.jpg');
+    useLibraryStore.getState().setLibrary({
+      rootId: ROOT_ID,
+      rootPath: '/library',
+      total: 1,
+      offset: 0,
+      assets: [first],
+      issues: [],
+      scanSummary: {
+        discoveredCount: 1,
+        skippedCount: 2,
+        removedLocationCount: 3,
+        recoveredFromScanId: '00000000-0000-4000-8000-000000000099',
+      },
+    });
+    expect(useLibraryStore.getState().scanSummary).toEqual({
+      discoveredCount: 1,
+      skippedCount: 2,
+      removedLocationCount: 3,
+      recoveredFromScanId: '00000000-0000-4000-8000-000000000099',
+    });
+
+    useLibraryStore.getState().setStatus('ready');
+    expect(useLibraryStore.getState().scanSummary?.discoveredCount).toBe(1);
+
+    useLibraryStore.getState().setStatus('scanning');
+    expect(useLibraryStore.getState().scanSummary).toBeNull();
+  });
+});
+
 describe('library rename refresh', () => {
   it('reconciles a renamed selected location with authoritative order without merging hardlinks', () => {
     const first = asset(0, 'a.jpg');

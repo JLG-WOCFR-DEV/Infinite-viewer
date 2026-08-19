@@ -9,6 +9,7 @@ import type {
 } from '@atlas/contracts';
 import { create } from 'zustand';
 
+import type { LibraryScanSummary } from '../scan-summary';
 import {
   applyLocationSelection,
   moveLocationSelection,
@@ -33,6 +34,7 @@ interface LibraryState {
   readonly assets: ReadonlyArray<BrowseAsset>;
   readonly issues: ReadonlyArray<ScanIssue>;
   readonly scanProgress: ScanProgress | null;
+  readonly scanSummary: LibraryScanSummary | null;
   readonly error: string | null;
   readonly selectedLocationKey: string | null;
   readonly selectedLocationKeys: ReadonlyArray<string>;
@@ -46,6 +48,7 @@ interface LibraryState {
     offset: number;
     assets: ReadonlyArray<BrowseAsset>;
     issues: ReadonlyArray<ScanIssue>;
+    scanSummary?: LibraryScanSummary | null;
   }) => void;
   readonly setBrowseWindow: (page: BrowsePage, expectedCatalogRevision: number) => void;
   readonly setFocusWindow: (page: BrowsePage, expectedCatalogRevision: number) => void;
@@ -73,13 +76,20 @@ export const useLibraryStore = create<LibraryState>((set) => ({
   assets: [],
   issues: [],
   scanProgress: null,
+  scanSummary: null,
   error: null,
   selectedLocationKey: null,
   selectedLocationKeys: [],
   selectionAnchorLocationKey: null,
-  setStatus: (status) => set({ status, error: null, scanProgress: null }),
+  setStatus: (status) =>
+    set({
+      status,
+      error: null,
+      scanProgress: null,
+      ...(status === 'idle' || status === 'selecting' || status === 'scanning' ? { scanSummary: null } : {}),
+    }),
   setScanProgress: (scanProgress) => set({ scanProgress }),
-  setLibrary: ({ rootId, rootPath, total, offset, assets, issues }) =>
+  setLibrary: ({ rootId, rootPath, total, offset, assets, issues, scanSummary = null }) =>
     set({
       status: 'ready',
       rootId,
@@ -91,6 +101,7 @@ export const useLibraryStore = create<LibraryState>((set) => ({
       assets,
       issues,
       scanProgress: null,
+      scanSummary,
       error: null,
       selectedLocationKey: assets[0]?.locationKey ?? null,
       selectedLocationKeys: assets[0] ? [assets[0].locationKey] : [],
@@ -146,7 +157,7 @@ export const useLibraryStore = create<LibraryState>((set) => ({
         catalogRevision: state.catalogRevision + 1,
       };
     }),
-  setError: (error) => set({ status: 'error', error, scanProgress: null }),
+  setError: (error) => set({ status: 'error', error, scanProgress: null, scanSummary: null }),
   selectLocation: (locationKey, mode = 'replace') =>
     set((state) => applyLocationSelection(state, locationKey, mode)),
   moveSelection: (delta, extend) => set((state) => moveLocationSelection(state, delta, extend)),
