@@ -1,9 +1,11 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
+
+use fs2::FileExt;
 
 use atlas_file_type_core::{
     ConfidenceScore, DetectedFileType, DetectionDecision, DetectorDescriptor, ExtensionAssessment,
@@ -839,6 +841,7 @@ impl CatalogStore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         ensure_parent_directory(&config.database_path)?;
+        let _open_file_guard = acquire_catalog_open_lock(&config.database_path)?;
 
         let mut connection = Connection::open(&config.database_path)?;
         configure_connection(&connection, config.enable_wal)?;
@@ -6443,6 +6446,23 @@ fn ensure_parent_directory(database_path: &Path) -> Result<(), CatalogError> {
     Ok(())
 }
 
+fn catalog_open_lock_path(database_path: &Path) -> PathBuf {
+    let mut path = database_path.as_os_str().to_os_string();
+    path.push(".open-lock");
+    PathBuf::from(path)
+}
+
+fn acquire_catalog_open_lock(database_path: &Path) -> Result<File, CatalogError> {
+    let lock_file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(catalog_open_lock_path(database_path))?;
+    FileExt::lock_exclusive(&lock_file)?;
+    Ok(lock_file)
+}
+
 fn configure_connection(connection: &Connection, enable_wal: bool) -> Result<(), CatalogError> {
     connection.busy_timeout(BUSY_TIMEOUT)?;
     connection.execute_batch(
@@ -6944,11 +6964,12 @@ mod tests {
         CACHE_SOURCE_FINGERPRINT_MIGRATION_VERSION, CORE_MIGRATION_VERSION, CURRENT_SCHEMA_VERSION,
         CacheEntryRecord, CatalogError, CatalogStore, CatalogStoreConfig,
         FILE_TYPE_DETECTION_CACHE_MIGRATION_VERSION, FTS5_MIGRATION_VERSION, FileTypeDetectionPublishStatus,
-        LOCATION_OWNER_INDEX_MIGRATION_VERSION, NativePathMigrationStep, RENAME_JOURNAL_MIGRATION_VERSION,
-        RENAME_LINEAGE_MIGRATION_VERSION, RootRecord, SCAN_LEASE_MIGRATION_VERSION,
-        SCAN_SOURCE_FINGERPRINT_MIGRATION_VERSION, SNAPSHOT_STAGING_MIGRATION_VERSION, SearchDocument,
-        UserRenameOperation, UserRenameOperationAction, UserRenameOperationCursor, apply_migration,
-        apply_migrations_with_hook, apply_native_path_migration, apply_snapshot_staging_migration,
+        LOCATION_OWNER_INDEX_MIGRATION_VERSION, NativePathMigrationStep, OpenOptions,
+        RENAME_JOURNAL_MIGRATION_VERSION, RENAME_LINEAGE_MIGRATION_VERSION, RootRecord,
+        SCAN_LEASE_MIGRATION_VERSION, SCAN_SOURCE_FINGERPRINT_MIGRATION_VERSION,
+        SNAPSHOT_STAGING_MIGRATION_VERSION, SearchDocument, UserRenameOperation, UserRenameOperationAction,
+        UserRenameOperationCursor, acquire_catalog_open_lock, apply_migration, apply_migrations_with_hook,
+        apply_native_path_migration, apply_snapshot_staging_migration, catalog_open_lock_path,
         claimed_extension_for_relative_path, configure_connection,
     };
     #[cfg(unix)]
@@ -6970,6 +6991,7 @@ mod tests {
         TransitionKind,
     };
     use atlas_rename_core::{RenameEntryState, RenameOperationLineage, RenameOperationState};
+    use fs2::FileExt;
     use rusqlite::{Connection, OptionalExtension, params};
     #[cfg(unix)]
     use std::collections::HashMap;
@@ -11827,6 +11849,23 @@ mod tests {
         let page = store.list_browse_assets(root_id, 0, 10)?;
         assert_eq!(page.total, 1);
         assert_eq!(page.assets[0].relative_path, "present.png");
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_open_file_lock_is_exclusive() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let database_path = directory.path().join("catalog.sqlite3");
+        let held = acquire_catalog_open_lock(&database_path)?;
+        let contended = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(catalog_open_lock_path(&database_path))?;
+        assert!(FileExt::try_lock_exclusive(&contended).is_err());
+        drop(held);
+        FileExt::lock_exclusive(&contended)?;
         Ok(())
     }
 

@@ -7,6 +7,20 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+default = [  ]
+open-contention-fixture = [  ]
+
+[[bin]]
+name = "atlas-catalog-open-fixture"
+path = "src/bin/open_fixture.rs"
+required-features = [ "open-contention-fixture" ]
+
+[[test]]
+name = "multiprocess_open"
+path = "tests/multiprocess_open.rs"
+required-features = [ "open-contention-fixture" ]
+
 [dependencies]
 atlas-file-type-core = { path = "../file-type-core" }
 atlas-native-file-id = { path = "../native-file-id" }
@@ -15,6 +29,7 @@ atlas-library-scanner = { path = "../library-scanner" }
 atlas-native-path-key = { path = "../native-path-key" }
 atlas-reconciliation-core = { path = "../reconciliation-core" }
 atlas-rename-core = { path = "../rename-core" }
+fs2.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 thiserror.workspace = true
