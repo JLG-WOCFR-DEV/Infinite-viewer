@@ -124,7 +124,7 @@ reste intégralement dû sur ce même commit.
 | V03 | EN COURS | Luna + Terra | E2     | V01       | état de scan Quiet Gallery                      | progrès, annulation et résumé footer verts en E2E navigateur 14/14 à `c4af4f6` ; evidenceEligible reste |
 | V04 | EN COURS | Terra        | E2     | V01       | détection des fichiers disparus/revenus         | Windows File ID tombstone + note/géométrie verts à `773b0f7` ; E2E et evidenceEligible restent |
 | V05 | FAIT     | Terra + Luna | E3     | V01       | recherche FTS root-scopée et paginée            | macOS/Windows natifs : deux racines non vides et pagination ; Windows `29dc567`               |
-| V06 | EN COURS | Terra        | E2     | V05       | notes Unicode et indexation FTS atomique        | catalogue persist + FTS Unicode verts à `260932e` ; IPC/UI et evidenceEligible restent |
+| V06 | EN COURS | Terra        | E2     | V05       | notes Unicode et indexation FTS atomique        | catalogue `260932e` + IPC `9875230` verts ; inspecteur V07 et evidenceEligible restent |
 | V07 | PLANIFIÉ | Luna         | E2     | V06       | inspector métadonnées/notes                     | édition clavier, état vide/erreur, `data-testid` stables                                      |
 | V08 | FAIT     | Terra + Luna | E3     | B04       | erreurs worker structurées et action de reprise | macOS/Windows natifs : corrompu, restart explicite et original intact ; Windows `add3e8b`     |
 | V09 | FAIT     | Sol + Terra  | E3     | V08       | source modifiée pendant decode + cache stale    | macOS/Windows : fencing worker/hôte/cache ; natif `29dc567`, cœur Windows `81a5433`           |
