@@ -431,15 +431,17 @@ au repos, jaune pastel réservé actif/focus/sélection).
   vide, puis remet le même fichier et rescane. Le nouvel E2E vérifie les mêmes `assetId` et `locationKey`, ainsi que la
   conservation du classement 5/favori/label rouge, de la note Unicode et de la rotation. Le gate natif passe 16/16,
   le bridge 1/1 et l'overlay Vulkan 1/1. Le rejeu macOS et `evidenceEligible` restent dus ; V04 reste `EN COURS`.
-- Watcher Viewer : au SHA `01ed708`, seule la racine active conserve un watcher OS `notify` 8.2.0
+- Watcher Viewer : au SHA `a749d03`, seule la racine active conserve un watcher OS `notify` 8.2.0
   (`ReadDirectoryChangesW` sous Windows). Les chemins restent relatifs et réversibles ; cachés et extensions non prises
   en charge sont filtrés sans `stat`. Deux files bornées à 4 096 événements, un debounce de 250 ms et des snapshots
   `(watchId, revision)` déterministes coalescent les rafales ; saturation, erreur backend, événement dossier ou
   `need_rescan` abandonnent les chemins individuels au profit d'un scan complet unique. Le scan automatique réutilise
   les leases, heartbeat, lots et transactions du scan utilisateur, puis émet seulement `library://watch-rescanned` ;
   React relit sa page par révision catalogue et ne reçoit aucun événement fichier brut. Le test NTFS bas niveau est
-  vert, le smoke WebView2 crée puis supprime un PNG sans commande React et passe 17/17, avec bridge 1/1 et overlay
-  Vulkan 1/1. Le rejeu FSEvents macOS et une saturation native de la file restent dus ; V19 reste `EN COURS`.
+  vert. Le smoke WebView2 crée puis supprime un PNG sans commande React, injecte ensuite un snapshot d'overflow
+  feature-gaté et vérifie que le coordinateur termine un scan complet sans erreur, avec un asset découvert et aucun
+  chemin transporté. Il passe 17/17, avec bridge 1/1 et overlay Vulkan 1/1. Le rejeu FSEvents macOS reste dû ; V19
+  reste `EN COURS`.
 - Performance Viewer : les deux rapports corpus release au SHA
   `0419f4ae17f14ecedae1fcdb0f32e416128c77fe` sont éligibles et verts sur `windows-x86_64`. Pour 10 000 assets,
   scan froid 870,2 ms, application catalogue chaude p95/p99/max 401,8/401,8/401,8 ms, navigation
