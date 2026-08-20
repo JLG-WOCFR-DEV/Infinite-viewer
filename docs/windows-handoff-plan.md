@@ -367,7 +367,16 @@ Les autres lots restent après B15, sauf indication contraire de Jérôme :
    d'historique. `App` est réduit à 494 lignes. Les 165 tests unitaires et Chrome 19/19 passent ;
    Tauri/WebView2 passe 16/16 en 76 s, dont classification/géométrie persistées, rename, Resume,
    Focus 10k et overlay Vulkan. React Doctor reste à 97/100 avec l'unique avertissement sur la taille
-   d'`App` ; le découpage global reste donc en cours.
+   d'`App` ; le découpage global reste donc en cours. Dix-neuvième tranche au SHA `3dcc0ed` : les
+   bindings de stores et le snapshot diagnostic sont isolés dans deux hooks qui conservent les
+   sélecteurs Zustand unitaires, les contrôleurs restent des objets et la projection de sélection
+   devient un calcul pur mémoïsé. Deux tests verrouillent l'ordre des emplacements, les sélections
+   hors fenêtre et la déduplication des contenus partageant le même asset. `app.tsx` est réduit à
+   363 lignes et le composant `App` à 293 lignes. Les 167 tests unitaires et Chrome 19/19 passent ;
+   Tauri/WebView2 passe 16/16 en 74 s, dont catalogue 10k, rename/Resume/recovery et overlay Vulkan
+   avec les trois échantillons. React Doctor passe à 100/100 sans avertissement. Caméra, culling,
+   picking, LOD et renderer restent hors de React. Le découpage W5 est fermé côté Windows ; son rejeu
+   macOS reste dû avec les autres preuves multiplateformes.
 
 Interdits maintenus pendant W5 : pas de nouveau travail sur delivery/cloud, Magika, capture/HDR ;
 pas de nouvelle crate sans nécessité démontrée ; UI conforme Quiet Gallery (pas de cartes/bordures
