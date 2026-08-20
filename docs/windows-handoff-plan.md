@@ -325,7 +325,13 @@ Les autres lots restent après B15, sauf indication contraire de Jérôme :
    requête supplantée, racine inactive et erreur courante. `App` est réduit à 1 045 lignes. Les 146
    tests unitaires, Chrome 19/19 et Tauri/WebView2 16/16 en 64 s passent, dont filtre combiné sur le
    catalogue natif et overlay Vulkan ; React Doctor reste à 96/100. Le découpage global reste en
-   cours.
+   cours. Treizième tranche au SHA `8d09fc8` : rotation, crop, redressement, état de sauvegarde et
+   projections de preview appartiennent à un hook d'édition géométrique, sans dépendance au
+   viewport. Cinq tests verrouillent presets, crop libre, bornage du redressement, conservation des
+   `null` intentionnels et absence de dimensions. `App` est réduit à 885 lignes. Les 151 tests
+   unitaires, Chrome 19/19 et Tauri/WebView2 16/16 en 65 s passent ; le natif relit rotation, crop et
+   `geometryRevision: 2` depuis le catalogue avant de valider l'overlay Vulkan. React Doctor reste à
+   96/100. Le découpage global reste en cours.
 
 Interdits maintenus pendant W5 : pas de nouveau travail sur delivery/cloud, Magika, capture/HDR ;
 pas de nouvelle crate sans nécessité démontrée ; UI conforme Quiet Gallery (pas de cartes/bordures
