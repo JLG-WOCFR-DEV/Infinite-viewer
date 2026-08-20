@@ -180,8 +180,8 @@ try {
   await rm(evidenceRoot, { recursive: true, force: true });
 }
 
-assert(nativeBinaryPath('darwin') === 'target/debug/atlas-desktop', 'macOS binary path changed');
-assert(nativeBinaryPath('win32') === 'target/debug/atlas-desktop.exe', 'Windows binary path changed');
+assert(nativeBinaryPath('darwin') === 'target/debug/infinite-viewer', 'macOS binary path changed');
+assert(nativeBinaryPath('win32') === 'target/debug/infinite-viewer.exe', 'Windows binary path changed');
 assert(sourceEvidenceEligible('0123456789abcdef', false), 'clean commits must be evidence eligible');
 assert(!sourceEvidenceEligible('0123456789abcdef', true), 'dirty trees must not be milestone evidence');
 assert(!sourceEvidenceEligible('unknown', false), 'unknown revisions must not be milestone evidence');

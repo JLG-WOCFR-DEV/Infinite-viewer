@@ -268,7 +268,7 @@ export function nativeBinaryPath(platform) {
   if (!nativePlatforms.has(platform)) {
     throw new Error(`Native E2E is supported on macOS and Windows, not ${platform}.`);
   }
-  return platform === 'win32' ? 'target/debug/atlas-desktop.exe' : 'target/debug/atlas-desktop';
+  return platform === 'win32' ? 'target/debug/infinite-viewer.exe' : 'target/debug/infinite-viewer';
 }
 
 export function sourceEvidenceEligible(gitSha, gitDirty) {

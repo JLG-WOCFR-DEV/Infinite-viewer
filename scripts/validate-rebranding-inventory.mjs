@@ -4,6 +4,8 @@ import { extname, join } from 'node:path';
 const paths = {
   rootPackage: 'package.json',
   desktopPackage: 'apps/desktop/package.json',
+  desktopManifest: 'apps/desktop/src-tauri/Cargo.toml',
+  canonicalDesktopBinary: 'apps/desktop/src-tauri/src/bin/infinite-viewer.rs',
   contractsPackage: 'packages/contracts/package.json',
   uiPackage: 'packages/ui/package.json',
   tauriConfig: 'apps/desktop/src-tauri/tauri.conf.json',
@@ -57,6 +59,9 @@ requireIncludes(entries.html, '<title>Infinite Viewer</title>', paths.html);
 requireEqual(json.desktopPackage.name, '@atlas/desktop', 'transitional desktop workspace');
 requireEqual(json.contractsPackage.name, '@atlas/contracts', 'transitional contracts workspace');
 requireEqual(json.uiPackage.name, '@atlas/ui', 'transitional UI workspace');
+requireIncludes(entries.desktopManifest, 'default-run = "infinite-viewer"', paths.desktopManifest);
+requireIncludes(entries.canonicalDesktopBinary, 'atlas_desktop_lib::run()', paths.canonicalDesktopBinary);
+requireIncludes(entries.localGates, 'target/debug/infinite-viewer.exe', paths.localGates);
 
 for (const key of ['desktopE2EConfig', 'workstationE2EConfig']) {
   requirePrecedes(entries[key], 'INFINITE_VIEWER_E2E_BINARY', 'ATLAS_E2E_BINARY', paths[key]);

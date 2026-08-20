@@ -16,7 +16,7 @@ It does not prove native IPC, window composition, wgpu surface creation, worker 
 
 ## Native desktop suite
 
-The native suite builds `atlas-desktop` through the Tauri CLI with Cargo feature `e2e` and `tests/e2e/tauri.e2e.conf.json`. The feature registers both `tauri-plugin-wdio` and `tauri-plugin-wdio-webdriver`; the dedicated configuration grants their permissions, enables the global Tauri API and builds the frontend in Vite `e2e` mode. `VITE_INFINITE_VIEWER_E2E=1` is the canonical override and `VITE_ATLAS_E2E=1` remains accepted for compatibility. Production builds select only the default capability and do not register either test plugin.
+The native suite builds the transitional `atlas-desktop` Cargo package and its canonical `infinite-viewer` binary through the Tauri CLI with Cargo feature `e2e` and `tests/e2e/tauri.e2e.conf.json`. The feature registers both `tauri-plugin-wdio` and `tauri-plugin-wdio-webdriver`; the dedicated configuration grants their permissions, enables the global Tauri API and builds the frontend in Vite `e2e` mode. `VITE_INFINITE_VIEWER_E2E=1` is the canonical override and `VITE_ATLAS_E2E=1` remains accepted for compatibility. Production builds select only the default capability and do not register either test plugin.
 
 WebdriverIO launches the real binary through the embedded provider and drives WKWebView on macOS or WebView2 on Windows. The test suite uses the Tauri bridge for at least one real IPC assertion, not merely DOM clicks.
 

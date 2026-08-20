@@ -24,7 +24,7 @@ toucher aux identifiants de compatibilité ci-dessous.
 | Famille                          | Propriétaire actuel                                                      | Risque si renommage global                               | Décision                                                        |
 | -------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------- | --------------------------------------------------------------- |
 | workspaces npm                   | `@atlas/desktop`, `@atlas/contracts`, `@atlas/ui`                        | imports, lockfile, scripts et Vite cassés                | dernier lot mécanique, atomique                                 |
-| packages et binaires Rust Viewer | `atlas-desktop`, `atlas-media-worker`, `atlas-*`                         | sidecar introuvable, Cargo.lock et noms de crates cassés | worker canonique produit ; ancien binaire conservé en fallback  |
+| packages et binaires Rust Viewer | `atlas-desktop`, `atlas-media-worker`, `atlas-*`                         | sidecar introuvable, Cargo.lock et noms de crates cassés | binaires canoniques produits ; anciens binaires conservés       |
 | variables d'automatisation       | `ATLAS_MEDIA_WORKER_PATH`, `ATLAS_BENCH_MACHINE`, `ATLAS_*_BENCH_OUTPUT` | scripts Mac/Windows et rapports locaux incompatibles     | noms `INFINITE_VIEWER_*` canoniques + fallback historique testé |
 | mode E2E Vite                    | `VITE_ATLAS_E2E`                                                         | profils locaux historiques non reproductibles            | `VITE_INFINITE_VIEWER_E2E` canonique + fallback testé           |
 | symboles UI/CSS                  | `AtlasTooltipProvider`, `atlasTokens`, `--atlas-*`                       | grand diff sans effet produit, risque StyleX/thèmes      | migration mécanique après les frontières runtime                |
@@ -66,7 +66,8 @@ remplacement global.
    locaux sont terminés ; la preuve Tauri des deux OS reste requise.
 4. Migrer le catalogue persistant avec fixture N−1, rollback, redémarrage et `quick_check`. Le code et la fixture locale
    sont terminés ; la preuve Tauri des deux OS reste requise.
-5. Migrer ensemble packages npm, crates Rust, symboles UI et lockfiles.
+5. Migrer ensemble packages npm, crates Rust, symboles UI et lockfiles. Les exécutables canoniques sont déjà publiés ;
+   les noms de packages/crates restent transitoires pour éviter un diff mécanique avant les preuves natives.
 6. Migrer séparément les `data-testid` si leur bénéfice justifie de casser le contrat E2E.
 
 Le validateur `npm run validate:rebranding-inventory` garde ces frontières exécutables. Il doit être mis à jour dans le

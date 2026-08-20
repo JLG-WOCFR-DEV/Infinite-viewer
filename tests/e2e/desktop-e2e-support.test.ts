@@ -15,8 +15,8 @@ afterEach(async () => {
 
 describe('desktop E2E support', () => {
   it('resolves workflow binary paths from the repository root', () => {
-    expect(resolveDesktopBinaryPath('target/debug/atlas-desktop')).toBe(
-      resolve(import.meta.dirname, '../..', 'target/debug/atlas-desktop'),
+    expect(resolveDesktopBinaryPath('target/debug/infinite-viewer')).toBe(
+      resolve(import.meta.dirname, '../..', 'target/debug/infinite-viewer'),
     );
   });
 

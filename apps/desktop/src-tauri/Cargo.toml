@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 build = "build.rs"
+default-run = "infinite-viewer"
 
 [package.metadata.cargo-machete]
 # Used directly by build.rs; cargo-machete does not reliably detect build-script usage.

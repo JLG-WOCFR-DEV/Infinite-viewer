@@ -39,7 +39,7 @@ matériel représentatif indiqué.
 
 ## Commandes par plateforme
 
-La commande est identique sur macOS et Windows ; le runner résout lui-même `atlas-desktop` ou `atlas-desktop.exe`.
+La commande est identique sur macOS et Windows ; le runner résout lui-même `infinite-viewer` ou `infinite-viewer.exe`.
 
 Sous macOS :
 
