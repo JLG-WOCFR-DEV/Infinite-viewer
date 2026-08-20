@@ -17,13 +17,11 @@ import {
 } from '@atlas/contracts';
 import { AtlasTooltipProvider, IconButton } from '@atlas/ui';
 import { atlasLightTheme, atlasTokens } from '@atlas/ui/tokens.stylex';
-import { Dialog } from '@base-ui/react/dialog';
 import * as stylex from '@stylexjs/stylex';
 import { Effect } from 'effect';
 import {
   AlertTriangle,
   Columns3,
-  Command,
   FilePenLine,
   FolderOpen,
   Grid3X3,
@@ -44,12 +42,13 @@ import {
   Sun,
   Terminal,
 } from 'lucide-react';
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 
 import { AssetClassificationControls } from './components/asset-classification-controls';
 import { AssetGeometryControls } from './components/asset-geometry-controls';
 import { AssetMetadata } from './components/asset-metadata';
 import { ApplicationToolbar } from './components/application-toolbar';
+import { CommandPalette, type PaletteCommand } from './components/command-palette';
 import { DiagnosticConsole } from './components/diagnostic-console';
 import { InspectorSelectionHeader } from './components/inspector-selection-header';
 import { LibrarySidebar } from './components/library-sidebar';
@@ -59,7 +58,7 @@ import type { DiagnosticRuntimeSnapshot } from './diagnostics/diagnostic-report'
 import { BROWSE_WINDOW_PAGE_SIZE } from './hooks/browse-window-scheduling';
 import { useBrowsePageWindow } from './hooks/use-browse-page-window';
 import { useMediaPreviewPipeline } from './hooks/use-media-preview-pipeline';
-import { MIN_LIBRARY_SEARCH_LENGTH, useLibrarySearch } from './hooks/use-library-search';
+import { useLibrarySearch } from './hooks/use-library-search';
 import {
   classificationShortcutFromKey,
   targetBlocksApplicationShortcut,
@@ -100,16 +99,6 @@ interface RenameSession {
   readonly historyOperation?: RenameOperationSummary & {
     readonly availableAction: 'undo' | 'resume' | 'reviewRoot';
   };
-}
-
-interface PaletteCommand {
-  readonly id: string;
-  readonly label: string;
-  readonly group: string;
-  readonly meta: string;
-  readonly icon: ReactNode;
-  readonly disabled?: boolean;
-  readonly run: () => void;
 }
 
 function mediaFailureLabel(code: WorkerFailureCode): string {
@@ -190,149 +179,6 @@ const styles = stylex.create({
   hiddenPanel: {
     opacity: 0,
     pointerEvents: 'none',
-  },
-  paletteBackdrop: {
-    position: 'fixed',
-    inset: 0,
-    zIndex: 200,
-    backgroundColor: 'rgb(0 0 0 / 30%)',
-  },
-  palette: {
-    position: 'fixed',
-    top: 'min(16vh, 148px)',
-    left: '50%',
-    zIndex: 201,
-    width: 'min(620px, calc(100vw - 40px))',
-    overflow: 'hidden',
-    transform: 'translateX(-50%)',
-    border: `1px solid ${atlasTokens.border}`,
-    borderRadius: atlasTokens.radiusMedium,
-    backgroundColor: atlasTokens.chrome,
-  },
-  paletteHeader: {
-    height: 50,
-    display: 'flex',
-    alignItems: 'center',
-    gap: 10,
-    padding: '0 14px',
-    borderBottom: `1px solid ${atlasTokens.border}`,
-    color: atlasTokens.textMuted,
-    ':focus-within': {
-      borderBottomColor: atlasTokens.focus,
-    },
-  },
-  paletteInput: {
-    minWidth: 0,
-    flex: 1,
-    appearance: 'none',
-    border: 0,
-    outline: 0,
-    backgroundColor: 'transparent',
-    color: atlasTokens.text,
-    fontSize: 14,
-    '::placeholder': {
-      color: atlasTokens.textMuted,
-    },
-  },
-  paletteEscape: {
-    minWidth: 28,
-    height: 24,
-    padding: 0,
-    border: 0,
-    borderRadius: atlasTokens.radiusSmall,
-    backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
-    cursor: 'pointer',
-    fontFamily: atlasTokens.fontMono,
-    fontSize: 9,
-    ':hover': {
-      backgroundColor: atlasTokens.surfaceSelected,
-      color: atlasTokens.text,
-    },
-    ':focus-visible': {
-      outline: 0,
-      backgroundColor: atlasTokens.surfaceSelected,
-      color: atlasTokens.text,
-    },
-  },
-  paletteList: {
-    maxHeight: 360,
-    overflowY: 'auto',
-    padding: 4,
-  },
-  paletteGroupLabel: {
-    margin: '9px 8px 4px',
-    color: atlasTokens.textMuted,
-    fontSize: 9,
-    fontWeight: 700,
-    letterSpacing: '0.09em',
-    textTransform: 'uppercase',
-  },
-  paletteCommand: {
-    width: '100%',
-    minHeight: 36,
-    display: 'grid',
-    gridTemplateColumns: '24px minmax(0, 1fr) auto',
-    alignItems: 'center',
-    gap: 8,
-    padding: '0 8px',
-    border: 0,
-    borderRadius: atlasTokens.radiusSmall,
-    backgroundColor: 'transparent',
-    color: atlasTokens.text,
-    textAlign: 'left',
-    cursor: 'pointer',
-    ':hover': {
-      backgroundColor: atlasTokens.surfaceSelected,
-    },
-    ':focus-visible': {
-      outline: 0,
-      backgroundColor: atlasTokens.surfaceSelected,
-    },
-    ':disabled': {
-      opacity: 0.4,
-      cursor: 'default',
-    },
-  },
-  paletteCommandIcon: {
-    color: atlasTokens.textMuted,
-  },
-  paletteCommandMeta: {
-    color: atlasTokens.textMuted,
-    fontFamily: atlasTokens.fontMono,
-    fontSize: 10,
-  },
-  paletteResultText: {
-    minWidth: 0,
-    display: 'grid',
-    gap: 2,
-  },
-  paletteResultName: {
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap',
-  },
-  paletteResultPath: {
-    overflow: 'hidden',
-    color: atlasTokens.textMuted,
-    fontSize: 10,
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap',
-  },
-  paletteSearchStatus: {
-    minHeight: 64,
-    display: 'grid',
-    placeItems: 'center',
-    padding: 16,
-    color: atlasTokens.textMuted,
-    fontSize: 11,
-    textAlign: 'center',
-  },
-  paletteEmpty: {
-    padding: 28,
-    color: atlasTokens.textMuted,
-    fontSize: 12,
-    textAlign: 'center',
   },
   status: {
     display: 'flex',
@@ -445,7 +291,6 @@ export function App() {
   const [rendererState, setRendererState] = useState(EMPTY_RENDERER_STATE);
   const [dropHover, setDropHover] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState('');
-  const paletteInputRef = useRef<HTMLInputElement>(null);
   const [classificationSaving, setClassificationSaving] = useState(false);
   const [classificationError, setClassificationError] = useState<string | null>(null);
   const [browseFilter, setBrowseFilter] = useState<BrowseClassificationFilter>(
@@ -1609,8 +1454,6 @@ export function App() {
     `${command.label} ${command.group}`.toLocaleLowerCase('fr').includes(normalizedQuery),
   );
 
-  const searchActive = normalizedQuery.length >= MIN_LIBRARY_SEARCH_LENGTH;
-
   const diagnosticSnapshot = useMemo<DiagnosticRuntimeSnapshot>(
     () => ({
       runtime:
@@ -1953,102 +1796,18 @@ export function App() {
           <Info size={13} aria-hidden="true" />
         </footer>
 
-        <Dialog.Root open={commandPaletteOpen} onOpenChange={handleCommandPaletteOpenChange}>
-          <Dialog.Portal>
-            <Dialog.Backdrop {...stylex.props(styles.paletteBackdrop)} />
-            <Dialog.Popup
-              data-testid="command-palette"
-              aria-label="Palette de commandes"
-              initialFocus={paletteInputRef}
-              {...stylex.props(styles.palette, theme === 'light' && atlasLightTheme)}
-            >
-              <div {...stylex.props(styles.paletteHeader)}>
-                <Command size={16} strokeWidth={1.7} aria-hidden="true" />
-                <input
-                  data-testid="command-palette-input"
-                  ref={paletteInputRef}
-                  value={paletteQuery}
-                  onChange={(event) => setPaletteQuery(event.currentTarget.value)}
-                  placeholder="Rechercher une image ou une commande…"
-                  aria-label="Rechercher une image ou une commande"
-                  {...stylex.props(styles.paletteInput)}
-                />
-                <Dialog.Close
-                  aria-label="Fermer la palette de commandes"
-                  {...stylex.props(styles.paletteEscape)}
-                >
-                  Esc
-                </Dialog.Close>
-              </div>
-              <div {...stylex.props(styles.paletteList)}>
-                {filteredCommands.length > 0 ? (
-                  <>
-                    <p {...stylex.props(styles.paletteGroupLabel)}>Commandes</p>
-                    {filteredCommands.map((command) => (
-                      <button
-                        key={command.id}
-                        type="button"
-                        data-testid={`command-${command.id}`}
-                        {...stylex.props(styles.paletteCommand)}
-                        disabled={command.disabled}
-                        onClick={() => runPaletteCommand(command)}
-                      >
-                        <span {...stylex.props(styles.paletteCommandIcon)}>{command.icon}</span>
-                        <span>{command.label}</span>
-                        <span {...stylex.props(styles.paletteCommandMeta)}>{command.meta}</span>
-                      </button>
-                    ))}
-                  </>
-                ) : null}
-                {searchActive ? (
-                  <div data-testid="library-search-results" aria-live="polite">
-                    <p {...stylex.props(styles.paletteGroupLabel)}>Images</p>
-                    {!rootId ? (
-                      <div {...stylex.props(styles.paletteSearchStatus)}>
-                        Ajoutez d’abord un dossier pour rechercher dans la bibliothèque.
-                      </div>
-                    ) : librarySearch.status === 'error' ? (
-                      <div role="alert" {...stylex.props(styles.paletteSearchStatus)}>
-                        {librarySearch.error}
-                      </div>
-                    ) : librarySearch.status === 'success' && librarySearch.page?.assets.length === 0 ? (
-                      <div {...stylex.props(styles.paletteSearchStatus)}>
-                        Aucune image trouvée. Essayez un nom de fichier ou un dossier.
-                      </div>
-                    ) : librarySearch.status === 'success' && librarySearch.page ? (
-                      librarySearch.page.assets.map((asset) => (
-                        <button
-                          key={asset.locationKey}
-                          type="button"
-                          data-testid="library-search-result"
-                          {...stylex.props(styles.paletteCommand)}
-                          onClick={() => openPaletteAsset(asset)}
-                        >
-                          <Image size={15} aria-hidden="true" {...stylex.props(styles.paletteCommandIcon)} />
-                          <span {...stylex.props(styles.paletteResultText)}>
-                            <span {...stylex.props(styles.paletteResultName)}>{asset.fileName}</span>
-                            <span {...stylex.props(styles.paletteResultPath)}>{asset.relativePath}</span>
-                          </span>
-                          <span {...stylex.props(styles.paletteCommandMeta)}>
-                            {asset.width && asset.height
-                              ? `${asset.width.toLocaleString('fr-FR')} × ${asset.height.toLocaleString('fr-FR')}`
-                              : asset.mediaType}
-                          </span>
-                        </button>
-                      ))
-                    ) : (
-                      <div {...stylex.props(styles.paletteSearchStatus)}>Recherche…</div>
-                    )}
-                  </div>
-                ) : filteredCommands.length === 0 ? (
-                  <div {...stylex.props(styles.paletteEmpty)}>
-                    Saisissez au moins {MIN_LIBRARY_SEARCH_LENGTH} caractères pour rechercher une image.
-                  </div>
-                ) : null}
-              </div>
-            </Dialog.Popup>
-          </Dialog.Portal>
-        </Dialog.Root>
+        <CommandPalette
+          open={commandPaletteOpen}
+          theme={theme}
+          query={paletteQuery}
+          commands={filteredCommands}
+          rootAvailable={rootId !== null}
+          librarySearch={librarySearch}
+          onOpenChange={handleCommandPaletteOpenChange}
+          onQueryChange={setPaletteQuery}
+          onRunCommand={runPaletteCommand}
+          onOpenAsset={openPaletteAsset}
+        />
       </div>
     </AtlasTooltipProvider>
   );
