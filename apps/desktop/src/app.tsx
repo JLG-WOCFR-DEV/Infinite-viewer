@@ -1,6 +1,5 @@
 import {
   EMPTY_BROWSE_CLASSIFICATION_FILTER,
-  LIBRARY_EVENTS,
   type AssetClassification,
   type BrowseAsset,
   type BrowseClassificationFilter,
@@ -36,6 +35,7 @@ import { BROWSE_WINDOW_PAGE_SIZE } from './hooks/browse-window-scheduling';
 import { useApplicationShortcuts } from './hooks/use-application-shortcuts';
 import { useBrowsePageWindow } from './hooks/use-browse-page-window';
 import { useDiagnosticRuntimeSnapshot } from './hooks/use-diagnostic-runtime-snapshot';
+import { useLibraryFolderIntake } from './hooks/use-library-folder-intake';
 import { useLibraryScanController } from './hooks/use-library-scan-controller';
 import { useMediaPreviewPipeline } from './hooks/use-media-preview-pipeline';
 import { useLibrarySearch } from './hooks/use-library-search';
@@ -55,7 +55,7 @@ import {
 import { restartMediaWorker } from './services/media-worker-service';
 import { findLatestActionableRenameOperation } from './services/rename-service';
 import { resetViewportCamera, revealViewportItem } from './services/viewport-service';
-import { recordDiagnostic, useDiagnosticLogStore } from './stores/use-diagnostic-log-store';
+import { useDiagnosticLogStore } from './stores/use-diagnostic-log-store';
 import { useLibraryStore } from './stores/use-library-store';
 import { useMediaWorkerStore } from './stores/use-media-worker-store';
 import { useUiStore } from './stores/use-ui-store';
@@ -176,7 +176,6 @@ export function App() {
   const setBrowseView = useLibraryStore((state) => state.setBrowseView);
   const setFocusWindow = useLibraryStore((state) => state.setFocusWindow);
   const reconcileRenameRefresh = useLibraryStore((state) => state.reconcileRenameRefresh);
-  const setLibraryError = useLibraryStore((state) => state.setError);
   const selectLocation = useLibraryStore((state) => state.selectLocation);
   const moveSelection = useLibraryStore((state) => state.moveSelection);
   const moveSelectionToBoundary = useLibraryStore((state) => state.moveSelectionToBoundary);
@@ -195,7 +194,6 @@ export function App() {
   const setMediaWorkerStatus = useMediaWorkerStore((state) => state.setStatus);
   const retryFailedPreviews = useMediaWorkerStore((state) => state.retryFailedPreviews);
   const [rendererState, setRendererState] = useState(EMPTY_RENDERER_STATE);
-  const [dropHover, setDropHover] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState('');
   const [classificationSaving, setClassificationSaving] = useState(false);
   const [classificationError, setClassificationError] = useState<string | null>(null);
@@ -237,6 +235,17 @@ export function App() {
     runScan: runLibraryScan,
     readInitialPage: readInitialScanPage,
     onPrepare: resetBrowseFilterForScan,
+  });
+  const {
+    dropHover,
+    openFolder: handleOpenFolder,
+    openSamples: handleOpenSamples,
+  } = useLibraryFolderIntake({
+    rootAvailable: rootId !== null,
+    isBlocked: isLibraryScanBlocked,
+    chooseFolder: chooseLibraryFolder,
+    openSamples: openSampleLibrary,
+    ingestFolderGrant,
   });
 
   const selectedAsset = useMemo(
@@ -854,75 +863,6 @@ export function App() {
       console.error('Media worker restart failed', error);
     }
   }, [retryFailedPreviews, setMediaWorkerStatus]);
-
-  const handleOpenFolder = useCallback(async () => {
-    if (renameSessionRef.current) return;
-    setLibraryStatus('selecting');
-    try {
-      const folderGrantId = await chooseLibraryFolder();
-      if (!folderGrantId) {
-        setLibraryStatus(rootId ? 'ready' : 'idle');
-        return;
-      }
-      await ingestFolderGrant(folderGrantId);
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : String(error);
-      setLibraryError(message);
-    }
-  }, [ingestFolderGrant, rootId, setLibraryError, setLibraryStatus]);
-
-  const handleOpenSamples = useCallback(async () => {
-    if (renameSessionRef.current) return;
-    setLibraryStatus('selecting');
-    try {
-      const folderGrantId = await openSampleLibrary();
-      if (!folderGrantId) {
-        setLibraryStatus(rootId ? 'ready' : 'idle');
-        return;
-      }
-      await ingestFolderGrant(folderGrantId);
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : String(error);
-      setLibraryError(message);
-    }
-  }, [ingestFolderGrant, rootId, setLibraryError, setLibraryStatus]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || window.__TAURI_INTERNALS__ === undefined) return undefined;
-    let disposed = false;
-    const unlisteners: Array<() => void> = [];
-    void import('@tauri-apps/api/event').then(({ listen }) => {
-      if (disposed) return;
-      void listen<string>(LIBRARY_EVENTS.folderGranted, (event) => {
-        void ingestFolderGrant(event.payload);
-      }).then((unlisten) => {
-        if (disposed) unlisten();
-        else unlisteners.push(unlisten);
-      });
-      void listen<string>(LIBRARY_EVENTS.folderRejected, (event) => {
-        recordDiagnostic(
-          'warn',
-          'library',
-          event.payload === 'singleFolderRequired'
-            ? 'Déposez un seul dossier à la fois.'
-            : 'Déposez un dossier, pas des fichiers isolés.',
-        );
-      }).then((unlisten) => {
-        if (disposed) unlisten();
-        else unlisteners.push(unlisten);
-      });
-      void listen<boolean>(LIBRARY_EVENTS.dropHover, (event) => {
-        setDropHover(event.payload);
-      }).then((unlisten) => {
-        if (disposed) unlisten();
-        else unlisteners.push(unlisten);
-      });
-    });
-    return () => {
-      disposed = true;
-      for (const unlisten of unlisteners) unlisten();
-    };
-  }, [ingestFolderGrant]);
 
   const workspaceStyles = [
     styles.workspace,
