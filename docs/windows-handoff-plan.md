@@ -282,7 +282,11 @@ Les autres lots restent après B15, sauf indication contraire de Jérôme :
    l’en-tête de sélection et les métadonnées de l’inspecteur sont des composants présentatifs ;
    les références de focus, l’historique de renommage et les mutations restent dans `App`. React
    Doctor reste à 96/100, Chrome à 19/19 et Tauri/WebView2 à 16/16, dont l’overlay Vulkan avec les
-   trois échantillons. Le découpage global reste en cours.
+   trois échantillons. Quatrième tranche au SHA `807c5ec` : la barre d’outils applicative est
+   extraite, mais navigation Focus, caméra, thème et commandes restent pilotés par `App` et leurs
+   propriétaires existants. Le contrat visuel E2E a détecté la bordure native `2px` du nouveau
+   `fieldset` de disposition ; elle est explicitement neutralisée. React Doctor reste à 96/100,
+   Chrome à 19/19 et Tauri/WebView2 à 16/16. Le découpage global reste en cours.
 
 Interdits maintenus pendant W5 : pas de nouveau travail sur delivery/cloud, Magika, capture/HDR ;
 pas de nouvelle crate sans nécessité démontrée ; UI conforme Quiet Gallery (pas de cartes/bordures
