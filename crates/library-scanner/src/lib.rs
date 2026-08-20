@@ -1084,6 +1084,7 @@ mod tests {
     #[ignore = "release-only million-entry spool evidence"]
     fn million_candidate_spool_benchmark() -> Result<(), Box<dyn std::error::Error>> {
         const ENTRY_COUNT: usize = 1_000_000;
+        const PEAK_WORKING_SET_BUDGET_BYTES: usize = 128 * 1024 * 1024;
         const SAMPLE_BLOCK: usize = 10_000;
 
         let output = std::env::var_os("ATLAS_SCAN_SPOOL_BENCH_OUTPUT")
@@ -1127,9 +1128,11 @@ mod tests {
             pop_samples_us.push(sample_started.elapsed().as_micros());
         }
         assert!(spool.next_key()?.is_none());
+        let peak_working_set_bytes = peak_working_set_bytes()?;
         let evidence_valid = !machine.trim().is_empty() && git_sha.len() == 40;
         let passed = !cfg!(debug_assertions)
             && evidence_valid
+            && peak_working_set_bytes <= PEAK_WORKING_SET_BUDGET_BYTES
             && peak_buffered_candidates <= CANDIDATE_RUN_CAPACITY
             && peak_run_files < MAX_CANDIDATE_RUNS
             && merge_reader_count < MAX_CANDIDATE_RUNS;
@@ -1144,6 +1147,8 @@ mod tests {
             "entryCount": ENTRY_COUNT,
             "runCapacity": CANDIDATE_RUN_CAPACITY,
             "maximumRunFiles": MAX_CANDIDATE_RUNS,
+            "peakWorkingSetBudgetBytes": PEAK_WORKING_SET_BUDGET_BYTES,
+            "peakWorkingSetBytes": peak_working_set_bytes,
             "peakBufferedCandidates": peak_buffered_candidates,
             "peakRunFiles": peak_run_files,
             "mergeReaderCount": merge_reader_count,
@@ -1183,6 +1188,23 @@ mod tests {
         }
         let rank = samples.len().saturating_mul(percentile).saturating_add(99) / 100;
         samples[rank.saturating_sub(1).min(samples.len().saturating_sub(1))]
+    }
+
+    #[cfg(windows)]
+    fn peak_working_set_bytes() -> Result<usize, Box<dyn std::error::Error>> {
+        let query = format!("(Get-Process -Id {}).PeakWorkingSet64", std::process::id());
+        let output = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &query])
+            .output()?;
+        if !output.status.success() {
+            return Err("PowerShell could not read the benchmark process working set".into());
+        }
+        Ok(String::from_utf8(output.stdout)?.trim().parse()?)
+    }
+
+    #[cfg(not(windows))]
+    fn peak_working_set_bytes() -> Result<usize, Box<dyn std::error::Error>> {
+        Err("peak working set evidence is only implemented for Windows".into())
     }
 
     #[test]
