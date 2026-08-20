@@ -413,6 +413,16 @@ au repos, jaune pastel réservé actif/focus/sélection).
   `1758a2e6452394f0b945f57a6bb5e05de30d0869` sur `windows-x86_64` (durée ≥ 1 s/scénario) : input replay
   p95/p99/max 0/0/150,1 µs, requête spatiale 50k 1/1/547,9 µs, scheduler 100k 0/0/721,1 µs. Ce benchmark reste
   une preuve CPU optimisée ; le vrai déplacement mixed-DPI et Precision Touchpad restent dus. Ne pas marquer V12 fait.
+- Reprise : la tranche `7f5d013` inscrit Windows auprès de `PowerRegisterSuspendResumeNotification` et transmet les
+  variantes `PBT_APMRESUME*` par un événement Tauri basse fréquence qui réutilise le sync viewport existant. L'E2E
+  détruit le device wgpu puis injecte le même émetteur : génération +1, 3 textures et 3 items visibles après reprise.
+  Le premier gate ordonné a exposé un faux succès lorsqu'une preview arrivait après avoir quitté la scène résidente ;
+  le renderer renvoie désormais explicitement « non acceptée », ce qui permet au pipeline de la retenter. La séquence
+  exacte auparavant rouge — préchauffage overlay, restart 2/2, smoke 15/15, bridge 1/1, overlay 1/1 — est verte sans
+  assouplir l'assertion des trois textures. Le benchmark release lié au SHA
+  `7f5d013142bfdf9d11d1c5c6f5baeb4fa4f7ddea` est éligible : input replay p95/p99/max 0/0/298,4 µs,
+  requête spatiale 50k 1/1/435,8 µs, scheduler 100k 0/0/954,8 µs. La veille réelle et le déplacement physique vers
+  un autre écran restent dus ; V13 reste `EN COURS`.
 
 ## 9. Definition of done de la reprise
 
