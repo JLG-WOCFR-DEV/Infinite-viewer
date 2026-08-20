@@ -1,4 +1,5 @@
 {
+  "identifier": "fr.jlgwocfr.infinite-viewer.e2e",
   "build": {
     "beforeBuildCommand": "npm run build --workspace @atlas/desktop -- --mode e2e"
   },

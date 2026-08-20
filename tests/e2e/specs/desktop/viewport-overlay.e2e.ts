@@ -227,5 +227,48 @@ describe('Infinite Viewer Windows viewport overlay', () => {
     }));
     expect(Reflect.get(afterSurfaceRecovery.benchmark ?? {}, 'instanceCount')).toBe(3);
     expect(Reflect.get(afterSurfaceRecovery.visibility ?? {}, 'visibleItemIds')).toHaveLength(3);
+
+    await browser.waitUntil(
+      async () => {
+        const deviceProbe = await browser.tauri.execute(async ({ core }) => ({
+          surface: await core.invoke('viewport_e2e_surface_snapshot'),
+          visibility: await core.invoke('viewport_visibility_snapshot'),
+        }));
+        return Number(Reflect.get(deviceProbe.surface ?? {}, 'texturedAssets')) === 3;
+      },
+      { timeout: 30_000, interval: 250, timeoutMsg: 'Initial renderer did not retain all three textures' },
+    );
+    const beforeDeviceLoss = await browser.tauri.execute(async ({ core }) =>
+      core.invoke('viewport_e2e_surface_snapshot'),
+    );
+    const previousRendererGeneration = Number(Reflect.get(beforeDeviceLoss ?? {}, 'rendererGeneration'));
+
+    await browser.tauri.execute(async ({ core }) => core.invoke('viewport_e2e_destroy_device'));
+    await browser.execute(() => window.dispatchEvent(new Event('focus')));
+
+    await browser.waitUntil(
+      async () => {
+        const deviceProbe = await browser.tauri.execute(async ({ core }) => ({
+          surface: await core.invoke('viewport_e2e_surface_snapshot'),
+          visibility: await core.invoke('viewport_visibility_snapshot'),
+        }));
+        const generation = Number(Reflect.get(deviceProbe.surface ?? {}, 'rendererGeneration'));
+        const deviceLost = Reflect.get(deviceProbe.surface ?? {}, 'deviceLost');
+        const texturedAssets = Number(Reflect.get(deviceProbe.surface ?? {}, 'texturedAssets'));
+        const visibleItemIds = Reflect.get(deviceProbe.visibility ?? {}, 'visibleItemIds');
+        return (
+          generation === previousRendererGeneration + 1 &&
+          deviceLost === false &&
+          texturedAssets === 3 &&
+          Array.isArray(visibleItemIds) &&
+          visibleItemIds.length === 3
+        );
+      },
+      {
+        timeout: 30_000,
+        interval: 250,
+        timeoutMsg: 'Renderer did not recreate its device, scene, and cached previews',
+      },
+    );
   });
 });

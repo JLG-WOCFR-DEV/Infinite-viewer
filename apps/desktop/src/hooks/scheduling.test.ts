@@ -9,6 +9,7 @@ import {
   buildPreviewCandidates,
   holdFailedPreviewKey,
   previewKey,
+  rearmSubmittedPreviewKeys,
   releaseFailedPreviewKeys,
 } from './preview-scheduling';
 
@@ -116,5 +117,14 @@ describe('browse and preview scheduling', () => {
     expect(submitted.has('preview-a')).toBe(false);
     expect(submitted.has('preview-b')).toBe(true);
     expect(failed.size).toBe(0);
+  });
+
+  it('rearms completed previews after renderer recovery without duplicating active jobs', () => {
+    const submitted = new Set(['completed-preview', 'active-preview']);
+    const activeJobs = new Map([['job-1', { key: 'active-preview' }]]);
+
+    rearmSubmittedPreviewKeys(submitted, activeJobs);
+
+    expect(submitted).toEqual(new Set(['active-preview']));
   });
 });

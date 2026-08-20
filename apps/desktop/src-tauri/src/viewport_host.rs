@@ -7,6 +7,10 @@
 #[cfg(feature = "e2e")]
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 
 use atlas_accessibility_bridge::{VirtualAccessibilityNode, VirtualAccessibilityTree};
@@ -61,6 +65,8 @@ pub struct ViewportHost {
     controller: ViewportController,
     adapter_name: String,
     backend_name: String,
+    renderer_generation: u64,
+    device_lost: Arc<AtomicBool>,
     last_payload: ViewportSyncPayload,
     scene_item_ids: HashMap<u128, String>,
     scene_accessibility: HashMap<u128, VirtualAccessibilityNode>,
@@ -101,6 +107,9 @@ pub struct ViewportE2eSurfaceSnapshot {
     pub actual_overlay_width: u32,
     pub actual_overlay_height: u32,
     pub surface_recovery_count: u64,
+    pub renderer_generation: u64,
+    pub device_lost: bool,
+    pub textured_assets: u32,
     pub frame_index: u64,
 }
 
@@ -177,7 +186,11 @@ async fn create_surface_on_main_thread(
 }
 
 impl ViewportHost {
-    pub async fn new(window: WebviewWindow, payload: &ViewportSyncPayload) -> Result<Self, String> {
+    pub async fn new(
+        window: WebviewWindow,
+        payload: &ViewportSyncPayload,
+        renderer_generation: u64,
+    ) -> Result<Self, String> {
         #[cfg(target_os = "macos")]
         let (instance, surface) = create_surface_on_main_thread(window).await?;
         #[cfg(windows)]
@@ -205,6 +218,12 @@ impl ViewportHost {
             })
             .await
             .map_err(|error| format!("failed to request wgpu device: {error}"))?;
+        let device_lost = Arc::new(AtomicBool::new(false));
+        let device_lost_callback = Arc::clone(&device_lost);
+        device.set_device_lost_callback(move |reason, _message| {
+            device_lost_callback.store(true, Ordering::Release);
+            eprintln!("viewport wgpu device lost: {reason:?}");
+        });
 
         let capabilities = surface.get_capabilities(&adapter);
         let format = capabilities
@@ -240,6 +259,8 @@ impl ViewportHost {
             controller,
             adapter_name: adapter_info.name,
             backend_name: format!("{:?}", adapter_info.backend),
+            renderer_generation,
+            device_lost,
             last_payload: payload.clone(),
             scene_item_ids: HashMap::new(),
             scene_accessibility: HashMap::new(),
@@ -294,6 +315,7 @@ impl ViewportHost {
         let (actual_overlay_width, actual_overlay_height) = self.overlay.client_extent()?;
         #[cfg(not(windows))]
         let (actual_overlay_width, actual_overlay_height) = (self.config.width, self.config.height);
+        let stats = self.renderer.stats();
         Ok(ViewportE2eSurfaceSnapshot {
             dpi_scale: self.last_payload.dpi_scale,
             surface_width: self.config.width,
@@ -305,13 +327,42 @@ impl ViewportHost {
             actual_overlay_width,
             actual_overlay_height,
             surface_recovery_count: self.e2e_surface_recovery_count.get(),
-            frame_index: self.renderer.stats().frame_index,
+            renderer_generation: self.renderer_generation,
+            device_lost: self.is_device_lost(),
+            textured_assets: stats.textured_assets,
+            frame_index: stats.frame_index,
         })
     }
 
     #[cfg(feature = "e2e")]
     pub fn e2e_arm_surface_fault(&self, fault: ViewportE2eSurfaceFault) {
         self.e2e_surface_fault.set(Some(fault));
+    }
+
+    #[cfg(feature = "e2e")]
+    pub fn e2e_destroy_device(&self) -> Result<(), String> {
+        self.device.destroy();
+        let poll_result = self.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(Duration::from_secs(1)),
+        });
+        if self.is_device_lost() {
+            Ok(())
+        } else {
+            Err(format!(
+                "destroyed E2E viewport device did not invoke its loss callback: {poll_result:?}"
+            ))
+        }
+    }
+
+    #[must_use]
+    pub fn is_device_lost(&self) -> bool {
+        self.device_lost.load(Ordering::Acquire)
+    }
+
+    #[must_use]
+    pub const fn renderer_generation(&self) -> u64 {
+        self.renderer_generation
     }
 
     pub fn apply_input(&mut self, batch: ViewportInputBatch) -> Result<ViewportInputResult, String> {
@@ -847,6 +898,7 @@ impl ViewportHost {
             ready: true,
             backend: self.backend_name.clone(),
             adapter: self.adapter_name.clone(),
+            renderer_generation: self.renderer_generation,
             instance_count: stats.instance_count,
             frame_index: stats.frame_index,
             last_frame_cpu_ms: stats.last_frame_cpu_ms,

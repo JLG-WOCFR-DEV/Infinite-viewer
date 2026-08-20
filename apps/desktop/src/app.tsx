@@ -44,6 +44,7 @@ const EMPTY_RENDERER_STATE: ViewportSyncResult = {
   ready: false,
   backend: 'initializing',
   adapter: 'Waiting for native surface',
+  rendererGeneration: 0,
   instanceCount: 50_000,
   frameIndex: 0,
   lastFrameCpuMs: 0,
@@ -212,6 +213,7 @@ export function App() {
     assets: stores.assets,
     layoutMode: stores.layoutMode,
     activeItemId: stores.selectedLocationKey,
+    rendererGeneration: rendererState.rendererGeneration,
     onViewportSync: handleRendererStateChange,
   });
 

@@ -52,7 +52,7 @@ use rename_commands::{rename_e2e_arm_interrupt_after_prepare, rename_e2e_run_sta
 use rename_recovery::recover_startup_renames;
 use serde::Deserialize;
 use tauri::{AppHandle, DragDropEvent, Emitter, Manager, State, WebviewWindow, WindowEvent};
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{Mutex, Notify, oneshot};
 use tokio::time::{Instant as TokioInstant, MissedTickBehavior};
 use viewport_host::ViewportHost;
 #[cfg(feature = "e2e")]
@@ -141,6 +141,16 @@ async fn viewport_e2e_arm_surface_fault(
             host.e2e_arm_surface_fault(fault);
             Ok(())
         },
+    )
+}
+
+#[cfg(feature = "e2e")]
+#[tauri::command]
+async fn viewport_e2e_destroy_device(state: State<'_, ViewportState>) -> Result<(), String> {
+    let host_guard = state.host.lock().await;
+    host_guard.as_ref().map_or_else(
+        || Err("viewport host must be initialized before destroying its E2E device".to_owned()),
+        ViewportHost::e2e_destroy_device,
     )
 }
 
@@ -241,6 +251,22 @@ fn ensure_viewport_animation_loop(state: &ViewportState) {
     });
 }
 
+async fn dispose_viewport_host_on_main_thread(
+    window: &WebviewWindow,
+    host: ViewportHost,
+) -> Result<(), String> {
+    let (sender, receiver) = oneshot::channel();
+    window
+        .run_on_main_thread(move || {
+            drop(host);
+            let _send_result = sender.send(());
+        })
+        .map_err(|error| format!("failed to schedule lost viewport disposal on the UI thread: {error}"))?;
+    receiver
+        .await
+        .map_err(|error| format!("lost viewport disposal did not return from the UI thread: {error}"))
+}
+
 #[tauri::command]
 async fn viewport_sync(
     window: WebviewWindow,
@@ -248,13 +274,25 @@ async fn viewport_sync(
     payload: ViewportSyncPayload,
 ) -> Result<ViewportSyncResult, String> {
     let mut host_guard = state.host.lock().await;
+    let mut renderer_generation = 0;
+    if let Some(lost_generation) = host_guard
+        .as_ref()
+        .filter(|host| host.is_device_lost())
+        .map(|host| host.renderer_generation().saturating_add(1))
+    {
+        renderer_generation = lost_generation;
+        let lost_host = host_guard
+            .take()
+            .ok_or_else(|| "lost viewport host disappeared before recovery".to_owned())?;
+        dispose_viewport_host_on_main_thread(&window, lost_host).await?;
+    }
     if host_guard.is_none() {
         let initial_window = window.clone();
         let initial_payload = payload.clone();
         let host = state
             .initialization
             .wait(VIEWPORT_INITIALIZATION_TIMEOUT, move || async move {
-                ViewportHost::new(initial_window, &initial_payload).await
+                ViewportHost::new(initial_window, &initial_payload, renderer_generation).await
             })
             .await
             .map_err(|error| {
@@ -666,6 +704,7 @@ pub fn run() -> Result<(), tauri::Error> {
     let builder = builder.invoke_handler(desktop_invoke_handler![
         app_e2e_process_id,
         viewport_e2e_arm_surface_fault,
+        viewport_e2e_destroy_device,
         viewport_e2e_surface_snapshot,
         library_e2e_arm_scan_pause,
         library_e2e_drop_paths,

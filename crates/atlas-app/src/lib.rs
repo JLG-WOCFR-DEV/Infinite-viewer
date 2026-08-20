@@ -35,6 +35,7 @@ pub struct ViewportSyncResult {
     pub ready: bool,
     pub backend: String,
     pub adapter: String,
+    pub renderer_generation: u64,
     pub instance_count: u32,
     pub frame_index: u64,
     pub last_frame_cpu_ms: f64,

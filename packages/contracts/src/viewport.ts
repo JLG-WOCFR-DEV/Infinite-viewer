@@ -105,6 +105,7 @@ export const ViewportSyncResultSchema = Schema.Struct({
   ready: Schema.Boolean,
   backend: Schema.String,
   adapter: Schema.String,
+  rendererGeneration: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
   instanceCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
   frameIndex: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
   lastFrameCpuMs: Schema.Number.pipe(Schema.nonNegative()),

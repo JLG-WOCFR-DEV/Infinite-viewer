@@ -72,6 +72,14 @@ export function releaseFailedPreviewKeys(submittedKeys: Set<string>, failedKeys:
   failedKeys.clear();
 }
 
+export function rearmSubmittedPreviewKeys(
+  submittedKeys: Set<string>,
+  activeJobs: ReadonlyMap<string, { readonly key: string }>,
+): void {
+  submittedKeys.clear();
+  for (const { key } of activeJobs.values()) submittedKeys.add(key);
+}
+
 function appendCandidates(
   target: PreviewCandidate[],
   seen: Set<string>,

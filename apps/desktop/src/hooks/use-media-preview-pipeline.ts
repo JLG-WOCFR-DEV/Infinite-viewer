@@ -26,6 +26,7 @@ import {
   buildPreviewCandidates,
   holdFailedPreviewKey,
   previewKey,
+  rearmSubmittedPreviewKeys,
   releaseFailedPreviewKeys,
 } from './preview-scheduling';
 
@@ -36,6 +37,7 @@ interface MediaPreviewPipelineOptions {
   readonly assets: ReadonlyArray<BrowseAsset>;
   readonly layoutMode: LayoutMode;
   readonly activeItemId: string | null;
+  readonly rendererGeneration: number;
   readonly onViewportSync: (result: ViewportSyncResult) => void;
 }
 
@@ -60,6 +62,7 @@ export function useMediaPreviewPipeline({
   assets,
   layoutMode,
   activeItemId,
+  rendererGeneration,
   onViewportSync,
 }: MediaPreviewPipelineOptions): void {
   const workerStatus = useMediaWorkerStore((state) => state.status);
@@ -268,6 +271,10 @@ export function useMediaPreviewPipeline({
   }, [retryGeneration]);
 
   useEffect(() => {
+    rearmSubmittedPreviewKeys(submittedKeysRef.current, jobKeysRef.current);
+  }, [rendererGeneration]);
+
+  useEffect(() => {
     setProbe({
       sceneRevision: visibility.sceneRevision,
       visibleCount: visibility.visibleItemIds.length,
@@ -363,7 +370,7 @@ export function useMediaPreviewPipeline({
     return () => {
       disposed = true;
     };
-  }, [candidates, markPreviewCached, onViewportSync, retryGeneration, workerStatus]);
+  }, [candidates, markPreviewCached, onViewportSync, rendererGeneration, retryGeneration, workerStatus]);
 
   useEffect(
     () => () => {

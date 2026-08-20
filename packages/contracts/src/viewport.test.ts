@@ -1,7 +1,7 @@
 import { Schema } from 'effect';
 import { describe, expect, it } from 'vitest';
 
-import { ViewportScenePayloadSchema, ViewportSyncPayloadSchema } from './viewport';
+import { ViewportScenePayloadSchema, ViewportSyncPayloadSchema, ViewportSyncResultSchema } from './viewport';
 
 describe('ViewportSyncPayloadSchema', () => {
   it('accepts a physical viewport contract', () => {
@@ -57,5 +57,19 @@ describe('ViewportSyncPayloadSchema', () => {
     });
     expect(scene.assets.map((asset) => asset.itemId)).toEqual([firstItem, secondItem]);
     expect(new Set(scene.assets.map((asset) => asset.assetId))).toEqual(new Set(['shared-content-id']));
+  });
+
+  it('decodes the renderer generation used to rearm previews after device loss', () => {
+    const result = Schema.decodeUnknownSync(ViewportSyncResultSchema)({
+      ready: true,
+      backend: 'Vulkan',
+      adapter: 'Test adapter',
+      rendererGeneration: 2,
+      instanceCount: 3,
+      frameIndex: 42,
+      lastFrameCpuMs: 0.5,
+    });
+
+    expect(result.rendererGeneration).toBe(2);
   });
 });

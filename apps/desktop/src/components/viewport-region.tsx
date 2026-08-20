@@ -333,6 +333,7 @@ export function ViewportRegion({
       );
       void syncViewport(payload)
         .then(async (result) => {
+          if (cancelled) return;
           const rendered =
             result.ready && assets.length > 0
               ? await setViewportScene(
@@ -467,8 +468,8 @@ export function ViewportRegion({
             </span>
             <h1 {...stylex.props(styles.emptyTitle)}>Votre bibliothèque, sans friction</h1>
             <p {...stylex.props(styles.emptyDescription)}>
-              Déposez un dossier d’images, ou ouvrez les trois exemples inclus. Les originaux restent à
-              leur place.
+              Déposez un dossier d’images, ou ouvrez les trois exemples inclus. Les originaux restent à leur
+              place.
             </p>
             <div {...stylex.props(styles.emptyActions)}>
               <button

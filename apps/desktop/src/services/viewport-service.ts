@@ -20,6 +20,7 @@ const browserFallback: ViewportSyncResult = {
   ready: false,
   backend: 'browser-fallback',
   adapter: 'No native wgpu surface',
+  rendererGeneration: 0,
   instanceCount: 50_000,
   frameIndex: 0,
   lastFrameCpuMs: 0,

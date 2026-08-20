@@ -46,4 +46,24 @@ describe('desktop E2E support', () => {
     expect(buildCommand).toContain('cargo build --locked -p atlas-media-worker');
     expect(buildCommand).toContain('tauri build');
   });
+
+  it('keeps native E2E app data isolated from the regular desktop profile', async () => {
+    const repositoryRoot = resolve(import.meta.dirname, '../..');
+    const regularConfig: unknown = JSON.parse(
+      await readFile(resolve(repositoryRoot, 'apps/desktop/src-tauri/tauri.conf.json'), 'utf8'),
+    );
+    const e2eConfig: unknown = JSON.parse(
+      await readFile(resolve(repositoryRoot, 'tests/e2e/tauri.e2e.conf.json'), 'utf8'),
+    );
+    const regularIdentifier =
+      typeof regularConfig === 'object' && regularConfig !== null
+        ? Reflect.get(regularConfig, 'identifier')
+        : null;
+    const e2eIdentifier =
+      typeof e2eConfig === 'object' && e2eConfig !== null ? Reflect.get(e2eConfig, 'identifier') : null;
+
+    expect(typeof e2eIdentifier).toBe('string');
+    expect(e2eIdentifier).not.toBe(regularIdentifier);
+    expect(e2eIdentifier).toMatch(/\.e2e$/);
+  });
 });
