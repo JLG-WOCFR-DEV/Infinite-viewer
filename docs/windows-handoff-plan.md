@@ -331,7 +331,13 @@ Les autres lots restent après B15, sauf indication contraire de Jérôme :
    `null` intentionnels et absence de dimensions. `App` est réduit à 885 lignes. Les 151 tests
    unitaires, Chrome 19/19 et Tauri/WebView2 16/16 en 65 s passent ; le natif relit rotation, crop et
    `geometryRevision: 2` depuis le catalogue avant de valider l'overlay Vulkan. React Doctor reste à
-   96/100. Le découpage global reste en cours.
+   96/100. Quatorzième tranche au SHA `59ee083` : la fusion des modifications de classement, leur
+   persistance et les états de sauvegarde/erreur appartiennent à un hook dédié. Deux tests
+   verrouillent la conservation, asset par asset, des valeurs non modifiées et distinguent un label
+   omis de son effacement explicite par `null`. `App` est réduit à 864 lignes. Les 153 tests
+   unitaires et Chrome 19/19 passent ; Tauri/WebView2 passe 16/16 en 66 s, relit note, favori et label
+   depuis le catalogue natif, puis valide l'overlay Vulkan avec les trois échantillons. React Doctor
+   reste à 96/100. Le découpage global reste en cours.
 
 Interdits maintenus pendant W5 : pas de nouveau travail sur delivery/cloud, Magika, capture/HDR ;
 pas de nouvelle crate sans nécessité démontrée ; UI conforme Quiet Gallery (pas de cartes/bordures
