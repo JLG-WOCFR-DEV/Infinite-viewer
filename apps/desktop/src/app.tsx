@@ -2,7 +2,6 @@ import {
   EMPTY_BROWSE_CLASSIFICATION_FILTER,
   LIBRARY_EVENTS,
   type AssetClassification,
-  type AssetLabel,
   type BrowseAsset,
   type BrowseClassificationFilter,
   type BrowsePage,
@@ -51,6 +50,8 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react';
 
+import { ASSET_LABELS } from './classification-options';
+import { BrowseFilters } from './components/browse-filters';
 import { DiagnosticConsole } from './components/diagnostic-console';
 import { InspectorNote } from './components/inspector-note';
 import { RenamePanel } from './components/rename-panel';
@@ -68,7 +69,6 @@ import {
 import { formatScanSummary } from './scan-summary';
 import {
   calculateCenteredCropPreview,
-  browseClassificationFilterIsActive,
   fitCropPreviewInsideRotation,
   chooseLibraryFolder,
   openSampleLibrary,
@@ -88,13 +88,6 @@ import { useMediaWorkerStore } from './stores/use-media-worker-store';
 import { useUiStore } from './stores/use-ui-store';
 
 const WEBVIEW_READY_MS = performance.now();
-
-const ASSET_LABELS: ReadonlyArray<{ readonly value: AssetLabel; readonly label: string }> = [
-  { value: 'yellow', label: 'Jaune' },
-  { value: 'red', label: 'Rouge' },
-  { value: 'blue', label: 'Bleu' },
-  { value: 'green', label: 'Vert' },
-];
 
 const CROP_PRESETS: ReadonlyArray<{
   readonly label: string;
@@ -364,92 +357,6 @@ const styles = stylex.create({
     color: atlasTokens.textMuted,
     fontFamily: atlasTokens.fontMono,
     fontSize: 10,
-  },
-  filterHeader: {
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-    marginBottom: 8,
-  },
-  filterSectionLabel: {
-    marginBottom: 0,
-  },
-  filterResult: {
-    color: atlasTokens.textMuted,
-    fontFamily: atlasTokens.fontMono,
-    fontSize: 9,
-  },
-  filterGroup: {
-    display: 'grid',
-    gap: 7,
-  },
-  filterRow: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: 4,
-  },
-  filterButton: {
-    minWidth: 30,
-    height: 28,
-    display: 'inline-flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-    padding: '0 7px',
-    border: 0,
-    borderRadius: atlasTokens.radiusSmall,
-    backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
-    fontFamily: atlasTokens.fontMono,
-    fontSize: 10,
-    fontWeight: 650,
-    cursor: 'pointer',
-    ':hover': {
-      backgroundColor: atlasTokens.surface,
-      color: atlasTokens.text,
-    },
-    ':focus-visible': {
-      outline: `2px solid ${atlasTokens.focus}`,
-      outlineOffset: 1,
-    },
-    ':disabled': {
-      opacity: 0.4,
-      cursor: 'default',
-    },
-  },
-  filterButtonWide: {
-    flex: 1,
-  },
-  filterButtonActive: {
-    backgroundColor: atlasTokens.accent,
-    color: atlasTokens.accentText,
-  },
-  filterClear: {
-    minHeight: 24,
-    marginTop: 1,
-    padding: 0,
-    border: 0,
-    backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
-    fontSize: 10,
-    textAlign: 'left',
-    cursor: 'pointer',
-    ':hover': {
-      color: atlasTokens.text,
-      textDecoration: 'underline',
-      textUnderlineOffset: 3,
-    },
-    ':focus-visible': {
-      outline: `2px solid ${atlasTokens.focus}`,
-      outlineOffset: 1,
-    },
-  },
-  filterError: {
-    margin: 0,
-    color: atlasTokens.danger,
-    fontSize: 10,
-    lineHeight: 1.35,
   },
   definitionList: {
     display: 'grid',
@@ -2022,9 +1929,6 @@ export function App() {
     sidebarVisible && !inspectorVisible && styles.noInspector,
     !sidebarVisible && !inspectorVisible && styles.noSidePanels,
   ];
-  const browseFilterActive = browseClassificationFilterIsActive(browseFilter);
-  const browseFilterDisabled = !rootId || libraryStatus !== 'ready' || renameSession !== null;
-
   const selectLayout = (mode: Exclude<LayoutMode, 'focus'>) => {
     setLayoutMode(mode);
   };
@@ -2431,108 +2335,15 @@ export function App() {
                 ))}
               </div>
             </section>
-            <section {...stylex.props(styles.section)} aria-labelledby="browse-filter-heading">
-              <div {...stylex.props(styles.filterHeader)}>
-                <p
-                  id="browse-filter-heading"
-                  {...stylex.props(styles.sectionLabel, styles.filterSectionLabel)}
-                >
-                  Filtres
-                </p>
-                <span data-testid="filter-result" aria-live="polite" {...stylex.props(styles.filterResult)}>
-                  {browseFilterLoading ? '…' : `${libraryTotal}/${catalogTotal}`}
-                </span>
-              </div>
-              <div {...stylex.props(styles.filterGroup)}>
-                <div {...stylex.props(styles.filterRow)} aria-label="Note minimale">
-                  {[1, 2, 3, 4, 5].map((rating) => {
-                    const active = browseFilter.minimumRating === rating;
-                    return (
-                      <button
-                        key={rating}
-                        type="button"
-                        data-testid={`filter-rating-${rating}`}
-                        aria-label={`Note minimale ${rating} sur 5`}
-                        aria-pressed={active}
-                        {...stylex.props(styles.filterButton, active && styles.filterButtonActive)}
-                        disabled={browseFilterDisabled}
-                        onClick={() =>
-                          setBrowseFilter((current) => ({
-                            ...current,
-                            minimumRating: current.minimumRating === rating ? null : rating,
-                          }))
-                        }
-                      >
-                        {rating}+
-                      </button>
-                    );
-                  })}
-                </div>
-                <button
-                  type="button"
-                  data-testid="filter-favorite"
-                  aria-pressed={browseFilter.favoriteOnly}
-                  {...stylex.props(
-                    styles.filterButton,
-                    styles.filterButtonWide,
-                    browseFilter.favoriteOnly && styles.filterButtonActive,
-                  )}
-                  disabled={browseFilterDisabled}
-                  onClick={() =>
-                    setBrowseFilter((current) => ({
-                      ...current,
-                      favoriteOnly: !current.favoriteOnly,
-                    }))
-                  }
-                >
-                  <Heart size={13} aria-hidden="true" /> Favoris uniquement
-                </button>
-                <div {...stylex.props(styles.filterRow)} aria-label="Libellé">
-                  {ASSET_LABELS.map((entry) => {
-                    const active = browseFilter.label === entry.value;
-                    return (
-                      <button
-                        key={entry.value}
-                        type="button"
-                        data-testid={`filter-label-${entry.value}`}
-                        aria-label={`Libellé ${entry.label}`}
-                        aria-pressed={active}
-                        {...stylex.props(
-                          styles.filterButton,
-                          styles.filterButtonWide,
-                          active && styles.filterButtonActive,
-                        )}
-                        disabled={browseFilterDisabled}
-                        onClick={() =>
-                          setBrowseFilter((current) => ({
-                            ...current,
-                            label: current.label === entry.value ? null : entry.value,
-                          }))
-                        }
-                      >
-                        {entry.label.slice(0, 1)}
-                      </button>
-                    );
-                  })}
-                </div>
-                {browseFilterActive ? (
-                  <button
-                    type="button"
-                    data-testid="filter-clear"
-                    {...stylex.props(styles.filterClear)}
-                    disabled={browseFilterDisabled}
-                    onClick={() => setBrowseFilter(EMPTY_BROWSE_CLASSIFICATION_FILTER)}
-                  >
-                    Effacer les filtres
-                  </button>
-                ) : null}
-                {browseFilterError ? (
-                  <p role="alert" {...stylex.props(styles.filterError)}>
-                    {browseFilterError}
-                  </p>
-                ) : null}
-              </div>
-            </section>
+            <BrowseFilters
+              filter={browseFilter}
+              total={libraryTotal}
+              catalogTotal={catalogTotal}
+              loading={browseFilterLoading}
+              error={browseFilterError}
+              disabled={!rootId || libraryStatus !== 'ready' || renameSession !== null}
+              setFilter={setBrowseFilter}
+            />
             <section {...stylex.props(styles.section)}>
               <p {...stylex.props(styles.sectionLabel)}>Sources</p>
               <div {...stylex.props(styles.navList)}>
