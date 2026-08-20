@@ -217,7 +217,7 @@ impl ViewportHost {
         let limits = adapter.limits();
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
-                label: Some("Atlas viewport device"),
+                label: Some("Infinite Viewer viewport device"),
                 required_features: wgpu::Features::empty(),
                 required_limits: limits,
                 experimental_features: wgpu::ExperimentalFeatures::default(),
@@ -455,7 +455,7 @@ impl ViewportHost {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Atlas viewport encoder"),
+                label: Some("Infinite Viewer viewport encoder"),
             });
         self.renderer
             .encode(&mut encoder, &target, clear_color(payload.theme), viewport);

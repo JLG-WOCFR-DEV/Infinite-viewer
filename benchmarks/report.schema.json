@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Atlas benchmark evidence",
+  "title": "Infinite Viewer benchmark evidence",
   "type": "object",
   "required": [
     "schemaVersion",

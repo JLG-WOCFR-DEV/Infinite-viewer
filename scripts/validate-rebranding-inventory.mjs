@@ -11,7 +11,16 @@ const paths = {
   html: 'apps/desktop/index.html',
   main: 'apps/desktop/src/main.tsx',
   libraryCommands: 'apps/desktop/src-tauri/src/library_commands.rs',
+  previewCache: 'apps/desktop/src-tauri/src/preview_cache.rs',
   mediaHost: 'apps/desktop/src-tauri/src/media_worker_host.rs',
+  viewportHost: 'apps/desktop/src-tauri/src/viewport_host.rs',
+  windowsOverlay: 'apps/desktop/src-tauri/src/windows_viewport_overlay.rs',
+  capability: 'apps/desktop/src-tauri/capabilities/default.json',
+  budgetSchema: 'benchmarks/budgets.schema.json',
+  reportSchema: 'benchmarks/report.schema.json',
+  benchmarkSummary: 'scripts/write-benchmark-summary.mjs',
+  scaffoldValidator: 'scripts/validate-scaffold.mjs',
+  contributing: 'CONTRIBUTING.md',
   renderer: 'crates/renderer-wgpu/src/lib.rs',
   rendererAtlas: 'crates/renderer-wgpu/src/atlas.rs',
   app: 'apps/desktop/src/app.tsx',
@@ -71,6 +80,21 @@ for (const technicalName of [
 requireIncludes(entries.rendererAtlas, 'pub struct AtlasAllocation', paths.rendererAtlas);
 requireIncludes(entries.rendererAtlas, 'pub struct DynamicAtlasAllocator', paths.rendererAtlas);
 
+for (const key of ['libraryCommands', 'previewCache', 'viewportHost', 'windowsOverlay']) {
+  requireIncludes(entries[key], 'Infinite Viewer', paths[key]);
+  requireExcludes(entries[key], 'Atlas ', paths[key]);
+}
+for (const key of [
+  'capability',
+  'budgetSchema',
+  'reportSchema',
+  'benchmarkSummary',
+  'scaffoldValidator',
+  'contributing',
+]) {
+  requireIncludes(entries[key], 'Infinite Viewer', paths[key]);
+}
+
 for (const heading of [
   '## Identité produit déjà canonique',
   '## Noms transitoires à migrer avec compatibilité',
@@ -126,6 +150,10 @@ function requireEqual(actual, expected, label) {
 
 function requireIncludes(text, expected, label) {
   if (!text.includes(expected)) throw new Error(`${label} is missing ${JSON.stringify(expected)}`);
+}
+
+function requireExcludes(text, forbidden, label) {
+  if (text.includes(forbidden)) throw new Error(`${label} still contains ${JSON.stringify(forbidden)}`);
 }
 
 function requirePrecedes(text, primary, fallback, label) {

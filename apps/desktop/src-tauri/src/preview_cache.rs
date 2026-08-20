@@ -346,7 +346,7 @@ fn preview_cache_root(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_cache_dir()
         .map(|directory| directory.join("preview-cache"))
-        .map_err(|error| format!("failed to resolve Atlas cache directory: {error}"))
+        .map_err(|error| format!("failed to resolve Infinite Viewer cache directory: {error}"))
 }
 
 fn epoch_ms() -> Result<i64, String> {

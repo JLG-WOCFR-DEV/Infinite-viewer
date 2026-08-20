@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Atlas benchmark budgets",
+  "title": "Infinite Viewer benchmark budgets",
   "type": "object",
   "required": ["schemaVersion", "profiles"],
   "properties": {

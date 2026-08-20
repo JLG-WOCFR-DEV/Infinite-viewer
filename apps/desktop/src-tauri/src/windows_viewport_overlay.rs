@@ -133,7 +133,7 @@ impl WindowsViewportOverlay {
         // SAFETY: hwnd is the live child owned by this overlay and rect is writable for the call.
         let succeeded = unsafe { GetClientRect(self.hwnd.as_ptr(), &raw mut rect) };
         if succeeded == 0 {
-            return Err("failed to read the Atlas viewport overlay client extent".to_owned());
+            return Err("failed to read the Infinite Viewer viewport overlay client extent".to_owned());
         }
         let width = u32::try_from((rect.right - rect.left).max(0))
             .map_err(|_| "viewport overlay client width is invalid".to_owned())?;
@@ -207,7 +207,7 @@ fn register_class(hinstance: NonNull<c_void>) -> Result<(), String> {
             // and a valid WndProc; hInstance is this module.
             let atom = unsafe { RegisterClassExW(&raw const class) };
             if atom == 0 {
-                Err("failed to register the Atlas viewport overlay window class".to_owned())
+                Err("failed to register the Infinite Viewer viewport overlay window class".to_owned())
             } else {
                 Ok(())
             }
@@ -237,7 +237,7 @@ fn create_child_window(
             ptr::null(),
         )
     };
-    NonNull::new(hwnd).ok_or_else(|| "failed to create the Atlas viewport overlay HWND".to_owned())
+    NonNull::new(hwnd).ok_or_else(|| "failed to create the Infinite Viewer viewport overlay HWND".to_owned())
 }
 
 fn position_overlay(hwnd: NonNull<c_void>, rect: OverlayRect) -> Result<(), String> {
@@ -254,7 +254,7 @@ fn position_overlay(hwnd: NonNull<c_void>, rect: OverlayRect) -> Result<(), Stri
         )
     };
     if positioned == 0 {
-        return Err("failed to raise the Atlas viewport overlay above WebView2".to_owned());
+        return Err("failed to raise the Infinite Viewer viewport overlay above WebView2".to_owned());
     }
     Ok(())
 }

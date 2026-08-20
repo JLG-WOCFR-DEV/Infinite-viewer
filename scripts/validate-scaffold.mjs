@@ -101,5 +101,5 @@ if (failures.length > 0) {
   console.error(failures.toSorted((left, right) => left.localeCompare(right)).join('\n'));
   process.exitCode = 1;
 } else {
-  console.log(`Atlas scaffold validated: ${requiredPaths.length} required artifacts found.`);
+  console.log(`Infinite Viewer scaffold validated: ${requiredPaths.length} required artifacts found.`);
 }

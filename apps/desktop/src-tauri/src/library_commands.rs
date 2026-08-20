@@ -1328,7 +1328,7 @@ pub fn catalog_database_path(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_data_dir()
         .map(|directory| directory.join("catalog").join("atlas.sqlite3"))
-        .map_err(|error| format!("failed to resolve Atlas app data directory: {error}"))
+        .map_err(|error| format!("failed to resolve Infinite Viewer app data directory: {error}"))
 }
 
 fn map_browse_asset(asset: BrowseAssetRecord, layout_index: usize) -> BrowseAssetPayload {

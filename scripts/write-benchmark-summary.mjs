@@ -15,7 +15,7 @@ try {
 }
 
 const lines = [
-  `## Atlas benchmark — ${report.profile}`,
+  `## Infinite Viewer benchmark — ${report.profile}`,
   '',
   `Machine: \`${report.machine}\` · commit: \`${report.gitSha}\` · release: ${report.releaseBuild ? 'yes' : 'no'}`,
   '',

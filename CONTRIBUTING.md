@@ -1,6 +1,7 @@
-# Contributing to Atlas
+# Contributing to Infinite Viewer
 
-Atlas is performance-sensitive desktop software. Changes are accepted only when they preserve the boundaries in the architecture decision records.
+Infinite Viewer is performance-sensitive desktop software. Changes are accepted only when they preserve the
+boundaries in the architecture decision records.
 
 ## Toolchain roles
 

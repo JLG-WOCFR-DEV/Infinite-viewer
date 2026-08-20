@@ -15,8 +15,9 @@ chaque occurrence doit être classée avant B11.
 | identifiant Tauri E2E           | `fr.jlgwocfr.infinite-viewer.e2e`        | conserver    |
 | binaire configuré par les tests | `INFINITE_VIEWER_E2E_BINARY` en priorité | conserver    |
 
-Le chrome ne contient aucune copie utilisateur « Atlas ». Les labels wgpu, erreurs Rust et descriptions de capability
-qui emploient encore ce nom sont des diagnostics internes, pas l'identité affichée.
+Le chrome ne contient aucune copie utilisateur « Atlas ». Les labels wgpu, erreurs Rust, descriptions de capability et
+métadonnées de benchmark du Viewer publient désormais le nom canonique. Le validateur interdit leur régression sans
+toucher aux identifiants de compatibilité ci-dessous.
 
 ## Noms transitoires à migrer avec compatibilité
 
@@ -56,7 +57,8 @@ remplacement global.
 
 ## Ordre B11
 
-1. Remplacer les chaînes diagnostiques sans persistance et tester les erreurs concernées.
+1. Remplacer les chaînes diagnostiques sans persistance et tester les erreurs concernées. Cette tranche est terminée
+   pour le Viewer.
 2. Ajouter les nouveaux noms d'environnement en priorité, avec tests de précédence et fallback des alias. Le worker
    accepte déjà `INFINITE_VIEWER_MEDIA_WORKER_PATH` avant `ATLAS_MEDIA_WORKER_PATH`.
 3. Renommer le sidecar avec double recherche bornée et preuve hôte/worker sur macOS et Windows.
