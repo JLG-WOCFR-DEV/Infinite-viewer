@@ -278,7 +278,11 @@ Les autres lots restent après B15, sauf indication contraire de Jérôme :
    extraits. Le nouveau E2E a révélé puis verrouillé une boucle où `cropPreview`, recréé à chaque
    rendu, resynchronisait indéfiniment le viewport ; son identité est désormais mémoïsée. Chrome
    passe à 19/19 et le natif 16/16 persiste aussi la rotation `90°` dans le catalogue, sans déplacer
-   caméra, picking, culling, LOD ni renderer vers React. Le découpage global reste en cours.
+   caméra, picking, culling, LOD ni renderer vers React. Troisième tranche au SHA `1c14237` :
+   l’en-tête de sélection et les métadonnées de l’inspecteur sont des composants présentatifs ;
+   les références de focus, l’historique de renommage et les mutations restent dans `App`. React
+   Doctor reste à 96/100, Chrome à 19/19 et Tauri/WebView2 à 16/16, dont l’overlay Vulkan avec les
+   trois échantillons. Le découpage global reste en cours.
 
 Interdits maintenus pendant W5 : pas de nouveau travail sur delivery/cloud, Magika, capture/HDR ;
 pas de nouvelle crate sans nécessité démontrée ; UI conforme Quiet Gallery (pas de cartes/bordures
