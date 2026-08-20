@@ -3,19 +3,10 @@ import { atlasLightTheme, atlasTokens } from '@atlas/ui/tokens.stylex';
 import { Dialog } from '@base-ui/react/dialog';
 import * as stylex from '@stylexjs/stylex';
 import { Command, Image } from 'lucide-react';
-import { useRef, type ReactNode } from 'react';
+import { useRef } from 'react';
 
 import { MIN_LIBRARY_SEARCH_LENGTH, type LibrarySearchState } from '../hooks/use-library-search';
-
-export interface PaletteCommand {
-  readonly id: string;
-  readonly label: string;
-  readonly group: string;
-  readonly meta: string;
-  readonly icon: ReactNode;
-  readonly disabled?: boolean;
-  readonly run: () => void;
-}
+import type { PaletteCommand } from './command-palette-model';
 
 interface CommandPaletteProps {
   readonly open: boolean;

@@ -18,25 +18,6 @@ import { AtlasTooltipProvider } from '@atlas/ui';
 import { atlasLightTheme, atlasTokens } from '@atlas/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
 import { Effect } from 'effect';
-import {
-  Columns3,
-  FilePenLine,
-  FolderOpen,
-  Grid3X3,
-  Image,
-  Maximize2,
-  Minimize2,
-  Moon,
-  PanelLeftClose,
-  PanelLeftOpen,
-  PanelRightClose,
-  PanelRightOpen,
-  RefreshCcw,
-  RotateCcw,
-  RotateCw,
-  Sun,
-  Terminal,
-} from 'lucide-react';
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 
 import { AssetClassificationControls } from './components/asset-classification-controls';
@@ -44,7 +25,8 @@ import { AssetGeometryControls } from './components/asset-geometry-controls';
 import { AssetMetadata } from './components/asset-metadata';
 import { ApplicationStatusBar } from './components/application-status-bar';
 import { ApplicationToolbar } from './components/application-toolbar';
-import { CommandPalette, type PaletteCommand } from './components/command-palette';
+import { CommandPalette } from './components/command-palette';
+import type { PaletteCommand } from './components/command-palette-model';
 import { DiagnosticConsole } from './components/diagnostic-console';
 import { InspectorSelectionHeader } from './components/inspector-selection-header';
 import { LibrarySidebar } from './components/library-sidebar';
@@ -55,6 +37,7 @@ import { BROWSE_WINDOW_PAGE_SIZE } from './hooks/browse-window-scheduling';
 import { useBrowsePageWindow } from './hooks/use-browse-page-window';
 import { useMediaPreviewPipeline } from './hooks/use-media-preview-pipeline';
 import { useLibrarySearch } from './hooks/use-library-search';
+import { usePaletteCommands } from './hooks/use-palette-commands';
 import {
   classificationShortcutFromKey,
   targetBlocksApplicationShortcut,
@@ -1195,180 +1178,32 @@ export function App() {
     [enterFocus, selectLocation],
   );
 
-  const paletteCommands = useMemo<ReadonlyArray<PaletteCommand>>(
-    () => [
-      {
-        id: 'open-folder',
-        label: 'Ajouter un dossier',
-        group: 'Bibliothèque',
-        meta: '',
-        icon: <FolderOpen size={15} />,
-        disabled: renameSession !== null,
-        run: () => void handleOpenFolder(),
-      },
-      {
-        id: 'open-samples',
-        label: 'Ouvrir les images d’exemple',
-        group: 'Bibliothèque',
-        meta: '',
-        icon: <Image size={15} />,
-        disabled: renameSession !== null,
-        run: () => void handleOpenSamples(),
-      },
-      {
-        id: 'restart-media-worker',
-        label: 'Relancer le worker média',
-        group: 'Maintenance',
-        meta: '',
-        icon: <RefreshCcw size={15} />,
-        run: () => void handleRestartMediaWorker(),
-      },
-      {
-        id: 'grid',
-        label: 'Passer en grille',
-        group: 'Disposition',
-        meta: '',
-        icon: <Grid3X3 size={15} />,
-        run: () => setLayoutMode('grid'),
-      },
-      {
-        id: 'canvas',
-        label: 'Passer en canvas',
-        group: 'Disposition',
-        meta: '',
-        icon: <Columns3 size={15} />,
-        run: () => setLayoutMode('canvas'),
-      },
-      {
-        id: layoutMode === 'focus' ? 'leave-focus' : 'focus',
-        label: layoutMode === 'focus' ? 'Quitter le mode Focus' : 'Ouvrir la sélection en Focus',
-        group: 'Disposition',
-        meta: layoutMode === 'focus' ? 'Esc' : 'Entrée',
-        icon: layoutMode === 'focus' ? <Minimize2 size={15} /> : <Maximize2 size={15} />,
-        run: layoutMode === 'focus' ? exitFocus : enterFocus,
-      },
-      {
-        id: 'select-all',
-        label: 'Sélectionner toutes les images chargées',
-        group: 'Sélection',
-        meta: '⌘/Ctrl A',
-        icon: <Grid3X3 size={15} />,
-        run: selectAllAssets,
-      },
-      {
-        id: 'rename-selection',
-        label: 'Renommer la sélection',
-        group: 'Sélection',
-        meta: '',
-        icon: <FilePenLine size={15} />,
-        disabled: !rootId || selectedAssets.length === 0,
-        run: handleOpenRename,
-      },
-      {
-        id: 'reset-camera',
-        label: 'Réinitialiser la caméra',
-        group: 'Viewport',
-        meta: '',
-        icon: <RotateCw size={15} />,
-        run: () => void resetViewportCamera(),
-      },
-      {
-        id: 'rotate-clockwise',
-        label: 'Tourner l’image à droite',
-        group: 'Géométrie',
-        meta: 'R',
-        icon: <RotateCw size={15} />,
-        run: () => void handleRotate('clockwise'),
-      },
-      {
-        id: 'rotate-counterclockwise',
-        label: 'Tourner l’image à gauche',
-        group: 'Géométrie',
-        meta: '⇧ R',
-        icon: <RotateCcw size={15} />,
-        run: () => void handleRotate('counterclockwise'),
-      },
-      {
-        id: 'crop-original',
-        label: 'Réinitialiser le recadrage',
-        group: 'Géométrie',
-        meta: '',
-        icon: <Grid3X3 size={15} />,
-        run: () => handleSetCrop(null),
-      },
-      {
-        id: 'crop-square',
-        label: 'Recadrer au format carré',
-        group: 'Géométrie',
-        meta: '',
-        icon: <Grid3X3 size={15} />,
-        run: () => handleSetCrop(1),
-      },
-      {
-        id: 'sidebar',
-        label: sidebarVisible ? 'Masquer la barre latérale' : 'Afficher la barre latérale',
-        group: 'Interface',
-        meta: '',
-        icon: sidebarVisible ? <PanelLeftClose size={15} /> : <PanelLeftOpen size={15} />,
-        run: toggleSidebar,
-      },
-      {
-        id: 'inspector',
-        label: inspectorVisible ? 'Masquer l’inspecteur' : 'Afficher l’inspecteur',
-        group: 'Interface',
-        meta: '',
-        icon: inspectorVisible ? <PanelRightClose size={15} /> : <PanelRightOpen size={15} />,
-        run: toggleInspector,
-      },
-      {
-        id: 'theme',
-        label: theme === 'dark' ? 'Passer en mode clair' : 'Passer en mode sombre',
-        group: 'Interface',
-        meta: '',
-        icon: theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />,
-        run: () => setTheme(theme === 'dark' ? 'light' : 'dark'),
-      },
-      {
-        id: 'diagnostic-console',
-        label: diagnosticConsoleOpen
-          ? 'Masquer le journal de diagnostic'
-          : 'Afficher le journal de diagnostic',
-        group: 'Interface',
-        meta: 'Ctrl+Alt+J',
-        icon: <Terminal size={15} />,
-        run: toggleDiagnosticConsole,
-      },
-    ],
-    [
-      diagnosticConsoleOpen,
-      enterFocus,
-      exitFocus,
-      handleOpenFolder,
-      handleOpenSamples,
-      handleOpenRename,
-      handleRestartMediaWorker,
-      handleRotate,
-      handleSetCrop,
-      inspectorVisible,
-      layoutMode,
-      renameSession,
-      rootId,
-      setLayoutMode,
-      setTheme,
-      selectAllAssets,
-      selectedAssets.length,
-      sidebarVisible,
-      theme,
-      toggleDiagnosticConsole,
-      toggleInspector,
-      toggleSidebar,
-    ],
-  );
-
-  const normalizedQuery = paletteQuery.trim().toLocaleLowerCase('fr');
-  const filteredCommands = paletteCommands.filter((command) =>
-    `${command.label} ${command.group}`.toLocaleLowerCase('fr').includes(normalizedQuery),
-  );
+  const filteredCommands = usePaletteCommands({
+    query: paletteQuery,
+    layoutMode,
+    theme,
+    sidebarVisible,
+    inspectorVisible,
+    diagnosticConsoleOpen,
+    renameActive: renameSession !== null,
+    rootAvailable: rootId !== null,
+    selectedCount: selectedAssets.length,
+    onOpenFolder: handleOpenFolder,
+    onOpenSamples: handleOpenSamples,
+    onRestartMediaWorker: handleRestartMediaWorker,
+    onSetLayoutMode: setLayoutMode,
+    onEnterFocus: enterFocus,
+    onExitFocus: exitFocus,
+    onSelectAll: selectAllAssets,
+    onOpenRename: handleOpenRename,
+    onResetCamera: resetViewportCamera,
+    onRotate: handleRotate,
+    onSetCrop: handleSetCrop,
+    onToggleSidebar: toggleSidebar,
+    onToggleInspector: toggleInspector,
+    onSetTheme: setTheme,
+    onToggleDiagnosticConsole: toggleDiagnosticConsole,
+  });
 
   const diagnosticSnapshot = useMemo<DiagnosticRuntimeSnapshot>(
     () => ({
