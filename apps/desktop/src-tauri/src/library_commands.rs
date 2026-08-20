@@ -1550,9 +1550,6 @@ mod scan_state_tests {
 
     #[test]
     fn scan_heartbeat_extends_the_lease_without_a_scan_batch() -> Result<(), String> {
-        use std::thread;
-        use std::time::Duration;
-
         let library = tempfile::tempdir().map_err(|error| error.to_string())?;
         let session =
             ScanSession::start(library.path(), ScanOptions::default()).map_err(|error| error.to_string())?;
@@ -1561,20 +1558,31 @@ mod scan_state_tests {
         let config = CatalogStoreConfig::local_default(database_path.clone());
         let mut owner = CatalogStore::open(&config).map_err(|error| error.to_string())?;
         let claim = owner
-            .begin_scan(&session.progress(), 2_000)
+            .begin_scan(&session.progress(), 20_000)
             .map_err(|error| error.to_string())?;
 
         let state = LibraryScanState::default();
         let registration = state.register(session.progress().scan_id)?;
         let mut heartbeat = ScanLeaseHeartbeat::start(
-            database_path,
+            database_path.clone(),
             claim.root_id,
             session.progress().scan_id,
             registration.cancellation.clone(),
             Arc::clone(&registration.heartbeat_stop),
         )?;
-
-        thread::sleep(Duration::from_millis(2_500));
+        let observer = rusqlite::Connection::open(&database_path).map_err(|error| error.to_string())?;
+        let (lease_expires_at, observed_at): (i64, i64) = observer
+            .query_row(
+                "SELECT lease_expires_at, CAST(unixepoch('subsec') * 1000 AS INTEGER)
+                 FROM active_root_scans WHERE root_id = ?1",
+                [claim.root_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|error| error.to_string())?;
+        assert!(
+            lease_expires_at - observed_at >= SCAN_LEASE_DURATION_MS - 5_000,
+            "heartbeat startup must extend the lease to the production duration before it reports ready"
+        );
         let contender_session =
             ScanSession::start(library.path(), ScanOptions::default()).map_err(|error| error.to_string())?;
         let mut contender = CatalogStore::open(&config).map_err(|error| error.to_string())?;
