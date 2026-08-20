@@ -223,9 +223,10 @@ La plupart sont couvertes par le profil `native`/`full` ; le reste demande des s
 Items marqués « Windows dû » dans `docs/execution-roadmap.md` à fermer et re-statuer :
 
 - **Viewer** : V02 reste. V04 : tombstone File ID et retour d’identité verts
-  au SHA `773b0f7` ; E2E et `evidenceEligible` restent. V20 est vert sur Windows au SHA `9fdb583` : le thread
-  heartbeat renouvelle le lease sans aucun lot, le cancel réveille l'attente
-  10 s, et un `BEGIN IMMEDIATE` concurrent provoque un retry BUSY sans cancel.
+  au SHA `773b0f7` ; E2E et `evidenceEligible` restent. V20 est vert sur Windows au SHA `0c83b96` : le test
+  observe directement en SQLite que le démarrage du heartbeat porte le lease à la durée de production avant de
+  rendre la main, sans aucun lot ; le cancel réveille l'attente 10 s et un `BEGIN IMMEDIATE` concurrent provoque
+  un retry BUSY sans cancel.
   V23 est vert sur Windows au SHA `be43100` (verrou fichier, 4 processus).
   V25 est vert sur Windows au SHA `02c77f3` : oplock batch NTFS, idle ack borné
   à 1 s, takeover après TTL, ancien owner fencé. Le rejeu macOS et le
@@ -268,7 +269,10 @@ Les autres lots restent après B15, sauf indication contraire de Jérôme :
    `F` bascule le favori et `6`–`9` appliquent rouge/jaune/vert/bleu sans voler `R` à la rotation.
    Chrome 17/17 et Tauri/WebView2 15/15 sont verts ; le profil natif propre est
    `evidenceEligible: true` et relit `rating: 5`, `favorite: true`, `label: red` depuis Rust.
-   Le redémarrage complet classement + transformations et le rejeu macOS restent suivis par V11.
+   Le redémarrage complet est fermé côté Windows au SHA `a9e317c` : deux lancements WDIO terminent puis démarrent
+   deux processus Tauri de PID distincts. Le second retrouve automatiquement la même racine et l'état exact
+   `rating: 5`, favori, label rouge, rotation 90° et crop, avec une instance viewport native. Le profil agrégé passe
+   seed/verify 2/2 puis Tauri/WebView2 17/17 ; Chrome passe 19/19. Le rejeu macOS reste suivi par V11.
 4. **Filtres sidebar** : note, favoris, label.
    Fermé côté Windows le 20 août 2026 au SHA `aa7eb45` : note minimale, favoris et libellé se
    combinent en `AND` dans SQLite sur le catalogue complet, avant pagination, avec indices de
