@@ -1,5 +1,4 @@
 import {
-  type AssetClassification,
   type BrowseAsset,
   type BrowseClassificationFilter,
   type BrowsePage,
@@ -30,6 +29,7 @@ import { RenamePanel } from './components/rename-panel';
 import { ViewportRegion } from './components/viewport-region';
 import { BROWSE_WINDOW_PAGE_SIZE } from './hooks/browse-window-scheduling';
 import { useApplicationShortcuts } from './hooks/use-application-shortcuts';
+import { useAssetClassificationEditor } from './hooks/use-asset-classification-editor';
 import { useAssetGeometryEditor } from './hooks/use-asset-geometry-editor';
 import { useBrowseClassificationFilter } from './hooks/use-browse-classification-filter';
 import { useBrowsePageWindow } from './hooks/use-browse-page-window';
@@ -45,7 +45,6 @@ import {
   readBrowsePage,
   readBrowseLocations,
   scanLibraryFolder,
-  updateAssetClassifications,
 } from './services/library-service';
 import { restartMediaWorker } from './services/media-worker-service';
 import { findLatestActionableRenameOperation } from './services/rename-service';
@@ -172,7 +171,6 @@ export function App() {
   const moveSelection = useLibraryStore((state) => state.moveSelection);
   const moveSelectionToBoundary = useLibraryStore((state) => state.moveSelectionToBoundary);
   const selectAllAssets = useLibraryStore((state) => state.selectAll);
-  const updateClassifications = useLibraryStore((state) => state.updateClassifications);
   const mediaWorkerStatus = useMediaWorkerStore((state) => state.status);
   const mediaCompletedJobs = useMediaWorkerStore((state) => state.completedJobs);
   const mediaFailedJobs = useMediaWorkerStore((state) => state.failedJobs);
@@ -185,8 +183,6 @@ export function App() {
   const retryFailedPreviews = useMediaWorkerStore((state) => state.retryFailedPreviews);
   const [rendererState, setRendererState] = useState(EMPTY_RENDERER_STATE);
   const [paletteQuery, setPaletteQuery] = useState('');
-  const [classificationSaving, setClassificationSaving] = useState(false);
-  const [classificationError, setClassificationError] = useState<string | null>(null);
   const [focusNavigationError, setFocusNavigationError] = useState<string | null>(null);
   const [renameSession, setRenameSession] = useState<RenameSession | null>(null);
   const [latestRenameOperation, setLatestRenameOperation] = useState<RenameOperationSummary | null>(null);
@@ -253,6 +249,14 @@ export function App() {
     () => [...new Map(selectedAssets.map((asset) => [asset.assetId, asset])).values()],
     [selectedAssets],
   );
+  const {
+    saving: classificationSaving,
+    error: classificationError,
+    change: handleClassificationChange,
+  } = useAssetClassificationEditor({
+    selectedLocationKey,
+    selectedContentAssets,
+  });
   const {
     saving: geometrySaving,
     error: geometryError,
@@ -570,33 +574,6 @@ export function App() {
     setRenameSession(null);
     void refreshRenameHistory(rootId);
   }, [refreshRenameHistory, rootId]);
-
-  useEffect(() => {
-    setClassificationError(null);
-  }, [selectedLocationKey]);
-
-  const handleClassificationChange = useCallback(
-    async (changes: Partial<Omit<AssetClassification, 'assetId'>>) => {
-      if (selectedContentAssets.length === 0 || classificationSaving) return;
-      const payloads: ReadonlyArray<AssetClassification> = selectedContentAssets.map((asset) => ({
-        assetId: asset.assetId,
-        rating: changes.rating ?? asset.rating,
-        favorite: changes.favorite ?? asset.favorite,
-        label: changes.label === undefined ? asset.label : changes.label,
-      }));
-      setClassificationSaving(true);
-      setClassificationError(null);
-      try {
-        const persisted = await updateAssetClassifications({ assets: payloads });
-        updateClassifications(persisted.assets);
-      } catch (error: unknown) {
-        setClassificationError(error instanceof Error ? error.message : String(error));
-      } finally {
-        setClassificationSaving(false);
-      }
-    },
-    [classificationSaving, selectedContentAssets, updateClassifications],
-  );
 
   const handleRevealSelectionFromShortcut = useCallback(() => {
     const itemId = useLibraryStore.getState().selectedLocationKey;

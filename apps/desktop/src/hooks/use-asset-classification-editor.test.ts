@@ -1,0 +1,47 @@
+import type { BrowseAsset } from '@atlas/contracts';
+import { describe, expect, it } from 'vitest';
+
+import { createAssetClassificationUpdates } from './use-asset-classification-editor';
+
+function asset(overrides: Partial<BrowseAsset> = {}): BrowseAsset {
+  return {
+    assetId: 'asset-1',
+    locationKey: '00000000-0000-4000-8000-000000000001',
+    layoutIndex: 0,
+    rootId: 'root-1',
+    relativePath: 'image.png',
+    fileName: 'image.png',
+    mediaType: 'image/png',
+    width: 1_200,
+    height: 800,
+    rating: 2,
+    favorite: true,
+    label: 'yellow',
+    missing: false,
+    geometryRevision: 0,
+    quarterTurns: 0,
+    straightenDegrees: 0,
+    crop: null,
+    previewCachePath: null,
+    ...overrides,
+  };
+}
+
+describe('createAssetClassificationUpdates', () => {
+  it('applies partial changes while preserving every unspecified field per asset', () => {
+    expect(
+      createAssetClassificationUpdates(
+        [asset(), asset({ assetId: 'asset-2', rating: 4, favorite: false, label: 'blue' })],
+        { rating: 5 },
+      ),
+    ).toEqual([
+      { assetId: 'asset-1', rating: 5, favorite: true, label: 'yellow' },
+      { assetId: 'asset-2', rating: 5, favorite: false, label: 'blue' },
+    ]);
+  });
+
+  it('distinguishes an omitted label from an explicit label removal', () => {
+    expect(createAssetClassificationUpdates([asset()], {})[0]?.label).toBe('yellow');
+    expect(createAssetClassificationUpdates([asset()], { label: null })[0]?.label).toBeNull();
+  });
+});
