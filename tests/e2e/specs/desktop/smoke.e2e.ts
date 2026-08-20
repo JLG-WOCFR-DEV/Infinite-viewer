@@ -1,5 +1,5 @@
 import { expect } from '@wdio/globals';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -651,6 +651,126 @@ describe('Infinite Viewer native desktop smoke', () => {
       expect(Reflect.get(outcome.retryPage ?? {}, 'total')).toBe(257);
     } finally {
       await rm(scanRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('restores a returned file with its native identity and metadata', async () => {
+    const scanRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-returned-'));
+    const holdingRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-held-'));
+    const sourcePath = join(scanRoot, 'keep.png');
+    const heldPath = join(holdingRoot, 'keep.png');
+    try {
+      const png = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        'base64',
+      );
+      await writeFile(sourcePath, png);
+      const first = await browser.tauri.execute(async ({ core }, path) => {
+        const internals = Reflect.get(window, '__TAURI_INTERNALS__');
+        const transformCallback = Reflect.get(internals ?? {}, 'transformCallback');
+        if (typeof transformCallback !== 'function') throw new TypeError('Tauri callback API is unavailable');
+        const callbackId = Number(Reflect.apply(transformCallback, internals, [() => undefined]));
+        if (!Number.isInteger(callbackId)) throw new TypeError('Tauri callback identifier is invalid');
+        const folderGrantId = await core.invoke('library_e2e_grant_folder', { path });
+        const result = await core.invoke('library_scan_folder', {
+          folderGrantId,
+          scanId: crypto.randomUUID(),
+          onProgress: `__CHANNEL__:${callbackId}`,
+        });
+        const rootId = Reflect.get(result ?? {}, 'rootId');
+        if (typeof rootId !== 'string') throw new TypeError('Scan did not return a root identifier');
+        const page = await core.invoke('library_browse_page', { rootId, offset: 0, limit: 10 });
+        const assets = Reflect.get(page ?? {}, 'assets');
+        if (!Array.isArray(assets) || assets.length !== 1) {
+          throw new TypeError('Initial scan did not return exactly one asset');
+        }
+        const assetId = Reflect.get(assets[0] ?? {}, 'assetId');
+        const locationKey = Reflect.get(assets[0] ?? {}, 'locationKey');
+        if (typeof assetId !== 'string' || typeof locationKey !== 'string') {
+          throw new TypeError('Initial asset identity is malformed');
+        }
+        await core.invoke('library_update_classification', {
+          payload: { assetId, rating: 5, favorite: true, label: 'red' },
+        });
+        await core.invoke('library_set_asset_note', {
+          payload: { assetId, note: 'Persiste après retour' },
+        });
+        await core.invoke('library_rotate_asset', {
+          payload: { assetId, direction: 'clockwise' },
+        });
+        return { assetId, locationKey, rootId };
+      }, scanRoot);
+
+      await rename(sourcePath, heldPath);
+      const missing = await browser.tauri.execute(
+        async ({ core }, payload) => {
+          const internals = Reflect.get(window, '__TAURI_INTERNALS__');
+          const transformCallback = Reflect.get(internals ?? {}, 'transformCallback');
+          if (typeof transformCallback !== 'function')
+            throw new TypeError('Tauri callback API is unavailable');
+          const callbackId = Number(Reflect.apply(transformCallback, internals, [() => undefined]));
+          if (!Number.isInteger(callbackId)) throw new TypeError('Tauri callback identifier is invalid');
+          const folderGrantId = await core.invoke('library_e2e_grant_folder', { path: payload.path });
+          const result = await core.invoke('library_scan_folder', {
+            folderGrantId,
+            scanId: crypto.randomUUID(),
+            onProgress: `__CHANNEL__:${callbackId}`,
+          });
+          const page = await core.invoke('library_browse_page', {
+            rootId: payload.rootId,
+            offset: 0,
+            limit: 10,
+          });
+          return { page, result };
+        },
+        { path: scanRoot, rootId: first.rootId },
+      );
+      expect(Reflect.get(missing.result ?? {}, 'rootId')).toBe(first.rootId);
+      expect(Reflect.get(missing.result ?? {}, 'discoveredCount')).toBe(0);
+      expect(Reflect.get(missing.page ?? {}, 'total')).toBe(0);
+
+      await rename(heldPath, sourcePath);
+      const returned = await browser.tauri.execute(
+        async ({ core }, payload) => {
+          const internals = Reflect.get(window, '__TAURI_INTERNALS__');
+          const transformCallback = Reflect.get(internals ?? {}, 'transformCallback');
+          if (typeof transformCallback !== 'function')
+            throw new TypeError('Tauri callback API is unavailable');
+          const callbackId = Number(Reflect.apply(transformCallback, internals, [() => undefined]));
+          if (!Number.isInteger(callbackId)) throw new TypeError('Tauri callback identifier is invalid');
+          const folderGrantId = await core.invoke('library_e2e_grant_folder', { path: payload.path });
+          const result = await core.invoke('library_scan_folder', {
+            folderGrantId,
+            scanId: crypto.randomUUID(),
+            onProgress: `__CHANNEL__:${callbackId}`,
+          });
+          const page = await core.invoke('library_browse_page', {
+            rootId: payload.rootId,
+            offset: 0,
+            limit: 10,
+          });
+          const note = await core.invoke('library_read_asset_note', { assetId: payload.assetId });
+          return { note, page, result };
+        },
+        { assetId: first.assetId, path: scanRoot, rootId: first.rootId },
+      );
+      expect(Reflect.get(returned.result ?? {}, 'rootId')).toBe(first.rootId);
+      expect(Reflect.get(returned.page ?? {}, 'total')).toBe(1);
+      const returnedAssets = Reflect.get(returned.page ?? {}, 'assets');
+      expect(Array.isArray(returnedAssets)).toBe(true);
+      if (!Array.isArray(returnedAssets)) throw new TypeError('Returned browse page is malformed');
+      const asset = returnedAssets[0];
+      expect(Reflect.get(asset ?? {}, 'assetId')).toBe(first.assetId);
+      expect(Reflect.get(asset ?? {}, 'locationKey')).toBe(first.locationKey);
+      expect(Reflect.get(asset ?? {}, 'rating')).toBe(5);
+      expect(Reflect.get(asset ?? {}, 'favorite')).toBe(true);
+      expect(Reflect.get(asset ?? {}, 'label')).toBe('red');
+      expect(Reflect.get(asset ?? {}, 'missing')).toBe(false);
+      expect(Reflect.get(asset ?? {}, 'quarterTurns')).toBe(1);
+      expect(Reflect.get(returned.note ?? {}, 'note')).toBe('Persiste après retour');
+    } finally {
+      await rm(scanRoot, { recursive: true, force: true });
+      await rm(holdingRoot, { recursive: true, force: true });
     }
   });
 
