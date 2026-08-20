@@ -269,6 +269,11 @@ Les autres lots restent après B15, sauf indication contraire de Jérôme :
    16/16 sont verts ; le test natif traverse le contrôle sidebar, l’IPC dédié et le catalogue.
    Le rejeu macOS reste dû dans V11.
 5. **Découpage de `apps/desktop/src/app.tsx`** avant d’ajouter de la UI chrome.
+   Première tranche Windows au SHA `4d238b4` : filtres, sidebar et contrôles de classement sont
+   séparés sans déplacer l’état, l’IPC ou le viewport hors de leurs propriétaires. Les trois
+   réabonnements clavier signalés utilisent désormais les Effect Events React 19 ; React Doctor
+   passe de 80 à 96/100. Chrome 18/18 et Tauri/WebView2 16/16 restent verts. Le dernier avertissement
+   est la taille globale de `App`, donc le découpage reste en cours avant toute nouvelle UI.
 
 Interdits maintenus pendant W5 : pas de nouveau travail sur delivery/cloud, Magika, capture/HDR ;
 pas de nouvelle crate sans nécessité démontrée ; UI conforme Quiet Gallery (pas de cartes/bordures
