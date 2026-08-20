@@ -1591,6 +1591,7 @@ impl MonotonicTimestamp {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::fs;
     use std::path::Path;
 
@@ -1640,7 +1641,7 @@ mod tests {
         for (index, (source, _)) in sources_and_targets.iter().enumerate() {
             write_png(
                 &directory.join(source),
-                u8::try_from(index + 1).map_err(|_| "fixture index overflow")?,
+                u8::try_from((index % 251) + 1).map_err(|_| "fixture index overflow")?,
             )?;
         }
         let report = scan_root(directory, ScanOptions::default())?;
@@ -1923,6 +1924,79 @@ mod tests {
                 && asset.asset_id == second_entry.asset_id()
                 && asset.location_key == second_entry.location_id()
         }));
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn thousand_file_cycle_preserves_every_byte_and_catalogue_identity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        const FILE_COUNT: usize = 1_000;
+
+        let directory = tempfile::tempdir()?;
+        let names = (0..FILE_COUNT)
+            .map(|index| format!("chaos-{index:04}.png"))
+            .collect::<Vec<_>>();
+        let owned_pairs = names
+            .iter()
+            .enumerate()
+            .map(|(index, source)| (source.clone(), names[(index + 1) % FILE_COUNT].clone()))
+            .collect::<Vec<_>>();
+        let pairs = owned_pairs
+            .iter()
+            .map(|(source, target)| (source.as_str(), target.as_str()))
+            .collect::<Vec<_>>();
+        let (mut store, _config, operation) = journal_fixture(directory.path(), &pairs)?;
+        let bytes_before = names
+            .iter()
+            .map(|name| fs::read(directory.path().join(name)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let expected_locations = operation
+            .entries()
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                (
+                    entry.asset_id(),
+                    entry.location_id(),
+                    names[(index + 1) % FILE_COUNT].clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+
+        let receipt = execute_prepared_rename(&mut store, &operation, &mut FixedClock::default())?;
+
+        assert_eq!(receipt.state, RenameOperationState::Completed);
+        assert_eq!(receipt.published_entries, FILE_COUNT);
+        for (index, bytes) in bytes_before.iter().enumerate() {
+            assert_eq!(
+                fs::read(directory.path().join(&names[(index + 1) % FILE_COUNT]))?,
+                *bytes
+            );
+        }
+        assert!(operation.entries().iter().all(|entry| {
+            entry
+                .staging_path()
+                .to_path_buf()
+                .is_ok_and(|path| !path.exists())
+        }));
+        let page = store.list_browse_assets(operation.root_id(), 0, FILE_COUNT)?;
+        assert_eq!(page.total, FILE_COUNT);
+        let actual_locations = page
+            .assets
+            .into_iter()
+            .map(|asset| (asset.asset_id, (asset.location_key, asset.relative_path)))
+            .collect::<HashMap<_, _>>();
+        assert_eq!(actual_locations.len(), FILE_COUNT);
+        for (asset_id, location_id, target_name) in expected_locations {
+            let actual = actual_locations
+                .get(&asset_id)
+                .ok_or("renamed asset missing from catalogue")?;
+            assert_eq!(actual.0, location_id);
+            assert_eq!(actual.1, target_name);
+        }
+        assert!(store.load_unresolved_rename_operations()?.is_empty());
+        store.quick_check()?;
         Ok(())
     }
 

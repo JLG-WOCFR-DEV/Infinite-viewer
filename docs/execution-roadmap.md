@@ -291,7 +291,7 @@ L’`asset_id` reste l’identité ; le chemin est une localisation mutable.
 | R10 | EN COURS | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | moteur 23/23 + Undo/Resume WebView2 13/13 ; hard-kill process reste                   |
 | R11 | EN COURS | Luna + Terra | E3     | R04       | aperçu exhaustif Base UI                                    | E2E macOS + WebView2 Windows 11/11 rename/Undo à `e88712e` ; `evidenceEligible` reste |
 | R12 | EN COURS | Luna + Terra | E3     | R07–R10   | historique, rapport et reprise UX persistants               | Resume + reprise `setup()` WebView2 13/13 ; hard-kill process et rapport restent      |
-| R13 | PLANIFIÉ | Sol          | E4     | R07–R12   | chaos test 1k+ fichiers macOS/Windows                       | kill process, disque plein, permission, tiers-modification et cycles couverts         |
+| R13 | EN COURS | Sol          | E4     | R07–R12   | chaos test 1k+ fichiers macOS/Windows                       | Windows : cycle 1k + kill/tiers verts ; disque plein, permissions et macOS restent    |
 | R14 | FAIT     | Terra        | E2     | R01       | trait `FileTypeDetector` et fake déterministe               | timeout/cancel/score/version du modèle ; aucune dépendance renderer/React             |
 | R15 | FAIT     | Sol + Terra  | E2     | R14       | spike Magika embarqué vs sidecar worker                     | sidecar dédié retenu ; mesures macOS faites, reproduction Windows due en R16          |
 | R16 | EN COURS | Terra + Sol  | E3     | R15       | adapter Magika local borné                                  | sidecar/supervisor macOS + compile Windows verts ; bundle/preuves Windows dus         |
@@ -360,6 +360,11 @@ via « Reprendre le renommage interrompu » sans muter avant confirmation. Le m�
 `reloadSession` WebDriver ne tue pas le process Rust. Le hard-kill après staging est maintenant un test
 d'intégration Windows ; le rapport détaillé reste à livrer. Aucune progression ou
 annulation simulée n'est affichée.
+
+R13 commence par un cycle natif de 1 000 PNG : chaque source passe par le staging durable, chaque octet réapparaît sous
+la cible attendue, les `asset_id`/`location_id` suivent le nouveau nom, aucun staging ne reste et `quick_check` demeure
+vert. Sur Windows, `atlas-rename-runtime` passe 24/24 et les deux hard-kill staging/publication passent au même arbre.
+Le disque plein, les permissions refusées et le rejeu macOS restent dus ; ce test ne ferme donc pas R13.
 
 R01 est fixé par l’ADR 0026 : aucun écrasement, staging sibling sur le même volume pour la casse et les cycles, identité
 native exacte, recovery fail-closed et Undo conditionnel à l’empreinte post-opération. R02 livre le parseur pur borné :
