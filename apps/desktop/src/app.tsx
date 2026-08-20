@@ -49,6 +49,7 @@ import {
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { AssetClassificationControls } from './components/asset-classification-controls';
+import { AssetGeometryControls } from './components/asset-geometry-controls';
 import { DiagnosticConsole } from './components/diagnostic-console';
 import { InspectorNote } from './components/inspector-note';
 import { LibrarySidebar } from './components/library-sidebar';
@@ -84,27 +85,15 @@ import { recordDiagnostic, useDiagnosticLogStore } from './stores/use-diagnostic
 import { useLibraryStore } from './stores/use-library-store';
 import { useMediaWorkerStore } from './stores/use-media-worker-store';
 import { useUiStore } from './stores/use-ui-store';
+import {
+  CROP_PRESETS,
+  effectiveCropAspect,
+  isCropPresetActive,
+  orientedSourceAspect,
+  type CropDraft,
+} from './geometry-model';
 
 const WEBVIEW_READY_MS = performance.now();
-
-const CROP_PRESETS: ReadonlyArray<{
-  readonly label: string;
-  readonly aspectRatio: number | null;
-}> = [
-  { label: 'Original', aspectRatio: null },
-  { label: '1:1', aspectRatio: 1 },
-  { label: '4:5', aspectRatio: 4 / 5 },
-  { label: '3:2', aspectRatio: 3 / 2 },
-  { label: '16:9', aspectRatio: 16 / 9 },
-];
-
-interface CropDraft {
-  readonly assetId: string;
-  readonly aspectRatio: number | null;
-  readonly lockedAspectRatio: number | null;
-  readonly crop: NormalizedCrop | null;
-  readonly straightenDegrees: number;
-}
 
 interface RenameSession {
   readonly rootId: string;
@@ -539,149 +528,6 @@ const styles = stylex.create({
     fontSize: 9,
     lineHeight: 1.4,
   },
-  geometryControls: {
-    margin: '14px 12px 0',
-    paddingTop: 12,
-  },
-  geometryButtonRow: {
-    display: 'grid',
-    gridTemplateColumns: '1fr 1fr',
-    gap: 6,
-  },
-  geometryButton: {
-    height: 34,
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 7,
-    border: 0,
-    borderRadius: atlasTokens.radiusSmall,
-    backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
-    fontSize: 10,
-    cursor: 'pointer',
-    ':hover': {
-      backgroundColor: atlasTokens.surfaceRaised,
-      color: atlasTokens.text,
-    },
-    ':focus-visible': {
-      outline: `2px solid ${atlasTokens.focus}`,
-      outlineOffset: 1,
-    },
-    ':disabled': {
-      opacity: 0.45,
-      cursor: 'default',
-    },
-  },
-  cropHeading: {
-    margin: '12px 0 7px',
-    color: atlasTokens.textMuted,
-    fontSize: 10,
-    fontWeight: 650,
-  },
-  straightenRow: {
-    display: 'grid',
-    gridTemplateColumns: 'minmax(0, 1fr) 52px',
-    alignItems: 'center',
-    gap: 8,
-    marginTop: 8,
-  },
-  straightenSlider: {
-    width: '100%',
-    accentColor: atlasTokens.accent,
-  },
-  straightenValue: {
-    minWidth: 0,
-    color: atlasTokens.textMuted,
-    fontFamily: atlasTokens.fontMono,
-    fontSize: 9,
-    textAlign: 'right',
-  },
-  straightenReset: {
-    marginTop: 6,
-    padding: 0,
-    border: 0,
-    backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
-    fontSize: 9,
-    cursor: 'pointer',
-    ':hover': { color: atlasTokens.text },
-    ':focus-visible': {
-      outline: `2px solid ${atlasTokens.focus}`,
-      outlineOffset: 2,
-    },
-  },
-  cropPresetGrid: {
-    display: 'grid',
-    gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-    gap: 5,
-  },
-  cropPresetButton: {
-    minWidth: 0,
-    height: 30,
-    padding: '0 5px',
-    border: 0,
-    borderRadius: atlasTokens.radiusSmall,
-    backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
-    fontFamily: atlasTokens.fontMono,
-    fontSize: 9,
-    cursor: 'pointer',
-    ':hover': {
-      backgroundColor: atlasTokens.surfaceRaised,
-      color: atlasTokens.text,
-    },
-    ':focus-visible': {
-      outline: `2px solid ${atlasTokens.focus}`,
-      outlineOffset: 1,
-    },
-    ':disabled': {
-      opacity: 0.45,
-      cursor: 'default',
-    },
-  },
-  cropPresetButtonActive: {
-    backgroundColor: atlasTokens.accent,
-    color: atlasTokens.accentText,
-  },
-  cropPending: {
-    margin: '8px 0 0',
-    color: atlasTokens.textMuted,
-    fontSize: 9,
-    lineHeight: 1.35,
-  },
-  cropActionRow: {
-    display: 'grid',
-    gridTemplateColumns: '1fr 1fr',
-    gap: 6,
-    marginTop: 8,
-  },
-  cropApplyButton: {
-    color: atlasTokens.text,
-    ':hover': {
-      backgroundColor: atlasTokens.surfaceRaised,
-      color: atlasTokens.text,
-    },
-  },
-  geometryError: {
-    margin: '8px 0 0',
-    color: atlasTokens.danger,
-    fontSize: 10,
-    lineHeight: 1.35,
-  },
-  controlHeader: {
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 8,
-    color: atlasTokens.textMuted,
-    fontSize: 10,
-    fontWeight: 650,
-  },
-  controlSaving: {
-    fontFamily: atlasTokens.fontMono,
-    fontSize: 9,
-  },
   spinning: {
     animationName: stylex.keyframes({
       to: { transform: 'rotate(360deg)' },
@@ -703,32 +549,6 @@ function formatDimensions(asset: BrowseAsset | null): string {
   const [width, height] =
     asset.quarterTurns % 2 === 1 ? [asset.height, asset.width] : [asset.width, asset.height];
   return `${width.toLocaleString('fr-FR')} × ${height.toLocaleString('fr-FR')}`;
-}
-
-function orientedSourceAspect(asset: BrowseAsset): number | null {
-  if (!asset.width || !asset.height) return null;
-  return asset.quarterTurns % 2 === 1 ? asset.height / asset.width : asset.width / asset.height;
-}
-
-function effectiveCropAspect(asset: BrowseAsset): number | null {
-  if (!asset.width || !asset.height || !asset.crop) {
-    return null;
-  }
-  const sourceAspect = orientedSourceAspect(asset);
-  if (sourceAspect === null) return null;
-  return sourceAspect * (asset.crop.width / asset.crop.height);
-}
-
-function isCropPresetActive(asset: BrowseAsset | null, aspectRatio: number | null): boolean {
-  if (!asset) return false;
-  if (aspectRatio === null) {
-    if (asset.crop === null) return true;
-    const sourceAspect = orientedSourceAspect(asset);
-    const current = effectiveCropAspect(asset);
-    return sourceAspect !== null && current !== null && Math.abs(current - sourceAspect) <= 0.01;
-  }
-  const current = effectiveCropAspect(asset);
-  return current !== null && Math.abs(current - aspectRatio) <= 0.01;
 }
 
 function formatCrop(asset: BrowseAsset | null): string {
@@ -1058,15 +878,18 @@ export function App() {
     };
   }, [cropDraft, selectedAsset]);
 
-  const cropPreview =
-    cropDraft && selectedAsset?.assetId === cropDraft.assetId
-      ? {
-          assetId: cropDraft.assetId,
-          crop: cropDraft.crop,
-          straightenDegrees: cropDraft.straightenDegrees,
-          lockedAspectRatio: cropDraft.lockedAspectRatio,
-        }
-      : null;
+  const cropPreview = useMemo(
+    () =>
+      cropDraft && selectedAsset?.assetId === cropDraft.assetId
+        ? {
+            assetId: cropDraft.assetId,
+            crop: cropDraft.crop,
+            straightenDegrees: cropDraft.straightenDegrees,
+            lockedAspectRatio: cropDraft.lockedAspectRatio,
+          }
+        : null,
+    [cropDraft, selectedAsset?.assetId],
+  );
 
   const collections = useMemo(
     () => [['Toutes les images', catalogTotal.toLocaleString('fr-FR')]] as const,
@@ -2300,7 +2123,7 @@ export function App() {
                   <dt {...stylex.props(styles.term)}>Disposition</dt>
                   <dd {...stylex.props(styles.value)}>{layoutMode}</dd>
                   <dt {...stylex.props(styles.term)}>Rotation</dt>
-                  <dd {...stylex.props(styles.value)}>
+                  <dd data-testid="inspector-rotation-value" {...stylex.props(styles.value)}>
                     {selectedAsset ? `${selectedAsset.quarterTurns * 90}°` : '—'}
                   </dd>
                   <dt {...stylex.props(styles.term)}>Redressement</dt>
@@ -2311,129 +2134,20 @@ export function App() {
                   <dd {...stylex.props(styles.value)}>{formatCrop(cropDisplayAsset)}</dd>
                 </dl>
                 {selectedAsset ? (
-                  <section {...stylex.props(styles.geometryControls)} aria-label="Géométrie de l’image">
-                    <div {...stylex.props(styles.controlHeader)}>
-                      <span>
-                        Rotation non destructive
-                        {selectedLocationKeys.length > 1
-                          ? ` · ${selectedLocationKeys.length.toLocaleString('fr-FR')} images`
-                          : ''}
-                      </span>
-                      {geometrySaving ? (
-                        <span {...stylex.props(styles.controlSaving)}>ENREGISTREMENT…</span>
-                      ) : null}
-                    </div>
-                    <div {...stylex.props(styles.geometryButtonRow)}>
-                      <button
-                        type="button"
-                        {...stylex.props(styles.geometryButton)}
-                        disabled={geometrySaving || cropDraft !== null}
-                        onClick={() => void handleRotate('counterclockwise')}
-                      >
-                        <RotateCcw size={15} /> Gauche
-                      </button>
-                      <button
-                        type="button"
-                        {...stylex.props(styles.geometryButton)}
-                        disabled={geometrySaving || cropDraft !== null}
-                        onClick={() => void handleRotate('clockwise')}
-                      >
-                        <RotateCw size={15} /> Droite
-                      </button>
-                    </div>
-                    <p {...stylex.props(styles.cropHeading)}>Redressement fin · image active</p>
-                    <div {...stylex.props(styles.straightenRow)}>
-                      <input
-                        type="range"
-                        min={-45}
-                        max={45}
-                        step={0.1}
-                        value={cropDisplayAsset?.straightenDegrees ?? 0}
-                        {...stylex.props(styles.straightenSlider)}
-                        aria-label="Angle de redressement"
-                        disabled={geometrySaving}
-                        onChange={(event) => handleStraightenChange(Number(event.currentTarget.value))}
-                      />
-                      <output {...stylex.props(styles.straightenValue)}>
-                        {(cropDisplayAsset?.straightenDegrees ?? 0).toFixed(1)}°
-                      </output>
-                    </div>
-                    <button
-                      type="button"
-                      {...stylex.props(styles.straightenReset)}
-                      disabled={geometrySaving || (cropDisplayAsset?.straightenDegrees ?? 0) === 0}
-                      onClick={() => handleStraightenChange(0)}
-                    >
-                      Réinitialiser le redressement
-                    </button>
-                    <p {...stylex.props(styles.cropHeading)}>Ratio de recadrage · image active</p>
-                    <div
-                      {...stylex.props(styles.cropPresetGrid)}
-                      role="group"
-                      aria-label="Ratio de recadrage"
-                    >
-                      <button
-                        type="button"
-                        {...stylex.props(
-                          styles.cropPresetButton,
-                          cropDraft?.assetId === selectedAsset.assetId &&
-                            cropDraft.lockedAspectRatio === null &&
-                            styles.cropPresetButtonActive,
-                        )}
-                        aria-pressed={
-                          cropDraft?.assetId === selectedAsset.assetId && cropDraft.lockedAspectRatio === null
-                        }
-                        disabled={geometrySaving}
-                        onClick={handleSetFreeCrop}
-                      >
-                        Libre
-                      </button>
-                      {CROP_PRESETS.map((preset) => {
-                        const active = isCropPresetActive(cropDisplayAsset, preset.aspectRatio);
-                        return (
-                          <button
-                            key={preset.label}
-                            type="button"
-                            {...stylex.props(
-                              styles.cropPresetButton,
-                              active && styles.cropPresetButtonActive,
-                            )}
-                            aria-pressed={active}
-                            disabled={geometrySaving || (active && cropDraft === null)}
-                            onClick={() => handleSetCrop(preset.aspectRatio)}
-                          >
-                            {preset.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    {cropDraft ? (
-                      <>
-                        <p {...stylex.props(styles.cropPending)}>
-                          Aperçu non destructif · Entrée applique · Échap annule
-                        </p>
-                        <div {...stylex.props(styles.cropActionRow)}>
-                          <button
-                            type="button"
-                            {...stylex.props(styles.geometryButton)}
-                            disabled={geometrySaving}
-                            onClick={handleCancelCrop}
-                          >
-                            Annuler
-                          </button>
-                          <button
-                            type="button"
-                            {...stylex.props(styles.geometryButton, styles.cropApplyButton)}
-                            disabled={geometrySaving}
-                            onClick={() => void handleApplyCrop()}
-                          >
-                            Appliquer
-                          </button>
-                        </div>
-                      </>
-                    ) : null}
-                    {geometryError ? <p {...stylex.props(styles.geometryError)}>{geometryError}</p> : null}
-                  </section>
+                  <AssetGeometryControls
+                    asset={selectedAsset}
+                    displayAsset={cropDisplayAsset ?? selectedAsset}
+                    selectionCount={selectedLocationKeys.length}
+                    saving={geometrySaving}
+                    error={geometryError}
+                    draft={cropDraft}
+                    onRotate={handleRotate}
+                    onStraightenChange={handleStraightenChange}
+                    onSetFreeCrop={handleSetFreeCrop}
+                    onSetCrop={handleSetCrop}
+                    onCancelCrop={handleCancelCrop}
+                    onApplyCrop={handleApplyCrop}
+                  />
                 ) : null}
                 {selectedAsset ? (
                   <AssetClassificationControls

@@ -201,6 +201,69 @@ describe('Infinite Viewer browser shell', () => {
     await expect($('[data-testid="inspector-rating-5"]')).toHaveAttribute('aria-pressed', 'false');
   });
 
+  it('opens and cancels a free crop from the extracted geometry controls', async () => {
+    const rootId = '00000000-0000-4000-8000-000000000021';
+    await browser.waitUntil(() => browser.execute(() => Boolean(Reflect.get(window, 'infiniteViewerE2E'))));
+    await browser.execute(
+      (payload) => {
+        const bridge = Reflect.get(window, 'infiniteViewerE2E');
+        if (!bridge || typeof bridge !== 'object') throw new TypeError('Missing Infinite Viewer E2E bridge');
+        const hydrateLibrary = Reflect.get(bridge, 'hydrateLibrary');
+        if (typeof hydrateLibrary !== 'function') throw new TypeError('Missing hydrateLibrary bridge');
+        Reflect.apply(hydrateLibrary, bridge, [payload]);
+      },
+      {
+        rootId,
+        rootPath: '/synthetic/geometry-library',
+        total: 1,
+        offset: 0,
+        assets: [
+          {
+            assetId: 'asset-geometry',
+            locationKey: '00000000-0000-4000-8000-000000000022',
+            layoutIndex: 0,
+            rootId,
+            relativePath: 'geometry.png',
+            fileName: 'geometry.png',
+            mediaType: 'image/png',
+            width: 1_200,
+            height: 800,
+            rating: 0,
+            favorite: false,
+            label: null,
+            missing: false,
+            geometryRevision: 0,
+            quarterTurns: 0,
+            straightenDegrees: 0,
+            crop: null,
+            previewCachePath: null,
+          },
+        ],
+      },
+    );
+
+    await expect($('[data-testid="geometry-controls"]')).toBeDisplayed();
+    await expect($('[data-testid="inspector-rotation-value"]')).toHaveText('0°');
+    await $('[data-testid="diagnostic-console-toggle"]').click();
+    await expect($('[data-testid="atlas-diagnostic-console"]')).not.toBeDisplayed();
+    const freeCrop = $('[data-testid="geometry-crop-free"]');
+    await freeCrop.scrollIntoView({ block: 'center' });
+    await browser.execute(() => {
+      const control = document.querySelector('[data-testid="geometry-crop-free"]');
+      if (!(control instanceof HTMLButtonElement)) throw new TypeError('Missing free crop control');
+      control.focus();
+    });
+    await browser.keys('Enter');
+    await expect($('[data-testid="geometry-crop-apply"]')).toBeDisplayed();
+    await browser.execute(() => {
+      const control = document.querySelector('[data-testid="geometry-crop-cancel"]');
+      if (!(control instanceof HTMLButtonElement)) throw new TypeError('Missing crop cancel control');
+      control.focus();
+    });
+    await browser.keys('Enter');
+    await expect($('[data-testid="geometry-crop-apply"]')).not.toExist();
+  });
+
   it('combines rating, favorite and label filters over the catalog', async () => {
     const rootId = '00000000-0000-4000-8000-000000000011';
     const classifications = [
