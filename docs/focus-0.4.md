@@ -45,7 +45,10 @@
 - L'asset focalisé et la sélection sont prioritaires, suivis des éléments réellement visibles.
 - React expose un `listbox` avec `aria-activedescendant`, `aria-posinset` et `aria-setsize`.
 - Aucun composant DOM n'est créé pour les milliers d'assets hors viewport.
-- La validation VoiceOver, Narrator et NVDA reste à réaliser sur machines cibles.
+- Chrome Axe couvre automatiquement le chrome React. Sur Windows au SHA `722e09a`, le WebView2 natif relie une
+  navigation `ArrowRight` en Focus 10k au nœud `aria-activedescendant` sélectionné en position 514/10 000, sous le
+  `listbox` qui conserve le focus. La validation humaine VoiceOver, Narrator et NVDA reste à réaliser sur machines
+  cibles ; l'automatisation DOM ne la remplace pas.
 
 ## Résilience du worker média
 

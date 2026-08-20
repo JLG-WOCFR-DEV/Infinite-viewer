@@ -423,6 +423,10 @@ au repos, jaune pastel réservé actif/focus/sélection).
   `7f5d013142bfdf9d11d1c5c6f5baeb4fa4f7ddea` est éligible : input replay p95/p99/max 0/0/298,4 µs,
   requête spatiale 50k 1/1/435,8 µs, scheduler 100k 0/0/954,8 µs. La veille réelle et le déplacement physique vers
   un autre écran restent dus ; V13 reste `EN COURS`.
+- Accessibilité Viewer : au SHA `722e09a`, le smoke WebView2 15/15 garde le focus sur le `listbox`, navigue au clavier
+  de l'image 512 à 513 dans le catalogue 10k et vérifie que `aria-activedescendant` pointe vers l'option sélectionnée
+  514/10 000 appartenant à l'arbre virtuel borné. Chrome reste vert 19/19 avec Axe WCAG A/AA. Narrator, NVDA et
+  VoiceOver restent des validations humaines dues ; V14 reste `EN COURS`.
 
 ## 9. Definition of done de la reprise
 
