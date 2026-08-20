@@ -263,6 +263,11 @@ Les autres lots restent après B15, sauf indication contraire de Jérôme :
    `evidenceEligible: true` et relit `rating: 5`, `favorite: true`, `label: red` depuis Rust.
    Le redémarrage complet classement + transformations et le rejeu macOS restent suivis par V11.
 4. **Filtres sidebar** : note, favoris, label.
+   Fermé côté Windows le 20 août 2026 au SHA `aa7eb45` : note minimale, favoris et libellé se
+   combinent en `AND` dans SQLite sur le catalogue complet, avant pagination, avec indices de
+   disposition denses et total catalogue conservé séparément. Chrome 18/18 et Tauri/WebView2
+   16/16 sont verts ; le test natif traverse le contrôle sidebar, l’IPC dédié et le catalogue.
+   Le rejeu macOS reste dû dans V11.
 5. **Découpage de `apps/desktop/src/app.tsx`** avant d’ajouter de la UI chrome.
 
 Interdits maintenus pendant W5 : pas de nouveau travail sur delivery/cloud, Magika, capture/HDR ;
