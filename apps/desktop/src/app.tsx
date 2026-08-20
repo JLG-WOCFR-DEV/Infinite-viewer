@@ -18,7 +18,7 @@ import { AtlasTooltipProvider } from '@atlas/ui';
 import { atlasLightTheme, atlasTokens } from '@atlas/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
 import { Effect } from 'effect';
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { AssetClassificationControls } from './components/asset-classification-controls';
 import { AssetGeometryControls } from './components/asset-geometry-controls';
@@ -34,15 +34,11 @@ import { RenamePanel } from './components/rename-panel';
 import { ViewportRegion } from './components/viewport-region';
 import type { DiagnosticRuntimeSnapshot } from './diagnostics/diagnostic-report';
 import { BROWSE_WINDOW_PAGE_SIZE } from './hooks/browse-window-scheduling';
+import { useApplicationShortcuts } from './hooks/use-application-shortcuts';
 import { useBrowsePageWindow } from './hooks/use-browse-page-window';
 import { useMediaPreviewPipeline } from './hooks/use-media-preview-pipeline';
 import { useLibrarySearch } from './hooks/use-library-search';
 import { usePaletteCommands } from './hooks/use-palette-commands';
-import {
-  classificationShortcutFromKey,
-  targetBlocksApplicationShortcut,
-  targetIsViewport,
-} from './keyboard-shortcuts';
 import {
   calculateCenteredCropPreview,
   fitCropPreviewInsideRotation,
@@ -526,11 +522,6 @@ export function App() {
     },
     [libraryTotal, navigateFocusTo],
   );
-  const navigateFocusFromShortcut = useEffectEvent((delta: number) => navigateFocus(delta));
-  const navigateFocusBoundaryFromShortcut = useEffectEvent((boundary: 'first' | 'last') =>
-    navigateFocusToBoundary(boundary),
-  );
-
   useEffect(() => {
     document.documentElement.dataset['theme'] = theme;
   }, [theme]);
@@ -560,63 +551,6 @@ export function App() {
     setRenameSession(null);
     void refreshRenameHistory(rootId);
   }, [refreshRenameHistory, rootId]);
-
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing) return;
-      if (renameSession) return;
-      const modifier = event.metaKey || event.ctrlKey;
-      if (modifier && event.key.toLowerCase() === 'k') {
-        event.preventDefault();
-        setCommandPaletteOpen(!commandPaletteOpen);
-        return;
-      }
-      if (event.altKey && modifier && event.key.toLowerCase() === 'j') {
-        event.preventDefault();
-        toggleDiagnosticConsole();
-        return;
-      }
-      if (event.key === 'Escape') {
-        if (cropDraft) {
-          event.preventDefault();
-          setCropDraft(null);
-          return;
-        }
-        if (commandPaletteOpen) {
-          return;
-        } else if (layoutMode === 'focus') {
-          exitFocus();
-        }
-      }
-      if (targetBlocksApplicationShortcut(event.target)) return;
-      if (cropDraft && event.key === 'Enter') {
-        event.preventDefault();
-        return;
-      }
-      if (
-        event.key === 'Enter' &&
-        !commandPaletteOpen &&
-        selectedLocationKey &&
-        targetIsViewport(event.target)
-      ) {
-        event.preventDefault();
-        enterFocus();
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [
-    commandPaletteOpen,
-    cropDraft,
-    enterFocus,
-    exitFocus,
-    layoutMode,
-    renameSession,
-    selectedLocationKey,
-    setCommandPaletteOpen,
-    toggleDiagnosticConsole,
-  ]);
 
   useEffect(() => {
     setClassificationError(null);
@@ -786,183 +720,43 @@ export function App() {
       setGeometrySaving(false);
     }
   }, [cropDraft, selectedAsset, updateGeometry]);
-  const applyCropFromShortcut = useEffectEvent(() => handleApplyCrop());
-
   const handleCancelCrop = useCallback(() => {
     setCropDraft(null);
     setGeometryError(null);
   }, []);
 
-  useEffect(() => {
-    const handleCropCommitShortcut = (event: KeyboardEvent) => {
-      if (
-        event.defaultPrevented ||
-        event.isComposing ||
-        event.key !== 'Enter' ||
-        !cropDraft ||
-        commandPaletteOpen ||
-        renameSession ||
-        targetBlocksApplicationShortcut(event.target) ||
-        !targetIsViewport(event.target)
-      ) {
-        return;
-      }
-      event.preventDefault();
-      void applyCropFromShortcut();
-    };
-    window.addEventListener('keydown', handleCropCommitShortcut);
-    return () => window.removeEventListener('keydown', handleCropCommitShortcut);
-  }, [commandPaletteOpen, cropDraft, renameSession]);
-
-  useEffect(() => {
-    const handleRotationShortcut = (event: KeyboardEvent) => {
-      if (
-        event.defaultPrevented ||
-        event.isComposing ||
-        commandPaletteOpen ||
-        renameSession ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.altKey ||
-        targetBlocksApplicationShortcut(event.target) ||
-        !targetIsViewport(event.target)
-      ) {
-        return;
-      }
-      if (event.key.toLowerCase() !== 'r' || selectedAssets.length === 0) return;
-      event.preventDefault();
-      void handleRotate(event.shiftKey ? 'counterclockwise' : 'clockwise');
-    };
-    window.addEventListener('keydown', handleRotationShortcut);
-    return () => window.removeEventListener('keydown', handleRotationShortcut);
-  }, [commandPaletteOpen, handleRotate, renameSession, selectedAssets.length]);
-
-  const handleClassificationShortcut = useEffectEvent((event: KeyboardEvent) => {
-    if (
-      event.defaultPrevented ||
-      event.isComposing ||
-      commandPaletteOpen ||
-      renameSession ||
-      event.metaKey ||
-      event.ctrlKey ||
-      event.altKey ||
-      targetBlocksApplicationShortcut(event.target) ||
-      !targetIsViewport(event.target)
-    ) {
-      return;
-    }
-    const shortcut = classificationShortcutFromKey(event.key);
-    if (!shortcut || selectedContentAssets.length === 0) return;
-    event.preventDefault();
-    if (shortcut.kind === 'rating') {
-      void handleClassificationChange({ rating: shortcut.rating });
-      return;
-    }
-    if (shortcut.kind === 'favorite') {
-      const favorite = selectedContentAssets.every((asset) => asset.favorite);
-      void handleClassificationChange({ favorite: !favorite });
-      return;
-    }
-    const labelled = selectedContentAssets.every((asset) => asset.label === shortcut.label);
-    void handleClassificationChange({ label: labelled ? null : shortcut.label });
-  });
-
-  useEffect(() => {
-    window.addEventListener('keydown', handleClassificationShortcut);
-    return () => window.removeEventListener('keydown', handleClassificationShortcut);
+  const handleDiscardCropFromShortcut = useCallback(() => setCropDraft(null), []);
+  const handleRevealSelectionFromShortcut = useCallback(() => {
+    const itemId = useLibraryStore.getState().selectedLocationKey;
+    if (!itemId) return;
+    void revealViewportItem({ itemId })
+      .then(setRendererState)
+      .catch((error: unknown) => console.error('Viewport reveal failed', error));
   }, []);
 
-  useEffect(() => {
-    const handleSelectionShortcut = (event: KeyboardEvent) => {
-      if (
-        event.defaultPrevented ||
-        event.isComposing ||
-        commandPaletteOpen ||
-        renameSession ||
-        targetBlocksApplicationShortcut(event.target) ||
-        !targetIsViewport(event.target)
-      ) {
-        return;
-      }
-
-      const modifier = event.metaKey || event.ctrlKey;
-      if (modifier && event.key.toLowerCase() === 'a') {
-        event.preventDefault();
-        selectAllAssets();
-        return;
-      }
-      if (modifier || event.altKey) return;
-
-      if (layoutMode === 'focus') {
-        switch (event.key) {
-          case 'ArrowLeft':
-          case 'ArrowUp':
-            event.preventDefault();
-            navigateFocusFromShortcut(-1);
-            return;
-          case 'ArrowRight':
-          case 'ArrowDown':
-            event.preventDefault();
-            navigateFocusFromShortcut(1);
-            return;
-          case 'Home':
-            event.preventDefault();
-            navigateFocusBoundaryFromShortcut('first');
-            return;
-          case 'End':
-            event.preventDefault();
-            navigateFocusBoundaryFromShortcut('last');
-            return;
-          default:
-            return;
-        }
-      }
-
-      const extend = event.shiftKey;
-      const revealSelection = () => {
-        const itemId = useLibraryStore.getState().selectedLocationKey;
-        if (!itemId) return;
-        void revealViewportItem({ itemId })
-          .then(setRendererState)
-          .catch((error: unknown) => console.error('Viewport reveal failed', error));
-      };
-      switch (event.key) {
-        case 'ArrowLeft':
-        case 'ArrowUp':
-          event.preventDefault();
-          moveSelection(-1, extend);
-          revealSelection();
-          break;
-        case 'ArrowRight':
-        case 'ArrowDown':
-          event.preventDefault();
-          moveSelection(1, extend);
-          revealSelection();
-          break;
-        case 'Home':
-          event.preventDefault();
-          moveSelectionToBoundary('first', extend);
-          revealSelection();
-          break;
-        case 'End':
-          event.preventDefault();
-          moveSelectionToBoundary('last', extend);
-          revealSelection();
-          break;
-        default:
-          break;
-      }
-    };
-    window.addEventListener('keydown', handleSelectionShortcut);
-    return () => window.removeEventListener('keydown', handleSelectionShortcut);
-  }, [
+  useApplicationShortcuts({
     commandPaletteOpen,
+    cropDraftActive: cropDraft !== null,
     layoutMode,
-    moveSelection,
-    moveSelectionToBoundary,
-    renameSession,
-    selectAllAssets,
-  ]);
+    renameActive: renameSession !== null,
+    selectedLocationKey,
+    selectedAssetCount: selectedAssets.length,
+    selectedContentAssets,
+    onSetCommandPaletteOpen: setCommandPaletteOpen,
+    onToggleDiagnosticConsole: toggleDiagnosticConsole,
+    onDiscardCrop: handleDiscardCropFromShortcut,
+    onEnterFocus: enterFocus,
+    onExitFocus: exitFocus,
+    onApplyCrop: handleApplyCrop,
+    onRotate: handleRotate,
+    onClassificationChange: handleClassificationChange,
+    onSelectAll: selectAllAssets,
+    onNavigateFocus: navigateFocus,
+    onNavigateFocusBoundary: navigateFocusToBoundary,
+    onMoveSelection: moveSelection,
+    onMoveSelectionToBoundary: moveSelectionToBoundary,
+    onRevealSelection: handleRevealSelectionFromShortcut,
+  });
 
   const handleRendererStateChange = useCallback((result: ViewportSyncResult) => {
     setRendererState(result);
