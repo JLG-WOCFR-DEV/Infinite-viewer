@@ -1448,10 +1448,8 @@ fn spawn_worker_process(
     shared: Arc<Mutex<SharedWorkerState>>,
     worker_generation: u64,
 ) -> Result<(Child, BufWriter<ChildStdin>), String> {
-    let executable = resolve_worker_executable().ok_or_else(|| {
-        "atlas-media-worker executable not found; set ATLAS_MEDIA_WORKER_PATH or build the workspace"
-            .to_owned()
-    })?;
+    let executable =
+        resolve_worker_executable().ok_or_else(|| MEDIA_WORKER_EXECUTABLE_NOT_FOUND_MESSAGE.to_owned())?;
     let mut child = Command::new(&executable)
         .arg("--parallel")
         .arg(DEFAULT_PARALLEL_DECODES.to_string())
@@ -1593,10 +1591,11 @@ fn spawn_stderr_reader(
     });
 }
 
+const MEDIA_WORKER_EXECUTABLE_NOT_FOUND_MESSAGE: &str = "atlas-media-worker executable not found; set INFINITE_VIEWER_MEDIA_WORKER_PATH \
+     (ATLAS_MEDIA_WORKER_PATH remains a compatibility alias) or build the workspace";
+
 fn resolve_worker_executable() -> Option<PathBuf> {
-    if let Some(path) = env::var_os("ATLAS_MEDIA_WORKER_PATH").map(PathBuf::from)
-        && path.is_file()
-    {
+    if let Some(path) = configured_worker_executable(|name| env::var_os(name)) {
         return Some(path);
     }
 
@@ -1619,8 +1618,18 @@ fn resolve_worker_executable() -> Option<PathBuf> {
     candidates.into_iter().find(|candidate| candidate.is_file())
 }
 
+fn configured_worker_executable(
+    mut read_variable: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    ["INFINITE_VIEWER_MEDIA_WORKER_PATH", "ATLAS_MEDIA_WORKER_PATH"]
+        .into_iter()
+        .filter_map(|name| read_variable(name).map(PathBuf::from))
+        .find(|path| path.is_file())
+}
+
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
     use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -1635,12 +1644,51 @@ mod tests {
     use uuid::Uuid;
 
     use super::{
-        MediaCapabilityRegistry, MediaSourceResolver, MediaWorkerStatus, PendingPreviewSource,
-        SequencedWorkerEvent, WorkerHealth, cleanup_lease_session, collect_private_leases,
-        create_lease_session, duration_millis, prune_orphaned_lease_sessions, restart_delay,
-        system_time_to_epoch_ms,
+        MEDIA_WORKER_EXECUTABLE_NOT_FOUND_MESSAGE, MediaCapabilityRegistry, MediaSourceResolver,
+        MediaWorkerStatus, PendingPreviewSource, SequencedWorkerEvent, WorkerHealth, cleanup_lease_session,
+        collect_private_leases, configured_worker_executable, create_lease_session, duration_millis,
+        prune_orphaned_lease_sessions, restart_delay, system_time_to_epoch_ms,
     };
     use crate::preview_cache::PreviewSourceFingerprint;
+
+    #[test]
+    fn canonical_worker_override_precedes_the_compatibility_alias() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let directory = tempdir()?;
+        let canonical = directory.path().join("infinite-viewer-media-worker");
+        let compatibility = directory.path().join("atlas-media-worker");
+        std::fs::write(&canonical, b"canonical")?;
+        std::fs::write(&compatibility, b"compatibility")?;
+
+        let read_both = |name: &str| match name {
+            "INFINITE_VIEWER_MEDIA_WORKER_PATH" => Some(OsString::from(&canonical)),
+            "ATLAS_MEDIA_WORKER_PATH" => Some(OsString::from(&compatibility)),
+            _ => None,
+        };
+        assert_eq!(configured_worker_executable(read_both), Some(canonical));
+
+        let read_compatibility = |name: &str| match name {
+            "ATLAS_MEDIA_WORKER_PATH" => Some(OsString::from(&compatibility)),
+            _ => None,
+        };
+        assert_eq!(
+            configured_worker_executable(read_compatibility),
+            Some(compatibility)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn missing_worker_message_publishes_the_canonical_override_without_a_local_path() {
+        let canonical = MEDIA_WORKER_EXECUTABLE_NOT_FOUND_MESSAGE.find("INFINITE_VIEWER_MEDIA_WORKER_PATH");
+        let compatibility = MEDIA_WORKER_EXECUTABLE_NOT_FOUND_MESSAGE.find("ATLAS_MEDIA_WORKER_PATH");
+        assert!(matches!(
+            (canonical, compatibility),
+            (Some(canonical), Some(compatibility)) if canonical < compatibility
+        ));
+        assert!(!MEDIA_WORKER_EXECUTABLE_NOT_FOUND_MESSAGE.contains(":\\"));
+        assert!(!MEDIA_WORKER_EXECUTABLE_NOT_FOUND_MESSAGE.contains("/Users/"));
+    }
 
     #[test]
     fn converts_system_time_to_epoch_milliseconds() {

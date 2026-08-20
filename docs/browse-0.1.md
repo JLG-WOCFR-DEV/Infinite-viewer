@@ -60,8 +60,8 @@ The worker is a separate JSONL process using media protocol v2. It supports:
 - file-backed leases with byte length and BLAKE3 checksum;
 - explicit lease release.
 
-Set `ATLAS_MEDIA_WORKER_PATH` to an explicit worker executable during local development when automatic sibling or
-Cargo-target discovery is not appropriate.
+Set `INFINITE_VIEWER_MEDIA_WORKER_PATH` to an explicit worker executable during local development when automatic
+sibling or Cargo-target discovery is not appropriate. `ATLAS_MEDIA_WORKER_PATH` remains a compatibility alias.
 
 ### Non-destructive quarter-turn rotation
 

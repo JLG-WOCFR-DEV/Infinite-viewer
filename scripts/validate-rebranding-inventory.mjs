@@ -45,7 +45,12 @@ for (const key of ['desktopE2EConfig', 'workstationE2EConfig']) {
   requirePrecedes(entries[key], 'INFINITE_VIEWER_E2E_BINARY', 'ATLAS_E2E_BINARY', paths[key]);
 }
 requireIncludes(entries.libraryCommands, 'join("catalog").join("atlas.sqlite3")', paths.libraryCommands);
-requireIncludes(entries.mediaHost, 'ATLAS_MEDIA_WORKER_PATH', paths.mediaHost);
+requirePrecedes(
+  entries.mediaHost,
+  'INFINITE_VIEWER_MEDIA_WORKER_PATH',
+  'ATLAS_MEDIA_WORKER_PATH',
+  paths.mediaHost,
+);
 requireIncludes(entries.mediaHost, '"atlas-media-worker.exe"', paths.mediaHost);
 requireIncludes(entries.mediaHost, '"atlas-media-worker"', paths.mediaHost);
 

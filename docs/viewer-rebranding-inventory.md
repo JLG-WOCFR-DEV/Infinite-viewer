@@ -24,7 +24,7 @@ qui emploient encore ce nom sont des diagnostics internes, pas l'identité affic
 | -------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------- | ----------------------------------------------------------------- |
 | workspaces npm                   | `@atlas/desktop`, `@atlas/contracts`, `@atlas/ui`                        | imports, lockfile, scripts et Vite cassés                | dernier lot mécanique, atomique                                   |
 | packages et binaires Rust Viewer | `atlas-desktop`, `atlas-media-worker`, `atlas-*`                         | sidecar introuvable, Cargo.lock et noms de crates cassés | nouveau nom + recherche de l'ancien binaire pendant la transition |
-| variables d'automatisation       | `ATLAS_MEDIA_WORKER_PATH`, `ATLAS_BENCH_MACHINE`, `ATLAS_*_BENCH_OUTPUT` | scripts Mac/Windows et rapports locaux incompatibles     | introduire `INFINITE_VIEWER_*`, lire ensuite l'alias `ATLAS_*`    |
+| variables d'automatisation       | `ATLAS_MEDIA_WORKER_PATH`, `ATLAS_BENCH_MACHINE`, `ATLAS_*_BENCH_OUTPUT` | scripts Mac/Windows et rapports locaux incompatibles     | worker canonique introduit ; autres noms à migrer, puis alias     |
 | mode E2E Vite                    | `VITE_ATLAS_E2E`                                                         | profils locaux historiques non reproductibles            | ajouter un nom canonique puis conserver le fallback borné         |
 | symboles UI/CSS                  | `AtlasTooltipProvider`, `atlasTokens`, `--atlas-*`                       | grand diff sans effet produit, risque StyleX/thèmes      | migration mécanique après les frontières runtime                  |
 | contrats E2E                     | `data-testid="atlas-*"`                                                  | sélecteurs publics stables cassés                        | conserver jusqu'à une migration E2E dédiée et atomique            |
@@ -57,7 +57,8 @@ remplacement global.
 ## Ordre B11
 
 1. Remplacer les chaînes diagnostiques sans persistance et tester les erreurs concernées.
-2. Ajouter les nouveaux noms d'environnement en priorité, avec tests de précédence et fallback des alias.
+2. Ajouter les nouveaux noms d'environnement en priorité, avec tests de précédence et fallback des alias. Le worker
+   accepte déjà `INFINITE_VIEWER_MEDIA_WORKER_PATH` avant `ATLAS_MEDIA_WORKER_PATH`.
 3. Renommer le sidecar avec double recherche bornée et preuve hôte/worker sur macOS et Windows.
 4. Migrer le catalogue persistant avec fixture N−1, rollback, redémarrage et `quick_check`.
 5. Migrer ensemble packages npm, crates Rust, symboles UI et lockfiles.
