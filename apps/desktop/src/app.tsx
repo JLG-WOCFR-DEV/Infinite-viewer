@@ -1,5 +1,4 @@
 import {
-  type BrowseAsset,
   type BrowseClassificationFilter,
   type BrowsePage,
   type LayoutMode,
@@ -17,7 +16,6 @@ import { AssetMetadata } from './components/asset-metadata';
 import { ApplicationStatusBar } from './components/application-status-bar';
 import { ApplicationToolbar } from './components/application-toolbar';
 import { CommandPalette } from './components/command-palette';
-import type { PaletteCommand } from './components/command-palette-model';
 import { DiagnosticConsole } from './components/diagnostic-console';
 import { InspectorSelectionHeader } from './components/inspector-selection-header';
 import { LibrarySidebar } from './components/library-sidebar';
@@ -25,6 +23,7 @@ import { RenamePanel } from './components/rename-panel';
 import { ViewportRegion } from './components/viewport-region';
 import { BROWSE_WINDOW_PAGE_SIZE } from './hooks/browse-window-scheduling';
 import { useApplicationShortcuts } from './hooks/use-application-shortcuts';
+import { useApplicationCommandPalette } from './hooks/use-application-command-palette';
 import { useAssetClassificationEditor } from './hooks/use-asset-classification-editor';
 import { useAssetGeometryEditor } from './hooks/use-asset-geometry-editor';
 import { useBrowseClassificationFilter } from './hooks/use-browse-classification-filter';
@@ -34,8 +33,6 @@ import { useFocusNavigation } from './hooks/use-focus-navigation';
 import { useLibraryFolderIntake } from './hooks/use-library-folder-intake';
 import { useLibraryScanController } from './hooks/use-library-scan-controller';
 import { useMediaPreviewPipeline } from './hooks/use-media-preview-pipeline';
-import { useLibrarySearch } from './hooks/use-library-search';
-import { usePaletteCommands } from './hooks/use-palette-commands';
 import { useRenameSession, type RenameSession } from './hooks/use-rename-session';
 import {
   chooseLibraryFolder,
@@ -43,7 +40,6 @@ import {
   readBrowsePage,
   scanLibraryFolder,
 } from './services/library-service';
-import { restartMediaWorker } from './services/media-worker-service';
 import { resetViewportCamera, revealViewportItem } from './services/viewport-service';
 import { useDiagnosticLogStore } from './stores/use-diagnostic-log-store';
 import { useLibraryStore } from './stores/use-library-store';
@@ -126,7 +122,6 @@ export function App() {
   const theme = useUiStore((state) => state.theme);
   const sidebarVisible = useUiStore((state) => state.sidebarVisible);
   const inspectorVisible = useUiStore((state) => state.inspectorVisible);
-  const commandPaletteOpen = useUiStore((state) => state.commandPaletteOpen);
   const diagnosticConsoleOpen = useUiStore((state) => state.diagnosticConsoleOpen);
   const setLayoutMode = useUiStore((state) => state.setLayoutMode);
   const enterFocus = useUiStore((state) => state.enterFocus);
@@ -134,7 +129,6 @@ export function App() {
   const setTheme = useUiStore((state) => state.setTheme);
   const toggleSidebar = useUiStore((state) => state.toggleSidebar);
   const toggleInspector = useUiStore((state) => state.toggleInspector);
-  const setCommandPaletteOpen = useUiStore((state) => state.setCommandPaletteOpen);
   const toggleDiagnosticConsole = useUiStore((state) => state.toggleDiagnosticConsole);
   const libraryStatus = useLibraryStore((state) => state.status);
   const rootId = useLibraryStore((state) => state.rootId);
@@ -153,7 +147,6 @@ export function App() {
   const selectedLocationKeys = useLibraryStore((state) => state.selectedLocationKeys);
   const setLibraryStatus = useLibraryStore((state) => state.setStatus);
   const setBrowseWindow = useLibraryStore((state) => state.setBrowseWindow);
-  const setFocusWindow = useLibraryStore((state) => state.setFocusWindow);
   const reconcileRenameRefresh = useLibraryStore((state) => state.reconcileRenameRefresh);
   const selectLocation = useLibraryStore((state) => state.selectLocation);
   const moveSelection = useLibraryStore((state) => state.moveSelection);
@@ -167,12 +160,9 @@ export function App() {
     (state) => state.entries.filter((entry) => entry.level === 'error').length,
   );
   const diagnosticProbe = useDiagnosticLogStore((state) => state.probe);
-  const setMediaWorkerStatus = useMediaWorkerStore((state) => state.setStatus);
   const retryFailedPreviews = useMediaWorkerStore((state) => state.retryFailedPreviews);
   const [rendererState, setRendererState] = useState(EMPTY_RENDERER_STATE);
-  const [paletteQuery, setPaletteQuery] = useState('');
   const renameSessionRef = useRef<RenameSession | null>(null);
-  const librarySearch = useLibrarySearch(commandPaletteOpen, rootId, paletteQuery, catalogRevision);
   const {
     filter: browseFilter,
     setFilter: setBrowseFilter,
@@ -283,6 +273,26 @@ export function App() {
     selectedAsset,
     selectedContentAssets,
   });
+  const {
+    open: commandPaletteOpen,
+    query: paletteQuery,
+    search: librarySearch,
+    commands: filteredCommands,
+    setQuery: setPaletteQuery,
+    setOpen: setCommandPaletteOpen,
+    changeOpen: handleCommandPaletteOpenChange,
+    runCommand: runPaletteCommand,
+    openAsset: openPaletteAsset,
+    restartWorker: handleRestartMediaWorker,
+  } = useApplicationCommandPalette({
+    renameActive: renameSession !== null,
+    selectedCount: selectedAssets.length,
+    onOpenFolder: handleOpenFolder,
+    onOpenSamples: handleOpenSamples,
+    onOpenRename: handleOpenRename,
+    onRotate: handleRotate,
+    onSetCrop: handleSetCrop,
+  });
 
   const collections = useMemo(
     () => [['Toutes les images', catalogTotal.toLocaleString('fr-FR')]] as const,
@@ -354,15 +364,6 @@ export function App() {
     onPage: handleBrowseWindowPage,
   });
 
-  const handleRestartMediaWorker = useCallback(async () => {
-    try {
-      setMediaWorkerStatus(await restartMediaWorker());
-      retryFailedPreviews();
-    } catch (error: unknown) {
-      console.error('Media worker restart failed', error);
-    }
-  }, [retryFailedPreviews, setMediaWorkerStatus]);
-
   const workspaceStyles = [
     styles.workspace,
     !sidebarVisible && inspectorVisible && styles.noSidebar,
@@ -381,33 +382,6 @@ export function App() {
     [enterFocus, selectLocation],
   );
 
-  const filteredCommands = usePaletteCommands({
-    query: paletteQuery,
-    layoutMode,
-    theme,
-    sidebarVisible,
-    inspectorVisible,
-    diagnosticConsoleOpen,
-    renameActive: renameSession !== null,
-    rootAvailable: rootId !== null,
-    selectedCount: selectedAssets.length,
-    onOpenFolder: handleOpenFolder,
-    onOpenSamples: handleOpenSamples,
-    onRestartMediaWorker: handleRestartMediaWorker,
-    onSetLayoutMode: setLayoutMode,
-    onEnterFocus: enterFocus,
-    onExitFocus: exitFocus,
-    onSelectAll: selectAllAssets,
-    onOpenRename: handleOpenRename,
-    onResetCamera: resetViewportCamera,
-    onRotate: handleRotate,
-    onSetCrop: handleSetCrop,
-    onToggleSidebar: toggleSidebar,
-    onToggleInspector: toggleInspector,
-    onSetTheme: setTheme,
-    onToggleDiagnosticConsole: toggleDiagnosticConsole,
-  });
-
   const diagnosticSnapshot = useDiagnosticRuntimeSnapshot({
     runtime: typeof window !== 'undefined' && window.__TAURI_INTERNALS__ !== undefined ? 'tauri' : 'browser',
     libraryStatus,
@@ -421,34 +395,6 @@ export function App() {
     rendererState,
     probe: diagnosticProbe,
   });
-
-  const runPaletteCommand = (command: PaletteCommand) => {
-    if (command.disabled) return;
-    command.run();
-    setPaletteQuery('');
-    setCommandPaletteOpen(false);
-  };
-
-  const handleCommandPaletteOpenChange = (open: boolean) => {
-    setCommandPaletteOpen(open);
-    if (!open) setPaletteQuery('');
-  };
-
-  const openPaletteAsset = (asset: BrowseAsset) => {
-    setFocusWindow(
-      {
-        rootId: asset.rootId,
-        offset: asset.layoutIndex,
-        total: libraryTotal,
-        assets: [asset],
-      },
-      catalogRevision,
-    );
-    selectLocation(asset.locationKey, 'replace');
-    enterFocus();
-    setPaletteQuery('');
-    setCommandPaletteOpen(false);
-  };
 
   return (
     <AtlasTooltipProvider>

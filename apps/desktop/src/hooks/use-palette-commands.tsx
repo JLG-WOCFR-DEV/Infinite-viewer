@@ -25,7 +25,7 @@ import type { PaletteCommand } from '../components/command-palette-model';
 type BrowseLayoutMode = Exclude<LayoutMode, 'focus'>;
 type PaletteActionResult = void | Promise<unknown>;
 
-interface UsePaletteCommandsOptions {
+export interface UsePaletteCommandsOptions {
   readonly query: string;
   readonly layoutMode: LayoutMode;
   readonly theme: ThemeMode;

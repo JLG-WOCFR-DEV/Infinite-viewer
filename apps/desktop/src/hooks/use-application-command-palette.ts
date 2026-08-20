@@ -1,0 +1,163 @@
+import type { BrowseAsset, BrowsePage, RotationDirection } from '@atlas/contracts';
+import { useCallback, useState } from 'react';
+
+import type { PaletteCommand } from '../components/command-palette-model';
+import { restartMediaWorker } from '../services/media-worker-service';
+import { resetViewportCamera } from '../services/viewport-service';
+import { useLibraryStore } from '../stores/use-library-store';
+import { useMediaWorkerStore } from '../stores/use-media-worker-store';
+import { useUiStore } from '../stores/use-ui-store';
+import { useLibrarySearch, type LibrarySearchState } from './use-library-search';
+import { usePaletteCommands } from './use-palette-commands';
+
+type PaletteActionResult = void | Promise<unknown>;
+
+export interface UseApplicationCommandPaletteOptions {
+  readonly renameActive: boolean;
+  readonly selectedCount: number;
+  readonly onOpenFolder: () => PaletteActionResult;
+  readonly onOpenSamples: () => PaletteActionResult;
+  readonly onOpenRename: () => void;
+  readonly onRotate: (direction: RotationDirection) => PaletteActionResult;
+  readonly onSetCrop: (aspectRatio: number | null) => void;
+}
+
+export interface ApplicationCommandPaletteState {
+  readonly open: boolean;
+  readonly query: string;
+  readonly search: LibrarySearchState;
+  readonly commands: ReadonlyArray<PaletteCommand>;
+  readonly setQuery: (query: string) => void;
+  readonly setOpen: (open: boolean) => void;
+  readonly changeOpen: (open: boolean) => void;
+  readonly runCommand: (command: PaletteCommand) => void;
+  readonly openAsset: (asset: BrowseAsset) => void;
+  readonly restartWorker: () => Promise<void>;
+}
+
+export function createPaletteAssetPage(asset: BrowseAsset, total: number): BrowsePage {
+  return {
+    rootId: asset.rootId,
+    offset: asset.layoutIndex,
+    total,
+    assets: [asset],
+  };
+}
+
+export function runEnabledPaletteCommand(command: PaletteCommand, onComplete: () => void): boolean {
+  if (command.disabled) return false;
+  command.run();
+  onComplete();
+  return true;
+}
+
+export function useApplicationCommandPalette({
+  renameActive,
+  selectedCount,
+  onOpenFolder,
+  onOpenSamples,
+  onOpenRename,
+  onRotate,
+  onSetCrop,
+}: UseApplicationCommandPaletteOptions): ApplicationCommandPaletteState {
+  const open = useUiStore((state) => state.commandPaletteOpen);
+  const layoutMode = useUiStore((state) => state.layoutMode);
+  const theme = useUiStore((state) => state.theme);
+  const sidebarVisible = useUiStore((state) => state.sidebarVisible);
+  const inspectorVisible = useUiStore((state) => state.inspectorVisible);
+  const diagnosticConsoleOpen = useUiStore((state) => state.diagnosticConsoleOpen);
+  const setOpen = useUiStore((state) => state.setCommandPaletteOpen);
+  const setLayoutMode = useUiStore((state) => state.setLayoutMode);
+  const enterFocus = useUiStore((state) => state.enterFocus);
+  const exitFocus = useUiStore((state) => state.exitFocus);
+  const setTheme = useUiStore((state) => state.setTheme);
+  const toggleSidebar = useUiStore((state) => state.toggleSidebar);
+  const toggleInspector = useUiStore((state) => state.toggleInspector);
+  const toggleDiagnosticConsole = useUiStore((state) => state.toggleDiagnosticConsole);
+  const rootId = useLibraryStore((state) => state.rootId);
+  const total = useLibraryStore((state) => state.total);
+  const catalogRevision = useLibraryStore((state) => state.catalogRevision);
+  const setFocusWindow = useLibraryStore((state) => state.setFocusWindow);
+  const selectLocation = useLibraryStore((state) => state.selectLocation);
+  const selectAll = useLibraryStore((state) => state.selectAll);
+  const setMediaWorkerStatus = useMediaWorkerStore((state) => state.setStatus);
+  const retryFailedPreviews = useMediaWorkerStore((state) => state.retryFailedPreviews);
+  const [query, setQuery] = useState('');
+  const search = useLibrarySearch(open, rootId, query, catalogRevision);
+
+  const restartWorker = useCallback(async () => {
+    try {
+      setMediaWorkerStatus(await restartMediaWorker());
+      retryFailedPreviews();
+    } catch (error: unknown) {
+      console.error('Media worker restart failed', error);
+    }
+  }, [retryFailedPreviews, setMediaWorkerStatus]);
+
+  const commands = usePaletteCommands({
+    query,
+    layoutMode,
+    theme,
+    sidebarVisible,
+    inspectorVisible,
+    diagnosticConsoleOpen,
+    renameActive,
+    rootAvailable: rootId !== null,
+    selectedCount,
+    onOpenFolder,
+    onOpenSamples,
+    onRestartMediaWorker: restartWorker,
+    onSetLayoutMode: setLayoutMode,
+    onEnterFocus: enterFocus,
+    onExitFocus: exitFocus,
+    onSelectAll: selectAll,
+    onOpenRename,
+    onResetCamera: resetViewportCamera,
+    onRotate,
+    onSetCrop,
+    onToggleSidebar: toggleSidebar,
+    onToggleInspector: toggleInspector,
+    onSetTheme: setTheme,
+    onToggleDiagnosticConsole: toggleDiagnosticConsole,
+  });
+
+  const close = useCallback(() => {
+    setQuery('');
+    setOpen(false);
+  }, [setOpen]);
+  const changeOpen = useCallback(
+    (nextOpen: boolean) => {
+      setOpen(nextOpen);
+      if (!nextOpen) setQuery('');
+    },
+    [setOpen],
+  );
+  const runCommand = useCallback(
+    (command: PaletteCommand) => {
+      runEnabledPaletteCommand(command, close);
+    },
+    [close],
+  );
+  const openAsset = useCallback(
+    (asset: BrowseAsset) => {
+      setFocusWindow(createPaletteAssetPage(asset, total), catalogRevision);
+      selectLocation(asset.locationKey, 'replace');
+      enterFocus();
+      close();
+    },
+    [catalogRevision, close, enterFocus, selectLocation, setFocusWindow, total],
+  );
+
+  return {
+    open,
+    query,
+    search,
+    commands,
+    setQuery,
+    setOpen,
+    changeOpen,
+    runCommand,
+    openAsset,
+    restartWorker,
+  };
+}
