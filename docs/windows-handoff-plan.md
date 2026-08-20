@@ -274,6 +274,11 @@ Les autres lots restent après B15, sauf indication contraire de Jérôme :
    réabonnements clavier signalés utilisent désormais les Effect Events React 19 ; React Doctor
    passe de 80 à 96/100. Chrome 18/18 et Tauri/WebView2 16/16 restent verts. Le dernier avertissement
    est la taille globale de `App`, donc le découpage reste en cours avant toute nouvelle UI.
+   Seconde tranche au SHA `2cda45b` : les contrôles géométrie/crop et leurs calculs purs sont
+   extraits. Le nouveau E2E a révélé puis verrouillé une boucle où `cropPreview`, recréé à chaque
+   rendu, resynchronisait indéfiniment le viewport ; son identité est désormais mémoïsée. Chrome
+   passe à 19/19 et le natif 16/16 persiste aussi la rotation `90°` dans le catalogue, sans déplacer
+   caméra, picking, culling, LOD ni renderer vers React. Le découpage global reste en cours.
 
 Interdits maintenus pendant W5 : pas de nouveau travail sur delivery/cloud, Magika, capture/HDR ;
 pas de nouvelle crate sans nécessité démontrée ; UI conforme Quiet Gallery (pas de cartes/bordures
