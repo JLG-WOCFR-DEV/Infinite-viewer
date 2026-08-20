@@ -474,6 +474,13 @@ au repos, jaune pastel réservé actif/focus/sélection).
   synthétisant `MouseEvent` plutôt que `PointerEvent` et omettant `ctrlKey` sur les roues, ce rapport porte
   explicitement `osInputCoverage: false` : entrée souris/trackpad OS réelle et énergie restent dues, donc V15 reste
   `EN COURS`.
+- Entrée OS du viewport : `50cc8ed` ajoute au HWND Vulkan la traduction locale de `WM_MOUSEWHEEL`,
+  `WM_MOUSEHWHEEL`, bouton/capture et mouvement vers le contrôleur Rust, via une file bornée de 1 024 événements. La
+  régression workstation utilise Win32 `SendInput` pour roue, Ctrl-roue et drag. Le test reproduisait exactement le
+  rouge `Windows wheel pan did not advance the native frame`; les tests Rust, Clippy strict, TypeScript/oxlint et Chrome
+  19/19 passent après le correctif. Le run Tauri post-correctif n'est pas encore une preuve : le bac à sable n'accède
+  pas au catalogue E2E dans AppData, et l'exécution hors bac à sable avec injection système exige une autorisation
+  humaine explicite. V15 reste donc `EN COURS` et `osInputCoverage` reste `false` jusqu'à un run release au SHA propre.
 
 ## 9. Definition of done de la reprise
 

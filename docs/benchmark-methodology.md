@@ -67,6 +67,11 @@ Cette preuve couvre caméra, rendu Vulkan, latence de la frontière Tauri et pla
 l'injection souris, roulette ou trackpad par l'OS ; `details.osInputCoverage` reste donc `false`. Les rapports de
 calibration et de confirmation restent côte à côte sous `artifacts/benchmarks/` lorsqu'un seuil est modifié.
 
+Sous Windows, la suite workstation exécute aussi `native-os-input.workstation.e2e.ts` avant le soak. Ce test emploie
+Win32 `SendInput` sur le HWND réel et exige qu'une roulette, une Ctrl-roulette et un drag avancent chacun le renderer
+après retour à l'idle. Il constitue une porte E2E distincte : son succès ne transforme pas rétroactivement les mesures
+sémantiques du rapport en mesures de latence OS, et un run empêché par l'isolation desktop n'est pas une preuve verte.
+
 ## Required future native scenarios
 
 - 60-second pan/zoom with real OS pointer, wheel and trackpad dispatch;
