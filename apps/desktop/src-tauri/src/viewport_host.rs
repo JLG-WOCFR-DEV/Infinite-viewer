@@ -4,6 +4,8 @@
     clippy::cast_sign_loss
 )]
 
+#[cfg(feature = "e2e")]
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -69,8 +71,20 @@ pub struct ViewportHost {
     scene_window_limit: usize,
     camera_bookmarks: HashMap<LayoutMode, Camera>,
     crop_interaction: Option<CropInteraction>,
+    #[cfg(feature = "e2e")]
+    e2e_surface_fault: Cell<Option<ViewportE2eSurfaceFault>>,
+    #[cfg(feature = "e2e")]
+    e2e_surface_recovery_count: Cell<u64>,
     #[cfg(windows)]
     overlay: WindowsViewportOverlay,
+}
+
+#[cfg(feature = "e2e")]
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ViewportE2eSurfaceFault {
+    Lost,
+    Outdated,
 }
 
 #[cfg(feature = "e2e")]
@@ -86,6 +100,7 @@ pub struct ViewportE2eSurfaceSnapshot {
     pub overlay_height: u32,
     pub actual_overlay_width: u32,
     pub actual_overlay_height: u32,
+    pub surface_recovery_count: u64,
     pub frame_index: u64,
 }
 
@@ -235,6 +250,10 @@ impl ViewportHost {
             scene_window_limit: 0,
             camera_bookmarks: HashMap::new(),
             crop_interaction: None,
+            #[cfg(feature = "e2e")]
+            e2e_surface_fault: Cell::new(None),
+            #[cfg(feature = "e2e")]
+            e2e_surface_recovery_count: Cell::new(0),
             #[cfg(windows)]
             overlay,
         })
@@ -285,8 +304,14 @@ impl ViewportHost {
             overlay_height: u32_dimension(overlay.height),
             actual_overlay_width,
             actual_overlay_height,
+            surface_recovery_count: self.e2e_surface_recovery_count.get(),
             frame_index: self.renderer.stats().frame_index,
         })
+    }
+
+    #[cfg(feature = "e2e")]
+    pub fn e2e_arm_surface_fault(&self, fault: ViewportE2eSurfaceFault) {
+        self.e2e_surface_fault.set(Some(fault));
     }
 
     pub fn apply_input(&mut self, batch: ViewportInputBatch) -> Result<ViewportInputResult, String> {
@@ -775,10 +800,25 @@ impl ViewportHost {
     }
 
     fn acquire_surface_texture(&self) -> Result<Option<wgpu::SurfaceTexture>, String> {
-        match self.surface.get_current_texture() {
+        #[cfg(feature = "e2e")]
+        let current_texture = self.e2e_surface_fault.take().map_or_else(
+            || self.surface.get_current_texture(),
+            |fault| match fault {
+                ViewportE2eSurfaceFault::Lost => wgpu::CurrentSurfaceTexture::Lost,
+                ViewportE2eSurfaceFault::Outdated => wgpu::CurrentSurfaceTexture::Outdated,
+            },
+        );
+        #[cfg(not(feature = "e2e"))]
+        let current_texture = self.surface.get_current_texture();
+        match current_texture {
             wgpu::CurrentSurfaceTexture::Success(texture)
             | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => Ok(Some(texture)),
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                #[cfg(feature = "e2e")]
+                {
+                    self.e2e_surface_recovery_count
+                        .set(self.e2e_surface_recovery_count.get().saturating_add(1));
+                }
                 self.surface.configure(&self.device, &self.config);
                 match self.surface.get_current_texture() {
                     wgpu::CurrentSurfaceTexture::Success(texture)

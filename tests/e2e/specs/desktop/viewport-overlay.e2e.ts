@@ -59,6 +59,26 @@ async function synchronizeAtScale(geometry: ViewportGeometry, dpiScale: number):
   );
 }
 
+async function recoverFromSurfaceFault(
+  geometry: ViewportGeometry,
+  fault: 'lost' | 'outdated',
+): Promise<unknown> {
+  return browser.tauri.execute(
+    async ({ core }, payload) => {
+      await core.invoke('viewport_e2e_arm_surface_fault', { fault: payload.fault });
+      await core.invoke('viewport_sync', {
+        payload: {
+          ...payload.geometry,
+          layoutMode: 'grid',
+          instanceCount: 3,
+        },
+      });
+      return core.invoke('viewport_e2e_surface_snapshot');
+    },
+    { geometry, fault },
+  );
+}
+
 describe('Infinite Viewer Windows viewport overlay', () => {
   it('hydrates and renders the three bundled samples through the native pipeline', async () => {
     const app = $('[data-testid="atlas-app"]');
@@ -185,5 +205,27 @@ describe('Infinite Viewer Windows viewport overlay', () => {
     }));
     expect(Reflect.get(afterDpiTransition.benchmark ?? {}, 'instanceCount')).toBe(3);
     expect(Reflect.get(afterDpiTransition.visibility ?? {}, 'visibleItemIds')).toHaveLength(3);
+
+    let surfaceSnapshot = await browser.tauri.execute(async ({ core }) =>
+      core.invoke('viewport_e2e_surface_snapshot'),
+    );
+    let recoveryCount = Number(Reflect.get(surfaceSnapshot ?? {}, 'surfaceRecoveryCount'));
+    let recoveredFrameIndex = Number(Reflect.get(surfaceSnapshot ?? {}, 'frameIndex'));
+    for (const fault of ['lost', 'outdated'] as const) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- Each injected surface fault must recover before the next.
+      surfaceSnapshot = await recoverFromSurfaceFault(geometry, fault);
+      expect(Reflect.get(surfaceSnapshot ?? {}, 'surfaceRecoveryCount')).toBe(recoveryCount + 1);
+      const frameIndex = Number(Reflect.get(surfaceSnapshot ?? {}, 'frameIndex'));
+      expect(frameIndex).toBeGreaterThan(recoveredFrameIndex);
+      recoveryCount += 1;
+      recoveredFrameIndex = frameIndex;
+    }
+
+    const afterSurfaceRecovery = await browser.tauri.execute(async ({ core }) => ({
+      benchmark: await core.invoke('viewport_benchmark_snapshot'),
+      visibility: await core.invoke('viewport_visibility_snapshot'),
+    }));
+    expect(Reflect.get(afterSurfaceRecovery.benchmark ?? {}, 'instanceCount')).toBe(3);
+    expect(Reflect.get(afterSurfaceRecovery.visibility ?? {}, 'visibleItemIds')).toHaveLength(3);
   });
 });

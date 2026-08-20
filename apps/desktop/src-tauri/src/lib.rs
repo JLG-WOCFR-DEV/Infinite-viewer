@@ -54,9 +54,9 @@ use serde::Deserialize;
 use tauri::{AppHandle, DragDropEvent, Emitter, Manager, State, WebviewWindow, WindowEvent};
 use tokio::sync::{Mutex, Notify};
 use tokio::time::{Instant as TokioInstant, MissedTickBehavior};
-#[cfg(feature = "e2e")]
-use viewport_host::ViewportE2eSurfaceSnapshot;
 use viewport_host::ViewportHost;
+#[cfg(feature = "e2e")]
+use viewport_host::{ViewportE2eSurfaceFault, ViewportE2eSurfaceSnapshot};
 
 macro_rules! desktop_invoke_handler {
     ($($extra:path),* $(,)?) => {
@@ -125,6 +125,22 @@ async fn viewport_e2e_surface_snapshot(
     host_guard.as_ref().map_or_else(
         || Err("viewport host must be initialized before reading its E2E surface snapshot".to_owned()),
         ViewportHost::e2e_surface_snapshot,
+    )
+}
+
+#[cfg(feature = "e2e")]
+#[tauri::command]
+async fn viewport_e2e_arm_surface_fault(
+    state: State<'_, ViewportState>,
+    fault: ViewportE2eSurfaceFault,
+) -> Result<(), String> {
+    let mut host_guard = state.host.lock().await;
+    host_guard.as_mut().map_or_else(
+        || Err("viewport host must be initialized before arming an E2E surface fault".to_owned()),
+        |host| {
+            host.e2e_arm_surface_fault(fault);
+            Ok(())
+        },
     )
 }
 
@@ -649,6 +665,7 @@ pub fn run() -> Result<(), tauri::Error> {
     #[cfg(feature = "e2e")]
     let builder = builder.invoke_handler(desktop_invoke_handler![
         app_e2e_process_id,
+        viewport_e2e_arm_surface_fault,
         viewport_e2e_surface_snapshot,
         library_e2e_arm_scan_pause,
         library_e2e_drop_paths,
