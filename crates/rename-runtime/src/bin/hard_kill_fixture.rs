@@ -19,6 +19,7 @@ use atlas_rename_core::{
     PreparedRenameEntry, PreparedRenameOperation, RenameEntryState, RenameOperationState, TransitionKind,
 };
 use atlas_rename_fs::{fingerprint_regular_file, publish_rename_entry, stage_rename_entry};
+use atlas_rename_runtime::{SystemJournalClock, execute_prepared_rename, prepare_rename_undo};
 use image::{ImageBuffer, Rgba};
 use uuid::Uuid;
 
@@ -67,7 +68,7 @@ fn main() {
     let canonical = fs::canonicalize(&work).unwrap_or_else(|error| panic!("canonicalize: {error}"));
     let source_key = NativePathKey::from_absolute_path(&canonical.join("before.png"))
         .unwrap_or_else(|error| panic!("source key: {error}"));
-    let operation = PreparedRenameOperation::new(
+    let forward_operation = PreparedRenameOperation::new(
         Uuid::new_v4(),
         summary.root_id,
         [0x41; 32],
@@ -89,6 +90,19 @@ fn main() {
         )],
     )
     .unwrap_or_else(|error| panic!("operation: {error}"));
+    let operation = if mode.starts_with("undo-") {
+        execute_prepared_rename(&mut store, &forward_operation, &mut SystemJournalClock)
+            .unwrap_or_else(|error| panic!("complete forward rename: {error}"));
+        prepare_rename_undo(
+            &mut store,
+            forward_operation.operation_id(),
+            Uuid::new_v4(),
+            now_ms(),
+        )
+        .unwrap_or_else(|error| panic!("prepare undo: {error}"))
+    } else {
+        forward_operation
+    };
     store
         .prepare_rename_operation(&operation)
         .unwrap_or_else(|error| panic!("prepare: {error}"));
@@ -103,7 +117,7 @@ fn main() {
         )
         .unwrap_or_else(|error| panic!("staging transition: {error}"));
     stage_rename_entry(&operation.entries()[0]).unwrap_or_else(|error| panic!("stage: {error}"));
-    if mode == "publish" {
+    if mode.ends_with("publish") {
         revision = store
             .checkpoint_rename_entry(
                 operation.operation_id(),

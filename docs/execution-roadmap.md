@@ -288,9 +288,9 @@ L’`asset_id` reste l’identité ; le chemin est une localisation mutable.
 | R07 | EN COURS | Sol + Terra  | E4     | R05, R06  | staging même volume et checkpoints durables                 | fault injection avant/après chaque rename ; aucune perte/duplication                  |
 | R08 | EN COURS | Sol          | E3     | R07       | recovery idempotent au démarrage                            | startup + hard-kill staging Windows verts ; preuve macOS du même binaire reste        |
 | R09 | FAIT     | Terra + Sol  | E2     | R07       | commit catalogue/FTS/cache                                  | transaction atomique, identité/géométrie/rating/tags/cache conservés                  |
-| R10 | EN COURS | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | moteur 23/23 + Undo/Resume WebView2 13/13 ; hard-kill process reste                   |
+| R10 | EN COURS | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | moteur + hard-kill Undo Windows verts ; reprise WebView2 13/13 ; macOS reste          |
 | R11 | EN COURS | Luna + Terra | E3     | R04       | aperçu exhaustif Base UI                                    | E2E macOS + WebView2 Windows 11/11 rename/Undo à `e88712e` ; `evidenceEligible` reste |
-| R12 | EN COURS | Luna + Terra | E3     | R07–R10   | historique, rapport et reprise UX persistants               | Resume + reprise `setup()` WebView2 13/13 ; hard-kill process et rapport restent      |
+| R12 | EN COURS | Luna + Terra | E3     | R07–R10   | historique, rapport et reprise UX persistants               | Resume WebView2 13/13 + hard-kill Undo Windows verts ; rapport et macOS restent       |
 | R13 | EN COURS | Sol          | E4     | R07–R12   | chaos test 1k+ fichiers macOS/Windows                       | Windows : cycle 1k + kill/tiers + fautes OS 112/5 verts ; rejeu macOS reste           |
 | R14 | FAIT     | Terra        | E2     | R01       | trait `FileTypeDetector` et fake déterministe               | timeout/cancel/score/version du modèle ; aucune dépendance renderer/React             |
 | R15 | FAIT     | Sol + Terra  | E2     | R14       | spike Magika embarqué vs sidecar worker                     | sidecar dédié retenu ; mesures macOS faites, reproduction Windows due en R16          |
@@ -367,6 +367,11 @@ vert. Sur Windows, `atlas-rename-runtime` passe 25/25 et les deux hard-kill stag
 L'injection Windows reproduit aussi `ERROR_DISK_FULL` (112) avant staging et `ERROR_ACCESS_DENIED` (5) avant publication :
 chaque erreur conserve exactement un exemplaire, puis la reprise publie et ferme le journal. Le rejeu macOS reste dû ;
 ces tests ne ferment donc pas R13.
+
+R10/R12 ajoutent une interruption de processus réelle pendant Undo, d'abord après le syscall de staging puis après le
+syscall de publication, avant leurs checkpoints respectifs. Sur Windows, les deux reprises restaurent le nom original,
+conservent un seul exemplaire et terminent la nouvelle opération avec sa lignée `Undo`. Le rejeu du même fixture sur
+macOS et le rapport détaillé R12 restent dus.
 
 R01 est fixé par l’ADR 0026 : aucun écrasement, staging sibling sur le même volume pour la casse et les cycles, identité
 native exacte, recovery fail-closed et Undo conditionnel à l’empreinte post-opération. R02 livre le parseur pur borné :
