@@ -401,8 +401,10 @@ au repos, jaune pastel réservé actif/focus/sélection).
   dépôt (`CompareStringOrdinal`, `FILE_CASE_SENSITIVE_INFO`) sont la seule référence.
 - Antivirus/Defender : peut fausser les benchmarks I/O ; consigner l'état dans le rapport machine.
 - `bundle.active` reste `false` : aucune activation de packaging sans décision explicite (B13).
-- Écrans : si un seul écran est disponible, noter que mixed-DPI (V12/V13) reste non prouvé —
-  ne pas le marquer fait.
+- Écrans : la tranche `44b4596` prouve dans le vrai profil Tauri/WebView2 les transitions synthétiques
+  1,25× → 1,75× → DPI réel. La config wgpu, le rectangle demandé et la taille cliente du HWND enfant coïncident,
+  les frames avancent et les trois assets restent visibles. Si un seul écran est disponible, le déplacement physique
+  mixed-DPI (V12/V13) reste non prouvé ; trackpad et surface/device loss restent également dus. Ne pas marquer V12 fait.
 
 ## 9. Definition of done de la reprise
 
