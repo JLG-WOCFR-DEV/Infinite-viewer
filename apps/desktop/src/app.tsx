@@ -3,10 +3,6 @@ import {
   type BrowseClassificationFilter,
   type BrowsePage,
   type LayoutMode,
-  type RenameExecutionResult,
-  type RenameOperationSummary,
-  type RenamePreviewResult,
-  type RenameResumeResult,
   type ViewportSyncResult,
 } from '@atlas/contracts';
 import { AtlasTooltipProvider } from '@atlas/ui';
@@ -39,15 +35,14 @@ import { useLibraryScanController } from './hooks/use-library-scan-controller';
 import { useMediaPreviewPipeline } from './hooks/use-media-preview-pipeline';
 import { useLibrarySearch } from './hooks/use-library-search';
 import { usePaletteCommands } from './hooks/use-palette-commands';
+import { useRenameSession, type RenameSession } from './hooks/use-rename-session';
 import {
   chooseLibraryFolder,
   openSampleLibrary,
   readBrowsePage,
-  readBrowseLocations,
   scanLibraryFolder,
 } from './services/library-service';
 import { restartMediaWorker } from './services/media-worker-service';
-import { findLatestActionableRenameOperation } from './services/rename-service';
 import { resetViewportCamera, revealViewportItem } from './services/viewport-service';
 import { useDiagnosticLogStore } from './stores/use-diagnostic-log-store';
 import { useLibraryStore } from './stores/use-library-store';
@@ -55,14 +50,6 @@ import { useMediaWorkerStore } from './stores/use-media-worker-store';
 import { useUiStore } from './stores/use-ui-store';
 
 const WEBVIEW_READY_MS = performance.now();
-
-interface RenameSession {
-  readonly rootId: string;
-  readonly selections: ReadonlyArray<{ readonly assetId: string; readonly locationKey: string }>;
-  readonly historyOperation?: RenameOperationSummary & {
-    readonly availableAction: 'undo' | 'resume' | 'reviewRoot';
-  };
-}
 
 const EMPTY_RENDERER_STATE: ViewportSyncResult = {
   ready: false,
@@ -184,19 +171,7 @@ export function App() {
   const [rendererState, setRendererState] = useState(EMPTY_RENDERER_STATE);
   const [paletteQuery, setPaletteQuery] = useState('');
   const [focusNavigationError, setFocusNavigationError] = useState<string | null>(null);
-  const [renameSession, setRenameSession] = useState<RenameSession | null>(null);
-  const [latestRenameOperation, setLatestRenameOperation] = useState<RenameOperationSummary | null>(null);
   const renameSessionRef = useRef<RenameSession | null>(null);
-  const renameOpenTriggerRef = useRef<HTMLButtonElement>(null);
-  const renameHistoryTriggerRef = useRef<HTMLButtonElement>(null);
-  const selectionLabelRef = useRef<HTMLParagraphElement>(null);
-  const restoreRenameHistoryFocusRef = useRef(false);
-  const renameHistoryGenerationRef = useRef(0);
-  const invalidatedRenameResumeRef = useRef<{
-    readonly rootId: string;
-    readonly operationId: string;
-    readonly revision: string;
-  } | null>(null);
   const focusNavigationGenerationRef = useRef(0);
   const focusTargetIndexRef = useRef<number | null>(null);
   const librarySearch = useLibrarySearch(commandPaletteOpen, rootId, paletteQuery, catalogRevision);
@@ -250,6 +225,30 @@ export function App() {
     [selectedAssets],
   );
   const {
+    session: renameSession,
+    latestOperation: latestRenameOperation,
+    renameOpenTriggerRef,
+    renameHistoryTriggerRef,
+    selectionLabelRef,
+    open: handleOpenRename,
+    openHistory: handleOpenRenameHistory,
+    close: handleCloseRename,
+    completed: handleRenameCompleted,
+    resumeCompleted: handleRenameResumeCompleted,
+    resumeInvalidated: handleRenameResumeInvalidated,
+    refreshHistory: refreshRenameHistory,
+  } = useRenameSession({
+    rootId,
+    selectedAssets,
+    inspectorVisible,
+    browseFilter,
+    sessionRef: renameSessionRef,
+    invalidateLibraryScan,
+    setLibraryStatus,
+    toggleInspector,
+    reconcileRenameRefresh,
+  });
+  const {
     saving: classificationSaving,
     error: classificationError,
     change: handleClassificationChange,
@@ -276,210 +275,6 @@ export function App() {
     selectedAsset,
     selectedContentAssets,
   });
-
-  const refreshRenameHistory = useCallback(async (requestedRootId: string | null) => {
-    const generation = renameHistoryGenerationRef.current + 1;
-    renameHistoryGenerationRef.current = generation;
-    if (!requestedRootId) {
-      setLatestRenameOperation(null);
-      return;
-    }
-    try {
-      const operation = await Effect.runPromise(findLatestActionableRenameOperation(requestedRootId));
-      if (
-        renameHistoryGenerationRef.current !== generation ||
-        useLibraryStore.getState().rootId?.toLowerCase() !== requestedRootId.toLowerCase()
-      ) {
-        return;
-      }
-      const invalidated = invalidatedRenameResumeRef.current;
-      if (
-        operation?.availableAction === 'resume' &&
-        invalidated &&
-        operation.rootId.toLowerCase() === invalidated.rootId.toLowerCase() &&
-        operation.operationId.toLowerCase() === invalidated.operationId.toLowerCase() &&
-        operation.revision === invalidated.revision
-      ) {
-        setLatestRenameOperation(null);
-      } else {
-        invalidatedRenameResumeRef.current = null;
-        setLatestRenameOperation(operation);
-      }
-    } catch {
-      if (
-        renameHistoryGenerationRef.current === generation &&
-        useLibraryStore.getState().rootId?.toLowerCase() === requestedRootId.toLowerCase()
-      ) {
-        setLatestRenameOperation(null);
-      }
-    }
-  }, []);
-
-  const handleOpenRename = useCallback(() => {
-    if (!rootId || selectedAssets.length === 0) return;
-    invalidateLibraryScan();
-    setLibraryStatus('ready');
-    const session = {
-      rootId,
-      selections: selectedAssets.map((asset) => ({
-        assetId: asset.assetId,
-        locationKey: asset.locationKey,
-      })),
-    };
-    restoreRenameHistoryFocusRef.current = false;
-    renameSessionRef.current = session;
-    setRenameSession(session);
-    if (!inspectorVisible) toggleInspector();
-  }, [inspectorVisible, invalidateLibraryScan, rootId, selectedAssets, setLibraryStatus, toggleInspector]);
-
-  const handleOpenRenameHistory = useCallback(() => {
-    const availableAction = latestRenameOperation?.availableAction;
-    if (
-      !rootId ||
-      !latestRenameOperation ||
-      latestRenameOperation.rootId.toLowerCase() !== rootId.toLowerCase() ||
-      (availableAction !== 'undo' && availableAction !== 'resume' && availableAction !== 'reviewRoot')
-    ) {
-      return;
-    }
-    invalidateLibraryScan();
-    setLibraryStatus('ready');
-    const session: RenameSession = {
-      rootId,
-      selections: [],
-      historyOperation: { ...latestRenameOperation, availableAction },
-    };
-    restoreRenameHistoryFocusRef.current = true;
-    renameSessionRef.current = session;
-    setRenameSession(session);
-    if (!inspectorVisible) toggleInspector();
-  }, [
-    inspectorVisible,
-    invalidateLibraryScan,
-    latestRenameOperation,
-    rootId,
-    setLibraryStatus,
-    toggleInspector,
-  ]);
-
-  const handleCloseRename = useCallback(() => {
-    const shouldRestoreHistoryFocus =
-      restoreRenameHistoryFocusRef.current && renameSessionRef.current?.historyOperation !== undefined;
-    restoreRenameHistoryFocusRef.current = shouldRestoreHistoryFocus;
-    renameSessionRef.current = null;
-    setRenameSession(null);
-  }, []);
-
-  const handleRenameCompleted = useCallback(
-    async (preview: RenamePreviewResult, result: RenameExecutionResult) => {
-      const current = useLibraryStore.getState();
-      const session = renameSession;
-      if (
-        !session ||
-        result.operationId.toLowerCase() !== preview.previewId.toLowerCase() ||
-        current.rootId?.toLowerCase() !== session.rootId.toLowerCase()
-      ) {
-        throw new Error('Le contexte de la bibliothèque a changé pendant le renommage.');
-      }
-      const expectedWindowOffset = current.windowOffset;
-      const expectedWindowLimit = current.windowLimit;
-      const expectedCatalogRevision = current.catalogRevision;
-      const locationKeys = preview.entries.map((entry) => entry.locationKey);
-      const [renamed, page] = await Promise.all([
-        Effect.runPromise(readBrowseLocations(session.rootId, locationKeys)),
-        readBrowsePage(
-          session.rootId,
-          expectedWindowOffset,
-          Math.max(expectedWindowLimit, BROWSE_WINDOW_PAGE_SIZE),
-          browseFilter,
-        ),
-        refreshRenameHistory(session.rootId),
-      ]);
-      const latest = useLibraryStore.getState();
-      if (latest.rootId?.toLowerCase() !== session.rootId.toLowerCase()) {
-        throw new Error('La bibliothèque active a changé avant son rafraîchissement.');
-      }
-      if (
-        latest.windowOffset !== expectedWindowOffset ||
-        latest.windowLimit !== expectedWindowLimit ||
-        latest.catalogRevision !== expectedCatalogRevision
-      ) {
-        throw new Error('La fenêtre de navigation a changé avant le rafraîchissement du renommage.');
-      }
-      reconcileRenameRefresh(page, renamed);
-    },
-    [browseFilter, reconcileRenameRefresh, refreshRenameHistory, renameSession],
-  );
-
-  const handleRenameResumeCompleted = useCallback(
-    async (result: RenameResumeResult) => {
-      const current = useLibraryStore.getState();
-      const session = renameSession;
-      if (
-        !session?.historyOperation ||
-        session.historyOperation.availableAction !== 'resume' ||
-        result.rootId.toLowerCase() !== session.rootId.toLowerCase() ||
-        result.operationId.toLowerCase() !== session.historyOperation.operationId.toLowerCase() ||
-        result.entryCount !== session.historyOperation.entryCount ||
-        current.rootId?.toLowerCase() !== session.rootId.toLowerCase()
-      ) {
-        throw new Error('Le contexte de la bibliothèque a changé pendant la reprise.');
-      }
-      const expectedWindowOffset = current.windowOffset;
-      const expectedWindowLimit = current.windowLimit;
-      const expectedCatalogRevision = current.catalogRevision;
-      const [resumed, page] = await Promise.all([
-        Effect.runPromise(readBrowseLocations(session.rootId, result.locationKeys)),
-        readBrowsePage(
-          session.rootId,
-          expectedWindowOffset,
-          Math.max(expectedWindowLimit, BROWSE_WINDOW_PAGE_SIZE),
-          browseFilter,
-        ),
-        refreshRenameHistory(session.rootId),
-      ]);
-      const latest = useLibraryStore.getState();
-      if (latest.rootId?.toLowerCase() !== session.rootId.toLowerCase()) {
-        throw new Error('La bibliothèque active a changé avant son rafraîchissement.');
-      }
-      if (
-        latest.windowOffset !== expectedWindowOffset ||
-        latest.windowLimit !== expectedWindowLimit ||
-        latest.catalogRevision !== expectedCatalogRevision
-      ) {
-        throw new Error('La fenêtre de navigation a changé avant le rafraîchissement de la reprise.');
-      }
-      reconcileRenameRefresh(page, resumed);
-    },
-    [browseFilter, reconcileRenameRefresh, refreshRenameHistory, renameSession],
-  );
-
-  const handleRenameResumeInvalidated = useCallback(
-    async (invalidatedRootId: string, invalidatedOperationId: string) => {
-      const session = renameSessionRef.current;
-      if (
-        !session?.historyOperation ||
-        session.historyOperation.availableAction !== 'resume' ||
-        session.rootId.toLowerCase() !== invalidatedRootId.toLowerCase() ||
-        session.historyOperation.operationId.toLowerCase() !== invalidatedOperationId.toLowerCase() ||
-        useLibraryStore.getState().rootId?.toLowerCase() !== invalidatedRootId.toLowerCase()
-      ) {
-        return;
-      }
-      invalidatedRenameResumeRef.current = {
-        rootId: invalidatedRootId,
-        operationId: invalidatedOperationId,
-        revision: session.historyOperation.revision,
-      };
-      setLatestRenameOperation(null);
-      await refreshRenameHistory(invalidatedRootId);
-      if (renameSessionRef.current !== session) return;
-      restoreRenameHistoryFocusRef.current = true;
-      renameSessionRef.current = null;
-      setRenameSession(null);
-    },
-    [refreshRenameHistory],
-  );
 
   const collections = useMemo(
     () => [['Toutes les images', catalogTotal.toLocaleString('fr-FR')]] as const,
@@ -550,30 +345,13 @@ export function App() {
   }, [theme]);
 
   useEffect(() => {
-    if (renameSession !== null || !restoreRenameHistoryFocusRef.current) return;
-    restoreRenameHistoryFocusRef.current = false;
-    const renameOpenTrigger = renameOpenTriggerRef.current;
-    const trigger =
-      renameHistoryTriggerRef.current ??
-      (renameOpenTrigger && !renameOpenTrigger.disabled ? renameOpenTrigger : selectionLabelRef.current);
-    if (trigger?.isConnected && trigger.getClientRects().length > 0) {
-      trigger.focus({ preventScroll: true });
-    }
-  }, [renameSession]);
-
-  useEffect(() => {
     focusTargetIndexRef.current = selectedAsset?.layoutIndex ?? null;
   }, [selectedAsset?.layoutIndex]);
 
   useEffect(() => {
     focusNavigationGenerationRef.current += 1;
     setFocusNavigationError(null);
-    renameSessionRef.current = null;
-    invalidatedRenameResumeRef.current = null;
-    restoreRenameHistoryFocusRef.current = false;
-    setRenameSession(null);
-    void refreshRenameHistory(rootId);
-  }, [refreshRenameHistory, rootId]);
+  }, [rootId]);
 
   const handleRevealSelectionFromShortcut = useCallback(() => {
     const itemId = useLibraryStore.getState().selectedLocationKey;
