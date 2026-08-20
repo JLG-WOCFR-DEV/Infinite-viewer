@@ -32,10 +32,10 @@ import { InspectorSelectionHeader } from './components/inspector-selection-heade
 import { LibrarySidebar } from './components/library-sidebar';
 import { RenamePanel } from './components/rename-panel';
 import { ViewportRegion } from './components/viewport-region';
-import type { DiagnosticRuntimeSnapshot } from './diagnostics/diagnostic-report';
 import { BROWSE_WINDOW_PAGE_SIZE } from './hooks/browse-window-scheduling';
 import { useApplicationShortcuts } from './hooks/use-application-shortcuts';
 import { useBrowsePageWindow } from './hooks/use-browse-page-window';
+import { useDiagnosticRuntimeSnapshot } from './hooks/use-diagnostic-runtime-snapshot';
 import { useMediaPreviewPipeline } from './hooks/use-media-preview-pipeline';
 import { useLibrarySearch } from './hooks/use-library-search';
 import { usePaletteCommands } from './hooks/use-palette-commands';
@@ -999,52 +999,19 @@ export function App() {
     onToggleDiagnosticConsole: toggleDiagnosticConsole,
   });
 
-  const diagnosticSnapshot = useMemo<DiagnosticRuntimeSnapshot>(
-    () => ({
-      runtime:
-        typeof window !== 'undefined' && window.__TAURI_INTERNALS__ !== undefined ? 'tauri' : 'browser',
-      libraryStatus,
-      libraryTotal,
-      libraryError,
-      scanIssueCount: scanIssues.length,
-      selectedCount: selectedLocationKeys.length,
-      mediaHealth: mediaWorkerStatus.health,
-      mediaAvailable: mediaWorkerStatus.available,
-      mediaActiveJobs: mediaWorkerStatus.activeJobs,
-      mediaQueuedJobs: mediaWorkerStatus.queuedJobs,
-      mediaCompletedJobs,
-      mediaFailedJobs,
-      mediaRestartCount: mediaWorkerStatus.restartCount,
-      rendererReady: rendererState.ready,
-      rendererBackend: rendererState.backend,
-      rendererAdapter: rendererState.adapter,
-      instanceCount: rendererState.instanceCount,
-      frameIndex: rendererState.frameIndex,
-      lastFrameCpuMs: rendererState.lastFrameCpuMs,
-      probe: diagnosticProbe,
-    }),
-    [
-      diagnosticProbe,
-      libraryError,
-      libraryStatus,
-      libraryTotal,
-      mediaCompletedJobs,
-      mediaFailedJobs,
-      mediaWorkerStatus.activeJobs,
-      mediaWorkerStatus.available,
-      mediaWorkerStatus.health,
-      mediaWorkerStatus.queuedJobs,
-      mediaWorkerStatus.restartCount,
-      rendererState.adapter,
-      rendererState.backend,
-      rendererState.frameIndex,
-      rendererState.instanceCount,
-      rendererState.lastFrameCpuMs,
-      rendererState.ready,
-      scanIssues.length,
-      selectedLocationKeys.length,
-    ],
-  );
+  const diagnosticSnapshot = useDiagnosticRuntimeSnapshot({
+    runtime: typeof window !== 'undefined' && window.__TAURI_INTERNALS__ !== undefined ? 'tauri' : 'browser',
+    libraryStatus,
+    libraryTotal,
+    libraryError,
+    scanIssueCount: scanIssues.length,
+    selectedCount: selectedLocationKeys.length,
+    mediaWorkerStatus,
+    mediaCompletedJobs,
+    mediaFailedJobs,
+    rendererState,
+    probe: diagnosticProbe,
+  });
 
   const runPaletteCommand = (command: PaletteCommand) => {
     if (command.disabled) return;
