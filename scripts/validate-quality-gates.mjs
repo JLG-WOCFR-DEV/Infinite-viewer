@@ -102,24 +102,35 @@ const browserE2e = await readFile('tests/e2e/specs/browser/shell.e2e.ts', 'utf8'
 assert(browserE2e.includes('AxeBuilder'), 'browser E2E must retain automated accessibility checks');
 assert(browserE2e.includes('wcag2aa'), 'browser E2E must retain WCAG AA coverage');
 
-const app = await readFile('apps/desktop/src/app.tsx', 'utf8');
-const viewport = await readFile('apps/desktop/src/components/viewport-region.tsx', 'utf8');
-for (const selector of [
-  'atlas-app',
-  'atlas-toolbar',
-  'layout-grid',
-  'layout-canvas',
-  'layout-focus',
-  'command-palette-trigger',
-  'theme-toggle',
-  'atlas-status',
-  'media-worker-health',
-  'renderer-backend',
-  'renderer-cpu',
-]) {
-  assert(app.includes(`data-testid="${selector}"`), `stable E2E selector missing: ${selector}`);
+const stableSelectorFiles = {
+  'apps/desktop/src/app.tsx': ['atlas-app'],
+  'apps/desktop/src/components/application-toolbar.tsx': [
+    'atlas-toolbar',
+    'layout-grid',
+    'layout-canvas',
+    'layout-focus',
+    'command-palette-trigger',
+    'theme-toggle',
+  ],
+  'apps/desktop/src/components/application-status-bar.tsx': [
+    'atlas-status',
+    'media-worker-health',
+    'renderer-backend',
+    'renderer-cpu',
+  ],
+  'apps/desktop/src/components/viewport-region.tsx': ['atlas-viewport'],
+};
+const stableSelectorSources = await Promise.all(
+  Object.keys(stableSelectorFiles).map(async (path) => [path, await readFile(path, 'utf8')]),
+);
+for (const [path, source] of stableSelectorSources) {
+  for (const selector of stableSelectorFiles[path]) {
+    assert(
+      source.includes(`data-testid="${selector}"`),
+      `stable E2E selector missing: ${selector} in ${path}`,
+    );
+  }
 }
-assert(viewport.includes('data-testid="atlas-viewport"'), 'viewport E2E selector missing');
 
 const desktopCargo = await readFile('apps/desktop/src-tauri/Cargo.toml', 'utf8');
 const desktopRust = await readFile('apps/desktop/src-tauri/src/lib.rs', 'utf8');
