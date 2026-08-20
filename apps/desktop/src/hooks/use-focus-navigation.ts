@@ -1,0 +1,174 @@
+import type { BrowseAsset, BrowseClassificationFilter, BrowsePage } from '@atlas/contracts';
+import { useCallback, useEffect, useRef, useState } from 'react';
+
+import { readBrowsePage } from '../services/library-service';
+import { useLibraryStore } from '../stores/use-library-store';
+
+const FOCUS_PAGE_LIMIT = 5;
+
+export interface FocusPageRequest {
+  readonly offset: number;
+  readonly limit: number;
+}
+
+export function createFocusPageRequest(total: number, targetIndex: number): FocusPageRequest {
+  const limit = Math.min(FOCUS_PAGE_LIMIT, Math.max(total, 0));
+  const maximumOffset = Math.max(total - limit, 0);
+  return {
+    offset: Math.min(Math.max(targetIndex - Math.floor(limit / 2), 0), maximumOffset),
+    limit,
+  };
+}
+
+export interface FocusNavigationAttempt {
+  readonly rootId: string | null;
+  readonly total: number;
+  readonly filter: BrowseClassificationFilter;
+  readonly selectedIndex: number | null;
+  readonly getCatalogRevision: () => number;
+  readonly findLoadedAsset: (layoutIndex: number) => BrowseAsset | undefined;
+  readonly readPage: (
+    rootId: string,
+    offset: number,
+    limit: number,
+    filter: BrowseClassificationFilter,
+  ) => Promise<BrowsePage>;
+  readonly onStart: () => void;
+  readonly onPage: (page: BrowsePage, expectedCatalogRevision: number) => void;
+  readonly onSelect: (locationKey: string) => void;
+  readonly onError: (message: string) => void;
+}
+
+export class FocusNavigationController {
+  private generation = 0;
+  private targetIndex: number | null = null;
+
+  syncTarget(layoutIndex: number | null): void {
+    this.targetIndex = layoutIndex;
+  }
+
+  invalidate(layoutIndex: number | null): void {
+    this.generation += 1;
+    this.targetIndex = layoutIndex;
+  }
+
+  currentTarget(fallbackIndex: number | null): number | null {
+    return this.targetIndex ?? fallbackIndex;
+  }
+
+  async navigateTo(requestedIndex: number, attempt: FocusNavigationAttempt): Promise<void> {
+    if (!attempt.rootId || attempt.total <= 0) return;
+    const targetIndex = Math.min(Math.max(requestedIndex, 0), attempt.total - 1);
+    const generation = this.generation + 1;
+    const expectedCatalogRevision = attempt.getCatalogRevision();
+    this.generation = generation;
+    this.targetIndex = targetIndex;
+    attempt.onStart();
+
+    const loaded = attempt.findLoadedAsset(targetIndex);
+    if (loaded) {
+      attempt.onSelect(loaded.locationKey);
+      return;
+    }
+
+    const request = createFocusPageRequest(attempt.total, targetIndex);
+    try {
+      const page = await attempt.readPage(attempt.rootId, request.offset, request.limit, attempt.filter);
+      if (this.generation !== generation || attempt.getCatalogRevision() !== expectedCatalogRevision) return;
+      attempt.onPage(page, expectedCatalogRevision);
+      const target = page.assets.find((asset) => asset.layoutIndex === targetIndex);
+      if (!target) {
+        throw new Error(`L’image ${targetIndex + 1} n’est pas disponible dans le catalogue.`);
+      }
+      attempt.onSelect(target.locationKey);
+    } catch (error: unknown) {
+      if (this.generation !== generation) return;
+      this.targetIndex = attempt.selectedIndex;
+      attempt.onError(error instanceof Error ? error.message : String(error));
+    }
+  }
+}
+
+interface FocusNavigationError {
+  readonly rootId: string;
+  readonly message: string;
+}
+
+export interface UseFocusNavigationOptions {
+  readonly rootId: string | null;
+  readonly total: number;
+  readonly filter: BrowseClassificationFilter;
+  readonly selectedLayoutIndex: number | null;
+}
+
+export interface FocusNavigationState {
+  readonly error: string | null;
+  readonly navigate: (delta: number) => void;
+  readonly navigateBoundary: (boundary: 'first' | 'last') => void;
+}
+
+export function useFocusNavigation({
+  rootId,
+  total,
+  filter,
+  selectedLayoutIndex,
+}: UseFocusNavigationOptions): FocusNavigationState {
+  const setFocusWindow = useLibraryStore((state) => state.setFocusWindow);
+  const selectLocation = useLibraryStore((state) => state.selectLocation);
+  const [failure, setFailure] = useState<FocusNavigationError | null>(null);
+  const controllerRef = useRef<FocusNavigationController | null>(null);
+  const selectedIndexRef = useRef(selectedLayoutIndex);
+  if (controllerRef.current === null) controllerRef.current = new FocusNavigationController();
+  const controller = controllerRef.current;
+
+  useEffect(() => {
+    selectedIndexRef.current = selectedLayoutIndex;
+    controller.syncTarget(selectedLayoutIndex);
+  }, [controller, selectedLayoutIndex]);
+  useEffect(() => controller.invalidate(selectedIndexRef.current), [controller, rootId]);
+
+  const navigateTo = useCallback(
+    (requestedIndex: number) =>
+      controller.navigateTo(requestedIndex, {
+        rootId,
+        total,
+        filter,
+        selectedIndex: selectedLayoutIndex,
+        getCatalogRevision: () => useLibraryStore.getState().catalogRevision,
+        findLoadedAsset: (layoutIndex) =>
+          useLibraryStore.getState().assets.find((asset) => asset.layoutIndex === layoutIndex),
+        readPage: readBrowsePage,
+        onStart: () => setFailure(null),
+        onPage: setFocusWindow,
+        onSelect: (locationKey) => selectLocation(locationKey, 'replace'),
+        onError: (message) => {
+          if (rootId) setFailure({ rootId, message });
+        },
+      }),
+    [controller, filter, rootId, selectLocation, selectedLayoutIndex, setFocusWindow, total],
+  );
+
+  const navigate = useCallback(
+    (delta: number) => {
+      const currentIndex = controller.currentTarget(selectedLayoutIndex);
+      if (currentIndex === null) return;
+      void navigateTo(currentIndex + delta);
+    },
+    [controller, navigateTo, selectedLayoutIndex],
+  );
+
+  const navigateBoundary = useCallback(
+    (boundary: 'first' | 'last') => {
+      if (total <= 0) return;
+      void navigateTo(boundary === 'first' ? 0 : total - 1);
+    },
+    [navigateTo, total],
+  );
+
+  return {
+    error:
+      failure && rootId && failure.rootId.toLowerCase() === rootId.toLowerCase() ? failure.message : null,
+    navigate,
+    navigateBoundary,
+  };
+}

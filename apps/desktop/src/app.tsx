@@ -30,6 +30,7 @@ import { useAssetGeometryEditor } from './hooks/use-asset-geometry-editor';
 import { useBrowseClassificationFilter } from './hooks/use-browse-classification-filter';
 import { useBrowsePageWindow } from './hooks/use-browse-page-window';
 import { useDiagnosticRuntimeSnapshot } from './hooks/use-diagnostic-runtime-snapshot';
+import { useFocusNavigation } from './hooks/use-focus-navigation';
 import { useLibraryFolderIntake } from './hooks/use-library-folder-intake';
 import { useLibraryScanController } from './hooks/use-library-scan-controller';
 import { useMediaPreviewPipeline } from './hooks/use-media-preview-pipeline';
@@ -170,10 +171,7 @@ export function App() {
   const retryFailedPreviews = useMediaWorkerStore((state) => state.retryFailedPreviews);
   const [rendererState, setRendererState] = useState(EMPTY_RENDERER_STATE);
   const [paletteQuery, setPaletteQuery] = useState('');
-  const [focusNavigationError, setFocusNavigationError] = useState<string | null>(null);
   const renameSessionRef = useRef<RenameSession | null>(null);
-  const focusNavigationGenerationRef = useRef(0);
-  const focusTargetIndexRef = useRef<number | null>(null);
   const librarySearch = useLibrarySearch(commandPaletteOpen, rootId, paletteQuery, catalogRevision);
   const {
     filter: browseFilter,
@@ -211,6 +209,16 @@ export function App() {
     () => assets.find((asset) => asset.locationKey === selectedLocationKey) ?? null,
     [assets, selectedLocationKey],
   );
+  const {
+    error: focusNavigationError,
+    navigate: navigateFocus,
+    navigateBoundary: navigateFocusToBoundary,
+  } = useFocusNavigation({
+    rootId,
+    total: libraryTotal,
+    filter: browseFilter,
+    selectedLayoutIndex: selectedAsset?.layoutIndex ?? null,
+  });
 
   const selectedAssets = useMemo(() => {
     const assetsByLocation = new Map(assets.map((asset) => [asset.locationKey, asset]));
@@ -281,77 +289,9 @@ export function App() {
     [catalogTotal],
   );
 
-  const navigateFocusTo = useCallback(
-    async (requestedIndex: number) => {
-      if (!rootId || libraryTotal <= 0) return;
-      const targetIndex = Math.min(Math.max(requestedIndex, 0), libraryTotal - 1);
-      const generation = focusNavigationGenerationRef.current + 1;
-      const expectedCatalogRevision = useLibraryStore.getState().catalogRevision;
-      focusNavigationGenerationRef.current = generation;
-      focusTargetIndexRef.current = targetIndex;
-      setFocusNavigationError(null);
-
-      const loaded = useLibraryStore.getState().assets.find((asset) => asset.layoutIndex === targetIndex);
-      if (loaded) {
-        selectLocation(loaded.locationKey, 'replace');
-        return;
-      }
-
-      const limit = Math.min(5, libraryTotal);
-      const maximumOffset = Math.max(libraryTotal - limit, 0);
-      const offset = Math.min(Math.max(targetIndex - Math.floor(limit / 2), 0), maximumOffset);
-
-      try {
-        const page = await readBrowsePage(rootId, offset, limit, browseFilter);
-        if (
-          focusNavigationGenerationRef.current !== generation ||
-          useLibraryStore.getState().catalogRevision !== expectedCatalogRevision
-        ) {
-          return;
-        }
-        setFocusWindow(page, expectedCatalogRevision);
-        const target = page.assets.find((asset) => asset.layoutIndex === targetIndex);
-        if (!target) {
-          throw new Error(`L’image ${targetIndex + 1} n’est pas disponible dans le catalogue.`);
-        }
-        selectLocation(target.locationKey, 'replace');
-      } catch (error: unknown) {
-        if (focusNavigationGenerationRef.current !== generation) return;
-        focusTargetIndexRef.current = selectedAsset?.layoutIndex ?? null;
-        setFocusNavigationError(error instanceof Error ? error.message : String(error));
-      }
-    },
-    [browseFilter, libraryTotal, rootId, selectLocation, selectedAsset?.layoutIndex, setFocusWindow],
-  );
-
-  const navigateFocus = useCallback(
-    (delta: number) => {
-      const currentIndex = focusTargetIndexRef.current ?? selectedAsset?.layoutIndex;
-      if (currentIndex === undefined) return;
-      void navigateFocusTo(currentIndex + delta);
-    },
-    [navigateFocusTo, selectedAsset?.layoutIndex],
-  );
-
-  const navigateFocusToBoundary = useCallback(
-    (boundary: 'first' | 'last') => {
-      if (libraryTotal <= 0) return;
-      void navigateFocusTo(boundary === 'first' ? 0 : libraryTotal - 1);
-    },
-    [libraryTotal, navigateFocusTo],
-  );
   useEffect(() => {
     document.documentElement.dataset['theme'] = theme;
   }, [theme]);
-
-  useEffect(() => {
-    focusTargetIndexRef.current = selectedAsset?.layoutIndex ?? null;
-  }, [selectedAsset?.layoutIndex]);
-
-  useEffect(() => {
-    focusNavigationGenerationRef.current += 1;
-    setFocusNavigationError(null);
-  }, [rootId]);
 
   const handleRevealSelectionFromShortcut = useCallback(() => {
     const itemId = useLibraryStore.getState().selectedLocationKey;

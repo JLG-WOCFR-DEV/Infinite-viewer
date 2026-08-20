@@ -1045,6 +1045,9 @@ describe('Infinite Viewer native desktop smoke', () => {
       const focusStartedAt = performance.now();
       await $('[data-testid="layout-focus"]').click();
       await expect(app).toHaveAttribute('data-layout-mode', 'focus');
+      await waitForNativeInstanceCount(1);
+      await $('button[aria-label="Image suivante"]').click();
+      await expect($('[data-testid="inspector-name"]')).toHaveText('image-00512.png');
       const focus = await waitForNativeInstanceCount(1);
       const focusElapsedMs = performance.now() - focusStartedAt;
       const { accessibility, benchmark } = await browser.tauri.execute(async ({ core }) => ({
