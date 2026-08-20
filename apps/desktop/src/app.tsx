@@ -50,8 +50,9 @@ import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type
 
 import { AssetClassificationControls } from './components/asset-classification-controls';
 import { AssetGeometryControls } from './components/asset-geometry-controls';
+import { AssetMetadata } from './components/asset-metadata';
 import { DiagnosticConsole } from './components/diagnostic-console';
-import { InspectorNote } from './components/inspector-note';
+import { InspectorSelectionHeader } from './components/inspector-selection-header';
 import { LibrarySidebar } from './components/library-sidebar';
 import { RenamePanel } from './components/rename-panel';
 import { ViewportRegion } from './components/viewport-region';
@@ -86,7 +87,6 @@ import { useLibraryStore } from './stores/use-library-store';
 import { useMediaWorkerStore } from './stores/use-media-worker-store';
 import { useUiStore } from './stores/use-ui-store';
 import {
-  CROP_PRESETS,
   effectiveCropAspect,
   isCropPresetActive,
   orientedSourceAspect,
@@ -242,85 +242,6 @@ const styles = stylex.create({
   hiddenPanel: {
     opacity: 0,
     pointerEvents: 'none',
-  },
-  section: {
-    padding: '13px 12px 8px',
-  },
-  sectionLabel: {
-    margin: '0 0 8px',
-    color: atlasTokens.textMuted,
-    fontSize: 10,
-    fontWeight: 680,
-    letterSpacing: '0.08em',
-    textTransform: 'uppercase',
-  },
-  selectionHeader: {
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  sectionLabelInline: {
-    marginBottom: 0,
-  },
-  selectionAction: {
-    minHeight: 24,
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: 5,
-    padding: 0,
-    border: 0,
-    backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
-    fontSize: 9,
-    cursor: 'pointer',
-    ':hover': {
-      color: atlasTokens.text,
-    },
-    ':focus-visible': {
-      outline: `2px solid ${atlasTokens.focus}`,
-      outlineOffset: 1,
-    },
-    ':disabled': {
-      opacity: 0.4,
-      cursor: 'default',
-    },
-  },
-  renameHistoryAction: {
-    minHeight: 28,
-    marginTop: 4,
-    padding: 0,
-    border: 0,
-    backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
-    fontSize: 11,
-    fontWeight: 650,
-    cursor: 'pointer',
-    ':hover': {
-      color: atlasTokens.text,
-      textDecoration: 'underline',
-      textUnderlineOffset: 3,
-    },
-    ':focus-visible': {
-      outline: `2px solid ${atlasTokens.focus}`,
-      outlineOffset: 1,
-    },
-  },
-  definitionList: {
-    display: 'grid',
-    gridTemplateColumns: '1fr auto',
-    rowGap: 8,
-    margin: 0,
-    padding: '0 12px',
-    fontSize: 11,
-  },
-  term: {
-    color: atlasTokens.textMuted,
-  },
-  value: {
-    margin: 0,
-    color: atlasTokens.text,
-    fontFamily: atlasTokens.fontMono,
   },
   paletteBackdrop: {
     position: 'fixed',
@@ -504,30 +425,6 @@ const styles = stylex.create({
   statusWarning: {
     color: atlasTokens.warning,
   },
-  inspectorName: {
-    margin: '0 12px 4px',
-    overflow: 'hidden',
-    color: atlasTokens.text,
-    fontSize: 12,
-    fontWeight: 620,
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap',
-  },
-  inspectorPath: {
-    margin: '0 12px 14px',
-    overflow: 'hidden',
-    color: atlasTokens.textMuted,
-    fontFamily: atlasTokens.fontMono,
-    fontSize: 9,
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap',
-  },
-  selectionNote: {
-    margin: '0 12px 12px',
-    color: atlasTokens.textMuted,
-    fontSize: 9,
-    lineHeight: 1.4,
-  },
   spinning: {
     animationName: stylex.keyframes({
       to: { transform: 'rotate(360deg)' },
@@ -541,24 +438,6 @@ const styles = stylex.create({
     },
   },
 });
-
-function formatDimensions(asset: BrowseAsset | null): string {
-  if (!asset?.width || !asset.height) {
-    return '—';
-  }
-  const [width, height] =
-    asset.quarterTurns % 2 === 1 ? [asset.height, asset.width] : [asset.width, asset.height];
-  return `${width.toLocaleString('fr-FR')} × ${height.toLocaleString('fr-FR')}`;
-}
-
-function formatCrop(asset: BrowseAsset | null): string {
-  if (!asset) return '—';
-  if (!asset.crop || isCropPresetActive(asset, null)) return 'Original';
-  const preset = CROP_PRESETS.find(
-    (entry) => entry.aspectRatio !== null && isCropPresetActive(asset, entry.aspectRatio),
-  );
-  return preset?.label ?? 'Personnalisé';
-}
 
 export function App() {
   const layoutMode = useUiStore((state) => state.layoutMode);
@@ -2041,98 +1920,21 @@ export function App() {
               />
             ) : (
               <>
-                <section {...stylex.props(styles.section)}>
-                  <div {...stylex.props(styles.selectionHeader)}>
-                    <p
-                      ref={selectionLabelRef}
-                      data-testid="inspector-selection-label"
-                      tabIndex={-1}
-                      {...stylex.props(styles.sectionLabel, styles.sectionLabelInline)}
-                    >
-                      Sélection
-                    </p>
-                    <button
-                      ref={renameOpenTriggerRef}
-                      type="button"
-                      data-testid="rename-open"
-                      {...stylex.props(styles.selectionAction)}
-                      disabled={!rootId || selectedAssets.length === 0}
-                      onClick={handleOpenRename}
-                    >
-                      <FilePenLine size={12} aria-hidden="true" /> Renommer
-                    </button>
-                  </div>
-                  {latestRenameOperation?.availableAction === 'resume' ? (
-                    <button
-                      ref={renameHistoryTriggerRef}
-                      type="button"
-                      data-testid="rename-history-resume"
-                      {...stylex.props(styles.renameHistoryAction)}
-                      onClick={handleOpenRenameHistory}
-                    >
-                      Reprendre le renommage interrompu
-                    </button>
-                  ) : latestRenameOperation?.availableAction === 'undo' ? (
-                    <button
-                      ref={renameHistoryTriggerRef}
-                      type="button"
-                      data-testid="rename-history-undo"
-                      {...stylex.props(styles.renameHistoryAction)}
-                      onClick={handleOpenRenameHistory}
-                    >
-                      Rétablir le dernier renommage
-                    </button>
-                  ) : latestRenameOperation?.availableAction === 'reviewRoot' ? (
-                    <button
-                      ref={renameHistoryTriggerRef}
-                      type="button"
-                      data-testid="rename-history-attention"
-                      {...stylex.props(styles.renameHistoryAction)}
-                      onClick={handleOpenRenameHistory}
-                    >
-                      Renommage à vérifier
-                    </button>
-                  ) : null}
-                </section>
-                {selectedAsset ? (
-                  <>
-                    <p data-testid="inspector-name" {...stylex.props(styles.inspectorName)}>
-                      {selectedAsset.fileName}
-                    </p>
-                    <p {...stylex.props(styles.inspectorPath)} title={selectedAsset.relativePath}>
-                      {selectedAsset.relativePath}
-                    </p>
-                    {selectedLocationKeys.length > 1 ? (
-                      <p {...stylex.props(styles.selectionNote)}>
-                        {selectedLocationKeys.length.toLocaleString('fr-FR')} images sélectionnées · le
-                        classement et la rotation s’appliquent au lot ; le recadrage concerne l’image active.
-                      </p>
-                    ) : null}
-                    <InspectorNote assetId={selectedAsset.assetId} />
-                  </>
-                ) : (
-                  <InspectorNote assetId={null} />
-                )}
-                <dl {...stylex.props(styles.definitionList)}>
-                  <dt {...stylex.props(styles.term)}>Éléments</dt>
-                  <dd {...stylex.props(styles.value)}>{selectedLocationKeys.length}</dd>
-                  <dt {...stylex.props(styles.term)}>Dimensions</dt>
-                  <dd {...stylex.props(styles.value)}>{formatDimensions(selectedAsset)}</dd>
-                  <dt {...stylex.props(styles.term)}>Format</dt>
-                  <dd {...stylex.props(styles.value)}>{selectedAsset?.mediaType.toUpperCase() ?? '—'}</dd>
-                  <dt {...stylex.props(styles.term)}>Disposition</dt>
-                  <dd {...stylex.props(styles.value)}>{layoutMode}</dd>
-                  <dt {...stylex.props(styles.term)}>Rotation</dt>
-                  <dd data-testid="inspector-rotation-value" {...stylex.props(styles.value)}>
-                    {selectedAsset ? `${selectedAsset.quarterTurns * 90}°` : '—'}
-                  </dd>
-                  <dt {...stylex.props(styles.term)}>Redressement</dt>
-                  <dd {...stylex.props(styles.value)}>
-                    {cropDisplayAsset ? `${cropDisplayAsset.straightenDegrees.toFixed(1)}°` : '—'}
-                  </dd>
-                  <dt {...stylex.props(styles.term)}>Recadrage</dt>
-                  <dd {...stylex.props(styles.value)}>{formatCrop(cropDisplayAsset)}</dd>
-                </dl>
+                <InspectorSelectionHeader
+                  selectionLabelRef={selectionLabelRef}
+                  renameOpenTriggerRef={renameOpenTriggerRef}
+                  renameHistoryTriggerRef={renameHistoryTriggerRef}
+                  renameAvailable={Boolean(rootId && selectedAssets.length > 0)}
+                  historyAction={latestRenameOperation?.availableAction}
+                  onOpenRename={handleOpenRename}
+                  onOpenRenameHistory={handleOpenRenameHistory}
+                />
+                <AssetMetadata
+                  asset={selectedAsset}
+                  displayAsset={cropDisplayAsset}
+                  selectionCount={selectedLocationKeys.length}
+                  layoutMode={layoutMode}
+                />
                 {selectedAsset ? (
                   <AssetGeometryControls
                     asset={selectedAsset}
