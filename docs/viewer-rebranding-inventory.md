@@ -21,14 +21,14 @@ toucher aux identifiants de compatibilité ci-dessous.
 
 ## Noms transitoires à migrer avec compatibilité
 
-| Famille                          | Propriétaire actuel                                                      | Risque si renommage global                               | Décision                                                          |
-| -------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------- | ----------------------------------------------------------------- |
-| workspaces npm                   | `@atlas/desktop`, `@atlas/contracts`, `@atlas/ui`                        | imports, lockfile, scripts et Vite cassés                | dernier lot mécanique, atomique                                   |
-| packages et binaires Rust Viewer | `atlas-desktop`, `atlas-media-worker`, `atlas-*`                         | sidecar introuvable, Cargo.lock et noms de crates cassés | nouveau nom + recherche de l'ancien binaire pendant la transition |
-| variables d'automatisation       | `ATLAS_MEDIA_WORKER_PATH`, `ATLAS_BENCH_MACHINE`, `ATLAS_*_BENCH_OUTPUT` | scripts Mac/Windows et rapports locaux incompatibles     | noms `INFINITE_VIEWER_*` canoniques + fallback historique testé   |
-| mode E2E Vite                    | `VITE_ATLAS_E2E`                                                         | profils locaux historiques non reproductibles            | `VITE_INFINITE_VIEWER_E2E` canonique + fallback testé             |
-| symboles UI/CSS                  | `AtlasTooltipProvider`, `atlasTokens`, `--atlas-*`                       | grand diff sans effet produit, risque StyleX/thèmes      | migration mécanique après les frontières runtime                  |
-| contrats E2E                     | `data-testid="atlas-*"`                                                  | sélecteurs publics stables cassés                        | conserver jusqu'à une migration E2E dédiée et atomique            |
+| Famille                          | Propriétaire actuel                                                      | Risque si renommage global                               | Décision                                                        |
+| -------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------- | --------------------------------------------------------------- |
+| workspaces npm                   | `@atlas/desktop`, `@atlas/contracts`, `@atlas/ui`                        | imports, lockfile, scripts et Vite cassés                | dernier lot mécanique, atomique                                 |
+| packages et binaires Rust Viewer | `atlas-desktop`, `atlas-media-worker`, `atlas-*`                         | sidecar introuvable, Cargo.lock et noms de crates cassés | worker canonique produit ; ancien binaire conservé en fallback  |
+| variables d'automatisation       | `ATLAS_MEDIA_WORKER_PATH`, `ATLAS_BENCH_MACHINE`, `ATLAS_*_BENCH_OUTPUT` | scripts Mac/Windows et rapports locaux incompatibles     | noms `INFINITE_VIEWER_*` canoniques + fallback historique testé |
+| mode E2E Vite                    | `VITE_ATLAS_E2E`                                                         | profils locaux historiques non reproductibles            | `VITE_INFINITE_VIEWER_E2E` canonique + fallback testé           |
+| symboles UI/CSS                  | `AtlasTooltipProvider`, `atlasTokens`, `--atlas-*`                       | grand diff sans effet produit, risque StyleX/thèmes      | migration mécanique après les frontières runtime                |
+| contrats E2E                     | `data-testid="atlas-*"`                                                  | sélecteurs publics stables cassés                        | conserver jusqu'à une migration E2E dédiée et atomique          |
 
 Les alias historiques sont des entrées seulement. Une nouvelle documentation ou un nouveau script doit publier le nom
 `INFINITE_VIEWER_*` en premier ; `ATLAS_*` reste un fallback de lecture, jamais la seule nouvelle interface.
@@ -61,7 +61,8 @@ remplacement global.
    pour le Viewer.
 2. Ajouter les nouveaux noms d'environnement en priorité, avec tests de précédence et fallback des alias. Cette tranche
    est terminée pour le worker, le mode Vite et les entrées/sorties de benchmark du Viewer.
-3. Renommer le sidecar avec double recherche bornée et preuve hôte/worker sur macOS et Windows.
+3. Renommer le sidecar avec double recherche bornée et preuve hôte/worker sur macOS et Windows. Le code et les tests
+   locaux sont terminés ; la preuve Tauri des deux OS reste requise.
 4. Migrer le catalogue persistant avec fixture N−1, rollback, redémarrage et `quick_check`.
 5. Migrer ensemble packages npm, crates Rust, symboles UI et lockfiles.
 6. Migrer séparément les `data-testid` si leur bénéfice justifie de casser le contrat E2E.

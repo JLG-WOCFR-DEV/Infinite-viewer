@@ -30,6 +30,8 @@ const requiredPaths = [
   'crates/geometry-core/Cargo.toml',
   'crates/library-scanner/Cargo.toml',
   'crates/media-worker/Cargo.toml',
+  'crates/media-worker/src/bin/infinite-viewer-media-worker.rs',
+  'crates/media-worker/src/cli.rs',
   'crates/media-worker/src/codec.rs',
   'crates/media-worker/src/runtime.rs',
   'crates/media-protocol/src/lib.rs',

@@ -13,6 +13,8 @@ const paths = {
   libraryCommands: 'apps/desktop/src-tauri/src/library_commands.rs',
   previewCache: 'apps/desktop/src-tauri/src/preview_cache.rs',
   mediaHost: 'apps/desktop/src-tauri/src/media_worker_host.rs',
+  mediaWorkerManifest: 'crates/media-worker/Cargo.toml',
+  canonicalMediaWorkerBinary: 'crates/media-worker/src/bin/infinite-viewer-media-worker.rs',
   viewportHost: 'apps/desktop/src-tauri/src/viewport_host.rs',
   windowsOverlay: 'apps/desktop/src-tauri/src/windows_viewport_overlay.rs',
   capability: 'apps/desktop/src-tauri/capabilities/default.json',
@@ -85,6 +87,19 @@ requirePrecedes(
 );
 requireIncludes(entries.mediaHost, '"atlas-media-worker.exe"', paths.mediaHost);
 requireIncludes(entries.mediaHost, '"atlas-media-worker"', paths.mediaHost);
+requireIncludes(
+  entries.mediaWorkerManifest,
+  'default-run = "infinite-viewer-media-worker"',
+  paths.mediaWorkerManifest,
+);
+requireIncludes(entries.canonicalMediaWorkerBinary, 'run_cli', paths.canonicalMediaWorkerBinary);
+requirePrecedes(
+  entries.mediaHost,
+  '"infinite-viewer-media-worker.exe"',
+  '"atlas-media-worker.exe"',
+  paths.mediaHost,
+);
+requirePrecedes(entries.mediaHost, '"infinite-viewer-media-worker"', '"atlas-media-worker"', paths.mediaHost);
 
 requireIncludes(entries.app, 'data-testid="atlas-app"', paths.app);
 requireIncludes(entries.viewport, 'data-testid="atlas-viewport"', paths.viewport);

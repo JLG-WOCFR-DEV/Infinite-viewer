@@ -1591,31 +1591,44 @@ fn spawn_stderr_reader(
     });
 }
 
-const MEDIA_WORKER_EXECUTABLE_NOT_FOUND_MESSAGE: &str = "atlas-media-worker executable not found; set INFINITE_VIEWER_MEDIA_WORKER_PATH \
+const MEDIA_WORKER_EXECUTABLE_NOT_FOUND_MESSAGE: &str = "infinite-viewer-media-worker executable not found; set INFINITE_VIEWER_MEDIA_WORKER_PATH \
      (ATLAS_MEDIA_WORKER_PATH remains a compatibility alias) or build the workspace";
+
+#[cfg(windows)]
+const MEDIA_WORKER_EXECUTABLE_NAMES: [&str; 2] =
+    ["infinite-viewer-media-worker.exe", "atlas-media-worker.exe"];
+#[cfg(not(windows))]
+const MEDIA_WORKER_EXECUTABLE_NAMES: [&str; 2] = ["infinite-viewer-media-worker", "atlas-media-worker"];
 
 fn resolve_worker_executable() -> Option<PathBuf> {
     if let Some(path) = configured_worker_executable(|name| env::var_os(name)) {
         return Some(path);
     }
 
-    let executable_name = if cfg!(windows) {
-        "atlas-media-worker.exe"
-    } else {
-        "atlas-media-worker"
-    };
-    let mut candidates = Vec::new();
+    let mut directories = Vec::new();
     if let Ok(current_executable) = env::current_exe()
         && let Some(parent) = current_executable.parent()
     {
-        candidates.push(parent.join(executable_name));
+        directories.push(parent.to_owned());
     }
     if cfg!(debug_assertions) {
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        candidates.push(workspace.join("target/debug").join(executable_name));
-        candidates.push(workspace.join("target/release").join(executable_name));
+        directories.push(workspace.join("target/debug"));
+        directories.push(workspace.join("target/release"));
     }
-    candidates.into_iter().find(|candidate| candidate.is_file())
+    first_existing_worker_executable(&directories)
+}
+
+fn first_existing_worker_executable(directories: &[PathBuf]) -> Option<PathBuf> {
+    for executable_name in MEDIA_WORKER_EXECUTABLE_NAMES {
+        for directory in directories {
+            let candidate = directory.join(executable_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
 }
 
 fn configured_worker_executable(
@@ -1647,7 +1660,8 @@ mod tests {
         MEDIA_WORKER_EXECUTABLE_NOT_FOUND_MESSAGE, MediaCapabilityRegistry, MediaSourceResolver,
         MediaWorkerStatus, PendingPreviewSource, SequencedWorkerEvent, WorkerHealth, cleanup_lease_session,
         collect_private_leases, configured_worker_executable, create_lease_session, duration_millis,
-        prune_orphaned_lease_sessions, restart_delay, system_time_to_epoch_ms,
+        first_existing_worker_executable, prune_orphaned_lease_sessions, restart_delay,
+        system_time_to_epoch_ms,
     };
     use crate::preview_cache::PreviewSourceFingerprint;
 
@@ -1673,6 +1687,29 @@ mod tests {
         };
         assert_eq!(
             configured_worker_executable(read_compatibility),
+            Some(compatibility)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn canonical_worker_binary_precedes_the_compatibility_binary() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let suffix = if cfg!(windows) { ".exe" } else { "" };
+        let canonical = directory
+            .path()
+            .join(format!("infinite-viewer-media-worker{suffix}"));
+        let compatibility = directory.path().join(format!("atlas-media-worker{suffix}"));
+        std::fs::write(&canonical, b"canonical")?;
+        std::fs::write(&compatibility, b"compatibility")?;
+
+        assert_eq!(
+            first_existing_worker_executable(&[directory.path().to_owned()]),
+            Some(canonical.clone())
+        );
+        std::fs::remove_file(canonical)?;
+        assert_eq!(
+            first_existing_worker_executable(&[directory.path().to_owned()]),
             Some(compatibility)
         );
         Ok(())

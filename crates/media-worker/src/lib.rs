@@ -1,8 +1,10 @@
+mod cli;
 mod codec;
 mod lease;
 mod runtime;
 mod scheduler;
 
+pub use cli::run_cli;
 pub use codec::{CodecError, DecodedPreview, decode_preview, inspect_source};
 pub use lease::{LeaseError, LeaseManager};
 pub use runtime::{RuntimeError, WorkerRuntime, default_lease_directory};

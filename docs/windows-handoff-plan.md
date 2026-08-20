@@ -67,12 +67,12 @@ ne pas l'appliquer.
 ## 3. Phase W1 — Premier lancement natif (E2, le vrai test)
 
 ```powershell
-cargo build -p atlas-media-worker   # l'hôte cherche target/debug/atlas-media-worker.exe
+cargo build -p atlas-media-worker   # produit le worker canonique et le binaire de compatibilité
 npm run tauri:dev --workspace @atlas/desktop
 ```
 
 Résolution du worker : `apps/desktop/src-tauri/src/media_worker_host.rs` (voisin du binaire, puis
-`target/{debug,release}`, sinon variable `ATLAS_MEDIA_WORKER_PATH`).
+`target/{debug,release}`, sinon variable `INFINITE_VIEWER_MEDIA_WORKER_PATH`, avec fallback de compatibilité).
 
 **Scénario de diagnostic si la fenêtre est noire, blanche ou sans viewport :**
 

@@ -33,7 +33,7 @@ describe('desktop E2E support', () => {
     );
   });
 
-  it('builds the real media worker before the native test shell', async () => {
+  it('builds canonical and compatibility media workers before the native test shell', async () => {
     const packageJson: unknown = JSON.parse(
       await readFile(resolve(import.meta.dirname, '../..', 'package.json'), 'utf8'),
     );
@@ -44,6 +44,8 @@ describe('desktop E2E support', () => {
 
     expect(typeof buildCommand).toBe('string');
     expect(buildCommand).toContain('cargo build --locked -p atlas-media-worker');
+    expect(buildCommand).toContain('--bin infinite-viewer-media-worker');
+    expect(buildCommand).toContain('--bin atlas-media-worker');
     expect(buildCommand).toContain('tauri build');
   });
 
