@@ -79,6 +79,7 @@ requirePrecedes(
   'ATLAS_MEDIA_WORKER_PATH',
   paths.mediaHost,
 );
+requireIncludes(entries.mediaHost, 'env::temp_dir().join("infinite-viewer")', paths.mediaHost);
 for (const key of ['benchmarkCli', 'scanner', 'localGates', 'workstationE2EConfig', 'workstationE2ESpec']) {
   requirePrecedes(entries[key], 'INFINITE_VIEWER_BENCH_MACHINE', 'ATLAS_BENCH_MACHINE', paths[key]);
 }

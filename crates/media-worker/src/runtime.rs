@@ -401,7 +401,7 @@ fn failure_code(error: &CodecError) -> WorkerFailureCode {
 
 #[must_use]
 pub fn default_lease_directory() -> PathBuf {
-    std::env::temp_dir().join(format!("atlas-media-worker-{}", process::id()))
+    std::env::temp_dir().join(format!("infinite-viewer-media-worker-{}", process::id()))
 }
 
 #[cfg(test)]
@@ -410,7 +410,15 @@ mod tests {
 
     use atlas_media_protocol::WorkerFailureCode;
 
-    use super::{CodecError, failure_code, is_retryable};
+    use super::{CodecError, default_lease_directory, failure_code, is_retryable};
+
+    #[test]
+    fn standalone_lease_directory_uses_the_canonical_ephemeral_prefix() {
+        let directory = default_lease_directory();
+        assert_eq!(directory.parent(), Some(std::env::temp_dir().as_path()));
+        let file_name = directory.file_name().and_then(std::ffi::OsStr::to_str);
+        assert!(file_name.is_some_and(|name| name.starts_with("infinite-viewer-media-worker-")));
+    }
 
     #[test]
     fn codec_failures_map_to_stable_redacted_codes() {

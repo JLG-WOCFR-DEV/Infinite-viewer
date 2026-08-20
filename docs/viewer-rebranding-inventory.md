@@ -42,9 +42,9 @@ publie par un unique renommage. La source N−1 reste intacte pour rollback. La 
 classement, historique, WAL, redémarrage idempotent et refus d'une source corrompue. La preuve Tauri Windows/macOS d'un
 vrai profil reste requise. Aucun changement de l'identifiant Tauri n'est requis.
 
-Le répertoire temporaire worker `atlas`, le nom `atlas-media-worker(.exe)` et son override d'environnement forment une
-seconde unité de compatibilité. L'hôte doit rechercher le nouveau sidecar avant l'ancien, sans lancer deux workers et
-sans exposer leurs chemins par IPC.
+Les répertoires temporaires worker publient désormais le préfixe `infinite-viewer` et ne nécessitent aucune migration.
+Le nom `atlas-media-worker(.exe)` et son override d'environnement restent une unité de compatibilité : l'hôte recherche
+le nouveau sidecar avant l'ancien, sans lancer deux workers et sans exposer leurs chemins par IPC.
 
 ## Noms à ne pas rebrander
 

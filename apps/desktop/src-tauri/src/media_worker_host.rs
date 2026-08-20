@@ -1258,7 +1258,7 @@ fn resolve_lease_directory(app_handle: &AppHandle) -> PathBuf {
     app_handle
         .path()
         .app_cache_dir()
-        .unwrap_or_else(|_| env::temp_dir().join("atlas"))
+        .unwrap_or_else(|_| env::temp_dir().join("infinite-viewer"))
         .join("media-leases")
 }
 
