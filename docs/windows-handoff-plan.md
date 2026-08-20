@@ -307,7 +307,13 @@ Les autres lots restent après B15, sauf indication contraire de Jérôme :
    par un hook de view-model qui ne lit aucun store et n'appelle aucun service ; un constructeur pur
    testé verrouille la projection bibliothèque, worker, renderer et visibilité. `App` est réduit à
    1 159 lignes. Les 136 tests unitaires, Chrome 19/19 et Tauri/WebView2 16/16 en 60 s passent,
-   overlay Vulkan compris ; React Doctor reste à 96/100. Le découpage global reste en cours.
+   overlay Vulkan compris ; React Doctor reste à 96/100. Dixième tranche au SHA `9ac2720` : un
+   contrôleur de scan pur possède génération et annulation, tandis que le hook adapte ses résultats
+   au store ; les fonctions IPC restent injectées et les pickers/événements Tauri restent dans
+   `App`, réduit à 1 128 lignes. Deux tests verrouillent l'annulation et l'impossibilité pour un scan
+   supplanté de lire ou publier une page obsolète. Les 138 tests unitaires, Chrome 19/19 et
+   Tauri/WebView2 16/16 en 61 s passent, dont annulation/retry sans lease périmée et overlay Vulkan ;
+   React Doctor reste à 96/100. Le découpage global reste en cours.
 
 Interdits maintenus pendant W5 : pas de nouveau travail sur delivery/cloud, Magika, capture/HDR ;
 pas de nouvelle crate sans nécessité démontrée ; UI conforme Quiet Gallery (pas de cartes/bordures
