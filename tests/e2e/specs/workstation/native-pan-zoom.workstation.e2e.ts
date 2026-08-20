@@ -83,31 +83,25 @@ async function readBenchmarkSnapshot(): Promise<BenchmarkSnapshot> {
   };
 }
 
-async function waitForFrameAfter(frameIndex: number): Promise<BenchmarkSnapshot> {
-  const deadline = performance.now() + 2_000;
-  let snapshot = await readBenchmarkSnapshot();
-  while (performance.now() < deadline && snapshot.frameIndex <= frameIndex) {
-    // oxlint-disable-next-line eslint/no-await-in-loop -- Polls one asynchronous native frame with a strict deadline.
-    await delay(5);
-    // oxlint-disable-next-line eslint/no-await-in-loop -- The semantic snapshot contains no per-frame camera state.
-    snapshot = await readBenchmarkSnapshot();
-  }
-  if (snapshot.frameIndex <= frameIndex) throw new Error(`Native frame did not advance beyond ${frameIndex}`);
-  return snapshot;
-}
-
-async function measureInputToFrame(action: () => Promise<void>, samplesUs: Array<number>): Promise<void> {
+async function measureInputToFrame(action: () => Promise<number>, samplesUs: Array<number>): Promise<void> {
   const before = await readBenchmarkSnapshot();
   const started = performance.now();
-  await action();
-  await waitForFrameAfter(before.frameIndex);
+  const renderedFrameIndex = await action();
+  if (renderedFrameIndex <= before.frameIndex) {
+    throw new Error(`Native input returned frame ${renderedFrameIndex} after ${before.frameIndex}`);
+  }
   samplesUs.push(Math.round((performance.now() - started) * 1_000));
 }
 
-async function applyNativeViewportInput(events: ReadonlyArray<NativeViewportInputEvent>): Promise<void> {
-  await browser.tauri.execute(async ({ core }, inputEvents) => {
-    await core.invoke('viewport_apply_input', { batch: { events: inputEvents } });
+async function applyNativeViewportInput(events: ReadonlyArray<NativeViewportInputEvent>): Promise<number> {
+  const result = await browser.tauri.execute(async ({ core }, inputEvents) => {
+    return core.invoke('viewport_apply_input', { batch: { events: inputEvents } });
   }, events);
+  const appliedEvents = numericField(result, 'appliedEvents');
+  if (appliedEvents !== events.length) {
+    throw new Error(`Native input applied ${appliedEvents} of ${events.length} events`);
+  }
+  return numericField(Reflect.get(result ?? {}, 'viewport'), 'frameIndex');
 }
 
 function startResourceMonitor(rootProcessId: number): {
@@ -264,7 +258,7 @@ describe('Infinite Viewer Windows workstation soak', () => {
         const direction = iteration % 2 === 0 ? 1 : -1;
         // oxlint-disable-next-line eslint/no-await-in-loop -- The workstation gate measures sequential semantic input-to-frame samples.
         await measureInputToFrame(async () => {
-          await applyNativeViewportInput([
+          return applyNativeViewportInput([
             { type: 'pointerDown', x: centerX - 80 * direction, y: centerY - 20 },
             { type: 'pointerMove', x: centerX + 80 * direction, y: centerY + 20, dtMs: 32 },
             { type: 'pointerUp' },
@@ -272,13 +266,13 @@ describe('Infinite Viewer Windows workstation soak', () => {
         }, latencySamplesUs);
         // oxlint-disable-next-line eslint/no-await-in-loop -- Scroll-pan remains owned and rendered by the native viewport host.
         await measureInputToFrame(async () => {
-          await applyNativeViewportInput([
+          return applyNativeViewportInput([
             { type: 'scrollPan', deltaX: -24 * direction, deltaY: -72 * direction },
           ]);
         }, latencySamplesUs);
         // oxlint-disable-next-line eslint/no-await-in-loop -- Zoom is measured through the same semantic Tauri boundary as production input batches.
         await measureInputToFrame(async () => {
-          await applyNativeViewportInput([
+          return applyNativeViewportInput([
             { type: 'zoom', x: centerX, y: centerY, deltaLog2: -0.12 * direction },
           ]);
         }, latencySamplesUs);
