@@ -361,7 +361,13 @@ Les autres lots restent après B15, sauf indication contraire de Jérôme :
    barre de statut. `App` est réduit à 549 lignes. Les 163 tests unitaires et Chrome 19/19 passent ;
    Tauri/WebView2 passe 16/16 en 70 s, dont recherche catalogue, restart explicite, rejet des previews
    périmées, Focus 10k et overlay Vulkan. React Doctor progresse à 97/100. Le découpage global reste
-   en cours.
+   en cours. Dix-huitième tranche au SHA `356ed76` : l'inspecteur est un composant présentatif qui
+   bascule entre session de renommage et métadonnées/géométrie/classement sans lire de store ni
+   appeler de service. Deux tests verrouillent sa clé de remount pour sélection ordonnée et opération
+   d'historique. `App` est réduit à 494 lignes. Les 165 tests unitaires et Chrome 19/19 passent ;
+   Tauri/WebView2 passe 16/16 en 76 s, dont classification/géométrie persistées, rename, Resume,
+   Focus 10k et overlay Vulkan. React Doctor reste à 97/100 avec l'unique avertissement sur la taille
+   d'`App` ; le découpage global reste donc en cours.
 
 Interdits maintenus pendant W5 : pas de nouveau travail sur delivery/cloud, Magika, capture/HDR ;
 pas de nouvelle crate sans nécessité démontrée ; UI conforme Quiet Gallery (pas de cartes/bordures
