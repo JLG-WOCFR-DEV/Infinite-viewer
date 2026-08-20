@@ -13,21 +13,17 @@ import {
   type RenameResumeResult,
   type RotationDirection,
   type ViewportSyncResult,
-  type WorkerFailureCode,
 } from '@atlas/contracts';
-import { AtlasTooltipProvider, IconButton } from '@atlas/ui';
+import { AtlasTooltipProvider } from '@atlas/ui';
 import { atlasLightTheme, atlasTokens } from '@atlas/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
 import { Effect } from 'effect';
 import {
-  AlertTriangle,
   Columns3,
   FilePenLine,
   FolderOpen,
   Grid3X3,
   Image,
-  Info,
-  LoaderCircle,
   Maximize2,
   Minimize2,
   Moon,
@@ -38,7 +34,6 @@ import {
   RefreshCcw,
   RotateCcw,
   RotateCw,
-  SlidersHorizontal,
   Sun,
   Terminal,
 } from 'lucide-react';
@@ -47,6 +42,7 @@ import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } fro
 import { AssetClassificationControls } from './components/asset-classification-controls';
 import { AssetGeometryControls } from './components/asset-geometry-controls';
 import { AssetMetadata } from './components/asset-metadata';
+import { ApplicationStatusBar } from './components/application-status-bar';
 import { ApplicationToolbar } from './components/application-toolbar';
 import { CommandPalette, type PaletteCommand } from './components/command-palette';
 import { DiagnosticConsole } from './components/diagnostic-console';
@@ -64,7 +60,6 @@ import {
   targetBlocksApplicationShortcut,
   targetIsViewport,
 } from './keyboard-shortcuts';
-import { formatScanSummary } from './scan-summary';
 import {
   calculateCenteredCropPreview,
   fitCropPreviewInsideRotation,
@@ -99,34 +94,6 @@ interface RenameSession {
   readonly historyOperation?: RenameOperationSummary & {
     readonly availableAction: 'undo' | 'resume' | 'reviewRoot';
   };
-}
-
-function mediaFailureLabel(code: WorkerFailureCode): string {
-  switch (code) {
-    case 'queueFull':
-      return 'File média saturée.';
-    case 'sourceMissing':
-      return 'Fichier introuvable. Réindexez le dossier.';
-    case 'sourceDenied':
-      return 'Accès au fichier refusé.';
-    case 'sourceChanged':
-      return 'Fichier modifié. Réindexez le dossier.';
-    case 'sourceIdentityUnavailable':
-      return 'Identité native indisponible. Réindexez le dossier.';
-    case 'sourceNotRegular':
-      return 'Source non prise en charge.';
-    case 'sourceLimitExceeded':
-      return 'Image trop volumineuse.';
-    case 'unsupportedFormat':
-      return 'Format non pris en charge.';
-    case 'decodeFailed':
-      return 'Décodage de la preview impossible.';
-    case 'io':
-      return 'Lecture du fichier impossible.';
-    case 'invalidRequest':
-      return 'Demande de preview invalide.';
-  }
-  return 'Erreur de preview.';
 }
 
 const EMPTY_RENDERER_STATE: ViewportSyncResult = {
@@ -179,57 +146,6 @@ const styles = stylex.create({
   hiddenPanel: {
     opacity: 0,
     pointerEvents: 'none',
-  },
-  status: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: 12,
-    padding: '0 10px',
-    backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
-    fontSize: 10,
-    userSelect: 'none',
-  },
-  statusSpacer: {
-    flex: 1,
-  },
-  statusStrong: {
-    color: atlasTokens.text,
-    fontFamily: atlasTokens.fontMono,
-  },
-  statusAction: {
-    minHeight: 24,
-    padding: '0 2px',
-    border: 0,
-    backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
-    font: 'inherit',
-    cursor: 'pointer',
-    ':hover': {
-      color: atlasTokens.text,
-    },
-    ':focus-visible': {
-      outline: `2px solid ${atlasTokens.focus}`,
-      outlineOffset: 1,
-    },
-  },
-  statusError: {
-    color: atlasTokens.danger,
-  },
-  statusWarning: {
-    color: atlasTokens.warning,
-  },
-  spinning: {
-    animationName: stylex.keyframes({
-      to: { transform: 'rotate(360deg)' },
-    }),
-    animationDuration: '900ms',
-    animationIterationCount: 'infinite',
-    animationTimingFunction: 'linear',
-    '@media (prefers-reduced-motion: reduce)': {
-      animationDuration: '1ms',
-      animationIterationCount: 1,
-    },
   },
 });
 
@@ -1670,131 +1586,28 @@ export function App() {
 
         {diagnosticConsoleOpen ? <DiagnosticConsole snapshot={diagnosticSnapshot} /> : null}
 
-        <footer data-testid="atlas-status" {...stylex.props(styles.status)}>
-          <IconButton
-            label={
-              diagnosticConsoleOpen
-                ? 'Masquer le journal de diagnostic'
-                : diagnosticErrorCount > 0
-                  ? `Afficher le journal de diagnostic (${diagnosticErrorCount} erreur(s))`
-                  : 'Afficher le journal de diagnostic'
-            }
-            icon={<Terminal size={14} />}
-            active={diagnosticConsoleOpen}
-            data-testid="diagnostic-console-toggle"
-            onClick={toggleDiagnosticConsole}
-          />
-          <IconButton
-            label={sidebarVisible ? 'Masquer la barre latérale' : 'Afficher la barre latérale'}
-            icon={sidebarVisible ? <PanelLeftClose size={14} /> : <PanelLeftOpen size={14} />}
-            onClick={toggleSidebar}
-          />
-          <IconButton
-            label={inspectorVisible ? 'Masquer l’inspecteur' : 'Afficher l’inspecteur'}
-            icon={inspectorVisible ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
-            onClick={toggleInspector}
-          />
-          <SlidersHorizontal size={13} aria-hidden="true" />
-          {libraryStatus === 'scanning' ? (
-            <>
-              <span role="status" aria-live="polite" data-testid="library-scan-progress">
-                <LoaderCircle size={12} {...stylex.props(styles.spinning)} />{' '}
-                {scanProgress
-                  ? `Indexation ${scanProgress.processedCount.toLocaleString('fr-FR')}/${scanProgress.totalCount.toLocaleString('fr-FR')} · ${scanProgress.committedCount.toLocaleString('fr-FR')} au catalogue`
-                  : 'Préparation de l’indexation…'}
-              </span>
-              <button
-                type="button"
-                data-testid="library-scan-cancel"
-                {...stylex.props(styles.statusAction)}
-                onClick={handleCancelLibraryScan}
-              >
-                Annuler
-              </button>
-            </>
-          ) : null}
-          {libraryStatus === 'ready' && scanSummary ? (
-            <span role="status" aria-live="polite" data-testid="library-scan-summary">
-              {formatScanSummary(scanSummary)}
-            </span>
-          ) : null}
-          {libraryStatus === 'error' && libraryError ? (
-            <span {...stylex.props(styles.statusError)}>
-              <AlertTriangle size={12} /> {libraryError}
-            </span>
-          ) : null}
-          {focusNavigationError ? (
-            <span {...stylex.props(styles.statusError)}>
-              <AlertTriangle size={12} /> {focusNavigationError}
-            </span>
-          ) : null}
-          {scanIssues.length > 0 ? (
-            <span {...stylex.props(styles.statusWarning)}>
-              <AlertTriangle size={12} /> {scanIssues.length.toLocaleString('fr-FR')} avertissement(s)
-            </span>
-          ) : null}
-          {mediaWorkerFailure ? (
-            <span role="status" aria-live="polite" {...stylex.props(styles.statusWarning)}>
-              <AlertTriangle size={12} /> {mediaFailureLabel(mediaWorkerFailure.code)}
-              {mediaWorkerFailure.retryable ? (
-                <button
-                  type="button"
-                  data-testid="media-preview-retry"
-                  {...stylex.props(styles.statusAction)}
-                  onClick={retryFailedPreviews}
-                >
-                  Réessayer
-                </button>
-              ) : null}
-            </span>
-          ) : null}
-          <span>
-            Média{' '}
-            <strong data-testid="media-worker-health" {...stylex.props(styles.statusStrong)}>
-              {mediaWorkerStatus.health}
-            </strong>
-            {mediaWorkerStatus.available
-              ? ` · ${mediaWorkerStatus.activeJobs}/${mediaWorkerStatus.queuedJobs}`
-              : mediaWorkerStatus.nextRestartDelayMs !== null
-                ? ` · reprise dans ${Math.ceil(mediaWorkerStatus.nextRestartDelayMs / 1000)} s`
-                : ' · indisponible'}
-            {mediaWorkerStatus.restartCount > 0 ? ` · r${mediaWorkerStatus.restartCount}` : ''}
-          </span>
-          {mediaWorkerStatus.health === 'crashed' || mediaWorkerStatus.health === 'degraded' ? (
-            <button
-              type="button"
-              data-testid="media-worker-restart"
-              {...stylex.props(styles.statusAction)}
-              onClick={() => void handleRestartMediaWorker()}
-            >
-              Relancer
-            </button>
-          ) : null}
-          <span>
-            Catalogue{' '}
-            <strong data-testid="library-total" {...stylex.props(styles.statusStrong)}>
-              {libraryTotal.toLocaleString('fr-FR')}
-            </strong>
-          </span>
-          <span>
-            Renderer{' '}
-            <strong data-testid="renderer-backend" {...stylex.props(styles.statusStrong)}>
-              {rendererState.backend}
-            </strong>
-          </span>
-          <span>
-            Instances <strong {...stylex.props(styles.statusStrong)}>{rendererState.instanceCount}</strong>
-          </span>
-          <span>
-            CPU{' '}
-            <strong data-testid="renderer-cpu" {...stylex.props(styles.statusStrong)}>
-              {rendererState.lastFrameCpuMs.toFixed(2)} ms
-            </strong>
-          </span>
-          <span {...stylex.props(styles.statusSpacer)} />
-          <span>{rendererState.adapter}</span>
-          <Info size={13} aria-hidden="true" />
-        </footer>
+        <ApplicationStatusBar
+          diagnosticConsoleOpen={diagnosticConsoleOpen}
+          diagnosticErrorCount={diagnosticErrorCount}
+          sidebarVisible={sidebarVisible}
+          inspectorVisible={inspectorVisible}
+          libraryStatus={libraryStatus}
+          scanProgress={scanProgress}
+          scanSummary={scanSummary}
+          libraryError={libraryError}
+          focusNavigationError={focusNavigationError}
+          scanIssueCount={scanIssues.length}
+          mediaWorkerFailure={mediaWorkerFailure}
+          mediaWorkerStatus={mediaWorkerStatus}
+          libraryTotal={libraryTotal}
+          rendererState={rendererState}
+          onToggleDiagnosticConsole={toggleDiagnosticConsole}
+          onToggleSidebar={toggleSidebar}
+          onToggleInspector={toggleInspector}
+          onCancelLibraryScan={handleCancelLibraryScan}
+          onRetryFailedPreviews={retryFailedPreviews}
+          onRestartMediaWorker={() => void handleRestartMediaWorker()}
+        />
 
         <CommandPalette
           open={commandPaletteOpen}
