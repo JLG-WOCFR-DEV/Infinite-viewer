@@ -345,7 +345,15 @@ Les autres lots restent après B15, sauf indication contraire de Jérôme :
    session et l'historique exposés sont désormais dérivés de la racine et ne peuvent pas ressusciter
    après un aller-retour. `App` est réduit à 651 lignes. Les 156 tests unitaires et Chrome 19/19
    passent ; Tauri/WebView2 passe 16/16 en 67 s, dont rename réel, Resume, recovery de démarrage,
-   charge 10k et overlay Vulkan. React Doctor reste à 96/100. Le découpage global reste en cours.
+   charge 10k et overlay Vulkan. React Doctor reste à 96/100. Seizième tranche au SHA `732befd` :
+   la navigation Focus paginée appartient à un contrôleur/hook qui conserve la fenêtre bornée à
+   cinq assets, les générations de requêtes et la clôture par révision catalogue. Quatre tests
+   verrouillent calcul de fenêtre, cible résidente sans lecture, réponses hors ordre et page périmée
+   après mutation du catalogue. `App` est réduit à 598 lignes. Les 160 tests unitaires et Chrome
+   19/19 passent ; Tauri/WebView2 passe 16/16 en 69 s et le corpus natif 10k traverse réellement la
+   frontière 511→512 (`image-00512.png`) avant de revalider les budgets et l'overlay Vulkan. Caméra,
+   culling, picking, LOD et renderer restent hors de React. React Doctor reste à 96/100. Le découpage
+   global reste en cours.
 
 Interdits maintenus pendant W5 : pas de nouveau travail sur delivery/cloud, Magika, capture/HDR ;
 pas de nouvelle crate sans nécessité démontrée ; UI conforme Quiet Gallery (pas de cartes/bordures
