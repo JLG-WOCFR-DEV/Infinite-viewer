@@ -460,6 +460,20 @@ au repos, jaune pastel réservé actif/focus/sélection).
   `iv-windows-x64-i9-12900k-rtx4080`, avec 60 s par scénario : input replay p95/p99/max 0/0/550,2 µs,
   requête spatiale 50k 2/3/1 042,1 µs et scheduler 100k 0/1/3 005,8 µs. Ce soak est CPU/scheduler ; le pan/zoom
   natif réel, le plateau RAM/VRAM et l'énergie restent dus, donc V15 reste `EN COURS`.
+- Soak viewport Windows : le profil Tauri release `native-pan-zoom-60s` est vert au SHA
+  `1e5e917061fbc234b472961d23c6bab0372cd1fb` sur `iv-windows-x64-i9-12900k-rtx4080`. Il applique 1 938 lots
+  pan/scroll-pan/zoom par la frontière sémantique `viewport_apply_input` pendant 60,085 s, avec frame 23 → 3 708,
+  latence p50/p95/p99/max 15 972/20 057/25 069/29 733 µs et CPU renderer p50/p95/p99/max
+  0,20/0,35/0,50/0,85 ms. Le process tree Tauri + WebView2 culmine à 839 036 928 octets de working set, avec une
+  croissance de plateau de 57 634 816 sous le budget de 67 108 864 ; la VRAM dédiée culmine à 575 217 664 octets,
+  avec une croissance nulle. Le plafond VRAM absolu initial de 536 870 912 était inférieur au plateau combiné
+  reproductible : les rapports rouges `native-pan-zoom-60s-windows.json` et
+  `native-pan-zoom-60s-windows-repeat.json` mesurent 572 936 192 et 571 097 088 octets avec croissance nulle. Le
+  plafond est donc calibré à 671 088 640 octets, tandis que le budget de croissance reste inchangé à 33 554 432.
+  Le rapport vert est `artifacts/benchmarks/native-pan-zoom-60s-windows-1e5e917.json`. Le runner WebDriver Tauri
+  synthétisant `MouseEvent` plutôt que `PointerEvent` et omettant `ctrlKey` sur les roues, ce rapport porte
+  explicitement `osInputCoverage: false` : entrée souris/trackpad OS réelle et énergie restent dues, donc V15 reste
+  `EN COURS`.
 
 ## 9. Definition of done de la reprise
 

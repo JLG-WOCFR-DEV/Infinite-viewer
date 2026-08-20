@@ -55,9 +55,21 @@ machine identity.
 set size on Linux. A current sample does not establish a sustained RAM plateau. This field does not measure GPU memory
 or energy use; those require separate workstation evidence.
 
+### Native semantic pan/zoom 60s
+
+Le runner Windows `native-pan-zoom-60s` hydrate les trois textures incluses puis mesure des lots
+`pointerDown/pointerMove/pointerUp`, `scrollPan` et `zoom` à travers la commande sémantique
+`viewport_apply_input`. Chaque réponse doit appliquer tous les événements et retourner un `frameIndex` strictement
+supérieur au snapshot précédent. Le rapport additionne le working set, la mémoire privée et la mémoire GPU dédiée du
+process tree Tauri/WebView2, et compare le maximum ainsi que la croissance entre les deux moitiés du soak.
+
+Cette preuve couvre caméra, rendu Vulkan, latence de la frontière Tauri et plateaux RAM/VRAM. Elle ne couvre pas
+l'injection souris, roulette ou trackpad par l'OS ; `details.osInputCoverage` reste donc `false`. Les rapports de
+calibration et de confirmation restent côte à côte sous `artifacts/benchmarks/` lorsqu'un seuil est modifié.
+
 ## Required future native scenarios
 
-- 60-second pan/zoom with real event dispatch;
+- 60-second pan/zoom with real OS pointer, wheel and trackpad dispatch;
 - LOD thrash from minimum to maximum zoom;
 - 2,000 visible textured thumbnails;
 - 1,000 selected nodes;
