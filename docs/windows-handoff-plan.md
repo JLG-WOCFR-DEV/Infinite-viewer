@@ -427,6 +427,14 @@ au repos, jaune pastel réservé actif/focus/sélection).
   de l'image 512 à 513 dans le catalogue 10k et vérifie que `aria-activedescendant` pointe vers l'option sélectionnée
   514/10 000 appartenant à l'arbre virtuel borné. Chrome reste vert 19/19 avec Axe WCAG A/AA. Narrator, NVDA et
   VoiceOver restent des validations humaines dues ; V14 reste `EN COURS`.
+- Performance Viewer : les deux rapports corpus release au SHA
+  `0419f4ae17f14ecedae1fcdb0f32e416128c77fe` sont éligibles et verts sur `windows-x86_64`. Pour 10 000 assets,
+  scan froid 870,2 ms, application catalogue chaude p95/p99/max 401,8/401,8/401,8 ms, navigation
+  p95/p99/max 25,4/26,5/26,5 ms et recherche 14,8/15,0/15,0 ms ; le plus grand working set courant rapporté
+  est 51 953 664 octets. Sur 23 previews décodées, decode p95/p99/max 276,4/289,8/289,8 ms, écriture cache
+  6,3/14,0/14,0 ms et lecture cache 0,875/0,924/0,924 ms pour 31 949 444 octets de cache. Ces instantanés
+  ne prouvent ni un plateau RAM, ni la VRAM, ni l'énergie ; le profil workstation 60 s sur machine stable reste dû
+  et V15 reste `EN COURS`.
 
 ## 9. Definition of done de la reprise
 

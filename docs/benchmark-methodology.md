@@ -44,6 +44,17 @@ A 50,000-node scene rebuilt into the production spatial hash and queried using a
 
 A 100,000-job latest-wins workload over 10,000 logical assets. It measures submit-path p95/p99 while verifying that superseded requests collapse to the latest representation instead of growing the effective delivery queue.
 
+### Native corpus load and decode
+
+The deterministic `load-10k` corpus measures cold and warm scanning, catalog application, paged browsing and search.
+The `decode-range` corpus additionally measures preview decode plus cache write and read latency while reporting cache
+and decoded RGBA byte counts. Both reports carry exact nearest-rank p50/p95/p99/max values, git SHA, build profile and
+machine identity.
+
+`details.residentBytesObserved` is a process-memory sample: current working set on Windows and macOS, and peak resident
+set size on Linux. A current sample does not establish a sustained RAM plateau. This field does not measure GPU memory
+or energy use; those require separate workstation evidence.
+
 ## Required future native scenarios
 
 - 60-second pan/zoom with real event dispatch;
