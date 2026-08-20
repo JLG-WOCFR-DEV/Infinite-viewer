@@ -304,7 +304,8 @@ describe('Infinite Viewer Windows workstation soak', () => {
       execFileAsync('git', ['status', '--porcelain']),
     ]);
     const gitSha = shaResult.stdout.trim();
-    const machine = process.env['ATLAS_BENCH_MACHINE']?.trim() ?? '';
+    const machine =
+      (process.env['INFINITE_VIEWER_BENCH_MACHINE'] ?? process.env['ATLAS_BENCH_MACHINE'])?.trim() ?? '';
     const evidenceValid = gitSha.length === 40 && dirtyResult.stdout.trim() === '' && machine.length > 0;
     const latencyPassed =
       sortedLatencyUs.length >= LATENCY_BUDGET.minimumSamples &&
@@ -370,8 +371,12 @@ describe('Infinite Viewer Windows workstation soak', () => {
         },
       ],
     };
-    const outputPath = process.env['ATLAS_WORKSTATION_BENCH_OUTPUT'];
-    if (!outputPath) throw new TypeError('ATLAS_WORKSTATION_BENCH_OUTPUT is unavailable');
+    const outputPath =
+      process.env['INFINITE_VIEWER_WORKSTATION_BENCH_OUTPUT'] ??
+      process.env['ATLAS_WORKSTATION_BENCH_OUTPUT'];
+    if (!outputPath) {
+      throw new TypeError('INFINITE_VIEWER_WORKSTATION_BENCH_OUTPUT is unavailable');
+    }
     await mkdir(dirname(outputPath), { recursive: true });
     await writeFile(outputPath, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
     expect(report.passed).toBe(true);

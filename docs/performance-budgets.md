@@ -54,7 +54,7 @@ Every automated scenario emits JSON containing:
 ```
 
 A benchmark result without the git SHA, hardware identifier and scenario configuration is not accepted as evidence.
-The machine identifier is supplied with `ATLAS_BENCH_MACHINE`. It must be a stable, non-personal alias describing the
+The machine identifier is supplied with `INFINITE_VIEWER_BENCH_MACHINE`. It must be a stable, non-personal alias describing the
 relevant OS/architecture, CPU or SoC, RAM and GPU tier. Hostnames, user names and serial numbers are prohibited.
 The report is accepted only alongside the matching local-run manifest with `gitDirty: false` and
 `evidenceEligible: true`; a benchmark from an uncommitted tree is diagnostic data.
@@ -75,14 +75,14 @@ Le profil local `performance` compile en mode optimisé, exécute les scénarios
 assainit. Sous macOS :
 
 ```bash
-export ATLAS_BENCH_MACHINE="iv-macos-arm64-m3-36gb"
+export INFINITE_VIEWER_BENCH_MACHINE="iv-macos-arm64-m3-36gb"
 npm run verify:local -- --profile performance
 ```
 
 Sous PowerShell Windows :
 
 ```powershell
-$env:ATLAS_BENCH_MACHINE = "iv-windows-x64-r7-32gb-rtx4070"
+$env:INFINITE_VIEWER_BENCH_MACHINE = "iv-windows-x64-r7-32gb-rtx4070"
 npm run verify:local -- --profile performance
 ```
 

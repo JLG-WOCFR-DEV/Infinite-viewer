@@ -44,14 +44,14 @@ La commande est identique sur macOS et Windows ; le runner résout lui-même `at
 Sous macOS :
 
 ```bash
-export ATLAS_BENCH_MACHINE="iv-macos-arm64-m3-36gb"
+export INFINITE_VIEWER_BENCH_MACHINE="iv-macos-arm64-m3-36gb"
 npm run verify:local -- --profile full
 ```
 
 Sous PowerShell Windows :
 
 ```powershell
-$env:ATLAS_BENCH_MACHINE = "iv-windows-x64-r7-32gb-rtx4070"
+$env:INFINITE_VIEWER_BENCH_MACHINE = "iv-windows-x64-r7-32gb-rtx4070"
 npm run verify:local -- --profile full
 ```
 

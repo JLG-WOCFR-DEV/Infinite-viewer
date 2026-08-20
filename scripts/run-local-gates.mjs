@@ -306,9 +306,12 @@ export function createLocalGatePlan({
   }
 
   const machine = validateMachineIdentity(
-    benchmarkMachine ?? process.env.ATLAS_BENCH_MACHINE ?? localMachineIdentity(platform, architecture),
+    benchmarkMachine ??
+      process.env.INFINITE_VIEWER_BENCH_MACHINE ??
+      process.env.ATLAS_BENCH_MACHINE ??
+      localMachineIdentity(platform, architecture),
   );
-  const benchmarkEnvironment = { ATLAS_BENCH_MACHINE: machine };
+  const benchmarkEnvironment = { INFINITE_VIEWER_BENCH_MACHINE: machine };
   const steps = [];
   if (profile === 'fast' || profile === 'quality' || profile === 'full') steps.push(...fastSteps);
   if (profile === 'quality' || profile === 'full') steps.push(...qualitySteps);
@@ -591,7 +594,7 @@ export function localGateEnvironment(plan, step, baseEnvironment = process.env) 
     npm_config_offline: step.externalNetwork ? 'false' : 'true',
     npm_config_update_notifier: 'false',
     NO_UPDATE_NOTIFIER: '1',
-    ATLAS_BENCH_MACHINE: plan.machine,
+    INFINITE_VIEWER_BENCH_MACHINE: plan.machine,
     INFINITE_VIEWER_PYTHON: localPythonExecutable(baseEnvironment),
     ...step.env,
   };
@@ -699,7 +702,7 @@ function slug(value) {
 function validateMachineIdentity(value) {
   if (!/^[a-z0-9][a-z0-9._-]{2,119}$/iu.test(value)) {
     throw new Error(
-      'ATLAS_BENCH_MACHINE must be a 3-120 character non-personal alias using letters, digits, dots, underscores or hyphens.',
+      'INFINITE_VIEWER_BENCH_MACHINE must be a 3-120 character non-personal alias using letters, digits, dots, underscores or hyphens.',
     );
   }
   const normalized = slug(value);
@@ -707,7 +710,7 @@ function validateMachineIdentity(value) {
     .map((identifier) => slug(identifier ?? ''))
     .filter((identifier) => identifier.length >= 3);
   if (personalIdentifiers.some((identifier) => normalized.includes(identifier))) {
-    throw new Error('ATLAS_BENCH_MACHINE must not contain the current user name or hostname.');
+    throw new Error('INFINITE_VIEWER_BENCH_MACHINE must not contain the current user name or hostname.');
   }
   return value;
 }

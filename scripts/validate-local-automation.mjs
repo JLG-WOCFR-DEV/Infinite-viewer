@@ -206,19 +206,29 @@ const explicitMachine = createLocalGatePlan({
 });
 assert(explicitMachine.machine === 'studio-m4-64gb', 'explicit benchmark machine identity is ignored');
 assert(
-  explicitMachine.steps.every(({ env }) => env?.ATLAS_BENCH_MACHINE === 'studio-m4-64gb'),
+  explicitMachine.steps.every(({ env }) => env?.INFINITE_VIEWER_BENCH_MACHINE === 'studio-m4-64gb'),
   'performance steps must receive the resolved machine identity',
 );
-const previousMachine = process.env.ATLAS_BENCH_MACHINE;
+const previousCanonicalMachine = process.env.INFINITE_VIEWER_BENCH_MACHINE;
+const previousCompatibilityMachine = process.env.ATLAS_BENCH_MACHINE;
 try {
+  delete process.env.INFINITE_VIEWER_BENCH_MACHINE;
   process.env.ATLAS_BENCH_MACHINE = 'env-macos-arm64-m4-64gb';
   assert(
     createLocalGatePlan({ profile: 'performance', platform: 'darwin' }).machine === 'env-macos-arm64-m4-64gb',
-    'ATLAS_BENCH_MACHINE from the environment must be preserved',
+    'ATLAS_BENCH_MACHINE compatibility alias must be preserved',
+  );
+  process.env.INFINITE_VIEWER_BENCH_MACHINE = 'canonical-macos-arm64-m4-64gb';
+  assert(
+    createLocalGatePlan({ profile: 'performance', platform: 'darwin' }).machine ===
+      'canonical-macos-arm64-m4-64gb',
+    'INFINITE_VIEWER_BENCH_MACHINE must precede the compatibility alias',
   );
 } finally {
-  if (previousMachine === undefined) delete process.env.ATLAS_BENCH_MACHINE;
-  else process.env.ATLAS_BENCH_MACHINE = previousMachine;
+  if (previousCanonicalMachine === undefined) delete process.env.INFINITE_VIEWER_BENCH_MACHINE;
+  else process.env.INFINITE_VIEWER_BENCH_MACHINE = previousCanonicalMachine;
+  if (previousCompatibilityMachine === undefined) delete process.env.ATLAS_BENCH_MACHINE;
+  else process.env.ATLAS_BENCH_MACHINE = previousCompatibilityMachine;
 }
 const offlineStep = explicitMachine.steps[0];
 const offlineEnvironment = localGateEnvironment(explicitMachine, offlineStep, {

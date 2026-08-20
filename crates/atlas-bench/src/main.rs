@@ -182,8 +182,8 @@ fn main() -> Result<()> {
     }
 
     let release_build = !cfg!(debug_assertions);
-    let machine = env::var("ATLAS_BENCH_MACHINE")
-        .unwrap_or_else(|_| format!("{}-{}", env::consts::OS, env::consts::ARCH));
+    let machine = configured_benchmark_machine(|name| env::var(name).ok())
+        .unwrap_or_else(|| format!("{}-{}", env::consts::OS, env::consts::ARCH));
     let git_sha = git_sha();
     let evidence_valid = !machine.trim().is_empty() && git_sha != "unknown";
     let passed =
@@ -592,6 +592,12 @@ fn git_sha() -> String {
         .unwrap_or_else(|| "unknown".to_owned())
 }
 
+fn configured_benchmark_machine(mut read_variable: impl FnMut(&str) -> Option<String>) -> Option<String> {
+    ["INFINITE_VIEWER_BENCH_MACHINE", "ATLAS_BENCH_MACHINE"]
+        .into_iter()
+        .find_map(&mut read_variable)
+}
+
 fn unix_ms() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -602,8 +608,28 @@ fn unix_ms() -> u128 {
 #[cfg(test)]
 mod tests {
     use super::{
-        HISTOGRAM_MAX_US, LatencyHistogram, deterministic_input_trace, scheduler_fixture, synthetic_scene,
+        HISTOGRAM_MAX_US, LatencyHistogram, configured_benchmark_machine, deterministic_input_trace,
+        scheduler_fixture, synthetic_scene,
     };
+
+    #[test]
+    fn canonical_benchmark_machine_precedes_the_compatibility_alias() {
+        let both = |name: &str| match name {
+            "INFINITE_VIEWER_BENCH_MACHINE" => Some("canonical".to_owned()),
+            "ATLAS_BENCH_MACHINE" => Some("compatibility".to_owned()),
+            _ => None,
+        };
+        assert_eq!(configured_benchmark_machine(both).as_deref(), Some("canonical"));
+
+        let compatibility = |name: &str| match name {
+            "ATLAS_BENCH_MACHINE" => Some("compatibility".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            configured_benchmark_machine(compatibility).as_deref(),
+            Some("compatibility")
+        );
+    }
 
     #[test]
     fn trace_is_large_and_repeatable() {

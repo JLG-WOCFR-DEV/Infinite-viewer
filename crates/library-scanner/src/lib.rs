@@ -1087,10 +1087,12 @@ mod tests {
         const PEAK_WORKING_SET_BUDGET_BYTES: usize = 128 * 1024 * 1024;
         const SAMPLE_BLOCK: usize = 10_000;
 
-        let output = std::env::var_os("ATLAS_SCAN_SPOOL_BENCH_OUTPUT")
+        let output = std::env::var_os("INFINITE_VIEWER_SCAN_SPOOL_BENCH_OUTPUT")
+            .or_else(|| std::env::var_os("ATLAS_SCAN_SPOOL_BENCH_OUTPUT"))
             .map(std::path::PathBuf::from)
-            .ok_or("ATLAS_SCAN_SPOOL_BENCH_OUTPUT is required")?;
-        let machine = std::env::var("ATLAS_BENCH_MACHINE")?;
+            .ok_or("INFINITE_VIEWER_SCAN_SPOOL_BENCH_OUTPUT is required")?;
+        let machine = std::env::var("INFINITE_VIEWER_BENCH_MACHINE")
+            .or_else(|_| std::env::var("ATLAS_BENCH_MACHINE"))?;
         let git_output = std::process::Command::new("git")
             .args(["rev-parse", "HEAD"])
             .output()?;

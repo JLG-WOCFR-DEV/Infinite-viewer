@@ -103,7 +103,7 @@ permet d’inspecter la séquence avant exécution.
 Sous macOS :
 
 ```bash
-export ATLAS_BENCH_MACHINE="iv-macos-arm64-m3-36gb"
+export INFINITE_VIEWER_BENCH_MACHINE="iv-macos-arm64-m3-36gb"
 npm run verify:local -- --profile native
 npm run verify:local -- --profile performance
 ```
@@ -111,7 +111,7 @@ npm run verify:local -- --profile performance
 Sous PowerShell Windows :
 
 ```powershell
-$env:ATLAS_BENCH_MACHINE = "iv-windows-x64-r7-32gb-rtx4070"
+$env:INFINITE_VIEWER_BENCH_MACHINE = "iv-windows-x64-r7-32gb-rtx4070"
 npm run verify:local -- --profile native
 npm run verify:local -- --profile performance
 ```
@@ -126,7 +126,7 @@ npm run verify:local -- --profile full
 ## Identité machine et conservation
 
 Une preuve conserve le SHA, l’OS, l’architecture, le CPU, le GPU, la RAM, les caractéristiques d’écran utiles et les
-versions des outils. `ATLAS_BENCH_MACHINE` fournit un alias stable et non personnel ; il ne doit contenir ni hostname,
+versions des outils. `INFINITE_VIEWER_BENCH_MACHINE` fournit un alias stable et non personnel ; il ne doit contenir ni hostname,
 ni nom d’utilisateur, ni numéro de série. Les commandes suivantes permettent de contrôler les données avant le run.
 
 Sous macOS :

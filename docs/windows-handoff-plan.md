@@ -130,7 +130,7 @@ Dans l'ordre, en corrigeant chaque gate rouge avant de passer au suivant :
 ```powershell
 npm run verify:local -- --profile fast
 npm run verify:local -- --profile quality
-$env:ATLAS_BENCH_MACHINE = "iv-windows-x64-<cpu>-<ram>-<gpu>"   # alias stable, non personnel
+$env:INFINITE_VIEWER_BENCH_MACHINE = "iv-windows-x64-<cpu>-<ram>-<gpu>"   # alias stable, non personnel
 npm run verify:local -- --profile native
 npm run verify:local -- --profile performance
 npm run verify:local -- --profile full

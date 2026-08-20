@@ -28,6 +28,10 @@ const paths = {
   status: 'apps/desktop/src/components/application-status-bar.tsx',
   desktopE2EConfig: 'tests/e2e/wdio.desktop.conf.ts',
   workstationE2EConfig: 'tests/e2e/wdio.workstation.conf.ts',
+  workstationE2ESpec: 'tests/e2e/specs/workstation/native-pan-zoom.workstation.e2e.ts',
+  benchmarkCli: 'crates/atlas-bench/src/main.rs',
+  scanner: 'crates/library-scanner/src/lib.rs',
+  localGates: 'scripts/run-local-gates.mjs',
   inventory: 'docs/viewer-rebranding-inventory.md',
 };
 
@@ -61,6 +65,23 @@ requirePrecedes(
   'INFINITE_VIEWER_MEDIA_WORKER_PATH',
   'ATLAS_MEDIA_WORKER_PATH',
   paths.mediaHost,
+);
+for (const key of ['benchmarkCli', 'scanner', 'localGates', 'workstationE2EConfig', 'workstationE2ESpec']) {
+  requirePrecedes(entries[key], 'INFINITE_VIEWER_BENCH_MACHINE', 'ATLAS_BENCH_MACHINE', paths[key]);
+}
+for (const key of ['workstationE2EConfig', 'workstationE2ESpec']) {
+  requirePrecedes(
+    entries[key],
+    'INFINITE_VIEWER_WORKSTATION_BENCH_OUTPUT',
+    'ATLAS_WORKSTATION_BENCH_OUTPUT',
+    paths[key],
+  );
+}
+requirePrecedes(
+  entries.scanner,
+  'INFINITE_VIEWER_SCAN_SPOOL_BENCH_OUTPUT',
+  'ATLAS_SCAN_SPOOL_BENCH_OUTPUT',
+  paths.scanner,
 );
 requireIncludes(entries.mediaHost, '"atlas-media-worker.exe"', paths.mediaHost);
 requireIncludes(entries.mediaHost, '"atlas-media-worker"', paths.mediaHost);

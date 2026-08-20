@@ -87,7 +87,8 @@ A benchmark is invalid when:
 - the scenario configuration is absent;
 - the process performed a first-time dependency build during measurement.
 
-`ATLAS_BENCH_MACHINE` est le nom de transition du champ d’identité. Sa valeur doit être un alias stable, non personnel
+`INFINITE_VIEWER_BENCH_MACHINE` est le nom canonique du champ d’identité. `ATLAS_BENCH_MACHINE` reste accepté comme
+alias de compatibilité en lecture. La valeur doit être un alias stable, non personnel
 et assez précis pour empêcher une comparaison entre matériels différents, par exemple
 `iv-macos-arm64-m3-36gb` ou `iv-windows-x64-r7-32gb-rtx4070`. Le rapport conserve séparément le SHA ; l’alias ne doit
 contenir ni nom d’utilisateur, ni hostname, ni numéro de série.
@@ -117,7 +118,7 @@ npm run verify:local -- --profile quality
 Preuve macOS :
 
 ```bash
-export ATLAS_BENCH_MACHINE="iv-macos-arm64-m3-36gb"
+export INFINITE_VIEWER_BENCH_MACHINE="iv-macos-arm64-m3-36gb"
 npm run verify:local -- --profile native
 npm run verify:local -- --profile performance
 ```
@@ -125,7 +126,7 @@ npm run verify:local -- --profile performance
 Preuve Windows PowerShell :
 
 ```powershell
-$env:ATLAS_BENCH_MACHINE = "iv-windows-x64-r7-32gb-rtx4070"
+$env:INFINITE_VIEWER_BENCH_MACHINE = "iv-windows-x64-r7-32gb-rtx4070"
 npm run verify:local -- --profile native
 npm run verify:local -- --profile performance
 ```

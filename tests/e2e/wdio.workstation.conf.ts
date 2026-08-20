@@ -16,11 +16,14 @@ if (!existsSync(appBinaryPath)) throw new Error(`Infinite Viewer binary does not
 if (!appBinaryPath.replaceAll('\\', '/').includes('/target/release/')) {
   throw new Error('The workstation soak requires the optimized target/release E2E binary.');
 }
-if (!process.env['ATLAS_BENCH_MACHINE']?.trim()) {
-  throw new Error('ATLAS_BENCH_MACHINE must identify the controlled workstation.');
+const configuredMachine = process.env['INFINITE_VIEWER_BENCH_MACHINE'] ?? process.env['ATLAS_BENCH_MACHINE'];
+if (!configuredMachine?.trim()) {
+  throw new Error('INFINITE_VIEWER_BENCH_MACHINE must identify the controlled workstation.');
 }
-if (!process.env['ATLAS_WORKSTATION_BENCH_OUTPUT']?.trim()) {
-  throw new Error('ATLAS_WORKSTATION_BENCH_OUTPUT must name the local benchmark JSON.');
+const configuredOutput =
+  process.env['INFINITE_VIEWER_WORKSTATION_BENCH_OUTPUT'] ?? process.env['ATLAS_WORKSTATION_BENCH_OUTPUT'];
+if (!configuredOutput?.trim()) {
+  throw new Error('INFINITE_VIEWER_WORKSTATION_BENCH_OUTPUT must name the local benchmark JSON.');
 }
 
 export const config: WdioTauriConfig = {
