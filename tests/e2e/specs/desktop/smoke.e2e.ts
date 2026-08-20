@@ -162,6 +162,8 @@ describe('Infinite Viewer native desktop smoke', () => {
         ({ backgroundColor }) => backgroundColor === 'rgba(0, 0, 0, 0)' || backgroundColor === 'transparent',
       ),
     ).toBe(true);
+    await browser.keys('Escape');
+    await expect($('[data-testid="command-palette"]')).not.toExist();
   });
 
   it('keeps native library search root-scoped and paginated', async () => {
@@ -264,6 +266,70 @@ describe('Infinite Viewer native desktop smoke', () => {
       expect(Reflect.get(result.secondary.assets[0] ?? {}, 'fileName')).toBe('bretagne-foreign.png');
     } finally {
       await rm(fixtureRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('persists focused viewport classification shortcuts through the native catalogue', async () => {
+    const scanRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-classification-'));
+    try {
+      await writeTinyPngCorpus(scanRoot, 1);
+      const scan = await browser.tauri.execute(async ({ core }, path) => {
+        const internals = Reflect.get(window, '__TAURI_INTERNALS__');
+        const transformCallback = Reflect.get(internals ?? {}, 'transformCallback');
+        if (typeof transformCallback !== 'function') throw new TypeError('Tauri callback API is unavailable');
+        const callbackId = Number(Reflect.apply(transformCallback, internals, [() => undefined]));
+        if (!Number.isInteger(callbackId)) throw new TypeError('Tauri callback identifier is invalid');
+        const folderGrantId = await core.invoke('library_e2e_grant_folder', { path });
+        const result = await core.invoke('library_scan_folder', {
+          folderGrantId,
+          scanId: crypto.randomUUID(),
+          onProgress: `__CHANNEL__:${callbackId}`,
+        });
+        const rootId = Reflect.get(result ?? {}, 'rootId');
+        if (typeof rootId !== 'string') throw new TypeError('Scan did not return a root identifier');
+        const page = await core.invoke('library_browse_page', { rootId, offset: 0, limit: 1 });
+        const assets = Reflect.get(page ?? {}, 'assets');
+        if (!Array.isArray(assets) || assets.length !== 1) {
+          throw new TypeError('Browse did not return the classification fixture');
+        }
+        return { assets, rootId, total: Reflect.get(page ?? {}, 'total') };
+      }, scanRoot);
+
+      await browser.execute(
+        (payload) => {
+          const bridge = Reflect.get(window, 'infiniteViewerE2E');
+          const hydrateLibrary = Reflect.get(bridge ?? {}, 'hydrateLibrary');
+          if (typeof hydrateLibrary !== 'function') throw new TypeError('Missing E2E library bridge');
+          Reflect.apply(hydrateLibrary, bridge, [payload]);
+        },
+        { ...scan, rootPath: scanRoot },
+      );
+
+      await expect($('[data-testid="inspector-name"]')).toHaveText('image-00000.png');
+      await expect($('[data-testid="command-palette"]')).not.toExist();
+      await browser.execute(() => {
+        const surface = document.querySelector('[data-testid="atlas-viewport"] [role="listbox"]');
+        if (!(surface instanceof HTMLElement)) throw new TypeError('Missing viewport listbox');
+        surface.focus();
+      });
+      await browser.keys('5');
+      await expect($('[data-testid="inspector-rating-5"]')).toHaveAttribute('aria-pressed', 'true');
+      await browser.keys('f');
+      await expect($('[data-testid="inspector-favorite"]')).toHaveAttribute('aria-pressed', 'true');
+      await browser.keys('6');
+      await expect($('[data-testid="inspector-label-red"]')).toHaveAttribute('aria-pressed', 'true');
+
+      const persisted = await browser.tauri.execute(async ({ core }, rootId) => {
+        const page = await core.invoke('library_browse_page', { rootId, offset: 0, limit: 1 });
+        const assets = Reflect.get(page ?? {}, 'assets');
+        if (!Array.isArray(assets) || assets.length !== 1) {
+          throw new TypeError('Persisted classification fixture is unavailable');
+        }
+        return assets[0];
+      }, scan.rootId);
+      expect(persisted).toMatchObject({ rating: 5, favorite: true, label: 'red' });
+    } finally {
+      await rm(scanRoot, { recursive: true, force: true });
     }
   });
 

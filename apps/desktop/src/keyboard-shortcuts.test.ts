@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { descriptorBlocksApplicationShortcut } from './keyboard-shortcuts';
+import { classificationShortcutFromKey, descriptorBlocksApplicationShortcut } from './keyboard-shortcuts';
 
 describe('application keyboard shortcut targeting', () => {
   it.each(['button', 'input', 'select', 'textarea'])('does not steal keys from a %s', (tagName) => {
@@ -20,5 +20,20 @@ describe('application keyboard shortcut targeting', () => {
     expect(
       descriptorBlocksApplicationShortcut({ tagName: 'main', role: 'listbox', contentEditable: false }),
     ).toBe(false);
+  });
+});
+
+describe('classificationShortcutFromKey', () => {
+  it('maps ratings, standard colour labels and favorite without stealing rotation R', () => {
+    expect(classificationShortcutFromKey('0')).toEqual({ kind: 'rating', rating: 0 });
+    expect(classificationShortcutFromKey('5')).toEqual({ kind: 'rating', rating: 5 });
+    expect(classificationShortcutFromKey('6')).toEqual({ kind: 'label', label: 'red' });
+    expect(classificationShortcutFromKey('7')).toEqual({ kind: 'label', label: 'yellow' });
+    expect(classificationShortcutFromKey('8')).toEqual({ kind: 'label', label: 'green' });
+    expect(classificationShortcutFromKey('9')).toEqual({ kind: 'label', label: 'blue' });
+    expect(classificationShortcutFromKey('f')).toEqual({ kind: 'favorite' });
+    expect(classificationShortcutFromKey('F')).toEqual({ kind: 'favorite' });
+    expect(classificationShortcutFromKey('r')).toBeNull();
+    expect(classificationShortcutFromKey('R')).toBeNull();
   });
 });

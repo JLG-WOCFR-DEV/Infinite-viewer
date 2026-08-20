@@ -47,7 +47,7 @@ import {
   Sun,
   Terminal,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { DiagnosticConsole } from './components/diagnostic-console';
 import { InspectorNote } from './components/inspector-note';
@@ -58,7 +58,11 @@ import { BROWSE_WINDOW_PAGE_SIZE } from './hooks/browse-window-scheduling';
 import { useBrowsePageWindow } from './hooks/use-browse-page-window';
 import { useMediaPreviewPipeline } from './hooks/use-media-preview-pipeline';
 import { MIN_LIBRARY_SEARCH_LENGTH, useLibrarySearch } from './hooks/use-library-search';
-import { targetBlocksApplicationShortcut, targetIsViewport } from './keyboard-shortcuts';
+import {
+  classificationShortcutFromKey,
+  targetBlocksApplicationShortcut,
+  targetIsViewport,
+} from './keyboard-shortcuts';
 import { formatScanSummary } from './scan-summary';
 import {
   calculateCenteredCropPreview,
@@ -1588,6 +1592,41 @@ export function App() {
     return () => window.removeEventListener('keydown', handleRotationShortcut);
   }, [commandPaletteOpen, handleRotate, renameSession, selectedAssets.length]);
 
+  const handleClassificationShortcut = useEffectEvent((event: KeyboardEvent) => {
+    if (
+      event.defaultPrevented ||
+      event.isComposing ||
+      commandPaletteOpen ||
+      renameSession ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.altKey ||
+      targetBlocksApplicationShortcut(event.target) ||
+      !targetIsViewport(event.target)
+    ) {
+      return;
+    }
+    const shortcut = classificationShortcutFromKey(event.key);
+    if (!shortcut || selectedContentAssets.length === 0) return;
+    event.preventDefault();
+    if (shortcut.kind === 'rating') {
+      void handleClassificationChange({ rating: shortcut.rating });
+      return;
+    }
+    if (shortcut.kind === 'favorite') {
+      const favorite = selectedContentAssets.every((asset) => asset.favorite);
+      void handleClassificationChange({ favorite: !favorite });
+      return;
+    }
+    const labelled = selectedContentAssets.every((asset) => asset.label === shortcut.label);
+    void handleClassificationChange({ label: labelled ? null : shortcut.label });
+  });
+
+  useEffect(() => {
+    window.addEventListener('keydown', handleClassificationShortcut);
+    return () => window.removeEventListener('keydown', handleClassificationShortcut);
+  }, []);
+
   useEffect(() => {
     const handleSelectionShortcut = (event: KeyboardEvent) => {
       if (
@@ -2559,6 +2598,7 @@ export function App() {
                         <button
                           key={rating}
                           type="button"
+                          data-testid={`inspector-rating-${rating.toString()}`}
                           {...stylex.props(
                             styles.ratingButton,
                             rating <= selectedAsset.rating && styles.ratingButtonActive,
@@ -2578,6 +2618,7 @@ export function App() {
                     </div>
                     <button
                       type="button"
+                      data-testid="inspector-favorite"
                       {...stylex.props(
                         styles.favoriteButton,
                         selectedAsset.favorite && styles.favoriteButtonActive,
@@ -2596,6 +2637,7 @@ export function App() {
                           <button
                             key={entry.value}
                             type="button"
+                            data-testid={`inspector-label-${entry.value}`}
                             {...stylex.props(styles.labelButton, active && styles.labelButtonActive)}
                             aria-label={`Étiquette ${entry.label}`}
                             aria-pressed={active}

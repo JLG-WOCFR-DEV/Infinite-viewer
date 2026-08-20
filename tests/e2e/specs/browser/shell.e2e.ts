@@ -138,6 +138,69 @@ describe('Infinite Viewer browser shell', () => {
     await expect($('[data-testid="inspector-note-error"]')).not.toExist();
   });
 
+  it('classifies the focused viewport selection from the keyboard', async () => {
+    const rootId = '00000000-0000-4000-8000-000000000001';
+    const assetId = '00000000-0000-4000-8000-000000000002';
+    const locationKey = '00000000-0000-4000-8000-000000000003';
+    await browser.waitUntil(() => browser.execute(() => Boolean(Reflect.get(window, 'infiniteViewerE2E'))));
+    await browser.execute(
+      (payload) => {
+        const bridge = Reflect.get(window, 'infiniteViewerE2E');
+        if (!bridge || typeof bridge !== 'object') throw new TypeError('Missing Infinite Viewer E2E bridge');
+        const hydrateLibrary = Reflect.get(bridge, 'hydrateLibrary');
+        if (typeof hydrateLibrary !== 'function') throw new TypeError('Missing hydrateLibrary bridge');
+        Reflect.apply(hydrateLibrary, bridge, [payload]);
+      },
+      {
+        rootId,
+        rootPath: '/synthetic/library',
+        total: 1,
+        offset: 0,
+        assets: [
+          {
+            assetId,
+            locationKey,
+            layoutIndex: 0,
+            rootId,
+            relativePath: 'horizon.png',
+            fileName: 'horizon.png',
+            mediaType: 'image/png',
+            width: 1_200,
+            height: 800,
+            rating: 0,
+            favorite: false,
+            label: null,
+            missing: false,
+            geometryRevision: 0,
+            quarterTurns: 0,
+            straightenDegrees: 0,
+            crop: null,
+            previewCachePath: null,
+          },
+        ],
+      },
+    );
+    await expect($('[data-testid="inspector-name"]')).toHaveText('horizon.png');
+    await expect($('[data-testid="inspector-rating-5"]')).toBeDisplayed();
+    await browser.execute(() => {
+      const surface = document.querySelector('[data-testid="atlas-viewport"] [role="listbox"]');
+      if (!(surface instanceof HTMLElement)) throw new TypeError('Missing viewport listbox');
+      surface.focus();
+    });
+    await browser.keys('5');
+    await expect($('[data-testid="inspector-rating-5"]')).toHaveAttribute('aria-pressed', 'true');
+    await browser.keys('f');
+    await expect($('[data-testid="inspector-favorite"]')).toHaveAttribute('aria-pressed', 'true');
+    await browser.keys('6');
+    await expect($('[data-testid="inspector-label-red"]')).toHaveAttribute('aria-pressed', 'true');
+    await browser.keys('9');
+    await expect($('[data-testid="inspector-label-blue"]')).toHaveAttribute('aria-pressed', 'true');
+    await browser.keys('9');
+    await expect($('[data-testid="inspector-label-blue"]')).toHaveAttribute('aria-pressed', 'false');
+    await browser.keys('0');
+    await expect($('[data-testid="inspector-rating-5"]')).toHaveAttribute('aria-pressed', 'false');
+  });
+
   it('toggles the diagnostic journal from the status bar', async () => {
     await expect($('[data-testid="atlas-diagnostic-console"]')).toBeDisplayed();
     await $('[data-testid="diagnostic-console-toggle"]').click();
