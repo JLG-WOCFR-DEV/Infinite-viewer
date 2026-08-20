@@ -353,7 +353,15 @@ Les autres lots restent après B15, sauf indication contraire de Jérôme :
    19/19 passent ; Tauri/WebView2 passe 16/16 en 69 s et le corpus natif 10k traverse réellement la
    frontière 511→512 (`image-00512.png`) avant de revalider les budgets et l'overlay Vulkan. Caméra,
    culling, picking, LOD et renderer restent hors de React. React Doctor reste à 96/100. Le découpage
-   global reste en cours.
+   global reste en cours. Dix-septième tranche au SHA `261b319` : recherche, requête, lifecycle
+   d'ouverture, exécution de commande, ouverture d'un résultat et recovery worker appartiennent à
+   une session de palette ; le générateur de commandes reste pur et injecté. Trois tests verrouillent
+   la page Focus bornée issue d'un résultat, la fermeture après une commande active et le maintien
+   ouvert pour une commande désactivée. L'action de restart worker est unique et partagée avec la
+   barre de statut. `App` est réduit à 549 lignes. Les 163 tests unitaires et Chrome 19/19 passent ;
+   Tauri/WebView2 passe 16/16 en 70 s, dont recherche catalogue, restart explicite, rejet des previews
+   périmées, Focus 10k et overlay Vulkan. React Doctor progresse à 97/100. Le découpage global reste
+   en cours.
 
 Interdits maintenus pendant W5 : pas de nouveau travail sur delivery/cloud, Magika, capture/HDR ;
 pas de nouvelle crate sans nécessité démontrée ; UI conforme Quiet Gallery (pas de cartes/bordures
