@@ -21,13 +21,13 @@ use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
     Win32WindowHandle, WindowHandle, WindowsDisplayHandle,
 };
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleHandleExW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOP, RegisterClassExW, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SetWindowPos, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, HWND_TOP, RegisterClassExW,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE,
     WS_EX_TRANSPARENT, WS_VISIBLE,
 };
 
@@ -92,6 +92,21 @@ impl WindowsViewportOverlay {
             hwnd: self.hwnd,
             hinstance: self.hinstance,
         }
+    }
+
+    #[cfg(feature = "e2e")]
+    pub fn client_extent(&self) -> Result<(u32, u32), String> {
+        let mut rect = RECT::default();
+        // SAFETY: hwnd is the live child owned by this overlay and rect is writable for the call.
+        let succeeded = unsafe { GetClientRect(self.hwnd.as_ptr(), &raw mut rect) };
+        if succeeded == 0 {
+            return Err("failed to read the Atlas viewport overlay client extent".to_owned());
+        }
+        let width = u32::try_from((rect.right - rect.left).max(0))
+            .map_err(|_| "viewport overlay client width is invalid".to_owned())?;
+        let height = u32::try_from((rect.bottom - rect.top).max(0))
+            .map_err(|_| "viewport overlay client height is invalid".to_owned())?;
+        Ok((width, height))
     }
 }
 

@@ -73,6 +73,22 @@ pub struct ViewportHost {
     overlay: WindowsViewportOverlay,
 }
 
+#[cfg(feature = "e2e")]
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportE2eSurfaceSnapshot {
+    pub dpi_scale: f32,
+    pub surface_width: u32,
+    pub surface_height: u32,
+    pub overlay_x: i32,
+    pub overlay_y: i32,
+    pub overlay_width: u32,
+    pub overlay_height: u32,
+    pub actual_overlay_width: u32,
+    pub actual_overlay_height: u32,
+    pub frame_index: u64,
+}
+
 #[cfg(not(windows))]
 fn create_instance_and_surface(
     window: WebviewWindow,
@@ -250,6 +266,27 @@ impl ViewportHost {
             payload.instance_count.min(SYNTHETIC_INSTANCE_COUNT),
         );
         self.render_current()
+    }
+
+    #[cfg(feature = "e2e")]
+    pub fn e2e_surface_snapshot(&self) -> Result<ViewportE2eSurfaceSnapshot, String> {
+        let overlay = viewport_overlay_rect(&self.last_payload);
+        #[cfg(windows)]
+        let (actual_overlay_width, actual_overlay_height) = self.overlay.client_extent()?;
+        #[cfg(not(windows))]
+        let (actual_overlay_width, actual_overlay_height) = (self.config.width, self.config.height);
+        Ok(ViewportE2eSurfaceSnapshot {
+            dpi_scale: self.last_payload.dpi_scale,
+            surface_width: self.config.width,
+            surface_height: self.config.height,
+            overlay_x: overlay.x,
+            overlay_y: overlay.y,
+            overlay_width: u32_dimension(overlay.width),
+            overlay_height: u32_dimension(overlay.height),
+            actual_overlay_width,
+            actual_overlay_height,
+            frame_index: self.renderer.stats().frame_index,
+        })
     }
 
     pub fn apply_input(&mut self, batch: ViewportInputBatch) -> Result<ViewportInputResult, String> {

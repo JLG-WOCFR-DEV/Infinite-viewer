@@ -6,6 +6,59 @@ interface ViewportProbe {
   readonly worker: unknown;
 }
 
+interface ViewportGeometry {
+  readonly windowWidth: number;
+  readonly windowHeight: number;
+  readonly viewport: {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+  };
+  readonly dpiScale: number;
+  readonly theme: 'light' | 'dark';
+}
+
+function expectedPhysicalDimension(cssPixels: number, dpiScale: number): number {
+  return Math.max(Math.ceil(Math.max(cssPixels, 1) * Math.max(dpiScale, 0.25)), 1);
+}
+
+async function readViewportGeometry(): Promise<ViewportGeometry> {
+  return browser.execute(() => {
+    const viewport = document.querySelector<HTMLElement>('[data-testid="atlas-viewport"] [role="listbox"]');
+    const app = document.querySelector<HTMLElement>('[data-testid="atlas-app"]');
+    if (!viewport || !app) throw new TypeError('Native viewport geometry is unavailable');
+    const rect = viewport.getBoundingClientRect();
+    const theme = app.dataset['theme'];
+    if (theme !== 'light' && theme !== 'dark') throw new TypeError('Application theme is unavailable');
+    return {
+      windowWidth: Math.max(window.innerWidth, 1),
+      windowHeight: Math.max(window.innerHeight, 1),
+      viewport: { x: rect.x, y: rect.y, width: Math.max(rect.width, 1), height: Math.max(rect.height, 1) },
+      dpiScale: Math.max(window.devicePixelRatio, 0.25),
+      theme,
+    };
+  });
+}
+
+async function synchronizeAtScale(geometry: ViewportGeometry, dpiScale: number): Promise<unknown> {
+  return browser.tauri.execute(
+    async ({ core }, payload) => {
+      const { targetDpiScale, ...syncPayload } = payload;
+      await core.invoke('viewport_sync', {
+        payload: {
+          ...syncPayload,
+          dpiScale: targetDpiScale,
+          layoutMode: 'grid',
+          instanceCount: 3,
+        },
+      });
+      return core.invoke('viewport_e2e_surface_snapshot');
+    },
+    { ...geometry, targetDpiScale: dpiScale },
+  );
+}
+
 describe('Infinite Viewer Windows viewport overlay', () => {
   it('hydrates and renders the three bundled samples through the native pipeline', async () => {
     const app = $('[data-testid="atlas-app"]');
@@ -103,5 +156,34 @@ describe('Infinite Viewer Windows viewport overlay', () => {
       timeoutMsg: 'The diagnostic report did not expose all three visible items',
     });
     expect(cachedPreviewCount).toBe(3);
+
+    const geometry = await readViewportGeometry();
+    const beforeDpiTransition = await browser.tauri.execute(async ({ core }) =>
+      core.invoke('viewport_benchmark_snapshot'),
+    );
+    let previousFrameIndex = Number(Reflect.get(beforeDpiTransition ?? {}, 'frameIndex'));
+    for (const dpiScale of [1.25, 1.75, geometry.dpiScale]) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- Each native surface transition must settle before the next.
+      const snapshot = await synchronizeAtScale(geometry, dpiScale);
+      const expectedWidth = expectedPhysicalDimension(geometry.viewport.width, dpiScale);
+      const expectedHeight = expectedPhysicalDimension(geometry.viewport.height, dpiScale);
+      expect(Reflect.get(snapshot ?? {}, 'dpiScale')).toBe(dpiScale);
+      expect(Reflect.get(snapshot ?? {}, 'surfaceWidth')).toBe(expectedWidth);
+      expect(Reflect.get(snapshot ?? {}, 'surfaceHeight')).toBe(expectedHeight);
+      expect(Reflect.get(snapshot ?? {}, 'overlayWidth')).toBe(expectedWidth);
+      expect(Reflect.get(snapshot ?? {}, 'overlayHeight')).toBe(expectedHeight);
+      expect(Reflect.get(snapshot ?? {}, 'actualOverlayWidth')).toBe(expectedWidth);
+      expect(Reflect.get(snapshot ?? {}, 'actualOverlayHeight')).toBe(expectedHeight);
+      const frameIndex = Number(Reflect.get(snapshot ?? {}, 'frameIndex'));
+      expect(frameIndex).toBeGreaterThan(previousFrameIndex);
+      previousFrameIndex = frameIndex;
+    }
+
+    const afterDpiTransition = await browser.tauri.execute(async ({ core }) => ({
+      benchmark: await core.invoke('viewport_benchmark_snapshot'),
+      visibility: await core.invoke('viewport_visibility_snapshot'),
+    }));
+    expect(Reflect.get(afterDpiTransition.benchmark ?? {}, 'instanceCount')).toBe(3);
+    expect(Reflect.get(afterDpiTransition.visibility ?? {}, 'visibleItemIds')).toHaveLength(3);
   });
 });
