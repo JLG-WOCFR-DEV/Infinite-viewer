@@ -36,6 +36,7 @@ import { BROWSE_WINDOW_PAGE_SIZE } from './hooks/browse-window-scheduling';
 import { useApplicationShortcuts } from './hooks/use-application-shortcuts';
 import { useBrowsePageWindow } from './hooks/use-browse-page-window';
 import { useDiagnosticRuntimeSnapshot } from './hooks/use-diagnostic-runtime-snapshot';
+import { useLibraryScanController } from './hooks/use-library-scan-controller';
 import { useMediaPreviewPipeline } from './hooks/use-media-preview-pipeline';
 import { useLibrarySearch } from './hooks/use-library-search';
 import { usePaletteCommands } from './hooks/use-palette-commands';
@@ -83,6 +84,18 @@ const EMPTY_RENDERER_STATE: ViewportSyncResult = {
   frameIndex: 0,
   lastFrameCpuMs: 0,
 };
+
+function runLibraryScan(
+  folderGrantId: string,
+  onProgress: Parameters<typeof scanLibraryFolder>[1],
+  signal: AbortSignal,
+) {
+  return Effect.runPromise(scanLibraryFolder(folderGrantId, onProgress), { signal });
+}
+
+function readInitialScanPage(scanRootId: string) {
+  return readBrowsePage(scanRootId, 0, BROWSE_WINDOW_PAGE_SIZE);
+}
 
 const styles = stylex.create({
   root: {
@@ -159,8 +172,6 @@ export function App() {
   const selectedLocationKey = useLibraryStore((state) => state.selectedLocationKey);
   const selectedLocationKeys = useLibraryStore((state) => state.selectedLocationKeys);
   const setLibraryStatus = useLibraryStore((state) => state.setStatus);
-  const setScanProgress = useLibraryStore((state) => state.setScanProgress);
-  const setLibrary = useLibraryStore((state) => state.setLibrary);
   const setBrowseWindow = useLibraryStore((state) => state.setBrowseWindow);
   const setBrowseView = useLibraryStore((state) => state.setBrowseView);
   const setFocusWindow = useLibraryStore((state) => state.setFocusWindow);
@@ -212,10 +223,21 @@ export function App() {
   } | null>(null);
   const focusNavigationGenerationRef = useRef(0);
   const focusTargetIndexRef = useRef<number | null>(null);
-  const libraryScanGenerationRef = useRef(0);
-  const libraryScanAbortRef = useRef<AbortController | null>(null);
   const browseFilterGenerationRef = useRef(0);
   const librarySearch = useLibrarySearch(commandPaletteOpen, rootId, paletteQuery, catalogRevision);
+
+  const resetBrowseFilterForScan = useCallback(() => {
+    setBrowseFilter(EMPTY_BROWSE_CLASSIFICATION_FILTER);
+    setBrowseFilterError(null);
+  }, []);
+  const isLibraryScanBlocked = useCallback(() => renameSessionRef.current !== null, []);
+  const { ingestFolderGrant, cancelLibraryScan, invalidateLibraryScan } = useLibraryScanController({
+    rootAvailable: rootId !== null,
+    isBlocked: isLibraryScanBlocked,
+    runScan: runLibraryScan,
+    readInitialPage: readInitialScanPage,
+    onPrepare: resetBrowseFilterForScan,
+  });
 
   const selectedAsset = useMemo(
     () => assets.find((asset) => asset.locationKey === selectedLocationKey) ?? null,
@@ -275,8 +297,7 @@ export function App() {
 
   const handleOpenRename = useCallback(() => {
     if (!rootId || selectedAssets.length === 0) return;
-    libraryScanAbortRef.current?.abort();
-    libraryScanGenerationRef.current += 1;
+    invalidateLibraryScan();
     setLibraryStatus('ready');
     const session = {
       rootId,
@@ -289,7 +310,7 @@ export function App() {
     renameSessionRef.current = session;
     setRenameSession(session);
     if (!inspectorVisible) toggleInspector();
-  }, [inspectorVisible, rootId, selectedAssets, setLibraryStatus, toggleInspector]);
+  }, [inspectorVisible, invalidateLibraryScan, rootId, selectedAssets, setLibraryStatus, toggleInspector]);
 
   const handleOpenRenameHistory = useCallback(() => {
     const availableAction = latestRenameOperation?.availableAction;
@@ -301,8 +322,7 @@ export function App() {
     ) {
       return;
     }
-    libraryScanAbortRef.current?.abort();
-    libraryScanGenerationRef.current += 1;
+    invalidateLibraryScan();
     setLibraryStatus('ready');
     const session: RenameSession = {
       rootId,
@@ -313,7 +333,14 @@ export function App() {
     renameSessionRef.current = session;
     setRenameSession(session);
     if (!inspectorVisible) toggleInspector();
-  }, [inspectorVisible, latestRenameOperation, rootId, setLibraryStatus, toggleInspector]);
+  }, [
+    inspectorVisible,
+    invalidateLibraryScan,
+    latestRenameOperation,
+    rootId,
+    setLibraryStatus,
+    toggleInspector,
+  ]);
 
   const handleCloseRename = useCallback(() => {
     const shouldRestoreHistoryFocus =
@@ -828,59 +855,6 @@ export function App() {
     }
   }, [retryFailedPreviews, setMediaWorkerStatus]);
 
-  const ingestFolderGrant = useCallback(
-    async (folderGrantId: string) => {
-      if (renameSessionRef.current) return;
-      libraryScanAbortRef.current?.abort();
-      const generation = libraryScanGenerationRef.current + 1;
-      libraryScanGenerationRef.current = generation;
-      let scanAbort: AbortController | null = null;
-      setBrowseFilter(EMPTY_BROWSE_CLASSIFICATION_FILTER);
-      setBrowseFilterError(null);
-      setLibraryStatus('scanning');
-      try {
-        scanAbort = new AbortController();
-        libraryScanAbortRef.current = scanAbort;
-        const scan = await Effect.runPromise(
-          scanLibraryFolder(folderGrantId, (progress) => {
-            if (libraryScanGenerationRef.current === generation) setScanProgress(progress);
-          }),
-          { signal: scanAbort.signal },
-        );
-        if (libraryScanGenerationRef.current !== generation || renameSessionRef.current) return;
-        const page = await readBrowsePage(scan.rootId, 0, BROWSE_WINDOW_PAGE_SIZE);
-        if (libraryScanGenerationRef.current !== generation || renameSessionRef.current) return;
-        setLibrary({
-          rootId: scan.rootId,
-          rootPath: scan.rootPath,
-          total: page.total,
-          offset: page.offset,
-          assets: page.assets,
-          issues: scan.issues,
-          scanSummary: {
-            discoveredCount: scan.discoveredCount,
-            skippedCount: scan.skippedCount,
-            removedLocationCount: scan.removedLocationCount,
-            recoveredFromScanId: scan.recoveredFromScanId,
-          },
-        });
-      } catch (error: unknown) {
-        if (libraryScanGenerationRef.current !== generation) return;
-        if (scanAbort?.signal.aborted) {
-          setLibraryStatus(rootId ? 'ready' : 'idle');
-          return;
-        }
-        const message = error instanceof Error ? error.message : String(error);
-        setLibraryError(message);
-      } finally {
-        if (libraryScanAbortRef.current === scanAbort) {
-          libraryScanAbortRef.current = null;
-        }
-      }
-    },
-    [rootId, setLibrary, setLibraryError, setLibraryStatus, setScanProgress],
-  );
-
   const handleOpenFolder = useCallback(async () => {
     if (renameSessionRef.current) return;
     setLibraryStatus('selecting');
@@ -949,10 +923,6 @@ export function App() {
       for (const unlisten of unlisteners) unlisten();
     };
   }, [ingestFolderGrant]);
-
-  const handleCancelLibraryScan = useCallback(() => {
-    libraryScanAbortRef.current?.abort();
-  }, []);
 
   const workspaceStyles = [
     styles.workspace,
@@ -1200,7 +1170,7 @@ export function App() {
           onToggleDiagnosticConsole={toggleDiagnosticConsole}
           onToggleSidebar={toggleSidebar}
           onToggleInspector={toggleInspector}
-          onCancelLibraryScan={handleCancelLibraryScan}
+          onCancelLibraryScan={cancelLibraryScan}
           onRetryFailedPreviews={retryFailedPreviews}
           onRestartMediaWorker={() => void handleRestartMediaWorker()}
         />
