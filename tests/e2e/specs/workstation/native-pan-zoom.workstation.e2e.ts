@@ -7,7 +7,6 @@ import { promisify } from 'node:util';
 import { expect } from '@wdio/globals';
 
 const execFileAsync = promisify(execFile);
-const CONTROL_KEY = '\uE009';
 const SOAK_DURATION_MS = 60_000;
 const RESOURCE_SAMPLE_FLOOR = 10;
 const WORKING_SET_BUDGET_BYTES = 1_073_741_824;
@@ -40,6 +39,13 @@ interface BenchmarkSnapshot {
   readonly frameCpuMaxMs: number;
   readonly uploadBytes: number;
 }
+
+type NativeViewportInputEvent =
+  | { readonly type: 'pointerDown'; readonly x: number; readonly y: number }
+  | { readonly type: 'pointerMove'; readonly x: number; readonly y: number; readonly dtMs: number }
+  | { readonly type: 'pointerUp' }
+  | { readonly type: 'scrollPan'; readonly deltaX: number; readonly deltaY: number }
+  | { readonly type: 'zoom'; readonly x: number; readonly y: number; readonly deltaLog2: number };
 
 function isResourceSample(value: unknown): value is ResourceSample {
   return (
@@ -96,6 +102,12 @@ async function measureInputToFrame(action: () => Promise<void>, samplesUs: Array
   await action();
   await waitForFrameAfter(before.frameIndex);
   samplesUs.push(Math.round((performance.now() - started) * 1_000));
+}
+
+async function applyNativeViewportInput(events: ReadonlyArray<NativeViewportInputEvent>): Promise<void> {
+  await browser.tauri.execute(async ({ core }, inputEvents) => {
+    await core.invoke('viewport_apply_input', { batch: { events: inputEvents } });
+  }, events);
 }
 
 function startResourceMonitor(rootProcessId: number): {
@@ -231,8 +243,8 @@ describe('Infinite Viewer Windows workstation soak', () => {
       const bounds = element.getBoundingClientRect();
       return { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
     });
-    const centerX = Math.round(rect.x + rect.width / 2);
-    const centerY = Math.round(rect.y + rect.height / 2);
+    const centerX = Math.round(rect.width / 2);
+    const centerY = Math.round(rect.height / 2);
     const appProcessValue = await browser.tauri.execute(async ({ core }) =>
       core.invoke('app_e2e_process_id'),
     );
@@ -250,37 +262,25 @@ describe('Infinite Viewer Windows workstation soak', () => {
     try {
       while (performance.now() - measuredStarted < SOAK_DURATION_MS) {
         const direction = iteration % 2 === 0 ? 1 : -1;
-        // oxlint-disable-next-line eslint/no-await-in-loop -- The workstation gate measures sequential trusted input-to-frame samples.
+        // oxlint-disable-next-line eslint/no-await-in-loop -- The workstation gate measures sequential semantic input-to-frame samples.
         await measureInputToFrame(async () => {
-          await browser
-            .action('pointer', { id: 'workstation-pointer', parameters: { pointerType: 'mouse' } })
-            .move({ origin: 'viewport', x: centerX - 80 * direction, y: centerY - 20, duration: 0 })
-            .down('left')
-            .move({ origin: 'pointer', x: 160 * direction, y: 40, duration: 32 })
-            .up('left')
-            .perform();
+          await applyNativeViewportInput([
+            { type: 'pointerDown', x: centerX - 80 * direction, y: centerY - 20 },
+            { type: 'pointerMove', x: centerX + 80 * direction, y: centerY + 20, dtMs: 32 },
+            { type: 'pointerUp' },
+          ]);
         }, latencySamplesUs);
-        // oxlint-disable-next-line eslint/no-await-in-loop -- The wheel action traverses the production DOM input hook.
+        // oxlint-disable-next-line eslint/no-await-in-loop -- Scroll-pan remains owned and rendered by the native viewport host.
         await measureInputToFrame(async () => {
-          await browser
-            .action('wheel', { id: 'workstation-pan-wheel' })
-            .scroll({ x: centerX, y: centerY, deltaX: 24 * direction, deltaY: 72 * direction, duration: 0 })
-            .perform();
+          await applyNativeViewportInput([
+            { type: 'scrollPan', deltaX: -24 * direction, deltaY: -72 * direction },
+          ]);
         }, latencySamplesUs);
-        // oxlint-disable-next-line eslint/no-await-in-loop -- Synchronized W3C key and wheel sources generate a trusted Ctrl-wheel zoom.
+        // oxlint-disable-next-line eslint/no-await-in-loop -- Zoom is measured through the same semantic Tauri boundary as production input batches.
         await measureInputToFrame(async () => {
-          const keyboard = browser
-            .action('key', { id: 'workstation-zoom-key' })
-            .down(CONTROL_KEY)
-            .pause(0)
-            .up(CONTROL_KEY);
-          const wheel = browser
-            .action('wheel', { id: 'workstation-zoom-wheel' })
-            .pause(0)
-            .scroll({ x: centerX, y: centerY, deltaY: 48 * direction, duration: 0 })
-            .pause(0);
-          await browser.performActions([keyboard.toJSON(), wheel.toJSON()]);
-          await browser.releaseActions();
+          await applyNativeViewportInput([
+            { type: 'zoom', x: centerX, y: centerY, deltaLog2: -0.12 * direction },
+          ]);
         }, latencySamplesUs);
         iteration += 1;
       }
@@ -350,7 +350,9 @@ describe('Infinite Viewer Windows workstation soak', () => {
           passed: latencyPassed && resourcesPassed,
           details: {
             interactionIterations: iteration,
-            trustedInputSources: ['w3c-pointer', 'w3c-wheel', 'w3c-control-wheel'],
+            inputBoundary: 'tauri-command/viewport_apply_input',
+            inputEvents: ['pointerDown/pointerMove/pointerUp', 'scrollPan', 'zoom'],
+            osInputCoverage: false,
             initialFrameIndex: initial.frameIndex,
             finalFrameIndex: finalSnapshot.frameIndex,
             rendererFrameSampleCount: finalSnapshot.frameSampleCount,
