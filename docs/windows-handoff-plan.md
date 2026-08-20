@@ -442,6 +442,13 @@ au repos, jaune pastel réservé actif/focus/sélection).
   feature-gaté et vérifie que le coordinateur termine un scan complet sans erreur, avec un asset découvert et aucun
   chemin transporté. Il passe 17/17, avec bridge 1/1 et overlay Vulkan 1/1. Le rejeu FSEvents macOS reste dû ; V19
   reste `EN COURS`.
+- Énumération Viewer : au SHA `66153a2`, la liste globale de `PathBuf` est remplacée par des runs temporaires anonymes
+  de 16 384 clés natives, fusionnés avec un fan-in inférieur à 64. Les lots publics sont plafonnés à 4 096 et les clés
+  consommées mais non validées sont remises en tête après annulation. Le benchmark release Windows trie et relit dans
+  l'ordre exact 1 000 000 de clés : 16 383 clés au pic de buffer, 61 runs au pic, 62 lecteurs de fusion, working set
+  maximal 7 487 488 octets sous un budget de 134 217 728, durée 1 134 ms. Par blocs de 10k, push p50/p95/p99/max
+  5 319/5 629/6 013/13 429 µs et pop 3 239/3 607/6 027/6 660 µs, 100 échantillons chacun. Scanner 21/21,
+  catalogue 73/73 et Tauri WebView2 17/17 sont verts ; le rejeu macOS reste dû, donc V22 reste `EN COURS`.
 - Performance Viewer : les deux rapports corpus release au SHA
   `0419f4ae17f14ecedae1fcdb0f32e416128c77fe` sont éligibles et verts sur `windows-x86_64`. Pour 10 000 assets,
   scan froid 870,2 ms, application catalogue chaude p95/p99/max 401,8/401,8/401,8 ms, navigation
