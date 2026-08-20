@@ -1,5 +1,4 @@
 import {
-  EMPTY_BROWSE_CLASSIFICATION_FILTER,
   type AssetClassification,
   type BrowseAsset,
   type BrowseClassificationFilter,
@@ -33,6 +32,7 @@ import { RenamePanel } from './components/rename-panel';
 import { ViewportRegion } from './components/viewport-region';
 import { BROWSE_WINDOW_PAGE_SIZE } from './hooks/browse-window-scheduling';
 import { useApplicationShortcuts } from './hooks/use-application-shortcuts';
+import { useBrowseClassificationFilter } from './hooks/use-browse-classification-filter';
 import { useBrowsePageWindow } from './hooks/use-browse-page-window';
 import { useDiagnosticRuntimeSnapshot } from './hooks/use-diagnostic-runtime-snapshot';
 import { useLibraryFolderIntake } from './hooks/use-library-folder-intake';
@@ -95,6 +95,10 @@ function runLibraryScan(
 
 function readInitialScanPage(scanRootId: string) {
   return readBrowsePage(scanRootId, 0, BROWSE_WINDOW_PAGE_SIZE);
+}
+
+function readFilteredBrowsePage(rootId: string, filter: BrowseClassificationFilter) {
+  return readBrowsePage(rootId, 0, BROWSE_WINDOW_PAGE_SIZE, filter);
 }
 
 const styles = stylex.create({
@@ -173,7 +177,6 @@ export function App() {
   const selectedLocationKeys = useLibraryStore((state) => state.selectedLocationKeys);
   const setLibraryStatus = useLibraryStore((state) => state.setStatus);
   const setBrowseWindow = useLibraryStore((state) => state.setBrowseWindow);
-  const setBrowseView = useLibraryStore((state) => state.setBrowseView);
   const setFocusWindow = useLibraryStore((state) => state.setFocusWindow);
   const reconcileRenameRefresh = useLibraryStore((state) => state.reconcileRenameRefresh);
   const selectLocation = useLibraryStore((state) => state.selectLocation);
@@ -197,11 +200,6 @@ export function App() {
   const [paletteQuery, setPaletteQuery] = useState('');
   const [classificationSaving, setClassificationSaving] = useState(false);
   const [classificationError, setClassificationError] = useState<string | null>(null);
-  const [browseFilter, setBrowseFilter] = useState<BrowseClassificationFilter>(
-    EMPTY_BROWSE_CLASSIFICATION_FILTER,
-  );
-  const [browseFilterLoading, setBrowseFilterLoading] = useState(false);
-  const [browseFilterError, setBrowseFilterError] = useState<string | null>(null);
   const [geometrySaving, setGeometrySaving] = useState(false);
   const [geometryError, setGeometryError] = useState<string | null>(null);
   const [cropDraft, setCropDraft] = useState<CropDraft | null>(null);
@@ -221,13 +219,19 @@ export function App() {
   } | null>(null);
   const focusNavigationGenerationRef = useRef(0);
   const focusTargetIndexRef = useRef<number | null>(null);
-  const browseFilterGenerationRef = useRef(0);
   const librarySearch = useLibrarySearch(commandPaletteOpen, rootId, paletteQuery, catalogRevision);
-
-  const resetBrowseFilterForScan = useCallback(() => {
-    setBrowseFilter(EMPTY_BROWSE_CLASSIFICATION_FILTER);
-    setBrowseFilterError(null);
-  }, []);
+  const {
+    filter: browseFilter,
+    setFilter: setBrowseFilter,
+    loading: browseFilterLoading,
+    error: browseFilterError,
+    reset: resetBrowseFilterForScan,
+  } = useBrowseClassificationFilter({
+    rootId,
+    libraryStatus,
+    catalogRevision,
+    readPage: readFilteredBrowsePage,
+  });
   const isLibraryScanBlocked = useCallback(() => renameSessionRef.current !== null, []);
   const { ingestFolderGrant, cancelLibraryScan, invalidateLibraryScan } = useLibraryScanController({
     rootAvailable: rootId !== null,
@@ -804,38 +808,6 @@ export function App() {
     },
     [setBrowseWindow],
   );
-
-  useEffect(() => {
-    const generation = browseFilterGenerationRef.current + 1;
-    browseFilterGenerationRef.current = generation;
-    if (!rootId || libraryStatus !== 'ready') {
-      setBrowseFilterLoading(false);
-      setBrowseFilterError(null);
-      return undefined;
-    }
-
-    let cancelled = false;
-    const expectedCatalogRevision = catalogRevision;
-    setBrowseFilterLoading(true);
-    setBrowseFilterError(null);
-    void readBrowsePage(rootId, 0, BROWSE_WINDOW_PAGE_SIZE, browseFilter)
-      .then((page) => {
-        if (cancelled || browseFilterGenerationRef.current !== generation) return;
-        setBrowseView(page, expectedCatalogRevision);
-      })
-      .catch((error: unknown) => {
-        if (cancelled || browseFilterGenerationRef.current !== generation) return;
-        setBrowseFilterError(error instanceof Error ? error.message : String(error));
-      })
-      .finally(() => {
-        if (!cancelled && browseFilterGenerationRef.current === generation) {
-          setBrowseFilterLoading(false);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [browseFilter, catalogRevision, libraryStatus, rootId, setBrowseView]);
 
   useMediaPreviewPipeline({
     assets,
