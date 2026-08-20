@@ -58,6 +58,7 @@ core-foundation-sys = "0.8.7"
 fs2 = "0.4.3"
 glam = { version = "0.33.2", features = [ "serde" ] }
 image = { version = "0.25.10", default-features = false, features = [ "jpeg", "png" ] }
+notify = "8.2.0"
 magika = "=1.1.0"
 ort = { version = "=2.0.0-rc.12", default-features = false, features = [
   "api-24",

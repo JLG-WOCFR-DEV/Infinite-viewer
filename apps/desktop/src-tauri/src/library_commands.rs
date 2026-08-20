@@ -26,6 +26,7 @@ use tokio::sync::Notify;
 use uuid::Uuid;
 
 use crate::file_type_host::FileTypeHostState;
+use crate::library_watcher::LibraryWatchState;
 
 const MAX_BROWSE_PAGE_SIZE: usize = 5_000;
 const MAX_BROWSE_LOCATION_KEYS: usize = 10_000;
@@ -335,39 +336,53 @@ pub fn library_open_sample_library(
 pub async fn library_open_last_library(
     app: AppHandle,
     limit: usize,
+    watch_state: State<'_, LibraryWatchState>,
 ) -> Result<Option<ReopenedLibraryPayload>, String> {
     let database_path = catalog_database_path(&app)?;
-    tokio::task::spawn_blocking(move || {
-        let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
-            .map_err(|error| error.to_string())?;
-        let Some(root) = store
-            .most_recent_library_root()
-            .map_err(|error| error.to_string())?
-        else {
-            return Ok(None);
-        };
-        let page = store
-            .list_browse_assets(root.id, 0, limit.clamp(1, MAX_BROWSE_PAGE_SIZE))
-            .map_err(|error| error.to_string())?;
-        let root_path = root.path.file_name().map_or_else(
-            || "Bibliothèque".to_owned(),
-            |name| name.to_string_lossy().into_owned(),
-        );
-        Ok(Some(ReopenedLibraryPayload {
-            root_id: page.root_id.to_string(),
-            root_path,
-            offset: page.offset,
-            total: page.total,
-            assets: page
-                .assets
-                .into_iter()
-                .enumerate()
-                .map(|(index, asset)| map_browse_asset(asset, page.offset.saturating_add(index)))
-                .collect(),
-        }))
-    })
+    let reopened = tokio::task::spawn_blocking(
+        move || -> Result<Option<(ReopenedLibraryPayload, Uuid, PathBuf)>, String> {
+            let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+                .map_err(|error| error.to_string())?;
+            let Some(root) = store
+                .most_recent_library_root()
+                .map_err(|error| error.to_string())?
+            else {
+                return Ok(None);
+            };
+            let page = store
+                .list_browse_assets(root.id, 0, limit.clamp(1, MAX_BROWSE_PAGE_SIZE))
+                .map_err(|error| error.to_string())?;
+            let root_path = root.path.file_name().map_or_else(
+                || "Bibliothèque".to_owned(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            Ok(Some((
+                ReopenedLibraryPayload {
+                    root_id: page.root_id.to_string(),
+                    root_path,
+                    offset: page.offset,
+                    total: page.total,
+                    assets: page
+                        .assets
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, asset)| map_browse_asset(asset, page.offset.saturating_add(index)))
+                        .collect(),
+                },
+                root.id,
+                root.path,
+            )))
+        },
+    )
     .await
-    .map_err(|error| format!("last library task failed: {error}"))?
+    .map_err(|error| format!("last library task failed: {error}"))??;
+    let Some((payload, root_id, root_path)) = reopened else {
+        return Ok(None);
+    };
+    if let Err(error) = watch_state.watch_root(app, root_id, &root_path) {
+        eprintln!("library watcher restore failed: {error}");
+    }
+    Ok(Some(payload))
 }
 
 pub fn grant_dropped_folder(state: &LibraryScanState, paths: &[PathBuf]) -> Result<String, String> {
@@ -673,120 +688,158 @@ pub async fn library_scan_folder(
     on_progress: Channel<ScanProgressPayload>,
     state: State<'_, LibraryScanState>,
     file_type_host: State<'_, FileTypeHostState>,
+    watch_state: State<'_, LibraryWatchState>,
 ) -> Result<ScanFolderResult, String> {
     let scan_id = Uuid::parse_str(&scan_id).map_err(|error| format!("invalid scan identifier: {error}"))?;
     let folder_grant_id = Uuid::parse_str(&folder_grant_id)
         .map_err(|error| format!("invalid folder grant identifier: {error}"))?;
     let path = state.take_folder_grant(folder_grant_id)?;
+    let watch_path = path.clone();
     let registration = state.register(scan_id)?;
     let database_path = catalog_database_path(&app)?;
     let result = tokio::task::spawn_blocking(move || {
-        let cancellation = registration.cancellation.clone();
-        let mut session =
-            ScanSession::start_cancellable(&path, ScanOptions::default(), scan_id, &cancellation)
-                .map_err(|_| "selected folder could not be indexed".to_owned())?;
-        let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path.clone()))
-            .map_err(|error| error.to_string())?;
-        let claim = store
-            .begin_scan(&session.progress(), SCAN_LEASE_DURATION_MS)
-            .map_err(|error| error.to_string())?;
-        let recovered_from_scan_id = claim.recovered_scan_id;
-        let root_id = claim.root_id;
-        let mut heartbeat = match ScanLeaseHeartbeat::start(
+        run_scan_path(
+            &path,
             database_path,
-            root_id,
             scan_id,
-            cancellation.clone(),
-            Arc::clone(&registration.heartbeat_stop),
-        ) {
-            Ok(heartbeat) => heartbeat,
-            Err(error) => {
-                let _ = store.cancel_scan(root_id, scan_id);
-                return Err(error);
-            }
-        };
-        let mut committed_count = 0_usize;
-        let mut issues = Vec::new();
-        send_scan_progress(
-            &on_progress,
-            &durable_scan_progress(session.progress(), root_id),
-            committed_count,
-            recovered_from_scan_id,
-            false,
-        );
-        let scan_result = (|| -> Result<ScanFolderResult, String> {
-            while let Some(mut batch) = session
-                .next_batch_cancellable(SCAN_BATCH_SIZE, &cancellation)
-                .map_err(|error| error.to_string())?
-            {
-                batch.progress.root_id = root_id;
-                for asset in &mut batch.assets {
-                    asset.root_id = root_id;
-                }
-                heartbeat.ensure_healthy()?;
-                committed_count = committed_count.saturating_add(
-                    store
-                        .apply_scan_batch(&batch, SCAN_LEASE_DURATION_MS)
-                        .map_err(|error| error.to_string())?,
-                );
-                if issues.len() < MAX_REPORTED_SCAN_ISSUES {
-                    issues.extend(
-                        batch
-                            .issues
-                            .iter()
-                            .take(MAX_REPORTED_SCAN_ISSUES.saturating_sub(issues.len()))
-                            .map(|issue| ScanIssuePayload {
-                                path: issue_display_name(&issue.path),
-                                message: "Le fichier n’a pas pu être indexé.".to_owned(),
-                            }),
-                    );
-                }
-                send_scan_progress(
-                    &on_progress,
-                    &batch.progress,
-                    committed_count,
-                    recovered_from_scan_id,
-                    false,
-                );
-                #[cfg(feature = "e2e")]
-                registration.wait_after_batch_if_armed()?;
-            }
-            heartbeat.stop()?;
-            if !cancellation.try_begin_completion() {
-                return Err(format!("scan {scan_id} was cancelled"));
-            }
-            let mut completion = session.finish().map_err(|error| error.to_string())?;
-            completion.progress.root_id = root_id;
-            let summary = store
-                .complete_scan(&completion)
-                .map_err(|error| error.to_string())?;
-            send_scan_progress(
-                &on_progress,
-                &completion.progress,
-                committed_count,
-                recovered_from_scan_id,
-                true,
-            );
-            Ok(ScanFolderResult {
-                scan_id: completion.progress.scan_id.to_string(),
-                root_id: root_id.to_string(),
-                root_path: issue_display_name(&completion.progress.root_path_display),
-                discovered_count: summary.discovered_count,
-                skipped_count: completion.progress.skipped_count,
-                issue_count: summary.issue_count,
-                removed_location_count: summary.removed_location_count,
-                recovered_from_scan_id: recovered_from_scan_id.map(|id| id.to_string()),
-                issues,
-            })
-        })();
-        let heartbeat_result = heartbeat.stop();
-        resolve_scan_shutdown(&store, root_id, scan_id, scan_result, heartbeat_result)
-            .map(|result| (result, root_id, scan_id))
+            &registration,
+            |progress, committed, recovered, completed| {
+                send_scan_progress(&on_progress, progress, committed, recovered, completed);
+            },
+        )
     })
     .await
     .map_err(|error| format!("folder scan task failed: {error}"))??;
     let (result, root_id, generation) = result;
     let _ = file_type_host.notify_completed_generation(root_id, generation);
+    if let Err(error) = watch_state.watch_root(app, root_id, &watch_path) {
+        eprintln!("library watcher startup failed: {error}");
+    }
+    Ok(result)
+}
+
+fn run_scan_path(
+    path: &Path,
+    database_path: PathBuf,
+    scan_id: Uuid,
+    registration: &ActiveScanRegistration,
+    mut report_progress: impl FnMut(&ScanProgress, usize, Option<Uuid>, bool),
+) -> Result<(ScanFolderResult, Uuid, Uuid), String> {
+    let cancellation = registration.cancellation.clone();
+    let mut session = ScanSession::start_cancellable(path, ScanOptions::default(), scan_id, &cancellation)
+        .map_err(|_| "selected folder could not be indexed".to_owned())?;
+    let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path.clone()))
+        .map_err(|error| error.to_string())?;
+    let claim = store
+        .begin_scan(&session.progress(), SCAN_LEASE_DURATION_MS)
+        .map_err(|error| error.to_string())?;
+    let recovered_from_scan_id = claim.recovered_scan_id;
+    let root_id = claim.root_id;
+    let mut heartbeat = match ScanLeaseHeartbeat::start(
+        database_path,
+        root_id,
+        scan_id,
+        cancellation.clone(),
+        Arc::clone(&registration.heartbeat_stop),
+    ) {
+        Ok(heartbeat) => heartbeat,
+        Err(error) => {
+            let _ = store.cancel_scan(root_id, scan_id);
+            return Err(error);
+        }
+    };
+    let mut committed_count = 0_usize;
+    let mut issues = Vec::new();
+    report_progress(
+        &durable_scan_progress(session.progress(), root_id),
+        committed_count,
+        recovered_from_scan_id,
+        false,
+    );
+    let scan_result = (|| -> Result<ScanFolderResult, String> {
+        while let Some(mut batch) = session
+            .next_batch_cancellable(SCAN_BATCH_SIZE, &cancellation)
+            .map_err(|error| error.to_string())?
+        {
+            batch.progress.root_id = root_id;
+            for asset in &mut batch.assets {
+                asset.root_id = root_id;
+            }
+            heartbeat.ensure_healthy()?;
+            committed_count = committed_count.saturating_add(
+                store
+                    .apply_scan_batch(&batch, SCAN_LEASE_DURATION_MS)
+                    .map_err(|error| error.to_string())?,
+            );
+            if issues.len() < MAX_REPORTED_SCAN_ISSUES {
+                issues.extend(
+                    batch
+                        .issues
+                        .iter()
+                        .take(MAX_REPORTED_SCAN_ISSUES.saturating_sub(issues.len()))
+                        .map(|issue| ScanIssuePayload {
+                            path: issue_display_name(&issue.path),
+                            message: "Le fichier n’a pas pu être indexé.".to_owned(),
+                        }),
+                );
+            }
+            report_progress(&batch.progress, committed_count, recovered_from_scan_id, false);
+            #[cfg(feature = "e2e")]
+            registration.wait_after_batch_if_armed()?;
+        }
+        heartbeat.stop()?;
+        if !cancellation.try_begin_completion() {
+            return Err(format!("scan {scan_id} was cancelled"));
+        }
+        let mut completion = session.finish().map_err(|error| error.to_string())?;
+        completion.progress.root_id = root_id;
+        let summary = store
+            .complete_scan(&completion)
+            .map_err(|error| error.to_string())?;
+        report_progress(
+            &completion.progress,
+            committed_count,
+            recovered_from_scan_id,
+            true,
+        );
+        Ok(ScanFolderResult {
+            scan_id: completion.progress.scan_id.to_string(),
+            root_id: root_id.to_string(),
+            root_path: issue_display_name(&completion.progress.root_path_display),
+            discovered_count: summary.discovered_count,
+            skipped_count: completion.progress.skipped_count,
+            issue_count: summary.issue_count,
+            removed_location_count: summary.removed_location_count,
+            recovered_from_scan_id: recovered_from_scan_id.map(|id| id.to_string()),
+            issues,
+        })
+    })();
+    let heartbeat_result = heartbeat.stop();
+    resolve_scan_shutdown(&store, root_id, scan_id, scan_result, heartbeat_result)
+        .map(|result| (result, root_id, scan_id))
+}
+
+pub async fn rescan_watched_root(
+    app: AppHandle,
+    expected_root_id: Uuid,
+    path: PathBuf,
+) -> Result<ScanFolderResult, String> {
+    let scan_id = Uuid::new_v4();
+    let registration = app.state::<LibraryScanState>().register(scan_id)?;
+    let database_path = catalog_database_path(&app)?;
+    let (result, root_id, generation) = tokio::task::spawn_blocking(move || {
+        run_scan_path(&path, database_path, scan_id, &registration, |_, _, _, _| {})
+    })
+    .await
+    .map_err(|error| format!("watched folder scan task failed: {error}"))??;
+    if root_id != expected_root_id {
+        return Err(format!(
+            "watched root identity changed: expected {expected_root_id}, received {root_id}"
+        ));
+    }
+    let _ = app
+        .state::<FileTypeHostState>()
+        .notify_completed_generation(root_id, generation);
     Ok(result)
 }
 

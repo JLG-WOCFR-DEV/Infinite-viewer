@@ -15,6 +15,12 @@ use thiserror::Error;
 use uuid::Uuid;
 use walkdir::{DirEntry, WalkDir};
 
+mod watch;
+
+pub use watch::{
+    RootWatchCoalescer, RootWatcher, WatchEventKind, WatchRecordOutcome, WatchSnapshot, WatchStartError,
+};
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanOptions {
@@ -670,10 +676,17 @@ const fn oriented_dimensions(width: u32, height: u32, orientation: Orientation) 
     }
 }
 
-fn has_supported_extension(path: &Path) -> bool {
+pub(crate) fn has_supported_extension(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| matches!(extension.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "png"))
+}
+
+pub(crate) fn is_hidden_relative_path(path: &Path) -> bool {
+    path.components().any(|component| match component {
+        Component::Normal(value) => value.to_string_lossy().starts_with('.'),
+        Component::CurDir | Component::ParentDir | Component::RootDir | Component::Prefix(_) => false,
+    })
 }
 
 fn is_hidden_entry(entry: &DirEntry, root: &Path) -> bool {

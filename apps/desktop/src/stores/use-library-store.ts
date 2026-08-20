@@ -55,6 +55,7 @@ interface LibraryState {
   readonly setBrowseView: (page: BrowsePage, expectedCatalogRevision: number) => void;
   readonly setFocusWindow: (page: BrowsePage, expectedCatalogRevision: number) => void;
   readonly reconcileRenameRefresh: (page: BrowsePage, renamed: BrowseLocationsPage) => void;
+  readonly reconcileWatchRescan: (rootId: string, catalogTotal: number) => void;
   readonly setError: (error: string) => void;
   readonly selectLocation: (locationKey: string | null, mode?: AssetSelectionMode) => void;
   readonly moveSelection: (delta: number, extend: boolean) => void;
@@ -178,6 +179,14 @@ export const useLibraryStore = create<LibraryState>((set) => ({
         windowOffset: page.offset,
         windowLimit: page.assets.length,
         assets: [...merged.values()].toSorted((left, right) => left.layoutIndex - right.layoutIndex),
+        catalogRevision: state.catalogRevision + 1,
+      };
+    }),
+  reconcileWatchRescan: (rootId, catalogTotal) =>
+    set((state) => {
+      if (state.rootId !== rootId) return {};
+      return {
+        catalogTotal,
         catalogRevision: state.catalogRevision + 1,
       };
     }),

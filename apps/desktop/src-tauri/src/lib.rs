@@ -1,5 +1,6 @@
 mod file_type_host;
 mod library_commands;
+mod library_watcher;
 mod media_worker_host;
 mod preview_cache;
 mod rename_commands;
@@ -38,6 +39,7 @@ use library_commands::{
 use library_commands::{
     library_e2e_arm_scan_pause, library_e2e_grant_folder, library_e2e_release_scan_pause,
 };
+use library_watcher::LibraryWatchState;
 use media_worker_host::{
     MediaWorkerState, media_worker_cancel, media_worker_poll_events, media_worker_release_lease,
     media_worker_restart, media_worker_status, media_worker_submit_preview,
@@ -721,6 +723,7 @@ pub fn run() -> Result<(), tauri::Error> {
         .manage(ViewportState::default())
         .manage(FileTypeHostState::default())
         .manage(LibraryScanState::default())
+        .manage(LibraryWatchState::default())
         .manage(RenameCommandState::default());
     #[cfg(feature = "e2e")]
     let builder = builder.invoke_handler(desktop_invoke_handler![

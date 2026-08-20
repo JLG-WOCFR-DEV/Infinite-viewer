@@ -225,3 +225,27 @@ describe('library rename refresh', () => {
     expect(current?.layoutIndex).toBe(0);
   });
 });
+
+describe('library watcher refresh', () => {
+  it('advances only the active root revision and fences an older browse page', () => {
+    const first = asset(0, 'a.jpg');
+    useLibraryStore.getState().setLibrary({
+      rootId: ROOT_ID,
+      rootPath: '/library',
+      total: 1,
+      offset: 0,
+      assets: [first],
+      issues: [],
+    });
+
+    useLibraryStore.getState().reconcileWatchRescan('00000000-0000-4000-8000-000000000099', 99);
+    expect(useLibraryStore.getState().catalogRevision).toBe(0);
+    expect(useLibraryStore.getState().catalogTotal).toBe(1);
+
+    useLibraryStore.getState().reconcileWatchRescan(ROOT_ID, 2);
+    useLibraryStore.getState().setBrowseView({ rootId: ROOT_ID, offset: 0, total: 0, assets: [] }, 0);
+    expect(useLibraryStore.getState().catalogRevision).toBe(1);
+    expect(useLibraryStore.getState().catalogTotal).toBe(2);
+    expect(useLibraryStore.getState().assets).toEqual([first]);
+  });
+});

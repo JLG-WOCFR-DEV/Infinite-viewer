@@ -26,6 +26,7 @@ import { useLibraryFolderIntake } from './hooks/use-library-folder-intake';
 import { useLibraryScanController } from './hooks/use-library-scan-controller';
 import { useLibrarySelectionView } from './hooks/use-library-selection-view';
 import { useLastLibraryRestore } from './hooks/use-last-library-restore';
+import { useLibraryWatchRefresh } from './hooks/use-library-watch-refresh';
 import { useMediaPreviewPipeline } from './hooks/use-media-preview-pipeline';
 import { useRenameSession, type RenameSession } from './hooks/use-rename-session';
 import {
@@ -100,6 +101,7 @@ export function App() {
   const stores = useApplicationStoreBindings();
   const { enterFocus, selectLocation } = stores;
   useLastLibraryRestore(openLastLibrary);
+  useLibraryWatchRefresh();
   const [rendererState, setRendererState] = useState(EMPTY_RENDERER_STATE);
   const renameSessionRef = useRef<RenameSession | null>(null);
   const browse = useBrowseClassificationFilter({

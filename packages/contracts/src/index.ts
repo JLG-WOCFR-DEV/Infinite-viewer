@@ -43,6 +43,7 @@ export {
   SearchBrowsePageSchema,
   LIBRARY_COMMANDS,
   LIBRARY_EVENTS,
+  LibraryWatchRescanSchema,
   NormalizedCropSchema,
   ReopenedLibrarySchema,
   RotationDirectionSchema,
@@ -114,6 +115,7 @@ export type {
   ScanFolderResult,
   ScanIssue,
   ScanProgress,
+  LibraryWatchRescan,
 } from './browse';
 export {
   BenchmarkSnapshotSchema,

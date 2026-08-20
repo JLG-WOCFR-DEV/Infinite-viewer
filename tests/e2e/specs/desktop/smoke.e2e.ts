@@ -774,6 +774,92 @@ describe('Infinite Viewer native desktop smoke', () => {
     }
   });
 
+  it('automatically reconciles supported Windows watcher changes', async () => {
+    const scanRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-watcher-'));
+    const firstPath = join(scanRoot, 'first.png');
+    const secondPath = join(scanRoot, 'second.png');
+    try {
+      const png = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        'base64',
+      );
+      await writeFile(firstPath, png);
+      const initial = await browser.tauri.execute(async ({ core }, path) => {
+        const internals = Reflect.get(window, '__TAURI_INTERNALS__');
+        const transformCallback = Reflect.get(internals ?? {}, 'transformCallback');
+        if (typeof transformCallback !== 'function') throw new TypeError('Tauri callback API is unavailable');
+        const callbackId = Number(Reflect.apply(transformCallback, internals, [() => undefined]));
+        if (!Number.isInteger(callbackId)) throw new TypeError('Tauri callback identifier is invalid');
+        const folderGrantId = await core.invoke('library_e2e_grant_folder', { path });
+        const result = await core.invoke('library_scan_folder', {
+          folderGrantId,
+          scanId: crypto.randomUUID(),
+          onProgress: `__CHANNEL__:${callbackId}`,
+        });
+        const rootId = Reflect.get(result ?? {}, 'rootId');
+        if (typeof rootId !== 'string') throw new TypeError('Scan did not return a root identifier');
+        const page = await core.invoke('library_browse_page', { rootId, offset: 0, limit: 10 });
+        return { page, rootId };
+      }, scanRoot);
+      const initialAssets = Reflect.get(initial.page ?? {}, 'assets');
+      if (!Array.isArray(initialAssets) || initialAssets.length !== 1) {
+        throw new TypeError('Initial watcher fixture did not return exactly one asset');
+      }
+      const firstAssetId = Reflect.get(initialAssets[0] ?? {}, 'assetId');
+
+      await writeFile(secondPath, png);
+      const added = await browser.tauri.execute(async ({ core }, rootId) => {
+        const deadline = Date.now() + 10_000;
+        let page: unknown = null;
+        while (Date.now() < deadline) {
+          // oxlint-disable-next-line eslint/no-await-in-loop -- Polls the asynchronous native watcher boundary with a bounded deadline.
+          page = await core.invoke('library_browse_page', { rootId, offset: 0, limit: 10 });
+          if (Reflect.get(page ?? {}, 'total') === 2) return page;
+          // oxlint-disable-next-line eslint/no-await-in-loop -- A short bounded backoff avoids busy polling while the watcher debounce expires.
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 50));
+        }
+        throw new Error(`Watcher did not add the image: ${JSON.stringify(page)}`);
+      }, initial.rootId);
+      const addedAssets = Reflect.get(added ?? {}, 'assets');
+      expect(Array.isArray(addedAssets)).toBe(true);
+      if (!Array.isArray(addedAssets)) throw new TypeError('Added watcher page is malformed');
+      expect(
+        addedAssets
+          .map((asset) => String(Reflect.get(asset ?? {}, 'fileName')))
+          .toSorted((left, right) => left.localeCompare(right)),
+      ).toEqual(['first.png', 'second.png']);
+
+      await rm(secondPath);
+      const removed = await browser.tauri.execute(
+        async ({ core }, payload) => {
+          const deadline = Date.now() + 10_000;
+          let page: unknown = null;
+          while (Date.now() < deadline) {
+            // oxlint-disable-next-line eslint/no-await-in-loop -- Polls the asynchronous native watcher boundary with a bounded deadline.
+            page = await core.invoke('library_browse_page', {
+              rootId: payload.rootId,
+              offset: 0,
+              limit: 10,
+            });
+            if (Reflect.get(page ?? {}, 'total') === 1) return page;
+            // oxlint-disable-next-line eslint/no-await-in-loop -- A short bounded backoff avoids busy polling while the watcher debounce expires.
+            await new Promise<void>((resolve) => window.setTimeout(resolve, 50));
+          }
+          throw new Error(`Watcher did not remove the image: ${JSON.stringify(page)}`);
+        },
+        { rootId: initial.rootId },
+      );
+      const removedAssets = Reflect.get(removed ?? {}, 'assets');
+      expect(Array.isArray(removedAssets)).toBe(true);
+      if (!Array.isArray(removedAssets)) throw new TypeError('Removed watcher page is malformed');
+      expect(removedAssets).toHaveLength(1);
+      expect(Reflect.get(removedAssets[0] ?? {}, 'assetId')).toBe(firstAssetId);
+      expect(Reflect.get(removedAssets[0] ?? {}, 'fileName')).toBe('first.png');
+    } finally {
+      await rm(scanRoot, { recursive: true, force: true });
+    }
+  });
+
   it('rejects corrupt and stale previews, restarts explicitly, and preserves source bytes', async () => {
     const scanRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-corrupt-preview-'));
     const corruptPath = join(scanRoot, 'corrupt.png');

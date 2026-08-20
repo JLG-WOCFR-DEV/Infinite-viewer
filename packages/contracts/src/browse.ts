@@ -193,4 +193,17 @@ export const LIBRARY_EVENTS = {
   folderGranted: 'library://folder-granted',
   folderRejected: 'library://folder-rejected',
   dropHover: 'library://drop-hover',
+  watchRescanned: 'library://watch-rescanned',
 } as const;
+
+export const LibraryWatchRescanSchema = Schema.Struct({
+  rootId: Schema.String,
+  watchId: Schema.String,
+  snapshotRevision: Schema.Number.pipe(Schema.int(), Schema.positive()),
+  changedPathCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  overflowRescan: Schema.Boolean,
+  discoveredCount: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.nonNegative())),
+  removedLocationCount: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.nonNegative())),
+  error: Schema.NullOr(Schema.String),
+});
+export type LibraryWatchRescan = typeof LibraryWatchRescanSchema.Type;
