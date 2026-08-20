@@ -92,60 +92,60 @@ reste intégralement dû sur ce même commit.
 
 ## 5. Phase B — baseline et preuves
 
-| ID  | État     | Pilote       | Effort | Dépend de    | Livraison                                                            | Critère de sortie et preuve                                                         |
-| --- | -------- | ------------ | ------ | ------------ | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| B01 | FAIT     | Sol          | E1     | —            | dépôt Git privé `Infinite-viewer`, `main`, garde `publish=false`     | remote privé accessible ; lockfiles suivis                                          |
-| B02 | FAIT     | Sol + Luna   | E2     | B01          | Rust 1.96, Node 22, Python 3.12, npm/Cargo verrouillés               | fmt/check/tests/Clippy Rust verts ; gates frontend locaux verts                     |
-| B03 | FAIT     | Luna         | E2     | B02          | générateur de corpus synthétique déterministe et manifeste JSON      | deux générations même seed = mêmes hashes et manifeste ; aucun octet utilisateur    |
-| B04 | FAIT     | Sol + Luna   | E3     | B03          | profils `smoke`, `load-10k`, `decode-range`, erreurs contrôlées      | ≥10k JPEG/PNG ; EXIF 1/3/6/8, doublons, tronqué, extension trompeuse, 1–40 MP       |
-| B05 | FAIT     | Sol + Terra  | E3     | B04, B19     | runner optimisé catalogue/worker/cache, froid et chaud               | trois runs 10k sous budgets ; JSON p50/p95/p99/max, RAM, durée, SHA et machine      |
-| B06 | FAIT     | Luna         | E1     | B02          | matrice de vérité `fait / non prouvé / OS restant`                   | aucune revendication sans commande, run local ou rapport associé                    |
-| B07 | FAIT     | Luna         | E1     | B06          | guide clone neuf et prérequis par OS                                 | procédure sans installation implicite ; `npm ci`, `--locked`, Python choisi         |
-| B08 | FAIT     | Luna         | E2     | B03          | validation et assainissement des artefacts                           | zéro secret, token, chemin de bibliothèque, chemin personnel ou pixel utilisateur   |
-| B09 | FAIT     | Luna         | E1     | B02          | validateur des manifests et noms publics                             | détecte workspace absent, publication accidentelle et identifiant invalide          |
-| B10 | PLANIFIÉ | Terra + Luna | E2     | B06          | inventaire de rebranding ciblé                                       | sépare marque Atlas, alias compatibles et vrais atlas GPU                           |
-| B11 | PLANIFIÉ | Terra        | E3     | B10          | migration des variables, chemins de stockage et identifiants runtime | ancienne valeur lue de façon bornée ; données existantes conservées                 |
-| B12 | BLOQUÉ   | humain + Sol | E0     | —            | décision de licence                                                  | `UNLICENSED` reste en place jusqu’à décision explicite                              |
-| B13 | BLOQUÉ   | humain + Sol | E1     | B10          | identifiant bundle définitif et politique de distribution            | aucune activation du bundle avant validation                                        |
-| B14 | FAIT     | Luna         | E1     | B02          | checklist packaging non activé                                       | icônes, CSP, permissions, migration, signature et rollback documentés               |
-| B15 | EN COURS | Sol + Luna   | E3     | B04–B09, B19 | reproduction dans un clone neuf macOS et Windows                     | Windows `full` 49/49 vert et éligible à `6022d8a` ; rejeu macOS au même SHA restant |
-| B16 | FAIT     | Luna + Sol   | E2     | B02          | réduction visuelle Quiet Gallery du chrome                           | shell aplati et invariant actif prouvés navigateur macOS + Chrome 151 Windows       |
-| B17 | PLANIFIÉ | Sol + Luna   | E2     | B05          | benchmark bout-en-bout du processus complet                          | froid→utilisable, action→visible, RAM groupe, CPU idle et bundle, données brutes    |
-| B18 | PLANIFIÉ | Luna + Sol   | E1     | C05, C07     | routage d’instructions par feature                                   | invariants Capture observés consignés sans dupliquer les règles racine              |
-| B19 | FAIT     | Terra + Sol  | E2     | B02, B08     | runner qualité local multiplateforme                                 | aucun JSON/binaire périmé accepté ; dépendances strictes ; 5 profils ; zéro upload  |
+| ID  | État     | Pilote       | Effort | Dépend de    | Livraison                                                            | Critère de sortie et preuve                                                             |
+| --- | -------- | ------------ | ------ | ------------ | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| B01 | FAIT     | Sol          | E1     | —            | dépôt Git privé `Infinite-viewer`, `main`, garde `publish=false`     | remote privé accessible ; lockfiles suivis                                              |
+| B02 | FAIT     | Sol + Luna   | E2     | B01          | Rust 1.96, Node 22, Python 3.12, npm/Cargo verrouillés               | fmt/check/tests/Clippy Rust verts ; gates frontend locaux verts                         |
+| B03 | FAIT     | Luna         | E2     | B02          | générateur de corpus synthétique déterministe et manifeste JSON      | deux générations même seed = mêmes hashes et manifeste ; aucun octet utilisateur        |
+| B04 | FAIT     | Sol + Luna   | E3     | B03          | profils `smoke`, `load-10k`, `decode-range`, erreurs contrôlées      | ≥10k JPEG/PNG ; EXIF 1/3/6/8, doublons, tronqué, extension trompeuse, 1–40 MP           |
+| B05 | FAIT     | Sol + Terra  | E3     | B04, B19     | runner optimisé catalogue/worker/cache, froid et chaud               | trois runs 10k sous budgets ; JSON p50/p95/p99/max, RAM, durée, SHA et machine          |
+| B06 | FAIT     | Luna         | E1     | B02          | matrice de vérité `fait / non prouvé / OS restant`                   | aucune revendication sans commande, run local ou rapport associé                        |
+| B07 | FAIT     | Luna         | E1     | B06          | guide clone neuf et prérequis par OS                                 | procédure sans installation implicite ; `npm ci`, `--locked`, Python choisi             |
+| B08 | FAIT     | Luna         | E2     | B03          | validation et assainissement des artefacts                           | zéro secret, token, chemin de bibliothèque, chemin personnel ou pixel utilisateur       |
+| B09 | FAIT     | Luna         | E1     | B02          | validateur des manifests et noms publics                             | détecte workspace absent, publication accidentelle et identifiant invalide              |
+| B10 | PLANIFIÉ | Terra + Luna | E2     | B06          | inventaire de rebranding ciblé                                       | sépare marque Atlas, alias compatibles et vrais atlas GPU                               |
+| B11 | PLANIFIÉ | Terra        | E3     | B10          | migration des variables, chemins de stockage et identifiants runtime | ancienne valeur lue de façon bornée ; données existantes conservées                     |
+| B12 | BLOQUÉ   | humain + Sol | E0     | —            | décision de licence                                                  | `UNLICENSED` reste en place jusqu’à décision explicite                                  |
+| B13 | BLOQUÉ   | humain + Sol | E1     | B10          | identifiant bundle définitif et politique de distribution            | aucune activation du bundle avant validation                                            |
+| B14 | FAIT     | Luna         | E1     | B02          | checklist packaging non activé                                       | icônes, CSP, permissions, migration, signature et rollback documentés                   |
+| B15 | EN COURS | Sol + Luna   | E3     | B04–B09, B19 | reproduction dans un clone neuf macOS et Windows                     | Windows `full` 49/49 vert et éligible à `6022d8a` ; rejeu macOS au même SHA restant     |
+| B16 | FAIT     | Luna + Sol   | E2     | B02          | réduction visuelle Quiet Gallery du chrome                           | shell aplati et invariant actif prouvés navigateur macOS + Chrome 151 Windows           |
+| B17 | PLANIFIÉ | Sol + Luna   | E2     | B05          | benchmark bout-en-bout du processus complet                          | froid→utilisable, action→visible, RAM groupe, CPU idle et bundle, données brutes        |
+| B18 | PLANIFIÉ | Luna + Sol   | E1     | C05, C07     | routage d’instructions par feature                                   | invariants Capture observés consignés sans dupliquer les règles racine                  |
+| B19 | FAIT     | Terra + Sol  | E2     | B02, B08     | runner qualité local multiplateforme                                 | aucun JSON/binaire périmé accepté ; dépendances strictes ; 5 profils ; zéro upload      |
 | B20 | FAIT     | Sol          | E0     | B06          | comparatif GPUI vs React chrome                                      | GPUI écarté pour 0.1 ; fallback Tauri reste Slint/egui ; [doc](gpui-vs-react-chrome.md) |
 
 ## 6. Phase V — Viewer 0.1
 
-| ID  | État     | Pilote       | Effort | Dépend de | Livraison                                       | Critère de sortie et preuve                                                                   |
-| --- | -------- | ------------ | ------ | --------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| V01 | FAIT     | Terra        | E3     | B04       | scan par lots observable                        | lots 256 + canal natif prouvés macOS/Windows ; 257 fichiers verts à `add3e8b`                 |
+| ID  | État     | Pilote       | Effort | Dépend de | Livraison                                       | Critère de sortie et preuve                                                                                           |
+| --- | -------- | ------------ | ------ | --------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| V01 | FAIT     | Terra        | E3     | B04       | scan par lots observable                        | lots 256 + canal natif prouvés macOS/Windows ; 257 fichiers verts à `add3e8b`                                         |
 | V02 | EN COURS | Terra + Sol  | E3     | V01       | annulation coopérative et reprise du scan       | macOS fencing/pré-annulation/reprise ; Windows abandon borné sur I/O bloquée via V25 ; interrupt syscall hors contrat |
-| V03 | EN COURS | Luna + Terra | E2     | V01       | état de scan Quiet Gallery                      | progrès, annulation et résumé footer verts en E2E navigateur 14/14 à `c4af4f6` ; evidenceEligible reste |
-| V04 | EN COURS | Terra        | E2     | V01       | détection des fichiers disparus/revenus         | Windows File ID tombstone + note/géométrie verts à `773b0f7` ; E2E et evidenceEligible restent |
-| V05 | FAIT     | Terra + Luna | E3     | V01       | recherche FTS root-scopée et paginée            | macOS/Windows natifs : deux racines non vides et pagination ; Windows `29dc567`               |
-| V06 | EN COURS | Terra        | E2     | V05       | notes Unicode et indexation FTS atomique        | catalogue `260932e` + IPC `9875230` verts ; inspecteur V07 et evidenceEligible restent |
-| V07 | EN COURS | Luna         | E2     | V06       | inspector métadonnées/notes                     | E2E navigateur 16/16 + persist WebView2 Unicode verts à `3687832` ; evidenceEligible reste |
-| V08 | FAIT     | Terra + Luna | E3     | B04       | erreurs worker structurées et action de reprise | macOS/Windows natifs : corrompu, restart explicite et original intact ; Windows `add3e8b`     |
-| V09 | FAIT     | Sol + Terra  | E3     | V08       | source modifiée pendant decode + cache stale    | macOS/Windows : fencing worker/hôte/cache ; natif `29dc567`, cœur Windows `81a5433`           |
-| V10 | FAIT     | Sol          | E3     | B05, V01  | parcours réel 10k froid/chaud                   | macOS/Windows natifs : 10k → page 512 → grille virtualisée → Focus ; Windows `ae069b4`        |
-| V11 | PLANIFIÉ | Luna + Terra | E2     | V10       | E2E classement/transformation/redémarrage       | rating, labels, crop/rotation/straighten reviennent après restart                             |
-| V12 | PLANIFIÉ | Sol          | E3     | V10       | mixed-DPI, trackpad, surface/device loss        | matrice native et tests des transitions supportées                                            |
-| V13 | PLANIFIÉ | Sol          | E2     | V12       | veille/reprise et changement d’écran            | pas de fenêtre noire, boucle perdue ou input décalé                                           |
-| V14 | PLANIFIÉ | Luna         | E2     | V03, V07  | accessibilité du parcours Viewer                | clavier, focus visible, VoiceOver/Narrator smoke, Axe navigateur                              |
-| V15 | PLANIFIÉ | Sol          | E3     | V10–V14   | budgets optimisés et rapport prolongé           | p50/p95/p99/max + RAM/cache/énergie, SHA et machine nommée                                    |
-| V16 | PLANIFIÉ | Luna         | E1     | V15       | mise à jour de la vérité documentaire           | frontière présente/mesurée/restante cohérente avec les preuves                                |
-| V17 | PLANIFIÉ | Sol          | E3     | V01–V16   | bundle interne non signé macOS/Windows          | démarre, migre et conserve catalogue ; explicitement non distribuable                         |
-| V18 | PLANIFIÉ | Sol + Luna   | E5     | V17       | porte Viewer 0.1                                | tous les gates verts sans flakiness convertie en succès                                       |
-| V19 | PLANIFIÉ | Terra + Sol  | E3     | V02, V04  | watcher root-scopé et rescan borné              | exclusions avant stat, coalescer borné, overflow→rescan, snapshot versionné                   |
-| V20 | EN COURS | Terra + Sol  | E3     | V02       | heartbeat temporel indépendant des lots         | thread Windows verts à `9fdb583` (sans lot, réveil cancel, retry BUSY) ; macOS/evidenceEligible restent |
-| V21 | EN COURS | Sol + Terra  | E4     | V04, R01  | chemins OS réversibles + File ID Windows        | aucun alias lossy ; rename/case-only conserve identité sur macOS et Windows                   |
-| V22 | PLANIFIÉ | Terra + Sol  | E3     | V01, V20  | énumération réellement bornée/streamée          | mémoire plafonnée sur 1M entrées ; ordre stable ; cancel et backpressure                      |
-| V23 | EN COURS | Sol          | E2     | B02, V02  | ouverture/migrations catalogue sérialisées      | threads locaux + 4 processus Windows verts à `be43100` ; rejeu macOS et evidenceEligible restent |
-| V24 | FAIT     | Terra + Sol  | E2     | V02, V04  | présence par identité de scan                   | même milliseconde, decode rouge et snapshot tronqué ne purgent aucun présent                  |
-| V25 | EN COURS | Terra + Sol  | E2     | V02, V20  | ack d'abandon borné sur I/O fichier bloquée     | Windows NTFS oplock + ack 1 s + takeover verts à `02c77f3` ; rejeu macOS et evidenceEligible restent |
-| V26 | FAIT     | Terra + Sol  | E2     | B04       | initialisation viewport native récupérable      | premier sync + tâche persistante prouvés macOS/Windows ; natif vert à `add3e8b`               |
-| V27 | EN COURS | Luna + Terra | E2     | V01       | glisser-déposer d’un dossier sur la fenêtre     | Chrome 13/13 + natif Windows 11/11 verts ; preuve native macOS au SHA final restant           |
+| V03 | EN COURS | Luna + Terra | E2     | V01       | état de scan Quiet Gallery                      | progrès, annulation et résumé footer verts en E2E navigateur 14/14 à `c4af4f6` ; evidenceEligible reste               |
+| V04 | EN COURS | Terra        | E2     | V01       | détection des fichiers disparus/revenus         | Windows File ID tombstone + note/géométrie verts à `773b0f7` ; E2E et evidenceEligible restent                        |
+| V05 | FAIT     | Terra + Luna | E3     | V01       | recherche FTS root-scopée et paginée            | macOS/Windows natifs : deux racines non vides et pagination ; Windows `29dc567`                                       |
+| V06 | EN COURS | Terra        | E2     | V05       | notes Unicode et indexation FTS atomique        | catalogue `260932e` + IPC `9875230` verts ; inspecteur V07 et evidenceEligible restent                                |
+| V07 | EN COURS | Luna         | E2     | V06       | inspector métadonnées/notes                     | E2E navigateur 16/16 + persist WebView2 Unicode verts à `3687832` ; evidenceEligible reste                            |
+| V08 | FAIT     | Terra + Luna | E3     | B04       | erreurs worker structurées et action de reprise | macOS/Windows natifs : corrompu, restart explicite et original intact ; Windows `add3e8b`                             |
+| V09 | FAIT     | Sol + Terra  | E3     | V08       | source modifiée pendant decode + cache stale    | macOS/Windows : fencing worker/hôte/cache ; natif `29dc567`, cœur Windows `81a5433`                                   |
+| V10 | FAIT     | Sol          | E3     | B05, V01  | parcours réel 10k froid/chaud                   | macOS/Windows natifs : 10k → page 512 → grille virtualisée → Focus ; Windows `ae069b4`                                |
+| V11 | EN COURS | Luna + Terra | E2     | V10       | E2E classement/transformation/redémarrage       | raccourcis classement + persist WebView2 Windows verts à `7898f7a` ; restart transformations et macOS restent         |
+| V12 | PLANIFIÉ | Sol          | E3     | V10       | mixed-DPI, trackpad, surface/device loss        | matrice native et tests des transitions supportées                                                                    |
+| V13 | PLANIFIÉ | Sol          | E2     | V12       | veille/reprise et changement d’écran            | pas de fenêtre noire, boucle perdue ou input décalé                                                                   |
+| V14 | PLANIFIÉ | Luna         | E2     | V03, V07  | accessibilité du parcours Viewer                | clavier, focus visible, VoiceOver/Narrator smoke, Axe navigateur                                                      |
+| V15 | PLANIFIÉ | Sol          | E3     | V10–V14   | budgets optimisés et rapport prolongé           | p50/p95/p99/max + RAM/cache/énergie, SHA et machine nommée                                                            |
+| V16 | PLANIFIÉ | Luna         | E1     | V15       | mise à jour de la vérité documentaire           | frontière présente/mesurée/restante cohérente avec les preuves                                                        |
+| V17 | PLANIFIÉ | Sol          | E3     | V01–V16   | bundle interne non signé macOS/Windows          | démarre, migre et conserve catalogue ; explicitement non distribuable                                                 |
+| V18 | PLANIFIÉ | Sol + Luna   | E5     | V17       | porte Viewer 0.1                                | tous les gates verts sans flakiness convertie en succès                                                               |
+| V19 | PLANIFIÉ | Terra + Sol  | E3     | V02, V04  | watcher root-scopé et rescan borné              | exclusions avant stat, coalescer borné, overflow→rescan, snapshot versionné                                           |
+| V20 | EN COURS | Terra + Sol  | E3     | V02       | heartbeat temporel indépendant des lots         | thread Windows verts à `9fdb583` (sans lot, réveil cancel, retry BUSY) ; macOS/evidenceEligible restent               |
+| V21 | EN COURS | Sol + Terra  | E4     | V04, R01  | chemins OS réversibles + File ID Windows        | aucun alias lossy ; rename/case-only conserve identité sur macOS et Windows                                           |
+| V22 | PLANIFIÉ | Terra + Sol  | E3     | V01, V20  | énumération réellement bornée/streamée          | mémoire plafonnée sur 1M entrées ; ordre stable ; cancel et backpressure                                              |
+| V23 | EN COURS | Sol          | E2     | B02, V02  | ouverture/migrations catalogue sérialisées      | threads locaux + 4 processus Windows verts à `be43100` ; rejeu macOS et evidenceEligible restent                      |
+| V24 | FAIT     | Terra + Sol  | E2     | V02, V04  | présence par identité de scan                   | même milliseconde, decode rouge et snapshot tronqué ne purgent aucun présent                                          |
+| V25 | EN COURS | Terra + Sol  | E2     | V02, V20  | ack d'abandon borné sur I/O fichier bloquée     | Windows NTFS oplock + ack 1 s + takeover verts à `02c77f3` ; rejeu macOS et evidenceEligible restent                  |
+| V26 | FAIT     | Terra + Sol  | E2     | B04       | initialisation viewport native récupérable      | premier sync + tâche persistante prouvés macOS/Windows ; natif vert à `add3e8b`                                       |
+| V27 | EN COURS | Luna + Terra | E2     | V01       | glisser-déposer d’un dossier sur la fenêtre     | Chrome 13/13 + natif Windows 11/11 verts ; preuve native macOS au SHA final restant                                   |
 
 ### Contrats Viewer
 
@@ -165,20 +165,20 @@ reste intégralement dû sur ce même commit.
 Le lot V21 est volontairement classé `E4` : il traverse le stockage, le scanner, le worker et les deux plateformes.
 Chaque tranche reste livrable et réversible séparément ; aucune tranche ne remplace la preuve native de l'OS opposé.
 
-| ID   | État     | Pilote       | Effort | Dépend de | Livraison                                                                 | Preuve locale minimale                                                                          |
-| ---- | -------- | ------------ | ------ | --------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| V21A | FAIT     | Sol          | E1     | —         | ADR BLOB, UUID persistants, File ID comme indice, frontière `locationKey` | ADR 0024 relu ; formats et invariants explicites                                                |
-| V21B | FAIT     | Terra + Sol  | E2     | V21A      | crate pur `atlas-native-path-key`, BLOB `IVPK/v1`, aucune Serde           | codec, malformed input, collision lossy Unix, surrogate Windows, Clippy strict                  |
-| V21C | FAIT     | Sol          | E2     | V21B      | sonde `NativeFileId` Unix et Windows `FILE_ID_INFO`                       | chemins/handles, rename, replacement et hardlink natifs verts ; Windows `cee8b34`               |
-| V21D | FAIT     | Terra        | E2     | V21B      | observations scanner additives avec path key et display séparés           | anciens champs encore lisibles ; deux noms lossy distincts restent deux observations            |
-| V21E | FAIT     | Terra + Sol  | E3     | V21C–V21D | migration catalogue v6→v7 transactionnelle                                | macOS + Windows : migration/rollback/FK/quick et séparateurs ; Windows `0a36d91`                |
-| V21F | FAIT     | Terra + Sol  | E4     | V21E      | staging/reconciliation par scan, location UUID, hardlinks et replacement  | F1–F6 verts macOS/Windows ; preuve Windows finale `0a03219`                                     |
-| V21G | FAIT     | Terra        | E2     | V21E      | protocole worker v4 avec wire path privé, borné et File ID attendu        | macOS/Windows : wire borné, identité/TOCTOU, erreurs codées et hôte privé ; `03f0c86`            |
-| V21H | FAIT     | Terra        | E2     | V21F–V21G | commandes Tauri racine/location, grants opaques et résolveur chaud        | macOS/Windows : ownership, clé supprimée, grant mono-usage et connexion chaude ; `b674700`       |
-| V21I | FAIT     | Luna + Terra | E2     | V21H      | Browse/preview TypeScript migrés vers `locationKey`                       | `absolutePath` absent des contrats/UI ; unitaires et E2E navigateur 8/8                         |
-| V21J | FAIT     | Terra        | E1     | V21I      | suppression des commandes IPC production acceptant des chemins bruts      | validator local, grants mono-usage et registre de lease privé prouvés                           |
+| ID   | État     | Pilote       | Effort | Dépend de | Livraison                                                                 | Preuve locale minimale                                                                             |
+| ---- | -------- | ------------ | ------ | --------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| V21A | FAIT     | Sol          | E1     | —         | ADR BLOB, UUID persistants, File ID comme indice, frontière `locationKey` | ADR 0024 relu ; formats et invariants explicites                                                   |
+| V21B | FAIT     | Terra + Sol  | E2     | V21A      | crate pur `atlas-native-path-key`, BLOB `IVPK/v1`, aucune Serde           | codec, malformed input, collision lossy Unix, surrogate Windows, Clippy strict                     |
+| V21C | FAIT     | Sol          | E2     | V21B      | sonde `NativeFileId` Unix et Windows `FILE_ID_INFO`                       | chemins/handles, rename, replacement et hardlink natifs verts ; Windows `cee8b34`                  |
+| V21D | FAIT     | Terra        | E2     | V21B      | observations scanner additives avec path key et display séparés           | anciens champs encore lisibles ; deux noms lossy distincts restent deux observations               |
+| V21E | FAIT     | Terra + Sol  | E3     | V21C–V21D | migration catalogue v6→v7 transactionnelle                                | macOS + Windows : migration/rollback/FK/quick et séparateurs ; Windows `0a36d91`                   |
+| V21F | FAIT     | Terra + Sol  | E4     | V21E      | staging/reconciliation par scan, location UUID, hardlinks et replacement  | F1–F6 verts macOS/Windows ; preuve Windows finale `0a03219`                                        |
+| V21G | FAIT     | Terra        | E2     | V21E      | protocole worker v4 avec wire path privé, borné et File ID attendu        | macOS/Windows : wire borné, identité/TOCTOU, erreurs codées et hôte privé ; `03f0c86`              |
+| V21H | FAIT     | Terra        | E2     | V21F–V21G | commandes Tauri racine/location, grants opaques et résolveur chaud        | macOS/Windows : ownership, clé supprimée, grant mono-usage et connexion chaude ; `b674700`         |
+| V21I | FAIT     | Luna + Terra | E2     | V21H      | Browse/preview TypeScript migrés vers `locationKey`                       | `absolutePath` absent des contrats/UI ; unitaires et E2E navigateur 8/8                            |
+| V21J | FAIT     | Terra        | E1     | V21I      | suppression des commandes IPC production acceptant des chemins bruts      | validator local, grants mono-usage et registre de lease privé prouvés                              |
 | V21K | EN COURS | Sol + Luna   | E3     | V21C–V21J | matrice E2E native chemins et renommages macOS/Windows au même SHA        | Windows cœur 102/102 ; long/UNC/casse NTFS à `529c93e` ; SMB indépendant et même SHA macOS restent |
-| V21L | EN COURS | Sol          | E2     | V21K      | preuve de non-régression 10k                                              | macOS/Windows 10k + scheduler 100k verts ; fermeture après matrice V21K                           |
+| V21L | EN COURS | Sol          | E2     | V21K      | preuve de non-régression 10k                                              | macOS/Windows 10k + scheduler 100k verts ; fermeture après matrice V21K                            |
 
 Le code cœur V21B est terminé lorsque son commit est propre ; `V21` reste `EN COURS` tant que V21K et V21L ne sont pas
 verts. L'ancien catalogue lossy est migré sans deviner : toute ligne non vérifiable reste explicitement à réconcilier.
@@ -277,28 +277,28 @@ persistée en échec. V10 est fermé.
 Le renommage est une saga durable entre filesystem et SQLite, jamais présenté comme une transaction ACID globale.
 L’`asset_id` reste l’identité ; le chemin est une localisation mutable.
 
-| ID  | État     | Pilote       | Effort | Dépend de | Livraison                                                   | Critère de sortie et preuve                                                   |
-| --- | -------- | ------------ | ------ | --------- | ----------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| R01 | FAIT     | Sol          | E2     | B04       | ADR sémantique FS macOS/Windows                             | Unicode, casse, noms réservés, longueur, symlinks, volumes et réseaux décidés |
-| R02 | FAIT     | Terra        | E3     | R01       | crate pur `rename-core` et AST de modèle                    | aucun I/O ; parser total ; diagnostic positionné ; mêmes entrées = même AST   |
-| R03 | FAIT     | Luna + Terra | E2     | R02       | variables date/séquence/dossier/dimensions/EXIF/métadonnées | golden tests, Unicode et valeurs manquantes explicites                        |
-| R04 | FAIT     | Terra        | E3     | R03       | planificateur stable sur snapshot catalogue/FS              | ordre stable ; hash de plan ; limite batch ; aucun écrasement                 |
-| R05 | EN COURS | Sol          | E3     | R04       | collisions intra-lot, externes, casse et cycles             | NTFS casse/ADS/réservés verts ; classificateurs APFS au même SHA restent      |
-| R06 | FAIT     | Terra        | E3     | R04       | migration journal `rename_operations/entries`               | transitions validées, indexes/FK, `quick_check`, migration N−1                |
-| R07 | EN COURS | Sol + Terra  | E4     | R05, R06  | staging même volume et checkpoints durables                 | fault injection avant/après chaque rename ; aucune perte/duplication          |
-| R08 | EN COURS | Sol          | E3     | R07       | recovery idempotent au démarrage                            | startup + hard-kill staging Windows verts ; preuve macOS du même binaire reste |
-| R09 | FAIT     | Terra + Sol  | E2     | R07       | commit catalogue/FTS/cache                                  | transaction atomique, identité/géométrie/rating/tags/cache conservés          |
-| R10 | EN COURS | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | moteur 23/23 + Undo/Resume WebView2 13/13 ; hard-kill process reste |
+| ID  | État     | Pilote       | Effort | Dépend de | Livraison                                                   | Critère de sortie et preuve                                                           |
+| --- | -------- | ------------ | ------ | --------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| R01 | FAIT     | Sol          | E2     | B04       | ADR sémantique FS macOS/Windows                             | Unicode, casse, noms réservés, longueur, symlinks, volumes et réseaux décidés         |
+| R02 | FAIT     | Terra        | E3     | R01       | crate pur `rename-core` et AST de modèle                    | aucun I/O ; parser total ; diagnostic positionné ; mêmes entrées = même AST           |
+| R03 | FAIT     | Luna + Terra | E2     | R02       | variables date/séquence/dossier/dimensions/EXIF/métadonnées | golden tests, Unicode et valeurs manquantes explicites                                |
+| R04 | FAIT     | Terra        | E3     | R03       | planificateur stable sur snapshot catalogue/FS              | ordre stable ; hash de plan ; limite batch ; aucun écrasement                         |
+| R05 | EN COURS | Sol          | E3     | R04       | collisions intra-lot, externes, casse et cycles             | NTFS casse/ADS/réservés verts ; classificateurs APFS au même SHA restent              |
+| R06 | FAIT     | Terra        | E3     | R04       | migration journal `rename_operations/entries`               | transitions validées, indexes/FK, `quick_check`, migration N−1                        |
+| R07 | EN COURS | Sol + Terra  | E4     | R05, R06  | staging même volume et checkpoints durables                 | fault injection avant/après chaque rename ; aucune perte/duplication                  |
+| R08 | EN COURS | Sol          | E3     | R07       | recovery idempotent au démarrage                            | startup + hard-kill staging Windows verts ; preuve macOS du même binaire reste        |
+| R09 | FAIT     | Terra + Sol  | E2     | R07       | commit catalogue/FTS/cache                                  | transaction atomique, identité/géométrie/rating/tags/cache conservés                  |
+| R10 | EN COURS | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | moteur 23/23 + Undo/Resume WebView2 13/13 ; hard-kill process reste                   |
 | R11 | EN COURS | Luna + Terra | E3     | R04       | aperçu exhaustif Base UI                                    | E2E macOS + WebView2 Windows 11/11 rename/Undo à `e88712e` ; `evidenceEligible` reste |
-| R12 | EN COURS | Luna + Terra | E3     | R07–R10   | historique, rapport et reprise UX persistants               | Resume + reprise `setup()` WebView2 13/13 ; hard-kill process et rapport restent |
-| R13 | PLANIFIÉ | Sol          | E4     | R07–R12   | chaos test 1k+ fichiers macOS/Windows                       | kill process, disque plein, permission, tiers-modification et cycles couverts |
-| R14 | FAIT     | Terra        | E2     | R01       | trait `FileTypeDetector` et fake déterministe               | timeout/cancel/score/version du modèle ; aucune dépendance renderer/React     |
-| R15 | FAIT     | Sol + Terra  | E2     | R14       | spike Magika embarqué vs sidecar worker                     | sidecar dédié retenu ; mesures macOS faites, reproduction Windows due en R16  |
-| R16 | EN COURS | Terra + Sol  | E3     | R15       | adapter Magika local borné                                  | sidecar/supervisor macOS + compile Windows verts ; bundle/preuves Windows dus |
-| R17 | EN COURS | Terra + Sol  | E2     | R16, V01  | intégration différée au scanner                             | scheduler/cache/coordinator livrés ; wiring hôte et preuves natives dus       |
-| R18 | PLANIFIÉ | Luna + Terra | E2     | R17       | UI mismatch extension/type                                  | signalement uniquement ; jamais de renommage ou acceptation automatique       |
-| R19 | PLANIFIÉ | Sol          | E3     | R13, R17  | benchmark renommage + Magika                                | débit, p95/p99, RAM, annulation et impact viewport mesurés séparément         |
-| R20 | PLANIFIÉ | Sol + Luna   | E5     | R01–R19   | porte Renommage 0.1                                         | crash/collision/undo/restart sans incohérence ni fichier perdu                |
+| R12 | EN COURS | Luna + Terra | E3     | R07–R10   | historique, rapport et reprise UX persistants               | Resume + reprise `setup()` WebView2 13/13 ; hard-kill process et rapport restent      |
+| R13 | PLANIFIÉ | Sol          | E4     | R07–R12   | chaos test 1k+ fichiers macOS/Windows                       | kill process, disque plein, permission, tiers-modification et cycles couverts         |
+| R14 | FAIT     | Terra        | E2     | R01       | trait `FileTypeDetector` et fake déterministe               | timeout/cancel/score/version du modèle ; aucune dépendance renderer/React             |
+| R15 | FAIT     | Sol + Terra  | E2     | R14       | spike Magika embarqué vs sidecar worker                     | sidecar dédié retenu ; mesures macOS faites, reproduction Windows due en R16          |
+| R16 | EN COURS | Terra + Sol  | E3     | R15       | adapter Magika local borné                                  | sidecar/supervisor macOS + compile Windows verts ; bundle/preuves Windows dus         |
+| R17 | EN COURS | Terra + Sol  | E2     | R16, V01  | intégration différée au scanner                             | scheduler/cache/coordinator livrés ; wiring hôte et preuves natives dus               |
+| R18 | PLANIFIÉ | Luna + Terra | E2     | R17       | UI mismatch extension/type                                  | signalement uniquement ; jamais de renommage ou acceptation automatique               |
+| R19 | PLANIFIÉ | Sol          | E3     | R13, R17  | benchmark renommage + Magika                                | débit, p95/p99, RAM, annulation et impact viewport mesurés séparément                 |
+| R20 | PLANIFIÉ | Sol + Luna   | E5     | R01–R19   | porte Renommage 0.1                                         | crash/collision/undo/restart sans incohérence ni fichier perdu                        |
 
 Séquence durable : validation snapshot → journal `prepared` → staging local au volume → publication sans écrasement →
 transaction catalogue/FTS → `completed`. Un déplacement inter-volume est hors périmètre 0.1.
@@ -393,12 +393,12 @@ l’idempotence, `foreign_key_check` et `quick_check`.
 
 R07 est découpé en checkpoints qui doivent rester indépendamment relisibles après arrêt brutal :
 
-| ID   | État     | Pilote      | Effort | Dépend de | Livraison                                                   | Critère de sortie et preuve                                                         |
-| ---- | -------- | ----------- | ------ | --------- | ----------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| R07A | FAIT     | Terra + Sol | E2     | R06       | API runtime du journal, relecture stricte et révisions CAS  | préparation atomique ; corruption rouge ; checkpoint entrée/opération indivisible   |
+| ID   | État     | Pilote      | Effort | Dépend de | Livraison                                                   | Critère de sortie et preuve                                                                   |
+| ---- | -------- | ----------- | ------ | --------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| R07A | FAIT     | Terra + Sol | E2     | R06       | API runtime du journal, relecture stricte et révisions CAS  | préparation atomique ; corruption rouge ; checkpoint entrée/opération indivisible             |
 | R07B | EN COURS | Sol         | E3     | R05, R07A | classificateurs APFS/NTFS et noms de staging sibling privés | macOS + NTFS local/casse/UNC `C$` à `529c93e` ; SMB indépendant et `evidenceEligible` restent |
 | R07C | EN COURS | Sol + Terra | E4     | R07B      | staging et publication natives sans écrasement              | macOS verts ; runtime Windows 23/23 à `6b4ad80` ; write-through/hard-kill/SMB restent         |
-| R07D | EN COURS | Sol         | E3     | R07C      | injection de faute à chaque frontière syscall/journal       | frontières simulées + hard-kill staging Windows ; même binaire macOS reste                   |
+| R07D | EN COURS | Sol         | E3     | R07C      | injection de faute à chaque frontière syscall/journal       | frontières simulées + hard-kill staging Windows ; même binaire macOS reste                    |
 
 R07A conserve les clés IVPK/IVFI uniquement dans Rust, limite chaque saga à 10 000 entrées, vérifie en une lecture
 set-based que root/asset/location/source correspondent encore au catalogue, puis persiste plan et entrées dans une

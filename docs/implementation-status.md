@@ -40,6 +40,8 @@
 - Focus navigation spans the complete catalogue through bounded five-asset reads, stale-response generations and `Home`/`End`.
 - Immediate Focus neighbours are prefetched in 160 and 640 px without pinning inactive 640 px textures in VRAM.
 - Ratings, favourite state, and yellow/red/blue/green labels persist through one atomic batch Tauri command.
+- A focused viewport maps `0`–`5`, `6`–`9`, and `F` to persisted rating, colour-label, and favourite mutations;
+  editable controls, the command palette, modifiers, and the existing `R` rotation shortcut remain fenced.
 - Batch quarter-turn rotation is transactional and preserves selection order.
 - Crop ratio changes use a transient viewport draft with explicit Apply/Cancel before SQLite mutation.
 - Free crop supports movement, four corner handles, four side handles, minimum pixel dimensions, centre/edge snapping,

@@ -257,6 +257,11 @@ Les autres lots restent après B15, sauf indication contraire de Jérôme :
 2. **Réouverture de la dernière bibliothèque** au démarrage. Critère : cold start → images
    visibles sans clic.
 3. **Notation au clavier** : 1–5 étoiles, 0 efface, favoris/labels, viewport focusé.
+   Fermé côté Windows le 20 août 2026 au SHA `7898f7a` : `1`–`5` notent, `0` efface,
+   `F` bascule le favori et `6`–`9` appliquent rouge/jaune/vert/bleu sans voler `R` à la rotation.
+   Chrome 17/17 et Tauri/WebView2 15/15 sont verts ; le profil natif propre est
+   `evidenceEligible: true` et relit `rating: 5`, `favorite: true`, `label: red` depuis Rust.
+   Le redémarrage complet classement + transformations et le rejeu macOS restent suivis par V11.
 4. **Filtres sidebar** : note, favoris, label.
 5. **Découpage de `apps/desktop/src/app.tsx`** avant d’ajouter de la UI chrome.
 
