@@ -30,9 +30,9 @@ use windows_sys::Win32::System::LibraryLoader::{
 #[cfg(feature = "e2e")]
 use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOP, RegisterClassExW, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SetWindowPos, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE,
-    WS_EX_TRANSPARENT, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, HTTRANSPARENT, HWND_TOP, RegisterClassExW,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos, WM_NCHITTEST, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS,
+    WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_VISIBLE,
 };
 
 const CLASS_NAME: [u16; 21] = [
@@ -240,6 +240,30 @@ unsafe extern "system" fn overlay_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if let Some(result) = overlay_message_result(message) {
+        return result;
+    }
     // SAFETY: DefWindowProcW is the documented default for an owner-draw child with no extra state.
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+}
+
+const fn overlay_message_result(message: u32) -> Option<LRESULT> {
+    if message == WM_NCHITTEST {
+        Some(HTTRANSPARENT as LRESULT)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{HTTRANSPARENT, WM_NCHITTEST, WM_PAINT};
+
+    use super::overlay_message_result;
+
+    #[test]
+    fn overlay_forwards_hit_testing_without_swallowing_other_window_messages() {
+        assert_eq!(overlay_message_result(WM_NCHITTEST), Some(HTTRANSPARENT as isize));
+        assert_eq!(overlay_message_result(WM_PAINT), None);
+    }
 }
