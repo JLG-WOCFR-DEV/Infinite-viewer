@@ -30,9 +30,9 @@ use windows_sys::Win32::System::LibraryLoader::{
 #[cfg(feature = "e2e")]
 use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, HTTRANSPARENT, HWND_TOP, RegisterClassExW,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos, WM_NCHITTEST, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS,
-    WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, HTTRANSPARENT, HWND_TOP, LWA_ALPHA, RegisterClassExW,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowPos, WM_NCHITTEST, WNDCLASSEXW,
+    WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_VISIBLE,
 };
 
 const CLASS_NAME: [u16; 21] = [
@@ -193,7 +193,7 @@ fn create_child_window(
     // SAFETY: parent is the live Tauri window; class is registered; the child is destroyed in Drop.
     let hwnd = unsafe {
         CreateWindowExW(
-            WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
+            overlay_extended_style(),
             CLASS_NAME.as_ptr(),
             ptr::null(),
             WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
@@ -207,7 +207,20 @@ fn create_child_window(
             ptr::null(),
         )
     };
-    NonNull::new(hwnd).ok_or_else(|| "failed to create the Atlas viewport overlay HWND".to_owned())
+    let hwnd =
+        NonNull::new(hwnd).ok_or_else(|| "failed to create the Atlas viewport overlay HWND".to_owned())?;
+    // SAFETY: hwnd is the live layered child created immediately above. Full opacity keeps the
+    // Vulkan surface visible while WS_EX_TRANSPARENT routes spatial input to WebView2 below it.
+    let configured = unsafe { SetLayeredWindowAttributes(hwnd.as_ptr(), 0, u8::MAX, LWA_ALPHA) };
+    if configured == 0 {
+        destroy_overlay(hwnd.as_ptr());
+        return Err("failed to configure the Atlas viewport overlay input transparency".to_owned());
+    }
+    Ok(hwnd)
+}
+
+const fn overlay_extended_style() -> u32 {
+    WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE
 }
 
 fn position_overlay(hwnd: NonNull<c_void>, rect: OverlayRect) -> Result<(), String> {
@@ -259,7 +272,15 @@ const fn overlay_message_result(message: u32) -> Option<LRESULT> {
 mod tests {
     use windows_sys::Win32::UI::WindowsAndMessaging::{HTTRANSPARENT, WM_NCHITTEST, WM_PAINT};
 
-    use super::overlay_message_result;
+    use super::{overlay_extended_style, overlay_message_result};
+
+    #[test]
+    fn overlay_is_layered_and_transparent_so_input_reaches_cross_thread_webview() {
+        let style = overlay_extended_style();
+        assert_ne!(style & super::WS_EX_LAYERED, 0);
+        assert_ne!(style & super::WS_EX_TRANSPARENT, 0);
+        assert_ne!(style & super::WS_EX_NOACTIVATE, 0);
+    }
 
     #[test]
     fn overlay_forwards_hit_testing_without_swallowing_other_window_messages() {
