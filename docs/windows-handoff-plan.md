@@ -286,7 +286,12 @@ Les autres lots restent après B15, sauf indication contraire de Jérôme :
    extraite, mais navigation Focus, caméra, thème et commandes restent pilotés par `App` et leurs
    propriétaires existants. Le contrat visuel E2E a détecté la bordure native `2px` du nouveau
    `fieldset` de disposition ; elle est explicitement neutralisée. React Doctor reste à 96/100,
-   Chrome à 19/19 et Tauri/WebView2 à 16/16. Le découpage global reste en cours.
+   Chrome à 19/19 et Tauri/WebView2 à 16/16. Cinquième tranche au SHA `67aa0ee` : la palette de
+   commandes et ses styles sont extraits ; `App` conserve la requête, le hook debouncé, la
+   construction des commandes et l’ouverture des résultats. Chrome reste à 19/19. Le premier
+   passage natif a été interrompu par un saut d’horloge hôte de 47 minutes visible dans les logs ;
+   le rejeu complet continu passe 16/16 en 66 s, overlay Vulkan compris. React Doctor reste à
+   96/100. Le découpage global reste en cours.
 
 Interdits maintenus pendant W5 : pas de nouveau travail sur delivery/cloud, Magika, capture/HDR ;
 pas de nouvelle crate sans nécessité démontrée ; UI conforme Quiet Gallery (pas de cartes/bordures
