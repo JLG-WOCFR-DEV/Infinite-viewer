@@ -1,3 +1,4 @@
+import { VIEWPORT_EVENTS } from '@atlas/contracts';
 import type {
   BrowseAsset,
   LayoutMode,
@@ -322,6 +323,7 @@ export function ViewportRegion({
     let animationFrame: number | null = null;
     let retryTimeout: number | null = null;
     let retryDelayMs = 100;
+    let unlistenForResume: (() => void) | null = null;
 
     const performSync = () => {
       animationFrame = null;
@@ -382,6 +384,17 @@ export function ViewportRegion({
     observer.observe(element);
     window.addEventListener('resize', scheduleSync);
     window.addEventListener('focus', scheduleSync);
+    if (window.__TAURI_INTERNALS__ !== undefined) {
+      void import('@tauri-apps/api/event')
+        .then(({ listen }) => listen(VIEWPORT_EVENTS.resume, scheduleSync))
+        .then((unlisten) => {
+          if (cancelled) unlisten();
+          else unlistenForResume = unlisten;
+        })
+        .catch((error: unknown) => {
+          if (!cancelled) console.error('Viewport resume listener failed', error);
+        });
+    }
     performSync();
 
     return () => {
@@ -389,6 +402,7 @@ export function ViewportRegion({
       observer.disconnect();
       window.removeEventListener('resize', scheduleSync);
       window.removeEventListener('focus', scheduleSync);
+      unlistenForResume?.();
       if (animationFrame !== null) {
         cancelAnimationFrame(animationFrame);
       }

@@ -6,6 +6,8 @@ mod rename_commands;
 mod rename_recovery;
 mod viewport_host;
 #[cfg(windows)]
+mod windows_power_resume;
+#[cfg(windows)]
 mod windows_viewport_overlay;
 
 use std::future::Future;
@@ -57,6 +59,12 @@ use tokio::time::{Instant as TokioInstant, MissedTickBehavior};
 use viewport_host::ViewportHost;
 #[cfg(feature = "e2e")]
 use viewport_host::{ViewportE2eSurfaceFault, ViewportE2eSurfaceSnapshot};
+
+const VIEWPORT_RESUME_EVENT: &str = "viewport://resume";
+
+fn emit_viewport_resume(app: &AppHandle) {
+    let _ = app.emit(VIEWPORT_RESUME_EVENT, ());
+}
 
 macro_rules! desktop_invoke_handler {
     ($($extra:path),* $(,)?) => {
@@ -152,6 +160,16 @@ async fn viewport_e2e_destroy_device(state: State<'_, ViewportState>) -> Result<
         || Err("viewport host must be initialized before destroying its E2E device".to_owned()),
         ViewportHost::e2e_destroy_device,
     )
+}
+
+#[cfg(feature = "e2e")]
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects AppHandle by value for the feature-gated native E2E command"
+)]
+fn viewport_e2e_emit_resume(app: AppHandle) {
+    emit_viewport_resume(&app);
 }
 
 struct ViewportState {
@@ -485,7 +503,8 @@ async fn viewport_ingest_preview(
         }
     };
     let viewport = match render_result {
-        Ok(viewport) => viewport,
+        Ok(Some(viewport)) => viewport,
+        Ok(None) => return release_with_error("preview target is no longer resident".to_owned()),
         Err(error) => return release_with_error(error),
     };
 
@@ -552,15 +571,13 @@ async fn viewport_load_cached_preview(
         .map_err(|error| format!("cached preview task failed: {error}"))??;
     let mut host_guard = state.host.lock().await;
     match host_guard.as_mut() {
-        Some(host) => host
-            .queue_preview(
-                location_key.as_u128(),
-                lod,
-                preview.width,
-                preview.height,
-                preview.pixels,
-            )
-            .map(Some),
+        Some(host) => host.queue_preview(
+            location_key.as_u128(),
+            lod,
+            preview.width,
+            preview.height,
+            preview.pixels,
+        ),
         None => Err("viewport host must be initialized before loading cached previews".to_owned()),
     }
 }
@@ -694,6 +711,11 @@ pub fn run() -> Result<(), tauri::Error> {
             schedule_preview_cache_maintenance(app.handle().clone());
             app.manage(MediaWorkerState::start(app.handle()));
             install_library_drop_target(app.handle());
+            #[cfg(windows)]
+            app.manage(
+                windows_power_resume::WindowsPowerResumeRegistration::register(app.handle().clone())
+                    .map_err(std::io::Error::other)?,
+            );
             Ok(())
         })
         .manage(ViewportState::default())
@@ -705,6 +727,7 @@ pub fn run() -> Result<(), tauri::Error> {
         app_e2e_process_id,
         viewport_e2e_arm_surface_fault,
         viewport_e2e_destroy_device,
+        viewport_e2e_emit_resume,
         viewport_e2e_surface_snapshot,
         library_e2e_arm_scan_pause,
         library_e2e_drop_paths,

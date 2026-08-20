@@ -8,6 +8,10 @@ export type LayoutMode = typeof LayoutModeSchema.Type;
 export const ThemeModeSchema = Schema.Literal('dark', 'light');
 export type ThemeMode = typeof ThemeModeSchema.Type;
 
+export const VIEWPORT_EVENTS = {
+  resume: 'viewport://resume',
+} as const;
+
 export const ViewportRectSchema = Schema.Struct({
   x: Schema.Number,
   y: Schema.Number,

@@ -138,6 +138,7 @@ export {
   ViewportScenePayloadSchema,
   ViewportSyncPayloadSchema,
   ViewportSyncResultSchema,
+  VIEWPORT_EVENTS,
 } from './viewport';
 export type {
   BenchmarkSnapshot,

@@ -792,10 +792,12 @@ impl ViewportHost {
         width: u32,
         height: u32,
         rgba: Vec<u8>,
-    ) -> Result<ViewportSyncResult, String> {
-        self.renderer.queue_preview(asset_key, lod, width, height, rgba)?;
+    ) -> Result<Option<ViewportSyncResult>, String> {
+        if !self.renderer.queue_preview(asset_key, lod, width, height, rgba)? {
+            return Ok(None);
+        }
         let payload = self.last_payload.clone();
-        self.sync(&payload)
+        self.sync(&payload).map(Some)
     }
 
     pub fn reset_camera(&mut self) -> Result<ViewportSyncResult, String> {

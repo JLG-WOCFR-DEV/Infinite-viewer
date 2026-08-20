@@ -511,8 +511,9 @@ impl SyntheticRenderer {
     ///
     /// # Errors
     ///
-    /// Returns an error when the LOD or dimensions are zero, the preview exceeds an atlas page, or
-    /// the byte length does not match the declared dimensions.
+    /// Returns `Ok(false)` when the asset left the resident scene before the upload reached the
+    /// renderer. Returns an error when the LOD or dimensions are zero, the preview exceeds an atlas
+    /// page, or the byte length does not match the declared dimensions.
     pub fn queue_preview(
         &mut self,
         asset_key: u128,
@@ -520,13 +521,9 @@ impl SyntheticRenderer {
         width: u32,
         height: u32,
         rgba: Vec<u8>,
-    ) -> Result<(), String> {
-        if !self
-            .scene_assets
-            .iter()
-            .any(|asset| asset.asset_key == asset_key && asset.resident)
-        {
-            return Ok(());
+    ) -> Result<bool, String> {
+        if !is_resident_preview_target(&self.scene_assets, asset_key) {
+            return Ok(false);
         }
         if lod == 0 {
             return Err("preview LOD must be greater than zero".to_owned());
@@ -557,7 +554,7 @@ impl SyntheticRenderer {
             height,
             rgba,
         });
-        Ok(())
+        Ok(true)
     }
 
     pub fn process_preview_uploads(&mut self, queue: &wgpu::Queue) {
@@ -749,6 +746,12 @@ impl SyntheticRenderer {
             .upload_bytes
             .saturating_add(instances.len() as u64 * mem::size_of::<RenderInstance>() as u64);
     }
+}
+
+fn is_resident_preview_target(scene_assets: &[SceneAsset], asset_key: u128) -> bool {
+    scene_assets
+        .iter()
+        .any(|asset| asset.asset_key == asset_key && asset.resident)
 }
 
 fn build_scene_nodes(layout_mode: LayoutMode, assets: &[SceneAsset]) -> (Vec<SceneNode>, Vec<usize>) {
@@ -1177,7 +1180,8 @@ mod tests {
     use super::{
         AtlasAllocation, CameraUniform, FRAME_LATENCY_WINDOW_SIZE, FrameLatencyWindow, LayoutMode,
         PreviewKey, SceneAsset, build_scene_nodes, generate_instances, generate_scene_instances,
-        grid_page_window, hit_test_scene, query_scene_visibility, scene_asset_rect, scene_rect,
+        grid_page_window, hit_test_scene, is_resident_preview_target, query_scene_visibility,
+        scene_asset_rect, scene_rect,
     };
 
     #[test]
@@ -1261,6 +1265,28 @@ mod tests {
             assert_eq!(instances[3].texture_info[1] & 2, 2);
             assert_eq!((instances[3].texture_info[1] >> 2) & 3, 3);
         }
+    }
+
+    #[test]
+    fn preview_target_must_still_be_resident_when_the_upload_arrives() {
+        let mut scene_assets = [SceneAsset {
+            asset_key: 10,
+            layout_index: 0,
+            resident: false,
+            aspect_ratio: 1.0,
+            color_seed: 1,
+            quarter_turns: 0,
+            straighten_degrees: 0.0,
+            crop_rect: [0.0, 0.0, 1.0, 1.0],
+            crop_editing: false,
+            selected: false,
+            active: false,
+        }];
+
+        assert!(!is_resident_preview_target(&scene_assets, 10));
+        assert!(!is_resident_preview_target(&scene_assets, 99));
+        scene_assets[0].resident = true;
+        assert!(is_resident_preview_target(&scene_assets, 10));
     }
 
     #[test]
