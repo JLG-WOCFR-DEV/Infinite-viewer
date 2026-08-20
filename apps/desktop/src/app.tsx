@@ -10,16 +10,12 @@ import * as stylex from '@stylexjs/stylex';
 import { Effect } from 'effect';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { AssetClassificationControls } from './components/asset-classification-controls';
-import { AssetGeometryControls } from './components/asset-geometry-controls';
-import { AssetMetadata } from './components/asset-metadata';
+import { ApplicationInspector } from './components/application-inspector';
 import { ApplicationStatusBar } from './components/application-status-bar';
 import { ApplicationToolbar } from './components/application-toolbar';
 import { CommandPalette } from './components/command-palette';
 import { DiagnosticConsole } from './components/diagnostic-console';
-import { InspectorSelectionHeader } from './components/inspector-selection-header';
 import { LibrarySidebar } from './components/library-sidebar';
-import { RenamePanel } from './components/rename-panel';
 import { ViewportRegion } from './components/viewport-region';
 import { BROWSE_WINDOW_PAGE_SIZE } from './hooks/browse-window-scheduling';
 import { useApplicationShortcuts } from './hooks/use-application-shortcuts';
@@ -100,20 +96,6 @@ const styles = stylex.create({
   },
   noSidePanels: {
     gridTemplateColumns: '0 minmax(0, 1fr) 0',
-  },
-  sidePanel: {
-    minWidth: 0,
-    minHeight: 0,
-    overflow: 'hidden',
-    backgroundColor: 'transparent',
-    transition: 'opacity 120ms ease',
-  },
-  inspector: {
-    borderLeft: 0,
-  },
-  hiddenPanel: {
-    opacity: 0,
-    pointerEvents: 'none',
   },
 });
 
@@ -463,76 +445,39 @@ export function App() {
             onRendererStateChange={handleRendererStateChange}
           />
 
-          <aside
-            data-testid="atlas-inspector"
-            {...stylex.props(styles.sidePanel, styles.inspector, !inspectorVisible && styles.hiddenPanel)}
-            aria-hidden={!inspectorVisible}
-            inert={!inspectorVisible}
-          >
-            {renameSession ? (
-              <RenamePanel
-                key={`${renameSession.rootId}:${
-                  renameSession.historyOperation?.operationId ??
-                  renameSession.selections.map((selection) => selection.locationKey).join('|')
-                }`}
-                rootId={renameSession.rootId}
-                selections={renameSession.selections}
-                {...(renameSession.historyOperation
-                  ? { historyOperation: renameSession.historyOperation }
-                  : {})}
-                onClose={handleCloseRename}
-                onCompleted={handleRenameCompleted}
-                onResumeCompleted={handleRenameResumeCompleted}
-                onResumeInvalidated={handleRenameResumeInvalidated}
-                onExecutionLost={async () => {
-                  if (rootId) await refreshRenameHistory(rootId);
-                }}
-              />
-            ) : (
-              <>
-                <InspectorSelectionHeader
-                  selectionLabelRef={selectionLabelRef}
-                  renameOpenTriggerRef={renameOpenTriggerRef}
-                  renameHistoryTriggerRef={renameHistoryTriggerRef}
-                  renameAvailable={Boolean(rootId && selectedAssets.length > 0)}
-                  historyAction={latestRenameOperation?.availableAction}
-                  onOpenRename={handleOpenRename}
-                  onOpenRenameHistory={handleOpenRenameHistory}
-                />
-                <AssetMetadata
-                  asset={selectedAsset}
-                  displayAsset={cropDisplayAsset}
-                  selectionCount={selectedLocationKeys.length}
-                  layoutMode={layoutMode}
-                />
-                {selectedAsset ? (
-                  <AssetGeometryControls
-                    asset={selectedAsset}
-                    displayAsset={cropDisplayAsset ?? selectedAsset}
-                    selectionCount={selectedLocationKeys.length}
-                    saving={geometrySaving}
-                    error={geometryError}
-                    draft={cropDraft}
-                    onRotate={handleRotate}
-                    onStraightenChange={handleStraightenChange}
-                    onSetFreeCrop={handleSetFreeCrop}
-                    onSetCrop={handleSetCrop}
-                    onCancelCrop={handleCancelCrop}
-                    onApplyCrop={handleApplyCrop}
-                  />
-                ) : null}
-                {selectedAsset ? (
-                  <AssetClassificationControls
-                    asset={selectedAsset}
-                    selectionCount={selectedLocationKeys.length}
-                    saving={classificationSaving}
-                    error={classificationError}
-                    onChange={handleClassificationChange}
-                  />
-                ) : null}
-              </>
-            )}
-          </aside>
+          <ApplicationInspector
+            visible={inspectorVisible}
+            rootId={rootId}
+            layoutMode={layoutMode}
+            renameSession={renameSession}
+            latestRenameOperation={latestRenameOperation}
+            selectedAsset={selectedAsset}
+            selectedAssetCount={selectedAssets.length}
+            selectedLocationCount={selectedLocationKeys.length}
+            cropDisplayAsset={cropDisplayAsset}
+            cropDraft={cropDraft}
+            geometrySaving={geometrySaving}
+            geometryError={geometryError}
+            classificationSaving={classificationSaving}
+            classificationError={classificationError}
+            selectionLabelRef={selectionLabelRef}
+            renameOpenTriggerRef={renameOpenTriggerRef}
+            renameHistoryTriggerRef={renameHistoryTriggerRef}
+            onOpenRename={handleOpenRename}
+            onOpenRenameHistory={handleOpenRenameHistory}
+            onCloseRename={handleCloseRename}
+            onRenameCompleted={handleRenameCompleted}
+            onRenameResumeCompleted={handleRenameResumeCompleted}
+            onRenameResumeInvalidated={handleRenameResumeInvalidated}
+            onRefreshRenameHistory={refreshRenameHistory}
+            onRotate={handleRotate}
+            onStraightenChange={handleStraightenChange}
+            onSetFreeCrop={handleSetFreeCrop}
+            onSetCrop={handleSetCrop}
+            onCancelCrop={handleCancelCrop}
+            onApplyCrop={handleApplyCrop}
+            onClassificationChange={handleClassificationChange}
+          />
         </div>
 
         {diagnosticConsoleOpen ? <DiagnosticConsole snapshot={diagnosticSnapshot} /> : null}
