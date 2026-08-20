@@ -406,7 +406,13 @@ au repos, jaune pastel réservé actif/focus/sélection).
   les frames avancent et les trois assets restent visibles. Si un seul écran est disponible, le déplacement physique
   mixed-DPI (V12/V13) reste non prouvé. La tranche `925a0dd` injecte ensuite `Surface::Lost` et `Outdated` une fois
   chacune dans le binaire E2E : les deux reconfigurent, réacquièrent et rendent une nouvelle frame avec les trois assets
-  toujours visibles. Precision Touchpad et device loss restent dus ; ne pas marquer V12 fait.
+  toujours visibles. La tranche `1758a2e` force ensuite `Device::destroy()`, observe le callback wgpu, recrée le host
+  avec une génération incrémentée et rejoue scène et caches : 3 textures résidentes et 3 items visibles avant/après.
+  Le profil Tauri E2E porte désormais un identifiant distinct et ne partage plus le catalogue de l'application normale.
+  Le gate final passe Chrome 19/19, restart 2/2 et Tauri/WebView2 17/17. `bench:ci` release est vert au SHA
+  `1758a2e6452394f0b945f57a6bb5e05de30d0869` sur `windows-x86_64` (durée ≥ 1 s/scénario) : input replay
+  p95/p99/max 0/0/150,1 µs, requête spatiale 50k 1/1/547,9 µs, scheduler 100k 0/0/721,1 µs. Ce benchmark reste
+  une preuve CPU optimisée ; le vrai déplacement mixed-DPI et Precision Touchpad restent dus. Ne pas marquer V12 fait.
 
 ## 9. Definition of done de la reprise
 
