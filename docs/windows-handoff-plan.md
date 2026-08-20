@@ -404,7 +404,9 @@ au repos, jaune pastel réservé actif/focus/sélection).
 - Écrans : la tranche `44b4596` prouve dans le vrai profil Tauri/WebView2 les transitions synthétiques
   1,25× → 1,75× → DPI réel. La config wgpu, le rectangle demandé et la taille cliente du HWND enfant coïncident,
   les frames avancent et les trois assets restent visibles. Si un seul écran est disponible, le déplacement physique
-  mixed-DPI (V12/V13) reste non prouvé ; trackpad et surface/device loss restent également dus. Ne pas marquer V12 fait.
+  mixed-DPI (V12/V13) reste non prouvé. La tranche `925a0dd` injecte ensuite `Surface::Lost` et `Outdated` une fois
+  chacune dans le binaire E2E : les deux reconfigurent, réacquièrent et rendent une nouvelle frame avec les trois assets
+  toujours visibles. Precision Touchpad et device loss restent dus ; ne pas marquer V12 fait.
 
 ## 9. Definition of done de la reprise
 
