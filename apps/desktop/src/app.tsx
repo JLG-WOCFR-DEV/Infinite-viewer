@@ -29,7 +29,6 @@ import {
   FilePenLine,
   FolderOpen,
   Grid3X3,
-  Heart,
   Image,
   Info,
   LoaderCircle,
@@ -44,16 +43,15 @@ import {
   RotateCcw,
   RotateCw,
   SlidersHorizontal,
-  Star,
   Sun,
   Terminal,
 } from 'lucide-react';
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react';
 
-import { ASSET_LABELS } from './classification-options';
-import { BrowseFilters } from './components/browse-filters';
+import { AssetClassificationControls } from './components/asset-classification-controls';
 import { DiagnosticConsole } from './components/diagnostic-console';
 import { InspectorNote } from './components/inspector-note';
+import { LibrarySidebar } from './components/library-sidebar';
 import { RenamePanel } from './components/rename-panel';
 import { ViewportRegion } from './components/viewport-region';
 import type { DiagnosticRuntimeSnapshot } from './diagnostics/diagnostic-report';
@@ -249,9 +247,6 @@ const styles = stylex.create({
     backgroundColor: 'transparent',
     transition: 'opacity 120ms ease',
   },
-  sidebar: {
-    borderRight: 0,
-  },
   inspector: {
     borderLeft: 0,
   },
@@ -321,42 +316,6 @@ const styles = stylex.create({
       outline: `2px solid ${atlasTokens.focus}`,
       outlineOffset: 1,
     },
-  },
-  navList: {
-    display: 'grid',
-    gap: 2,
-  },
-  navItem: {
-    height: 30,
-    display: 'flex',
-    alignItems: 'center',
-    gap: 8,
-    padding: '0 8px',
-    border: 0,
-    borderRadius: 6,
-    backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
-    fontSize: 12,
-    textAlign: 'left',
-    cursor: 'pointer',
-    ':hover': {
-      backgroundColor: atlasTokens.surface,
-      color: atlasTokens.text,
-    },
-  },
-  navItemActive: {
-    backgroundColor: 'transparent',
-    color: atlasTokens.text,
-    fontWeight: 650,
-  },
-  navItemStatic: {
-    cursor: 'default',
-  },
-  count: {
-    marginLeft: 'auto',
-    color: atlasTokens.textMuted,
-    fontFamily: atlasTokens.fontMono,
-    fontSize: 10,
   },
   definitionList: {
     display: 'grid',
@@ -556,12 +515,6 @@ const styles = stylex.create({
   statusWarning: {
     color: atlasTokens.warning,
   },
-  sourcePath: {
-    minWidth: 0,
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap',
-  },
   inspectorName: {
     margin: '0 12px 4px',
     overflow: 'hidden',
@@ -716,10 +669,6 @@ const styles = stylex.create({
     fontSize: 10,
     lineHeight: 1.35,
   },
-  classification: {
-    margin: '14px 12px 0',
-    paddingTop: 12,
-  },
   controlHeader: {
     display: 'flex',
     alignItems: 'center',
@@ -732,110 +681,6 @@ const styles = stylex.create({
   controlSaving: {
     fontFamily: atlasTokens.fontMono,
     fontSize: 9,
-  },
-  ratingRow: {
-    display: 'flex',
-    gap: 2,
-    marginBottom: 8,
-  },
-  ratingButton: {
-    width: 30,
-    height: 30,
-    display: 'grid',
-    placeItems: 'center',
-    padding: 0,
-    border: 0,
-    borderRadius: atlasTokens.radiusSmall,
-    backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
-    cursor: 'pointer',
-    ':hover': {
-      backgroundColor: atlasTokens.surfaceRaised,
-      color: atlasTokens.text,
-    },
-    ':focus-visible': {
-      outline: `2px solid ${atlasTokens.focus}`,
-      outlineOffset: 1,
-    },
-    ':disabled': {
-      opacity: 0.45,
-      cursor: 'default',
-    },
-  },
-  ratingButtonActive: {
-    color: atlasTokens.accentInk,
-  },
-  favoriteButton: {
-    width: '100%',
-    height: 32,
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 7,
-    marginBottom: 10,
-    border: 0,
-    borderRadius: atlasTokens.radiusSmall,
-    backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
-    fontSize: 11,
-    cursor: 'pointer',
-    ':hover': {
-      backgroundColor: atlasTokens.surfaceRaised,
-      color: atlasTokens.text,
-    },
-    ':focus-visible': {
-      outline: `2px solid ${atlasTokens.focus}`,
-      outlineOffset: 1,
-    },
-    ':disabled': {
-      opacity: 0.45,
-      cursor: 'default',
-    },
-  },
-  favoriteButtonActive: {
-    backgroundColor: atlasTokens.accent,
-    color: atlasTokens.accentText,
-  },
-  labelRow: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: 9,
-  },
-  labelButton: {
-    width: 24,
-    height: 24,
-    display: 'inline-grid',
-    placeItems: 'center',
-    padding: 0,
-    border: 0,
-    borderRadius: 999,
-    backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
-    fontFamily: atlasTokens.fontMono,
-    fontSize: 10,
-    fontWeight: 650,
-    cursor: 'pointer',
-    ':hover': {
-      color: atlasTokens.text,
-    },
-    ':focus-visible': {
-      outline: `2px solid ${atlasTokens.focus}`,
-      outlineOffset: 2,
-    },
-    ':disabled': {
-      opacity: 0.45,
-      cursor: 'default',
-    },
-  },
-  labelButtonActive: {
-    backgroundColor: atlasTokens.accent,
-    color: atlasTokens.accentText,
-  },
-  classificationError: {
-    margin: '8px 0 0',
-    color: atlasTokens.danger,
-    fontSize: 10,
-    lineHeight: 1.35,
   },
   spinning: {
     animationName: stylex.keyframes({
@@ -850,11 +695,6 @@ const styles = stylex.create({
     },
   },
 });
-
-function displayRootName(rootPath: string): string {
-  const segments = rootPath.split(/[\\/]/).filter(Boolean);
-  return segments.at(-1) ?? rootPath;
-}
 
 function formatDimensions(asset: BrowseAsset | null): string {
   if (!asset?.width || !asset.height) {
@@ -1292,6 +1132,10 @@ export function App() {
     },
     [libraryTotal, navigateFocusTo],
   );
+  const navigateFocusFromShortcut = useEffectEvent((delta: number) => navigateFocus(delta));
+  const navigateFocusBoundaryFromShortcut = useEffectEvent((boundary: 'first' | 'last') =>
+    navigateFocusToBoundary(boundary),
+  );
 
   useEffect(() => {
     document.documentElement.dataset['theme'] = theme;
@@ -1548,6 +1392,7 @@ export function App() {
       setGeometrySaving(false);
     }
   }, [cropDraft, selectedAsset, updateGeometry]);
+  const applyCropFromShortcut = useEffectEvent(() => handleApplyCrop());
 
   const handleCancelCrop = useCallback(() => {
     setCropDraft(null);
@@ -1569,11 +1414,11 @@ export function App() {
         return;
       }
       event.preventDefault();
-      void handleApplyCrop();
+      void applyCropFromShortcut();
     };
     window.addEventListener('keydown', handleCropCommitShortcut);
     return () => window.removeEventListener('keydown', handleCropCommitShortcut);
-  }, [commandPaletteOpen, cropDraft, handleApplyCrop, renameSession]);
+  }, [commandPaletteOpen, cropDraft, renameSession]);
 
   useEffect(() => {
     const handleRotationShortcut = (event: KeyboardEvent) => {
@@ -1659,20 +1504,20 @@ export function App() {
           case 'ArrowLeft':
           case 'ArrowUp':
             event.preventDefault();
-            navigateFocus(-1);
+            navigateFocusFromShortcut(-1);
             return;
           case 'ArrowRight':
           case 'ArrowDown':
             event.preventDefault();
-            navigateFocus(1);
+            navigateFocusFromShortcut(1);
             return;
           case 'Home':
             event.preventDefault();
-            navigateFocusToBoundary('first');
+            navigateFocusBoundaryFromShortcut('first');
             return;
           case 'End':
             event.preventDefault();
-            navigateFocusToBoundary('last');
+            navigateFocusBoundaryFromShortcut('last');
             return;
           default:
             return;
@@ -1721,8 +1566,6 @@ export function App() {
     layoutMode,
     moveSelection,
     moveSelectionToBoundary,
-    navigateFocus,
-    navigateFocusToBoundary,
     renameSession,
     selectAllAssets,
   ]);
@@ -2314,57 +2157,20 @@ export function App() {
         </header>
 
         <div {...stylex.props(...workspaceStyles)}>
-          <aside
-            data-testid="atlas-sidebar"
-            {...stylex.props(styles.sidePanel, styles.sidebar, !sidebarVisible && styles.hiddenPanel)}
-            aria-hidden={!sidebarVisible}
-            inert={!sidebarVisible}
-          >
-            <section {...stylex.props(styles.section)}>
-              <p {...stylex.props(styles.sectionLabel)}>Bibliothèque</p>
-              <div {...stylex.props(styles.navList)}>
-                {collections.map(([label, count]) => (
-                  <div
-                    key={label}
-                    aria-current="page"
-                    {...stylex.props(styles.navItem, styles.navItemActive, styles.navItemStatic)}
-                  >
-                    {label}
-                    <span {...stylex.props(styles.count)}>{count}</span>
-                  </div>
-                ))}
-              </div>
-            </section>
-            <BrowseFilters
-              filter={browseFilter}
-              total={libraryTotal}
-              catalogTotal={catalogTotal}
-              loading={browseFilterLoading}
-              error={browseFilterError}
-              disabled={!rootId || libraryStatus !== 'ready' || renameSession !== null}
-              setFilter={setBrowseFilter}
-            />
-            <section {...stylex.props(styles.section)}>
-              <p {...stylex.props(styles.sectionLabel)}>Sources</p>
-              <div {...stylex.props(styles.navList)}>
-                {rootPath ? (
-                  <div {...stylex.props(styles.navItem, styles.navItemStatic)} title={rootPath}>
-                    <span {...stylex.props(styles.sourcePath)}>{displayRootName(rootPath)}</span>
-                    <span {...stylex.props(styles.count)}>LOCAL</span>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    {...stylex.props(styles.navItem)}
-                    disabled={renameSession !== null}
-                    onClick={() => void handleOpenFolder()}
-                  >
-                    <FolderOpen size={14} /> Ajouter un dossier
-                  </button>
-                )}
-              </div>
-            </section>
-          </aside>
+          <LibrarySidebar
+            visible={sidebarVisible}
+            collections={collections}
+            rootPath={rootPath}
+            filter={browseFilter}
+            filteredTotal={libraryTotal}
+            catalogTotal={catalogTotal}
+            filterLoading={browseFilterLoading}
+            filterError={browseFilterError}
+            filterDisabled={!rootId || libraryStatus !== 'ready' || renameSession !== null}
+            openDisabled={renameSession !== null}
+            setFilter={setBrowseFilter}
+            onOpenFolder={() => void handleOpenFolder()}
+          />
 
           <ViewportRegion
             layoutMode={layoutMode}
@@ -2630,81 +2436,13 @@ export function App() {
                   </section>
                 ) : null}
                 {selectedAsset ? (
-                  <section {...stylex.props(styles.classification)} aria-label="Classement de l’image">
-                    <div {...stylex.props(styles.controlHeader)}>
-                      <span>
-                        Classement
-                        {selectedLocationKeys.length > 1
-                          ? ` · ${selectedLocationKeys.length.toLocaleString('fr-FR')} images`
-                          : ''}
-                      </span>
-                      {classificationSaving ? (
-                        <span {...stylex.props(styles.controlSaving)}>ENREGISTREMENT…</span>
-                      ) : null}
-                    </div>
-                    <div {...stylex.props(styles.ratingRow)} role="group" aria-label="Note">
-                      {[1, 2, 3, 4, 5].map((rating) => (
-                        <button
-                          key={rating}
-                          type="button"
-                          data-testid={`inspector-rating-${rating.toString()}`}
-                          {...stylex.props(
-                            styles.ratingButton,
-                            rating <= selectedAsset.rating && styles.ratingButtonActive,
-                          )}
-                          aria-label={`${rating.toString()} étoile${rating > 1 ? 's' : ''}`}
-                          aria-pressed={selectedAsset.rating === rating}
-                          disabled={classificationSaving}
-                          onClick={() =>
-                            void handleClassificationChange({
-                              rating: selectedAsset.rating === rating ? 0 : rating,
-                            })
-                          }
-                        >
-                          <Star size={16} fill={rating <= selectedAsset.rating ? 'currentColor' : 'none'} />
-                        </button>
-                      ))}
-                    </div>
-                    <button
-                      type="button"
-                      data-testid="inspector-favorite"
-                      {...stylex.props(
-                        styles.favoriteButton,
-                        selectedAsset.favorite && styles.favoriteButtonActive,
-                      )}
-                      aria-pressed={selectedAsset.favorite}
-                      disabled={classificationSaving}
-                      onClick={() => void handleClassificationChange({ favorite: !selectedAsset.favorite })}
-                    >
-                      <Heart size={14} fill={selectedAsset.favorite ? 'currentColor' : 'none'} />
-                      {selectedAsset.favorite ? 'Dans les favoris' : 'Ajouter aux favoris'}
-                    </button>
-                    <div {...stylex.props(styles.labelRow)} role="group" aria-label="Étiquette">
-                      {ASSET_LABELS.map((entry) => {
-                        const active = selectedAsset.label === entry.value;
-                        return (
-                          <button
-                            key={entry.value}
-                            type="button"
-                            data-testid={`inspector-label-${entry.value}`}
-                            {...stylex.props(styles.labelButton, active && styles.labelButtonActive)}
-                            aria-label={`Étiquette ${entry.label}`}
-                            aria-pressed={active}
-                            title={entry.label}
-                            disabled={classificationSaving}
-                            onClick={() =>
-                              void handleClassificationChange({ label: active ? null : entry.value })
-                            }
-                          >
-                            <span aria-hidden="true">{entry.label.slice(0, 1)}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                    {classificationError ? (
-                      <p {...stylex.props(styles.classificationError)}>{classificationError}</p>
-                    ) : null}
-                  </section>
+                  <AssetClassificationControls
+                    asset={selectedAsset}
+                    selectionCount={selectedLocationKeys.length}
+                    saving={classificationSaving}
+                    error={classificationError}
+                    onChange={handleClassificationChange}
+                  />
                 ) : null}
               </>
             )}
