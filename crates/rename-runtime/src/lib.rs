@@ -1602,7 +1602,7 @@ mod tests {
         PreparedRenameEntry, PreparedRenameOperation, RenameEntryState, RenameOperationLineage,
         RenameOperationState, TransitionKind,
     };
-    use atlas_rename_fs::fingerprint_regular_file;
+    use atlas_rename_fs::{NativeRenameMutationError, fingerprint_regular_file};
     use image::{ImageBuffer, Rgba};
 
     use super::*;
@@ -2284,6 +2284,116 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    #[cfg(windows)]
+    struct FailWithWindowsMutationError {
+        target: ExecutionBoundary,
+        raw_os_error: i32,
+        hit: bool,
+    }
+
+    #[cfg(windows)]
+    impl ExecutionHook for FailWithWindowsMutationError {
+        fn reach(&mut self, boundary: ExecutionBoundary) -> Result<(), RenameExecutionError> {
+            if boundary != self.target {
+                return Ok(());
+            }
+            self.hit = true;
+            let source = NativeRenameMutationError::Io(std::io::Error::from_raw_os_error(self.raw_os_error));
+            match boundary {
+                ExecutionBoundary::BeforeMutation {
+                    phase: MutationPhase::Stage,
+                    entry_index,
+                } => Err(RenameExecutionError::Stage { entry_index, source }),
+                ExecutionBoundary::BeforeMutation {
+                    phase: MutationPhase::Publish,
+                    entry_index,
+                } => Err(RenameExecutionError::Publish { entry_index, source }),
+                _ => unreachable!("Windows mutation fault requires a pre-mutation boundary"),
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_storage_and_permission_faults_resume_without_loss() -> Result<(), Box<dyn std::error::Error>> {
+        const ERROR_ACCESS_DENIED: i32 = 5;
+        const ERROR_DISK_FULL: i32 = 112;
+
+        for (phase, raw_os_error) in [
+            (MutationPhase::Stage, ERROR_DISK_FULL),
+            (MutationPhase::Publish, ERROR_ACCESS_DENIED),
+        ] {
+            let directory = tempfile::tempdir()?;
+            let (mut store, config, operation) =
+                journal_fixture(directory.path(), &[("before.png", "after.png")])?;
+            let entry = &operation.entries()[0];
+            let source = entry.source_path().to_path_buf()?;
+            let staging = entry.staging_path().to_path_buf()?;
+            let target = entry.target_path().to_path_buf()?;
+            let original_bytes = fs::read(&source)?;
+            let boundary = ExecutionBoundary::BeforeMutation {
+                phase,
+                entry_index: 0,
+            };
+            let mut hook = FailWithWindowsMutationError {
+                target: boundary,
+                raw_os_error,
+                hit: false,
+            };
+
+            let error = execute_prepared_rename_with_hook(
+                &mut store,
+                &operation,
+                &mut FixedClock::default(),
+                &mut hook,
+            )
+            .err()
+            .ok_or("injected Windows mutation fault did not stop execution")?;
+            let native_error = match (phase, error) {
+                (
+                    MutationPhase::Stage,
+                    RenameExecutionError::Stage {
+                        entry_index: 0,
+                        source: NativeRenameMutationError::Io(source),
+                    },
+                )
+                | (
+                    MutationPhase::Publish,
+                    RenameExecutionError::Publish {
+                        entry_index: 0,
+                        source: NativeRenameMutationError::Io(source),
+                    },
+                ) => source,
+                (_, error) => {
+                    return Err(format!("unexpected injected mutation failure: {error:?}").into());
+                }
+            };
+            assert!(hook.hit);
+            assert_eq!(native_error.raw_os_error(), Some(raw_os_error));
+            let present = [&source, &staging, &target]
+                .into_iter()
+                .filter(|path| path.exists())
+                .collect::<Vec<_>>();
+            assert_eq!(present.len(), 1);
+            assert_eq!(fs::read(present[0])?, original_bytes);
+            drop(store);
+
+            let mut reopened = CatalogStore::open(&config)?;
+            let receipt = recover_forward_rename(
+                &mut reopened,
+                operation.operation_id(),
+                &mut FixedClock::default(),
+            )?;
+            assert_eq!(receipt.state, RenameOperationState::Completed);
+            assert!(!source.exists());
+            assert!(!staging.exists());
+            assert_eq!(fs::read(&target)?, original_bytes);
+            assert!(reopened.load_unresolved_rename_operations()?.is_empty());
+            reopened.quick_check()?;
+        }
+        Ok(())
     }
 
     struct FailAtRollbackBoundary {
