@@ -303,7 +303,11 @@ Les autres lots restent après B15, sauf indication contraire de Jérôme :
    consolidées dans un hook auquel `App` injecte toutes les actions ; le hook ne lit aucun store et
    n'appelle aucun service. `App` est réduit à 1 192 lignes. Chrome passe 19/19 et Tauri/WebView2
    16/16 en 58 s, dont les raccourcis natifs de classement/rotation et l'overlay Vulkan ; React
-   Doctor reste à 96/100. Le découpage global reste en cours.
+   Doctor reste à 96/100. Neuvième tranche au SHA `dde18cc` : le snapshot diagnostic est construit
+   par un hook de view-model qui ne lit aucun store et n'appelle aucun service ; un constructeur pur
+   testé verrouille la projection bibliothèque, worker, renderer et visibilité. `App` est réduit à
+   1 159 lignes. Les 136 tests unitaires, Chrome 19/19 et Tauri/WebView2 16/16 en 60 s passent,
+   overlay Vulkan compris ; React Doctor reste à 96/100. Le découpage global reste en cours.
 
 Interdits maintenus pendant W5 : pas de nouveau travail sur delivery/cloud, Magika, capture/HDR ;
 pas de nouvelle crate sans nécessité démontrée ; UI conforme Quiet Gallery (pas de cartes/bordures
