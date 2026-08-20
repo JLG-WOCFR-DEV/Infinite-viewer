@@ -295,7 +295,11 @@ Les autres lots restent après B15, sauf indication contraire de Jérôme :
    typés, tandis que les stores, l’annulation de scan, le redémarrage worker et le renderer restent
    dans leurs propriétaires. Les annonces dynamiques utilisent désormais l’élément sémantique
    `output` sans changer les contrats E2E. Chrome passe 19/19 et Tauri/WebView2 16/16 en 59 s,
-   overlay Vulkan compris ; React Doctor reste à 96/100. Le découpage global reste en cours.
+   overlay Vulkan compris ; React Doctor reste à 96/100. Septième tranche au SHA `49ce85f` : la
+   construction et le filtrage des commandes sont isolés dans un hook de view-model qui ne connaît
+   ni Tauri ni Zustand ; toutes les actions lui sont injectées par `App`, désormais réduit à 1 388
+   lignes. Chrome passe 19/19 et Tauri/WebView2 16/16 en 59 s, overlay Vulkan compris ; React Doctor
+   reste à 96/100. Le découpage global reste en cours.
 
 Interdits maintenus pendant W5 : pas de nouveau travail sur delivery/cloud, Magika, capture/HDR ;
 pas de nouvelle crate sans nécessité démontrée ; UI conforme Quiet Gallery (pas de cartes/bordures
