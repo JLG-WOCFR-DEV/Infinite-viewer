@@ -22,8 +22,6 @@ import * as stylex from '@stylexjs/stylex';
 import { Effect } from 'effect';
 import {
   AlertTriangle,
-  ChevronLeft,
-  ChevronRight,
   Columns3,
   Command,
   FilePenLine,
@@ -51,6 +49,7 @@ import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type
 import { AssetClassificationControls } from './components/asset-classification-controls';
 import { AssetGeometryControls } from './components/asset-geometry-controls';
 import { AssetMetadata } from './components/asset-metadata';
+import { ApplicationToolbar } from './components/application-toolbar';
 import { DiagnosticConsole } from './components/diagnostic-console';
 import { InspectorSelectionHeader } from './components/inspector-selection-header';
 import { LibrarySidebar } from './components/library-sidebar';
@@ -162,57 +161,6 @@ const styles = stylex.create({
   },
   rootWithJournal: {
     gridTemplateRows: `${atlasTokens.toolbarHeight} minmax(0, 1fr) 220px ${atlasTokens.statusHeight}`,
-  },
-  toolbar: {
-    display: 'grid',
-    gridTemplateColumns: '1fr auto 1fr',
-    alignItems: 'center',
-    padding: '0 10px',
-    backgroundColor: 'transparent',
-    userSelect: 'none',
-  },
-  toolbarStart: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: 8,
-    minWidth: 0,
-  },
-  toolbarCenter: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: 2,
-  },
-  toolbarEnd: {
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'flex-end',
-    gap: 3,
-  },
-  mark: {
-    width: 22,
-    height: 22,
-    display: 'grid',
-    placeItems: 'center',
-    color: atlasTokens.textMuted,
-    fontSize: 11,
-    fontWeight: 750,
-    letterSpacing: '-0.04em',
-  },
-  titleGroup: {
-    minWidth: 0,
-  },
-  title: {
-    margin: 0,
-    color: atlasTokens.text,
-    fontSize: 13,
-    fontWeight: 620,
-    lineHeight: 1.2,
-  },
-  subtitle: {
-    margin: 0,
-    color: atlasTokens.textMuted,
-    fontSize: 10,
-    lineHeight: 1.2,
   },
   workspace: {
     display: 'grid',
@@ -1751,112 +1699,24 @@ export function App() {
           theme === 'light' && atlasLightTheme,
         )}
       >
-        <header
-          data-testid="atlas-toolbar"
-          {...stylex.props(styles.toolbar)}
-          data-tauri-drag-region
-          role="toolbar"
-          aria-label="Outils Infinite Viewer"
-        >
-          <div {...stylex.props(styles.toolbarStart)}>
-            <div data-testid="app-mark" {...stylex.props(styles.mark)} aria-hidden="true">
-              ∞
-            </div>
-            <div {...stylex.props(styles.titleGroup)}>
-              <p {...stylex.props(styles.title)}>Infinite Viewer</p>
-              <p {...stylex.props(styles.subtitle)}>Bibliothèque locale</p>
-            </div>
-          </div>
-
-          <div
-            data-testid="layout-switcher"
-            {...stylex.props(styles.toolbarCenter)}
-            role="group"
-            aria-label="Mode de disposition"
-          >
-            {layoutMode === 'focus' ? (
-              <IconButton
-                label="Image précédente"
-                icon={<ChevronLeft size={16} strokeWidth={1.7} />}
-                disabled={!selectedAsset || selectedAsset.layoutIndex <= 0}
-                onClick={() => navigateFocus(-1)}
-              />
-            ) : null}
-            <IconButton
-              data-testid="layout-grid"
-              label="Grille"
-              icon={<Grid3X3 size={16} strokeWidth={1.7} />}
-              active={layoutMode === 'grid'}
-              onClick={() => selectLayout('grid')}
-            />
-            <IconButton
-              data-testid="layout-canvas"
-              label="Canvas"
-              icon={<Columns3 size={16} strokeWidth={1.7} />}
-              active={layoutMode === 'canvas'}
-              onClick={() => selectLayout('canvas')}
-            />
-            <IconButton
-              data-testid="layout-focus"
-              label={layoutMode === 'focus' ? 'Quitter Focus' : 'Focus'}
-              icon={
-                layoutMode === 'focus' ? (
-                  <Minimize2 size={16} strokeWidth={1.7} />
-                ) : (
-                  <Maximize2 size={16} strokeWidth={1.7} />
-                )
-              }
-              active={layoutMode === 'focus'}
-              disabled={!selectedLocationKey}
-              onClick={layoutMode === 'focus' ? exitFocus : enterFocus}
-            />
-            {layoutMode === 'focus' ? (
-              <IconButton
-                label="Image suivante"
-                icon={<ChevronRight size={16} strokeWidth={1.7} />}
-                disabled={!selectedAsset || selectedAsset.layoutIndex >= Math.max(libraryTotal - 1, 0)}
-                onClick={() => navigateFocus(1)}
-              />
-            ) : null}
-          </div>
-
-          <div {...stylex.props(styles.toolbarEnd)}>
-            <IconButton
-              data-testid="open-folder"
-              label="Ajouter un dossier"
-              icon={
-                libraryStatus === 'selecting' || libraryStatus === 'scanning' ? (
-                  <LoaderCircle size={16} {...stylex.props(styles.spinning)} />
-                ) : (
-                  <FolderOpen size={16} strokeWidth={1.7} />
-                )
-              }
-              disabled={
-                renameSession !== null || libraryStatus === 'selecting' || libraryStatus === 'scanning'
-              }
-              onClick={() => void handleOpenFolder()}
-            />
-            <IconButton
-              data-testid="command-palette-trigger"
-              label="Rechercher ou commander"
-              icon={<Command size={16} strokeWidth={1.7} />}
-              active={commandPaletteOpen}
-              aria-expanded={commandPaletteOpen}
-              onClick={() => setCommandPaletteOpen(true)}
-            />
-            <IconButton
-              label="Réinitialiser la caméra"
-              icon={<RotateCw size={16} strokeWidth={1.7} />}
-              onClick={() => void resetViewportCamera()}
-            />
-            <IconButton
-              data-testid="theme-toggle"
-              label={theme === 'dark' ? 'Passer en mode clair' : 'Passer en mode sombre'}
-              icon={theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
-              onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-            />
-          </div>
-        </header>
+        <ApplicationToolbar
+          layoutMode={layoutMode}
+          theme={theme}
+          selectedLocationKey={selectedLocationKey}
+          selectedLayoutIndex={selectedAsset?.layoutIndex ?? null}
+          libraryTotal={libraryTotal}
+          libraryStatus={libraryStatus}
+          renameActive={renameSession !== null}
+          commandPaletteOpen={commandPaletteOpen}
+          onNavigateFocus={navigateFocus}
+          onSelectLayout={selectLayout}
+          onEnterFocus={enterFocus}
+          onExitFocus={exitFocus}
+          onOpenFolder={() => void handleOpenFolder()}
+          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+          onResetCamera={() => void resetViewportCamera()}
+          onSetTheme={setTheme}
+        />
 
         <div {...stylex.props(...workspaceStyles)}>
           <LibrarySidebar
