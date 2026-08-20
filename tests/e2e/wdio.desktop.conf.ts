@@ -23,6 +23,7 @@ if (!existsSync(appBinaryPath)) {
 export const config: WdioTauriConfig = {
   runner: 'local',
   specs: ['./specs/desktop/**/*.e2e.ts'],
+  exclude: ['./specs/desktop/restart-persistence.e2e.ts'],
   maxInstances: 1,
   capabilities: [
     {

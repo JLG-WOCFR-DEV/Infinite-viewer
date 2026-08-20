@@ -75,7 +75,7 @@
     "bench:ci": "cargo run --locked -p atlas-bench --release -- --profile ci --gate --output artifacts/benchmarks/ci.json",
     "bench:corpus": "node scripts/run-corpus-benchmarks.mjs && npm run sanitize:artifacts",
     "test:e2e:browser": "npm run test:browser --workspace @atlas/e2e",
-    "test:e2e:desktop": "npm run test:desktop --workspace @atlas/e2e",
+    "test:e2e:desktop": "npm run test:desktop:restart --workspace @atlas/e2e && npm run test:desktop --workspace @atlas/e2e",
     "smoke:core": "node scripts/smoke-core.mjs",
     "smoke:desktop": "npm run test:desktop --workspace @atlas/e2e",
     "validate:benchmark-contract": "node scripts/validate-benchmark-contract.mjs",

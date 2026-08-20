@@ -108,6 +108,12 @@ macro_rules! desktop_invoke_handler {
     };
 }
 
+#[cfg(feature = "e2e")]
+#[tauri::command]
+fn app_e2e_process_id() -> u32 {
+    std::process::id()
+}
+
 struct ViewportState {
     host: Arc<Mutex<Option<ViewportHost>>>,
     initialization: PersistentInitialization<ViewportHost>,
@@ -628,6 +634,7 @@ pub fn run() -> Result<(), tauri::Error> {
         .manage(RenameCommandState::default());
     #[cfg(feature = "e2e")]
     let builder = builder.invoke_handler(desktop_invoke_handler![
+        app_e2e_process_id,
         library_e2e_arm_scan_pause,
         library_e2e_drop_paths,
         library_e2e_grant_folder,
