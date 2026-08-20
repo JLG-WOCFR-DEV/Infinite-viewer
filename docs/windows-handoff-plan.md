@@ -299,7 +299,11 @@ Les autres lots restent après B15, sauf indication contraire de Jérôme :
    construction et le filtrage des commandes sont isolés dans un hook de view-model qui ne connaît
    ni Tauri ni Zustand ; toutes les actions lui sont injectées par `App`, désormais réduit à 1 388
    lignes. Chrome passe 19/19 et Tauri/WebView2 16/16 en 59 s, overlay Vulkan compris ; React Doctor
-   reste à 96/100. Le découpage global reste en cours.
+   reste à 96/100. Huitième tranche au SHA `c2f4fc5` : les cinq familles de raccourcis clavier sont
+   consolidées dans un hook auquel `App` injecte toutes les actions ; le hook ne lit aucun store et
+   n'appelle aucun service. `App` est réduit à 1 192 lignes. Chrome passe 19/19 et Tauri/WebView2
+   16/16 en 58 s, dont les raccourcis natifs de classement/rotation et l'overlay Vulkan ; React
+   Doctor reste à 96/100. Le découpage global reste en cours.
 
 Interdits maintenus pendant W5 : pas de nouveau travail sur delivery/cloud, Magika, capture/HDR ;
 pas de nouvelle crate sans nécessité démontrée ; UI conforme Quiet Gallery (pas de cartes/bordures
