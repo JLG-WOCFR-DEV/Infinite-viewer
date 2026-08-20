@@ -433,8 +433,11 @@ au repos, jaune pastel réservé actif/focus/sélection).
   p95/p99/max 25,4/26,5/26,5 ms et recherche 14,8/15,0/15,0 ms ; le plus grand working set courant rapporté
   est 51 953 664 octets. Sur 23 previews décodées, decode p95/p99/max 276,4/289,8/289,8 ms, écriture cache
   6,3/14,0/14,0 ms et lecture cache 0,875/0,924/0,924 ms pour 31 949 444 octets de cache. Ces instantanés
-  ne prouvent ni un plateau RAM, ni la VRAM, ni l'énergie ; le profil workstation 60 s sur machine stable reste dû
-  et V15 reste `EN COURS`.
+  ne prouvent ni un plateau RAM, ni la VRAM, ni l'énergie. Le profil `workstation` release au SHA
+  `a9726e8e7666dd12e2a325fb839b58e58d9698cc` est également éligible et vert sur la machine stable
+  `iv-windows-x64-i9-12900k-rtx4080`, avec 60 s par scénario : input replay p95/p99/max 0/0/550,2 µs,
+  requête spatiale 50k 2/3/1 042,1 µs et scheduler 100k 0/1/3 005,8 µs. Ce soak est CPU/scheduler ; le pan/zoom
+  natif réel, le plateau RAM/VRAM et l'énergie restent dus, donc V15 reste `EN COURS`.
 
 ## 9. Definition of done de la reprise
 
