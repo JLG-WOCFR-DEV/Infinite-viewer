@@ -29,7 +29,7 @@ use tauri::WebviewWindow;
 use viewport_engine::{Camera, LayoutMode, ViewportController, ViewportInputEvent};
 
 #[cfg(windows)]
-use crate::windows_viewport_overlay::{OverlayRect, WindowsViewportOverlay};
+use crate::windows_viewport_overlay::{OverlayRect, WindowsViewportInputSender, WindowsViewportOverlay};
 
 #[cfg(not(windows))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,8 +128,10 @@ fn create_instance_and_surface(
 async fn create_windows_overlay_surface(
     window: WebviewWindow,
     payload: &ViewportSyncPayload,
+    input_sender: WindowsViewportInputSender,
 ) -> Result<(wgpu::Instance, wgpu::Surface<'static>, WindowsViewportOverlay), String> {
     let rect = viewport_overlay_rect(payload);
+    let dpi_scale = payload.dpi_scale;
     let dispatch_window = window.clone();
     let (sender, receiver) = tokio::sync::oneshot::channel();
     window
@@ -137,6 +139,8 @@ async fn create_windows_overlay_surface(
             let _send_result = sender.send(create_windows_overlay_surface_on_main_thread(
                 &dispatch_window,
                 rect,
+                dpi_scale,
+                input_sender,
             ));
         })
         .map_err(|error| format!("failed to schedule the viewport overlay on the UI thread: {error}"))?;
@@ -149,6 +153,8 @@ async fn create_windows_overlay_surface(
 fn create_windows_overlay_surface_on_main_thread(
     window: &WebviewWindow,
     rect: OverlayRect,
+    dpi_scale: f32,
+    input_sender: WindowsViewportInputSender,
 ) -> Result<(wgpu::Instance, wgpu::Surface<'static>, WindowsViewportOverlay), String> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::Foundation::HWND;
@@ -161,7 +167,7 @@ fn create_windows_overlay_surface_on_main_thread(
         RawWindowHandle::Win32(handle) => handle.hwnd.get() as HWND,
         other => return Err(format!("viewport overlay requires a Win32 window, got {other:?}")),
     };
-    let overlay = WindowsViewportOverlay::create(parent, rect)?;
+    let overlay = WindowsViewportOverlay::create(parent, rect, dpi_scale, input_sender)?;
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let surface = instance
         .create_surface(overlay.surface_target())
@@ -190,11 +196,13 @@ impl ViewportHost {
         window: WebviewWindow,
         payload: &ViewportSyncPayload,
         renderer_generation: u64,
+        #[cfg(windows)] input_sender: WindowsViewportInputSender,
     ) -> Result<Self, String> {
         #[cfg(target_os = "macos")]
         let (instance, surface) = create_surface_on_main_thread(window).await?;
         #[cfg(windows)]
-        let (instance, surface, overlay) = create_windows_overlay_surface(window, payload).await?;
+        let (instance, surface, overlay) =
+            create_windows_overlay_surface(window, payload, input_sender).await?;
         #[cfg(not(any(windows, target_os = "macos")))]
         let (instance, surface) = create_instance_and_surface(window)?;
         let adapter = instance
@@ -408,7 +416,7 @@ impl ViewportHost {
     #[cfg(windows)]
     fn surface_extent(&mut self, payload: &ViewportSyncPayload) -> Result<(u32, u32), String> {
         let rect = viewport_overlay_rect(payload);
-        self.overlay.sync_rect(rect)?;
+        self.overlay.sync_rect(rect, payload.dpi_scale)?;
         Ok((u32_dimension(rect.width), u32_dimension(rect.height)))
     }
 

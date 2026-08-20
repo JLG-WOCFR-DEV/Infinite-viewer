@@ -25,7 +25,13 @@ if (!process.env['ATLAS_WORKSTATION_BENCH_OUTPUT']?.trim()) {
 
 export const config: WdioTauriConfig = {
   runner: 'local',
-  specs: ['./specs/workstation/native-pan-zoom.workstation.e2e.ts'],
+  specs:
+    process.platform === 'win32'
+      ? [
+          './specs/workstation/native-os-input.workstation.e2e.ts',
+          './specs/workstation/native-pan-zoom.workstation.e2e.ts',
+        ]
+      : ['./specs/workstation/native-pan-zoom.workstation.e2e.ts'],
   maxInstances: 1,
   capabilities: [
     {

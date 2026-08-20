@@ -58,11 +58,17 @@ use rename_commands::{rename_e2e_arm_interrupt_after_prepare, rename_e2e_run_sta
 use rename_recovery::recover_startup_renames;
 use serde::Deserialize;
 use tauri::{AppHandle, DragDropEvent, Emitter, Manager, State, WebviewWindow, WindowEvent};
+#[cfg(windows)]
+use tokio::sync::mpsc::{Receiver, channel};
 use tokio::sync::{Mutex, Notify, oneshot};
 use tokio::time::{Instant as TokioInstant, MissedTickBehavior};
+#[cfg(windows)]
+use viewport_engine::ViewportInputEvent;
 use viewport_host::ViewportHost;
 #[cfg(feature = "e2e")]
 use viewport_host::{ViewportE2eSurfaceFault, ViewportE2eSurfaceSnapshot};
+#[cfg(windows)]
+use windows_viewport_overlay::WindowsViewportInputSender;
 
 const VIEWPORT_RESUME_EVENT: &str = "viewport://resume";
 
@@ -181,6 +187,12 @@ struct ViewportState {
     initialization: PersistentInitialization<ViewportHost>,
     animation_loop_started: AtomicBool,
     animation_notify: Arc<Notify>,
+    #[cfg(windows)]
+    windows_input_sender: WindowsViewportInputSender,
+    #[cfg(windows)]
+    windows_input_receiver: Mutex<Option<Receiver<ViewportInputEvent>>>,
+    #[cfg(windows)]
+    windows_input_loop_started: AtomicBool,
 }
 
 const VIEWPORT_INITIALIZATION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -219,13 +231,59 @@ impl<T: Send + 'static> PersistentInitialization<T> {
 
 impl Default for ViewportState {
     fn default() -> Self {
+        #[cfg(windows)]
+        let (windows_input_sender, windows_input_receiver) = channel(1_024);
         Self {
             host: Arc::new(Mutex::new(None)),
             initialization: PersistentInitialization::default(),
             animation_loop_started: AtomicBool::new(false),
             animation_notify: Arc::new(Notify::new()),
+            #[cfg(windows)]
+            windows_input_sender,
+            #[cfg(windows)]
+            windows_input_receiver: Mutex::new(Some(windows_input_receiver)),
+            #[cfg(windows)]
+            windows_input_loop_started: AtomicBool::new(false),
         }
     }
+}
+
+#[cfg(windows)]
+async fn ensure_windows_viewport_input_loop(state: &ViewportState) -> Result<(), String> {
+    if state.windows_input_loop_started.swap(true, Ordering::AcqRel) {
+        return Ok(());
+    }
+    let Some(mut receiver) = state.windows_input_receiver.lock().await.take() else {
+        state.windows_input_loop_started.store(false, Ordering::Release);
+        return Err("Windows viewport input receiver was already consumed".to_owned());
+    };
+    let host = Arc::clone(&state.host);
+    let animation_notify = Arc::clone(&state.animation_notify);
+    tauri::async_runtime::spawn(async move {
+        while let Some(first) = receiver.recv().await {
+            let mut events = Vec::with_capacity(64);
+            events.push(first);
+            while events.len() < 256 {
+                let Ok(event) = receiver.try_recv() else {
+                    break;
+                };
+                events.push(event);
+            }
+            let result = {
+                let mut host_guard = host.lock().await;
+                host_guard.as_mut().map_or_else(
+                    || Err("viewport host is unavailable for Windows native input".to_owned()),
+                    |viewport| viewport.apply_input(ViewportInputBatch { events }),
+                )
+            };
+            match result {
+                Ok(input) if input.animating => animation_notify.notify_one(),
+                Ok(_) => {}
+                Err(error) => eprintln!("Windows viewport input failed: {error}"),
+            }
+        }
+    });
+    Ok(())
 }
 
 fn ensure_viewport_animation_loop(state: &ViewportState) {
@@ -311,10 +369,19 @@ async fn viewport_sync(
     if host_guard.is_none() {
         let initial_window = window.clone();
         let initial_payload = payload.clone();
+        #[cfg(windows)]
+        let windows_input_sender = state.windows_input_sender.clone();
         let host = state
             .initialization
             .wait(VIEWPORT_INITIALIZATION_TIMEOUT, move || async move {
-                ViewportHost::new(initial_window, &initial_payload, renderer_generation).await
+                ViewportHost::new(
+                    initial_window,
+                    &initial_payload,
+                    renderer_generation,
+                    #[cfg(windows)]
+                    windows_input_sender,
+                )
+                .await
             })
             .await
             .map_err(|error| {
@@ -324,6 +391,8 @@ async fn viewport_sync(
         *host_guard = Some(host);
     }
     ensure_viewport_animation_loop(state.inner());
+    #[cfg(windows)]
+    ensure_windows_viewport_input_loop(state.inner()).await?;
 
     host_guard.as_mut().map_or_else(
         || Err("viewport host was not initialized".to_owned()),
