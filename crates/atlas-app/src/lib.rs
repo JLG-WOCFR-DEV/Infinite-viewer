@@ -221,6 +221,14 @@ pub struct BrowsePagePayload {
     pub assets: Vec<BrowseAssetPayload>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowseClassificationFilterPayload {
+    pub minimum_rating: Option<u8>,
+    pub favorite_only: bool,
+    pub label: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowseLocationsPagePayload {

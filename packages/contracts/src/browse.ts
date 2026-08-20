@@ -41,6 +41,19 @@ export const BrowsePageSchema = Schema.Struct({
 });
 export type BrowsePage = typeof BrowsePageSchema.Type;
 
+export const BrowseClassificationFilterSchema = Schema.Struct({
+  minimumRating: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.between(1, 5))),
+  favoriteOnly: Schema.Boolean,
+  label: Schema.NullOr(AssetLabelSchema),
+});
+export type BrowseClassificationFilter = typeof BrowseClassificationFilterSchema.Type;
+
+export const EMPTY_BROWSE_CLASSIFICATION_FILTER: BrowseClassificationFilter = {
+  minimumRating: null,
+  favoriteOnly: false,
+  label: null,
+};
+
 export const BrowseLocationsPageSchema = Schema.Struct({
   rootId: Schema.String,
   total: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
@@ -153,6 +166,7 @@ export const LIBRARY_COMMANDS = {
   cancelScan: 'library_cancel_scan',
   waitScanIdle: 'library_wait_scan_idle',
   browsePage: 'library_browse_page',
+  browseFilteredPage: 'library_browse_filtered_page',
   browseLocations: 'library_browse_locations',
   searchAssets: 'library_search_assets',
   updateClassification: 'library_update_classification',

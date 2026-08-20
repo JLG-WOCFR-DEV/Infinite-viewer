@@ -11,10 +11,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use atlas_app::{
     AssetClassificationBatchPayload, AssetClassificationPayload, AssetCropPayload, AssetGeometryPayload,
     AssetGeometryUpdatePayload, AssetNotePayload, AssetRotationBatchPayload, AssetRotationPayload,
-    BrowseAssetPayload, BrowseLocationsPagePayload, BrowsePagePayload, NormalizedCropPayload,
-    RotationDirection, ScanFolderResult, ScanIssuePayload, ScanProgressPayload, SearchBrowsePagePayload,
+    BrowseAssetPayload, BrowseClassificationFilterPayload, BrowseLocationsPagePayload, BrowsePagePayload,
+    NormalizedCropPayload, RotationDirection, ScanFolderResult, ScanIssuePayload, ScanProgressPayload,
+    SearchBrowsePagePayload,
 };
-use catalog_store::{AssetClassificationUpdate, BrowseAssetRecord, CatalogStore, CatalogStoreConfig};
+use catalog_store::{
+    AssetClassificationUpdate, BrowseAssetRecord, BrowseClassificationFilter, CatalogStore,
+    CatalogStoreConfig,
+};
 use library_scanner::{ScanCancellationToken, ScanOptions, ScanProgress, ScanSession};
 use tauri::{AppHandle, Manager, State, ipc::Channel};
 use tauri_plugin_dialog::DialogExt;
@@ -880,6 +884,55 @@ pub async fn library_browse_page(
     })
     .await
     .map_err(|error| format!("browse page task failed: {error}"))?
+}
+
+#[tauri::command]
+pub async fn library_browse_filtered_page(
+    app: AppHandle,
+    root_id: String,
+    filter: BrowseClassificationFilterPayload,
+    offset: usize,
+    limit: usize,
+) -> Result<BrowsePagePayload, String> {
+    if let Some(rating) = filter.minimum_rating
+        && !(1..=5).contains(&rating)
+    {
+        return Err("minimum rating must be between 1 and 5".to_owned());
+    }
+    validate_label(filter.label.as_deref())?;
+    let database_path = catalog_database_path(&app)?;
+    tokio::task::spawn_blocking(move || {
+        let root_id =
+            Uuid::parse_str(&root_id).map_err(|error| format!("invalid root identifier: {error}"))?;
+        let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+            .map_err(|error| error.to_string())?;
+        let page = store
+            .list_filtered_browse_assets(
+                root_id,
+                &BrowseClassificationFilter {
+                    minimum_rating: filter.minimum_rating,
+                    favorite_only: filter.favorite_only,
+                    label: filter.label,
+                },
+                offset,
+                limit.clamp(1, MAX_BROWSE_PAGE_SIZE),
+            )
+            .map_err(|error| error.to_string())?;
+        let page_offset = page.offset;
+        Ok(BrowsePagePayload {
+            root_id: page.root_id.to_string(),
+            offset: page_offset,
+            total: page.total,
+            assets: page
+                .assets
+                .into_iter()
+                .enumerate()
+                .map(|(index, asset)| map_browse_asset(asset, page_offset.saturating_add(index)))
+                .collect(),
+        })
+    })
+    .await
+    .map_err(|error| format!("filtered browse page task failed: {error}"))?
 }
 
 #[tauri::command]

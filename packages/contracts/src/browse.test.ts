@@ -1,7 +1,12 @@
 import { Schema } from 'effect';
 import { describe, expect, it } from 'vitest';
 
-import { AssetNoteSchema, ScanProgressSchema, SearchBrowsePageSchema } from './browse';
+import {
+  AssetNoteSchema,
+  BrowseClassificationFilterSchema,
+  ScanProgressSchema,
+  SearchBrowsePageSchema,
+} from './browse';
 
 const SEARCH_ASSET = {
   assetId: 'asset-1',
@@ -40,6 +45,28 @@ describe('AssetNoteSchema', () => {
         note: 'é'.repeat(8_193),
       }),
     ).toThrow(/Expected/);
+  });
+});
+
+describe('BrowseClassificationFilterSchema', () => {
+  it('accepts combined minimum-rating, favourite and label constraints', () => {
+    expect(
+      Schema.decodeUnknownSync(BrowseClassificationFilterSchema)({
+        minimumRating: 4,
+        favoriteOnly: true,
+        label: 'yellow',
+      }),
+    ).toEqual({ minimumRating: 4, favoriteOnly: true, label: 'yellow' });
+  });
+
+  it.each([0, 6])('rejects minimum rating %s outside the filter range', (minimumRating) => {
+    expect(() =>
+      Schema.decodeUnknownSync(BrowseClassificationFilterSchema)({
+        minimumRating,
+        favoriteOnly: false,
+        label: null,
+      }),
+    ).toThrow(/minimumRating|between/);
   });
 });
 

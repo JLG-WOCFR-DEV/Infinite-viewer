@@ -1,13 +1,18 @@
-import type {
-  BrowseAsset,
-  RenameExecutionResult,
-  RenameOperationSummary,
-  RenamePreviewResult,
-  RenameResumeResult,
-  ScanIssue,
+import {
+  EMPTY_BROWSE_CLASSIFICATION_FILTER,
+  type BrowseClassificationFilter,
+  type BrowseAsset,
+  type RenameExecutionResult,
+  type RenameOperationSummary,
+  type RenamePreviewResult,
+  type RenameResumeResult,
+  type ScanIssue,
 } from '@atlas/contracts';
 
-import { installLibraryServiceE2EAdapter } from './services/library-service';
+import {
+  browseClassificationFilterIsActive,
+  installLibraryServiceE2EAdapter,
+} from './services/library-service';
 import { installRenameServiceE2EAdapter } from './services/rename-service';
 import type { LibraryScanSummary } from './scan-summary';
 import { useLibraryStore } from './stores/use-library-store';
@@ -88,29 +93,55 @@ export function installE2EBridge(): void {
       await new Promise((resolve) => window.setTimeout(resolve, libraryReadDelayMs));
     }
   };
-  const sortedCatalogAssets = () =>
-    catalogAssets
-      .toSorted((left, right) => {
-        if (left.relativePath !== right.relativePath) return left.relativePath < right.relativePath ? -1 : 1;
-        return left.locationKey.localeCompare(right.locationKey);
-      })
-      .map((asset, layoutIndex) => ({ ...asset, layoutIndex }));
+  const sortedCatalogAssets = (filter: BrowseClassificationFilter) => {
+    const filteredAssets: Array<BrowseAsset> = [];
+    const sortedAssets = catalogAssets.toSorted((left, right) => {
+      if (left.relativePath !== right.relativePath) return left.relativePath < right.relativePath ? -1 : 1;
+      return left.locationKey.localeCompare(right.locationKey);
+    });
+    for (const asset of sortedAssets) {
+      if (
+        (filter.minimumRating === null || asset.rating >= filter.minimumRating) &&
+        (!filter.favoriteOnly || asset.favorite) &&
+        (filter.label === null || asset.label === filter.label)
+      ) {
+        filteredAssets.push({ ...asset, layoutIndex: filteredAssets.length });
+      }
+    }
+    return filteredAssets;
+  };
 
   installLibraryServiceE2EAdapter({
-    browsePage: async (rootId, offset, limit) => {
+    browsePage: async (rootId, offset, limit, filter) => {
       await waitForLibraryRead();
-      const assets = rootId === catalogRootId ? sortedCatalogAssets() : [];
-      return { rootId, offset, total: catalogTotal, assets: assets.slice(offset, offset + limit) };
+      const assets = rootId === catalogRootId ? sortedCatalogAssets(filter) : [];
+      const total = browseClassificationFilterIsActive(filter) ? assets.length : catalogTotal;
+      return { rootId, offset, total, assets: assets.slice(offset, offset + limit) };
     },
     browseLocations: async (rootId, locationKeys) => {
       await waitForLibraryRead();
       const requested = new Set(locationKeys);
-      const assets = rootId === catalogRootId ? sortedCatalogAssets() : [];
+      const assets = rootId === catalogRootId ? sortedCatalogAssets(EMPTY_BROWSE_CLASSIFICATION_FILTER) : [];
       return {
         rootId,
         total: catalogTotal,
         assets: assets.filter((asset) => requested.has(asset.locationKey)),
       };
+    },
+    updateClassifications: async (payload) => {
+      const updates = new Map(payload.assets.map((asset) => [asset.assetId, asset]));
+      catalogAssets = catalogAssets.map((asset) => {
+        const update = updates.get(asset.assetId);
+        return update
+          ? {
+              ...asset,
+              rating: update.rating,
+              favorite: update.favorite,
+              label: update.label,
+            }
+          : asset;
+      });
+      return payload;
     },
   });
 
@@ -293,7 +324,7 @@ export function installE2EBridge(): void {
     navigateBrowseWindow: (offset, limit) => {
       if (!catalogRootId) throw new Error('No E2E catalogue root is installed.');
       const state = useLibraryStore.getState();
-      const assets = sortedCatalogAssets();
+      const assets = sortedCatalogAssets(EMPTY_BROWSE_CLASSIFICATION_FILTER);
       state.setBrowseWindow(
         {
           rootId: catalogRootId,
@@ -306,7 +337,7 @@ export function installE2EBridge(): void {
     },
     clearSelection: () => useLibraryStore.getState().selectLocation(null),
     getResumeExecuteCount: () => resumeExecuteCount,
-    getCatalogAssets: () => sortedCatalogAssets(),
+    getCatalogAssets: () => sortedCatalogAssets(EMPTY_BROWSE_CLASSIFICATION_FILTER),
     selectLocation: (locationKey) => useLibraryStore.getState().selectLocation(locationKey, 'replace'),
   };
 }

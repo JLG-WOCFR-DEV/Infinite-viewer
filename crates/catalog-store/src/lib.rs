@@ -399,6 +399,14 @@ pub struct BrowsePage {
     pub assets: Vec<BrowseAssetRecord>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowseClassificationFilter {
+    pub minimum_rating: Option<u8>,
+    pub favorite_only: bool,
+    pub label: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchBrowseAssetRecord {
@@ -727,6 +735,8 @@ pub enum CatalogError {
     Sqlite(#[from] rusqlite::Error),
     #[error("rating must be between 0 and 5, received {0}")]
     InvalidRating(u8),
+    #[error("minimum browse rating must be between 1 and 5, received {0}")]
+    InvalidMinimumBrowseRating(u8),
     #[error("asset notes must contain at most {MAX_ASSET_NOTE_CHARS} characters")]
     AssetNoteTooLong,
     #[error("{field} does not fit into SQLite's signed integer range")]
@@ -1453,9 +1463,46 @@ impl CatalogStore {
         offset: usize,
         limit: usize,
     ) -> Result<BrowsePage, CatalogError> {
+        self.list_filtered_browse_assets(root_id, &BrowseClassificationFilter::default(), offset, limit)
+    }
+
+    /// Loads one stable, classification-filtered page of browse assets for a root.
+    ///
+    /// Filters combine with `AND`. Rating means a minimum from one to five, favourite is an
+    /// opt-in constraint, and a label matches exactly. Pagination is applied after filtering so
+    /// consumers can assign dense layout indices from the returned offset.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the minimum rating is outside one to five, paging values cannot be
+    /// represented, `SQLite` access fails, or a stored browse row is malformed.
+    pub fn list_filtered_browse_assets(
+        &self,
+        root_id: Uuid,
+        filter: &BrowseClassificationFilter,
+        offset: usize,
+        limit: usize,
+    ) -> Result<BrowsePage, CatalogError> {
+        if let Some(rating) = filter.minimum_rating
+            && !(1..=5).contains(&rating)
+        {
+            return Err(CatalogError::InvalidMinimumBrowseRating(rating));
+        }
         let total_i64 = self.connection.query_row(
-            "SELECT COUNT(*) FROM asset_locations WHERE root_id = ?1 AND path_key_verified = 1",
-            [root_id],
+            "SELECT COUNT(*)
+             FROM asset_locations locations
+             JOIN assets ON assets.id = locations.asset_id
+             WHERE locations.root_id = ?1
+               AND locations.path_key_verified = 1
+               AND (?2 IS NULL OR assets.rating >= ?2)
+               AND (?3 = 0 OR assets.favorite = 1)
+               AND (?4 IS NULL OR assets.label = ?4)",
+            params![
+                root_id,
+                filter.minimum_rating,
+                filter.favorite_only,
+                filter.label.as_deref()
+            ],
             |row| row.get::<_, i64>(0),
         )?;
         let total = usize::try_from(total_i64).map_err(|_| CatalogError::IntegerOverflow {
@@ -1501,13 +1548,25 @@ impl CatalogStore {
              JOIN assets ON assets.id = locations.asset_id
              JOIN roots ON roots.id = locations.root_id
              LEFT JOIN geometry_edits geometry ON geometry.asset_id = assets.id
-             WHERE locations.root_id = ?1 AND locations.path_key_verified = 1
+             WHERE locations.root_id = ?1
+               AND locations.path_key_verified = 1
+               AND (?2 IS NULL OR assets.rating >= ?2)
+               AND (?3 = 0 OR assets.favorite = 1)
+               AND (?4 IS NULL OR assets.label = ?4)
              ORDER BY locations.relative_path COLLATE NOCASE, assets.id
-             LIMIT ?2 OFFSET ?3",
+             LIMIT ?5 OFFSET ?6",
         )?;
-        let rows = statement.query_map(params![root_id, query_limit, query_offset], |row| {
-            stored_browse_asset_from_row(row, 0)
-        })?;
+        let rows = statement.query_map(
+            params![
+                root_id,
+                filter.minimum_rating,
+                filter.favorite_only,
+                filter.label.as_deref(),
+                query_limit,
+                query_offset
+            ],
+            |row| stored_browse_asset_from_row(row, 0),
+        )?;
         let mut assets = Vec::new();
         for row in rows {
             assets.push(row?.try_into_browse_asset()?);
@@ -7084,8 +7143,8 @@ fn native_root_storage_key(root_id: Uuid) -> String {
 mod tests {
     use super::{
         AssetClassificationUpdate, AssetLocationRecord, AssetRecord, BROWSE_MIGRATION_VERSION,
-        CACHE_SOURCE_FINGERPRINT_MIGRATION_VERSION, CORE_MIGRATION_VERSION, CURRENT_SCHEMA_VERSION,
-        CacheEntryRecord, CatalogError, CatalogStore, CatalogStoreConfig,
+        BrowseClassificationFilter, CACHE_SOURCE_FINGERPRINT_MIGRATION_VERSION, CORE_MIGRATION_VERSION,
+        CURRENT_SCHEMA_VERSION, CacheEntryRecord, CatalogError, CatalogStore, CatalogStoreConfig,
         FILE_TYPE_DETECTION_CACHE_MIGRATION_VERSION, FTS5_MIGRATION_VERSION, FileTypeDetectionPublishStatus,
         LOCATION_OWNER_INDEX_MIGRATION_VERSION, MAX_ASSET_NOTE_CHARS, NativePathMigrationStep, OpenOptions,
         RENAME_JOURNAL_MIGRATION_VERSION, RENAME_LINEAGE_MIGRATION_VERSION, RootRecord,
@@ -11067,6 +11126,114 @@ mod tests {
         assert!(reset_page.assets[0].crop.is_none());
         assert_eq!(reset_page.assets[0].geometry_revision, 3);
 
+        Ok(())
+    }
+
+    #[test]
+    fn classification_filters_are_root_scoped_combined_and_paginated_after_filtering()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        for (name, channel) in [
+            ("a-red-five.png", 1_u8),
+            ("b-yellow-four.png", 2_u8),
+            ("c-red-three.png", 3_u8),
+            ("d-blue-two.png", 4_u8),
+            ("e-unrated.png", 5_u8),
+        ] {
+            image::ImageBuffer::from_pixel(4, 4, image::Rgba([channel, 0, 0, 255]))
+                .save_with_format(directory.path().join(name), image::ImageFormat::Png)?;
+        }
+        let report = atlas_library_scanner::scan_root(
+            directory.path(),
+            atlas_library_scanner::ScanOptions::default(),
+        )?;
+        let mut store = CatalogStore::open_in_memory(true)?;
+        store.apply_scan_report(&report)?;
+
+        let page = store.list_browse_assets(report.root_id, 0, 10)?;
+        assert_eq!(page.total, 5);
+        for asset in &page.assets {
+            let (rating, favorite, label) = match asset.file_name.as_str() {
+                "a-red-five.png" => (5, true, Some("red")),
+                "b-yellow-four.png" => (4, true, Some("yellow")),
+                "c-red-three.png" => (3, false, Some("red")),
+                "d-blue-two.png" => (2, true, Some("blue")),
+                "e-unrated.png" => (0, false, None),
+                unexpected => return Err(format!("unexpected browse fixture {unexpected}").into()),
+            };
+            assert!(store.update_asset_classification(asset.asset_id, rating, favorite, label, 100)?);
+        }
+
+        let minimum_three = BrowseClassificationFilter {
+            minimum_rating: Some(3),
+            favorite_only: false,
+            label: None,
+        };
+        let minimum_page = store.list_filtered_browse_assets(report.root_id, &minimum_three, 1, 1)?;
+        assert_eq!(minimum_page.total, 3);
+        assert_eq!(minimum_page.offset, 1);
+        assert_eq!(minimum_page.assets[0].file_name, "b-yellow-four.png");
+
+        let combined = BrowseClassificationFilter {
+            minimum_rating: Some(4),
+            favorite_only: true,
+            label: Some("yellow".to_owned()),
+        };
+        let combined_page = store.list_filtered_browse_assets(report.root_id, &combined, 0, 10)?;
+        assert_eq!(combined_page.total, 1);
+        assert_eq!(combined_page.assets[0].file_name, "b-yellow-four.png");
+
+        let favorites = store.list_filtered_browse_assets(
+            report.root_id,
+            &BrowseClassificationFilter {
+                favorite_only: true,
+                ..BrowseClassificationFilter::default()
+            },
+            0,
+            10,
+        )?;
+        assert_eq!(favorites.total, 3);
+        assert_eq!(
+            favorites
+                .assets
+                .iter()
+                .map(|asset| asset.file_name.as_str())
+                .collect::<Vec<_>>(),
+            ["a-red-five.png", "b-yellow-four.png", "d-blue-two.png"]
+        );
+
+        let red = store.list_filtered_browse_assets(
+            report.root_id,
+            &BrowseClassificationFilter {
+                label: Some("red".to_owned()),
+                ..BrowseClassificationFilter::default()
+            },
+            0,
+            10,
+        )?;
+        assert_eq!(red.total, 2);
+        assert_eq!(
+            red.assets
+                .iter()
+                .map(|asset| asset.file_name.as_str())
+                .collect::<Vec<_>>(),
+            ["a-red-five.png", "c-red-three.png"]
+        );
+
+        for invalid in [0, 6] {
+            assert!(matches!(
+                store.list_filtered_browse_assets(
+                    report.root_id,
+                    &BrowseClassificationFilter {
+                        minimum_rating: Some(invalid),
+                        ..BrowseClassificationFilter::default()
+                    },
+                    0,
+                    10,
+                ),
+                Err(CatalogError::InvalidMinimumBrowseRating(value)) if value == invalid
+            ));
+        }
         Ok(())
     }
 

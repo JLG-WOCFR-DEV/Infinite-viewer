@@ -201,6 +201,67 @@ describe('Infinite Viewer browser shell', () => {
     await expect($('[data-testid="inspector-rating-5"]')).toHaveAttribute('aria-pressed', 'false');
   });
 
+  it('combines rating, favorite and label filters over the catalog', async () => {
+    const rootId = '00000000-0000-4000-8000-000000000011';
+    const classifications = [
+      { name: 'a-red-favorite.png', rating: 5, favorite: true, label: 'red' },
+      { name: 'b-yellow-favorite.png', rating: 4, favorite: true, label: 'yellow' },
+      { name: 'c-red.png', rating: 5, favorite: false, label: 'red' },
+      { name: 'd-red-low.png', rating: 2, favorite: true, label: 'red' },
+    ] as const;
+    await browser.waitUntil(() => browser.execute(() => Boolean(Reflect.get(window, 'infiniteViewerE2E'))));
+    await browser.execute(
+      (payload) => {
+        const bridge = Reflect.get(window, 'infiniteViewerE2E');
+        if (!bridge || typeof bridge !== 'object') throw new TypeError('Missing Infinite Viewer E2E bridge');
+        const hydrateLibrary = Reflect.get(bridge, 'hydrateLibrary');
+        if (typeof hydrateLibrary !== 'function') throw new TypeError('Missing hydrateLibrary bridge');
+        Reflect.apply(hydrateLibrary, bridge, [payload]);
+      },
+      {
+        rootId,
+        rootPath: '/synthetic/filtered-library',
+        total: classifications.length,
+        offset: 0,
+        assets: classifications.map((classification, index) => ({
+          assetId: `asset-${index}`,
+          locationKey: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+          layoutIndex: index,
+          rootId,
+          relativePath: classification.name,
+          fileName: classification.name,
+          mediaType: 'image/png',
+          width: 1_200,
+          height: 800,
+          rating: classification.rating,
+          favorite: classification.favorite,
+          label: classification.label,
+          missing: false,
+          geometryRevision: 0,
+          quarterTurns: 0,
+          straightenDegrees: 0,
+          crop: null,
+          previewCachePath: null,
+        })),
+      },
+    );
+
+    await expect($('[data-testid="filter-result"]')).toHaveText('4/4');
+    await $('[data-testid="filter-rating-4"]').click();
+    await expect($('[data-testid="library-total"]')).toHaveText('3');
+    await expect($('[data-testid="filter-result"]')).toHaveText('3/4');
+    await $('[data-testid="filter-favorite"]').click();
+    await expect($('[data-testid="library-total"]')).toHaveText('2');
+    await $('[data-testid="filter-label-red"]').click();
+    await expect($('[data-testid="library-total"]')).toHaveText('1');
+    await expect($('[data-testid="inspector-name"]')).toHaveText('a-red-favorite.png');
+    await expect($('[data-testid="filter-result"]')).toHaveText('1/4');
+    await $('[data-testid="filter-clear"]').click();
+    await expect($('[data-testid="library-total"]')).toHaveText('4');
+    await expect($('[data-testid="filter-result"]')).toHaveText('4/4');
+    await expect($('[data-testid="filter-clear"]')).not.toExist();
+  });
+
   it('toggles the diagnostic journal from the status bar', async () => {
     await expect($('[data-testid="atlas-diagnostic-console"]')).toBeDisplayed();
     await $('[data-testid="diagnostic-console-toggle"]').click();

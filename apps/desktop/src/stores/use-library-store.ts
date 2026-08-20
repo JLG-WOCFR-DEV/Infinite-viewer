@@ -27,6 +27,7 @@ interface LibraryState {
   readonly status: LibraryStatus;
   readonly rootId: string | null;
   readonly rootPath: string | null;
+  readonly catalogTotal: number;
   readonly total: number;
   readonly windowOffset: number;
   readonly windowLimit: number;
@@ -51,6 +52,7 @@ interface LibraryState {
     scanSummary?: LibraryScanSummary | null;
   }) => void;
   readonly setBrowseWindow: (page: BrowsePage, expectedCatalogRevision: number) => void;
+  readonly setBrowseView: (page: BrowsePage, expectedCatalogRevision: number) => void;
   readonly setFocusWindow: (page: BrowsePage, expectedCatalogRevision: number) => void;
   readonly reconcileRenameRefresh: (page: BrowsePage, renamed: BrowseLocationsPage) => void;
   readonly setError: (error: string) => void;
@@ -69,6 +71,7 @@ export const useLibraryStore = create<LibraryState>((set) => ({
   status: 'idle',
   rootId: null,
   rootPath: null,
+  catalogTotal: 0,
   total: 0,
   windowOffset: 0,
   windowLimit: 0,
@@ -94,6 +97,7 @@ export const useLibraryStore = create<LibraryState>((set) => ({
       status: 'ready',
       rootId,
       rootPath,
+      catalogTotal: total,
       total,
       windowOffset: offset,
       windowLimit: assets.length,
@@ -115,6 +119,26 @@ export const useLibraryStore = create<LibraryState>((set) => ({
         windowOffset: page.offset,
         windowLimit: page.assets.length,
         assets: mergeBrowseWindowAssets(state.assets, page.assets, state.selectedLocationKeys),
+      };
+    }),
+  setBrowseView: (page, expectedCatalogRevision) =>
+    set((state) => {
+      if (state.rootId !== page.rootId || state.catalogRevision !== expectedCatalogRevision) return {};
+      const locations = new Set(page.assets.map((asset) => asset.locationKey));
+      const retainedSelection = state.selectedLocationKeys.filter((key) => locations.has(key));
+      const selectedLocationKey =
+        state.selectedLocationKey && locations.has(state.selectedLocationKey)
+          ? state.selectedLocationKey
+          : (page.assets[0]?.locationKey ?? null);
+      return {
+        total: page.total,
+        windowOffset: page.offset,
+        windowLimit: page.assets.length,
+        assets: page.assets,
+        selectedLocationKey,
+        selectedLocationKeys:
+          retainedSelection.length > 0 ? retainedSelection : selectedLocationKey ? [selectedLocationKey] : [],
+        selectionAnchorLocationKey: selectedLocationKey,
       };
     }),
   setFocusWindow: (page, expectedCatalogRevision) =>
@@ -182,6 +206,7 @@ export const useLibraryStore = create<LibraryState>((set) => ({
             }
           : asset,
       ),
+      catalogRevision: state.catalogRevision + 1,
     })),
   updateClassifications: (payloads) =>
     set((state) => {
@@ -198,6 +223,7 @@ export const useLibraryStore = create<LibraryState>((set) => ({
               }
             : asset;
         }),
+        catalogRevision: state.catalogRevision + 1,
       };
     }),
   updateGeometry: (payload) =>

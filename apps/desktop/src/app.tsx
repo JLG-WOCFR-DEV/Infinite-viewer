@@ -1,8 +1,10 @@
 import {
+  EMPTY_BROWSE_CLASSIFICATION_FILTER,
   LIBRARY_EVENTS,
   type AssetClassification,
   type AssetLabel,
   type BrowseAsset,
+  type BrowseClassificationFilter,
   type BrowsePage,
   type LayoutMode,
   type NormalizedCrop,
@@ -66,6 +68,7 @@ import {
 import { formatScanSummary } from './scan-summary';
 import {
   calculateCenteredCropPreview,
+  browseClassificationFilterIsActive,
   fitCropPreviewInsideRotation,
   chooseLibraryFolder,
   openSampleLibrary,
@@ -361,6 +364,92 @@ const styles = stylex.create({
     color: atlasTokens.textMuted,
     fontFamily: atlasTokens.fontMono,
     fontSize: 10,
+  },
+  filterHeader: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 8,
+  },
+  filterSectionLabel: {
+    marginBottom: 0,
+  },
+  filterResult: {
+    color: atlasTokens.textMuted,
+    fontFamily: atlasTokens.fontMono,
+    fontSize: 9,
+  },
+  filterGroup: {
+    display: 'grid',
+    gap: 7,
+  },
+  filterRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 4,
+  },
+  filterButton: {
+    minWidth: 30,
+    height: 28,
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    padding: '0 7px',
+    border: 0,
+    borderRadius: atlasTokens.radiusSmall,
+    backgroundColor: 'transparent',
+    color: atlasTokens.textMuted,
+    fontFamily: atlasTokens.fontMono,
+    fontSize: 10,
+    fontWeight: 650,
+    cursor: 'pointer',
+    ':hover': {
+      backgroundColor: atlasTokens.surface,
+      color: atlasTokens.text,
+    },
+    ':focus-visible': {
+      outline: `2px solid ${atlasTokens.focus}`,
+      outlineOffset: 1,
+    },
+    ':disabled': {
+      opacity: 0.4,
+      cursor: 'default',
+    },
+  },
+  filterButtonWide: {
+    flex: 1,
+  },
+  filterButtonActive: {
+    backgroundColor: atlasTokens.accent,
+    color: atlasTokens.accentText,
+  },
+  filterClear: {
+    minHeight: 24,
+    marginTop: 1,
+    padding: 0,
+    border: 0,
+    backgroundColor: 'transparent',
+    color: atlasTokens.textMuted,
+    fontSize: 10,
+    textAlign: 'left',
+    cursor: 'pointer',
+    ':hover': {
+      color: atlasTokens.text,
+      textDecoration: 'underline',
+      textUnderlineOffset: 3,
+    },
+    ':focus-visible': {
+      outline: `2px solid ${atlasTokens.focus}`,
+      outlineOffset: 1,
+    },
+  },
+  filterError: {
+    margin: 0,
+    color: atlasTokens.danger,
+    fontSize: 10,
+    lineHeight: 1.35,
   },
   definitionList: {
     display: 'grid',
@@ -922,6 +1011,7 @@ export function App() {
   const libraryStatus = useLibraryStore((state) => state.status);
   const rootId = useLibraryStore((state) => state.rootId);
   const rootPath = useLibraryStore((state) => state.rootPath);
+  const catalogTotal = useLibraryStore((state) => state.catalogTotal);
   const libraryTotal = useLibraryStore((state) => state.total);
   const browseWindowOffset = useLibraryStore((state) => state.windowOffset);
   const browseWindowLimit = useLibraryStore((state) => state.windowLimit);
@@ -937,6 +1027,7 @@ export function App() {
   const setScanProgress = useLibraryStore((state) => state.setScanProgress);
   const setLibrary = useLibraryStore((state) => state.setLibrary);
   const setBrowseWindow = useLibraryStore((state) => state.setBrowseWindow);
+  const setBrowseView = useLibraryStore((state) => state.setBrowseView);
   const setFocusWindow = useLibraryStore((state) => state.setFocusWindow);
   const reconcileRenameRefresh = useLibraryStore((state) => state.reconcileRenameRefresh);
   const setLibraryError = useLibraryStore((state) => state.setError);
@@ -963,6 +1054,11 @@ export function App() {
   const paletteInputRef = useRef<HTMLInputElement>(null);
   const [classificationSaving, setClassificationSaving] = useState(false);
   const [classificationError, setClassificationError] = useState<string | null>(null);
+  const [browseFilter, setBrowseFilter] = useState<BrowseClassificationFilter>(
+    EMPTY_BROWSE_CLASSIFICATION_FILTER,
+  );
+  const [browseFilterLoading, setBrowseFilterLoading] = useState(false);
+  const [browseFilterError, setBrowseFilterError] = useState<string | null>(null);
   const [geometrySaving, setGeometrySaving] = useState(false);
   const [geometryError, setGeometryError] = useState<string | null>(null);
   const [cropDraft, setCropDraft] = useState<CropDraft | null>(null);
@@ -984,6 +1080,7 @@ export function App() {
   const focusTargetIndexRef = useRef<number | null>(null);
   const libraryScanGenerationRef = useRef(0);
   const libraryScanAbortRef = useRef<AbortController | null>(null);
+  const browseFilterGenerationRef = useRef(0);
   const librarySearch = useLibrarySearch(commandPaletteOpen, rootId, paletteQuery, catalogRevision);
 
   const selectedAsset = useMemo(
@@ -1113,6 +1210,7 @@ export function App() {
           session.rootId,
           expectedWindowOffset,
           Math.max(expectedWindowLimit, BROWSE_WINDOW_PAGE_SIZE),
+          browseFilter,
         ),
         refreshRenameHistory(session.rootId),
       ]);
@@ -1129,7 +1227,7 @@ export function App() {
       }
       reconcileRenameRefresh(page, renamed);
     },
-    [reconcileRenameRefresh, refreshRenameHistory, renameSession],
+    [browseFilter, reconcileRenameRefresh, refreshRenameHistory, renameSession],
   );
 
   const handleRenameResumeCompleted = useCallback(
@@ -1155,6 +1253,7 @@ export function App() {
           session.rootId,
           expectedWindowOffset,
           Math.max(expectedWindowLimit, BROWSE_WINDOW_PAGE_SIZE),
+          browseFilter,
         ),
         refreshRenameHistory(session.rootId),
       ]);
@@ -1171,7 +1270,7 @@ export function App() {
       }
       reconcileRenameRefresh(page, resumed);
     },
-    [reconcileRenameRefresh, refreshRenameHistory, renameSession],
+    [browseFilter, reconcileRenameRefresh, refreshRenameHistory, renameSession],
   );
 
   const handleRenameResumeInvalidated = useCallback(
@@ -1223,8 +1322,8 @@ export function App() {
       : null;
 
   const collections = useMemo(
-    () => [['Toutes les images', libraryTotal.toLocaleString('fr-FR')]] as const,
-    [libraryTotal],
+    () => [['Toutes les images', catalogTotal.toLocaleString('fr-FR')]] as const,
+    [catalogTotal],
   );
 
   const navigateFocusTo = useCallback(
@@ -1248,7 +1347,7 @@ export function App() {
       const offset = Math.min(Math.max(targetIndex - Math.floor(limit / 2), 0), maximumOffset);
 
       try {
-        const page = await readBrowsePage(rootId, offset, limit);
+        const page = await readBrowsePage(rootId, offset, limit, browseFilter);
         if (
           focusNavigationGenerationRef.current !== generation ||
           useLibraryStore.getState().catalogRevision !== expectedCatalogRevision
@@ -1267,7 +1366,7 @@ export function App() {
         setFocusNavigationError(error instanceof Error ? error.message : String(error));
       }
     },
-    [libraryTotal, rootId, selectLocation, selectedAsset?.layoutIndex, setFocusWindow],
+    [browseFilter, libraryTotal, rootId, selectLocation, selectedAsset?.layoutIndex, setFocusWindow],
   );
 
   const navigateFocus = useCallback(
@@ -1732,6 +1831,38 @@ export function App() {
     [setBrowseWindow],
   );
 
+  useEffect(() => {
+    const generation = browseFilterGenerationRef.current + 1;
+    browseFilterGenerationRef.current = generation;
+    if (!rootId || libraryStatus !== 'ready') {
+      setBrowseFilterLoading(false);
+      setBrowseFilterError(null);
+      return undefined;
+    }
+
+    let cancelled = false;
+    const expectedCatalogRevision = catalogRevision;
+    setBrowseFilterLoading(true);
+    setBrowseFilterError(null);
+    void readBrowsePage(rootId, 0, BROWSE_WINDOW_PAGE_SIZE, browseFilter)
+      .then((page) => {
+        if (cancelled || browseFilterGenerationRef.current !== generation) return;
+        setBrowseView(page, expectedCatalogRevision);
+      })
+      .catch((error: unknown) => {
+        if (cancelled || browseFilterGenerationRef.current !== generation) return;
+        setBrowseFilterError(error instanceof Error ? error.message : String(error));
+      })
+      .finally(() => {
+        if (!cancelled && browseFilterGenerationRef.current === generation) {
+          setBrowseFilterLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [browseFilter, catalogRevision, libraryStatus, rootId, setBrowseView]);
+
   useMediaPreviewPipeline({
     assets,
     layoutMode,
@@ -1746,6 +1877,7 @@ export function App() {
     loadedOffset: browseWindowOffset,
     loadedLimit: browseWindowLimit,
     catalogRevision,
+    filter: browseFilter,
     onPage: handleBrowseWindowPage,
   });
 
@@ -1765,6 +1897,8 @@ export function App() {
       const generation = libraryScanGenerationRef.current + 1;
       libraryScanGenerationRef.current = generation;
       let scanAbort: AbortController | null = null;
+      setBrowseFilter(EMPTY_BROWSE_CLASSIFICATION_FILTER);
+      setBrowseFilterError(null);
       setLibraryStatus('scanning');
       try {
         scanAbort = new AbortController();
@@ -1888,6 +2022,8 @@ export function App() {
     sidebarVisible && !inspectorVisible && styles.noInspector,
     !sidebarVisible && !inspectorVisible && styles.noSidePanels,
   ];
+  const browseFilterActive = browseClassificationFilterIsActive(browseFilter);
+  const browseFilterDisabled = !rootId || libraryStatus !== 'ready' || renameSession !== null;
 
   const selectLayout = (mode: Exclude<LayoutMode, 'focus'>) => {
     setLayoutMode(mode);
@@ -2293,6 +2429,108 @@ export function App() {
                     <span {...stylex.props(styles.count)}>{count}</span>
                   </div>
                 ))}
+              </div>
+            </section>
+            <section {...stylex.props(styles.section)} aria-labelledby="browse-filter-heading">
+              <div {...stylex.props(styles.filterHeader)}>
+                <p
+                  id="browse-filter-heading"
+                  {...stylex.props(styles.sectionLabel, styles.filterSectionLabel)}
+                >
+                  Filtres
+                </p>
+                <span data-testid="filter-result" aria-live="polite" {...stylex.props(styles.filterResult)}>
+                  {browseFilterLoading ? '…' : `${libraryTotal}/${catalogTotal}`}
+                </span>
+              </div>
+              <div {...stylex.props(styles.filterGroup)}>
+                <div {...stylex.props(styles.filterRow)} aria-label="Note minimale">
+                  {[1, 2, 3, 4, 5].map((rating) => {
+                    const active = browseFilter.minimumRating === rating;
+                    return (
+                      <button
+                        key={rating}
+                        type="button"
+                        data-testid={`filter-rating-${rating}`}
+                        aria-label={`Note minimale ${rating} sur 5`}
+                        aria-pressed={active}
+                        {...stylex.props(styles.filterButton, active && styles.filterButtonActive)}
+                        disabled={browseFilterDisabled}
+                        onClick={() =>
+                          setBrowseFilter((current) => ({
+                            ...current,
+                            minimumRating: current.minimumRating === rating ? null : rating,
+                          }))
+                        }
+                      >
+                        {rating}+
+                      </button>
+                    );
+                  })}
+                </div>
+                <button
+                  type="button"
+                  data-testid="filter-favorite"
+                  aria-pressed={browseFilter.favoriteOnly}
+                  {...stylex.props(
+                    styles.filterButton,
+                    styles.filterButtonWide,
+                    browseFilter.favoriteOnly && styles.filterButtonActive,
+                  )}
+                  disabled={browseFilterDisabled}
+                  onClick={() =>
+                    setBrowseFilter((current) => ({
+                      ...current,
+                      favoriteOnly: !current.favoriteOnly,
+                    }))
+                  }
+                >
+                  <Heart size={13} aria-hidden="true" /> Favoris uniquement
+                </button>
+                <div {...stylex.props(styles.filterRow)} aria-label="Libellé">
+                  {ASSET_LABELS.map((entry) => {
+                    const active = browseFilter.label === entry.value;
+                    return (
+                      <button
+                        key={entry.value}
+                        type="button"
+                        data-testid={`filter-label-${entry.value}`}
+                        aria-label={`Libellé ${entry.label}`}
+                        aria-pressed={active}
+                        {...stylex.props(
+                          styles.filterButton,
+                          styles.filterButtonWide,
+                          active && styles.filterButtonActive,
+                        )}
+                        disabled={browseFilterDisabled}
+                        onClick={() =>
+                          setBrowseFilter((current) => ({
+                            ...current,
+                            label: current.label === entry.value ? null : entry.value,
+                          }))
+                        }
+                      >
+                        {entry.label.slice(0, 1)}
+                      </button>
+                    );
+                  })}
+                </div>
+                {browseFilterActive ? (
+                  <button
+                    type="button"
+                    data-testid="filter-clear"
+                    {...stylex.props(styles.filterClear)}
+                    disabled={browseFilterDisabled}
+                    onClick={() => setBrowseFilter(EMPTY_BROWSE_CLASSIFICATION_FILTER)}
+                  >
+                    Effacer les filtres
+                  </button>
+                ) : null}
+                {browseFilterError ? (
+                  <p role="alert" {...stylex.props(styles.filterError)}>
+                    {browseFilterError}
+                  </p>
+                ) : null}
               </div>
             </section>
             <section {...stylex.props(styles.section)}>

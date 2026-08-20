@@ -8,6 +8,7 @@ import type {
   AssetRotation,
   AssetRotationBatch,
   BrowseAsset,
+  BrowseClassificationFilter,
   BrowseLocationsPage,
   BrowsePage,
   NormalizedCrop,
@@ -18,6 +19,7 @@ import type {
 import {
   LIBRARY_COMMANDS,
   AssetNoteSchema,
+  EMPTY_BROWSE_CLASSIFICATION_FILTER,
   BrowseLocationsPageSchema,
   BrowsePageSchema,
   ScanFolderResultSchema,
@@ -32,8 +34,14 @@ function hasTauriRuntime(): boolean {
 }
 
 interface LibraryServiceE2EAdapter {
-  readonly browsePage: (rootId: string, offset: number, limit: number) => Promise<unknown>;
+  readonly browsePage: (
+    rootId: string,
+    offset: number,
+    limit: number,
+    filter: BrowseClassificationFilter,
+  ) => Promise<unknown>;
   readonly browseLocations: (rootId: string, locationKeys: ReadonlyArray<string>) => Promise<unknown>;
+  readonly updateClassifications: (payload: AssetClassificationBatch) => Promise<AssetClassificationBatch>;
 }
 
 let e2eAdapter: LibraryServiceE2EAdapter | null = null;
@@ -168,14 +176,33 @@ export function scanLibraryFolder(folderGrantId: string, onProgress: (progress: 
   });
 }
 
-export async function readBrowsePage(rootId: string, offset = 0, limit = 2_000): Promise<BrowsePage> {
+export async function readBrowsePage(
+  rootId: string,
+  offset = 0,
+  limit = 2_000,
+  filter: BrowseClassificationFilter = EMPTY_BROWSE_CLASSIFICATION_FILTER,
+): Promise<BrowsePage> {
   if (hasTauriRuntime()) {
-    return invoke<BrowsePage>(LIBRARY_COMMANDS.browsePage, { rootId, offset, limit });
+    const command = browseClassificationFilterIsActive(filter)
+      ? LIBRARY_COMMANDS.browseFilteredPage
+      : LIBRARY_COMMANDS.browsePage;
+    return invoke<BrowsePage>(command, {
+      rootId,
+      offset,
+      limit,
+      ...(command === LIBRARY_COMMANDS.browseFilteredPage ? { filter } : {}),
+    });
   }
   if (e2eAdapter) {
-    return Schema.decodeUnknownPromise(BrowsePageSchema)(await e2eAdapter.browsePage(rootId, offset, limit));
+    return Schema.decodeUnknownPromise(BrowsePageSchema)(
+      await e2eAdapter.browsePage(rootId, offset, limit, filter),
+    );
   }
   return { rootId, offset, total: 0, assets: [] };
+}
+
+export function browseClassificationFilterIsActive(filter: BrowseClassificationFilter): boolean {
+  return filter.minimumRating !== null || filter.favoriteOnly || filter.label !== null;
 }
 
 const decodeBrowseLocationsPage = Schema.decodeUnknown(BrowseLocationsPageSchema);
@@ -245,7 +272,7 @@ export async function updateAssetClassifications(
   payload: AssetClassificationBatch,
 ): Promise<AssetClassificationBatch> {
   if (!hasTauriRuntime()) {
-    return payload;
+    return e2eAdapter ? e2eAdapter.updateClassifications(payload) : payload;
   }
   return invoke<AssetClassificationBatch>(LIBRARY_COMMANDS.updateClassifications, { payload });
 }

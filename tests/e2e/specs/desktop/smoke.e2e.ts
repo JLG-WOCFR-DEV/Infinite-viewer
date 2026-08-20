@@ -333,6 +333,105 @@ describe('Infinite Viewer native desktop smoke', () => {
     }
   });
 
+  it('filters combined classifications through the native catalogue and sidebar', async () => {
+    const scanRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-filters-'));
+    try {
+      const samples = ['01-horizon.png', '02-portrait.png', '03-grid.png'] as const;
+      await Promise.all(
+        samples.map(async (name) => {
+          const source = new URL(
+            `../../../../apps/desktop/src-tauri/resources/sample-library/${name}`,
+            import.meta.url,
+          );
+          await writeFile(join(scanRoot, name), await readFile(source));
+        }),
+      );
+      const scan = await browser.tauri.execute(async ({ core }, path) => {
+        const internals = Reflect.get(window, '__TAURI_INTERNALS__');
+        const transformCallback = Reflect.get(internals ?? {}, 'transformCallback');
+        if (typeof transformCallback !== 'function') throw new TypeError('Tauri callback API is unavailable');
+        const callbackId = Number(Reflect.apply(transformCallback, internals, [() => undefined]));
+        if (!Number.isInteger(callbackId)) throw new TypeError('Tauri callback identifier is invalid');
+        const folderGrantId = await core.invoke('library_e2e_grant_folder', { path });
+        const result = await core.invoke('library_scan_folder', {
+          folderGrantId,
+          scanId: crypto.randomUUID(),
+          onProgress: `__CHANNEL__:${callbackId}`,
+        });
+        const rootId = Reflect.get(result ?? {}, 'rootId');
+        if (typeof rootId !== 'string') throw new TypeError('Scan did not return a root identifier');
+        const initialPage = await core.invoke('library_browse_page', { rootId, offset: 0, limit: 3 });
+        const initialAssets = Reflect.get(initialPage ?? {}, 'assets');
+        if (!Array.isArray(initialAssets) || initialAssets.length !== 3) {
+          throw new TypeError('Browse did not return the filter fixtures');
+        }
+        const classificationByName = new Map([
+          ['01-horizon.png', { rating: 5, favorite: true, label: 'red' }],
+          ['02-portrait.png', { rating: 4, favorite: true, label: 'yellow' }],
+          ['03-grid.png', { rating: 5, favorite: false, label: 'red' }],
+        ]);
+        const assets = initialAssets.map((asset) => {
+          const fileName = Reflect.get(asset ?? {}, 'fileName');
+          const assetId = Reflect.get(asset ?? {}, 'assetId');
+          const classification = classificationByName.get(String(fileName));
+          if (typeof assetId !== 'string' || !classification) {
+            throw new TypeError('Filter fixture identity is invalid');
+          }
+          return { assetId, ...classification };
+        });
+        await core.invoke('library_update_classifications', { payload: { assets } });
+        const page = await core.invoke('library_browse_page', { rootId, offset: 0, limit: 3 });
+        return { page, rootId };
+      }, scanRoot);
+
+      await browser.execute(
+        (payload) => {
+          const bridge = Reflect.get(window, 'infiniteViewerE2E');
+          const hydrateLibrary = Reflect.get(bridge ?? {}, 'hydrateLibrary');
+          if (typeof hydrateLibrary !== 'function') throw new TypeError('Missing E2E library bridge');
+          const assets = Reflect.get(payload.page ?? {}, 'assets');
+          const total = Reflect.get(payload.page ?? {}, 'total');
+          const offset = Reflect.get(payload.page ?? {}, 'offset');
+          if (!Array.isArray(assets) || typeof total !== 'number' || typeof offset !== 'number') {
+            throw new TypeError('Native browse page is malformed');
+          }
+          Reflect.apply(hydrateLibrary, bridge, [
+            { rootId: payload.rootId, rootPath: payload.rootPath, total, offset, assets },
+          ]);
+        },
+        { ...scan, rootPath: scanRoot },
+      );
+
+      await expect($('[data-testid="filter-result"]')).toHaveText('3/3');
+      await $('[data-testid="filter-rating-4"]').click();
+      await expect($('[data-testid="library-total"]')).toHaveText('3');
+      await $('[data-testid="filter-favorite"]').click();
+      await expect($('[data-testid="library-total"]')).toHaveText('2');
+      await $('[data-testid="filter-label-red"]').click();
+      await expect($('[data-testid="library-total"]')).toHaveText('1');
+      await expect($('[data-testid="filter-result"]')).toHaveText('1/3');
+      await expect($('[data-testid="inspector-name"]')).toHaveText('01-horizon.png');
+
+      const filtered = await browser.tauri.execute(async ({ core }, rootId) => {
+        return core.invoke('library_browse_filtered_page', {
+          rootId,
+          filter: { minimumRating: 4, favoriteOnly: true, label: 'red' },
+          offset: 0,
+          limit: 3,
+        });
+      }, scan.rootId);
+      expect(Reflect.get(filtered ?? {}, 'total')).toBe(1);
+      const filteredAssets = Reflect.get(filtered ?? {}, 'assets');
+      expect(filteredAssets).toHaveLength(1);
+      expect(Reflect.get(filteredAssets?.[0] ?? {}, 'layoutIndex')).toBe(0);
+
+      await $('[data-testid="filter-clear"]').click();
+      await expect($('[data-testid="library-total"]')).toHaveText('3');
+    } finally {
+      await rm(scanRoot, { recursive: true, force: true });
+    }
+  });
+
   it('streams bounded scan progress through the native channel', async () => {
     const scanRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-scan-'));
     try {

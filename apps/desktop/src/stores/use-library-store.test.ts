@@ -68,6 +68,56 @@ describe('library scan summary', () => {
   });
 });
 
+describe('classification-filtered browse view', () => {
+  it('keeps the catalogue total while replacing the dense view and repairing selection', () => {
+    const first = asset(0, 'a.jpg');
+    const selected = asset(1, 'b.jpg');
+    const filtered = { ...asset(0, 'c.jpg'), rating: 4, favorite: true, label: 'red' as const };
+    useLibraryStore.getState().setLibrary({
+      rootId: ROOT_ID,
+      rootPath: '/library',
+      total: 3,
+      offset: 0,
+      assets: [first, selected, { ...filtered, layoutIndex: 2 }],
+      issues: [],
+    });
+    useLibraryStore.getState().selectLocation(selected.locationKey);
+
+    useLibraryStore.getState().setBrowseView({ rootId: ROOT_ID, offset: 0, total: 1, assets: [filtered] }, 0);
+
+    const state = useLibraryStore.getState();
+    expect(state.catalogTotal).toBe(3);
+    expect(state.total).toBe(1);
+    expect(state.assets).toEqual([filtered]);
+    expect(state.selectedLocationKey).toBe(filtered.locationKey);
+    expect(state.selectedLocationKeys).toEqual([filtered.locationKey]);
+  });
+
+  it('rejects a filtered page requested before a classification mutation', () => {
+    const first = asset(0, 'a.jpg');
+    useLibraryStore.getState().setLibrary({
+      rootId: ROOT_ID,
+      rootPath: '/library',
+      total: 1,
+      offset: 0,
+      assets: [first],
+      issues: [],
+    });
+    useLibraryStore.getState().updateClassification({
+      assetId: first.assetId,
+      rating: 5,
+      favorite: true,
+      label: 'yellow',
+    });
+    useLibraryStore.getState().setBrowseView({ rootId: ROOT_ID, offset: 0, total: 0, assets: [] }, 0);
+
+    const state = useLibraryStore.getState();
+    expect(state.catalogRevision).toBe(1);
+    expect(state.total).toBe(1);
+    expect(state.assets[0]).toMatchObject({ rating: 5, favorite: true, label: 'yellow' });
+  });
+});
+
 describe('library rename refresh', () => {
   it('reconciles a renamed selected location with authoritative order without merging hardlinks', () => {
     const first = asset(0, 'a.jpg');

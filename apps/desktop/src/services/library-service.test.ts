@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   readAssetNote,
+  readBrowsePage,
   readBrowseLocations,
   scanLibraryFolder,
   searchLibraryAssets,
@@ -124,6 +125,29 @@ describe('targeted browse refresh IPC boundary', () => {
     await expect(Effect.runPromise(readBrowseLocations(ROOT_ID, [LOCATION_ID]))).rejects.toThrow(
       /exactement/,
     );
+  });
+});
+
+describe('classification-filtered browse IPC boundary', () => {
+  it('keeps the existing unfiltered command for the empty filter', async () => {
+    mockIPC((command, args) => {
+      expect(command).toBe('library_browse_page');
+      expect(args).toEqual({ rootId: ROOT_ID, offset: 0, limit: 32 });
+      return { rootId: ROOT_ID, offset: 0, total: 0, assets: [] };
+    });
+
+    await expect(readBrowsePage(ROOT_ID, 0, 32)).resolves.toMatchObject({ total: 0 });
+  });
+
+  it('sends combined classification filters through the dedicated command', async () => {
+    const filter = { minimumRating: 4, favoriteOnly: true, label: 'red' as const };
+    mockIPC((command, args) => {
+      expect(command).toBe('library_browse_filtered_page');
+      expect(args).toEqual({ rootId: ROOT_ID, offset: 8, limit: 16, filter });
+      return { rootId: ROOT_ID, offset: 8, total: 1, assets: [browseLocation()] };
+    });
+
+    await expect(readBrowsePage(ROOT_ID, 8, 16, filter)).resolves.toMatchObject({ total: 1 });
   });
 });
 
