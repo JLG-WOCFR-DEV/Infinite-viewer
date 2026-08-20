@@ -313,7 +313,13 @@ Les autres lots restent après B15, sauf indication contraire de Jérôme :
    `App`, réduit à 1 128 lignes. Deux tests verrouillent l'annulation et l'impossibilité pour un scan
    supplanté de lire ou publier une page obsolète. Les 138 tests unitaires, Chrome 19/19 et
    Tauri/WebView2 16/16 en 61 s passent, dont annulation/retry sans lease périmée et overlay Vulkan ;
-   React Doctor reste à 96/100. Le découpage global reste en cours.
+   React Doctor reste à 96/100. Onzième tranche au SHA `00bfd0d` : l'intake dossier réunit picker,
+   bibliothèque d'exemple, hover et événements Tauri dans un hook qui reçoit les services et ne
+   transmet que des grants opaques au contrôleur de scan. Cinq tests verrouillent succès,
+   annulation, erreur, verrou de renommage et messages de rejet. `App` est réduit à 1 071 lignes.
+   Les 143 tests unitaires, Chrome 19/19 et Tauri/WebView2 16/16 en 62 s passent, dont hover,
+   refus fichier/multi-dossiers, scan du dossier accepté et overlay Vulkan ; React Doctor reste à
+   96/100. Le découpage global reste en cours.
 
 Interdits maintenus pendant W5 : pas de nouveau travail sur delivery/cloud, Magika, capture/HDR ;
 pas de nouvelle crate sans nécessité démontrée ; UI conforme Quiet Gallery (pas de cartes/bordures
