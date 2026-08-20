@@ -4,12 +4,10 @@ import {
   type BrowseClassificationFilter,
   type BrowsePage,
   type LayoutMode,
-  type NormalizedCrop,
   type RenameExecutionResult,
   type RenameOperationSummary,
   type RenamePreviewResult,
   type RenameResumeResult,
-  type RotationDirection,
   type ViewportSyncResult,
 } from '@atlas/contracts';
 import { AtlasTooltipProvider } from '@atlas/ui';
@@ -32,6 +30,7 @@ import { RenamePanel } from './components/rename-panel';
 import { ViewportRegion } from './components/viewport-region';
 import { BROWSE_WINDOW_PAGE_SIZE } from './hooks/browse-window-scheduling';
 import { useApplicationShortcuts } from './hooks/use-application-shortcuts';
+import { useAssetGeometryEditor } from './hooks/use-asset-geometry-editor';
 import { useBrowseClassificationFilter } from './hooks/use-browse-classification-filter';
 import { useBrowsePageWindow } from './hooks/use-browse-page-window';
 import { useDiagnosticRuntimeSnapshot } from './hooks/use-diagnostic-runtime-snapshot';
@@ -41,15 +40,11 @@ import { useMediaPreviewPipeline } from './hooks/use-media-preview-pipeline';
 import { useLibrarySearch } from './hooks/use-library-search';
 import { usePaletteCommands } from './hooks/use-palette-commands';
 import {
-  calculateCenteredCropPreview,
-  fitCropPreviewInsideRotation,
   chooseLibraryFolder,
   openSampleLibrary,
   readBrowsePage,
   readBrowseLocations,
-  rotateLibraryAssets,
   scanLibraryFolder,
-  setLibraryAssetGeometry,
   updateAssetClassifications,
 } from './services/library-service';
 import { restartMediaWorker } from './services/media-worker-service';
@@ -59,12 +54,6 @@ import { useDiagnosticLogStore } from './stores/use-diagnostic-log-store';
 import { useLibraryStore } from './stores/use-library-store';
 import { useMediaWorkerStore } from './stores/use-media-worker-store';
 import { useUiStore } from './stores/use-ui-store';
-import {
-  effectiveCropAspect,
-  isCropPresetActive,
-  orientedSourceAspect,
-  type CropDraft,
-} from './geometry-model';
 
 const WEBVIEW_READY_MS = performance.now();
 
@@ -184,8 +173,6 @@ export function App() {
   const moveSelectionToBoundary = useLibraryStore((state) => state.moveSelectionToBoundary);
   const selectAllAssets = useLibraryStore((state) => state.selectAll);
   const updateClassifications = useLibraryStore((state) => state.updateClassifications);
-  const updateGeometry = useLibraryStore((state) => state.updateGeometry);
-  const updateGeometries = useLibraryStore((state) => state.updateGeometries);
   const mediaWorkerStatus = useMediaWorkerStore((state) => state.status);
   const mediaCompletedJobs = useMediaWorkerStore((state) => state.completedJobs);
   const mediaFailedJobs = useMediaWorkerStore((state) => state.failedJobs);
@@ -200,9 +187,6 @@ export function App() {
   const [paletteQuery, setPaletteQuery] = useState('');
   const [classificationSaving, setClassificationSaving] = useState(false);
   const [classificationError, setClassificationError] = useState<string | null>(null);
-  const [geometrySaving, setGeometrySaving] = useState(false);
-  const [geometryError, setGeometryError] = useState<string | null>(null);
-  const [cropDraft, setCropDraft] = useState<CropDraft | null>(null);
   const [focusNavigationError, setFocusNavigationError] = useState<string | null>(null);
   const [renameSession, setRenameSession] = useState<RenameSession | null>(null);
   const [latestRenameOperation, setLatestRenameOperation] = useState<RenameOperationSummary | null>(null);
@@ -269,6 +253,25 @@ export function App() {
     () => [...new Map(selectedAssets.map((asset) => [asset.assetId, asset])).values()],
     [selectedAssets],
   );
+  const {
+    saving: geometrySaving,
+    error: geometryError,
+    draft: cropDraft,
+    displayAsset: cropDisplayAsset,
+    cropPreview,
+    rotate: handleRotate,
+    setCrop: handleSetCrop,
+    setStraighten: handleStraightenChange,
+    setFreeCrop: handleSetFreeCrop,
+    updateCropPreview: handleCropPreviewChange,
+    applyCrop: handleApplyCrop,
+    cancelCrop: handleCancelCrop,
+    discardCrop: handleDiscardCropFromShortcut,
+  } = useAssetGeometryEditor({
+    selectedLocationKey,
+    selectedAsset,
+    selectedContentAssets,
+  });
 
   const refreshRenameHistory = useCallback(async (requestedRootId: string | null) => {
     const generation = renameHistoryGenerationRef.current + 1;
@@ -474,30 +477,6 @@ export function App() {
     [refreshRenameHistory],
   );
 
-  const cropDisplayAsset = useMemo(() => {
-    if (!selectedAsset || cropDraft?.assetId !== selectedAsset.assetId) {
-      return selectedAsset;
-    }
-    return {
-      ...selectedAsset,
-      crop: cropDraft.crop,
-      straightenDegrees: cropDraft.straightenDegrees,
-    };
-  }, [cropDraft, selectedAsset]);
-
-  const cropPreview = useMemo(
-    () =>
-      cropDraft && selectedAsset?.assetId === cropDraft.assetId
-        ? {
-            assetId: cropDraft.assetId,
-            crop: cropDraft.crop,
-            straightenDegrees: cropDraft.straightenDegrees,
-            lockedAspectRatio: cropDraft.lockedAspectRatio,
-          }
-        : null,
-    [cropDraft, selectedAsset?.assetId],
-  );
-
   const collections = useMemo(
     () => [['Toutes les images', catalogTotal.toLocaleString('fr-FR')]] as const,
     [catalogTotal],
@@ -594,8 +573,6 @@ export function App() {
 
   useEffect(() => {
     setClassificationError(null);
-    setGeometryError(null);
-    setCropDraft(null);
   }, [selectedLocationKey]);
 
   const handleClassificationChange = useCallback(
@@ -621,151 +598,6 @@ export function App() {
     [classificationSaving, selectedContentAssets, updateClassifications],
   );
 
-  const handleRotate = useCallback(
-    async (direction: RotationDirection) => {
-      if (selectedContentAssets.length === 0 || geometrySaving || cropDraft) return;
-      setGeometrySaving(true);
-      setGeometryError(null);
-      try {
-        const persisted = await rotateLibraryAssets(
-          { assetIds: selectedContentAssets.map((asset) => asset.assetId), direction },
-          selectedContentAssets,
-        );
-        updateGeometries(persisted);
-      } catch (error: unknown) {
-        setGeometryError(error instanceof Error ? error.message : String(error));
-      } finally {
-        setGeometrySaving(false);
-      }
-    },
-    [cropDraft, geometrySaving, selectedContentAssets, updateGeometries],
-  );
-
-  const handleSetCrop = useCallback(
-    (aspectRatio: number | null) => {
-      if (!selectedAsset || geometrySaving) return;
-      try {
-        const straightenDegrees =
-          cropDraft?.assetId === selectedAsset.assetId
-            ? cropDraft.straightenDegrees
-            : selectedAsset.straightenDegrees;
-        const previewAsset = { ...selectedAsset, straightenDegrees };
-        const targetAspect =
-          aspectRatio ??
-          (Math.abs(straightenDegrees) > Number.EPSILON ? orientedSourceAspect(selectedAsset) : null);
-        const crop = calculateCenteredCropPreview(previewAsset, targetAspect);
-        setCropDraft({
-          assetId: selectedAsset.assetId,
-          aspectRatio,
-          lockedAspectRatio: targetAspect ?? orientedSourceAspect(selectedAsset),
-          crop,
-          straightenDegrees,
-        });
-        setGeometryError(null);
-      } catch (error: unknown) {
-        setGeometryError(error instanceof Error ? error.message : String(error));
-      }
-    },
-    [cropDraft, geometrySaving, selectedAsset],
-  );
-
-  const handleStraightenChange = useCallback(
-    (straightenDegrees: number) => {
-      if (!selectedAsset || geometrySaving || !Number.isFinite(straightenDegrees)) return;
-      const clamped = Math.min(Math.max(straightenDegrees, -45), 45);
-      const aspectRatio =
-        cropDraft?.assetId === selectedAsset.assetId
-          ? cropDraft.aspectRatio
-          : isCropPresetActive(selectedAsset, null)
-            ? null
-            : effectiveCropAspect(selectedAsset);
-      const targetAspect = aspectRatio ?? orientedSourceAspect(selectedAsset);
-      if (targetAspect === null) {
-        setGeometryError('Les dimensions de l’image sont nécessaires pour le redressement.');
-        return;
-      }
-      try {
-        const currentCrop =
-          cropDraft?.assetId === selectedAsset.assetId ? cropDraft.crop : selectedAsset.crop;
-        const crop = fitCropPreviewInsideRotation(
-          selectedAsset,
-          currentCrop ??
-            calculateCenteredCropPreview({ ...selectedAsset, straightenDegrees: clamped }, targetAspect),
-          clamped,
-        );
-        setCropDraft({
-          assetId: selectedAsset.assetId,
-          aspectRatio,
-          lockedAspectRatio:
-            cropDraft?.assetId === selectedAsset.assetId ? cropDraft.lockedAspectRatio : targetAspect,
-          crop,
-          straightenDegrees: clamped,
-        });
-        setGeometryError(null);
-      } catch (error: unknown) {
-        setGeometryError(error instanceof Error ? error.message : String(error));
-      }
-    },
-    [cropDraft, geometrySaving, selectedAsset],
-  );
-
-  const handleSetFreeCrop = useCallback(() => {
-    if (!selectedAsset || geometrySaving) return;
-    const currentDraft = cropDraft?.assetId === selectedAsset.assetId ? cropDraft : null;
-    setCropDraft({
-      assetId: selectedAsset.assetId,
-      aspectRatio: currentDraft?.aspectRatio ?? effectiveCropAspect(selectedAsset),
-      lockedAspectRatio: null,
-      crop: currentDraft?.crop ??
-        selectedAsset.crop ?? {
-          x: 0,
-          y: 0,
-          width: 1,
-          height: 1,
-        },
-      straightenDegrees: currentDraft?.straightenDegrees ?? selectedAsset.straightenDegrees,
-    });
-    setGeometryError(null);
-  }, [cropDraft, geometrySaving, selectedAsset]);
-
-  const handleCropPreviewChange = useCallback((assetId: string, crop: NormalizedCrop) => {
-    setCropDraft((current) =>
-      current?.assetId === assetId
-        ? {
-            ...current,
-            crop,
-          }
-        : current,
-    );
-  }, []);
-
-  const handleApplyCrop = useCallback(async () => {
-    if (!selectedAsset || !cropDraft || cropDraft.assetId !== selectedAsset.assetId) return;
-    setGeometrySaving(true);
-    setGeometryError(null);
-    try {
-      const persisted = await setLibraryAssetGeometry(
-        {
-          assetId: selectedAsset.assetId,
-          crop: cropDraft.crop,
-          straightenDegrees: cropDraft.straightenDegrees,
-        },
-        selectedAsset,
-      );
-      updateGeometry(persisted);
-      setCropDraft(null);
-    } catch (error: unknown) {
-      setGeometryError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setGeometrySaving(false);
-    }
-  }, [cropDraft, selectedAsset, updateGeometry]);
-  const handleCancelCrop = useCallback(() => {
-    setCropDraft(null);
-    setGeometryError(null);
-  }, []);
-
-  const handleDiscardCropFromShortcut = useCallback(() => setCropDraft(null), []);
   const handleRevealSelectionFromShortcut = useCallback(() => {
     const itemId = useLibraryStore.getState().selectedLocationKey;
     if (!itemId) return;

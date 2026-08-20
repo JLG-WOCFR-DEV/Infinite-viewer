@@ -269,7 +269,7 @@ describe('Infinite Viewer native desktop smoke', () => {
     }
   });
 
-  it('persists focused classification shortcuts and inspector rotation through the native catalogue', async () => {
+  it('persists focused classification shortcuts and inspector geometry through the native catalogue', async () => {
     const scanRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-classification-'));
     try {
       await writeTinyPngCorpus(scanRoot, 1);
@@ -320,6 +320,10 @@ describe('Infinite Viewer native desktop smoke', () => {
       await expect($('[data-testid="inspector-label-red"]')).toHaveAttribute('aria-pressed', 'true');
       await $('[data-testid="geometry-rotate-right"]').click();
       await expect($('[data-testid="inspector-rotation-value"]')).toHaveText('90°');
+      await $('[data-testid="geometry-crop-free"]').click();
+      await expect($('[data-testid="geometry-crop-apply"]')).toBeDisplayed();
+      await $('[data-testid="geometry-crop-apply"]').click();
+      await expect($('[data-testid="geometry-crop-apply"]')).not.toExist();
 
       const persisted = await browser.tauri.execute(async ({ core }, rootId) => {
         const page = await core.invoke('library_browse_page', { rootId, offset: 0, limit: 1 });
@@ -329,7 +333,15 @@ describe('Infinite Viewer native desktop smoke', () => {
         }
         return assets[0];
       }, scan.rootId);
-      expect(persisted).toMatchObject({ rating: 5, favorite: true, label: 'red', quarterTurns: 1 });
+      expect(persisted).toMatchObject({
+        rating: 5,
+        favorite: true,
+        label: 'red',
+        quarterTurns: 1,
+        straightenDegrees: 0,
+        geometryRevision: 2,
+        crop: { x: 0, y: 0, width: 1, height: 1 },
+      });
     } finally {
       await rm(scanRoot, { recursive: true, force: true });
     }
