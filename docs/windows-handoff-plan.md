@@ -337,7 +337,15 @@ Les autres lots restent après B15, sauf indication contraire de Jérôme :
    omis de son effacement explicite par `null`. `App` est réduit à 864 lignes. Les 153 tests
    unitaires et Chrome 19/19 passent ; Tauri/WebView2 passe 16/16 en 66 s, relit note, favori et label
    depuis le catalogue natif, puis valide l'overlay Vulkan avec les trois échantillons. React Doctor
-   reste à 96/100. Le découpage global reste en cours.
+   reste à 96/100. Quinzième tranche au SHA `9f9e643` : session, historique, reprise, retour de focus
+   et rafraîchissement post-renommage appartiennent à un hook ; `App` conserve uniquement la ref
+   synchrone qui interdit un scan concurrent. Trois tests verrouillent la projection des sélections,
+   le rattachement de l'historique à la racine active et l'invalidation limitée à l'exacte révision
+   de reprise. Le scan React Doctor complet a détecté un effacement d'état piloté par `rootId` ; la
+   session et l'historique exposés sont désormais dérivés de la racine et ne peuvent pas ressusciter
+   après un aller-retour. `App` est réduit à 651 lignes. Les 156 tests unitaires et Chrome 19/19
+   passent ; Tauri/WebView2 passe 16/16 en 67 s, dont rename réel, Resume, recovery de démarrage,
+   charge 10k et overlay Vulkan. React Doctor reste à 96/100. Le découpage global reste en cours.
 
 Interdits maintenus pendant W5 : pas de nouveau travail sur delivery/cloud, Magika, capture/HDR ;
 pas de nouvelle crate sans nécessité démontrée ; UI conforme Quiet Gallery (pas de cartes/bordures
