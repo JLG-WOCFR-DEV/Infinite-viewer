@@ -291,7 +291,11 @@ Les autres lots restent après B15, sauf indication contraire de Jérôme :
    construction des commandes et l’ouverture des résultats. Chrome reste à 19/19. Le premier
    passage natif a été interrompu par un saut d’horloge hôte de 47 minutes visible dans les logs ;
    le rejeu complet continu passe 16/16 en 66 s, overlay Vulkan compris. React Doctor reste à
-   96/100. Le découpage global reste en cours.
+   96/100. Sixième tranche au SHA `5bd38ea` : la barre d’état reçoit des snapshots et callbacks
+   typés, tandis que les stores, l’annulation de scan, le redémarrage worker et le renderer restent
+   dans leurs propriétaires. Les annonces dynamiques utilisent désormais l’élément sémantique
+   `output` sans changer les contrats E2E. Chrome passe 19/19 et Tauri/WebView2 16/16 en 59 s,
+   overlay Vulkan compris ; React Doctor reste à 96/100. Le découpage global reste en cours.
 
 Interdits maintenus pendant W5 : pas de nouveau travail sur delivery/cloud, Magika, capture/HDR ;
 pas de nouvelle crate sans nécessité démontrée ; UI conforme Quiet Gallery (pas de cartes/bordures
