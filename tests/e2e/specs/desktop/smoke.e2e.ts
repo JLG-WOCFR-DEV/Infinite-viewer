@@ -855,6 +855,32 @@ describe('Infinite Viewer native desktop smoke', () => {
       expect(removedAssets).toHaveLength(1);
       expect(Reflect.get(removedAssets[0] ?? {}, 'assetId')).toBe(firstAssetId);
       expect(Reflect.get(removedAssets[0] ?? {}, 'fileName')).toBe('first.png');
+
+      await browser.tauri.execute(async ({ core }, rootId) => {
+        await core.invoke('library_e2e_inject_watch_overflow', { rootId });
+      }, initial.rootId);
+      const overflow = await browser.tauri.execute(async ({ core }, rootId) => {
+        const deadline = Date.now() + 10_000;
+        let snapshot: unknown = null;
+        while (Date.now() < deadline) {
+          // oxlint-disable-next-line eslint/no-await-in-loop -- Polls the feature-gated native rescan diagnostic with a bounded deadline.
+          snapshot = await core.invoke('library_e2e_watch_snapshot');
+          if (
+            Reflect.get(snapshot ?? {}, 'rootId') === rootId &&
+            Reflect.get(snapshot ?? {}, 'overflowRescan') === true &&
+            Reflect.get(snapshot ?? {}, 'error') === null
+          ) {
+            return snapshot;
+          }
+          // oxlint-disable-next-line eslint/no-await-in-loop -- A short bounded backoff avoids busy polling while the full rescan finishes.
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 50));
+        }
+        throw new Error(`Watcher overflow did not finish its full rescan: ${JSON.stringify(snapshot)}`);
+      }, initial.rootId);
+      expect(Reflect.get(overflow ?? {}, 'changedPathCount')).toBe(0);
+      expect(Reflect.get(overflow ?? {}, 'discoveredCount')).toBe(1);
+      expect(Reflect.get(overflow ?? {}, 'removedLocationCount')).toBe(0);
+      expect(Number(Reflect.get(overflow ?? {}, 'snapshotRevision'))).toBeGreaterThan(0);
     } finally {
       await rm(scanRoot, { recursive: true, force: true });
     }

@@ -39,6 +39,8 @@ use library_commands::{
 use library_commands::{
     library_e2e_arm_scan_pause, library_e2e_grant_folder, library_e2e_release_scan_pause,
 };
+#[cfg(feature = "e2e")]
+use library_watcher::LibraryWatchRescanPayload;
 use library_watcher::LibraryWatchState;
 use media_worker_host::{
     MediaWorkerState, media_worker_cancel, media_worker_poll_events, media_worker_release_lease,
@@ -683,6 +685,31 @@ fn library_e2e_set_drop_hover(app: AppHandle, hovering: bool) {
     let _ = app.emit(LIBRARY_DROP_HOVER_EVENT, hovering);
 }
 
+#[cfg(feature = "e2e")]
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects managed State by value for the feature-gated native E2E command"
+)]
+fn library_e2e_inject_watch_overflow(
+    state: State<'_, LibraryWatchState>,
+    root_id: uuid::Uuid,
+) -> Result<(), String> {
+    state.e2e_inject_overflow(root_id)
+}
+
+#[cfg(feature = "e2e")]
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects managed State by value for the feature-gated native E2E command"
+)]
+fn library_e2e_watch_snapshot(
+    state: State<'_, LibraryWatchState>,
+) -> Result<Option<LibraryWatchRescanPayload>, String> {
+    state.e2e_last_rescan()
+}
+
 /// Starts the desktop application and installs its native commands and plugins.
 ///
 /// # Errors
@@ -735,8 +762,10 @@ pub fn run() -> Result<(), tauri::Error> {
         library_e2e_arm_scan_pause,
         library_e2e_drop_paths,
         library_e2e_grant_folder,
+        library_e2e_inject_watch_overflow,
         library_e2e_release_scan_pause,
         library_e2e_set_drop_hover,
+        library_e2e_watch_snapshot,
         media_worker_e2e_job_outcome,
         media_worker_e2e_reject_stale_preview,
         rename_e2e_arm_interrupt_after_prepare,

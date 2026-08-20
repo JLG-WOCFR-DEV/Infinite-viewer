@@ -1,6 +1,9 @@
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+#[cfg(feature = "e2e")]
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use library_scanner::{RootWatcher, WatchSnapshot};
 use serde::Serialize;
@@ -16,7 +19,7 @@ pub const LIBRARY_WATCH_RESCANNED_EVENT: &str = "library://watch-rescanned";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct LibraryWatchRescanPayload {
+pub struct LibraryWatchRescanPayload {
     root_id: String,
     watch_id: String,
     snapshot_revision: u64,
@@ -30,37 +33,115 @@ struct LibraryWatchRescanPayload {
 #[derive(Default)]
 pub struct LibraryWatchState {
     active: Mutex<Option<WatchedRoot>>,
+    last_rescan: Arc<Mutex<Option<LibraryWatchRescanPayload>>>,
 }
 
 struct WatchedRoot {
     _watcher: RootWatcher,
+    #[cfg(feature = "e2e")]
+    watch_id: Uuid,
+    #[cfg(feature = "e2e")]
+    root_id: Uuid,
+    #[cfg(feature = "e2e")]
+    trigger: watch::Sender<Option<WatchSnapshot>>,
+    #[cfg(feature = "e2e")]
+    latest_revision: Arc<AtomicU64>,
 }
 
 impl LibraryWatchState {
     pub fn watch_root(&self, app: AppHandle, root_id: Uuid, path: &Path) -> Result<(), String> {
+        self.last_rescan
+            .lock()
+            .map_err(|_| "library watcher diagnostic lock is poisoned".to_owned())?
+            .take();
         let (sender, receiver) = watch::channel(None::<WatchSnapshot>);
+        #[cfg(feature = "e2e")]
+        let latest_revision = Arc::new(AtomicU64::new(0));
+        #[cfg(feature = "e2e")]
+        let callback_revision = Arc::clone(&latest_revision);
         let task_app = app;
         let task_path = path.to_path_buf();
+        let task_last_rescan = Arc::clone(&self.last_rescan);
         let _task = tauri::async_runtime::spawn(async move {
-            run_rescan_loop(task_app, task_path, receiver).await;
+            run_rescan_loop(task_app, task_path, receiver, task_last_rescan).await;
         });
+        #[cfg(feature = "e2e")]
+        let callback_sender = sender.clone();
+        #[cfg(not(feature = "e2e"))]
+        let callback_sender = sender;
         let watcher = RootWatcher::start(
             path,
             root_id,
             WATCH_EVENT_CAPACITY,
             WATCH_DEBOUNCE,
             move |snapshot| {
-                let _ = sender.send_replace(Some(snapshot));
+                #[cfg(feature = "e2e")]
+                callback_revision.fetch_max(snapshot.revision, Ordering::AcqRel);
+                let _ = callback_sender.send_replace(Some(snapshot));
             },
         )
         .map_err(|error| error.to_string())?;
+        #[cfg(feature = "e2e")]
+        let watch_id = watcher.watch_id();
         let previous = self
             .active
             .lock()
             .map_err(|_| "active library watcher lock is poisoned".to_owned())?
-            .replace(WatchedRoot { _watcher: watcher });
+            .replace(WatchedRoot {
+                _watcher: watcher,
+                #[cfg(feature = "e2e")]
+                watch_id,
+                #[cfg(feature = "e2e")]
+                root_id,
+                #[cfg(feature = "e2e")]
+                trigger: sender,
+                #[cfg(feature = "e2e")]
+                latest_revision,
+            });
         drop(previous);
         Ok(())
+    }
+
+    #[cfg(feature = "e2e")]
+    pub fn e2e_inject_overflow(&self, root_id: Uuid) -> Result<(), String> {
+        let (watch_id, trigger, latest_revision) = {
+            let active = self
+                .active
+                .lock()
+                .map_err(|_| "active library watcher lock is poisoned".to_owned())?;
+            let watched = active
+                .as_ref()
+                .filter(|watched| watched.root_id == root_id)
+                .ok_or_else(|| "requested root is not the active library watcher".to_owned())?;
+            let values = (
+                watched.watch_id,
+                watched.trigger.clone(),
+                Arc::clone(&watched.latest_revision),
+            );
+            drop(active);
+            values
+        };
+        let revision = latest_revision.fetch_add(1, Ordering::AcqRel).saturating_add(1);
+        let snapshot = WatchSnapshot {
+            root_id,
+            watch_id,
+            revision,
+            relative_path_keys: Vec::new(),
+            rescan_required: true,
+        };
+        if trigger.receiver_count() == 0 {
+            return Err("library watcher rescan coordinator is unavailable".to_owned());
+        }
+        let _ = trigger.send_replace(Some(snapshot));
+        Ok(())
+    }
+
+    #[cfg(feature = "e2e")]
+    pub fn e2e_last_rescan(&self) -> Result<Option<LibraryWatchRescanPayload>, String> {
+        self.last_rescan
+            .lock()
+            .map(|payload| payload.clone())
+            .map_err(|_| "library watcher diagnostic lock is poisoned".to_owned())
     }
 }
 
@@ -68,6 +149,7 @@ async fn run_rescan_loop(
     app: AppHandle,
     path: PathBuf,
     mut receiver: watch::Receiver<Option<WatchSnapshot>>,
+    last_rescan: Arc<Mutex<Option<LibraryWatchRescanPayload>>>,
 ) {
     while receiver.changed().await.is_ok() {
         let snapshot = receiver.borrow_and_update().clone();
@@ -83,18 +165,19 @@ async fn run_rescan_loop(
             ),
             Err(error) => (None, None, Some(error)),
         };
-        let _ = app.emit(
-            LIBRARY_WATCH_RESCANNED_EVENT,
-            LibraryWatchRescanPayload {
-                root_id: snapshot.root_id.to_string(),
-                watch_id: snapshot.watch_id.to_string(),
-                snapshot_revision: snapshot.revision,
-                changed_path_count: snapshot.relative_path_keys.len(),
-                overflow_rescan: snapshot.rescan_required,
-                discovered_count,
-                removed_location_count,
-                error,
-            },
-        );
+        let payload = LibraryWatchRescanPayload {
+            root_id: snapshot.root_id.to_string(),
+            watch_id: snapshot.watch_id.to_string(),
+            snapshot_revision: snapshot.revision,
+            changed_path_count: snapshot.relative_path_keys.len(),
+            overflow_rescan: snapshot.rescan_required,
+            discovered_count,
+            removed_location_count,
+            error,
+        };
+        if let Ok(mut diagnostic) = last_rescan.lock() {
+            diagnostic.replace(payload.clone());
+        }
+        let _ = app.emit(LIBRARY_WATCH_RESCANNED_EVENT, payload);
     }
 }

@@ -153,6 +153,7 @@ impl RootWatchCoalescer {
 /// Owns one recursive operating-system watcher and emits debounced, bounded snapshots.
 pub struct RootWatcher {
     root: PathBuf,
+    watch_id: Uuid,
     backend: Option<RecommendedWatcher>,
     worker: Option<JoinHandle<()>>,
 }
@@ -211,9 +212,15 @@ impl RootWatcher {
         }
         Ok(Self {
             root,
+            watch_id,
             backend: Some(backend),
             worker: Some(worker),
         })
+    }
+
+    #[must_use]
+    pub const fn watch_id(&self) -> Uuid {
+        self.watch_id
     }
 }
 
