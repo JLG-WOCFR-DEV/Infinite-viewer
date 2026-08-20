@@ -256,6 +256,13 @@ Les autres lots restent après B15, sauf indication contraire de Jérôme :
    refusés, puis scan réel d'un dossier via le grant opaque ; le rejeu natif macOS reste dû.
 2. **Réouverture de la dernière bibliothèque** au démarrage. Critère : cold start → images
    visibles sans clic.
+   Fermé côté Windows le 20 août 2026 au SHA `fc7ff0e` : le catalogue choisit la racine au dernier
+   scan terminé uniquement depuis sa clé native vérifiée ; React reçoit un `rootId`, un nom
+   d'affichage et une page bornée, jamais le chemin natif. Une sélection utilisateur concurrente
+   fence la réponse de démarrage tardive. Les 172 tests unitaires JS/TS et 120 tests Rust ciblés,
+   Chrome 19/19 et Tauri/WebView2 17/17 en 78 s passent. Le test natif scanne une image, recharge le
+   WebView à froid puis retrouve total, inspecteur et instance Vulkan sans clic. React Doctor reste
+   à 100/100 ; le rejeu natif macOS reste dû.
 3. **Notation au clavier** : 1–5 étoiles, 0 efface, favoris/labels, viewport focusé.
    Fermé côté Windows le 20 août 2026 au SHA `7898f7a` : `1`–`5` notent, `0` efface,
    `F` bascule le favori et `6`–`9` appliquent rouge/jaune/vert/bleu sans voler `R` à la rotation.
