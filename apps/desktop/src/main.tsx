@@ -3,11 +3,16 @@ import { createRoot } from 'react-dom/client';
 
 import { App } from './app';
 import { installDiagnosticConsoleBridge } from './diagnostics/install-console-bridge';
+import { isE2EMode } from './e2e-mode';
 import './global.css';
 
 async function bootstrap(): Promise<void> {
   installDiagnosticConsoleBridge();
-  const e2eMode = import.meta.env.MODE === 'e2e' || import.meta.env['VITE_ATLAS_E2E'] === '1';
+  const e2eMode = isE2EMode(
+    import.meta.env.MODE,
+    import.meta.env['VITE_INFINITE_VIEWER_E2E'],
+    import.meta.env['VITE_ATLAS_E2E'],
+  );
   if (e2eMode && window.__TAURI_INTERNALS__ !== undefined) {
     await import('@wdio/tauri-plugin');
   }

@@ -29,6 +29,8 @@ import {
 import { invoke } from '@tauri-apps/api/core';
 import { Effect, Schema } from 'effect';
 
+import { isE2EMode } from '../e2e-mode';
+
 function hasTauriRuntime(): boolean {
   return typeof window !== 'undefined' && window.__TAURI_INTERNALS__ !== undefined;
 }
@@ -250,14 +252,17 @@ function isRenameExecutionErrorCode(value: unknown): value is RenameExecutionErr
 
 export function isRetryableRenameExecutionError(cause: unknown): boolean {
   if (cause instanceof RenameExecutionServiceError) return cause.retryable;
-  return (
-    isUnknownRecord(cause) &&
-    (cause['code'] === 'indeterminate' || cause['code'] === 'unavailable')
-  );
+  return isUnknownRecord(cause) && (cause['code'] === 'indeterminate' || cause['code'] === 'unavailable');
 }
 
 export function installRenameServiceE2EAdapter(adapter: RenameServiceE2EAdapter | null): void {
-  if (import.meta.env.MODE !== 'e2e' && import.meta.env['VITE_ATLAS_E2E'] !== '1') {
+  if (
+    !isE2EMode(
+      import.meta.env.MODE,
+      import.meta.env['VITE_INFINITE_VIEWER_E2E'],
+      import.meta.env['VITE_ATLAS_E2E'],
+    )
+  ) {
     throw new Error('The rename test adapter is only available in an E2E build.');
   }
   e2eAdapter = adapter;

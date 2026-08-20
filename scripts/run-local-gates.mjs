@@ -280,7 +280,7 @@ function nativeSteps(platform) {
   return [
     npmStep('native-e2e-build', 'Build test-only native desktop binary', 'build:e2e:desktop', {
       cleanPaths: [binaryPath],
-      env: { VITE_ATLAS_E2E: '1' },
+      env: { VITE_INFINITE_VIEWER_E2E: '1' },
     }),
     npmStep('native-e2e', 'Native embedded WebDriver E2E', 'test:e2e:desktop', {
       dependsOn: ['native-e2e-build'],

@@ -73,14 +73,14 @@ assert(
   browserRunner.includes(
     "const viteCli = fileURLToPath(new URL('../../../node_modules/vite/bin/vite.js', import.meta.url));",
   ) &&
-    browserRunner.includes("const server = spawn(\n  process.execPath,\n  [viteCli,") &&
+    browserRunner.includes('const server = spawn(\n  process.execPath,\n  [viteCli,') &&
     browserRunner.includes('cwd: desktopRoot,'),
   'browser E2E must launch the hoisted Vite CLI directly with Node',
 );
 assert(
   browserRunner.includes(
     "const wdioCli = fileURLToPath(new URL('../../../node_modules/@wdio/cli/bin/wdio.js', import.meta.url));",
-  ) && browserRunner.includes("spawn(process.execPath, [wdioCli,"),
+  ) && browserRunner.includes('spawn(process.execPath, [wdioCli,'),
   'browser E2E must launch the hoisted WDIO CLI directly with Node',
 );
 assert(!browserRunner.includes('shell:'), 'browser E2E spawns must not delegate to a platform shell');
@@ -142,7 +142,7 @@ const localValidator = await readFile('scripts/validate-local.mjs', 'utf8');
 assert(localValidator.includes('sanitizeOutput'), 'local validation artifacts must sanitize host paths');
 const frontendEntry = await readFile('apps/desktop/src/main.tsx', 'utf8');
 assert(
-  frontendEntry.includes('VITE_ATLAS_E2E') && frontendEntry.includes("import('@wdio/tauri-plugin')"),
+  frontendEntry.includes('isE2EMode') && frontendEntry.includes("import('@wdio/tauri-plugin')"),
   'test-only frontend WDIO gate missing',
 );
 

@@ -9,6 +9,7 @@ const paths = {
   tauriConfig: 'apps/desktop/src-tauri/tauri.conf.json',
   tauriE2EConfig: 'tests/e2e/tauri.e2e.conf.json',
   html: 'apps/desktop/index.html',
+  main: 'apps/desktop/src/main.tsx',
   libraryCommands: 'apps/desktop/src-tauri/src/library_commands.rs',
   mediaHost: 'apps/desktop/src-tauri/src/media_worker_host.rs',
   renderer: 'crates/renderer-wgpu/src/lib.rs',
@@ -44,6 +45,7 @@ requireEqual(json.uiPackage.name, '@atlas/ui', 'transitional UI workspace');
 for (const key of ['desktopE2EConfig', 'workstationE2EConfig']) {
   requirePrecedes(entries[key], 'INFINITE_VIEWER_E2E_BINARY', 'ATLAS_E2E_BINARY', paths[key]);
 }
+requirePrecedes(entries.main, 'VITE_INFINITE_VIEWER_E2E', 'VITE_ATLAS_E2E', paths.main);
 requireIncludes(entries.libraryCommands, 'join("catalog").join("atlas.sqlite3")', paths.libraryCommands);
 requirePrecedes(
   entries.mediaHost,

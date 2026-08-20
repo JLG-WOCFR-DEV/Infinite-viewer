@@ -72,7 +72,7 @@ for (const platform of ['darwin', 'win32']) {
   const e2eIndex = nativePlan.steps.findIndex(({ id }) => id === 'native-e2e');
   assert(buildIndex >= 0 && e2eIndex > buildIndex, `native ${platform} must build before E2E`);
   assert(
-    nativePlan.steps[buildIndex].env.VITE_ATLAS_E2E === '1',
+    nativePlan.steps[buildIndex].env.VITE_INFINITE_VIEWER_E2E === '1',
     `native ${platform} build must enable the test-only E2E feature`,
   );
   assert(

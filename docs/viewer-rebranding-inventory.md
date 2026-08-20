@@ -25,7 +25,7 @@ qui emploient encore ce nom sont des diagnostics internes, pas l'identité affic
 | workspaces npm                   | `@atlas/desktop`, `@atlas/contracts`, `@atlas/ui`                        | imports, lockfile, scripts et Vite cassés                | dernier lot mécanique, atomique                                   |
 | packages et binaires Rust Viewer | `atlas-desktop`, `atlas-media-worker`, `atlas-*`                         | sidecar introuvable, Cargo.lock et noms de crates cassés | nouveau nom + recherche de l'ancien binaire pendant la transition |
 | variables d'automatisation       | `ATLAS_MEDIA_WORKER_PATH`, `ATLAS_BENCH_MACHINE`, `ATLAS_*_BENCH_OUTPUT` | scripts Mac/Windows et rapports locaux incompatibles     | worker canonique introduit ; autres noms à migrer, puis alias     |
-| mode E2E Vite                    | `VITE_ATLAS_E2E`                                                         | profils locaux historiques non reproductibles            | ajouter un nom canonique puis conserver le fallback borné         |
+| mode E2E Vite                    | `VITE_ATLAS_E2E`                                                         | profils locaux historiques non reproductibles            | `VITE_INFINITE_VIEWER_E2E` canonique + fallback testé             |
 | symboles UI/CSS                  | `AtlasTooltipProvider`, `atlasTokens`, `--atlas-*`                       | grand diff sans effet produit, risque StyleX/thèmes      | migration mécanique après les frontières runtime                  |
 | contrats E2E                     | `data-testid="atlas-*"`                                                  | sélecteurs publics stables cassés                        | conserver jusqu'à une migration E2E dédiée et atomique            |
 
