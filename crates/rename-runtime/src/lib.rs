@@ -166,6 +166,110 @@ pub struct RenameStartupRecoveryReport {
     pub attention_required: usize,
 }
 
+/// Redacted, root-scoped report for one persisted rename operation.
+///
+/// Only display leaves and opaque catalogue identities cross this boundary. Native parent paths,
+/// staging names, fingerprints, hashes and durable failure codes remain private to Rust.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RenameOperationReport {
+    /// Opaque durable operation identifier.
+    pub operation_id: Uuid,
+    /// Library root that owns the operation.
+    pub root_id: Uuid,
+    /// Current durable operation state.
+    pub state: RenameOperationState,
+    /// Current optimistic journal revision.
+    pub revision: u64,
+    /// Last durable operation update in Unix milliseconds.
+    pub updated_at_ms: i64,
+    /// Whether the operation-level journal requires explicit human attention.
+    pub attention_required: bool,
+    /// Exhaustive journal entries ordered by immutable entry index.
+    pub entries: Vec<RenameOperationReportEntry>,
+}
+
+/// One redacted line in a persisted rename report.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RenameOperationReportEntry {
+    /// Immutable zero-based journal entry index.
+    pub entry_index: usize,
+    /// Persistent asset identity.
+    pub asset_id: Uuid,
+    /// Persistent location identity.
+    pub location_id: Uuid,
+    /// Display-only source leaf with controls neutralized.
+    pub source_name: String,
+    /// Display-only target leaf with controls neutralized.
+    pub target_name: String,
+    /// Current durable entry state.
+    pub state: RenameEntryState,
+    /// Last durable entry update in Unix milliseconds.
+    pub updated_at_ms: i64,
+    /// Whether this exact entry carries durable attention evidence.
+    pub attention_required: bool,
+}
+
+/// Loads one exhaustive, redacted report for a root-owned actionable or completed operation.
+///
+/// Completed entries are read through the strict terminal-evidence validator. Non-terminal entries
+/// are read through the same validated journal snapshot used by recovery. Cancelled and rolled-back
+/// operations intentionally return `None`, as their private terminal paths are not needed for a
+/// safe user action.
+///
+/// # Errors
+///
+/// Returns a catalogue error for malformed journal evidence, or a redacted path error when a
+/// current-platform display leaf cannot be decoded.
+pub fn rename_operation_report(
+    store: &mut CatalogStore,
+    root_id: Uuid,
+    operation_id: Uuid,
+) -> Result<Option<RenameOperationReport>, RenameExecutionError> {
+    let Some(status) = store.rename_operation_status(root_id, operation_id)? else {
+        return Ok(None);
+    };
+    let operation = if status.state == RenameOperationState::Completed {
+        store.completed_rename_operation_evidence(operation_id)?
+    } else if status.state.is_terminal() {
+        None
+    } else {
+        store
+            .load_unresolved_rename_operations()?
+            .into_iter()
+            .find(|operation| operation.operation_id == operation_id && operation.root_id == root_id)
+    };
+    let Some(operation) = operation else {
+        return Ok(None);
+    };
+    let entries = operation
+        .entries
+        .iter()
+        .map(|entry| {
+            Ok(RenameOperationReportEntry {
+                entry_index: entry.entry_index,
+                asset_id: entry.asset_id,
+                location_id: entry.location_id,
+                source_name: display_leaf(&entry.source_path)?,
+                target_name: display_leaf(&entry.target_path)?,
+                state: entry.state,
+                updated_at_ms: entry.updated_at_ms,
+                attention_required: entry.failure_code.is_some()
+                    || entry.state == RenameEntryState::NeedsAttention,
+            })
+        })
+        .collect::<Result<Vec<_>, RenameExecutionError>>()?;
+    Ok(Some(RenameOperationReport {
+        operation_id,
+        root_id,
+        state: operation.state,
+        revision: operation.revision,
+        updated_at_ms: operation.updated_at_ms,
+        attention_required: operation.failure_code.is_some()
+            || operation.state == RenameOperationState::NeedsAttention,
+        entries,
+    }))
+}
+
 /// Fail-closed forward-execution failure without native path contents.
 #[derive(Debug, Error)]
 pub enum RenameExecutionError {
@@ -2284,6 +2388,93 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn persisted_report_is_exhaustive_redacted_and_marks_operation_attention()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let completed_directory = tempfile::tempdir()?;
+        let (mut completed_store, _config, completed_operation) = journal_fixture(
+            completed_directory.path(),
+            &[("before-a.png", "after-a.png"), ("before-b.png", "after-b.png")],
+        )?;
+        execute_prepared_rename(
+            &mut completed_store,
+            &completed_operation,
+            &mut FixedClock::default(),
+        )?;
+        let completed = rename_operation_report(
+            &mut completed_store,
+            completed_operation.root_id(),
+            completed_operation.operation_id(),
+        )?
+        .ok_or("completed rename report missing")?;
+        assert_eq!(completed.state, RenameOperationState::Completed);
+        assert_eq!(completed.entries.len(), 2);
+        assert!(!completed.attention_required);
+        assert_eq!(completed.entries[0].source_name, "before-a.png");
+        assert_eq!(completed.entries[0].target_name, "after-a.png");
+        assert!(
+            completed
+                .entries
+                .iter()
+                .all(|entry| { entry.state == RenameEntryState::Completed && !entry.attention_required })
+        );
+        let completed_debug = format!("{completed:?}");
+        assert!(!completed_debug.contains(&completed_directory.path().to_string_lossy().into_owned()));
+        assert!(!completed_debug.contains(".iv-stage"));
+
+        let conflicted_directory = tempfile::tempdir()?;
+        let (mut conflicted_store, _config, conflicted_operation) = journal_fixture(
+            conflicted_directory.path(),
+            &[("conflict-before.png", "conflict-after.png")],
+        )?;
+        let mut hook = FailAtBoundary {
+            target: ExecutionBoundary::AfterEntryCheckpoint {
+                state: RenameEntryState::Staged,
+                entry_index: 0,
+            },
+            hit: false,
+        };
+        assert!(matches!(
+            execute_prepared_rename_with_hook(
+                &mut conflicted_store,
+                &conflicted_operation,
+                &mut FixedClock::default(),
+                &mut hook,
+            ),
+            Err(RenameExecutionError::ClockUnavailable)
+        ));
+        write_png(&conflicted_directory.path().join("conflict-after.png"), 99)?;
+        assert!(matches!(
+            recover_forward_rename(
+                &mut conflicted_store,
+                conflicted_operation.operation_id(),
+                &mut FixedClock::default(),
+            ),
+            Err(RenameExecutionError::RecoveryConflict)
+        ));
+        let conflicted = rename_operation_report(
+            &mut conflicted_store,
+            conflicted_operation.root_id(),
+            conflicted_operation.operation_id(),
+        )?
+        .ok_or("attention rename report missing")?;
+        assert_eq!(conflicted.state, RenameOperationState::NeedsAttention);
+        assert!(conflicted.attention_required);
+        assert_eq!(conflicted.entries.len(), 1);
+        assert_eq!(conflicted.entries[0].state, RenameEntryState::Staged);
+        assert!(!conflicted.entries[0].attention_required);
+        assert!(
+            rename_operation_report(
+                &mut conflicted_store,
+                Uuid::new_v4(),
+                conflicted_operation.operation_id(),
+            )?
+            .is_none()
+        );
+        Ok(())
     }
 
     #[cfg(windows)]

@@ -3,6 +3,7 @@ import {
   type BrowseClassificationFilter,
   type BrowseAsset,
   type RenameExecutionResult,
+  type RenameOperationReport,
   type RenameOperationSummary,
   type RenamePreviewResult,
   type RenameResumeResult,
@@ -33,6 +34,7 @@ interface E2ERenameScenario {
   readonly executionDelayMs?: number;
   readonly operations?: ReadonlyArray<RenameOperationSummary>;
   readonly operationsAfterForward?: ReadonlyArray<RenameOperationSummary>;
+  readonly report?: RenameOperationReport;
   readonly undo?: {
     readonly preview: RenamePreviewResult;
     readonly execution: RenameExecutionResult;
@@ -192,6 +194,12 @@ export function installE2EBridge(): void {
                   operations: operations.slice(offset, end),
                   nextCursor: end < operations.length ? encodeRenameCursor(end) : null,
                 };
+              },
+              operationReport: async ({ rootId, operationId }) => {
+                const report = scenario.report;
+                return report && sameUuid(report.rootId, rootId) && sameUuid(report.operationId, operationId)
+                  ? report
+                  : null;
               },
               resumePrepare: async (payload) => {
                 const operation = renameOperations.find(

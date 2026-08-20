@@ -1,5 +1,6 @@
 import type {
   RenameExecutionResult,
+  RenameOperationReportResult,
   RenameOperationSummary,
   RenameOperationStatusRequest,
   RenameOperationStatusResult,
@@ -16,6 +17,7 @@ import type {
 import {
   RENAME_COMMANDS,
   RenameExecutionResultSchema,
+  RenameOperationReportResultSchema,
   RenameOperationStatusRequestSchema,
   RenameOperationStatusResultSchema,
   RenameOperationsListRequestSchema,
@@ -49,6 +51,9 @@ const decodeOperationStatusRequest = Schema.decodeUnknown(RenameOperationStatusR
 const decodeOperationStatus = Schema.decodeUnknown(RenameOperationStatusResultSchema, {
   onExcessProperty: 'error',
 });
+const decodeOperationReport = Schema.decodeUnknown(RenameOperationReportResultSchema, {
+  onExcessProperty: 'error',
+});
 const decodeResumePrepareRequest = Schema.decodeUnknown(RenameResumePrepareRequestSchema, {
   onExcessProperty: 'error',
 });
@@ -79,6 +84,7 @@ interface RenameServiceE2EAdapter {
   readonly execute: (preview: RenamePreviewResult) => Promise<unknown>;
   readonly listOperations?: (payload: RenameOperationsListRequest) => Promise<unknown>;
   readonly operationStatus?: (payload: RenameOperationStatusRequest) => Promise<unknown>;
+  readonly operationReport?: (payload: RenameOperationStatusRequest) => Promise<unknown>;
   readonly resumePrepare?: (payload: RenameResumePrepareRequest) => Promise<unknown>;
   readonly resumeExecute?: (payload: RenameResumeExecuteRequest) => Promise<unknown>;
 }
@@ -459,6 +465,50 @@ export function getRenameOperationStatus(payload: RenameOperationStatusRequest) 
     ),
     Effect.mapError(normalizeOperationQueryFailure),
     Effect.map((status): RenameOperationStatusResult => status),
+  );
+}
+
+export function getRenameOperationReport(payload: RenameOperationStatusRequest) {
+  if (!hasTauriRuntime() && !e2eAdapter?.operationReport) {
+    return Effect.fail(
+      new RenameOperationQueryServiceError(
+        'unavailable',
+        'Le rapport de renommage nécessite l’application Tauri.',
+      ),
+    );
+  }
+  return decodeOperationStatusRequest(payload).pipe(
+    Effect.mapError(
+      (cause) =>
+        new RenameOperationQueryServiceError(
+          'invalidRequest',
+          'La demande de rapport de renommage est invalide.',
+          cause,
+        ),
+    ),
+    Effect.flatMap((request) =>
+      Effect.tryPromise({
+        try: () =>
+          e2eAdapter?.operationReport
+            ? e2eAdapter.operationReport(request)
+            : invoke<unknown>(RENAME_COMMANDS.operationReport, { payload: request }),
+        catch: normalizeOperationQueryFailure,
+      }),
+    ),
+    Effect.flatMap(decodeOperationReport),
+    Effect.flatMap((report) =>
+      report === null ||
+      (sameUuid(report.rootId, payload.rootId) && sameUuid(report.operationId, payload.operationId))
+        ? Effect.succeed(report)
+        : Effect.fail(
+            new RenameOperationQueryServiceError(
+              'unavailable',
+              'La réponse du rapport de renommage est incohérente.',
+            ),
+          ),
+    ),
+    Effect.mapError(normalizeOperationQueryFailure),
+    Effect.map((report): RenameOperationReportResult => report),
   );
 }
 

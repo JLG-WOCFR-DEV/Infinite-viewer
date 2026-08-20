@@ -1218,10 +1218,41 @@ describe('Infinite Viewer native desktop smoke', () => {
       expect(operations.map((operation) => Reflect.get(operation ?? {}, 'availableAction'))).toContain(
         'resume',
       );
+      const resumeOperation = operations.find(
+        (operation) => Reflect.get(operation ?? {}, 'availableAction') === 'resume',
+      );
+      const interruptedOperationId = Reflect.get(resumeOperation ?? {}, 'operationId');
+      if (typeof interruptedOperationId !== 'string') {
+        throw new TypeError('Interrupted rename operation identifier is unavailable');
+      }
+      const report = await browser.tauri.execute(
+        async ({ core }, payload) => core.invoke('rename_operation_report', { payload }),
+        { rootId: scan.rootId, operationId: interruptedOperationId },
+      );
+      expect(Reflect.get(report ?? {}, 'entryCount')).toBe(2);
+      const reportEntries = Reflect.get(report ?? {}, 'entries');
+      expect(Array.isArray(reportEntries)).toBe(true);
+      if (!Array.isArray(reportEntries)) throw new TypeError('Native rename report is malformed');
+      expect(
+        reportEntries
+          .map((entry) => String(Reflect.get(entry ?? {}, 'sourceName')))
+          .toSorted((left, right) => left.localeCompare(right)),
+      ).toEqual(['before-a.png', 'before-b.png']);
+      expect(
+        reportEntries
+          .map((entry) => String(Reflect.get(entry ?? {}, 'targetName')))
+          .toSorted((left, right) => left.localeCompare(right)),
+      ).toEqual(['resumed-01.png', 'resumed-02.png']);
+      const encodedReport = JSON.stringify(report).toLowerCase();
+      for (const forbidden of ['path', 'fingerprint', 'failure', 'planhash', 'analysishash', '.iv-stage']) {
+        expect(encodedReport).not.toContain(forbidden);
+      }
 
       await $('[data-testid="rename-close"]').click();
       await $('[data-testid="rename-history-resume"]').waitForDisplayed({ timeout: 15_000 });
       await $('[data-testid="rename-history-resume"]').click();
+      await $('[data-testid="rename-report-count"]').waitForDisplayed({ timeout: 15_000 });
+      await expect($$('[data-testid="rename-report-row"]')).toBeElementsArrayOfSize(2);
       await $('[data-testid="rename-resume-confirm"]').click();
       await $('[data-testid="rename-resume-complete"]').waitForDisplayed({ timeout: 15_000 });
       expect((await readdir(scanRoot)).toSorted()).toEqual(['resumed-01.png', 'resumed-02.png']);

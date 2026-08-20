@@ -138,6 +138,65 @@ export type RenameOperationStatusRequest = typeof RenameOperationStatusRequestSc
 export const RenameOperationStatusResultSchema = Schema.NullOr(RenameOperationSummarySchema);
 export type RenameOperationStatusResult = typeof RenameOperationStatusResultSchema.Type;
 
+export const RenameOperationEntryStateSchema = Schema.Literal(
+  'planned',
+  'staged',
+  'published',
+  'catalogued',
+  'rollingBack',
+  'rolledBack',
+  'completed',
+  'cancelled',
+  'needsAttention',
+);
+export type RenameOperationEntryState = typeof RenameOperationEntryStateSchema.Type;
+
+export const RenameOperationReportEntrySchema = Schema.Struct({
+  entryIndex: Schema.Number.pipe(Schema.int(), Schema.between(0, 9_999)),
+  assetId: Schema.UUID,
+  locationKey: Schema.UUID,
+  sourceName: Schema.String,
+  targetName: Schema.String,
+  state: RenameOperationEntryStateSchema,
+  updatedAtMs: RenameTimestampSchema,
+  attentionRequired: Schema.Boolean,
+});
+export type RenameOperationReportEntry = typeof RenameOperationReportEntrySchema.Type;
+
+export const RenameOperationReportSchema = Schema.Struct({
+  operationId: Schema.UUID,
+  rootId: Schema.UUID,
+  state: RenameOperationStateSchema,
+  revision: RenameRevisionSchema,
+  updatedAtMs: RenameTimestampSchema,
+  attentionRequired: Schema.Boolean,
+  entryCount: Schema.Number.pipe(Schema.int(), Schema.between(1, 10_000)),
+  entries: Schema.Array(RenameOperationReportEntrySchema),
+}).pipe(
+  Schema.filter((report) => {
+    if (report.entries.length !== report.entryCount) return false;
+    const assetIds = new Set<string>();
+    const locationKeys = new Set<string>();
+    for (const [index, entry] of report.entries.entries()) {
+      if (
+        entry.entryIndex !== index ||
+        BigInt(entry.updatedAtMs) > BigInt(report.updatedAtMs) ||
+        assetIds.has(entry.assetId.toLowerCase()) ||
+        locationKeys.has(entry.locationKey.toLowerCase())
+      ) {
+        return false;
+      }
+      assetIds.add(entry.assetId.toLowerCase());
+      locationKeys.add(entry.locationKey.toLowerCase());
+    }
+    return report.state !== 'completed' || report.entries.every((entry) => entry.state === 'completed');
+  }),
+);
+export type RenameOperationReport = typeof RenameOperationReportSchema.Type;
+
+export const RenameOperationReportResultSchema = Schema.NullOr(RenameOperationReportSchema);
+export type RenameOperationReportResult = typeof RenameOperationReportResultSchema.Type;
+
 export const RenameResumePrepareRequestSchema = Schema.Struct({
   rootId: Schema.UUID,
   operationId: Schema.UUID,
@@ -181,6 +240,7 @@ export const RENAME_COMMANDS = {
   execute: 'rename_execute',
   operationsList: 'rename_operations_list',
   operationStatus: 'rename_operation_status',
+  operationReport: 'rename_operation_report',
   resumePrepare: 'rename_resume_prepare',
   resumeExecute: 'rename_resume_execute',
 } as const;

@@ -2,11 +2,13 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use atlas_rename_core::{PreparedRenameOperation, RenameOperationLineage, RenameOperationState};
+use atlas_rename_core::{
+    PreparedRenameOperation, RenameEntryState, RenameOperationLineage, RenameOperationState,
+};
 use atlas_rename_runtime::{
-    BatchRenameSelection, PreparedBatchRename, RenameExecutionError, SystemJournalClock,
-    execute_prepared_rename, prepare_batch_rename, prepare_batch_rename_undo, recover_forward_rename,
-    rollback_forward_rename,
+    BatchRenameSelection, PreparedBatchRename, RenameExecutionError, RenameOperationReport,
+    SystemJournalClock, execute_prepared_rename, prepare_batch_rename, prepare_batch_rename_undo,
+    recover_forward_rename, rename_operation_report as load_rename_operation_report, rollback_forward_rename,
 };
 use catalog_store::{
     CatalogStore, CatalogStoreConfig, UserRenameOperation, UserRenameOperationAction,
@@ -179,6 +181,32 @@ pub struct RenameOperationsPagePayload {
     next_cursor: Option<String>,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameOperationReportEntryPayload {
+    entry_index: usize,
+    asset_id: String,
+    location_key: String,
+    source_name: String,
+    target_name: String,
+    state: &'static str,
+    updated_at_ms: String,
+    attention_required: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameOperationReportPayload {
+    operation_id: String,
+    root_id: String,
+    state: &'static str,
+    revision: String,
+    updated_at_ms: String,
+    attention_required: bool,
+    entry_count: usize,
+    entries: Vec<RenameOperationReportEntryPayload>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenameExecutionResultPayload {
@@ -345,6 +373,29 @@ pub async fn rename_operation_status(
         store
             .rename_operation_status(root_id, operation_id)
             .map(|operation| operation.map(|operation| rename_operation_summary_payload(root_id, operation)))
+            .map_err(|_| RenameCommandError::unavailable())
+    })
+    .await
+    .map_err(|_| RenameCommandError::unavailable())?
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects AppHandle and deserializes the owned report request"
+)]
+pub async fn rename_operation_report(
+    app: AppHandle,
+    payload: RenameOperationStatusPayload,
+) -> Result<Option<RenameOperationReportPayload>, RenameCommandError> {
+    let root_id = parse_query_uuid(&payload.root_id)?;
+    let operation_id = parse_query_uuid(&payload.operation_id)?;
+    let database_path = catalog_database_path(&app).map_err(|_| RenameCommandError::unavailable())?;
+    tokio::task::spawn_blocking(move || {
+        let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+            .map_err(|_| RenameCommandError::unavailable())?;
+        load_rename_operation_report(&mut store, root_id, operation_id)
+            .map(|report| report.map(rename_operation_report_payload))
             .map_err(|_| RenameCommandError::unavailable())
     })
     .await
@@ -981,6 +1032,47 @@ const fn rename_operation_state_payload(state: RenameOperationState) -> &'static
         RenameOperationState::RolledBack => "rolledBack",
         RenameOperationState::Cancelled => "cancelled",
         RenameOperationState::NeedsAttention => "needsAttention",
+    }
+}
+
+fn rename_operation_report_payload(report: RenameOperationReport) -> RenameOperationReportPayload {
+    let entry_count = report.entries.len();
+    RenameOperationReportPayload {
+        operation_id: report.operation_id.to_string(),
+        root_id: report.root_id.to_string(),
+        state: rename_operation_state_payload(report.state),
+        revision: report.revision.to_string(),
+        updated_at_ms: report.updated_at_ms.to_string(),
+        attention_required: report.attention_required,
+        entry_count,
+        entries: report
+            .entries
+            .into_iter()
+            .map(|entry| RenameOperationReportEntryPayload {
+                entry_index: entry.entry_index,
+                asset_id: entry.asset_id.to_string(),
+                location_key: entry.location_id.to_string(),
+                source_name: entry.source_name,
+                target_name: entry.target_name,
+                state: rename_entry_state_payload(entry.state),
+                updated_at_ms: entry.updated_at_ms.to_string(),
+                attention_required: entry.attention_required,
+            })
+            .collect(),
+    }
+}
+
+const fn rename_entry_state_payload(state: RenameEntryState) -> &'static str {
+    match state {
+        RenameEntryState::Planned => "planned",
+        RenameEntryState::Staged => "staged",
+        RenameEntryState::Published => "published",
+        RenameEntryState::Catalogued => "catalogued",
+        RenameEntryState::RollingBack => "rollingBack",
+        RenameEntryState::RolledBack => "rolledBack",
+        RenameEntryState::Completed => "completed",
+        RenameEntryState::Cancelled => "cancelled",
+        RenameEntryState::NeedsAttention => "needsAttention",
     }
 }
 
@@ -1628,6 +1720,78 @@ mod tests {
                     .to_ascii_lowercase()
                     .contains(&forbidden.to_ascii_lowercase())
             );
+        }
+    }
+
+    #[test]
+    fn operation_report_snapshot_contains_only_display_leaves_and_redacted_status() {
+        let operation_id = Uuid::from_u128(21);
+        let root_id = Uuid::from_u128(22);
+        let payload = rename_operation_report_payload(RenameOperationReport {
+            operation_id,
+            root_id,
+            state: RenameOperationState::NeedsAttention,
+            revision: u64::MAX,
+            updated_at_ms: i64::MAX,
+            attention_required: true,
+            entries: vec![atlas_rename_runtime::RenameOperationReportEntry {
+                entry_index: 0,
+                asset_id: Uuid::from_u128(23),
+                location_id: Uuid::from_u128(24),
+                source_name: "avant.png".to_owned(),
+                target_name: "après.png".to_owned(),
+                state: RenameEntryState::Staged,
+                updated_at_ms: 1_000,
+                attention_required: false,
+            }],
+        });
+        let serialized = serde_json::to_value(payload)
+            .unwrap_or_else(|error| unreachable!("redacted report payload must serialize: {error}"));
+        assert_eq!(
+            serialized,
+            serde_json::json!({
+                "operationId": operation_id.to_string(),
+                "rootId": root_id.to_string(),
+                "state": "needsAttention",
+                "revision": u64::MAX.to_string(),
+                "updatedAtMs": i64::MAX.to_string(),
+                "attentionRequired": true,
+                "entryCount": 1,
+                "entries": [{
+                    "entryIndex": 0,
+                    "assetId": Uuid::from_u128(23).to_string(),
+                    "locationKey": Uuid::from_u128(24).to_string(),
+                    "sourceName": "avant.png",
+                    "targetName": "après.png",
+                    "state": "staged",
+                    "updatedAtMs": "1000",
+                    "attentionRequired": false,
+                }],
+            })
+        );
+        let encoded = serialized.to_string().to_ascii_lowercase();
+        for forbidden in [
+            "path",
+            "fingerprint",
+            "failure",
+            "planhash",
+            "analysishash",
+            ".iv-stage",
+        ] {
+            assert!(!encoded.contains(forbidden));
+        }
+        for (state, expected) in [
+            (RenameEntryState::Planned, "planned"),
+            (RenameEntryState::Staged, "staged"),
+            (RenameEntryState::Published, "published"),
+            (RenameEntryState::Catalogued, "catalogued"),
+            (RenameEntryState::RollingBack, "rollingBack"),
+            (RenameEntryState::RolledBack, "rolledBack"),
+            (RenameEntryState::Completed, "completed"),
+            (RenameEntryState::Cancelled, "cancelled"),
+            (RenameEntryState::NeedsAttention, "needsAttention"),
+        ] {
+            assert_eq!(rename_entry_state_payload(state), expected);
         }
     }
 

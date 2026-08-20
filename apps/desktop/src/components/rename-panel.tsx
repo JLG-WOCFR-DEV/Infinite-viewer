@@ -1,5 +1,7 @@
 import type {
   RenameExecutionResult,
+  RenameOperationReport,
+  RenameOperationReportEntry,
   RenameOperationSummary,
   RenamePreviewEntry,
   RenamePreviewResult,
@@ -15,6 +17,7 @@ import { useEffect, useId, useRef, useState, type UIEvent } from 'react';
 import {
   executeRenamePreview,
   executeRenameResume,
+  getRenameOperationReport,
   isInvalidatingRenameResumeError,
   isRetryableRenameExecutionError,
   isRetryableRenameResumeError,
@@ -208,6 +211,15 @@ const styles = stylex.create({
     color: atlasTokens.text,
     fontSize: 11,
   },
+  reportRow: {
+    gridTemplateColumns: 'minmax(0, 1fr) 16px minmax(0, 1fr) auto',
+  },
+  reportState: {
+    color: atlasTokens.textMuted,
+    fontSize: 10,
+    fontVariantNumeric: 'tabular-nums',
+    whiteSpace: 'nowrap',
+  },
   previewSource: {
     minWidth: 0,
     overflow: 'hidden',
@@ -356,6 +368,56 @@ function RenamePreviewRows({
   );
 }
 
+const RENAME_REPORT_STATE_LABELS: Readonly<Record<RenameOperationReportEntry['state'], string>> = {
+  planned: 'En attente',
+  staged: 'Mis en sûreté',
+  published: 'Publié',
+  catalogued: 'Catalogué',
+  rollingBack: 'Restauration',
+  rolledBack: 'Restauré',
+  completed: 'Terminé',
+  cancelled: 'Annulé',
+  needsAttention: 'À vérifier',
+};
+
+function RenameReportRows({ entries }: { readonly entries: ReadonlyArray<RenameOperationReportEntry> }) {
+  const [scrollTop, setScrollTop] = useState(0);
+  const window = calculateRenamePreviewWindow(entries.length, scrollTop);
+  const visibleEntries = entries.slice(window.start, window.end);
+
+  return (
+    <ol
+      data-testid="rename-report-list"
+      {...stylex.props(styles.previewList, styles.previewRows)}
+      aria-label="Rapport exhaustif des lignes du renommage"
+      onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+      style={{ paddingBlockStart: window.paddingTop, paddingBlockEnd: window.paddingBottom }}
+    >
+      {visibleEntries.map((entry, index) => (
+        <li
+          key={entry.locationKey}
+          data-testid="rename-report-row"
+          {...stylex.props(styles.previewRow, styles.reportRow)}
+          aria-posinset={window.start + index + 1}
+          aria-setsize={entries.length}
+          title={`${entry.sourceName} → ${entry.targetName} — ${RENAME_REPORT_STATE_LABELS[entry.state]}`}
+        >
+          <bdi dir="auto" {...stylex.props(styles.previewSource)}>
+            {entry.sourceName}
+          </bdi>
+          <ArrowRight size={12} aria-hidden="true" {...stylex.props(styles.previewArrow)} />
+          <bdi dir="auto" {...stylex.props(styles.previewTarget)}>
+            {entry.targetName}
+          </bdi>
+          <span {...stylex.props(styles.reportState, entry.attentionRequired && styles.warning)}>
+            {RENAME_REPORT_STATE_LABELS[entry.state]}
+          </span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 export function RenamePanel({
   rootId,
   selections,
@@ -377,6 +439,9 @@ export function RenamePanel({
   const [undoResult, setUndoResult] = useState<RenameExecutionResult | null>(null);
   const [resumeToken, setResumeToken] = useState<string | null>(null);
   const [resumeResult, setResumeResult] = useState<RenameResumeResult | null>(null);
+  const [operationReport, setOperationReport] = useState<RenameOperationReport | null>(null);
+  const [reportLoading, setReportLoading] = useState(false);
+  const [reportError, setReportError] = useState<string | null>(null);
   const [busy, setBusy] = useState<RenameBusyState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshWarning, setRefreshWarning] = useState<string | null>(null);
@@ -403,6 +468,34 @@ export function RenamePanel({
       inputRef.current?.focus({ preventScroll: true });
     }
   }, [historyOperation]);
+
+  useEffect(() => {
+    let current = true;
+    setOperationReport(null);
+    setReportError(null);
+    if (!historyOperation) {
+      setReportLoading(false);
+      return () => {
+        current = false;
+      };
+    }
+    setReportLoading(true);
+    void Effect.runPromise(getRenameOperationReport({ rootId, operationId: historyOperation.operationId }))
+      .then((report) => {
+        if (!current) return;
+        setOperationReport(report);
+        if (!report) setReportError('Le rapport détaillé de cette opération n’est plus disponible.');
+      })
+      .catch((cause: unknown) => {
+        if (current) setReportError(displayError(cause, 'Le rapport détaillé ne peut pas être chargé.'));
+      })
+      .finally(() => {
+        if (current) setReportLoading(false);
+      });
+    return () => {
+      current = false;
+    };
+  }, [historyOperation, rootId]);
 
   const handleTemplateChange = (value: string) => {
     requestGenerationRef.current += 1;
@@ -665,7 +758,7 @@ export function RenamePanel({
       data-testid="rename-panel"
       {...stylex.props(styles.root, nonDraftMode && styles.undoRoot)}
       aria-labelledby={inputId + '-title'}
-      aria-busy={busy !== null}
+      aria-busy={busy !== null || reportLoading}
     >
       <header {...stylex.props(styles.header)}>
         <div {...stylex.props(styles.titleGroup)}>
@@ -755,6 +848,24 @@ export function RenamePanel({
               }
             />
           </>
+        ) : operationReport ? (
+          <>
+            <div {...stylex.props(styles.previewHeader)}>
+              <span>{operationReport.attentionRequired ? 'Rapport à vérifier' : 'Rapport du journal'}</span>
+              <span data-testid="rename-report-count" {...stylex.props(styles.previewCount)}>
+                {operationReport.entryCount.toLocaleString('fr-FR')}
+              </span>
+            </div>
+            <RenameReportRows entries={operationReport.entries} />
+          </>
+        ) : reportLoading ? (
+          <p data-testid="rename-report-loading" aria-live="polite" {...stylex.props(styles.emptyPreview)}>
+            Chargement du rapport détaillé…
+          </p>
+        ) : reportError ? (
+          <output data-testid="rename-report-error" {...stylex.props(styles.emptyPreview)}>
+            {reportError}
+          </output>
         ) : (
           <p {...stylex.props(styles.emptyPreview)}>
             {reviewMode

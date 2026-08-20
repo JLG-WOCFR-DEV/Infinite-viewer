@@ -1180,4 +1180,118 @@ describe('Infinite Viewer browser shell', () => {
     await browser.pause(600);
     await expect($('[data-testid="rename-resume-complete"]')).not.toExist();
   });
+
+  it('shows an exhaustive redacted report for a rename that needs attention', async () => {
+    const rootId = '20000000-0000-4000-8000-000000000101';
+    const operationId = '20000000-0000-4000-8000-000000000102';
+    const firstAssetId = '20000000-0000-4000-8000-000000000103';
+    const firstLocation = '20000000-0000-4000-8000-000000000104';
+    const secondAssetId = '20000000-0000-4000-8000-000000000105';
+    const secondLocation = '20000000-0000-4000-8000-000000000106';
+    const makeReportAsset = (
+      assetId: string,
+      locationKey: string,
+      layoutIndex: number,
+      fileName: string,
+    ) => ({
+      assetId,
+      locationKey,
+      layoutIndex,
+      rootId,
+      relativePath: fileName,
+      fileName,
+      mediaType: 'image/png',
+      width: 1_200,
+      height: 800,
+      rating: 0,
+      favorite: false,
+      label: null,
+      missing: false,
+      geometryRevision: 0,
+      quarterTurns: 0,
+      straightenDegrees: 0,
+      crop: null,
+      previewCachePath: null,
+    });
+    await browser.execute(
+      (payload) => {
+        const bridge = Reflect.get(window, 'infiniteViewerE2E');
+        if (!bridge || typeof bridge !== 'object') throw new TypeError('Missing E2E bridge');
+        Reflect.apply(Reflect.get(bridge, 'installRenameScenario'), bridge, [payload.rename]);
+        Reflect.apply(Reflect.get(bridge, 'hydrateLibrary'), bridge, [payload.library]);
+      },
+      {
+        library: {
+          rootId,
+          rootPath: '/synthetic/redacted-report',
+          total: 2,
+          offset: 0,
+          assets: [
+            makeReportAsset(firstAssetId, firstLocation, 0, 'avant-a.png'),
+            makeReportAsset(secondAssetId, secondLocation, 1, 'avant-b.png'),
+          ],
+        },
+        rename: {
+          operations: [
+            {
+              operationId,
+              rootId,
+              kind: 'forward',
+              parentOperationId: null,
+              state: 'needsAttention',
+              entryCount: 2,
+              revision: '9',
+              createdAtMs: '1000',
+              updatedAtMs: '2000',
+              availableAction: 'reviewRoot',
+            },
+          ],
+          report: {
+            operationId,
+            rootId,
+            state: 'needsAttention',
+            revision: '9',
+            updatedAtMs: '2000',
+            attentionRequired: true,
+            entryCount: 2,
+            entries: [
+              {
+                entryIndex: 0,
+                assetId: firstAssetId,
+                locationKey: firstLocation,
+                sourceName: 'avant-a.png',
+                targetName: 'après-a.png',
+                state: 'staged',
+                updatedAtMs: '1900',
+                attentionRequired: false,
+              },
+              {
+                entryIndex: 1,
+                assetId: secondAssetId,
+                locationKey: secondLocation,
+                sourceName: 'avant-b.png',
+                targetName: 'après-b.png',
+                state: 'needsAttention',
+                updatedAtMs: '2000',
+                attentionRequired: true,
+              },
+            ],
+          },
+        },
+      },
+    );
+    await expect($('[data-testid="rename-history-attention"]')).toBeDisplayed();
+    await $('[data-testid="rename-history-attention"]').click();
+    await expect($('[data-testid="rename-report-count"]')).toHaveText('2');
+    const firstRow = $('li[data-testid="rename-report-row"]:nth-of-type(1)');
+    const secondRow = $('li[data-testid="rename-report-row"]:nth-of-type(2)');
+    await expect(firstRow).toHaveText(expect.stringContaining('avant-a.png'));
+    await expect(firstRow).toHaveText(expect.stringContaining('Mis en sûreté'));
+    await expect(secondRow).toHaveText(expect.stringContaining('après-b.png'));
+    await expect(secondRow).toHaveText(expect.stringContaining('À vérifier'));
+    const panelText = await $('[data-testid="rename-panel"]').getText();
+    expect(panelText).not.toContain('/synthetic/redacted-report');
+    expect(panelText).not.toContain('.iv-stage');
+    await $('[data-testid="rename-close"]').click();
+  });
 });

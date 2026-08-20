@@ -51,8 +51,9 @@ use media_worker_host::{
 use media_worker_host::{media_worker_e2e_job_outcome, media_worker_e2e_reject_stale_preview};
 use preview_cache::{find_preview_path, load_preview, persist_preview, schedule_preview_cache_maintenance};
 use rename_commands::{
-    RenameCommandState, rename_execute, rename_operation_status, rename_operations_list, rename_preview,
-    rename_resume_execute, rename_resume_prepare, rename_undo_preview,
+    RenameCommandState, rename_execute, rename_operation_report, rename_operation_status,
+    rename_operations_list, rename_preview, rename_resume_execute, rename_resume_prepare,
+    rename_undo_preview,
 };
 #[cfg(feature = "e2e")]
 use rename_commands::{rename_e2e_arm_interrupt_after_prepare, rename_e2e_run_startup_recovery};
@@ -122,6 +123,7 @@ macro_rules! desktop_invoke_handler {
             rename_execute,
             rename_operations_list,
             rename_operation_status,
+            rename_operation_report,
             rename_resume_prepare,
             rename_resume_execute,
             $($extra,)*

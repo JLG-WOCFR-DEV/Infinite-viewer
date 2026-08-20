@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   RENAME_COMMANDS,
   RenameExecutionResultSchema,
+  RenameOperationReportResultSchema,
   RenameOperationStatusResultSchema,
   RenameOperationSummarySchema,
   RenameOperationsListRequestSchema,
@@ -201,6 +202,61 @@ describe('rename IPC boundary', () => {
         }),
       ).toThrow(/Expected|pattern/);
     }
+  });
+
+  it('decodes an exhaustive redacted line report and rejects contradictory rows', () => {
+    const report = {
+      operationId: FIRST_ID,
+      rootId: SECOND_ID,
+      state: 'publishing',
+      revision: '7',
+      updatedAtMs: '2000',
+      attentionRequired: false,
+      entryCount: 2,
+      entries: [
+        {
+          entryIndex: 0,
+          assetId: THIRD_ID,
+          locationKey: '00000000-0000-4000-8000-000000000004',
+          sourceName: 'avant-a.png',
+          targetName: 'après-a.png',
+          state: 'published',
+          updatedAtMs: '1900',
+          attentionRequired: false,
+        },
+        {
+          entryIndex: 1,
+          assetId: '00000000-0000-4000-8000-000000000005',
+          locationKey: '00000000-0000-4000-8000-000000000006',
+          sourceName: 'avant-b.png',
+          targetName: 'après-b.png',
+          state: 'staged',
+          updatedAtMs: '2000',
+          attentionRequired: false,
+        },
+      ],
+    };
+    expect(Schema.decodeUnknownSync(RenameOperationReportResultSchema)(report)).toEqual(report);
+    expect(RENAME_COMMANDS.operationReport).toBe('rename_operation_report');
+    const encoded = JSON.stringify(report).toLowerCase();
+    for (const forbidden of ['path', 'fingerprint', 'failure', 'planhash', 'analysishash', '.iv-stage']) {
+      expect(encoded).not.toContain(forbidden);
+    }
+    const [firstEntry, secondEntry] = report.entries;
+    if (!firstEntry || !secondEntry) throw new Error('The report fixture must contain two entries.');
+    for (const invalid of [
+      { ...report, entryCount: 1 },
+      { ...report, entries: [{ ...firstEntry, entryIndex: 1 }, secondEntry] },
+      {
+        ...report,
+        entries: [firstEntry, { ...secondEntry, locationKey: firstEntry.locationKey }],
+      },
+      { ...report, entries: [firstEntry, { ...secondEntry, updatedAtMs: '2001' }] },
+      { ...report, state: 'completed' },
+    ]) {
+      expect(() => Schema.decodeUnknownSync(RenameOperationReportResultSchema)(invalid)).toThrow(/filter/);
+    }
+    expect(Schema.decodeUnknownSync(RenameOperationReportResultSchema)(null)).toBeNull();
   });
 
   it('rejects impossible lineage, action, bounds, and timestamp combinations', () => {
