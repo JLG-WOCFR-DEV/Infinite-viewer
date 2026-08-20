@@ -86,6 +86,7 @@
     "doctor:full": "node scripts/doctor.mjs --full",
     "tauri": "tauri",
     "build:e2e:desktop": "cargo build --locked -p atlas-media-worker && tauri build --debug --config tests/e2e/tauri.e2e.conf.json --features e2e",
+    "build:e2e:desktop:release": "cargo build --release --locked -p atlas-media-worker && tauri build --config tests/e2e/tauri.e2e.conf.json --features e2e",
     "cargo:test-doc": "cargo test --locked --workspace --all-features --doc",
     "validate:benchmark-comparison": "node scripts/test-benchmark-comparison.mjs",
     "validate:local:serial": "node scripts/validate-local.mjs --concurrency 1",

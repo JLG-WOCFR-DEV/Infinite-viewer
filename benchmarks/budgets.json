@@ -175,6 +175,13 @@
       }
     },
     "workstation": {
+      "native-pan-zoom-60s": {
+        "p95Us": 250000,
+        "p99Us": 500000,
+        "maxUs": 1000000,
+        "minimumSamples": 180,
+        "minimumDurationMs": 60000
+      },
       "input-replay": {
         "p95Us": 75,
         "p99Us": 150,

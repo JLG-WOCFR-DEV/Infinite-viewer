@@ -54,6 +54,12 @@ for (const profile of ['smoke', 'ci', 'workstation']) {
     assert(budget.minimumSamples >= minimumSamples, `${profile}/${scenario}: insufficient samples`);
   }
 }
+const nativePanZoom = budgets.profiles.workstation['native-pan-zoom-60s'];
+assert(nativePanZoom, 'missing workstation/native-pan-zoom-60s');
+assert(nativePanZoom.p95Us <= nativePanZoom.p99Us, 'native pan/zoom p95 must not exceed p99');
+assert(nativePanZoom.p99Us <= nativePanZoom.maxUs, 'native pan/zoom p99 must not exceed max');
+assert(nativePanZoom.minimumSamples >= 180, 'native pan/zoom must retain at least 180 input-to-frame samples');
+assert(nativePanZoom.minimumDurationMs >= 60000, 'native pan/zoom must run for at least 60 seconds');
 for (const token of [
   'p50_us',
   'p95_us',
