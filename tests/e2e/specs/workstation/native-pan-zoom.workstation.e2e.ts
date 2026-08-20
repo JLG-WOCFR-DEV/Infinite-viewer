@@ -163,9 +163,7 @@ for ($sampleIndex = 0; $sampleIndex -lt 180; $sampleIndex++) {
         .filter((line) => line.trim().startsWith('{'))
         .map(parseJsonLine)
         .filter(isResourceSample);
-      if (samples.length < RESOURCE_SAMPLE_FLOOR) {
-        throw new Error(`Resource monitor returned ${samples.length} samples: ${stderr.trim()}`);
-      }
+      if (samples.length === 0 && stderr.trim()) throw new Error(`Resource monitor failed: ${stderr.trim()}`);
       return samples;
     },
   };
@@ -247,47 +245,54 @@ describe('Infinite Viewer Windows workstation soak', () => {
     const latencySamplesUs: Array<number> = [];
     const measuredStarted = performance.now();
     let iteration = 0;
+    let resourceSamples: Array<ResourceSample> = [];
 
-    while (performance.now() - measuredStarted < SOAK_DURATION_MS) {
-      const direction = iteration % 2 === 0 ? 1 : -1;
-      // oxlint-disable-next-line eslint/no-await-in-loop -- The workstation gate measures sequential trusted input-to-frame samples.
-      await measureInputToFrame(async () => {
-        await browser
-          .action('pointer', { id: 'workstation-pointer', parameters: { pointerType: 'mouse' } })
-          .move({ origin: viewport, x: -80 * direction, y: -20, duration: 0 })
-          .down('left')
-          .move({ origin: 'pointer', x: 160 * direction, y: 40, duration: 32 })
-          .up('left')
-          .perform();
-      }, latencySamplesUs);
-      // oxlint-disable-next-line eslint/no-await-in-loop -- The wheel action traverses the production DOM input hook.
-      await measureInputToFrame(async () => {
-        await browser
-          .action('wheel', { id: 'workstation-pan-wheel' })
-          .scroll({ origin: viewport, deltaX: 24 * direction, deltaY: 72 * direction, duration: 0 })
-          .perform();
-      }, latencySamplesUs);
-      // oxlint-disable-next-line eslint/no-await-in-loop -- Synchronized W3C key and wheel sources generate a trusted Ctrl-wheel zoom.
-      await measureInputToFrame(async () => {
-        const keyboard = browser
-          .action('key', { id: 'workstation-zoom-key' })
-          .down(CONTROL_KEY)
-          .pause(0)
-          .up(CONTROL_KEY);
-        const wheel = browser
-          .action('wheel', { id: 'workstation-zoom-wheel' })
-          .pause(0)
-          .scroll({ x: centerX, y: centerY, deltaY: 48 * direction, duration: 0 })
-          .pause(0);
-        await browser.performActions([keyboard.toJSON(), wheel.toJSON()]);
-        await browser.releaseActions();
-      }, latencySamplesUs);
-      iteration += 1;
+    try {
+      while (performance.now() - measuredStarted < SOAK_DURATION_MS) {
+        const direction = iteration % 2 === 0 ? 1 : -1;
+        // oxlint-disable-next-line eslint/no-await-in-loop -- The workstation gate measures sequential trusted input-to-frame samples.
+        await measureInputToFrame(async () => {
+          await browser
+            .action('pointer', { id: 'workstation-pointer', parameters: { pointerType: 'mouse' } })
+            .move({ origin: 'viewport', x: centerX - 80 * direction, y: centerY - 20, duration: 0 })
+            .down('left')
+            .move({ origin: 'pointer', x: 160 * direction, y: 40, duration: 32 })
+            .up('left')
+            .perform();
+        }, latencySamplesUs);
+        // oxlint-disable-next-line eslint/no-await-in-loop -- The wheel action traverses the production DOM input hook.
+        await measureInputToFrame(async () => {
+          await browser
+            .action('wheel', { id: 'workstation-pan-wheel' })
+            .scroll({ x: centerX, y: centerY, deltaX: 24 * direction, deltaY: 72 * direction, duration: 0 })
+            .perform();
+        }, latencySamplesUs);
+        // oxlint-disable-next-line eslint/no-await-in-loop -- Synchronized W3C key and wheel sources generate a trusted Ctrl-wheel zoom.
+        await measureInputToFrame(async () => {
+          const keyboard = browser
+            .action('key', { id: 'workstation-zoom-key' })
+            .down(CONTROL_KEY)
+            .pause(0)
+            .up(CONTROL_KEY);
+          const wheel = browser
+            .action('wheel', { id: 'workstation-zoom-wheel' })
+            .pause(0)
+            .scroll({ x: centerX, y: centerY, deltaY: 48 * direction, duration: 0 })
+            .pause(0);
+          await browser.performActions([keyboard.toJSON(), wheel.toJSON()]);
+          await browser.releaseActions();
+        }, latencySamplesUs);
+        iteration += 1;
+      }
+    } finally {
+      resourceSamples = await resourceMonitor.stop();
     }
 
     const measuredDurationMs = performance.now() - measuredStarted;
     const finalSnapshot = await readBenchmarkSnapshot();
-    const resourceSamples = await resourceMonitor.stop();
+    if (resourceSamples.length < RESOURCE_SAMPLE_FLOOR) {
+      throw new Error(`Resource monitor returned only ${resourceSamples.length} samples`);
+    }
     const sortedLatencyUs = latencySamplesUs.toSorted((left, right) => left - right);
     const p50Us = nearestRank(sortedLatencyUs, 0.5);
     const p95Us = nearestRank(sortedLatencyUs, 0.95);
