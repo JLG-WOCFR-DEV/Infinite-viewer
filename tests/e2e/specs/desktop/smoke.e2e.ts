@@ -1134,6 +1134,47 @@ describe('Infinite Viewer native desktop smoke', () => {
       expect(outcome.scanElapsedMs).toBeLessThan(30_000);
       expect(outcome.gridElapsedMs).toBeLessThan(5_000);
       expect(outcome.focusElapsedMs).toBeLessThan(5_000);
+
+      await browser.execute(() => {
+        const listbox = document.querySelector('[data-testid="atlas-viewport"] [role="listbox"]');
+        if (!(listbox instanceof HTMLElement)) throw new TypeError('Viewport listbox is unavailable');
+        listbox.focus();
+      });
+      await browser.keys('ArrowRight');
+      await expect($('[data-testid="inspector-name"]')).toHaveText('image-00513.png');
+      let focusedSemantics: unknown = null;
+      await browser.waitUntil(
+        async () => {
+          focusedSemantics = await browser.execute(() => {
+            const listbox = document.querySelector('[data-testid="atlas-viewport"] [role="listbox"]');
+            if (!(listbox instanceof HTMLElement)) throw new TypeError('Viewport listbox is unavailable');
+            const activeDescendant = listbox.getAttribute('aria-activedescendant');
+            const option = activeDescendant ? document.getElementById(activeDescendant) : null;
+            return {
+              activeDescendant,
+              activeElementIsListbox: document.activeElement === listbox,
+              optionBelongsToListbox: option ? listbox.contains(option) : false,
+              optionLabel: option?.getAttribute('aria-label') ?? null,
+              positionInSet: option?.getAttribute('aria-posinset') ?? null,
+              selected: option?.getAttribute('aria-selected') ?? null,
+              setSize: option?.getAttribute('aria-setsize') ?? null,
+            };
+          });
+          return Reflect.get(focusedSemantics ?? {}, 'positionInSet') === '514';
+        },
+        {
+          timeout: 5_000,
+          interval: 100,
+          timeoutMsg: `Virtual accessibility focus did not follow keyboard navigation: ${JSON.stringify(focusedSemantics)}`,
+        },
+      );
+      expect(Reflect.get(focusedSemantics ?? {}, 'activeElementIsListbox')).toBe(true);
+      expect(Reflect.get(focusedSemantics ?? {}, 'optionBelongsToListbox')).toBe(true);
+      expect(Reflect.get(focusedSemantics ?? {}, 'optionLabel')).toEqual(
+        expect.stringContaining('image-00513.png'),
+      );
+      expect(Reflect.get(focusedSemantics ?? {}, 'selected')).toBe('true');
+      expect(Reflect.get(focusedSemantics ?? {}, 'setSize')).toBe('10000');
     } finally {
       await rm(scanRoot, { recursive: true, force: true });
     }
