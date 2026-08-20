@@ -1,0 +1,130 @@
+import { readdir, readFile } from 'node:fs/promises';
+import { extname, join } from 'node:path';
+
+const paths = {
+  rootPackage: 'package.json',
+  desktopPackage: 'apps/desktop/package.json',
+  contractsPackage: 'packages/contracts/package.json',
+  uiPackage: 'packages/ui/package.json',
+  tauriConfig: 'apps/desktop/src-tauri/tauri.conf.json',
+  tauriE2EConfig: 'tests/e2e/tauri.e2e.conf.json',
+  html: 'apps/desktop/index.html',
+  libraryCommands: 'apps/desktop/src-tauri/src/library_commands.rs',
+  mediaHost: 'apps/desktop/src-tauri/src/media_worker_host.rs',
+  renderer: 'crates/renderer-wgpu/src/lib.rs',
+  rendererAtlas: 'crates/renderer-wgpu/src/atlas.rs',
+  app: 'apps/desktop/src/app.tsx',
+  viewport: 'apps/desktop/src/components/viewport-region.tsx',
+  status: 'apps/desktop/src/components/application-status-bar.tsx',
+  desktopE2EConfig: 'tests/e2e/wdio.desktop.conf.ts',
+  workstationE2EConfig: 'tests/e2e/wdio.workstation.conf.ts',
+  inventory: 'docs/viewer-rebranding-inventory.md',
+};
+
+const entries = Object.fromEntries(
+  await Promise.all(Object.entries(paths).map(async ([key, path]) => [key, await readFile(path, 'utf8')])),
+);
+const json = Object.fromEntries(
+  ['rootPackage', 'desktopPackage', 'contractsPackage', 'uiPackage', 'tauriConfig', 'tauriE2EConfig'].map(
+    (key) => [key, JSON.parse(entries[key])],
+  ),
+);
+
+requireEqual(json.rootPackage.name, 'infinite-viewer', 'root package identity');
+requireEqual(json.tauriConfig.productName, 'Infinite Viewer', 'Tauri product name');
+requireEqual(json.tauriConfig.identifier, 'fr.jlgwocfr.infinite-viewer', 'Tauri production identifier');
+requireEqual(json.tauriConfig.app?.windows?.[0]?.title, 'Infinite Viewer', 'Tauri main-window title');
+requireEqual(json.tauriE2EConfig.identifier, 'fr.jlgwocfr.infinite-viewer.e2e', 'Tauri E2E identifier');
+requireIncludes(entries.html, '<title>Infinite Viewer</title>', paths.html);
+
+requireEqual(json.desktopPackage.name, '@atlas/desktop', 'transitional desktop workspace');
+requireEqual(json.contractsPackage.name, '@atlas/contracts', 'transitional contracts workspace');
+requireEqual(json.uiPackage.name, '@atlas/ui', 'transitional UI workspace');
+
+for (const key of ['desktopE2EConfig', 'workstationE2EConfig']) {
+  requirePrecedes(entries[key], 'INFINITE_VIEWER_E2E_BINARY', 'ATLAS_E2E_BINARY', paths[key]);
+}
+requireIncludes(entries.libraryCommands, 'join("catalog").join("atlas.sqlite3")', paths.libraryCommands);
+requireIncludes(entries.mediaHost, 'ATLAS_MEDIA_WORKER_PATH', paths.mediaHost);
+requireIncludes(entries.mediaHost, '"atlas-media-worker.exe"', paths.mediaHost);
+requireIncludes(entries.mediaHost, '"atlas-media-worker"', paths.mediaHost);
+
+requireIncludes(entries.app, 'data-testid="atlas-app"', paths.app);
+requireIncludes(entries.viewport, 'data-testid="atlas-viewport"', paths.viewport);
+requireIncludes(entries.status, 'data-testid="atlas-status"', paths.status);
+
+for (const technicalName of [
+  'ATLAS_PAGE_SIZE',
+  'ATLAS_PADDING',
+  'ATLAS_MAX_PAGES',
+  'DynamicAtlasAllocator',
+]) {
+  requireIncludes(entries.renderer, technicalName, paths.renderer);
+}
+requireIncludes(entries.rendererAtlas, 'pub struct AtlasAllocation', paths.rendererAtlas);
+requireIncludes(entries.rendererAtlas, 'pub struct DynamicAtlasAllocator', paths.rendererAtlas);
+
+for (const heading of [
+  '## Identité produit déjà canonique',
+  '## Noms transitoires à migrer avec compatibilité',
+  '## Identité persistée : migration obligatoire',
+  '## Noms à ne pas rebrander',
+  '## Ordre B11',
+]) {
+  requireIncludes(entries.inventory, heading, paths.inventory);
+}
+
+const frontendFiles = await sourceFiles('apps/desktop/src');
+const frontendSources = await Promise.all(
+  frontendFiles.map(async (file) => ({ file, source: await readFile(file, 'utf8') })),
+);
+for (const { file, source } of frontendSources) {
+  for (const [index, line] of source.split(/\r?\n/u).entries()) {
+    if (line.includes('Atlas') && !line.includes('AtlasTooltipProvider')) {
+      throw new Error(
+        `${file}:${index + 1} introduces Atlas into the frontend outside the inventoried symbol`,
+      );
+    }
+  }
+}
+
+console.log(
+  'Viewer rebranding inventory validated: Infinite Viewer is public; runtime aliases stay transitional; texture-atlas names stay technical.',
+);
+
+async function sourceFiles(directory) {
+  const directoryEntries = await readdir(directory, { withFileTypes: true });
+  const files = await Promise.all(
+    directoryEntries.map(async (entry) => {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) return sourceFiles(path);
+      if (
+        ['.ts', '.tsx'].includes(extname(entry.name)) &&
+        !entry.name.endsWith('.test.ts') &&
+        !entry.name.endsWith('.test.tsx')
+      ) {
+        return [path];
+      }
+      return [];
+    }),
+  );
+  return files.flat();
+}
+
+function requireEqual(actual, expected, label) {
+  if (actual !== expected) {
+    throw new Error(`${label} must be ${JSON.stringify(expected)}, received ${JSON.stringify(actual)}`);
+  }
+}
+
+function requireIncludes(text, expected, label) {
+  if (!text.includes(expected)) throw new Error(`${label} is missing ${JSON.stringify(expected)}`);
+}
+
+function requirePrecedes(text, primary, fallback, label) {
+  const primaryIndex = text.indexOf(primary);
+  const fallbackIndex = text.indexOf(fallback);
+  if (primaryIndex < 0 || fallbackIndex < 0 || primaryIndex >= fallbackIndex) {
+    throw new Error(`${label} must read ${primary} before compatibility alias ${fallback}`);
+  }
+}
