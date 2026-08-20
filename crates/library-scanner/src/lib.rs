@@ -1,4 +1,8 @@
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, VecDeque};
 use std::fs;
+use std::fs::File;
+use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{
     Arc,
@@ -7,13 +11,18 @@ use std::sync::{
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use atlas_native_file_id::{NativeFileIdKey, NativeFileIdProbe, probe_path};
-use atlas_native_path_key::NativePathKey;
+use atlas_native_path_key::{MAX_PAYLOAD_LEN, NativePathKey};
 use image::metadata::Orientation;
 use image::{ImageDecoder, ImageFormat, ImageReader};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 use walkdir::{DirEntry, WalkDir};
+
+const CANDIDATE_RUN_CAPACITY: usize = 16_384;
+const MAX_CANDIDATE_RUNS: usize = 64;
+const MAX_SCAN_BATCH_SIZE: usize = 4_096;
+const MAX_PENDING_ENUMERATION_ISSUES: usize = 256;
 
 mod watch;
 
@@ -163,13 +172,182 @@ pub struct ScanSession {
     root_path_display: String,
     root_path: String,
     started_at_ms: i64,
-    candidates: Vec<PathBuf>,
+    candidates: CandidateSpool,
     next_candidate: usize,
     discovered_count: usize,
     skipped_count: usize,
     issue_count: usize,
     reconciliation_safe: bool,
     pending_issues: Vec<ScanIssue>,
+}
+
+#[derive(Debug)]
+struct CandidateSpoolBuilder {
+    buffer: Vec<NativePathKey>,
+    runs: Vec<File>,
+    total_count: usize,
+    run_capacity: usize,
+    max_runs: usize,
+}
+
+impl CandidateSpoolBuilder {
+    fn new() -> Self {
+        Self::with_limits(CANDIDATE_RUN_CAPACITY, MAX_CANDIDATE_RUNS)
+    }
+
+    fn with_limits(run_capacity: usize, max_runs: usize) -> Self {
+        Self {
+            buffer: Vec::with_capacity(run_capacity.max(1)),
+            runs: Vec::new(),
+            total_count: 0,
+            run_capacity: run_capacity.max(1),
+            max_runs: max_runs.max(2),
+        }
+    }
+
+    fn push(&mut self, relative_path: &Path) -> Result<(), ScanError> {
+        let key = NativePathKey::from_relative_path(relative_path)
+            .map_err(|error| ScanError::NativePath(error.to_string()))?;
+        self.buffer.push(key);
+        self.total_count = self.total_count.saturating_add(1);
+        if self.buffer.len() >= self.run_capacity {
+            self.flush_run()?;
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<CandidateSpool, ScanError> {
+        self.flush_run()?;
+        Ok(CandidateSpool {
+            merger: RunMerger::new(self.runs)?,
+            replay: VecDeque::new(),
+            total_count: self.total_count,
+        })
+    }
+
+    fn flush_run(&mut self) -> Result<(), ScanError> {
+        if self.buffer.is_empty() {
+            return Ok(());
+        }
+        self.buffer.sort_unstable();
+        let mut file = tempfile::tempfile()?;
+        {
+            let mut writer = BufWriter::new(&mut file);
+            for key in self.buffer.drain(..) {
+                write_candidate_key(&mut writer, &key)?;
+            }
+            writer.flush()?;
+        }
+        file.seek(SeekFrom::Start(0))?;
+        self.runs.push(file);
+        if self.runs.len() >= self.max_runs {
+            self.collapse_runs()?;
+        }
+        Ok(())
+    }
+
+    fn collapse_runs(&mut self) -> Result<(), ScanError> {
+        let mut merger = RunMerger::new(std::mem::take(&mut self.runs))?;
+        let mut file = tempfile::tempfile()?;
+        {
+            let mut writer = BufWriter::new(&mut file);
+            while let Some(key) = merger.next_key()? {
+                write_candidate_key(&mut writer, &key)?;
+            }
+            writer.flush()?;
+        }
+        file.seek(SeekFrom::Start(0))?;
+        self.runs.push(file);
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+struct CandidateSpool {
+    merger: RunMerger,
+    replay: VecDeque<NativePathKey>,
+    total_count: usize,
+}
+
+impl CandidateSpool {
+    fn next_key(&mut self) -> Result<Option<NativePathKey>, ScanError> {
+        self.replay
+            .pop_front()
+            .map_or_else(|| self.merger.next_key(), |key| Ok(Some(key)))
+    }
+
+    fn requeue_front(&mut self, keys: Vec<NativePathKey>) {
+        for key in keys.into_iter().rev() {
+            self.replay.push_front(key);
+        }
+    }
+
+    const fn len(&self) -> usize {
+        self.total_count
+    }
+}
+
+#[derive(Debug)]
+struct RunMerger {
+    readers: Vec<BufReader<File>>,
+    heads: BinaryHeap<Reverse<(NativePathKey, usize)>>,
+}
+
+impl RunMerger {
+    fn new(files: Vec<File>) -> Result<Self, ScanError> {
+        let mut readers = files.into_iter().map(BufReader::new).collect::<Vec<_>>();
+        let mut heads = BinaryHeap::new();
+        for (index, reader) in readers.iter_mut().enumerate() {
+            if let Some(key) = read_candidate_key(reader)? {
+                heads.push(Reverse((key, index)));
+            }
+        }
+        Ok(Self { readers, heads })
+    }
+
+    fn next_key(&mut self) -> Result<Option<NativePathKey>, ScanError> {
+        let Some(Reverse((key, index))) = self.heads.pop() else {
+            return Ok(None);
+        };
+        if let Some(next) = read_candidate_key(&mut self.readers[index])? {
+            self.heads.push(Reverse((next, index)));
+        }
+        Ok(Some(key))
+    }
+}
+
+fn write_candidate_key(writer: &mut impl Write, key: &NativePathKey) -> Result<(), ScanError> {
+    let blob = key.as_blob();
+    let length = u32::try_from(blob.len())
+        .map_err(|_| ScanError::NativePath("candidate path key exceeds the spool record limit".to_owned()))?;
+    writer.write_all(&length.to_le_bytes())?;
+    writer.write_all(blob)?;
+    Ok(())
+}
+
+fn read_candidate_key(reader: &mut impl Read) -> Result<Option<NativePathKey>, ScanError> {
+    let mut length = [0_u8; 4];
+    let read = reader.read(&mut length[..1])?;
+    if read == 0 {
+        return Ok(None);
+    }
+    reader.read_exact(&mut length[1..])?;
+    let length = usize::try_from(u32::from_le_bytes(length))
+        .map_err(|_| ScanError::NativePath("candidate spool length does not fit usize".to_owned()))?;
+    if length > MAX_PAYLOAD_LEN.saturating_add(12) {
+        return Err(ScanError::NativePath(
+            "candidate spool record exceeds the native path limit".to_owned(),
+        ));
+    }
+    let mut blob = vec![0_u8; length];
+    reader.read_exact(&mut blob)?;
+    NativePathKey::from_blob(blob)
+        .map(Some)
+        .map_err(|error| ScanError::NativePath(error.to_string()))
+}
+
+fn scan_batch_target(requested: usize) -> usize {
+    requested.clamp(1, MAX_SCAN_BATCH_SIZE)
 }
 
 #[derive(Debug, Error)]
@@ -277,8 +455,9 @@ impl ScanSession {
         let root_id = stable_uuid(root_path_display.as_bytes());
         let root_path = root_path_display.clone();
         let max_depth = if options.recursive { usize::MAX } else { 1 };
-        let mut candidates = Vec::new();
+        let mut candidates = CandidateSpoolBuilder::new();
         let mut pending_issues = Vec::new();
+        let mut enumeration_issue_count = 0_usize;
         let mut reconciliation_safe = root_file_id_key.is_some();
         let mut skipped_count = 0_usize;
         let walker = WalkDir::new(&canonical_root)
@@ -295,12 +474,15 @@ impl ScanSession {
                 Ok(entry) => entry,
                 Err(error) => {
                     reconciliation_safe = false;
-                    pending_issues.push(ScanIssue {
-                        path: error
-                            .path()
-                            .map_or_else(String::new, |path| path.to_string_lossy().into_owned()),
-                        message: error.to_string(),
-                    });
+                    enumeration_issue_count = enumeration_issue_count.saturating_add(1);
+                    if pending_issues.len() < MAX_PENDING_ENUMERATION_ISSUES {
+                        pending_issues.push(ScanIssue {
+                            path: error
+                                .path()
+                                .map_or_else(String::new, |path| path.to_string_lossy().into_owned()),
+                            message: error.to_string(),
+                        });
+                    }
                     continue;
                 }
             };
@@ -308,23 +490,23 @@ impl ScanSession {
                 continue;
             }
             if let Some(limit) = options.max_entries
-                && candidates.len() >= limit
+                && candidates.total_count >= limit
             {
                 reconciliation_safe = false;
                 break;
             }
             if has_supported_extension(entry.path()) {
-                candidates.push(entry.into_path());
+                let relative_path = entry
+                    .path()
+                    .strip_prefix(&canonical_root)
+                    .map_err(|error| ScanError::InvalidRoot(error.to_string()))?;
+                candidates.push(relative_path)?;
             } else {
                 skipped_count = skipped_count.saturating_add(1);
             }
         }
-        candidates.sort_by(|left, right| {
-            left.strip_prefix(&canonical_root)
-                .unwrap_or(left)
-                .cmp(right.strip_prefix(&canonical_root).unwrap_or(right))
-        });
-        let issue_count = pending_issues.len();
+        let candidates = candidates.finish()?;
+        let issue_count = enumeration_issue_count;
 
         Ok(Self {
             canonical_root,
@@ -389,9 +571,10 @@ impl ScanSession {
             return Ok(None);
         }
 
+        let batch_target = scan_batch_target(batch_size);
         let batch_end = self
             .next_candidate
-            .saturating_add(batch_size.max(1))
+            .saturating_add(batch_target)
             .min(self.candidates.len());
         let start_processed_count = self.next_candidate;
         let mut assets = Vec::with_capacity(batch_end.saturating_sub(self.next_candidate));
@@ -399,17 +582,28 @@ impl ScanSession {
         let mut observed_paths = Vec::with_capacity(batch_end.saturating_sub(self.next_candidate));
         let mut issues = std::mem::take(&mut self.pending_issues);
         let carried_issue_count = issues.len();
-        for path in &self.candidates[self.next_candidate..batch_end] {
+        let mut consumed_keys = Vec::with_capacity(batch_end.saturating_sub(self.next_candidate));
+        while self.next_candidate.saturating_add(consumed_keys.len()) < batch_end {
             if cancellation.is_cancelled() {
                 self.pending_issues = issues.drain(..carried_issue_count).collect();
+                self.candidates.requeue_front(consumed_keys);
                 return Err(ScanError::Cancelled {
                     scan_id: self.scan_id,
                 });
             }
-            let relative_path = path
-                .strip_prefix(&self.canonical_root)
-                .map_err(|error| ScanError::InvalidRoot(error.to_string()))?;
-            let file_observation = match observe_file(path, relative_path) {
+            let Some(relative_path_key) = self.candidates.next_key()? else {
+                return Err(ScanError::IncompleteSession {
+                    processed_count: self.next_candidate.saturating_add(consumed_keys.len()),
+                    total_count: self.candidates.len(),
+                    pending_issue_count: self.pending_issues.len(),
+                });
+            };
+            let relative_path = relative_path_key
+                .to_path_buf()
+                .map_err(|error| ScanError::NativePath(error.to_string()))?;
+            let path = self.canonical_root.join(&relative_path);
+            consumed_keys.push(relative_path_key);
+            let file_observation = match observe_file(&path, &relative_path) {
                 Ok(observation) => observation,
                 Err(message) => {
                     self.reconciliation_safe = false;
@@ -429,7 +623,7 @@ impl ScanSession {
                     message: message.clone(),
                 });
             }
-            match scan_file(&self.canonical_root, self.root_id, path, &file_observation) {
+            match scan_file(&self.canonical_root, self.root_id, &path, &file_observation) {
                 Ok(asset) => assets.push(asset),
                 Err(message) => issues.push(ScanIssue {
                     path: path.to_string_lossy().into_owned(),
@@ -748,8 +942,9 @@ mod tests {
     #[cfg(unix)]
     use super::native_path_fields;
     use super::{
-        ScanCancellationToken, ScanError, ScanOptions, ScanSession, native_timestamp, scan_root,
-        timestamp_to_milliseconds,
+        CANDIDATE_RUN_CAPACITY, CandidateSpoolBuilder, MAX_CANDIDATE_RUNS, MAX_SCAN_BATCH_SIZE,
+        ScanCancellationToken, ScanError, ScanOptions, ScanSession, native_timestamp, scan_batch_target,
+        scan_root, timestamp_to_milliseconds,
     };
 
     #[test]
@@ -832,6 +1027,162 @@ mod tests {
         let report = scan_root(directory.path(), ScanOptions::default())?;
         assert!(report.assets.is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn candidate_spool_keeps_order_and_memory_fan_in_bounded_across_collapses()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut builder = CandidateSpoolBuilder::with_limits(2, 3);
+        for name in [
+            "09.png", "01.png", "08.png", "02.png", "07.png", "03.png", "06.png", "04.png", "05.png",
+        ] {
+            builder.push(std::path::Path::new(name))?;
+            assert!(builder.buffer.len() <= 2);
+            assert!(builder.runs.len() < 3);
+        }
+        let mut spool = builder.finish()?;
+        assert_eq!(spool.len(), 9);
+        assert!(spool.merger.readers.len() < 3);
+
+        let mut names = Vec::new();
+        while let Some(key) = spool.next_key()? {
+            names.push(key.display_lossy());
+        }
+        assert_eq!(
+            names,
+            [
+                "01.png", "02.png", "03.png", "04.png", "05.png", "06.png", "07.png", "08.png", "09.png"
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn candidate_spool_requeues_uncommitted_keys_and_caps_batch_backpressure()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut builder = CandidateSpoolBuilder::with_limits(2, 3);
+        for name in ["a.png", "b.png", "c.png"] {
+            builder.push(std::path::Path::new(name))?;
+        }
+        let mut spool = builder.finish()?;
+        let first = spool.next_key()?.ok_or("first candidate missing")?;
+        let second = spool.next_key()?.ok_or("second candidate missing")?;
+        spool.requeue_front(vec![first, second]);
+
+        let mut names = Vec::new();
+        while let Some(key) = spool.next_key()? {
+            names.push(key.display_lossy());
+        }
+        assert_eq!(names, ["a.png", "b.png", "c.png"]);
+        assert_eq!(scan_batch_target(0), 1);
+        assert_eq!(scan_batch_target(256), 256);
+        assert_eq!(scan_batch_target(usize::MAX), MAX_SCAN_BATCH_SIZE);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "release-only million-entry spool evidence"]
+    fn million_candidate_spool_benchmark() -> Result<(), Box<dyn std::error::Error>> {
+        const ENTRY_COUNT: usize = 1_000_000;
+        const SAMPLE_BLOCK: usize = 10_000;
+
+        let output = std::env::var_os("ATLAS_SCAN_SPOOL_BENCH_OUTPUT")
+            .map(std::path::PathBuf::from)
+            .ok_or("ATLAS_SCAN_SPOOL_BENCH_OUTPUT is required")?;
+        let machine = std::env::var("ATLAS_BENCH_MACHINE")?;
+        let git_output = std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .output()?;
+        if !git_output.status.success() {
+            return Err("git rev-parse HEAD failed".into());
+        }
+        let git_sha = String::from_utf8(git_output.stdout)?.trim().to_owned();
+        let started = std::time::Instant::now();
+        let mut builder = CandidateSpoolBuilder::new();
+        let mut push_samples_us = Vec::with_capacity(ENTRY_COUNT / SAMPLE_BLOCK);
+        let mut peak_buffered_candidates = 0_usize;
+        let mut peak_run_files = 0_usize;
+        for block in 0..(ENTRY_COUNT / SAMPLE_BLOCK) {
+            let sample_started = std::time::Instant::now();
+            for offset in 0..SAMPLE_BLOCK {
+                let ordinal = ENTRY_COUNT
+                    .saturating_sub(1)
+                    .saturating_sub(block.saturating_mul(SAMPLE_BLOCK).saturating_add(offset));
+                builder.push(std::path::Path::new(&format!("candidate-{ordinal:07}.png")))?;
+                peak_buffered_candidates = peak_buffered_candidates.max(builder.buffer.len());
+                peak_run_files = peak_run_files.max(builder.runs.len());
+            }
+            push_samples_us.push(sample_started.elapsed().as_micros());
+        }
+        let mut spool = builder.finish()?;
+        let merge_reader_count = spool.merger.readers.len();
+        let mut pop_samples_us = Vec::with_capacity(ENTRY_COUNT / SAMPLE_BLOCK);
+        for block in 0..(ENTRY_COUNT / SAMPLE_BLOCK) {
+            let sample_started = std::time::Instant::now();
+            for offset in 0..SAMPLE_BLOCK {
+                let ordinal = block.saturating_mul(SAMPLE_BLOCK).saturating_add(offset);
+                let key = spool.next_key()?.ok_or("candidate spool ended early")?;
+                assert_eq!(key.display_lossy(), format!("candidate-{ordinal:07}.png"));
+            }
+            pop_samples_us.push(sample_started.elapsed().as_micros());
+        }
+        assert!(spool.next_key()?.is_none());
+        let evidence_valid = !machine.trim().is_empty() && git_sha.len() == 40;
+        let passed = !cfg!(debug_assertions)
+            && evidence_valid
+            && peak_buffered_candidates <= CANDIDATE_RUN_CAPACITY
+            && peak_run_files < MAX_CANDIDATE_RUNS
+            && merge_reader_count < MAX_CANDIDATE_RUNS;
+        let report = serde_json::json!({
+            "schemaVersion": 1,
+            "profile": "scan-spool-1m",
+            "machine": machine,
+            "gitSha": git_sha,
+            "generatedAtUnixMs": super::now_ms()?,
+            "releaseBuild": !cfg!(debug_assertions),
+            "evidenceValid": evidence_valid,
+            "entryCount": ENTRY_COUNT,
+            "runCapacity": CANDIDATE_RUN_CAPACITY,
+            "maximumRunFiles": MAX_CANDIDATE_RUNS,
+            "peakBufferedCandidates": peak_buffered_candidates,
+            "peakRunFiles": peak_run_files,
+            "mergeReaderCount": merge_reader_count,
+            "measuredDurationMs": started.elapsed().as_millis(),
+            "passed": passed,
+            "scenarios": [
+                benchmark_samples("candidate-spool-push-10k", &mut push_samples_us),
+                benchmark_samples("candidate-spool-pop-10k", &mut pop_samples_us),
+            ],
+        });
+        if let Some(parent) = output.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(output, serde_json::to_vec_pretty(&report)?)?;
+        assert!(passed);
+        Ok(())
+    }
+
+    fn benchmark_samples(name: &str, samples: &mut [u128]) -> serde_json::Value {
+        samples.sort_unstable();
+        let measured_duration_us = samples.iter().copied().sum::<u128>();
+        serde_json::json!({
+            "name": name,
+            "sampleCount": samples.len(),
+            "quantileSampleCount": samples.len(),
+            "measuredDurationMs": measured_duration_us / 1_000,
+            "p50Us": percentile(samples, 50),
+            "p95Us": percentile(samples, 95),
+            "p99Us": percentile(samples, 99),
+            "maxUs": samples.last().copied().unwrap_or_default(),
+        })
+    }
+
+    fn percentile(samples: &[u128], percentile: usize) -> u128 {
+        if samples.is_empty() {
+            return 0;
+        }
+        let rank = samples.len().saturating_mul(percentile).saturating_add(99) / 100;
+        samples[rank.saturating_sub(1).min(samples.len().saturating_sub(1))]
     }
 
     #[test]
