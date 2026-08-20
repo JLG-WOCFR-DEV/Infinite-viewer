@@ -1,9 +1,4 @@
-import {
-  type BrowseClassificationFilter,
-  type BrowsePage,
-  type LayoutMode,
-  type ViewportSyncResult,
-} from '@atlas/contracts';
+import { type BrowseClassificationFilter, type LayoutMode, type ViewportSyncResult } from '@atlas/contracts';
 import { AtlasTooltipProvider } from '@atlas/ui';
 import { atlasLightTheme, atlasTokens } from '@atlas/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
@@ -20,14 +15,16 @@ import { ViewportRegion } from './components/viewport-region';
 import { BROWSE_WINDOW_PAGE_SIZE } from './hooks/browse-window-scheduling';
 import { useApplicationShortcuts } from './hooks/use-application-shortcuts';
 import { useApplicationCommandPalette } from './hooks/use-application-command-palette';
+import { useApplicationDiagnostics } from './hooks/use-application-diagnostics';
+import { useApplicationStoreBindings } from './hooks/use-application-store-bindings';
 import { useAssetClassificationEditor } from './hooks/use-asset-classification-editor';
 import { useAssetGeometryEditor } from './hooks/use-asset-geometry-editor';
 import { useBrowseClassificationFilter } from './hooks/use-browse-classification-filter';
 import { useBrowsePageWindow } from './hooks/use-browse-page-window';
-import { useDiagnosticRuntimeSnapshot } from './hooks/use-diagnostic-runtime-snapshot';
 import { useFocusNavigation } from './hooks/use-focus-navigation';
 import { useLibraryFolderIntake } from './hooks/use-library-folder-intake';
 import { useLibraryScanController } from './hooks/use-library-scan-controller';
+import { useLibrarySelectionView } from './hooks/use-library-selection-view';
 import { useMediaPreviewPipeline } from './hooks/use-media-preview-pipeline';
 import { useRenameSession, type RenameSession } from './hooks/use-rename-session';
 import {
@@ -37,10 +34,7 @@ import {
   scanLibraryFolder,
 } from './services/library-service';
 import { resetViewportCamera, revealViewportItem } from './services/viewport-service';
-import { useDiagnosticLogStore } from './stores/use-diagnostic-log-store';
 import { useLibraryStore } from './stores/use-library-store';
-import { useMediaWorkerStore } from './stores/use-media-worker-store';
-import { useUiStore } from './stores/use-ui-store';
 
 const WEBVIEW_READY_MS = performance.now();
 
@@ -100,190 +94,80 @@ const styles = stylex.create({
 });
 
 export function App() {
-  const layoutMode = useUiStore((state) => state.layoutMode);
-  const theme = useUiStore((state) => state.theme);
-  const sidebarVisible = useUiStore((state) => state.sidebarVisible);
-  const inspectorVisible = useUiStore((state) => state.inspectorVisible);
-  const diagnosticConsoleOpen = useUiStore((state) => state.diagnosticConsoleOpen);
-  const setLayoutMode = useUiStore((state) => state.setLayoutMode);
-  const enterFocus = useUiStore((state) => state.enterFocus);
-  const exitFocus = useUiStore((state) => state.exitFocus);
-  const setTheme = useUiStore((state) => state.setTheme);
-  const toggleSidebar = useUiStore((state) => state.toggleSidebar);
-  const toggleInspector = useUiStore((state) => state.toggleInspector);
-  const toggleDiagnosticConsole = useUiStore((state) => state.toggleDiagnosticConsole);
-  const libraryStatus = useLibraryStore((state) => state.status);
-  const rootId = useLibraryStore((state) => state.rootId);
-  const rootPath = useLibraryStore((state) => state.rootPath);
-  const catalogTotal = useLibraryStore((state) => state.catalogTotal);
-  const libraryTotal = useLibraryStore((state) => state.total);
-  const browseWindowOffset = useLibraryStore((state) => state.windowOffset);
-  const browseWindowLimit = useLibraryStore((state) => state.windowLimit);
-  const catalogRevision = useLibraryStore((state) => state.catalogRevision);
-  const assets = useLibraryStore((state) => state.assets);
-  const scanIssues = useLibraryStore((state) => state.issues);
-  const scanProgress = useLibraryStore((state) => state.scanProgress);
-  const scanSummary = useLibraryStore((state) => state.scanSummary);
-  const libraryError = useLibraryStore((state) => state.error);
-  const selectedLocationKey = useLibraryStore((state) => state.selectedLocationKey);
-  const selectedLocationKeys = useLibraryStore((state) => state.selectedLocationKeys);
-  const setLibraryStatus = useLibraryStore((state) => state.setStatus);
-  const setBrowseWindow = useLibraryStore((state) => state.setBrowseWindow);
-  const reconcileRenameRefresh = useLibraryStore((state) => state.reconcileRenameRefresh);
-  const selectLocation = useLibraryStore((state) => state.selectLocation);
-  const moveSelection = useLibraryStore((state) => state.moveSelection);
-  const moveSelectionToBoundary = useLibraryStore((state) => state.moveSelectionToBoundary);
-  const selectAllAssets = useLibraryStore((state) => state.selectAll);
-  const mediaWorkerStatus = useMediaWorkerStore((state) => state.status);
-  const mediaCompletedJobs = useMediaWorkerStore((state) => state.completedJobs);
-  const mediaFailedJobs = useMediaWorkerStore((state) => state.failedJobs);
-  const mediaWorkerFailure = useMediaWorkerStore((state) => state.lastFailure);
-  const diagnosticErrorCount = useDiagnosticLogStore(
-    (state) => state.entries.filter((entry) => entry.level === 'error').length,
-  );
-  const diagnosticProbe = useDiagnosticLogStore((state) => state.probe);
-  const retryFailedPreviews = useMediaWorkerStore((state) => state.retryFailedPreviews);
+  const stores = useApplicationStoreBindings();
+  const { enterFocus, selectLocation } = stores;
   const [rendererState, setRendererState] = useState(EMPTY_RENDERER_STATE);
   const renameSessionRef = useRef<RenameSession | null>(null);
-  const {
-    filter: browseFilter,
-    setFilter: setBrowseFilter,
-    loading: browseFilterLoading,
-    error: browseFilterError,
-    reset: resetBrowseFilterForScan,
-  } = useBrowseClassificationFilter({
-    rootId,
-    libraryStatus,
-    catalogRevision,
+  const browse = useBrowseClassificationFilter({
+    rootId: stores.rootId,
+    libraryStatus: stores.libraryStatus,
+    catalogRevision: stores.catalogRevision,
     readPage: readFilteredBrowsePage,
   });
   const isLibraryScanBlocked = useCallback(() => renameSessionRef.current !== null, []);
-  const { ingestFolderGrant, cancelLibraryScan, invalidateLibraryScan } = useLibraryScanController({
-    rootAvailable: rootId !== null,
+  const scan = useLibraryScanController({
+    rootAvailable: stores.rootId !== null,
     isBlocked: isLibraryScanBlocked,
     runScan: runLibraryScan,
     readInitialPage: readInitialScanPage,
-    onPrepare: resetBrowseFilterForScan,
+    onPrepare: browse.reset,
   });
-  const {
-    dropHover,
-    openFolder: handleOpenFolder,
-    openSamples: handleOpenSamples,
-  } = useLibraryFolderIntake({
-    rootAvailable: rootId !== null,
+  const intake = useLibraryFolderIntake({
+    rootAvailable: stores.rootId !== null,
     isBlocked: isLibraryScanBlocked,
     chooseFolder: chooseLibraryFolder,
     openSamples: openSampleLibrary,
-    ingestFolderGrant,
+    ingestFolderGrant: scan.ingestFolderGrant,
   });
-
-  const selectedAsset = useMemo(
-    () => assets.find((asset) => asset.locationKey === selectedLocationKey) ?? null,
-    [assets, selectedLocationKey],
+  const selection = useLibrarySelectionView(
+    stores.assets,
+    stores.selectedLocationKey,
+    stores.selectedLocationKeys,
   );
-  const {
-    error: focusNavigationError,
-    navigate: navigateFocus,
-    navigateBoundary: navigateFocusToBoundary,
-  } = useFocusNavigation({
-    rootId,
-    total: libraryTotal,
-    filter: browseFilter,
-    selectedLayoutIndex: selectedAsset?.layoutIndex ?? null,
+  const focusNavigation = useFocusNavigation({
+    rootId: stores.rootId,
+    total: stores.libraryTotal,
+    filter: browse.filter,
+    selectedLayoutIndex: selection.selectedAsset?.layoutIndex ?? null,
   });
-
-  const selectedAssets = useMemo(() => {
-    const assetsByLocation = new Map(assets.map((asset) => [asset.locationKey, asset]));
-    return selectedLocationKeys.flatMap((locationKey) => {
-      const asset = assetsByLocation.get(locationKey);
-      return asset ? [asset] : [];
-    });
-  }, [assets, selectedLocationKeys]);
-
-  const selectedContentAssets = useMemo(
-    () => [...new Map(selectedAssets.map((asset) => [asset.assetId, asset])).values()],
-    [selectedAssets],
-  );
-  const {
-    session: renameSession,
-    latestOperation: latestRenameOperation,
-    renameOpenTriggerRef,
-    renameHistoryTriggerRef,
-    selectionLabelRef,
-    open: handleOpenRename,
-    openHistory: handleOpenRenameHistory,
-    close: handleCloseRename,
-    completed: handleRenameCompleted,
-    resumeCompleted: handleRenameResumeCompleted,
-    resumeInvalidated: handleRenameResumeInvalidated,
-    refreshHistory: refreshRenameHistory,
-  } = useRenameSession({
-    rootId,
-    selectedAssets,
-    inspectorVisible,
-    browseFilter,
+  const rename = useRenameSession({
+    rootId: stores.rootId,
+    selectedAssets: selection.selectedAssets,
+    inspectorVisible: stores.inspectorVisible,
+    browseFilter: browse.filter,
     sessionRef: renameSessionRef,
-    invalidateLibraryScan,
-    setLibraryStatus,
-    toggleInspector,
-    reconcileRenameRefresh,
+    invalidateLibraryScan: scan.invalidateLibraryScan,
+    setLibraryStatus: stores.setLibraryStatus,
+    toggleInspector: stores.toggleInspector,
+    reconcileRenameRefresh: stores.reconcileRenameRefresh,
   });
-  const {
-    saving: classificationSaving,
-    error: classificationError,
-    change: handleClassificationChange,
-  } = useAssetClassificationEditor({
-    selectedLocationKey,
-    selectedContentAssets,
+  const classification = useAssetClassificationEditor({
+    selectedLocationKey: stores.selectedLocationKey,
+    selectedContentAssets: selection.selectedContentAssets,
   });
-  const {
-    saving: geometrySaving,
-    error: geometryError,
-    draft: cropDraft,
-    displayAsset: cropDisplayAsset,
-    cropPreview,
-    rotate: handleRotate,
-    setCrop: handleSetCrop,
-    setStraighten: handleStraightenChange,
-    setFreeCrop: handleSetFreeCrop,
-    updateCropPreview: handleCropPreviewChange,
-    applyCrop: handleApplyCrop,
-    cancelCrop: handleCancelCrop,
-    discardCrop: handleDiscardCropFromShortcut,
-  } = useAssetGeometryEditor({
-    selectedLocationKey,
-    selectedAsset,
-    selectedContentAssets,
+  const geometry = useAssetGeometryEditor({
+    selectedLocationKey: stores.selectedLocationKey,
+    selectedAsset: selection.selectedAsset,
+    selectedContentAssets: selection.selectedContentAssets,
   });
-  const {
-    open: commandPaletteOpen,
-    query: paletteQuery,
-    search: librarySearch,
-    commands: filteredCommands,
-    setQuery: setPaletteQuery,
-    setOpen: setCommandPaletteOpen,
-    changeOpen: handleCommandPaletteOpenChange,
-    runCommand: runPaletteCommand,
-    openAsset: openPaletteAsset,
-    restartWorker: handleRestartMediaWorker,
-  } = useApplicationCommandPalette({
-    renameActive: renameSession !== null,
-    selectedCount: selectedAssets.length,
-    onOpenFolder: handleOpenFolder,
-    onOpenSamples: handleOpenSamples,
-    onOpenRename: handleOpenRename,
-    onRotate: handleRotate,
-    onSetCrop: handleSetCrop,
+  const palette = useApplicationCommandPalette({
+    renameActive: rename.session !== null,
+    selectedCount: selection.selectedAssets.length,
+    onOpenFolder: intake.openFolder,
+    onOpenSamples: intake.openSamples,
+    onOpenRename: rename.open,
+    onRotate: geometry.rotate,
+    onSetCrop: geometry.setCrop,
   });
 
   const collections = useMemo(
-    () => [['Toutes les images', catalogTotal.toLocaleString('fr-FR')]] as const,
-    [catalogTotal],
+    () => [['Toutes les images', stores.catalogTotal.toLocaleString('fr-FR')]] as const,
+    [stores.catalogTotal],
   );
 
   useEffect(() => {
-    document.documentElement.dataset['theme'] = theme;
-  }, [theme]);
+    document.documentElement.dataset['theme'] = stores.theme;
+  }, [stores.theme]);
 
   const handleRevealSelectionFromShortcut = useCallback(() => {
     const itemId = useLibraryStore.getState().selectedLocationKey;
@@ -294,26 +178,26 @@ export function App() {
   }, []);
 
   useApplicationShortcuts({
-    commandPaletteOpen,
-    cropDraftActive: cropDraft !== null,
-    layoutMode,
-    renameActive: renameSession !== null,
-    selectedLocationKey,
-    selectedAssetCount: selectedAssets.length,
-    selectedContentAssets,
-    onSetCommandPaletteOpen: setCommandPaletteOpen,
-    onToggleDiagnosticConsole: toggleDiagnosticConsole,
-    onDiscardCrop: handleDiscardCropFromShortcut,
-    onEnterFocus: enterFocus,
-    onExitFocus: exitFocus,
-    onApplyCrop: handleApplyCrop,
-    onRotate: handleRotate,
-    onClassificationChange: handleClassificationChange,
-    onSelectAll: selectAllAssets,
-    onNavigateFocus: navigateFocus,
-    onNavigateFocusBoundary: navigateFocusToBoundary,
-    onMoveSelection: moveSelection,
-    onMoveSelectionToBoundary: moveSelectionToBoundary,
+    commandPaletteOpen: palette.open,
+    cropDraftActive: geometry.draft !== null,
+    layoutMode: stores.layoutMode,
+    renameActive: rename.session !== null,
+    selectedLocationKey: stores.selectedLocationKey,
+    selectedAssetCount: selection.selectedAssets.length,
+    selectedContentAssets: selection.selectedContentAssets,
+    onSetCommandPaletteOpen: palette.setOpen,
+    onToggleDiagnosticConsole: stores.toggleDiagnosticConsole,
+    onDiscardCrop: geometry.discardCrop,
+    onEnterFocus: stores.enterFocus,
+    onExitFocus: stores.exitFocus,
+    onApplyCrop: geometry.applyCrop,
+    onRotate: geometry.rotate,
+    onClassificationChange: classification.change,
+    onSelectAll: stores.selectAllAssets,
+    onNavigateFocus: focusNavigation.navigate,
+    onNavigateFocusBoundary: focusNavigation.navigateBoundary,
+    onMoveSelection: stores.moveSelection,
+    onMoveSelectionToBoundary: stores.moveSelectionToBoundary,
     onRevealSelection: handleRevealSelectionFromShortcut,
   });
 
@@ -321,39 +205,32 @@ export function App() {
     setRendererState(result);
   }, []);
 
-  const handleBrowseWindowPage = useCallback(
-    (page: BrowsePage, expectedCatalogRevision: number) => {
-      setBrowseWindow(page, expectedCatalogRevision);
-    },
-    [setBrowseWindow],
-  );
-
   useMediaPreviewPipeline({
-    assets,
-    layoutMode,
-    activeItemId: selectedLocationKey,
+    assets: stores.assets,
+    layoutMode: stores.layoutMode,
+    activeItemId: stores.selectedLocationKey,
     onViewportSync: handleRendererStateChange,
   });
 
   useBrowsePageWindow({
-    rootId,
-    total: libraryTotal,
-    layoutMode,
-    loadedOffset: browseWindowOffset,
-    loadedLimit: browseWindowLimit,
-    catalogRevision,
-    filter: browseFilter,
-    onPage: handleBrowseWindowPage,
+    rootId: stores.rootId,
+    total: stores.libraryTotal,
+    layoutMode: stores.layoutMode,
+    loadedOffset: stores.browseWindowOffset,
+    loadedLimit: stores.browseWindowLimit,
+    catalogRevision: stores.catalogRevision,
+    filter: browse.filter,
+    onPage: stores.setBrowseWindow,
   });
 
   const workspaceStyles = [
     styles.workspace,
-    !sidebarVisible && inspectorVisible && styles.noSidebar,
-    sidebarVisible && !inspectorVisible && styles.noInspector,
-    !sidebarVisible && !inspectorVisible && styles.noSidePanels,
+    !stores.sidebarVisible && stores.inspectorVisible && styles.noSidebar,
+    stores.sidebarVisible && !stores.inspectorVisible && styles.noInspector,
+    !stores.sidebarVisible && !stores.inspectorVisible && styles.noSidePanels,
   ];
   const selectLayout = (mode: Exclude<LayoutMode, 'focus'>) => {
-    setLayoutMode(mode);
+    stores.setLayoutMode(mode);
   };
 
   const activateFocus = useCallback(
@@ -364,158 +241,146 @@ export function App() {
     [enterFocus, selectLocation],
   );
 
-  const diagnosticSnapshot = useDiagnosticRuntimeSnapshot({
-    runtime: typeof window !== 'undefined' && window.__TAURI_INTERNALS__ !== undefined ? 'tauri' : 'browser',
-    libraryStatus,
-    libraryTotal,
-    libraryError,
-    scanIssueCount: scanIssues.length,
-    selectedCount: selectedLocationKeys.length,
-    mediaWorkerStatus,
-    mediaCompletedJobs,
-    mediaFailedJobs,
-    rendererState,
-    probe: diagnosticProbe,
-  });
+  const diagnostics = useApplicationDiagnostics(rendererState);
 
   return (
     <AtlasTooltipProvider>
       <div
         data-testid="atlas-app"
-        data-layout-mode={layoutMode}
-        data-theme={theme}
+        data-layout-mode={stores.layoutMode}
+        data-theme={stores.theme}
         data-webview-ready-ms={WEBVIEW_READY_MS}
         {...stylex.props(
           styles.root,
-          diagnosticConsoleOpen && styles.rootWithJournal,
-          theme === 'light' && atlasLightTheme,
+          stores.diagnosticConsoleOpen && styles.rootWithJournal,
+          stores.theme === 'light' && atlasLightTheme,
         )}
       >
         <ApplicationToolbar
-          layoutMode={layoutMode}
-          theme={theme}
-          selectedLocationKey={selectedLocationKey}
-          selectedLayoutIndex={selectedAsset?.layoutIndex ?? null}
-          libraryTotal={libraryTotal}
-          libraryStatus={libraryStatus}
-          renameActive={renameSession !== null}
-          commandPaletteOpen={commandPaletteOpen}
-          onNavigateFocus={navigateFocus}
+          layoutMode={stores.layoutMode}
+          theme={stores.theme}
+          selectedLocationKey={stores.selectedLocationKey}
+          selectedLayoutIndex={selection.selectedAsset?.layoutIndex ?? null}
+          libraryTotal={stores.libraryTotal}
+          libraryStatus={stores.libraryStatus}
+          renameActive={rename.session !== null}
+          commandPaletteOpen={palette.open}
+          onNavigateFocus={focusNavigation.navigate}
           onSelectLayout={selectLayout}
-          onEnterFocus={enterFocus}
-          onExitFocus={exitFocus}
-          onOpenFolder={() => void handleOpenFolder()}
-          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+          onEnterFocus={stores.enterFocus}
+          onExitFocus={stores.exitFocus}
+          onOpenFolder={() => void intake.openFolder()}
+          onOpenCommandPalette={() => palette.setOpen(true)}
           onResetCamera={() => void resetViewportCamera()}
-          onSetTheme={setTheme}
+          onSetTheme={stores.setTheme}
         />
 
         <div {...stylex.props(...workspaceStyles)}>
           <LibrarySidebar
-            visible={sidebarVisible}
+            visible={stores.sidebarVisible}
             collections={collections}
-            rootPath={rootPath}
-            filter={browseFilter}
-            filteredTotal={libraryTotal}
-            catalogTotal={catalogTotal}
-            filterLoading={browseFilterLoading}
-            filterError={browseFilterError}
-            filterDisabled={!rootId || libraryStatus !== 'ready' || renameSession !== null}
-            openDisabled={renameSession !== null}
-            setFilter={setBrowseFilter}
-            onOpenFolder={() => void handleOpenFolder()}
+            rootPath={stores.rootPath}
+            filter={browse.filter}
+            filteredTotal={stores.libraryTotal}
+            catalogTotal={stores.catalogTotal}
+            filterLoading={browse.loading}
+            filterError={browse.error}
+            filterDisabled={!stores.rootId || stores.libraryStatus !== 'ready' || rename.session !== null}
+            openDisabled={rename.session !== null}
+            setFilter={browse.setFilter}
+            onOpenFolder={() => void intake.openFolder()}
           />
 
           <ViewportRegion
-            layoutMode={layoutMode}
-            theme={theme}
-            assets={assets}
-            totalAssets={libraryTotal}
-            windowOffset={browseWindowOffset}
-            windowLimit={browseWindowLimit}
-            selectedItemIds={selectedLocationKeys}
-            activeItemId={selectedLocationKey}
-            cropPreview={cropPreview}
-            onItemSelect={selectLocation}
+            layoutMode={stores.layoutMode}
+            theme={stores.theme}
+            assets={stores.assets}
+            totalAssets={stores.libraryTotal}
+            windowOffset={stores.browseWindowOffset}
+            windowLimit={stores.browseWindowLimit}
+            selectedItemIds={stores.selectedLocationKeys}
+            activeItemId={stores.selectedLocationKey}
+            cropPreview={geometry.cropPreview}
+            onItemSelect={stores.selectLocation}
             onItemActivate={activateFocus}
-            onOpenFolder={() => void handleOpenFolder()}
-            onOpenSamples={() => void handleOpenSamples()}
-            dropHover={dropHover}
-            onCropPreviewChange={handleCropPreviewChange}
+            onOpenFolder={() => void intake.openFolder()}
+            onOpenSamples={() => void intake.openSamples()}
+            dropHover={intake.dropHover}
+            onCropPreviewChange={geometry.updateCropPreview}
             onRendererStateChange={handleRendererStateChange}
           />
 
           <ApplicationInspector
-            visible={inspectorVisible}
-            rootId={rootId}
-            layoutMode={layoutMode}
-            renameSession={renameSession}
-            latestRenameOperation={latestRenameOperation}
-            selectedAsset={selectedAsset}
-            selectedAssetCount={selectedAssets.length}
-            selectedLocationCount={selectedLocationKeys.length}
-            cropDisplayAsset={cropDisplayAsset}
-            cropDraft={cropDraft}
-            geometrySaving={geometrySaving}
-            geometryError={geometryError}
-            classificationSaving={classificationSaving}
-            classificationError={classificationError}
-            selectionLabelRef={selectionLabelRef}
-            renameOpenTriggerRef={renameOpenTriggerRef}
-            renameHistoryTriggerRef={renameHistoryTriggerRef}
-            onOpenRename={handleOpenRename}
-            onOpenRenameHistory={handleOpenRenameHistory}
-            onCloseRename={handleCloseRename}
-            onRenameCompleted={handleRenameCompleted}
-            onRenameResumeCompleted={handleRenameResumeCompleted}
-            onRenameResumeInvalidated={handleRenameResumeInvalidated}
-            onRefreshRenameHistory={refreshRenameHistory}
-            onRotate={handleRotate}
-            onStraightenChange={handleStraightenChange}
-            onSetFreeCrop={handleSetFreeCrop}
-            onSetCrop={handleSetCrop}
-            onCancelCrop={handleCancelCrop}
-            onApplyCrop={handleApplyCrop}
-            onClassificationChange={handleClassificationChange}
+            visible={stores.inspectorVisible}
+            rootId={stores.rootId}
+            layoutMode={stores.layoutMode}
+            renameSession={rename.session}
+            latestRenameOperation={rename.latestOperation}
+            selectedAsset={selection.selectedAsset}
+            selectedAssetCount={selection.selectedAssets.length}
+            selectedLocationCount={stores.selectedLocationKeys.length}
+            cropDisplayAsset={geometry.displayAsset}
+            cropDraft={geometry.draft}
+            geometrySaving={geometry.saving}
+            geometryError={geometry.error}
+            classificationSaving={classification.saving}
+            classificationError={classification.error}
+            selectionLabelRef={rename.selectionLabelRef}
+            renameOpenTriggerRef={rename.renameOpenTriggerRef}
+            renameHistoryTriggerRef={rename.renameHistoryTriggerRef}
+            onOpenRename={rename.open}
+            onOpenRenameHistory={rename.openHistory}
+            onCloseRename={rename.close}
+            onRenameCompleted={rename.completed}
+            onRenameResumeCompleted={rename.resumeCompleted}
+            onRenameResumeInvalidated={rename.resumeInvalidated}
+            onRefreshRenameHistory={rename.refreshHistory}
+            onRotate={geometry.rotate}
+            onStraightenChange={geometry.setStraighten}
+            onSetFreeCrop={geometry.setFreeCrop}
+            onSetCrop={geometry.setCrop}
+            onCancelCrop={geometry.cancelCrop}
+            onApplyCrop={geometry.applyCrop}
+            onClassificationChange={classification.change}
           />
         </div>
 
-        {diagnosticConsoleOpen ? <DiagnosticConsole snapshot={diagnosticSnapshot} /> : null}
+        {stores.diagnosticConsoleOpen ? <DiagnosticConsole snapshot={diagnostics.snapshot} /> : null}
 
         <ApplicationStatusBar
-          diagnosticConsoleOpen={diagnosticConsoleOpen}
-          diagnosticErrorCount={diagnosticErrorCount}
-          sidebarVisible={sidebarVisible}
-          inspectorVisible={inspectorVisible}
-          libraryStatus={libraryStatus}
-          scanProgress={scanProgress}
-          scanSummary={scanSummary}
-          libraryError={libraryError}
-          focusNavigationError={focusNavigationError}
-          scanIssueCount={scanIssues.length}
-          mediaWorkerFailure={mediaWorkerFailure}
-          mediaWorkerStatus={mediaWorkerStatus}
-          libraryTotal={libraryTotal}
+          diagnosticConsoleOpen={stores.diagnosticConsoleOpen}
+          diagnosticErrorCount={diagnostics.errorCount}
+          sidebarVisible={stores.sidebarVisible}
+          inspectorVisible={stores.inspectorVisible}
+          libraryStatus={stores.libraryStatus}
+          scanProgress={stores.scanProgress}
+          scanSummary={stores.scanSummary}
+          libraryError={stores.libraryError}
+          focusNavigationError={focusNavigation.error}
+          scanIssueCount={stores.scanIssues.length}
+          mediaWorkerFailure={stores.mediaWorkerFailure}
+          mediaWorkerStatus={stores.mediaWorkerStatus}
+          libraryTotal={stores.libraryTotal}
           rendererState={rendererState}
-          onToggleDiagnosticConsole={toggleDiagnosticConsole}
-          onToggleSidebar={toggleSidebar}
-          onToggleInspector={toggleInspector}
-          onCancelLibraryScan={cancelLibraryScan}
-          onRetryFailedPreviews={retryFailedPreviews}
-          onRestartMediaWorker={() => void handleRestartMediaWorker()}
+          onToggleDiagnosticConsole={stores.toggleDiagnosticConsole}
+          onToggleSidebar={stores.toggleSidebar}
+          onToggleInspector={stores.toggleInspector}
+          onCancelLibraryScan={scan.cancelLibraryScan}
+          onRetryFailedPreviews={stores.retryFailedPreviews}
+          onRestartMediaWorker={() => void palette.restartWorker()}
         />
 
         <CommandPalette
-          open={commandPaletteOpen}
-          theme={theme}
-          query={paletteQuery}
-          commands={filteredCommands}
-          rootAvailable={rootId !== null}
-          librarySearch={librarySearch}
-          onOpenChange={handleCommandPaletteOpenChange}
-          onQueryChange={setPaletteQuery}
-          onRunCommand={runPaletteCommand}
-          onOpenAsset={openPaletteAsset}
+          open={palette.open}
+          theme={stores.theme}
+          query={palette.query}
+          commands={palette.commands}
+          rootAvailable={stores.rootId !== null}
+          librarySearch={palette.search}
+          onOpenChange={palette.changeOpen}
+          onQueryChange={palette.setQuery}
+          onRunCommand={palette.runCommand}
+          onOpenAsset={palette.openAsset}
         />
       </div>
     </AtlasTooltipProvider>

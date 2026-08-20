@@ -1,0 +1,45 @@
+import { useLibraryStore } from '../stores/use-library-store';
+import { useMediaWorkerStore } from '../stores/use-media-worker-store';
+import { useUiStore } from '../stores/use-ui-store';
+
+export function useApplicationStoreBindings() {
+  return {
+    layoutMode: useUiStore((state) => state.layoutMode),
+    theme: useUiStore((state) => state.theme),
+    sidebarVisible: useUiStore((state) => state.sidebarVisible),
+    inspectorVisible: useUiStore((state) => state.inspectorVisible),
+    diagnosticConsoleOpen: useUiStore((state) => state.diagnosticConsoleOpen),
+    setLayoutMode: useUiStore((state) => state.setLayoutMode),
+    enterFocus: useUiStore((state) => state.enterFocus),
+    exitFocus: useUiStore((state) => state.exitFocus),
+    setTheme: useUiStore((state) => state.setTheme),
+    toggleSidebar: useUiStore((state) => state.toggleSidebar),
+    toggleInspector: useUiStore((state) => state.toggleInspector),
+    toggleDiagnosticConsole: useUiStore((state) => state.toggleDiagnosticConsole),
+    libraryStatus: useLibraryStore((state) => state.status),
+    rootId: useLibraryStore((state) => state.rootId),
+    rootPath: useLibraryStore((state) => state.rootPath),
+    catalogTotal: useLibraryStore((state) => state.catalogTotal),
+    libraryTotal: useLibraryStore((state) => state.total),
+    browseWindowOffset: useLibraryStore((state) => state.windowOffset),
+    browseWindowLimit: useLibraryStore((state) => state.windowLimit),
+    catalogRevision: useLibraryStore((state) => state.catalogRevision),
+    assets: useLibraryStore((state) => state.assets),
+    scanIssues: useLibraryStore((state) => state.issues),
+    scanProgress: useLibraryStore((state) => state.scanProgress),
+    scanSummary: useLibraryStore((state) => state.scanSummary),
+    libraryError: useLibraryStore((state) => state.error),
+    selectedLocationKey: useLibraryStore((state) => state.selectedLocationKey),
+    selectedLocationKeys: useLibraryStore((state) => state.selectedLocationKeys),
+    setLibraryStatus: useLibraryStore((state) => state.setStatus),
+    setBrowseWindow: useLibraryStore((state) => state.setBrowseWindow),
+    reconcileRenameRefresh: useLibraryStore((state) => state.reconcileRenameRefresh),
+    selectLocation: useLibraryStore((state) => state.selectLocation),
+    moveSelection: useLibraryStore((state) => state.moveSelection),
+    moveSelectionToBoundary: useLibraryStore((state) => state.moveSelectionToBoundary),
+    selectAllAssets: useLibraryStore((state) => state.selectAll),
+    mediaWorkerStatus: useMediaWorkerStore((state) => state.status),
+    mediaWorkerFailure: useMediaWorkerStore((state) => state.lastFailure),
+    retryFailedPreviews: useMediaWorkerStore((state) => state.retryFailedPreviews),
+  };
+}

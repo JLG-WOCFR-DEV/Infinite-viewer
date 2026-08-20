@@ -1,0 +1,36 @@
+import type { BrowseAsset } from '@atlas/contracts';
+import { useMemo } from 'react';
+
+export interface LibrarySelectionView {
+  readonly selectedAsset: BrowseAsset | null;
+  readonly selectedAssets: ReadonlyArray<BrowseAsset>;
+  readonly selectedContentAssets: ReadonlyArray<BrowseAsset>;
+}
+
+export function createLibrarySelectionView(
+  assets: ReadonlyArray<BrowseAsset>,
+  selectedLocationKey: string | null,
+  selectedLocationKeys: ReadonlyArray<string>,
+): LibrarySelectionView {
+  const assetsByLocation = new Map(assets.map((asset) => [asset.locationKey, asset]));
+  const selectedAssets = selectedLocationKeys.flatMap((locationKey) => {
+    const asset = assetsByLocation.get(locationKey);
+    return asset ? [asset] : [];
+  });
+  return {
+    selectedAsset: selectedLocationKey ? (assetsByLocation.get(selectedLocationKey) ?? null) : null,
+    selectedAssets,
+    selectedContentAssets: [...new Map(selectedAssets.map((asset) => [asset.assetId, asset])).values()],
+  };
+}
+
+export function useLibrarySelectionView(
+  assets: ReadonlyArray<BrowseAsset>,
+  selectedLocationKey: string | null,
+  selectedLocationKeys: ReadonlyArray<string>,
+): LibrarySelectionView {
+  return useMemo(
+    () => createLibrarySelectionView(assets, selectedLocationKey, selectedLocationKeys),
+    [assets, selectedLocationKey, selectedLocationKeys],
+  );
+}
