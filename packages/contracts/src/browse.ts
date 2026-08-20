@@ -41,6 +41,15 @@ export const BrowsePageSchema = Schema.Struct({
 });
 export type BrowsePage = typeof BrowsePageSchema.Type;
 
+export const ReopenedLibrarySchema = Schema.Struct({
+  rootId: Schema.String,
+  rootPath: Schema.String,
+  offset: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  total: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  assets: Schema.Array(BrowseAssetSchema),
+});
+export type ReopenedLibrary = typeof ReopenedLibrarySchema.Type;
+
 export const BrowseClassificationFilterSchema = Schema.Struct({
   minimumRating: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.between(1, 5))),
   favoriteOnly: Schema.Boolean,
@@ -161,6 +170,7 @@ export type AssetGeometryUpdate = typeof AssetGeometryUpdateSchema.Type;
 
 export const LIBRARY_COMMANDS = {
   chooseFolder: 'library_choose_folder',
+  openLastLibrary: 'library_open_last_library',
   openSampleLibrary: 'library_open_sample_library',
   scanFolder: 'library_scan_folder',
   cancelScan: 'library_cancel_scan',

@@ -25,10 +25,12 @@ import { useFocusNavigation } from './hooks/use-focus-navigation';
 import { useLibraryFolderIntake } from './hooks/use-library-folder-intake';
 import { useLibraryScanController } from './hooks/use-library-scan-controller';
 import { useLibrarySelectionView } from './hooks/use-library-selection-view';
+import { useLastLibraryRestore } from './hooks/use-last-library-restore';
 import { useMediaPreviewPipeline } from './hooks/use-media-preview-pipeline';
 import { useRenameSession, type RenameSession } from './hooks/use-rename-session';
 import {
   chooseLibraryFolder,
+  openLastLibrary,
   openSampleLibrary,
   readBrowsePage,
   scanLibraryFolder,
@@ -96,6 +98,7 @@ const styles = stylex.create({
 export function App() {
   const stores = useApplicationStoreBindings();
   const { enterFocus, selectLocation } = stores;
+  useLastLibraryRestore(openLastLibrary);
   const [rendererState, setRendererState] = useState(EMPTY_RENDERER_STATE);
   const renameSessionRef = useRef<RenameSession | null>(null);
   const browse = useBrowseClassificationFilter({

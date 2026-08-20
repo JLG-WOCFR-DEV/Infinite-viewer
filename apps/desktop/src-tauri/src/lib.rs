@@ -27,10 +27,10 @@ use file_type_host::FileTypeHostState;
 use library_commands::{
     LIBRARY_DROP_HOVER_EVENT, LIBRARY_FOLDER_GRANTED_EVENT, LIBRARY_FOLDER_REJECTED_EVENT, LibraryScanState,
     grant_dropped_folder, library_browse_filtered_page, library_browse_locations, library_browse_page,
-    library_cancel_scan, library_choose_folder, library_open_sample_library, library_read_asset_note,
-    library_rotate_asset, library_rotate_assets, library_scan_folder, library_search_assets,
-    library_set_asset_note, library_set_crop, library_set_geometry, library_update_classification,
-    library_update_classifications, library_wait_scan_idle,
+    library_cancel_scan, library_choose_folder, library_open_last_library, library_open_sample_library,
+    library_read_asset_note, library_rotate_asset, library_rotate_assets, library_scan_folder,
+    library_search_assets, library_set_asset_note, library_set_crop, library_set_geometry,
+    library_update_classification, library_update_classifications, library_wait_scan_idle,
 };
 #[cfg(feature = "e2e")]
 use library_commands::{
@@ -74,6 +74,7 @@ macro_rules! desktop_invoke_handler {
             viewport_load_cached_preview,
             library_scan_folder,
             library_choose_folder,
+            library_open_last_library,
             library_open_sample_library,
             library_cancel_scan,
             library_wait_scan_idle,

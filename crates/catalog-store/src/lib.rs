@@ -192,6 +192,12 @@ pub struct RootRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentLibraryRoot {
+    pub id: Uuid,
+    pub path: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssetRecord {
     pub id: Uuid,
     pub content_hash: Option<String>,
@@ -771,6 +777,8 @@ pub enum CatalogError {
     ReconciliationInput(#[from] ReconciliationInputError),
     #[error("catalogue root identity is ambiguous")]
     AmbiguousRootIdentity,
+    #[error("catalogue contains a malformed recent library root")]
+    MalformedRecentLibraryRoot,
     #[error("scan lease expiry must be later than its claim time")]
     InvalidScanLease,
     #[error("root {root_id} is already scanned by {scan_id} until {lease_expires_at_ms}")]
@@ -1449,6 +1457,38 @@ impl CatalogStore {
             return Err(CatalogError::ScanLeaseLost { root_id, scan_id });
         }
         Ok(())
+    }
+
+    /// Loads the most recently completed library root using its verified native path key.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `SQLite` access fails or the stored native root key is malformed.
+    pub fn most_recent_library_root(&self) -> Result<Option<RecentLibraryRoot>, CatalogError> {
+        let row = self
+            .connection
+            .query_row(
+                "SELECT roots.id, roots.path_key
+                 FROM root_scan_state state
+                 JOIN roots ON roots.id = state.root_id
+                 WHERE roots.path_key_verified = 1 AND roots.path_key IS NOT NULL
+                 ORDER BY state.last_scan_completed_at DESC, roots.created_at DESC, roots.id DESC
+                 LIMIT 1",
+                [],
+                |row| Ok((row.get::<_, Uuid>(0)?, row.get::<_, Vec<u8>>(1)?)),
+            )
+            .optional()?;
+        row.map(|(id, path_key)| {
+            let path_key = NativePathKey::from_blob(path_key)?;
+            if path_key.kind() != NativePathKind::Absolute {
+                return Err(CatalogError::MalformedRecentLibraryRoot);
+            }
+            Ok(RecentLibraryRoot {
+                id,
+                path: path_key.to_path_buf()?,
+            })
+        })
+        .transpose()
     }
 
     /// Loads one stable page of browse assets for a root.
@@ -7194,6 +7234,53 @@ mod tests {
         {
             Path::new("/").join(name)
         }
+    }
+
+    #[test]
+    fn most_recent_library_root_tracks_the_latest_completed_scan() -> Result<(), CatalogError> {
+        let store = CatalogStore::open_in_memory(false)?;
+        assert_eq!(store.most_recent_library_root()?, None);
+
+        let first = RootRecord {
+            id: Uuid::new_v4(),
+            path: test_absolute_root("recent-first"),
+            volume_id: None,
+            created_at: 1,
+        };
+        let second = RootRecord {
+            id: Uuid::new_v4(),
+            path: test_absolute_root("recent-second"),
+            volume_id: None,
+            created_at: 2,
+        };
+        store.upsert_root(&first)?;
+        store.upsert_root(&second)?;
+        store.connection.execute(
+            "INSERT INTO root_scan_state (
+               root_id, last_scan_started_at, last_scan_completed_at, discovered_count, issue_count
+             ) VALUES (?1, 10, 20, 1, 0), (?2, 20, 30, 1, 0)",
+            params![first.id, second.id],
+        )?;
+
+        assert_eq!(
+            store.most_recent_library_root()?,
+            Some(super::RecentLibraryRoot {
+                id: second.id,
+                path: second.path,
+            })
+        );
+        store.connection.execute(
+            "UPDATE root_scan_state SET last_scan_completed_at = 40 WHERE root_id = ?1",
+            [first.id],
+        )?;
+        assert_eq!(
+            store.most_recent_library_root()?,
+            Some(super::RecentLibraryRoot {
+                id: first.id,
+                path: first.path,
+            })
+        );
+        Ok(())
     }
 
     fn test_asset(id: Uuid) -> AssetRecord {

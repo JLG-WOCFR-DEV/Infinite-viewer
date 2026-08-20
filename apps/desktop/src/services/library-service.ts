@@ -12,6 +12,7 @@ import type {
   BrowseLocationsPage,
   BrowsePage,
   NormalizedCrop,
+  ReopenedLibrary,
   ScanFolderResult,
   ScanProgress,
   SearchBrowsePage,
@@ -22,6 +23,7 @@ import {
   EMPTY_BROWSE_CLASSIFICATION_FILTER,
   BrowseLocationsPageSchema,
   BrowsePageSchema,
+  ReopenedLibrarySchema,
   ScanFolderResultSchema,
   ScanProgressSchema,
   SearchBrowsePageSchema,
@@ -67,6 +69,16 @@ export async function openSampleLibrary(): Promise<string | null> {
   }
 
   return invoke<string>(LIBRARY_COMMANDS.openSampleLibrary);
+}
+
+const decodeReopenedLibrary = Schema.decodeUnknownPromise(Schema.NullOr(ReopenedLibrarySchema));
+
+export async function openLastLibrary(limit = 512): Promise<ReopenedLibrary | null> {
+  if (!hasTauriRuntime()) {
+    return null;
+  }
+
+  return decodeReopenedLibrary(await invoke<unknown>(LIBRARY_COMMANDS.openLastLibrary, { limit }));
 }
 
 const decodeScanFolderResult = Schema.decodeUnknown(ScanFolderResultSchema);

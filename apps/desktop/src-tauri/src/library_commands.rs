@@ -12,8 +12,8 @@ use atlas_app::{
     AssetClassificationBatchPayload, AssetClassificationPayload, AssetCropPayload, AssetGeometryPayload,
     AssetGeometryUpdatePayload, AssetNotePayload, AssetRotationBatchPayload, AssetRotationPayload,
     BrowseAssetPayload, BrowseClassificationFilterPayload, BrowseLocationsPagePayload, BrowsePagePayload,
-    NormalizedCropPayload, RotationDirection, ScanFolderResult, ScanIssuePayload, ScanProgressPayload,
-    SearchBrowsePagePayload,
+    NormalizedCropPayload, ReopenedLibraryPayload, RotationDirection, ScanFolderResult, ScanIssuePayload,
+    ScanProgressPayload, SearchBrowsePagePayload,
 };
 use catalog_store::{
     AssetClassificationUpdate, BrowseAssetRecord, BrowseClassificationFilter, CatalogStore,
@@ -329,6 +329,45 @@ pub fn library_open_sample_library(
     destination.push("sample-library");
     write_sample_library(&destination)?;
     Ok(state.grant_folder(destination)?.to_string())
+}
+
+#[tauri::command]
+pub async fn library_open_last_library(
+    app: AppHandle,
+    limit: usize,
+) -> Result<Option<ReopenedLibraryPayload>, String> {
+    let database_path = catalog_database_path(&app)?;
+    tokio::task::spawn_blocking(move || {
+        let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+            .map_err(|error| error.to_string())?;
+        let Some(root) = store
+            .most_recent_library_root()
+            .map_err(|error| error.to_string())?
+        else {
+            return Ok(None);
+        };
+        let page = store
+            .list_browse_assets(root.id, 0, limit.clamp(1, MAX_BROWSE_PAGE_SIZE))
+            .map_err(|error| error.to_string())?;
+        let root_path = root.path.file_name().map_or_else(
+            || "Bibliothèque".to_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        Ok(Some(ReopenedLibraryPayload {
+            root_id: page.root_id.to_string(),
+            root_path,
+            offset: page.offset,
+            total: page.total,
+            assets: page
+                .assets
+                .into_iter()
+                .enumerate()
+                .map(|(index, asset)| map_browse_asset(asset, page.offset.saturating_add(index)))
+                .collect(),
+        }))
+    })
+    .await
+    .map_err(|error| format!("last library task failed: {error}"))?
 }
 
 pub fn grant_dropped_folder(state: &LibraryScanState, paths: &[PathBuf]) -> Result<String, String> {

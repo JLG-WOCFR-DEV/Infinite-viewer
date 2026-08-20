@@ -4,6 +4,7 @@ import { Effect } from 'effect';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  openLastLibrary,
   readAssetNote,
   readBrowsePage,
   readBrowseLocations,
@@ -80,6 +81,33 @@ describe('library search IPC boundary', () => {
     }));
 
     await expect(Effect.runPromise(searchLibraryAssets('root-1', 'bretagne'))).rejects.toThrow(/Expected/);
+  });
+});
+
+describe('last library IPC boundary', () => {
+  it('decodes a bounded native startup page without exposing a filesystem path', async () => {
+    mockIPC((command, args) => {
+      expect(command).toBe('library_open_last_library');
+      expect(args).toEqual({ limit: 512 });
+      return {
+        rootId: ROOT_ID,
+        rootPath: 'Photos',
+        offset: 0,
+        total: 1,
+        assets: [browseLocation()],
+      };
+    });
+
+    await expect(openLastLibrary()).resolves.toMatchObject({
+      rootId: ROOT_ID,
+      rootPath: 'Photos',
+      total: 1,
+    });
+  });
+
+  it('rejects a malformed startup page before it reaches the library store', async () => {
+    mockIPC(() => ({ rootId: ROOT_ID, rootPath: 'Photos', offset: -1, total: 0, assets: [] }));
+    await expect(openLastLibrary()).rejects.toThrow(/Expected/);
   });
 });
 

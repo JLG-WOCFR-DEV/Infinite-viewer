@@ -141,6 +141,43 @@ describe('Infinite Viewer native desktop smoke', () => {
     expect(benchmark.frameCpuP99Ms).toBeLessThanOrEqual(benchmark.frameCpuMaxMs);
   });
 
+  it('restores the most recently completed library after a cold WebView reload', async () => {
+    const scanRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-reopen-'));
+    try {
+      await writeTinyPngCorpus(scanRoot, 1);
+      const rootId = await browser.tauri.execute(async ({ core }, path) => {
+        const internals = Reflect.get(window, '__TAURI_INTERNALS__');
+        const transformCallback = Reflect.get(internals ?? {}, 'transformCallback');
+        if (typeof transformCallback !== 'function') throw new TypeError('Tauri callback API is unavailable');
+        const callbackId = Number(Reflect.apply(transformCallback, internals, [() => undefined]));
+        if (!Number.isInteger(callbackId)) throw new TypeError('Tauri callback identifier is invalid');
+        const folderGrantId = await core.invoke('library_e2e_grant_folder', { path });
+        const result = await core.invoke('library_scan_folder', {
+          folderGrantId,
+          scanId: crypto.randomUUID(),
+          onProgress: `__CHANNEL__:${callbackId}`,
+        });
+        const scannedRootId = Reflect.get(result ?? {}, 'rootId');
+        if (typeof scannedRootId !== 'string') throw new TypeError('Scan did not return a root identifier');
+        return scannedRootId;
+      }, scanRoot);
+
+      await browser.refresh();
+      await $('[data-testid="atlas-app"]').waitForDisplayed({ timeout: 15_000 });
+      await expect($('[data-testid="library-total"]')).toHaveText('1');
+      await expect($('[data-testid="inspector-name"]')).toHaveText('image-00000.png');
+      const restored = await browser.tauri.execute(async ({ core }) =>
+        core.invoke('library_open_last_library', { limit: 1 }),
+      );
+      expect(Reflect.get(restored ?? {}, 'rootId')).toBe(rootId);
+      expect(String(Reflect.get(restored ?? {}, 'rootPath'))).toMatch(/^infinite-viewer-e2e-reopen-/);
+      const benchmark = await waitForNativeInstanceCount(1);
+      expect(Number(Reflect.get(benchmark ?? {}, 'instanceCount'))).toBe(1);
+    } finally {
+      await rm(scanRoot, { recursive: true, force: true });
+    }
+  });
+
   it('keeps high-frequency UI actions responsive', async () => {
     const app = $('[data-testid="atlas-app"]');
     await $('[data-testid="layout-canvas"]').click();
