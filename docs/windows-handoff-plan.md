@@ -319,7 +319,13 @@ Les autres lots restent après B15, sauf indication contraire de Jérôme :
    annulation, erreur, verrou de renommage et messages de rejet. `App` est réduit à 1 071 lignes.
    Les 143 tests unitaires, Chrome 19/19 et Tauri/WebView2 16/16 en 62 s passent, dont hover,
    refus fichier/multi-dossiers, scan du dossier accepté et overlay Vulkan ; React Doctor reste à
-   96/100. Le découpage global reste en cours.
+   96/100. Douzième tranche au SHA `868faaf` : l'état du filtre et le chargement de sa première page
+   sont isolés dans un hook ; un contrôleur de génération empêche toute requête supplantée de
+   publier sa page ou de clore le loading d'une requête plus récente. Trois tests verrouillent
+   requête supplantée, racine inactive et erreur courante. `App` est réduit à 1 045 lignes. Les 146
+   tests unitaires, Chrome 19/19 et Tauri/WebView2 16/16 en 64 s passent, dont filtre combiné sur le
+   catalogue natif et overlay Vulkan ; React Doctor reste à 96/100. Le découpage global reste en
+   cours.
 
 Interdits maintenus pendant W5 : pas de nouveau travail sur delivery/cloud, Magika, capture/HDR ;
 pas de nouvelle crate sans nécessité démontrée ; UI conforme Quiet Gallery (pas de cartes/bordures
