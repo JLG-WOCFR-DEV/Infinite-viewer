@@ -8,6 +8,7 @@ const requiredPaths = [
   'apps/delivery-lab/Cargo.toml',
   'apps/delivery-lab/src/main.rs',
   'apps/desktop/src-tauri/Cargo.toml',
+  'apps/desktop/src-tauri/src/catalog_migration.rs',
   'apps/desktop/src-tauri/src/viewport_host.rs',
   'apps/desktop/src-tauri/src/media_worker_host.rs',
   'apps/desktop/src-tauri/src/preview_cache.rs',

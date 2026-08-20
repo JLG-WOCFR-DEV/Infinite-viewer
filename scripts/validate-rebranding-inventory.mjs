@@ -11,6 +11,7 @@ const paths = {
   html: 'apps/desktop/index.html',
   main: 'apps/desktop/src/main.tsx',
   libraryCommands: 'apps/desktop/src-tauri/src/library_commands.rs',
+  catalogMigration: 'apps/desktop/src-tauri/src/catalog_migration.rs',
   previewCache: 'apps/desktop/src-tauri/src/preview_cache.rs',
   mediaHost: 'apps/desktop/src-tauri/src/media_worker_host.rs',
   mediaWorkerManifest: 'crates/media-worker/Cargo.toml',
@@ -61,7 +62,17 @@ for (const key of ['desktopE2EConfig', 'workstationE2EConfig']) {
   requirePrecedes(entries[key], 'INFINITE_VIEWER_E2E_BINARY', 'ATLAS_E2E_BINARY', paths[key]);
 }
 requirePrecedes(entries.main, 'VITE_INFINITE_VIEWER_E2E', 'VITE_ATLAS_E2E', paths.main);
-requireIncludes(entries.libraryCommands, 'join("catalog").join("atlas.sqlite3")', paths.libraryCommands);
+requireIncludes(
+  entries.catalogMigration,
+  'CANONICAL_DATABASE_NAME: &str = "infinite-viewer.sqlite3"',
+  paths.catalogMigration,
+);
+requireIncludes(
+  entries.catalogMigration,
+  'LEGACY_DATABASE_NAME: &str = "atlas.sqlite3"',
+  paths.catalogMigration,
+);
+requireIncludes(entries.libraryCommands, 'canonical_catalog_path', paths.libraryCommands);
 requirePrecedes(
   entries.mediaHost,
   'INFINITE_VIEWER_MEDIA_WORKER_PATH',

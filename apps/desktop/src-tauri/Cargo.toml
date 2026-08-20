@@ -57,19 +57,20 @@ fs2.workspace = true
 renderer-wgpu = { package = "atlas-renderer-wgpu", path = "../../../crates/renderer-wgpu" }
 viewport-engine = { package = "atlas-viewport-engine", path = "../../../crates/viewport-engine" }
 glam.workspace = true
+rusqlite = { workspace = true, features = [ "backup" ] }
 serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "2.11.2", features = [ "macos-private-api" ] }
 tauri-plugin-dialog = "2.7.1"
 tauri-plugin-wdio = { version = "1", optional = true }
 tauri-plugin-wdio-webdriver = { version = "1", optional = true }
+thiserror.workspace = true
 tokio.workspace = true
 uuid.workspace = true
 wgpu.workspace = true
 
 [dev-dependencies]
 atlas-native-path-key = { path = "../../../crates/native-path-key" }
-rusqlite.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = [ "macros" ] }
 

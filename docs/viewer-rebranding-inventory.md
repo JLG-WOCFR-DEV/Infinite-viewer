@@ -35,11 +35,12 @@ Les alias historiques sont des entrées seulement. Une nouvelle documentation ou
 
 ## Identité persistée : migration obligatoire
 
-Le catalogue de production est encore `catalog/atlas.sqlite3`. Ce nom vit sous l'identifiant Tauri déjà canonique ; le
-modifier sans migration ferait apparaître une bibliothèque vide. B11 doit ouvrir l'ancien emplacement, migrer sous
-verrou exclusif avec ses fichiers SQLite associés, vérifier `quick_check`, puis seulement publier le nouveau nom. Une
-fixture Windows doit partir d'un vrai ancien profil et prouver catalogue, notes, classements et historique après
-redémarrage. Aucun changement de l'identifiant Tauri n'est requis.
+Le catalogue canonique est désormais `catalog/infinite-viewer.sqlite3`. Au démarrage, un verrou de migration borné
+protège la copie cohérente de l'ancien `catalog/atlas.sqlite3` ; l'API backup SQLite absorbe aussi son WAL dans un fichier
+temporaire. Le code applique les migrations de schéma hors WAL, exécute `quick_check`, synchronise le fichier, puis le
+publie par un unique renommage. La source N−1 reste intacte pour rollback. La fixture Rust prouve catalogue, note,
+classement, historique, WAL, redémarrage idempotent et refus d'une source corrompue. La preuve Tauri Windows/macOS d'un
+vrai profil reste requise. Aucun changement de l'identifiant Tauri n'est requis.
 
 Le répertoire temporaire worker `atlas`, le nom `atlas-media-worker(.exe)` et son override d'environnement forment une
 seconde unité de compatibilité. L'hôte doit rechercher le nouveau sidecar avant l'ancien, sans lancer deux workers et
@@ -63,7 +64,8 @@ remplacement global.
    est terminée pour le worker, le mode Vite et les entrées/sorties de benchmark du Viewer.
 3. Renommer le sidecar avec double recherche bornée et preuve hôte/worker sur macOS et Windows. Le code et les tests
    locaux sont terminés ; la preuve Tauri des deux OS reste requise.
-4. Migrer le catalogue persistant avec fixture N−1, rollback, redémarrage et `quick_check`.
+4. Migrer le catalogue persistant avec fixture N−1, rollback, redémarrage et `quick_check`. Le code et la fixture locale
+   sont terminés ; la preuve Tauri des deux OS reste requise.
 5. Migrer ensemble packages npm, crates Rust, symboles UI et lockfiles.
 6. Migrer séparément les `data-testid` si leur bénéfice justifie de casser le contrat E2E.
 
