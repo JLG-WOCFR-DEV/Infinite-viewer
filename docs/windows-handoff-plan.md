@@ -427,6 +427,10 @@ au repos, jaune pastel réservé actif/focus/sélection).
   de l'image 512 à 513 dans le catalogue 10k et vérifie que `aria-activedescendant` pointe vers l'option sélectionnée
   514/10 000 appartenant à l'arbre virtuel borné. Chrome reste vert 19/19 avec Axe WCAG A/AA. Narrator, NVDA et
   VoiceOver restent des validations humaines dues ; V14 reste `EN COURS`.
+- Fichier disparu/revenu : au SHA `c4d8c3a`, le smoke WebView2 déplace un PNG hors de sa racine, rescane un catalogue
+  vide, puis remet le même fichier et rescane. Le nouvel E2E vérifie les mêmes `assetId` et `locationKey`, ainsi que la
+  conservation du classement 5/favori/label rouge, de la note Unicode et de la rotation. Le gate natif passe 16/16,
+  le bridge 1/1 et l'overlay Vulkan 1/1. Le rejeu macOS et `evidenceEligible` restent dus ; V04 reste `EN COURS`.
 - Performance Viewer : les deux rapports corpus release au SHA
   `0419f4ae17f14ecedae1fcdb0f32e416128c77fe` sont éligibles et verts sur `windows-x86_64`. Pour 10 000 assets,
   scan froid 870,2 ms, application catalogue chaude p95/p99/max 401,8/401,8/401,8 ms, navigation
