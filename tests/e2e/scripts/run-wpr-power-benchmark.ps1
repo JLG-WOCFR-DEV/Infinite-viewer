@@ -128,6 +128,7 @@ if (-not $analysisRoot.StartsWith($temporaryBase, [StringComparison]::OrdinalIgn
 New-Item -ItemType Directory -Path $recordRoot, $exportRoot | Out-Null
 $rawTrace = Join-Path $recordRoot 'power.etl'
 
+try {
 $env:INFINITE_VIEWER_E2E_BINARY = $binary
 $env:INFINITE_VIEWER_BENCH_MACHINE = $machineIdentity
 $env:INFINITE_VIEWER_WORKSTATION_BENCH_OUTPUT = $benchmarkPath
@@ -181,41 +182,44 @@ try {
     }
 }
 finally {
-    if ($null -ne $processMonitor) {
-        [IO.File]::WriteAllText($monitorStopPath, 'stop', [Text.UTF8Encoding]::new($false))
-        if (-not (Wait-Job -Job $processMonitor -Timeout 10)) {
-            Stop-Job -Job $processMonitor
+    try {
+        if ($null -ne $processMonitor) {
+            [IO.File]::WriteAllText($monitorStopPath, 'stop', [Text.UTF8Encoding]::new($false))
+            if (-not (Wait-Job -Job $processMonitor -Timeout 10)) {
+                Stop-Job -Job $processMonitor
+            }
+            Receive-Job -Job $processMonitor | Out-Null
+            Remove-Job -Job $processMonitor -Force
         }
-        Receive-Job -Job $processMonitor | Out-Null
-        Remove-Job -Job $processMonitor -Force
     }
-    if ($traceStarted) {
-        $previousErrorActionPreference = $ErrorActionPreference
-        try {
-            $ErrorActionPreference = 'Continue'
-            & wpr.exe -stop $rawTrace -skipPdbGen -compress
-            $stopExitCode = $LASTEXITCODE
-        }
-        finally {
-            $ErrorActionPreference = $previousErrorActionPreference
-        }
-        if ($stopExitCode -eq 0) {
-            $traceStopped = $true
-        }
-        else {
+    finally {
+        if ($traceStarted) {
             $previousErrorActionPreference = $ErrorActionPreference
             try {
                 $ErrorActionPreference = 'Continue'
-                & wpr.exe -cancel
+                & wpr.exe -stop $rawTrace -skipPdbGen -compress
+                $stopExitCode = $LASTEXITCODE
             }
             finally {
                 $ErrorActionPreference = $previousErrorActionPreference
+            }
+            if ($stopExitCode -eq 0) {
+                $traceStopped = $true
+            }
+            else {
+                $previousErrorActionPreference = $ErrorActionPreference
+                try {
+                    $ErrorActionPreference = 'Continue'
+                    & wpr.exe -cancel
+                }
+                finally {
+                    $ErrorActionPreference = $previousErrorActionPreference
+                }
             }
         }
     }
 }
 
-try {
     if (-not $traceStopped -or -not (Test-Path -LiteralPath $rawTrace -PathType Leaf)) {
         throw 'WPR did not produce a stopped trace.'
     }

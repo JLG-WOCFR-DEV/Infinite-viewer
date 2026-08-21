@@ -98,6 +98,9 @@ describe('WPR energy observation contract', () => {
     expect(runner.indexOf('Remove-Item -LiteralPath $recordRoot -Recurse -Force')).toBeLessThan(
       runner.indexOf('write-wpr-energy-report.mjs'),
     );
+    expect(runner.lastIndexOf('Remove-Item -LiteralPath $analysisRoot -Recurse -Force')).toBeGreaterThan(
+      runner.indexOf("Invoke-Checked -Executable 'wpr.exe'"),
+    );
   });
 
   it('writes a sanitized gate report from bounded temporary exporter inputs', async () => {
