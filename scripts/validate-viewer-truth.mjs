@@ -28,6 +28,7 @@ for (const [key, tokens] of Object.entries({
     'production release without E2E features or WebDriver',
     'a1f173e',
     'current clean native profile with the opt-in named SMB gate',
+    'V04 missing/returned-file contract',
   ],
   baseline: ['5cedf95', '82b22e0', 'd319fb6', 'restart 1/1 + 1/1'],
   testing: [
@@ -50,6 +51,7 @@ for (const [key, tokens] of Object.entries({
     '| V16 | EN COURS',
     'vérité Windows + validateur local synchronisés',
     'natif courant `a1f173e`',
+    'Windows natif éligible `a1f173e` : même identité + métadonnées après retour',
     'Windows SMB nommé + manifeste natif 5/5 `a1f173e`',
     'production `df88981` verte ; WebDriver `a78afe2` rouge, renderer idle prouvé',
     'native-production-idle-windows-df88981.json',

@@ -231,8 +231,8 @@ UNC. Seul le rejeu macOS au même SHA reste obligatoire pour fermer V21K.
 La plupart sont couvertes par le profil `native`/`full` ; le reste demande des scénarios ciblés.
 Items marqués « Windows dû » dans `docs/execution-roadmap.md` à fermer et re-statuer :
 
-- **Viewer** : V02 reste. V04 : tombstone File ID et retour d’identité verts
-  au SHA `773b0f7` ; E2E et `evidenceEligible` restent. V20 est vert sur Windows au SHA `0c83b96` : le test
+- **Viewer** : V02 reste. V04 est fermé côté Windows au SHA propre `a1f173e` : tombstone, retour d'identité et
+  métadonnées passent dans le profil natif `evidenceEligible`. V20 est vert sur Windows au SHA `0c83b96` : le test
   observe directement en SQLite que le démarrage du heartbeat porte le lease à la durée de production avant de
   rendre la main, sans aucun lot ; le cancel réveille l'attente 10 s et un `BEGIN IMMEDIATE` concurrent provoque
   un retry BUSY sans cancel.
@@ -438,10 +438,12 @@ au repos, jaune pastel réservé actif/focus/sélection).
   de l'image 512 à 513 dans le catalogue 10k et vérifie que `aria-activedescendant` pointe vers l'option sélectionnée
   514/10 000 appartenant à l'arbre virtuel borné. Chrome reste vert 19/19 avec Axe WCAG A/AA. Narrator, NVDA et
   VoiceOver restent des validations humaines dues ; V14 reste `EN COURS`.
-- Fichier disparu/revenu : au SHA `c4d8c3a`, le smoke WebView2 déplace un PNG hors de sa racine, rescane un catalogue
-  vide, puis remet le même fichier et rescane. Le nouvel E2E vérifie les mêmes `assetId` et `locationKey`, ainsi que la
-  conservation du classement 5/favori/label rouge, de la note Unicode et de la rotation. Le gate natif passe 16/16,
-  le bridge 1/1 et l'overlay Vulkan 1/1. Le rejeu macOS et `evidenceEligible` restent dus ; V04 reste `EN COURS`.
+- Fichier disparu/revenu : introduit à `c4d8c3a`, le smoke WebView2 déplace un PNG hors de sa racine, rescane un
+  catalogue vide, puis remet le même fichier et rescane. L'E2E vérifie les mêmes `assetId` et `locationKey`, ainsi que
+  la conservation du classement 5/favori/label rouge, de la note Unicode et de la rotation. Ce scénario fait partie
+  du smoke 19/19 du profil natif propre `a1f173e`, dont le manifeste est `evidenceEligible: true` et passe 5/5 avec
+  bridge, overlay Vulkan, assainissement et contrôle des artefacts. V04 est donc fermé côté Windows ; seul le rejeu
+  macOS reste dû.
 - Watcher Viewer : au SHA `a749d03`, seule la racine active conserve un watcher OS `notify` 8.2.0
   (`ReadDirectoryChangesW` sous Windows). Les chemins restent relatifs et réversibles ; cachés et extensions non prises
   en charge sont filtrés sans `stat`. Deux files bornées à 4 096 événements, un debounce de 250 ms et des snapshots
