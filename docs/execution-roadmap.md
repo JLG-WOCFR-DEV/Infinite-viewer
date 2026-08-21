@@ -156,10 +156,11 @@ restent dus, donc B17 reste `EN COURS`.
 
 ## 6. Phase V — Viewer 0.1
 
-Le rejeu natif Windows courant au SHA `fe85625` produit un manifeste `native` propre, `evidenceEligible: true` et vert
-5/5 : hard-kill Rename 4/4, build Tauri, restart 1/1 + 1/1, smoke WebView2 19/19, assainissement et contrôle des
-artefacts. Il confirme au contenu courant les contrats Viewer/renommage déjà attribués ci-dessous à leurs commits
-d'origine ; il ne remplace ni le rejeu macOS au même contenu ni les portes matérielles et humaines.
+Le rejeu natif Windows courant au SHA `f6ae31f` produit un manifeste `native` propre, `evidenceEligible: true` et vert
+8/8 : hard-kill Rename 4/4, cycle 1 000 fichiers 1/1, conflits tiers 3/3, fautes Windows 112/5 1/1, build Tauri,
+restart 1/1 + 1/1, smoke WebView2 19/19, assainissement et contrôle des artefacts. Il confirme au contenu courant les
+contrats Viewer/renommage déjà attribués ci-dessous à leurs commits d'origine ; il ne remplace ni le rejeu macOS au
+même contenu ni les portes matérielles et humaines.
 
 | ID  | État     | Pilote       | Effort | Dépend de | Livraison                                       | Critère de sortie et preuve                                                                                        |
 | --- | -------- | ------------ | ------ | --------- | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
@@ -178,7 +179,7 @@ d'origine ; il ne remplace ni le rejeu macOS au même contenu ni les portes mat�
 | V13 | EN COURS | Sol          | E2     | V12       | veille/reprise et changement d’écran            | Windows callback + reprise renderer `7f5d013` ; veille et changement d’écran physiques restent                     |
 | V14 | EN COURS | Luna         | E2     | V03, V07  | accessibilité du parcours Viewer                | Chrome Axe + clavier/arbre virtuel WebView2 `722e09a` ; Narrator/VoiceOver humains restent                         |
 | V15 | EN COURS | Sol          | E3     | V10–V14   | budgets optimisés et rapport prolongé           | Windows : OS + soak + observation GPU verts à `2a68b3a` ; énergie process/système et macOS restent                 |
-| V16 | EN COURS | Luna         | E1     | V15       | mise à jour de la vérité documentaire           | vérité Windows + validateur local synchronisés ; natif courant `fe85625` ; manifeste macOS restant                 |
+| V16 | EN COURS | Luna         | E1     | V15       | mise à jour de la vérité documentaire           | vérité Windows + validateur local synchronisés ; natif courant `f6ae31f` ; manifeste macOS restant                 |
 | V17 | PLANIFIÉ | Sol          | E3     | V01–V16   | bundle interne non signé macOS/Windows          | démarre, migre et conserve catalogue ; explicitement non distribuable                                              |
 | V18 | PLANIFIÉ | Sol + Luna   | E5     | V17       | porte Viewer 0.1                                | tous les gates verts sans flakiness convertie en succès                                                            |
 | V19 | EN COURS | Terra + Sol  | E3     | V02, V04  | watcher root-scopé et rescan borné              | Windows : changements + overflow→rescan Tauri verts à `a749d03` ; rejeu macOS reste                                |
@@ -346,7 +347,7 @@ L’`asset_id` reste l’identité ; le chemin est une localisation mutable.
 | R10 | EN COURS | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | moteur + hard-kill Undo Windows verts ; reprise WebView2 13/13 ; macOS reste            |
 | R11 | EN COURS | Luna + Terra | E3     | R04       | aperçu exhaustif Base UI                                    | Windows natif éligible `212cb0b` : aperçu/exécution/Undo réel ; même SHA macOS reste    |
 | R12 | EN COURS | Luna + Terra | E3     | R07–R10   | historique, rapport et reprise UX persistants               | Windows natif éligible `fe85625` : rapport/Resume/startup + hard-kill 4/4 ; macOS reste |
-| R13 | EN COURS | Sol          | E4     | R07–R12   | chaos test 1k+ fichiers macOS/Windows                       | Windows : cycle 1k + kill/tiers + fautes OS 112/5 verts ; rejeu macOS reste             |
+| R13 | EN COURS | Sol          | E4     | R07–R12   | chaos test 1k+ fichiers macOS/Windows                       | Windows éligible `f6ae31f` : 1k 1/1 + kill 4/4 + tiers 3/3 + OS 112/5 1/1 ; macOS reste |
 | R14 | FAIT     | Terra        | E2     | R01       | trait `FileTypeDetector` et fake déterministe               | timeout/cancel/score/version du modèle ; aucune dépendance renderer/React               |
 | R15 | FAIT     | Sol + Terra  | E2     | R14       | spike Magika embarqué vs sidecar worker                     | sidecar dédié retenu ; mesures macOS faites, reproduction Windows due en R16            |
 | R16 | EN COURS | Terra + Sol  | E3     | R15       | adapter Magika local borné                                  | sidecar/supervisor macOS + compile Windows verts ; bundle/preuves Windows dus           |
@@ -431,10 +432,12 @@ recovery startup et son historique Undo. R12 est fermé côté Windows ; le reje
 
 R13 commence par un cycle natif de 1 000 PNG : chaque source passe par le staging durable, chaque octet réapparaît sous
 la cible attendue, les `asset_id`/`location_id` suivent le nouveau nom, aucun staging ne reste et `quick_check` demeure
-vert. Sur Windows, `atlas-rename-runtime` passe 26/26 et les quatre hard-kill Forward/Undo passent au même arbre.
-L'injection Windows reproduit aussi `ERROR_DISK_FULL` (112) avant staging et `ERROR_ACCESS_DENIED` (5) avant publication :
-chaque erreur conserve exactement un exemplaire, puis la reprise publie et ferme le journal. Le rejeu macOS reste dû ;
-ces tests ne ferment donc pas R13.
+vert. Au SHA propre `f6ae31f`, le gate
+`native --with-rename-hard-kill --with-windows-rename-chaos` rattache au même manifeste `evidenceEligible: true` le
+cycle 1 000 fichiers 1/1, les quatre hard-kill Forward/Undo, trois protections contre les remplacements tiers et
+l'injection `ERROR_DISK_FULL` (112) avant staging / `ERROR_ACCESS_DENIED` (5) avant publication. Chaque erreur conserve
+exactement un exemplaire, puis la reprise publie et ferme le journal. Le profil complet passe 8/8, dont restart
+1/1 + 1/1 et WebView2 19/19. R13 est fermé côté Windows ; le rejeu macOS du même contenu reste dû.
 
 R10/R12 ajoutent une interruption de processus réelle pendant Undo, d'abord après le syscall de staging puis après le
 syscall de publication, avant leurs checkpoints respectifs. Sur Windows, les deux reprises restaurent le nom original,

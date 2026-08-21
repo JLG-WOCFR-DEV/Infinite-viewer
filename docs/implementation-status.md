@@ -359,10 +359,14 @@ The versioned local runner replaces hosted automation. Current Windows evidence 
   the real NTFS oplock, bounded idle acknowledgement, lease takeover and stale-owner fencing pass 1/1, followed by
   restart 1/1 + 1/1, WebView2 19/19, sanitization and artifact safety. The native smoke also closes the Windows R11
   two-file preview/execute/Undo flow with unchanged location identities.
-- `fe85625`: current clean native profile with the opt-in rename hard-kill gate, evidence-eligible and green 5/5;
+- `fe85625`: clean native R12 profile with the opt-in rename hard-kill gate, evidence-eligible and green 5/5;
   Forward/Undo crashes after staging/publication pass 4/4, followed by restart 1/1 + 1/1 and WebView2 19/19. The smoke
   closes Windows R12 with a two-row redacted native report, explicit Resume and startup recovery; sanitization and
   artifact safety pass.
+- `f6ae31f`: current clean native profile with both rename hard-kill and Windows rename-chaos gates,
+  evidence-eligible and green 8/8; the 1,000-file cycle passes 1/1, third-party protections 3/3, Windows faults 112/5
+  pass 1/1 and hard-kill passes 4/4, followed by restart 1/1 + 1/1, WebView2 19/19, sanitization and artifact safety.
+  This closes R13 on Windows; the same-content macOS replay remains required.
 
 The earlier clean macOS `full` run at `5cedf95` remains historical evidence for its own source state: 48/48 local
 steps, browser 8/8, native Tauri 5/5 and 150 Rust tests. It does not prove the current package migration, Windows HWND
