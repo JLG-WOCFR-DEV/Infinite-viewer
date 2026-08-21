@@ -182,6 +182,20 @@
         "minimumSamples": 180,
         "minimumDurationMs": 60000
       },
+      "native-cold-start-to-usable": {
+        "p95Us": 30000000,
+        "p99Us": 30000000,
+        "maxUs": 30000000,
+        "minimumSamples": 1,
+        "minimumDurationMs": 0
+      },
+      "native-action-to-visible": {
+        "p95Us": 500000,
+        "p99Us": 1000000,
+        "maxUs": 2000000,
+        "minimumSamples": 20,
+        "minimumDurationMs": 0
+      },
       "input-replay": {
         "p95Us": 75,
         "p99Us": 150,

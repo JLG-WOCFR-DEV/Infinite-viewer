@@ -72,6 +72,20 @@ Win32 `SendInput` sur le HWND réel et exige qu'une roulette, une Ctrl-roulette 
 après retour à l'idle. Il constitue une porte E2E distincte : son succès ne transforme pas rétroactivement les mesures
 sémantiques du rapport en mesures de latence OS, et un run empêché par l'isolation desktop n'est pas une preuve verte.
 
+### Processus natif bout-en-bout
+
+Le scénario Windows `native-process.workstation.e2e.ts` reste séparé du soak. Il lit l'heure de création Win32 du
+processus Tauri racine, attend que le chrome soit visible par WebDriver, puis conserve cette borne externe comme
+`native-cold-start-to-usable`. Elle inclut volontairement l'attachement du driver et constitue donc une borne haute ;
+`details.measurementBoundary` l'indique sans la présenter comme un timer interne pur. Le profil applicatif n'est pas
+effacé par le runner et `profileCold` reste `false`.
+
+Après deux transitions de chauffe, vingt bascules Grid/Canvas mesurent le clic jusqu'au nouvel attribut visible. Deux
+snapshots Win32 bruts, pris après cinq secondes de stabilisation puis espacés de dix secondes sans action, couvrent
+working set, mémoire privée, temps CPU et nombre de processus pour tout l'arbre Tauri/WebView2/worker. La taille mesurée
+est celle de l'exécutable release non bundlé :
+`bundleActive: false` demeure explicite tant que B13 interdit d'activer le packaging.
+
 ## Required future native scenarios
 
 - 60-second pan/zoom with real OS pointer, wheel and trackpad dispatch;

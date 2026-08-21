@@ -6,6 +6,10 @@ const source = await readFile(new URL('../crates/atlas-bench/src/main.rs', impor
 const corpusSource = await readFile(new URL('../crates/atlas-bench/src/corpus.rs', import.meta.url), 'utf8');
 const reportSchema = JSON.parse(await readFile(new URL('../benchmarks/report.schema.json', import.meta.url)));
 const comparison = await readFile(new URL('./compare-benchmarks.mjs', import.meta.url), 'utf8');
+const processBenchmark = await readFile(
+  new URL('../tests/e2e/specs/workstation/native-process.workstation.e2e.ts', import.meta.url),
+  'utf8',
+);
 
 assert(budgets.schemaVersion === 1, 'benchmark budget schema version must be 1');
 assert(schema.properties.schemaVersion.const === 1, 'JSON schema and budget version diverge');
@@ -58,8 +62,21 @@ const nativePanZoom = budgets.profiles.workstation['native-pan-zoom-60s'];
 assert(nativePanZoom, 'missing workstation/native-pan-zoom-60s');
 assert(nativePanZoom.p95Us <= nativePanZoom.p99Us, 'native pan/zoom p95 must not exceed p99');
 assert(nativePanZoom.p99Us <= nativePanZoom.maxUs, 'native pan/zoom p99 must not exceed max');
-assert(nativePanZoom.minimumSamples >= 180, 'native pan/zoom must retain at least 180 input-to-frame samples');
+assert(
+  nativePanZoom.minimumSamples >= 180,
+  'native pan/zoom must retain at least 180 input-to-frame samples',
+);
 assert(nativePanZoom.minimumDurationMs >= 60000, 'native pan/zoom must run for at least 60 seconds');
+for (const [scenario, minimumSamples] of [
+  ['native-cold-start-to-usable', 1],
+  ['native-action-to-visible', 20],
+]) {
+  const budget = budgets.profiles.workstation[scenario];
+  assert(budget, `missing workstation/${scenario}`);
+  assert(budget.p95Us <= budget.p99Us, `${scenario}: p95 must not exceed p99`);
+  assert(budget.p99Us <= budget.maxUs, `${scenario}: p99 must not exceed max`);
+  assert(budget.minimumSamples >= minimumSamples, `${scenario}: insufficient samples`);
+}
 for (const token of [
   'p50_us',
   'p95_us',
@@ -91,8 +108,21 @@ for (const token of [
 for (const token of ['releaseBuild', 'evidenceValid', 'gitSha', 'machine', 'p95Ratio', 'p99Ratio']) {
   assert(comparison.includes(token), `benchmark comparison is missing ${token}`);
 }
+for (const token of [
+  'win32-process-start-to-webdriver-visible',
+  'rawSamplesUs',
+  'resourceSamples',
+  'idleCpuCorePercent',
+  'workingSetBytes',
+  'privateBytes',
+  'artifactBytes',
+  'bundleActive: false',
+  'evidenceValid',
+]) {
+  assert(processBenchmark.includes(token), `native process benchmark is missing ${token}`);
+}
 console.log(
-  'Benchmark contract validated: release gate, exact corpus and bounded micro quantiles, RAM/cache evidence, baseline regression, 10k catalogue and media decode.',
+  'Benchmark contract validated: release gate, exact corpus and bounded micro quantiles, process startup/action/idle evidence, RAM/cache evidence, baseline regression, 10k catalogue and media decode.',
 );
 
 function assert(condition, message) {

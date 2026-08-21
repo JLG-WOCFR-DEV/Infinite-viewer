@@ -38,6 +38,8 @@ const paths = {
   desktopE2EConfig: 'tests/e2e/wdio.desktop.conf.ts',
   workstationE2EConfig: 'tests/e2e/wdio.workstation.conf.ts',
   workstationE2ESpec: 'tests/e2e/specs/workstation/native-pan-zoom.workstation.e2e.ts',
+  processBenchmarkConfig: 'tests/e2e/wdio.process-benchmark.conf.ts',
+  processBenchmarkSpec: 'tests/e2e/specs/workstation/native-process.workstation.e2e.ts',
   benchmarkCli: 'crates/atlas-bench/src/main.rs',
   scanner: 'crates/library-scanner/src/lib.rs',
   localGates: 'scripts/run-local-gates.mjs',
@@ -105,7 +107,7 @@ await Promise.all(
   }),
 );
 
-for (const key of ['desktopE2EConfig', 'workstationE2EConfig']) {
+for (const key of ['desktopE2EConfig', 'workstationE2EConfig', 'processBenchmarkConfig']) {
   requirePrecedes(entries[key], 'INFINITE_VIEWER_E2E_BINARY', 'ATLAS_E2E_BINARY', paths[key]);
 }
 requirePrecedes(entries.main, 'VITE_INFINITE_VIEWER_E2E', 'VITE_ATLAS_E2E', paths.main);
@@ -127,7 +129,15 @@ requirePrecedes(
   paths.mediaHost,
 );
 requireIncludes(entries.mediaHost, 'env::temp_dir().join("infinite-viewer")', paths.mediaHost);
-for (const key of ['benchmarkCli', 'scanner', 'localGates', 'workstationE2EConfig', 'workstationE2ESpec']) {
+for (const key of [
+  'benchmarkCli',
+  'scanner',
+  'localGates',
+  'workstationE2EConfig',
+  'workstationE2ESpec',
+  'processBenchmarkConfig',
+  'processBenchmarkSpec',
+]) {
   requirePrecedes(entries[key], 'INFINITE_VIEWER_BENCH_MACHINE', 'ATLAS_BENCH_MACHINE', paths[key]);
 }
 for (const key of ['workstationE2EConfig', 'workstationE2ESpec']) {
@@ -135,6 +145,14 @@ for (const key of ['workstationE2EConfig', 'workstationE2ESpec']) {
     entries[key],
     'INFINITE_VIEWER_WORKSTATION_BENCH_OUTPUT',
     'ATLAS_WORKSTATION_BENCH_OUTPUT',
+    paths[key],
+  );
+}
+for (const key of ['processBenchmarkConfig', 'processBenchmarkSpec']) {
+  requirePrecedes(
+    entries[key],
+    'INFINITE_VIEWER_PROCESS_BENCH_OUTPUT',
+    'ATLAS_PROCESS_BENCH_OUTPUT',
     paths[key],
   );
 }

@@ -8,6 +8,7 @@
     "test:unit": "vitest run",
     "test:browser": "node scripts/run-browser-e2e.mjs",
     "test:desktop": "wdio run wdio.desktop.conf.ts",
+    "test:desktop:process-benchmark": "wdio run wdio.process-benchmark.conf.ts",
     "test:desktop:workstation": "wdio run wdio.workstation.conf.ts",
     "test:desktop:restart": "node scripts/run-desktop-restart-e2e.mjs",
     "typecheck": "tsc --noEmit --pretty false"

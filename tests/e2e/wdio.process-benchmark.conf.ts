@@ -1,0 +1,69 @@
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+import type { WdioTauriConfig } from '@wdio/native-types';
+
+import {
+  desktopArtifactRoot,
+  prepareDesktopArtifactDirectories,
+  resolveDesktopBinaryPath,
+  sanitizeE2EArtifacts,
+} from './desktop-e2e-support';
+
+if (process.platform !== 'win32') {
+  throw new Error('The native process benchmark currently requires Windows process-tree evidence.');
+}
+const configuredBinary = process.env['INFINITE_VIEWER_E2E_BINARY'] ?? process.env['ATLAS_E2E_BINARY'];
+if (!configuredBinary) throw new Error('INFINITE_VIEWER_E2E_BINARY is required for the process benchmark.');
+const appBinaryPath = resolveDesktopBinaryPath(configuredBinary);
+if (!existsSync(appBinaryPath)) throw new Error(`Infinite Viewer binary does not exist: ${appBinaryPath}`);
+if (!appBinaryPath.replaceAll('\\', '/').includes('/target/release/')) {
+  throw new Error('The process benchmark requires the optimized target/release E2E binary.');
+}
+const configuredMachine = process.env['INFINITE_VIEWER_BENCH_MACHINE'] ?? process.env['ATLAS_BENCH_MACHINE'];
+if (!configuredMachine?.trim()) {
+  throw new Error('INFINITE_VIEWER_BENCH_MACHINE must identify the controlled workstation.');
+}
+const configuredOutput =
+  process.env['INFINITE_VIEWER_PROCESS_BENCH_OUTPUT'] ?? process.env['ATLAS_PROCESS_BENCH_OUTPUT'];
+if (!configuredOutput?.trim()) {
+  throw new Error('INFINITE_VIEWER_PROCESS_BENCH_OUTPUT must name the local benchmark JSON.');
+}
+
+export const config: WdioTauriConfig = {
+  runner: 'local',
+  specs: ['./specs/workstation/native-process.workstation.e2e.ts'],
+  maxInstances: 1,
+  capabilities: [
+    {
+      browserName: 'tauri',
+      'tauri:options': { application: appBinaryPath },
+    },
+  ],
+  logLevel: 'info',
+  outputDir: resolve(desktopArtifactRoot, 'logs'),
+  waitforTimeout: 15_000,
+  connectionRetryTimeout: 45_000,
+  connectionRetryCount: 0,
+  framework: 'mocha',
+  reporters: [
+    'spec',
+    ['junit', { outputDir: desktopArtifactRoot, outputFileFormat: () => 'process-benchmark-junit.xml' }],
+  ],
+  services: [
+    [
+      '@wdio/tauri-service',
+      {
+        appBinaryPath,
+        driverProvider: 'embedded',
+        embeddedPort: 4445,
+        captureBackendLogs: true,
+        captureFrontendLogs: true,
+        startTimeout: 90_000,
+        statusPollTimeout: 5_000,
+      },
+    ],
+  ],
+  mochaOpts: { ui: 'bdd', timeout: 90_000 },
+  onPrepare: async () => prepareDesktopArtifactDirectories(),
+  onComplete: async () => sanitizeE2EArtifacts(),
+};
