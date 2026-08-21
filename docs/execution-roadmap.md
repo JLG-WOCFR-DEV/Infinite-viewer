@@ -290,7 +290,7 @@ L’`asset_id` reste l’identité ; le chemin est une localisation mutable.
 | R09 | FAIT     | Terra + Sol  | E2     | R07       | commit catalogue/FTS/cache                                  | transaction atomique, identité/géométrie/rating/tags/cache conservés                  |
 | R10 | EN COURS | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | moteur + hard-kill Undo Windows verts ; reprise WebView2 13/13 ; macOS reste          |
 | R11 | EN COURS | Luna + Terra | E3     | R04       | aperçu exhaustif Base UI                                    | E2E macOS + WebView2 Windows 11/11 rename/Undo à `e88712e` ; `evidenceEligible` reste |
-| R12 | EN COURS | Luna + Terra | E3     | R07–R10   | historique, rapport et reprise UX persistants               | rapport ligne/ligne + Resume + hard-kill Windows verts ; Tauri final/macOS restent    |
+| R12 | EN COURS | Luna + Terra | E3     | R07–R10   | historique, rapport et reprise UX persistants               | rapport ligne/ligne + Resume + hard-kill natifs Windows verts ; macOS reste           |
 | R13 | EN COURS | Sol          | E4     | R07–R12   | chaos test 1k+ fichiers macOS/Windows                       | Windows : cycle 1k + kill/tiers + fautes OS 112/5 verts ; rejeu macOS reste           |
 | R14 | FAIT     | Terra        | E2     | R01       | trait `FileTypeDetector` et fake déterministe               | timeout/cancel/score/version du modèle ; aucune dépendance renderer/React             |
 | R15 | FAIT     | Sol + Terra  | E2     | R14       | spike Magika embarqué vs sidecar worker                     | sidecar dédié retenu ; mesures macOS faites, reproduction Windows due en R16          |
@@ -361,8 +361,10 @@ via « Reprendre le renommage interrompu » sans muter avant confirmation. Le m�
 sont maintenant des tests d'intégration Windows. Le rapport détaillé root-scopé relit le même journal validé, expose
 uniquement les feuilles neutralisées, identités opaques, états et timestamps de chaque ligne, et garde chemins parents,
 staging, fingerprints, hashes et codes d'échec dans Rust. Le contrat, la commande et l'interface exhaustive passent en
-navigateur Windows ; l'assertion est ajoutée au parcours Tauri Resume et reste à exécuter avec le binaire natif final.
-Aucune progression ou annulation simulée n'est affichée.
+navigateur Windows. Au SHA `fff1d60`, `npm run build:e2e:desktop` produit `infinite-viewer.exe` (SHA-256
+`1FC91297EB1D63B0E2D994F6E0B43A873E9F58101BB907902867CC2B466B8AE1`) puis le scénario Tauri ciblé WebView2/Edge 151
+passe 1/1 : interruption après `prepared`, rapport natif exhaustif de deux lignes, rendu redacted, et Resume terminé.
+Cette preuve ne couvre pas la suite d'interaction OS roue/drag. Aucune progression ou annulation simulée n'est affichée.
 
 R13 commence par un cycle natif de 1 000 PNG : chaque source passe par le staging durable, chaque octet réapparaît sous
 la cible attendue, les `asset_id`/`location_id` suivent le nouveau nom, aucun staging ne reste et `quick_check` demeure
@@ -374,8 +376,7 @@ ces tests ne ferment donc pas R13.
 R10/R12 ajoutent une interruption de processus réelle pendant Undo, d'abord après le syscall de staging puis après le
 syscall de publication, avant leurs checkpoints respectifs. Sur Windows, les deux reprises restaurent le nom original,
 conservent un seul exemplaire et terminent la nouvelle opération avec sa lignée `Undo`. Le rejeu du même fixture sur
-macOS reste dû ; le rapport détaillé R12 est livré côté moteur, contrat et navigateur, avec sa preuve Tauri Windows
-préparée mais pas encore exécutée.
+macOS reste dû ; le rapport détaillé R12 est livré côté moteur, contrat, navigateur et Tauri Windows au même SHA.
 
 R01 est fixé par l’ADR 0026 : aucun écrasement, staging sibling sur le même volume pour la casse et les cycles, identité
 native exacte, recovery fail-closed et Undo conditionnel à l’empreinte post-opération. R02 livre le parseur pur borné :
