@@ -20,6 +20,15 @@ use crate::{MediaScheduler, hello_event};
 const COMMAND_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 
+fn command_wait_duration(has_pending_work: bool, heartbeat_elapsed: Duration) -> Duration {
+    let heartbeat_wait = HEARTBEAT_INTERVAL.saturating_sub(heartbeat_elapsed);
+    if has_pending_work {
+        heartbeat_wait.min(COMMAND_POLL_INTERVAL)
+    } else {
+        heartbeat_wait
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum RuntimeError {
     #[error("worker I/O error: {0}")]
@@ -104,7 +113,9 @@ impl WorkerRuntime {
         let mut shutting_down = false;
         let mut last_heartbeat = Instant::now();
         loop {
-            match command_rx.recv_timeout(COMMAND_POLL_INTERVAL) {
+            let has_pending_work = !self.active.is_empty() || self.scheduler.snapshot().queued_jobs > 0;
+            let wait_duration = command_wait_duration(has_pending_work, last_heartbeat.elapsed());
+            match command_rx.recv_timeout(wait_duration) {
                 Ok(Inbound::Command(command)) => {
                     if matches!(command, WorkerCommand::Shutdown) {
                         shutting_down = true;
@@ -407,10 +418,21 @@ pub fn default_lease_directory() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use std::io::ErrorKind;
+    use std::time::Duration;
 
     use atlas_media_protocol::WorkerFailureCode;
 
-    use super::{CodecError, default_lease_directory, failure_code, is_retryable};
+    use super::{
+        COMMAND_POLL_INTERVAL, CodecError, HEARTBEAT_INTERVAL, command_wait_duration,
+        default_lease_directory, failure_code, is_retryable,
+    };
+
+    #[test]
+    fn command_wait_sleeps_until_heartbeat_only_when_idle() {
+        assert_eq!(command_wait_duration(false, Duration::ZERO), HEARTBEAT_INTERVAL);
+        assert_eq!(command_wait_duration(true, Duration::ZERO), COMMAND_POLL_INTERVAL);
+        assert_eq!(command_wait_duration(false, HEARTBEAT_INTERVAL), Duration::ZERO);
+    }
 
     #[test]
     fn standalone_lease_directory_uses_the_canonical_ephemeral_prefix() {
