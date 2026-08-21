@@ -104,7 +104,7 @@ reste intégralement dû sur ce même commit.
 | B08 | FAIT     | Luna         | E2     | B03          | validation et assainissement des artefacts                           | zéro secret, token, chemin de bibliothèque, chemin personnel ou pixel utilisateur       |
 | B09 | FAIT     | Luna         | E1     | B02          | validateur des manifests et noms publics                             | détecte workspace absent, publication accidentelle et identifiant invalide              |
 | B10 | FAIT     | Terra + Luna | E2     | B06          | inventaire de rebranding ciblé                                       | identité produit, stockage/alias et vrais atlas GPU séparés + validateur local          |
-| B11 | EN COURS | Terra        | E3     | B10          | migration des variables, chemins de stockage et identifiants runtime | env/diagnostics/binaires/catalogue canoniques ; packages + preuves natives restent      |
+| B11 | EN COURS | Terra        | E3     | B10          | migration des variables, chemins de stockage et identifiants runtime | Windows restart canonique `613161a` ; packages npm/Rust + preuve macOS restent          |
 | B12 | BLOQUÉ   | humain + Sol | E0     | —            | décision de licence                                                  | `UNLICENSED` reste en place jusqu’à décision explicite                                  |
 | B13 | BLOQUÉ   | humain + Sol | E1     | B10          | identifiant bundle définitif et politique de distribution            | aucune activation du bundle avant validation                                            |
 | B14 | FAIT     | Luna         | E1     | B02          | checklist packaging non activé                                       | icônes, CSP, permissions, migration, signature et rollback documentés                   |
@@ -114,6 +114,16 @@ reste intégralement dû sur ce même commit.
 | B18 | PLANIFIÉ | Luna + Sol   | E1     | C05, C07     | routage d’instructions par feature                                   | invariants Capture observés consignés sans dupliquer les règles racine                  |
 | B19 | FAIT     | Terra + Sol  | E2     | B02, B08     | runner qualité local multiplateforme                                 | aucun JSON/binaire périmé accepté ; dépendances strictes ; 5 profils ; zéro upload      |
 | B20 | FAIT     | Sol          | E0     | B06          | comparatif GPUI vs React chrome                                      | GPUI écarté pour 0.1 ; fallback Tauri reste Slint/egui ; [doc](gpui-vs-react-chrome.md) |
+
+Preuve B11 Windows courante : au SHA `613161a67a361b2cd93d67936560cecb291d6d65`, le runner exige le binaire
+`infinite-viewer.exe` (45 436 416 octets, SHA-256
+`33F6B65976446E3D7E10150790F1B96CF87BE71EA29B3AFADDD87D60C804FE51`) et force l'override prioritaire vers
+`infinite-viewer-media-worker.exe` (3 292 672 octets, SHA-256
+`E8088BF9B658668A5A934EFC78C0C2DC0B6364364E81B65370BDF377644E6EDF`) avec l'alias historique volontairement
+introuvable. Deux processus Tauri/Edge 151 passent 1/1 chacun : le premier persiste classement et géométrie, le runner
+renomme le catalogue E2E fermé en `atlas.sqlite3`, puis le second recrée `infinite-viewer.sqlite3`, conserve la source
+N−1 et réhydrate l'état exact. Un ancien catalogue N−1 du profil E2E est sauvegardé puis restauré. Les packages npm/Rust
+transitoires et le rejeu macOS restent dus, donc B11 reste `EN COURS`.
 
 ## 6. Phase V — Viewer 0.1
 

@@ -74,6 +74,13 @@ npm run tauri:dev --workspace @atlas/desktop
 Résolution du worker : `apps/desktop/src-tauri/src/media_worker_host.rs` (voisin du binaire, puis
 `target/{debug,release}`, sinon variable `INFINITE_VIEWER_MEDIA_WORKER_PATH`, avec fallback de compatibilité).
 
+Preuve B11 au SHA `613161a` : le restart E2E refuse un binaire desktop non canonique, force
+`INFINITE_VIEWER_MEDIA_WORKER_PATH` vers le sidecar `infinite-viewer-media-worker.exe` et rend l'alias historique
+introuvable. Le premier processus Tauri persiste classement et géométrie ; entre les processus, le runner remet le
+catalogue fermé sous `atlas.sqlite3`. Le second processus migre vers `infinite-viewer.sqlite3`, conserve la source N−1
+et réhydrate l'état exact. Les deux phases passent 1/1 sous Edge 151 ; tout ancien catalogue N−1 du profil E2E est
+sauvegardé puis restauré. Les noms de packages npm/Rust et le rejeu macOS restent ouverts.
+
 **Scénario de diagnostic si la fenêtre est noire, blanche ou sans viewport :**
 
 1. Isoler la cause : chrome React visible mais canvas vide ⇒ surface wgpu ; rien du tout ⇒

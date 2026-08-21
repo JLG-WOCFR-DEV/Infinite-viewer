@@ -63,9 +63,11 @@ remplacement global.
 2. Ajouter les nouveaux noms d'environnement en priorité, avec tests de précédence et fallback des alias. Cette tranche
    est terminée pour le worker, le mode Vite et les entrées/sorties de benchmark du Viewer.
 3. Renommer le sidecar avec double recherche bornée et preuve hôte/worker sur macOS et Windows. Le code et les tests
-   locaux sont terminés ; la preuve Tauri des deux OS reste requise.
+   locaux sont terminés ; Windows démarre le sidecar canonique seul dans deux processus Tauri au SHA `613161a`. Le rejeu
+   macOS reste requis.
 4. Migrer le catalogue persistant avec fixture N−1, rollback, redémarrage et `quick_check`. Le code et la fixture locale
-   sont terminés ; la preuve Tauri des deux OS reste requise.
+   sont terminés ; Windows migre un vrai profil E2E entre deux processus Tauri au SHA `613161a`, conserve la source N−1
+   et réhydrate l'état exact. Le rejeu macOS reste requis.
 5. Migrer ensemble packages npm, crates Rust, symboles UI et lockfiles. Les exécutables canoniques sont déjà publiés ;
    les noms de packages/crates restent transitoires pour éviter un diff mécanique avant les preuves natives.
 6. Migrer séparément les `data-testid` si leur bénéfice justifie de casser le contrat E2E.
