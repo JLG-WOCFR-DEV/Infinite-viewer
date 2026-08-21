@@ -478,9 +478,18 @@ au repos, jaune pastel réservé actif/focus/sélection).
   `WM_MOUSEHWHEEL`, bouton/capture et mouvement vers le contrôleur Rust, via une file bornée de 1 024 événements. La
   régression workstation utilise Win32 `SendInput` pour roue, Ctrl-roue et drag. Le test reproduisait exactement le
   rouge `Windows wheel pan did not advance the native frame`; les tests Rust, Clippy strict, TypeScript/oxlint et Chrome
-  19/19 passent après le correctif. Le run Tauri post-correctif n'est pas encore une preuve : le bac à sable n'accède
-  pas au catalogue E2E dans AppData, et l'exécution hors bac à sable avec injection système exige une autorisation
-  humaine explicite. V15 reste donc `EN COURS` et `osInputCoverage` reste `false` jusqu'à un run release au SHA propre.
+  19/19 passent après le correctif.
+- Preuve release Windows courante : au SHA `5baafc099bbef207311f9f47a98f5a11be70ae40`, le binaire
+  `target/release/infinite-viewer.exe` SHA-256
+  `9ED6F0B4215164F3EF1C2A2DB00C2E0AE65006C088850C2E517FE0162915B19A` passe le scénario OS Win32 1/1 : roue,
+  Ctrl-roue et drag sont injectés par `SendInput` sur l'overlay viewport. Le même run workstation passe le soak release
+  1/1 avec 2 040 échantillons sur 60,083 s, p50/p95/p99/max 15 622/18 250/21 754/29 412 µs et CPU renderer
+  0,15/0,30/0,40/1,45 ms. Le working set culmine à 908 427 264 octets ; sa croissance de 65 884 160 reste sous le
+  budget inchangé de 67 108 864, avec une marge étroite de 1 224 704 octets. La VRAM dédiée culmine à 572 952 576
+  octets avec croissance nulle. Le rapport release, éligible et vert est
+  `artifacts/benchmarks/native-pan-zoom-60s-windows-5baafc0.json`. Son `osInputCoverage: false` qualifie le seul soak
+  sémantique ; le scénario OS séparé du même run ferme la preuve Windows réelle. L'énergie et le rejeu macOS restent
+  dus, donc V15 reste `EN COURS`.
 
 ## 9. Definition of done de la reprise
 

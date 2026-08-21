@@ -133,7 +133,7 @@ reste intégralement dû sur ce même commit.
 | V12 | EN COURS | Sol          | E3     | V10       | mixed-DPI, trackpad, surface/device loss        | Windows : DPI `44b4596`, surface `925a0dd`, device `1758a2e` ; écrans/trackpad réels restent                          |
 | V13 | EN COURS | Sol          | E2     | V12       | veille/reprise et changement d’écran            | Windows callback + reprise renderer `7f5d013` ; veille et changement d’écran physiques restent                        |
 | V14 | EN COURS | Luna         | E2     | V03, V07  | accessibilité du parcours Viewer                | Chrome Axe + clavier/arbre virtuel WebView2 `722e09a` ; Narrator/VoiceOver humains restent                            |
-| V15 | EN COURS | Sol          | E3     | V10–V14   | budgets optimisés et rapport prolongé           | Windows : soak sémantique vert `1e5e917` ; routage OS en source `50cc8ed`, preuve native/énergie/macOS restent        |
+| V15 | EN COURS | Sol          | E3     | V10–V14   | budgets optimisés et rapport prolongé           | Windows : entrée OS réelle + soak release 60 s verts à `5baafc0` ; énergie et macOS restent                           |
 | V16 | PLANIFIÉ | Luna         | E1     | V15       | mise à jour de la vérité documentaire           | frontière présente/mesurée/restante cohérente avec les preuves                                                        |
 | V17 | PLANIFIÉ | Sol          | E3     | V01–V16   | bundle interne non signé macOS/Windows          | démarre, migre et conserve catalogue ; explicitement non distribuable                                                 |
 | V18 | PLANIFIÉ | Sol + Luna   | E5     | V17       | porte Viewer 0.1                                | tous les gates verts sans flakiness convertie en succès                                                               |
@@ -146,6 +146,16 @@ reste intégralement dû sur ce même commit.
 | V25 | EN COURS | Terra + Sol  | E2     | V02, V20  | ack d'abandon borné sur I/O fichier bloquée     | Windows NTFS oplock + ack 1 s + takeover verts à `02c77f3` ; rejeu macOS et evidenceEligible restent                  |
 | V26 | FAIT     | Terra + Sol  | E2     | B04       | initialisation viewport native récupérable      | premier sync + tâche persistante prouvés macOS/Windows ; natif vert à `add3e8b`                                       |
 | V27 | EN COURS | Luna + Terra | E2     | V01       | glisser-déposer d’un dossier sur la fenêtre     | Chrome 13/13 + natif Windows 11/11 verts ; preuve native macOS au SHA final restant                                   |
+
+Preuve V15 Windows courante : au SHA `5baafc099bbef207311f9f47a98f5a11be70ae40`, le binaire Tauri release
+SHA-256 `9ED6F0B4215164F3EF1C2A2DB00C2E0AE65006C088850C2E517FE0162915B19A` passe l'entrée OS Win32 1/1
+(roue, Ctrl-roue et drag via `SendInput`) puis le soak `native-pan-zoom-60s` 1/1. Le rapport release, éligible et vert
+`artifacts/benchmarks/native-pan-zoom-60s-windows-5baafc0.json` contient 2 040 échantillons sur 60,083 s :
+p50/p95/p99/max 15 622/18 250/21 754/29 412 µs ; CPU renderer 0,15/0,30/0,40/1,45 ms ; working set maximal
+908 427 264 octets et croissance 65 884 160 sous le budget inchangé de 67 108 864 (marge étroite de 1 224 704) ;
+VRAM dédiée maximale 572 952 576 octets et croissance nulle. Le champ `osInputCoverage: false` décrit uniquement le
+soak sémantique ; le test OS séparé du même run ferme cette preuve Windows. Énergie et rejeu macOS restent dus, donc
+V15 reste `EN COURS`.
 
 ### Contrats Viewer
 
