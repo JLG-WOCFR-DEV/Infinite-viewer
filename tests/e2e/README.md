@@ -42,6 +42,14 @@ $env:INFINITE_VIEWER_BENCH_MACHINE = 'controlled-machine-id'
 npm run test:e2e:wpr-power
 ```
 
+The default recorder is `%SystemRoot%\System32\wpr.exe`. To discriminate an OS-recorder compatibility failure from
+a host ETW restriction, select another installed recorder explicitly and retain its sanitized version in the report:
+
+```powershell
+$env:INFINITE_VIEWER_WPR_PATH = 'C:\Program Files (x86)\Windows Kits\10\Windows Performance Toolkit\wpr.exe'
+npm run test:e2e:wpr-power
+```
+
 The runner always stops or cancels WPR, exports the built-in `TelemetryEvents.wpaProfile` into a bounded temporary
 directory, deletes the raw ETL before parsing and removes the broad CSV export afterward. The retained JSON contains
 only aggregate process-tree/system energy. Provider event counts alone never close the gate; both idle and active

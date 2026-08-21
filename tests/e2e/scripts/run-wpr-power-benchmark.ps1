@@ -4,7 +4,8 @@ param(
     [string]$ExpectedGitSha = '',
     [string]$Machine = '',
     [string]$BenchmarkOutput = '',
-    [string]$EnergyOutput = ''
+    [string]$EnergyOutput = '',
+    [string]$WprExecutable = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -47,6 +48,28 @@ function Resolve-ArtifactOutput {
     $artifactRoot = [IO.Path]::GetFullPath((Join-Path $Workspace 'artifacts')).TrimEnd('\') + '\'
     if (-not $resolved.StartsWith($artifactRoot, [StringComparison]::OrdinalIgnoreCase)) {
         throw 'WPR outputs must remain below the workspace artifacts directory.'
+    }
+    return $resolved
+}
+
+function Resolve-WprExecutable {
+    param(
+        [Parameter(Mandatory = $true)] [AllowEmptyString()] [string]$ConfiguredPath
+    )
+
+    $candidate = if ($ConfiguredPath) {
+        $ConfiguredPath
+    }
+    elseif ($env:INFINITE_VIEWER_WPR_PATH) {
+        $env:INFINITE_VIEWER_WPR_PATH
+    }
+    else {
+        Join-Path $env:SystemRoot 'System32\wpr.exe'
+    }
+    $command = Get-Command -Name $candidate -CommandType Application -ErrorAction Stop
+    $resolved = [IO.Path]::GetFullPath($command.Source)
+    if (-not (Test-Path -LiteralPath $resolved -PathType Leaf)) {
+        throw "Windows Performance Recorder is missing: $resolved"
     }
     return $resolved
 }
@@ -107,8 +130,16 @@ foreach ($requiredFile in @($wpaExporter, $wpaProfile)) {
         throw "Windows Performance Toolkit file is missing: $requiredFile"
     }
 }
+$wpr = Resolve-WprExecutable -ConfiguredPath $WprExecutable
+$wprVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($wpr).FileVersion
+if ($null -eq $wprVersion) { $wprVersion = '' }
+$wprVersion = $wprVersion.Trim()
+if (-not $wprVersion -or $wprVersion.Length -gt 128 -or $wprVersion -notmatch '^[A-Za-z0-9.() -]+$') {
+    throw 'Windows Performance Recorder version is missing or unsafe to retain.'
+}
+Write-Output "WPR recorder version: $wprVersion"
 
-$status = (& wpr.exe -status 2>&1 | Out-String)
+$status = (& $wpr -status 2>&1 | Out-String)
 if ($LASTEXITCODE -ne 0 -or $status -notmatch 'not recording|aucun enregistrement|n.enregistre pas') {
     throw 'WPR is already recording or its state cannot be established safely.'
 }
@@ -139,7 +170,7 @@ $workloadExitCode = $null
 $processMonitor = $null
 
 try {
-    Invoke-Checked -Executable 'wpr.exe' -Arguments @('-start', 'Power', '-filemode', '-recordtempto', $recordRoot)
+    Invoke-Checked -Executable $wpr -Arguments @('-start', 'Power', '-filemode', '-recordtempto', $recordRoot)
     $traceStarted = $true
     $traceStartedUnixMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $processMonitor = Start-Job -ArgumentList $monitorStopPath, $processSnapshotPath, $traceStartedUnixMs -ScriptBlock {
@@ -197,7 +228,7 @@ finally {
             $previousErrorActionPreference = $ErrorActionPreference
             try {
                 $ErrorActionPreference = 'Continue'
-                & wpr.exe -stop $rawTrace -skipPdbGen -compress
+                & $wpr -stop $rawTrace -skipPdbGen -compress
                 $stopExitCode = $LASTEXITCODE
             }
             finally {
@@ -210,7 +241,7 @@ finally {
                 $previousErrorActionPreference = $ErrorActionPreference
                 try {
                     $ErrorActionPreference = 'Continue'
-                    & wpr.exe -cancel
+                    & $wpr -cancel
                 }
                 finally {
                     $ErrorActionPreference = $previousErrorActionPreference
@@ -252,7 +283,8 @@ finally {
         '--trace-started-unix-ms', [string]$traceStartedUnixMs,
         '--output', $energyPath,
         '--machine', $machineIdentity,
-        '--git-sha', $actualSha
+        '--git-sha', $actualSha,
+        '--recorder-version', $wprVersion
     )
     $energyReport = Get-Content -LiteralPath $energyPath -Raw | ConvertFrom-Json
     if ($energyReport.energyGateClosed -ne $true) {

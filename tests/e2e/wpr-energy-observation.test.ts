@@ -83,12 +83,15 @@ describe('WPR energy observation contract', () => {
       'utf8',
     );
     for (const contract of [
-      'wpr.exe -stop $rawTrace',
-      'wpr.exe -cancel',
+      '$wpr -stop $rawTrace',
+      '$wpr -cancel',
       'finally {',
       'TelemetryEvents.wpaProfile',
       'git status --porcelain',
       '[AllowEmptyString()] [string]$ConfiguredPath',
+      'INFINITE_VIEWER_WPR_PATH',
+      "Join-Path $env:SystemRoot 'System32\\wpr.exe'",
+      'WPR recorder version:',
       "$ErrorActionPreference = 'Continue'",
       '$stopExitCode = $LASTEXITCODE',
       'Remove-Item -LiteralPath $analysisRoot -Recurse -Force',
@@ -99,7 +102,7 @@ describe('WPR energy observation contract', () => {
       runner.indexOf('write-wpr-energy-report.mjs'),
     );
     expect(runner.lastIndexOf('Remove-Item -LiteralPath $analysisRoot -Recurse -Force')).toBeGreaterThan(
-      runner.indexOf("Invoke-Checked -Executable 'wpr.exe'"),
+      runner.indexOf('Invoke-Checked -Executable $wpr'),
     );
   });
 
@@ -156,10 +159,16 @@ describe('WPR energy observation contract', () => {
         machine,
         '--git-sha',
         gitSha,
+        '--recorder-version',
+        '10.0.28000.1 (WinBuild.160101.0800)',
       ]);
       const report = JSON.parse(await readFile(outputPath, 'utf8'));
       expect(report.energyGateClosed).toBe(true);
-      expect(report.trace).toMatchObject({ csvDocumentCount: 1, rawTraceRetained: false });
+      expect(report.trace).toMatchObject({
+        csvDocumentCount: 1,
+        rawTraceRetained: false,
+        recorderVersion: '10.0.28000.1 (WinBuild.160101.0800)',
+      });
       expect(report.limitations).toEqual([]);
       expect(JSON.stringify(report)).not.toContain('4100');
     } finally {
