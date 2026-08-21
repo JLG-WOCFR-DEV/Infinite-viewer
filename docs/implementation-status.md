@@ -243,7 +243,7 @@
   NTFS batch oplock that keeps `CreateFile` blocked: idle ack stays bounded, takeover after expiry fences the stuck
   owner, and a late batch from that owner is rejected. Windows is evidence-eligible at `212cb0b`; macOS replay remains
   due.
-- The current Windows V02 replay is evidence-eligible at `5f452a5`: the exact NTFS blocked-open takeover passes 1/1
+- The current Windows V02 replay is evidence-eligible at `3d57999`: the exact NTFS blocked-open takeover passes 1/1
   in the same 5/5 native manifest whose WebView2 smoke passes the real cancel/retry path. The contract deliberately
   abandons rather than forcibly interrupts a kernel file syscall; V02 is closed on Windows and still needs the current
   macOS replay.
@@ -347,9 +347,10 @@ The versioned local runner replaces hosted automation. Current Windows evidence 
   7.852% of one core, 634.7 MB working set and 917.1 MB private bytes across nine processes.
 - `a78afe2`: current diagnostic process run, red at 19.054% of one core while the Vulkan renderer frame delta remains
   exactly zero; WebView2/Tauri/worker attribution is preserved and the 10% budget remains unchanged.
-- `00dd474`: production release without E2E features or WebDriver, green at 1.540% of one core after a 30-second
+- `3d57999`: production release without E2E features or WebDriver, green at 3.439% of one core after a 30-second
   settle; native catalogue/cache/leases and WebView2 isolation are asserted, with nine processes, no port 4445 and no
-  bundled artifact claim. Earlier production reports through `3060b8d` did not actually isolate Tauri Known Folders.
+  bundled artifact claim. The idle worker measures 0.00% after replacing its fixed 20 ms wakeup with a bounded wait to
+  the one-second heartbeat; active jobs keep the 20 ms cadence.
 - `a1f173e`: clean native profile with the opt-in named SMB gate, evidence-eligible and green 5/5; the SMB
   no-clobber/retry proof passes 1/1, restart passes 1/1 + 1/1, WebView2 passes 19/19 including the three textured
   Vulkan cards, and artifact safety passes. The smoke also proves the V04 missing/returned-file contract with the same
@@ -372,7 +373,7 @@ The versioned local runner replaces hosted automation. Current Windows evidence 
   evidence-eligible and green 8/8; the 1,000-file cycle passes 1/1, third-party protections 3/3, Windows faults 112/5
   pass 1/1 and hard-kill passes 4/4, followed by restart 1/1 + 1/1, WebView2 19/19, sanitization and artifact safety.
   This closes R13 on Windows; the same-content macOS replay remains required.
-- `5f452a5`: latest clean native profile with the opt-in Windows blocked-scan gate, evidence-eligible and green 5/5;
+- `3d57999`: latest clean native profile with the opt-in Windows blocked-scan gate, evidence-eligible and green 5/5;
   the NTFS oplock/takeover proof passes 1/1 and WebView2 19/19 includes native cancel/retry. This closes V02 on
   Windows without claiming kernel-syscall interruption; sanitization and artifact safety pass.
 
@@ -385,7 +386,7 @@ Generated reports are SHA-bound, require `gitDirty=false`, are sanitized locally
 historical green Windows process report is `artifacts/benchmarks/native-process-windows-d319fb6.json`; its
 `measurementBoundary` explicitly includes WebDriver attachment and keeps `profileCold: false`. The current red
 diagnostic is `artifacts/benchmarks/native-process-windows-a78afe2.json`. The separate current production gate is
-`artifacts/benchmarks/native-production-idle-windows-00dd474.json`: it is green for its no-WebDriver boundary and
+`artifacts/benchmarks/native-production-idle-windows-3d57999.json`: it is green for its no-WebDriver boundary and
 proves both native and WebView2 temporary-profile isolation. The earlier `df88981` report remains a historical CPU
 observation, but its `profileCold: true` claim is invalid because Windows Known Folders ignored the runner's
 `APPDATA/LOCALAPPDATA` overrides. The current gate does not erase the instrumented reds or close bundle and macOS.

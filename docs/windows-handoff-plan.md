@@ -532,15 +532,16 @@ au repos, jaune pastel réservé actif/focus/sélection).
   `native-process-windows-a78afe2.json` attribue environ 12,6 points à WebView2, 3,9 à l'hôte Tauri et 0,6 au worker,
   sans chemin ni ligne de commande. Le vert `d319fb6` reste historique ; aucun retry n'efface les rouges courants et
   le budget n'est pas relâché.
-- Gate production B17 Windows : au SHA propre `00dd474600db61bbf14f0d51b30b7b156c4053ad`, le rapport
-  `native-production-idle-windows-00dd474.json` est vert à 1,540 % d'un cœur après 30 s de stabilisation et 30,429 s
+- Gate production B17 Windows : au SHA propre `3d57999ee43c217d80f436923d808b760d3de08e`, le rapport
+  `native-production-idle-windows-3d57999.json` est vert à 3,439 % d'un cœur après 30 s de stabilisation et 30,437 s
   de mesure. Le runner force et vérifie le catalogue/cache/leases et le profil WebView2 sous son répertoire temporaire
   (`nativeProfileIsolated` et `webviewProfileIsolated` vrais), sans feature E2E, WebDriver ni port 4445. La fenêtre
-  apparaît en 230 ms ; 9 processus occupent 605 224 960 octets de working set et 888 508 416 octets privés. Les anciens
-  rapports `df88981`, `3b80947`, `9ba049c` et `3060b8d` restent conservés, mais `APPDATA/LOCALAPPDATA` ne redirigeaient
+  apparaît en 221 ms ; 9 processus occupent 601 870 336 octets de working set et 888 373 248 octets privés. Le worker
+  vide attend le heartbeat à 1 s et mesure 0,00 % d'un cœur, contre 0,10 % à `00dd474`, sans modifier la cadence active.
+  Les anciens rapports `df88981`, `3b80947`, `9ba049c` et `3060b8d` restent conservés, mais `APPDATA/LOCALAPPDATA` ne redirigeaient
   pas le Known Folder Tauri : leur `profileCold: true` est invalidé. Le bundle réel et macOS restent ouverts ; B17 reste
   `EN COURS`.
-- Rejeu natif courant après V16 : au SHA propre `5f452a5a007b2e220555cba20912d63ccd70dcd2`, le profil
+- Rejeu natif courant après V16 : au SHA propre `3d57999ee43c217d80f436923d808b760d3de08e`, le profil
   `native --with-windows-blocked-scan` est `evidenceEligible: true` et passe 5/5. Il prouve l'oplock/takeover 1/1,
   reconstruit Tauri, passe restart 1/1 + 1/1, puis le smoke WebView2 19/19, dont le cancel/retry natif, scan, worker,
   watcher, notes Unicode, 10k Grid→Focus, rapport/Resume/recovery Rename et trois textures Vulkan. L'assainissement et

@@ -110,7 +110,7 @@ reste intégralement dû sur ce même commit.
 | B14 | FAIT     | Luna         | E1     | B02          | checklist packaging non activé                                       | icônes, CSP, permissions, migration, signature et rollback documentés                   |
 | B15 | EN COURS | Sol + Luna   | E3     | B04–B09, B19 | reproduction dans un clone neuf macOS et Windows                     | Windows `full` 49/49 vert et éligible à `6022d8a` ; rejeu macOS au même SHA restant     |
 | B16 | FAIT     | Luna + Sol   | E2     | B02          | réduction visuelle Quiet Gallery du chrome                           | shell aplati et invariant actif prouvés navigateur macOS + Chrome 151 Windows           |
-| B17 | EN COURS | Sol + Luna   | E2     | B05          | benchmark bout-en-bout du processus complet                          | production isolée `00dd474` verte à 1,540 % ; bundle/macOS restants                     |
+| B17 | EN COURS | Sol + Luna   | E2     | B05          | benchmark bout-en-bout du processus complet                          | `3d57999` vert à 3,439 % ; worker idle 0,00 % ; bundle/macOS restants                   |
 | B18 | PLANIFIÉ | Luna + Sol   | E1     | C05, C07     | routage d’instructions par feature                                   | invariants Capture observés consignés sans dupliquer les règles racine                  |
 | B19 | FAIT     | Terra + Sol  | E2     | B02, B08     | runner qualité local multiplateforme                                 | aucun JSON/binaire périmé accepté ; dépendances strictes ; 5 profils ; zéro upload      |
 | B20 | FAIT     | Sol          | E0     | B06          | comparatif GPUI vs React chrome                                      | GPUI écarté pour 0.1 ; fallback Tauri reste Slint/egui ; [doc](gpui-vs-react-chrome.md) |
@@ -143,18 +143,18 @@ production est désormais expliquée : sous Windows, Tauri résout `app_data_dir
 variables `APPDATA/LOCALAPPDATA`. Les rapports `df88981`, `3b80947`, `9ba049c` et `3060b8d` pouvaient donc réouvrir le
 catalogue utilisateur ; ils sont conservés, mais leur affirmation `profileCold: true` n'est pas recevable.
 
-Gate production B17 Windows : au SHA propre `00dd474600db61bbf14f0d51b30b7b156c4053ad`, le runner borne un profil
+Gate production B17 Windows : au SHA propre `3d57999ee43c217d80f436923d808b760d3de08e`, le runner borne un profil
 temporaire dédié, force le catalogue/cache/leases et le profil WebView2 à l'intérieur, puis exige
 `nativeProfileIsolated: true` et `webviewProfileIsolated: true`. Sans feature E2E, WebDriver ni port 4445, après 30 s de
-stabilisation, les 30,429 s mesurées donnent 1,540 % d'un cœur pour 9 processus, 605 224 960 octets de working set et
-888 508 416 octets privés ; la fenêtre apparaît en 230 ms. L'exécutable release non bundlé mesure 23 440 896 octets,
-SHA-256 `E6569BA5A32A2373BF01129B1509EFDA45D819AF740ECCC9916D6C0D89F49758`. Le rapport vert est
-`artifacts/benchmarks/native-production-idle-windows-00dd474.json`. Le diagnostic WebDriver rouge reste distinct ;
-bundle réel et rejeu macOS restent dus, donc B17 reste `EN COURS`.
+stabilisation, les 30,437 s mesurées donnent 3,439 % d'un cœur pour 9 processus, 601 870 336 octets de working set et
+888 373 248 octets privés ; la fenêtre apparaît en 221 ms. Le worker adaptatif attend désormais le prochain heartbeat
+à 1 s lorsqu'il est vide et mesure 0,00 % d'un cœur, contre 0,10 % dans la preuve `00dd474`; les jobs actifs conservent
+leur cadence de 20 ms. Le rapport vert est `artifacts/benchmarks/native-production-idle-windows-3d57999.json`. Le
+diagnostic WebDriver rouge reste distinct ; bundle réel, énergie processus/système et rejeu macOS restent dus.
 
 ## 6. Phase V — Viewer 0.1
 
-Le rejeu natif Windows courant au SHA `5f452a5` produit un manifeste `native` propre, `evidenceEligible: true` et vert
+Le rejeu natif Windows courant au SHA `3d57999` produit un manifeste `native` propre, `evidenceEligible: true` et vert
 5/5 : ouverture NTFS bloquée/takeover 1/1, build Tauri, restart 1/1 + 1/1, smoke WebView2 19/19, assainissement et
 contrôle des artefacts. Il ferme V02 côté Windows en réunissant l'abandon borné d'un syscall non interruptible et le
 parcours réel cancel/retry. Le manifeste R13 éligible 8/8 reste attribué à `f6ae31f`. Ces preuves ne remplacent ni les
@@ -163,7 +163,7 @@ rejeux macOS au même contenu ni les portes matérielles et humaines.
 | ID  | État     | Pilote       | Effort | Dépend de | Livraison                                       | Critère de sortie et preuve                                                                        |
 | --- | -------- | ------------ | ------ | --------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | V01 | FAIT     | Terra        | E3     | B04       | scan par lots observable                        | lots 256 + canal natif prouvés macOS/Windows ; 257 fichiers verts à `add3e8b`                      |
-| V02 | EN COURS | Terra + Sol  | E3     | V01       | annulation coopérative et reprise du scan       | Windows éligible `5f452a5` : cancel/retry + abandon/takeover 1/1 ; rejeu macOS courant reste       |
+| V02 | EN COURS | Terra + Sol  | E3     | V01       | annulation coopérative et reprise du scan       | Windows éligible `3d57999` : cancel/retry + abandon/takeover 1/1 ; rejeu macOS courant reste       |
 | V03 | EN COURS | Luna + Terra | E2     | V01       | état de scan Quiet Gallery                      | Windows courant : Chrome 20/20 `e4c6421` + natif éligible `9bf4663` ; rejeu macOS reste            |
 | V04 | EN COURS | Terra        | E2     | V01       | détection des fichiers disparus/revenus         | Windows natif éligible `9bf4663` : même identité + métadonnées après retour ; macOS reste          |
 | V05 | FAIT     | Terra + Luna | E3     | V01       | recherche FTS root-scopée et paginée            | macOS/Windows natifs : deux racines non vides et pagination ; Windows `29dc567`                    |
@@ -177,7 +177,7 @@ rejeux macOS au même contenu ni les portes matérielles et humaines.
 | V13 | EN COURS | Sol          | E2     | V12       | veille/reprise et changement d’écran            | Windows callback + reprise renderer `7f5d013` ; veille et changement d’écran physiques restent     |
 | V14 | EN COURS | Luna         | E2     | V03, V07  | accessibilité du parcours Viewer                | Chrome Axe + clavier/arbre virtuel WebView2 `722e09a` ; Narrator/VoiceOver humains restent         |
 | V15 | EN COURS | Sol          | E3     | V10–V14   | budgets optimisés et rapport prolongé           | Windows : OS + soak + observation GPU verts à `2a68b3a` ; énergie process/système et macOS restent |
-| V16 | EN COURS | Luna         | E1     | V15       | mise à jour de la vérité documentaire           | vérité Windows + validateur local synchronisés ; natif courant `5f452a5` ; manifeste macOS restant |
+| V16 | EN COURS | Luna         | E1     | V15       | mise à jour de la vérité documentaire           | vérité Windows + validateur local synchronisés ; natif courant `3d57999` ; manifeste macOS restant |
 | V17 | PLANIFIÉ | Sol          | E3     | V01–V16   | bundle interne non signé macOS/Windows          | démarre, migre et conserve catalogue ; explicitement non distribuable                              |
 | V18 | PLANIFIÉ | Sol + Luna   | E5     | V17       | porte Viewer 0.1                                | tous les gates verts sans flakiness convertie en succès                                            |
 | V19 | EN COURS | Terra + Sol  | E3     | V02, V04  | watcher root-scopé et rescan borné              | Windows : changements + overflow→rescan Tauri verts à `a749d03` ; rejeu macOS reste                |

@@ -43,7 +43,7 @@ La preuve processus Windows courante est `artifacts/benchmarks/native-process-wi
 `evidenceValid`, mais mesure un exécutable release non bundlé (`bundleActive: false`) et ne ferme donc ni le packaging
 ni la matrice macOS.
 
-La preuve idle production courante est `artifacts/benchmarks/native-production-idle-windows-00dd474.json`. Elle est
+La preuve idle production courante est `artifacts/benchmarks/native-production-idle-windows-3d57999.json`. Elle est
 verte sans WebDriver ni feature E2E après 30 secondes de stabilisation et exige l'isolation réelle du catalogue natif
 et du profil WebView2. Elle reste non bundlée et Windows uniquement. Les anciens rapports production dont le
 `profileCold` reposait sur `APPDATA/LOCALAPPDATA`, ainsi que les rapports WebDriver rouges, restent des diagnostics.

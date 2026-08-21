@@ -88,6 +88,9 @@ Le profil froid ne repose pas sur `APPDATA/LOCALAPPDATA`, ignorés par le Known 
 borné au répertoire temporaire du runner route catalogue, cache et leases, tandis que WebView2 reçoit son propre user
 data folder. Le verdict exige `nativeProfileIsolated: true` et `webviewProfileIsolated: true` après vérification des
 artefacts créés ; aucun chemin de profil n'est sérialisé dans le rapport.
+Au repos, le worker média attend directement une commande jusqu'au prochain heartbeat à une seconde. La boucle courte
+de 20 ms ne reste active que tant qu'un job est en file ou en décodage ; un heartbeat déjà échu provoque une attente
+nulle. Le test unitaire verrouille ces trois états et le rapport processus conserve le delta CPU du worker séparément.
 
 Le soak V15 peut aussi observer `nvidia-smi/power.draw` pendant dix secondes idle puis pendant les soixante secondes
 actives. Il conserve les échantillons bruts et p50/p95/p99/max, mais cette télémétrie couvre toute la carte NVIDIA :
