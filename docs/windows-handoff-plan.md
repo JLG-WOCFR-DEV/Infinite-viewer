@@ -231,8 +231,11 @@ UNC. Seul le rejeu macOS au même SHA reste obligatoire pour fermer V21K.
 La plupart sont couvertes par le profil `native`/`full` ; le reste demande des scénarios ciblés.
 Items marqués « Windows dû » dans `docs/execution-roadmap.md` à fermer et re-statuer :
 
-- **Viewer** : V02 reste. V04 est fermé côté Windows au SHA propre `9bf4663` : tombstone, retour d'identité et
-  métadonnées passent dans le profil natif `evidenceEligible`. V20, introduit à `0c83b96`, est lui aussi fermé côté
+- **Viewer** : V02 est fermé côté Windows au SHA propre `c08cb6f` : l'oplock NTFS/takeover passe 1/1 dans le même
+  manifeste natif éligible 5/5 que le parcours WebView2 cancel/retry. Le contrat abandonne l'owner et son heartbeat au
+  lieu de prétendre interrompre `CreateFile`; le rejeu macOS courant reste dû. V04 est fermé côté Windows au SHA propre
+  `9bf4663` : tombstone, retour d'identité et métadonnées passent dans le profil natif `evidenceEligible`. V20,
+  introduit à `0c83b96`, est lui aussi fermé côté
   Windows par ce manifeste courant : le test observe directement en SQLite que le démarrage du heartbeat porte le
   lease à la durée de production avant de rendre la main, sans aucun lot ; le cancel réveille l'attente 10 s et un
   `BEGIN IMMEDIATE` concurrent provoque un retry BUSY sans cancel. Les trois contrats passent 3/3.
@@ -536,12 +539,11 @@ au repos, jaune pastel réservé actif/focus/sélection).
   10,513 % est conservé. `66a55a3` est invalide pour l'attribution applicative car des PID recyclés avaient inclus des
   descendants EA historiques ; les dates de création parent/enfant ferment maintenant ce défaut. Ce vert production
   n'efface pas les diagnostics WebDriver et ne ferme ni le bundle réel ni macOS : B17 reste `EN COURS`.
-- Rejeu natif courant après V16 : au SHA propre `f6ae31f49c40dad9602fdabb0f99bb04ef3b3243`, le profil
-  `native --with-rename-hard-kill --with-windows-rename-chaos` est `evidenceEligible: true` et passe 8/8. Il prouve
-  les hard-kill Rename 4/4, le cycle 1 000 fichiers 1/1, les conflits tiers 3/3 et les fautes Windows 112/5 1/1,
-  reconstruit Tauri, passe restart 1/1 + 1/1, puis le smoke WebView2 19/19, dont scan, annulation, worker, watcher,
-  notes Unicode, 10k Grid→Focus, rapport/Resume/recovery Rename et trois textures Vulkan. L'assainissement et le
-  contrôle des artefacts sont verts. Le manifeste local est
+- Rejeu natif courant après V16 : au SHA propre `c08cb6f520f49d55e49ed8e4d62511b0e41e0e2b`, le profil
+  `native --with-windows-blocked-scan` est `evidenceEligible: true` et passe 5/5. Il prouve l'oplock/takeover 1/1,
+  reconstruit Tauri, passe restart 1/1 + 1/1, puis le smoke WebView2 19/19, dont le cancel/retry natif, scan, worker,
+  watcher, notes Unicode, 10k Grid→Focus, rapport/Resume/recovery Rename et trois textures Vulkan. L'assainissement et
+  le contrôle des artefacts sont verts. La preuve R13 8/8 reste attribuée au SHA propre `f6ae31f`. Le manifeste local est
   `artifacts/validation/local-gates-native.json` ; le rejeu macOS au même contenu reste dû. Un premier lancement sous
   le compte isolé `codexsandboxoffline` a échoué avant WebDriver car le dossier connu E2E appartient à l'utilisateur
   Windows interactif ; la boucle identique puis le profil complet sont verts sous ce propriétaire. Aucun correctif

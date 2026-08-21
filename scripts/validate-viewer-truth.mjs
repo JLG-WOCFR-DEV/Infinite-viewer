@@ -39,7 +39,9 @@ for (const [key, tokens] of Object.entries({
     'fe85625',
     'clean native R12 profile with the opt-in rename hard-kill gate',
     'f6ae31f',
-    'current clean native profile with both rename hard-kill and Windows rename-chaos gates',
+    'clean R13 native profile with both rename hard-kill and Windows rename-chaos gates',
+    'c08cb6f',
+    'latest clean native profile with the opt-in Windows blocked-scan gate',
   ],
   baseline: ['5cedf95', '82b22e0', 'd319fb6', 'restart 1/1 + 1/1'],
   testing: [
@@ -71,7 +73,8 @@ for (const [key, tokens] of Object.entries({
   execution: [
     '| V16 | EN COURS',
     'vérité Windows + validateur local synchronisés',
-    'natif courant `f6ae31f`',
+    'natif courant `c08cb6f`',
+    'Windows éligible `c08cb6f` : cancel/retry + abandon/takeover 1/1',
     'Windows natif éligible `9bf4663` : même identité + métadonnées après retour',
     'Windows natif éligible `9bf4663` : lease sans lot + cancel/BUSY 3/3',
     'Windows natif éligible `48de411` : création + réouverture à 4 processus 2/2',

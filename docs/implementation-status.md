@@ -243,6 +243,10 @@
   NTFS batch oplock that keeps `CreateFile` blocked: idle ack stays bounded, takeover after expiry fences the stuck
   owner, and a late batch from that owner is rejected. Windows is evidence-eligible at `212cb0b`; macOS replay remains
   due.
+- The current Windows V02 replay is evidence-eligible at `c08cb6f`: the exact NTFS blocked-open takeover passes 1/1
+  in the same 5/5 native manifest whose WebView2 smoke passes the real cancel/retry path. The contract deliberately
+  abandons rather than forcibly interrupts a kernel file syscall; V02 is closed on Windows and still needs the current
+  macOS replay.
 - Native viewport creation is bounded to five seconds per attempt. A transient surface/adapter/device startup failure
   releases the host lock and the React boundary retries with exponential backoff from 100 ms to five seconds instead of
   leaving the renderer label permanently on `initializing`.
@@ -363,10 +367,13 @@ The versioned local runner replaces hosted automation. Current Windows evidence 
   Forward/Undo crashes after staging/publication pass 4/4, followed by restart 1/1 + 1/1 and WebView2 19/19. The smoke
   closes Windows R12 with a two-row redacted native report, explicit Resume and startup recovery; sanitization and
   artifact safety pass.
-- `f6ae31f`: current clean native profile with both rename hard-kill and Windows rename-chaos gates,
+- `f6ae31f`: clean R13 native profile with both rename hard-kill and Windows rename-chaos gates,
   evidence-eligible and green 8/8; the 1,000-file cycle passes 1/1, third-party protections 3/3, Windows faults 112/5
   pass 1/1 and hard-kill passes 4/4, followed by restart 1/1 + 1/1, WebView2 19/19, sanitization and artifact safety.
   This closes R13 on Windows; the same-content macOS replay remains required.
+- `c08cb6f`: latest clean native profile with the opt-in Windows blocked-scan gate, evidence-eligible and green 5/5;
+  the NTFS oplock/takeover proof passes 1/1 and WebView2 19/19 includes native cancel/retry. This closes V02 on
+  Windows without claiming kernel-syscall interruption; sanitization and artifact safety pass.
 
 The earlier clean macOS `full` run at `5cedf95` remains historical evidence for its own source state: 48/48 local
 steps, browser 8/8, native Tauri 5/5 and 150 Rust tests. It does not prove the current package migration, Windows HWND
