@@ -35,6 +35,7 @@ for (const [key, tokens] of Object.entries({
     'clean native profile with the opt-in catalogue-contention gate',
     '212cb0b',
     'current clean native profile with the opt-in Windows blocked-scan gate',
+    'native smoke also closes the Windows R11',
   ],
   baseline: ['5cedf95', '82b22e0', 'd319fb6', 'restart 1/1 + 1/1'],
   testing: [
@@ -67,6 +68,7 @@ for (const [key, tokens] of Object.entries({
     'Windows natif éligible `9bf4663` : lease sans lot + cancel/BUSY 3/3',
     'Windows natif éligible `48de411` : création + réouverture à 4 processus 2/2',
     'Windows natif éligible `212cb0b` : oplock + ack 1 s + takeover/fencing 1/1',
+    'Windows natif éligible `212cb0b` : aperçu/exécution/Undo réel',
     'Windows SMB nommé + manifeste natif 5/5 `a1f173e`',
     'production `df88981` verte ; WebDriver `a78afe2` rouge, renderer idle prouvé',
     'native-production-idle-windows-df88981.json',

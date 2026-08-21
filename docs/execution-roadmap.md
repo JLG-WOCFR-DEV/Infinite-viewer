@@ -332,28 +332,28 @@ persistée en échec. V10 est fermé.
 Le renommage est une saga durable entre filesystem et SQLite, jamais présenté comme une transaction ACID globale.
 L’`asset_id` reste l’identité ; le chemin est une localisation mutable.
 
-| ID  | État     | Pilote       | Effort | Dépend de | Livraison                                                   | Critère de sortie et preuve                                                           |
-| --- | -------- | ------------ | ------ | --------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| R01 | FAIT     | Sol          | E2     | B04       | ADR sémantique FS macOS/Windows                             | Unicode, casse, noms réservés, longueur, symlinks, volumes et réseaux décidés         |
-| R02 | FAIT     | Terra        | E3     | R01       | crate pur `rename-core` et AST de modèle                    | aucun I/O ; parser total ; diagnostic positionné ; mêmes entrées = même AST           |
-| R03 | FAIT     | Luna + Terra | E2     | R02       | variables date/séquence/dossier/dimensions/EXIF/métadonnées | golden tests, Unicode et valeurs manquantes explicites                                |
-| R04 | FAIT     | Terra        | E3     | R03       | planificateur stable sur snapshot catalogue/FS              | ordre stable ; hash de plan ; limite batch ; aucun écrasement                         |
-| R05 | EN COURS | Sol          | E3     | R04       | collisions intra-lot, externes, casse et cycles             | NTFS casse/ADS/réservés verts ; classificateurs APFS au même SHA restent              |
-| R06 | FAIT     | Terra        | E3     | R04       | migration journal `rename_operations/entries`               | transitions validées, indexes/FK, `quick_check`, migration N−1                        |
-| R07 | EN COURS | Sol + Terra  | E4     | R05, R06  | staging même volume et checkpoints durables                 | fault injection avant/après chaque rename ; aucune perte/duplication                  |
-| R08 | EN COURS | Sol          | E3     | R07       | recovery idempotent au démarrage                            | startup + hard-kill staging Windows verts ; preuve macOS du même binaire reste        |
-| R09 | FAIT     | Terra + Sol  | E2     | R07       | commit catalogue/FTS/cache                                  | transaction atomique, identité/géométrie/rating/tags/cache conservés                  |
-| R10 | EN COURS | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | moteur + hard-kill Undo Windows verts ; reprise WebView2 13/13 ; macOS reste          |
-| R11 | EN COURS | Luna + Terra | E3     | R04       | aperçu exhaustif Base UI                                    | E2E macOS + WebView2 Windows 11/11 rename/Undo à `e88712e` ; `evidenceEligible` reste |
-| R12 | EN COURS | Luna + Terra | E3     | R07–R10   | historique, rapport et reprise UX persistants               | rapport ligne/ligne + Resume + hard-kill natifs Windows verts ; macOS reste           |
-| R13 | EN COURS | Sol          | E4     | R07–R12   | chaos test 1k+ fichiers macOS/Windows                       | Windows : cycle 1k + kill/tiers + fautes OS 112/5 verts ; rejeu macOS reste           |
-| R14 | FAIT     | Terra        | E2     | R01       | trait `FileTypeDetector` et fake déterministe               | timeout/cancel/score/version du modèle ; aucune dépendance renderer/React             |
-| R15 | FAIT     | Sol + Terra  | E2     | R14       | spike Magika embarqué vs sidecar worker                     | sidecar dédié retenu ; mesures macOS faites, reproduction Windows due en R16          |
-| R16 | EN COURS | Terra + Sol  | E3     | R15       | adapter Magika local borné                                  | sidecar/supervisor macOS + compile Windows verts ; bundle/preuves Windows dus         |
-| R17 | EN COURS | Terra + Sol  | E2     | R16, V01  | intégration différée au scanner                             | scheduler/cache/coordinator livrés ; wiring hôte et preuves natives dus               |
-| R18 | PLANIFIÉ | Luna + Terra | E2     | R17       | UI mismatch extension/type                                  | signalement uniquement ; jamais de renommage ou acceptation automatique               |
-| R19 | PLANIFIÉ | Sol          | E3     | R13, R17  | benchmark renommage + Magika                                | débit, p95/p99, RAM, annulation et impact viewport mesurés séparément                 |
-| R20 | PLANIFIÉ | Sol + Luna   | E5     | R01–R19   | porte Renommage 0.1                                         | crash/collision/undo/restart sans incohérence ni fichier perdu                        |
+| ID  | État     | Pilote       | Effort | Dépend de | Livraison                                                   | Critère de sortie et preuve                                                          |
+| --- | -------- | ------------ | ------ | --------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| R01 | FAIT     | Sol          | E2     | B04       | ADR sémantique FS macOS/Windows                             | Unicode, casse, noms réservés, longueur, symlinks, volumes et réseaux décidés        |
+| R02 | FAIT     | Terra        | E3     | R01       | crate pur `rename-core` et AST de modèle                    | aucun I/O ; parser total ; diagnostic positionné ; mêmes entrées = même AST          |
+| R03 | FAIT     | Luna + Terra | E2     | R02       | variables date/séquence/dossier/dimensions/EXIF/métadonnées | golden tests, Unicode et valeurs manquantes explicites                               |
+| R04 | FAIT     | Terra        | E3     | R03       | planificateur stable sur snapshot catalogue/FS              | ordre stable ; hash de plan ; limite batch ; aucun écrasement                        |
+| R05 | EN COURS | Sol          | E3     | R04       | collisions intra-lot, externes, casse et cycles             | NTFS casse/ADS/réservés verts ; classificateurs APFS au même SHA restent             |
+| R06 | FAIT     | Terra        | E3     | R04       | migration journal `rename_operations/entries`               | transitions validées, indexes/FK, `quick_check`, migration N−1                       |
+| R07 | EN COURS | Sol + Terra  | E4     | R05, R06  | staging même volume et checkpoints durables                 | fault injection avant/après chaque rename ; aucune perte/duplication                 |
+| R08 | EN COURS | Sol          | E3     | R07       | recovery idempotent au démarrage                            | startup + hard-kill staging Windows verts ; preuve macOS du même binaire reste       |
+| R09 | FAIT     | Terra + Sol  | E2     | R07       | commit catalogue/FTS/cache                                  | transaction atomique, identité/géométrie/rating/tags/cache conservés                 |
+| R10 | EN COURS | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | moteur + hard-kill Undo Windows verts ; reprise WebView2 13/13 ; macOS reste         |
+| R11 | EN COURS | Luna + Terra | E3     | R04       | aperçu exhaustif Base UI                                    | Windows natif éligible `212cb0b` : aperçu/exécution/Undo réel ; même SHA macOS reste |
+| R12 | EN COURS | Luna + Terra | E3     | R07–R10   | historique, rapport et reprise UX persistants               | rapport ligne/ligne + Resume + hard-kill natifs Windows verts ; macOS reste          |
+| R13 | EN COURS | Sol          | E4     | R07–R12   | chaos test 1k+ fichiers macOS/Windows                       | Windows : cycle 1k + kill/tiers + fautes OS 112/5 verts ; rejeu macOS reste          |
+| R14 | FAIT     | Terra        | E2     | R01       | trait `FileTypeDetector` et fake déterministe               | timeout/cancel/score/version du modèle ; aucune dépendance renderer/React            |
+| R15 | FAIT     | Sol + Terra  | E2     | R14       | spike Magika embarqué vs sidecar worker                     | sidecar dédié retenu ; mesures macOS faites, reproduction Windows due en R16         |
+| R16 | EN COURS | Terra + Sol  | E3     | R15       | adapter Magika local borné                                  | sidecar/supervisor macOS + compile Windows verts ; bundle/preuves Windows dus        |
+| R17 | EN COURS | Terra + Sol  | E2     | R16, V01  | intégration différée au scanner                             | scheduler/cache/coordinator livrés ; wiring hôte et preuves natives dus              |
+| R18 | PLANIFIÉ | Luna + Terra | E2     | R17       | UI mismatch extension/type                                  | signalement uniquement ; jamais de renommage ou acceptation automatique              |
+| R19 | PLANIFIÉ | Sol          | E3     | R13, R17  | benchmark renommage + Magika                                | débit, p95/p99, RAM, annulation et impact viewport mesurés séparément                |
+| R20 | PLANIFIÉ | Sol + Luna   | E5     | R01–R19   | porte Renommage 0.1                                         | crash/collision/undo/restart sans incohérence ni fichier perdu                       |
 
 Séquence durable : validation snapshot → journal `prepared` → staging local au volume → publication sans écrasement →
 transaction catalogue/FTS → `completed`. Un déplacement inter-volume est hors périmètre 0.1.
@@ -402,6 +402,10 @@ root-scopé à partir de l'UUID terminé, Rust génère un nouvel UUID, inverse 
 strictement le même registre borné, le même hash, `rename_execute`, le journal et le recovery. L'E2E Tauri macOS et
 Windows prouvent que l'aperçu inverse ne touche pas au disque, que la confirmation restaure les deux noms et que les
 `locationKey` restent identiques.
+Le profil natif propre `212cb0b` rattache désormais ce même scénario Windows au manifeste `evidenceEligible: true` :
+le smoke WebView2 17/17 crée deux PNG, vérifie les deux lignes d'aperçu sans mutation, publie, prépare l'Undo sans
+mutation, restaure les noms puis compare les `locationKey` avant/après. R11 est fermé côté Windows ; son statut global
+reste `EN COURS` jusqu'au rejeu macOS du même contenu.
 R12 a maintenant sa fondation durable : la migration v12 classe sans ambiguïté les nouvelles opérations en Forward ou
 Undo, lie chaque Undo à un unique parent Forward terminé de la même racine et fige cette provenance en SQLite. Les
 anciennes lignes restent `Legacy` plutôt que d'être devinées. Les lecteurs de recovery, y compris le reçu terminal

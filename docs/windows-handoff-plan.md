@@ -245,7 +245,9 @@ Items marqués « Windows dû » dans `docs/execution-roadmap.md` à fermer et r
   `\\localhost\C$`. Le contrat de mutation verrouille `FILE_FLAG_OPEN_REPARSE_POINT` et
   `FILE_FLAG_WRITE_THROUGH` ; le préflight refuse CON/ADS/suffixes. Les quatre hard-kill Forward/Undo après staging
   ou publication reprennent sans perte ni doublon. Le partage nommé SMB et le manifeste éligible passent à
-  `a1f173e` ; seul le rejeu hard-kill/macOS au même SHA reste.
+  `a1f173e` ; seul le rejeu hard-kill/macOS au même SHA reste. R11 est fermé côté Windows au SHA propre `212cb0b` :
+  l'aperçu/exécution/Undo de deux PNG passe dans le smoke natif éligible, avec absence de mutation avant confirmation,
+  noms restaurés et `locationKey` identiques. Le rejeu macOS du même contenu reste dû.
 
 Méthode : un item = une exécution prouvée + statut mis à jour + éventuels correctifs avec test de
 régression. Ne pas regrouper dix items dans un commit ; suivre le style de commit existant

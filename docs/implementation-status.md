@@ -357,7 +357,8 @@ The versioned local runner replaces hosted automation. Current Windows evidence 
   1/1 + 1/1, WebView2 19/19, sanitization and artifact safety.
 - `212cb0b`: current clean native profile with the opt-in Windows blocked-scan gate, evidence-eligible and green 5/5;
   the real NTFS oplock, bounded idle acknowledgement, lease takeover and stale-owner fencing pass 1/1, followed by
-  restart 1/1 + 1/1, WebView2 19/19, sanitization and artifact safety.
+  restart 1/1 + 1/1, WebView2 19/19, sanitization and artifact safety. The native smoke also closes the Windows R11
+  two-file preview/execute/Undo flow with unchanged location identities.
 
 The earlier clean macOS `full` run at `5cedf95` remains historical evidence for its own source state: 48/48 local
 steps, browser 8/8, native Tauri 5/5 and 150 Rust tests. It does not prove the current package migration, Windows HWND
