@@ -502,6 +502,13 @@ au repos, jaune pastel réservé actif/focus/sélection).
   `artifacts/benchmarks/native-pan-zoom-60s-windows-5baafc0.json`. Son `osInputCoverage: false` qualifie le seul soak
   sémantique ; le scénario OS séparé du même run ferme la preuve Windows réelle. L'énergie et le rejeu macOS restent
   dus, donc V15 reste `EN COURS`.
+- Benchmark processus B17 : au SHA `d319fb611844f4f5b31093cbe2fed4817fa9aac0`, le rapport release éligible
+  `artifacts/benchmarks/native-process-windows-d319fb6.json` mesure froid→chrome visible à 5,048 s et 20 actions
+  Grid/Canvas à p50/p95/p99/max 154,7/195,4/200,4/200,4 ms. Après 10 s de stabilisation, 30,446 s d'idle donnent
+  7,852 % d'un cœur, 634 716 160 octets de working set et 917 090 304 octets privés sur 9 processus. L'exécutable
+  release non bundlé pèse 26 395 136 octets ; `bundleActive: false` reste explicite. Le run rouge `3705421` à 10,165 %
+  est conservé et le budget CPU de 10 % n'a pas été relâché. Bundle réel et rejeu macOS restent dus, donc B17 reste
+  `EN COURS`.
 
 ## 9. Definition of done de la reprise
 
