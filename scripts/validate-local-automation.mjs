@@ -118,6 +118,26 @@ for (const platform of ['darwin', 'win32']) {
       !smbStep.args.some((argument) => argument.includes('named-share')),
       'Windows SMB root must not be serialized in command arguments',
     );
+
+    const scanLivenessPlan = createLocalGatePlan({
+      profile: 'native',
+      platform,
+      architecture: 'test-arch',
+      benchmarkMachine: 'local-win32-test-machine',
+      withWindowsScanLiveness: true,
+    });
+    const scanLivenessStep = scanLivenessPlan.steps.find(({ id }) => id === 'windows-scan-liveness');
+    assert(
+      scanLivenessPlan.withWindowsScanLiveness,
+      'Windows scan liveness evidence flag must be preserved in the plan',
+    );
+    assert(
+      scanLivenessStep?.args.includes('infinite-viewer-desktop') &&
+        scanLivenessStep.args.includes('--lib') &&
+        scanLivenessStep.args.includes('scan_heartbeat_') &&
+        scanLivenessStep.args.includes('--nocapture'),
+      'Windows scan liveness gate must run the three heartbeat lease/cancel/BUSY tests',
+    );
   }
 
   const fullPlan = createLocalGatePlan({
@@ -247,6 +267,24 @@ assertThrows(
       windowsSmbRoot: '\\\\server\\share',
     }),
   'Windows SMB evidence must remain attached to native/full profiles',
+);
+assertThrows(
+  () =>
+    createLocalGatePlan({
+      profile: 'native',
+      platform: 'darwin',
+      withWindowsScanLiveness: true,
+    }),
+  'Windows scan liveness evidence must reject non-Windows hosts',
+);
+assertThrows(
+  () =>
+    createLocalGatePlan({
+      profile: 'fast',
+      platform: 'win32',
+      withWindowsScanLiveness: true,
+    }),
+  'Windows scan liveness evidence must remain attached to native/full profiles',
 );
 assertThrows(
   () =>

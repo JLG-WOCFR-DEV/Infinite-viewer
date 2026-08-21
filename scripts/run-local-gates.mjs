@@ -311,6 +311,19 @@ function windowsSmbStep(root) {
   );
 }
 
+function windowsScanLivenessStep() {
+  return cargoStep('windows-scan-liveness', 'Windows scan heartbeat liveness proof', [
+    'test',
+    '--locked',
+    '-p',
+    'infinite-viewer-desktop',
+    '--lib',
+    'scan_heartbeat_',
+    '--',
+    '--nocapture',
+  ]);
+}
+
 export function createLocalGatePlan({
   profile = 'fast',
   platform = hostPlatform(),
@@ -318,6 +331,7 @@ export function createLocalGatePlan({
   benchmarkMachine,
   withDependencyAudits = false,
   withWindowsSmb = false,
+  withWindowsScanLiveness = false,
   windowsSmbRoot = process.env.INFINITE_VIEWER_SMB_TEST_ROOT,
 } = {}) {
   if (!LOCAL_GATE_PROFILES.includes(profile)) {
@@ -342,10 +356,17 @@ export function createLocalGatePlan({
   if (withWindowsSmb && !windowsSmbRoot) {
     throw new Error('--with-windows-smb requires INFINITE_VIEWER_SMB_TEST_ROOT.');
   }
+  if (withWindowsScanLiveness && platform !== 'win32') {
+    throw new Error('--with-windows-scan-liveness is supported only on Windows.');
+  }
+  if (withWindowsScanLiveness && profile !== 'native' && profile !== 'full') {
+    throw new Error('--with-windows-scan-liveness requires the native or full profile.');
+  }
   const steps = [];
   if (profile === 'fast' || profile === 'quality' || profile === 'full') steps.push(...fastSteps);
   if (profile === 'quality' || profile === 'full') steps.push(...qualitySteps);
   if (withWindowsSmb) steps.push(windowsSmbStep(windowsSmbRoot));
+  if (withWindowsScanLiveness) steps.push(windowsScanLivenessStep());
   if (profile === 'native' || profile === 'full') steps.push(...nativeSteps(platform));
   if (profile === 'performance' || profile === 'full') {
     steps.push(...performanceSteps.map((step) => ({ ...step, env: benchmarkEnvironment })));
@@ -374,6 +395,7 @@ export function createLocalGatePlan({
     machine,
     withDependencyAudits,
     withWindowsSmb,
+    withWindowsScanLiveness,
     externalNetworkPolicy: withDependencyAudits ? 'explicit-audits-only' : 'offline',
     steps,
   };
@@ -390,6 +412,7 @@ async function main() {
     profile: options.profile,
     withDependencyAudits: options.withDependencyAudits,
     withWindowsSmb: options.withWindowsSmb,
+    withWindowsScanLiveness: options.withWindowsScanLiveness,
   });
   printPlan(plan);
   if (options.planOnly) return;
@@ -469,6 +492,7 @@ async function main() {
     externalNetworkPolicy: plan.externalNetworkPolicy,
     withDependencyAudits: plan.withDependencyAudits,
     withWindowsSmb: plan.withWindowsSmb,
+    withWindowsScanLiveness: plan.withWindowsScanLiveness,
     keepGoing: options.keepGoing,
     passed: failures.length === 0,
     summary: {
@@ -646,6 +670,7 @@ function parseArguments(arguments_) {
     profile: 'fast',
     withDependencyAudits: false,
     withWindowsSmb: false,
+    withWindowsScanLiveness: false,
     keepGoing: false,
     planOnly: false,
     help: false,
@@ -661,6 +686,8 @@ function parseArguments(arguments_) {
       options.withDependencyAudits = true;
     } else if (argument === '--with-windows-smb') {
       options.withWindowsSmb = true;
+    } else if (argument === '--with-windows-scan-liveness') {
+      options.withWindowsScanLiveness = true;
     } else if (argument === '--keep-going') {
       options.keepGoing = true;
     } else if (argument === '--plan') {
@@ -696,6 +723,7 @@ Options:
   --keep-going                 Continue independent gates after a failure
   --with-dependency-audits     Explicitly allow external network for dependency audits
   --with-windows-smb           Run the named SMB proof using INFINITE_VIEWER_SMB_TEST_ROOT
+  --with-windows-scan-liveness Run the scan heartbeat lease/cancel/BUSY proof on Windows
   --help                       Show this help
 
 Without --with-dependency-audits, npm and Cargo are forced offline. No profile uploads artifacts.`);

@@ -76,6 +76,16 @@ npm run verify:local -- --profile native --with-windows-smb
 Le test refuse les chemins locaux et les partages dont le nom finit par `$`. La racine n'apparaît ni dans les
 arguments de commande ni dans le manifeste ; seul `withWindowsSmb: true` est conservé.
 
+Pour joindre la preuve V20 de vivacité du scan Windows au même manifeste natif :
+
+```powershell
+npm run verify:local -- --profile native --with-windows-scan-liveness
+```
+
+Cette option exécute uniquement les trois contrats heartbeat : renouvellement du lease sans lot, réveil immédiat de
+l'attente lors du cancel et retry d'un `BEGIN IMMEDIATE` concurrent sans annuler le scan. Le manifeste conserve
+`withWindowsScanLiveness: true`.
+
 Les profils Tauri/WebView2 doivent s'exécuter dans la session interactive de l'utilisateur Windows qui possède le
 profil E2E. Un compte sandbox distinct peut lancer le binaire tout en échouant sur le dossier connu du catalogue avec
 `catalogue migration I/O failed` ; ce résultat est un contexte d'exécution invalide, pas une preuve de régression.
