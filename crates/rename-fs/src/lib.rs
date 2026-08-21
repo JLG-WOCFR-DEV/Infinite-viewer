@@ -30,6 +30,10 @@ use uuid::Uuid;
 const COLLISION_CLASS_DOMAIN: &[u8] = b"infinite-viewer/native-rename-class/v1\0";
 const MAX_STAGING_ATTEMPTS: usize = 64;
 
+#[cfg(windows)]
+const WINDOWS_RENAME_OPEN_FLAGS: u32 = windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT
+    | windows_sys::Win32::Storage::FileSystem::FILE_FLAG_WRITE_THROUGH;
+
 /// Maximum number of siblings inspected in one rename source directory.
 pub const MAX_PREFLIGHT_DIRECTORY_ENTRIES: usize = 100_000;
 
@@ -1036,14 +1040,13 @@ fn open_regular_for_rename_at(
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Foundation::GENERIC_READ;
     use windows_sys::Win32::Storage::FileSystem::{
-        DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_WRITE_THROUGH, FILE_SHARE_DELETE, FILE_SHARE_READ,
-        FILE_SHARE_WRITE,
+        DELETE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
 
     OpenOptions::new()
         .access_mode(GENERIC_READ | DELETE)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_WRITE_THROUGH)
+        .custom_flags(WINDOWS_RENAME_OPEN_FLAGS)
         .open(absolute_path)
         .map_err(NativeRenameMutationError::Io)
 }
@@ -1659,6 +1662,23 @@ mod tests {
                 ..PlanOptions::default()
             },
         )?)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_mutation_handle_keeps_no_follow_and_write_through_flags() {
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_WRITE_THROUGH,
+        };
+
+        assert_eq!(
+            WINDOWS_RENAME_OPEN_FLAGS & FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_FLAG_OPEN_REPARSE_POINT
+        );
+        assert_eq!(
+            WINDOWS_RENAME_OPEN_FLAGS & FILE_FLAG_WRITE_THROUGH,
+            FILE_FLAG_WRITE_THROUGH
+        );
     }
 
     #[cfg(windows)]
