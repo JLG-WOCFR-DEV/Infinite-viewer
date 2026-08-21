@@ -219,13 +219,12 @@ La partie performance Windows de V21L est verte : corpus 10k release `0a03219`, 
 10k `ae069b4`, puis scheduler 100k éligible `30db212` (p95 0 µs, p99 1 µs, max 601,2 µs,
 1,8 million d'échantillons). Ne fermer V21L qu'après la matrice V21K dont il dépend.
 
-V21K est en cours au SHA propre `8bb2a79` : 102/102 tests cœur passent avec Clippy strict sur
-les volumes locaux C: et I: identifiés NTFS. Unicode réel, politique de casse courante, hardlink,
-remplacement, swap/no-clobber et round-trip `\\?\`/UNC sont couverts. Au SHA `529c93e`,
-`atlas-rename-fs` 20/20 prouve une mutation réelle > `MAX_PATH`, un dossier NTFS sensible à
-la casse, et une publication via `\\localhost\C$` (fallback volume si SMB refuse
-`FileCaseSensitiveInfo`). Restent obligatoires : un manifeste `evidenceEligible`, un partage
-SMB indépendant du `C$` administratif, et le rejeu macOS au même SHA (dont non-UTF8 Unix).
+V21K est vert côté Windows au SHA propre `a1f173ec37d3713d7c324bece2009c951c46d814` : la matrice
+chemins/identité/planification/mutation/runtime passe 100/100 avec Clippy strict, puis le partage nommé non
+administratif `\\localhost\Users` passe 1/1. Le test conserve la forme UNC, stage, refuse une cible tierce sans
+l'écraser, reprend la publication et relit l'empreinte finale ; son sous-dossier temporaire est supprimé. Le profil
+`native --with-windows-smb` produit ensuite un manifeste `evidenceEligible: true` vert 5/5, sans sérialiser la racine
+UNC. Seul le rejeu macOS au même SHA reste obligatoire pour fermer V21K.
 
 ## 6. Phase W4 — Preuves natives Windows dues (E3–E4)
 
@@ -241,12 +240,12 @@ Items marqués « Windows dû » dans `docs/execution-roadmap.md` à fermer et r
   V25 est vert sur Windows au SHA `02c77f3` : oplock batch NTFS, idle ack borné
   à 1 s, takeover après TTL, ancien owner fencé. Le rejeu macOS et le
   manifeste `evidenceEligible` restent dus.
-- **Identité filesystem** : V21K/L.
+- **Identité filesystem** : V21K/L sont fermés côté Windows à `a1f173e` ; même SHA macOS restant.
 - **Renommage** : au SHA `e700f24`, R07B/C passe 22/22 sur NTFS local, casse sensible et
   `\\localhost\C$`. Le contrat de mutation verrouille `FILE_FLAG_OPEN_REPARSE_POINT` et
   `FILE_FLAG_WRITE_THROUGH` ; le préflight refuse CON/ADS/suffixes. Les quatre hard-kill Forward/Undo après staging
-  ou publication reprennent sans perte ni doublon. Restent : SMB hors `C$`, rejeu hard-kill macOS et manifeste
-  `evidenceEligible`.
+  ou publication reprennent sans perte ni doublon. Le partage nommé SMB et le manifeste éligible passent à
+  `a1f173e` ; seul le rejeu hard-kill/macOS au même SHA reste.
 
 Méthode : un item = une exécution prouvée + statut mis à jour + éventuels correctifs avec test de
 régression. Ne pas regrouper dix items dans un commit ; suivre le style de commit existant
@@ -529,10 +528,11 @@ au repos, jaune pastel réservé actif/focus/sélection).
   10,513 % est conservé. `66a55a3` est invalide pour l'attribution applicative car des PID recyclés avaient inclus des
   descendants EA historiques ; les dates de création parent/enfant ferment maintenant ce défaut. Ce vert production
   n'efface pas les diagnostics WebDriver et ne ferme ni le bundle réel ni macOS : B17 reste `EN COURS`.
-- Rejeu natif courant après V16 : au SHA propre `3c1474bb82c834e9c56c3efa893f0d2bd51c62d8`, le profil `native` est
-  `evidenceEligible: true` et passe 4/4. Il reconstruit Tauri, passe restart 1/1 + 1/1, puis le smoke WebView2 19/19,
-  dont scan, annulation, worker, watcher, notes Unicode, 10k Grid→Focus, renommage/reprise/Undo et trois textures
-  Vulkan. L'assainissement et le contrôle des artefacts sont verts. Le manifeste local est
+- Rejeu natif courant après V16 : au SHA propre `a1f173ec37d3713d7c324bece2009c951c46d814`, le profil
+  `native --with-windows-smb` est `evidenceEligible: true` et passe 5/5. Il prouve le partage SMB nommé, reconstruit
+  Tauri, passe restart 1/1 + 1/1, puis le smoke WebView2 19/19, dont scan, annulation, worker, watcher, notes Unicode,
+  10k Grid→Focus, renommage/reprise/Undo et trois textures Vulkan. L'assainissement et le contrôle des artefacts sont
+  verts. Le manifeste local est
   `artifacts/validation/local-gates-native.json` ; le rejeu macOS au même contenu reste dû. Un premier lancement sous
   le compte isolé `codexsandboxoffline` a échoué avant WebDriver car le dossier connu E2E appartient à l'utilisateur
   Windows interactif ; la boucle identique puis le profil complet sont verts sous ce propriétaire. Aucun correctif

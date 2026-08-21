@@ -65,6 +65,17 @@ $env:INFINITE_VIEWER_BENCH_MACHINE = "iv-windows-x64-r7-32gb-rtx4070"
 npm run verify:local -- --profile full
 ```
 
+Pour joindre la preuve SMB nommée Windows au manifeste natif, fournir une racine UNC temporairement inscriptible sur
+un partage non administratif, puis activer l'option dédiée :
+
+```powershell
+$env:INFINITE_VIEWER_SMB_TEST_ROOT = "\\server\named-share\writable-fixture"
+npm run verify:local -- --profile native --with-windows-smb
+```
+
+Le test refuse les chemins locaux et les partages dont le nom finit par `$`. La racine n'apparaît ni dans les
+arguments de commande ni dans le manifeste ; seul `withWindowsSmb: true` est conservé.
+
 Les profils Tauri/WebView2 doivent s'exécuter dans la session interactive de l'utilisateur Windows qui possède le
 profil E2E. Un compte sandbox distinct peut lancer le binaire tout en échouant sur le dossier connu du catalogue avec
 `catalogue migration I/O failed` ; ce résultat est un contexte d'exécution invalide, pas une preuve de régression.

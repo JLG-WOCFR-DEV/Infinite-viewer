@@ -26,8 +26,8 @@ for (const [key, tokens] of Object.entries({
     'current diagnostic process run, red',
     'df88981',
     'production release without E2E features or WebDriver',
-    '3c1474b',
-    'current clean native profile, evidence-eligible and green 4/4',
+    'a1f173e',
+    'current clean native profile with the opt-in named SMB gate',
   ],
   baseline: ['5cedf95', '82b22e0', 'd319fb6', 'restart 1/1 + 1/1'],
   testing: [
@@ -36,6 +36,8 @@ for (const [key, tokens] of Object.entries({
     'run-production-idle-benchmark.mjs',
     'native-production-idle-windows-df88981.json',
     'catalogue migration I/O failed',
+    '--with-windows-smb',
+    'withWindowsSmb: true',
   ],
   performance: [
     'native-cold-start-to-usable',
@@ -47,7 +49,8 @@ for (const [key, tokens] of Object.entries({
   execution: [
     '| V16 | EN COURS',
     'vérité Windows + validateur local synchronisés',
-    'natif courant `3c1474b`',
+    'natif courant `a1f173e`',
+    'Windows SMB nommé + manifeste natif 5/5 `a1f173e`',
     'production `df88981` verte ; WebDriver `a78afe2` rouge, renderer idle prouvé',
     'native-production-idle-windows-df88981.json',
     'Le run `3b80947` à',

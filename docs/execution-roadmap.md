@@ -156,20 +156,20 @@ restent dus, donc B17 reste `EN COURS`.
 
 ## 6. Phase V — Viewer 0.1
 
-Le rejeu natif Windows courant au SHA `3c1474b` produit un manifeste `native` propre, `evidenceEligible: true` et vert
-4/4 : build Tauri, restart 1/1 + 1/1, smoke WebView2 19/19, assainissement et contrôle des artefacts. Il confirme au
-contenu courant les contrats Viewer/renommage déjà attribués ci-dessous à leurs commits d'origine ; il ne remplace ni
-le rejeu macOS au même contenu ni les portes matérielles et humaines.
+Le rejeu natif Windows courant au SHA `a1f173e` produit un manifeste `native` propre, `evidenceEligible: true` et vert
+5/5 : preuve SMB nommée, build Tauri, restart 1/1 + 1/1, smoke WebView2 19/19, assainissement et contrôle des artefacts.
+Il confirme au contenu courant les contrats Viewer/renommage déjà attribués ci-dessous à leurs commits d'origine ; il
+ne remplace ni le rejeu macOS au même contenu ni les portes matérielles et humaines.
 
 | ID  | État     | Pilote       | Effort | Dépend de | Livraison                                       | Critère de sortie et preuve                                                                                           |
 | --- | -------- | ------------ | ------ | --------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | V01 | FAIT     | Terra        | E3     | B04       | scan par lots observable                        | lots 256 + canal natif prouvés macOS/Windows ; 257 fichiers verts à `add3e8b`                                         |
 | V02 | EN COURS | Terra + Sol  | E3     | V01       | annulation coopérative et reprise du scan       | macOS fencing/pré-annulation/reprise ; Windows abandon borné sur I/O bloquée via V25 ; interrupt syscall hors contrat |
-| V03 | EN COURS | Luna + Terra | E2     | V01       | état de scan Quiet Gallery                      | Windows courant : Chrome 20/20 `e4c6421` + natif éligible `3c1474b` ; rejeu macOS reste                               |
+| V03 | EN COURS | Luna + Terra | E2     | V01       | état de scan Quiet Gallery                      | Windows courant : Chrome 20/20 `e4c6421` + natif éligible `a1f173e` ; rejeu macOS reste                               |
 | V04 | EN COURS | Terra        | E2     | V01       | détection des fichiers disparus/revenus         | Windows WebView2 : même File ID + métadonnées après retour `c4d8c3a` ; macOS/evidenceEligible restent                 |
 | V05 | FAIT     | Terra + Luna | E3     | V01       | recherche FTS root-scopée et paginée            | macOS/Windows natifs : deux racines non vides et pagination ; Windows `29dc567`                                       |
-| V06 | EN COURS | Terra        | E2     | V05       | notes Unicode et indexation FTS atomique        | catalogue `260932e` + IPC `9875230` ; persistance native Windows éligible `3c1474b` ; macOS reste                     |
-| V07 | EN COURS | Luna         | E2     | V06       | inspector métadonnées/notes                     | Chrome 20/20 `e4c6421` + persistance WebView2 Unicode éligible `3c1474b` ; macOS reste                                |
+| V06 | EN COURS | Terra        | E2     | V05       | notes Unicode et indexation FTS atomique        | catalogue `260932e` + IPC `9875230` ; persistance native Windows éligible `a1f173e` ; macOS reste                     |
+| V07 | EN COURS | Luna         | E2     | V06       | inspector métadonnées/notes                     | Chrome 20/20 `e4c6421` + persistance WebView2 Unicode éligible `a1f173e` ; macOS reste                                |
 | V08 | FAIT     | Terra + Luna | E3     | B04       | erreurs worker structurées et action de reprise | macOS/Windows natifs : corrompu, restart explicite et original intact ; Windows `add3e8b`                             |
 | V09 | FAIT     | Sol + Terra  | E3     | V08       | source modifiée pendant decode + cache stale    | macOS/Windows : fencing worker/hôte/cache ; natif `29dc567`, cœur Windows `81a5433`                                   |
 | V10 | FAIT     | Sol          | E3     | B05, V01  | parcours réel 10k froid/chaud                   | macOS/Windows natifs : 10k → page 512 → grille virtualisée → Focus ; Windows `ae069b4`                                |
@@ -178,7 +178,7 @@ le rejeu macOS au même contenu ni les portes matérielles et humaines.
 | V13 | EN COURS | Sol          | E2     | V12       | veille/reprise et changement d’écran            | Windows callback + reprise renderer `7f5d013` ; veille et changement d’écran physiques restent                        |
 | V14 | EN COURS | Luna         | E2     | V03, V07  | accessibilité du parcours Viewer                | Chrome Axe + clavier/arbre virtuel WebView2 `722e09a` ; Narrator/VoiceOver humains restent                            |
 | V15 | EN COURS | Sol          | E3     | V10–V14   | budgets optimisés et rapport prolongé           | Windows : OS + soak + observation GPU verts à `2a68b3a` ; énergie process/système et macOS restent                    |
-| V16 | EN COURS | Luna         | E1     | V15       | mise à jour de la vérité documentaire           | vérité Windows + validateur local synchronisés ; natif courant `3c1474b` ; manifeste macOS restant                    |
+| V16 | EN COURS | Luna         | E1     | V15       | mise à jour de la vérité documentaire           | vérité Windows + validateur local synchronisés ; natif courant `a1f173e` ; manifeste macOS restant                    |
 | V17 | PLANIFIÉ | Sol          | E3     | V01–V16   | bundle interne non signé macOS/Windows          | démarre, migre et conserve catalogue ; explicitement non distribuable                                                 |
 | V18 | PLANIFIÉ | Sol + Luna   | E5     | V17       | porte Viewer 0.1                                | tous les gates verts sans flakiness convertie en succès                                                               |
 | V19 | EN COURS | Terra + Sol  | E3     | V02, V04  | watcher root-scopé et rescan borné              | Windows : changements + overflow→rescan Tauri verts à `a749d03` ; rejeu macOS reste                                   |
@@ -220,20 +220,20 @@ nulle. La RTX 4080 expose une observation carte entière de 15,36 W idle et 16,1
 Le lot V21 est volontairement classé `E4` : il traverse le stockage, le scanner, le worker et les deux plateformes.
 Chaque tranche reste livrable et réversible séparément ; aucune tranche ne remplace la preuve native de l'OS opposé.
 
-| ID   | État     | Pilote       | Effort | Dépend de | Livraison                                                                 | Preuve locale minimale                                                                             |
-| ---- | -------- | ------------ | ------ | --------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| V21A | FAIT     | Sol          | E1     | —         | ADR BLOB, UUID persistants, File ID comme indice, frontière `locationKey` | ADR 0024 relu ; formats et invariants explicites                                                   |
-| V21B | FAIT     | Terra + Sol  | E2     | V21A      | crate pur `atlas-native-path-key`, BLOB `IVPK/v1`, aucune Serde           | codec, malformed input, collision lossy Unix, surrogate Windows, Clippy strict                     |
-| V21C | FAIT     | Sol          | E2     | V21B      | sonde `NativeFileId` Unix et Windows `FILE_ID_INFO`                       | chemins/handles, rename, replacement et hardlink natifs verts ; Windows `cee8b34`                  |
-| V21D | FAIT     | Terra        | E2     | V21B      | observations scanner additives avec path key et display séparés           | anciens champs encore lisibles ; deux noms lossy distincts restent deux observations               |
-| V21E | FAIT     | Terra + Sol  | E3     | V21C–V21D | migration catalogue v6→v7 transactionnelle                                | macOS + Windows : migration/rollback/FK/quick et séparateurs ; Windows `0a36d91`                   |
-| V21F | FAIT     | Terra + Sol  | E4     | V21E      | staging/reconciliation par scan, location UUID, hardlinks et replacement  | F1–F6 verts macOS/Windows ; preuve Windows finale `0a03219`                                        |
-| V21G | FAIT     | Terra        | E2     | V21E      | protocole worker v4 avec wire path privé, borné et File ID attendu        | macOS/Windows : wire borné, identité/TOCTOU, erreurs codées et hôte privé ; `03f0c86`              |
-| V21H | FAIT     | Terra        | E2     | V21F–V21G | commandes Tauri racine/location, grants opaques et résolveur chaud        | macOS/Windows : ownership, clé supprimée, grant mono-usage et connexion chaude ; `b674700`         |
-| V21I | FAIT     | Luna + Terra | E2     | V21H      | Browse/preview TypeScript migrés vers `locationKey`                       | `absolutePath` absent des contrats/UI ; unitaires et E2E navigateur 8/8                            |
-| V21J | FAIT     | Terra        | E1     | V21I      | suppression des commandes IPC production acceptant des chemins bruts      | validator local, grants mono-usage et registre de lease privé prouvés                              |
-| V21K | EN COURS | Sol + Luna   | E3     | V21C–V21J | matrice E2E native chemins et renommages macOS/Windows au même SHA        | Windows cœur 102/102 ; long/UNC/casse NTFS à `529c93e` ; SMB indépendant et même SHA macOS restent |
-| V21L | EN COURS | Sol          | E2     | V21K      | preuve de non-régression 10k                                              | macOS/Windows 10k + scheduler 100k verts ; fermeture après matrice V21K                            |
+| ID   | État     | Pilote       | Effort | Dépend de | Livraison                                                                 | Preuve locale minimale                                                                     |
+| ---- | -------- | ------------ | ------ | --------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| V21A | FAIT     | Sol          | E1     | —         | ADR BLOB, UUID persistants, File ID comme indice, frontière `locationKey` | ADR 0024 relu ; formats et invariants explicites                                           |
+| V21B | FAIT     | Terra + Sol  | E2     | V21A      | crate pur `atlas-native-path-key`, BLOB `IVPK/v1`, aucune Serde           | codec, malformed input, collision lossy Unix, surrogate Windows, Clippy strict             |
+| V21C | FAIT     | Sol          | E2     | V21B      | sonde `NativeFileId` Unix et Windows `FILE_ID_INFO`                       | chemins/handles, rename, replacement et hardlink natifs verts ; Windows `cee8b34`          |
+| V21D | FAIT     | Terra        | E2     | V21B      | observations scanner additives avec path key et display séparés           | anciens champs encore lisibles ; deux noms lossy distincts restent deux observations       |
+| V21E | FAIT     | Terra + Sol  | E3     | V21C–V21D | migration catalogue v6→v7 transactionnelle                                | macOS + Windows : migration/rollback/FK/quick et séparateurs ; Windows `0a36d91`           |
+| V21F | FAIT     | Terra + Sol  | E4     | V21E      | staging/reconciliation par scan, location UUID, hardlinks et replacement  | F1–F6 verts macOS/Windows ; preuve Windows finale `0a03219`                                |
+| V21G | FAIT     | Terra        | E2     | V21E      | protocole worker v4 avec wire path privé, borné et File ID attendu        | macOS/Windows : wire borné, identité/TOCTOU, erreurs codées et hôte privé ; `03f0c86`      |
+| V21H | FAIT     | Terra        | E2     | V21F–V21G | commandes Tauri racine/location, grants opaques et résolveur chaud        | macOS/Windows : ownership, clé supprimée, grant mono-usage et connexion chaude ; `b674700` |
+| V21I | FAIT     | Luna + Terra | E2     | V21H      | Browse/preview TypeScript migrés vers `locationKey`                       | `absolutePath` absent des contrats/UI ; unitaires et E2E navigateur 8/8                    |
+| V21J | FAIT     | Terra        | E1     | V21I      | suppression des commandes IPC production acceptant des chemins bruts      | validator local, grants mono-usage et registre de lease privé prouvés                      |
+| V21K | EN COURS | Sol + Luna   | E3     | V21C–V21J | matrice E2E native chemins et renommages macOS/Windows au même SHA        | Windows SMB nommé + manifeste natif 5/5 `a1f173e` ; même SHA macOS reste                   |
+| V21L | EN COURS | Sol          | E2     | V21K      | preuve de non-régression 10k                                              | macOS/Windows 10k + scheduler 100k verts ; fermeture après matrice V21K                    |
 
 Le code cœur V21B est terminé lorsque son commit est propre ; `V21` reste `EN COURS` tant que V21K et V21L ne sont pas
 verts. L'ancien catalogue lossy est migré sans deviner : toute ligne non vérifiable reste explicitement à réconcilier.
@@ -281,20 +281,20 @@ traversent Tauri. Clippy strict est vert ; le profil natif `ae069b4` apporte la 
 V21I–J restent fermés par leurs preuves macOS et navigateurs existantes. Le scheduler borné ne conserve que les jobs
 actifs et son benchmark release 100k reste sous 1 ms maximum après suppression de la compaction globale à 107,5 ms.
 
-La tranche cœur Windows de V21K est verte au SHA propre `8bb2a79` sur les volumes NTFS locaux : 102 tests couvrent
-codec UTF-16, formes longues `\\?\` et UNC sans réencodage, identité par chemin/handle, hardlinks, remplacement,
-politique de casse réelle, mutation Unicode, swap/no-clobber et recovery. Au SHA `529c93e`, `atlas-rename-fs` passe
-20/20 avec Clippy strict et mute réellement au-delà de `MAX_PATH`, un dossier NTFS sensible à la casse (`Photo.png` et
-`photo.png` distincts) et une publication via `\\localhost\C$`. SMB refuse `FileCaseSensitiveInfo`
-(`ERROR_NOT_SUPPORTED`) : le préflight retombe alors sur le flag volume, ce qui reste fail-closed pour un sous-dossier
-NTFS sensible vu par UNC. V21K reste `EN COURS` : ce SHA n'a pas encore de manifeste `evidenceEligible`, un partage
-UNC/SMB indépendant du `C$` local n'a pas été exercé, et macOS doit rejouer la matrice au même SHA avec ses noms
-non-UTF8.
+La tranche Windows de V21K est maintenant verte au SHA propre `a1f173ec37d3713d7c324bece2009c951c46d814`.
+Les cinq crates chemins/identité/planification/mutation/runtime passent 100/100 avec Clippy strict ; le test externe
+supplémentaire passe 1/1 sur le partage nommé non administratif `\\localhost\Users`. Il refuse toute racine locale ou
+partage finissant par `$`, conserve la forme UNC, puis prouve staging, publication no-replace face à une cible tierce,
+retry et empreinte finale dans un sous-dossier temporaire supprimé. Le profil
+`native --with-windows-smb` est `evidenceEligible: true` et passe 5/5, dont restart 1/1 + 1/1, WebView2 19/19 et les
+trois textures Vulkan. La racine UNC reste uniquement dans l'environnement du processus et n'est pas sérialisée dans
+`artifacts/validation/local-gates-native.json`. V21K reste `EN COURS` uniquement parce que macOS doit rejouer la
+matrice au même SHA avec ses noms non-UTF8.
 
 La preuve de performance Windows de V21L est prête, sans desserrer de budget : corpus 10k release éligible à `0a03219`,
 parcours natif 10k Grid/Focus à `ae069b4`, puis scheduler 100k au SHA propre `30db212`. Ce dernier mesure 1,8 million de
 soumissions en 1,015 s, p95 0 µs, p99 1 µs et maximum 601,2 µs, avec 90 000 jobs supersédés pour 10 000 survivants par
-passage. V21L reste `EN COURS`, car sa dépendance V21K exige encore la matrice native Windows des chemins et renommages.
+passage. V21L reste `EN COURS`, car sa dépendance V21K exige encore le rejeu macOS au même SHA.
 
 La reprise V08 est désormais explicite : un échec de preview reste bloqué jusqu'à l'action « Réessayer » et ne relance
 plus le même job à chaque rafraîchissement du statut worker. Les codes d'échec sont traduits en messages courts sans
@@ -465,12 +465,12 @@ l’idempotence, `foreign_key_check` et `quick_check`.
 
 R07 est découpé en checkpoints qui doivent rester indépendamment relisibles après arrêt brutal :
 
-| ID   | État     | Pilote      | Effort | Dépend de | Livraison                                                   | Critère de sortie et preuve                                                                   |
-| ---- | -------- | ----------- | ------ | --------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| R07A | FAIT     | Terra + Sol | E2     | R06       | API runtime du journal, relecture stricte et révisions CAS  | préparation atomique ; corruption rouge ; checkpoint entrée/opération indivisible             |
-| R07B | EN COURS | Sol         | E3     | R05, R07A | classificateurs APFS/NTFS et noms de staging sibling privés | macOS + NTFS local/casse/UNC `C$` à `529c93e` ; SMB indépendant et `evidenceEligible` restent |
-| R07C | EN COURS | Sol + Terra | E4     | R07B      | staging et publication natives sans écrasement              | Windows NTFS/UNC 22/22 + write-through/hard-kill à `e700f24` ; SMB indépendant reste          |
-| R07D | EN COURS | Sol         | E3     | R07C      | injection de faute à chaque frontière syscall/journal       | frontières simulées + hard-kill Forward/Undo Windows 4/4 ; même binaire macOS reste           |
+| ID   | État     | Pilote      | Effort | Dépend de | Livraison                                                   | Critère de sortie et preuve                                                         |
+| ---- | -------- | ----------- | ------ | --------- | ----------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| R07A | FAIT     | Terra + Sol | E2     | R06       | API runtime du journal, relecture stricte et révisions CAS  | préparation atomique ; corruption rouge ; checkpoint entrée/opération indivisible   |
+| R07B | EN COURS | Sol         | E3     | R05, R07A | classificateurs APFS/NTFS et noms de staging sibling privés | Windows SMB nommé éligible `a1f173e` ; preuve macOS au même SHA reste               |
+| R07C | EN COURS | Sol + Terra | E4     | R07B      | staging et publication natives sans écrasement              | Windows SMB no-replace + retry `a1f173e` ; même binaire macOS reste                 |
+| R07D | EN COURS | Sol         | E3     | R07C      | injection de faute à chaque frontière syscall/journal       | frontières simulées + hard-kill Forward/Undo Windows 4/4 ; même binaire macOS reste |
 
 R07A conserve les clés IVPK/IVFI uniquement dans Rust, limite chaque saga à 10 000 entrées, vérifie en une lecture
 set-based que root/asset/location/source correspondent encore au catalogue, puis persiste plan et entrées dans une
@@ -493,8 +493,9 @@ R07C. Les destinations encore absentes sont maintenant triées et regroupées pa
 `CompareStringOrdinal` sous Windows. Deux noms équivalents sont donc refusés avant journal ou mutation, sans
 `lowercase` ni normalisation inventée par l'application. Les 17 tests natifs macOS passent. Au SHA `529c93e`, NTFS
 Windows exerce un dossier insensible (temp) et un dossier sensible (`fsutil` / Developer Mode), plus une publication
-`\\localhost\C$` après fallback volume si `FileCaseSensitiveInfo` n'est pas supporté. R07B reste ouvert : un partage
-SMB indépendant du `C$` local et le manifeste `evidenceEligible` manquent.
+`\\localhost\C$` après fallback volume si `FileCaseSensitiveInfo` n'est pas supporté. Au SHA `a1f173e`, le partage
+nommé non administratif `\\localhost\Users` passe le même préflight et garde sa racine privée dans l'environnement du
+runner. Le manifeste natif 5/5 est éligible ; R07B reste ouvert uniquement pour le rejeu macOS au même SHA.
 
 R07C introduit deux frontières distinctes. `atlas-rename-fs` ouvre la source sans suivre le composant final, exige le
 droit de renommage, revalide File ID/taille/mtime depuis le handle puis déplace source → staging ou staging → cible avec
@@ -504,8 +505,9 @@ de dossier et synchronise le dossier après chaque succès. Windows construit un
 est désormais un chemin étendu `\\?\` / `\\?\UNC\` : les tests NTFS locaux prouvent Unicode, chemin > `MAX_PATH`,
 dossier sensible à la casse et publication `\\localhost\C$`. Au SHA `e700f24`, un contrat Windows verrouille ensemble
 `FILE_FLAG_OPEN_REPARSE_POINT` et `FILE_FLAG_WRITE_THROUGH` sur l'unique handle de mutation ; la suite native passe
-22/22 et les quatre hard-kill Forward/Undo passent sans perte ni doublon. Un partage SMB indépendant reste dû dans
-R07B.
+22/22 et les quatre hard-kill Forward/Undo passent sans perte ni doublon. Le test nommé SMB de `a1f173e` ajoute une
+cible tierce après staging, vérifie `DestinationOccupied`, puis publie sans perte après retrait de cette cible. R07C
+reste ouvert pour le même binaire macOS.
 Après le syscall, la cible est rouverte sans suivre un lien et doit exposer exactement l'empreinte journalée.
 
 `atlas-rename-runtime` orchestre ensuite la saga durable : insertion `prepared`, passage `staging`, checkpoint de chaque
