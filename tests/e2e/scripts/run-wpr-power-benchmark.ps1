@@ -16,9 +16,17 @@ function Invoke-Checked {
         [Parameter(Mandatory = $true)] [string[]]$Arguments
     )
 
-    & $Executable @Arguments
-    if ($LASTEXITCODE -ne 0) {
-        throw "$Executable failed with exit code $LASTEXITCODE"
+    $previousErrorActionPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        & $Executable @Arguments
+        $exitCode = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $previousErrorActionPreference
+    }
+    if ($exitCode -ne 0) {
+        throw "$Executable failed with exit code $exitCode"
     }
 }
 
@@ -162,8 +170,15 @@ try {
         [IO.File]::WriteAllText($SnapshotPath, $json, [Text.UTF8Encoding]::new($false))
     }
 
-    & npm.cmd run test:desktop:workstation --workspace '@infinite-viewer/e2e'
-    $workloadExitCode = $LASTEXITCODE
+    $previousErrorActionPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        & npm.cmd run test:desktop:workstation --workspace '@infinite-viewer/e2e'
+        $workloadExitCode = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $previousErrorActionPreference
+    }
 }
 finally {
     if ($null -ne $processMonitor) {
@@ -175,12 +190,27 @@ finally {
         Remove-Job -Job $processMonitor -Force
     }
     if ($traceStarted) {
-        & wpr.exe -stop $rawTrace -skipPdbGen -compress
-        if ($LASTEXITCODE -eq 0) {
+        $previousErrorActionPreference = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            & wpr.exe -stop $rawTrace -skipPdbGen -compress
+            $stopExitCode = $LASTEXITCODE
+        }
+        finally {
+            $ErrorActionPreference = $previousErrorActionPreference
+        }
+        if ($stopExitCode -eq 0) {
             $traceStopped = $true
         }
         else {
-            & wpr.exe -cancel
+            $previousErrorActionPreference = $ErrorActionPreference
+            try {
+                $ErrorActionPreference = 'Continue'
+                & wpr.exe -cancel
+            }
+            finally {
+                $ErrorActionPreference = $previousErrorActionPreference
+            }
         }
     }
 }

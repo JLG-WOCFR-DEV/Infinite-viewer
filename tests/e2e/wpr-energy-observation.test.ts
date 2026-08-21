@@ -89,6 +89,8 @@ describe('WPR energy observation contract', () => {
       'TelemetryEvents.wpaProfile',
       'git status --porcelain',
       '[AllowEmptyString()] [string]$ConfiguredPath',
+      "$ErrorActionPreference = 'Continue'",
+      '$stopExitCode = $LASTEXITCODE',
       'Remove-Item -LiteralPath $analysisRoot -Recurse -Force',
     ]) {
       expect(runner).toContain(contract);
