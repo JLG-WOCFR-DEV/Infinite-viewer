@@ -92,6 +92,28 @@ for (const platform of ['darwin', 'win32']) {
     `native ${platform} E2E must not reuse a stale binary after a failed build`,
   );
 
+  const catalogContentionPlan = createLocalGatePlan({
+    profile: 'native',
+    platform,
+    architecture: 'test-arch',
+    benchmarkMachine: `local-${platform}-test-machine`,
+    withCatalogContention: true,
+  });
+  const catalogContentionStep = catalogContentionPlan.steps.find(
+    ({ id }) => id === 'catalog-multiprocess-open',
+  );
+  assert(
+    catalogContentionPlan.withCatalogContention,
+    `catalogue contention evidence flag must be preserved on ${platform}`,
+  );
+  assert(
+    catalogContentionStep?.args.includes('infinite-viewer-catalog-store') &&
+      catalogContentionStep.args.includes('open-contention-fixture') &&
+      catalogContentionStep.args.includes('multiprocess_open') &&
+      catalogContentionStep.args.includes('--nocapture'),
+    `catalogue contention gate must run the four-process integration proof on ${platform}`,
+  );
+
   if (platform === 'win32') {
     const smbRoot = '\\\\server\\named-share\\fixture';
     const smbPlan = createLocalGatePlan({
@@ -285,6 +307,15 @@ assertThrows(
       withWindowsScanLiveness: true,
     }),
   'Windows scan liveness evidence must remain attached to native/full profiles',
+);
+assertThrows(
+  () =>
+    createLocalGatePlan({
+      profile: 'fast',
+      platform: 'win32',
+      withCatalogContention: true,
+    }),
+  'catalogue contention evidence must remain attached to native/full profiles',
 );
 assertThrows(
   () =>

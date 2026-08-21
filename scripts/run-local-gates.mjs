@@ -324,6 +324,21 @@ function windowsScanLivenessStep() {
   ]);
 }
 
+function catalogContentionStep() {
+  return cargoStep('catalog-multiprocess-open', 'Catalogue multi-process open proof', [
+    'test',
+    '--locked',
+    '-p',
+    'infinite-viewer-catalog-store',
+    '--features',
+    'open-contention-fixture',
+    '--test',
+    'multiprocess_open',
+    '--',
+    '--nocapture',
+  ]);
+}
+
 export function createLocalGatePlan({
   profile = 'fast',
   platform = hostPlatform(),
@@ -332,6 +347,7 @@ export function createLocalGatePlan({
   withDependencyAudits = false,
   withWindowsSmb = false,
   withWindowsScanLiveness = false,
+  withCatalogContention = false,
   windowsSmbRoot = process.env.INFINITE_VIEWER_SMB_TEST_ROOT,
 } = {}) {
   if (!LOCAL_GATE_PROFILES.includes(profile)) {
@@ -362,11 +378,15 @@ export function createLocalGatePlan({
   if (withWindowsScanLiveness && profile !== 'native' && profile !== 'full') {
     throw new Error('--with-windows-scan-liveness requires the native or full profile.');
   }
+  if (withCatalogContention && profile !== 'native' && profile !== 'full') {
+    throw new Error('--with-catalog-contention requires the native or full profile.');
+  }
   const steps = [];
   if (profile === 'fast' || profile === 'quality' || profile === 'full') steps.push(...fastSteps);
   if (profile === 'quality' || profile === 'full') steps.push(...qualitySteps);
   if (withWindowsSmb) steps.push(windowsSmbStep(windowsSmbRoot));
   if (withWindowsScanLiveness) steps.push(windowsScanLivenessStep());
+  if (withCatalogContention) steps.push(catalogContentionStep());
   if (profile === 'native' || profile === 'full') steps.push(...nativeSteps(platform));
   if (profile === 'performance' || profile === 'full') {
     steps.push(...performanceSteps.map((step) => ({ ...step, env: benchmarkEnvironment })));
@@ -396,6 +416,7 @@ export function createLocalGatePlan({
     withDependencyAudits,
     withWindowsSmb,
     withWindowsScanLiveness,
+    withCatalogContention,
     externalNetworkPolicy: withDependencyAudits ? 'explicit-audits-only' : 'offline',
     steps,
   };
@@ -413,6 +434,7 @@ async function main() {
     withDependencyAudits: options.withDependencyAudits,
     withWindowsSmb: options.withWindowsSmb,
     withWindowsScanLiveness: options.withWindowsScanLiveness,
+    withCatalogContention: options.withCatalogContention,
   });
   printPlan(plan);
   if (options.planOnly) return;
@@ -493,6 +515,7 @@ async function main() {
     withDependencyAudits: plan.withDependencyAudits,
     withWindowsSmb: plan.withWindowsSmb,
     withWindowsScanLiveness: plan.withWindowsScanLiveness,
+    withCatalogContention: plan.withCatalogContention,
     keepGoing: options.keepGoing,
     passed: failures.length === 0,
     summary: {
@@ -671,6 +694,7 @@ function parseArguments(arguments_) {
     withDependencyAudits: false,
     withWindowsSmb: false,
     withWindowsScanLiveness: false,
+    withCatalogContention: false,
     keepGoing: false,
     planOnly: false,
     help: false,
@@ -688,6 +712,8 @@ function parseArguments(arguments_) {
       options.withWindowsSmb = true;
     } else if (argument === '--with-windows-scan-liveness') {
       options.withWindowsScanLiveness = true;
+    } else if (argument === '--with-catalog-contention') {
+      options.withCatalogContention = true;
     } else if (argument === '--keep-going') {
       options.keepGoing = true;
     } else if (argument === '--plan') {
@@ -724,6 +750,7 @@ Options:
   --with-dependency-audits     Explicitly allow external network for dependency audits
   --with-windows-smb           Run the named SMB proof using INFINITE_VIEWER_SMB_TEST_ROOT
   --with-windows-scan-liveness Run the scan heartbeat lease/cancel/BUSY proof on Windows
+  --with-catalog-contention     Run the four-process catalogue open/migration proof
   --help                       Show this help
 
 Without --with-dependency-audits, npm and Cargo are forced offline. No profile uploads artifacts.`);

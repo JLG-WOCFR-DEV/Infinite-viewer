@@ -86,6 +86,17 @@ Cette option exécute uniquement les trois contrats heartbeat : renouvellement d
 l'attente lors du cancel et retry d'un `BEGIN IMMEDIATE` concurrent sans annuler le scan. Le manifeste conserve
 `withWindowsScanLiveness: true`.
 
+Pour joindre la preuve V23 d'ouverture/migration catalogue sérialisée :
+
+```powershell
+npm run verify:local -- --profile native --with-catalog-contention
+```
+
+Le gate lance deux scénarios, chacun avec quatre processus concurrents : création/migration d'un catalogue vide puis
+réouverture d'un catalogue existant. Tous les processus doivent publier la même version, sortir avec succès et laisser
+un `quick_check` vert. L'option est identique sur Windows et macOS ; le manifeste conserve
+`withCatalogContention: true`.
+
 Les profils Tauri/WebView2 doivent s'exécuter dans la session interactive de l'utilisateur Windows qui possède le
 profil E2E. Un compte sandbox distinct peut lancer le binaire tout en échouant sur le dossier connu du catalogue avec
 `catalogue migration I/O failed` ; ce résultat est un contexte d'exécution invalide, pas une preuve de régression.
