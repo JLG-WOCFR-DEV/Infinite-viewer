@@ -110,7 +110,7 @@ reste intégralement dû sur ce même commit.
 | B14 | FAIT     | Luna         | E1     | B02          | checklist packaging non activé                                       | icônes, CSP, permissions, migration, signature et rollback documentés                   |
 | B15 | EN COURS | Sol + Luna   | E3     | B04–B09, B19 | reproduction dans un clone neuf macOS et Windows                     | Windows `full` 49/49 vert et éligible à `6022d8a` ; rejeu macOS au même SHA restant     |
 | B16 | FAIT     | Luna + Sol   | E2     | B02          | réduction visuelle Quiet Gallery du chrome                           | shell aplati et invariant actif prouvés navigateur macOS + Chrome 151 Windows           |
-| B17 | EN COURS | Sol + Luna   | E2     | B05          | benchmark bout-en-bout du processus complet                          | Windows process/exe `d319fb6` vert ; bundle réel et preuve macOS restent                |
+| B17 | EN COURS | Sol + Luna   | E2     | B05          | benchmark bout-en-bout du processus complet                          | vert historique `d319fb6` ; courant `a78afe2` rouge CPU, renderer idle prouvé           |
 | B18 | PLANIFIÉ | Luna + Sol   | E1     | C05, C07     | routage d’instructions par feature                                   | invariants Capture observés consignés sans dupliquer les règles racine                  |
 | B19 | FAIT     | Terra + Sol  | E2     | B02, B08     | runner qualité local multiplateforme                                 | aucun JSON/binaire périmé accepté ; dépendances strictes ; 5 profils ; zéro upload      |
 | B20 | FAIT     | Sol          | E0     | B06          | comparatif GPUI vs React chrome                                      | GPUI écarté pour 0.1 ; fallback Tauri reste Slint/egui ; [doc](gpui-vs-react-chrome.md) |
@@ -136,6 +136,13 @@ d'idle après 10 s de stabilisation, l'arbre Tauri/WebView2/worker compte 9 proc
 `9299D0833AA81B0B65199A026568A3F150E8227954E45AFFFB6437EA3D37D06E`. Le run rouge `3705421` à 10,165 % reste
 conservé localement ; la fenêtre CPU a été allongée sans relâcher le budget de 10 %. B13 interdisant encore le bundle
 réel et macOS n'ayant pas rejoué le protocole, B17 reste `EN COURS`.
+
+Diagnostic B17 courant : au SHA `a78afe2`, le renderer Vulkan reste strictement à 17 frames avant et après les 30,444
+secondes idle, mais le groupe processus consomme 19,054 % d'un cœur et dépasse le budget inchangé de 10 %. Le rapport
+rouge `artifacts/benchmarks/native-process-windows-a78afe2.json` attribue environ 12,6 points à WebView2, 3,9 à l'hôte
+Tauri et 0,6 au worker ; il ne contient ni chemins ni lignes de commande. Le rouge précédent `15f40b5` mesure 14,781 %
+avec le même delta renderer nul. Le vert `d319fb6` reste une preuve historique de son run, pas une permission de
+convertir la variabilité actuelle en succès. L'attribution fine et la stabilisation sous 10 % restent ouvertes.
 
 ## 6. Phase V — Viewer 0.1
 

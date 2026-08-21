@@ -340,6 +340,8 @@ The versioned local runner replaces hosted automation. Current Windows evidence 
 - `5baafc0`: optimized 60-second native pan/zoom and real Win32 `SendInput`, with bounded RAM/VRAM growth;
 - `d319fb6`: release process benchmark, browser 20/20, cold process→visible 5.048 s, Grid/Canvas p95 195 ms, idle CPU
   7.852% of one core, 634.7 MB working set and 917.1 MB private bytes across nine processes.
+- `a78afe2`: current diagnostic process run, red at 19.054% of one core while the Vulkan renderer frame delta remains
+  exactly zero; WebView2/Tauri/worker attribution is preserved and the 10% budget remains unchanged.
 
 The earlier clean macOS `full` run at `5cedf95` remains historical evidence for its own source state: 48/48 local
 steps, browser 8/8, native Tauri 5/5 and 150 Rust tests. It does not prove the current package migration, Windows HWND
@@ -347,8 +349,9 @@ overlay or process benchmark. A cross-platform milestone still requires both ope
 Viewer SHA.
 
 Generated reports are SHA-bound, require `gitDirty=false`, are sanitized locally and remain ignored by Git. The
-current Windows process report is `artifacts/benchmarks/native-process-windows-d319fb6.json`; its
-`measurementBoundary` explicitly includes WebDriver attachment and keeps `profileCold: false`.
+historical green Windows process report is `artifacts/benchmarks/native-process-windows-d319fb6.json`; its
+`measurementBoundary` explicitly includes WebDriver attachment and keeps `profileCold: false`. The current red
+diagnostic is `artifacts/benchmarks/native-process-windows-a78afe2.json`.
 
 The reproducible cross-platform commands remain:
 

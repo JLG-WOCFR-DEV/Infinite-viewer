@@ -73,6 +73,11 @@ bascule Grid/Canvas après deux warmups. Le même rapport garde deux snapshots d
 30 secondes d'idle, ainsi que working set, mémoire privée, CPU et taille de l'exécutable. Cette dernière n'est jamais
 présentée comme un bundle : `bundleActive: false` reste obligatoire tant que B13 est bloqué.
 
+Pendant la fenêtre idle B17, `rendererFrameIndexBeforeIdle` et `rendererFrameIndexAfterIdle` doivent rester identiques
+(`idleRendererFrameDeltaBudget: 0`). Le rapport conserve aussi les deltas CPU par processus, limités au nom, PID,
+parent, CPU et mémoire : aucune ligne de commande ni chemin local. Un renderer stable ne rend pas le gate CPU vert ;
+le budget de 10 % continue de couvrir tout le groupe Tauri/WebView2/worker.
+
 Le soak V15 peut aussi observer `nvidia-smi/power.draw` pendant dix secondes idle puis pendant les soixante secondes
 actives. Il conserve les échantillons bruts et p50/p95/p99/max, mais cette télémétrie couvre toute la carte NVIDIA :
 elle n'est pas attribuable à l'arbre Tauri/WebView2/worker, n'entre dans aucun verdict et doit toujours publier

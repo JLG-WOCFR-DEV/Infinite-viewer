@@ -22,11 +22,17 @@ for (const [key, tokens] of Object.entries({
     '82b22e0',
     '5baafc0',
     'd319fb6',
+    'a78afe2',
+    'current diagnostic process run, red',
   ],
   baseline: ['5cedf95', '82b22e0', 'd319fb6', 'restart 1/1 + 1/1'],
   testing: ['native-process.workstation.e2e.ts', 'native-process-windows-d319fb6.json'],
   performance: ['native-cold-start-to-usable', 'native-action-to-visible', 'bundleActive: false'],
-  execution: ['| V16 | EN COURS', 'vérité Windows + validateur local synchronisés'],
+  execution: [
+    '| V16 | EN COURS',
+    'vérité Windows + validateur local synchronisés',
+    'courant `a78afe2` rouge CPU, renderer idle prouvé',
+  ],
 })) {
   for (const token of tokens) requireIncludes(documents[key], token, paths[key]);
 }
