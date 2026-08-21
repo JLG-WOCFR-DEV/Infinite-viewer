@@ -107,6 +107,16 @@ Le gate pose de vrais oplocks batch sur le corpus, vérifie que `CreateFile` res
 `false` sous une seconde, qu'un nouveau scan reprend le lease expiré et que tout lot tardif de l'ancien owner est
 refusé. Le manifeste conserve `withWindowsBlockedScan: true`.
 
+Pour joindre les quatre preuves R10/R12 de reprise après arrêt brutal :
+
+```powershell
+npm run verify:local -- --profile native --with-rename-hard-kill
+```
+
+Le gate tue un processus après les syscalls de staging et de publication, en Forward puis en Undo. Chaque recovery doit
+conserver un seul exemplaire, terminer le journal et restaurer la lignée attendue. L'option est identique sur Windows et
+macOS ; le manifeste conserve `withRenameHardKill: true`.
+
 Les profils Tauri/WebView2 doivent s'exécuter dans la session interactive de l'utilisateur Windows qui possède le
 profil E2E. Un compte sandbox distinct peut lancer le binaire tout en échouant sur le dossier connu du catalogue avec
 `catalogue migration I/O failed` ; ce résultat est un contexte d'exécution invalide, pas une preuve de régression.

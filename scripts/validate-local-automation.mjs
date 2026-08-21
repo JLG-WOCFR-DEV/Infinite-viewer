@@ -114,6 +114,26 @@ for (const platform of ['darwin', 'win32']) {
     `catalogue contention gate must run the four-process integration proof on ${platform}`,
   );
 
+  const renameHardKillPlan = createLocalGatePlan({
+    profile: 'native',
+    platform,
+    architecture: 'test-arch',
+    benchmarkMachine: `local-${platform}-test-machine`,
+    withRenameHardKill: true,
+  });
+  const renameHardKillStep = renameHardKillPlan.steps.find(({ id }) => id === 'rename-hard-kill-recovery');
+  assert(
+    renameHardKillPlan.withRenameHardKill,
+    `rename hard-kill evidence flag must be preserved on ${platform}`,
+  );
+  assert(
+    renameHardKillStep?.args.includes('infinite-viewer-rename-runtime') &&
+      renameHardKillStep.args.includes('hard-kill-fixture') &&
+      renameHardKillStep.args.includes('hard_kill') &&
+      renameHardKillStep.args.includes('--nocapture'),
+    `rename hard-kill gate must run the four Forward/Undo crash fixtures on ${platform}`,
+  );
+
   if (platform === 'win32') {
     const smbRoot = '\\\\server\\named-share\\fixture';
     const smbPlan = createLocalGatePlan({
@@ -355,6 +375,15 @@ assertThrows(
       withWindowsBlockedScan: true,
     }),
   'Windows blocked scan evidence must remain attached to native/full profiles',
+);
+assertThrows(
+  () =>
+    createLocalGatePlan({
+      profile: 'fast',
+      platform: 'win32',
+      withRenameHardKill: true,
+    }),
+  'rename hard-kill evidence must remain attached to native/full profiles',
 );
 assertThrows(
   () =>

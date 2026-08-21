@@ -353,6 +353,21 @@ function windowsBlockedScanStep() {
   ]);
 }
 
+function renameHardKillStep() {
+  return cargoStep('rename-hard-kill-recovery', 'Rename hard-kill recovery proof', [
+    'test',
+    '--locked',
+    '-p',
+    'infinite-viewer-rename-runtime',
+    '--features',
+    'hard-kill-fixture',
+    '--test',
+    'hard_kill',
+    '--',
+    '--nocapture',
+  ]);
+}
+
 export function createLocalGatePlan({
   profile = 'fast',
   platform = hostPlatform(),
@@ -363,6 +378,7 @@ export function createLocalGatePlan({
   withWindowsScanLiveness = false,
   withCatalogContention = false,
   withWindowsBlockedScan = false,
+  withRenameHardKill = false,
   windowsSmbRoot = process.env.INFINITE_VIEWER_SMB_TEST_ROOT,
 } = {}) {
   if (!LOCAL_GATE_PROFILES.includes(profile)) {
@@ -402,6 +418,9 @@ export function createLocalGatePlan({
   if (withWindowsBlockedScan && profile !== 'native' && profile !== 'full') {
     throw new Error('--with-windows-blocked-scan requires the native or full profile.');
   }
+  if (withRenameHardKill && profile !== 'native' && profile !== 'full') {
+    throw new Error('--with-rename-hard-kill requires the native or full profile.');
+  }
   const steps = [];
   if (profile === 'fast' || profile === 'quality' || profile === 'full') steps.push(...fastSteps);
   if (profile === 'quality' || profile === 'full') steps.push(...qualitySteps);
@@ -409,6 +428,7 @@ export function createLocalGatePlan({
   if (withWindowsScanLiveness) steps.push(windowsScanLivenessStep());
   if (withCatalogContention) steps.push(catalogContentionStep());
   if (withWindowsBlockedScan) steps.push(windowsBlockedScanStep());
+  if (withRenameHardKill) steps.push(renameHardKillStep());
   if (profile === 'native' || profile === 'full') steps.push(...nativeSteps(platform));
   if (profile === 'performance' || profile === 'full') {
     steps.push(...performanceSteps.map((step) => ({ ...step, env: benchmarkEnvironment })));
@@ -440,6 +460,7 @@ export function createLocalGatePlan({
     withWindowsScanLiveness,
     withCatalogContention,
     withWindowsBlockedScan,
+    withRenameHardKill,
     externalNetworkPolicy: withDependencyAudits ? 'explicit-audits-only' : 'offline',
     steps,
   };
@@ -459,6 +480,7 @@ async function main() {
     withWindowsScanLiveness: options.withWindowsScanLiveness,
     withCatalogContention: options.withCatalogContention,
     withWindowsBlockedScan: options.withWindowsBlockedScan,
+    withRenameHardKill: options.withRenameHardKill,
   });
   printPlan(plan);
   if (options.planOnly) return;
@@ -541,6 +563,7 @@ async function main() {
     withWindowsScanLiveness: plan.withWindowsScanLiveness,
     withCatalogContention: plan.withCatalogContention,
     withWindowsBlockedScan: plan.withWindowsBlockedScan,
+    withRenameHardKill: plan.withRenameHardKill,
     keepGoing: options.keepGoing,
     passed: failures.length === 0,
     summary: {
@@ -721,6 +744,7 @@ function parseArguments(arguments_) {
     withWindowsScanLiveness: false,
     withCatalogContention: false,
     withWindowsBlockedScan: false,
+    withRenameHardKill: false,
     keepGoing: false,
     planOnly: false,
     help: false,
@@ -742,6 +766,8 @@ function parseArguments(arguments_) {
       options.withCatalogContention = true;
     } else if (argument === '--with-windows-blocked-scan') {
       options.withWindowsBlockedScan = true;
+    } else if (argument === '--with-rename-hard-kill') {
+      options.withRenameHardKill = true;
     } else if (argument === '--keep-going') {
       options.keepGoing = true;
     } else if (argument === '--plan') {
@@ -780,6 +806,7 @@ Options:
   --with-windows-scan-liveness Run the scan heartbeat lease/cancel/BUSY proof on Windows
   --with-catalog-contention     Run the four-process catalogue open/migration proof
   --with-windows-blocked-scan   Run the NTFS oplock abandonment/takeover proof
+  --with-rename-hard-kill       Run Forward/Undo hard-kill recovery after native syscalls
   --help                       Show this help
 
 Without --with-dependency-audits, npm and Cargo are forced offline. No profile uploads artifacts.`);
