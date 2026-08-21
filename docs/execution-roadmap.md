@@ -154,10 +154,11 @@ diagnostic WebDriver rouge reste distinct ; bundle réel, énergie processus/sys
 
 ## 6. Phase V — Viewer 0.1
 
-Le rejeu natif Windows courant au SHA `3d57999` produit un manifeste `native` propre, `evidenceEligible: true` et vert
-5/5 : ouverture NTFS bloquée/takeover 1/1, build Tauri, restart 1/1 + 1/1, smoke WebView2 19/19, assainissement et
-contrôle des artefacts. Il ferme V02 côté Windows en réunissant l'abandon borné d'un syscall non interruptible et le
-parcours réel cancel/retry. Le manifeste R13 éligible 8/8 reste attribué à `f6ae31f`. Ces preuves ne remplacent ni les
+Le rejeu natif Windows courant au SHA `8baf8f6` produit un manifeste `native --with-windows-display-move` propre,
+`evidenceEligible: true` et vert 5/5 : build Tauri, déplacement physique 1/1, restart 1/1 + 1/1, smoke WebView2 19/19,
+assainissement et contrôle des artefacts. La fenêtre passe de `DISPLAY1` à `DISPLAY2` puis revient, avec trois textures
+et trois items visibles ; les deux écrans étant à 96 DPI, cette preuve ne ferme pas mixed-DPI. Le manifeste V02 avec
+ouverture NTFS bloquée/takeover 1/1 reste attribué à `3d57999`, et R13 8/8 à `f6ae31f`. Ces preuves ne remplacent ni les
 rejeux macOS au même contenu ni les portes matérielles et humaines.
 
 | ID  | État     | Pilote       | Effort | Dépend de | Livraison                                       | Critère de sortie et preuve                                                                        |
@@ -173,11 +174,11 @@ rejeux macOS au même contenu ni les portes matérielles et humaines.
 | V09 | FAIT     | Sol + Terra  | E3     | V08       | source modifiée pendant decode + cache stale    | macOS/Windows : fencing worker/hôte/cache ; natif `29dc567`, cœur Windows `81a5433`                |
 | V10 | FAIT     | Sol          | E3     | B05, V01  | parcours réel 10k froid/chaud                   | macOS/Windows natifs : 10k → page 512 → grille virtualisée → Focus ; Windows `ae069b4`             |
 | V11 | EN COURS | Luna + Terra | E2     | V10       | E2E classement/transformation/redémarrage       | Windows : état exact après deux processus Tauri à `a9e317c` ; rejeu macOS reste                    |
-| V12 | EN COURS | Sol          | E3     | V10       | mixed-DPI, trackpad, surface/device loss        | Windows : DPI `44b4596`, surface `925a0dd`, device `1758a2e` ; écrans/trackpad réels restent       |
-| V13 | EN COURS | Sol          | E2     | V12       | veille/reprise et changement d’écran            | Windows callback + reprise renderer `7f5d013` ; veille et changement d’écran physiques restent     |
+| V12 | EN COURS | Sol          | E3     | V10       | mixed-DPI, trackpad, surface/device loss        | Windows : surface/device + écran physique 96→96 `8baf8f6` ; mixed-DPI/trackpad restent             |
+| V13 | EN COURS | Sol          | E2     | V12       | veille/reprise et changement d’écran            | Windows : écran physique 1/1 `8baf8f6` + reprise synthétique ; veille réelle reste                 |
 | V14 | EN COURS | Luna         | E2     | V03, V07  | accessibilité du parcours Viewer                | Chrome Axe + clavier/arbre virtuel WebView2 `722e09a` ; Narrator/VoiceOver humains restent         |
 | V15 | EN COURS | Sol          | E3     | V10–V14   | budgets optimisés et rapport prolongé           | Windows : OS + soak + observation GPU verts à `2a68b3a` ; énergie process/système et macOS restent |
-| V16 | EN COURS | Luna         | E1     | V15       | mise à jour de la vérité documentaire           | vérité Windows + validateur local synchronisés ; natif courant `3d57999` ; manifeste macOS restant |
+| V16 | EN COURS | Luna         | E1     | V15       | mise à jour de la vérité documentaire           | vérité Windows + validateur local synchronisés ; natif courant `8baf8f6` ; manifeste macOS restant |
 | V17 | PLANIFIÉ | Sol          | E3     | V01–V16   | bundle interne non signé macOS/Windows          | démarre, migre et conserve catalogue ; explicitement non distribuable                              |
 | V18 | PLANIFIÉ | Sol + Luna   | E5     | V17       | porte Viewer 0.1                                | tous les gates verts sans flakiness convertie en succès                                            |
 | V19 | EN COURS | Terra + Sol  | E3     | V02, V04  | watcher root-scopé et rescan borné              | Windows : changements + overflow→rescan Tauri verts à `a749d03` ; rejeu macOS reste                |

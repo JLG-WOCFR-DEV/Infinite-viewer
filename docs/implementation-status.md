@@ -373,9 +373,13 @@ The versioned local runner replaces hosted automation. Current Windows evidence 
   evidence-eligible and green 8/8; the 1,000-file cycle passes 1/1, third-party protections 3/3, Windows faults 112/5
   pass 1/1 and hard-kill passes 4/4, followed by restart 1/1 + 1/1, WebView2 19/19, sanitization and artifact safety.
   This closes R13 on Windows; the same-content macOS replay remains required.
-- `3d57999`: latest clean native profile with the opt-in Windows blocked-scan gate, evidence-eligible and green 5/5;
+- `3d57999`: clean native profile with the opt-in Windows blocked-scan gate, evidence-eligible and green 5/5;
   the NTFS oplock/takeover proof passes 1/1 and WebView2 19/19 includes native cancel/retry. This closes V02 on
   Windows without claiming kernel-syscall interruption; sanitization and artifact safety pass.
+- `8baf8f6`: latest clean native profile with the opt-in Windows physical display-move gate, evidence-eligible and
+  green 5/5; the top-level Tauri window moves from `DISPLAY1` to `DISPLAY2` and back while the Vulkan overlay retains
+  three textures and three visible items. Both displays report 96 DPI, so this proves physical migration but not
+  mixed-DPI. Restart 1/1 + 1/1, WebView2 19/19, sanitization and artifact safety also pass.
 
 The earlier clean macOS `full` run at `5cedf95` remains historical evidence for its own source state: 48/48 local
 steps, browser 8/8, native Tauri 5/5 and 150 Rust tests. It does not prove the current package migration, Windows HWND
@@ -407,7 +411,8 @@ extrapolated to the other, and automated desktop evidence does not replace the p
 ### Platform input remains partially validated
 
 Windows routes wheel, Ctrl-wheel and pointer drag from the real Vulkan overlay HWND into the Rust controller; a release
-`SendInput` fixture proves those three paths. Precision Touchpad gestures, physical mixed-DPI display movement and the
+`SendInput` fixture proves those three paths. A separate native gate moves the real window across two 96-DPI monitors
+and back without losing the overlay or textures. Precision Touchpad gestures, physical mixed-DPI movement and the
 current macOS gesture path still require representative hardware. Rust continues to own camera, inertia and rendering.
 
 ### Virtual pagination currently covers Grid only
@@ -446,8 +451,8 @@ and Windows. Delivery is not exposed through Tauri commands or the React chrome.
 ### Physical platform validation is pending
 
 Automated Windows evidence now covers WebView/native-surface composition, pointer routing, popovers, simulated DPI,
-surface/device loss and synthetic resume. Precision Touchpad behavior, physical display migration, real sleep/resume,
-packaging, signing and the current macOS Apple Silicon replay remain open.
+physical same-DPI display migration, surface/device loss and synthetic resume. Precision Touchpad behavior, physical
+mixed-DPI migration, real sleep/resume, packaging, signing and the current macOS Apple Silicon replay remain open.
 
 ### Accessibility requires target validation
 

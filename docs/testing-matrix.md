@@ -108,6 +108,17 @@ Le gate pose de vrais oplocks batch sur le corpus, vérifie que `CreateFile` res
 `false` sous une seconde, qu'un nouveau scan reprend le lease expiré et que tout lot tardif de l'ancien owner est
 refusé. Le manifeste conserve `withWindowsBlockedScan: true`.
 
+Pour joindre la preuve V12/V13 de migration physique entre deux moniteurs Windows :
+
+```powershell
+npm run verify:local -- --profile native --with-windows-display-move
+```
+
+Le gate échoue si deux moniteurs actifs ne sont pas disponibles. Il déplace la vraie fenêtre Tauri, exige que le HWND
+Vulkan conserve son étendue, ses trois textures et ses trois items visibles, puis restaure les bornes initiales. Le
+manifeste conserve `withWindowsDisplayMove: true` et les DPI source/cible restent explicites : 96→96 ne ferme pas le
+gate mixed-DPI.
+
 Pour joindre les quatre preuves R10/R12 de reprise après arrêt brutal :
 
 ```powershell

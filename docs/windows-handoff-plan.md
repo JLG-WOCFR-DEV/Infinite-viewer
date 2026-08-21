@@ -423,8 +423,11 @@ au repos, jaune pastel réservé actif/focus/sélection).
 - `bundle.active` reste `false` : aucune activation de packaging sans décision explicite (B13).
 - Écrans : la tranche `44b4596` prouve dans le vrai profil Tauri/WebView2 les transitions synthétiques
   1,25× → 1,75× → DPI réel. La config wgpu, le rectangle demandé et la taille cliente du HWND enfant coïncident,
-  les frames avancent et les trois assets restent visibles. Si un seul écran est disponible, le déplacement physique
-  mixed-DPI (V12/V13) reste non prouvé. La tranche `925a0dd` injecte ensuite `Surface::Lost` et `Outdated` une fois
+  les frames avancent et les trois assets restent visibles. Au SHA `8baf8f6`, le gate optionnel
+  `native --with-windows-display-move` déplace ensuite la vraie fenêtre Tauri de `DISPLAY1` à `DISPLAY2`, puis restaure
+  ses bornes. Le HWND Vulkan suit la swapchain avec trois textures et trois items visibles. Les deux écrans mesurent
+  96 DPI : la migration physique est prouvée, mais le déplacement mixed-DPI reste dû. La tranche `925a0dd` injecte
+  ensuite `Surface::Lost` et `Outdated` une fois
   chacune dans le binaire E2E : les deux reconfigurent, réacquièrent et rendent une nouvelle frame avec les trois assets
   toujours visibles. La tranche `1758a2e` force ensuite `Device::destroy()`, observe le callback wgpu, recrée le host
   avec une génération incrémentée et rejoue scène et caches : 3 textures résidentes et 3 items visibles avant/après.
@@ -441,8 +444,8 @@ au repos, jaune pastel réservé actif/focus/sélection).
   exacte auparavant rouge — préchauffage overlay, restart 2/2, smoke 15/15, bridge 1/1, overlay 1/1 — est verte sans
   assouplir l'assertion des trois textures. Le benchmark release lié au SHA
   `7f5d013142bfdf9d11d1c5c6f5baeb4fa4f7ddea` est éligible : input replay p95/p99/max 0/0/298,4 µs,
-  requête spatiale 50k 1/1/435,8 µs, scheduler 100k 0/0/954,8 µs. La veille réelle et le déplacement physique vers
-  un autre écran restent dus ; V13 reste `EN COURS`.
+  requête spatiale 50k 1/1/435,8 µs, scheduler 100k 0/0/954,8 µs. Le déplacement physique même-DPI est désormais vert
+  à `8baf8f6` ; la veille réelle et le déplacement mixed-DPI restent dus, donc V13 reste `EN COURS`.
 - Accessibilité Viewer : au SHA `722e09a`, le smoke WebView2 15/15 garde le focus sur le `listbox`, navigue au clavier
   de l'image 512 à 513 dans le catalogue 10k et vérifie que `aria-activedescendant` pointe vers l'option sélectionnée
   514/10 000 appartenant à l'arbre virtuel borné. Chrome reste vert 19/19 avec Axe WCAG A/AA. Narrator, NVDA et
@@ -541,11 +544,12 @@ au repos, jaune pastel réservé actif/focus/sélection).
   Les anciens rapports `df88981`, `3b80947`, `9ba049c` et `3060b8d` restent conservés, mais `APPDATA/LOCALAPPDATA` ne redirigeaient
   pas le Known Folder Tauri : leur `profileCold: true` est invalidé. Le bundle réel et macOS restent ouverts ; B17 reste
   `EN COURS`.
-- Rejeu natif courant après V16 : au SHA propre `3d57999ee43c217d80f436923d808b760d3de08e`, le profil
-  `native --with-windows-blocked-scan` est `evidenceEligible: true` et passe 5/5. Il prouve l'oplock/takeover 1/1,
-  reconstruit Tauri, passe restart 1/1 + 1/1, puis le smoke WebView2 19/19, dont le cancel/retry natif, scan, worker,
-  watcher, notes Unicode, 10k Grid→Focus, rapport/Resume/recovery Rename et trois textures Vulkan. L'assainissement et
-  le contrôle des artefacts sont verts. La preuve R13 8/8 reste attribuée au SHA propre `f6ae31f`. Le manifeste local est
+- Rejeu natif courant après V16 : au SHA propre `8baf8f6b8dbccfc137a7e1abc2a7668b9722699a`, le profil
+  `native --with-windows-display-move` est `evidenceEligible: true` et passe 5/5. Il reconstruit Tauri, déplace et
+  restaure la fenêtre entre deux moniteurs 96 DPI 1/1, passe restart 1/1 + 1/1, puis le smoke WebView2 19/19, dont le
+  cancel/retry natif, scan, worker, watcher, notes Unicode, 10k Grid→Focus, rapport/Resume/recovery Rename et trois
+  textures Vulkan. L'assainissement et le contrôle des artefacts sont verts. La preuve V02 oplock/takeover reste à
+  `3d57999`, et R13 8/8 au SHA propre `f6ae31f`. Le manifeste local est
   `artifacts/validation/local-gates-native.json` ; le rejeu macOS au même contenu reste dû. Un premier lancement sous
   le compte isolé `codexsandboxoffline` a échoué avant WebDriver car le dossier connu E2E appartient à l'utilisateur
   Windows interactif ; la boucle identique puis le profil complet sont verts sous ce propriétaire. Aucun correctif
