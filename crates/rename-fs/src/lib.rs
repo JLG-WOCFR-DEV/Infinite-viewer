@@ -2204,6 +2204,72 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires writable INFINITE_VIEWER_SMB_TEST_ROOT on a non-administrative UNC share"]
+    fn native_windows_named_smb_share_is_staged_and_published() -> Result<(), Box<dyn std::error::Error>> {
+        use std::path::{Component, Prefix};
+
+        let configured = std::env::var_os("INFINITE_VIEWER_SMB_TEST_ROOT")
+            .ok_or("INFINITE_VIEWER_SMB_TEST_ROOT is required for the named SMB proof")?;
+        let root = PathBuf::from(configured);
+        let share = match root.components().next() {
+            Some(Component::Prefix(prefix)) => match prefix.kind() {
+                Prefix::UNC(_, share) | Prefix::VerbatimUNC(_, share) => share,
+                _ => return Err("INFINITE_VIEWER_SMB_TEST_ROOT must use a UNC path".into()),
+            },
+            _ => return Err("INFINITE_VIEWER_SMB_TEST_ROOT must use a UNC path".into()),
+        };
+        if share.to_string_lossy().ends_with('$') {
+            return Err("INFINITE_VIEWER_SMB_TEST_ROOT must not use an administrative share".into());
+        }
+        if !root.is_dir() {
+            return Err("INFINITE_VIEWER_SMB_TEST_ROOT must be a reachable directory".into());
+        }
+
+        let directory = tempfile::Builder::new()
+            .prefix("infinite-viewer-named-smb-")
+            .tempdir_in(&root)?;
+        let unc_dir = directory.path();
+        let source = unc_dir.join("before.png");
+        let target = unc_dir.join("after.png");
+        fs::write(&source, b"named-smb-source")?;
+        assert!(
+            source.as_os_str().to_string_lossy().starts_with(r"\\"),
+            "rename source must stay on the named UNC share, got {source:?}"
+        );
+
+        let rename_plan = plan(unc_dir, vec![candidate(&source, "after", 0)?])?;
+        let operation = preflight_rename(&rename_plan)
+            .map_err(|error| format!("named SMB preflight failed: {error:?}"))?
+            .prepare_operation(Uuid::new_v4(), Uuid::new_v4(), 10, &rename_plan)?;
+        let entry = &operation.entries()[0];
+
+        assert_eq!(
+            stage_rename_entry(entry).map_err(|error| format!("named SMB staging failed: {error:?}"))?,
+            *entry.source_fingerprint()
+        );
+        fs::write(&target, b"third-party")?;
+        assert!(matches!(
+            publish_rename_entry(entry),
+            Err(NativeRenameMutationError::DestinationOccupied)
+        ));
+        assert_eq!(fs::read(&target)?, b"third-party");
+        fs::remove_file(&target)?;
+        assert_eq!(
+            publish_rename_entry(entry)
+                .map_err(|error| format!("named SMB publication failed: {error:?}"))?,
+            *entry.source_fingerprint()
+        );
+        assert!(!source.exists());
+        assert_eq!(fs::read(&target)?, b"named-smb-source");
+        assert_eq!(
+            fingerprint_regular_file(&NativePathKey::from_absolute_path(&target)?)?,
+            *entry.source_fingerprint()
+        );
+        Ok(())
+    }
+
     #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn native_publish_never_replaces_a_target_created_after_preflight()
