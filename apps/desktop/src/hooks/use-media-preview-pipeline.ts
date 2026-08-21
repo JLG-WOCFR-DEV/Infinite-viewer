@@ -21,6 +21,10 @@ import { recordDiagnostic, useDiagnosticLogStore } from '../stores/use-diagnosti
 import { useLibraryStore } from '../stores/use-library-store';
 import { useMediaWorkerStore } from '../stores/use-media-worker-store';
 import {
+  ACTIVE_MEDIA_WORKER_POLL_MS,
+  nextMediaWorkerPollDelay,
+} from './media-worker-poll-scheduling';
+import {
   BROWSE_PREVIEW_EDGE,
   availablePreviewSlots,
   buildPreviewCandidates,
@@ -30,7 +34,6 @@ import {
   releaseFailedPreviewKeys,
 } from './preview-scheduling';
 
-const POLL_INTERVAL_MS = 350;
 const VISIBILITY_POLL_INTERVAL_MS = 250;
 
 interface MediaPreviewPipelineOptions {
@@ -144,10 +147,17 @@ export function useMediaPreviewPipeline({
   useEffect(() => {
     let disposed = false;
     let polling = false;
+    let pollTimeout: number | null = null;
+
+    const schedulePoll = (delayMs: number) => {
+      if (disposed) return;
+      pollTimeout = window.setTimeout(() => void poll(), delayMs);
+    };
 
     const poll = async () => {
       if (polling || disposed) return;
       polling = true;
+      let nextDelayMs = ACTIVE_MEDIA_WORKER_POLL_MS;
       try {
         const status = await readMediaWorkerStatus();
         if (!disposed) {
@@ -163,6 +173,7 @@ export function useMediaPreviewPipeline({
         }
 
         const events = await pollMediaWorkerEvents();
+        nextDelayMs = nextMediaWorkerPollDelay(status, assetsRef.current.length, events.length);
         for (const envelope of events) {
           if (disposed) break;
           if (envelope.workerGeneration !== workerGenerationRef.current) continue;
@@ -243,16 +254,16 @@ export function useMediaPreviewPipeline({
         console.error('Media worker polling failed', error);
       } finally {
         polling = false;
+        schedulePoll(nextDelayMs);
       }
     };
 
     void poll();
-    const interval = window.setInterval(() => void poll(), POLL_INTERVAL_MS);
     return () => {
       disposed = true;
-      window.clearInterval(interval);
+      if (pollTimeout !== null) window.clearTimeout(pollTimeout);
     };
-  }, [markPreviewCached, observeEvent, onViewportSync, setStatus]);
+  }, [assets.length, markPreviewCached, observeEvent, onViewportSync, setStatus]);
 
   useEffect(() => {
     for (const jobId of activeJobIdsRef.current) {
