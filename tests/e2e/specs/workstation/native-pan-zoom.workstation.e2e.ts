@@ -6,11 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { expect } from '@wdio/globals';
 
-import {
-  parseNvidiaPowerCsv,
-  summarizeGpuPower,
-  type GpuPowerSummary,
-} from '../../gpu-power-observation';
+import { parseNvidiaPowerCsv, summarizeGpuPower, type GpuPowerSummary } from '../../gpu-power-observation';
 
 const execFileAsync = promisify(execFile);
 const SOAK_DURATION_MS = 60_000;
@@ -200,11 +196,7 @@ function startNvidiaGpuPowerMonitor(): { readonly stop: () => Promise<GpuPowerOb
   const startedUnixMs = Date.now();
   const monitor = spawn(
     'nvidia-smi.exe',
-    [
-      '--query-gpu=power.draw,power.limit',
-      '--format=csv,noheader,nounits',
-      '--loop-ms=1000',
-    ],
+    ['--query-gpu=power.draw,power.limit', '--format=csv,noheader,nounits', '--loop-ms=1000'],
     { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
   );
   let stdout = '';
@@ -325,9 +317,12 @@ describe('Infinite Viewer Windows workstation soak', () => {
         { type: 'zoom', x: centerX, y: centerY, deltaLog2: -0.12 * direction },
       ]);
     }
+    const idleStartedUnixMs = Date.now();
     const idleGpuPowerMonitor = startNvidiaGpuPowerMonitor();
     await delay(GPU_POWER_IDLE_OBSERVATION_MS);
     const idleGpuPower = await idleGpuPowerMonitor.stop();
+    const idleEndedUnixMs = Date.now();
+    const activeStartedUnixMs = Date.now();
     const resourceMonitor = startResourceMonitor(appProcessId);
     const activeGpuPowerMonitor = idleGpuPower.available ? startNvidiaGpuPowerMonitor() : undefined;
     const initial = await readBenchmarkSnapshot();
@@ -373,6 +368,7 @@ describe('Infinite Viewer Windows workstation soak', () => {
           }),
       ]);
     }
+    const activeEndedUnixMs = Date.now();
 
     const measuredDurationMs = performance.now() - measuredStarted;
     const finalSnapshot = await readBenchmarkSnapshot();
@@ -460,6 +456,10 @@ describe('Infinite Viewer Windows workstation soak', () => {
             dedicatedGpuGrowthBytes,
             dedicatedGpuBudgetBytes: DEDICATED_GPU_BUDGET_BYTES,
             dedicatedGpuGrowthBudgetBytes: DEDICATED_GPU_GROWTH_BUDGET_BYTES,
+            energyObservationWindows: {
+              idle: { startedUnixMs: idleStartedUnixMs, endedUnixMs: idleEndedUnixMs },
+              active: { startedUnixMs: activeStartedUnixMs, endedUnixMs: activeEndedUnixMs },
+            },
             gpuBoardPowerObservation: {
               source: 'nvidia-smi/power.draw',
               scope: 'system-wide GPU board',

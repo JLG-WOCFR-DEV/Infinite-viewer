@@ -148,6 +148,9 @@ for (const token of [
   'energyGateClosed: false',
   'idleGpuPower',
   'activeGpuPower',
+  'energyObservationWindows',
+  'idleStartedUnixMs',
+  'activeStartedUnixMs',
   'WARMUP_ITERATIONS',
   'resourceSamples',
 ]) {

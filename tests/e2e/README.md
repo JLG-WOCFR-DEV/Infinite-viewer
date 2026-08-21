@@ -34,3 +34,15 @@ npm run test:e2e:process-benchmark
 ```
 
 It measures a fresh process start to WebDriver-visible chrome, Grid/Canvas action-to-visible latency, the complete native process tree at idle and the release executable size. `bundleActive: false` remains explicit until B13 authorizes packaging.
+
+The Windows WPR Power gate requires an elevated shell, a clean commit and the release E2E binary:
+
+```powershell
+$env:INFINITE_VIEWER_BENCH_MACHINE = 'controlled-machine-id'
+npm run test:e2e:wpr-power
+```
+
+The runner always stops or cancels WPR, exports the built-in `TelemetryEvents.wpaProfile` into a bounded temporary
+directory, deletes the raw ETL before parsing and removes the broad CSV export afterward. The retained JSON contains
+only aggregate process-tree/system energy. Provider event counts alone never close the gate; both idle and active
+windows require explicit microjoule values, exact process identifiers and cumulative system-meter readings.

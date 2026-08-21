@@ -12,6 +12,7 @@
     "test:desktop:process-benchmark": "wdio run wdio.process-benchmark.conf.ts",
     "test:desktop:production-idle": "node scripts/run-production-idle-benchmark.mjs",
     "test:desktop:workstation": "wdio run wdio.workstation.conf.ts",
+    "test:desktop:wpr-power": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/run-wpr-power-benchmark.ps1",
     "test:desktop:restart": "node scripts/run-desktop-restart-e2e.mjs",
     "typecheck": "tsc --noEmit --pretty false"
   },

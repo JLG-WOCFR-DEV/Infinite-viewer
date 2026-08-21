@@ -81,6 +81,7 @@
     "test:e2e:display-move": "npm run test:desktop:display-move --workspace @infinite-viewer/e2e",
     "test:e2e:process-benchmark": "npm run test:desktop:process-benchmark --workspace @infinite-viewer/e2e",
     "test:e2e:production-idle": "npm run test:desktop:production-idle --workspace @infinite-viewer/e2e",
+    "test:e2e:wpr-power": "npm run test:desktop:wpr-power --workspace @infinite-viewer/e2e",
     "smoke:core": "node scripts/smoke-core.mjs",
     "smoke:desktop": "npm run test:desktop --workspace @infinite-viewer/e2e",
     "validate:benchmark-contract": "node scripts/validate-benchmark-contract.mjs",

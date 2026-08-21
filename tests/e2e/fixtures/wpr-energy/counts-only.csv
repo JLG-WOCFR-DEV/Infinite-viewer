@@ -1,0 +1,3 @@
+Provider Name,Provider Id,Event Name,Time (s),Process,Field 1,Field 2
+Microsoft-Windows-Power-Meter-Polling,306c4e0b-e148-543d-315b-c618eb93157c,EnergyMeterData,10,System,opaque,payload
+Microsoft-Windows-Energy-Estimation-Engine,ddcc3826-a68a-4e0d-bcfd-9c06c27c6948,EnergyEstimate,12,System,TargetProcessId=4100,opaque
