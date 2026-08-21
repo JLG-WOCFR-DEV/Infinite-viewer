@@ -63,9 +63,25 @@ async function waitForNativeInstance(): Promise<void> {
   );
 }
 
+async function waitForCanonicalWorker(): Promise<void> {
+  await browser.waitUntil(
+    async () => {
+      const status = await browser.tauri.execute(async ({ core }) => core.invoke('media_worker_status'));
+      return (
+        typeof status === 'object' &&
+        status !== null &&
+        Reflect.get(status, 'available') === true &&
+        ['ready', 'busy'].includes(String(Reflect.get(status, 'health')))
+      );
+    },
+    { timeout: 15_000, timeoutMsg: 'canonical media worker did not become available' },
+  );
+}
+
 describe(`Infinite Viewer native restart persistence (${phase})`, () => {
   if (phase === 'seed') {
     it('persists classification and geometry before the process exits', async () => {
+      await waitForCanonicalWorker();
       const scan = await browser.tauri.execute(async ({ core }, path) => {
         const internals = Reflect.get(window, '__TAURI_INTERNALS__');
         const transformCallback = Reflect.get(internals ?? {}, 'transformCallback');
@@ -137,6 +153,7 @@ describe(`Infinite Viewer native restart persistence (${phase})`, () => {
     });
   } else {
     it('rehydrates the exact state in a newly launched native process', async () => {
+      await waitForCanonicalWorker();
       const parsedState: unknown = JSON.parse(await readFile(statePath, 'utf8'));
       const state = decodeRestartState(parsedState);
       await $('[data-testid="atlas-app"]').waitForDisplayed({ timeout: 15_000 });

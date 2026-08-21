@@ -1,15 +1,17 @@
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const e2eRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const repositoryRoot = resolve(e2eRoot, '../..');
 const wdioCli = resolve(repositoryRoot, 'node_modules/@wdio/cli/bin/wdio.js');
 const configPath = resolve(e2eRoot, 'wdio.desktop-restart.conf.ts');
+const applicationIdentifier = 'fr.jlgwocfr.infinite-viewer.e2e';
+const sqliteSuffixes = ['', '-journal', '-wal', '-shm'];
 
-function runPhase(phase, libraryPath, statePath) {
+function runPhase(phase, libraryPath, statePath, canonicalWorkerPath, compatibilityWorkerPath) {
   return new Promise((resolvePhase, rejectPhase) => {
     const child = spawn(process.execPath, [wdioCli, 'run', configPath], {
       cwd: e2eRoot,
@@ -18,6 +20,8 @@ function runPhase(phase, libraryPath, statePath) {
         INFINITE_VIEWER_RESTART_PHASE: phase,
         INFINITE_VIEWER_RESTART_LIBRARY: libraryPath,
         INFINITE_VIEWER_RESTART_STATE: statePath,
+        INFINITE_VIEWER_MEDIA_WORKER_PATH: canonicalWorkerPath,
+        ATLAS_MEDIA_WORKER_PATH: compatibilityWorkerPath,
       },
       stdio: 'inherit',
     });
@@ -32,10 +36,103 @@ function runPhase(phase, libraryPath, statePath) {
   });
 }
 
+function appDataDirectory() {
+  if (process.platform === 'win32') {
+    const roamingAppData = process.env['APPDATA'];
+    if (!roamingAppData) throw new Error('APPDATA is required for the Windows restart E2E.');
+    return join(roamingAppData, applicationIdentifier);
+  }
+  if (process.platform === 'darwin') {
+    const home = process.env['HOME'];
+    if (!home) throw new Error('HOME is required for the macOS restart E2E.');
+    return join(home, 'Library', 'Application Support', applicationIdentifier);
+  }
+  throw new Error(`Desktop restart E2E does not support ${process.platform}.`);
+}
+
+function isMissing(error) {
+  return typeof error === 'object' && error !== null && Reflect.get(error, 'code') === 'ENOENT';
+}
+
+async function fileExists(path) {
+  try {
+    await access(path);
+    return true;
+  } catch (error) {
+    if (isMissing(error)) return false;
+    throw error;
+  }
+}
+
+async function moveIfPresent(source, target) {
+  try {
+    await rename(source, target);
+    return true;
+  } catch (error) {
+    if (isMissing(error)) return false;
+    throw error;
+  }
+}
+
+async function stageLegacyCatalog(catalogDirectory, backupDirectory, transition) {
+  transition.started = true;
+  await mkdir(backupDirectory);
+  const canonical = join(catalogDirectory, 'infinite-viewer.sqlite3');
+  const legacy = join(catalogDirectory, 'atlas.sqlite3');
+  for (const suffix of sqliteSuffixes) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- SQLite sidecars must move with their database in order.
+    if (await moveIfPresent(`${legacy}${suffix}`, join(backupDirectory, `atlas.sqlite3${suffix}`))) {
+      transition.originalLegacySuffixes.push(suffix);
+    }
+  }
+  let databaseMoved = false;
+  for (const suffix of sqliteSuffixes) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- SQLite sidecars must move with their database in order.
+    const moved = await moveIfPresent(`${canonical}${suffix}`, `${legacy}${suffix}`);
+    if (suffix === '') databaseMoved = moved;
+  }
+  if (!databaseMoved) throw new Error(`Restart seed did not create the canonical catalogue: ${canonical}`);
+}
+
+async function restorePreviousLegacyCatalog(catalogDirectory, backupDirectory, transition) {
+  if (!transition.started) return;
+  const canonical = join(catalogDirectory, 'infinite-viewer.sqlite3');
+  const legacy = join(catalogDirectory, 'atlas.sqlite3');
+  const migrated = await fileExists(canonical);
+  for (const suffix of sqliteSuffixes) {
+    if (migrated) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- Cleanup is bounded to four exact E2E catalogue files.
+      await rm(`${legacy}${suffix}`, { force: true });
+    } else {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- Recovery preserves the seeded catalogue if verification failed before migration.
+      await moveIfPresent(`${legacy}${suffix}`, `${canonical}${suffix}`);
+    }
+  }
+  for (const suffix of transition.originalLegacySuffixes) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- Restore is bounded to the exact legacy files moved above.
+    await moveIfPresent(join(backupDirectory, `atlas.sqlite3${suffix}`), `${legacy}${suffix}`);
+  }
+}
+
 const fixtureRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-restart-'));
 const libraryPath = join(fixtureRoot, 'library');
 const statePath = join(fixtureRoot, 'state.json');
+const backupDirectory = join(fixtureRoot, 'legacy-catalog-backup');
+const catalogDirectory = join(appDataDirectory(), 'catalog');
+const configuredBinary = process.env['INFINITE_VIEWER_E2E_BINARY'] ?? process.env['ATLAS_E2E_BINARY'];
+if (!configuredBinary) throw new Error('INFINITE_VIEWER_E2E_BINARY is required.');
+const desktopBinaryPath = resolve(repositoryRoot, configuredBinary);
+const expectedDesktopBinary = process.platform === 'win32' ? 'infinite-viewer.exe' : 'infinite-viewer';
+if (basename(desktopBinaryPath) !== expectedDesktopBinary) {
+  throw new Error(`Restart E2E requires the canonical desktop binary ${expectedDesktopBinary}.`);
+}
+const canonicalWorkerName =
+  process.platform === 'win32' ? 'infinite-viewer-media-worker.exe' : 'infinite-viewer-media-worker';
+const canonicalWorkerPath = join(dirname(desktopBinaryPath), canonicalWorkerName);
+const compatibilityWorkerPath = join(fixtureRoot, 'missing-atlas-media-worker');
+const catalogTransition = { started: false, originalLegacySuffixes: [] };
 try {
+  await access(canonicalWorkerPath);
   await mkdir(libraryPath);
   await writeFile(
     join(libraryPath, 'restart.png'),
@@ -44,8 +141,12 @@ try {
       'base64',
     ),
   );
-  await runPhase('seed', libraryPath, statePath);
-  await runPhase('verify', libraryPath, statePath);
+  await runPhase('seed', libraryPath, statePath, canonicalWorkerPath, compatibilityWorkerPath);
+  await stageLegacyCatalog(catalogDirectory, backupDirectory, catalogTransition);
+  await runPhase('verify', libraryPath, statePath, canonicalWorkerPath, compatibilityWorkerPath);
+  await access(join(catalogDirectory, 'infinite-viewer.sqlite3'));
+  await access(join(catalogDirectory, 'atlas.sqlite3'));
 } finally {
+  await restorePreviousLegacyCatalog(catalogDirectory, backupDirectory, catalogTransition);
   await rm(fixtureRoot, { recursive: true, force: true });
 }
