@@ -104,7 +104,7 @@ reste intégralement dû sur ce même commit.
 | B08 | FAIT     | Luna         | E2     | B03          | validation et assainissement des artefacts                           | zéro secret, token, chemin de bibliothèque, chemin personnel ou pixel utilisateur       |
 | B09 | FAIT     | Luna         | E1     | B02          | validateur des manifests et noms publics                             | détecte workspace absent, publication accidentelle et identifiant invalide              |
 | B10 | FAIT     | Terra + Luna | E2     | B06          | inventaire de rebranding ciblé                                       | identité produit, stockage/alias et vrais atlas GPU séparés + validateur local          |
-| B11 | EN COURS | Terra        | E3     | B10          | migration des variables, chemins de stockage et identifiants runtime | Windows restart canonique `613161a` ; packages npm/Rust + preuve macOS restent          |
+| B11 | EN COURS | Terra        | E3     | B10          | migration des variables, chemins de stockage et identifiants runtime | packages canoniques + Windows restart/smoke `82b22e0` ; preuve macOS reste              |
 | B12 | BLOQUÉ   | humain + Sol | E0     | —            | décision de licence                                                  | `UNLICENSED` reste en place jusqu’à décision explicite                                  |
 | B13 | BLOQUÉ   | humain + Sol | E1     | B10          | identifiant bundle définitif et politique de distribution            | aucune activation du bundle avant validation                                            |
 | B14 | FAIT     | Luna         | E1     | B02          | checklist packaging non activé                                       | icônes, CSP, permissions, migration, signature et rollback documentés                   |
@@ -115,15 +115,17 @@ reste intégralement dû sur ce même commit.
 | B19 | FAIT     | Terra + Sol  | E2     | B02, B08     | runner qualité local multiplateforme                                 | aucun JSON/binaire périmé accepté ; dépendances strictes ; 5 profils ; zéro upload      |
 | B20 | FAIT     | Sol          | E0     | B06          | comparatif GPUI vs React chrome                                      | GPUI écarté pour 0.1 ; fallback Tauri reste Slint/egui ; [doc](gpui-vs-react-chrome.md) |
 
-Preuve B11 Windows courante : au SHA `613161a67a361b2cd93d67936560cecb291d6d65`, le runner exige le binaire
-`infinite-viewer.exe` (45 436 416 octets, SHA-256
-`33F6B65976446E3D7E10150790F1B96CF87BE71EA29B3AFADDD87D60C804FE51`) et force l'override prioritaire vers
-`infinite-viewer-media-worker.exe` (3 292 672 octets, SHA-256
-`E8088BF9B658668A5A934EFC78C0C2DC0B6364364E81B65370BDF377644E6EDF`) avec l'alias historique volontairement
+Preuve B11 Windows courante : au SHA `82b22e086e3d71a6833a24f04a26b5778326127f`, les quatre workspaces npm et les
+19 packages Rust du Viewer portent le nom canonique, tout en conservant les alias de crates et binaires runtime
+inventoriés. Le runner exige `infinite-viewer.exe` (45 420 032 octets, SHA-256
+`70861B2FCC3ED680EC9B209C81981B06EE7295C3D058ECB08700E4568DD1C36A`) et force l'override prioritaire vers
+`infinite-viewer-media-worker.exe` (3 290 112 octets, SHA-256
+`03089D0BD0C99AD867A8B698BBA54231EB1A1647D9210E12FD9549EF4D66CED5`) avec l'alias historique volontairement
 introuvable. Deux processus Tauri/Edge 151 passent 1/1 chacun : le premier persiste classement et géométrie, le runner
 renomme le catalogue E2E fermé en `atlas.sqlite3`, puis le second recrée `infinite-viewer.sqlite3`, conserve la source
-N−1 et réhydrate l'état exact. Un ancien catalogue N−1 du profil E2E est sauvegardé puis restauré. Les packages npm/Rust
-transitoires et le rejeu macOS restent dus, donc B11 reste `EN COURS`.
+N−1 et réhydrate l'état exact. Le smoke natif passe ensuite 19/19, dont le worker, l'IPC et le rendu des trois échantillons
+sur l'overlay Vulkan. Un ancien catalogue N−1 du profil E2E est sauvegardé puis restauré. Seul le rejeu macOS reste dû,
+donc B11 reste `EN COURS`.
 
 ## 6. Phase V — Viewer 0.1
 
