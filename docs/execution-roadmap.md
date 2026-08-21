@@ -156,8 +156,8 @@ restent dus, donc B17 reste `EN COURS`.
 
 ## 6. Phase V — Viewer 0.1
 
-Le rejeu natif Windows courant au SHA `212cb0b` produit un manifeste `native` propre, `evidenceEligible: true` et vert
-5/5 : blocage/takeover NTFS 1/1, build Tauri, restart 1/1 + 1/1, smoke WebView2 19/19, assainissement et contrôle des
+Le rejeu natif Windows courant au SHA `fe85625` produit un manifeste `native` propre, `evidenceEligible: true` et vert
+5/5 : hard-kill Rename 4/4, build Tauri, restart 1/1 + 1/1, smoke WebView2 19/19, assainissement et contrôle des
 artefacts. Il confirme au contenu courant les contrats Viewer/renommage déjà attribués ci-dessous à leurs commits
 d'origine ; il ne remplace ni le rejeu macOS au même contenu ni les portes matérielles et humaines.
 
@@ -178,7 +178,7 @@ d'origine ; il ne remplace ni le rejeu macOS au même contenu ni les portes mat�
 | V13 | EN COURS | Sol          | E2     | V12       | veille/reprise et changement d’écran            | Windows callback + reprise renderer `7f5d013` ; veille et changement d’écran physiques restent                     |
 | V14 | EN COURS | Luna         | E2     | V03, V07  | accessibilité du parcours Viewer                | Chrome Axe + clavier/arbre virtuel WebView2 `722e09a` ; Narrator/VoiceOver humains restent                         |
 | V15 | EN COURS | Sol          | E3     | V10–V14   | budgets optimisés et rapport prolongé           | Windows : OS + soak + observation GPU verts à `2a68b3a` ; énergie process/système et macOS restent                 |
-| V16 | EN COURS | Luna         | E1     | V15       | mise à jour de la vérité documentaire           | vérité Windows + validateur local synchronisés ; natif courant `212cb0b` ; manifeste macOS restant                 |
+| V16 | EN COURS | Luna         | E1     | V15       | mise à jour de la vérité documentaire           | vérité Windows + validateur local synchronisés ; natif courant `fe85625` ; manifeste macOS restant                 |
 | V17 | PLANIFIÉ | Sol          | E3     | V01–V16   | bundle interne non signé macOS/Windows          | démarre, migre et conserve catalogue ; explicitement non distribuable                                              |
 | V18 | PLANIFIÉ | Sol + Luna   | E5     | V17       | porte Viewer 0.1                                | tous les gates verts sans flakiness convertie en succès                                                            |
 | V19 | EN COURS | Terra + Sol  | E3     | V02, V04  | watcher root-scopé et rescan borné              | Windows : changements + overflow→rescan Tauri verts à `a749d03` ; rejeu macOS reste                                |
@@ -332,28 +332,28 @@ persistée en échec. V10 est fermé.
 Le renommage est une saga durable entre filesystem et SQLite, jamais présenté comme une transaction ACID globale.
 L’`asset_id` reste l’identité ; le chemin est une localisation mutable.
 
-| ID  | État     | Pilote       | Effort | Dépend de | Livraison                                                   | Critère de sortie et preuve                                                          |
-| --- | -------- | ------------ | ------ | --------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| R01 | FAIT     | Sol          | E2     | B04       | ADR sémantique FS macOS/Windows                             | Unicode, casse, noms réservés, longueur, symlinks, volumes et réseaux décidés        |
-| R02 | FAIT     | Terra        | E3     | R01       | crate pur `rename-core` et AST de modèle                    | aucun I/O ; parser total ; diagnostic positionné ; mêmes entrées = même AST          |
-| R03 | FAIT     | Luna + Terra | E2     | R02       | variables date/séquence/dossier/dimensions/EXIF/métadonnées | golden tests, Unicode et valeurs manquantes explicites                               |
-| R04 | FAIT     | Terra        | E3     | R03       | planificateur stable sur snapshot catalogue/FS              | ordre stable ; hash de plan ; limite batch ; aucun écrasement                        |
-| R05 | EN COURS | Sol          | E3     | R04       | collisions intra-lot, externes, casse et cycles             | NTFS casse/ADS/réservés verts ; classificateurs APFS au même SHA restent             |
-| R06 | FAIT     | Terra        | E3     | R04       | migration journal `rename_operations/entries`               | transitions validées, indexes/FK, `quick_check`, migration N−1                       |
-| R07 | EN COURS | Sol + Terra  | E4     | R05, R06  | staging même volume et checkpoints durables                 | fault injection avant/après chaque rename ; aucune perte/duplication                 |
-| R08 | EN COURS | Sol          | E3     | R07       | recovery idempotent au démarrage                            | startup + hard-kill staging Windows verts ; preuve macOS du même binaire reste       |
-| R09 | FAIT     | Terra + Sol  | E2     | R07       | commit catalogue/FTS/cache                                  | transaction atomique, identité/géométrie/rating/tags/cache conservés                 |
-| R10 | EN COURS | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | moteur + hard-kill Undo Windows verts ; reprise WebView2 13/13 ; macOS reste         |
-| R11 | EN COURS | Luna + Terra | E3     | R04       | aperçu exhaustif Base UI                                    | Windows natif éligible `212cb0b` : aperçu/exécution/Undo réel ; même SHA macOS reste |
-| R12 | EN COURS | Luna + Terra | E3     | R07–R10   | historique, rapport et reprise UX persistants               | rapport ligne/ligne + Resume + hard-kill natifs Windows verts ; macOS reste          |
-| R13 | EN COURS | Sol          | E4     | R07–R12   | chaos test 1k+ fichiers macOS/Windows                       | Windows : cycle 1k + kill/tiers + fautes OS 112/5 verts ; rejeu macOS reste          |
-| R14 | FAIT     | Terra        | E2     | R01       | trait `FileTypeDetector` et fake déterministe               | timeout/cancel/score/version du modèle ; aucune dépendance renderer/React            |
-| R15 | FAIT     | Sol + Terra  | E2     | R14       | spike Magika embarqué vs sidecar worker                     | sidecar dédié retenu ; mesures macOS faites, reproduction Windows due en R16         |
-| R16 | EN COURS | Terra + Sol  | E3     | R15       | adapter Magika local borné                                  | sidecar/supervisor macOS + compile Windows verts ; bundle/preuves Windows dus        |
-| R17 | EN COURS | Terra + Sol  | E2     | R16, V01  | intégration différée au scanner                             | scheduler/cache/coordinator livrés ; wiring hôte et preuves natives dus              |
-| R18 | PLANIFIÉ | Luna + Terra | E2     | R17       | UI mismatch extension/type                                  | signalement uniquement ; jamais de renommage ou acceptation automatique              |
-| R19 | PLANIFIÉ | Sol          | E3     | R13, R17  | benchmark renommage + Magika                                | débit, p95/p99, RAM, annulation et impact viewport mesurés séparément                |
-| R20 | PLANIFIÉ | Sol + Luna   | E5     | R01–R19   | porte Renommage 0.1                                         | crash/collision/undo/restart sans incohérence ni fichier perdu                       |
+| ID  | État     | Pilote       | Effort | Dépend de | Livraison                                                   | Critère de sortie et preuve                                                             |
+| --- | -------- | ------------ | ------ | --------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| R01 | FAIT     | Sol          | E2     | B04       | ADR sémantique FS macOS/Windows                             | Unicode, casse, noms réservés, longueur, symlinks, volumes et réseaux décidés           |
+| R02 | FAIT     | Terra        | E3     | R01       | crate pur `rename-core` et AST de modèle                    | aucun I/O ; parser total ; diagnostic positionné ; mêmes entrées = même AST             |
+| R03 | FAIT     | Luna + Terra | E2     | R02       | variables date/séquence/dossier/dimensions/EXIF/métadonnées | golden tests, Unicode et valeurs manquantes explicites                                  |
+| R04 | FAIT     | Terra        | E3     | R03       | planificateur stable sur snapshot catalogue/FS              | ordre stable ; hash de plan ; limite batch ; aucun écrasement                           |
+| R05 | EN COURS | Sol          | E3     | R04       | collisions intra-lot, externes, casse et cycles             | NTFS casse/ADS/réservés verts ; classificateurs APFS au même SHA restent                |
+| R06 | FAIT     | Terra        | E3     | R04       | migration journal `rename_operations/entries`               | transitions validées, indexes/FK, `quick_check`, migration N−1                          |
+| R07 | EN COURS | Sol + Terra  | E4     | R05, R06  | staging même volume et checkpoints durables                 | fault injection avant/après chaque rename ; aucune perte/duplication                    |
+| R08 | EN COURS | Sol          | E3     | R07       | recovery idempotent au démarrage                            | startup + hard-kill staging Windows verts ; preuve macOS du même binaire reste          |
+| R09 | FAIT     | Terra + Sol  | E2     | R07       | commit catalogue/FTS/cache                                  | transaction atomique, identité/géométrie/rating/tags/cache conservés                    |
+| R10 | EN COURS | Sol + Terra  | E3     | R08, R09  | Undo comme nouvelle opération                               | moteur + hard-kill Undo Windows verts ; reprise WebView2 13/13 ; macOS reste            |
+| R11 | EN COURS | Luna + Terra | E3     | R04       | aperçu exhaustif Base UI                                    | Windows natif éligible `212cb0b` : aperçu/exécution/Undo réel ; même SHA macOS reste    |
+| R12 | EN COURS | Luna + Terra | E3     | R07–R10   | historique, rapport et reprise UX persistants               | Windows natif éligible `fe85625` : rapport/Resume/startup + hard-kill 4/4 ; macOS reste |
+| R13 | EN COURS | Sol          | E4     | R07–R12   | chaos test 1k+ fichiers macOS/Windows                       | Windows : cycle 1k + kill/tiers + fautes OS 112/5 verts ; rejeu macOS reste             |
+| R14 | FAIT     | Terra        | E2     | R01       | trait `FileTypeDetector` et fake déterministe               | timeout/cancel/score/version du modèle ; aucune dépendance renderer/React               |
+| R15 | FAIT     | Sol + Terra  | E2     | R14       | spike Magika embarqué vs sidecar worker                     | sidecar dédié retenu ; mesures macOS faites, reproduction Windows due en R16            |
+| R16 | EN COURS | Terra + Sol  | E3     | R15       | adapter Magika local borné                                  | sidecar/supervisor macOS + compile Windows verts ; bundle/preuves Windows dus           |
+| R17 | EN COURS | Terra + Sol  | E2     | R16, V01  | intégration différée au scanner                             | scheduler/cache/coordinator livrés ; wiring hôte et preuves natives dus                 |
+| R18 | PLANIFIÉ | Luna + Terra | E2     | R17       | UI mismatch extension/type                                  | signalement uniquement ; jamais de renommage ou acceptation automatique                 |
+| R19 | PLANIFIÉ | Sol          | E3     | R13, R17  | benchmark renommage + Magika                                | débit, p95/p99, RAM, annulation et impact viewport mesurés séparément                   |
+| R20 | PLANIFIÉ | Sol + Luna   | E5     | R01–R19   | porte Renommage 0.1                                         | crash/collision/undo/restart sans incohérence ni fichier perdu                          |
 
 Séquence durable : validation snapshot → journal `prepared` → staging local au volume → publication sans écrasement →
 transaction catalogue/FTS → `completed`. Un déplacement inter-volume est hors périmètre 0.1.
@@ -424,6 +424,10 @@ navigateur Windows. Au SHA `fff1d60`, `npm run build:e2e:desktop` produit `infin
 `1FC91297EB1D63B0E2D994F6E0B43A873E9F58101BB907902867CC2B466B8AE1`) puis le scénario Tauri ciblé WebView2/Edge 151
 passe 1/1 : interruption après `prepared`, rapport natif exhaustif de deux lignes, rendu redacted, et Resume terminé.
 Cette preuve ne couvre pas la suite d'interaction OS roue/drag. Aucune progression ou annulation simulée n'est affichée.
+Au SHA propre `fe85625`, le gate `native --with-rename-hard-kill` rattache les quatre arrêts brutaux Forward/Undo au
+même manifeste `evidenceEligible: true` que le smoke WebView2 17/17. Ce dernier vérifie le rapport natif de deux lignes
+sans chemin, fingerprint, code d'échec ou hash, affiche les deux lignes, confirme Resume, puis exerce séparément le
+recovery startup et son historique Undo. R12 est fermé côté Windows ; le rejeu macOS du même contenu reste dû.
 
 R13 commence par un cycle natif de 1 000 PNG : chaque source passe par le staging durable, chaque octet réapparaît sous
 la cible attendue, les `asset_id`/`location_id` suivent le nouveau nom, aucun staging ne reste et `quick_check` demeure

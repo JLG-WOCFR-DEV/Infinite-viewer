@@ -247,7 +247,9 @@ Items marqués « Windows dû » dans `docs/execution-roadmap.md` à fermer et r
   ou publication reprennent sans perte ni doublon. Le partage nommé SMB et le manifeste éligible passent à
   `a1f173e` ; seul le rejeu hard-kill/macOS au même SHA reste. R11 est fermé côté Windows au SHA propre `212cb0b` :
   l'aperçu/exécution/Undo de deux PNG passe dans le smoke natif éligible, avec absence de mutation avant confirmation,
-  noms restaurés et `locationKey` identiques. Le rejeu macOS du même contenu reste dû.
+  noms restaurés et `locationKey` identiques. R12 est fermé côté Windows au SHA propre `fe85625` : rapport natif
+  expurgé de deux lignes, Resume, recovery startup et quatre hard-kill Forward/Undo passent dans le même manifeste
+  éligible. Le rejeu macOS du même contenu reste dû.
 
 Méthode : un item = une exécution prouvée + statut mis à jour + éventuels correctifs avec test de
 régression. Ne pas regrouper dix items dans un commit ; suivre le style de commit existant
@@ -532,11 +534,11 @@ au repos, jaune pastel réservé actif/focus/sélection).
   10,513 % est conservé. `66a55a3` est invalide pour l'attribution applicative car des PID recyclés avaient inclus des
   descendants EA historiques ; les dates de création parent/enfant ferment maintenant ce défaut. Ce vert production
   n'efface pas les diagnostics WebDriver et ne ferme ni le bundle réel ni macOS : B17 reste `EN COURS`.
-- Rejeu natif courant après V16 : au SHA propre `212cb0b5fb2ab7b230b9f07eb603f3e39acb922d`, le profil
-  `native --with-windows-blocked-scan` est `evidenceEligible: true` et passe 5/5. Il prouve le blocage/takeover NTFS
-  1/1, reconstruit Tauri, passe restart 1/1 + 1/1, puis le smoke WebView2 19/19, dont scan, annulation, worker, watcher,
-  notes Unicode, 10k Grid→Focus, renommage/reprise/Undo et trois textures Vulkan. L'assainissement et le contrôle des
-  artefacts sont verts. Le manifeste local est
+- Rejeu natif courant après V16 : au SHA propre `fe856254ed2abc9c8be00acafec6865853a98d72`, le profil
+  `native --with-rename-hard-kill` est `evidenceEligible: true` et passe 5/5. Il prouve les hard-kill Rename 4/4,
+  reconstruit Tauri, passe restart 1/1 + 1/1, puis le smoke WebView2 19/19, dont scan, annulation, worker, watcher,
+  notes Unicode, 10k Grid→Focus, rapport/Resume/recovery Rename et trois textures Vulkan. L'assainissement et le
+  contrôle des artefacts sont verts. Le manifeste local est
   `artifacts/validation/local-gates-native.json` ; le rejeu macOS au même contenu reste dû. Un premier lancement sous
   le compte isolé `codexsandboxoffline` a échoué avant WebDriver car le dossier connu E2E appartient à l'utilisateur
   Windows interactif ; la boucle identique puis le profil complet sont verts sous ce propriétaire. Aucun correctif
