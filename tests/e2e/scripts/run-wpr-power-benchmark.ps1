@@ -25,7 +25,7 @@ function Invoke-Checked {
 function Resolve-ArtifactOutput {
     param(
         [Parameter(Mandatory = $true)] [string]$Workspace,
-        [Parameter(Mandatory = $true)] [string]$ConfiguredPath,
+        [Parameter(Mandatory = $true)] [AllowEmptyString()] [string]$ConfiguredPath,
         [Parameter(Mandatory = $true)] [string]$DefaultRelativePath
     )
 
