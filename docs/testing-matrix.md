@@ -65,6 +65,10 @@ $env:INFINITE_VIEWER_BENCH_MACHINE = "iv-windows-x64-r7-32gb-rtx4070"
 npm run verify:local -- --profile full
 ```
 
+Les profils Tauri/WebView2 doivent s'exécuter dans la session interactive de l'utilisateur Windows qui possède le
+profil E2E. Un compte sandbox distinct peut lancer le binaire tout en échouant sur le dossier connu du catalogue avec
+`catalogue migration I/O failed` ; ce résultat est un contexte d'exécution invalide, pas une preuve de régression.
+
 `npm run verify:local -- --profile full --plan` affiche la séquence sans l’exécuter. Les audits qui peuvent consulter
 les registres réseau sont opt-in : ajoutez `--with-dependency-audits` lors de la revue manuelle dédiée. Toutes les
 autres étapes sont forcées hors ligne par le runner.

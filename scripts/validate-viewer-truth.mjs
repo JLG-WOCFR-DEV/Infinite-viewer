@@ -26,6 +26,8 @@ for (const [key, tokens] of Object.entries({
     'current diagnostic process run, red',
     'df88981',
     'production release without E2E features or WebDriver',
+    '3c1474b',
+    'current clean native profile, evidence-eligible and green 4/4',
   ],
   baseline: ['5cedf95', '82b22e0', 'd319fb6', 'restart 1/1 + 1/1'],
   testing: [
@@ -33,6 +35,7 @@ for (const [key, tokens] of Object.entries({
     'native-process-windows-d319fb6.json',
     'run-production-idle-benchmark.mjs',
     'native-production-idle-windows-df88981.json',
+    'catalogue migration I/O failed',
   ],
   performance: [
     'native-cold-start-to-usable',
@@ -44,6 +47,7 @@ for (const [key, tokens] of Object.entries({
   execution: [
     '| V16 | EN COURS',
     'vérité Windows + validateur local synchronisés',
+    'natif courant `3c1474b`',
     'production `df88981` verte ; WebDriver `a78afe2` rouge, renderer idle prouvé',
     'native-production-idle-windows-df88981.json',
     'Le run `3b80947` à',

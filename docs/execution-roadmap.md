@@ -156,7 +156,7 @@ restent dus, donc B17 reste `EN COURS`.
 
 ## 6. Phase V — Viewer 0.1
 
-Le rejeu natif Windows courant au SHA `4ae2bda` produit un manifeste `native` propre, `evidenceEligible: true` et vert
+Le rejeu natif Windows courant au SHA `3c1474b` produit un manifeste `native` propre, `evidenceEligible: true` et vert
 4/4 : build Tauri, restart 1/1 + 1/1, smoke WebView2 19/19, assainissement et contrôle des artefacts. Il confirme au
 contenu courant les contrats Viewer/renommage déjà attribués ci-dessous à leurs commits d'origine ; il ne remplace ni
 le rejeu macOS au même contenu ni les portes matérielles et humaines.
@@ -165,11 +165,11 @@ le rejeu macOS au même contenu ni les portes matérielles et humaines.
 | --- | -------- | ------------ | ------ | --------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | V01 | FAIT     | Terra        | E3     | B04       | scan par lots observable                        | lots 256 + canal natif prouvés macOS/Windows ; 257 fichiers verts à `add3e8b`                                         |
 | V02 | EN COURS | Terra + Sol  | E3     | V01       | annulation coopérative et reprise du scan       | macOS fencing/pré-annulation/reprise ; Windows abandon borné sur I/O bloquée via V25 ; interrupt syscall hors contrat |
-| V03 | EN COURS | Luna + Terra | E2     | V01       | état de scan Quiet Gallery                      | Windows courant : Chrome 20/20 `e4c6421` + natif éligible `4ae2bda` ; rejeu macOS reste                               |
+| V03 | EN COURS | Luna + Terra | E2     | V01       | état de scan Quiet Gallery                      | Windows courant : Chrome 20/20 `e4c6421` + natif éligible `3c1474b` ; rejeu macOS reste                               |
 | V04 | EN COURS | Terra        | E2     | V01       | détection des fichiers disparus/revenus         | Windows WebView2 : même File ID + métadonnées après retour `c4d8c3a` ; macOS/evidenceEligible restent                 |
 | V05 | FAIT     | Terra + Luna | E3     | V01       | recherche FTS root-scopée et paginée            | macOS/Windows natifs : deux racines non vides et pagination ; Windows `29dc567`                                       |
-| V06 | EN COURS | Terra        | E2     | V05       | notes Unicode et indexation FTS atomique        | catalogue `260932e` + IPC `9875230` ; persistance native Windows éligible `4ae2bda` ; macOS reste                     |
-| V07 | EN COURS | Luna         | E2     | V06       | inspector métadonnées/notes                     | Chrome 20/20 `e4c6421` + persistance WebView2 Unicode éligible `4ae2bda` ; macOS reste                                |
+| V06 | EN COURS | Terra        | E2     | V05       | notes Unicode et indexation FTS atomique        | catalogue `260932e` + IPC `9875230` ; persistance native Windows éligible `3c1474b` ; macOS reste                     |
+| V07 | EN COURS | Luna         | E2     | V06       | inspector métadonnées/notes                     | Chrome 20/20 `e4c6421` + persistance WebView2 Unicode éligible `3c1474b` ; macOS reste                                |
 | V08 | FAIT     | Terra + Luna | E3     | B04       | erreurs worker structurées et action de reprise | macOS/Windows natifs : corrompu, restart explicite et original intact ; Windows `add3e8b`                             |
 | V09 | FAIT     | Sol + Terra  | E3     | V08       | source modifiée pendant decode + cache stale    | macOS/Windows : fencing worker/hôte/cache ; natif `29dc567`, cœur Windows `81a5433`                                   |
 | V10 | FAIT     | Sol          | E3     | B05, V01  | parcours réel 10k froid/chaud                   | macOS/Windows natifs : 10k → page 512 → grille virtualisée → Focus ; Windows `ae069b4`                                |
@@ -178,7 +178,7 @@ le rejeu macOS au même contenu ni les portes matérielles et humaines.
 | V13 | EN COURS | Sol          | E2     | V12       | veille/reprise et changement d’écran            | Windows callback + reprise renderer `7f5d013` ; veille et changement d’écran physiques restent                        |
 | V14 | EN COURS | Luna         | E2     | V03, V07  | accessibilité du parcours Viewer                | Chrome Axe + clavier/arbre virtuel WebView2 `722e09a` ; Narrator/VoiceOver humains restent                            |
 | V15 | EN COURS | Sol          | E3     | V10–V14   | budgets optimisés et rapport prolongé           | Windows : OS + soak + observation GPU verts à `2a68b3a` ; énergie process/système et macOS restent                    |
-| V16 | EN COURS | Luna         | E1     | V15       | mise à jour de la vérité documentaire           | vérité Windows + validateur local synchronisés à `e4c6421` ; natif `4ae2bda` ; manifeste macOS restant                |
+| V16 | EN COURS | Luna         | E1     | V15       | mise à jour de la vérité documentaire           | vérité Windows + validateur local synchronisés ; natif courant `3c1474b` ; manifeste macOS restant                    |
 | V17 | PLANIFIÉ | Sol          | E3     | V01–V16   | bundle interne non signé macOS/Windows          | démarre, migre et conserve catalogue ; explicitement non distribuable                                                 |
 | V18 | PLANIFIÉ | Sol + Luna   | E5     | V17       | porte Viewer 0.1                                | tous les gates verts sans flakiness convertie en succès                                                               |
 | V19 | EN COURS | Terra + Sol  | E3     | V02, V04  | watcher root-scopé et rescan borné              | Windows : changements + overflow→rescan Tauri verts à `a749d03` ; rejeu macOS reste                                   |
