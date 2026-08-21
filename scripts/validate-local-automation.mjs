@@ -92,6 +92,34 @@ for (const platform of ['darwin', 'win32']) {
     `native ${platform} E2E must not reuse a stale binary after a failed build`,
   );
 
+  if (platform === 'win32') {
+    const smbRoot = '\\\\server\\named-share\\fixture';
+    const smbPlan = createLocalGatePlan({
+      profile: 'native',
+      platform,
+      architecture: 'test-arch',
+      benchmarkMachine: 'local-win32-test-machine',
+      withWindowsSmb: true,
+      windowsSmbRoot: smbRoot,
+    });
+    const smbStep = smbPlan.steps.find(({ id }) => id === 'windows-named-smb-rename');
+    assert(smbPlan.withWindowsSmb, 'Windows SMB evidence flag must be preserved in the plan');
+    assert(
+      smbStep?.env.INFINITE_VIEWER_SMB_TEST_ROOT === smbRoot,
+      'Windows SMB gate must receive the configured UNC root without putting it in command arguments',
+    );
+    assert(
+      smbStep?.args.includes('tests::native_windows_named_smb_share_is_staged_and_published') &&
+        smbStep.args.includes('--ignored') &&
+        smbStep.args.includes('--exact'),
+      'Windows SMB gate must run only the explicit ignored named-share proof',
+    );
+    assert(
+      !smbStep.args.some((argument) => argument.includes('named-share')),
+      'Windows SMB root must not be serialized in command arguments',
+    );
+  }
+
   const fullPlan = createLocalGatePlan({
     profile: 'full',
     platform,
@@ -189,6 +217,36 @@ assertThrows(() => nativeBinaryPath('linux'), 'native E2E must reject unsupporte
 assertThrows(
   () => createLocalGatePlan({ profile: 'unknown', platform: 'darwin' }),
   'unknown profiles must fail closed',
+);
+assertThrows(
+  () =>
+    createLocalGatePlan({
+      profile: 'native',
+      platform: 'darwin',
+      withWindowsSmb: true,
+      windowsSmbRoot: '\\\\server\\share',
+    }),
+  'Windows SMB evidence must reject non-Windows hosts',
+);
+assertThrows(
+  () =>
+    createLocalGatePlan({
+      profile: 'native',
+      platform: 'win32',
+      withWindowsSmb: true,
+      windowsSmbRoot: '',
+    }),
+  'Windows SMB evidence must require an explicit UNC root',
+);
+assertThrows(
+  () =>
+    createLocalGatePlan({
+      profile: 'fast',
+      platform: 'win32',
+      withWindowsSmb: true,
+      windowsSmbRoot: '\\\\server\\share',
+    }),
+  'Windows SMB evidence must remain attached to native/full profiles',
 );
 assertThrows(
   () =>

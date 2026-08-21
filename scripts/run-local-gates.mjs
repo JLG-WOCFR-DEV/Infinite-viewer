@@ -292,12 +292,33 @@ function nativeSteps(platform) {
   ];
 }
 
+function windowsSmbStep(root) {
+  return cargoStep(
+    'windows-named-smb-rename',
+    'Windows named SMB rename proof',
+    [
+      'test',
+      '--locked',
+      '-p',
+      'infinite-viewer-rename-fs',
+      'tests::native_windows_named_smb_share_is_staged_and_published',
+      '--',
+      '--ignored',
+      '--exact',
+      '--nocapture',
+    ],
+    { env: { INFINITE_VIEWER_SMB_TEST_ROOT: root } },
+  );
+}
+
 export function createLocalGatePlan({
   profile = 'fast',
   platform = hostPlatform(),
   architecture = arch(),
   benchmarkMachine,
   withDependencyAudits = false,
+  withWindowsSmb = false,
+  windowsSmbRoot = process.env.INFINITE_VIEWER_SMB_TEST_ROOT,
 } = {}) {
   if (!LOCAL_GATE_PROFILES.includes(profile)) {
     throw new Error(
@@ -312,9 +333,19 @@ export function createLocalGatePlan({
       localMachineIdentity(platform, architecture),
   );
   const benchmarkEnvironment = { INFINITE_VIEWER_BENCH_MACHINE: machine };
+  if (withWindowsSmb && platform !== 'win32') {
+    throw new Error('--with-windows-smb is supported only on Windows.');
+  }
+  if (withWindowsSmb && profile !== 'native' && profile !== 'full') {
+    throw new Error('--with-windows-smb requires the native or full profile.');
+  }
+  if (withWindowsSmb && !windowsSmbRoot) {
+    throw new Error('--with-windows-smb requires INFINITE_VIEWER_SMB_TEST_ROOT.');
+  }
   const steps = [];
   if (profile === 'fast' || profile === 'quality' || profile === 'full') steps.push(...fastSteps);
   if (profile === 'quality' || profile === 'full') steps.push(...qualitySteps);
+  if (withWindowsSmb) steps.push(windowsSmbStep(windowsSmbRoot));
   if (profile === 'native' || profile === 'full') steps.push(...nativeSteps(platform));
   if (profile === 'performance' || profile === 'full') {
     steps.push(...performanceSteps.map((step) => ({ ...step, env: benchmarkEnvironment })));
@@ -342,6 +373,7 @@ export function createLocalGatePlan({
     architecture,
     machine,
     withDependencyAudits,
+    withWindowsSmb,
     externalNetworkPolicy: withDependencyAudits ? 'explicit-audits-only' : 'offline',
     steps,
   };
@@ -357,6 +389,7 @@ async function main() {
   const plan = createLocalGatePlan({
     profile: options.profile,
     withDependencyAudits: options.withDependencyAudits,
+    withWindowsSmb: options.withWindowsSmb,
   });
   printPlan(plan);
   if (options.planOnly) return;
@@ -435,6 +468,7 @@ async function main() {
     machine: plan.machine,
     externalNetworkPolicy: plan.externalNetworkPolicy,
     withDependencyAudits: plan.withDependencyAudits,
+    withWindowsSmb: plan.withWindowsSmb,
     keepGoing: options.keepGoing,
     passed: failures.length === 0,
     summary: {
@@ -611,6 +645,7 @@ function parseArguments(arguments_) {
   const options = {
     profile: 'fast',
     withDependencyAudits: false,
+    withWindowsSmb: false,
     keepGoing: false,
     planOnly: false,
     help: false,
@@ -624,6 +659,8 @@ function parseArguments(arguments_) {
       options.profile = argument.slice('--profile='.length);
     } else if (argument === '--with-dependency-audits') {
       options.withDependencyAudits = true;
+    } else if (argument === '--with-windows-smb') {
+      options.withWindowsSmb = true;
     } else if (argument === '--keep-going') {
       options.keepGoing = true;
     } else if (argument === '--plan') {
@@ -658,6 +695,7 @@ Options:
   --plan                       Print the resolved local plan without executing it
   --keep-going                 Continue independent gates after a failure
   --with-dependency-audits     Explicitly allow external network for dependency audits
+  --with-windows-smb           Run the named SMB proof using INFINITE_VIEWER_SMB_TEST_ROOT
   --help                       Show this help
 
 Without --with-dependency-audits, npm and Cargo are forced offline. No profile uploads artifacts.`);
