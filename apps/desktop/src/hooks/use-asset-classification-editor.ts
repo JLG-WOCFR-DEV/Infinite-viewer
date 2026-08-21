@@ -1,4 +1,4 @@
-import type { AssetClassification, BrowseAsset } from '@atlas/contracts';
+import type { AssetClassification, BrowseAsset } from '@infinite-viewer/contracts';
 import { useCallback, useEffect, useState } from 'react';
 
 import { updateAssetClassifications } from '../services/library-service';

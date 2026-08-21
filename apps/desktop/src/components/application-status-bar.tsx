@@ -3,9 +3,9 @@ import type {
   ScanProgress,
   ViewportSyncResult,
   WorkerFailureCode,
-} from '@atlas/contracts';
-import { IconButton } from '@atlas/ui';
-import { atlasTokens } from '@atlas/ui/tokens.stylex';
+} from '@infinite-viewer/contracts';
+import { IconButton } from '@infinite-viewer/ui';
+import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
 import {
   AlertTriangle,
@@ -53,7 +53,7 @@ const styles = stylex.create({
     gap: 12,
     padding: '0 10px',
     backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 10,
     userSelect: 'none',
   },
@@ -61,30 +61,30 @@ const styles = stylex.create({
     flex: 1,
   },
   strong: {
-    color: atlasTokens.text,
-    fontFamily: atlasTokens.fontMono,
+    color: viewerTokens.text,
+    fontFamily: viewerTokens.fontMono,
   },
   action: {
     minHeight: 24,
     padding: '0 2px',
     border: 0,
     backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     font: 'inherit',
     cursor: 'pointer',
     ':hover': {
-      color: atlasTokens.text,
+      color: viewerTokens.text,
     },
     ':focus-visible': {
-      outline: `2px solid ${atlasTokens.focus}`,
+      outline: `2px solid ${viewerTokens.focus}`,
       outlineOffset: 1,
     },
   },
   error: {
-    color: atlasTokens.danger,
+    color: viewerTokens.danger,
   },
   warning: {
-    color: atlasTokens.warning,
+    color: viewerTokens.warning,
   },
   spinning: {
     animationName: stylex.keyframes({

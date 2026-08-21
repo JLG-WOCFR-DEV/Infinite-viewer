@@ -25,7 +25,7 @@ workspace = true
 
 [dependencies]
 atlas-file-type-protocol = { path = "../file-type-protocol" }
-atlas-native-file-id = { path = "../native-file-id" }
+atlas-native-file-id = { package = "infinite-viewer-native-file-id", path = "../native-file-id" }
 magika = { workspace = true, optional = true }
 ort = { workspace = true, optional = true }
 thiserror.workspace = true

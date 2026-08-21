@@ -1,4 +1,4 @@
-import type { AssetLabel } from '@atlas/contracts';
+import type { AssetLabel } from '@infinite-viewer/contracts';
 
 export const ASSET_LABELS: ReadonlyArray<{ readonly value: AssetLabel; readonly label: string }> = [
   { value: 'yellow', label: 'Jaune' },

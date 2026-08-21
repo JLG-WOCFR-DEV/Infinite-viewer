@@ -19,8 +19,9 @@ abstraction commune dégraderait les performances ou l’intégration native.
 > renommage possède désormais planification, journal, staging/publication sans écrasement, reprise et rollback
 > automatiques au démarrage, commit catalogue et Undo vérifié sur macOS ; ses preuves natives Windows et l’intégration Tauri/React
 > restent à livrer. Le renommage interne d’Atlas vers
-> Infinite Viewer reste progressif : les noms `atlas-*`, `@atlas/*` et `ATLAS_*` sont conservés temporairement dans le
-> code.
+> Infinite Viewer reste progressif : les packages npm et Rust du Viewer portent le nom canonique. Les alias Rust
+> internes, variables `ATLAS_*`, binaires de compatibilité, sélecteurs E2E stables et vrais concepts d'atlas GPU restent
+> conservés là où leur migration casserait un contrat existant.
 
 Le dépôt n’utilise ni GitHub Actions ni Dependabot. Un push ne lance aucun calcul et n’envoie aucun artefact : les
 validations s’exécutent avec le runner local versionné, séparément sur macOS et Windows.
@@ -130,7 +131,7 @@ peut être choisi explicitement avec
 Pour le shell desktop, après installation des prérequis Tauri :
 
 ```bash
-npm run tauri:dev --workspace @atlas/desktop
+npm run tauri:dev --workspace @infinite-viewer/desktop
 ```
 
 ## Validation locale sans crédit GitHub

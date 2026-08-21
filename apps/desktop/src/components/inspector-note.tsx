@@ -1,4 +1,4 @@
-import { atlasTokens } from '@atlas/ui/tokens.stylex';
+import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
 import { Effect } from 'effect';
 import { useEffect, useId, useRef, useState } from 'react';
@@ -11,7 +11,7 @@ const styles = stylex.create({
   },
   label: {
     margin: '0 0 6px',
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 10,
     fontWeight: 680,
     letterSpacing: '0.08em',
@@ -19,7 +19,7 @@ const styles = stylex.create({
   },
   empty: {
     margin: 0,
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 9,
     lineHeight: 1.4,
   },
@@ -33,19 +33,19 @@ const styles = stylex.create({
     border: 0,
     borderRadius: 0,
     backgroundColor: 'transparent',
-    color: atlasTokens.text,
+    color: viewerTokens.text,
     font: 'inherit',
     fontSize: 11,
     lineHeight: 1.45,
     ':focus-visible': {
-      outline: `2px solid ${atlasTokens.focus}`,
+      outline: `2px solid ${viewerTokens.focus}`,
       outlineOffset: 2,
     },
   },
   error: {
     display: 'block',
     margin: '6px 0 0',
-    color: atlasTokens.danger,
+    color: viewerTokens.danger,
     fontSize: 9,
     lineHeight: 1.4,
   },

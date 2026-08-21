@@ -19,7 +19,8 @@ câblés (delivery/cloud, Magika, capture/HDR) sont hors périmètre de cette re
 
 ## 1. Règles impératives (résumé exécutable d'AGENTS.md)
 
-- Ne pas renommer `atlas-*`, `@atlas/*`, `ATLAS_*` ; « atlas » est aussi un concept GPU légitime.
+- Ne pas renommer aveuglément les alias `atlas-*` et `ATLAS_*` restants : ils couvrent des contrats de compatibilité,
+  des sélecteurs E2E stables ou de vrais concepts d'atlas GPU.
 - Jamais de caméra par frame, de pixels ou de base64 à travers l'IPC Tauri.
 - Aucune GitHub Action, Dependabot ou runner hébergé. Toute la qualité est locale.
 - Un test flaky reste rouge ; un retry documente, il ne convertit jamais en vert.
@@ -67,8 +68,8 @@ ne pas l'appliquer.
 ## 3. Phase W1 — Premier lancement natif (E2, le vrai test)
 
 ```powershell
-cargo build -p atlas-media-worker   # produit le worker canonique et le binaire de compatibilité
-npm run tauri:dev --workspace @atlas/desktop
+cargo build -p infinite-viewer-media-worker   # produit le worker canonique et le binaire de compatibilité
+npm run tauri:dev --workspace @infinite-viewer/desktop
 ```
 
 Résolution du worker : `apps/desktop/src-tauri/src/media_worker_host.rs` (voisin du binaire, puis
@@ -79,7 +80,8 @@ Preuve B11 au SHA `613161a` : le restart E2E refuse un binaire desktop non canon
 introuvable. Le premier processus Tauri persiste classement et géométrie ; entre les processus, le runner remet le
 catalogue fermé sous `atlas.sqlite3`. Le second processus migre vers `infinite-viewer.sqlite3`, conserve la source N−1
 et réhydrate l'état exact. Les deux phases passent 1/1 sous Edge 151 ; tout ancien catalogue N−1 du profil E2E est
-sauvegardé puis restauré. Les noms de packages npm/Rust et le rejeu macOS restent ouverts.
+sauvegardé puis restauré. Les packages npm/Rust du Viewer sont désormais canoniques ; leur preuve Windows après
+migration et le rejeu macOS restent ouverts.
 
 **Scénario de diagnostic si la fenêtre est noire, blanche ou sans viewport :**
 

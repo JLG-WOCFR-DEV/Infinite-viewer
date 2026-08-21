@@ -1,5 +1,5 @@
 {
-  "name": "@atlas/desktop",
+  "name": "@infinite-viewer/desktop",
   "version": "0.0.1",
   "private": true,
   "type": "module",
@@ -14,9 +14,9 @@
     "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
-    "@atlas/contracts": "*",
-    "@atlas/ui": "*",
     "@base-ui/react": "1.6.0",
+    "@infinite-viewer/contracts": "*",
+    "@infinite-viewer/ui": "*",
     "@tauri-apps/api": "2.11.1",
     "effect": "3.21.4",
     "lucide-react": "1.27.0",

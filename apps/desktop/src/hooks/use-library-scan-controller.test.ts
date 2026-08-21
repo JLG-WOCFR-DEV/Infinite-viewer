@@ -1,4 +1,4 @@
-import type { BrowsePage, ScanFolderResult } from '@atlas/contracts';
+import type { BrowsePage, ScanFolderResult } from '@infinite-viewer/contracts';
 import { describe, expect, it, vi } from 'vitest';
 
 import { LibraryScanController, type LibraryScanAttempt } from './use-library-scan-controller';

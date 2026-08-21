@@ -1,4 +1,4 @@
-import type { ReopenedLibrary } from '@atlas/contracts';
+import type { ReopenedLibrary } from '@infinite-viewer/contracts';
 import { describe, expect, it, vi } from 'vitest';
 
 import { restoreLastLibrary, type LastLibraryRestoreAttempt } from './use-last-library-restore';

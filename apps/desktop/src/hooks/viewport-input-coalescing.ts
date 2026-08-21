@@ -1,4 +1,4 @@
-import type { ViewportInputEvent } from '@atlas/contracts';
+import type { ViewportInputEvent } from '@infinite-viewer/contracts';
 
 /**
  * Collapses high-frequency input without crossing semantic boundaries such as

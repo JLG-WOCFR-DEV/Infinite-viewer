@@ -37,6 +37,6 @@ tokio = { workspace = true, features = [ "macros" ] }
 uuid.workspace = true
 
 [dev-dependencies]
-atlas-native-file-id = { path = "../native-file-id" }
-atlas-native-path-key = { path = "../native-path-key" }
+atlas-native-file-id = { package = "infinite-viewer-native-file-id", path = "../native-file-id" }
+atlas-native-path-key = { package = "infinite-viewer-native-path-key", path = "../native-path-key" }
 tempfile.workspace = true

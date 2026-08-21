@@ -1,4 +1,4 @@
-import type { BrowseAsset, NormalizedCrop, RotationDirection } from '@atlas/contracts';
+import type { BrowseAsset, NormalizedCrop, RotationDirection } from '@infinite-viewer/contracts';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import {

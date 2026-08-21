@@ -1,4 +1,4 @@
-import type { ViewportPageWindow } from '@atlas/contracts';
+import type { ViewportPageWindow } from '@infinite-viewer/contracts';
 
 export const BROWSE_WINDOW_PAGE_SIZE = 512;
 export const BROWSE_WINDOW_MAX_PAGES = 2;

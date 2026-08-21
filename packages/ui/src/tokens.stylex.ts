@@ -1,6 +1,6 @@
 import * as stylex from '@stylexjs/stylex';
 
-export const atlasTokens = stylex.defineVars({
+export const viewerTokens = stylex.defineVars({
   canvas: '#111110',
   chrome: '#181817',
   surface: '#20201e',
@@ -28,7 +28,7 @@ export const atlasTokens = stylex.defineVars({
   fontMono: 'Geist Mono, ui-monospace, SFMono-Regular, Consolas, monospace',
 });
 
-export const atlasLightTheme = stylex.createTheme(atlasTokens, {
+export const viewerLightTheme = stylex.createTheme(viewerTokens, {
   canvas: '#edede8',
   chrome: '#f7f7f3',
   surface: '#efefe9',

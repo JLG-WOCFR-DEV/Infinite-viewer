@@ -1,6 +1,6 @@
-import type { LayoutMode, ThemeMode } from '@atlas/contracts';
-import { IconButton } from '@atlas/ui';
-import { atlasTokens } from '@atlas/ui/tokens.stylex';
+import type { LayoutMode, ThemeMode } from '@infinite-viewer/contracts';
+import { IconButton } from '@infinite-viewer/ui';
+import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
 import {
   ChevronLeft,
@@ -76,7 +76,7 @@ const styles = stylex.create({
     height: 22,
     display: 'grid',
     placeItems: 'center',
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 11,
     fontWeight: 750,
     letterSpacing: '-0.04em',
@@ -86,14 +86,14 @@ const styles = stylex.create({
   },
   title: {
     margin: 0,
-    color: atlasTokens.text,
+    color: viewerTokens.text,
     fontSize: 13,
     fontWeight: 620,
     lineHeight: 1.2,
   },
   subtitle: {
     margin: 0,
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 10,
     lineHeight: 1.2,
   },

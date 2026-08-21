@@ -1,5 +1,5 @@
-import type { BrowseAsset, ThemeMode } from '@atlas/contracts';
-import { atlasLightTheme, atlasTokens } from '@atlas/ui/tokens.stylex';
+import type { BrowseAsset, ThemeMode } from '@infinite-viewer/contracts';
+import { viewerLightTheme, viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import { Dialog } from '@base-ui/react/dialog';
 import * as stylex from '@stylexjs/stylex';
 import { Command, Image } from 'lucide-react';
@@ -36,9 +36,9 @@ const styles = stylex.create({
     width: 'min(620px, calc(100vw - 40px))',
     overflow: 'hidden',
     transform: 'translateX(-50%)',
-    border: `1px solid ${atlasTokens.border}`,
-    borderRadius: atlasTokens.radiusMedium,
-    backgroundColor: atlasTokens.chrome,
+    border: `1px solid ${viewerTokens.border}`,
+    borderRadius: viewerTokens.radiusMedium,
+    backgroundColor: viewerTokens.chrome,
   },
   header: {
     height: 50,
@@ -46,10 +46,10 @@ const styles = stylex.create({
     alignItems: 'center',
     gap: 10,
     padding: '0 14px',
-    borderBottom: `1px solid ${atlasTokens.border}`,
-    color: atlasTokens.textMuted,
+    borderBottom: `1px solid ${viewerTokens.border}`,
+    color: viewerTokens.textMuted,
     ':focus-within': {
-      borderBottomColor: atlasTokens.focus,
+      borderBottomColor: viewerTokens.focus,
     },
   },
   input: {
@@ -59,10 +59,10 @@ const styles = stylex.create({
     border: 0,
     outline: 0,
     backgroundColor: 'transparent',
-    color: atlasTokens.text,
+    color: viewerTokens.text,
     fontSize: 14,
     '::placeholder': {
-      color: atlasTokens.textMuted,
+      color: viewerTokens.textMuted,
     },
   },
   escape: {
@@ -70,20 +70,20 @@ const styles = stylex.create({
     height: 24,
     padding: 0,
     border: 0,
-    borderRadius: atlasTokens.radiusSmall,
+    borderRadius: viewerTokens.radiusSmall,
     backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     cursor: 'pointer',
-    fontFamily: atlasTokens.fontMono,
+    fontFamily: viewerTokens.fontMono,
     fontSize: 9,
     ':hover': {
-      backgroundColor: atlasTokens.surfaceSelected,
-      color: atlasTokens.text,
+      backgroundColor: viewerTokens.surfaceSelected,
+      color: viewerTokens.text,
     },
     ':focus-visible': {
       outline: 0,
-      backgroundColor: atlasTokens.surfaceSelected,
-      color: atlasTokens.text,
+      backgroundColor: viewerTokens.surfaceSelected,
+      color: viewerTokens.text,
     },
   },
   list: {
@@ -93,7 +93,7 @@ const styles = stylex.create({
   },
   groupLabel: {
     margin: '9px 8px 4px',
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 9,
     fontWeight: 700,
     letterSpacing: '0.09em',
@@ -108,17 +108,17 @@ const styles = stylex.create({
     gap: 8,
     padding: '0 8px',
     border: 0,
-    borderRadius: atlasTokens.radiusSmall,
+    borderRadius: viewerTokens.radiusSmall,
     backgroundColor: 'transparent',
-    color: atlasTokens.text,
+    color: viewerTokens.text,
     textAlign: 'left',
     cursor: 'pointer',
     ':hover': {
-      backgroundColor: atlasTokens.surfaceSelected,
+      backgroundColor: viewerTokens.surfaceSelected,
     },
     ':focus-visible': {
       outline: 0,
-      backgroundColor: atlasTokens.surfaceSelected,
+      backgroundColor: viewerTokens.surfaceSelected,
     },
     ':disabled': {
       opacity: 0.4,
@@ -126,11 +126,11 @@ const styles = stylex.create({
     },
   },
   commandIcon: {
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
   },
   commandMeta: {
-    color: atlasTokens.textMuted,
-    fontFamily: atlasTokens.fontMono,
+    color: viewerTokens.textMuted,
+    fontFamily: viewerTokens.fontMono,
     fontSize: 10,
   },
   resultText: {
@@ -145,7 +145,7 @@ const styles = stylex.create({
   },
   resultPath: {
     overflow: 'hidden',
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 10,
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
@@ -155,13 +155,13 @@ const styles = stylex.create({
     display: 'grid',
     placeItems: 'center',
     padding: 16,
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 11,
     textAlign: 'center',
   },
   empty: {
     padding: 28,
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 12,
     textAlign: 'center',
   },
@@ -190,7 +190,7 @@ export function CommandPalette({
           data-testid="command-palette"
           aria-label="Palette de commandes"
           initialFocus={inputRef}
-          {...stylex.props(styles.palette, theme === 'light' && atlasLightTheme)}
+          {...stylex.props(styles.palette, theme === 'light' && viewerLightTheme)}
         >
           <div {...stylex.props(styles.header)}>
             <Command size={16} strokeWidth={1.7} aria-hidden="true" />

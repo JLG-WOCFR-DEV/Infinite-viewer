@@ -8,7 +8,7 @@ Two layers are intentionally separated:
 Native setup:
 
 ```bash
-cargo build -p atlas-desktop --features e2e
+cargo build -p infinite-viewer-desktop --features e2e
 INFINITE_VIEWER_E2E_BINARY=target/debug/infinite-viewer npm run test:e2e:desktop
 ```
 

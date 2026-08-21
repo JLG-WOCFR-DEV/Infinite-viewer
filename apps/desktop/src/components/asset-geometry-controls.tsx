@@ -1,5 +1,5 @@
-import type { BrowseAsset, RotationDirection } from '@atlas/contracts';
-import { atlasTokens } from '@atlas/ui/tokens.stylex';
+import type { BrowseAsset, RotationDirection } from '@infinite-viewer/contracts';
+import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
 import { RotateCcw, RotateCw } from 'lucide-react';
 
@@ -30,12 +30,12 @@ const styles = stylex.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     marginBottom: 8,
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 10,
     fontWeight: 650,
   },
   saving: {
-    fontFamily: atlasTokens.fontMono,
+    fontFamily: viewerTokens.fontMono,
     fontSize: 9,
   },
   buttonRow: {
@@ -50,17 +50,17 @@ const styles = stylex.create({
     justifyContent: 'center',
     gap: 7,
     border: 0,
-    borderRadius: atlasTokens.radiusSmall,
+    borderRadius: viewerTokens.radiusSmall,
     backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 10,
     cursor: 'pointer',
     ':hover': {
-      backgroundColor: atlasTokens.surfaceRaised,
-      color: atlasTokens.text,
+      backgroundColor: viewerTokens.surfaceRaised,
+      color: viewerTokens.text,
     },
     ':focus-visible': {
-      outline: `2px solid ${atlasTokens.focus}`,
+      outline: `2px solid ${viewerTokens.focus}`,
       outlineOffset: 1,
     },
     ':disabled': {
@@ -70,7 +70,7 @@ const styles = stylex.create({
   },
   heading: {
     margin: '12px 0 7px',
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 10,
     fontWeight: 650,
   },
@@ -83,12 +83,12 @@ const styles = stylex.create({
   },
   straightenSlider: {
     width: '100%',
-    accentColor: atlasTokens.accent,
+    accentColor: viewerTokens.accent,
   },
   straightenValue: {
     minWidth: 0,
-    color: atlasTokens.textMuted,
-    fontFamily: atlasTokens.fontMono,
+    color: viewerTokens.textMuted,
+    fontFamily: viewerTokens.fontMono,
     fontSize: 9,
     textAlign: 'right',
   },
@@ -97,12 +97,12 @@ const styles = stylex.create({
     padding: 0,
     border: 0,
     backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 9,
     cursor: 'pointer',
-    ':hover': { color: atlasTokens.text },
+    ':hover': { color: viewerTokens.text },
     ':focus-visible': {
-      outline: `2px solid ${atlasTokens.focus}`,
+      outline: `2px solid ${viewerTokens.focus}`,
       outlineOffset: 2,
     },
   },
@@ -120,18 +120,18 @@ const styles = stylex.create({
     height: 30,
     padding: '0 5px',
     border: 0,
-    borderRadius: atlasTokens.radiusSmall,
+    borderRadius: viewerTokens.radiusSmall,
     backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
-    fontFamily: atlasTokens.fontMono,
+    color: viewerTokens.textMuted,
+    fontFamily: viewerTokens.fontMono,
     fontSize: 9,
     cursor: 'pointer',
     ':hover': {
-      backgroundColor: atlasTokens.surfaceRaised,
-      color: atlasTokens.text,
+      backgroundColor: viewerTokens.surfaceRaised,
+      color: viewerTokens.text,
     },
     ':focus-visible': {
-      outline: `2px solid ${atlasTokens.focus}`,
+      outline: `2px solid ${viewerTokens.focus}`,
       outlineOffset: 1,
     },
     ':disabled': {
@@ -140,12 +140,12 @@ const styles = stylex.create({
     },
   },
   activeCropPresetButton: {
-    backgroundColor: atlasTokens.accent,
-    color: atlasTokens.accentText,
+    backgroundColor: viewerTokens.accent,
+    color: viewerTokens.accentText,
   },
   cropPending: {
     margin: '8px 0 0',
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 9,
     lineHeight: 1.35,
   },
@@ -156,15 +156,15 @@ const styles = stylex.create({
     marginTop: 8,
   },
   cropApplyButton: {
-    color: atlasTokens.text,
+    color: viewerTokens.text,
     ':hover': {
-      backgroundColor: atlasTokens.surfaceRaised,
-      color: atlasTokens.text,
+      backgroundColor: viewerTokens.surfaceRaised,
+      color: viewerTokens.text,
     },
   },
   error: {
     margin: '8px 0 0',
-    color: atlasTokens.danger,
+    color: viewerTokens.danger,
     fontSize: 10,
     lineHeight: 1.35,
   },

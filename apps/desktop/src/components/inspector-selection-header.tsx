@@ -1,4 +1,4 @@
-import { atlasTokens } from '@atlas/ui/tokens.stylex';
+import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
 import { FilePenLine } from 'lucide-react';
 import type { Ref } from 'react';
@@ -27,7 +27,7 @@ const styles = stylex.create({
   },
   sectionLabel: {
     margin: 0,
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 10,
     fontWeight: 680,
     letterSpacing: '0.08em',
@@ -41,14 +41,14 @@ const styles = stylex.create({
     padding: 0,
     border: 0,
     backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 9,
     cursor: 'pointer',
     ':hover': {
-      color: atlasTokens.text,
+      color: viewerTokens.text,
     },
     ':focus-visible': {
-      outline: `2px solid ${atlasTokens.focus}`,
+      outline: `2px solid ${viewerTokens.focus}`,
       outlineOffset: 1,
     },
     ':disabled': {
@@ -62,17 +62,17 @@ const styles = stylex.create({
     padding: 0,
     border: 0,
     backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 11,
     fontWeight: 650,
     cursor: 'pointer',
     ':hover': {
-      color: atlasTokens.text,
+      color: viewerTokens.text,
       textDecoration: 'underline',
       textUnderlineOffset: 3,
     },
     ':focus-visible': {
-      outline: `2px solid ${atlasTokens.focus}`,
+      outline: `2px solid ${viewerTokens.focus}`,
       outlineOffset: 1,
     },
   },

@@ -1,5 +1,5 @@
 [package]
-name = "atlas-rename-fs"
+name = "infinite-viewer-rename-fs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -7,10 +7,13 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[lib]
+name = "atlas_rename_fs"
+
 [dependencies]
-atlas-native-file-id = { path = "../native-file-id" }
-atlas-native-path-key = { path = "../native-path-key" }
-atlas-rename-core = { path = "../rename-core" }
+atlas-native-file-id = { package = "infinite-viewer-native-file-id", path = "../native-file-id" }
+atlas-native-path-key = { package = "infinite-viewer-native-path-key", path = "../native-path-key" }
+atlas-rename-core = { package = "infinite-viewer-rename-core", path = "../rename-core" }
 blake3.workspace = true
 thiserror.workspace = true
 uuid.workspace = true

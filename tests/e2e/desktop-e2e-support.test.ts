@@ -43,7 +43,7 @@ describe('desktop E2E support', () => {
       typeof scripts === 'object' && scripts !== null ? Reflect.get(scripts, 'build:e2e:desktop') : null;
 
     expect(typeof buildCommand).toBe('string');
-    expect(buildCommand).toContain('cargo build --locked -p atlas-media-worker');
+    expect(buildCommand).toContain('cargo build --locked -p infinite-viewer-media-worker');
     expect(buildCommand).toContain('--bin infinite-viewer-media-worker');
     expect(buildCommand).toContain('--bin atlas-media-worker');
     expect(buildCommand).toContain('tauri build');

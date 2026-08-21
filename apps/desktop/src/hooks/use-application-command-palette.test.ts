@@ -1,4 +1,4 @@
-import type { BrowseAsset } from '@atlas/contracts';
+import type { BrowseAsset } from '@infinite-viewer/contracts';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { PaletteCommand } from '../components/command-palette-model';

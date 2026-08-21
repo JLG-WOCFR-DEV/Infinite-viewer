@@ -1,4 +1,4 @@
-import type { LayoutMode, RotationDirection, ThemeMode } from '@atlas/contracts';
+import type { LayoutMode, RotationDirection, ThemeMode } from '@infinite-viewer/contracts';
 import {
   Columns3,
   FilePenLine,

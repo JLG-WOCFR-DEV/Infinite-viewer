@@ -16,7 +16,7 @@ import type {
   ScanFolderResult,
   ScanProgress,
   SearchBrowsePage,
-} from '@atlas/contracts';
+} from '@infinite-viewer/contracts';
 import {
   LIBRARY_COMMANDS,
   AssetNoteSchema,
@@ -27,7 +27,7 @@ import {
   ScanFolderResultSchema,
   ScanProgressSchema,
   SearchBrowsePageSchema,
-} from '@atlas/contracts';
+} from '@infinite-viewer/contracts';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { Effect, Schema } from 'effect';
 

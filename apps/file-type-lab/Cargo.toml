@@ -13,8 +13,8 @@ workspace = true
 [dependencies]
 atlas-file-type-core = { path = "../../crates/file-type-core" }
 atlas-file-type-supervisor = { path = "../../crates/file-type-supervisor" }
-atlas-native-file-id = { path = "../../crates/native-file-id" }
-atlas-native-path-key = { path = "../../crates/native-path-key" }
+atlas-native-file-id = { package = "infinite-viewer-native-file-id", path = "../../crates/native-file-id" }
+atlas-native-path-key = { package = "infinite-viewer-native-path-key", path = "../../crates/native-path-key" }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

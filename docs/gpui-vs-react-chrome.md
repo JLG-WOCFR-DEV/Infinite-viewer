@@ -12,7 +12,7 @@
 
 **Ne pas remplacer React/Tauri par GPUI pour la première livraison interne.**
 
-GPUI et GPUI Component sont un chrome *et* un renderer GPU. Infinite Viewer a déjà séparé les deux :
+GPUI et GPUI Component sont un chrome _et_ un renderer GPU. Infinite Viewer a déjà séparé les deux :
 React ne dessine pas la grille ; wgpu possède la scène. Adopter GPUI pour « être plus natif » mélangerait
 ces rôles, casserait la porte Tauri déjà tenue sur Windows, et jetterait Base UI, StyleX, Effect, le
 fallback navigateur et les deux suites E2E.
@@ -27,7 +27,7 @@ Réouvrir uniquement si les trois conditions suivantes sont vraies en même temp
    inconfort esthétique ;
 2. AccessKit + Narrator/VoiceOver sur un chrome GPUI réel sont au moins au niveau du DOM actuel
    (rôles, focus, `data-testid`) ;
-3. un spike borné prouve qu’on peut *garder* `renderer-wgpu` sans deuxième boucle de frame, ou qu’on
+3. un spike borné prouve qu’on peut _garder_ `renderer-wgpu` sans deuxième boucle de frame, ou qu’on
    accepte explicitement de réécrire ADR 0001.
 
 Aucune de ces conditions n’est remplie au 18 août 2026.
@@ -36,13 +36,13 @@ Aucune de ces conditions n’est remplie au 18 août 2026.
 
 Trois assemblages, pas « Rust vs JavaScript ».
 
-| Assemblage | Fenêtre | Chrome | Viewport 10k | IPC |
-| ---------- | ------- | ------ | ------------ | --- |
-| **A — actuel** | Tauri 2 | React 19, Base UI, StyleX | `viewport-engine` + `renderer-wgpu` | commandes sémantiques, pas de caméra par frame |
-| **B — GPUI chrome seulement** | fenêtre GPUI | GPUI Component / gpui-base | wgpu conservé, composé dans GPUI | appels Rust directs ou canal interne |
-| **C — tout GPUI** | fenêtre GPUI | GPUI Component | grille/Focus redessinés dans GPUI | plus de frontière chrome/viewport |
+| Assemblage                    | Fenêtre      | Chrome                     | Viewport 10k                        | IPC                                            |
+| ----------------------------- | ------------ | -------------------------- | ----------------------------------- | ---------------------------------------------- |
+| **A — actuel**                | Tauri 2      | React 19, Base UI, StyleX  | `viewport-engine` + `renderer-wgpu` | commandes sémantiques, pas de caméra par frame |
+| **B — GPUI chrome seulement** | fenêtre GPUI | GPUI Component / gpui-base | wgpu conservé, composé dans GPUI    | appels Rust directs ou canal interne           |
+| **C — tout GPUI**             | fenêtre GPUI | GPUI Component             | grille/Focus redessinés dans GPUI   | plus de frontière chrome/viewport              |
 
-B est le seul scénario compatible avec ADR 0001 *en intention*. C le viole. A est ce qui est
+B est le seul scénario compatible avec ADR 0001 _en intention_. C le viole. A est ce qui est
 prouvé sur Windows au SHA `6022d8a` (profil `full`) et dont le viewport a un HWND enfant dédié.
 
 ## 3. Ce qu’est GPUI, précisément
@@ -53,7 +53,7 @@ historiquement macOS/Linux d’abord ; Windows existe désormais parce que Zed y
 DirectWrite, mais l’API casse souvent et reste couplée au dépôt Zed.
 
 [GPUI Component](https://longbridge.github.io/gpui-component/) (Longbridge, Apache-2.0, dépendance
-`git`) est une bibliothèque de 60+ contrôles *par-dessus* GPUI : boutons, dialogs, sidebar, table
+`git`) est une bibliothèque de 60+ contrôles _par-dessus_ GPUI : boutons, dialogs, sidebar, table
 virtualisée, dock, thèmes clair/sombre, et une couche `gpui-base` non stylée qui revendique focus,
 overlay et accessibilité. Ce n’est pas le chrome de Zed. Ce n’est pas non plus un équivalent de
 Base UI + StyleX + React Doctor : c’est un autre design system, avec sa propre densité et ses propres
@@ -64,17 +64,17 @@ reste une décision humaine séparée ; GPUI ne la débloque ni ne l’aggrave.
 
 ## 4. Correspondance avec nos invariants
 
-| Invariant Infinite Viewer | Assemblage A (actuel) | Assemblage B (GPUI + wgpu) | Assemblage C (tout GPUI) |
-| ------------------------- | --------------------- | -------------------------- | ------------------------ |
-| ADR 0001 — viewport wgpu, pas de migration renderer | tenu | tenu seulement si la composition GPUI/wgpu est prouvée | **rompu** : la grille deviendrait un contrôle GPUI |
-| ADR 0002 — React chrome, pas de boucle de frame | tenu | React disparaît ; le chrome GPUI ne doit toujours pas posséder la caméra | **rompu** : chrome et scène partagent le renderer |
-| Aucun pixel / caméra par frame via IPC | tenu (Tauri sémantique) | IPC Tauri disparaît ; le risque devient un partage de `Context` GPUI | plus d’IPC, mais plus de frontière non plus |
-| Quiet Gallery, jaune pastel réservé à l’actif | StyleX + Base UI | tout le thème à reconstruire | idem, plus le rendu des tuiles |
-| Fallback navigateur pour le chrome | Vite + Chrome, 9 scénarios | **supprimé** | **supprimé** |
-| E2E natif WebView2 / WKWebView | WebdriverIO + tauri-driver | à inventer (pas de DOM) | à inventer |
-| Accessibilité chrome | DOM, rôles, Axe, `data-testid` | AccessKit / gpui-base, **non prouvé ici** | idem |
-| Worker média séparé | inchangé | inchangé | tentation de décoder dans le process UI — à interdire |
-| Qualité locale (oxlint, oxfmt, React Doctor) | gates existants | à remplacer par rustfmt/clippy + harness GPUI | idem |
+| Invariant Infinite Viewer                           | Assemblage A (actuel)          | Assemblage B (GPUI + wgpu)                                               | Assemblage C (tout GPUI)                              |
+| --------------------------------------------------- | ------------------------------ | ------------------------------------------------------------------------ | ----------------------------------------------------- |
+| ADR 0001 — viewport wgpu, pas de migration renderer | tenu                           | tenu seulement si la composition GPUI/wgpu est prouvée                   | **rompu** : la grille deviendrait un contrôle GPUI    |
+| ADR 0002 — React chrome, pas de boucle de frame     | tenu                           | React disparaît ; le chrome GPUI ne doit toujours pas posséder la caméra | **rompu** : chrome et scène partagent le renderer     |
+| Aucun pixel / caméra par frame via IPC              | tenu (Tauri sémantique)        | IPC Tauri disparaît ; le risque devient un partage de `Context` GPUI     | plus d’IPC, mais plus de frontière non plus           |
+| Quiet Gallery, jaune pastel réservé à l’actif       | StyleX + Base UI               | tout le thème à reconstruire                                             | idem, plus le rendu des tuiles                        |
+| Fallback navigateur pour le chrome                  | Vite + Chrome, 9 scénarios     | **supprimé**                                                             | **supprimé**                                          |
+| E2E natif WebView2 / WKWebView                      | WebdriverIO + tauri-driver     | à inventer (pas de DOM)                                                  | à inventer                                            |
+| Accessibilité chrome                                | DOM, rôles, Axe, `data-testid` | AccessKit / gpui-base, **non prouvé ici**                                | idem                                                  |
+| Worker média séparé                                 | inchangé                       | inchangé                                                                 | tentation de décoder dans le process UI — à interdire |
+| Qualité locale (oxlint, oxfmt, React Doctor)        | gates existants                | à remplacer par rustfmt/clippy + harness GPUI                            | idem                                                  |
 
 Le point dur n’est pas « est-ce que GPUI peut faire une sidebar ». Oui. Le point dur est la **scène**.
 
@@ -98,7 +98,7 @@ C évite la composition en faisant dessiner la grille par GPUI. C’est exacteme
 renderer qu’ADR 0001 refuse : picking, LOD, atlas 160/640, crop overlay et budgets devraient
 être réimplémentés au-dessus d’un framework qui n’existe pas pour ça.
 
-Slint et egui, déjà nommés comme repli, sont de meilleurs *shells* de secours : ils n’essayent pas
+Slint et egui, déjà nommés comme repli, sont de meilleurs _shells_ de secours : ils n’essayent pas
 d’être le renderer de la bibliothèque.
 
 ## 6. Ce que GPUI gagnerait vraiment — et le prix
@@ -139,7 +139,7 @@ Effort : **E5**, pas E2. Ce n’est pas un changement de crate UI. C’est un se
 5. **Réouvrir B seulement** derrière les trois conditions de la section 1, avec un spike isolé hors
    `apps/desktop`, sans toucher au catalogue ni au worker.
 6. **Conversion comparative après la 0.1, pas pendant.** Une fois Viewer/Renommage/Capture internes
-   tenus sur WebView, une conversion GPUI *jetable* (laboratoire ou branche, même contrats
+   tenus sur WebView, une conversion GPUI _jetable_ (laboratoire ou branche, même contrats
    sémantiques) peut servir à comparer démarrage, RAM, z-order et densité — ce n’est pas une
    bascule produit et ça ne justifie aucun travail GPUI avant ces portes.
 

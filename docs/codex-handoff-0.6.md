@@ -407,8 +407,8 @@ npm run lint
 npm run typecheck
 npm run test
 npm run react:doctor
-npm run build --workspace @atlas/desktop
-cargo check -p atlas-desktop
+npm run build --workspace @infinite-viewer/desktop
+cargo check -p infinite-viewer-desktop
 ```
 
 Record output to `artifacts/validation/<date>-initial/` before making fixes.
@@ -423,7 +423,7 @@ cargo run -p atlas-hdr-lab -- inspect-synthetic
 Only after both compile should the Tauri shell be launched:
 
 ```bash
-npm run dev --workspace @atlas/desktop
+npm run dev --workspace @infinite-viewer/desktop
 ```
 
 ## Compiler-repair protocol

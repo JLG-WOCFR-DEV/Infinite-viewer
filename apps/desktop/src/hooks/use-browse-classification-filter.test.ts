@@ -1,4 +1,4 @@
-import type { BrowsePage } from '@atlas/contracts';
+import type { BrowsePage } from '@infinite-viewer/contracts';
 import { describe, expect, it, vi } from 'vitest';
 
 import { BrowseFilterLoadController, type BrowseFilterLoadAttempt } from './use-browse-classification-filter';

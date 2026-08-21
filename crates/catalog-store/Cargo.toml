@@ -1,11 +1,14 @@
 [package]
-name = "atlas-catalog-store"
+name = "infinite-viewer-catalog-store"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+
+[lib]
+name = "atlas_catalog_store"
 
 [features]
 default = [  ]
@@ -23,12 +26,12 @@ required-features = [ "open-contention-fixture" ]
 
 [dependencies]
 atlas-file-type-core = { path = "../file-type-core" }
-atlas-native-file-id = { path = "../native-file-id" }
-atlas-geometry-core = { path = "../geometry-core" }
-atlas-library-scanner = { path = "../library-scanner" }
-atlas-native-path-key = { path = "../native-path-key" }
-atlas-reconciliation-core = { path = "../reconciliation-core" }
-atlas-rename-core = { path = "../rename-core" }
+atlas-native-file-id = { package = "infinite-viewer-native-file-id", path = "../native-file-id" }
+atlas-geometry-core = { package = "infinite-viewer-geometry-core", path = "../geometry-core" }
+atlas-library-scanner = { package = "infinite-viewer-library-scanner", path = "../library-scanner" }
+atlas-native-path-key = { package = "infinite-viewer-native-path-key", path = "../native-path-key" }
+atlas-reconciliation-core = { package = "infinite-viewer-reconciliation-core", path = "../reconciliation-core" }
+atlas-rename-core = { package = "infinite-viewer-rename-core", path = "../rename-core" }
 fs2.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

@@ -1,4 +1,4 @@
-import type { SearchBrowsePage } from '@atlas/contracts';
+import type { SearchBrowsePage } from '@infinite-viewer/contracts';
 import { Effect, Fiber } from 'effect';
 import { useEffect, useState } from 'react';
 

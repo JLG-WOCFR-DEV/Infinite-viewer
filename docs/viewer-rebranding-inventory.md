@@ -19,16 +19,16 @@ Le chrome ne contient aucune copie utilisateur « Atlas ». Les labels wgpu, err
 métadonnées de benchmark du Viewer publient désormais le nom canonique. Le validateur interdit leur régression sans
 toucher aux identifiants de compatibilité ci-dessous.
 
-## Noms transitoires à migrer avec compatibilité
+## Identités migrées et compatibilités conservées
 
-| Famille                          | Propriétaire actuel                                                      | Risque si renommage global                               | Décision                                                        |
-| -------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------- | --------------------------------------------------------------- |
-| workspaces npm                   | `@atlas/desktop`, `@atlas/contracts`, `@atlas/ui`                        | imports, lockfile, scripts et Vite cassés                | dernier lot mécanique, atomique                                 |
-| packages et binaires Rust Viewer | `atlas-desktop`, `atlas-media-worker`, `atlas-*`                         | sidecar introuvable, Cargo.lock et noms de crates cassés | binaires canoniques produits ; anciens binaires conservés       |
-| variables d'automatisation       | `ATLAS_MEDIA_WORKER_PATH`, `ATLAS_BENCH_MACHINE`, `ATLAS_*_BENCH_OUTPUT` | scripts Mac/Windows et rapports locaux incompatibles     | noms `INFINITE_VIEWER_*` canoniques + fallback historique testé |
-| mode E2E Vite                    | `VITE_ATLAS_E2E`                                                         | profils locaux historiques non reproductibles            | `VITE_INFINITE_VIEWER_E2E` canonique + fallback testé           |
-| symboles UI/CSS                  | `AtlasTooltipProvider`, `atlasTokens`, `--atlas-*`                       | grand diff sans effet produit, risque StyleX/thèmes      | migration mécanique après les frontières runtime                |
-| contrats E2E                     | `data-testid="atlas-*"`                                                  | sélecteurs publics stables cassés                        | conserver jusqu'à une migration E2E dédiée et atomique          |
+| Famille                          | Propriétaire actuel                                                                                     | Risque si renommage global                               | Décision                                                        |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- | --------------------------------------------------------------- |
+| workspaces npm                   | `@infinite-viewer/desktop`, `@infinite-viewer/contracts`, `@infinite-viewer/ui`, `@infinite-viewer/e2e` | imports, lockfile, scripts et Vite cassés                | migration atomique effectuée                                    |
+| packages et binaires Rust Viewer | packages `infinite-viewer-*`, binaires canoniques                                                       | sidecar introuvable, Cargo.lock et noms de crates cassés | alias de crates et anciens binaires conservés                   |
+| variables d'automatisation       | `ATLAS_MEDIA_WORKER_PATH`, `ATLAS_BENCH_MACHINE`, `ATLAS_*_BENCH_OUTPUT`                                | scripts Mac/Windows et rapports locaux incompatibles     | noms `INFINITE_VIEWER_*` canoniques + fallback historique testé |
+| mode E2E Vite                    | `VITE_ATLAS_E2E`                                                                                        | profils locaux historiques non reproductibles            | `VITE_INFINITE_VIEWER_E2E` canonique + fallback testé           |
+| symboles UI/CSS                  | `ViewerTooltipProvider`, `viewerTokens`, `--viewer-*`                                                   | grand diff sans effet produit, risque StyleX/thèmes      | migration mécanique atomique effectuée                          |
+| contrats E2E                     | `data-testid="atlas-*"`                                                                                 | sélecteurs publics stables cassés                        | conserver jusqu'à une migration E2E dédiée et atomique          |
 
 Les alias historiques sont des entrées seulement. Une nouvelle documentation ou un nouveau script doit publier le nom
 `INFINITE_VIEWER_*` en premier ; `ATLAS_*` reste un fallback de lecture, jamais la seule nouvelle interface.
@@ -68,8 +68,9 @@ remplacement global.
 4. Migrer le catalogue persistant avec fixture N−1, rollback, redémarrage et `quick_check`. Le code et la fixture locale
    sont terminés ; Windows migre un vrai profil E2E entre deux processus Tauri au SHA `613161a`, conserve la source N−1
    et réhydrate l'état exact. Le rejeu macOS reste requis.
-5. Migrer ensemble packages npm, crates Rust, symboles UI et lockfiles. Les exécutables canoniques sont déjà publiés ;
-   les noms de packages/crates restent transitoires pour éviter un diff mécanique avant les preuves natives.
+5. Migrer ensemble packages npm, crates Rust, symboles UI et lockfiles. Cette tranche est implémentée atomiquement ;
+   les alias de crates Rust, anciens binaires runtime, variables historiques et sélecteurs E2E restent des contrats de
+   compatibilité explicites.
 6. Migrer séparément les `data-testid` si leur bénéfice justifie de casser le contrat E2E.
 
 Le validateur `npm run validate:rebranding-inventory` garde ces frontières exécutables. Il doit être mis à jour dans le

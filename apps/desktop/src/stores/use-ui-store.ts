@@ -1,4 +1,4 @@
-import type { LayoutMode, ThemeMode } from '@atlas/contracts';
+import type { LayoutMode, ThemeMode } from '@infinite-viewer/contracts';
 import { create } from 'zustand';
 
 type BrowseLayoutMode = Exclude<LayoutMode, 'focus'>;

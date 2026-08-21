@@ -2,14 +2,14 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 
 import { IconButton } from './icon-button';
-import { AtlasTooltipProvider } from './tooltip-provider';
+import { ViewerTooltipProvider } from './tooltip-provider';
 
 describe('IconButton', () => {
   it('preserves its accessible name and native disabled state', () => {
     const markup = renderToStaticMarkup(
-      <AtlasTooltipProvider>
+      <ViewerTooltipProvider>
         <IconButton label="Open library" icon={<span aria-hidden="true">+</span>} disabled />
-      </AtlasTooltipProvider>,
+      </ViewerTooltipProvider>,
     );
 
     const triggerTag = markup.match(/<button\b[^>]*>/)?.[0];
@@ -20,9 +20,9 @@ describe('IconButton', () => {
 
   it('leaves an enabled trigger natively enabled', () => {
     const markup = renderToStaticMarkup(
-      <AtlasTooltipProvider>
+      <ViewerTooltipProvider>
         <IconButton label="Open library" icon={<span aria-hidden="true">+</span>} />
-      </AtlasTooltipProvider>,
+      </ViewerTooltipProvider>,
     );
     const triggerTag = markup.match(/<button\b[^>]*>/)?.[0];
 
@@ -31,9 +31,9 @@ describe('IconButton', () => {
 
   it('exposes active state as a pressed button', () => {
     const markup = renderToStaticMarkup(
-      <AtlasTooltipProvider>
+      <ViewerTooltipProvider>
         <IconButton label="Grid" icon={<span aria-hidden="true">#</span>} active />
-      </AtlasTooltipProvider>,
+      </ViewerTooltipProvider>,
     );
 
     expect(markup.match(/<button\b[^>]*>/)?.[0]).toContain('aria-pressed="true"');

@@ -1,4 +1,8 @@
-import { EMPTY_BROWSE_CLASSIFICATION_FILTER, type BrowseAsset, type BrowsePage } from '@atlas/contracts';
+import {
+  EMPTY_BROWSE_CLASSIFICATION_FILTER,
+  type BrowseAsset,
+  type BrowsePage,
+} from '@infinite-viewer/contracts';
 import { describe, expect, it, vi } from 'vitest';
 
 import {

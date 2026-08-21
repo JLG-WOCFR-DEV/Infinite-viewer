@@ -1,5 +1,8 @@
-import { EMPTY_BROWSE_CLASSIFICATION_FILTER, type BrowseClassificationFilter } from '@atlas/contracts';
-import { atlasTokens } from '@atlas/ui/tokens.stylex';
+import {
+  EMPTY_BROWSE_CLASSIFICATION_FILTER,
+  type BrowseClassificationFilter,
+} from '@infinite-viewer/contracts';
+import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
 import { Heart } from 'lucide-react';
 import type { Dispatch, SetStateAction } from 'react';
@@ -29,15 +32,15 @@ const styles = stylex.create({
   },
   label: {
     margin: 0,
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 10,
     fontWeight: 680,
     letterSpacing: '0.08em',
     textTransform: 'uppercase',
   },
   result: {
-    color: atlasTokens.textMuted,
-    fontFamily: atlasTokens.fontMono,
+    color: viewerTokens.textMuted,
+    fontFamily: viewerTokens.fontMono,
     fontSize: 9,
   },
   group: {
@@ -58,19 +61,19 @@ const styles = stylex.create({
     gap: 5,
     padding: '0 7px',
     border: 0,
-    borderRadius: atlasTokens.radiusSmall,
+    borderRadius: viewerTokens.radiusSmall,
     backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
-    fontFamily: atlasTokens.fontMono,
+    color: viewerTokens.textMuted,
+    fontFamily: viewerTokens.fontMono,
     fontSize: 10,
     fontWeight: 650,
     cursor: 'pointer',
     ':hover': {
-      backgroundColor: atlasTokens.surface,
-      color: atlasTokens.text,
+      backgroundColor: viewerTokens.surface,
+      color: viewerTokens.text,
     },
     ':focus-visible': {
-      outline: `2px solid ${atlasTokens.focus}`,
+      outline: `2px solid ${viewerTokens.focus}`,
       outlineOffset: 1,
     },
     ':disabled': {
@@ -82,8 +85,8 @@ const styles = stylex.create({
     flex: 1,
   },
   activeButton: {
-    backgroundColor: atlasTokens.accent,
-    color: atlasTokens.accentText,
+    backgroundColor: viewerTokens.accent,
+    color: viewerTokens.accentText,
   },
   clear: {
     minHeight: 24,
@@ -91,23 +94,23 @@ const styles = stylex.create({
     padding: 0,
     border: 0,
     backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 10,
     textAlign: 'left',
     cursor: 'pointer',
     ':hover': {
-      color: atlasTokens.text,
+      color: viewerTokens.text,
       textDecoration: 'underline',
       textUnderlineOffset: 3,
     },
     ':focus-visible': {
-      outline: `2px solid ${atlasTokens.focus}`,
+      outline: `2px solid ${viewerTokens.focus}`,
       outlineOffset: 1,
     },
   },
   error: {
     margin: 0,
-    color: atlasTokens.danger,
+    color: viewerTokens.danger,
     fontSize: 10,
     lineHeight: 1.35,
   },

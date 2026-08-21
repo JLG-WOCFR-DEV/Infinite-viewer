@@ -1,4 +1,4 @@
-import type { BrowsePage, ScanFolderResult, ScanProgress } from '@atlas/contracts';
+import type { BrowsePage, ScanFolderResult, ScanProgress } from '@infinite-viewer/contracts';
 import { useCallback, useRef } from 'react';
 
 import { useLibraryStore } from '../stores/use-library-store';

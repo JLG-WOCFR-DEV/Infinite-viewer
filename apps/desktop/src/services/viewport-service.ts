@@ -12,8 +12,8 @@ import type {
   ViewportScenePayload,
   ViewportSyncPayload,
   ViewportSyncResult,
-} from '@atlas/contracts';
-import { VIEWPORT_COMMANDS } from '@atlas/contracts';
+} from '@infinite-viewer/contracts';
+import { VIEWPORT_COMMANDS } from '@infinite-viewer/contracts';
 import { invoke } from '@tauri-apps/api/core';
 
 const browserFallback: ViewportSyncResult = {

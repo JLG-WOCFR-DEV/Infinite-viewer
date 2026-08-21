@@ -8,7 +8,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-atlas-catalog-store = { path = "../catalog-store" }
+atlas-catalog-store = { package = "infinite-viewer-catalog-store", path = "../catalog-store" }
 atlas-file-type-core = { path = "../file-type-core" }
 atlas-file-type-scheduler = { path = "../file-type-scheduler" }
 thiserror.workspace = true
@@ -16,7 +16,7 @@ tokio.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-atlas-library-scanner = { path = "../library-scanner" }
+atlas-library-scanner = { package = "infinite-viewer-library-scanner", path = "../library-scanner" }
 image.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = [ "macros", "test-util" ] }

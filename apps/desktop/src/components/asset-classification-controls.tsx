@@ -1,5 +1,5 @@
-import type { AssetClassification, BrowseAsset } from '@atlas/contracts';
-import { atlasTokens } from '@atlas/ui/tokens.stylex';
+import type { AssetClassification, BrowseAsset } from '@infinite-viewer/contracts';
+import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
 import { Heart, Star } from 'lucide-react';
 
@@ -23,12 +23,12 @@ const styles = stylex.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     marginBottom: 8,
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 10,
     fontWeight: 650,
   },
   saving: {
-    fontFamily: atlasTokens.fontMono,
+    fontFamily: viewerTokens.fontMono,
     fontSize: 9,
   },
   ratingRow: {
@@ -46,16 +46,16 @@ const styles = stylex.create({
     placeItems: 'center',
     padding: 0,
     border: 0,
-    borderRadius: atlasTokens.radiusSmall,
+    borderRadius: viewerTokens.radiusSmall,
     backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     cursor: 'pointer',
     ':hover': {
-      backgroundColor: atlasTokens.surfaceRaised,
-      color: atlasTokens.text,
+      backgroundColor: viewerTokens.surfaceRaised,
+      color: viewerTokens.text,
     },
     ':focus-visible': {
-      outline: `2px solid ${atlasTokens.focus}`,
+      outline: `2px solid ${viewerTokens.focus}`,
       outlineOffset: 1,
     },
     ':disabled': {
@@ -64,7 +64,7 @@ const styles = stylex.create({
     },
   },
   activeRatingButton: {
-    color: atlasTokens.accentInk,
+    color: viewerTokens.accentInk,
   },
   favoriteButton: {
     width: '100%',
@@ -75,17 +75,17 @@ const styles = stylex.create({
     gap: 7,
     marginBottom: 10,
     border: 0,
-    borderRadius: atlasTokens.radiusSmall,
+    borderRadius: viewerTokens.radiusSmall,
     backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 11,
     cursor: 'pointer',
     ':hover': {
-      backgroundColor: atlasTokens.surfaceRaised,
-      color: atlasTokens.text,
+      backgroundColor: viewerTokens.surfaceRaised,
+      color: viewerTokens.text,
     },
     ':focus-visible': {
-      outline: `2px solid ${atlasTokens.focus}`,
+      outline: `2px solid ${viewerTokens.focus}`,
       outlineOffset: 1,
     },
     ':disabled': {
@@ -94,8 +94,8 @@ const styles = stylex.create({
     },
   },
   activeFavoriteButton: {
-    backgroundColor: atlasTokens.accent,
-    color: atlasTokens.accentText,
+    backgroundColor: viewerTokens.accent,
+    color: viewerTokens.accentText,
   },
   labelRow: {
     display: 'flex',
@@ -115,16 +115,16 @@ const styles = stylex.create({
     border: 0,
     borderRadius: 999,
     backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
-    fontFamily: atlasTokens.fontMono,
+    color: viewerTokens.textMuted,
+    fontFamily: viewerTokens.fontMono,
     fontSize: 10,
     fontWeight: 650,
     cursor: 'pointer',
     ':hover': {
-      color: atlasTokens.text,
+      color: viewerTokens.text,
     },
     ':focus-visible': {
-      outline: `2px solid ${atlasTokens.focus}`,
+      outline: `2px solid ${viewerTokens.focus}`,
       outlineOffset: 2,
     },
     ':disabled': {
@@ -133,12 +133,12 @@ const styles = stylex.create({
     },
   },
   activeLabelButton: {
-    backgroundColor: atlasTokens.accent,
-    color: atlasTokens.accentText,
+    backgroundColor: viewerTokens.accent,
+    color: viewerTokens.accentText,
   },
   error: {
     margin: '8px 0 0',
-    color: atlasTokens.danger,
+    color: viewerTokens.danger,
     fontSize: 10,
     lineHeight: 1.35,
   },

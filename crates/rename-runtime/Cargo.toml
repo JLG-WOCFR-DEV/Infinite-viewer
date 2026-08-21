@@ -1,11 +1,14 @@
 [package]
-name = "atlas-rename-runtime"
+name = "infinite-viewer-rename-runtime"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+
+[lib]
+name = "atlas_rename_runtime"
 
 [features]
 default = [  ]
@@ -22,17 +25,17 @@ path = "tests/hard_kill.rs"
 required-features = [ "hard-kill-fixture" ]
 
 [dependencies]
-atlas-catalog-store = { path = "../catalog-store" }
-atlas-library-scanner = { path = "../library-scanner", optional = true }
-atlas-native-path-key = { path = "../native-path-key" }
-atlas-rename-core = { path = "../rename-core" }
-atlas-rename-fs = { path = "../rename-fs" }
+atlas-catalog-store = { package = "infinite-viewer-catalog-store", path = "../catalog-store" }
+atlas-library-scanner = { package = "infinite-viewer-library-scanner", path = "../library-scanner", optional = true }
+atlas-native-path-key = { package = "infinite-viewer-native-path-key", path = "../native-path-key" }
+atlas-rename-core = { package = "infinite-viewer-rename-core", path = "../rename-core" }
+atlas-rename-fs = { package = "infinite-viewer-rename-fs", path = "../rename-fs" }
 image = { workspace = true, optional = true }
 thiserror.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-atlas-library-scanner = { path = "../library-scanner" }
+atlas-library-scanner = { package = "infinite-viewer-library-scanner", path = "../library-scanner" }
 image.workspace = true
 tempfile.workspace = true
 

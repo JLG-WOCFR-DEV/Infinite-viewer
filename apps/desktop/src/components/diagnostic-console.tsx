@@ -1,6 +1,6 @@
 /* oxlint-disable jsx-a11y/no-noninteractive-tabindex -- Axe requires keyboard focus on both bounded scroll regions in this module. */
-import { IconButton } from '@atlas/ui';
-import { atlasTokens } from '@atlas/ui/tokens.stylex';
+import { IconButton } from '@infinite-viewer/ui';
+import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
 import { Eraser, Terminal } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -26,58 +26,58 @@ const styles = stylex.create({
     display: 'grid',
     gridTemplateRows: '40px auto minmax(0, 1fr)',
     minHeight: 0,
-    backgroundColor: atlasTokens.chrome,
-    color: atlasTokens.text,
-    fontFamily: atlasTokens.fontMono,
+    backgroundColor: viewerTokens.chrome,
+    color: viewerTokens.text,
+    fontFamily: viewerTokens.fontMono,
   },
   header: {
     display: 'flex',
     alignItems: 'center',
     gap: 8,
     padding: '0 10px',
-    color: atlasTokens.textMuted,
-    fontFamily: atlasTokens.fontSans,
+    color: viewerTokens.textMuted,
+    fontFamily: viewerTokens.fontSans,
     fontSize: 10,
     userSelect: 'none',
   },
   title: {
-    color: atlasTokens.text,
+    color: viewerTokens.text,
     fontWeight: 650,
   },
   counts: {
-    fontFamily: atlasTokens.fontMono,
+    fontFamily: viewerTokens.fontMono,
   },
   danger: {
-    color: atlasTokens.danger,
+    color: viewerTokens.danger,
   },
   warning: {
-    color: atlasTokens.warning,
+    color: viewerTokens.warning,
   },
   spacer: {
     flex: 1,
   },
   hint: {
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
   },
   copied: {
-    color: atlasTokens.accentInk,
+    color: viewerTokens.accentInk,
   },
   exportButton: {
     minHeight: 28,
     padding: '0 10px',
     border: 0,
-    borderRadius: atlasTokens.radiusSmall,
-    backgroundColor: atlasTokens.accent,
-    color: atlasTokens.accentText,
-    fontFamily: atlasTokens.fontSans,
+    borderRadius: viewerTokens.radiusSmall,
+    backgroundColor: viewerTokens.accent,
+    color: viewerTokens.accentText,
+    fontFamily: viewerTokens.fontSans,
     fontSize: 11,
     fontWeight: 650,
     cursor: 'pointer',
     ':hover': {
-      backgroundColor: atlasTokens.accentStrong,
+      backgroundColor: viewerTokens.accentStrong,
     },
     ':focus-visible': {
-      outline: `2px solid ${atlasTokens.focus}`,
+      outline: `2px solid ${viewerTokens.focus}`,
       outlineOffset: 1,
     },
   },
@@ -96,32 +96,32 @@ const styles = stylex.create({
     padding: '1px 0',
   },
   time: {
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
   },
   source: {
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
   message: {
-    color: atlasTokens.text,
+    color: viewerTokens.text,
     whiteSpace: 'pre-wrap',
     overflowWrap: 'anywhere',
   },
   empty: {
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     padding: '8px 0',
   },
   report: {
     margin: 0,
     padding: '8px 10px',
-    borderTop: `1px solid ${atlasTokens.border}`,
-    borderBottom: `1px solid ${atlasTokens.border}`,
+    borderTop: `1px solid ${viewerTokens.border}`,
+    borderBottom: `1px solid ${viewerTokens.border}`,
     maxHeight: 168,
     overflow: 'auto',
-    color: atlasTokens.text,
-    fontFamily: atlasTokens.fontMono,
+    color: viewerTokens.text,
+    fontFamily: viewerTokens.fontMono,
     fontSize: 11,
     lineHeight: 1.45,
     userSelect: 'text',
@@ -167,7 +167,11 @@ export function DiagnosticConsole({ snapshot }: DiagnosticConsoleProps) {
   }, [copyState]);
 
   return (
-    <section data-testid="atlas-diagnostic-console" aria-label="Journal de diagnostic" {...stylex.props(styles.root)}>
+    <section
+      data-testid="atlas-diagnostic-console"
+      aria-label="Journal de diagnostic"
+      {...stylex.props(styles.root)}
+    >
       <header {...stylex.props(styles.header)}>
         <Terminal size={12} aria-hidden="true" />
         <span {...stylex.props(styles.title)}>Journal</span>
@@ -185,7 +189,9 @@ export function DiagnosticConsole({ snapshot }: DiagnosticConsoleProps) {
         <span {...stylex.props(styles.spacer)} />
         {copyState === 'copied' ? <span {...stylex.props(styles.copied)}>Copié</span> : null}
         {copyState === 'failed' ? (
-          <span {...stylex.props(styles.danger)}>Presse-papiers refusé — sélectionnez le rapport ci-dessous</span>
+          <span {...stylex.props(styles.danger)}>
+            Presse-papiers refusé — sélectionnez le rapport ci-dessous
+          </span>
         ) : null}
         <span {...stylex.props(styles.hint)}>Ctrl+Alt+J</span>
         <button
@@ -219,7 +225,9 @@ export function DiagnosticConsole({ snapshot }: DiagnosticConsoleProps) {
         {...stylex.props(styles.list)}
       >
         {entries.length === 0 ? (
-          <li {...stylex.props(styles.empty)}>Aucune entrée. Les erreurs, avertissements et infos console apparaissent ici.</li>
+          <li {...stylex.props(styles.empty)}>
+            Aucune entrée. Les erreurs, avertissements et infos console apparaissent ici.
+          </li>
         ) : (
           entries.map((entry) => (
             <li
@@ -230,7 +238,12 @@ export function DiagnosticConsole({ snapshot }: DiagnosticConsoleProps) {
               {...stylex.props(styles.row)}
             >
               <span {...stylex.props(styles.time)}>{formatDiagnosticTimestamp(entry.atMs)}</span>
-              <span {...stylex.props(entry.level === 'error' && styles.danger, entry.level === 'warn' && styles.warning)}>
+              <span
+                {...stylex.props(
+                  entry.level === 'error' && styles.danger,
+                  entry.level === 'warn' && styles.warning,
+                )}
+              >
                 {entry.level}
               </span>
               <span {...stylex.props(styles.source)}>{entry.source}</span>

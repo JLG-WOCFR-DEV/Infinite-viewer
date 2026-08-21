@@ -6,7 +6,7 @@ import type {
   BrowsePage,
   ScanIssue,
   ScanProgress,
-} from '@atlas/contracts';
+} from '@infinite-viewer/contracts';
 import { create } from 'zustand';
 
 import type { LibraryScanSummary } from '../scan-summary';

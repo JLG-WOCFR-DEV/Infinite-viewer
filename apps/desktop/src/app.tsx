@@ -1,6 +1,10 @@
-import { type BrowseClassificationFilter, type LayoutMode, type ViewportSyncResult } from '@atlas/contracts';
-import { AtlasTooltipProvider } from '@atlas/ui';
-import { atlasLightTheme, atlasTokens } from '@atlas/ui/tokens.stylex';
+import {
+  type BrowseClassificationFilter,
+  type LayoutMode,
+  type ViewportSyncResult,
+} from '@infinite-viewer/contracts';
+import { ViewerTooltipProvider } from '@infinite-viewer/ui';
+import { viewerLightTheme, viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
 import { Effect } from 'effect';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -72,25 +76,25 @@ const styles = stylex.create({
     width: '100%',
     height: '100%',
     display: 'grid',
-    gridTemplateRows: `${atlasTokens.toolbarHeight} minmax(0, 1fr) ${atlasTokens.statusHeight}`,
-    backgroundColor: atlasTokens.canvas,
-    color: atlasTokens.text,
-    fontFamily: atlasTokens.fontSans,
+    gridTemplateRows: `${viewerTokens.toolbarHeight} minmax(0, 1fr) ${viewerTokens.statusHeight}`,
+    backgroundColor: viewerTokens.canvas,
+    color: viewerTokens.text,
+    fontFamily: viewerTokens.fontSans,
   },
   rootWithJournal: {
-    gridTemplateRows: `${atlasTokens.toolbarHeight} minmax(0, 1fr) 220px ${atlasTokens.statusHeight}`,
+    gridTemplateRows: `${viewerTokens.toolbarHeight} minmax(0, 1fr) 220px ${viewerTokens.statusHeight}`,
   },
   workspace: {
     display: 'grid',
-    gridTemplateColumns: `${atlasTokens.sidebarWidth} minmax(0, 1fr) ${atlasTokens.inspectorWidth}`,
+    gridTemplateColumns: `${viewerTokens.sidebarWidth} minmax(0, 1fr) ${viewerTokens.inspectorWidth}`,
     minWidth: 0,
     minHeight: 0,
   },
   noSidebar: {
-    gridTemplateColumns: `0 minmax(0, 1fr) ${atlasTokens.inspectorWidth}`,
+    gridTemplateColumns: `0 minmax(0, 1fr) ${viewerTokens.inspectorWidth}`,
   },
   noInspector: {
-    gridTemplateColumns: `${atlasTokens.sidebarWidth} minmax(0, 1fr) 0`,
+    gridTemplateColumns: `${viewerTokens.sidebarWidth} minmax(0, 1fr) 0`,
   },
   noSidePanels: {
     gridTemplateColumns: '0 minmax(0, 1fr) 0',
@@ -251,7 +255,7 @@ export function App() {
   const diagnostics = useApplicationDiagnostics(rendererState);
 
   return (
-    <AtlasTooltipProvider>
+    <ViewerTooltipProvider>
       <div
         data-testid="atlas-app"
         data-layout-mode={stores.layoutMode}
@@ -260,7 +264,7 @@ export function App() {
         {...stylex.props(
           styles.root,
           stores.diagnosticConsoleOpen && styles.rootWithJournal,
-          stores.theme === 'light' && atlasLightTheme,
+          stores.theme === 'light' && viewerLightTheme,
         )}
       >
         <ApplicationToolbar
@@ -390,6 +394,6 @@ export function App() {
           onOpenAsset={palette.openAsset}
         />
       </div>
-    </AtlasTooltipProvider>
+    </ViewerTooltipProvider>
   );
 }

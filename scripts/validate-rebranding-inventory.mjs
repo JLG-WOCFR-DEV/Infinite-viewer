@@ -4,10 +4,14 @@ import { extname, join } from 'node:path';
 const paths = {
   rootPackage: 'package.json',
   desktopPackage: 'apps/desktop/package.json',
+  e2ePackage: 'tests/e2e/package.json',
   desktopManifest: 'apps/desktop/src-tauri/Cargo.toml',
   canonicalDesktopBinary: 'apps/desktop/src-tauri/src/bin/infinite-viewer.rs',
   contractsPackage: 'packages/contracts/package.json',
   uiPackage: 'packages/ui/package.json',
+  uiIndex: 'packages/ui/src/index.ts',
+  uiTokens: 'packages/ui/src/tokens.stylex.ts',
+  uiTooltipProvider: 'packages/ui/src/tooltip-provider.tsx',
   tauriConfig: 'apps/desktop/src-tauri/tauri.conf.json',
   tauriE2EConfig: 'tests/e2e/tauri.e2e.conf.json',
   html: 'apps/desktop/index.html',
@@ -44,9 +48,15 @@ const entries = Object.fromEntries(
   await Promise.all(Object.entries(paths).map(async ([key, path]) => [key, await readFile(path, 'utf8')])),
 );
 const json = Object.fromEntries(
-  ['rootPackage', 'desktopPackage', 'contractsPackage', 'uiPackage', 'tauriConfig', 'tauriE2EConfig'].map(
-    (key) => [key, JSON.parse(entries[key])],
-  ),
+  [
+    'rootPackage',
+    'desktopPackage',
+    'e2ePackage',
+    'contractsPackage',
+    'uiPackage',
+    'tauriConfig',
+    'tauriE2EConfig',
+  ].map((key) => [key, JSON.parse(entries[key])]),
 );
 
 requireEqual(json.rootPackage.name, 'infinite-viewer', 'root package identity');
@@ -56,12 +66,44 @@ requireEqual(json.tauriConfig.app?.windows?.[0]?.title, 'Infinite Viewer', 'Taur
 requireEqual(json.tauriE2EConfig.identifier, 'fr.jlgwocfr.infinite-viewer.e2e', 'Tauri E2E identifier');
 requireIncludes(entries.html, '<title>Infinite Viewer</title>', paths.html);
 
-requireEqual(json.desktopPackage.name, '@atlas/desktop', 'transitional desktop workspace');
-requireEqual(json.contractsPackage.name, '@atlas/contracts', 'transitional contracts workspace');
-requireEqual(json.uiPackage.name, '@atlas/ui', 'transitional UI workspace');
+requireEqual(json.desktopPackage.name, '@infinite-viewer/desktop', 'canonical desktop workspace');
+requireEqual(json.e2ePackage.name, '@infinite-viewer/e2e', 'canonical E2E workspace');
+requireEqual(json.contractsPackage.name, '@infinite-viewer/contracts', 'canonical contracts workspace');
+requireEqual(json.uiPackage.name, '@infinite-viewer/ui', 'canonical UI workspace');
+requireIncludes(entries.rootPackage, '@infinite-viewer/desktop', paths.rootPackage);
+requireExcludes(entries.rootPackage, '@atlas/', paths.rootPackage);
+requireIncludes(entries.desktopManifest, 'name = "infinite-viewer-desktop"', paths.desktopManifest);
 requireIncludes(entries.desktopManifest, 'default-run = "infinite-viewer"', paths.desktopManifest);
 requireIncludes(entries.canonicalDesktopBinary, 'atlas_desktop_lib::run()', paths.canonicalDesktopBinary);
 requireIncludes(entries.localGates, 'target/debug/infinite-viewer.exe', paths.localGates);
+
+const canonicalRustPackages = {
+  'apps/desktop/src-tauri/Cargo.toml': 'infinite-viewer-desktop',
+  'crates/accessibility-bridge/Cargo.toml': 'infinite-viewer-accessibility-bridge',
+  'crates/atlas-app/Cargo.toml': 'infinite-viewer-app',
+  'crates/atlas-bench/Cargo.toml': 'infinite-viewer-bench',
+  'crates/cache-store/Cargo.toml': 'infinite-viewer-cache-store',
+  'crates/catalog-store/Cargo.toml': 'infinite-viewer-catalog-store',
+  'crates/geometry-core/Cargo.toml': 'infinite-viewer-geometry-core',
+  'crates/library-scanner/Cargo.toml': 'infinite-viewer-library-scanner',
+  'crates/media-protocol/Cargo.toml': 'infinite-viewer-media-protocol',
+  'crates/media-worker/Cargo.toml': 'infinite-viewer-media-worker',
+  'crates/native-file-id/Cargo.toml': 'infinite-viewer-native-file-id',
+  'crates/native-path-key/Cargo.toml': 'infinite-viewer-native-path-key',
+  'crates/platform-integration/Cargo.toml': 'infinite-viewer-platform-integration',
+  'crates/reconciliation-core/Cargo.toml': 'infinite-viewer-reconciliation-core',
+  'crates/rename-core/Cargo.toml': 'infinite-viewer-rename-core',
+  'crates/rename-fs/Cargo.toml': 'infinite-viewer-rename-fs',
+  'crates/rename-runtime/Cargo.toml': 'infinite-viewer-rename-runtime',
+  'crates/renderer-wgpu/Cargo.toml': 'infinite-viewer-renderer-wgpu',
+  'crates/viewport-engine/Cargo.toml': 'infinite-viewer-viewport-engine',
+};
+await Promise.all(
+  Object.entries(canonicalRustPackages).map(async ([manifest, packageName]) => {
+    const source = await readFile(manifest, 'utf8');
+    requireMatch(source, new RegExp(`^\\[package\\]\\r?\\nname = "${packageName}"$`, 'mu'), manifest);
+  }),
+);
 
 for (const key of ['desktopE2EConfig', 'workstationE2EConfig']) {
   requirePrecedes(entries[key], 'INFINITE_VIEWER_E2E_BINARY', 'ATLAS_E2E_BINARY', paths[key]);
@@ -106,6 +148,11 @@ requireIncludes(entries.mediaHost, '"atlas-media-worker.exe"', paths.mediaHost);
 requireIncludes(entries.mediaHost, '"atlas-media-worker"', paths.mediaHost);
 requireIncludes(
   entries.mediaWorkerManifest,
+  'name = "infinite-viewer-media-worker"',
+  paths.mediaWorkerManifest,
+);
+requireIncludes(
+  entries.mediaWorkerManifest,
   'default-run = "infinite-viewer-media-worker"',
   paths.mediaWorkerManifest,
 );
@@ -121,6 +168,15 @@ requirePrecedes(entries.mediaHost, '"infinite-viewer-media-worker"', '"atlas-med
 requireIncludes(entries.app, 'data-testid="atlas-app"', paths.app);
 requireIncludes(entries.viewport, 'data-testid="atlas-viewport"', paths.viewport);
 requireIncludes(entries.status, 'data-testid="atlas-status"', paths.status);
+requireIncludes(entries.uiIndex, 'ViewerTooltipProvider', paths.uiIndex);
+requireIncludes(entries.uiTokens, 'viewerTokens', paths.uiTokens);
+requireIncludes(entries.uiTokens, 'viewerLightTheme', paths.uiTokens);
+requireIncludes(entries.uiTooltipProvider, 'ViewerTooltipProvider', paths.uiTooltipProvider);
+for (const key of ['uiIndex', 'uiTokens', 'uiTooltipProvider']) {
+  requireExcludes(entries[key], 'AtlasTooltipProvider', paths[key]);
+  requireExcludes(entries[key], 'atlasTokens', paths[key]);
+  requireExcludes(entries[key], 'atlasLightTheme', paths[key]);
+}
 
 for (const technicalName of [
   'ATLAS_PAGE_SIZE',
@@ -150,7 +206,7 @@ for (const key of [
 
 for (const heading of [
   '## Identité produit déjà canonique',
-  '## Noms transitoires à migrer avec compatibilité',
+  '## Identités migrées et compatibilités conservées',
   '## Identité persistée : migration obligatoire',
   '## Noms à ne pas rebrander',
   '## Ordre B11',
@@ -163,8 +219,11 @@ const frontendSources = await Promise.all(
   frontendFiles.map(async (file) => ({ file, source: await readFile(file, 'utf8') })),
 );
 for (const { file, source } of frontendSources) {
+  if (source.includes('@atlas/')) {
+    throw new Error(`${file} still imports a transitional npm workspace`);
+  }
   for (const [index, line] of source.split(/\r?\n/u).entries()) {
-    if (line.includes('Atlas') && !line.includes('AtlasTooltipProvider')) {
+    if (line.includes('Atlas')) {
       throw new Error(
         `${file}:${index + 1} introduces Atlas into the frontend outside the inventoried symbol`,
       );
@@ -173,7 +232,7 @@ for (const { file, source } of frontendSources) {
 }
 
 console.log(
-  'Viewer rebranding inventory validated: Infinite Viewer is public; runtime aliases stay transitional; texture-atlas names stay technical.',
+  'Viewer rebranding inventory validated: npm/Rust packages are canonical; runtime aliases stay compatible; texture-atlas names stay technical.',
 );
 
 async function sourceFiles(directory) {
@@ -203,6 +262,10 @@ function requireEqual(actual, expected, label) {
 
 function requireIncludes(text, expected, label) {
   if (!text.includes(expected)) throw new Error(`${label} is missing ${JSON.stringify(expected)}`);
+}
+
+function requireMatch(text, expected, label) {
+  if (!expected.test(text)) throw new Error(`${label} does not match ${String(expected)}`);
 }
 
 function requireExcludes(text, forbidden, label) {

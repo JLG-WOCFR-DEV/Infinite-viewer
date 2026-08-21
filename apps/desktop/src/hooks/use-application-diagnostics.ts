@@ -1,4 +1,4 @@
-import type { ViewportSyncResult } from '@atlas/contracts';
+import type { ViewportSyncResult } from '@infinite-viewer/contracts';
 
 import { useDiagnosticLogStore } from '../stores/use-diagnostic-log-store';
 import { useLibraryStore } from '../stores/use-library-store';

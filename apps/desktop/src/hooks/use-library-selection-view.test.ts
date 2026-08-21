@@ -1,4 +1,4 @@
-import type { BrowseAsset } from '@atlas/contracts';
+import type { BrowseAsset } from '@infinite-viewer/contracts';
 import { describe, expect, it } from 'vitest';
 
 import { createLibrarySelectionView } from './use-library-selection-view';

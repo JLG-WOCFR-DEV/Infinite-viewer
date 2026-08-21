@@ -1,5 +1,5 @@
 [package]
-name = "atlas-library-scanner"
+name = "infinite-viewer-library-scanner"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -7,12 +7,15 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[lib]
+name = "atlas_library_scanner"
+
 [lints]
 workspace = true
 
 [dependencies]
-atlas-native-file-id = { path = "../native-file-id" }
-atlas-native-path-key = { path = "../native-path-key" }
+atlas-native-file-id = { package = "infinite-viewer-native-file-id", path = "../native-file-id" }
+atlas-native-path-key = { package = "infinite-viewer-native-path-key", path = "../native-path-key" }
 blake3.workspace = true
 image.workspace = true
 notify.workspace = true

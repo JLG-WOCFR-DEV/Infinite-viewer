@@ -1,4 +1,4 @@
-import type { BrowseAsset, BrowsePage, RotationDirection } from '@atlas/contracts';
+import type { BrowseAsset, BrowsePage, RotationDirection } from '@infinite-viewer/contracts';
 import { useCallback, useState } from 'react';
 
 import type { PaletteCommand } from '../components/command-palette-model';

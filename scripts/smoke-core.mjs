@@ -66,7 +66,7 @@ run('rust-format', 'cargo', ['fmt', '--all', '--', '--check'], {
 run(
   'rust-core-check',
   'cargo',
-  ['check', '--locked', '--workspace', '--exclude', 'atlas-desktop', '--all-targets'],
+  ['check', '--locked', '--workspace', '--exclude', 'infinite-viewer-desktop', '--all-targets'],
   {
     when: hasCargo,
     reason: 'Cargo is not installed',
@@ -77,8 +77,8 @@ run(
   'rust-core-tests',
   'cargo',
   hasNextest
-    ? ['nextest', 'run', '--locked', '--workspace', '--exclude', 'atlas-desktop', '--profile', 'ci']
-    : ['test', '--locked', '--workspace', '--exclude', 'atlas-desktop'],
+    ? ['nextest', 'run', '--locked', '--workspace', '--exclude', 'infinite-viewer-desktop', '--profile', 'ci']
+    : ['test', '--locked', '--workspace', '--exclude', 'infinite-viewer-desktop'],
   { when: hasCargo, reason: 'Cargo is not installed', timeoutMs: 600_000 },
 );
 if (!quick) {
@@ -99,7 +99,7 @@ if (!quick) {
       'run',
       '--locked',
       '-p',
-      'atlas-bench',
+      'infinite-viewer-bench',
       '--release',
       '--',
       '--profile',

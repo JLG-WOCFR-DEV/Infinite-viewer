@@ -7,8 +7,8 @@ import type {
   RenamePreviewResult,
   RenameResumeResult,
   RenameSelection,
-} from '@atlas/contracts';
-import { atlasTokens } from '@atlas/ui/tokens.stylex';
+} from '@infinite-viewer/contracts';
+import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
 import { Effect, Either } from 'effect';
 import { ArrowRight, Check, LoaderCircle, X } from 'lucide-react';
@@ -100,14 +100,14 @@ const styles = stylex.create({
   },
   title: {
     margin: 0,
-    color: atlasTokens.text,
+    color: viewerTokens.text,
     fontSize: 12,
     fontWeight: 650,
     lineHeight: 1.3,
   },
   subtitle: {
     margin: '2px 0 0',
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 11,
     lineHeight: 1.35,
   },
@@ -118,15 +118,15 @@ const styles = stylex.create({
     placeItems: 'center',
     padding: 0,
     border: 0,
-    borderRadius: atlasTokens.radiusSmall,
+    borderRadius: viewerTokens.radiusSmall,
     backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     cursor: 'pointer',
     ':hover': {
-      color: atlasTokens.text,
+      color: viewerTokens.text,
     },
     ':focus-visible': {
-      outline: `2px solid ${atlasTokens.focus}`,
+      outline: `2px solid ${viewerTokens.focus}`,
       outlineOffset: 1,
     },
     ':disabled': {
@@ -140,7 +140,7 @@ const styles = stylex.create({
     padding: '10px 12px 12px',
   },
   label: {
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 11,
     fontWeight: 650,
   },
@@ -150,15 +150,15 @@ const styles = stylex.create({
     height: 34,
     padding: '0 1px',
     border: 0,
-    borderBottom: `1px solid ${atlasTokens.border}`,
+    borderBottom: `1px solid ${viewerTokens.border}`,
     borderRadius: 0,
     outline: 0,
     backgroundColor: 'transparent',
-    color: atlasTokens.text,
-    fontFamily: atlasTokens.fontMono,
+    color: viewerTokens.text,
+    fontFamily: viewerTokens.fontMono,
     fontSize: 11,
     ':focus': {
-      borderBottomColor: atlasTokens.focus,
+      borderBottomColor: viewerTokens.focus,
     },
     ':disabled': {
       opacity: 0.55,
@@ -166,7 +166,7 @@ const styles = stylex.create({
   },
   help: {
     margin: 0,
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 11,
     lineHeight: 1.45,
   },
@@ -182,11 +182,11 @@ const styles = stylex.create({
     justifyContent: 'space-between',
     gap: 8,
     padding: '8px 0 6px',
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 11,
   },
   previewCount: {
-    color: atlasTokens.text,
+    color: viewerTokens.text,
     fontVariantNumeric: 'tabular-nums',
   },
   previewList: {
@@ -208,14 +208,14 @@ const styles = stylex.create({
     gridTemplateColumns: 'minmax(0, 1fr) 16px minmax(0, 1fr)',
     alignItems: 'center',
     gap: 5,
-    color: atlasTokens.text,
+    color: viewerTokens.text,
     fontSize: 11,
   },
   reportRow: {
     gridTemplateColumns: 'minmax(0, 1fr) 16px minmax(0, 1fr) auto',
   },
   reportState: {
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 10,
     fontVariantNumeric: 'tabular-nums',
     whiteSpace: 'nowrap',
@@ -223,7 +223,7 @@ const styles = stylex.create({
   previewSource: {
     minWidth: 0,
     overflow: 'hidden',
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
@@ -234,13 +234,13 @@ const styles = stylex.create({
     whiteSpace: 'nowrap',
   },
   previewArrow: {
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
   },
   emptyPreview: {
     alignSelf: 'start',
     margin: 0,
     padding: '18px 0',
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 11,
     lineHeight: 1.5,
   },
@@ -255,18 +255,18 @@ const styles = stylex.create({
     alignItems: 'center',
     gap: 6,
     margin: 0,
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 11,
     lineHeight: 1.4,
   },
   success: {
-    color: atlasTokens.text,
+    color: viewerTokens.text,
   },
   warning: {
-    color: atlasTokens.warning,
+    color: viewerTokens.warning,
   },
   error: {
-    color: atlasTokens.danger,
+    color: viewerTokens.danger,
   },
   actionRow: {
     display: 'grid',
@@ -280,17 +280,17 @@ const styles = stylex.create({
     minHeight: 34,
     padding: '0 10px',
     border: 0,
-    borderRadius: atlasTokens.radiusSmall,
+    borderRadius: viewerTokens.radiusSmall,
     backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 11,
     fontWeight: 650,
     cursor: 'pointer',
     ':hover': {
-      color: atlasTokens.text,
+      color: viewerTokens.text,
     },
     ':focus-visible': {
-      outline: `2px solid ${atlasTokens.focus}`,
+      outline: `2px solid ${viewerTokens.focus}`,
       outlineOffset: 1,
     },
     ':disabled': {
@@ -299,10 +299,10 @@ const styles = stylex.create({
     },
   },
   primaryAction: {
-    color: atlasTokens.accentInk,
+    color: viewerTokens.accentInk,
     fontWeight: 720,
     ':hover': {
-      color: atlasTokens.accentInk,
+      color: viewerTokens.accentInk,
       textDecoration: 'underline',
       textUnderlineOffset: 3,
     },

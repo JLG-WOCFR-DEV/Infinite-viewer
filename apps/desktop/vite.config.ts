@@ -32,7 +32,7 @@ export default defineConfig(({ mode }) => ({
     dedupe: ['react', 'react-dom'],
   },
   optimizeDeps: {
-    exclude: ['@atlas/contracts', '@atlas/ui'],
+    exclude: ['@infinite-viewer/contracts', '@infinite-viewer/ui'],
   },
   server: {
     port: 1420,

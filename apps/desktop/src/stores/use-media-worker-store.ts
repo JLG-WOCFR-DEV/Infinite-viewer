@@ -1,4 +1,4 @@
-import type { MediaWorkerStatus, WorkerEvent, WorkerFailureCode } from '@atlas/contracts';
+import type { MediaWorkerStatus, WorkerEvent, WorkerFailureCode } from '@infinite-viewer/contracts';
 import { create } from 'zustand';
 
 import { recordDiagnostic } from './use-diagnostic-log-store';

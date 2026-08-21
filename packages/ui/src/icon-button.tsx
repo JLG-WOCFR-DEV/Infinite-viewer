@@ -2,7 +2,7 @@ import { Tooltip } from '@base-ui/react/tooltip';
 import * as stylex from '@stylexjs/stylex';
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
 
-import { atlasTokens } from './tokens.stylex';
+import { viewerTokens } from './tokens.stylex';
 
 type IconButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children'> & {
   readonly label: string;
@@ -18,17 +18,17 @@ const styles = stylex.create({
     alignItems: 'center',
     justifyContent: 'center',
     border: 0,
-    borderRadius: atlasTokens.radiusSmall,
+    borderRadius: viewerTokens.radiusSmall,
     backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     cursor: 'pointer',
     transition: 'background-color 120ms ease, color 120ms ease, border-color 120ms ease',
     ':hover': {
-      backgroundColor: atlasTokens.surfaceRaised,
-      color: atlasTokens.text,
+      backgroundColor: viewerTokens.surfaceRaised,
+      color: viewerTokens.text,
     },
     ':focus-visible': {
-      outline: `2px solid ${atlasTokens.focus}`,
+      outline: `2px solid ${viewerTokens.focus}`,
       outlineOffset: 1,
     },
     ':disabled': {
@@ -37,11 +37,11 @@ const styles = stylex.create({
     },
   },
   active: {
-    backgroundColor: atlasTokens.accent,
-    color: atlasTokens.accentText,
+    backgroundColor: viewerTokens.accent,
+    color: viewerTokens.accentText,
     ':hover': {
-      backgroundColor: atlasTokens.accent,
-      color: atlasTokens.accentText,
+      backgroundColor: viewerTokens.accent,
+      color: viewerTokens.accentText,
     },
   },
   positioner: {
@@ -50,11 +50,11 @@ const styles = stylex.create({
   popup: {
     maxWidth: 220,
     padding: '6px 8px',
-    border: `1px solid ${atlasTokens.border}`,
-    borderRadius: atlasTokens.radiusSmall,
-    backgroundColor: atlasTokens.surfaceRaised,
-    color: atlasTokens.text,
-    fontFamily: atlasTokens.fontSans,
+    border: `1px solid ${viewerTokens.border}`,
+    borderRadius: viewerTokens.radiusSmall,
+    backgroundColor: viewerTokens.surfaceRaised,
+    color: viewerTokens.text,
+    fontFamily: viewerTokens.fontSans,
     fontSize: 12,
     lineHeight: 1.35,
     boxShadow: '0 8px 24px rgb(0 0 0 / 28%)',

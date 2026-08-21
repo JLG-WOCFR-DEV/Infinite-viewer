@@ -12,11 +12,11 @@ workspace = true
 
 [dependencies]
 atlas-file-type-core = { path = "../file-type-core" }
-atlas-native-file-id = { path = "../native-file-id" }
+atlas-native-file-id = { package = "infinite-viewer-native-file-id", path = "../native-file-id" }
 thiserror.workspace = true
 tokio.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-atlas-native-path-key = { path = "../native-path-key" }
+atlas-native-path-key = { package = "infinite-viewer-native-path-key", path = "../native-path-key" }
 tokio = { workspace = true, features = [ "macros", "test-util" ] }

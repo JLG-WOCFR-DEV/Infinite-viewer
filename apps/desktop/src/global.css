@@ -14,13 +14,13 @@
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
-  --atlas-canvas: #111110;
+  --viewer-canvas: #111110;
 }
 
 :root[data-theme='light'] {
   color: #24231f;
   color-scheme: light;
-  --atlas-canvas: #edede8;
+  --viewer-canvas: #edede8;
 }
 
 * {

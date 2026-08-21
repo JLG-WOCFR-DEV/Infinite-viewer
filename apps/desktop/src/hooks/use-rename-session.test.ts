@@ -1,4 +1,4 @@
-import type { BrowseAsset, RenameOperationSummary } from '@atlas/contracts';
+import type { BrowseAsset, RenameOperationSummary } from '@infinite-viewer/contracts';
 import { describe, expect, it } from 'vitest';
 
 import {

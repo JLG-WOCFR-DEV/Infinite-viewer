@@ -4,7 +4,7 @@ import type {
   MediaWorkerStatus,
   ViewportSyncResult,
   ViewportVisibilitySnapshot,
-} from '@atlas/contracts';
+} from '@infinite-viewer/contracts';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import {

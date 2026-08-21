@@ -1,4 +1,4 @@
-import { LIBRARY_EVENTS, type LibraryWatchRescan } from '@atlas/contracts';
+import { LIBRARY_EVENTS, type LibraryWatchRescan } from '@infinite-viewer/contracts';
 import { useEffect } from 'react';
 
 import { recordDiagnostic } from '../stores/use-diagnostic-log-store';

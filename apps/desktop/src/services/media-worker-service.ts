@@ -6,8 +6,8 @@ import type {
   PreviewIngestResult,
   SequencedWorkerEvent,
   ViewportSyncResult,
-} from '@atlas/contracts';
-import { MEDIA_WORKER_COMMANDS, VIEWPORT_COMMANDS } from '@atlas/contracts';
+} from '@infinite-viewer/contracts';
+import { MEDIA_WORKER_COMMANDS, VIEWPORT_COMMANDS } from '@infinite-viewer/contracts';
 import { invoke } from '@tauri-apps/api/core';
 
 const BROWSER_FALLBACK_STATUS: MediaWorkerStatus = {

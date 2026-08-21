@@ -1,4 +1,9 @@
-import type { AssetClassification, BrowseAsset, LayoutMode, RotationDirection } from '@atlas/contracts';
+import type {
+  AssetClassification,
+  BrowseAsset,
+  LayoutMode,
+  RotationDirection,
+} from '@infinite-viewer/contracts';
 import { useEffect, useEffectEvent } from 'react';
 
 import {

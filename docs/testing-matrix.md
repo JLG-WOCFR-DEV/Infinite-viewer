@@ -5,21 +5,21 @@ GitHub Actions ni Dependabot ; un push ne déclenche rien et aucune preuve n’e
 
 ## Required layers
 
-| Couche                       | Runner                        | Déclenchement local                            | Preuve locale                        |
-| ---------------------------- | ----------------------------- | ---------------------------------------------- | ------------------------------------ |
-| Contrats du dépôt            | validateurs Node/Python       | profil `fast`, avant tout handoff              | manifeste + sortie sans échec        |
-| Manifests/configuration TOML | format et schémas Taplo       | profil `fast`                                  | zéro échec                           |
-| Format/lint/types frontend   | oxfmt, oxlint, TypeScript     | profil `fast`                                  | zéro avertissement/échec             |
-| Format/check/lint Rust       | rustfmt, rustc, Clippy        | profil `quality`                               | zéro avertissement/échec             |
-| Unitaires frontend           | Vitest                        | profil `fast`                                  | rapport de tests                     |
-| Unitaires/intégration Rust   | Nextest                       | profil `quality`                               | JUnit local                          |
-| E2E navigateur               | WebdriverIO + Chrome          | profil `quality`, avant handoff UI             | JUnit + captures d’échec locales     |
-| E2E desktop natif            | WebdriverIO Tauri embarqué    | profil `native` sur chaque OS affecté          | JUnit + logs propres à la plateforme |
-| Politique des dépendances    | cargo-deny                    | profils `quality`/`full`, hors ligne           | bans/licences/sources                |
-| Avis de vulnérabilité        | npm audit, cargo-deny/RustSec | flag explicite `--with-dependency-audits`      | avis locaux, résultat bloquant       |
-| Benchmark smoke              | atlas-bench optimisé          | profil `performance` après changement sensible | JSON versionné sous `artifacts/`     |
-| Soak core/prolongé           | smoke-core + atlas-bench      | profil `full`                                  | JSON optimisé local                  |
-| Soak matériel interactif     | labs + profil workstation     | session manuelle avant jalon performance       | JSON + traces mémoire/latence        |
+| Couche                       | Runner                             | Déclenchement local                            | Preuve locale                        |
+| ---------------------------- | ---------------------------------- | ---------------------------------------------- | ------------------------------------ |
+| Contrats du dépôt            | validateurs Node/Python            | profil `fast`, avant tout handoff              | manifeste + sortie sans échec        |
+| Manifests/configuration TOML | format et schémas Taplo            | profil `fast`                                  | zéro échec                           |
+| Format/lint/types frontend   | oxfmt, oxlint, TypeScript          | profil `fast`                                  | zéro avertissement/échec             |
+| Format/check/lint Rust       | rustfmt, rustc, Clippy             | profil `quality`                               | zéro avertissement/échec             |
+| Unitaires frontend           | Vitest                             | profil `fast`                                  | rapport de tests                     |
+| Unitaires/intégration Rust   | Nextest                            | profil `quality`                               | JUnit local                          |
+| E2E navigateur               | WebdriverIO + Chrome               | profil `quality`, avant handoff UI             | JUnit + captures d’échec locales     |
+| E2E desktop natif            | WebdriverIO Tauri embarqué         | profil `native` sur chaque OS affecté          | JUnit + logs propres à la plateforme |
+| Politique des dépendances    | cargo-deny                         | profils `quality`/`full`, hors ligne           | bans/licences/sources                |
+| Avis de vulnérabilité        | npm audit, cargo-deny/RustSec      | flag explicite `--with-dependency-audits`      | avis locaux, résultat bloquant       |
+| Benchmark smoke              | infinite-viewer-bench optimisé     | profil `performance` après changement sensible | JSON versionné sous `artifacts/`     |
+| Soak core/prolongé           | smoke-core + infinite-viewer-bench | profil `full`                                  | JSON optimisé local                  |
+| Soak matériel interactif     | labs + profil workstation          | session manuelle avant jalon performance       | JSON + traces mémoire/latence        |
 
 ## Platform matrix
 

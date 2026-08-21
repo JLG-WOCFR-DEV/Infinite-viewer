@@ -8,7 +8,7 @@ import {
   type RenamePreviewResult,
   type RenameResumeResult,
   type ScanIssue,
-} from '@atlas/contracts';
+} from '@infinite-viewer/contracts';
 
 import {
   browseClassificationFilterIsActive,

@@ -1,4 +1,4 @@
-import type { ViewportCropUpdate, ViewportInputEvent, ViewportSyncResult } from '@atlas/contracts';
+import type { ViewportCropUpdate, ViewportInputEvent, ViewportSyncResult } from '@infinite-viewer/contracts';
 import { useCallback, useEffect, useRef, type RefObject } from 'react';
 
 import { applyViewportInput } from '../services/viewport-service';

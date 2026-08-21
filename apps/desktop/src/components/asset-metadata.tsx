@@ -1,5 +1,5 @@
-import type { BrowseAsset, LayoutMode } from '@atlas/contracts';
-import { atlasTokens } from '@atlas/ui/tokens.stylex';
+import type { BrowseAsset, LayoutMode } from '@infinite-viewer/contracts';
+import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
 
 import { CROP_PRESETS, isCropPresetActive } from '../geometry-model';
@@ -16,7 +16,7 @@ const styles = stylex.create({
   inspectorName: {
     margin: '0 12px 4px',
     overflow: 'hidden',
-    color: atlasTokens.text,
+    color: viewerTokens.text,
     fontSize: 12,
     fontWeight: 620,
     textOverflow: 'ellipsis',
@@ -25,15 +25,15 @@ const styles = stylex.create({
   inspectorPath: {
     margin: '0 12px 14px',
     overflow: 'hidden',
-    color: atlasTokens.textMuted,
-    fontFamily: atlasTokens.fontMono,
+    color: viewerTokens.textMuted,
+    fontFamily: viewerTokens.fontMono,
     fontSize: 9,
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
   selectionNote: {
     margin: '0 12px 12px',
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 9,
     lineHeight: 1.4,
   },
@@ -46,12 +46,12 @@ const styles = stylex.create({
     fontSize: 11,
   },
   term: {
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
   },
   value: {
     margin: 0,
-    color: atlasTokens.text,
-    fontFamily: atlasTokens.fontMono,
+    color: viewerTokens.text,
+    fontFamily: viewerTokens.fontMono,
   },
 });
 

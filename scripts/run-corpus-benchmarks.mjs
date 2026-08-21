@@ -43,7 +43,7 @@ async function runCorpus(corpusRoot, output) {
     'run',
     '--locked',
     '-p',
-    'atlas-bench',
+    'infinite-viewer-bench',
     '--release',
     '--',
     '--profile',

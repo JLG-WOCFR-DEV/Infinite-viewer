@@ -1,4 +1,4 @@
-import { LIBRARY_EVENTS } from '@atlas/contracts';
+import { LIBRARY_EVENTS } from '@infinite-viewer/contracts';
 import { useCallback, useEffect, useState } from 'react';
 
 import { recordDiagnostic } from '../stores/use-diagnostic-log-store';

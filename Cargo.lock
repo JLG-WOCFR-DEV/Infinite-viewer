@@ -109,77 +109,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "atlas-accessibility-bridge"
-version = "0.0.1"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "atlas-app"
-version = "0.0.1"
-dependencies = [
- "atlas-viewport-engine",
- "serde",
-]
-
-[[package]]
-name = "atlas-bench"
-version = "0.0.1"
-dependencies = [
- "anyhow",
- "atlas-cache-store",
- "atlas-catalog-store",
- "atlas-library-scanner",
- "atlas-media-protocol",
- "atlas-media-worker",
- "atlas-viewport-engine",
- "glam",
- "rusqlite",
- "serde",
- "serde_json",
- "tempfile",
- "uuid",
-]
-
-[[package]]
-name = "atlas-cache-store"
-version = "0.0.1"
-dependencies = [
- "blake3",
- "serde",
- "tempfile",
- "thiserror 2.0.20",
-]
-
-[[package]]
 name = "atlas-capture-core"
 version = "0.0.1"
 dependencies = [
  "atlas-color-core",
  "serde",
  "thiserror 2.0.20",
- "uuid",
-]
-
-[[package]]
-name = "atlas-catalog-store"
-version = "0.0.1"
-dependencies = [
- "atlas-file-type-core",
- "atlas-geometry-core",
- "atlas-library-scanner",
- "atlas-native-file-id",
- "atlas-native-path-key",
- "atlas-reconciliation-core",
- "atlas-rename-core",
- "fs2",
- "image",
- "rusqlite",
- "serde",
- "tempfile",
- "thiserror 2.0.20",
- "tokio",
  "uuid",
 ]
 
@@ -241,52 +176,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "atlas-desktop"
-version = "0.0.1"
-dependencies = [
- "atlas-accessibility-bridge",
- "atlas-app",
- "atlas-cache-store",
- "atlas-catalog-store",
- "atlas-geometry-core",
- "atlas-library-scanner",
- "atlas-media-protocol",
- "atlas-native-file-id",
- "atlas-native-path-key",
- "atlas-rename-core",
- "atlas-rename-runtime",
- "atlas-renderer-wgpu",
- "atlas-viewport-engine",
- "blake3",
- "fs2",
- "glam",
- "libc",
- "raw-window-handle",
- "rusqlite",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tauri-plugin-wdio",
- "tauri-plugin-wdio-webdriver",
- "tempfile",
- "thiserror 2.0.20",
- "tokio",
- "uuid",
- "wgpu",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "atlas-file-type-coordinator"
 version = "0.0.1"
 dependencies = [
- "atlas-catalog-store",
  "atlas-file-type-core",
  "atlas-file-type-scheduler",
- "atlas-library-scanner",
  "image",
+ "infinite-viewer-catalog-store",
+ "infinite-viewer-library-scanner",
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
@@ -297,8 +194,8 @@ dependencies = [
 name = "atlas-file-type-core"
 version = "0.0.1"
 dependencies = [
- "atlas-native-file-id",
- "atlas-native-path-key",
+ "infinite-viewer-native-file-id",
+ "infinite-viewer-native-path-key",
  "thiserror 2.0.20",
  "tokio",
  "uuid",
@@ -310,8 +207,8 @@ version = "0.0.1"
 dependencies = [
  "atlas-file-type-core",
  "atlas-file-type-supervisor",
- "atlas-native-file-id",
- "atlas-native-path-key",
+ "infinite-viewer-native-file-id",
+ "infinite-viewer-native-path-key",
  "serde",
  "serde_json",
  "sha2",
@@ -325,8 +222,8 @@ dependencies = [
 name = "atlas-file-type-protocol"
 version = "0.0.1"
 dependencies = [
- "atlas-native-file-id",
- "atlas-native-path-key",
+ "infinite-viewer-native-file-id",
+ "infinite-viewer-native-path-key",
  "thiserror 2.0.20",
  "uuid",
 ]
@@ -347,8 +244,8 @@ name = "atlas-file-type-scheduler"
 version = "0.0.1"
 dependencies = [
  "atlas-file-type-core",
- "atlas-native-file-id",
- "atlas-native-path-key",
+ "infinite-viewer-native-file-id",
+ "infinite-viewer-native-path-key",
  "thiserror 2.0.20",
  "tokio",
  "uuid",
@@ -360,8 +257,8 @@ version = "0.0.1"
 dependencies = [
  "atlas-file-type-core",
  "atlas-file-type-protocol",
- "atlas-native-file-id",
- "atlas-native-path-key",
+ "infinite-viewer-native-file-id",
+ "infinite-viewer-native-path-key",
  "sha2",
  "tempfile",
  "thiserror 2.0.20",
@@ -374,7 +271,7 @@ name = "atlas-file-type-worker"
 version = "0.0.1"
 dependencies = [
  "atlas-file-type-protocol",
- "atlas-native-file-id",
+ "infinite-viewer-native-file-id",
  "libc",
  "magika",
  "ort",
@@ -382,14 +279,6 @@ dependencies = [
  "thiserror 2.0.20",
  "uuid",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "atlas-geometry-core"
-version = "0.0.1"
-dependencies = [
- "serde",
- "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -403,71 +292,6 @@ dependencies = [
  "serde_json",
  "uuid",
 ]
-
-[[package]]
-name = "atlas-library-scanner"
-version = "0.0.1"
-dependencies = [
- "atlas-native-file-id",
- "atlas-native-path-key",
- "blake3",
- "image",
- "notify",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.20",
- "uuid",
- "walkdir",
-]
-
-[[package]]
-name = "atlas-media-protocol"
-version = "0.0.1"
-dependencies = [
- "atlas-native-file-id",
- "atlas-native-path-key",
- "serde",
- "serde_json",
- "thiserror 2.0.20",
- "uuid",
-]
-
-[[package]]
-name = "atlas-media-worker"
-version = "0.0.1"
-dependencies = [
- "anyhow",
- "atlas-media-protocol",
- "atlas-native-file-id",
- "blake3",
- "image",
- "libc",
- "serde_json",
- "tempfile",
- "thiserror 2.0.20",
- "uuid",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "atlas-native-file-id"
-version = "0.0.1"
-dependencies = [
- "tempfile",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "atlas-native-path-key"
-version = "0.0.1"
-dependencies = [
- "thiserror 2.0.20",
-]
-
-[[package]]
-name = "atlas-platform-integration"
-version = "0.0.1"
 
 [[package]]
 name = "atlas-provider-filen-cli"
@@ -516,77 +340,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "atlas-reconciliation-core"
-version = "0.0.1"
-
-[[package]]
-name = "atlas-rename-core"
-version = "0.0.1"
-dependencies = [
- "atlas-native-file-id",
- "atlas-native-path-key",
- "blake3",
- "thiserror 2.0.20",
- "uuid",
-]
-
-[[package]]
-name = "atlas-rename-fs"
-version = "0.0.1"
-dependencies = [
- "atlas-native-file-id",
- "atlas-native-path-key",
- "atlas-rename-core",
- "blake3",
- "core-foundation-sys",
- "libc",
- "tempfile",
- "thiserror 2.0.20",
- "uuid",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "atlas-rename-runtime"
-version = "0.0.1"
-dependencies = [
- "atlas-catalog-store",
- "atlas-library-scanner",
- "atlas-native-path-key",
- "atlas-rename-core",
- "atlas-rename-fs",
- "image",
- "tempfile",
- "thiserror 2.0.20",
- "uuid",
-]
-
-[[package]]
-name = "atlas-renderer-wgpu"
-version = "0.0.1"
-dependencies = [
- "atlas-viewport-engine",
- "bytemuck",
- "glam",
- "wgpu",
-]
-
-[[package]]
 name = "atlas-secret-store"
 version = "0.0.1"
 dependencies = [
  "parking_lot",
  "serde",
  "thiserror 2.0.20",
-]
-
-[[package]]
-name = "atlas-viewport-engine"
-version = "0.0.1"
-dependencies = [
- "glam",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -2444,6 +2203,247 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a588916bfdfd92e71cacef98a63d9b1f0d74d6599980d11894290e7ddefffcf7"
 dependencies = [
  "cfb",
+]
+
+[[package]]
+name = "infinite-viewer-accessibility-bridge"
+version = "0.0.1"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "infinite-viewer-app"
+version = "0.0.1"
+dependencies = [
+ "infinite-viewer-viewport-engine",
+ "serde",
+]
+
+[[package]]
+name = "infinite-viewer-bench"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "glam",
+ "infinite-viewer-cache-store",
+ "infinite-viewer-catalog-store",
+ "infinite-viewer-library-scanner",
+ "infinite-viewer-media-protocol",
+ "infinite-viewer-media-worker",
+ "infinite-viewer-viewport-engine",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
+name = "infinite-viewer-cache-store"
+version = "0.0.1"
+dependencies = [
+ "blake3",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.20",
+]
+
+[[package]]
+name = "infinite-viewer-catalog-store"
+version = "0.0.1"
+dependencies = [
+ "atlas-file-type-core",
+ "fs2",
+ "image",
+ "infinite-viewer-geometry-core",
+ "infinite-viewer-library-scanner",
+ "infinite-viewer-native-file-id",
+ "infinite-viewer-native-path-key",
+ "infinite-viewer-reconciliation-core",
+ "infinite-viewer-rename-core",
+ "rusqlite",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "infinite-viewer-desktop"
+version = "0.0.1"
+dependencies = [
+ "blake3",
+ "fs2",
+ "glam",
+ "infinite-viewer-accessibility-bridge",
+ "infinite-viewer-app",
+ "infinite-viewer-cache-store",
+ "infinite-viewer-catalog-store",
+ "infinite-viewer-geometry-core",
+ "infinite-viewer-library-scanner",
+ "infinite-viewer-media-protocol",
+ "infinite-viewer-native-file-id",
+ "infinite-viewer-native-path-key",
+ "infinite-viewer-rename-core",
+ "infinite-viewer-rename-runtime",
+ "infinite-viewer-renderer-wgpu",
+ "infinite-viewer-viewport-engine",
+ "libc",
+ "raw-window-handle",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-wdio",
+ "tauri-plugin-wdio-webdriver",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "uuid",
+ "wgpu",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "infinite-viewer-geometry-core"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "thiserror 2.0.20",
+]
+
+[[package]]
+name = "infinite-viewer-library-scanner"
+version = "0.0.1"
+dependencies = [
+ "blake3",
+ "image",
+ "infinite-viewer-native-file-id",
+ "infinite-viewer-native-path-key",
+ "notify",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
+ "uuid",
+ "walkdir",
+]
+
+[[package]]
+name = "infinite-viewer-media-protocol"
+version = "0.0.1"
+dependencies = [
+ "infinite-viewer-native-file-id",
+ "infinite-viewer-native-path-key",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "uuid",
+]
+
+[[package]]
+name = "infinite-viewer-media-worker"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "image",
+ "infinite-viewer-media-protocol",
+ "infinite-viewer-native-file-id",
+ "libc",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "infinite-viewer-native-file-id"
+version = "0.0.1"
+dependencies = [
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "infinite-viewer-native-path-key"
+version = "0.0.1"
+dependencies = [
+ "thiserror 2.0.20",
+]
+
+[[package]]
+name = "infinite-viewer-platform-integration"
+version = "0.0.1"
+
+[[package]]
+name = "infinite-viewer-reconciliation-core"
+version = "0.0.1"
+
+[[package]]
+name = "infinite-viewer-rename-core"
+version = "0.0.1"
+dependencies = [
+ "blake3",
+ "infinite-viewer-native-file-id",
+ "infinite-viewer-native-path-key",
+ "thiserror 2.0.20",
+ "uuid",
+]
+
+[[package]]
+name = "infinite-viewer-rename-fs"
+version = "0.0.1"
+dependencies = [
+ "blake3",
+ "core-foundation-sys",
+ "infinite-viewer-native-file-id",
+ "infinite-viewer-native-path-key",
+ "infinite-viewer-rename-core",
+ "libc",
+ "tempfile",
+ "thiserror 2.0.20",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "infinite-viewer-rename-runtime"
+version = "0.0.1"
+dependencies = [
+ "image",
+ "infinite-viewer-catalog-store",
+ "infinite-viewer-library-scanner",
+ "infinite-viewer-native-path-key",
+ "infinite-viewer-rename-core",
+ "infinite-viewer-rename-fs",
+ "tempfile",
+ "thiserror 2.0.20",
+ "uuid",
+]
+
+[[package]]
+name = "infinite-viewer-renderer-wgpu"
+version = "0.0.1"
+dependencies = [
+ "bytemuck",
+ "glam",
+ "infinite-viewer-viewport-engine",
+ "wgpu",
+]
+
+[[package]]
+name = "infinite-viewer-viewport-engine"
+version = "0.0.1"
+dependencies = [
+ "glam",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

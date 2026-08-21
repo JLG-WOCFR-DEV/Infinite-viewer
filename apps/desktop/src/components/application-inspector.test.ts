@@ -1,4 +1,4 @@
-import type { RenameOperationSummary } from '@atlas/contracts';
+import type { RenameOperationSummary } from '@infinite-viewer/contracts';
 import { describe, expect, it } from 'vitest';
 
 import type { RenameSession } from '../hooks/use-rename-session';

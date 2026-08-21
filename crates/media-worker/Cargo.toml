@@ -1,24 +1,33 @@
 [package]
-name = "atlas-media-worker"
+name = "infinite-viewer-media-worker"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+autobins = false
 default-run = "infinite-viewer-media-worker"
 
 [lib]
 name = "atlas_media_worker"
 path = "src/lib.rs"
 
+[[bin]]
+name = "infinite-viewer-media-worker"
+path = "src/bin/infinite-viewer-media-worker.rs"
+
+[[bin]]
+name = "atlas-media-worker"
+path = "src/main.rs"
+
 [lints]
 workspace = true
 
 [dependencies]
 anyhow.workspace = true
-atlas-media-protocol = { path = "../media-protocol" }
-atlas-native-file-id = { path = "../native-file-id" }
+atlas-media-protocol = { package = "infinite-viewer-media-protocol", path = "../media-protocol" }
+atlas-native-file-id = { package = "infinite-viewer-native-file-id", path = "../native-file-id" }
 blake3.workspace = true
 image.workspace = true
 serde_json.workspace = true

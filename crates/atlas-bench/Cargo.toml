@@ -1,26 +1,32 @@
 [package]
-name = "atlas-bench"
+name = "infinite-viewer-bench"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+autobins = false
+default-run = "infinite-viewer-bench"
+
+[[bin]]
+name = "infinite-viewer-bench"
+path = "src/main.rs"
 
 [lints]
 workspace = true
 
 [dependencies]
 anyhow.workspace = true
-atlas-cache-store = { path = "../cache-store" }
-atlas-catalog-store = { path = "../catalog-store" }
-atlas-library-scanner = { path = "../library-scanner" }
-atlas-media-protocol = { path = "../media-protocol" }
-atlas-media-worker = { path = "../media-worker" }
+atlas-cache-store = { package = "infinite-viewer-cache-store", path = "../cache-store" }
+atlas-catalog-store = { package = "infinite-viewer-catalog-store", path = "../catalog-store" }
+atlas-library-scanner = { package = "infinite-viewer-library-scanner", path = "../library-scanner" }
+atlas-media-protocol = { package = "infinite-viewer-media-protocol", path = "../media-protocol" }
+atlas-media-worker = { package = "infinite-viewer-media-worker", path = "../media-worker" }
 glam.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true
 tempfile.workspace = true
 uuid.workspace = true
-viewport-engine = { package = "atlas-viewport-engine", path = "../viewport-engine" }
+viewport-engine = { package = "infinite-viewer-viewport-engine", path = "../viewport-engine" }

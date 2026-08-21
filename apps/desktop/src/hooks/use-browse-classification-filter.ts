@@ -2,7 +2,7 @@ import {
   EMPTY_BROWSE_CLASSIFICATION_FILTER,
   type BrowseClassificationFilter,
   type BrowsePage,
-} from '@atlas/contracts';
+} from '@infinite-viewer/contracts';
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 
 import { useLibraryStore, type LibraryStatus } from '../stores/use-library-store';

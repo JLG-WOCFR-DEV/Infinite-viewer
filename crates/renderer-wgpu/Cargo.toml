@@ -1,5 +1,5 @@
 [package]
-name = "atlas-renderer-wgpu"
+name = "infinite-viewer-renderer-wgpu"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -7,12 +7,15 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[lib]
+name = "atlas_renderer_wgpu"
+
 [lints]
 workspace = true
 
 [dependencies]
 bytemuck.workspace = true
-viewport-engine = { package = "atlas-viewport-engine", path = "../viewport-engine" }
+viewport-engine = { package = "infinite-viewer-viewport-engine", path = "../viewport-engine" }
 wgpu.workspace = true
 
 [dev-dependencies]

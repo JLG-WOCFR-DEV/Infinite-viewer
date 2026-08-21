@@ -7,7 +7,7 @@ import type {
   RenamePreviewResult,
   RenameResumeResult,
   RotationDirection,
-} from '@atlas/contracts';
+} from '@infinite-viewer/contracts';
 import * as stylex from '@stylexjs/stylex';
 import type { RefObject } from 'react';
 

@@ -36,11 +36,11 @@ For UI flows:
 
 ```bash
 npm run test:e2e:browser
-cargo build -p atlas-desktop --features e2e
-INFINITE_VIEWER_E2E_BINARY=target/debug/atlas-desktop npm run test:e2e:desktop
+cargo build -p infinite-viewer-desktop --features e2e
+INFINITE_VIEWER_E2E_BINARY=target/debug/infinite-viewer npm run test:e2e:desktop
 ```
 
-Use `target/debug/atlas-desktop.exe` on Windows.
+Use `target/debug/infinite-viewer.exe` on Windows.
 
 ## Pull requests
 

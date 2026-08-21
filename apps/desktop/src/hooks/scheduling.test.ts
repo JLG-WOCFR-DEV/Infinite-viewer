@@ -1,4 +1,4 @@
-import type { BrowseAsset, ViewportPageWindow } from '@atlas/contracts';
+import type { BrowseAsset, ViewportPageWindow } from '@infinite-viewer/contracts';
 import { describe, expect, it } from 'vitest';
 
 import { browseWindowKey, shouldLoadBrowseWindow } from './browse-window-scheduling';

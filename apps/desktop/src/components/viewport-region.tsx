@@ -1,4 +1,4 @@
-import { VIEWPORT_EVENTS } from '@atlas/contracts';
+import { VIEWPORT_EVENTS } from '@infinite-viewer/contracts';
 import type {
   BrowseAsset,
   LayoutMode,
@@ -7,8 +7,8 @@ import type {
   ViewportAccessibilitySnapshot,
   ViewportScenePayload,
   ViewportSyncResult,
-} from '@atlas/contracts';
-import { atlasTokens } from '@atlas/ui/tokens.stylex';
+} from '@infinite-viewer/contracts';
+import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
 import {
   useCallback,
@@ -75,7 +75,7 @@ const styles = stylex.create({
     display: 'flex',
     alignItems: 'center',
     gap: 8,
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 11,
     letterSpacing: '0.01em',
     pointerEvents: 'none',
@@ -86,7 +86,7 @@ const styles = stylex.create({
     display: 'grid',
     placeItems: 'center',
     padding: 32,
-    backgroundColor: atlasTokens.canvas,
+    backgroundColor: viewerTokens.canvas,
   },
   emptyContent: {
     width: 'min(420px, 100%)',
@@ -96,21 +96,21 @@ const styles = stylex.create({
     textAlign: 'center',
   },
   emptyMark: {
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 34,
     fontWeight: 650,
     lineHeight: 1,
   },
   emptyTitle: {
     margin: 0,
-    color: atlasTokens.text,
+    color: viewerTokens.text,
     fontSize: 18,
     fontWeight: 650,
   },
   emptyDescription: {
     maxWidth: 360,
     margin: 0,
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 12,
     lineHeight: 1.55,
   },
@@ -124,15 +124,15 @@ const styles = stylex.create({
     border: 0,
     borderRadius: 7,
     backgroundColor: 'transparent',
-    color: atlasTokens.text,
+    color: viewerTokens.text,
     cursor: 'pointer',
     fontSize: 12,
     fontWeight: 650,
     ':hover': {
-      backgroundColor: atlasTokens.surfaceSelected,
+      backgroundColor: viewerTokens.surfaceSelected,
     },
     ':focus-visible': {
-      outline: `2px solid ${atlasTokens.focus}`,
+      outline: `2px solid ${viewerTokens.focus}`,
       outlineOffset: 2,
     },
   },
@@ -144,21 +144,21 @@ const styles = stylex.create({
     marginTop: 4,
   },
   emptyActionAccent: {
-    backgroundColor: atlasTokens.accent,
-    color: atlasTokens.accentText,
+    backgroundColor: viewerTokens.accent,
+    color: viewerTokens.accentText,
     ':hover': {
-      backgroundColor: atlasTokens.accentStrong,
+      backgroundColor: viewerTokens.accentStrong,
     },
   },
   emptyDropTarget: {
-    outline: `2px solid ${atlasTokens.accent}`,
+    outline: `2px solid ${viewerTokens.accent}`,
     outlineOffset: -8,
   },
   dot: {
     width: 6,
     height: 6,
     borderRadius: 999,
-    backgroundColor: atlasTokens.textMuted,
+    backgroundColor: viewerTokens.textMuted,
   },
   accessibilityTree: {
     position: 'absolute',

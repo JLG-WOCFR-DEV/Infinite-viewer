@@ -7,7 +7,7 @@ import type {
   RenameOperationSummary,
   RenamePreviewResult,
   RenameResumeResult,
-} from '@atlas/contracts';
+} from '@infinite-viewer/contracts';
 import { Effect } from 'effect';
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 

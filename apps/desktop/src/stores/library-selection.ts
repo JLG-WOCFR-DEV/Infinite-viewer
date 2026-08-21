@@ -1,4 +1,4 @@
-import type { BrowseAsset } from '@atlas/contracts';
+import type { BrowseAsset } from '@infinite-viewer/contracts';
 
 export type AssetSelectionMode = 'replace' | 'toggle' | 'range';
 

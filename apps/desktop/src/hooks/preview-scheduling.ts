@@ -1,4 +1,9 @@
-import type { BrowseAsset, JobPriority, LayoutMode, ViewportVisibilitySnapshot } from '@atlas/contracts';
+import type {
+  BrowseAsset,
+  JobPriority,
+  LayoutMode,
+  ViewportVisibilitySnapshot,
+} from '@infinite-viewer/contracts';
 
 export const BROWSE_PREVIEW_EDGE = 160;
 export const FOCUS_PREVIEW_EDGE = 640;

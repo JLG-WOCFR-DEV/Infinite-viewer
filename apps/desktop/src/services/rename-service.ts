@@ -13,7 +13,7 @@ import type {
   RenameResumePrepareResult,
   RenameResumeResult,
   RenameUndoPreviewRequest,
-} from '@atlas/contracts';
+} from '@infinite-viewer/contracts';
 import {
   RENAME_COMMANDS,
   RenameExecutionResultSchema,
@@ -27,7 +27,7 @@ import {
   RenameResumePrepareRequestSchema,
   RenameResumePrepareResultSchema,
   RenameResumeResultSchema,
-} from '@atlas/contracts';
+} from '@infinite-viewer/contracts';
 import { invoke } from '@tauri-apps/api/core';
 import { Effect, Schema } from 'effect';
 

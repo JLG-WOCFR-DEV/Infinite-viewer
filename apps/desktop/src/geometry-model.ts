@@ -1,4 +1,4 @@
-import type { BrowseAsset, NormalizedCrop } from '@atlas/contracts';
+import type { BrowseAsset, NormalizedCrop } from '@infinite-viewer/contracts';
 
 export const CROP_PRESETS: ReadonlyArray<{
   readonly label: string;

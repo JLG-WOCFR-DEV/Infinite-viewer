@@ -1,5 +1,5 @@
-import type { BrowseClassificationFilter } from '@atlas/contracts';
-import { atlasTokens } from '@atlas/ui/tokens.stylex';
+import type { BrowseClassificationFilter } from '@infinite-viewer/contracts';
+import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
 import { FolderOpen } from 'lucide-react';
 import type { Dispatch, SetStateAction } from 'react';
@@ -39,7 +39,7 @@ const styles = stylex.create({
   },
   sectionLabel: {
     margin: '0 0 8px',
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 10,
     fontWeight: 680,
     letterSpacing: '0.08em',
@@ -58,18 +58,18 @@ const styles = stylex.create({
     border: 0,
     borderRadius: 6,
     backgroundColor: 'transparent',
-    color: atlasTokens.textMuted,
+    color: viewerTokens.textMuted,
     fontSize: 12,
     textAlign: 'left',
     cursor: 'pointer',
     ':hover': {
-      backgroundColor: atlasTokens.surface,
-      color: atlasTokens.text,
+      backgroundColor: viewerTokens.surface,
+      color: viewerTokens.text,
     },
   },
   activeItem: {
     backgroundColor: 'transparent',
-    color: atlasTokens.text,
+    color: viewerTokens.text,
     fontWeight: 650,
   },
   staticItem: {
@@ -77,8 +77,8 @@ const styles = stylex.create({
   },
   count: {
     marginLeft: 'auto',
-    color: atlasTokens.textMuted,
-    fontFamily: atlasTokens.fontMono,
+    color: viewerTokens.textMuted,
+    fontFamily: viewerTokens.fontMono,
     fontSize: 10,
   },
   sourcePath: {

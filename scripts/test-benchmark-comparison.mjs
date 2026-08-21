@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-const directory = await mkdtemp(join(tmpdir(), 'atlas-benchmark-comparison-'));
+const directory = await mkdtemp(join(tmpdir(), 'infinite-viewer-benchmark-comparison-'));
 const baseline = report('baseline', 'controlled-m4', 100, 150);
 const acceptable = report('current-pass', 'controlled-m4', 110, 170);
 const regression = report('current-fail', 'controlled-m4', 140, 210);

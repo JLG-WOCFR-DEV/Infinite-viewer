@@ -133,7 +133,7 @@ if (full && cargoOk && rustcOk) {
   commandCheck(
     'Tauri E2E feature check',
     'cargo',
-    ['check', '--locked', '-p', 'atlas-desktop', '--features', 'e2e'],
+    ['check', '--locked', '-p', 'infinite-viewer-desktop', '--features', 'e2e'],
     true,
   );
   commandCheck('Benchmark smoke p95 gate', 'npm', ['run', 'bench:smoke'], true);

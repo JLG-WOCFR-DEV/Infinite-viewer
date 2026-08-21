@@ -1,4 +1,4 @@
-import type { ReopenedLibrary } from '@atlas/contracts';
+import type { ReopenedLibrary } from '@infinite-viewer/contracts';
 import { useEffect } from 'react';
 
 import { useLibraryStore } from '../stores/use-library-store';

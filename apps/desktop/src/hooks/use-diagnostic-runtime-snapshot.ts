@@ -1,4 +1,4 @@
-import type { MediaWorkerStatus, ViewportSyncResult } from '@atlas/contracts';
+import type { MediaWorkerStatus, ViewportSyncResult } from '@infinite-viewer/contracts';
 import { useMemo } from 'react';
 
 import type { DiagnosticRuntimeSnapshot, DiagnosticViewportProbe } from '../diagnostics/diagnostic-report';

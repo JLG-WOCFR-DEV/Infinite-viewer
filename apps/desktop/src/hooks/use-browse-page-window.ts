@@ -1,4 +1,4 @@
-import type { BrowseClassificationFilter, BrowsePage, LayoutMode } from '@atlas/contracts';
+import type { BrowseClassificationFilter, BrowsePage, LayoutMode } from '@infinite-viewer/contracts';
 import { useEffect, useRef } from 'react';
 
 import { readBrowsePage } from '../services/library-service';
