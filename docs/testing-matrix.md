@@ -21,6 +21,7 @@ GitHub Actions ni Dependabot ; un push ne déclenche rien et aucune preuve n’e
 | Soak core/prolongé           | smoke-core + infinite-viewer-bench  | profil `full`                                  | JSON optimisé local                  |
 | Soak matériel interactif     | labs + profil workstation           | session manuelle avant jalon performance       | JSON + traces mémoire/latence        |
 | Processus natif bout-en-bout | `native-process.workstation.e2e.ts` | session release sur machine contrôlée Windows  | JSON startup/action/RAM/CPU/taille   |
+| Idle production Windows      | `run-production-idle-benchmark.mjs` | release sans E2E/WebDriver, profil froid isolé | JSON startup/arbre/RAM/CPU/taille    |
 
 ## Platform matrix
 
@@ -41,6 +42,10 @@ matériel représentatif indiqué.
 La preuve processus Windows courante est `artifacts/benchmarks/native-process-windows-d319fb6.json`. Elle est
 `evidenceValid`, mais mesure un exécutable release non bundlé (`bundleActive: false`) et ne ferme donc ni le packaging
 ni la matrice macOS.
+
+La preuve idle production courante est `artifacts/benchmarks/native-production-idle-windows-df88981.json`. Elle est
+verte sans WebDriver ni feature E2E après 30 secondes de stabilisation, mais reste non bundlée et Windows uniquement.
+Les rapports WebDriver rouges sont conservés comme diagnostics séparés.
 
 ## Commandes par plateforme
 

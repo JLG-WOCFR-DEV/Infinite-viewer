@@ -24,14 +24,29 @@ for (const [key, tokens] of Object.entries({
     'd319fb6',
     'a78afe2',
     'current diagnostic process run, red',
+    'df88981',
+    'production release without E2E features or WebDriver',
   ],
   baseline: ['5cedf95', '82b22e0', 'd319fb6', 'restart 1/1 + 1/1'],
-  testing: ['native-process.workstation.e2e.ts', 'native-process-windows-d319fb6.json'],
-  performance: ['native-cold-start-to-usable', 'native-action-to-visible', 'bundleActive: false'],
+  testing: [
+    'native-process.workstation.e2e.ts',
+    'native-process-windows-d319fb6.json',
+    'run-production-idle-benchmark.mjs',
+    'native-production-idle-windows-df88981.json',
+  ],
+  performance: [
+    'native-cold-start-to-usable',
+    'native-action-to-visible',
+    'bundleActive: false',
+    'run-production-idle-benchmark.mjs',
+    'postérieure à celles de la racine et de son parent',
+  ],
   execution: [
     '| V16 | EN COURS',
     'vérité Windows + validateur local synchronisés',
-    'courant `a78afe2` rouge CPU, renderer idle prouvé',
+    'production `df88981` verte ; WebDriver `a78afe2` rouge, renderer idle prouvé',
+    'native-production-idle-windows-df88981.json',
+    'Le run `3b80947` à',
   ],
 })) {
   for (const token of tokens) requireIncludes(documents[key], token, paths[key]);

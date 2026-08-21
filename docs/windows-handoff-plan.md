@@ -522,6 +522,13 @@ au repos, jaune pastel réservé actif/focus/sélection).
   `native-process-windows-a78afe2.json` attribue environ 12,6 points à WebView2, 3,9 à l'hôte Tauri et 0,6 au worker,
   sans chemin ni ligne de commande. Le vert `d319fb6` reste historique ; aucun retry n'efface les rouges courants et
   le budget n'est pas relâché.
+- Gate production B17 Windows : au SHA propre `df88981a4a5f88568363fd176a8c23d3322b28cd`, le rapport
+  `native-production-idle-windows-df88981.json` est vert à 9,227 % d'un cœur après 30 s de stabilisation et 30,480 s
+  de mesure. Il lance un profil froid isolé sans feature E2E, WebDriver ni port 4445 ; la fenêtre apparaît en 226 ms,
+  puis 9 processus occupent 631 754 752 octets de working set et 914 812 928 octets privés. Le rouge `3b80947` à
+  10,513 % est conservé. `66a55a3` est invalide pour l'attribution applicative car des PID recyclés avaient inclus des
+  descendants EA historiques ; les dates de création parent/enfant ferment maintenant ce défaut. Ce vert production
+  n'efface pas les diagnostics WebDriver et ne ferme ni le bundle réel ni macOS : B17 reste `EN COURS`.
 - Rejeu natif courant après V16 : au SHA propre `4ae2bda81f6c376ad74f5ce9c5a0a10e8521aeef`, le profil `native` est
   `evidenceEligible: true` et passe 4/4. Il reconstruit Tauri, passe restart 1/1 + 1/1, puis le smoke WebView2 19/19,
   dont scan, annulation, worker, watcher, notes Unicode, 10k Grid→Focus, renommage/reprise/Undo et trois textures

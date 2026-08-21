@@ -78,6 +78,13 @@ Pendant la fenêtre idle B17, `rendererFrameIndexBeforeIdle` et `rendererFrameIn
 parent, CPU et mémoire : aucune ligne de commande ni chemin local. Un renderer stable ne rend pas le gate CPU vert ;
 le budget de 10 % continue de couvrir tout le groupe Tauri/WebView2/worker.
 
+Le runner complémentaire `run-production-idle-benchmark.mjs` mesure l'exécutable release de production sans feature
+E2E ni WebDriver, avec un profil temporaire froid et une vérification explicite de l'absence d'écoute sur le port 4445.
+Il attend 30 secondes avant sa fenêtre CPU de 30 secondes et conserve les mêmes plafonds CPU, RAM, mémoire privée et
+taille d'exécutable. Sous Windows, l'arbre de processus n'accepte un descendant que si sa date de création est
+postérieure à celles de la racine et de son parent ; cette double clôture exclut les PID recyclés. Cette preuve
+production est distincte du diagnostic WebDriver et ne peut ni le remplacer ni transformer un rapport rouge en vert.
+
 Le soak V15 peut aussi observer `nvidia-smi/power.draw` pendant dix secondes idle puis pendant les soixante secondes
 actives. Il conserve les échantillons bruts et p50/p95/p99/max, mais cette télémétrie couvre toute la carte NVIDIA :
 elle n'est pas attribuable à l'arbre Tauri/WebView2/worker, n'entre dans aucun verdict et doit toujours publier

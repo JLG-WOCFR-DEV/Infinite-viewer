@@ -110,7 +110,7 @@ reste intégralement dû sur ce même commit.
 | B14 | FAIT     | Luna         | E1     | B02          | checklist packaging non activé                                       | icônes, CSP, permissions, migration, signature et rollback documentés                   |
 | B15 | EN COURS | Sol + Luna   | E3     | B04–B09, B19 | reproduction dans un clone neuf macOS et Windows                     | Windows `full` 49/49 vert et éligible à `6022d8a` ; rejeu macOS au même SHA restant     |
 | B16 | FAIT     | Luna + Sol   | E2     | B02          | réduction visuelle Quiet Gallery du chrome                           | shell aplati et invariant actif prouvés navigateur macOS + Chrome 151 Windows           |
-| B17 | EN COURS | Sol + Luna   | E2     | B05          | benchmark bout-en-bout du processus complet                          | vert historique `d319fb6` ; courant `a78afe2` rouge CPU, renderer idle prouvé           |
+| B17 | EN COURS | Sol + Luna   | E2     | B05          | benchmark bout-en-bout du processus complet                          | production `df88981` verte ; WebDriver `a78afe2` rouge, renderer idle prouvé            |
 | B18 | PLANIFIÉ | Luna + Sol   | E1     | C05, C07     | routage d’instructions par feature                                   | invariants Capture observés consignés sans dupliquer les règles racine                  |
 | B19 | FAIT     | Terra + Sol  | E2     | B02, B08     | runner qualité local multiplateforme                                 | aucun JSON/binaire périmé accepté ; dépendances strictes ; 5 profils ; zéro upload      |
 | B20 | FAIT     | Sol          | E0     | B06          | comparatif GPUI vs React chrome                                      | GPUI écarté pour 0.1 ; fallback Tauri reste Slint/egui ; [doc](gpui-vs-react-chrome.md) |
@@ -143,6 +143,16 @@ rouge `artifacts/benchmarks/native-process-windows-a78afe2.json` attribue enviro
 Tauri et 0,6 au worker ; il ne contient ni chemins ni lignes de commande. Le rouge précédent `15f40b5` mesure 14,781 %
 avec le même delta renderer nul. Le vert `d319fb6` reste une preuve historique de son run, pas une permission de
 convertir la variabilité actuelle en succès. L'attribution fine et la stabilisation sous 10 % restent ouvertes.
+
+Gate production B17 Windows : au SHA propre `df88981a4a5f88568363fd176a8c23d3322b28cd`, l'exécutable release de
+production est lancé avec un profil froid isolé, sans feature E2E, WebDriver ni écoute sur le port 4445. Après 30 s de
+stabilisation, les 30,480 s mesurées donnent 9,227 % d'un cœur pour 9 processus, 631 754 752 octets de working set et
+914 812 928 octets privés ; la fenêtre Win32 devient visible en 226 ms et l'exécutable non bundlé pèse 23 430 656
+octets. Le rapport vert est `artifacts/benchmarks/native-production-idle-windows-df88981.json`. Le run `3b80947` à
+10,513 % reste rouge contre le même budget de 10 %. Le premier run `66a55a3` n'est pas une mesure attribuable à
+l'application : des PID recyclés avaient inclus des descendants EA historiques, défaut désormais couvert par les
+dates de création du parent et de l'enfant. Le diagnostic WebDriver rouge reste conservé ; bundle réel et rejeu macOS
+restent dus, donc B17 reste `EN COURS`.
 
 ## 6. Phase V — Viewer 0.1
 

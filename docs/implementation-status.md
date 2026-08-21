@@ -342,6 +342,8 @@ The versioned local runner replaces hosted automation. Current Windows evidence 
   7.852% of one core, 634.7 MB working set and 917.1 MB private bytes across nine processes.
 - `a78afe2`: current diagnostic process run, red at 19.054% of one core while the Vulkan renderer frame delta remains
   exactly zero; WebView2/Tauri/worker attribution is preserved and the 10% budget remains unchanged.
+- `df88981`: production release without E2E features or WebDriver, green at 9.227% of one core after a 30-second
+  settle; the cold isolated profile has nine processes, no listener on port 4445 and no bundled artifact claim.
 
 The earlier clean macOS `full` run at `5cedf95` remains historical evidence for its own source state: 48/48 local
 steps, browser 8/8, native Tauri 5/5 and 150 Rust tests. It does not prove the current package migration, Windows HWND
@@ -351,7 +353,9 @@ Viewer SHA.
 Generated reports are SHA-bound, require `gitDirty=false`, are sanitized locally and remain ignored by Git. The
 historical green Windows process report is `artifacts/benchmarks/native-process-windows-d319fb6.json`; its
 `measurementBoundary` explicitly includes WebDriver attachment and keeps `profileCold: false`. The current red
-diagnostic is `artifacts/benchmarks/native-process-windows-a78afe2.json`.
+diagnostic is `artifacts/benchmarks/native-process-windows-a78afe2.json`. The separate current production gate is
+`artifacts/benchmarks/native-production-idle-windows-df88981.json`: it is green for its no-WebDriver boundary but
+does not erase the instrumented reds or close the missing bundle and macOS gates.
 
 The reproducible cross-platform commands remain:
 
