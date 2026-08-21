@@ -380,6 +380,11 @@ The versioned local runner replaces hosted automation. Current Windows evidence 
   green 5/5; the top-level Tauri window moves from `DISPLAY1` to `DISPLAY2` and back while the Vulkan overlay retains
   three textures and three visible items. Both displays report 96 DPI, so this proves physical migration but not
   mixed-DPI. Restart 1/1 + 1/1, WebView2 19/19, sanitization and artifact safety also pass.
+- `9d87f0e`: elevated WPR preflight is red before application launch for both `Power.Verbose.File` and
+  `CPU.Verbose.File` with `0x80070005` on Windows 10.0.26220. The token is High with
+  `SeSystemProfilePrivilege`, no ETW logger is active, WPR remains stopped and no ETL is retained. The fail-closed
+  parser/runner landed at `5b137de`; startup-failure cleanup is permanent at `2a14389`. This is host-blocked evidence,
+  not process/system energy attribution, so V15 remains open.
 
 The earlier clean macOS `full` run at `5cedf95` remains historical evidence for its own source state: 48/48 local
 steps, browser 8/8, native Tauri 5/5 and 150 Rust tests. It does not prove the current package migration, Windows HWND

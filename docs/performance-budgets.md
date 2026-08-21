@@ -98,6 +98,15 @@ elle n'est pas attribuable à l'arbre Tauri/WebView2/worker, n'entre dans aucun 
 `observationOnly: true` avec `energyGateClosed: false`. Une porte énergétique produit exige encore une mesure
 processus/système contrôlée et le rejeu macOS ; aucune valeur NVIDIA ne peut devenir un budget portable.
 
+Sous Windows, `npm run test:e2e:wpr-power` ajoute une porte locale fail-closed : elle exige un SHA propre, un shell
+élevé, le binaire E2E release et une identité machine. Le runner associe `WPR Power` au soak, exporte temporairement
+les événements avec le profil WPA `TelemetryEvents`, supprime l'ETL avant le parseur puis ne conserve que des agrégats
+sans PID. Des comptages de fournisseurs ne suffisent jamais : les fenêtres idle/active doivent contenir des
+microjoules attribués aux PID exacts de l'arbre et deux lectures cumulatives système au minimum. Au SHA `9d87f0e`, le
+poste Windows 10.0.26220 refuse toutefois `Power.Verbose.File` et `CPU.Verbose.File` avec `0x80070005`, sous un jeton
+High possédant `SeSystemProfilePrivilege` et sans logger actif. Aucune trace n'est créée ; V15 reste ouvert. Le chemin
+d'échec supprime aussi toutes les données temporaires depuis `2a14389`.
+
 A threshold change requires the previous and proposed JSON evidence plus an explanation of whether the change represents noise, hardware migration, measurement correction or an accepted product regression.
 
 ## Exécution locale macOS et Windows

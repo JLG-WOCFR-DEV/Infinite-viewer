@@ -523,6 +523,12 @@ au repos, jaune pastel réservé actif/focus/sélection).
   `observationOnly: true` et `energyGateClosed: false`. Le rapport vert est
   `artifacts/benchmarks/native-pan-zoom-60s-windows-2a68b3a.json`; le rouge `b74b8a5` à 70 164 480 octets de
   croissance est conservé. V15 reste `EN COURS` pour l'énergie processus/système et macOS.
+- Gate WPR V15 : `5b137de` ajoute le parseur fail-closed, les fixtures attribuée/opaque et le runner local
+  `test:e2e:wpr-power`; `a976fab`, `9d87f0e` et `2a14389` verrouillent respectivement les sorties par défaut, les flux
+  stderr natifs et le nettoyage après échec de démarrage. Sur ce poste Windows 10.0.26220, les sondes élevées au SHA
+  `9d87f0e` refusent aussi bien `Power.Verbose.File` que `CPU.Verbose.File` avec `0x80070005`. Le jeton est High,
+  `SeSystemProfilePrivilege` est présent, aucun logger ETW n'est actif, WPR reste arrêté et aucun ETL n'est retenu.
+  Cette preuve qualifie un blocage de l'hôte ; elle ne ferme ni l'attribution processus/système ni V15.
 - Benchmark processus B17 : au SHA `d319fb611844f4f5b31093cbe2fed4817fa9aac0`, le rapport release éligible
   `artifacts/benchmarks/native-process-windows-d319fb6.json` mesure froid→chrome visible à 5,048 s et 20 actions
   Grid/Canvas à p50/p95/p99/max 154,7/195,4/200,4/200,4 ms. Après 10 s de stabilisation, 30,446 s d'idle donnent
