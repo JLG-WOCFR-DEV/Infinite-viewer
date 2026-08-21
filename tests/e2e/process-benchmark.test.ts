@@ -36,7 +36,7 @@ describe('native process benchmark contract', () => {
 
   it('keeps the root and workspace scripts wired to the isolated release config', async () => {
     const repositoryRoot = resolve(import.meta.dirname, '../..');
-    const [rootSource, e2eSource, configSource, benchmarkSource] = await Promise.all([
+    const [rootSource, e2eSource, configSource, benchmarkSource, productionSource] = await Promise.all([
       readFile(resolve(repositoryRoot, 'package.json'), 'utf8'),
       readFile(resolve(repositoryRoot, 'tests/e2e/package.json'), 'utf8'),
       readFile(resolve(repositoryRoot, 'tests/e2e/wdio.process-benchmark.conf.ts'), 'utf8'),
@@ -44,15 +44,27 @@ describe('native process benchmark contract', () => {
         resolve(repositoryRoot, 'tests/e2e/specs/workstation/native-process.workstation.e2e.ts'),
         'utf8',
       ),
+      readFile(resolve(repositoryRoot, 'tests/e2e/scripts/run-production-idle-benchmark.mjs'), 'utf8'),
     ]);
     const rootPackage = JSON.parse(rootSource);
     const e2ePackage = JSON.parse(e2eSource);
     expect(rootPackage.scripts['test:e2e:process-benchmark']).toContain('@infinite-viewer/e2e');
     expect(e2ePackage.scripts['test:desktop:process-benchmark']).toContain('wdio.process-benchmark.conf.ts');
+    expect(rootPackage.scripts['test:e2e:production-idle']).toContain('@infinite-viewer/e2e');
+    expect(rootPackage.scripts['build:production:desktop']).toBe(
+      'cargo build --release --locked -p infinite-viewer-media-worker --bin infinite-viewer-media-worker --bin atlas-media-worker && tauri build',
+    );
+    expect(e2ePackage.scripts['test:desktop:production-idle']).toContain(
+      'run-production-idle-benchmark.mjs',
+    );
     expect(configSource).toContain('embeddedPort: 4445');
     expect(benchmarkSource).toContain('const IDLE_SETTLE_MS = 10_000');
     expect(benchmarkSource).toContain('const IDLE_DURATION_MS = 30_000');
     expect(benchmarkSource).toContain('const IDLE_RENDERER_FRAME_DELTA_BUDGET = 0');
     expect(benchmarkSource).toContain('idleRendererFrameDelta <= IDLE_RENDERER_FRAME_DELTA_BUDGET');
+    expect(productionSource).toContain("webdriverAttached: false");
+    expect(productionSource).toContain("profileCold: true");
+    expect(productionSource).toContain("e2eFeatures: false");
+    expect(productionSource).toContain("bundleActive: false");
   });
 });
