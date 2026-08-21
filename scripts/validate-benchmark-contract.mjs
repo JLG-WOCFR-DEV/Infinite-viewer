@@ -137,6 +137,8 @@ for (const token of [
   'energyGateClosed: false',
   'idleGpuPower',
   'activeGpuPower',
+  'WARMUP_ITERATIONS',
+  'resourceSamples',
 ]) {
   assert(panZoomBenchmark.includes(token), `native pan/zoom power observation is missing ${token}`);
 }

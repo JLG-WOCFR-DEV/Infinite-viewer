@@ -15,6 +15,7 @@ import {
 const execFileAsync = promisify(execFile);
 const SOAK_DURATION_MS = 60_000;
 const GPU_POWER_IDLE_OBSERVATION_MS = 10_000;
+const WARMUP_ITERATIONS = 10;
 const RESOURCE_SAMPLE_FLOOR = 10;
 const WORKING_SET_BUDGET_BYTES = 1_073_741_824;
 const WORKING_SET_GROWTH_BUDGET_BYTES = 67_108_864;
@@ -313,6 +314,17 @@ describe('Infinite Viewer Windows workstation soak', () => {
     if (!Number.isInteger(appProcessId) || appProcessId <= 0) {
       throw new TypeError('Tauri application process identifier is invalid');
     }
+    for (let warmupIteration = 0; warmupIteration < WARMUP_ITERATIONS; warmupIteration += 1) {
+      const direction = warmupIteration % 2 === 0 ? 1 : -1;
+      // oxlint-disable-next-line eslint/no-await-in-loop -- Warmup removes first-use allocations from the steady-state growth gate.
+      await applyNativeViewportInput([
+        { type: 'pointerDown', x: centerX - 80 * direction, y: centerY - 20 },
+        { type: 'pointerMove', x: centerX + 80 * direction, y: centerY + 20, dtMs: 32 },
+        { type: 'pointerUp' },
+        { type: 'scrollPan', deltaX: -24 * direction, deltaY: -72 * direction },
+        { type: 'zoom', x: centerX, y: centerY, deltaLog2: -0.12 * direction },
+      ]);
+    }
     const idleGpuPowerMonitor = startNvidiaGpuPowerMonitor();
     await delay(GPU_POWER_IDLE_OBSERVATION_MS);
     const idleGpuPower = await idleGpuPowerMonitor.stop();
@@ -415,7 +427,7 @@ describe('Infinite Viewer Windows workstation soak', () => {
           name: 'native-pan-zoom-60s',
           sampleCount: sortedLatencyUs.length,
           quantileSampleCount: sortedLatencyUs.length,
-          warmupCount: 0,
+          warmupCount: WARMUP_ITERATIONS * 3,
           measuredDurationMs,
           p50Us,
           p95Us,
@@ -437,6 +449,7 @@ describe('Infinite Viewer Windows workstation soak', () => {
             rendererFrameCpuMaxMs: finalSnapshot.frameCpuMaxMs,
             uploadBytes: finalSnapshot.uploadBytes,
             resourceSampleCount: resourceSamples.length,
+            resourceSamples,
             processCountMaximum: maximum(resourceSamples.map(({ processCount }) => processCount)),
             workingSetPeakBytes,
             workingSetGrowthBytes,
