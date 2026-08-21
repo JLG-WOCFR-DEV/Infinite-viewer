@@ -156,8 +156,8 @@ restent dus, donc B17 reste `EN COURS`.
 
 ## 6. Phase V — Viewer 0.1
 
-Le rejeu natif Windows courant au SHA `9bf4663` produit un manifeste `native` propre, `evidenceEligible: true` et vert
-5/5 : vivacité heartbeat 3/3, build Tauri, restart 1/1 + 1/1, smoke WebView2 19/19, assainissement et contrôle des
+Le rejeu natif Windows courant au SHA `48de411` produit un manifeste `native` propre, `evidenceEligible: true` et vert
+5/5 : concurrence catalogue 2/2, build Tauri, restart 1/1 + 1/1, smoke WebView2 19/19, assainissement et contrôle des
 artefacts. Il confirme au contenu courant les contrats Viewer/renommage déjà attribués ci-dessous à leurs commits
 d'origine ; il ne remplace ni le rejeu macOS au même contenu ni les portes matérielles et humaines.
 
@@ -178,14 +178,14 @@ d'origine ; il ne remplace ni le rejeu macOS au même contenu ni les portes mat�
 | V13 | EN COURS | Sol          | E2     | V12       | veille/reprise et changement d’écran            | Windows callback + reprise renderer `7f5d013` ; veille et changement d’écran physiques restent                        |
 | V14 | EN COURS | Luna         | E2     | V03, V07  | accessibilité du parcours Viewer                | Chrome Axe + clavier/arbre virtuel WebView2 `722e09a` ; Narrator/VoiceOver humains restent                            |
 | V15 | EN COURS | Sol          | E3     | V10–V14   | budgets optimisés et rapport prolongé           | Windows : OS + soak + observation GPU verts à `2a68b3a` ; énergie process/système et macOS restent                    |
-| V16 | EN COURS | Luna         | E1     | V15       | mise à jour de la vérité documentaire           | vérité Windows + validateur local synchronisés ; natif courant `9bf4663` ; manifeste macOS restant                    |
+| V16 | EN COURS | Luna         | E1     | V15       | mise à jour de la vérité documentaire           | vérité Windows + validateur local synchronisés ; natif courant `48de411` ; manifeste macOS restant                    |
 | V17 | PLANIFIÉ | Sol          | E3     | V01–V16   | bundle interne non signé macOS/Windows          | démarre, migre et conserve catalogue ; explicitement non distribuable                                                 |
 | V18 | PLANIFIÉ | Sol + Luna   | E5     | V17       | porte Viewer 0.1                                | tous les gates verts sans flakiness convertie en succès                                                               |
 | V19 | EN COURS | Terra + Sol  | E3     | V02, V04  | watcher root-scopé et rescan borné              | Windows : changements + overflow→rescan Tauri verts à `a749d03` ; rejeu macOS reste                                   |
 | V20 | EN COURS | Terra + Sol  | E3     | V02       | heartbeat temporel indépendant des lots         | Windows natif éligible `9bf4663` : lease sans lot + cancel/BUSY 3/3 ; macOS reste                                     |
 | V21 | EN COURS | Sol + Terra  | E4     | V04, R01  | chemins OS réversibles + File ID Windows        | aucun alias lossy ; rename/case-only conserve identité sur macOS et Windows                                           |
 | V22 | EN COURS | Terra + Sol  | E3     | V01, V20  | énumération réellement bornée/streamée          | Windows 1M : spool/ordre/mémoire/backpressure verts à `66153a2` ; rejeu macOS reste                                   |
-| V23 | EN COURS | Sol          | E2     | B02, V02  | ouverture/migrations catalogue sérialisées      | threads locaux + 4 processus Windows verts à `be43100` ; rejeu macOS et evidenceEligible restent                      |
+| V23 | EN COURS | Sol          | E2     | B02, V02  | ouverture/migrations catalogue sérialisées      | Windows natif éligible `48de411` : création + réouverture à 4 processus 2/2 ; macOS reste                             |
 | V24 | FAIT     | Terra + Sol  | E2     | V02, V04  | présence par identité de scan                   | même milliseconde, decode rouge et snapshot tronqué ne purgent aucun présent                                          |
 | V25 | EN COURS | Terra + Sol  | E2     | V02, V20  | ack d'abandon borné sur I/O fichier bloquée     | Windows NTFS oplock + ack 1 s + takeover verts à `02c77f3` ; rejeu macOS et evidenceEligible restent                  |
 | V26 | FAIT     | Terra + Sol  | E2     | B04       | initialisation viewport native récupérable      | premier sync + tâche persistante prouvés macOS/Windows ; natif vert à `add3e8b`                                       |

@@ -30,7 +30,9 @@ for (const [key, tokens] of Object.entries({
     'clean native profile with the opt-in named SMB gate',
     'V04 missing/returned-file contract',
     '9bf4663',
-    'current clean native profile with the opt-in Windows scan-liveness gate',
+    'clean native profile with the opt-in Windows scan-liveness gate',
+    '48de411',
+    'current clean native profile with the opt-in catalogue-contention gate',
   ],
   baseline: ['5cedf95', '82b22e0', 'd319fb6', 'restart 1/1 + 1/1'],
   testing: [
@@ -43,6 +45,8 @@ for (const [key, tokens] of Object.entries({
     'withWindowsSmb: true',
     '--with-windows-scan-liveness',
     'withWindowsScanLiveness: true',
+    '--with-catalog-contention',
+    'withCatalogContention: true',
   ],
   performance: [
     'native-cold-start-to-usable',
@@ -54,9 +58,10 @@ for (const [key, tokens] of Object.entries({
   execution: [
     '| V16 | EN COURS',
     'vérité Windows + validateur local synchronisés',
-    'natif courant `9bf4663`',
+    'natif courant `48de411`',
     'Windows natif éligible `9bf4663` : même identité + métadonnées après retour',
     'Windows natif éligible `9bf4663` : lease sans lot + cancel/BUSY 3/3',
+    'Windows natif éligible `48de411` : création + réouverture à 4 processus 2/2',
     'Windows SMB nommé + manifeste natif 5/5 `a1f173e`',
     'production `df88981` verte ; WebDriver `a78afe2` rouge, renderer idle prouvé',
     'native-production-idle-windows-df88981.json',

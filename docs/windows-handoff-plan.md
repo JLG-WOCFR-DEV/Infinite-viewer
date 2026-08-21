@@ -236,7 +236,8 @@ Items marqués « Windows dû » dans `docs/execution-roadmap.md` à fermer et r
   Windows par ce manifeste courant : le test observe directement en SQLite que le démarrage du heartbeat porte le
   lease à la durée de production avant de rendre la main, sans aucun lot ; le cancel réveille l'attente 10 s et un
   `BEGIN IMMEDIATE` concurrent provoque un retry BUSY sans cancel. Les trois contrats passent 3/3.
-  V23 est vert sur Windows au SHA `be43100` (verrou fichier, 4 processus).
+  V23 est fermé côté Windows au SHA propre `48de411` : création/migration et réouverture passent 2/2 avec quatre
+  processus concurrents, version identique et `quick_check`, dans un profil natif `evidenceEligible`.
   V25 est vert sur Windows au SHA `02c77f3` : oplock batch NTFS, idle ack borné
   à 1 s, takeover après TTL, ancien owner fencé. Le rejeu macOS et le
   manifeste `evidenceEligible` restent dus.
@@ -530,11 +531,11 @@ au repos, jaune pastel réservé actif/focus/sélection).
   10,513 % est conservé. `66a55a3` est invalide pour l'attribution applicative car des PID recyclés avaient inclus des
   descendants EA historiques ; les dates de création parent/enfant ferment maintenant ce défaut. Ce vert production
   n'efface pas les diagnostics WebDriver et ne ferme ni le bundle réel ni macOS : B17 reste `EN COURS`.
-- Rejeu natif courant après V16 : au SHA propre `9bf46633af4158f8fb6ca8e2dad959bf9afb6330`, le profil
-  `native --with-windows-scan-liveness` est `evidenceEligible: true` et passe 5/5. Il prouve heartbeat 3/3, reconstruit
-  Tauri, passe restart 1/1 + 1/1, puis le smoke WebView2 19/19, dont scan, annulation, worker, watcher, notes Unicode,
-  10k Grid→Focus, renommage/reprise/Undo et trois textures Vulkan. L'assainissement et le contrôle des artefacts sont
-  verts. Le manifeste local est
+- Rejeu natif courant après V16 : au SHA propre `48de4117ae573e8edb1bc0c2b35b41597e86021a`, le profil
+  `native --with-catalog-contention` est `evidenceEligible: true` et passe 5/5. Il prouve la concurrence catalogue 2/2,
+  reconstruit Tauri, passe restart 1/1 + 1/1, puis le smoke WebView2 19/19, dont scan, annulation, worker, watcher,
+  notes Unicode, 10k Grid→Focus, renommage/reprise/Undo et trois textures Vulkan. L'assainissement et le contrôle des
+  artefacts sont verts. Le manifeste local est
   `artifacts/validation/local-gates-native.json` ; le rejeu macOS au même contenu reste dû. Un premier lancement sous
   le compte isolé `codexsandboxoffline` a échoué avant WebDriver car le dossier connu E2E appartient à l'utilisateur
   Windows interactif ; la boucle identique puis le profil complet sont verts sous ce propriétaire. Aucun correctif

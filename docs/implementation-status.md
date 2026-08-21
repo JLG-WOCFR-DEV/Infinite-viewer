@@ -247,7 +247,7 @@
   leaving the renderer label permanently on `initializing`.
 - Catalogue opens are serialized inside the process by a mutex and across processes by an exclusive
   `<db>.open-lock` file. Each migration rechecks its exact version under an immediate transaction.
-  Windows four-process creation and reopen are green at `be43100`; macOS replay remains due.
+  Windows four-process creation and reopen are evidence-eligible at `48de411`; macOS replay remains due.
 - Browse query resolves the current preview nearest the 160 px target and returns normalized crop geometry.
 - Cache reference validation, touch and removal operations.
 - Representation-scoped LRU listing and cache-key deletion support disk maintenance.
@@ -348,9 +348,12 @@ The versioned local runner replaces hosted automation. Current Windows evidence 
   no-clobber/retry proof passes 1/1, restart passes 1/1 + 1/1, WebView2 passes 19/19 including the three textured
   Vulkan cards, and artifact safety passes. The smoke also proves the V04 missing/returned-file contract with the same
   asset and location identities plus preserved classification, Unicode note and rotation.
-- `9bf4663`: current clean native profile with the opt-in Windows scan-liveness gate, evidence-eligible and green 5/5;
+- `9bf4663`: clean native profile with the opt-in Windows scan-liveness gate, evidence-eligible and green 5/5;
   heartbeat lease renewal without a batch, cancel wakeup and SQLite BUSY retry pass 3/3, followed by restart 1/1 + 1/1,
   WebView2 19/19, sanitization and artifact safety.
+- `48de411`: current clean native profile with the opt-in catalogue-contention gate, evidence-eligible and green 5/5;
+  empty creation/migration and existing-catalogue reopen each pass with four concurrent processes, followed by restart
+  1/1 + 1/1, WebView2 19/19, sanitization and artifact safety.
 
 The earlier clean macOS `full` run at `5cedf95` remains historical evidence for its own source state: 48/48 local
 steps, browser 8/8, native Tauri 5/5 and 150 Rust tests. It does not prove the current package migration, Windows HWND
