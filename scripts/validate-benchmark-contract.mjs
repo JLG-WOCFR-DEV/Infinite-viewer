@@ -10,6 +10,14 @@ const processBenchmark = await readFile(
   new URL('../tests/e2e/specs/workstation/native-process.workstation.e2e.ts', import.meta.url),
   'utf8',
 );
+const panZoomBenchmark = await readFile(
+  new URL('../tests/e2e/specs/workstation/native-pan-zoom.workstation.e2e.ts', import.meta.url),
+  'utf8',
+);
+const gpuPowerObservation = await readFile(
+  new URL('../tests/e2e/gpu-power-observation.ts', import.meta.url),
+  'utf8',
+);
 
 assert(budgets.schemaVersion === 1, 'benchmark budget schema version must be 1');
 assert(schema.properties.schemaVersion.const === 1, 'JSON schema and budget version diverge');
@@ -121,8 +129,22 @@ for (const token of [
 ]) {
   assert(processBenchmark.includes(token), `native process benchmark is missing ${token}`);
 }
+for (const token of [
+  'nvidia-smi/power.draw',
+  "scope: 'system-wide GPU board'",
+  "attribution: 'not attributable to the Infinite Viewer process tree'",
+  'observationOnly: true',
+  'energyGateClosed: false',
+  'idleGpuPower',
+  'activeGpuPower',
+]) {
+  assert(panZoomBenchmark.includes(token), `native pan/zoom power observation is missing ${token}`);
+}
+for (const token of ['parseNvidiaPowerCsv', 'summarizeGpuPower', 'samplesWatts']) {
+  assert(gpuPowerObservation.includes(token), `GPU power observation contract is missing ${token}`);
+}
 console.log(
-  'Benchmark contract validated: release gate, exact corpus and bounded micro quantiles, process startup/action/idle evidence, RAM/cache evidence, baseline regression, 10k catalogue and media decode.',
+  'Benchmark contract validated: release gate, exact corpus and bounded micro quantiles, process startup/action/idle evidence, observational GPU board power, RAM/cache evidence, baseline regression, 10k catalogue and media decode.',
 );
 
 function assert(condition, message) {

@@ -6,8 +6,15 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { expect } from '@wdio/globals';
 
+import {
+  parseNvidiaPowerCsv,
+  summarizeGpuPower,
+  type GpuPowerSummary,
+} from '../../gpu-power-observation';
+
 const execFileAsync = promisify(execFile);
 const SOAK_DURATION_MS = 60_000;
+const GPU_POWER_IDLE_OBSERVATION_MS = 10_000;
 const RESOURCE_SAMPLE_FLOOR = 10;
 const WORKING_SET_BUDGET_BYTES = 1_073_741_824;
 const WORKING_SET_GROWTH_BUDGET_BYTES = 67_108_864;
@@ -39,6 +46,19 @@ interface BenchmarkSnapshot {
   readonly frameCpuMaxMs: number;
   readonly uploadBytes: number;
 }
+
+type GpuPowerObservation =
+  | {
+      readonly available: false;
+      readonly measuredDurationMs: number;
+      readonly reason: string;
+    }
+  | {
+      readonly available: true;
+      readonly measuredDurationMs: number;
+      readonly powerLimitWatts: number;
+      readonly summary: GpuPowerSummary;
+    };
 
 type NativeViewportInputEvent =
   | { readonly type: 'pointerDown'; readonly x: number; readonly y: number }
@@ -175,6 +195,53 @@ for ($sampleIndex = 0; $sampleIndex -lt 180; $sampleIndex++) {
   };
 }
 
+function startNvidiaGpuPowerMonitor(): { readonly stop: () => Promise<GpuPowerObservation> } {
+  const startedUnixMs = Date.now();
+  const monitor = spawn(
+    'nvidia-smi.exe',
+    [
+      '--query-gpu=power.draw,power.limit',
+      '--format=csv,noheader,nounits',
+      '--loop-ms=1000',
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
+  );
+  let stdout = '';
+  let stderr = '';
+  let spawnError = '';
+  monitor.stdout?.on('data', (chunk: Buffer) => {
+    stdout += chunk.toString('utf8');
+  });
+  monitor.stderr?.on('data', (chunk: Buffer) => {
+    stderr += chunk.toString('utf8');
+  });
+  monitor.on('error', (error) => {
+    spawnError = error.message;
+  });
+
+  return {
+    stop: async () => {
+      if (monitor.exitCode === null && monitor.signalCode === null) monitor.kill();
+      await Promise.race([once(monitor, 'close'), delay(5_000)]);
+      const measuredDurationMs = Date.now() - startedUnixMs;
+      const samples = parseNvidiaPowerCsv(stdout);
+      if (samples.length === 0) {
+        return {
+          available: false,
+          measuredDurationMs,
+          reason: spawnError || stderr.trim() || 'nvidia-smi returned no finite power samples',
+        };
+      }
+      return {
+        available: true,
+        measuredDurationMs,
+        powerLimitWatts: maximum(samples.map(({ limitWatts }) => limitWatts)),
+        summary: summarizeGpuPower(samples),
+      };
+    },
+  };
+}
+
 function nearestRank(sortedSamples: ReadonlyArray<number>, percentile: number): number {
   const index = Math.max(Math.ceil(percentile * sortedSamples.length) - 1, 0);
   return sortedSamples[Math.min(index, sortedSamples.length - 1)] ?? 0;
@@ -246,12 +313,17 @@ describe('Infinite Viewer Windows workstation soak', () => {
     if (!Number.isInteger(appProcessId) || appProcessId <= 0) {
       throw new TypeError('Tauri application process identifier is invalid');
     }
+    const idleGpuPowerMonitor = startNvidiaGpuPowerMonitor();
+    await delay(GPU_POWER_IDLE_OBSERVATION_MS);
+    const idleGpuPower = await idleGpuPowerMonitor.stop();
     const resourceMonitor = startResourceMonitor(appProcessId);
+    const activeGpuPowerMonitor = idleGpuPower.available ? startNvidiaGpuPowerMonitor() : undefined;
     const initial = await readBenchmarkSnapshot();
     const latencySamplesUs: Array<number> = [];
     const measuredStarted = performance.now();
     let iteration = 0;
     let resourceSamples: Array<ResourceSample> = [];
+    let activeGpuPower: GpuPowerObservation | undefined;
 
     try {
       while (performance.now() - measuredStarted < SOAK_DURATION_MS) {
@@ -279,7 +351,15 @@ describe('Infinite Viewer Windows workstation soak', () => {
         iteration += 1;
       }
     } finally {
-      resourceSamples = await resourceMonitor.stop();
+      [resourceSamples, activeGpuPower] = await Promise.all([
+        resourceMonitor.stop(),
+        activeGpuPowerMonitor?.stop() ??
+          Promise.resolve({
+            available: false as const,
+            measuredDurationMs: 0,
+            reason: idleGpuPower.available ? 'active GPU power monitor did not start' : idleGpuPower.reason,
+          }),
+      ]);
     }
 
     const measuredDurationMs = performance.now() - measuredStarted;
@@ -367,6 +447,19 @@ describe('Infinite Viewer Windows workstation soak', () => {
             dedicatedGpuGrowthBytes,
             dedicatedGpuBudgetBytes: DEDICATED_GPU_BUDGET_BYTES,
             dedicatedGpuGrowthBudgetBytes: DEDICATED_GPU_GROWTH_BUDGET_BYTES,
+            gpuBoardPowerObservation: {
+              source: 'nvidia-smi/power.draw',
+              scope: 'system-wide GPU board',
+              attribution: 'not attributable to the Infinite Viewer process tree',
+              observationOnly: true,
+              energyGateClosed: false,
+              idle: idleGpuPower,
+              active: activeGpuPower,
+              p50DeltaWatts:
+                idleGpuPower.available && activeGpuPower?.available
+                  ? activeGpuPower.summary.p50Watts - idleGpuPower.summary.p50Watts
+                  : null,
+            },
           },
         },
       ],
