@@ -81,7 +81,7 @@ processus Tauri racine, attend que le chrome soit visible par WebDriver, puis co
 effacé par le runner et `profileCold` reste `false`.
 
 Après deux transitions de chauffe, vingt bascules Grid/Canvas mesurent le clic jusqu'au nouvel attribut visible. Deux
-snapshots Win32 bruts, pris après cinq secondes de stabilisation puis espacés de dix secondes sans action, couvrent
+snapshots Win32 bruts, pris après dix secondes de stabilisation puis espacés de trente secondes sans action, couvrent
 working set, mémoire privée, temps CPU et nombre de processus pour tout l'arbre Tauri/WebView2/worker. La taille mesurée
 est celle de l'exécutable release non bundlé :
 `bundleActive: false` demeure explicite tant que B13 interdit d'activer le packaging.

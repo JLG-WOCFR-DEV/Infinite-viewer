@@ -36,15 +36,21 @@ describe('native process benchmark contract', () => {
 
   it('keeps the root and workspace scripts wired to the isolated release config', async () => {
     const repositoryRoot = resolve(import.meta.dirname, '../..');
-    const [rootSource, e2eSource, configSource] = await Promise.all([
+    const [rootSource, e2eSource, configSource, benchmarkSource] = await Promise.all([
       readFile(resolve(repositoryRoot, 'package.json'), 'utf8'),
       readFile(resolve(repositoryRoot, 'tests/e2e/package.json'), 'utf8'),
       readFile(resolve(repositoryRoot, 'tests/e2e/wdio.process-benchmark.conf.ts'), 'utf8'),
+      readFile(
+        resolve(repositoryRoot, 'tests/e2e/specs/workstation/native-process.workstation.e2e.ts'),
+        'utf8',
+      ),
     ]);
     const rootPackage = JSON.parse(rootSource);
     const e2ePackage = JSON.parse(e2eSource);
     expect(rootPackage.scripts['test:e2e:process-benchmark']).toContain('@infinite-viewer/e2e');
     expect(e2ePackage.scripts['test:desktop:process-benchmark']).toContain('wdio.process-benchmark.conf.ts');
     expect(configSource).toContain('embeddedPort: 4445');
+    expect(benchmarkSource).toContain('const IDLE_SETTLE_MS = 10_000');
+    expect(benchmarkSource).toContain('const IDLE_DURATION_MS = 30_000');
   });
 });
