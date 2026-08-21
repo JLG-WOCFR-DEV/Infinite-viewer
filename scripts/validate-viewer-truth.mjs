@@ -32,7 +32,9 @@ for (const [key, tokens] of Object.entries({
     '9bf4663',
     'clean native profile with the opt-in Windows scan-liveness gate',
     '48de411',
-    'current clean native profile with the opt-in catalogue-contention gate',
+    'clean native profile with the opt-in catalogue-contention gate',
+    '212cb0b',
+    'current clean native profile with the opt-in Windows blocked-scan gate',
   ],
   baseline: ['5cedf95', '82b22e0', 'd319fb6', 'restart 1/1 + 1/1'],
   testing: [
@@ -47,6 +49,8 @@ for (const [key, tokens] of Object.entries({
     'withWindowsScanLiveness: true',
     '--with-catalog-contention',
     'withCatalogContention: true',
+    '--with-windows-blocked-scan',
+    'withWindowsBlockedScan: true',
   ],
   performance: [
     'native-cold-start-to-usable',
@@ -58,10 +62,11 @@ for (const [key, tokens] of Object.entries({
   execution: [
     '| V16 | EN COURS',
     'vérité Windows + validateur local synchronisés',
-    'natif courant `48de411`',
+    'natif courant `212cb0b`',
     'Windows natif éligible `9bf4663` : même identité + métadonnées après retour',
     'Windows natif éligible `9bf4663` : lease sans lot + cancel/BUSY 3/3',
     'Windows natif éligible `48de411` : création + réouverture à 4 processus 2/2',
+    'Windows natif éligible `212cb0b` : oplock + ack 1 s + takeover/fencing 1/1',
     'Windows SMB nommé + manifeste natif 5/5 `a1f173e`',
     'production `df88981` verte ; WebDriver `a78afe2` rouge, renderer idle prouvé',
     'native-production-idle-windows-df88981.json',

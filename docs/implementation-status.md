@@ -241,7 +241,8 @@
   ownership has been abandoned but a filesystem metadata/open/decode call still has not returned. The detached scanner
   then holds no renewing heartbeat and its durable lease expires within the existing TTL. Windows proves this with an
   NTFS batch oplock that keeps `CreateFile` blocked: idle ack stays bounded, takeover after expiry fences the stuck
-  owner, and a late batch from that owner is rejected. macOS replay remains due.
+  owner, and a late batch from that owner is rejected. Windows is evidence-eligible at `212cb0b`; macOS replay remains
+  due.
 - Native viewport creation is bounded to five seconds per attempt. A transient surface/adapter/device startup failure
   releases the host lock and the React boundary retries with exponential backoff from 100 ms to five seconds instead of
   leaving the renderer label permanently on `initializing`.
@@ -351,9 +352,12 @@ The versioned local runner replaces hosted automation. Current Windows evidence 
 - `9bf4663`: clean native profile with the opt-in Windows scan-liveness gate, evidence-eligible and green 5/5;
   heartbeat lease renewal without a batch, cancel wakeup and SQLite BUSY retry pass 3/3, followed by restart 1/1 + 1/1,
   WebView2 19/19, sanitization and artifact safety.
-- `48de411`: current clean native profile with the opt-in catalogue-contention gate, evidence-eligible and green 5/5;
+- `48de411`: clean native profile with the opt-in catalogue-contention gate, evidence-eligible and green 5/5;
   empty creation/migration and existing-catalogue reopen each pass with four concurrent processes, followed by restart
   1/1 + 1/1, WebView2 19/19, sanitization and artifact safety.
+- `212cb0b`: current clean native profile with the opt-in Windows blocked-scan gate, evidence-eligible and green 5/5;
+  the real NTFS oplock, bounded idle acknowledgement, lease takeover and stale-owner fencing pass 1/1, followed by
+  restart 1/1 + 1/1, WebView2 19/19, sanitization and artifact safety.
 
 The earlier clean macOS `full` run at `5cedf95` remains historical evidence for its own source state: 48/48 local
 steps, browser 8/8, native Tauri 5/5 and 150 Rust tests. It does not prove the current package migration, Windows HWND

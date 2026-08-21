@@ -238,9 +238,8 @@ Items marqués « Windows dû » dans `docs/execution-roadmap.md` à fermer et r
   `BEGIN IMMEDIATE` concurrent provoque un retry BUSY sans cancel. Les trois contrats passent 3/3.
   V23 est fermé côté Windows au SHA propre `48de411` : création/migration et réouverture passent 2/2 avec quatre
   processus concurrents, version identique et `quick_check`, dans un profil natif `evidenceEligible`.
-  V25 est vert sur Windows au SHA `02c77f3` : oplock batch NTFS, idle ack borné
-  à 1 s, takeover après TTL, ancien owner fencé. Le rejeu macOS et le
-  manifeste `evidenceEligible` restent dus.
+  V25 est fermé côté Windows au SHA propre `212cb0b` : oplock batch NTFS, idle ack borné à 1 s, takeover après TTL et
+  ancien owner fencé passent 1/1 dans un profil natif `evidenceEligible`. Seul le rejeu macOS reste dû.
 - **Identité filesystem** : V21K/L sont fermés côté Windows à `a1f173e` ; même SHA macOS restant.
 - **Renommage** : au SHA `e700f24`, R07B/C passe 22/22 sur NTFS local, casse sensible et
   `\\localhost\C$`. Le contrat de mutation verrouille `FILE_FLAG_OPEN_REPARSE_POINT` et
@@ -531,9 +530,9 @@ au repos, jaune pastel réservé actif/focus/sélection).
   10,513 % est conservé. `66a55a3` est invalide pour l'attribution applicative car des PID recyclés avaient inclus des
   descendants EA historiques ; les dates de création parent/enfant ferment maintenant ce défaut. Ce vert production
   n'efface pas les diagnostics WebDriver et ne ferme ni le bundle réel ni macOS : B17 reste `EN COURS`.
-- Rejeu natif courant après V16 : au SHA propre `48de4117ae573e8edb1bc0c2b35b41597e86021a`, le profil
-  `native --with-catalog-contention` est `evidenceEligible: true` et passe 5/5. Il prouve la concurrence catalogue 2/2,
-  reconstruit Tauri, passe restart 1/1 + 1/1, puis le smoke WebView2 19/19, dont scan, annulation, worker, watcher,
+- Rejeu natif courant après V16 : au SHA propre `212cb0b5fb2ab7b230b9f07eb603f3e39acb922d`, le profil
+  `native --with-windows-blocked-scan` est `evidenceEligible: true` et passe 5/5. Il prouve le blocage/takeover NTFS
+  1/1, reconstruit Tauri, passe restart 1/1 + 1/1, puis le smoke WebView2 19/19, dont scan, annulation, worker, watcher,
   notes Unicode, 10k Grid→Focus, renommage/reprise/Undo et trois textures Vulkan. L'assainissement et le contrôle des
   artefacts sont verts. Le manifeste local est
   `artifacts/validation/local-gates-native.json` ; le rejeu macOS au même contenu reste dû. Un premier lancement sous
