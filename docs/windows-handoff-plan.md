@@ -509,6 +509,11 @@ au repos, jaune pastel réservé actif/focus/sélection).
   release non bundlé pèse 26 395 136 octets ; `bundleActive: false` reste explicite. Le run rouge `3705421` à 10,165 %
   est conservé et le budget CPU de 10 % n'a pas été relâché. Bundle réel et rejeu macOS restent dus, donc B17 reste
   `EN COURS`.
+- Rejeu natif courant après V16 : au SHA propre `4ae2bda81f6c376ad74f5ce9c5a0a10e8521aeef`, le profil `native` est
+  `evidenceEligible: true` et passe 4/4. Il reconstruit Tauri, passe restart 1/1 + 1/1, puis le smoke WebView2 19/19,
+  dont scan, annulation, worker, watcher, notes Unicode, 10k Grid→Focus, renommage/reprise/Undo et trois textures
+  Vulkan. L'assainissement et le contrôle des artefacts sont verts. Le manifeste local est
+  `artifacts/validation/local-gates-native.json` ; le rejeu macOS au même contenu reste dû.
 
 ## 9. Definition of done de la reprise
 
