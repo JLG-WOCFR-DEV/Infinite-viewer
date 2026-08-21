@@ -231,11 +231,11 @@ UNC. Seul le rejeu macOS au même SHA reste obligatoire pour fermer V21K.
 La plupart sont couvertes par le profil `native`/`full` ; le reste demande des scénarios ciblés.
 Items marqués « Windows dû » dans `docs/execution-roadmap.md` à fermer et re-statuer :
 
-- **Viewer** : V02 reste. V04 est fermé côté Windows au SHA propre `a1f173e` : tombstone, retour d'identité et
-  métadonnées passent dans le profil natif `evidenceEligible`. V20 est vert sur Windows au SHA `0c83b96` : le test
-  observe directement en SQLite que le démarrage du heartbeat porte le lease à la durée de production avant de
-  rendre la main, sans aucun lot ; le cancel réveille l'attente 10 s et un `BEGIN IMMEDIATE` concurrent provoque
-  un retry BUSY sans cancel.
+- **Viewer** : V02 reste. V04 est fermé côté Windows au SHA propre `9bf4663` : tombstone, retour d'identité et
+  métadonnées passent dans le profil natif `evidenceEligible`. V20, introduit à `0c83b96`, est lui aussi fermé côté
+  Windows par ce manifeste courant : le test observe directement en SQLite que le démarrage du heartbeat porte le
+  lease à la durée de production avant de rendre la main, sans aucun lot ; le cancel réveille l'attente 10 s et un
+  `BEGIN IMMEDIATE` concurrent provoque un retry BUSY sans cancel. Les trois contrats passent 3/3.
   V23 est vert sur Windows au SHA `be43100` (verrou fichier, 4 processus).
   V25 est vert sur Windows au SHA `02c77f3` : oplock batch NTFS, idle ack borné
   à 1 s, takeover après TTL, ancien owner fencé. Le rejeu macOS et le
@@ -441,7 +441,7 @@ au repos, jaune pastel réservé actif/focus/sélection).
 - Fichier disparu/revenu : introduit à `c4d8c3a`, le smoke WebView2 déplace un PNG hors de sa racine, rescane un
   catalogue vide, puis remet le même fichier et rescane. L'E2E vérifie les mêmes `assetId` et `locationKey`, ainsi que
   la conservation du classement 5/favori/label rouge, de la note Unicode et de la rotation. Ce scénario fait partie
-  du smoke 19/19 du profil natif propre `a1f173e`, dont le manifeste est `evidenceEligible: true` et passe 5/5 avec
+  du smoke 19/19 du profil natif propre `9bf4663`, dont le manifeste est `evidenceEligible: true` et passe 5/5 avec
   bridge, overlay Vulkan, assainissement et contrôle des artefacts. V04 est donc fermé côté Windows ; seul le rejeu
   macOS reste dû.
 - Watcher Viewer : au SHA `a749d03`, seule la racine active conserve un watcher OS `notify` 8.2.0
@@ -530,8 +530,8 @@ au repos, jaune pastel réservé actif/focus/sélection).
   10,513 % est conservé. `66a55a3` est invalide pour l'attribution applicative car des PID recyclés avaient inclus des
   descendants EA historiques ; les dates de création parent/enfant ferment maintenant ce défaut. Ce vert production
   n'efface pas les diagnostics WebDriver et ne ferme ni le bundle réel ni macOS : B17 reste `EN COURS`.
-- Rejeu natif courant après V16 : au SHA propre `a1f173ec37d3713d7c324bece2009c951c46d814`, le profil
-  `native --with-windows-smb` est `evidenceEligible: true` et passe 5/5. Il prouve le partage SMB nommé, reconstruit
+- Rejeu natif courant après V16 : au SHA propre `9bf46633af4158f8fb6ca8e2dad959bf9afb6330`, le profil
+  `native --with-windows-scan-liveness` est `evidenceEligible: true` et passe 5/5. Il prouve heartbeat 3/3, reconstruit
   Tauri, passe restart 1/1 + 1/1, puis le smoke WebView2 19/19, dont scan, annulation, worker, watcher, notes Unicode,
   10k Grid→Focus, renommage/reprise/Undo et trois textures Vulkan. L'assainissement et le contrôle des artefacts sont
   verts. Le manifeste local est

@@ -344,10 +344,13 @@ The versioned local runner replaces hosted automation. Current Windows evidence 
   exactly zero; WebView2/Tauri/worker attribution is preserved and the 10% budget remains unchanged.
 - `df88981`: production release without E2E features or WebDriver, green at 9.227% of one core after a 30-second
   settle; the cold isolated profile has nine processes, no listener on port 4445 and no bundled artifact claim.
-- `a1f173e`: current clean native profile with the opt-in named SMB gate, evidence-eligible and green 5/5; the SMB
+- `a1f173e`: clean native profile with the opt-in named SMB gate, evidence-eligible and green 5/5; the SMB
   no-clobber/retry proof passes 1/1, restart passes 1/1 + 1/1, WebView2 passes 19/19 including the three textured
   Vulkan cards, and artifact safety passes. The smoke also proves the V04 missing/returned-file contract with the same
   asset and location identities plus preserved classification, Unicode note and rotation.
+- `9bf4663`: current clean native profile with the opt-in Windows scan-liveness gate, evidence-eligible and green 5/5;
+  heartbeat lease renewal without a batch, cancel wakeup and SQLite BUSY retry pass 3/3, followed by restart 1/1 + 1/1,
+  WebView2 19/19, sanitization and artifact safety.
 
 The earlier clean macOS `full` run at `5cedf95` remains historical evidence for its own source state: 48/48 local
 steps, browser 8/8, native Tauri 5/5 and 150 Rust tests. It does not prove the current package migration, Windows HWND
