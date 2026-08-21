@@ -68,6 +68,7 @@ describe('native process benchmark contract', () => {
     expect(productionSource).toContain("profileCold: true");
     expect(productionSource).toContain("e2eFeatures: false");
     expect(productionSource).toContain("bundleActive: false");
+    expect(productionSource).toContain('const IDLE_SETTLE_MS = 30_000');
     expect(productionSource).toContain('$startedUnixMs -ge $rootStartedUnixMs');
     expect(productionSource).toContain('$startedUnixMs -ge $parentStartedUnixMs');
   });

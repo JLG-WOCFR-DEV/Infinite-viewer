@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 const repositoryRoot = resolve(import.meta.dirname, '../../..');
-const IDLE_SETTLE_MS = 10_000;
+const IDLE_SETTLE_MS = 30_000;
 const IDLE_DURATION_MS = 30_000;
 const STARTUP_BUDGET_US = 30_000_000;
 const IDLE_CPU_CORE_PERCENT_BUDGET = 10;

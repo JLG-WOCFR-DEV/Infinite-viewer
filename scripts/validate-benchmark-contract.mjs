@@ -158,6 +158,7 @@ for (const token of ['parseNvidiaPowerCsv', 'summarizeGpuPower', 'samplesWatts']
 }
 for (const token of [
   'native-production-idle',
+  'const IDLE_SETTLE_MS = 30_000',
   'win32-process-start-to-main-window-visible',
   'webdriverAttached: false',
   'e2eFeatures: false',
