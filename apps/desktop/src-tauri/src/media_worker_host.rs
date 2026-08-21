@@ -21,9 +21,10 @@ use atlas_media_protocol::{
 use atlas_native_file_id::{NativeFileIdProbe, probe_file};
 use catalog_store::{CatalogStore, CatalogStoreConfig};
 use serde::Serialize;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
 use uuid::Uuid;
 
+use crate::app_paths::app_cache_directory;
 use crate::library_commands::catalog_database_path;
 use crate::preview_cache::PreviewSourceFingerprint;
 
@@ -1255,9 +1256,7 @@ fn system_time_to_epoch_ms(time: SystemTime) -> Option<i64> {
 }
 
 fn resolve_lease_directory(app_handle: &AppHandle) -> PathBuf {
-    app_handle
-        .path()
-        .app_cache_dir()
+    app_cache_directory(app_handle)
         .unwrap_or_else(|_| env::temp_dir().join("infinite-viewer"))
         .join("media-leases")
 }

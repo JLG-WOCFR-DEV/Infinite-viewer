@@ -9,9 +9,10 @@ use cache_store::{
     RgbaPreview, decode_rgba_preview, encode_rgba_preview,
 };
 use catalog_store::{CacheEntryRecord, CatalogStore, CatalogStoreConfig};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 use uuid::Uuid;
 
+use crate::app_paths::app_cache_directory;
 use crate::library_commands::catalog_database_path;
 
 const DECODER_REVISION: u32 = 1;
@@ -343,8 +344,7 @@ pub fn load_preview(
 }
 
 fn preview_cache_root(app: &AppHandle) -> Result<PathBuf, String> {
-    app.path()
-        .app_cache_dir()
+    app_cache_directory(app)
         .map(|directory| directory.join("preview-cache"))
         .map_err(|error| format!("failed to resolve Infinite Viewer cache directory: {error}"))
 }

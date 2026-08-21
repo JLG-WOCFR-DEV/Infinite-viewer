@@ -1,3 +1,4 @@
+mod app_paths;
 mod catalog_migration;
 mod file_type_host;
 mod library_commands;
@@ -20,6 +21,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+use app_paths::app_data_directory;
 use atlas_app::{
     PreviewIngestResult, ViewportAccessibilitySnapshot, ViewportBenchmarkSnapshot, ViewportInputBatch,
     ViewportInputResult, ViewportPageWindow, ViewportPickPayload, ViewportPickResult, ViewportReplayResult,
@@ -795,10 +797,7 @@ pub fn run() -> Result<(), tauri::Error> {
         .plugin(tauri_plugin_wdio_webdriver::init());
     let builder = builder
         .setup(|app| {
-            let app_data_directory = app
-                .path()
-                .app_data_dir()
-                .map_err(|error| std::io::Error::other(format!("failed to resolve Infinite Viewer app data directory: {error}")))?;
+            let app_data_directory = app_data_directory(app.handle()).map_err(std::io::Error::other)?;
             let database_path = catalog_migration::prepare_catalog_database(&app_data_directory)
                 .map_err(std::io::Error::other)?;
             let recovery = recover_startup_renames(&database_path)

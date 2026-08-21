@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -21,7 +21,10 @@ if (process.platform !== 'win32') throw new Error('Production idle benchmark cur
 const configuredBinary = process.env['INFINITE_VIEWER_PRODUCTION_BINARY'];
 if (!configuredBinary) throw new Error('INFINITE_VIEWER_PRODUCTION_BINARY is required.');
 const binaryPath = resolve(repositoryRoot, configuredBinary);
-if (basename(binaryPath) !== 'infinite-viewer.exe' || !binaryPath.replaceAll('\\', '/').includes('/target/release/')) {
+if (
+  basename(binaryPath) !== 'infinite-viewer.exe' ||
+  !binaryPath.replaceAll('\\', '/').includes('/target/release/')
+) {
   throw new Error('Production idle benchmark requires target/release/infinite-viewer.exe.');
 }
 const machine = process.env['INFINITE_VIEWER_BENCH_MACHINE']?.trim() ?? '';
@@ -35,7 +38,14 @@ const profileRoot = await mkdtemp(join(tmpdir(), PROFILE_PREFIX));
 assertTemporaryProfile(profileRoot);
 const roamingDirectory = join(profileRoot, 'roaming');
 const localDirectory = join(profileRoot, 'local');
-await Promise.all([mkdir(roamingDirectory), mkdir(localDirectory)]);
+const appDataDirectory = join(profileRoot, 'app-data');
+const appCacheDirectory = join(profileRoot, 'app-cache');
+const webviewDirectory = join(profileRoot, 'webview2');
+await Promise.all(
+  [roamingDirectory, localDirectory, appDataDirectory, appCacheDirectory, webviewDirectory].map((directory) =>
+    mkdir(directory),
+  ),
+);
 
 let stderr = '';
 let spawnError;
@@ -45,7 +55,9 @@ const child = spawn(binaryPath, [], {
     ...process.env,
     APPDATA: roamingDirectory,
     LOCALAPPDATA: localDirectory,
+    INFINITE_VIEWER_BENCH_PROFILE_ROOT: profileRoot,
     INFINITE_VIEWER_MEDIA_WORKER_PATH: workerPath,
+    WEBVIEW2_USER_DATA_FOLDER: webviewDirectory,
   },
   stdio: ['ignore', 'ignore', 'pipe'],
   windowsHide: false,
@@ -66,6 +78,7 @@ try {
     throw new Error('Production binary unexpectedly exposes the embedded WebDriver port 4445.');
   }
   await delay(IDLE_SETTLE_MS);
+  const { nativeProfileIsolated, webviewProfileIsolated } = await verifyProfileIsolation(profileRoot);
   const beforeIdle = await readProcessTree(child.pid);
   await delay(IDLE_DURATION_MS);
   const afterIdle = await readProcessTree(child.pid);
@@ -77,7 +90,11 @@ try {
     execFileAsync('git', ['status', '--porcelain'], { cwd: repositoryRoot }),
   ]);
   const gitSha = shaResult.stdout.trim();
-  const evidenceValid = gitSha.length === 40 && dirtyResult.stdout.trim() === '';
+  const evidenceValid =
+    gitSha.length === 40 &&
+    dirtyResult.stdout.trim() === '' &&
+    nativeProfileIsolated &&
+    webviewProfileIsolated;
   const passed =
     evidenceValid &&
     startupUs <= STARTUP_BUDGET_US &&
@@ -117,6 +134,8 @@ try {
           measurementBoundary: 'win32-process-start-to-main-window-visible',
           processCold: true,
           profileCold: true,
+          nativeProfileIsolated: true,
+          webviewProfileIsolated: true,
           webdriverAttached: false,
           e2eFeatures: false,
           embeddedWebDriverListening: false,
@@ -164,7 +183,8 @@ async function waitForMainWindow(application, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (spawnError) throw spawnError;
-    if (application.exitCode !== null) throw new Error(`Production application exited with code ${application.exitCode}.`);
+    if (application.exitCode !== null)
+      throw new Error(`Production application exited with code ${application.exitCode}.`);
     try {
       // oxlint-disable-next-line eslint/no-await-in-loop -- Window readiness probes must remain sequential and bounded.
       const { stdout } = await execFileAsync(
@@ -198,12 +218,20 @@ async function readListeningPorts(rootProcessId) {
     ],
     { timeout: 10_000, windowsHide: true },
   );
-  return stdout
-    .trim()
-    .split(',')
-    .filter(Boolean)
-    .map(Number)
-    .filter(Number.isFinite);
+  return stdout.trim().split(',').filter(Boolean).map(Number).filter(Number.isFinite);
+}
+
+async function verifyProfileIsolation(root) {
+  assertTemporaryProfile(root);
+  const catalogPath = join(root, 'app-data', 'catalog', 'infinite-viewer.sqlite3');
+  const webviewPath = join(root, 'webview2');
+  const [catalog, webviewEntries] = await Promise.all([stat(catalogPath), readdir(webviewPath)]);
+  const nativeProfileIsolated = catalog.isFile();
+  const webviewProfileIsolated = webviewEntries.length > 0;
+  if (!nativeProfileIsolated || !webviewProfileIsolated) {
+    throw new Error('Production benchmark profile isolation was not established.');
+  }
+  return { nativeProfileIsolated, webviewProfileIsolated };
 }
 
 async function readProcessTree(rootProcessId) {
@@ -317,7 +345,10 @@ async function stopExactChildTree(application) {
 function assertTemporaryProfile(path) {
   const resolvedPath = resolve(path);
   const temporaryRoot = resolve(tmpdir());
-  if (!resolvedPath.startsWith(`${temporaryRoot}${sep}`) || !basename(resolvedPath).startsWith(PROFILE_PREFIX)) {
+  if (
+    !resolvedPath.startsWith(`${temporaryRoot}${sep}`) ||
+    !basename(resolvedPath).startsWith(PROFILE_PREFIX)
+  ) {
     throw new Error(`Refusing to use unsafe production benchmark profile path: ${resolvedPath}`);
   }
 }

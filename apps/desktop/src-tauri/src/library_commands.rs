@@ -25,6 +25,7 @@ use tauri_plugin_dialog::DialogExt;
 use tokio::sync::Notify;
 use uuid::Uuid;
 
+use crate::app_paths::app_data_directory;
 use crate::file_type_host::FileTypeHostState;
 use crate::library_watcher::LibraryWatchState;
 
@@ -323,9 +324,7 @@ pub fn library_open_sample_library(
     app: AppHandle,
     state: State<'_, LibraryScanState>,
 ) -> Result<String, String> {
-    let mut destination = app
-        .path()
-        .app_data_dir()
+    let mut destination = app_data_directory(&app)
         .map_err(|error| format!("failed to resolve the sample library directory: {error}"))?;
     destination.push("sample-library");
     write_sample_library(&destination)?;
@@ -1325,10 +1324,7 @@ pub async fn library_set_geometry(
 }
 
 pub fn catalog_database_path(app: &AppHandle) -> Result<PathBuf, String> {
-    app.path()
-        .app_data_dir()
-        .map(|directory| crate::catalog_migration::canonical_catalog_path(&directory))
-        .map_err(|error| format!("failed to resolve Infinite Viewer app data directory: {error}"))
+    app_data_directory(app).map(|directory| crate::catalog_migration::canonical_catalog_path(&directory))
 }
 
 fn map_browse_asset(asset: BrowseAssetRecord, layout_index: usize) -> BrowseAssetPayload {

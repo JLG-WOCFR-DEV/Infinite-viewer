@@ -54,9 +54,7 @@ describe('native process benchmark contract', () => {
     expect(rootPackage.scripts['build:production:desktop']).toBe(
       'cargo build --release --locked -p infinite-viewer-media-worker --bin infinite-viewer-media-worker --bin atlas-media-worker && tauri build',
     );
-    expect(e2ePackage.scripts['test:desktop:production-idle']).toContain(
-      'run-production-idle-benchmark.mjs',
-    );
+    expect(e2ePackage.scripts['test:desktop:production-idle']).toContain('run-production-idle-benchmark.mjs');
     expect(configSource).toContain('embeddedPort: 4445');
     expect(benchmarkSource).toContain('const IDLE_SETTLE_MS = 10_000');
     expect(benchmarkSource).toContain('const IDLE_DURATION_MS = 30_000');
@@ -64,10 +62,14 @@ describe('native process benchmark contract', () => {
     expect(benchmarkSource).toContain('idleRendererFrameDelta <= IDLE_RENDERER_FRAME_DELTA_BUDGET');
     expect(benchmarkSource).toContain('$startedUnixMs -ge $rootStartedUnixMs');
     expect(benchmarkSource).toContain('$startedUnixMs -ge $parentStartedUnixMs');
-    expect(productionSource).toContain("webdriverAttached: false");
-    expect(productionSource).toContain("profileCold: true");
-    expect(productionSource).toContain("e2eFeatures: false");
-    expect(productionSource).toContain("bundleActive: false");
+    expect(productionSource).toContain('webdriverAttached: false');
+    expect(productionSource).toContain('profileCold: true');
+    expect(productionSource).toContain('INFINITE_VIEWER_BENCH_PROFILE_ROOT');
+    expect(productionSource).toContain('WEBVIEW2_USER_DATA_FOLDER');
+    expect(productionSource).toContain('nativeProfileIsolated: true');
+    expect(productionSource).toContain('webviewProfileIsolated: true');
+    expect(productionSource).toContain('e2eFeatures: false');
+    expect(productionSource).toContain('bundleActive: false');
     expect(productionSource).toContain('const IDLE_SETTLE_MS = 30_000');
     expect(productionSource).toContain('$startedUnixMs -ge $rootStartedUnixMs');
     expect(productionSource).toContain('$startedUnixMs -ge $parentStartedUnixMs');
