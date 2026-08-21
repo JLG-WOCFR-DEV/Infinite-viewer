@@ -73,6 +73,12 @@ bascule Grid/Canvas après deux warmups. Le même rapport garde deux snapshots d
 30 secondes d'idle, ainsi que working set, mémoire privée, CPU et taille de l'exécutable. Cette dernière n'est jamais
 présentée comme un bundle : `bundleActive: false` reste obligatoire tant que B13 est bloqué.
 
+Le soak V15 peut aussi observer `nvidia-smi/power.draw` pendant dix secondes idle puis pendant les soixante secondes
+actives. Il conserve les échantillons bruts et p50/p95/p99/max, mais cette télémétrie couvre toute la carte NVIDIA :
+elle n'est pas attribuable à l'arbre Tauri/WebView2/worker, n'entre dans aucun verdict et doit toujours publier
+`observationOnly: true` avec `energyGateClosed: false`. Une porte énergétique produit exige encore une mesure
+processus/système contrôlée et le rejeu macOS ; aucune valeur NVIDIA ne peut devenir un budget portable.
+
 A threshold change requires the previous and proposed JSON evidence plus an explanation of whether the change represents noise, hardware migration, measurement correction or an accepted product regression.
 
 ## Exécution locale macOS et Windows

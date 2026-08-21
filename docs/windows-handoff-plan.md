@@ -491,7 +491,7 @@ au repos, jaune pastel réservé actif/focus/sélection).
   régression workstation utilise Win32 `SendInput` pour roue, Ctrl-roue et drag. Le test reproduisait exactement le
   rouge `Windows wheel pan did not advance the native frame`; les tests Rust, Clippy strict, TypeScript/oxlint et Chrome
   19/19 passent après le correctif.
-- Preuve release Windows courante : au SHA `5baafc099bbef207311f9f47a98f5a11be70ae40`, le binaire
+- Preuve release Windows antérieure : au SHA `5baafc099bbef207311f9f47a98f5a11be70ae40`, le binaire
   `target/release/infinite-viewer.exe` SHA-256
   `9ED6F0B4215164F3EF1C2A2DB00C2E0AE65006C088850C2E517FE0162915B19A` passe le scénario OS Win32 1/1 : roue,
   Ctrl-roue et drag sont injectés par `SendInput` sur l'overlay viewport. Le même run workstation passe le soak release
@@ -502,6 +502,14 @@ au repos, jaune pastel réservé actif/focus/sélection).
   `artifacts/benchmarks/native-pan-zoom-60s-windows-5baafc0.json`. Son `osInputCoverage: false` qualifie le seul soak
   sémantique ; le scénario OS séparé du même run ferme la preuve Windows réelle. L'énergie et le rejeu macOS restent
   dus, donc V15 reste `EN COURS`.
+- Preuve V15 Windows courante : au SHA propre `2a68b3a11c532371aea07bd311e42b3b8eec2bf0`, l'entrée Win32 1/1 et le
+  soak release 1/1 sont verts. Après 30 warmups, 1 899 latences sur 60,094 s donnent p50/p95/p99/max
+  16 185/35 597/47 829/55 634 µs. Les 27 snapshots bruts donnent 848 846 848 octets de working set maximal et
+  55 959 552 de croissance sous le budget inchangé de 67 108 864 ; la VRAM culmine à 569 364 480 avec croissance
+  nulle. L'observation RTX 4080 donne 15,36 W idle et 16,10 W actif au p50, mais reste carte entière, non attribuable,
+  `observationOnly: true` et `energyGateClosed: false`. Le rapport vert est
+  `artifacts/benchmarks/native-pan-zoom-60s-windows-2a68b3a.json`; le rouge `b74b8a5` à 70 164 480 octets de
+  croissance est conservé. V15 reste `EN COURS` pour l'énergie processus/système et macOS.
 - Benchmark processus B17 : au SHA `d319fb611844f4f5b31093cbe2fed4817fa9aac0`, le rapport release éligible
   `artifacts/benchmarks/native-process-windows-d319fb6.json` mesure froid→chrome visible à 5,048 s et 20 actions
   Grid/Canvas à p50/p95/p99/max 154,7/195,4/200,4/200,4 ms. Après 10 s de stabilisation, 30,446 s d'idle donnent

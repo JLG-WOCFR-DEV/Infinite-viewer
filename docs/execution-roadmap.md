@@ -160,7 +160,7 @@ le rejeu macOS au même contenu ni les portes matérielles et humaines.
 | V12 | EN COURS | Sol          | E3     | V10       | mixed-DPI, trackpad, surface/device loss        | Windows : DPI `44b4596`, surface `925a0dd`, device `1758a2e` ; écrans/trackpad réels restent                          |
 | V13 | EN COURS | Sol          | E2     | V12       | veille/reprise et changement d’écran            | Windows callback + reprise renderer `7f5d013` ; veille et changement d’écran physiques restent                        |
 | V14 | EN COURS | Luna         | E2     | V03, V07  | accessibilité du parcours Viewer                | Chrome Axe + clavier/arbre virtuel WebView2 `722e09a` ; Narrator/VoiceOver humains restent                            |
-| V15 | EN COURS | Sol          | E3     | V10–V14   | budgets optimisés et rapport prolongé           | Windows : entrée OS réelle + soak release 60 s verts à `5baafc0` ; énergie et macOS restent                           |
+| V15 | EN COURS | Sol          | E3     | V10–V14   | budgets optimisés et rapport prolongé           | Windows : OS + soak + observation GPU verts à `2a68b3a` ; énergie process/système et macOS restent                    |
 | V16 | EN COURS | Luna         | E1     | V15       | mise à jour de la vérité documentaire           | vérité Windows + validateur local synchronisés à `e4c6421` ; natif `4ae2bda` ; manifeste macOS restant                |
 | V17 | PLANIFIÉ | Sol          | E3     | V01–V16   | bundle interne non signé macOS/Windows          | démarre, migre et conserve catalogue ; explicitement non distribuable                                                 |
 | V18 | PLANIFIÉ | Sol + Luna   | E5     | V17       | porte Viewer 0.1                                | tous les gates verts sans flakiness convertie en succès                                                               |
@@ -174,15 +174,16 @@ le rejeu macOS au même contenu ni les portes matérielles et humaines.
 | V26 | FAIT     | Terra + Sol  | E2     | B04       | initialisation viewport native récupérable      | premier sync + tâche persistante prouvés macOS/Windows ; natif vert à `add3e8b`                                       |
 | V27 | EN COURS | Luna + Terra | E2     | V01       | glisser-déposer d’un dossier sur la fenêtre     | Chrome 13/13 + natif Windows 11/11 verts ; preuve native macOS au SHA final restant                                   |
 
-Preuve V15 Windows courante : au SHA `5baafc099bbef207311f9f47a98f5a11be70ae40`, le binaire Tauri release
-SHA-256 `9ED6F0B4215164F3EF1C2A2DB00C2E0AE65006C088850C2E517FE0162915B19A` passe l'entrée OS Win32 1/1
-(roue, Ctrl-roue et drag via `SendInput`) puis le soak `native-pan-zoom-60s` 1/1. Le rapport release, éligible et vert
-`artifacts/benchmarks/native-pan-zoom-60s-windows-5baafc0.json` contient 2 040 échantillons sur 60,083 s :
-p50/p95/p99/max 15 622/18 250/21 754/29 412 µs ; CPU renderer 0,15/0,30/0,40/1,45 ms ; working set maximal
-908 427 264 octets et croissance 65 884 160 sous le budget inchangé de 67 108 864 (marge étroite de 1 224 704) ;
-VRAM dédiée maximale 572 952 576 octets et croissance nulle. Le champ `osInputCoverage: false` décrit uniquement le
-soak sémantique ; le test OS séparé du même run ferme cette preuve Windows. Énergie et rejeu macOS restent dus, donc
-V15 reste `EN COURS`.
+Preuve V15 Windows courante : au SHA `2a68b3a11c532371aea07bd311e42b3b8eec2bf0`, le binaire Tauri release SHA-256
+`11874D87F8F734A92DEF44982CFBC2833E29D5B0DAADDD60503E3302D810DC6F` passe l'entrée OS Win32 1/1, puis le soak
+`native-pan-zoom-60s` 1/1 après 30 interactions de warmup. Le rapport éligible et vert
+`artifacts/benchmarks/native-pan-zoom-60s-windows-2a68b3a.json` conserve 1 899 latences sur 60,094 s et les 27
+snapshots ressource bruts : p50/p95/p99/max 16 185/35 597/47 829/55 634 µs ; working set maximal 848 846 848 octets,
+croissance 55 959 552 sous le budget inchangé de 67 108 864 ; VRAM dédiée maximale 569 364 480 octets et croissance
+nulle. La RTX 4080 expose une observation carte entière de 15,36 W idle et 16,10 W actif au p50 (+0,74 W). Elle reste
+`observationOnly: true`, non attribuable au processus et `energyGateClosed: false`. Le run rouge `b74b8a5` à
+70 164 480 octets de croissance est conservé ; énergie process/système et rejeu macOS restent dus, donc V15 reste
+`EN COURS`.
 
 ### Contrats Viewer
 
