@@ -121,6 +121,8 @@ for (const token of [
   'rawSamplesUs',
   'resourceSamples',
   'idleCpuCorePercent',
+  'idleRendererFrameDelta',
+  'IDLE_RENDERER_FRAME_DELTA_BUDGET = 0',
   'workingSetBytes',
   'privateBytes',
   'artifactBytes',

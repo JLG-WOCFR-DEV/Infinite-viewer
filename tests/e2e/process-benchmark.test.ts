@@ -52,5 +52,7 @@ describe('native process benchmark contract', () => {
     expect(configSource).toContain('embeddedPort: 4445');
     expect(benchmarkSource).toContain('const IDLE_SETTLE_MS = 10_000');
     expect(benchmarkSource).toContain('const IDLE_DURATION_MS = 30_000');
+    expect(benchmarkSource).toContain('const IDLE_RENDERER_FRAME_DELTA_BUDGET = 0');
+    expect(benchmarkSource).toContain('idleRendererFrameDelta <= IDLE_RENDERER_FRAME_DELTA_BUDGET');
   });
 });

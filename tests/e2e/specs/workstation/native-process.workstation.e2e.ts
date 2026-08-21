@@ -35,6 +35,7 @@ const ACTION_BUDGET: BenchmarkBudget = {
 const WORKING_SET_BUDGET_BYTES = 1_073_741_824;
 const PRIVATE_BYTES_BUDGET = 1_610_612_736;
 const IDLE_CPU_CORE_PERCENT_BUDGET = 10;
+const IDLE_RENDERER_FRAME_DELTA_BUDGET = 0;
 const EXECUTABLE_BYTES_BUDGET = 104_857_600;
 
 interface ProcessTreeSnapshot {
@@ -107,6 +108,13 @@ foreach ($process in $processes) {
   return parseProcessTreeSnapshot(JSON.parse(stdout));
 }
 
+async function readRendererFrameIndex(): Promise<number> {
+  const snapshot = await browser.tauri.execute(async ({ core }) =>
+    core.invoke('viewport_e2e_surface_snapshot'),
+  );
+  return numberField(snapshot, 'frameIndex');
+}
+
 async function measureLayoutActions(): Promise<{
   readonly samplesUs: Array<number>;
   readonly durationMs: number;
@@ -150,9 +158,12 @@ describe('Infinite Viewer Windows process benchmark', () => {
     const startupSnapshot = await readWindowsProcessTree(rootProcessId);
     const startupUs = Math.max((usableUnixMs - startupSnapshot.rootStartedUnixMs) * 1_000, 0);
     await delay(IDLE_SETTLE_MS);
+    const rendererFrameIndexBeforeIdle = await readRendererFrameIndex();
     const beforeIdle = await readWindowsProcessTree(rootProcessId);
     await delay(IDLE_DURATION_MS);
     const afterIdle = await readWindowsProcessTree(rootProcessId);
+    const rendererFrameIndexAfterIdle = await readRendererFrameIndex();
+    const idleRendererFrameDelta = rendererFrameIndexAfterIdle - rendererFrameIndexBeforeIdle;
     const idleCpuCorePercent = cpuCorePercent(beforeIdle, afterIdle);
     const action = await measureLayoutActions();
     const startupSummary = summarizeMicroseconds([startupUs]);
@@ -165,6 +176,8 @@ describe('Infinite Viewer Windows process benchmark', () => {
       afterIdle.workingSetBytes <= WORKING_SET_BUDGET_BYTES &&
       afterIdle.privateBytes <= PRIVATE_BYTES_BUDGET &&
       idleCpuCorePercent <= IDLE_CPU_CORE_PERCENT_BUDGET &&
+      idleRendererFrameDelta >= 0 &&
+      idleRendererFrameDelta <= IDLE_RENDERER_FRAME_DELTA_BUDGET &&
       executableBytes <= EXECUTABLE_BYTES_BUDGET;
     const startupPassed = benchmarkPasses(startupSummary, 0, STARTUP_BUDGET) && resourcePassed;
     const actionPassed = benchmarkPasses(actionSummary, action.durationMs, ACTION_BUDGET);
@@ -207,6 +220,10 @@ describe('Infinite Viewer Windows process benchmark', () => {
             idleDurationMs: afterIdle.timestampUnixMs - beforeIdle.timestampUnixMs,
             idleCpuCorePercent,
             idleCpuCorePercentBudget: IDLE_CPU_CORE_PERCENT_BUDGET,
+            rendererFrameIndexBeforeIdle,
+            rendererFrameIndexAfterIdle,
+            idleRendererFrameDelta,
+            idleRendererFrameDeltaBudget: IDLE_RENDERER_FRAME_DELTA_BUDGET,
             workingSetBytes: afterIdle.workingSetBytes,
             workingSetBudgetBytes: WORKING_SET_BUDGET_BYTES,
             privateBytes: afterIdle.privateBytes,
