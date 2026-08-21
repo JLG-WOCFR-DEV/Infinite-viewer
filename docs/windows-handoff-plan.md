@@ -532,13 +532,14 @@ au repos, jaune pastel réservé actif/focus/sélection).
   `native-process-windows-a78afe2.json` attribue environ 12,6 points à WebView2, 3,9 à l'hôte Tauri et 0,6 au worker,
   sans chemin ni ligne de commande. Le vert `d319fb6` reste historique ; aucun retry n'efface les rouges courants et
   le budget n'est pas relâché.
-- Gate production B17 Windows : au SHA propre `df88981a4a5f88568363fd176a8c23d3322b28cd`, le rapport
-  `native-production-idle-windows-df88981.json` est vert à 9,227 % d'un cœur après 30 s de stabilisation et 30,480 s
-  de mesure. Il lance un profil froid isolé sans feature E2E, WebDriver ni port 4445 ; la fenêtre apparaît en 226 ms,
-  puis 9 processus occupent 631 754 752 octets de working set et 914 812 928 octets privés. Le rouge `3b80947` à
-  10,513 % est conservé. `66a55a3` est invalide pour l'attribution applicative car des PID recyclés avaient inclus des
-  descendants EA historiques ; les dates de création parent/enfant ferment maintenant ce défaut. Ce vert production
-  n'efface pas les diagnostics WebDriver et ne ferme ni le bundle réel ni macOS : B17 reste `EN COURS`.
+- Gate production B17 Windows : au SHA propre `00dd474600db61bbf14f0d51b30b7b156c4053ad`, le rapport
+  `native-production-idle-windows-00dd474.json` est vert à 1,540 % d'un cœur après 30 s de stabilisation et 30,429 s
+  de mesure. Le runner force et vérifie le catalogue/cache/leases et le profil WebView2 sous son répertoire temporaire
+  (`nativeProfileIsolated` et `webviewProfileIsolated` vrais), sans feature E2E, WebDriver ni port 4445. La fenêtre
+  apparaît en 230 ms ; 9 processus occupent 605 224 960 octets de working set et 888 508 416 octets privés. Les anciens
+  rapports `df88981`, `3b80947`, `9ba049c` et `3060b8d` restent conservés, mais `APPDATA/LOCALAPPDATA` ne redirigeaient
+  pas le Known Folder Tauri : leur `profileCold: true` est invalidé. Le bundle réel et macOS restent ouverts ; B17 reste
+  `EN COURS`.
 - Rejeu natif courant après V16 : au SHA propre `c08cb6f520f49d55e49ed8e4d62511b0e41e0e2b`, le profil
   `native --with-windows-blocked-scan` est `evidenceEligible: true` et passe 5/5. Il prouve l'oplock/takeover 1/1,
   reconstruit Tauri, passe restart 1/1 + 1/1, puis le smoke WebView2 19/19, dont le cancel/retry natif, scan, worker,

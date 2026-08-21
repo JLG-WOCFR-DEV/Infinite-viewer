@@ -84,6 +84,10 @@ Il attend 30 secondes avant sa fenêtre CPU de 30 secondes et conserve les même
 taille d'exécutable. Sous Windows, l'arbre de processus n'accepte un descendant que si sa date de création est
 postérieure à celles de la racine et de son parent ; cette double clôture exclut les PID recyclés. Cette preuve
 production est distincte du diagnostic WebDriver et ne peut ni le remplacer ni transformer un rapport rouge en vert.
+Le profil froid ne repose pas sur `APPDATA/LOCALAPPDATA`, ignorés par le Known Folder utilisé par Tauri : un override
+borné au répertoire temporaire du runner route catalogue, cache et leases, tandis que WebView2 reçoit son propre user
+data folder. Le verdict exige `nativeProfileIsolated: true` et `webviewProfileIsolated: true` après vérification des
+artefacts créés ; aucun chemin de profil n'est sérialisé dans le rapport.
 
 Le soak V15 peut aussi observer `nvidia-smi/power.draw` pendant dix secondes idle puis pendant les soixante secondes
 actives. Il conserve les échantillons bruts et p50/p95/p99/max, mais cette télémétrie couvre toute la carte NVIDIA :

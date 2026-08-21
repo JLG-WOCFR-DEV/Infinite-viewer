@@ -347,8 +347,9 @@ The versioned local runner replaces hosted automation. Current Windows evidence 
   7.852% of one core, 634.7 MB working set and 917.1 MB private bytes across nine processes.
 - `a78afe2`: current diagnostic process run, red at 19.054% of one core while the Vulkan renderer frame delta remains
   exactly zero; WebView2/Tauri/worker attribution is preserved and the 10% budget remains unchanged.
-- `df88981`: production release without E2E features or WebDriver, green at 9.227% of one core after a 30-second
-  settle; the cold isolated profile has nine processes, no listener on port 4445 and no bundled artifact claim.
+- `00dd474`: production release without E2E features or WebDriver, green at 1.540% of one core after a 30-second
+  settle; native catalogue/cache/leases and WebView2 isolation are asserted, with nine processes, no port 4445 and no
+  bundled artifact claim. Earlier production reports through `3060b8d` did not actually isolate Tauri Known Folders.
 - `a1f173e`: clean native profile with the opt-in named SMB gate, evidence-eligible and green 5/5; the SMB
   no-clobber/retry proof passes 1/1, restart passes 1/1 + 1/1, WebView2 passes 19/19 including the three textured
   Vulkan cards, and artifact safety passes. The smoke also proves the V04 missing/returned-file contract with the same
@@ -384,8 +385,10 @@ Generated reports are SHA-bound, require `gitDirty=false`, are sanitized locally
 historical green Windows process report is `artifacts/benchmarks/native-process-windows-d319fb6.json`; its
 `measurementBoundary` explicitly includes WebDriver attachment and keeps `profileCold: false`. The current red
 diagnostic is `artifacts/benchmarks/native-process-windows-a78afe2.json`. The separate current production gate is
-`artifacts/benchmarks/native-production-idle-windows-df88981.json`: it is green for its no-WebDriver boundary but
-does not erase the instrumented reds or close the missing bundle and macOS gates.
+`artifacts/benchmarks/native-production-idle-windows-00dd474.json`: it is green for its no-WebDriver boundary and
+proves both native and WebView2 temporary-profile isolation. The earlier `df88981` report remains a historical CPU
+observation, but its `profileCold: true` claim is invalid because Windows Known Folders ignored the runner's
+`APPDATA/LOCALAPPDATA` overrides. The current gate does not erase the instrumented reds or close bundle and macOS.
 
 The reproducible cross-platform commands remain:
 

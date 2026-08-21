@@ -110,7 +110,7 @@ reste intégralement dû sur ce même commit.
 | B14 | FAIT     | Luna         | E1     | B02          | checklist packaging non activé                                       | icônes, CSP, permissions, migration, signature et rollback documentés                   |
 | B15 | EN COURS | Sol + Luna   | E3     | B04–B09, B19 | reproduction dans un clone neuf macOS et Windows                     | Windows `full` 49/49 vert et éligible à `6022d8a` ; rejeu macOS au même SHA restant     |
 | B16 | FAIT     | Luna + Sol   | E2     | B02          | réduction visuelle Quiet Gallery du chrome                           | shell aplati et invariant actif prouvés navigateur macOS + Chrome 151 Windows           |
-| B17 | EN COURS | Sol + Luna   | E2     | B05          | benchmark bout-en-bout du processus complet                          | production `df88981` verte ; WebDriver `a78afe2` rouge, renderer idle prouvé            |
+| B17 | EN COURS | Sol + Luna   | E2     | B05          | benchmark bout-en-bout du processus complet                          | production isolée `00dd474` verte à 1,540 % ; bundle/macOS restants                     |
 | B18 | PLANIFIÉ | Luna + Sol   | E1     | C05, C07     | routage d’instructions par feature                                   | invariants Capture observés consignés sans dupliquer les règles racine                  |
 | B19 | FAIT     | Terra + Sol  | E2     | B02, B08     | runner qualité local multiplateforme                                 | aucun JSON/binaire périmé accepté ; dépendances strictes ; 5 profils ; zéro upload      |
 | B20 | FAIT     | Sol          | E0     | B06          | comparatif GPUI vs React chrome                                      | GPUI écarté pour 0.1 ; fallback Tauri reste Slint/egui ; [doc](gpui-vs-react-chrome.md) |
@@ -137,22 +137,20 @@ d'idle après 10 s de stabilisation, l'arbre Tauri/WebView2/worker compte 9 proc
 conservé localement ; la fenêtre CPU a été allongée sans relâcher le budget de 10 %. B13 interdisant encore le bundle
 réel et macOS n'ayant pas rejoué le protocole, B17 reste `EN COURS`.
 
-Diagnostic B17 courant : au SHA `a78afe2`, le renderer Vulkan reste strictement à 17 frames avant et après les 30,444
-secondes idle, mais le groupe processus consomme 19,054 % d'un cœur et dépasse le budget inchangé de 10 %. Le rapport
-rouge `artifacts/benchmarks/native-process-windows-a78afe2.json` attribue environ 12,6 points à WebView2, 3,9 à l'hôte
-Tauri et 0,6 au worker ; il ne contient ni chemins ni lignes de commande. Le rouge précédent `15f40b5` mesure 14,781 %
-avec le même delta renderer nul. Le vert `d319fb6` reste une preuve historique de son run, pas une permission de
-convertir la variabilité actuelle en succès. L'attribution fine et la stabilisation sous 10 % restent ouvertes.
+Diagnostic B17 conservé : au SHA `a78afe2`, le renderer Vulkan reste strictement à 17 frames avant et après les 30,444
+secondes idle, mais le groupe instrumenté WebDriver consomme 19,054 % d'un cœur. La variabilité des anciens runs
+production est désormais expliquée : sous Windows, Tauri résout `app_data_dir()` par Known Folder et ignore les seules
+variables `APPDATA/LOCALAPPDATA`. Les rapports `df88981`, `3b80947`, `9ba049c` et `3060b8d` pouvaient donc réouvrir le
+catalogue utilisateur ; ils sont conservés, mais leur affirmation `profileCold: true` n'est pas recevable.
 
-Gate production B17 Windows : au SHA propre `df88981a4a5f88568363fd176a8c23d3322b28cd`, l'exécutable release de
-production est lancé avec un profil froid isolé, sans feature E2E, WebDriver ni écoute sur le port 4445. Après 30 s de
-stabilisation, les 30,480 s mesurées donnent 9,227 % d'un cœur pour 9 processus, 631 754 752 octets de working set et
-914 812 928 octets privés ; la fenêtre Win32 devient visible en 226 ms et l'exécutable non bundlé pèse 23 430 656
-octets. Le rapport vert est `artifacts/benchmarks/native-production-idle-windows-df88981.json`. Le run `3b80947` à
-10,513 % reste rouge contre le même budget de 10 %. Le premier run `66a55a3` n'est pas une mesure attribuable à
-l'application : des PID recyclés avaient inclus des descendants EA historiques, défaut désormais couvert par les
-dates de création du parent et de l'enfant. Le diagnostic WebDriver rouge reste conservé ; bundle réel et rejeu macOS
-restent dus, donc B17 reste `EN COURS`.
+Gate production B17 Windows : au SHA propre `00dd474600db61bbf14f0d51b30b7b156c4053ad`, le runner borne un profil
+temporaire dédié, force le catalogue/cache/leases et le profil WebView2 à l'intérieur, puis exige
+`nativeProfileIsolated: true` et `webviewProfileIsolated: true`. Sans feature E2E, WebDriver ni port 4445, après 30 s de
+stabilisation, les 30,429 s mesurées donnent 1,540 % d'un cœur pour 9 processus, 605 224 960 octets de working set et
+888 508 416 octets privés ; la fenêtre apparaît en 230 ms. L'exécutable release non bundlé mesure 23 440 896 octets,
+SHA-256 `E6569BA5A32A2373BF01129B1509EFDA45D819AF740ECCC9916D6C0D89F49758`. Le rapport vert est
+`artifacts/benchmarks/native-production-idle-windows-00dd474.json`. Le diagnostic WebDriver rouge reste distinct ;
+bundle réel et rejeu macOS restent dus, donc B17 reste `EN COURS`.
 
 ## 6. Phase V — Viewer 0.1
 
