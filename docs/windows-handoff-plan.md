@@ -232,9 +232,11 @@ Items marqués « Windows dû » dans `docs/execution-roadmap.md` à fermer et r
   à 1 s, takeover après TTL, ancien owner fencé. Le rejeu macOS et le
   manifeste `evidenceEligible` restent dus.
 - **Identité filesystem** : V21K/L.
-- **Renommage** : R07B/C runtime NTFS local, casse sensible et `\\localhost\C$` sont verts.
-  Préflight refuse CON/ADS/suffixes. Hard-kill après staging **et** publication : reprise
-  sans perte ni doublon. Restent : SMB hors `C$`, hard-kill macOS, manifeste `evidenceEligible`.
+- **Renommage** : au SHA `e700f24`, R07B/C passe 22/22 sur NTFS local, casse sensible et
+  `\\localhost\C$`. Le contrat de mutation verrouille `FILE_FLAG_OPEN_REPARSE_POINT` et
+  `FILE_FLAG_WRITE_THROUGH` ; le préflight refuse CON/ADS/suffixes. Les quatre hard-kill Forward/Undo après staging
+  ou publication reprennent sans perte ni doublon. Restent : SMB hors `C$`, rejeu hard-kill macOS et manifeste
+  `evidenceEligible`.
 
 Méthode : un item = une exécution prouvée + statut mis à jour + éventuels correctifs avec test de
 régression. Ne pas regrouper dix items dans un commit ; suivre le style de commit existant

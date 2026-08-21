@@ -424,8 +424,8 @@ R07 est découpé en checkpoints qui doivent rester indépendamment relisibles a
 | ---- | -------- | ----------- | ------ | --------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | R07A | FAIT     | Terra + Sol | E2     | R06       | API runtime du journal, relecture stricte et révisions CAS  | préparation atomique ; corruption rouge ; checkpoint entrée/opération indivisible             |
 | R07B | EN COURS | Sol         | E3     | R05, R07A | classificateurs APFS/NTFS et noms de staging sibling privés | macOS + NTFS local/casse/UNC `C$` à `529c93e` ; SMB indépendant et `evidenceEligible` restent |
-| R07C | EN COURS | Sol + Terra | E4     | R07B      | staging et publication natives sans écrasement              | macOS verts ; runtime Windows 23/23 à `6b4ad80` ; write-through/hard-kill/SMB restent         |
-| R07D | EN COURS | Sol         | E3     | R07C      | injection de faute à chaque frontière syscall/journal       | frontières simulées + hard-kill staging Windows ; même binaire macOS reste                    |
+| R07C | EN COURS | Sol + Terra | E4     | R07B      | staging et publication natives sans écrasement              | Windows NTFS/UNC 22/22 + write-through/hard-kill à `e700f24` ; SMB indépendant reste          |
+| R07D | EN COURS | Sol         | E3     | R07C      | injection de faute à chaque frontière syscall/journal       | frontières simulées + hard-kill Forward/Undo Windows 4/4 ; même binaire macOS reste           |
 
 R07A conserve les clés IVPK/IVFI uniquement dans Rust, limite chaque saga à 10 000 entrées, vérifie en une lecture
 set-based que root/asset/location/source correspondent encore au catalogue, puis persiste plan et entrées dans une
@@ -457,19 +457,22 @@ une primitive atomique no-replace. macOS utilise `renameatx_np(RENAME_EXCL)` ent
 de dossier et synchronise le dossier après chaque succès. Windows construit un `FILE_RENAME_INFO` borné et utilise
 `SetFileInformationByHandle(ReplaceIfExists=false)` sur un handle ouvert avec `FILE_FLAG_WRITE_THROUGH`. La destination
 est désormais un chemin étendu `\\?\` / `\\?\UNC\` : les tests NTFS locaux prouvent Unicode, chemin > `MAX_PATH`,
-dossier sensible à la casse et publication `\\localhost\C$`. La durabilité write-through, le hard-kill et un partage
-SMB indépendant restent dus.
+dossier sensible à la casse et publication `\\localhost\C$`. Au SHA `e700f24`, un contrat Windows verrouille ensemble
+`FILE_FLAG_OPEN_REPARSE_POINT` et `FILE_FLAG_WRITE_THROUGH` sur l'unique handle de mutation ; la suite native passe
+22/22 et les quatre hard-kill Forward/Undo passent sans perte ni doublon. Un partage SMB indépendant reste dû dans
+R07B.
 Après le syscall, la cible est rouverte sans suivre un lien et doit exposer exactement l'empreinte journalée.
 
 `atlas-rename-runtime` orchestre ensuite la saga durable : insertion `prepared`, passage `staging`, checkpoint de chaque
 entrée, passage `publishing`, publication dans l'ordre de dépendance et empreinte post-opération dans le même checkpoint,
 passage `catalog_pending`, puis commit catalogue et fermeture `completed`. Il ne simule pas une transaction globale : si un syscall réussit avant un
 échec SQLite, le journal reste volontairement derrière le filesystem pour que R08 tranche par empreintes exactes. Les
-tests macOS prouvent une publication simple et un swap complet sans écrasement. Au SHA `6b4ad80`, `atlas-rename-runtime`
-passe 23/23 sur NTFS Windows : publication, swap par staging, recovery, rollback, Undo et reprise au démarrage. R07D
+tests macOS prouvent une publication simple et un swap complet sans écrasement. Au SHA `e700f24`, `atlas-rename-fs`
+passe 22/22 sur NTFS Windows : publication, swap par staging, Unicode, chemin long, casse et `\\localhost\C$`. R07D
 injecte déjà un arrêt avant/après la préparation, chaque transition d'opération, chaque move, chaque checkpoint d'entrée
 et le commit catalogue : aux 18 frontières, la base se rouvre et le contenu existe exactement une fois entre source,
-staging et cible. Un process Windows est aussi tué après le syscall de staging ; macOS doit rejouer le même binaire.
+staging et cible. Quatre processus Windows sont aussi tués après les syscalls de staging/publication en Forward et Undo ;
+macOS doit rejouer le même binaire.
 
 La première tranche R08 reprend ensuite chaque état `prepared`, `staging`, `publishing` ou `catalog_pending` depuis les
 trois capacités exactes source/staging/cible. Un journal en retard n'avance que si une unique empreinte prouve le syscall
