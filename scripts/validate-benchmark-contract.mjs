@@ -123,6 +123,8 @@ for (const token of [
   'idleCpuCorePercent',
   'idleRendererFrameDelta',
   'IDLE_RENDERER_FRAME_DELTA_BUDGET = 0',
+  'idleProcessCpu',
+  'processCpuBreakdown',
   'workingSetBytes',
   'privateBytes',
   'artifactBytes',

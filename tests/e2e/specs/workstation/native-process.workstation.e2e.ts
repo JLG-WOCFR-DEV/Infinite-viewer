@@ -45,6 +45,16 @@ interface ProcessTreeSnapshot {
   readonly workingSetBytes: number;
   readonly privateBytes: number;
   readonly cpuSeconds: number;
+  readonly processes: ReadonlyArray<ProcessSnapshot>;
+}
+
+interface ProcessSnapshot {
+  readonly processId: number;
+  readonly parentProcessId: number;
+  readonly name: string;
+  readonly workingSetBytes: number;
+  readonly privateBytes: number;
+  readonly cpuSeconds: number;
 }
 
 function numberField(value: unknown, name: string): number {
@@ -54,6 +64,8 @@ function numberField(value: unknown, name: string): number {
 }
 
 function parseProcessTreeSnapshot(value: unknown): ProcessTreeSnapshot {
+  const processes = Reflect.get(value ?? {}, 'processes');
+  if (!Array.isArray(processes)) throw new TypeError('Process benchmark process rows are unavailable.');
   return {
     timestampUnixMs: numberField(value, 'timestampUnixMs'),
     rootStartedUnixMs: numberField(value, 'rootStartedUnixMs'),
@@ -61,6 +73,14 @@ function parseProcessTreeSnapshot(value: unknown): ProcessTreeSnapshot {
     workingSetBytes: numberField(value, 'workingSetBytes'),
     privateBytes: numberField(value, 'privateBytes'),
     cpuSeconds: numberField(value, 'cpuSeconds'),
+    processes: processes.map((process) => ({
+      processId: numberField(process, 'processId'),
+      parentProcessId: numberField(process, 'parentProcessId'),
+      name: String(Reflect.get(process ?? {}, 'name') ?? ''),
+      workingSetBytes: numberField(process, 'workingSetBytes'),
+      privateBytes: numberField(process, 'privateBytes'),
+      cpuSeconds: numberField(process, 'cpuSeconds'),
+    })),
   };
 }
 
@@ -72,6 +92,8 @@ async function readWindowsProcessTree(rootProcessId: number): Promise<ProcessTre
 $ErrorActionPreference = 'Stop'
 $rootProcessId = ${rootProcessId}
 $rows = @(Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId)
+$parentById = @{}
+foreach ($row in $rows) { $parentById[[int]$row.ProcessId] = [int]$row.ParentProcessId }
 $ids = [System.Collections.Generic.HashSet[int]]::new()
 [void]$ids.Add($rootProcessId)
 do {
@@ -85,10 +107,19 @@ $root = Get-Process -Id $rootProcessId -ErrorAction Stop
 $workingSetBytes = [uint64]0
 $privateBytes = [uint64]0
 $cpuSeconds = 0.0
+$processRows = @()
 foreach ($process in $processes) {
   $workingSetBytes += [uint64]$process.WorkingSet64
   $privateBytes += [uint64]$process.PrivateMemorySize64
   $cpuSeconds += $process.TotalProcessorTime.TotalSeconds
+  $processRows += [pscustomobject]@{
+    processId = [int]$process.Id
+    parentProcessId = [int]$parentById[[int]$process.Id]
+    name = [string]$process.ProcessName
+    workingSetBytes = [uint64]$process.WorkingSet64
+    privateBytes = [uint64]$process.PrivateMemorySize64
+    cpuSeconds = $process.TotalProcessorTime.TotalSeconds
+  }
 }
 [pscustomobject]@{
   timestampUnixMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
@@ -97,7 +128,8 @@ foreach ($process in $processes) {
   workingSetBytes = $workingSetBytes
   privateBytes = $privateBytes
   cpuSeconds = $cpuSeconds
-} | ConvertTo-Json -Compress
+  processes = @($processRows)
+} | ConvertTo-Json -Compress -Depth 4
 `;
   const { stdout, stderr } = await execFileAsync(
     'powershell.exe',
@@ -113,6 +145,33 @@ async function readRendererFrameIndex(): Promise<number> {
     core.invoke('viewport_e2e_surface_snapshot'),
   );
   return numberField(snapshot, 'frameIndex');
+}
+
+function processCpuBreakdown(
+  before: ProcessTreeSnapshot,
+  after: ProcessTreeSnapshot,
+): ReadonlyArray<Record<string, number | string>> {
+  const wallSeconds = (after.timestampUnixMs - before.timestampUnixMs) / 1_000;
+  const beforeById = new Map(before.processes.map((process) => [process.processId, process]));
+  return after.processes
+    .flatMap((process) => {
+      const previous = beforeById.get(process.processId);
+      if (!previous || !(wallSeconds > 0)) return [];
+      const cpuSecondsDelta = process.cpuSeconds - previous.cpuSeconds;
+      if (cpuSecondsDelta < 0) return [];
+      return [
+        {
+          processId: process.processId,
+          parentProcessId: process.parentProcessId,
+          name: process.name,
+          cpuSecondsDelta,
+          cpuCorePercent: (cpuSecondsDelta / wallSeconds) * 100,
+          workingSetBytes: process.workingSetBytes,
+          privateBytes: process.privateBytes,
+        },
+      ];
+    })
+    .toSorted((left, right) => right.cpuCorePercent - left.cpuCorePercent);
 }
 
 async function measureLayoutActions(): Promise<{
@@ -165,6 +224,7 @@ describe('Infinite Viewer Windows process benchmark', () => {
     const rendererFrameIndexAfterIdle = await readRendererFrameIndex();
     const idleRendererFrameDelta = rendererFrameIndexAfterIdle - rendererFrameIndexBeforeIdle;
     const idleCpuCorePercent = cpuCorePercent(beforeIdle, afterIdle);
+    const idleProcessCpu = processCpuBreakdown(beforeIdle, afterIdle);
     const action = await measureLayoutActions();
     const startupSummary = summarizeMicroseconds([startupUs]);
     const actionSummary = summarizeMicroseconds(action.samplesUs);
@@ -220,6 +280,7 @@ describe('Infinite Viewer Windows process benchmark', () => {
             idleDurationMs: afterIdle.timestampUnixMs - beforeIdle.timestampUnixMs,
             idleCpuCorePercent,
             idleCpuCorePercentBudget: IDLE_CPU_CORE_PERCENT_BUDGET,
+            idleProcessCpu,
             rendererFrameIndexBeforeIdle,
             rendererFrameIndexAfterIdle,
             idleRendererFrameDelta,
