@@ -210,15 +210,29 @@ async function readProcessTree(rootProcessId) {
   const script = String.raw`
 $ErrorActionPreference = 'Stop'
 $rootProcessId = ${rootProcessId}
-$rows = @(Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId)
+$rows = @(Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, CreationDate)
 $parentById = @{}
-foreach ($row in $rows) { $parentById[[int]$row.ProcessId] = [int]$row.ParentProcessId }
+$startById = @{}
+foreach ($row in $rows) {
+  $parentById[[int]$row.ProcessId] = [int]$row.ParentProcessId
+  $startById[[int]$row.ProcessId] = [DateTimeOffset]::new($row.CreationDate.ToUniversalTime()).ToUnixTimeMilliseconds()
+}
+$rootStartedUnixMs = [int64]$startById[$rootProcessId]
 $ids = [System.Collections.Generic.HashSet[int]]::new()
 [void]$ids.Add($rootProcessId)
 do {
   $added = $false
   foreach ($row in $rows) {
-    if ($ids.Contains([int]$row.ParentProcessId) -and $ids.Add([int]$row.ProcessId)) { $added = $true }
+    $processId = [int]$row.ProcessId
+    $parentProcessId = [int]$row.ParentProcessId
+    $startedUnixMs = [int64]$startById[$processId]
+    $parentStartedUnixMs = [int64]$startById[$parentProcessId]
+    if (
+      $ids.Contains($parentProcessId) -and
+      $startedUnixMs -ge $rootStartedUnixMs -and
+      $startedUnixMs -ge $parentStartedUnixMs -and
+      $ids.Add($processId)
+    ) { $added = $true }
   }
 } while ($added)
 $processes = @($ids | ForEach-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
@@ -234,6 +248,7 @@ foreach ($process in $processes) {
   $processRows += [pscustomobject]@{
     processId = [int]$process.Id
     parentProcessId = [int]$parentById[[int]$process.Id]
+    startedUnixMs = [int64]$startById[[int]$process.Id]
     name = [string]$process.ProcessName
     workingSetBytes = [uint64]$process.WorkingSet64
     privateBytes = [uint64]$process.PrivateMemorySize64
@@ -242,7 +257,7 @@ foreach ($process in $processes) {
 }
 [pscustomobject]@{
   timestampUnixMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-  rootStartedUnixMs = [DateTimeOffset]::new($root.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()
+  rootStartedUnixMs = $rootStartedUnixMs
   processCount = $processes.Count
   workingSetBytes = $workingSetBytes
   privateBytes = $privateBytes

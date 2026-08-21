@@ -129,6 +129,9 @@ for (const token of [
   'IDLE_RENDERER_FRAME_DELTA_BUDGET = 0',
   'idleProcessCpu',
   'processCpuBreakdown',
+  'CreationDate',
+  '$startedUnixMs -ge $rootStartedUnixMs',
+  '$startedUnixMs -ge $parentStartedUnixMs',
   'workingSetBytes',
   'privateBytes',
   'artifactBytes',
@@ -164,6 +167,9 @@ for (const token of [
   'bundleActive: false',
   'assertTemporaryProfile',
   'stopExactChildTree',
+  'CreationDate',
+  '$startedUnixMs -ge $rootStartedUnixMs',
+  '$startedUnixMs -ge $parentStartedUnixMs',
 ]) {
   assert(productionIdleBenchmark.includes(token), `production idle benchmark is missing ${token}`);
 }
