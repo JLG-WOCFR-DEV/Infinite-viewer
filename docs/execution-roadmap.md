@@ -154,7 +154,7 @@ bundle réel et rejeu macOS restent dus, donc B17 reste `EN COURS`.
 
 ## 6. Phase V — Viewer 0.1
 
-Le rejeu natif Windows courant au SHA `c08cb6f` produit un manifeste `native` propre, `evidenceEligible: true` et vert
+Le rejeu natif Windows courant au SHA `5f452a5` produit un manifeste `native` propre, `evidenceEligible: true` et vert
 5/5 : ouverture NTFS bloquée/takeover 1/1, build Tauri, restart 1/1 + 1/1, smoke WebView2 19/19, assainissement et
 contrôle des artefacts. Il ferme V02 côté Windows en réunissant l'abandon borné d'un syscall non interruptible et le
 parcours réel cancel/retry. Le manifeste R13 éligible 8/8 reste attribué à `f6ae31f`. Ces preuves ne remplacent ni les
@@ -163,7 +163,7 @@ rejeux macOS au même contenu ni les portes matérielles et humaines.
 | ID  | État     | Pilote       | Effort | Dépend de | Livraison                                       | Critère de sortie et preuve                                                                        |
 | --- | -------- | ------------ | ------ | --------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | V01 | FAIT     | Terra        | E3     | B04       | scan par lots observable                        | lots 256 + canal natif prouvés macOS/Windows ; 257 fichiers verts à `add3e8b`                      |
-| V02 | EN COURS | Terra + Sol  | E3     | V01       | annulation coopérative et reprise du scan       | Windows éligible `c08cb6f` : cancel/retry + abandon/takeover 1/1 ; rejeu macOS courant reste       |
+| V02 | EN COURS | Terra + Sol  | E3     | V01       | annulation coopérative et reprise du scan       | Windows éligible `5f452a5` : cancel/retry + abandon/takeover 1/1 ; rejeu macOS courant reste       |
 | V03 | EN COURS | Luna + Terra | E2     | V01       | état de scan Quiet Gallery                      | Windows courant : Chrome 20/20 `e4c6421` + natif éligible `9bf4663` ; rejeu macOS reste            |
 | V04 | EN COURS | Terra        | E2     | V01       | détection des fichiers disparus/revenus         | Windows natif éligible `9bf4663` : même identité + métadonnées après retour ; macOS reste          |
 | V05 | FAIT     | Terra + Luna | E3     | V01       | recherche FTS root-scopée et paginée            | macOS/Windows natifs : deux racines non vides et pagination ; Windows `29dc567`                    |
@@ -177,7 +177,7 @@ rejeux macOS au même contenu ni les portes matérielles et humaines.
 | V13 | EN COURS | Sol          | E2     | V12       | veille/reprise et changement d’écran            | Windows callback + reprise renderer `7f5d013` ; veille et changement d’écran physiques restent     |
 | V14 | EN COURS | Luna         | E2     | V03, V07  | accessibilité du parcours Viewer                | Chrome Axe + clavier/arbre virtuel WebView2 `722e09a` ; Narrator/VoiceOver humains restent         |
 | V15 | EN COURS | Sol          | E3     | V10–V14   | budgets optimisés et rapport prolongé           | Windows : OS + soak + observation GPU verts à `2a68b3a` ; énergie process/système et macOS restent |
-| V16 | EN COURS | Luna         | E1     | V15       | mise à jour de la vérité documentaire           | vérité Windows + validateur local synchronisés ; natif courant `c08cb6f` ; manifeste macOS restant |
+| V16 | EN COURS | Luna         | E1     | V15       | mise à jour de la vérité documentaire           | vérité Windows + validateur local synchronisés ; natif courant `5f452a5` ; manifeste macOS restant |
 | V17 | PLANIFIÉ | Sol          | E3     | V01–V16   | bundle interne non signé macOS/Windows          | démarre, migre et conserve catalogue ; explicitement non distribuable                              |
 | V18 | PLANIFIÉ | Sol + Luna   | E5     | V17       | porte Viewer 0.1                                | tous les gates verts sans flakiness convertie en succès                                            |
 | V19 | EN COURS | Terra + Sol  | E3     | V02, V04  | watcher root-scopé et rescan borné              | Windows : changements + overflow→rescan Tauri verts à `a749d03` ; rejeu macOS reste                |

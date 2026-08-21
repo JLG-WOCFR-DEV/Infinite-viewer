@@ -540,7 +540,7 @@ au repos, jaune pastel réservé actif/focus/sélection).
   rapports `df88981`, `3b80947`, `9ba049c` et `3060b8d` restent conservés, mais `APPDATA/LOCALAPPDATA` ne redirigeaient
   pas le Known Folder Tauri : leur `profileCold: true` est invalidé. Le bundle réel et macOS restent ouverts ; B17 reste
   `EN COURS`.
-- Rejeu natif courant après V16 : au SHA propre `c08cb6f520f49d55e49ed8e4d62511b0e41e0e2b`, le profil
+- Rejeu natif courant après V16 : au SHA propre `5f452a5a007b2e220555cba20912d63ccd70dcd2`, le profil
   `native --with-windows-blocked-scan` est `evidenceEligible: true` et passe 5/5. Il prouve l'oplock/takeover 1/1,
   reconstruit Tauri, passe restart 1/1 + 1/1, puis le smoke WebView2 19/19, dont le cancel/retry natif, scan, worker,
   watcher, notes Unicode, 10k Grid→Focus, rapport/Resume/recovery Rename et trois textures Vulkan. L'assainissement et

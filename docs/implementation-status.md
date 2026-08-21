@@ -243,7 +243,7 @@
   NTFS batch oplock that keeps `CreateFile` blocked: idle ack stays bounded, takeover after expiry fences the stuck
   owner, and a late batch from that owner is rejected. Windows is evidence-eligible at `212cb0b`; macOS replay remains
   due.
-- The current Windows V02 replay is evidence-eligible at `c08cb6f`: the exact NTFS blocked-open takeover passes 1/1
+- The current Windows V02 replay is evidence-eligible at `5f452a5`: the exact NTFS blocked-open takeover passes 1/1
   in the same 5/5 native manifest whose WebView2 smoke passes the real cancel/retry path. The contract deliberately
   abandons rather than forcibly interrupts a kernel file syscall; V02 is closed on Windows and still needs the current
   macOS replay.
@@ -372,7 +372,7 @@ The versioned local runner replaces hosted automation. Current Windows evidence 
   evidence-eligible and green 8/8; the 1,000-file cycle passes 1/1, third-party protections 3/3, Windows faults 112/5
   pass 1/1 and hard-kill passes 4/4, followed by restart 1/1 + 1/1, WebView2 19/19, sanitization and artifact safety.
   This closes R13 on Windows; the same-content macOS replay remains required.
-- `c08cb6f`: latest clean native profile with the opt-in Windows blocked-scan gate, evidence-eligible and green 5/5;
+- `5f452a5`: latest clean native profile with the opt-in Windows blocked-scan gate, evidence-eligible and green 5/5;
   the NTFS oplock/takeover proof passes 1/1 and WebView2 19/19 includes native cancel/retry. This closes V02 on
   Windows without claiming kernel-syscall interruption; sanitization and artifact safety pass.
 
