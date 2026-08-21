@@ -339,6 +339,20 @@ function catalogContentionStep() {
   ]);
 }
 
+function windowsBlockedScanStep() {
+  return cargoStep('windows-blocked-scan-takeover', 'Windows blocked scan takeover proof', [
+    'test',
+    '--locked',
+    '-p',
+    'infinite-viewer-desktop',
+    '--lib',
+    'library_commands::scan_state_tests::blocked_ntfs_open_abandon_ack_is_bounded_and_allows_takeover',
+    '--',
+    '--exact',
+    '--nocapture',
+  ]);
+}
+
 export function createLocalGatePlan({
   profile = 'fast',
   platform = hostPlatform(),
@@ -348,6 +362,7 @@ export function createLocalGatePlan({
   withWindowsSmb = false,
   withWindowsScanLiveness = false,
   withCatalogContention = false,
+  withWindowsBlockedScan = false,
   windowsSmbRoot = process.env.INFINITE_VIEWER_SMB_TEST_ROOT,
 } = {}) {
   if (!LOCAL_GATE_PROFILES.includes(profile)) {
@@ -381,12 +396,19 @@ export function createLocalGatePlan({
   if (withCatalogContention && profile !== 'native' && profile !== 'full') {
     throw new Error('--with-catalog-contention requires the native or full profile.');
   }
+  if (withWindowsBlockedScan && platform !== 'win32') {
+    throw new Error('--with-windows-blocked-scan is supported only on Windows.');
+  }
+  if (withWindowsBlockedScan && profile !== 'native' && profile !== 'full') {
+    throw new Error('--with-windows-blocked-scan requires the native or full profile.');
+  }
   const steps = [];
   if (profile === 'fast' || profile === 'quality' || profile === 'full') steps.push(...fastSteps);
   if (profile === 'quality' || profile === 'full') steps.push(...qualitySteps);
   if (withWindowsSmb) steps.push(windowsSmbStep(windowsSmbRoot));
   if (withWindowsScanLiveness) steps.push(windowsScanLivenessStep());
   if (withCatalogContention) steps.push(catalogContentionStep());
+  if (withWindowsBlockedScan) steps.push(windowsBlockedScanStep());
   if (profile === 'native' || profile === 'full') steps.push(...nativeSteps(platform));
   if (profile === 'performance' || profile === 'full') {
     steps.push(...performanceSteps.map((step) => ({ ...step, env: benchmarkEnvironment })));
@@ -417,6 +439,7 @@ export function createLocalGatePlan({
     withWindowsSmb,
     withWindowsScanLiveness,
     withCatalogContention,
+    withWindowsBlockedScan,
     externalNetworkPolicy: withDependencyAudits ? 'explicit-audits-only' : 'offline',
     steps,
   };
@@ -435,6 +458,7 @@ async function main() {
     withWindowsSmb: options.withWindowsSmb,
     withWindowsScanLiveness: options.withWindowsScanLiveness,
     withCatalogContention: options.withCatalogContention,
+    withWindowsBlockedScan: options.withWindowsBlockedScan,
   });
   printPlan(plan);
   if (options.planOnly) return;
@@ -516,6 +540,7 @@ async function main() {
     withWindowsSmb: plan.withWindowsSmb,
     withWindowsScanLiveness: plan.withWindowsScanLiveness,
     withCatalogContention: plan.withCatalogContention,
+    withWindowsBlockedScan: plan.withWindowsBlockedScan,
     keepGoing: options.keepGoing,
     passed: failures.length === 0,
     summary: {
@@ -695,6 +720,7 @@ function parseArguments(arguments_) {
     withWindowsSmb: false,
     withWindowsScanLiveness: false,
     withCatalogContention: false,
+    withWindowsBlockedScan: false,
     keepGoing: false,
     planOnly: false,
     help: false,
@@ -714,6 +740,8 @@ function parseArguments(arguments_) {
       options.withWindowsScanLiveness = true;
     } else if (argument === '--with-catalog-contention') {
       options.withCatalogContention = true;
+    } else if (argument === '--with-windows-blocked-scan') {
+      options.withWindowsBlockedScan = true;
     } else if (argument === '--keep-going') {
       options.keepGoing = true;
     } else if (argument === '--plan') {
@@ -751,6 +779,7 @@ Options:
   --with-windows-smb           Run the named SMB proof using INFINITE_VIEWER_SMB_TEST_ROOT
   --with-windows-scan-liveness Run the scan heartbeat lease/cancel/BUSY proof on Windows
   --with-catalog-contention     Run the four-process catalogue open/migration proof
+  --with-windows-blocked-scan   Run the NTFS oplock abandonment/takeover proof
   --help                       Show this help
 
 Without --with-dependency-audits, npm and Cargo are forced offline. No profile uploads artifacts.`);

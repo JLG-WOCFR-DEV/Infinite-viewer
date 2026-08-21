@@ -160,6 +160,27 @@ for (const platform of ['darwin', 'win32']) {
         scanLivenessStep.args.includes('--nocapture'),
       'Windows scan liveness gate must run the three heartbeat lease/cancel/BUSY tests',
     );
+
+    const blockedScanPlan = createLocalGatePlan({
+      profile: 'native',
+      platform,
+      architecture: 'test-arch',
+      benchmarkMachine: 'local-win32-test-machine',
+      withWindowsBlockedScan: true,
+    });
+    const blockedScanStep = blockedScanPlan.steps.find(({ id }) => id === 'windows-blocked-scan-takeover');
+    assert(
+      blockedScanPlan.withWindowsBlockedScan,
+      'Windows blocked scan evidence flag must be preserved in the plan',
+    );
+    assert(
+      blockedScanStep?.args.includes(
+        'library_commands::scan_state_tests::blocked_ntfs_open_abandon_ack_is_bounded_and_allows_takeover',
+      ) &&
+        blockedScanStep.args.includes('--exact') &&
+        blockedScanStep.args.includes('--nocapture'),
+      'Windows blocked scan gate must run only the exact NTFS oplock takeover proof',
+    );
   }
 
   const fullPlan = createLocalGatePlan({
@@ -316,6 +337,24 @@ assertThrows(
       withCatalogContention: true,
     }),
   'catalogue contention evidence must remain attached to native/full profiles',
+);
+assertThrows(
+  () =>
+    createLocalGatePlan({
+      profile: 'native',
+      platform: 'darwin',
+      withWindowsBlockedScan: true,
+    }),
+  'Windows blocked scan evidence must reject non-Windows hosts',
+);
+assertThrows(
+  () =>
+    createLocalGatePlan({
+      profile: 'fast',
+      platform: 'win32',
+      withWindowsBlockedScan: true,
+    }),
+  'Windows blocked scan evidence must remain attached to native/full profiles',
 );
 assertThrows(
   () =>

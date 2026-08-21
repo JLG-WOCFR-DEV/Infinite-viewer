@@ -97,6 +97,16 @@ réouverture d'un catalogue existant. Tous les processus doivent publier la mêm
 un `quick_check` vert. L'option est identique sur Windows et macOS ; le manifeste conserve
 `withCatalogContention: true`.
 
+Pour joindre la preuve V25 d'abandon borné sur une ouverture NTFS bloquée :
+
+```powershell
+npm run verify:local -- --profile native --with-windows-blocked-scan
+```
+
+Le gate pose de vrais oplocks batch sur le corpus, vérifie que `CreateFile` reste bloqué, que l'ack d'idle retourne
+`false` sous une seconde, qu'un nouveau scan reprend le lease expiré et que tout lot tardif de l'ancien owner est
+refusé. Le manifeste conserve `withWindowsBlockedScan: true`.
+
 Les profils Tauri/WebView2 doivent s'exécuter dans la session interactive de l'utilisateur Windows qui possède le
 profil E2E. Un compte sandbox distinct peut lancer le binaire tout en échouant sur le dossier connu du catalogue avec
 `catalogue migration I/O failed` ; ce résultat est un contexte d'exécution invalide, pas une preuve de régression.
