@@ -1,0 +1,78 @@
+import { readFile } from 'node:fs/promises';
+
+const paths = {
+  readme: 'README.md',
+  implementation: 'docs/implementation-status.md',
+  baseline: 'docs/phase-0-baseline.md',
+  testing: 'docs/testing-matrix.md',
+  performance: 'docs/performance-budgets.md',
+  execution: 'docs/execution-roadmap.md',
+  package: 'package.json',
+  localValidator: 'scripts/validate-local.mjs',
+};
+const documents = Object.fromEntries(
+  await Promise.all(Object.entries(paths).map(async ([key, path]) => [key, await readFile(path, 'utf8')])),
+);
+
+for (const [key, tokens] of Object.entries({
+  readme: ['État au 21 août 2026', '82b22e0', 'd319fb6', 'pas application'],
+  implementation: [
+    'Viewer Windows truth updated on 21 August 2026',
+    'native WebView2 smoke 19/19',
+    '82b22e0',
+    '5baafc0',
+    'd319fb6',
+  ],
+  baseline: ['5cedf95', '82b22e0', 'd319fb6', 'restart 1/1 + 1/1'],
+  testing: ['native-process.workstation.e2e.ts', 'native-process-windows-d319fb6.json'],
+  performance: ['native-cold-start-to-usable', 'native-action-to-visible', 'bundleActive: false'],
+  execution: ['| V16 | EN COURS', 'vérité Windows + validateur local synchronisés'],
+})) {
+  for (const token of tokens) requireIncludes(documents[key], token, paths[key]);
+}
+
+for (const [key, staleClaims] of Object.entries({
+  readme: [
+    'État au 11 août 2026',
+    'cela ne prouve encore ni les mêmes résultats sur Windows',
+    'l’interface utilisateur de renommage ne sont pas implémentées',
+  ],
+  implementation: [
+    'Snapshot: execution baseline updated on 11 August 2026',
+    'Windows must still replay the exact same clean commit',
+    'Reproduce the clean macOS `full` baseline locally on Windows at commit `5cedf95`',
+    'Raw platform input shims are not implemented',
+    'Crop manipulation is implemented but not target-validated',
+    'E2E passes 9/9',
+  ],
+  baseline: [
+    'ancienne preuve Windows hébergée historique',
+    'baseline corpus Windows et mesures longue durée encore requises',
+    '| renommage produit   | absent',
+  ],
+})) {
+  for (const staleClaim of staleClaims) requireExcludes(documents[key], staleClaim, paths[key]);
+}
+
+const packageJson = JSON.parse(documents.package);
+if (packageJson.scripts?.['validate:viewer-truth'] !== 'node scripts/validate-viewer-truth.mjs') {
+  throw new Error('package.json is missing the canonical Viewer truth validator script');
+}
+requireIncludes(
+  documents.localValidator,
+  "['viewer-truth', 'node', ['scripts/validate-viewer-truth.mjs']]",
+  paths.localValidator,
+);
+
+console.log(
+  'Viewer truth validated: current Windows evidence, historical macOS boundary, physical gates and inactive bundle remain explicit.',
+);
+
+function requireIncludes(source, expected, label) {
+  if (!source.includes(expected)) throw new Error(`${label} is missing ${JSON.stringify(expected)}`);
+}
+
+function requireExcludes(source, forbidden, label) {
+  if (source.includes(forbidden))
+    throw new Error(`${label} retains stale claim ${JSON.stringify(forbidden)}`);
+}

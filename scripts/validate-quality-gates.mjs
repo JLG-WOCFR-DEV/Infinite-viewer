@@ -11,6 +11,7 @@ const requiredFiles = [
   'benchmarks/budgets.json',
   'benchmarks/budgets.schema.json',
   'scripts/validate-local.mjs',
+  'scripts/validate-viewer-truth.mjs',
   'scripts/run-local-gates.mjs',
   'scripts/validate-local-automation.mjs',
   'scripts/validate-artifact-safety.mjs',
@@ -55,6 +56,7 @@ for (const script of [
   'bench:corpus',
   'smoke:core',
   'validate:artifact-safety',
+  'validate:viewer-truth',
 ]) {
   assert(typeof packageJson.scripts[script] === 'string', `missing npm script ${script}`);
 }
@@ -151,6 +153,10 @@ assert(
 );
 const localValidator = await readFile('scripts/validate-local.mjs', 'utf8');
 assert(localValidator.includes('sanitizeOutput'), 'local validation artifacts must sanitize host paths');
+assert(
+  localValidator.includes("['viewer-truth', 'node', ['scripts/validate-viewer-truth.mjs']]"),
+  'Viewer truth must remain part of the fast local validator',
+);
 const frontendEntry = await readFile('apps/desktop/src/main.tsx', 'utf8');
 assert(
   frontendEntry.includes('isE2EMode') && frontendEntry.includes("import('@wdio/tauri-plugin')"),

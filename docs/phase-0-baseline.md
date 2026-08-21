@@ -1,24 +1,23 @@
 # Phase 0 — baseline reproductible
 
-> Baseline historique vérifiée le 9 août 2026 au commit `5cd4c94`, puis politique d’exécution locale adoptée le 11
-> août 2026. Ce document distingue volontairement ce qui est prouvé sur chaque hôte de ce qui reste à rejouer.
+> Baseline historique vérifiée le 9 août 2026 au commit `5cd4c94`, puis vérité Viewer Windows rafraîchie le 21 août 2026. Ce document distingue volontairement les SHA prouvés sur chaque hôte de ce qui reste à rejouer au même contenu.
 
 ## Matrice de vérité
 
-| Sujet               | Verdict            | Preuve disponible                                                           | Frontière                                                                    |
-| ------------------- | ------------------ | --------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| dépôt               | prouvé             | dépôt GitHub privé `JLG-WOCFR-DEV/Infinite-viewer`, branche `main`          | historique antérieur au déplacement non récupéré                             |
-| Rust local          | prouvé             | Rust 1.96 : fmt, check, tests et Clippy `-D warnings` verts sur macOS       | même profil à rejouer localement sous Windows                                |
-| frontend local      | prouvé             | format, oxlint type-aware, types et tests unitaires verts sur macOS         | React Doctor conserve des avertissements non bloquants                       |
-| navigateur          | prouvé             | scénarios WebdriverIO et Axe A/AA verts sur macOS                           | ne remplace pas l’intégration Tauri native                                   |
-| desktop natif       | partiel            | E2E Tauri macOS local vert                                                  | ancienne preuve Windows hébergée historique ; preuve Windows locale requise  |
-| performance         | partiel            | micro-benchmarks et runner corpus optimisés verts sur l’hôte macOS          | baseline corpus Windows et mesures longue durée encore requises              |
-| corpus média        | prouvé sur macOS   | profils 10k/décode-range branchés à scanner/catalogue/worker/cache          | matrice matérielle Windows encore à exécuter                                 |
-| Viewer              | présent, incomplet | scan JPEG/PNG, grille, Focus, classement, géométrie et cache en source/test | progression, recherche UI, erreurs et parcours restart complet manquent      |
-| renommage produit   | absent             | roadmap et invariants seulement                                             | ne pas confondre avec les politiques de collision de livraison               |
-| capture native      | absent             | contrats `capture-core` et laboratoire HDR synthétique                      | aucun ScreenCaptureKit, WGC, overlay, save ou clipboard                      |
-| packaging           | absent             | checklist préparatoire                                                      | bundle désactivé, CSP et identité finale non décidés                         |
-| automation hébergée | désactivée         | aucun workflow GitHub Actions ni configuration Dependabot                   | un push ne constitue aucune preuve ; les profils locaux sont seuls autorisés |
+| Sujet               | Verdict            | Preuve disponible                                                             | Frontière                                                                    |
+| ------------------- | ------------------ | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| dépôt               | prouvé             | dépôt GitHub privé `JLG-WOCFR-DEV/Infinite-viewer`, branche `main`            | historique antérieur au déplacement non récupéré                             |
+| Rust local          | prouvé séparément  | macOS `full` historique `5cedf95` ; packages Viewer Windows verts à `82b22e0` | même profil `full` au même SHA courant reste requis                          |
+| frontend local      | prouvé sur Windows | format, oxlint type-aware, types, 185 tests et Chrome 20/20                   | React Doctor conserve une dette préexistante ; rejeu macOS courant requis    |
+| navigateur          | prouvé sur Windows | WebdriverIO Chrome 151 et Axe A/AA 20/20 à contenu `d319fb6`                  | ne remplace pas l’intégration Tauri native ni le rejeu macOS                 |
+| desktop natif       | prouvé sur Windows | restart 1/1 + 1/1 et smoke WebView2 19/19 à `82b22e0`                         | macOS courant et portes humaines matérielles restent                         |
+| performance         | prouvé sur Windows | V15 soak/input `5baafc0` et process B17 `d319fb6`                             | énergie, bundle réel et même protocole macOS restent                         |
+| corpus média        | prouvé sur Windows | 10k Grid→Focus, worker/cache et trois textures Vulkan dans le smoke natif     | corpus optimisé au même SHA macOS/Windows reste requis                       |
+| Viewer              | présent, incomplet | scan, grille/Canvas/Focus, classement, géométrie, recherche, cache et restart | trackpad/écrans/veille/AT humains et macOS courant restent                   |
+| renommage produit   | prouvé sur Windows | preview, mutation, journal, recovery, Resume et Undo dans le smoke Tauri      | preuve macOS au même SHA et revue humaine restent                            |
+| capture native      | absent             | contrats `capture-core` et laboratoire HDR synthétique                        | aucun ScreenCaptureKit, WGC, overlay, save ou clipboard                      |
+| packaging           | absent             | checklist préparatoire                                                        | bundle désactivé, CSP et identité finale non décidés                         |
+| automation hébergée | désactivée         | aucun workflow GitHub Actions ni configuration Dependabot                     | un push ne constitue aucune preuve ; les profils locaux sont seuls autorisés |
 
 L’[audit de reprise](audit-2026-08-09.md) est une photographie historique du début de l’intervention. Les corrections
 postérieures sont décrites par le README, la roadmap produit et cette matrice ; on ne doit pas transformer les constats

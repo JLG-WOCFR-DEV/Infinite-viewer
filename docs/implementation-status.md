@@ -1,9 +1,9 @@
 # Infinite Viewer — implementation status and handoff
 
-> Snapshot: execution baseline updated on 11 August 2026.
+> Snapshot: Viewer Windows truth updated on 21 August 2026.
 >
-> Scope: existing Viewer/Geometry/Delivery foundations plus observable batched library scans, root-scoped Browse,
-> deterministic local-folder replay, bounded Filen CLI execution and repository quality evidence.
+> Scope: Viewer, geometry, local library scan/cache, safe rename and repository evidence. Other feature lines are not
+> re-evaluated by this snapshot.
 
 ## 1. What exists
 
@@ -325,28 +325,32 @@ or per-frame camera JSON synchronization.
 
 The lexical Rust validator is not a compiler.
 
-For the current rename-UI candidate, `quality:fast` passes end to end with Node 22 and Python 3.12. Rust 1.96 format,
-workspace check, strict Clippy and all 360 unit tests pass. React Doctor latest on the changed surface reports 80/100
-with no error and four non-blocking component-structure warnings. Browser E2E passes 9/9 in Chrome and native macOS
-E2E passes 9/9 in the Tauri WebView, including scan cancellation, worker recovery, a real two-file rename followed by
-its confirmed Undo, and the 10 000-image Grid→Focus path. Generated E2E logs are sanitized before artifact validation.
+The pre-migration rename-UI candidate recorded a historical `quality:fast` pass with Node 22, Python 3.12, Rust 1.96,
+360 unit tests, Chrome 9/9 and native macOS 9/9. Its React Doctor result was 80/100 with no error and four non-blocking
+component-structure warnings. Those results cover scan cancellation, worker recovery, a real two-file rename followed
+by its confirmed Undo, and the 10 000-image Grid→Focus path at that older source state; they are not evidence for the
+current package migration. Generated E2E logs are sanitized before artifact validation.
 
 ## 4. Validation still required per platform
 
-The versioned local runner replaces hosted automation. The previous clean macOS `full` run for local commit `5cedf95` passes
-all 48 steps with no failure or skip. Browser E2E passes 8/8, native macOS E2E passes 5/5, and 150 Rust tests pass.
-The manifest is SHA-bound, clean (`gitDirty=false`) and evidence-eligible.
+The versioned local runner replaces hosted automation. Current Windows evidence is split by the contract it proves:
 
-Grouped FTS5 refresh and unchanged-row elision reduce `corpus-catalog-apply-warm` from 44.18 seconds to 315 ms p95 in
-the clean `full` run. Two additional independent `performance` runs at the same SHA measure 281 ms and 331 ms p95;
-the 30-second budget was not loosened. A deterministic SQLite VM-step regression test prevents the former quadratic
-per-asset FTS deletion pattern from returning.
+- `82b22e0`: canonical npm/Rust package identities, restart 1/1 + 1/1 and native WebView2 smoke 19/19, including the
+  worker, catalogue migration and three textured Vulkan cards;
+- `5baafc0`: optimized 60-second native pan/zoom and real Win32 `SendInput`, with bounded RAM/VRAM growth;
+- `d319fb6`: release process benchmark, browser 20/20, cold process→visible 5.048 s, Grid/Canvas p95 195 ms, idle CPU
+  7.852% of one core, 634.7 MB working set and 917.1 MB private bytes across nine processes.
 
-The runner now removes every expected benchmark report and the native E2E binary before its producer runs. It rejects
-missing reports and benchmark JSON whose SHA differs from the current manifest, so an interrupted step cannot be
-summarized from residual evidence.
+The earlier clean macOS `full` run at `5cedf95` remains historical evidence for its own source state: 48/48 local
+steps, browser 8/8, native Tauri 5/5 and 150 Rust tests. It does not prove the current package migration, Windows HWND
+overlay or process benchmark. A cross-platform milestone still requires both operating systems at the same current
+Viewer SHA.
 
-Windows must still replay the exact same clean commit before a cross-platform milestone is accepted:
+Generated reports are SHA-bound, require `gitDirty=false`, are sanitized locally and remain ignored by Git. The
+current Windows process report is `artifacts/benchmarks/native-process-windows-d319fb6.json`; its
+`measurementBoundary` explicitly includes WebDriver attachment and keeps `profileCold: false`.
+
+The reproducible cross-platform commands remain:
 
 ```bash
 npm ci
@@ -354,16 +358,16 @@ npm run verify:local -- --profile full
 npm run verify:local -- --profile full --with-dependency-audits
 ```
 
-The audited run may contact npm and Rust advisory registries but uploads nothing. Native WebView2, WGC, Windows file
-identity, mixed-DPI and representative hardware behavior cannot be inferred from the macOS result.
+The audited variant may contact npm and Rust advisory registries but uploads nothing. Neither OS result may be
+extrapolated to the other, and automated desktop evidence does not replace the physical-device gates listed below.
 
 ## 5. Known limits
 
-### Raw platform input shims are not implemented
+### Platform input remains partially validated
 
-Live pointer, wheel and WebKit gesture events are now coalesced in the WebView and applied to the Rust camera. Rust
-owns inertia and rendering after release. This is not yet direct `NSEvent`, `WM_POINTER`, or DirectManipulation
-capture; macOS and Windows target testing must validate gesture fidelity before the input layer is considered final.
+Windows routes wheel, Ctrl-wheel and pointer drag from the real Vulkan overlay HWND into the Rust controller; a release
+`SendInput` fixture proves those three paths. Precision Touchpad gestures, physical mixed-DPI display movement and the
+current macOS gesture path still require representative hardware. Rust continues to own camera, inertia and rendering.
 
 ### Virtual pagination currently covers Grid only
 
@@ -371,11 +375,11 @@ Grid loads a camera-derived window of at most 1,024 assets. Canvas still receive
 than a dedicated virtual board store. Keyboard ranges and select-all are likewise limited to loaded assets plus
 retained selections.
 
-### Crop manipulation is implemented but not target-validated
+### Crop manipulation is target-validated only on Windows automation
 
-Freeform side/corner handles, movement, aspect locking, snapping, fine straighten, and the native crop overlay are now
-implemented in source. They have not been compiled or exercised against real macOS/Windows pointer capture, mixed DPI,
-or a GPU surface in this environment.
+Freeform side/corner handles, movement, aspect locking, snapping, fine straighten and catalogue persistence pass the
+Windows Tauri/WebView2 smoke. Physical pointer capture across mixed-DPI displays and a current macOS replay remain
+unproved.
 
 ### Higher Focus LODs remain future work
 
@@ -398,10 +402,11 @@ The local provider closes receipt-loss replay for runtime `Rename`, but replacem
 backup/publish boundary remains necessary. Filen still needs fake-process and process-tree termination tests on macOS
 and Windows. Delivery is not exposed through Tauri commands or the React chrome.
 
-### Platform validation is pending
+### Physical platform validation is pending
 
-The WebView/native-surface composition, pointer routing, popovers, trackpad behavior, mixed-DPI transitions,
-sleep/resume, packaging and signing must run on macOS Apple Silicon and Windows x64.
+Automated Windows evidence now covers WebView/native-surface composition, pointer routing, popovers, simulated DPI,
+surface/device loss and synthetic resume. Precision Touchpad behavior, physical display migration, real sleep/resume,
+packaging, signing and the current macOS Apple Silicon replay remain open.
 
 ### Accessibility requires target validation
 
@@ -410,18 +415,15 @@ NVDA behavior, focus announcements and large-selection ergonomics still require 
 
 ## 6. Next implementation sequence
 
-1. Reproduce the clean macOS `full` baseline locally on Windows at commit `5cedf95`, with dependency audits kept as an
-   explicit network-enabled profile.
-2. Replace lossy path identities with a reversible native `PathKey`, migrate the catalogue, and implement Windows
-   `FILE_ID_INFO` before any user-facing filesystem rename.
-3. Complete the bounded scanner, source-change/cache recovery and the native 10k folder → grid → Focus E2E on macOS and
-   Windows, including RAM/VRAM plateau and optimized percentile evidence.
-4. Implement the pure rename planner, durable journal, same-volume staging, crash recovery and Undo-by-fingerprint;
-   then add the optional local Magika type detector outside the critical scan/render loops.
-5. In parallel after the baseline and path contracts are stable, implement isolated ScreenCaptureKit and WGC/D3D11
-   backends, native region overlays, atomic save and persistent clipboard publication.
-6. Join the three vertical slices and build internal unsigned artifacts only. Signing, notarization, remote generative
-   AI and the complete annotation suite remain outside the current milestone.
+1. Replay the current Viewer package/catalogue/process contracts on macOS at the same SHA as Windows.
+2. Execute the remaining human Windows gates: Precision Touchpad, physical mixed-DPI display movement, real
+   sleep/resume, Narrator/NVDA and energy observation.
+3. Re-run the local `full` profile on both operating systems at one clean SHA and close the V16 truth snapshot from its
+   generated manifests.
+4. Keep `bundle.active=false` until the explicit B12/B13 licence and distribution decisions; the measured release
+   executable is not a distributable bundle.
+5. Continue feature lines outside the Viewer only from their dedicated contracts; this snapshot makes no completion
+   claim for them.
 
 ## 7. Target-machine acceptance corpus
 

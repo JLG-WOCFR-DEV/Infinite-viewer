@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 
 const checks = [
   ['scaffold', 'node', ['scripts/validate-scaffold.mjs']],
+  ['viewer-truth', 'node', ['scripts/validate-viewer-truth.mjs']],
   ['workspace-manifests', 'python3', ['scripts/validate-workspace-manifests.py']],
   ['typescript-syntax', 'node', ['scripts/validate-typescript-syntax.mjs']],
   ['rust-structure', 'python3', ['scripts/validate-rust-structure.py']],

@@ -67,6 +67,12 @@ interactive workstation scenarios remain a separate manual session on controlled
 `benchmarks/report.schema.json` and remain under `artifacts/benchmarks/` on the machine that produced them. They are
 never uploaded automatically.
 
+Le runner B17 Windows ajoute deux scénarios release manuels : `native-cold-start-to-usable` mesure la création Win32
+du processus jusqu'au chrome visible par WebDriver, et `native-action-to-visible` conserve vingt latences brutes de
+bascule Grid/Canvas après deux warmups. Le même rapport garde deux snapshots de tout l'arbre Tauri/WebView2/worker sur
+30 secondes d'idle, ainsi que working set, mémoire privée, CPU et taille de l'exécutable. Cette dernière n'est jamais
+présentée comme un bundle : `bundleActive: false` reste obligatoire tant que B13 est bloqué.
+
 A threshold change requires the previous and proposed JSON evidence plus an explanation of whether the change represents noise, hardware migration, measurement correction or an accepted product regression.
 
 ## Exécution locale macOS et Windows

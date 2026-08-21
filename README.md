@@ -11,17 +11,14 @@ Le cap produit combine l’échelle spatiale d’un viewer comme Atlas avec la r
 Flameshot. Le projet privilégie la fluidité et accepte des implémentations macOS et Windows différentes lorsqu’une
 abstraction commune dégraderait les performances ou l’intégration native.
 
-> **État au 11 août 2026 : prototype technique stabilisé localement, pas application distribuable.** Sur la machine de
-> reprise macOS, le workspace compile sous Rust 1.96 et les contrôles Rust, frontend, navigateur et Tauri passent. Un
-> benchmark synthétique optimisé respecte aussi les budgets déclarés sur cet hôte ; cela ne prouve encore ni les mêmes
-> résultats sur Windows, ni les performances longue durée. La preuve Windows doit être rejouée localement sur Windows
-> au même commit. La capture native et l’interface utilisateur de renommage ne sont pas implémentées. Le moteur de
-> renommage possède désormais planification, journal, staging/publication sans écrasement, reprise et rollback
-> automatiques au démarrage, commit catalogue et Undo vérifié sur macOS ; ses preuves natives Windows et l’intégration Tauri/React
-> restent à livrer. Le renommage interne d’Atlas vers
-> Infinite Viewer reste progressif : les packages npm et Rust du Viewer portent le nom canonique. Les alias Rust
-> internes, variables `ATLAS_*`, binaires de compatibilité, sélecteurs E2E stables et vrais concepts d'atlas GPU restent
-> conservés là où leur migration casserait un contrat existant.
+> **État au 21 août 2026 : prototype Viewer et renommage prouvés localement sur Windows, pas application
+> distribuable.** Au SHA `82b22e0`, le binaire canonique passe deux redémarrages Tauri puis le smoke WebView2 19/19,
+> dont worker, catalogue, renommage/Undo et rendu des trois images sur l'overlay Vulkan. Au SHA `d319fb6`, le benchmark
+> release du groupe Tauri/WebView2/worker et le navigateur 20/20 sont verts. Ces preuves Windows ne ferment ni le rejeu
+> macOS au même contenu, ni les portes humaines trackpad, multi-écran, veille, accessibilité et énergie. Le bundle reste
+> désactivé. Les packages npm et Rust du Viewer portent le nom canonique ; les alias Rust internes, variables
+> `ATLAS_*`, binaires de compatibilité, sélecteurs E2E stables et vrais concepts d'atlas GPU restent conservés là où leur
+> migration casserait un contrat existant. Les chantiers hors Viewer ne sont pas réévalués par cette mise à jour.
 
 Le dépôt n’utilise ni GitHub Actions ni Dependabot. Un push ne lance aucun calcul et n’envoie aucun artefact : les
 validations s’exécutent avec le runner local versionné, séparément sur macOS et Windows.
