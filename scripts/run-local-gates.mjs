@@ -275,13 +275,24 @@ export function sourceEvidenceEligible(gitSha, gitDirty) {
   return gitSha !== 'unknown' && !gitDirty;
 }
 
-function nativeSteps(platform) {
+function nativeSteps(platform, { withWindowsDisplayMove = false } = {}) {
   const binaryPath = nativeBinaryPath(platform);
-  return [
+  const steps = [
     npmStep('native-e2e-build', 'Build test-only native desktop binary', 'build:e2e:desktop', {
       cleanPaths: [binaryPath],
       env: { VITE_INFINITE_VIEWER_E2E: '1' },
     }),
+  ];
+  if (withWindowsDisplayMove) {
+    steps.push(
+      npmStep('windows-display-move', 'Windows physical display migration proof', 'test:e2e:display-move', {
+        dependsOn: ['native-e2e-build'],
+        env: { INFINITE_VIEWER_E2E_BINARY: binaryPath },
+        requiredPath: binaryPath,
+      }),
+    );
+  }
+  steps.push(
     npmStep('native-e2e', 'Native embedded WebDriver E2E', 'test:e2e:desktop', {
       dependsOn: ['native-e2e-build'],
       env: { INFINITE_VIEWER_E2E_BINARY: binaryPath },
@@ -289,7 +300,8 @@ function nativeSteps(platform) {
     }),
     npmStep('native-sanitize', 'Sanitize native E2E evidence', 'sanitize:artifacts', always),
     npmStep('native-artifact-safety', 'Native E2E artifact safety', 'validate:artifact-safety', always),
-  ];
+  );
+  return steps;
 }
 
 function windowsSmbStep(root) {
@@ -412,6 +424,7 @@ export function createLocalGatePlan({
   withWindowsScanLiveness = false,
   withCatalogContention = false,
   withWindowsBlockedScan = false,
+  withWindowsDisplayMove = false,
   withRenameHardKill = false,
   withWindowsRenameChaos = false,
   windowsSmbRoot = process.env.INFINITE_VIEWER_SMB_TEST_ROOT,
@@ -453,6 +466,12 @@ export function createLocalGatePlan({
   if (withWindowsBlockedScan && profile !== 'native' && profile !== 'full') {
     throw new Error('--with-windows-blocked-scan requires the native or full profile.');
   }
+  if (withWindowsDisplayMove && platform !== 'win32') {
+    throw new Error('--with-windows-display-move is supported only on Windows.');
+  }
+  if (withWindowsDisplayMove && profile !== 'native' && profile !== 'full') {
+    throw new Error('--with-windows-display-move requires the native or full profile.');
+  }
   if (withRenameHardKill && profile !== 'native' && profile !== 'full') {
     throw new Error('--with-rename-hard-kill requires the native or full profile.');
   }
@@ -471,7 +490,9 @@ export function createLocalGatePlan({
   if (withWindowsBlockedScan) steps.push(windowsBlockedScanStep());
   if (withRenameHardKill) steps.push(renameHardKillStep());
   if (withWindowsRenameChaos) steps.push(...windowsRenameChaosSteps());
-  if (profile === 'native' || profile === 'full') steps.push(...nativeSteps(platform));
+  if (profile === 'native' || profile === 'full') {
+    steps.push(...nativeSteps(platform, { withWindowsDisplayMove }));
+  }
   if (profile === 'performance' || profile === 'full') {
     steps.push(...performanceSteps.map((step) => ({ ...step, env: benchmarkEnvironment })));
   }
@@ -502,6 +523,7 @@ export function createLocalGatePlan({
     withWindowsScanLiveness,
     withCatalogContention,
     withWindowsBlockedScan,
+    withWindowsDisplayMove,
     withRenameHardKill,
     withWindowsRenameChaos,
     externalNetworkPolicy: withDependencyAudits ? 'explicit-audits-only' : 'offline',
@@ -523,6 +545,7 @@ async function main() {
     withWindowsScanLiveness: options.withWindowsScanLiveness,
     withCatalogContention: options.withCatalogContention,
     withWindowsBlockedScan: options.withWindowsBlockedScan,
+    withWindowsDisplayMove: options.withWindowsDisplayMove,
     withRenameHardKill: options.withRenameHardKill,
     withWindowsRenameChaos: options.withWindowsRenameChaos,
   });
@@ -607,6 +630,7 @@ async function main() {
     withWindowsScanLiveness: plan.withWindowsScanLiveness,
     withCatalogContention: plan.withCatalogContention,
     withWindowsBlockedScan: plan.withWindowsBlockedScan,
+    withWindowsDisplayMove: plan.withWindowsDisplayMove,
     withRenameHardKill: plan.withRenameHardKill,
     withWindowsRenameChaos: plan.withWindowsRenameChaos,
     keepGoing: options.keepGoing,
@@ -789,6 +813,7 @@ function parseArguments(arguments_) {
     withWindowsScanLiveness: false,
     withCatalogContention: false,
     withWindowsBlockedScan: false,
+    withWindowsDisplayMove: false,
     withRenameHardKill: false,
     withWindowsRenameChaos: false,
     keepGoing: false,
@@ -812,6 +837,8 @@ function parseArguments(arguments_) {
       options.withCatalogContention = true;
     } else if (argument === '--with-windows-blocked-scan') {
       options.withWindowsBlockedScan = true;
+    } else if (argument === '--with-windows-display-move') {
+      options.withWindowsDisplayMove = true;
     } else if (argument === '--with-rename-hard-kill') {
       options.withRenameHardKill = true;
     } else if (argument === '--with-windows-rename-chaos') {
@@ -854,6 +881,7 @@ Options:
   --with-windows-scan-liveness Run the scan heartbeat lease/cancel/BUSY proof on Windows
   --with-catalog-contention     Run the four-process catalogue open/migration proof
   --with-windows-blocked-scan   Run the NTFS oplock abandonment/takeover proof
+  --with-windows-display-move   Move the native window across two physical Windows displays
   --with-rename-hard-kill       Run Forward/Undo hard-kill recovery after native syscalls
   --with-windows-rename-chaos   Run the Windows 1k/third-party/storage-fault rename proofs
   --help                       Show this help

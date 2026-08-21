@@ -202,6 +202,25 @@ for (const platform of ['darwin', 'win32']) {
       'Windows blocked scan gate must run only the exact NTFS oplock takeover proof',
     );
 
+    const displayMovePlan = createLocalGatePlan({
+      profile: 'native',
+      platform,
+      architecture: 'test-arch',
+      benchmarkMachine: 'local-win32-test-machine',
+      withWindowsDisplayMove: true,
+    });
+    const displayMoveStep = displayMovePlan.steps.find(({ id }) => id === 'windows-display-move');
+    assert(
+      displayMovePlan.withWindowsDisplayMove,
+      'Windows physical display evidence flag must be preserved in the plan',
+    );
+    assert(
+      displayMoveStep?.args.includes('test:e2e:display-move') &&
+        displayMoveStep.dependsOn?.includes('native-e2e-build') &&
+        displayMoveStep.env.INFINITE_VIEWER_E2E_BINARY === 'target/debug/infinite-viewer.exe',
+      'Windows physical display gate must reuse the freshly built isolated native E2E binary',
+    );
+
     const renameChaosPlan = createLocalGatePlan({
       profile: 'native',
       platform,
@@ -227,8 +246,7 @@ for (const platform of ['darwin', 'win32']) {
       'Windows rename chaos gate must run the exact 1,000-file cycle proof',
     );
     assert(
-      renameThirdPartyStep?.args.includes('third_party') &&
-        renameThirdPartyStep.args.includes('--nocapture'),
+      renameThirdPartyStep?.args.includes('third_party') && renameThirdPartyStep.args.includes('--nocapture'),
       'Windows rename chaos gate must run the three third-party conflict proofs',
     );
     assert(
@@ -411,6 +429,24 @@ assertThrows(
       withWindowsBlockedScan: true,
     }),
   'Windows blocked scan evidence must remain attached to native/full profiles',
+);
+assertThrows(
+  () =>
+    createLocalGatePlan({
+      profile: 'native',
+      platform: 'darwin',
+      withWindowsDisplayMove: true,
+    }),
+  'Windows physical display evidence must reject non-Windows hosts',
+);
+assertThrows(
+  () =>
+    createLocalGatePlan({
+      profile: 'fast',
+      platform: 'win32',
+      withWindowsDisplayMove: true,
+    }),
+  'Windows physical display evidence must remain attached to native/full profiles',
 );
 assertThrows(
   () =>

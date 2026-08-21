@@ -78,6 +78,7 @@
     "bench:corpus": "node scripts/run-corpus-benchmarks.mjs && npm run sanitize:artifacts",
     "test:e2e:browser": "npm run test:browser --workspace @infinite-viewer/e2e",
     "test:e2e:desktop": "npm run test:desktop:restart --workspace @infinite-viewer/e2e && npm run test:desktop --workspace @infinite-viewer/e2e",
+    "test:e2e:display-move": "npm run test:desktop:display-move --workspace @infinite-viewer/e2e",
     "test:e2e:process-benchmark": "npm run test:desktop:process-benchmark --workspace @infinite-viewer/e2e",
     "test:e2e:production-idle": "npm run test:desktop:production-idle --workspace @infinite-viewer/e2e",
     "smoke:core": "node scripts/smoke-core.mjs",
