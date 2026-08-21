@@ -56,6 +56,8 @@ for (const [key, tokens] of Object.entries({
     'withWindowsBlockedScan: true',
     '--with-rename-hard-kill',
     'withRenameHardKill: true',
+    '--with-windows-rename-chaos',
+    'withWindowsRenameChaos: true',
   ],
   performance: [
     'native-cold-start-to-usable',

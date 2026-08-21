@@ -117,6 +117,17 @@ Le gate tue un processus après les syscalls de staging et de publication, en Fo
 conserver un seul exemplaire, terminer le journal et restaurer la lignée attendue. L'option est identique sur Windows et
 macOS ; le manifeste conserve `withRenameHardKill: true`.
 
+Pour joindre les preuves Windows R13 du cycle 1 000 fichiers, des conflits tiers et des erreurs stockage/permission :
+
+```powershell
+npm run verify:local -- --profile native --with-rename-hard-kill --with-windows-rename-chaos
+```
+
+Le gate Windows ajoute le cycle exact de 1 000 PNG, les trois protections contre les remplacements tiers et les
+injections natives `ERROR_DISK_FULL` (112) / `ERROR_ACCESS_DENIED` (5). Le flag hard-kill reste explicite afin que le
+même manifeste couvre aussi les quatre arrêts Forward/Undo. Le manifeste conserve
+`withWindowsRenameChaos: true` et `withRenameHardKill: true`.
+
 Les profils Tauri/WebView2 doivent s'exécuter dans la session interactive de l'utilisateur Windows qui possède le
 profil E2E. Un compte sandbox distinct peut lancer le binaire tout en échouant sur le dossier connu du catalogue avec
 `catalogue migration I/O failed` ; ce résultat est un contexte d'exécution invalide, pas une preuve de régression.

@@ -201,6 +201,42 @@ for (const platform of ['darwin', 'win32']) {
         blockedScanStep.args.includes('--nocapture'),
       'Windows blocked scan gate must run only the exact NTFS oplock takeover proof',
     );
+
+    const renameChaosPlan = createLocalGatePlan({
+      profile: 'native',
+      platform,
+      architecture: 'test-arch',
+      benchmarkMachine: 'local-win32-test-machine',
+      withWindowsRenameChaos: true,
+    });
+    const renameChaos1kStep = renameChaosPlan.steps.find(({ id }) => id === 'rename-chaos-1k');
+    const renameThirdPartyStep = renameChaosPlan.steps.find(
+      ({ id }) => id === 'rename-third-party-conflicts',
+    );
+    const renameStorageFaultStep = renameChaosPlan.steps.find(
+      ({ id }) => id === 'windows-rename-storage-faults',
+    );
+    assert(
+      renameChaosPlan.withWindowsRenameChaos,
+      'Windows rename chaos evidence flag must be preserved in the plan',
+    );
+    assert(
+      renameChaos1kStep?.args.includes(
+        'tests::thousand_file_cycle_preserves_every_byte_and_catalogue_identity',
+      ) && renameChaos1kStep.args.includes('--exact'),
+      'Windows rename chaos gate must run the exact 1,000-file cycle proof',
+    );
+    assert(
+      renameThirdPartyStep?.args.includes('third_party') &&
+        renameThirdPartyStep.args.includes('--nocapture'),
+      'Windows rename chaos gate must run the three third-party conflict proofs',
+    );
+    assert(
+      renameStorageFaultStep?.args.includes(
+        'tests::windows_storage_and_permission_faults_resume_without_loss',
+      ) && renameStorageFaultStep.args.includes('--exact'),
+      'Windows rename chaos gate must run the exact storage and permission fault proof',
+    );
   }
 
   const fullPlan = createLocalGatePlan({
@@ -384,6 +420,24 @@ assertThrows(
       withRenameHardKill: true,
     }),
   'rename hard-kill evidence must remain attached to native/full profiles',
+);
+assertThrows(
+  () =>
+    createLocalGatePlan({
+      profile: 'native',
+      platform: 'darwin',
+      withWindowsRenameChaos: true,
+    }),
+  'Windows rename chaos evidence must reject non-Windows hosts',
+);
+assertThrows(
+  () =>
+    createLocalGatePlan({
+      profile: 'fast',
+      platform: 'win32',
+      withWindowsRenameChaos: true,
+    }),
+  'Windows rename chaos evidence must remain attached to native/full profiles',
 );
 assertThrows(
   () =>

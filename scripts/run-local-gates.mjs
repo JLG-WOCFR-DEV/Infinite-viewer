@@ -368,6 +368,40 @@ function renameHardKillStep() {
   ]);
 }
 
+function windowsRenameChaosSteps() {
+  return [
+    cargoStep('rename-chaos-1k', 'Rename 1,000-file cycle proof', [
+      'test',
+      '--locked',
+      '-p',
+      'infinite-viewer-rename-runtime',
+      'tests::thousand_file_cycle_preserves_every_byte_and_catalogue_identity',
+      '--',
+      '--exact',
+      '--nocapture',
+    ]),
+    cargoStep('rename-third-party-conflicts', 'Rename third-party conflict proof', [
+      'test',
+      '--locked',
+      '-p',
+      'infinite-viewer-rename-runtime',
+      'third_party',
+      '--',
+      '--nocapture',
+    ]),
+    cargoStep('windows-rename-storage-faults', 'Windows rename storage fault proof', [
+      'test',
+      '--locked',
+      '-p',
+      'infinite-viewer-rename-runtime',
+      'tests::windows_storage_and_permission_faults_resume_without_loss',
+      '--',
+      '--exact',
+      '--nocapture',
+    ]),
+  ];
+}
+
 export function createLocalGatePlan({
   profile = 'fast',
   platform = hostPlatform(),
@@ -379,6 +413,7 @@ export function createLocalGatePlan({
   withCatalogContention = false,
   withWindowsBlockedScan = false,
   withRenameHardKill = false,
+  withWindowsRenameChaos = false,
   windowsSmbRoot = process.env.INFINITE_VIEWER_SMB_TEST_ROOT,
 } = {}) {
   if (!LOCAL_GATE_PROFILES.includes(profile)) {
@@ -421,6 +456,12 @@ export function createLocalGatePlan({
   if (withRenameHardKill && profile !== 'native' && profile !== 'full') {
     throw new Error('--with-rename-hard-kill requires the native or full profile.');
   }
+  if (withWindowsRenameChaos && platform !== 'win32') {
+    throw new Error('--with-windows-rename-chaos is supported only on Windows.');
+  }
+  if (withWindowsRenameChaos && profile !== 'native' && profile !== 'full') {
+    throw new Error('--with-windows-rename-chaos requires the native or full profile.');
+  }
   const steps = [];
   if (profile === 'fast' || profile === 'quality' || profile === 'full') steps.push(...fastSteps);
   if (profile === 'quality' || profile === 'full') steps.push(...qualitySteps);
@@ -429,6 +470,7 @@ export function createLocalGatePlan({
   if (withCatalogContention) steps.push(catalogContentionStep());
   if (withWindowsBlockedScan) steps.push(windowsBlockedScanStep());
   if (withRenameHardKill) steps.push(renameHardKillStep());
+  if (withWindowsRenameChaos) steps.push(...windowsRenameChaosSteps());
   if (profile === 'native' || profile === 'full') steps.push(...nativeSteps(platform));
   if (profile === 'performance' || profile === 'full') {
     steps.push(...performanceSteps.map((step) => ({ ...step, env: benchmarkEnvironment })));
@@ -461,6 +503,7 @@ export function createLocalGatePlan({
     withCatalogContention,
     withWindowsBlockedScan,
     withRenameHardKill,
+    withWindowsRenameChaos,
     externalNetworkPolicy: withDependencyAudits ? 'explicit-audits-only' : 'offline',
     steps,
   };
@@ -481,6 +524,7 @@ async function main() {
     withCatalogContention: options.withCatalogContention,
     withWindowsBlockedScan: options.withWindowsBlockedScan,
     withRenameHardKill: options.withRenameHardKill,
+    withWindowsRenameChaos: options.withWindowsRenameChaos,
   });
   printPlan(plan);
   if (options.planOnly) return;
@@ -564,6 +608,7 @@ async function main() {
     withCatalogContention: plan.withCatalogContention,
     withWindowsBlockedScan: plan.withWindowsBlockedScan,
     withRenameHardKill: plan.withRenameHardKill,
+    withWindowsRenameChaos: plan.withWindowsRenameChaos,
     keepGoing: options.keepGoing,
     passed: failures.length === 0,
     summary: {
@@ -745,6 +790,7 @@ function parseArguments(arguments_) {
     withCatalogContention: false,
     withWindowsBlockedScan: false,
     withRenameHardKill: false,
+    withWindowsRenameChaos: false,
     keepGoing: false,
     planOnly: false,
     help: false,
@@ -768,6 +814,8 @@ function parseArguments(arguments_) {
       options.withWindowsBlockedScan = true;
     } else if (argument === '--with-rename-hard-kill') {
       options.withRenameHardKill = true;
+    } else if (argument === '--with-windows-rename-chaos') {
+      options.withWindowsRenameChaos = true;
     } else if (argument === '--keep-going') {
       options.keepGoing = true;
     } else if (argument === '--plan') {
@@ -807,6 +855,7 @@ Options:
   --with-catalog-contention     Run the four-process catalogue open/migration proof
   --with-windows-blocked-scan   Run the NTFS oplock abandonment/takeover proof
   --with-rename-hard-kill       Run Forward/Undo hard-kill recovery after native syscalls
+  --with-windows-rename-chaos   Run the Windows 1k/third-party/storage-fault rename proofs
   --help                       Show this help
 
 Without --with-dependency-audits, npm and Cargo are forced offline. No profile uploads artifacts.`);
