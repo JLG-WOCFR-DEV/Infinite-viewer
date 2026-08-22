@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -13,43 +13,78 @@ const phases = {
   idle: { startedUnixMs: 1_010_000, endedUnixMs: 1_020_000 },
   active: { startedUnixMs: 1_030_000, endedUnixMs: 1_040_000 },
 };
+const namedProcessSnapshot = {
+  processes: [
+    { processId: 4100, name: 'infinite-viewer.exe' },
+    { processId: 4200, name: 'msedgewebview2.exe' },
+  ],
+  sameNameIsolation: true,
+};
 
 async function fixture(name: string): Promise<string> {
   return readFile(resolve(import.meta.dirname, 'fixtures', 'wpr-energy', name), 'utf8');
 }
 
 describe('WPR energy observation contract', () => {
-  it('closes only when process-tree and system energy cover idle and active windows', async () => {
+  it('measures package energy but stays open when E3 has no exact process identifier', async () => {
     const report = summarizeWprEnergy({
       csvDocuments: [await fixture('attributed.csv')],
-      targetProcessIds: [4100, 4200],
+      processSnapshot: namedProcessSnapshot,
       traceStartedUnixMs,
       phases,
     });
 
     expect(report.providerEventCounts).toEqual({
-      energyEstimationEngine: 3,
-      powerMeterPolling: 4,
+      energyEstimationEngine: 1,
+      powerMeterPolling: 5,
     });
     expect(report.process).toEqual({
-      attributionAvailable: true,
-      idle: { sampleCount: 1, energyJoules: 2, averageWatts: 0.2 },
-      active: { sampleCount: 1, energyJoules: 30, averageWatts: 3 },
-      activeMinusIdleWatts: 2.8,
+      attributionAvailable: false,
+      attributionBasis: 'app-name-only',
+      candidateEventCount: 1,
+      sameNameIsolation: true,
+      idle: {
+        sampleCount: 0,
+        meterCount: 0,
+        measuredDurationMs: null,
+        energyJoules: null,
+        averageWatts: null,
+      },
+      active: {
+        sampleCount: 0,
+        meterCount: 0,
+        measuredDurationMs: null,
+        energyJoules: null,
+        averageWatts: null,
+      },
+      activeMinusIdleWatts: null,
     });
     expect(report.system).toEqual({
       measurementAvailable: true,
-      idle: { sampleCount: 2, energyJoules: 10, averageWatts: 1 },
-      active: { sampleCount: 2, energyJoules: 60, averageWatts: 6 },
-      activeMinusIdleWatts: 5,
+      unit: 'picowatt-hours',
+      idle: {
+        sampleCount: 2,
+        meterCount: 1,
+        measuredDurationMs: 10_000,
+        energyJoules: 3.6,
+        averageWatts: 0.36,
+      },
+      active: {
+        sampleCount: 2,
+        meterCount: 1,
+        measuredDurationMs: 10_000,
+        energyJoules: 36,
+        averageWatts: 3.6,
+      },
+      activeMinusIdleWatts: 3.24,
     });
-    expect(report.energyGateClosed).toBe(true);
+    expect(report.energyGateClosed).toBe(false);
   });
 
-  it('keeps the gate closed when providers emit events without attributable values', async () => {
+  it('keeps the gate open when provider events lack a complete package-meter interval', async () => {
     const report = summarizeWprEnergy({
       csvDocuments: [await fixture('counts-only.csv')],
-      targetProcessIds: [4100],
+      processSnapshot: namedProcessSnapshot,
       traceStartedUnixMs,
       phases,
     });
@@ -58,7 +93,25 @@ describe('WPR energy observation contract', () => {
       energyEstimationEngine: 1,
       powerMeterPolling: 1,
     });
+    expect(report.process.candidateEventCount).toBe(1);
     expect(report.process.attributionAvailable).toBe(false);
+    expect(report.system.measurementAvailable).toBe(false);
+    expect(report.energyGateClosed).toBe(false);
+  });
+
+  it('rejects package deltas that cannot be represented exactly', async () => {
+    const csv = (await fixture('attributed.csv')).replace(
+      '0x77359400,0xBEBC200',
+      '0x200000003B9ACA01,0xBEBC200',
+    );
+    const report = summarizeWprEnergy({
+      csvDocuments: [csv],
+      processSnapshot: namedProcessSnapshot,
+      traceStartedUnixMs,
+      phases,
+    });
+
+    expect(report.system.idle.energyJoules).toBeNull();
     expect(report.system.measurementAvailable).toBe(false);
     expect(report.energyGateClosed).toBe(false);
   });
@@ -67,7 +120,7 @@ describe('WPR energy observation contract', () => {
     expect(() =>
       summarizeWprEnergy({
         csvDocuments: [],
-        targetProcessIds: [4100],
+        processSnapshot: namedProcessSnapshot,
         traceStartedUnixMs,
         phases: {
           idle: { startedUnixMs: 1_020_000, endedUnixMs: 1_010_000 },
@@ -87,10 +140,9 @@ describe('WPR energy observation contract', () => {
       '$wpr -stop $rawTrace -skipPdbGen -compress -instancename $wprInstanceName',
       '$wpr -cancel -instancename $wprInstanceName',
       'finally {',
-      'Catalog\\TelemetryEvents.wpaProfile',
-      'New-WpaEnergyExportProfile',
-      'SelectNodes("//*[local-name()=\'TraceLoggingGraphTreeItem\']")',
-      "SetAttribute('InitialFilterQuery', '')",
+      "Join-Path $env:SystemRoot 'System32\\tracerpt.exe'",
+      "'-of', 'CSV'",
+      "'-en', 'Unicode'",
       'infinite-viewer-energy.wprp',
       '$recordingProfileArgument',
       "'-instancename', $wprInstanceName",
@@ -105,6 +157,9 @@ describe('WPR energy observation contract', () => {
     ]) {
       expect(runner).toContain(contract);
     }
+    expect(runner.indexOf('Invoke-Checked -Executable $traceReporter')).toBeLessThan(
+      runner.indexOf('Remove-Item -LiteralPath $recordRoot -Recurse -Force'),
+    );
     expect(runner.indexOf('Remove-Item -LiteralPath $recordRoot -Recurse -Force')).toBeLessThan(
       runner.indexOf('write-wpr-energy-report.mjs'),
     );
@@ -117,26 +172,19 @@ describe('WPR energy observation contract', () => {
     expect(profile).toContain('<BufferSize Value="64" />');
     expect(profile).toContain('<Buffers Value="8" />');
     expect(profile).not.toContain('<SystemCollector');
-    expect(runner.indexOf('New-WpaEnergyExportProfile -SourceProfile')).toBeLessThan(
-      runner.indexOf('Invoke-Checked -Executable $wpaExporter'),
-    );
   });
 
-  it('writes a sanitized gate report from bounded temporary exporter inputs', async () => {
+  it('writes a sanitized fail-closed report from a bounded tracerpt export', async () => {
     const temporaryRoot = await mkdtemp(resolve(tmpdir(), 'infinite-viewer-wpr-energy-test-'));
-    const csvDirectory = resolve(temporaryRoot, 'csv');
-    const processSnapshot = resolve(temporaryRoot, 'process-ids.json');
+    const csvPath = resolve(temporaryRoot, 'energy-events.csv');
+    const processSnapshotPath = resolve(temporaryRoot, 'process-ids.json');
     const benchmarkPath = resolve(temporaryRoot, 'benchmark.json');
     const outputPath = resolve(temporaryRoot, 'report.json');
     const gitSha = 'a'.repeat(40);
     const machine = 'fixture-windows-machine';
-    await mkdir(csvDirectory);
     await Promise.all([
-      copyFile(
-        resolve(import.meta.dirname, 'fixtures', 'wpr-energy', 'attributed.csv'),
-        resolve(csvDirectory, 'power.csv'),
-      ),
-      writeFile(processSnapshot, JSON.stringify([4100, 4200]), 'utf8'),
+      copyFile(resolve(import.meta.dirname, 'fixtures', 'wpr-energy', 'attributed.csv'), csvPath),
+      writeFile(processSnapshotPath, JSON.stringify(namedProcessSnapshot), 'utf8'),
       writeFile(
         benchmarkPath,
         JSON.stringify({
@@ -161,10 +209,10 @@ describe('WPR energy observation contract', () => {
     try {
       await execFileAsync(process.execPath, [
         resolve(import.meta.dirname, 'scripts', 'write-wpr-energy-report.mjs'),
-        '--csv-directory',
-        csvDirectory,
+        '--tracerpt-csv',
+        csvPath,
         '--process-snapshot',
-        processSnapshot,
+        processSnapshotPath,
         '--benchmark',
         benchmarkPath,
         '--trace-started-unix-ms',
@@ -183,16 +231,22 @@ describe('WPR energy observation contract', () => {
         'InfiniteViewerEnergyGate',
       ]);
       const report = JSON.parse(await readFile(outputPath, 'utf8'));
-      expect(report.energyGateClosed).toBe(true);
+      expect(report.schemaVersion).toBe(2);
+      expect(report.energyGateClosed).toBe(false);
       expect(report.trace).toMatchObject({
+        exporter: 'tracerpt',
         csvDocumentCount: 1,
         rawTraceRetained: false,
         recorderVersion: '10.0.28000.1 (WinBuild.160101.0800)',
         profile: 'InfiniteViewerEnergy',
         instanceName: 'InfiniteViewerEnergyGate',
       });
-      expect(report.limitations).toEqual([]);
+      expect(report.system.measurementAvailable).toBe(true);
+      expect(report.limitations).toEqual([
+        'E3 process energy exposes app names without exact process identifiers',
+      ]);
       expect(JSON.stringify(report)).not.toContain('4100');
+      expect(JSON.stringify(report)).not.toContain('infinite-viewer.exe');
     } finally {
       await rm(temporaryRoot, { recursive: true, force: true });
     }

@@ -528,7 +528,14 @@ au repos, jaune pastel réservé actif/focus/sélection).
   stderr natifs et le nettoyage après échec de démarrage. Sur ce poste Windows 10.0.26220, les sondes élevées au SHA
   `9d87f0e` refusent aussi bien `Power.Verbose.File` que `CPU.Verbose.File` avec `0x80070005`. Le jeton est High,
   `SeSystemProfilePrivilege` est présent, aucun logger ETW n'est actif, WPR reste arrêté et aucun ETL n'est retenu.
-  Cette preuve qualifie un blocage de l'hôte ; elle ne ferme ni l'attribution processus/système ni V15.
+  Le recorder Toolkit explicite a ensuite produit une trace réelle au SHA `591df33` : l'entrée Win32 et le soak 60 s
+  passent, mais l'export WPA Generic Events reste bloqué après l'enregistrement des tables. Le même ETL de 31 653
+  octets est exporté par `tracerpt.exe` en environ une seconde, ce qui localise la panne dans `wpaexporter.exe` et non
+  dans la trace. Le rejeu compte 214 événements E3 et 78 Power Meter ; les canaux RAPL package donnent des intervalles
+  idle/actif complets. La correction remplace WPA par `tracerpt`, interprète `AbsoluteEnergy` en picowatt-heures et
+  n'additionne que `_PKG`. E3 event 37 ne contient cependant qu'un nom d'application, sans PID cible exact : la mesure
+  système est disponible, l'attribution processus reste ouverte, aucun rapport vert n'est revendiqué et V15 demeure
+  `EN COURS` avec le rejeu macOS restant.
 - Benchmark processus B17 : au SHA `d319fb611844f4f5b31093cbe2fed4817fa9aac0`, le rapport release éligible
   `artifacts/benchmarks/native-process-windows-d319fb6.json` mesure froid→chrome visible à 5,048 s et 20 actions
   Grid/Canvas à p50/p95/p99/max 154,7/195,4/200,4/200,4 ms. Après 10 s de stabilisation, 30,446 s d'idle donnent

@@ -385,6 +385,11 @@ The versioned local runner replaces hosted automation. Current Windows evidence 
   `SeSystemProfilePrivilege`, no ETW logger is active, WPR remains stopped and no ETL is retained. The fail-closed
   parser/runner landed at `5b137de`; startup-failure cleanup is permanent at `2a14389`. This is host-blocked evidence,
   not process/system energy attribution, so V15 remains open.
+- `591df33`: the explicitly selected Toolkit recorder produces a valid 31,653-byte WPR trace after native Win32 input
+  1/1 and the release 60-second soak 1/1. WPA Generic Events hangs while `tracerpt.exe` exports the same ETL in about
+  one second. The real events provide complete idle/active RAPL package intervals using picowatt-hour cumulative
+  energy, but E3 event 37 exposes application names without exact target PIDs. The local correction therefore closes
+  the system-measurement path only; process attribution, a clean post-fix rerun and macOS evidence remain open.
 
 The earlier clean macOS `full` run at `5cedf95` remains historical evidence for its own source state: 48/48 local
 steps, browser 8/8, native Tauri 5/5 and 150 Rust tests. It does not prove the current package migration, Windows HWND

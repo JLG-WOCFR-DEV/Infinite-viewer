@@ -1,12 +1,11 @@
-import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 
 import { summarizeWprEnergy } from '../wpr-energy-observation.mjs';
 
-const MAXIMUM_CSV_FILES = 32;
 const MAXIMUM_CSV_BYTES = 64 * 1024 * 1024;
 const options = parseArguments(process.argv.slice(2));
-const csvDirectory = resolve(requiredOption(options, 'csv-directory'));
+const tracerptCsvPath = resolve(requiredOption(options, 'tracerpt-csv'));
 const processSnapshotPath = resolve(requiredOption(options, 'process-snapshot'));
 const benchmarkPath = resolve(requiredOption(options, 'benchmark'));
 const outputPath = resolve(requiredOption(options, 'output'));
@@ -28,8 +27,8 @@ if (!/^[A-Za-z0-9.-]{1,128}$/u.test(recordingInstance))
   throw new TypeError('WPR energy report requires a sanitized recording instance.');
 if (!Number.isFinite(traceStartedUnixMs)) throw new TypeError('WPR energy trace start is invalid.');
 
-const [csvDocuments, targetProcessIds, benchmark] = await Promise.all([
-  readBoundedCsvDocuments(csvDirectory),
+const [csvDocument, processSnapshot, benchmark] = await Promise.all([
+  readBoundedTracerptCsv(tracerptCsvPath),
   readProcessSnapshot(processSnapshotPath),
   readJson(benchmarkPath),
 ]);
@@ -38,7 +37,12 @@ const phases = scenario?.details?.energyObservationWindows;
 if (!scenario || !phases)
   throw new TypeError('Benchmark report does not expose WPR energy observation windows.');
 
-const summary = summarizeWprEnergy({ csvDocuments, targetProcessIds, traceStartedUnixMs, phases });
+const summary = summarizeWprEnergy({
+  csvDocuments: [csvDocument],
+  processSnapshot,
+  traceStartedUnixMs,
+  phases,
+});
 const benchmarkEligible =
   benchmark.gitSha === gitSha &&
   benchmark.machine === machine &&
@@ -47,11 +51,13 @@ const benchmarkEligible =
 const energyGateClosed = benchmarkEligible && summary.energyGateClosed;
 const limitations = [];
 if (!benchmarkEligible) limitations.push('benchmark evidence is not eligible for this SHA and machine');
-if (!summary.process.attributionAvailable) limitations.push('process-tree energy attribution is unavailable');
+if (!summary.process.attributionAvailable) {
+  limitations.push('E3 process energy exposes app names without exact process identifiers');
+}
 if (!summary.system.measurementAvailable) limitations.push('system energy measurement is unavailable');
 
 const report = {
-  schemaVersion: 1,
+  schemaVersion: 2,
   profile: 'windows-wpr-process-system-energy',
   machine,
   gitSha,
@@ -69,7 +75,8 @@ const report = {
     instanceName: recordingInstance,
     recorderVersion,
     startedUnixMs: traceStartedUnixMs,
-    csvDocumentCount: csvDocuments.length,
+    exporter: 'tracerpt',
+    csvDocumentCount: 1,
     rawTraceRetained: false,
   },
   providerEventCounts: summary.providerEventCounts,
@@ -83,33 +90,34 @@ await mkdir(dirname(outputPath), { recursive: true });
 await writeFile(outputPath, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
 console.log(`WPR energy report written: gate=${energyGateClosed ? 'closed' : 'open'}`);
 
-async function readBoundedCsvDocuments(directory) {
-  const entries = (await readdir(directory, { withFileTypes: true }))
-    .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith('.csv'))
-    .toSorted((left, right) => left.name.localeCompare(right.name));
-  if (entries.length === 0 || entries.length > MAXIMUM_CSV_FILES) {
-    throw new TypeError(
-      `WPA exporter produced ${entries.length} CSV files; expected 1-${MAXIMUM_CSV_FILES}.`,
-    );
+async function readBoundedTracerptCsv(path) {
+  const size = (await stat(path)).size;
+  if (size === 0 || size > MAXIMUM_CSV_BYTES) {
+    throw new RangeError('tracerpt CSV export must contain 1 byte through 64 MiB.');
   }
-  let totalBytes = 0;
-  const documents = [];
-  for (const entry of entries) {
-    const path = resolve(directory, entry.name);
-    // oxlint-disable-next-line no-await-in-loop -- Size validation precedes each bounded sequential read.
-    totalBytes += (await stat(path)).size;
-    if (totalBytes > MAXIMUM_CSV_BYTES)
-      throw new RangeError('WPA CSV export exceeds the 64 MiB analysis bound.');
-    // oxlint-disable-next-line no-await-in-loop -- Stable order keeps aggregation deterministic.
-    documents.push(await readFile(path, 'utf8'));
+  const buffer = await readFile(path);
+  if (buffer[0] === 0xff && buffer[1] === 0xfe) return buffer.subarray(2).toString('utf16le');
+  if (buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) {
+    return buffer.subarray(3).toString('utf8');
   }
-  return documents;
+  return buffer.toString('utf8');
 }
 
 async function readProcessSnapshot(path) {
   const value = await readJson(path);
-  if (!Array.isArray(value) || value.some((processId) => !Number.isInteger(processId) || processId <= 0)) {
-    throw new TypeError('WPR process snapshot must be an array of positive process identifiers.');
+  if (
+    !value ||
+    typeof value.sameNameIsolation !== 'boolean' ||
+    !Array.isArray(value.processes) ||
+    value.processes.some(
+      (process) =>
+        !Number.isInteger(process?.processId) ||
+        process.processId <= 0 ||
+        typeof process.name !== 'string' ||
+        !/^[A-Za-z0-9._ -]{1,260}$/u.test(process.name),
+    )
+  ) {
+    throw new TypeError('WPR process snapshot must contain sanitized named process identifiers.');
   }
   return value;
 }

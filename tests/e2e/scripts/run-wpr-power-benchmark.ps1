@@ -31,41 +31,6 @@ function Invoke-Checked {
     }
 }
 
-function New-WpaEnergyExportProfile {
-    param(
-        [Parameter(Mandatory = $true)] [string]$SourceProfile,
-        [Parameter(Mandatory = $true)] [string]$OutputProfile
-    )
-
-    [xml]$profile = Get-Content -LiteralPath $SourceProfile -Raw
-    $traceLoggingNodes = @($profile.SelectNodes("//*[local-name()='TraceLoggingGraphTreeItem']"))
-    $genericEventsNodes = @($profile.SelectNodes("//*[local-name()='GenericEventsGraphTreeItem']"))
-    $genericEventsPresets = @($profile.SelectNodes(
-        "//*[local-name()='GenericEventsGraphTreeItem']/*[local-name()='GenericEventsGraphTreeItem.HdvViewModelPreset']/*[local-name()='HdvViewModelPreset']"
-    ))
-    if ($traceLoggingNodes.Count -ne 1 -or $genericEventsNodes.Count -ne 1 -or $genericEventsPresets.Count -ne 1) {
-        throw 'The installed TelemetryEvents WPA profile has an unsupported table layout.'
-    }
-    foreach ($node in $traceLoggingNodes) {
-        [void]$node.ParentNode.RemoveChild($node)
-    }
-    foreach ($preset in $genericEventsPresets) {
-        $preset.SetAttribute('Name', 'Infinite Viewer Energy Events')
-        $preset.SetAttribute('InitialFilterQuery', '')
-    }
-
-    $settings = [Xml.XmlWriterSettings]::new()
-    $settings.Encoding = [Text.UTF8Encoding]::new($false)
-    $settings.Indent = $true
-    $writer = [Xml.XmlWriter]::Create($OutputProfile, $settings)
-    try {
-        $profile.Save($writer)
-    }
-    finally {
-        $writer.Dispose()
-    }
-}
-
 function Resolve-ArtifactOutput {
     param(
         [Parameter(Mandatory = $true)] [string]$Workspace,
@@ -157,11 +122,9 @@ $binary = Join-Path $workspace 'target\release\infinite-viewer.exe'
 if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) {
     throw "Release E2E binary is missing: $binary"
 }
-$wpaRoot = 'C:\Program Files (x86)\Windows Kits\10\Windows Performance Toolkit'
-$wpaExporter = Join-Path $wpaRoot 'wpaexporter.exe'
-$wpaCatalogProfile = Join-Path $wpaRoot 'Catalog\TelemetryEvents.wpaProfile'
+$traceReporter = Join-Path $env:SystemRoot 'System32\tracerpt.exe'
 $wprProfile = Join-Path $PSScriptRoot 'infinite-viewer-energy.wprp'
-foreach ($requiredFile in @($wpaExporter, $wpaCatalogProfile, $wprProfile)) {
+foreach ($requiredFile in @($traceReporter, $wprProfile)) {
     if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
         throw "Windows Performance Toolkit file is missing: $requiredFile"
     }
@@ -199,10 +162,9 @@ if (-not $analysisRoot.StartsWith($temporaryBase, [StringComparison]::OrdinalIgn
 }
 New-Item -ItemType Directory -Path $recordRoot, $exportRoot | Out-Null
 $rawTrace = Join-Path $recordRoot 'power.etl'
-$wpaProfile = Join-Path $analysisRoot 'infinite-viewer-energy-export.wpaProfile'
+$traceCsv = Join-Path $exportRoot 'energy-events.csv'
 
 try {
-New-WpaEnergyExportProfile -SourceProfile $wpaCatalogProfile -OutputProfile $wpaProfile
 $env:INFINITE_VIEWER_E2E_BINARY = $binary
 $env:INFINITE_VIEWER_BENCH_MACHINE = $machineIdentity
 $env:INFINITE_VIEWER_WORKSTATION_BENCH_OUTPUT = $benchmarkPath
@@ -222,9 +184,18 @@ try {
     $processMonitor = Start-Job -ArgumentList $monitorStopPath, $processSnapshotPath, $traceStartedUnixMs -ScriptBlock {
         param($StopPath, $SnapshotPath, $TraceStartedUnixMs)
         $ids = [Collections.Generic.HashSet[int]]::new()
+        $names = [Collections.Generic.Dictionary[int, string]]::new()
+        $observedByName = @{}
         while (-not (Test-Path -LiteralPath $StopPath)) {
             try {
                 $rows = @(Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, CreationDate)
+                foreach ($row in $rows) {
+                    $normalizedName = ([string]$row.Name).ToLowerInvariant()
+                    if (-not $observedByName.ContainsKey($normalizedName)) {
+                        $observedByName[$normalizedName] = [Collections.Generic.HashSet[int]]::new()
+                    }
+                    [void]$observedByName[$normalizedName].Add([int]$row.ProcessId)
+                }
                 $roots = @($rows | Where-Object {
                     if ($_.Name -ine 'infinite-viewer.exe' -or $null -eq $_.CreationDate) { return $false }
                     $createdUnixMs = ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds()
@@ -239,12 +210,29 @@ try {
                         }
                     }
                 } while ($added)
+                foreach ($row in $rows) {
+                    if ($ids.Contains([int]$row.ProcessId)) {
+                        $names[[int]$row.ProcessId] = [string]$row.Name
+                    }
+                }
             }
             catch {}
             Start-Sleep -Milliseconds 250
         }
-        $orderedIds = @($ids | Sort-Object)
-        $json = ConvertTo-Json -InputObject $orderedIds -Compress
+        $processes = @($ids | Sort-Object | ForEach-Object {
+            [ordered]@{ processId = [int]$_; name = $names[[int]$_] }
+        })
+        $sameNameIsolation = $true
+        foreach ($name in @($names.Values | Sort-Object -Unique)) {
+            $normalizedName = $name.ToLowerInvariant()
+            foreach ($observedId in @($observedByName[$normalizedName])) {
+                if (-not $ids.Contains([int]$observedId)) { $sameNameIsolation = $false }
+            }
+        }
+        $json = ConvertTo-Json -InputObject ([ordered]@{
+            processes = $processes
+            sameNameIsolation = $sameNameIsolation
+        }) -Compress -Depth 4
         [IO.File]::WriteAllText($SnapshotPath, $json, [Text.UTF8Encoding]::new($false))
     }
 
@@ -307,13 +295,12 @@ finally {
         throw 'The WPR process-tree monitor did not produce a snapshot.'
     }
 
-    Invoke-Checked -Executable $wpaExporter -Arguments @(
-        '-i', $rawTrace,
-        '-profile', $wpaProfile,
-        '-outputfolder', $exportRoot,
-        '-prefix', 'power_',
-        '-delimiter', ',',
-        '-outputformat', 'CSV'
+    Invoke-Checked -Executable $traceReporter -Arguments @(
+        '-l', $rawTrace,
+        '-o', $traceCsv,
+        '-of', 'CSV',
+        '-en', 'Unicode',
+        '-y'
     )
 
     if (-not $recordRoot.StartsWith($analysisRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
@@ -323,7 +310,7 @@ finally {
 
     Invoke-Checked -Executable 'node.exe' -Arguments @(
         (Join-Path $PSScriptRoot 'write-wpr-energy-report.mjs'),
-        '--csv-directory', $exportRoot,
+        '--tracerpt-csv', $traceCsv,
         '--process-snapshot', $processSnapshotPath,
         '--benchmark', $benchmarkPath,
         '--trace-started-unix-ms', [string]$traceStartedUnixMs,

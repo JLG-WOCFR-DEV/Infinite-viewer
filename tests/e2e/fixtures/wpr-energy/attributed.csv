@@ -1,8 +1,8 @@
-Provider Name,Provider Id,Event Name,Opcode Name,Task Name,Time (s),Process,Field 1,Field 2,Field 3,Field 4
-Microsoft-Windows-Power-Meter-Polling,306c4e0b-e148-543d-315b-c618eb93157c,,,EnergyMeterData,10,System,MeterId=package-0,EnergyMicroJoules=100000000,,
-Microsoft-Windows-Energy-Estimation-Engine,ddcc3826-a68a-4e0d-bcfd-9c06c27c6948,,EnergyEstimate,QueryStats,12,System,TargetProcessId=4100,TargetProcessName=infinite-viewer.exe,EnergyMicroJoules=2000000,DurationMilliseconds=1000
-Microsoft-Windows-Power-Meter-Polling,306c4e0b-e148-543d-315b-c618eb93157c,,,EnergyMeterData,20,System,MeterId=package-0,EnergyMicroJoules=110000000,,
-Microsoft-Windows-Power-Meter-Polling,306c4e0b-e148-543d-315b-c618eb93157c,,,EnergyMeterData,30,System,MeterId=package-0,EnergyMicroJoules=200000000,,
-Microsoft-Windows-Energy-Estimation-Engine,ddcc3826-a68a-4e0d-bcfd-9c06c27c6948,,EnergyEstimate,QueryStats,32,System,TargetProcessId=4200,TargetProcessName=msedgewebview2.exe,EnergyMicroJoules=30000000,DurationMilliseconds=1000
-Microsoft-Windows-Energy-Estimation-Engine,ddcc3826-a68a-4e0d-bcfd-9c06c27c6948,,EnergyEstimate,QueryStats,33,System,TargetProcessId=9900,TargetProcessName=unrelated.exe,EnergyMicroJoules=100000000,DurationMilliseconds=1000
-Microsoft-Windows-Power-Meter-Polling,306c4e0b-e148-543d-315b-c618eb93157c,,,EnergyMeterData,40,System,MeterId=package-0,EnergyMicroJoules=260000000,,
+Event Name,Type,Event ID,Version,Channel,Level,Opcode,Task,Keyword,PID,TID,Processor Number,Instance ID,Parent Instance ID,Activity ID,Related Activity ID,Clock-Time,Kernel(ms),User(ms),User Data
+TraceStart,0,0,0,0,0,0,0,0x0,0,0,0,,,,,1000000000000,0,0,DataSize=0
+Microsoft-Windows-Power-Meter-Polling,0,2,0,0,4,0,2,0x0,0,0,0,,,,,1000400000000,0,0,0x1,0x1F4,0x12,RAPL_Package0_PKG
+Microsoft-Windows-Power-Meter-Polling,0,4,0,0,4,0,4,0x0,0,0,0,,,,,1000100000000,0,0,0x1,0x3B9ACA00,0x5F5E100
+Microsoft-Windows-Power-Meter-Polling,0,4,0,0,4,0,4,0x0,0,0,0,,,,,1000200000000,0,0,0x1,0x77359400,0xBEBC200
+Microsoft-Windows-Power-Meter-Polling,0,4,0,0,4,0,4,0x0,0,0,0,,,,,1000300000000,0,0,0x1,0xB2D05E00,0x11E1A300
+Microsoft-Windows-Power-Meter-Polling,0,4,0,0,4,0,4,0x0,0,0,0,,,,,1000400000000,0,0,0x1,0x306DC4200,0x17D78400
+Microsoft-Windows-Energy-Estimation-Engine,10,37,2,16,4,10,3,0x8000000000000004,0,0,0,,,,,1000350000000,0,0,C:\Program Files\Infinite Viewer\infinite-viewer.exe,3,1000,0,0,0,0,0,0

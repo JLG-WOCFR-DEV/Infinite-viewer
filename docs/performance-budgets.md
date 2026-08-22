@@ -99,13 +99,15 @@ elle n'est pas attribuable à l'arbre Tauri/WebView2/worker, n'entre dans aucun 
 processus/système contrôlée et le rejeu macOS ; aucune valeur NVIDIA ne peut devenir un budget portable.
 
 Sous Windows, `npm run test:e2e:wpr-power` ajoute une porte locale fail-closed : elle exige un SHA propre, un shell
-élevé, le binaire E2E release et une identité machine. Le runner associe `WPR Power` au soak, exporte temporairement
-les événements avec le profil WPA `TelemetryEvents`, supprime l'ETL avant le parseur puis ne conserve que des agrégats
-sans PID. Des comptages de fournisseurs ne suffisent jamais : les fenêtres idle/active doivent contenir des
-microjoules attribués aux PID exacts de l'arbre et deux lectures cumulatives système au minimum. Au SHA `9d87f0e`, le
-poste Windows 10.0.26220 refuse toutefois `Power.Verbose.File` et `CPU.Verbose.File` avec `0x80070005`, sous un jeton
-High possédant `SeSystemProfilePrivilege` et sans logger actif. Aucune trace n'est créée ; V15 reste ouvert. Le chemin
-d'échec supprime aussi toutes les données temporaires depuis `2a14389`.
+élevé, le binaire E2E release et une identité machine. Le runner associe le profil WPR borné au soak, exporte l'ETL
+avec `tracerpt.exe`, supprime la trace avant le parseur puis ne conserve que des agrégats sans PID ni nom local. La
+mesure système soustrait les lectures cumulatives `AbsoluteEnergy` en picowatt-heures sur les seuls canaux RAPL
+`_PKG`, avec `AbsoluteTime` en pas de 100 ns ; PP0, PP1 et DRAM ne sont pas additionnés au package. Il s'agit d'une
+correction de mesure, sans changement de budget. Sur la trace réelle `591df33`, le rejeu diagnostique trouve 214
+événements E3, 78 événements Power Meter et des intervalles package complets dans les deux fenêtres. E3 event 37 ne
+fournit toutefois qu'un nom d'application, sans PID cible exact : ses correspondances restent diagnostiques,
+`process.attributionAvailable` et `energyGateClosed` restent faux. La mesure système Windows progresse, mais une source
+d'attribution exacte au processus et le rejeu macOS restent nécessaires pour fermer V15.
 
 A threshold change requires the previous and proposed JSON evidence plus an explanation of whether the change represents noise, hardware migration, measurement correction or an accepted product regression.
 

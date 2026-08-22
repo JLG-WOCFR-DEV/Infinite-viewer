@@ -1,97 +1,117 @@
 const ENERGY_ESTIMATION_PROVIDER = 'microsoft-windows-energy-estimation-engine';
-const ENERGY_ESTIMATION_PROVIDER_ID = 'ddcc3826-a68a-4e0d-bcfd-9c06c27c6948';
 const POWER_METER_PROVIDER = 'microsoft-windows-power-meter-polling';
-const POWER_METER_PROVIDER_ID = '306c4e0b-e148-543d-315b-c618eb93157c';
+const FILETIME_TICKS_PER_MILLISECOND = 10_000n;
+const HUNDRED_NANOSECONDS_TO_SECONDS = 1e-7;
+const PICOWATT_HOUR_TO_JOULES = 3.6e-9;
+const MAXIMUM_SAFE_INTEGER = BigInt(Number.MAX_SAFE_INTEGER);
 
-export function summarizeWprEnergy({ csvDocuments, targetProcessIds, traceStartedUnixMs, phases }) {
-  validateInputs(csvDocuments, targetProcessIds, traceStartedUnixMs, phases);
-  const targetIds = new Set(targetProcessIds);
-  const processSamples = { idle: [], active: [] };
-  const systemReadings = { idle: new Map(), active: new Map() };
+export function summarizeWprEnergy({
+  csvDocuments,
+  processSnapshot,
+  traceStartedUnixMs,
+  phases,
+}) {
+  validateInputs(csvDocuments, processSnapshot, traceStartedUnixMs, phases);
+  const events = csvDocuments.flatMap(parseTracerptCsvDocument);
+  const traceOrigin = minimumClockTime(events);
+  const targetNames = new Set(
+    processSnapshot.processes.map(({ name }) => normalizeExecutableName(name)).filter(Boolean),
+  );
   const providerEventCounts = { energyEstimationEngine: 0, powerMeterPolling: 0 };
+  const meterNames = new Map();
+  const meterReadings = [];
+  let processCandidateEventCount = 0;
 
-  for (const document of csvDocuments) {
-    for (const event of parseCsvDocument(document)) {
-      const providerName = normalizedCell(event, ['providername', 'provider']);
-      const providerId = normalizeProviderId(normalizedCell(event, ['providerid', 'providerguid']));
-      const provider = identifyProvider(providerName, providerId);
-      if (!provider) continue;
-      providerEventCounts[provider] += 1;
+  for (const event of events) {
+    const provider = identifyProvider(event.eventname);
+    if (!provider) continue;
+    providerEventCounts[provider] += 1;
 
-      const timeSeconds = finiteNumber(normalizedCell(event, ['times', 'timeseconds', 'time']));
-      if (timeSeconds === undefined) continue;
-      const timestampUnixMs = traceStartedUnixMs + timeSeconds * 1_000;
-      const phase = phaseAt(timestampUnixMs, phases);
-      if (!phase) continue;
+    if (provider === 'energyEstimationEngine' && event.eventid === '37') {
+      const appName = normalizeExecutableName(event.userData[0]);
+      if (appName && targetNames.has(appName)) processCandidateEventCount += 1;
+    }
 
-      const eventName = normalizedCell(event, ['eventname', 'event', 'opcodename', 'taskname', 'opcodetype']);
-      const payload = payloadFields(event);
-      if (provider === 'energyEstimationEngine' && normalizeKey(eventName).includes('energyestimate')) {
-        const processId = integerValue(payload, ['targetprocessid', 'appprocessid', 'targetpid']);
-        const energyMicroJoules = finitePayloadNumber(payload, [
-          'energymicrojoules',
-          'energyuj',
-          'estimatedenergymicrojoules',
-        ]);
-        if (processId !== undefined && targetIds.has(processId) && energyMicroJoules !== undefined) {
-          processSamples[phase].push(energyMicroJoules);
-        }
-      }
+    if (provider === 'powerMeterPolling' && event.eventid === '2') {
+      const meterId = event.userData[0]?.trim().toLowerCase();
+      const channelName = event.userData[3]?.trim();
+      if (meterId && channelName) meterNames.set(meterId, channelName);
+    }
 
-      if (provider === 'powerMeterPolling' && normalizeKey(eventName).includes('energymeterdata')) {
-        const meterId = payloadValue(payload, ['meterid', 'powermeterid']);
-        const energyMicroJoules = finitePayloadNumber(payload, [
-          'energymicrojoules',
-          'energyuj',
-          'cumulativeenergymicrojoules',
-        ]);
-        if (meterId && energyMicroJoules !== undefined) {
-          const readings = systemReadings[phase].get(meterId) ?? [];
-          readings.push({ timestampUnixMs, energyMicroJoules });
-          systemReadings[phase].set(meterId, readings);
-        }
+    if (provider === 'powerMeterPolling' && event.eventid === '4') {
+      const meterId = event.userData[0]?.trim().toLowerCase();
+      const absoluteEnergy = unsignedInteger(event.userData[1]);
+      const absoluteTime = unsignedInteger(event.userData[2]);
+      const clockTime = unsignedInteger(event.clocktime);
+      if (
+        meterId &&
+        absoluteEnergy !== undefined &&
+        absoluteTime !== undefined &&
+        clockTime !== undefined
+      ) {
+        meterReadings.push({ meterId, absoluteEnergy, absoluteTime, clockTime });
       }
     }
   }
 
-  const processIdle = summarizeProcessPhase(processSamples.idle, phases.idle);
-  const processActive = summarizeProcessPhase(processSamples.active, phases.active);
-  const systemIdle = summarizeSystemPhase(systemReadings.idle, phases.idle);
-  const systemActive = summarizeSystemPhase(systemReadings.active, phases.active);
-  const processAttributionAvailable = processIdle !== undefined && processActive !== undefined;
+  const systemReadings = { idle: new Map(), active: new Map() };
+  for (const reading of meterReadings) {
+    const channelName = meterNames.get(reading.meterId);
+    if (!channelName || !/(?:^|_)pkg$/iu.test(channelName)) continue;
+    const timestampUnixMs =
+      traceStartedUnixMs + Number((reading.clockTime - traceOrigin) / FILETIME_TICKS_PER_MILLISECOND);
+    const phase = phaseAt(timestampUnixMs, phases);
+    if (!phase) continue;
+    const readings = systemReadings[phase].get(reading.meterId) ?? [];
+    readings.push(reading);
+    systemReadings[phase].set(reading.meterId, readings);
+  }
+
+  const systemIdle = summarizeSystemPhase(systemReadings.idle);
+  const systemActive = summarizeSystemPhase(systemReadings.active);
   const systemMeasurementAvailable = systemIdle !== undefined && systemActive !== undefined;
 
   return {
     providerEventCounts,
     process: {
-      attributionAvailable: processAttributionAvailable,
-      idle: processIdle ?? emptyPhase(),
-      active: processActive ?? emptyPhase(),
-      activeMinusIdleWatts: processAttributionAvailable
-        ? rounded(processActive.averageWatts - processIdle.averageWatts)
-        : null,
+      attributionAvailable: false,
+      attributionBasis: 'app-name-only',
+      candidateEventCount: processCandidateEventCount,
+      sameNameIsolation: processSnapshot.sameNameIsolation,
+      idle: emptyPhase(),
+      active: emptyPhase(),
+      activeMinusIdleWatts: null,
     },
     system: {
       measurementAvailable: systemMeasurementAvailable,
+      unit: 'picowatt-hours',
       idle: systemIdle ?? emptyPhase(),
       active: systemActive ?? emptyPhase(),
       activeMinusIdleWatts: systemMeasurementAvailable
         ? rounded(systemActive.averageWatts - systemIdle.averageWatts)
         : null,
     },
-    energyGateClosed: processAttributionAvailable && systemMeasurementAvailable,
+    energyGateClosed: false,
   };
 }
 
-function validateInputs(csvDocuments, targetProcessIds, traceStartedUnixMs, phases) {
+function validateInputs(csvDocuments, processSnapshot, traceStartedUnixMs, phases) {
   if (!Array.isArray(csvDocuments) || csvDocuments.some((document) => typeof document !== 'string')) {
-    throw new TypeError('WPR energy input must contain CSV documents.');
+    throw new TypeError('WPR energy input must contain tracerpt CSV documents.');
   }
   if (
-    !Array.isArray(targetProcessIds) ||
-    targetProcessIds.some((processId) => !Number.isInteger(processId) || processId <= 0)
+    !processSnapshot ||
+    typeof processSnapshot.sameNameIsolation !== 'boolean' ||
+    !Array.isArray(processSnapshot.processes) ||
+    processSnapshot.processes.some(
+      (process) =>
+        !Number.isInteger(process?.processId) ||
+        process.processId <= 0 ||
+        typeof process.name !== 'string' ||
+        !process.name.trim(),
+    )
   ) {
-    throw new TypeError('WPR energy target process identifiers must be positive integers.');
+    throw new TypeError('WPR process snapshot must contain named positive process identifiers.');
   }
   if (!Number.isFinite(traceStartedUnixMs)) {
     throw new TypeError('WPR trace start must be a finite Unix timestamp.');
@@ -111,12 +131,25 @@ function validateInputs(csvDocuments, targetProcessIds, traceStartedUnixMs, phas
   }
 }
 
-function parseCsvDocument(source) {
+function parseTracerptCsvDocument(source) {
   const rows = parseCsvRows(source.replace(/^\uFEFF/u, ''));
   const headers = rows.shift()?.map(normalizeKey) ?? [];
+  const userDataIndex = headers.indexOf('userdata');
+  for (const requiredHeader of ['eventname', 'eventid', 'clocktime']) {
+    if (!headers.includes(requiredHeader))
+      throw new TypeError(`tracerpt CSV is missing the ${requiredHeader} column.`);
+  }
+  if (userDataIndex < 0) throw new TypeError('tracerpt CSV is missing the user data column.');
+
   return rows
     .filter((row) => row.some((cell) => cell.trim()))
-    .map((row) => Object.fromEntries(headers.map((header, index) => [header, row[index] ?? ''])));
+    .map((row) => {
+      const event = Object.fromEntries(
+        headers.slice(0, userDataIndex).map((header, index) => [header, row[index]?.trim() ?? '']),
+      );
+      event.userData = row.slice(userDataIndex).map((cell) => cell.trim());
+      return event;
+    });
 }
 
 function parseCsvRows(source) {
@@ -157,26 +190,20 @@ function parseCsvRows(source) {
   return rows;
 }
 
-function payloadFields(event) {
-  const payload = new Map();
-  for (const [header, cell] of Object.entries(event)) {
-    if (header.startsWith('field') || header === 'message' || header === 'payload') {
-      const match = cell.match(/^\s*([^:=]+?)\s*[:=]\s*(.*?)\s*$/u);
-      if (match) payload.set(normalizeKey(match[1]), match[2]);
-    }
-    if (header && cell && !payload.has(header)) payload.set(header, cell.trim());
+function minimumClockTime(events) {
+  let minimum;
+  for (const event of events) {
+    const clockTime = unsignedInteger(event.clocktime);
+    if (clockTime !== undefined && (minimum === undefined || clockTime < minimum)) minimum = clockTime;
   }
-  return payload;
+  if (minimum === undefined) throw new TypeError('tracerpt CSV has no valid clock time.');
+  return minimum;
 }
 
-function identifyProvider(providerName, providerId) {
+function identifyProvider(providerName) {
   const name = providerName.trim().toLowerCase();
-  if (name === ENERGY_ESTIMATION_PROVIDER || providerId === ENERGY_ESTIMATION_PROVIDER_ID) {
-    return 'energyEstimationEngine';
-  }
-  if (name === POWER_METER_PROVIDER || providerId === POWER_METER_PROVIDER_ID) {
-    return 'powerMeterPolling';
-  }
+  if (name === ENERGY_ESTIMATION_PROVIDER) return 'energyEstimationEngine';
+  if (name === POWER_METER_PROVIDER) return 'powerMeterPolling';
   return undefined;
 }
 
@@ -188,68 +215,59 @@ function phaseAt(timestampUnixMs, phases) {
   return undefined;
 }
 
-function summarizeProcessPhase(samples, phase) {
-  if (samples.length === 0) return undefined;
-  const energyJoules = samples.reduce((total, sample) => total + sample, 0) / 1_000_000;
-  return {
-    sampleCount: samples.length,
-    energyJoules: rounded(energyJoules),
-    averageWatts: rounded(energyJoules / phaseDurationSeconds(phase)),
-  };
-}
-
-function summarizeSystemPhase(meters, phase) {
+function summarizeSystemPhase(meters) {
   let sampleCount = 0;
-  let energyMicroJoules = 0;
   let meterCount = 0;
+  let energyJoules = 0;
+  let averageWatts = 0;
+  let measuredDurationMs = Infinity;
   for (const readings of meters.values()) {
-    const ordered = readings.toSorted((left, right) => left.timestampUnixMs - right.timestampUnixMs);
+    const ordered = readings.toSorted((left, right) =>
+      left.absoluteTime < right.absoluteTime ? -1 : left.absoluteTime > right.absoluteTime ? 1 : 0,
+    );
     if (ordered.length < 2) continue;
-    const delta = ordered.at(-1).energyMicroJoules - ordered[0].energyMicroJoules;
-    if (!Number.isFinite(delta) || delta < 0) continue;
-    energyMicroJoules += delta;
+    const energyDelta = ordered.at(-1).absoluteEnergy - ordered[0].absoluteEnergy;
+    const timeDelta = ordered.at(-1).absoluteTime - ordered[0].absoluteTime;
+    if (energyDelta < 0n || timeDelta <= 0n) continue;
+    const energyDeltaNumber = safeIntegerNumber(energyDelta);
+    const timeDeltaNumber = safeIntegerNumber(timeDelta);
+    if (energyDeltaNumber === undefined || timeDeltaNumber === undefined) continue;
+    const meterEnergyJoules = energyDeltaNumber * PICOWATT_HOUR_TO_JOULES;
+    const meterDurationSeconds = timeDeltaNumber * HUNDRED_NANOSECONDS_TO_SECONDS;
+    energyJoules += meterEnergyJoules;
+    averageWatts += meterEnergyJoules / meterDurationSeconds;
+    measuredDurationMs = Math.min(measuredDurationMs, meterDurationSeconds * 1_000);
     sampleCount += ordered.length;
     meterCount += 1;
   }
   if (meterCount === 0) return undefined;
-  const energyJoules = energyMicroJoules / 1_000_000;
   return {
     sampleCount,
+    meterCount,
+    measuredDurationMs: rounded(measuredDurationMs),
     energyJoules: rounded(energyJoules),
-    averageWatts: rounded(energyJoules / phaseDurationSeconds(phase)),
+    averageWatts: rounded(averageWatts),
   };
 }
 
-function normalizedCell(event, aliases) {
-  for (const alias of aliases) {
-    const value = event[alias];
-    if (typeof value === 'string' && value.trim()) return value.trim();
+function normalizeExecutableName(value) {
+  const withoutTags = String(value ?? '').trim().replace(/\s+\[.*$/u, '');
+  return withoutTags.split(/[\\/]/u).at(-1)?.trim().toLowerCase() ?? '';
+}
+
+function unsignedInteger(value) {
+  const normalized = String(value ?? '').trim();
+  if (!/^(?:0x[0-9a-f]+|[0-9]+)$/iu.test(normalized)) return undefined;
+  try {
+    return BigInt(normalized);
+  } catch {
+    return undefined;
   }
-  return '';
 }
 
-function payloadValue(payload, aliases) {
-  for (const alias of aliases) {
-    const value = payload.get(alias);
-    if (value) return value;
-  }
-  return undefined;
-}
-
-function finitePayloadNumber(payload, aliases) {
-  const value = finiteNumber(payloadValue(payload, aliases));
-  return value !== undefined && value >= 0 ? value : undefined;
-}
-
-function integerValue(payload, aliases) {
-  const value = finitePayloadNumber(payload, aliases);
-  return value !== undefined && Number.isInteger(value) ? value : undefined;
-}
-
-function finiteNumber(value) {
-  if (typeof value !== 'string' || !value.trim()) return undefined;
-  const parsed = Number(value.trim());
-  return Number.isFinite(parsed) ? parsed : undefined;
+function safeIntegerNumber(value) {
+  if (value < 0n || value > MAXIMUM_SAFE_INTEGER) return undefined;
+  return Number.parseInt(value.toString(), 10);
 }
 
 function normalizeKey(value) {
@@ -259,16 +277,14 @@ function normalizeKey(value) {
     .replaceAll(/[^a-z0-9]+/gu, '');
 }
 
-function normalizeProviderId(value) {
-  return value.trim().toLowerCase().replaceAll(/[{}]/gu, '');
-}
-
-function phaseDurationSeconds(phase) {
-  return (phase.endedUnixMs - phase.startedUnixMs) / 1_000;
-}
-
 function emptyPhase() {
-  return { sampleCount: 0, energyJoules: null, averageWatts: null };
+  return {
+    sampleCount: 0,
+    meterCount: 0,
+    measuredDurationMs: null,
+    energyJoules: null,
+    averageWatts: null,
+  };
 }
 
 function rounded(value) {

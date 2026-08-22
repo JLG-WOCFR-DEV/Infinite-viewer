@@ -53,8 +53,10 @@ npm run test:e2e:wpr-power
 The runner records through `scripts/infinite-viewer-energy.wprp`, a bounded profile containing only the Windows Energy
 Estimation Engine and Power Meter Polling providers required by the gate. The dedicated
 `InfiniteViewerEnergyGate` WPR instance coexists with Windows-owned DiagTrack WPR sessions; every lifecycle command
-uses that exact instance and never cancels another recording. The runner derives a single-table Generic Events export
-from the installed `TelemetryEvents.wpaProfile`, removing its absent TraceLogging table and incompatible telemetry keyword filter. It exports into a bounded temporary directory, deletes the raw ETL before parsing and removes the CSV
-export afterward. The retained JSON contains only aggregate process-tree/system energy. Provider event counts alone
-never close the gate; both idle and active windows require explicit microjoule values, exact process identifiers and
-cumulative system-meter readings.
+uses that exact instance and never cancels another recording. The runner exports the ETL with the inbox `tracerpt.exe`
+CSV path; this avoids the observed indefinite `wpaexporter.exe` Generic Events export. It deletes the raw ETL before
+parsing and removes the bounded CSV afterward. The retained schema-v2 JSON contains only aggregate diagnostics.
+Package-meter deltas use the documented picowatt-hour `AbsoluteEnergy` unit and 100 ns `AbsoluteTime`; only RAPL
+`_PKG` channels are summed, so PP0/PP1/DRAM are not double-counted. E3 event 37 exposes application names but no exact
+target PID on the tested Windows profile. Name matches are therefore diagnostic candidates only, process attribution
+remains unavailable and the fail-closed gate deliberately stays open even when idle/active system energy is measured.

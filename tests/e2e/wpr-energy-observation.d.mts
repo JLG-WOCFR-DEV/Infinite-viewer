@@ -3,9 +3,14 @@ export interface WprEnergyPhaseWindow {
   readonly endedUnixMs: number;
 }
 
+export interface WprProcessSnapshot {
+  readonly processes: ReadonlyArray<{ readonly processId: number; readonly name: string }>;
+  readonly sameNameIsolation: boolean;
+}
+
 export interface WprEnergySummaryInput {
   readonly csvDocuments: ReadonlyArray<string>;
-  readonly targetProcessIds: ReadonlyArray<number>;
+  readonly processSnapshot: WprProcessSnapshot;
   readonly traceStartedUnixMs: number;
   readonly phases: {
     readonly idle: WprEnergyPhaseWindow;
@@ -15,6 +20,8 @@ export interface WprEnergySummaryInput {
 
 export interface WprEnergyPhaseSummary {
   readonly sampleCount: number;
+  readonly meterCount: number;
+  readonly measuredDurationMs: number | null;
   readonly energyJoules: number | null;
   readonly averageWatts: number | null;
 }
@@ -25,18 +32,22 @@ export interface WprEnergySummary {
     readonly powerMeterPolling: number;
   };
   readonly process: {
-    readonly attributionAvailable: boolean;
+    readonly attributionAvailable: false;
+    readonly attributionBasis: 'app-name-only';
+    readonly candidateEventCount: number;
+    readonly sameNameIsolation: boolean;
     readonly idle: WprEnergyPhaseSummary;
     readonly active: WprEnergyPhaseSummary;
-    readonly activeMinusIdleWatts: number | null;
+    readonly activeMinusIdleWatts: null;
   };
   readonly system: {
     readonly measurementAvailable: boolean;
+    readonly unit: 'picowatt-hours';
     readonly idle: WprEnergyPhaseSummary;
     readonly active: WprEnergyPhaseSummary;
     readonly activeMinusIdleWatts: number | null;
   };
-  readonly energyGateClosed: boolean;
+  readonly energyGateClosed: false;
 }
 
 export function summarizeWprEnergy(input: WprEnergySummaryInput): WprEnergySummary;
