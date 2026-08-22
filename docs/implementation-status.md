@@ -390,6 +390,11 @@ The versioned local runner replaces hosted automation. Current Windows evidence 
   one second. The real events provide complete idle/active RAPL package intervals using picowatt-hour cumulative
   energy, but E3 event 37 exposes application names without exact target PIDs. The local correction therefore closes
   the system-measurement path only; process attribution, a clean post-fix rerun and macOS evidence remain open.
+- `f629299`: the clean post-exporter run passes native Win32 input 1/1 and the release 60-second soak 1/1, then
+  `wpr -stop` fails with `0x80070005` and reports that the collector filename was altered outside WPR. No ETL or energy
+  report is produced. The runner had placed both file-mode staging and the final `power.etl` below the same recording
+  directory; the follow-up separates `recording/staging` from the final ETL destination and requires a clean elevated
+  rerun before this stop-path correction is considered proven.
 
 The earlier clean macOS `full` run at `5cedf95` remains historical evidence for its own source state: 48/48 local
 steps, browser 8/8, native Tauri 5/5 and 150 Rust tests. It does not prove the current package migration, Windows HWND

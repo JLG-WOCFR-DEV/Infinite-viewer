@@ -536,6 +536,10 @@ au repos, jaune pastel réservé actif/focus/sélection).
   n'additionne que `_PKG`. E3 event 37 ne contient cependant qu'un nom d'application, sans PID cible exact : la mesure
   système est disponible, l'attribution processus reste ouverte, aucun rapport vert n'est revendiqué et V15 demeure
   `EN COURS` avec le rejeu macOS restant.
+  Au SHA `f629299`, l'entrée Win32 1/1 et le soak release 1/1 passent encore, puis `wpr -stop` échoue avec
+  `0x80070005` et « collector filename altered outside WPR » avant de produire l'ETL ; aucun rapport énergie n'existe
+  pour ce run. Le runner partageait le répertoire du staging file-mode et de l'ETL final. Le correctif suivant les
+  sépare (`recording/staging` contre `recording/power.etl`) ; son rejeu élevé propre reste requis.
 - Benchmark processus B17 : au SHA `d319fb611844f4f5b31093cbe2fed4817fa9aac0`, le rapport release éligible
   `artifacts/benchmarks/native-process-windows-d319fb6.json` mesure froid→chrome visible à 5,048 s et 20 actions
   Grid/Canvas à p50/p95/p99/max 154,7/195,4/200,4/200,4 ms. Après 10 s de stabilisation, 30,446 s d'idle donnent

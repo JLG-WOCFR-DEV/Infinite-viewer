@@ -54,8 +54,10 @@ The runner records through `scripts/infinite-viewer-energy.wprp`, a bounded prof
 Estimation Engine and Power Meter Polling providers required by the gate. The dedicated
 `InfiniteViewerEnergyGate` WPR instance coexists with Windows-owned DiagTrack WPR sessions; every lifecycle command
 uses that exact instance and never cancels another recording. The runner exports the ETL with the inbox `tracerpt.exe`
-CSV path; this avoids the observed indefinite `wpaexporter.exe` Generic Events export. It deletes the raw ETL before
-parsing and removes the bounded CSV afterward. The retained schema-v2 JSON contains only aggregate diagnostics.
+CSV path; this avoids the observed indefinite `wpaexporter.exe` Generic Events export. WPR file-mode staging and the
+final `wpr -stop` ETL use separate directories so the collector filename cannot collide with the materialized trace.
+The runner deletes the raw ETL before parsing and removes the bounded CSV afterward. The retained schema-v2 JSON
+contains only aggregate diagnostics.
 Package-meter deltas use the documented picowatt-hour `AbsoluteEnergy` unit and 100 ns `AbsoluteTime`; only RAPL
 `_PKG` channels are summed, so PP0/PP1/DRAM are not double-counted. E3 event 37 exposes application names but no exact
 target PID on the tested Windows profile. Name matches are therefore diagnostic candidates only, process attribution

@@ -153,6 +153,7 @@ $analysisRoot = [IO.Path]::GetFullPath((Join-Path $temporaryBase (
     'infinite-viewer-wpr-analysis-' + [Guid]::NewGuid().ToString('N')
 )))
 $recordRoot = Join-Path $analysisRoot 'recording'
+$recordingTempRoot = Join-Path $recordRoot 'staging'
 $exportRoot = Join-Path $analysisRoot 'export'
 $monitorStopPath = Join-Path $analysisRoot 'stop-process-monitor'
 $processSnapshotPath = Join-Path $analysisRoot 'process-ids.json'
@@ -160,7 +161,7 @@ if (-not $analysisRoot.StartsWith($temporaryBase, [StringComparison]::OrdinalIgn
     -not [IO.Path]::GetFileName($analysisRoot).StartsWith('infinite-viewer-wpr-analysis-', [StringComparison]::Ordinal)) {
     throw 'Refusing to create WPR data outside the Windows temporary directory.'
 }
-New-Item -ItemType Directory -Path $recordRoot, $exportRoot | Out-Null
+New-Item -ItemType Directory -Path $recordingTempRoot, $exportRoot | Out-Null
 $rawTrace = Join-Path $recordRoot 'power.etl'
 $traceCsv = Join-Path $exportRoot 'energy-events.csv'
 
@@ -176,7 +177,7 @@ $processMonitor = $null
 
 try {
     Invoke-Checked -Executable $wpr -Arguments @(
-        '-start', $recordingProfileArgument, '-filemode', '-recordtempto', $recordRoot,
+        '-start', $recordingProfileArgument, '-filemode', '-recordtempto', $recordingTempRoot,
         '-instancename', $wprInstanceName
     )
     $traceStarted = $true
