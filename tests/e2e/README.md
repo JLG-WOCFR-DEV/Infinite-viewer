@@ -59,7 +59,8 @@ final `wpr -stop` ETL use separate directories so the collector filename cannot 
 Before starting, the runner queries only its exact `Infinite Viewer Energy Collector` ETW session and stops it if a
 previous failed WPR stop left it orphaned; the same targeted cleanup runs after a stop failure and never touches other
 Windows collectors. The runner deletes the raw ETL before parsing and removes the bounded CSV afterward. The retained
-schema-v2 JSON contains only aggregate diagnostics.
+schema-v2 JSON contains only aggregate diagnostics. A red workstation workload remains red, but the runner still
+exports and parses its stopped trace first, retaining an ineligible fail-closed energy report for diagnosis.
 Package-meter deltas use the documented picowatt-hour `AbsoluteEnergy` unit and 100 ns `AbsoluteTime`; only RAPL
 `_PKG` channels are summed, so PP0/PP1/DRAM are not double-counted. E3 event 37 exposes application names but no exact
 target PID on the tested Windows profile. Name matches are therefore diagnostic candidates only, process attribution

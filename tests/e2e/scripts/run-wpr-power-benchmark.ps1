@@ -329,9 +329,6 @@ finally {
     if (-not $traceStopped -or -not (Test-Path -LiteralPath $rawTrace -PathType Leaf)) {
         throw 'WPR did not produce a stopped trace.'
     }
-    if ($workloadExitCode -ne 0) {
-        throw "The workstation workload failed with exit code $workloadExitCode."
-    }
     if (-not (Test-Path -LiteralPath $processSnapshotPath -PathType Leaf)) {
         throw 'The WPR process-tree monitor did not produce a snapshot.'
     }
@@ -363,6 +360,9 @@ finally {
         '--recording-instance', $wprInstanceName
     )
     $energyReport = Get-Content -LiteralPath $energyPath -Raw | ConvertFrom-Json
+    if ($workloadExitCode -ne 0) {
+        throw "The workstation workload failed with exit code $workloadExitCode; inspect $energyPath."
+    }
     if ($energyReport.energyGateClosed -ne $true) {
         throw "WPR energy gate remains open; inspect $energyPath."
     }

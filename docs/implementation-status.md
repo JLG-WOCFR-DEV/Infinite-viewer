@@ -399,6 +399,11 @@ The versioned local runner replaces hosted automation. Current Windows evidence 
   project-owned `Infinite Viewer Energy Collector` ETW session running even though the named WPR status reports no
   active profile. The follow-up queries and stops only that exact collector before start and after any future stop
   failure. This is lifecycle recovery, not energy evidence; an elevated clean rerun remains required.
+- `2b6a69c`: after reboot, WPR starts and saves the trace successfully; native Win32 input passes 1/1, while the release
+  soak stays red because working-set growth is 100,749,312 bytes against the unchanged 67,108,864-byte budget. Latency,
+  absolute working-set peak and VRAM budgets remain green. The runner then discards the trace before energy export due
+  to the red workload, so no energy report exists. The follow-up preserves a benchmark-ineligible fail-closed energy
+  report before propagating the workload failure; it does not convert the RAM regression into a pass.
 
 The earlier clean macOS `full` run at `5cedf95` remains historical evidence for its own source state: 48/48 local
 steps, browser 8/8, native Tauri 5/5 and 150 Rust tests. It does not prove the current package migration, Windows HWND

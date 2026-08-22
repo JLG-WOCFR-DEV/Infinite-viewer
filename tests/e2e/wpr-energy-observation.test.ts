@@ -166,6 +166,9 @@ describe('WPR energy observation contract', () => {
     expect(runner.indexOf('Remove-Item -LiteralPath $recordRoot -Recurse -Force')).toBeLessThan(
       runner.indexOf('write-wpr-energy-report.mjs'),
     );
+    expect(runner.indexOf('write-wpr-energy-report.mjs')).toBeLessThan(
+      runner.indexOf('The workstation workload failed with exit code'),
+    );
     expect(runner).toContain("$recordingTempRoot = Join-Path $recordRoot 'staging'");
     expect(runner).toContain("'-recordtempto', $recordingTempRoot");
     expect(runner).not.toContain("'-recordtempto', $recordRoot");
