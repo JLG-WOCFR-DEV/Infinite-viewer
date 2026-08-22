@@ -87,7 +87,10 @@ describe('WPR energy observation contract', () => {
       '$wpr -stop $rawTrace -skipPdbGen -compress -instancename $wprInstanceName',
       '$wpr -cancel -instancename $wprInstanceName',
       'finally {',
-      'TelemetryEvents.wpaProfile',
+      'Catalog\\TelemetryEvents.wpaProfile',
+      'New-WpaEnergyExportProfile',
+      'SelectNodes("//*[local-name()=\'TraceLoggingGraphTreeItem\']")',
+      "SetAttribute('InitialFilterQuery', '')",
       'infinite-viewer-energy.wprp',
       '$recordingProfileArgument',
       "'-instancename', $wprInstanceName",
@@ -114,6 +117,9 @@ describe('WPR energy observation contract', () => {
     expect(profile).toContain('<BufferSize Value="64" />');
     expect(profile).toContain('<Buffers Value="8" />');
     expect(profile).not.toContain('<SystemCollector');
+    expect(runner.indexOf('New-WpaEnergyExportProfile -SourceProfile')).toBeLessThan(
+      runner.indexOf('Invoke-Checked -Executable $wpaExporter'),
+    );
   });
 
   it('writes a sanitized gate report from bounded temporary exporter inputs', async () => {

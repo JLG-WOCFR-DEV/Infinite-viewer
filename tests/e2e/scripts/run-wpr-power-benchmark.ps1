@@ -31,6 +31,41 @@ function Invoke-Checked {
     }
 }
 
+function New-WpaEnergyExportProfile {
+    param(
+        [Parameter(Mandatory = $true)] [string]$SourceProfile,
+        [Parameter(Mandatory = $true)] [string]$OutputProfile
+    )
+
+    [xml]$profile = Get-Content -LiteralPath $SourceProfile -Raw
+    $traceLoggingNodes = @($profile.SelectNodes("//*[local-name()='TraceLoggingGraphTreeItem']"))
+    $genericEventsNodes = @($profile.SelectNodes("//*[local-name()='GenericEventsGraphTreeItem']"))
+    $genericEventsPresets = @($profile.SelectNodes(
+        "//*[local-name()='GenericEventsGraphTreeItem']/*[local-name()='GenericEventsGraphTreeItem.HdvViewModelPreset']/*[local-name()='HdvViewModelPreset']"
+    ))
+    if ($traceLoggingNodes.Count -ne 1 -or $genericEventsNodes.Count -ne 1 -or $genericEventsPresets.Count -ne 1) {
+        throw 'The installed TelemetryEvents WPA profile has an unsupported table layout.'
+    }
+    foreach ($node in $traceLoggingNodes) {
+        [void]$node.ParentNode.RemoveChild($node)
+    }
+    foreach ($preset in $genericEventsPresets) {
+        $preset.SetAttribute('Name', 'Infinite Viewer Energy Events')
+        $preset.SetAttribute('InitialFilterQuery', '')
+    }
+
+    $settings = [Xml.XmlWriterSettings]::new()
+    $settings.Encoding = [Text.UTF8Encoding]::new($false)
+    $settings.Indent = $true
+    $writer = [Xml.XmlWriter]::Create($OutputProfile, $settings)
+    try {
+        $profile.Save($writer)
+    }
+    finally {
+        $writer.Dispose()
+    }
+}
+
 function Resolve-ArtifactOutput {
     param(
         [Parameter(Mandatory = $true)] [string]$Workspace,
@@ -124,9 +159,9 @@ if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) {
 }
 $wpaRoot = 'C:\Program Files (x86)\Windows Kits\10\Windows Performance Toolkit'
 $wpaExporter = Join-Path $wpaRoot 'wpaexporter.exe'
-$wpaProfile = Join-Path $wpaRoot 'Catalog\TelemetryEvents.wpaProfile'
+$wpaCatalogProfile = Join-Path $wpaRoot 'Catalog\TelemetryEvents.wpaProfile'
 $wprProfile = Join-Path $PSScriptRoot 'infinite-viewer-energy.wprp'
-foreach ($requiredFile in @($wpaExporter, $wpaProfile, $wprProfile)) {
+foreach ($requiredFile in @($wpaExporter, $wpaCatalogProfile, $wprProfile)) {
     if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
         throw "Windows Performance Toolkit file is missing: $requiredFile"
     }
@@ -164,8 +199,10 @@ if (-not $analysisRoot.StartsWith($temporaryBase, [StringComparison]::OrdinalIgn
 }
 New-Item -ItemType Directory -Path $recordRoot, $exportRoot | Out-Null
 $rawTrace = Join-Path $recordRoot 'power.etl'
+$wpaProfile = Join-Path $analysisRoot 'infinite-viewer-energy-export.wpaProfile'
 
 try {
+New-WpaEnergyExportProfile -SourceProfile $wpaCatalogProfile -OutputProfile $wpaProfile
 $env:INFINITE_VIEWER_E2E_BINARY = $binary
 $env:INFINITE_VIEWER_BENCH_MACHINE = $machineIdentity
 $env:INFINITE_VIEWER_WORKSTATION_BENCH_OUTPUT = $benchmarkPath

@@ -1,8 +1,8 @@
-Provider Name,Provider Id,Event Name,Time (s),Process,Field 1,Field 2,Field 3,Field 4
-Microsoft-Windows-Power-Meter-Polling,306c4e0b-e148-543d-315b-c618eb93157c,EnergyMeterData,10,System,MeterId=package-0,EnergyMicroJoules=100000000,,
-Microsoft-Windows-Energy-Estimation-Engine,ddcc3826-a68a-4e0d-bcfd-9c06c27c6948,EnergyEstimate,12,System,TargetProcessId=4100,TargetProcessName=infinite-viewer.exe,EnergyMicroJoules=2000000,DurationMilliseconds=1000
-Microsoft-Windows-Power-Meter-Polling,306c4e0b-e148-543d-315b-c618eb93157c,EnergyMeterData,20,System,MeterId=package-0,EnergyMicroJoules=110000000,,
-Microsoft-Windows-Power-Meter-Polling,306c4e0b-e148-543d-315b-c618eb93157c,EnergyMeterData,30,System,MeterId=package-0,EnergyMicroJoules=200000000,,
-Microsoft-Windows-Energy-Estimation-Engine,ddcc3826-a68a-4e0d-bcfd-9c06c27c6948,EnergyEstimate,32,System,TargetProcessId=4200,TargetProcessName=msedgewebview2.exe,EnergyMicroJoules=30000000,DurationMilliseconds=1000
-Microsoft-Windows-Energy-Estimation-Engine,ddcc3826-a68a-4e0d-bcfd-9c06c27c6948,EnergyEstimate,33,System,TargetProcessId=9900,TargetProcessName=unrelated.exe,EnergyMicroJoules=100000000,DurationMilliseconds=1000
-Microsoft-Windows-Power-Meter-Polling,306c4e0b-e148-543d-315b-c618eb93157c,EnergyMeterData,40,System,MeterId=package-0,EnergyMicroJoules=260000000,,
+Provider Name,Provider Id,Event Name,Opcode Name,Task Name,Time (s),Process,Field 1,Field 2,Field 3,Field 4
+Microsoft-Windows-Power-Meter-Polling,306c4e0b-e148-543d-315b-c618eb93157c,,,EnergyMeterData,10,System,MeterId=package-0,EnergyMicroJoules=100000000,,
+Microsoft-Windows-Energy-Estimation-Engine,ddcc3826-a68a-4e0d-bcfd-9c06c27c6948,,EnergyEstimate,QueryStats,12,System,TargetProcessId=4100,TargetProcessName=infinite-viewer.exe,EnergyMicroJoules=2000000,DurationMilliseconds=1000
+Microsoft-Windows-Power-Meter-Polling,306c4e0b-e148-543d-315b-c618eb93157c,,,EnergyMeterData,20,System,MeterId=package-0,EnergyMicroJoules=110000000,,
+Microsoft-Windows-Power-Meter-Polling,306c4e0b-e148-543d-315b-c618eb93157c,,,EnergyMeterData,30,System,MeterId=package-0,EnergyMicroJoules=200000000,,
+Microsoft-Windows-Energy-Estimation-Engine,ddcc3826-a68a-4e0d-bcfd-9c06c27c6948,,EnergyEstimate,QueryStats,32,System,TargetProcessId=4200,TargetProcessName=msedgewebview2.exe,EnergyMicroJoules=30000000,DurationMilliseconds=1000
+Microsoft-Windows-Energy-Estimation-Engine,ddcc3826-a68a-4e0d-bcfd-9c06c27c6948,,EnergyEstimate,QueryStats,33,System,TargetProcessId=9900,TargetProcessName=unrelated.exe,EnergyMicroJoules=100000000,DurationMilliseconds=1000
+Microsoft-Windows-Power-Meter-Polling,306c4e0b-e148-543d-315b-c618eb93157c,,,EnergyMeterData,40,System,MeterId=package-0,EnergyMicroJoules=260000000,,

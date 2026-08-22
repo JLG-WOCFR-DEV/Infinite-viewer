@@ -24,7 +24,7 @@ export function summarizeWprEnergy({ csvDocuments, targetProcessIds, traceStarte
       const phase = phaseAt(timestampUnixMs, phases);
       if (!phase) continue;
 
-      const eventName = normalizedCell(event, ['eventname', 'event']);
+      const eventName = normalizedCell(event, ['eventname', 'event', 'opcodename', 'taskname', 'opcodetype']);
       const payload = payloadFields(event);
       if (provider === 'energyEstimationEngine' && normalizeKey(eventName).includes('energyestimate')) {
         const processId = integerValue(payload, ['targetprocessid', 'appprocessid', 'targetpid']);
