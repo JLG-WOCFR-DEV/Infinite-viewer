@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WindowsPerformanceRecorder
+  Version="1.0"
+  Author="Infinite Viewer"
+  Copyright="Infinite Viewer contributors"
+  Company="Infinite Viewer"
+>
+  <Profiles>
+    <EventCollector Id="InfiniteViewerEnergyCollector" Name="Infinite Viewer Energy Collector">
+      <BufferSize Value="64" />
+      <Buffers Value="8" />
+    </EventCollector>
+    <EventProvider
+      Id="InfiniteViewerEnergyEstimationEngine"
+      Name="ddcc3826-a68a-4e0d-bcfd-9c06c27c6948"
+      NonPagedMemory="true"
+    >
+      <Keywords>
+        <Keyword Value="0x0000000000000004" />
+      </Keywords>
+    </EventProvider>
+    <EventProvider
+      Id="InfiniteViewerPowerMeterPolling"
+      Name="306c4e0b-e148-543d-315b-c618eb93157c"
+      NonPagedMemory="true"
+    >
+      <Keywords>
+        <Keyword Value="0x0000000000000004" />
+      </Keywords>
+      <CaptureStateOnSave Timeout="30">
+        <Keyword Value="0xffffffffffffffff" />
+      </CaptureStateOnSave>
+    </EventProvider>
+    <Profile
+      Id="InfiniteViewerEnergy.Verbose.File"
+      Name="InfiniteViewerEnergy"
+      Description="Infinite Viewer process and system energy"
+      LoggingMode="File"
+      DetailLevel="Verbose"
+    >
+      <Collectors>
+        <EventCollectorId Value="InfiniteViewerEnergyCollector">
+          <EventProviders>
+            <EventProviderId Value="InfiniteViewerEnergyEstimationEngine" />
+            <EventProviderId Value="InfiniteViewerPowerMeterPolling" />
+          </EventProviders>
+        </EventCollectorId>
+      </Collectors>
+    </Profile>
+  </Profiles>
+</WindowsPerformanceRecorder>

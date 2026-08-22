@@ -50,7 +50,9 @@ $env:INFINITE_VIEWER_WPR_PATH = 'C:\Program Files (x86)\Windows Kits\10\Windows 
 npm run test:e2e:wpr-power
 ```
 
-The runner always stops or cancels WPR, exports the built-in `TelemetryEvents.wpaProfile` into a bounded temporary
-directory, deletes the raw ETL before parsing and removes the broad CSV export afterward. The retained JSON contains
-only aggregate process-tree/system energy. Provider event counts alone never close the gate; both idle and active
-windows require explicit microjoule values, exact process identifiers and cumulative system-meter readings.
+The runner records through `scripts/infinite-viewer-energy.wprp`, a bounded profile containing only the Windows Energy
+Estimation Engine and Power Meter Polling providers required by the gate. It always stops or cancels WPR, exports the
+built-in `TelemetryEvents.wpaProfile` into a bounded temporary directory, deletes the raw ETL before parsing and
+removes the CSV export afterward. The retained JSON contains only aggregate process-tree/system energy. Provider event
+counts alone never close the gate; both idle and active windows require explicit microjoule values, exact process
+identifiers and cumulative system-meter readings.

@@ -125,7 +125,8 @@ if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) {
 $wpaRoot = 'C:\Program Files (x86)\Windows Kits\10\Windows Performance Toolkit'
 $wpaExporter = Join-Path $wpaRoot 'wpaexporter.exe'
 $wpaProfile = Join-Path $wpaRoot 'Catalog\TelemetryEvents.wpaProfile'
-foreach ($requiredFile in @($wpaExporter, $wpaProfile)) {
+$wprProfile = Join-Path $PSScriptRoot 'infinite-viewer-energy.wprp'
+foreach ($requiredFile in @($wpaExporter, $wpaProfile, $wprProfile)) {
     if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
         throw "Windows Performance Toolkit file is missing: $requiredFile"
     }
@@ -138,6 +139,8 @@ if (-not $wprVersion -or $wprVersion.Length -gt 128 -or $wprVersion -notmatch '^
     throw 'Windows Performance Recorder version is missing or unsafe to retain.'
 }
 Write-Output "WPR recorder version: $wprVersion"
+$recordingProfile = 'InfiniteViewerEnergy'
+$recordingProfileArgument = "$wprProfile!$recordingProfile"
 
 $status = (& $wpr -status 2>&1 | Out-String)
 if ($LASTEXITCODE -ne 0 -or $status -notmatch 'not recording|aucun enregistrement|n.enregistre pas') {
@@ -170,7 +173,9 @@ $workloadExitCode = $null
 $processMonitor = $null
 
 try {
-    Invoke-Checked -Executable $wpr -Arguments @('-start', 'Power', '-filemode', '-recordtempto', $recordRoot)
+    Invoke-Checked -Executable $wpr -Arguments @(
+        '-start', $recordingProfileArgument, '-filemode', '-recordtempto', $recordRoot
+    )
     $traceStarted = $true
     $traceStartedUnixMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $processMonitor = Start-Job -ArgumentList $monitorStopPath, $processSnapshotPath, $traceStartedUnixMs -ScriptBlock {
@@ -284,7 +289,8 @@ finally {
         '--output', $energyPath,
         '--machine', $machineIdentity,
         '--git-sha', $actualSha,
-        '--recorder-version', $wprVersion
+        '--recorder-version', $wprVersion,
+        '--recording-profile', $recordingProfile
     )
     $energyReport = Get-Content -LiteralPath $energyPath -Raw | ConvertFrom-Json
     if ($energyReport.energyGateClosed -ne $true) {

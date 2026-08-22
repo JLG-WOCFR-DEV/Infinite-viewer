@@ -78,15 +78,17 @@ describe('WPR energy observation contract', () => {
   });
 
   it('keeps WPR lifecycle and raw-trace deletion inside the committed runner', async () => {
-    const runner = await readFile(
-      resolve(import.meta.dirname, 'scripts', 'run-wpr-power-benchmark.ps1'),
-      'utf8',
-    );
+    const [runner, profile] = await Promise.all([
+      readFile(resolve(import.meta.dirname, 'scripts', 'run-wpr-power-benchmark.ps1'), 'utf8'),
+      readFile(resolve(import.meta.dirname, 'scripts', 'infinite-viewer-energy.wprp'), 'utf8'),
+    ]);
     for (const contract of [
       '$wpr -stop $rawTrace',
       '$wpr -cancel',
       'finally {',
       'TelemetryEvents.wpaProfile',
+      'infinite-viewer-energy.wprp',
+      '$recordingProfileArgument',
       'git status --porcelain',
       '[AllowEmptyString()] [string]$ConfiguredPath',
       'INFINITE_VIEWER_WPR_PATH',
@@ -104,6 +106,12 @@ describe('WPR energy observation contract', () => {
     expect(runner.lastIndexOf('Remove-Item -LiteralPath $analysisRoot -Recurse -Force')).toBeGreaterThan(
       runner.indexOf('Invoke-Checked -Executable $wpr'),
     );
+    expect(profile.match(/<EventProvider\s+Id=/gu)).toHaveLength(2);
+    expect(profile).toContain('ddcc3826-a68a-4e0d-bcfd-9c06c27c6948');
+    expect(profile).toContain('306c4e0b-e148-543d-315b-c618eb93157c');
+    expect(profile).toContain('<BufferSize Value="64" />');
+    expect(profile).toContain('<Buffers Value="8" />');
+    expect(profile).not.toContain('<SystemCollector');
   });
 
   it('writes a sanitized gate report from bounded temporary exporter inputs', async () => {
@@ -161,6 +169,8 @@ describe('WPR energy observation contract', () => {
         gitSha,
         '--recorder-version',
         '10.0.28000.1 (WinBuild.160101.0800)',
+        '--recording-profile',
+        'InfiniteViewerEnergy',
       ]);
       const report = JSON.parse(await readFile(outputPath, 'utf8'));
       expect(report.energyGateClosed).toBe(true);
@@ -168,6 +178,7 @@ describe('WPR energy observation contract', () => {
         csvDocumentCount: 1,
         rawTraceRetained: false,
         recorderVersion: '10.0.28000.1 (WinBuild.160101.0800)',
+        profile: 'InfiniteViewerEnergy',
       });
       expect(report.limitations).toEqual([]);
       expect(JSON.stringify(report)).not.toContain('4100');

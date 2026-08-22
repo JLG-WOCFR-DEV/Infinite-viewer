@@ -13,6 +13,7 @@ const outputPath = resolve(requiredOption(options, 'output'));
 const machine = requiredOption(options, 'machine').trim();
 const gitSha = requiredOption(options, 'git-sha').trim();
 const recorderVersion = requiredOption(options, 'recorder-version').trim();
+const recordingProfile = requiredOption(options, 'recording-profile').trim();
 const traceStartedUnixMs = Number(requiredOption(options, 'trace-started-unix-ms'));
 
 if (!/^[0-9a-f]{40}$/u.test(gitSha))
@@ -20,6 +21,8 @@ if (!/^[0-9a-f]{40}$/u.test(gitSha))
 if (!machine) throw new TypeError('WPR energy report requires a controlled machine identity.');
 if (!/^[A-Za-z0-9.() -]{1,128}$/u.test(recorderVersion))
   throw new TypeError('WPR energy report requires a sanitized recorder version.');
+if (!/^[A-Za-z0-9.-]{1,128}$/u.test(recordingProfile))
+  throw new TypeError('WPR energy report requires a sanitized recording profile.');
 if (!Number.isFinite(traceStartedUnixMs)) throw new TypeError('WPR energy trace start is invalid.');
 
 const [csvDocuments, targetProcessIds, benchmark] = await Promise.all([
@@ -59,7 +62,7 @@ const report = {
     evidenceValid: benchmark.evidenceValid,
   },
   trace: {
-    profile: 'Power',
+    profile: recordingProfile,
     recorderVersion,
     startedUnixMs: traceStartedUnixMs,
     csvDocumentCount: csvDocuments.length,
