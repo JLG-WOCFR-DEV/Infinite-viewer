@@ -150,6 +150,9 @@ describe('WPR energy observation contract', () => {
       '[AllowEmptyString()] [string]$ConfiguredPath',
       'INFINITE_VIEWER_WPR_PATH',
       "Join-Path $env:SystemRoot 'System32\\wpr.exe'",
+      "Join-Path $env:SystemRoot 'System32\\logman.exe'",
+      "$eventCollectorName = 'Infinite Viewer Energy Collector'",
+      'Stop-ProjectEventCollector -Logman $logman -CollectorName $eventCollectorName',
       'WPR recorder version:',
       "$ErrorActionPreference = 'Continue'",
       '$stopExitCode = $LASTEXITCODE',
@@ -166,6 +169,11 @@ describe('WPR energy observation contract', () => {
     expect(runner).toContain("$recordingTempRoot = Join-Path $recordRoot 'staging'");
     expect(runner).toContain("'-recordtempto', $recordingTempRoot");
     expect(runner).not.toContain("'-recordtempto', $recordRoot");
+    expect(
+      runner.match(
+        /Stop-ProjectEventCollector -Logman \$logman -CollectorName \$eventCollectorName/gu,
+      ),
+    ).toHaveLength(2);
     expect(runner.lastIndexOf('Remove-Item -LiteralPath $analysisRoot -Recurse -Force')).toBeGreaterThan(
       runner.indexOf('Invoke-Checked -Executable $wpr'),
     );

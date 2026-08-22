@@ -395,6 +395,10 @@ The versioned local runner replaces hosted automation. Current Windows evidence 
   report is produced. The runner had placed both file-mode staging and the final `power.etl` below the same recording
   directory; the follow-up separates `recording/staging` from the final ETL destination and requires a clean elevated
   rerun before this stop-path correction is considered proven.
+- `9fff6f7`: the next clean start is blocked immediately with `0xc5583014` because the failed `f629299` stop left the
+  project-owned `Infinite Viewer Energy Collector` ETW session running even though the named WPR status reports no
+  active profile. The follow-up queries and stops only that exact collector before start and after any future stop
+  failure. This is lifecycle recovery, not energy evidence; an elevated clean rerun remains required.
 
 The earlier clean macOS `full` run at `5cedf95` remains historical evidence for its own source state: 48/48 local
 steps, browser 8/8, native Tauri 5/5 and 150 Rust tests. It does not prove the current package migration, Windows HWND

@@ -31,6 +31,37 @@ function Invoke-Checked {
     }
 }
 
+function Test-ProjectEventCollectorIsRunning {
+    param(
+        [Parameter(Mandatory = $true)] [string]$Logman,
+        [Parameter(Mandatory = $true)] [string]$CollectorName
+    )
+
+    $previousErrorActionPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        & $Logman query $CollectorName -ets 2>&1 | Out-Null
+        $exitCode = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $previousErrorActionPreference
+    }
+    return $exitCode -eq 0
+}
+
+function Stop-ProjectEventCollector {
+    param(
+        [Parameter(Mandatory = $true)] [string]$Logman,
+        [Parameter(Mandatory = $true)] [string]$CollectorName
+    )
+
+    if (-not (Test-ProjectEventCollectorIsRunning -Logman $Logman -CollectorName $CollectorName)) {
+        return
+    }
+    Write-Warning "Stopping orphaned project ETW collector: $CollectorName"
+    Invoke-Checked -Executable $Logman -Arguments @('stop', $CollectorName, '-ets')
+}
+
 function Resolve-ArtifactOutput {
     param(
         [Parameter(Mandatory = $true)] [string]$Workspace,
@@ -123,8 +154,9 @@ if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) {
     throw "Release E2E binary is missing: $binary"
 }
 $traceReporter = Join-Path $env:SystemRoot 'System32\tracerpt.exe'
+$logman = Join-Path $env:SystemRoot 'System32\logman.exe'
 $wprProfile = Join-Path $PSScriptRoot 'infinite-viewer-energy.wprp'
-foreach ($requiredFile in @($traceReporter, $wprProfile)) {
+foreach ($requiredFile in @($traceReporter, $logman, $wprProfile)) {
     if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
         throw "Windows Performance Toolkit file is missing: $requiredFile"
     }
@@ -140,6 +172,7 @@ Write-Output "WPR recorder version: $wprVersion"
 $recordingProfile = 'InfiniteViewerEnergy'
 $recordingProfileArgument = "$wprProfile!$recordingProfile"
 $wprInstanceName = 'InfiniteViewerEnergyGate'
+$eventCollectorName = 'Infinite Viewer Energy Collector'
 
 $status = (& $wpr -status -instancename $wprInstanceName 2>&1 | Out-String)
 $statusExitCode = $LASTEXITCODE
@@ -147,6 +180,7 @@ $instanceIsIdle = $status -match 'not recording|no trace profiles running|aucun 
 if (-not $instanceIsIdle) {
     throw "WPR instance $wprInstanceName is already recording or its state cannot be established safely (exit $statusExitCode)."
 }
+Stop-ProjectEventCollector -Logman $logman -CollectorName $eventCollectorName
 
 $temporaryBase = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'
 $analysisRoot = [IO.Path]::GetFullPath((Join-Path $temporaryBase (
@@ -280,6 +314,12 @@ finally {
                 }
                 finally {
                     $ErrorActionPreference = $previousErrorActionPreference
+                }
+                try {
+                    Stop-ProjectEventCollector -Logman $logman -CollectorName $eventCollectorName
+                }
+                catch {
+                    Write-Warning "Failed to stop the orphaned project ETW collector: $($_.Exception.Message)"
                 }
             }
         }
