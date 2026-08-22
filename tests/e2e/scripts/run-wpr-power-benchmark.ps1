@@ -141,10 +141,13 @@ if (-not $wprVersion -or $wprVersion.Length -gt 128 -or $wprVersion -notmatch '^
 Write-Output "WPR recorder version: $wprVersion"
 $recordingProfile = 'InfiniteViewerEnergy'
 $recordingProfileArgument = "$wprProfile!$recordingProfile"
+$wprInstanceName = 'InfiniteViewerEnergyGate'
 
-$status = (& $wpr -status 2>&1 | Out-String)
-if ($LASTEXITCODE -ne 0 -or $status -notmatch 'not recording|aucun enregistrement|n.enregistre pas') {
-    throw 'WPR is already recording or its state cannot be established safely.'
+$status = (& $wpr -status -instancename $wprInstanceName 2>&1 | Out-String)
+$statusExitCode = $LASTEXITCODE
+$instanceIsIdle = $status -match 'not recording|no trace profiles running|aucun enregistrement|aucun profil|n.enregistre pas'
+if (-not $instanceIsIdle) {
+    throw "WPR instance $wprInstanceName is already recording or its state cannot be established safely (exit $statusExitCode)."
 }
 
 $temporaryBase = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'
@@ -174,7 +177,8 @@ $processMonitor = $null
 
 try {
     Invoke-Checked -Executable $wpr -Arguments @(
-        '-start', $recordingProfileArgument, '-filemode', '-recordtempto', $recordRoot
+        '-start', $recordingProfileArgument, '-filemode', '-recordtempto', $recordRoot,
+        '-instancename', $wprInstanceName
     )
     $traceStarted = $true
     $traceStartedUnixMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
@@ -233,7 +237,7 @@ finally {
             $previousErrorActionPreference = $ErrorActionPreference
             try {
                 $ErrorActionPreference = 'Continue'
-                & $wpr -stop $rawTrace -skipPdbGen -compress
+                & $wpr -stop $rawTrace -skipPdbGen -compress -instancename $wprInstanceName
                 $stopExitCode = $LASTEXITCODE
             }
             finally {
@@ -246,7 +250,7 @@ finally {
                 $previousErrorActionPreference = $ErrorActionPreference
                 try {
                     $ErrorActionPreference = 'Continue'
-                    & $wpr -cancel
+                    & $wpr -cancel -instancename $wprInstanceName
                 }
                 finally {
                     $ErrorActionPreference = $previousErrorActionPreference
@@ -290,7 +294,8 @@ finally {
         '--machine', $machineIdentity,
         '--git-sha', $actualSha,
         '--recorder-version', $wprVersion,
-        '--recording-profile', $recordingProfile
+        '--recording-profile', $recordingProfile,
+        '--recording-instance', $wprInstanceName
     )
     $energyReport = Get-Content -LiteralPath $energyPath -Raw | ConvertFrom-Json
     if ($energyReport.energyGateClosed -ne $true) {

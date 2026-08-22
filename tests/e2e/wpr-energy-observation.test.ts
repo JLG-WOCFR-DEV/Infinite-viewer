@@ -83,12 +83,14 @@ describe('WPR energy observation contract', () => {
       readFile(resolve(import.meta.dirname, 'scripts', 'infinite-viewer-energy.wprp'), 'utf8'),
     ]);
     for (const contract of [
-      '$wpr -stop $rawTrace',
-      '$wpr -cancel',
+      '$wpr -status -instancename $wprInstanceName',
+      '$wpr -stop $rawTrace -skipPdbGen -compress -instancename $wprInstanceName',
+      '$wpr -cancel -instancename $wprInstanceName',
       'finally {',
       'TelemetryEvents.wpaProfile',
       'infinite-viewer-energy.wprp',
       '$recordingProfileArgument',
+      "'-instancename', $wprInstanceName",
       'git status --porcelain',
       '[AllowEmptyString()] [string]$ConfiguredPath',
       'INFINITE_VIEWER_WPR_PATH',
@@ -171,6 +173,8 @@ describe('WPR energy observation contract', () => {
         '10.0.28000.1 (WinBuild.160101.0800)',
         '--recording-profile',
         'InfiniteViewerEnergy',
+        '--recording-instance',
+        'InfiniteViewerEnergyGate',
       ]);
       const report = JSON.parse(await readFile(outputPath, 'utf8'));
       expect(report.energyGateClosed).toBe(true);
@@ -179,6 +183,7 @@ describe('WPR energy observation contract', () => {
         rawTraceRetained: false,
         recorderVersion: '10.0.28000.1 (WinBuild.160101.0800)',
         profile: 'InfiniteViewerEnergy',
+        instanceName: 'InfiniteViewerEnergyGate',
       });
       expect(report.limitations).toEqual([]);
       expect(JSON.stringify(report)).not.toContain('4100');

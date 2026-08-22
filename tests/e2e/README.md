@@ -51,8 +51,10 @@ npm run test:e2e:wpr-power
 ```
 
 The runner records through `scripts/infinite-viewer-energy.wprp`, a bounded profile containing only the Windows Energy
-Estimation Engine and Power Meter Polling providers required by the gate. It always stops or cancels WPR, exports the
-built-in `TelemetryEvents.wpaProfile` into a bounded temporary directory, deletes the raw ETL before parsing and
-removes the CSV export afterward. The retained JSON contains only aggregate process-tree/system energy. Provider event
-counts alone never close the gate; both idle and active windows require explicit microjoule values, exact process
-identifiers and cumulative system-meter readings.
+Estimation Engine and Power Meter Polling providers required by the gate. The dedicated
+`InfiniteViewerEnergyGate` WPR instance coexists with Windows-owned DiagTrack WPR sessions; every lifecycle command
+uses that exact instance and never cancels another recording. The runner exports the built-in
+`TelemetryEvents.wpaProfile` into a bounded temporary directory, deletes the raw ETL before parsing and removes the CSV
+export afterward. The retained JSON contains only aggregate process-tree/system energy. Provider event counts alone
+never close the gate; both idle and active windows require explicit microjoule values, exact process identifiers and
+cumulative system-meter readings.
