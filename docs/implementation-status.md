@@ -404,6 +404,12 @@ The versioned local runner replaces hosted automation. Current Windows evidence 
   absolute working-set peak and VRAM budgets remain green. The runner then discards the trace before energy export due
   to the red workload, so no energy report exists. The follow-up preserves a benchmark-ineligible fail-closed energy
   report before propagating the workload failure; it does not convert the RAM regression into a pass.
+- `040e50d`: clean elevated Windows proof closes the WPR system-measurement path. Native Win32 input and the release
+  soak pass 1/1 each with 2,004 latency samples over 60.047 s; working-set growth is 58,032,128 bytes below the unchanged
+  67,108,864-byte budget, while the red `2b6a69c` run at 100,749,312 bytes remains retained. `tracerpt` exports 195 E3
+  and 78 Power Meter events; RAPL package energy measures 33.768 W idle and 78.687 W active (+44.919 W). E3 event 37
+  exposes app names without target PIDs, with 11 candidate matches and `sameNameIsolation: false`, so process
+  attribution and macOS remain open and the strict energy gate correctly stays red.
 
 The earlier clean macOS `full` run at `5cedf95` remains historical evidence for its own source state: 48/48 local
 steps, browser 8/8, native Tauri 5/5 and 150 Rust tests. It does not prove the current package migration, Windows HWND

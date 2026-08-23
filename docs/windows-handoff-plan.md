@@ -549,6 +549,12 @@ au repos, jaune pastel réservé actif/focus/sélection).
   pic RAM absolu et VRAM restent verts. Le runner supprimait ensuite la trace avant export à cause du workload rouge ;
   le suivi produit désormais d'abord un rapport énergie fail-closed inéligible, puis propage l'échec RAM sans le
   convertir en succès.
+  Au SHA propre `040e50d`, l'entrée Win32 et le soak release passent 1/1. Les 2 004 latences sur 60,047 s donnent
+  p50/p95/p99/max 15 830/18 887/22 678/69 679 µs ; le working set culmine à 874 860 544 octets et croît de 58 032 128
+  sous le budget inchangé de 67 108 864, tandis que la VRAM culmine à 579 518 464 et croît de 10 506 240. WPR s'arrête,
+  `tracerpt` exporte 195 événements E3 et 78 Power Meter, puis le package RAPL donne 33,768 W idle et 78,687 W actif
+  (+44,919 W). La mesure système Windows est donc fermée. E3 ne livre aucun PID cible : les 11 noms candidats sont
+  ambigus (`sameNameIsolation: false`), l'attribution processus et macOS restent dus et la porte stricte demeure rouge.
 - Benchmark processus B17 : au SHA `d319fb611844f4f5b31093cbe2fed4817fa9aac0`, le rapport release éligible
   `artifacts/benchmarks/native-process-windows-d319fb6.json` mesure froid→chrome visible à 5,048 s et 20 actions
   Grid/Canvas à p50/p95/p99/max 154,7/195,4/200,4/200,4 ms. Après 10 s de stabilisation, 30,446 s d'idle donnent

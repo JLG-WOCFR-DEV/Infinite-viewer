@@ -11,7 +11,7 @@
 | frontend local      | prouvé sur Windows | format, oxlint type-aware, types, 185 tests et Chrome 20/20                   | React Doctor conserve une dette préexistante ; rejeu macOS courant requis    |
 | navigateur          | prouvé sur Windows | WebdriverIO Chrome 151 et Axe A/AA 20/20 à contenu `d319fb6`                  | ne remplace pas l’intégration Tauri native ni le rejeu macOS                 |
 | desktop natif       | prouvé sur Windows | restart 1/1 + 1/1 et smoke WebView2 19/19 à `82b22e0`                         | macOS courant et portes humaines matérielles restent                         |
-| performance         | prouvé sur Windows | V15 soak/input `5baafc0` et process B17 `d319fb6`                             | énergie, bundle réel et même protocole macOS restent                         |
+| performance         | prouvé sur Windows | V15 soak/input + énergie système `040e50d`, process B17 `d319fb6`             | énergie par PID, bundle réel et même protocole macOS restent                 |
 | corpus média        | prouvé sur Windows | 10k Grid→Focus, worker/cache et trois textures Vulkan dans le smoke natif     | corpus optimisé au même SHA macOS/Windows reste requis                       |
 | Viewer              | présent, incomplet | scan, grille/Canvas/Focus, classement, géométrie, recherche, cache et restart | trackpad/écrans/veille/AT humains et macOS courant restent                   |
 | renommage produit   | prouvé sur Windows | preview, mutation, journal, recovery, Resume et Undo dans le smoke Tauri      | preuve macOS au même SHA et revue humaine restent                            |

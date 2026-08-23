@@ -103,11 +103,13 @@ Sous Windows, `npm run test:e2e:wpr-power` ajoute une porte locale fail-closed :
 avec `tracerpt.exe`, supprime la trace avant le parseur puis ne conserve que des agrégats sans PID ni nom local. La
 mesure système soustrait les lectures cumulatives `AbsoluteEnergy` en picowatt-heures sur les seuls canaux RAPL
 `_PKG`, avec `AbsoluteTime` en pas de 100 ns ; PP0, PP1 et DRAM ne sont pas additionnés au package. Il s'agit d'une
-correction de mesure, sans changement de budget. Sur la trace réelle `591df33`, le rejeu diagnostique trouve 214
-événements E3, 78 événements Power Meter et des intervalles package complets dans les deux fenêtres. E3 event 37 ne
-fournit toutefois qu'un nom d'application, sans PID cible exact : ses correspondances restent diagnostiques,
-`process.attributionAvailable` et `energyGateClosed` restent faux. La mesure système Windows progresse, mais une source
-d'attribution exacte au processus et le rejeu macOS restent nécessaires pour fermer V15.
+correction de mesure, sans changement de budget. La preuve propre `040e50d` trouve 195 événements E3 et 78 Power Meter.
+Le package système mesure 33,768 W sur 4,997 s idle et 78,687 W sur 55,006 s actives, soit +44,919 W ; le soak associé
+est vert avec 58 032 128 octets de croissance working set sous le budget inchangé de 67 108 864. Le run rouge
+`2b6a69c` à 100 749 312 octets reste conservé et n'est pas converti en succès. E3 event 37 ne fournit toutefois qu'un
+nom d'application, sans PID cible exact : 11 correspondances sont diagnostiques et `sameNameIsolation` est faux.
+`process.attributionAvailable` et `energyGateClosed` restent donc faux. La mesure système Windows est fermée ; une
+source d'attribution exacte au processus et le rejeu macOS restent nécessaires pour fermer V15.
 
 A threshold change requires the previous and proposed JSON evidence plus an explanation of whether the change represents noise, hardware migration, measurement correction or an accepted product regression.
 

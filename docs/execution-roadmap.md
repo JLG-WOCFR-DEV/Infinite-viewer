@@ -177,7 +177,7 @@ rejeux macOS au même contenu ni les portes matérielles et humaines.
 | V12 | EN COURS | Sol          | E3     | V10       | mixed-DPI, trackpad, surface/device loss        | Windows : surface/device + écran physique 96→96 `8baf8f6` ; mixed-DPI/trackpad restent             |
 | V13 | EN COURS | Sol          | E2     | V12       | veille/reprise et changement d’écran            | Windows : écran physique 1/1 `8baf8f6` + reprise synthétique ; veille réelle reste                 |
 | V14 | EN COURS | Luna         | E2     | V03, V07  | accessibilité du parcours Viewer                | Chrome Axe + clavier/arbre virtuel WebView2 `722e09a` ; Narrator/VoiceOver humains restent         |
-| V15 | EN COURS | Sol          | E3     | V10–V14   | budgets optimisés et rapport prolongé           | Windows : OS + soak verts ; WPR système à `591df33` ; process/macOS restent                        |
+| V15 | EN COURS | Sol          | E3     | V10–V14   | budgets optimisés et rapport prolongé           | Windows : OS + soak + WPR système verts `040e50d` ; process/macOS restent                          |
 | V16 | EN COURS | Luna         | E1     | V15       | mise à jour de la vérité documentaire           | vérité Windows + validateur local synchronisés ; natif courant `8baf8f6` ; manifeste macOS restant |
 | V17 | PLANIFIÉ | Sol          | E3     | V01–V16   | bundle interne non signé macOS/Windows          | démarre, migre et conserve catalogue ; explicitement non distribuable                              |
 | V18 | PLANIFIÉ | Sol + Luna   | E5     | V17       | porte Viewer 0.1                                | tous les gates verts sans flakiness convertie en succès                                            |
@@ -199,10 +199,13 @@ snapshots ressource bruts : p50/p95/p99/max 16 185/35 597/47 829/55 634 µs ; wo
 croissance 55 959 552 sous le budget inchangé de 67 108 864 ; VRAM dédiée maximale 569 364 480 octets et croissance
 nulle. La RTX 4080 expose une observation carte entière de 15,36 W idle et 16,10 W actif au p50 (+0,74 W). Elle reste
 `observationOnly: true`, non attribuable au processus et `energyGateClosed: false`. Le run rouge `b74b8a5` à
-70 164 480 octets de croissance est conservé. Au SHA `591df33`, une trace WPR réelle confirme des intervalles RAPL
-package idle/actif, exportables en environ une seconde avec `tracerpt`; l'ancien export WPA Generic Events se bloque.
-Cette correction de mesure utilise les picowatt-heures documentés et exclut PP0/PP1/DRAM du total package. E3 event
-37 n'expose pas le PID cible exact, donc l'attribution processus et le rejeu macOS restent dus et V15 reste `EN COURS`.
+70 164 480 octets de croissance est conservé. Au SHA `040e50d`, l'entrée Win32 1/1 et le soak 60 s 1/1 sont verts :
+2 004 échantillons, p50/p95/p99/max 15 830/18 887/22 678/69 679 µs, working set maximal 874 860 544 octets et
+croissance 58 032 128 sous le budget inchangé de 67 108 864 ; la VRAM culmine à 579 518 464 avec croissance
+10 506 240. WPR puis `tracerpt` mesurent le package système à 33,77 W idle et 78,69 W actif (+44,92 W), à partir des
+picowatt-heures `_PKG` sans double compter PP0/PP1/DRAM. Le run RAM rouge `2b6a69c` à 100 749 312 octets reste
+conservé. E3 event 37 n'expose pas le PID cible exact et onze correspondances de nom restent ambiguës ; l'attribution
+processus et le rejeu macOS restent donc dus et V15 reste `EN COURS` avec `energyGateClosed: false`.
 
 ### Contrats Viewer
 
