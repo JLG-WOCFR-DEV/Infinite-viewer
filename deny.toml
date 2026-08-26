@@ -41,5 +41,7 @@ allow = [
 exceptions = [
   # Required by wgpu/naga; constrain the public-domain license exception to this exact crate.
   { crate = "hexf-parse@0.2.1", allow = [ "CC0-1.0" ] },
+  # Required by the cross-platform library watcher; keep CC0 scoped to the exact audited release.
+  { crate = "notify@8.2.0", allow = [ "CC0-1.0" ] },
 ]
 private = { ignore = true }

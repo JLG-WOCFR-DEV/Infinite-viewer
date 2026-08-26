@@ -74,7 +74,7 @@
 Cette tranche ne construit pas encore une seconde application. Elle ajoute des contrats indépendants, non reliés au binaire Atlas :
 
 - `atlas-color-core` : description colorimétrique, RGBA16F et tone mapping de référence ;
-- `atlas-capture-core` : écrans, cibles de capture, intentions SDR/HDR, IOSurface, D3D11 et buffers CPU ;
+- `atlas-capture-core` : écrans, cibles, coordonnées physiques, intentions SDR/HDR et leases internes sans handle IPC ;
 - `atlas-delivery-core` : artefacts SDR/HDR/projet et machine d'état de livraison ;
 - `atlas-hdr-lab` : rapport synthétique 4K FP16 avec valeurs supérieures au blanc SDR.
 

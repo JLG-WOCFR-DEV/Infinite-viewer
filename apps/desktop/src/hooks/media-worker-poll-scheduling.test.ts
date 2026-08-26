@@ -39,8 +39,6 @@ describe('media worker poll scheduling', () => {
     ['the worker is unavailable', { ...readyStatus, available: false }, 0, 0],
     ['the worker is recovering', { ...readyStatus, health: 'restarting' as const }, 0, 0],
   ])('keeps the active cadence while %s', (_label, status, assetCount, eventCount) => {
-    expect(nextMediaWorkerPollDelay(status, assetCount, eventCount)).toBe(
-      ACTIVE_MEDIA_WORKER_POLL_MS,
-    );
+    expect(nextMediaWorkerPollDelay(status, assetCount, eventCount)).toBe(ACTIVE_MEDIA_WORKER_POLL_MS);
   });
 });

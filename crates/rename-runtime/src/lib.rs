@@ -1706,7 +1706,9 @@ mod tests {
         PreparedRenameEntry, PreparedRenameOperation, RenameEntryState, RenameOperationLineage,
         RenameOperationState, TransitionKind,
     };
-    use atlas_rename_fs::{NativeRenameMutationError, fingerprint_regular_file};
+    #[cfg(windows)]
+    use atlas_rename_fs::NativeRenameMutationError;
+    use atlas_rename_fs::fingerprint_regular_file;
     use image::{ImageBuffer, Rgba};
 
     use super::*;

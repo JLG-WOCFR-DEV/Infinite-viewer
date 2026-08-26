@@ -36,4 +36,10 @@ describe('classificationShortcutFromKey', () => {
     expect(classificationShortcutFromKey('r')).toBeNull();
     expect(classificationShortcutFromKey('R')).toBeNull();
   });
+
+  it('maps physical digit keys independently of the active keyboard layout', () => {
+    expect(classificationShortcutFromKey('%', 'Digit5')).toEqual({ kind: 'rating', rating: 5 });
+    expect(classificationShortcutFromKey('-', 'Digit6')).toEqual({ kind: 'label', label: 'red' });
+    expect(classificationShortcutFromKey('5', 'Numpad5')).toEqual({ kind: 'rating', rating: 5 });
+  });
 });

@@ -75,7 +75,8 @@ assert(
   browserRunner.includes(
     "const viteCli = fileURLToPath(new URL('../../../node_modules/vite/bin/vite.js', import.meta.url));",
   ) &&
-    browserRunner.includes('const server = spawn(\n  process.execPath,\n  [viteCli,') &&
+    browserRunner.includes('const server = spawn(process.execPath, [viteCli,') &&
+    browserRunner.includes("'--host', '127.0.0.1'") &&
     browserRunner.includes('cwd: desktopRoot,'),
   'browser E2E must launch the hoisted Vite CLI directly with Node',
 );
@@ -96,9 +97,19 @@ const rustLints = await readFile('Cargo.toml', 'utf8');
 for (const lint of ['unsafe_code = "forbid"', 'unwrap_used = "deny"', 'todo = "deny"']) {
   assert(rustLints.includes(lint), `missing Rust lint ${lint}`);
 }
+const dependencyPolicy = await readFile('deny.toml', 'utf8');
+assert(
+  dependencyPolicy.includes('{ crate = "notify@8.2.0", allow = [ "CC0-1.0" ] }'),
+  'the notify CC0 license exception must remain scoped to the exact audited release',
+);
 const nextest = await readFile('.config/nextest.toml', 'utf8');
 assert(nextest.includes('flaky-result = "fail"'), 'flaky Nextest retries must remain failures');
 assert(nextest.includes('[profile.ci.junit]'), 'Nextest must emit JUnit evidence');
+assert(
+  nextest.includes("filter = 'package(infinite-viewer-desktop)'"),
+  'Nextest desktop override must target the canonical Cargo package',
+);
+assert(!nextest.includes('package(atlas-desktop)'), 'Nextest must not target the retired desktop package');
 
 const browserE2e = await readFile('tests/e2e/specs/browser/shell.e2e.ts', 'utf8');
 assert(browserE2e.includes('AxeBuilder'), 'browser E2E must retain automated accessibility checks');

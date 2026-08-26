@@ -10,12 +10,14 @@ interface BrowserLogEntry {
 export const chromeCapabilities: WebdriverIO.Capabilities & {
   readonly 'goog:loggingPrefs': { readonly browser: 'ALL' };
   readonly 'goog:chromeOptions': { readonly args: ReadonlyArray<string> };
+  readonly 'wdio:enforceWebDriverClassic': true;
 } = {
   browserName: 'chrome',
   'goog:loggingPrefs': { browser: 'ALL' },
   'goog:chromeOptions': {
     args: ['--headless=new', '--disable-gpu', '--no-sandbox', '--window-size=1440,1000'],
   },
+  'wdio:enforceWebDriverClassic': true,
 };
 
 export const config: WebdriverIO.Config = {

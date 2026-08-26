@@ -243,7 +243,9 @@ describe('Infinite Viewer Windows viewport overlay', () => {
         { timeout: 30_000, interval: 250, timeoutMsg: 'Initial renderer did not retain all three textures' },
       );
     } catch (error: unknown) {
-      throw new Error(`Initial renderer texture probe: ${JSON.stringify(lastTextureProbe)}`, { cause: error });
+      throw new Error(`Initial renderer texture probe: ${JSON.stringify(lastTextureProbe)}`, {
+        cause: error,
+      });
     }
     const beforeDeviceLoss = await browser.tauri.execute(async ({ core }) =>
       core.invoke('viewport_e2e_surface_snapshot'),

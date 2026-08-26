@@ -16,5 +16,5 @@ store-success-output = false
 store-failure-output = true
 
 [[profile.default.overrides]]
-filter = 'package(atlas-desktop)'
+filter = 'package(infinite-viewer-desktop)'
 slow-timeout = { period = "60s", terminate-after = 2 }

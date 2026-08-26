@@ -5,12 +5,7 @@ const HUNDRED_NANOSECONDS_TO_SECONDS = 1e-7;
 const PICOWATT_HOUR_TO_JOULES = 3.6e-9;
 const MAXIMUM_SAFE_INTEGER = BigInt(Number.MAX_SAFE_INTEGER);
 
-export function summarizeWprEnergy({
-  csvDocuments,
-  processSnapshot,
-  traceStartedUnixMs,
-  phases,
-}) {
+export function summarizeWprEnergy({ csvDocuments, processSnapshot, traceStartedUnixMs, phases }) {
   validateInputs(csvDocuments, processSnapshot, traceStartedUnixMs, phases);
   const events = csvDocuments.flatMap(parseTracerptCsvDocument);
   const traceOrigin = minimumClockTime(events);
@@ -43,12 +38,7 @@ export function summarizeWprEnergy({
       const absoluteEnergy = unsignedInteger(event.userData[1]);
       const absoluteTime = unsignedInteger(event.userData[2]);
       const clockTime = unsignedInteger(event.clocktime);
-      if (
-        meterId &&
-        absoluteEnergy !== undefined &&
-        absoluteTime !== undefined &&
-        clockTime !== undefined
-      ) {
+      if (meterId && absoluteEnergy !== undefined && absoluteTime !== undefined && clockTime !== undefined) {
         meterReadings.push({ meterId, absoluteEnergy, absoluteTime, clockTime });
       }
     }
@@ -251,7 +241,9 @@ function summarizeSystemPhase(meters) {
 }
 
 function normalizeExecutableName(value) {
-  const withoutTags = String(value ?? '').trim().replace(/\s+\[.*$/u, '');
+  const withoutTags = String(value ?? '')
+    .trim()
+    .replace(/\s+\[.*$/u, '');
   return withoutTags.split(/[\\/]/u).at(-1)?.trim().toLowerCase() ?? '';
 }
 

@@ -12,6 +12,10 @@ describe('browser E2E support', () => {
     expect(chromeCapabilities.browserVersion).toBeUndefined();
   });
 
+  it('keeps Axe audits on classic WebDriver instead of the incompatible BiDi path', () => {
+    expect(chromeCapabilities['wdio:enforceWebDriverClassic']).toBe(true);
+  });
+
   it('requires fresh JUnit evidence containing executed scenarios', () => {
     expect(browserTestCount('<testsuites tests="6" failures="0"></testsuites>')).toBe(6);
     expect(browserTestCount('<testsuites tests="0" failures="0"></testsuites>')).toBe(0);

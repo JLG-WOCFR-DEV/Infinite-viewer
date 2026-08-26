@@ -317,6 +317,13 @@ impl ViewportHost {
     }
 
     #[cfg(feature = "e2e")]
+    #[cfg_attr(
+        not(windows),
+        allow(
+            clippy::unnecessary_wraps,
+            reason = "the shared E2E command must retain the Windows overlay error contract"
+        )
+    )]
     pub fn e2e_surface_snapshot(&self) -> Result<ViewportE2eSurfaceSnapshot, String> {
         let overlay = viewport_overlay_rect(&self.last_payload);
         #[cfg(windows)]

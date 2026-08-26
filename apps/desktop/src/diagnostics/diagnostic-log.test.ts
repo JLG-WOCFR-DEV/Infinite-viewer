@@ -34,8 +34,21 @@ describe('diagnostic log', () => {
   });
 
   it('counts levels and formats a pasteable report without source pixels', () => {
-    const first = appendDiagnosticEntry([], { atMs: 1_700_000_000_000, level: 'error', source: 'console', message: 'Viewport synchronization failed' }, 1);
-    const second = appendDiagnosticEntry(first.entries, { atMs: 1_700_000_000_100, level: 'warn', source: 'console', message: 'Cached preview was invalid' }, first.nextId);
+    const first = appendDiagnosticEntry(
+      [],
+      {
+        atMs: 1_700_000_000_000,
+        level: 'error',
+        source: 'console',
+        message: 'Viewport synchronization failed',
+      },
+      1,
+    );
+    const second = appendDiagnosticEntry(
+      first.entries,
+      { atMs: 1_700_000_000_100, level: 'warn', source: 'console', message: 'Cached preview was invalid' },
+      first.nextId,
+    );
 
     expect(countDiagnosticLevels(second.entries)).toEqual({ errors: 1, warnings: 1 });
     expect(formatDiagnosticLine(second.entries[0]!)).toContain('ERROR');

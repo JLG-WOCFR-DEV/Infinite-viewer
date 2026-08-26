@@ -8,7 +8,7 @@ import { useEffect, useEffectEvent } from 'react';
 
 import {
   classificationShortcutFromKey,
-  targetBlocksApplicationShortcut,
+  eventBlocksApplicationShortcut,
   targetIsViewport,
 } from '../keyboard-shortcuts';
 
@@ -88,7 +88,7 @@ export function useApplicationShortcuts({
       }
       if (layoutMode === 'focus') onExitFocus();
     }
-    if (targetBlocksApplicationShortcut(event.target)) return;
+    if (eventBlocksApplicationShortcut(event)) return;
     if (cropDraftActive && event.key === 'Enter') {
       event.preventDefault();
       return;
@@ -138,7 +138,7 @@ export function useApplicationShortcuts({
       !event.altKey &&
       targetIsViewport(event.target)
     ) {
-      const shortcut = classificationShortcutFromKey(event.key);
+      const shortcut = classificationShortcutFromKey(event.key, event.code);
       if (shortcut && selectedContentAssets.length > 0) {
         event.preventDefault();
         if (shortcut.kind === 'rating') {

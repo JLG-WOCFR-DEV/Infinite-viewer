@@ -100,12 +100,25 @@ def main() -> None:
         ],
     )
     require(
-        "apps/desktop/src/app.tsx",
+        "apps/desktop/src/hooks/use-asset-classification-editor.ts",
         [
             "updateAssetClassifications({ assets: payloads })",
+            "updateClassifications(persisted.assets)",
+        ],
+    )
+    require(
+        "apps/desktop/src/hooks/use-asset-geometry-editor.ts",
+        [
             "rotateLibraryAssets(",
             "updateGeometries(persisted)",
-            "s’appliquent au lot",
+        ],
+    )
+    require(
+        "apps/desktop/src/components/application-inspector.tsx",
+        [
+            "selectionCount={selectedLocationCount}",
+            "onChange={onClassificationChange}",
+            "onRotate={onRotate}",
         ],
     )
     simulate_atomic_classification()

@@ -4,9 +4,7 @@ import { parseNvidiaPowerCsv, summarizeGpuPower } from './gpu-power-observation'
 
 describe('GPU power observation contract', () => {
   it('parses finite nvidia-smi draw and limit samples while rejecting diagnostics', () => {
-    expect(
-      parseNvidiaPowerCsv('15.25, 320.00\r\nN/A, 320.00\r\n42.50, 320.00\nwarning\n'),
-    ).toEqual([
+    expect(parseNvidiaPowerCsv('15.25, 320.00\r\nN/A, 320.00\r\n42.50, 320.00\nwarning\n')).toEqual([
       { drawWatts: 15.25, limitWatts: 320 },
       { drawWatts: 42.5, limitWatts: 320 },
     ]);

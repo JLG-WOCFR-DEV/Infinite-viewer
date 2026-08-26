@@ -173,9 +173,7 @@ describe('WPR energy observation contract', () => {
     expect(runner).toContain("'-recordtempto', $recordingTempRoot");
     expect(runner).not.toContain("'-recordtempto', $recordRoot");
     expect(
-      runner.match(
-        /Stop-ProjectEventCollector -Logman \$logman -CollectorName \$eventCollectorName/gu,
-      ),
+      runner.match(/Stop-ProjectEventCollector -Logman \$logman -CollectorName \$eventCollectorName/gu),
     ).toHaveLength(2);
     expect(runner.lastIndexOf('Remove-Item -LiteralPath $analysisRoot -Recurse -Force')).toBeGreaterThan(
       runner.indexOf('Invoke-Checked -Executable $wpr'),

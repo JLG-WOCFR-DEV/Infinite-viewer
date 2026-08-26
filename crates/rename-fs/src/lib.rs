@@ -1583,9 +1583,11 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use atlas_native_path_key::NativePathKey;
+    #[cfg(windows)]
+    use atlas_rename_core::NativeNameError;
     use atlas_rename_core::{
-        MissingValuePolicy, NativeNameError, PixelDimensions, PlanOptions, RenameCandidate, RenameSnapshot,
-        RenameValues, VariableMap, parse_template, plan_renames,
+        MissingValuePolicy, PixelDimensions, PlanOptions, RenameCandidate, RenameSnapshot, RenameValues,
+        VariableMap, parse_template, plan_renames,
     };
 
     use super::*;
@@ -1646,6 +1648,7 @@ mod tests {
         )?)
     }
 
+    #[cfg(windows)]
     fn plan_literal(
         directory: &Path,
         source: &Path,

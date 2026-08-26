@@ -51,7 +51,8 @@ export function appendDiagnosticEntry(
   };
   const nextEntries = [...entries, recorded];
   return {
-    entries: nextEntries.length > DIAGNOSTIC_LOG_LIMIT ? nextEntries.slice(-DIAGNOSTIC_LOG_LIMIT) : nextEntries,
+    entries:
+      nextEntries.length > DIAGNOSTIC_LOG_LIMIT ? nextEntries.slice(-DIAGNOSTIC_LOG_LIMIT) : nextEntries,
     nextId: recorded.id + 1,
   };
 }

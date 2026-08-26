@@ -48,6 +48,11 @@ export function targetBlocksApplicationShortcut(target: EventTarget | null): boo
   return false;
 }
 
+export function eventBlocksApplicationShortcut(event: KeyboardEvent): boolean {
+  const contexts = [event.target, document.activeElement, ...event.composedPath()];
+  return contexts.some((context) => targetBlocksApplicationShortcut(context));
+}
+
 export function targetIsViewport(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest('[data-testid="atlas-viewport"]') !== null;
 }
@@ -57,17 +62,18 @@ export type ClassificationShortcut =
   | { readonly kind: 'favorite' }
   | { readonly kind: 'label'; readonly label: 'yellow' | 'red' | 'blue' | 'green' };
 
-export function classificationShortcutFromKey(key: string): ClassificationShortcut | null {
-  if (key === '0') return { kind: 'rating', rating: 0 };
-  if (key === '1') return { kind: 'rating', rating: 1 };
-  if (key === '2') return { kind: 'rating', rating: 2 };
-  if (key === '3') return { kind: 'rating', rating: 3 };
-  if (key === '4') return { kind: 'rating', rating: 4 };
-  if (key === '5') return { kind: 'rating', rating: 5 };
-  if (key === '6') return { kind: 'label', label: 'red' };
-  if (key === '7') return { kind: 'label', label: 'yellow' };
-  if (key === '8') return { kind: 'label', label: 'green' };
-  if (key === '9') return { kind: 'label', label: 'blue' };
+export function classificationShortcutFromKey(key: string, code?: string): ClassificationShortcut | null {
+  const digit = code?.match(/^Digit([0-9])$/)?.[1] ?? key;
+  if (digit === '0') return { kind: 'rating', rating: 0 };
+  if (digit === '1') return { kind: 'rating', rating: 1 };
+  if (digit === '2') return { kind: 'rating', rating: 2 };
+  if (digit === '3') return { kind: 'rating', rating: 3 };
+  if (digit === '4') return { kind: 'rating', rating: 4 };
+  if (digit === '5') return { kind: 'rating', rating: 5 };
+  if (digit === '6') return { kind: 'label', label: 'red' };
+  if (digit === '7') return { kind: 'label', label: 'yellow' };
+  if (digit === '8') return { kind: 'label', label: 'green' };
+  if (digit === '9') return { kind: 'label', label: 'blue' };
   switch (key.toLowerCase()) {
     case 'f':
       return { kind: 'favorite' };

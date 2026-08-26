@@ -1397,11 +1397,12 @@ mod scan_state_tests {
     use library_scanner::{ScanCancellationToken, ScanOptions, ScanSession};
 
     use super::{
-        DroppedFolderError, LibraryScanState, SAMPLE_LIBRARY_FILES, SCAN_HEARTBEAT_INTERVAL,
-        SCAN_IDLE_WAIT_TIMEOUT, SCAN_LEASE_DURATION_MS, ScanFinishedSignal, ScanLeaseHeartbeat,
-        record_heartbeat_failure, resolve_scan_shutdown, select_dropped_folder, wait_for_scan_idle,
-        write_sample_library,
+        DroppedFolderError, LibraryScanState, SCAN_HEARTBEAT_INTERVAL, SCAN_LEASE_DURATION_MS,
+        ScanFinishedSignal, ScanLeaseHeartbeat, record_heartbeat_failure, resolve_scan_shutdown,
+        select_dropped_folder, wait_for_scan_idle, write_sample_library,
     };
+    #[cfg(windows)]
+    use super::{SAMPLE_LIBRARY_FILES, SCAN_IDLE_WAIT_TIMEOUT};
     use uuid::Uuid;
 
     #[test]

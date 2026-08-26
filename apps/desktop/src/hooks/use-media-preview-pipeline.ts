@@ -20,10 +20,7 @@ import { readViewportVisibility } from '../services/viewport-service';
 import { recordDiagnostic, useDiagnosticLogStore } from '../stores/use-diagnostic-log-store';
 import { useLibraryStore } from '../stores/use-library-store';
 import { useMediaWorkerStore } from '../stores/use-media-worker-store';
-import {
-  ACTIVE_MEDIA_WORKER_POLL_MS,
-  nextMediaWorkerPollDelay,
-} from './media-worker-poll-scheduling';
+import { ACTIVE_MEDIA_WORKER_POLL_MS, nextMediaWorkerPollDelay } from './media-worker-poll-scheduling';
 import {
   BROWSE_PREVIEW_EDGE,
   availablePreviewSlots,

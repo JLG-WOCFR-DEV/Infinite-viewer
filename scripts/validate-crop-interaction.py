@@ -48,6 +48,9 @@ def validate_source_contracts() -> None:
     contracts = (ROOT / "packages/contracts/src/viewport.ts").read_text(encoding="utf-8")
     hook = (ROOT / "apps/desktop/src/hooks/use-viewport-input.ts").read_text(encoding="utf-8")
     region = (ROOT / "apps/desktop/src/components/viewport-region.tsx").read_text(encoding="utf-8")
+    editor = (ROOT / "apps/desktop/src/hooks/use-asset-geometry-editor.ts").read_text(
+        encoding="utf-8"
+    )
     app = (ROOT / "apps/desktop/src/app.tsx").read_text(encoding="utf-8")
     shader = (ROOT / "crates/renderer-wgpu/src/shaders/synthetic.wgsl").read_text(encoding="utf-8")
 
@@ -66,7 +69,8 @@ def validate_source_contracts() -> None:
     assert "cropUpdate" in contracts
     assert "onCropChange" in hook and "result.cropUpdate" in hook
     assert "onCropPreviewChange" in region
-    assert "lockedAspectRatio" in app and "handleSetFreeCrop" in app
+    assert "lockedAspectRatio" in editor and "const setFreeCrop = useCallback" in editor
+    assert "onCropPreviewChange={geometry.updateCropPreview}" in app
     assert "crop_handle_distance" in shader and "crop_editing" in shader
 
 

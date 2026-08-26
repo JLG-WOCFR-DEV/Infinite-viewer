@@ -189,6 +189,26 @@ describe('Infinite Viewer browser shell', () => {
     });
     await browser.keys('5');
     await expect($('[data-testid="inspector-rating-5"]')).toHaveAttribute('aria-pressed', 'true');
+    await browser.execute(() => {
+      const surface = document.querySelector('[data-testid="atlas-viewport"] [role="listbox"]');
+      if (!(surface instanceof HTMLElement)) throw new TypeError('Missing viewport listbox');
+      const editor = document.createElement('div');
+      editor.contentEditable = 'true';
+      editor.dataset['testid'] = 'nested-shortcut-editor';
+      const nestedTarget = document.createElement('span');
+      nestedTarget.tabIndex = 0;
+      editor.append(nestedTarget);
+      surface.append(editor);
+      nestedTarget.focus();
+    });
+    await browser.keys('0');
+    await expect($('[data-testid="inspector-rating-5"]')).toHaveAttribute('aria-pressed', 'true');
+    await browser.execute(() => {
+      document.querySelector('[data-testid="nested-shortcut-editor"]')?.remove();
+      const surface = document.querySelector('[data-testid="atlas-viewport"] [role="listbox"]');
+      if (!(surface instanceof HTMLElement)) throw new TypeError('Missing viewport listbox');
+      surface.focus();
+    });
     await browser.keys('f');
     await expect($('[data-testid="inspector-favorite"]')).toHaveAttribute('aria-pressed', 'true');
     await browser.keys('6');

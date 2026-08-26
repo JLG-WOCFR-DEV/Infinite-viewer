@@ -25,16 +25,20 @@ function assertClose(actual, expected, label) {
   }
 }
 
-await requireSnippets('apps/desktop/src/app.tsx', [
-  'interface CropDraft',
-  'const [cropDraft, setCropDraft]',
+await requireSnippets('apps/desktop/src/geometry-model.ts', ['interface CropDraft', 'lockedAspectRatio']);
+await requireSnippets('apps/desktop/src/hooks/use-asset-geometry-editor.ts', [
+  'const [draft, setDraft]',
   'calculateCenteredCropPreview(previewAsset, targetAspect)',
   'lockedAspectRatio',
-  'const handleApplyCrop = useCallback',
-  'const handleCancelCrop = useCallback',
-  'Aperçu non destructif · Entrée applique · Échap annule',
-  'cropPreview={cropPreview}',
+  'const applyCrop = useCallback',
+  'const cancelCrop = useCallback',
 ]);
+await requireSnippets('apps/desktop/src/components/asset-geometry-controls.tsx', [
+  'Aperçu non destructif · Entrée applique · Échap annule',
+  'onClick={() => void onApplyCrop()}',
+  'onClick={onCancelCrop}',
+]);
+await requireSnippets('apps/desktop/src/app.tsx', ['cropPreview={geometry.cropPreview}']);
 await requireSnippets('apps/desktop/src/components/viewport-region.tsx', [
   'readonly cropPreview:',
   'cropPreview?.assetId === asset.assetId',

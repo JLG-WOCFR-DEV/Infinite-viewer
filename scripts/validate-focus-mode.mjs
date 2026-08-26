@@ -59,6 +59,7 @@ const renderer = await readFile(resolve('crates/renderer-wgpu/src/lib.rs'), 'utf
 const host = await readFile(resolve('apps/desktop/src-tauri/src/viewport_host.rs'), 'utf8');
 const uiStore = await readFile(resolve('apps/desktop/src/stores/use-ui-store.ts'), 'utf8');
 const app = await readFile(resolve('apps/desktop/src/app.tsx'), 'utf8');
+const focusNavigation = await readFile(resolve('apps/desktop/src/hooks/use-focus-navigation.ts'), 'utf8');
 const catalog = await readFile(resolve('crates/catalog-store/src/lib.rs'), 'utf8');
 
 assert(viewportContract.includes("Schema.Literal('grid', 'canvas', 'focus')"), 'Focus contract missing');
@@ -73,18 +74,25 @@ assert(host.includes('fit_world_rect'), 'Focus fit-to-view path missing');
 assert(uiStore.includes('enterFocus'), 'Focus UI entry action missing');
 assert(uiStore.includes('exitFocus'), 'Focus UI exit action missing');
 assert(app.includes('onItemActivate={activateFocus}'), 'Double-click item activation path missing');
-assert(app.includes('focusNavigationGenerationRef'), 'Stale Focus navigation guard missing');
-assert(app.includes('readBrowsePage(rootId, offset, limit)'), 'Bounded Focus page read missing');
-assert(app.includes("navigateFocusToBoundary('last')"), 'Focus End navigation missing');
+assert(app.includes('useFocusNavigation({'), 'Extracted Focus navigation owner is not wired');
+assert(focusNavigation.includes('private generation = 0'), 'Stale Focus navigation guard missing');
 assert(
-  app.includes('setFocusWindow(page, expectedCatalogRevision)'),
+  focusNavigation.includes('attempt.readPage(attempt.rootId, request.offset, request.limit, attempt.filter)'),
+  'Bounded Focus page read missing',
+);
+assert(focusNavigation.includes("boundary === 'first' ? 0 : total - 1"), 'Focus boundary navigation missing');
+assert(
+  focusNavigation.includes('attempt.onPage(page, expectedCatalogRevision)'),
   'Focus resident page revision fence missing',
 );
 assert(
-  app.includes('useLibraryStore.getState().catalogRevision !== expectedCatalogRevision'),
+  focusNavigation.includes('attempt.getCatalogRevision() !== expectedCatalogRevision'),
   'Stale Focus page guard missing',
 );
-assert(app.includes("selectLocation(target.locationKey, 'replace')"), 'Focus selection must use locations');
+assert(
+  focusNavigation.includes('attempt.onSelect(target.locationKey)'),
+  'Focus selection must use locations',
+);
 assert(host.includes('stable_asset_key(&asset.item_id)'), 'Focus renderer identity must use item IDs');
 assert(
   host.includes('payload.layout_mode == LayoutMode::Focus && asset.active'),
