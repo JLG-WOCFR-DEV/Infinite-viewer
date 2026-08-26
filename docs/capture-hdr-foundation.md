@@ -17,7 +17,9 @@ Cette tranche initialise le projet frère de capture sans ralentir la roadmap At
 - descriptions d’écran, coordonnées de bureau et facteurs d’échelle ;
 - cibles écran, fenêtre et région ;
 - intentions SDR, HDR canonique et HDR local ;
-- descripteurs de stockage `IOSurface`, texture D3D11 partagée et buffer CPU ;
+- descripteurs de frame sans handle natif et lease de pixels interne non sérialisable ;
+- coordonnées distinctes bureau physique / région locale écran et génération de source opaque ;
+- limites explicites de dimensions, pixels, stride et mémoire ;
 - validation du stride, de la taille du buffer et de l’interdiction d’un HDR en RGBA8.
 
 ### `atlas-delivery-core`

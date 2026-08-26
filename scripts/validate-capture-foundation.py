@@ -55,12 +55,27 @@ def main() -> None:
         [
             "HdrCanonical",
             "HdrLocal",
-            "MacIosurface",
-            "WindowsD3d11Texture",
+            "Bgra8UnormSrgb",
+            "pub struct CapturedFrameLease",
+            "DisplayLocalPhysicalRect",
+            "MAX_CAPTURE_BYTES",
             "HdrRequiresExtendedPixelFormat",
             "pub trait CaptureBackend",
         ],
     )
+    capture_source = (ROOT / "crates/capture-core/src/lib.rs").read_text(encoding="utf-8")
+    capture_contract_source = capture_source.split("#[cfg(test)]", maxsplit=1)[0]
+    forbidden_capture_contracts = ["surface_id", "shared_handle", "pub pixels:", "base64"]
+    leaked_capture_contracts = [
+        contract
+        for contract in forbidden_capture_contracts
+        if contract in capture_contract_source
+    ]
+    if leaked_capture_contracts:
+        raise SystemExit(
+            "Capture contracts expose native handles or pixel transport: "
+            f"{leaked_capture_contracts}"
+        )
     require(
         "crates/delivery-core/src/lib.rs",
         [

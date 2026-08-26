@@ -32,10 +32,12 @@ de sécurité et de géométrie.
 
 ### Permissions et sélection
 
-1. macOS utilise ScreenCaptureKit. L'énumération passe par `SCShareableContent`, puis une capture fixe par
-   `SCScreenshotManager` sur macOS 14 ou plus récent. `SCStream` est réservé à un besoin de compatibilité ou de flux
-   continu prouvé par mesure. Le refus TCC est un état utilisateur normal, jamais une panne générique.
-2. Windows commence par `GraphicsCapturePicker`. Le frame pool est free-threaded et borné. La sélection
+1. macOS 14 ou plus récent utilise ScreenCaptureKit. Le choix explicite privilégie `SCContentSharingPicker` ;
+   `SCShareableContent` sert à construire et revalider les filtres, puis `SCScreenshotManager` produit une capture
+   fixe. `SCStream` est réservé à un besoin de compatibilité ou de flux continu prouvé par mesure. Le refus TCC est un
+   état utilisateur normal, jamais une panne générique.
+2. Windows 10 version 1903 ou plus récente commence par `GraphicsCapturePicker`. Le frame pool est free-threaded et
+   borné. La sélection
    programmatique par HWND ou moniteur reste désactivée tant que son consentement, son identité et ses capacités ne
    sont pas prouvés sur le package interne.
 3. Les sources natives sont conservées dans un registre par génération. L'UI et les messages interprocessus ne

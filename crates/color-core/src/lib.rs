@@ -5,6 +5,7 @@ use thiserror::Error;
 #[serde(rename_all = "camelCase")]
 pub enum PixelFormat {
     Rgba8UnormSrgb,
+    Bgra8UnormSrgb,
     Rgba16Float,
 }
 
@@ -12,7 +13,7 @@ impl PixelFormat {
     #[must_use]
     pub const fn bytes_per_pixel(self) -> u32 {
         match self {
-            Self::Rgba8UnormSrgb => 4,
+            Self::Rgba8UnormSrgb | Self::Bgra8UnormSrgb => 4,
             Self::Rgba16Float => 8,
         }
     }
@@ -204,6 +205,7 @@ mod tests {
     fn rgba16_float_preserves_extended_values() {
         assert!(PixelFormat::Rgba16Float.preserves_extended_range());
         assert!(!PixelFormat::Rgba8UnormSrgb.preserves_extended_range());
+        assert!(!PixelFormat::Bgra8UnormSrgb.preserves_extended_range());
     }
 
     #[test]

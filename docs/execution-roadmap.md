@@ -65,6 +65,32 @@ Chemin critique courant : `B15 → V21 → V10 → V15 → R01…R13 → C01…C
 La capture peut avancer après la baseline et le contrat de chemins natifs en parallèle du renommage, mais la porte
 Viewer reste prioritaire.
 
+### Plan de fermeture IA/effort au 27 août 2026
+
+La fermeture est organisée en vagues séquentielles. Une vague ne reçoit le statut `FAIT` que si sa commande de sortie
+est verte sur un arbre propre ; les validations physiques et les décisions produit ne sont jamais simulées par une IA.
+
+| Vague | Résultat livrable                                                                               | Pilote IA          | Effort restant         | Dépendances                 | Porte de sortie                                                                                    |
+| ----- | ----------------------------------------------------------------------------------------------- | ------------------ | ---------------------- | --------------------------- | -------------------------------------------------------------------------------------------------- |
+| F0    | stabiliser le candidat local : contrats Capture C02, clavier international et runner navigateur | Terra, revue Sol   | E2                     | aucune                      | `fast`, tests C02, React Doctor et navigateur 20/20 verts                                          |
+| F1    | rejouer le Viewer et le renommage natifs sur macOS au même contenu que Windows                  | Sol + Terra        | E3                     | F0                          | profil `full` macOS propre ; B11/B15, V02–V11, V19–V27 et R05–R13 réconciliés avec le manifeste    |
+| F2    | fermer les preuves physiques multiplateformes                                                   | Sol + humain       | E3 hors délai matériel | F1, machine Windows         | trackpad, mixed-DPI, veille réelle, VoiceOver/Narrator/NVDA et énergie observés sans extrapolation |
+| F3    | produire le bundle interne Viewer 0.1 puis fermer V17/V18                                       | Sol, revue Luna    | E3                     | F1, B12, B13                | bundle non signé macOS/Windows, migration et redémarrage verts ; licence et identifiant décidés    |
+| F4    | livrer Capture 0.1 SDR : permissions, écran/fenêtre/région, save et clipboard                   | Sol + Terra + Luna | E5                     | C02, matériel macOS/Windows | C03–C15, C20, C22–C25 et E2E natifs verts sur les deux OS                                          |
+| F5    | relier capture, viewer et renommage puis préparer la distribution                               | Terra + Sol        | E5                     | F3, F4, G05                 | G01–G08, installateurs, rollback et secrets système validés                                        |
+
+`F0` et la partie automatisable de `F1` sont exécutables sur l’hôte actuel. `F2` exige des gestes et du matériel
+réels. `F3` reste bloqué tant que Jérôme n’a pas choisi la licence, l’identifiant de bundle et la politique de
+distribution. `F4` et `F5` ne doivent pas retarder la fermeture du Viewer : ils constituent les programmes Capture et
+flux unifié, pas des correctifs de stabilisation du Viewer existant.
+
+Décisions humaines minimales :
+
+1. licence du dépôt et des binaires (`B12`) ;
+2. identifiant de bundle, canaux de distribution et politique de mise à jour (`B13`) ;
+3. certificats de signature/notarisation, conservés hors dépôt (`G06`) ;
+4. acceptation physique trackpad, multi-écran/mixed-DPI, veille, accessibilité et énergie (`F2`).
+
 ### Baseline d'exécution au 11 août 2026
 
 Le commit local propre `5cedf95` est en avance de trois commits sur `origin/main` et n'a pas été poussé. Son profil
@@ -578,7 +604,7 @@ partagent des contrats étroits, pas une abstraction qui cacherait les coûts de
 | ID  | État     | Pilote       | Effort | Dépend de             | Livraison                                             | Critère de sortie et preuve                                                              |
 | --- | -------- | ------------ | ------ | --------------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | C01 | FAIT     | Sol          | E2     | B04                   | ADR processus, permissions et frontières IPC          | ADR 0030 : sibling explicite, handles/pixels privés et aucune permission dans le viewer  |
-| C02 | PLANIFIÉ | Terra        | E2     | C01                   | contrats `CaptureTarget/Request/Result/Error`         | handles/artefacts bornés ; jamais de pixels/base64 via Tauri                             |
+| C02 | EN COURS | Terra        | E2     | C01                   | contrats `CaptureTarget/Request/Result/Error`         | IDs/générations/coordonnées/leases bornés livrés ; revue et preuve Windows restent       |
 | C03 | PLANIFIÉ | Luna + Terra | E2     | C02                   | state machine permission/idle/select/capturing/export | transitions totales, annulation et erreurs normalisées testées                           |
 | C04 | PLANIFIÉ | Sol          | E3     | C02                   | découverte écrans/fenêtres macOS                      | `SCShareableContent`/filter, exclusion overlay/app, changements dynamiques               |
 | C05 | PLANIFIÉ | Sol          | E4     | C04                   | capture écran/fenêtre macOS                           | `SCScreenshotManager` still ; `SCStream` seulement si justifié et mesuré                 |

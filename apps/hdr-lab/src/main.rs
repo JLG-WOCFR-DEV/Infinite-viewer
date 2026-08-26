@@ -4,8 +4,8 @@ use std::error::Error;
 use std::path::PathBuf;
 
 use atlas_capture_core::{
-    CapturedFrameDescriptor, DisplayDescriptor, DisplayId, FrameStorageDescriptor, PixelPoint, PixelRect,
-    PixelSize,
+    AlphaMode, CaptureId, CapturedFrameDescriptor, DesktopPhysicalPoint, DesktopPhysicalRect,
+    DisplayDescriptor, DisplayId, DisplayScale, FrameOrientation, PhysicalSize, SourceGeneration,
 };
 use atlas_color_core::{ColorDescription, PixelFormat, ToneMapParameters, linear_to_srgb, tone_map_channel};
 use atlas_delivery_core::{ArtifactKind, ArtifactSet, DeliveryArtifact};
@@ -27,35 +27,42 @@ struct HdrLabReport {
 
 fn synthetic_report() -> Result<HdrLabReport, Box<dyn Error>> {
     let color = ColorDescription::extended_srgb_linear(80.0, 4.0).validate()?;
-    let size = PixelSize {
+    let size = PhysicalSize {
         width: 3_840,
         height: 2_160,
     }
     .validate()?;
     let bytes_per_row = u64::from(size.width) * 8;
     let byte_len = bytes_per_row * u64::from(size.height);
+    let source_generation = SourceGeneration::new(Uuid::new_v4());
     let display = DisplayDescriptor {
-        id: DisplayId("synthetic-hdr-display".to_owned()),
-        name: "Synthetic HDR Reference".to_owned(),
-        desktop_bounds_px: PixelRect {
-            origin: PixelPoint { x: 0, y: 0 },
+        id: DisplayId::new(Uuid::new_v4()),
+        generation: source_generation,
+        ordinal: 1,
+        desktop_bounds_px: DesktopPhysicalRect {
+            origin: DesktopPhysicalPoint { x: 0, y: 0 },
             size,
         },
-        scale_factor: 2.0,
+        scale: DisplayScale {
+            numerator: 2,
+            denominator: 1,
+        },
         hdr_available: true,
         color,
     }
     .validate()?;
     let frame = CapturedFrameDescriptor {
+        capture_id: CaptureId::new(Uuid::new_v4()),
         frame_id: Uuid::new_v4(),
-        display_id: display.id.clone(),
+        source_generation,
         desktop_origin_px: display.desktop_bounds_px.origin,
         size_px: size,
-        scale_factor: display.scale_factor,
+        scale: display.scale,
         pixel_format: PixelFormat::Rgba16Float,
+        alpha_mode: AlphaMode::Premultiplied,
+        orientation: FrameOrientation::TopDown,
         color,
         bytes_per_row,
-        storage: FrameStorageDescriptor::CpuBuffer { byte_len },
     }
     .validate()?;
 
