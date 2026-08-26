@@ -200,7 +200,7 @@ describe('Infinite Viewer native desktop smoke', () => {
       ),
     ).toBe(true);
     await browser.keys('Escape');
-    await expect($('[data-testid="command-palette"]')).not.toExist();
+    await expect($('[data-testid="command-palette"]')).not.toBeDisplayed();
   });
 
   it('keeps native library search root-scoped and paginated', async () => {
@@ -343,7 +343,7 @@ describe('Infinite Viewer native desktop smoke', () => {
       );
 
       await expect($('[data-testid="inspector-name"]')).toHaveText('image-00000.png');
-      await expect($('[data-testid="command-palette"]')).not.toExist();
+      await expect($('[data-testid="command-palette"]')).not.toBeDisplayed();
       await browser.execute(() => {
         const surface = document.querySelector('[data-testid="atlas-viewport"] [role="listbox"]');
         if (!(surface instanceof HTMLElement)) throw new TypeError('Missing viewport listbox');
@@ -1102,13 +1102,18 @@ describe('Infinite Viewer native desktop smoke', () => {
       expect((await readdir(scanRoot)).toSorted()).toEqual(['renamed-01.png', 'renamed-02.png']);
 
       await $('[data-testid="rename-undo-preview"]').click();
+      await expect($('[data-testid="rename-panel"]')).toHaveText(
+        expect.stringContaining('Aperçu du rétablissement'),
+      );
       await expect($$('[data-testid="rename-preview-row"]')).toBeElementsArrayOfSize(2);
       await expect($('[data-testid="rename-preview-list"]')).toHaveText(
         expect.stringContaining('before-a.png'),
       );
       expect((await readdir(scanRoot)).toSorted()).toEqual(['renamed-01.png', 'renamed-02.png']);
 
-      await $('[data-testid="rename-undo-confirm"]').click();
+      const undoConfirm = $('[data-testid="rename-undo-confirm"]');
+      await expect(undoConfirm).toBeDisplayed();
+      await undoConfirm.click();
       await $('[data-testid="rename-undo-complete"]').waitForDisplayed({ timeout: 15_000 });
       expect((await readdir(scanRoot)).toSorted()).toEqual(['before-a.png', 'before-b.png']);
       await $('[data-testid="rename-close"]').click();

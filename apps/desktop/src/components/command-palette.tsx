@@ -3,7 +3,7 @@ import { viewerLightTheme, viewerTokens } from '@infinite-viewer/ui/tokens.style
 import { Dialog } from '@base-ui/react/dialog';
 import * as stylex from '@stylexjs/stylex';
 import { Command, Image } from 'lucide-react';
-import { useRef } from 'react';
+import { useEffect, useEffectEvent, useRef } from 'react';
 
 import { MIN_LIBRARY_SEARCH_LENGTH, type LibrarySearchState } from '../hooks/use-library-search';
 import type { PaletteCommand } from './command-palette-model';
@@ -181,6 +181,20 @@ export function CommandPalette({
 }: CommandPaletteProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const searchActive = query.trim().length >= MIN_LIBRARY_SEARCH_LENGTH;
+  const closeFromEscape = useEffectEvent(() => onOpenChange(false));
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const handleEscapeCapture = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing) return;
+      event.preventDefault();
+      closeFromEscape();
+    };
+    window.addEventListener('keydown', handleEscapeCapture, true);
+    return () => window.removeEventListener('keydown', handleEscapeCapture, true);
+  }, [open]);
+
+  if (!open) return null;
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>

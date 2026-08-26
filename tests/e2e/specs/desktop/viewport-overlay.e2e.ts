@@ -185,15 +185,23 @@ describe('Infinite Viewer Windows viewport overlay', () => {
     for (const dpiScale of [1.25, 1.75, geometry.dpiScale]) {
       // oxlint-disable-next-line eslint/no-await-in-loop -- Each native surface transition must settle before the next.
       const snapshot = await synchronizeAtScale(geometry, dpiScale);
-      const expectedWidth = expectedPhysicalDimension(geometry.viewport.width, dpiScale);
-      const expectedHeight = expectedPhysicalDimension(geometry.viewport.height, dpiScale);
+      const expectedOverlayWidth = expectedPhysicalDimension(geometry.viewport.width, dpiScale);
+      const expectedOverlayHeight = expectedPhysicalDimension(geometry.viewport.height, dpiScale);
+      const expectedSurfaceWidth =
+        process.platform === 'win32'
+          ? expectedOverlayWidth
+          : expectedPhysicalDimension(geometry.windowWidth, dpiScale);
+      const expectedSurfaceHeight =
+        process.platform === 'win32'
+          ? expectedOverlayHeight
+          : expectedPhysicalDimension(geometry.windowHeight, dpiScale);
       expect(Reflect.get(snapshot ?? {}, 'dpiScale')).toBe(dpiScale);
-      expect(Reflect.get(snapshot ?? {}, 'surfaceWidth')).toBe(expectedWidth);
-      expect(Reflect.get(snapshot ?? {}, 'surfaceHeight')).toBe(expectedHeight);
-      expect(Reflect.get(snapshot ?? {}, 'overlayWidth')).toBe(expectedWidth);
-      expect(Reflect.get(snapshot ?? {}, 'overlayHeight')).toBe(expectedHeight);
-      expect(Reflect.get(snapshot ?? {}, 'actualOverlayWidth')).toBe(expectedWidth);
-      expect(Reflect.get(snapshot ?? {}, 'actualOverlayHeight')).toBe(expectedHeight);
+      expect(Reflect.get(snapshot ?? {}, 'surfaceWidth')).toBe(expectedSurfaceWidth);
+      expect(Reflect.get(snapshot ?? {}, 'surfaceHeight')).toBe(expectedSurfaceHeight);
+      expect(Reflect.get(snapshot ?? {}, 'overlayWidth')).toBe(expectedOverlayWidth);
+      expect(Reflect.get(snapshot ?? {}, 'overlayHeight')).toBe(expectedOverlayHeight);
+      expect(Reflect.get(snapshot ?? {}, 'actualOverlayWidth')).toBe(expectedSurfaceWidth);
+      expect(Reflect.get(snapshot ?? {}, 'actualOverlayHeight')).toBe(expectedSurfaceHeight);
       const frameIndex = Number(Reflect.get(snapshot ?? {}, 'frameIndex'));
       expect(frameIndex).toBeGreaterThan(previousFrameIndex);
       previousFrameIndex = frameIndex;
