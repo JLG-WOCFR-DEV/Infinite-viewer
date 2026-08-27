@@ -23,6 +23,26 @@ function expectedPhysicalDimension(cssPixels: number, dpiScale: number): number 
   return Math.max(Math.ceil(Math.max(cssPixels, 1) * Math.max(dpiScale, 0.25)), 1);
 }
 
+async function presentNativeWindow(): Promise<void> {
+  await browser.tauri.execute(async ({ core }) => {
+    const payload = { label: 'main' };
+    await core.invoke('plugin:app|app_show');
+    await core.invoke('plugin:window|unminimize', payload);
+    await core.invoke('plugin:window|show', payload);
+    await core.invoke('plugin:window|set_focus', payload);
+  });
+  await browser.waitUntil(
+    async () =>
+      browser.tauri.execute(async ({ core }) => {
+        const payload = { label: 'main' };
+        const visible = await core.invoke('plugin:window|is_visible', payload);
+        const minimized = await core.invoke('plugin:window|is_minimized', payload);
+        return visible === true && minimized === false;
+      }),
+    { timeout: 5_000, interval: 50, timeoutMsg: 'Native E2E window was not presentable' },
+  );
+}
+
 async function readViewportGeometry(): Promise<ViewportGeometry> {
   return browser.execute(() => {
     const viewport = document.querySelector<HTMLElement>('[data-testid="atlas-viewport"] [role="listbox"]');
@@ -79,10 +99,11 @@ async function recoverFromSurfaceFault(
   );
 }
 
-describe('Infinite Viewer Windows viewport overlay', () => {
+describe('Infinite Viewer native viewport surface', () => {
   it('hydrates and renders the three bundled samples through the native pipeline', async () => {
     const app = $('[data-testid="atlas-app"]');
     await app.waitForDisplayed({ timeout: 15_000 });
+    await presentNativeWindow();
 
     const scan = await browser.tauri.execute(async ({ core }) => {
       const bridge = Reflect.get(window, 'infiniteViewerE2E');
@@ -122,33 +143,37 @@ describe('Infinite Viewer Windows viewport overlay', () => {
     await expect(app).toHaveAttribute('data-layout-mode', 'grid');
 
     let probe: ViewportProbe | null = null;
-    await browser.waitUntil(
-      async () => {
-        probe = await browser.tauri.execute(async ({ core }) => ({
-          benchmark: await core.invoke('viewport_benchmark_snapshot'),
-          visibility: await core.invoke('viewport_visibility_snapshot'),
-          worker: await core.invoke('media_worker_status'),
-        }));
-        const instanceCount = Number(Reflect.get(probe.benchmark ?? {}, 'instanceCount'));
-        const frameIndex = Number(Reflect.get(probe.benchmark ?? {}, 'frameIndex'));
-        const sceneRevision = Number(Reflect.get(probe.visibility ?? {}, 'sceneRevision'));
-        const visibleItemIds = Reflect.get(probe.visibility ?? {}, 'visibleItemIds');
-        const health = Reflect.get(probe.worker ?? {}, 'health');
-        return (
-          instanceCount === 3 &&
-          frameIndex > 0 &&
-          sceneRevision > 0 &&
-          Array.isArray(visibleItemIds) &&
-          visibleItemIds.length === 3 &&
-          (health === 'ready' || health === 'busy')
-        );
-      },
-      {
-        timeout: 30_000,
-        interval: 250,
-        timeoutMsg: 'Native sample pipeline did not become visible',
-      },
-    );
+    try {
+      await browser.waitUntil(
+        async () => {
+          probe = await browser.tauri.execute(async ({ core }) => ({
+            benchmark: await core.invoke('viewport_benchmark_snapshot'),
+            visibility: await core.invoke('viewport_visibility_snapshot'),
+            worker: await core.invoke('media_worker_status'),
+          }));
+          const instanceCount = Number(Reflect.get(probe.benchmark ?? {}, 'instanceCount'));
+          const frameIndex = Number(Reflect.get(probe.benchmark ?? {}, 'frameIndex'));
+          const sceneRevision = Number(Reflect.get(probe.visibility ?? {}, 'sceneRevision'));
+          const visibleItemIds = Reflect.get(probe.visibility ?? {}, 'visibleItemIds');
+          const health = Reflect.get(probe.worker ?? {}, 'health');
+          return (
+            instanceCount === 3 &&
+            frameIndex > 0 &&
+            sceneRevision > 0 &&
+            Array.isArray(visibleItemIds) &&
+            visibleItemIds.length === 3 &&
+            (health === 'ready' || health === 'busy')
+          );
+        },
+        {
+          timeout: 30_000,
+          interval: 250,
+          timeoutMsg: 'Native sample pipeline did not become visible',
+        },
+      );
+    } catch (error: unknown) {
+      throw new Error(`Native sample pipeline probe: ${JSON.stringify(probe)}`, { cause: error });
+    }
 
     let cachedPreviewCount = 0;
     await browser.waitUntil(

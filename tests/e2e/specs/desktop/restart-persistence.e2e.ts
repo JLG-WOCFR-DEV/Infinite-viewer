@@ -175,6 +175,7 @@ describe(`Infinite Viewer native restart persistence (${phase})`, () => {
       expect(Reflect.get(restored ?? {}, 'rootId')).toBe(state.rootId);
       expect(restartAssetSnapshot(restoredAssets[0])).toEqual(state.asset);
       await waitForNativeInstance();
+      await writeFile(statePath, JSON.stringify({ ...state, processId: verifyProcessId }));
     });
   }
 });

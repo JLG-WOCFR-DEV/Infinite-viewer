@@ -1,8 +1,10 @@
 import { spawn } from 'node:child_process';
-import { access, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+import { waitForProcessExit } from './native-process-lifecycle.mjs';
 
 const e2eRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const repositoryRoot = resolve(e2eRoot, '../..');
@@ -62,6 +64,15 @@ async function fileExists(path) {
     if (isMissing(error)) return false;
     throw error;
   }
+}
+
+async function recordedProcessId(statePath) {
+  const parsed = JSON.parse(await readFile(statePath, 'utf8'));
+  const processId = Reflect.get(parsed ?? {}, 'processId');
+  if (!Number.isInteger(processId) || processId <= 0) {
+    throw new TypeError(`Restart state did not record a valid process identifier: ${String(processId)}`);
+  }
+  return processId;
 }
 
 async function moveIfPresent(source, target) {
@@ -142,8 +153,10 @@ try {
     ),
   );
   await runPhase('seed', libraryPath, statePath, canonicalWorkerPath, compatibilityWorkerPath);
+  await waitForProcessExit(await recordedProcessId(statePath), { phase: 'restart seed' });
   await stageLegacyCatalog(catalogDirectory, backupDirectory, catalogTransition);
   await runPhase('verify', libraryPath, statePath, canonicalWorkerPath, compatibilityWorkerPath);
+  await waitForProcessExit(await recordedProcessId(statePath), { phase: 'restart verify' });
   await access(join(catalogDirectory, 'infinite-viewer.sqlite3'));
   await access(join(catalogDirectory, 'atlas.sqlite3'));
 } finally {

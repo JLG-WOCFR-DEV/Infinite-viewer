@@ -12,7 +12,14 @@
           "identifier": "infinite-viewer-e2e-wdio",
           "description": "Test-only WebdriverIO access for the main Infinite Viewer window",
           "windows": ["main"],
-          "permissions": ["wdio:default", "wdio-webdriver:default"]
+          "permissions": [
+            "wdio:default",
+            "wdio-webdriver:default",
+            "core:app:allow-app-show",
+            "core:window:allow-set-focus",
+            "core:window:allow-show",
+            "core:window:allow-unminimize"
+          ]
         }
       ]
     }

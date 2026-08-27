@@ -67,5 +67,26 @@ describe('desktop E2E support', () => {
     expect(typeof e2eIdentifier).toBe('string');
     expect(e2eIdentifier).not.toBe(regularIdentifier);
     expect(e2eIdentifier).toMatch(/\.e2e$/);
+    const e2eCapabilities =
+      typeof e2eConfig === 'object' && e2eConfig !== null
+        ? Reflect.get(Reflect.get(Reflect.get(e2eConfig, 'app') ?? {}, 'security') ?? {}, 'capabilities')
+        : null;
+    const wdioCapability = Array.isArray(e2eCapabilities)
+      ? e2eCapabilities.find(
+          (capability) =>
+            typeof capability === 'object' &&
+            capability !== null &&
+            Reflect.get(capability, 'identifier') === 'infinite-viewer-e2e-wdio',
+        )
+      : null;
+    const wdioPermissions = Reflect.get(wdioCapability ?? {}, 'permissions');
+    expect(wdioPermissions).toEqual(
+      expect.arrayContaining([
+        'core:app:allow-app-show',
+        'core:window:allow-set-focus',
+        'core:window:allow-show',
+        'core:window:allow-unminimize',
+      ]),
+    );
   });
 });
