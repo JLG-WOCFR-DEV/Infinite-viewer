@@ -75,7 +75,7 @@ assert(
   browserRunner.includes(
     "const viteCli = fileURLToPath(new URL('../../../node_modules/vite/bin/vite.js', import.meta.url));",
   ) &&
-    browserRunner.includes('const server = spawn(process.execPath, [viteCli,') &&
+    /const server = spawn\(\s*process\.execPath,\s*\[viteCli,/.test(browserRunner) &&
     browserRunner.includes("'--host', '127.0.0.1'") &&
     browserRunner.includes('cwd: desktopRoot,'),
   'browser E2E must launch the hoisted Vite CLI directly with Node',
@@ -83,7 +83,7 @@ assert(
 assert(
   browserRunner.includes(
     "const wdioCli = fileURLToPath(new URL('../../../node_modules/@wdio/cli/bin/wdio.js', import.meta.url));",
-  ) && browserRunner.includes('spawn(process.execPath, [wdioCli,'),
+  ) && /spawn\(\s*process\.execPath,\s*\[wdioCli,/.test(browserRunner),
   'browser E2E must launch the hoisted WDIO CLI directly with Node',
 );
 assert(!browserRunner.includes('shell:'), 'browser E2E spawns must not delegate to a platform shell');
@@ -116,15 +116,13 @@ assert(browserE2e.includes('AxeBuilder'), 'browser E2E must retain automated acc
 assert(browserE2e.includes('wcag2aa'), 'browser E2E must retain WCAG AA coverage');
 
 const stableSelectorFiles = {
-  'apps/desktop/src/app.tsx': ['atlas-app'],
+  'apps/desktop/src/components/application-frame.tsx': ['atlas-app'],
   'apps/desktop/src/components/application-toolbar.tsx': [
     'atlas-toolbar',
-    'layout-grid',
-    'layout-canvas',
-    'layout-focus',
     'command-palette-trigger',
     'theme-toggle',
   ],
+  'apps/desktop/src/components/layout-switcher.tsx': ['layout-grid', 'layout-canvas', 'layout-focus'],
   'apps/desktop/src/components/application-status-bar.tsx': [
     'atlas-status',
     'media-worker-health',

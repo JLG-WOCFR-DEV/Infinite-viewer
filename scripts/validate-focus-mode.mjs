@@ -62,7 +62,10 @@ const app = await readFile(resolve('apps/desktop/src/app.tsx'), 'utf8');
 const focusNavigation = await readFile(resolve('apps/desktop/src/hooks/use-focus-navigation.ts'), 'utf8');
 const catalog = await readFile(resolve('crates/catalog-store/src/lib.rs'), 'utf8');
 
-assert(viewportContract.includes("Schema.Literal('grid', 'canvas', 'focus')"), 'Focus contract missing');
+assert(
+  viewportContract.includes("Schema.Literal('grid', 'canvas', 'compare', 'focus')"),
+  'Compare/Focus layout contract missing',
+);
 assert(viewportContract.includes('active: Schema.Boolean'), 'Active scene asset contract missing');
 assert(viewportContract.includes('itemId: Schema.UUID'), 'Focus item identity contract missing');
 assert(renderer.includes('LayoutMode::Focus'), 'Focus renderer path missing');

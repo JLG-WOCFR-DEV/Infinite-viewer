@@ -15,9 +15,9 @@ const documents = Object.fromEntries(
 );
 
 for (const [key, tokens] of Object.entries({
-  readme: ['État au 21 août 2026', '82b22e0', 'd319fb6', 'pas application'],
+  readme: ['État au 29 août 2026', '82b22e0', 'd319fb6', 'pas application'],
   implementation: [
-    'Viewer Windows truth updated on 21 August 2026',
+    'Viewer macOS working-tree validation updated on 29 August 2026',
     'native WebView2 smoke 19/19',
     '82b22e0',
     '5baafc0',
@@ -99,11 +99,13 @@ for (const [key, tokens] of Object.entries({
 for (const [key, staleClaims] of Object.entries({
   readme: [
     'État au 11 août 2026',
+    'État au 21 août 2026',
     'cela ne prouve encore ni les mêmes résultats sur Windows',
     'l’interface utilisateur de renommage ne sont pas implémentées',
   ],
   implementation: [
     'Snapshot: execution baseline updated on 11 August 2026',
+    'Viewer Windows truth updated on 21 August 2026',
     'Windows must still replay the exact same clean commit',
     'Reproduce the clean macOS `full` baseline locally on Windows at commit `5cedf95`',
     'Raw platform input shims are not implemented',
