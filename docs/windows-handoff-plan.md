@@ -113,7 +113,7 @@ dossier → grille → Focus fonctionne à la main. Sinon, corriger ici avant to
   ingest wgpu ou la composition DX12/WebView2 ne présente pas les pixels. Distinguer ensuite :
   barre d’état (backend renderer, file worker) ; rectangles colorés (GPU OK, decode/ingest KO)
   vs zone vide (surface/scissor/alpha). Ne pas avancer W3 tant que ce trou n’est pas tranché.
-- **Journal de diagnostic** (chrome, ouvert par défaut) : `Ctrl+Alt+J` ou l’icône terminal dans
+- **Journal de diagnostic** (chrome, fermé par défaut) : `Ctrl+Alt+J` ou l’icône terminal dans
   la barre d’état (`Ctrl+Shift+J` est déjà la console Chromium/WebView2). Il capte `console.error` /
   `warn` / `info`, les erreurs fenêtre/promesse, et les échecs worker. Bouton **Copier** : coller
   le rapport dans le chat. Aucun pixel n’y figure.

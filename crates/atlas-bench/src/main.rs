@@ -19,7 +19,10 @@ use atlas_media_protocol::{JobPriority, MediaJob, MediaJobKind, MediaSource};
 use atlas_media_worker::MediaScheduler;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use viewport_engine::{SceneNode, SpatialHash, ViewportController, ViewportInputEvent, WorldRect};
+use viewport_engine::{
+    COMPARE_MAX_ITEMS, SceneNode, SpatialHash, ViewportController, ViewportInputEvent, WorldRect,
+    compare_layout_bounds, compare_layout_rect,
+};
 
 const BENCHMARK_SCHEMA_VERSION: u32 = 1;
 const DEFAULT_PROFILE: &str = "smoke";
@@ -164,6 +167,9 @@ fn main() -> Result<()> {
     if matches!(selected, "all" | "spatial-query-50k") {
         scenarios.push(run_spatial_query(required_budget(profile, "spatial-query-50k")?));
     }
+    if matches!(selected, "all" | "compare-layout-6") {
+        scenarios.push(run_compare_layout(required_budget(profile, "compare-layout-6")?));
+    }
     if matches!(selected, "all" | "media-scheduler-100k") {
         scenarios.push(run_media_scheduler(required_budget(
             profile,
@@ -241,7 +247,7 @@ fn parse_cli() -> Result<Cli> {
             "--gate" => gate = true,
             "--help" | "-h" => {
                 println!(
-                    "atlas-bench [--profile smoke|ci|workstation] [--scenario all|input-replay|spatial-query-50k|media-scheduler-100k|corpus] [--corpus-root PATH] [--gate] [--output PATH]"
+                    "atlas-bench [--profile smoke|ci|workstation] [--scenario all|input-replay|spatial-query-50k|compare-layout-6|media-scheduler-100k|corpus] [--corpus-root PATH] [--gate] [--output PATH]"
                 );
                 std::process::exit(0);
             }
@@ -373,6 +379,48 @@ fn run_spatial_query(budget: Budget) -> ScenarioReport {
         "spatial-query-50k",
         &samples,
         warmup_count,
+        measured_duration_ms,
+        budget,
+        details,
+    )
+}
+
+fn run_compare_layout(budget: Budget) -> ScenarioReport {
+    const ASPECT_RATIOS: [f32; COMPARE_MAX_ITEMS] = [16.0 / 9.0, 3.0 / 4.0, 1.0, 4.0 / 3.0, 2.0, 4.0 / 5.0];
+    const WARMUP_COUNT: usize = 1_024;
+    for _ in 0..WARMUP_COUNT {
+        for (index, aspect_ratio) in ASPECT_RATIOS.into_iter().enumerate() {
+            black_box(compare_layout_rect(index, COMPARE_MAX_ITEMS, aspect_ratio));
+        }
+        black_box(compare_layout_bounds(COMPARE_MAX_ITEMS));
+    }
+
+    let mut samples = LatencyHistogram::new();
+    let measured = Instant::now();
+    let mut passes = 0_usize;
+    loop {
+        let started = Instant::now();
+        for (index, aspect_ratio) in ASPECT_RATIOS.into_iter().enumerate() {
+            black_box(compare_layout_rect(index, COMPARE_MAX_ITEMS, aspect_ratio));
+        }
+        black_box(compare_layout_bounds(COMPARE_MAX_ITEMS));
+        samples.observe(started.elapsed().as_secs_f64() * 1_000_000.0);
+        passes = passes.saturating_add(1);
+        let enough_samples = samples.observed >= budget.minimum_samples;
+        let enough_duration = measured.elapsed().as_millis() >= u128::from(budget.minimum_duration_ms);
+        if enough_samples && enough_duration {
+            break;
+        }
+    }
+    let measured_duration_ms = measured.elapsed().as_secs_f64() * 1_000.0;
+    let mut details = BTreeMap::new();
+    details.insert("itemCount".to_owned(), COMPARE_MAX_ITEMS.into());
+    details.insert("passes".to_owned(), passes.into());
+    details.insert("rectanglesPerPass".to_owned(), COMPARE_MAX_ITEMS.into());
+    scenario_report(
+        "compare-layout-6",
+        &samples,
+        WARMUP_COUNT,
         measured_duration_ms,
         budget,
         details,

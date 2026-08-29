@@ -1,6 +1,16 @@
 import { readdir, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
+export function browserE2EPort(value = process.env.INFINITE_VIEWER_E2E_PORT) {
+  if (value === undefined || value === '') return 1420;
+
+  const port = Number(value);
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+    throw new Error(`INFINITE_VIEWER_E2E_PORT must be an integer between 1 and 65535; received ${value}`);
+  }
+  return port;
+}
+
 export function browserTestCount(junitReport) {
   const match = junitReport.match(/<testsuites\b[^>]*\btests="(\d+)"/u);
   return match ? Number.parseInt(match[1], 10) : 0;

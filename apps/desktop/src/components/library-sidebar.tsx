@@ -1,13 +1,15 @@
 import type { BrowseClassificationFilter } from '@infinite-viewer/contracts';
 import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
-import { FolderOpen } from 'lucide-react';
+import { FolderOpen, Images } from 'lucide-react';
 import type { Dispatch, SetStateAction } from 'react';
 
+import type { InterfaceMode } from '../stores/use-ui-store';
 import { BrowseFilters } from './browse-filters';
 
 interface LibrarySidebarProps {
   readonly visible: boolean;
+  readonly interfaceMode: InterfaceMode;
   readonly collections: ReadonlyArray<readonly [label: string, count: string]>;
   readonly rootPath: string | null;
   readonly filter: BrowseClassificationFilter;
@@ -34,8 +36,14 @@ const styles = stylex.create({
     opacity: 0,
     pointerEvents: 'none',
   },
+  spatialRoot: {
+    backgroundColor: viewerTokens.chrome,
+  },
   section: {
     padding: '13px 12px 8px',
+  },
+  spatialSection: {
+    padding: '10px 8px 6px',
   },
   sectionLabel: {
     margin: '0 0 8px',
@@ -96,6 +104,7 @@ function displayRootName(rootPath: string): string {
 
 export function LibrarySidebar({
   visible,
+  interfaceMode,
   collections,
   rootPath,
   filter,
@@ -111,11 +120,15 @@ export function LibrarySidebar({
   return (
     <aside
       data-testid="atlas-sidebar"
-      {...stylex.props(styles.root, !visible && styles.hidden)}
+      {...stylex.props(
+        styles.root,
+        interfaceMode === 'spatial' && styles.spatialRoot,
+        !visible && styles.hidden,
+      )}
       aria-hidden={!visible}
       inert={!visible}
     >
-      <section {...stylex.props(styles.section)}>
+      <section {...stylex.props(styles.section, interfaceMode === 'spatial' && styles.spatialSection)}>
         <p {...stylex.props(styles.sectionLabel)}>Bibliothèque</p>
         <div {...stylex.props(styles.navList)}>
           {collections.map(([label, count]) => (
@@ -124,6 +137,7 @@ export function LibrarySidebar({
               aria-current="page"
               {...stylex.props(styles.navItem, styles.activeItem, styles.staticItem)}
             >
+              {interfaceMode === 'spatial' ? <Images size={14} strokeWidth={1.7} aria-hidden="true" /> : null}
               {label}
               <span {...stylex.props(styles.count)}>{count}</span>
             </div>
@@ -139,7 +153,7 @@ export function LibrarySidebar({
         disabled={filterDisabled}
         setFilter={setFilter}
       />
-      <section {...stylex.props(styles.section)}>
+      <section {...stylex.props(styles.section, interfaceMode === 'spatial' && styles.spatialSection)}>
         <p {...stylex.props(styles.sectionLabel)}>Sources</p>
         <div {...stylex.props(styles.navList)}>
           {rootPath ? (

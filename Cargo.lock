@@ -2292,6 +2292,8 @@ dependencies = [
  "infinite-viewer-renderer-wgpu",
  "infinite-viewer-viewport-engine",
  "libc",
+ "objc2",
+ "objc2-app-kit",
  "raw-window-handle",
  "rusqlite",
  "serde",

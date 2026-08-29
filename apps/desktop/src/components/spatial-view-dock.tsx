@@ -1,0 +1,110 @@
+import type { LayoutMode } from '@infinite-viewer/contracts';
+import { IconButton } from '@infinite-viewer/ui';
+import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
+import * as stylex from '@stylexjs/stylex';
+import { Command, RotateCw } from 'lucide-react';
+
+import { LayoutSwitcher } from './layout-switcher';
+
+type BrowseLayoutMode = Extract<LayoutMode, 'grid' | 'canvas'>;
+
+interface SpatialViewDockProps {
+  readonly layoutMode: LayoutMode;
+  readonly selectedLocationKey: string | null;
+  readonly selectedLocationCount: number;
+  readonly activePosition: number | null;
+  readonly activeTotal: number;
+  readonly navigationScope: 'library' | 'selection';
+  readonly commandPaletteOpen: boolean;
+  readonly onNavigateFocus: (delta: -1 | 1) => void;
+  readonly onSelectLayout: (layoutMode: BrowseLayoutMode) => void;
+  readonly onEnterCompare: () => void;
+  readonly onExitCompare: () => void;
+  readonly onEnterFocus: () => void;
+  readonly onExitFocus: () => void;
+  readonly onOpenCommandPalette: () => void;
+  readonly onResetCamera: () => void;
+}
+
+const styles = stylex.create({
+  root: {
+    position: 'absolute',
+    left: '50%',
+    bottom: 14,
+    zIndex: 20,
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
+    transform: 'translateX(-50%)',
+    pointerEvents: 'auto',
+  },
+  tools: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 2,
+    padding: 4,
+    borderWidth: 1,
+    borderStyle: 'solid',
+    borderColor: viewerTokens.border,
+    borderRadius: viewerTokens.radiusMedium,
+    backgroundColor: viewerTokens.surfaceRaised,
+    boxShadow: `0 12px 32px ${viewerTokens.shadow}`,
+  },
+});
+
+export function SpatialViewDock({
+  layoutMode,
+  selectedLocationKey,
+  selectedLocationCount,
+  activePosition,
+  activeTotal,
+  navigationScope,
+  commandPaletteOpen,
+  onNavigateFocus,
+  onSelectLayout,
+  onEnterCompare,
+  onExitCompare,
+  onEnterFocus,
+  onExitFocus,
+  onOpenCommandPalette,
+  onResetCamera,
+}: SpatialViewDockProps) {
+  return (
+    <div
+      data-testid="spatial-view-dock"
+      {...stylex.props(styles.root)}
+      role="toolbar"
+      aria-label="Vue spatiale"
+    >
+      <LayoutSwitcher
+        floating
+        layoutMode={layoutMode}
+        selectedLocationKey={selectedLocationKey}
+        selectedLocationCount={selectedLocationCount}
+        activePosition={activePosition}
+        activeTotal={activeTotal}
+        navigationScope={navigationScope}
+        onNavigateFocus={onNavigateFocus}
+        onSelectLayout={onSelectLayout}
+        onEnterCompare={onEnterCompare}
+        onExitCompare={onExitCompare}
+        onEnterFocus={onEnterFocus}
+        onExitFocus={onExitFocus}
+      />
+      <div {...stylex.props(styles.tools)}>
+        <IconButton
+          label="Rechercher ou commander"
+          icon={<Command size={16} strokeWidth={1.7} />}
+          active={commandPaletteOpen}
+          aria-expanded={commandPaletteOpen}
+          onClick={onOpenCommandPalette}
+        />
+        <IconButton
+          label="Réinitialiser la caméra"
+          icon={<RotateCw size={16} strokeWidth={1.7} />}
+          onClick={onResetCamera}
+        />
+      </div>
+    </div>
+  );
+}

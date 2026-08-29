@@ -2,7 +2,7 @@ import { Schema } from 'effect';
 
 import { NormalizedCropSchema } from './browse';
 
-export const LayoutModeSchema = Schema.Literal('grid', 'canvas', 'focus');
+export const LayoutModeSchema = Schema.Literal('grid', 'canvas', 'compare', 'focus');
 export type LayoutMode = typeof LayoutModeSchema.Type;
 
 export const ThemeModeSchema = Schema.Literal('dark', 'light');

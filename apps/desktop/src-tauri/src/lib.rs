@@ -3,6 +3,8 @@ mod catalog_migration;
 mod file_type_host;
 mod library_commands;
 mod library_watcher;
+#[cfg(all(feature = "e2e", target_os = "macos"))]
+mod macos_e2e;
 mod media_worker_host;
 mod preview_cache;
 mod rename_commands;
@@ -140,6 +142,76 @@ fn app_e2e_process_id() -> u32 {
 }
 
 #[cfg(feature = "e2e")]
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the E2E snapshot exposes independent AppKit predicates for actionable failure diagnostics"
+)]
+struct ViewportE2eWindowState {
+    application_active: bool,
+    application_hidden: bool,
+    activation_policy: isize,
+    window_visible: bool,
+    window_key: bool,
+    window_main: bool,
+    window_on_active_space: bool,
+    window_can_become_key: bool,
+    window_can_become_main: bool,
+    occlusion_visible: bool,
+    occlusion_state: usize,
+    window_level: isize,
+    window_number: isize,
+    alpha_value: f64,
+    frame_x: f64,
+    frame_y: f64,
+    frame_width: f64,
+    frame_height: f64,
+}
+
+#[cfg(feature = "e2e")]
+#[tauri::command]
+async fn viewport_e2e_window_state(window: WebviewWindow) -> Result<ViewportE2eWindowState, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let dispatch_window = window.clone();
+        let (sender, receiver) = oneshot::channel();
+        window
+            .run_on_main_thread(move || {
+                let _send_result = sender.send(macos_e2e::window_state(&dispatch_window));
+            })
+            .map_err(|error| format!("failed to schedule macOS E2E window-state check: {error}"))?;
+        receiver
+            .await
+            .map_err(|error| format!("macOS E2E window-state check did not return: {error}"))?
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window;
+        Ok(ViewportE2eWindowState {
+            application_active: true,
+            application_hidden: false,
+            activation_policy: 0,
+            window_visible: true,
+            window_key: true,
+            window_main: true,
+            window_on_active_space: true,
+            window_can_become_key: true,
+            window_can_become_main: true,
+            occlusion_visible: true,
+            occlusion_state: 2,
+            window_level: 0,
+            window_number: 0,
+            alpha_value: 1.0,
+            frame_x: 0.0,
+            frame_y: 0.0,
+            frame_width: 1.0,
+            frame_height: 1.0,
+        })
+    }
+}
+
+#[cfg(feature = "e2e")]
 #[tauri::command]
 async fn viewport_e2e_surface_snapshot(
     state: State<'_, ViewportState>,
@@ -149,6 +221,22 @@ async fn viewport_e2e_surface_snapshot(
         || Err("viewport host must be initialized before reading its E2E surface snapshot".to_owned()),
         ViewportHost::e2e_surface_snapshot,
     )
+}
+
+#[cfg(feature = "e2e")]
+#[tauri::command]
+async fn viewport_e2e_sync_and_surface_snapshot(
+    state: State<'_, ViewportState>,
+    payload: ViewportSyncPayload,
+) -> Result<ViewportE2eSurfaceSnapshot, String> {
+    let mut host_guard = state.host.lock().await;
+    let host = host_guard
+        .as_mut()
+        .ok_or_else(|| "viewport host must be initialized before an atomic E2E sync".to_owned())?;
+    host.sync(&payload)?;
+    let snapshot = host.e2e_surface_snapshot();
+    drop(host_guard);
+    snapshot
 }
 
 #[cfg(feature = "e2e")]
@@ -187,11 +275,73 @@ fn viewport_e2e_emit_resume(app: AppHandle) {
     emit_viewport_resume(&app);
 }
 
+#[cfg(feature = "e2e")]
+#[tauri::command]
+async fn viewport_e2e_present(
+    window: WebviewWindow,
+    state: State<'_, ViewportState>,
+) -> Result<bool, String> {
+    #[cfg(target_os = "macos")]
+    let presented = {
+        let dispatch_window = window.clone();
+        let (sender, receiver) = oneshot::channel();
+        window
+            .run_on_main_thread(move || {
+                let _send_result = sender.send(macos_e2e::present_window(&dispatch_window));
+            })
+            .map_err(|error| format!("failed to schedule macOS E2E presentation: {error}"))?;
+        receiver
+            .await
+            .map_err(|error| format!("macOS E2E presentation did not return: {error}"))??
+    };
+    #[cfg(not(target_os = "macos"))]
+    let presented = {
+        let _ = window;
+        true
+    };
+    ensure_viewport_presentation_loop(state.inner());
+    state.presentation_notify.notify_one();
+    Ok(presented)
+}
+
+#[cfg(feature = "e2e")]
+#[tauri::command]
+async fn viewport_e2e_occlusion_visible(
+    window: WebviewWindow,
+    state: State<'_, ViewportState>,
+) -> Result<bool, String> {
+    #[cfg(target_os = "macos")]
+    let visible = {
+        let dispatch_window = window.clone();
+        let (sender, receiver) = oneshot::channel();
+        window
+            .run_on_main_thread(move || {
+                let _send_result = sender.send(macos_e2e::window_is_visible(&dispatch_window));
+            })
+            .map_err(|error| format!("failed to schedule macOS E2E occlusion check: {error}"))?;
+        receiver
+            .await
+            .map_err(|error| format!("macOS E2E occlusion check did not return: {error}"))??
+    };
+    #[cfg(not(target_os = "macos"))]
+    let visible = {
+        let _ = window;
+        true
+    };
+    if visible {
+        ensure_viewport_presentation_loop(state.inner());
+        state.presentation_notify.notify_one();
+    }
+    Ok(visible)
+}
+
 struct ViewportState {
     host: Arc<Mutex<Option<ViewportHost>>>,
     initialization: PersistentInitialization<ViewportHost>,
     animation_loop_started: AtomicBool,
     animation_notify: Arc<Notify>,
+    presentation_loop_started: AtomicBool,
+    presentation_notify: Arc<Notify>,
     #[cfg(windows)]
     windows_input_sender: WindowsViewportInputSender,
     #[cfg(windows)]
@@ -243,6 +393,8 @@ impl Default for ViewportState {
             initialization: PersistentInitialization::default(),
             animation_loop_started: AtomicBool::new(false),
             animation_notify: Arc::new(Notify::new()),
+            presentation_loop_started: AtomicBool::new(false),
+            presentation_notify: Arc::new(Notify::new()),
             #[cfg(windows)]
             windows_input_sender,
             #[cfg(windows)]
@@ -336,6 +488,49 @@ fn ensure_viewport_animation_loop(state: &ViewportState) {
     });
 }
 
+fn ensure_viewport_presentation_loop(state: &ViewportState) {
+    if state.presentation_loop_started.swap(true, Ordering::AcqRel) {
+        return;
+    }
+
+    let host = Arc::clone(&state.host);
+    let notify = Arc::clone(&state.presentation_notify);
+    tauri::async_runtime::spawn(async move {
+        const RETRY_INTERVAL: Duration = Duration::from_millis(50);
+        const MAX_RETRIES: usize = 20;
+        loop {
+            notify.notified().await;
+            for _ in 0..MAX_RETRIES {
+                tokio::time::sleep(RETRY_INTERVAL).await;
+                let should_retry = {
+                    let mut host_guard = host.lock().await;
+                    match host_guard.as_mut() {
+                        Some(viewport) if viewport.presentation_pending() => {
+                            match viewport.retry_pending_presentation() {
+                                Ok(pending) => pending,
+                                Err(error) => {
+                                    eprintln!("viewport presentation retry failed: {error}");
+                                    false
+                                }
+                            }
+                        }
+                        _ => false,
+                    }
+                };
+                if !should_retry {
+                    break;
+                }
+            }
+        }
+    });
+}
+
+fn notify_pending_viewport_presentation(state: &ViewportState, host: &ViewportHost) {
+    if host.presentation_pending() {
+        state.presentation_notify.notify_one();
+    }
+}
+
 async fn dispose_viewport_host_on_main_thread(
     window: &WebviewWindow,
     host: ViewportHost,
@@ -396,13 +591,17 @@ async fn viewport_sync(
         *host_guard = Some(host);
     }
     ensure_viewport_animation_loop(state.inner());
+    ensure_viewport_presentation_loop(state.inner());
     #[cfg(windows)]
     ensure_windows_viewport_input_loop(state.inner()).await?;
 
-    host_guard.as_mut().map_or_else(
-        || Err("viewport host was not initialized".to_owned()),
-        |host| host.sync(&payload),
-    )
+    let host = host_guard
+        .as_mut()
+        .ok_or_else(|| "viewport host was not initialized".to_owned())?;
+    let result = host.sync(&payload);
+    notify_pending_viewport_presentation(state.inner(), host);
+    drop(host_guard);
+    result
 }
 
 #[tauri::command]
@@ -429,10 +628,13 @@ async fn viewport_set_scene(
     payload: ViewportScenePayload,
 ) -> Result<ViewportSyncResult, String> {
     let mut host_guard = state.host.lock().await;
-    host_guard.as_mut().map_or_else(
-        || Err("viewport host must be initialized before setting the scene".to_owned()),
-        |host| host.set_scene(payload),
-    )
+    let host = host_guard
+        .as_mut()
+        .ok_or_else(|| "viewport host must be initialized before setting the scene".to_owned())?;
+    let result = host.set_scene(payload);
+    notify_pending_viewport_presentation(state.inner(), host);
+    drop(host_guard);
+    result
 }
 
 #[tauri::command]
@@ -570,13 +772,17 @@ async fn viewport_ingest_preview(
     let render_result = {
         let mut host_guard = viewport_state.host.lock().await;
         match host_guard.as_mut() {
-            Some(host) => host.queue_preview(
-                location_key.as_u128(),
-                lod,
-                image.width,
-                image.height,
-                bytes.clone(),
-            ),
+            Some(host) => {
+                let result = host.queue_preview(
+                    location_key.as_u128(),
+                    lod,
+                    image.width,
+                    image.height,
+                    bytes.clone(),
+                );
+                notify_pending_viewport_presentation(viewport_state.inner(), host);
+                result
+            }
             None => Err("viewport host must be initialized before preview ingestion".to_owned()),
         }
     };
@@ -649,13 +855,17 @@ async fn viewport_load_cached_preview(
         .map_err(|error| format!("cached preview task failed: {error}"))??;
     let mut host_guard = state.host.lock().await;
     match host_guard.as_mut() {
-        Some(host) => host.queue_preview(
-            location_key.as_u128(),
-            lod,
-            preview.width,
-            preview.height,
-            preview.pixels,
-        ),
+        Some(host) => {
+            let result = host.queue_preview(
+                location_key.as_u128(),
+                lod,
+                preview.width,
+                preview.height,
+                preview.pixels,
+            );
+            notify_pending_viewport_presentation(state.inner(), host);
+            result
+        }
         None => Err("viewport host must be initialized before loading cached previews".to_owned()),
     }
 }
@@ -723,6 +933,21 @@ fn install_library_drop_target(app: &AppHandle) {
                 emit_library_drop_result(&handle, paths);
             }
             _ => {}
+        }
+    });
+}
+
+fn install_viewport_presentation_events(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let notify = Arc::clone(&app.state::<ViewportState>().presentation_notify);
+    window.on_window_event(move |event| {
+        if matches!(
+            event,
+            WindowEvent::Focused(true) | WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
+        ) {
+            notify.notify_one();
         }
     });
 }
@@ -815,6 +1040,7 @@ pub fn run() -> Result<(), tauri::Error> {
             schedule_preview_cache_maintenance(app.handle().clone());
             app.manage(MediaWorkerState::start(app.handle()));
             install_library_drop_target(app.handle());
+            install_viewport_presentation_events(app.handle());
             #[cfg(windows)]
             app.manage(
                 windows_power_resume::WindowsPowerResumeRegistration::register(app.handle().clone())
@@ -833,7 +1059,11 @@ pub fn run() -> Result<(), tauri::Error> {
         viewport_e2e_arm_surface_fault,
         viewport_e2e_destroy_device,
         viewport_e2e_emit_resume,
+        viewport_e2e_occlusion_visible,
+        viewport_e2e_present,
         viewport_e2e_surface_snapshot,
+        viewport_e2e_sync_and_surface_snapshot,
+        viewport_e2e_window_state,
         library_e2e_arm_scan_pause,
         library_e2e_drop_paths,
         library_e2e_grant_folder,

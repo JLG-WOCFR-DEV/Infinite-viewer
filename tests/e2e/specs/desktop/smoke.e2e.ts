@@ -1101,7 +1101,9 @@ describe('Infinite Viewer native desktop smoke', () => {
       await $('[data-testid="rename-complete"]').waitForDisplayed({ timeout: 15_000 });
       expect((await readdir(scanRoot)).toSorted()).toEqual(['renamed-01.png', 'renamed-02.png']);
 
-      await $('[data-testid="rename-undo-preview"]').click();
+      const undoPreview = $('[data-testid="rename-undo-preview"]');
+      await expect(undoPreview).toBeEnabled();
+      await undoPreview.click();
       await expect($('[data-testid="rename-panel"]')).toHaveText(
         expect.stringContaining('Aperçu du rétablissement'),
       );
@@ -1467,7 +1469,11 @@ describe('Infinite Viewer native desktop smoke', () => {
       );
       await expect(dropTarget).toHaveAttribute('data-drop-hover', 'false');
 
-      await $('[data-testid="diagnostic-console-clear"]').click();
+      const diagnosticToggle = $('[data-testid="diagnostic-console-toggle"]');
+      await diagnosticToggle.click();
+      const diagnosticClear = $('[data-testid="diagnostic-console-clear"]');
+      await diagnosticClear.waitForDisplayed();
+      await diagnosticClear.click();
       await browser.tauri.execute(
         async ({ core }, paths) => core.invoke('library_e2e_drop_paths', { paths }),
         [looseFile],
@@ -1483,6 +1489,8 @@ describe('Infinite Viewer native desktop smoke', () => {
       await expect($('[data-testid="diagnostic-console-log"]')).toHaveText(
         expect.stringContaining('Déposez un seul dossier à la fois.'),
       );
+      await diagnosticToggle.click();
+      await expect($('[data-testid="atlas-diagnostic-console"]')).not.toExist();
 
       await browser.tauri.execute(
         async ({ core }, paths) => core.invoke('library_e2e_drop_paths', { paths }),

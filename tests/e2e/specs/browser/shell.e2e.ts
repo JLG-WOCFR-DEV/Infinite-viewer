@@ -1,6 +1,26 @@
 import { AxeBuilder } from '@axe-core/webdriverio';
 import { expect } from '@wdio/globals';
 
+async function waitForLibraryRefreshStart(): Promise<void> {
+  await browser.waitUntil(
+    () =>
+      browser.execute(() => {
+        const bridge = Reflect.get(window, 'infiniteViewerE2E');
+        const getActiveLibraryReadCount =
+          bridge && typeof bridge === 'object' ? Reflect.get(bridge, 'getActiveLibraryReadCount') : null;
+        if (typeof getActiveLibraryReadCount !== 'function') {
+          throw new TypeError('Missing active library read bridge');
+        }
+        return Number(Reflect.apply(getActiveLibraryReadCount, bridge, [])) >= 2;
+      }),
+    {
+      timeout: 2_000,
+      interval: 10,
+      timeoutMsg: 'The synthetic post-rename library refresh did not start',
+    },
+  );
+}
+
 describe('Infinite Viewer browser shell', () => {
   beforeEach(async () => {
     await browser.url('/');
@@ -14,8 +34,7 @@ describe('Infinite Viewer browser shell', () => {
     await expect($('[data-testid="atlas-empty-open-samples"]')).toBeDisplayed();
     await expect($('[data-testid="atlas-inspector"]')).toExist();
     await expect($('[data-testid="atlas-status"]')).toBeDisplayed();
-    await expect($('[data-testid="atlas-diagnostic-console"]')).toBeDisplayed();
-    await expect($('[data-testid="diagnostic-console-copy"]')).toBeDisplayed();
+    await expect($('[data-testid="atlas-diagnostic-console"]')).not.toExist();
   });
 
   it('advertises the folder-only native drop contract', async () => {
@@ -264,8 +283,7 @@ describe('Infinite Viewer browser shell', () => {
 
     await expect($('[data-testid="geometry-controls"]')).toBeDisplayed();
     await expect($('[data-testid="inspector-rotation-value"]')).toHaveText('0°');
-    await $('[data-testid="diagnostic-console-toggle"]').click();
-    await expect($('[data-testid="atlas-diagnostic-console"]')).not.toBeDisplayed();
+    await expect($('[data-testid="atlas-diagnostic-console"]')).not.toExist();
     const freeCrop = $('[data-testid="geometry-crop-free"]');
     await freeCrop.scrollIntoView({ block: 'center' });
     await browser.execute(() => {
@@ -346,11 +364,28 @@ describe('Infinite Viewer browser shell', () => {
   });
 
   it('toggles the diagnostic journal from the status bar', async () => {
-    await expect($('[data-testid="atlas-diagnostic-console"]')).toBeDisplayed();
-    await $('[data-testid="diagnostic-console-toggle"]').click();
-    await expect($('[data-testid="atlas-diagnostic-console"]')).not.toBeDisplayed();
+    await expect($('[data-testid="atlas-diagnostic-console"]')).not.toExist();
     await $('[data-testid="diagnostic-console-toggle"]').click();
     await expect($('[data-testid="atlas-diagnostic-console"]')).toBeDisplayed();
+    await expect($('[data-testid="diagnostic-console-copy"]')).toBeDisplayed();
+    const geometry = await browser.execute(() => {
+      const journal = document.querySelector<HTMLElement>('[data-testid="atlas-diagnostic-console"]');
+      const status = document.querySelector<HTMLElement>('[data-testid="atlas-status"]');
+      if (!journal || !status) throw new Error('Missing diagnostic journal or status bar');
+      const journalRect = journal.getBoundingClientRect();
+      const statusRect = status.getBoundingClientRect();
+      return {
+        journalBottom: journalRect.bottom,
+        journalHeight: journalRect.height,
+        statusTop: statusRect.top,
+        statusHeight: statusRect.height,
+      };
+    });
+    expect(geometry.journalHeight).toBeGreaterThan(100);
+    expect(Math.abs(geometry.journalBottom - geometry.statusTop)).toBeLessThanOrEqual(1);
+    expect(geometry.statusHeight).toBeLessThanOrEqual(32);
+    await $('[data-testid="diagnostic-console-toggle"]').click();
+    await expect($('[data-testid="atlas-diagnostic-console"]')).not.toExist();
   });
 
   it('switches Grid and Canvas deterministically', async () => {
@@ -359,6 +394,183 @@ describe('Infinite Viewer browser shell', () => {
     await expect(app).toHaveAttribute('data-layout-mode', 'canvas');
     await $('[data-testid="layout-grid"]').click();
     await expect(app).toHaveAttribute('data-layout-mode', 'grid');
+  });
+
+  it('compares two to six selected images and returns to the browsing layout', async () => {
+    const rootId = '40000000-0000-4000-8000-000000000001';
+    const locationKeys = Array.from(
+      { length: 4 },
+      (_, index) => `40000000-0000-4000-8000-${(index + 10).toString().padStart(12, '0')}`,
+    );
+    await browser.execute(
+      (payload) => {
+        const { rootId: payloadRootId, locationKeys: payloadLocationKeys } = payload;
+        const bridge = Reflect.get(window, 'infiniteViewerE2E');
+        if (!bridge || typeof bridge !== 'object') throw new TypeError('Missing Infinite Viewer E2E bridge');
+        const hydrateLibrary = Reflect.get(bridge, 'hydrateLibrary');
+        if (typeof hydrateLibrary !== 'function') throw new TypeError('Missing hydrateLibrary bridge');
+        Reflect.apply(hydrateLibrary, bridge, [
+          {
+            rootId: payloadRootId,
+            rootPath: '/synthetic/compare',
+            total: payloadLocationKeys.length,
+            offset: 0,
+            assets: payloadLocationKeys.map((locationKey, index) => ({
+              assetId: `compare-asset-${index}`,
+              locationKey,
+              layoutIndex: index,
+              rootId: payloadRootId,
+              relativePath: `compare-${index}.png`,
+              fileName: `compare-${index}.png`,
+              mediaType: 'image/png',
+              width: index % 2 === 0 ? 1_600 : 900,
+              height: index % 2 === 0 ? 900 : 1_600,
+              rating: 0,
+              favorite: false,
+              label: null,
+              missing: false,
+              geometryRevision: 0,
+              quarterTurns: 0,
+              straightenDegrees: 0,
+              crop: null,
+              previewCachePath: null,
+            })),
+          },
+        ]);
+      },
+      { rootId, locationKeys },
+    );
+
+    const compare = $('[data-testid="layout-compare"]');
+    await expect(compare).toBeDisabled();
+    await browser.execute((keys) => {
+      const bridge = Reflect.get(window, 'infiniteViewerE2E');
+      const selectLocation =
+        bridge && typeof bridge === 'object' ? Reflect.get(bridge, 'selectLocation') : null;
+      if (typeof selectLocation !== 'function') throw new TypeError('Missing location selection bridge');
+      Reflect.apply(selectLocation, bridge, [keys[1], 'toggle']);
+      Reflect.apply(selectLocation, bridge, [keys[2], 'toggle']);
+    }, locationKeys);
+    await expect(compare).toBeEnabled();
+    await compare.click();
+    const app = $('[data-testid="atlas-app"]');
+    await expect(app).toHaveAttribute('data-layout-mode', 'compare');
+    await expect(compare).toHaveAttribute('aria-pressed', 'true');
+    await expect($('[data-testid="active-image-position"]')).toHaveText('3 / 3');
+
+    await browser.execute(() => {
+      const listbox = document.querySelector('[data-testid="atlas-viewport"] [role="listbox"]');
+      if (!(listbox instanceof HTMLElement)) throw new TypeError('Missing viewport listbox');
+      listbox.focus();
+    });
+    await browser.keys('ArrowLeft');
+    await expect($('[data-testid="active-image-position"]')).toHaveText('2 / 3');
+    await expect($('[data-testid="inspector-name"]')).toHaveText('compare-1.png');
+    await browser.keys('Home');
+    await expect($('[data-testid="active-image-position"]')).toHaveText('1 / 3');
+    await $('[data-testid="layout-focus"]').click();
+    await expect(app).toHaveAttribute('data-layout-mode', 'focus');
+    await expect($('[data-testid="active-image-position"]')).toHaveAttribute(
+      'data-navigation-scope',
+      'selection',
+    );
+    await $('[data-testid="active-image-next"]').click();
+    await expect($('[data-testid="active-image-position"]')).toHaveText('2 / 3');
+    await browser.keys('Escape');
+    await expect(app).toHaveAttribute('data-layout-mode', 'compare');
+    await expect($('[data-testid="active-image-position"]')).toHaveText('2 / 3');
+    await browser.execute(() => {
+      const listbox = document.querySelector('[data-testid="atlas-viewport"] [role="listbox"]');
+      if (!(listbox instanceof HTMLElement)) throw new TypeError('Missing viewport listbox');
+      listbox.focus();
+    });
+    await browser.keys('c');
+    await expect(app).toHaveAttribute('data-layout-mode', 'grid');
+
+    await compare.click();
+    await $('[data-testid="interface-mode-toggle"]').click();
+    await expect(app).toHaveAttribute('data-interface-mode', 'spatial');
+    await expect(app).toHaveAttribute('data-layout-mode', 'compare');
+    await expect($('[data-testid="spatial-view-dock"] [data-testid="layout-compare"]')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await browser.keys('Escape');
+    await expect(app).toHaveAttribute('data-layout-mode', 'grid');
+    await $('[data-testid="interface-mode-toggle"]').click();
+  });
+
+  it('offers a persistent optional spatial interface without changing viewer modes', async () => {
+    let app = $('[data-testid="atlas-app"]');
+    if ((await app.getAttribute('data-interface-mode')) === 'spatial') {
+      await $('[data-testid="interface-mode-toggle"]').click();
+    }
+    await expect(app).toHaveAttribute('data-interface-mode', 'gallery');
+    await expect($('[data-testid="spatial-view-dock"]')).not.toExist();
+
+    await $('[data-testid="interface-mode-toggle"]').click();
+    await expect(app).toHaveAttribute('data-interface-mode', 'spatial');
+    await expect($('[data-testid="spatial-view-dock"]')).toBeDisplayed();
+    await expect($('[data-testid="layout-switcher"]')).toHaveAttribute('data-floating', 'true');
+    await $('[data-testid="layout-canvas"]').click();
+    await expect(app).toHaveAttribute('data-layout-mode', 'canvas');
+
+    await browser.url('/');
+    app = $('[data-testid="atlas-app"]');
+    await app.waitForDisplayed();
+    await expect(app).toHaveAttribute('data-interface-mode', 'spatial');
+
+    await $('[data-testid="interface-mode-toggle"]').click();
+    await expect(app).toHaveAttribute('data-interface-mode', 'gallery');
+    await expect($('[data-testid="spatial-view-dock"]')).not.toExist();
+    await expect($('[data-testid="layout-switcher"]')).toHaveAttribute('data-floating', 'false');
+    await $('[data-testid="layout-grid"]').click();
+    await expect(app).toHaveAttribute('data-layout-mode', 'grid');
+  });
+
+  it('keeps the spatial canvas and dock inside the minimum desktop window', async () => {
+    await browser.setWindowSize(1_024, 700);
+    try {
+      const app = $('[data-testid="atlas-app"]');
+      if ((await app.getAttribute('data-interface-mode')) !== 'spatial') {
+        await $('[data-testid="interface-mode-toggle"]').click();
+      }
+
+      const geometry = await browser.execute(() => {
+        const viewport = document.querySelector('[data-testid="atlas-viewport"]');
+        const dock = document.querySelector('[data-testid="spatial-view-dock"]');
+        const toolbar = document.querySelector('[data-testid="atlas-toolbar"]');
+        if (!(viewport instanceof HTMLElement) || !(dock instanceof HTMLElement)) {
+          throw new TypeError('Missing spatial viewport geometry');
+        }
+        if (!(toolbar instanceof HTMLElement)) throw new TypeError('Missing application toolbar');
+        const viewportRect = viewport.getBoundingClientRect();
+        const dockRect = dock.getBoundingClientRect();
+        return {
+          viewportWidth: viewportRect.width,
+          dockLeft: dockRect.left,
+          dockRight: dockRect.right,
+          viewportLeft: viewportRect.left,
+          viewportRight: viewportRect.right,
+          rootScrollWidth: document.documentElement.scrollWidth,
+          rootClientWidth: document.documentElement.clientWidth,
+          toolbarScrollWidth: toolbar.scrollWidth,
+          toolbarClientWidth: toolbar.clientWidth,
+        };
+      });
+
+      expect(geometry.viewportWidth).toBeGreaterThanOrEqual(480);
+      expect(geometry.dockLeft).toBeGreaterThanOrEqual(geometry.viewportLeft);
+      expect(geometry.dockRight).toBeLessThanOrEqual(geometry.viewportRight);
+      expect(geometry.rootScrollWidth).toBe(geometry.rootClientWidth);
+      expect(geometry.toolbarScrollWidth).toBe(geometry.toolbarClientWidth);
+    } finally {
+      await browser.setWindowSize(1_440, 1_000);
+      const app = $('[data-testid="atlas-app"]');
+      if ((await app.getAttribute('data-interface-mode')) === 'spatial') {
+        await $('[data-testid="interface-mode-toggle"]').click();
+      }
+    }
   });
 
   it('keeps resting chrome flat and reserves fill for active state', async () => {
@@ -423,6 +635,7 @@ describe('Infinite Viewer browser shell', () => {
     ).toBe(true);
 
     await $('[data-testid="command-palette-trigger"]').click();
+    await expect($('[data-testid="command-palette"]')).toBeDisplayed();
     const paletteSurfaces = await browser.execute(() => {
       const palette = document.querySelector('[data-testid="command-palette"]');
       const header = palette?.querySelector('div');
@@ -678,9 +891,7 @@ describe('Infinite Viewer browser shell', () => {
     });
     await confirm.click();
     await expect($('[data-testid="open-folder"]')).toBeDisabled();
-    await expect($('[data-testid="rename-complete"]')).toHaveText(
-      expect.stringContaining('1 fichier renommé'),
-    );
+    await waitForLibraryRefreshStart();
     await browser.execute(() => {
       const bridge = Reflect.get(window, 'infiniteViewerE2E');
       const navigateBrowseWindow =
@@ -688,6 +899,9 @@ describe('Infinite Viewer browser shell', () => {
       if (typeof navigateBrowseWindow !== 'function') throw new TypeError('Missing navigation bridge');
       Reflect.apply(navigateBrowseWindow, bridge, [1, 1]);
     });
+    await expect($('[data-testid="rename-complete"]')).toHaveText(
+      expect.stringContaining('1 fichier renommé'),
+    );
     await expect($('[data-testid="rename-panel"]')).toHaveText(expect.stringContaining('Rouvrez le dossier'));
     await browser.execute(() => {
       const bridge = Reflect.get(window, 'infiniteViewerE2E');
@@ -724,6 +938,14 @@ describe('Infinite Viewer browser shell', () => {
     await expect($('[data-testid="rename-undo-complete"]')).toHaveText(
       expect.stringContaining('1 nom d’origine rétabli'),
     );
+    await browser.execute(() => {
+      const bridge = Reflect.get(window, 'infiniteViewerE2E');
+      const navigateBrowseWindow =
+        bridge && typeof bridge === 'object' ? Reflect.get(bridge, 'navigateBrowseWindow') : null;
+      if (typeof navigateBrowseWindow !== 'function') throw new TypeError('Missing navigation bridge');
+      Reflect.apply(navigateBrowseWindow, bridge, [0, 2]);
+    });
+    expect(await $('[data-testid="rename-panel"]').getText()).not.toContain('Rouvrez le dossier');
     await $('[data-testid="rename-close"]').click();
     await expect($('[data-testid="inspector-name"]')).toHaveText('avant-a.png');
     await browser.execute((locationKey) => {
@@ -1088,7 +1310,7 @@ describe('Infinite Viewer browser shell', () => {
     await $('[data-testid="rename-history-resume"]').click();
     await $('[data-testid="rename-resume-confirm"]').click();
     await expect($('[data-testid="rename-panel"]')).toHaveText(expect.stringContaining('Reprise…'));
-    await expect($('[data-testid="rename-resume-complete"]')).toHaveText('Renommage annulé');
+    await waitForLibraryRefreshStart();
     await browser.execute(() => {
       const bridge = Reflect.get(window, 'infiniteViewerE2E');
       if (!bridge || typeof bridge !== 'object') throw new TypeError('Missing E2E bridge');
@@ -1096,6 +1318,7 @@ describe('Infinite Viewer browser shell', () => {
       if (typeof navigate !== 'function') throw new TypeError('Missing navigation bridge');
       Reflect.apply(navigate, bridge, [1, 1]);
     });
+    await expect($('[data-testid="rename-resume-complete"]')).toHaveText('Renommage annulé');
     await expect($('[data-testid="rename-panel"]')).toHaveText(expect.stringContaining('Rouvrez le dossier'));
     await browser.execute(() => {
       const bridge = Reflect.get(window, 'infiniteViewerE2E');

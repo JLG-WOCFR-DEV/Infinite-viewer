@@ -41,3 +41,9 @@ obvious. Native integration matters more than visual symmetry between platforms.
 - macOS and Windows may use different window, input, capture and GPU integrations behind narrow Rust contracts.
 - Stable `data-testid` values are public test contracts even while visible Atlas branding is removed.
 - All controls need accessible names, visible focus and native keyboard semantics.
+
+## Learned constraints
+
+- Keep Quiet Gallery as the default chrome, but offer a persistent optional spatial interface inspired by the shipped
+  Atlas for macOS product: a quieter left rail, an image-dominant canvas and floating view controls. The optional
+  composition must reuse the same renderer and commands, preserve light/dark themes and never hide a core capability.

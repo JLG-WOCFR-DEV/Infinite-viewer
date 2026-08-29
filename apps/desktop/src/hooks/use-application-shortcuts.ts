@@ -25,6 +25,8 @@ interface UseApplicationShortcutsOptions {
   readonly onSetCommandPaletteOpen: (open: boolean) => void;
   readonly onToggleDiagnosticConsole: () => void;
   readonly onDiscardCrop: () => void;
+  readonly onEnterCompare: () => void;
+  readonly onExitCompare: () => void;
   readonly onEnterFocus: () => void;
   readonly onExitFocus: () => void;
   readonly onApplyCrop: () => ShortcutActionResult;
@@ -51,6 +53,8 @@ export function useApplicationShortcuts({
   onSetCommandPaletteOpen,
   onToggleDiagnosticConsole,
   onDiscardCrop,
+  onEnterCompare,
+  onExitCompare,
   onEnterFocus,
   onExitFocus,
   onApplyCrop,
@@ -86,9 +90,32 @@ export function useApplicationShortcuts({
       if (commandPaletteOpen) {
         return;
       }
-      if (layoutMode === 'focus') onExitFocus();
+      if (layoutMode === 'focus') {
+        event.preventDefault();
+        onExitFocus();
+        return;
+      }
+      if (layoutMode === 'compare') {
+        event.preventDefault();
+        onExitCompare();
+        return;
+      }
     }
     if (eventBlocksApplicationShortcut(event)) return;
+    if (
+      !commandPaletteOpen &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      event.key.toLowerCase() === 'c' &&
+      targetIsViewport(event.target) &&
+      (layoutMode === 'compare' || (selectedAssetCount >= 2 && selectedAssetCount <= 6))
+    ) {
+      event.preventDefault();
+      if (layoutMode === 'compare') onExitCompare();
+      else onEnterCompare();
+      return;
+    }
     if (cropDraftActive && event.key === 'Enter') {
       event.preventDefault();
       return;
@@ -157,12 +184,36 @@ export function useApplicationShortcuts({
     if (event.defaultPrevented || commandPaletteOpen || !targetIsViewport(event.target)) return;
     if (modifier && event.key.toLowerCase() === 'a') {
       event.preventDefault();
-      onSelectAll();
+      if (layoutMode !== 'compare') onSelectAll();
       return;
     }
     if (modifier || event.altKey) return;
 
     if (layoutMode === 'focus') {
+      switch (event.key) {
+        case 'ArrowLeft':
+        case 'ArrowUp':
+          event.preventDefault();
+          onNavigateFocus(-1);
+          return;
+        case 'ArrowRight':
+        case 'ArrowDown':
+          event.preventDefault();
+          onNavigateFocus(1);
+          return;
+        case 'Home':
+          event.preventDefault();
+          onNavigateFocusBoundary('first');
+          return;
+        case 'End':
+          event.preventDefault();
+          onNavigateFocusBoundary('last');
+          return;
+        default:
+          return;
+      }
+    }
+    if (layoutMode === 'compare') {
       switch (event.key) {
         case 'ArrowLeft':
         case 'ArrowUp':

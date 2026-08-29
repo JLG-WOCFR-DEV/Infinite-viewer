@@ -26,7 +26,7 @@ use renderer_wgpu::{
     CameraUniform, SYNTHETIC_INSTANCE_COUNT, SceneAsset, SyntheticRenderer, grid_page_window,
 };
 use tauri::WebviewWindow;
-use viewport_engine::{Camera, LayoutMode, ViewportController, ViewportInputEvent};
+use viewport_engine::{COMPARE_MAX_ITEMS, Camera, LayoutMode, ViewportController, ViewportInputEvent};
 
 #[cfg(windows)]
 use crate::windows_viewport_overlay::{OverlayRect, WindowsViewportInputSender, WindowsViewportOverlay};
@@ -67,6 +67,7 @@ pub struct ViewportHost {
     backend_name: String,
     renderer_generation: u64,
     device_lost: Arc<AtomicBool>,
+    presentation_pending: bool,
     last_payload: ViewportSyncPayload,
     scene_item_ids: HashMap<u128, String>,
     scene_accessibility: HashMap<u128, VirtualAccessibilityNode>,
@@ -76,6 +77,7 @@ pub struct ViewportHost {
     scene_window_offset: usize,
     scene_window_limit: usize,
     camera_bookmarks: HashMap<LayoutMode, Camera>,
+    fitted_compare_selection: Vec<u128>,
     crop_interaction: Option<CropInteraction>,
     #[cfg(feature = "e2e")]
     e2e_surface_fault: Cell<Option<ViewportE2eSurfaceFault>>,
@@ -269,6 +271,7 @@ impl ViewportHost {
             backend_name: format!("{:?}", adapter_info.backend),
             renderer_generation,
             device_lost,
+            presentation_pending: false,
             last_payload: payload.clone(),
             scene_item_ids: HashMap::new(),
             scene_accessibility: HashMap::new(),
@@ -278,6 +281,7 @@ impl ViewportHost {
             scene_window_offset: 0,
             scene_window_limit: 0,
             camera_bookmarks: HashMap::new(),
+            fitted_compare_selection: Vec::new(),
             crop_interaction: None,
             #[cfg(feature = "e2e")]
             e2e_surface_fault: Cell::new(None),
@@ -295,6 +299,9 @@ impl ViewportHost {
                 .insert(previous_layout, self.controller.camera);
             if let Some(camera) = self.camera_bookmarks.get(&payload.layout_mode).copied() {
                 self.controller.set_camera(camera);
+            }
+            if payload.layout_mode == LayoutMode::Compare {
+                self.fitted_compare_selection.clear();
             }
         }
         self.last_payload.clone_from(payload);
@@ -376,6 +383,19 @@ impl ViewportHost {
     }
 
     #[must_use]
+    pub const fn presentation_pending(&self) -> bool {
+        self.presentation_pending
+    }
+
+    pub fn retry_pending_presentation(&mut self) -> Result<bool, String> {
+        if !self.presentation_pending {
+            return Ok(false);
+        }
+        self.render_current()?;
+        Ok(self.presentation_pending)
+    }
+
+    #[must_use]
     pub const fn renderer_generation(&self) -> u64 {
         self.renderer_generation
     }
@@ -453,8 +473,10 @@ impl ViewportHost {
 
         let surface_wait_started = Instant::now();
         let Some(output) = self.acquire_surface_texture()? else {
+            self.presentation_pending = true;
             return Ok(self.sync_result());
         };
+        self.presentation_pending = false;
         let surface_wait = surface_wait_started.elapsed();
         let target = output
             .texture
@@ -491,6 +513,13 @@ impl ViewportHost {
             .iter()
             .find(|asset| asset.active)
             .map(|asset| stable_asset_key(&asset.item_id));
+        let compare_item_keys = payload
+            .assets
+            .iter()
+            .filter(|asset| asset.selected)
+            .take(COMPARE_MAX_ITEMS)
+            .map(|asset| stable_asset_key(&asset.item_id))
+            .collect::<Vec<_>>();
         let interactive_crop = self
             .crop_interaction
             .as_ref()
@@ -513,6 +542,8 @@ impl ViewportHost {
                     },
                 );
                 let resident = (self.last_payload.layout_mode == LayoutMode::Focus && asset.active)
+                    || (self.last_payload.layout_mode == LayoutMode::Compare
+                        && compare_item_keys.contains(&asset_key))
                     || (asset.layout_index >= resident_start && asset.layout_index < resident_end);
                 let crop_rect = interactive_crop
                     .filter(|(active_key, _)| *active_key == asset_key)
@@ -547,9 +578,40 @@ impl ViewportHost {
                 48.0,
             );
         }
+        if self.last_payload.layout_mode == LayoutMode::Compare
+            && compare_item_keys != self.fitted_compare_selection
+        {
+            self.fit_asset_keys(&compare_item_keys, 32.0);
+            self.fitted_compare_selection = compare_item_keys;
+        } else if self.last_payload.layout_mode != LayoutMode::Compare {
+            self.fitted_compare_selection.clear();
+        }
         self.scene_revision = self.scene_revision.saturating_add(1);
         let payload = self.last_payload.clone();
         self.sync(&payload)
+    }
+
+    fn fit_asset_keys(&mut self, asset_keys: &[u128], margin_px: f32) {
+        let bounds = asset_keys
+            .iter()
+            .filter_map(|asset_key| self.renderer.asset_rect(*asset_key))
+            .fold(None, |bounds: Option<viewport_engine::WorldRect>, rect| {
+                let rect = viewport_engine::WorldRect {
+                    min_x: rect[0],
+                    min_y: rect[1],
+                    max_x: rect[0] + rect[2],
+                    max_y: rect[1] + rect[3],
+                };
+                Some(bounds.map_or(rect, |bounds| viewport_engine::WorldRect {
+                    min_x: bounds.min_x.min(rect.min_x),
+                    min_y: bounds.min_y.min(rect.min_y),
+                    max_x: bounds.max_x.max(rect.max_x),
+                    max_y: bounds.max_y.max(rect.max_y),
+                }))
+            });
+        if let Some(bounds) = bounds {
+            self.controller.fit_world_rect(bounds, margin_px);
+        }
     }
 
     fn synchronize_crop_interaction(&mut self, payload: &ViewportScenePayload) {
@@ -781,7 +843,7 @@ impl ViewportHost {
                 let window = grid_page_window(self.controller.camera, total, page_size, max_pages);
                 (window.offset, window.limit, total > window.limit)
             }
-            LayoutMode::Canvas | LayoutMode::Focus => {
+            LayoutMode::Canvas | LayoutMode::Compare | LayoutMode::Focus => {
                 let offset = self.scene_window_offset.min(total);
                 let limit = if self.scene_window_limit > 0 {
                     self.scene_window_limit.min(total.saturating_sub(offset))
@@ -835,6 +897,9 @@ impl ViewportHost {
                     48.0,
                 );
             }
+        } else if self.last_payload.layout_mode == LayoutMode::Compare {
+            let asset_keys = self.fitted_compare_selection.clone();
+            self.fit_asset_keys(&asset_keys, 32.0);
         } else {
             self.controller.reset(-3.0);
         }

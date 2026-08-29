@@ -11,7 +11,7 @@ Le cap produit combine l’échelle spatiale d’un viewer comme Atlas avec la r
 Flameshot. Le projet privilégie la fluidité et accepte des implémentations macOS et Windows différentes lorsqu’une
 abstraction commune dégraderait les performances ou l’intégration native.
 
-> **État au 21 août 2026 : prototype Viewer et renommage prouvés localement sur Windows, pas application
+> **État au 29 août 2026 : prototype Viewer et renommage prouvés localement sur Windows, pas application
 > distribuable.** Au SHA `82b22e0`, le binaire canonique passe deux redémarrages Tauri puis le smoke WebView2 19/19,
 > dont worker, catalogue, renommage/Undo et rendu des trois images sur l'overlay Vulkan. Au SHA `d319fb6`, le benchmark
 > release du groupe Tauri/WebView2/worker et le navigateur 20/20 sont verts. Ces preuves Windows ne ferment ni le rejeu
@@ -34,7 +34,10 @@ Le [bilan daté](docs/audit-2026-08-09.md) détaille cette frontière de vérit�
 - viewport, caméra, scène spatiale, picking et entrées haute fréquence côté Rust ;
 - renderer `wgpu` et atlas de textures ;
 - catalogue local SQLite avec WAL et FTS5 ;
-- scan récursif JPEG/PNG, pagination de la grille et mode Focus ;
+- scan récursif JPEG/PNG, pagination de la grille et modes Grid, Canvas, Focus et Comparaison 2–6 images ; la
+  comparaison conserve le lot, distingue l’image active, la parcourt au clavier ou par boutons et revient de Focus
+  sans perdre la sélection ;
+- interface spatiale inspirée d’Atlas activable en option, sans remplacer le chrome Quiet Gallery classique ;
 - sélection, notation, favoris, labels, rotation, crop et redressement non destructifs ;
 - worker média Rust séparé, relançable, avec previews 160/640 px et cache disque ;
 - socle de tests, E2E navigateur/Tauri et benchmarks synthétiques.
@@ -55,14 +58,15 @@ les permissions du viewer.
 Le socle Rust sait produire un plan déterministe, détecter collisions/cycles, journaliser jusqu’à 10 000 entrées,
 publier par staging sibling sans écrasement, reprendre une interruption par empreinte native exacte puis mettre à jour
 localisations, FTS et journal dans une transaction SQLite. Les UUID d’asset/localisation, transformations, classements,
-tags, notes et caches sont conservés. Undo est déjà un nouveau plan inverse vérifié : un fichier remplacé par un tiers
-le bloque avant toute mutation. La reprise d'un Undo interrompu est idempotente. Cette fondation est prouvée sur
-macOS ; au démarrage, le shell termine les opérations cohérentes avant d'exposer le Viewer et conserve les conflits
-pour intervention sans les deviner. Un rollback pré-achèvement remet d'abord les publications en staging, puis restaure
-les noms sources sans écraser d'occupant tiers ; une interruption du rollback est elle aussi reprise au démarrage. Le
-shell possède maintenant les commandes Tauri d’aperçu/exécution : les chemins restent privés dans Rust, l’aperçu est
-un token mémoire borné confirmé par le hash exact du plan, et un retry relit le journal terminal. La surface Base UI et
-le rafraîchissement de la grille après succès restent à construire, tout comme la preuve NTFS réelle.
+tags, notes et caches sont conservés. Undo est un nouveau plan inverse vérifié : un fichier remplacé par un tiers le
+bloque avant toute mutation. La reprise d'un Undo interrompu est idempotente. Au démarrage, le shell termine les
+opérations cohérentes avant d'exposer le Viewer et conserve les conflits pour intervention sans les deviner. Un
+rollback pré-achèvement remet d'abord les publications en staging, puis restaure les noms sources sans écraser
+d'occupant tiers ; une interruption du rollback est elle aussi reprise au démarrage. Les commandes Tauri
+d’aperçu/exécution gardent les chemins privés dans Rust, l’aperçu est un token mémoire borné confirmé par le hash exact
+du plan, et un retry relit le journal terminal. L’inspecteur Base UI couvre aperçu, confirmation, exécution, Undo,
+Resume et rafraîchissement du catalogue. Les preuves natives macOS et Windows couvrent le flux de base ; les
+diagnostics détaillés par ligne, Magika et l’assistance sémantique IA restent à construire.
 
 [Google Magika](https://github.com/google/magika) est envisagé uniquement comme détecteur rapide du **type réel d’un
 fichier** : validation à l’import, détection d’une extension incorrecte ou routage vers le bon décodeur. Magika ne

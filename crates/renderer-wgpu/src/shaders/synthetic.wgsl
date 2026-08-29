@@ -137,6 +137,7 @@ fn crop_handle_distance(
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
   let has_texture = (input.flags & 1u) != 0u;
   let selected = (input.flags & 2u) != 0u;
+  let is_active = (input.flags & 32u) != 0u;
   let crop_editing = (input.flags & 16u) != 0u;
   let valid_source = source_uv_is_valid(input.source_uv);
 
@@ -219,7 +220,9 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
       min(input.local_uv.x, 1.0 - input.local_uv.x),
       min(input.local_uv.y, 1.0 - input.local_uv.y),
     );
-    if edge < 0.025 {
+    let pixel_edge = max(fwidth(input.local_uv.x), fwidth(input.local_uv.y));
+    let border_width = select(pixel_edge * 1.5, pixel_edge * 3.5, is_active);
+    if edge < border_width {
       return vec4<f32>(0.91, 0.85, 0.47, 1.0);
     }
   }

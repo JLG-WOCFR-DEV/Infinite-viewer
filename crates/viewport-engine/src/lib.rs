@@ -10,7 +10,88 @@ use serde::{Deserialize, Serialize};
 pub enum LayoutMode {
     Grid,
     Canvas,
+    Compare,
     Focus,
+}
+
+pub const COMPARE_MAX_ITEMS: usize = 6;
+
+const COMPARE_CELL_WIDTH: f32 = 720.0;
+const COMPARE_CELL_HEIGHT: f32 = 640.0;
+const COMPARE_MAX_WIDTH: f32 = 672.0;
+const COMPARE_MAX_HEIGHT: f32 = 592.0;
+
+/// Returns a centered, aspect-preserving rectangle for one item in a bounded
+/// 2–6 image comparison board.
+///
+/// The renderer applies crop and orientation before passing the effective aspect ratio.
+#[must_use]
+pub fn compare_layout_rect(index: usize, item_count: usize, aspect_ratio: f32) -> [f32; 4] {
+    let item_count = item_count.clamp(1, COMPARE_MAX_ITEMS);
+    let index = index.min(item_count - 1);
+    let columns = compare_columns(item_count);
+    let rows = item_count.div_ceil(columns);
+    let row = index / columns;
+    let column = index % columns;
+    let items_in_row = (item_count - row * columns).min(columns);
+    let column_count = comparison_coordinate(columns);
+    let row_count = comparison_coordinate(rows);
+    let column_position = comparison_coordinate(column);
+    let row_position = comparison_coordinate(row);
+    let missing_column_count = comparison_coordinate(columns - items_in_row);
+    let board_width = column_count * COMPARE_CELL_WIDTH;
+    let board_height = row_count * COMPARE_CELL_HEIGHT;
+    let row_offset = missing_column_count * (COMPARE_CELL_WIDTH * 0.5);
+    let aspect_ratio = aspect_ratio.clamp(0.1, 10.0);
+    let (width, height) = if aspect_ratio >= COMPARE_MAX_WIDTH / COMPARE_MAX_HEIGHT {
+        (COMPARE_MAX_WIDTH, COMPARE_MAX_WIDTH / aspect_ratio)
+    } else {
+        (COMPARE_MAX_HEIGHT * aspect_ratio, COMPARE_MAX_HEIGHT)
+    };
+    let board_origin_x = (-board_width).mul_add(0.5, row_offset);
+    let board_origin_y = -board_height * 0.5;
+    let cell_x = column_position.mul_add(COMPARE_CELL_WIDTH, board_origin_x);
+    let cell_y = row_position.mul_add(COMPARE_CELL_HEIGHT, board_origin_y);
+    [
+        (COMPARE_CELL_WIDTH - width).mul_add(0.5, cell_x),
+        (COMPARE_CELL_HEIGHT - height).mul_add(0.5, cell_y),
+        width,
+        height,
+    ]
+}
+
+#[must_use]
+pub fn compare_layout_bounds(item_count: usize) -> WorldRect {
+    let item_count = item_count.clamp(1, COMPARE_MAX_ITEMS);
+    let columns = compare_columns(item_count);
+    let rows = item_count.div_ceil(columns);
+    WorldRect::from_center_size(
+        [0.0, 0.0],
+        [
+            f64::from(comparison_coordinate(columns)) * f64::from(COMPARE_CELL_WIDTH),
+            f64::from(comparison_coordinate(rows)) * f64::from(COMPARE_CELL_HEIGHT),
+        ],
+    )
+}
+
+const fn compare_columns(item_count: usize) -> usize {
+    match item_count {
+        1 => 1,
+        2 | 4 => 2,
+        _ => 3,
+    }
+}
+
+const fn comparison_coordinate(value: usize) -> f32 {
+    match value {
+        0 => 0.0,
+        1 => 1.0,
+        2 => 2.0,
+        3 => 3.0,
+        4 => 4.0,
+        5 => 5.0,
+        _ => 6.0,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -264,7 +345,44 @@ fn milliseconds(value: f32) -> f32 {
 mod tests {
     use glam::Vec2;
 
-    use super::{Camera, ViewportController, ViewportInputEvent};
+    use super::{
+        COMPARE_MAX_ITEMS, Camera, ViewportController, ViewportInputEvent, compare_layout_bounds,
+        compare_layout_rect,
+    };
+
+    #[test]
+    fn compare_layout_keeps_two_to_six_items_centered_and_non_overlapping() {
+        for item_count in 2..=COMPARE_MAX_ITEMS {
+            let bounds = compare_layout_bounds(item_count);
+            let aspects = [0.55, 1.0, 1.45, 1.9, 2.35, 2.8];
+            let rects = (0..item_count)
+                .map(|index| compare_layout_rect(index, item_count, aspects[index]))
+                .collect::<Vec<_>>();
+
+            for (index, rect) in rects.iter().enumerate() {
+                assert!(rect.iter().all(|value| value.is_finite()));
+                assert!(f64::from(rect[0]) >= bounds.min_x);
+                assert!(f64::from(rect[1]) >= bounds.min_y);
+                assert!(f64::from(rect[0] + rect[2]) <= bounds.max_x);
+                assert!(f64::from(rect[1] + rect[3]) <= bounds.max_y);
+                for other in rects.iter().skip(index + 1) {
+                    let overlaps_x = rect[0] < other[0] + other[2] && rect[0] + rect[2] > other[0];
+                    let overlaps_y = rect[1] < other[1] + other[3] && rect[1] + rect[3] > other[1];
+                    assert!(!(overlaps_x && overlaps_y));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn compare_layout_centers_an_incomplete_last_row() {
+        let fourth = compare_layout_rect(3, 5, 1.0);
+        let fifth = compare_layout_rect(4, 5, 1.0);
+        let fourth_center = fourth[2].mul_add(0.5, fourth[0]);
+        let fifth_center = fifth[2].mul_add(0.5, fifth[0]);
+        let pair_center = (fourth_center + fifth_center) * 0.5;
+        assert!(pair_center.abs() < 1.0e-5);
+    }
 
     #[test]
     #[allow(

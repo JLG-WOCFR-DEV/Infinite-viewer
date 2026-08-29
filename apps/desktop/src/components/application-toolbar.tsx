@@ -2,42 +2,37 @@ import type { LayoutMode, ThemeMode } from '@infinite-viewer/contracts';
 import { IconButton } from '@infinite-viewer/ui';
 import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
-import {
-  ChevronLeft,
-  ChevronRight,
-  Columns3,
-  Command,
-  FolderOpen,
-  Grid3X3,
-  LoaderCircle,
-  Maximize2,
-  Minimize2,
-  Moon,
-  RotateCw,
-  Sun,
-} from 'lucide-react';
+import { Command, FolderOpen, LoaderCircle, Moon, PanelsTopLeft, RotateCw, Sun } from 'lucide-react';
 
+import type { InterfaceMode } from '../stores/use-ui-store';
 import type { LibraryStatus } from '../stores/use-library-store';
+import { LayoutSwitcher } from './layout-switcher';
 
-type BrowseLayoutMode = Exclude<LayoutMode, 'focus'>;
+type BrowseLayoutMode = Extract<LayoutMode, 'grid' | 'canvas'>;
 
 interface ApplicationToolbarProps {
   readonly layoutMode: LayoutMode;
+  readonly interfaceMode: InterfaceMode;
   readonly theme: ThemeMode;
   readonly selectedLocationKey: string | null;
-  readonly selectedLayoutIndex: number | null;
-  readonly libraryTotal: number;
+  readonly selectedLocationCount: number;
+  readonly activePosition: number | null;
+  readonly activeTotal: number;
+  readonly navigationScope: 'library' | 'selection';
   readonly libraryStatus: LibraryStatus;
   readonly renameActive: boolean;
   readonly commandPaletteOpen: boolean;
   readonly onNavigateFocus: (delta: -1 | 1) => void;
   readonly onSelectLayout: (layoutMode: BrowseLayoutMode) => void;
+  readonly onEnterCompare: () => void;
+  readonly onExitCompare: () => void;
   readonly onEnterFocus: () => void;
   readonly onExitFocus: () => void;
   readonly onOpenFolder: () => void;
   readonly onOpenCommandPalette: () => void;
   readonly onResetCamera: () => void;
   readonly onSetTheme: (theme: ThemeMode) => void;
+  readonly onToggleInterfaceMode: () => void;
 }
 
 const styles = stylex.create({
@@ -55,21 +50,14 @@ const styles = stylex.create({
     gap: 8,
     minWidth: 0,
   },
-  toolbarCenter: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: 2,
-    minInlineSize: 0,
-    margin: 0,
-    padding: 0,
-    borderWidth: 0,
-    borderStyle: 'none',
-  },
   toolbarEnd: {
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'flex-end',
     gap: 3,
+  },
+  spatialToolbar: {
+    gridTemplateColumns: '1fr auto',
   },
   mark: {
     width: 22,
@@ -113,28 +101,34 @@ const styles = stylex.create({
 
 export function ApplicationToolbar({
   layoutMode,
+  interfaceMode,
   theme,
   selectedLocationKey,
-  selectedLayoutIndex,
-  libraryTotal,
+  selectedLocationCount,
+  activePosition,
+  activeTotal,
+  navigationScope,
   libraryStatus,
   renameActive,
   commandPaletteOpen,
   onNavigateFocus,
   onSelectLayout,
+  onEnterCompare,
+  onExitCompare,
   onEnterFocus,
   onExitFocus,
   onOpenFolder,
   onOpenCommandPalette,
   onResetCamera,
   onSetTheme,
+  onToggleInterfaceMode,
 }: ApplicationToolbarProps) {
   const folderBusy = libraryStatus === 'selecting' || libraryStatus === 'scanning';
 
   return (
     <header
       data-testid="atlas-toolbar"
-      {...stylex.props(styles.toolbar)}
+      {...stylex.props(styles.toolbar, interfaceMode === 'spatial' && styles.spatialToolbar)}
       data-tauri-drag-region
       role="toolbar"
       aria-label="Outils Infinite Viewer"
@@ -149,58 +143,33 @@ export function ApplicationToolbar({
         </div>
       </div>
 
-      <fieldset
-        data-testid="layout-switcher"
-        {...stylex.props(styles.toolbarCenter)}
-        aria-label="Mode de disposition"
-      >
-        {layoutMode === 'focus' ? (
-          <IconButton
-            label="Image précédente"
-            icon={<ChevronLeft size={16} strokeWidth={1.7} />}
-            disabled={selectedLayoutIndex === null || selectedLayoutIndex <= 0}
-            onClick={() => onNavigateFocus(-1)}
-          />
-        ) : null}
-        <IconButton
-          data-testid="layout-grid"
-          label="Grille"
-          icon={<Grid3X3 size={16} strokeWidth={1.7} />}
-          active={layoutMode === 'grid'}
-          onClick={() => onSelectLayout('grid')}
+      {interfaceMode === 'gallery' ? (
+        <LayoutSwitcher
+          layoutMode={layoutMode}
+          selectedLocationKey={selectedLocationKey}
+          selectedLocationCount={selectedLocationCount}
+          activePosition={activePosition}
+          activeTotal={activeTotal}
+          navigationScope={navigationScope}
+          onNavigateFocus={onNavigateFocus}
+          onSelectLayout={onSelectLayout}
+          onEnterCompare={onEnterCompare}
+          onExitCompare={onExitCompare}
+          onEnterFocus={onEnterFocus}
+          onExitFocus={onExitFocus}
         />
-        <IconButton
-          data-testid="layout-canvas"
-          label="Canvas"
-          icon={<Columns3 size={16} strokeWidth={1.7} />}
-          active={layoutMode === 'canvas'}
-          onClick={() => onSelectLayout('canvas')}
-        />
-        <IconButton
-          data-testid="layout-focus"
-          label={layoutMode === 'focus' ? 'Quitter Focus' : 'Focus'}
-          icon={
-            layoutMode === 'focus' ? (
-              <Minimize2 size={16} strokeWidth={1.7} />
-            ) : (
-              <Maximize2 size={16} strokeWidth={1.7} />
-            )
-          }
-          active={layoutMode === 'focus'}
-          disabled={!selectedLocationKey}
-          onClick={layoutMode === 'focus' ? onExitFocus : onEnterFocus}
-        />
-        {layoutMode === 'focus' ? (
-          <IconButton
-            label="Image suivante"
-            icon={<ChevronRight size={16} strokeWidth={1.7} />}
-            disabled={selectedLayoutIndex === null || selectedLayoutIndex >= Math.max(libraryTotal - 1, 0)}
-            onClick={() => onNavigateFocus(1)}
-          />
-        ) : null}
-      </fieldset>
+      ) : null}
 
       <div {...stylex.props(styles.toolbarEnd)}>
+        <IconButton
+          data-testid="interface-mode-toggle"
+          label={
+            interfaceMode === 'spatial' ? 'Utiliser l’interface galerie' : 'Utiliser l’interface spatiale'
+          }
+          icon={<PanelsTopLeft size={16} strokeWidth={1.7} />}
+          active={interfaceMode === 'spatial'}
+          onClick={onToggleInterfaceMode}
+        />
         <IconButton
           data-testid="open-folder"
           label="Ajouter un dossier"

@@ -62,12 +62,16 @@ export function useApplicationCommandPalette({
 }: UseApplicationCommandPaletteOptions): ApplicationCommandPaletteState {
   const open = useUiStore((state) => state.commandPaletteOpen);
   const layoutMode = useUiStore((state) => state.layoutMode);
+  const interfaceMode = useUiStore((state) => state.interfaceMode);
   const theme = useUiStore((state) => state.theme);
   const sidebarVisible = useUiStore((state) => state.sidebarVisible);
   const inspectorVisible = useUiStore((state) => state.inspectorVisible);
   const diagnosticConsoleOpen = useUiStore((state) => state.diagnosticConsoleOpen);
   const setOpen = useUiStore((state) => state.setCommandPaletteOpen);
   const setLayoutMode = useUiStore((state) => state.setLayoutMode);
+  const setInterfaceMode = useUiStore((state) => state.setInterfaceMode);
+  const enterCompare = useUiStore((state) => state.enterCompare);
+  const exitCompare = useUiStore((state) => state.exitCompare);
   const enterFocus = useUiStore((state) => state.enterFocus);
   const exitFocus = useUiStore((state) => state.exitFocus);
   const setTheme = useUiStore((state) => state.setTheme);
@@ -97,6 +101,7 @@ export function useApplicationCommandPalette({
   const commands = usePaletteCommands({
     query,
     layoutMode,
+    interfaceMode,
     theme,
     sidebarVisible,
     inspectorVisible,
@@ -108,6 +113,9 @@ export function useApplicationCommandPalette({
     onOpenSamples,
     onRestartMediaWorker: restartWorker,
     onSetLayoutMode: setLayoutMode,
+    onSetInterfaceMode: setInterfaceMode,
+    onEnterCompare: enterCompare,
+    onExitCompare: exitCompare,
     onEnterFocus: enterFocus,
     onExitFocus: exitFocus,
     onSelectAll: selectAll,

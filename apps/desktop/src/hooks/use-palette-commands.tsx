@@ -1,5 +1,6 @@
 import type { LayoutMode, RotationDirection, ThemeMode } from '@infinite-viewer/contracts';
 import {
+  Columns2,
   Columns3,
   FilePenLine,
   FolderOpen,
@@ -12,6 +13,7 @@ import {
   PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
+  PanelsTopLeft,
   RefreshCcw,
   RotateCcw,
   RotateCw,
@@ -21,13 +23,15 @@ import {
 import { useMemo } from 'react';
 
 import type { PaletteCommand } from '../components/command-palette-model';
+import type { InterfaceMode } from '../stores/use-ui-store';
 
-type BrowseLayoutMode = Exclude<LayoutMode, 'focus'>;
+type BrowseLayoutMode = Extract<LayoutMode, 'grid' | 'canvas'>;
 type PaletteActionResult = void | Promise<unknown>;
 
 export interface UsePaletteCommandsOptions {
   readonly query: string;
   readonly layoutMode: LayoutMode;
+  readonly interfaceMode: InterfaceMode;
   readonly theme: ThemeMode;
   readonly sidebarVisible: boolean;
   readonly inspectorVisible: boolean;
@@ -39,6 +43,9 @@ export interface UsePaletteCommandsOptions {
   readonly onOpenSamples: () => PaletteActionResult;
   readonly onRestartMediaWorker: () => PaletteActionResult;
   readonly onSetLayoutMode: (layoutMode: BrowseLayoutMode) => void;
+  readonly onSetInterfaceMode: (interfaceMode: InterfaceMode) => void;
+  readonly onEnterCompare: () => void;
+  readonly onExitCompare: () => void;
   readonly onEnterFocus: () => void;
   readonly onExitFocus: () => void;
   readonly onSelectAll: () => void;
@@ -55,6 +62,7 @@ export interface UsePaletteCommandsOptions {
 export function usePaletteCommands({
   query,
   layoutMode,
+  interfaceMode,
   theme,
   sidebarVisible,
   inspectorVisible,
@@ -66,6 +74,9 @@ export function usePaletteCommands({
   onOpenSamples,
   onRestartMediaWorker,
   onSetLayoutMode,
+  onSetInterfaceMode,
+  onEnterCompare,
+  onExitCompare,
   onEnterFocus,
   onExitFocus,
   onSelectAll,
@@ -123,6 +134,22 @@ export function usePaletteCommands({
         run: () => onSetLayoutMode('canvas'),
       },
       {
+        id: layoutMode === 'compare' ? 'leave-compare' : 'compare',
+        label:
+          layoutMode === 'compare'
+            ? 'Quitter la comparaison'
+            : selectedCount < 2
+              ? 'Comparer — sélectionnez 2 à 6 images'
+              : selectedCount > 6
+                ? `Comparer — maximum 6 images (${selectedCount.toLocaleString('fr-FR')} sélectionnées)`
+                : `Comparer ${selectedCount.toLocaleString('fr-FR')} images`,
+        group: 'Disposition',
+        meta: 'C',
+        icon: <Columns2 size={15} />,
+        disabled: layoutMode !== 'compare' && (selectedCount < 2 || selectedCount > 6),
+        run: layoutMode === 'compare' ? onExitCompare : onEnterCompare,
+      },
+      {
         id: layoutMode === 'focus' ? 'leave-focus' : 'focus',
         label: layoutMode === 'focus' ? 'Quitter le mode Focus' : 'Ouvrir la sélection en Focus',
         group: 'Disposition',
@@ -132,10 +159,14 @@ export function usePaletteCommands({
       },
       {
         id: 'select-all',
-        label: 'Sélectionner toutes les images chargées',
+        label:
+          layoutMode === 'compare'
+            ? 'Sélectionner tout — quittez la comparaison'
+            : 'Sélectionner toutes les images chargées',
         group: 'Sélection',
         meta: '⌘/Ctrl A',
         icon: <Grid3X3 size={15} />,
+        disabled: layoutMode === 'compare',
         run: onSelectAll,
       },
       {
@@ -188,6 +219,14 @@ export function usePaletteCommands({
         run: () => onSetCrop(1),
       },
       {
+        id: 'interface-mode',
+        label: interfaceMode === 'spatial' ? 'Utiliser l’interface galerie' : 'Utiliser l’interface spatiale',
+        group: 'Interface',
+        meta: '',
+        icon: <PanelsTopLeft size={15} />,
+        run: () => onSetInterfaceMode(interfaceMode === 'spatial' ? 'gallery' : 'spatial'),
+      },
+      {
         id: 'sidebar',
         label: sidebarVisible ? 'Masquer la barre latérale' : 'Afficher la barre latérale',
         group: 'Interface',
@@ -225,8 +264,11 @@ export function usePaletteCommands({
     [
       diagnosticConsoleOpen,
       inspectorVisible,
+      interfaceMode,
       layoutMode,
+      onEnterCompare,
       onEnterFocus,
+      onExitCompare,
       onExitFocus,
       onOpenFolder,
       onOpenRename,
@@ -237,6 +279,7 @@ export function usePaletteCommands({
       onSelectAll,
       onSetCrop,
       onSetLayoutMode,
+      onSetInterfaceMode,
       onSetTheme,
       onToggleDiagnosticConsole,
       onToggleInspector,

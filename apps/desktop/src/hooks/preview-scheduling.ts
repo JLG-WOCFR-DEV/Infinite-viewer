@@ -26,6 +26,7 @@ export function buildPreviewCandidates(
   visibility: ViewportVisibilitySnapshot,
   layoutMode: LayoutMode = 'grid',
   activeItemId: string | null = null,
+  selectedItemIds: ReadonlyArray<string> = [],
 ): ReadonlyArray<PreviewCandidate> {
   if (assets.length === 0) return [];
   if (layoutMode === 'focus') {
@@ -45,6 +46,16 @@ export function buildPreviewCandidates(
       );
     }
     return result;
+  }
+  if (layoutMode === 'compare') {
+    const selected = new Set(selectedItemIds);
+    return assets
+      .filter((asset) => selected.has(asset.locationKey))
+      .slice(0, 6)
+      .flatMap((asset) => [
+        { asset, priority: 'visible' as const, lod: BROWSE_PREVIEW_EDGE },
+        { asset, priority: 'focus' as const, lod: FOCUS_PREVIEW_EDGE },
+      ]);
   }
 
   if (visibility.sceneRevision === 0) {

@@ -37,6 +37,7 @@ interface MediaPreviewPipelineOptions {
   readonly assets: ReadonlyArray<BrowseAsset>;
   readonly layoutMode: LayoutMode;
   readonly activeItemId: string | null;
+  readonly selectedItemIds: ReadonlyArray<string>;
   readonly rendererGeneration: number;
   readonly onViewportSync: (result: ViewportSyncResult) => void;
 }
@@ -62,6 +63,7 @@ export function useMediaPreviewPipeline({
   assets,
   layoutMode,
   activeItemId,
+  selectedItemIds,
   rendererGeneration,
   onViewportSync,
 }: MediaPreviewPipelineOptions): void {
@@ -87,8 +89,8 @@ export function useMediaPreviewPipeline({
     [assets],
   );
   const candidates = useMemo(
-    () => buildPreviewCandidates(assets, visibility, layoutMode, activeItemId),
-    [activeItemId, assets, layoutMode, visibility],
+    () => buildPreviewCandidates(assets, visibility, layoutMode, activeItemId, selectedItemIds),
+    [activeItemId, assets, layoutMode, selectedItemIds, visibility],
   );
 
   useEffect(() => {

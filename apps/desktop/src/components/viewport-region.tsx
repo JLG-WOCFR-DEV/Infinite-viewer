@@ -279,11 +279,14 @@ export function ViewportRegion({
     (event: ReactMouseEvent<HTMLElement>) => {
       if (consumeSuppressedClick()) return;
       const rect = event.currentTarget.getBoundingClientRect();
-      const selectionMode: AssetSelectionMode = event.shiftKey
-        ? 'range'
-        : event.metaKey || event.ctrlKey
-          ? 'toggle'
-          : 'replace';
+      const selectionMode: AssetSelectionMode =
+        layoutMode === 'compare'
+          ? 'activate'
+          : event.shiftKey
+            ? 'range'
+            : event.metaKey || event.ctrlKey
+              ? 'toggle'
+              : 'replace';
       const payload = {
         x: Math.max(event.clientX - rect.left, 0),
         y: Math.max(event.clientY - rect.top, 0),
@@ -292,7 +295,7 @@ export function ViewportRegion({
         .then((result) => onItemSelect(result.itemId, result.itemId ? selectionMode : 'replace'))
         .catch((error: unknown) => console.error('Viewport picking failed', error));
     },
-    [consumeSuppressedClick, onItemSelect],
+    [consumeSuppressedClick, layoutMode, onItemSelect],
   );
 
   const handleDoubleClick = useCallback(
@@ -305,12 +308,12 @@ export function ViewportRegion({
       })
         .then((result) => {
           if (!result.itemId) return;
-          onItemSelect(result.itemId, 'replace');
+          onItemSelect(result.itemId, layoutMode === 'compare' ? 'activate' : 'replace');
           onItemActivate(result.itemId);
         })
         .catch((error: unknown) => console.error('Viewport activation failed', error));
     },
-    [consumeSuppressedClick, onItemActivate, onItemSelect],
+    [consumeSuppressedClick, layoutMode, onItemActivate, onItemSelect],
   );
 
   useEffect(() => {
@@ -520,7 +523,7 @@ export function ViewportRegion({
         ref={rootRef}
         {...stylex.props(styles.interactionSurface)}
         role="listbox"
-        aria-label="Images de la bibliothèque"
+        aria-label={layoutMode === 'compare' ? 'Images comparées' : 'Images de la bibliothèque'}
         aria-multiselectable="true"
         aria-activedescendant={
           focusedAccessibilityNode ? accessibilityNodeId(focusedAccessibilityNode.itemId) : undefined

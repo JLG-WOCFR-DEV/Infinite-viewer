@@ -12,6 +12,8 @@ import { create } from 'zustand';
 import type { LibraryScanSummary } from '../scan-summary';
 import {
   applyLocationSelection,
+  moveActiveLocationToSelectionBoundary,
+  moveActiveLocationWithinSelection,
   moveLocationSelection,
   moveLocationSelectionToBoundary,
   selectAllAssets,
@@ -60,6 +62,8 @@ interface LibraryState {
   readonly selectLocation: (locationKey: string | null, mode?: AssetSelectionMode) => void;
   readonly moveSelection: (delta: number, extend: boolean) => void;
   readonly moveSelectionToBoundary: (boundary: 'first' | 'last', extend: boolean) => void;
+  readonly moveActiveWithinSelection: (delta: number) => void;
+  readonly moveActiveToSelectionBoundary: (boundary: 'first' | 'last') => void;
   readonly selectAll: () => void;
   readonly markPreviewCached: (locationKey: string, cachePath: string | null) => void;
   readonly updateClassification: (payload: AssetClassification) => void;
@@ -196,6 +200,9 @@ export const useLibraryStore = create<LibraryState>((set) => ({
   moveSelection: (delta, extend) => set((state) => moveLocationSelection(state, delta, extend)),
   moveSelectionToBoundary: (boundary, extend) =>
     set((state) => moveLocationSelectionToBoundary(state, boundary, extend)),
+  moveActiveWithinSelection: (delta) => set((state) => moveActiveLocationWithinSelection(state, delta)),
+  moveActiveToSelectionBoundary: (boundary) =>
+    set((state) => moveActiveLocationToSelectionBoundary(state, boundary)),
   selectAll: () => set((state) => selectAllAssets(state)),
   markPreviewCached: (locationKey, cachePath) =>
     set((state) => ({

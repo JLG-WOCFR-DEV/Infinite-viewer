@@ -39,7 +39,7 @@ assert(
 for (const profile of ['smoke', 'ci', 'workstation']) {
   const scenarios = budgets.profiles[profile];
   assert(scenarios, `missing benchmark profile ${profile}`);
-  for (const scenario of ['input-replay', 'spatial-query-50k', 'media-scheduler-100k']) {
+  for (const scenario of ['input-replay', 'spatial-query-50k', 'compare-layout-6', 'media-scheduler-100k']) {
     const budget = scenarios[scenario];
     assert(budget, `missing ${profile}/${scenario}`);
     assert(budget.p95Us <= budget.p99Us, `${profile}/${scenario}: p95 must not exceed p99`);

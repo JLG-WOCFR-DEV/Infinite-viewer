@@ -16,6 +16,7 @@ import {
 } from './services/library-service';
 import { installRenameServiceE2EAdapter } from './services/rename-service';
 import type { LibraryScanSummary } from './scan-summary';
+import type { AssetSelectionMode } from './stores/library-selection';
 import { useLibraryStore } from './stores/use-library-store';
 
 interface E2ELibraryPayload {
@@ -54,11 +55,12 @@ interface InfiniteViewerE2EBridge {
   readonly hydrateLibrary: (payload: E2ELibraryPayload) => void;
   readonly installRenameScenario: (scenario: E2ERenameScenario | null) => void;
   readonly setLibraryReadDelay: (delayMs: number) => void;
+  readonly getActiveLibraryReadCount: () => number;
   readonly navigateBrowseWindow: (offset: number, limit: number) => void;
   readonly clearSelection: () => void;
   readonly getCatalogAssets: () => ReadonlyArray<BrowseAsset>;
   readonly getResumeExecuteCount: () => number;
-  readonly selectLocation: (locationKey: string) => void;
+  readonly selectLocation: (locationKey: string, mode?: AssetSelectionMode) => void;
 }
 
 const E2E_RENAME_CURSOR_PREFIX = 'ivr1_';
@@ -89,10 +91,16 @@ export function installE2EBridge(): void {
   let catalogTotal = 0;
   let renameOperations: ReadonlyArray<RenameOperationSummary> = [];
   let libraryReadDelayMs = 0;
+  let activeLibraryReadCount = 0;
   let resumeExecuteCount = 0;
   const waitForLibraryRead = async () => {
-    if (libraryReadDelayMs > 0) {
-      await new Promise((resolve) => window.setTimeout(resolve, libraryReadDelayMs));
+    activeLibraryReadCount += 1;
+    try {
+      if (libraryReadDelayMs > 0) {
+        await new Promise((resolve) => window.setTimeout(resolve, libraryReadDelayMs));
+      }
+    } finally {
+      activeLibraryReadCount -= 1;
     }
   };
   const sortedCatalogAssets = (filter: BrowseClassificationFilter) => {
@@ -329,6 +337,7 @@ export function installE2EBridge(): void {
     setLibraryReadDelay: (delayMs) => {
       libraryReadDelayMs = Math.max(0, delayMs);
     },
+    getActiveLibraryReadCount: () => activeLibraryReadCount,
     navigateBrowseWindow: (offset, limit) => {
       if (!catalogRootId) throw new Error('No E2E catalogue root is installed.');
       const state = useLibraryStore.getState();
@@ -346,6 +355,7 @@ export function installE2EBridge(): void {
     clearSelection: () => useLibraryStore.getState().selectLocation(null),
     getResumeExecuteCount: () => resumeExecuteCount,
     getCatalogAssets: () => sortedCatalogAssets(EMPTY_BROWSE_CLASSIFICATION_FILTER),
-    selectLocation: (locationKey) => useLibraryStore.getState().selectLocation(locationKey, 'replace'),
+    selectLocation: (locationKey, mode = 'replace') =>
+      useLibraryStore.getState().selectLocation(locationKey, mode),
   };
 }

@@ -83,6 +83,9 @@ describe('desktop E2E support', () => {
     expect(wdioPermissions).toEqual(
       expect.arrayContaining([
         'core:app:allow-app-show',
+        'core:window:allow-is-always-on-top',
+        'core:window:allow-hide',
+        'core:window:allow-set-always-on-top',
         'core:window:allow-set-focus',
         'core:window:allow-show',
         'core:window:allow-unminimize',

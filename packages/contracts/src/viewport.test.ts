@@ -33,6 +33,19 @@ describe('ViewportSyncPayloadSchema', () => {
     ).toThrow(/positive/);
   });
 
+  it('accepts the native two-to-six image comparison layout', () => {
+    const value = Schema.decodeUnknownSync(ViewportSyncPayloadSchema)({
+      windowWidth: 1440,
+      windowHeight: 900,
+      viewport: { x: 204, y: 44, width: 968, height: 830 },
+      dpiScale: 2,
+      layoutMode: 'compare',
+      theme: 'light',
+      instanceCount: 6,
+    });
+    expect(value.layoutMode).toBe('compare');
+  });
+
   it('keeps hardlink locations distinct while sharing one content asset', () => {
     const firstItem = '00000000-0000-4000-8000-000000000001';
     const secondItem = '00000000-0000-4000-8000-000000000002';

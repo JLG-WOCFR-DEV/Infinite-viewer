@@ -17,6 +17,13 @@
         "minimumSamples": 250,
         "minimumDurationMs": 0
       },
+      "compare-layout-6": {
+        "p95Us": 50,
+        "p99Us": 100,
+        "maxUs": 5000,
+        "minimumSamples": 1000,
+        "minimumDurationMs": 0
+      },
       "media-scheduler-100k": {
         "p95Us": 500,
         "p99Us": 1000,
@@ -101,6 +108,13 @@
         "p99Us": 2500,
         "maxUs": 15000,
         "minimumSamples": 2000,
+        "minimumDurationMs": 1000
+      },
+      "compare-layout-6": {
+        "p95Us": 25,
+        "p99Us": 50,
+        "maxUs": 3000,
+        "minimumSamples": 10000,
         "minimumDurationMs": 1000
       },
       "media-scheduler-100k": {
@@ -208,6 +222,13 @@
         "p99Us": 1200,
         "maxUs": 8000,
         "minimumSamples": 5000,
+        "minimumDurationMs": 60000
+      },
+      "compare-layout-6": {
+        "p95Us": 10,
+        "p99Us": 25,
+        "maxUs": 1500,
+        "minimumSamples": 25000,
         "minimumDurationMs": 60000
       },
       "media-scheduler-100k": {

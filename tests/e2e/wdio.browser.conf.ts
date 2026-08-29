@@ -1,6 +1,7 @@
 import { mkdir } from 'node:fs/promises';
 
 import { sanitizeE2EArtifacts } from './desktop-e2e-support';
+import { browserE2EPort } from './browser-e2e-support.mjs';
 
 interface BrowserLogEntry {
   readonly level?: string;
@@ -27,7 +28,7 @@ export const config: WebdriverIO.Config = {
   maxInstances: 1,
   capabilities: [chromeCapabilities],
   logLevel: 'warn',
-  baseUrl: 'http://127.0.0.1:1420',
+  baseUrl: `http://127.0.0.1:${browserE2EPort()}`,
   waitforTimeout: 10_000,
   connectionRetryTimeout: 30_000,
   connectionRetryCount: 1,

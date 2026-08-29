@@ -24,6 +24,10 @@ export const viewerTokens = stylex.defineVars({
   statusHeight: '28px',
   sidebarWidth: '232px',
   inspectorWidth: '280px',
+  spatialToolbarHeight: '44px',
+  spatialStatusHeight: '26px',
+  spatialSidebarWidth: '204px',
+  spatialInspectorWidth: '268px',
   fontSans: 'Geist, Inter, ui-sans-serif, system-ui, -apple-system, sans-serif',
   fontMono: 'Geist Mono, ui-monospace, SFMono-Regular, Consolas, monospace',
 });
@@ -52,6 +56,10 @@ export const viewerLightTheme = stylex.createTheme(viewerTokens, {
   statusHeight: '28px',
   sidebarWidth: '232px',
   inspectorWidth: '280px',
+  spatialToolbarHeight: '44px',
+  spatialStatusHeight: '26px',
+  spatialSidebarWidth: '204px',
+  spatialInspectorWidth: '268px',
   fontSans: 'Geist, Inter, ui-sans-serif, system-ui, -apple-system, sans-serif',
   fontMono: 'Geist Mono, ui-monospace, SFMono-Regular, Consolas, monospace',
 });

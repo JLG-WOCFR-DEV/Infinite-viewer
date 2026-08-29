@@ -1,6 +1,6 @@
 import type { BrowseAsset } from '@infinite-viewer/contracts';
 
-export type AssetSelectionMode = 'replace' | 'toggle' | 'range';
+export type AssetSelectionMode = 'replace' | 'toggle' | 'range' | 'activate';
 
 export interface AssetSelectionState {
   readonly assets: ReadonlyArray<BrowseAsset>;
@@ -25,6 +25,15 @@ export function applyLocationSelection(
 
   if (!state.assets.some((asset) => asset.locationKey === locationKey)) {
     return currentSelection(state);
+  }
+
+  if (mode === 'activate') {
+    if (!state.selectedLocationKeys.includes(locationKey)) return currentSelection(state);
+    return {
+      selectedLocationKey: locationKey,
+      selectedLocationKeys: state.selectedLocationKeys,
+      selectionAnchorLocationKey: state.selectionAnchorLocationKey,
+    };
   }
 
   if (mode === 'range') {
@@ -69,6 +78,28 @@ export function moveLocationSelectionToBoundary(
   return target
     ? applyLocationSelection(state, target.locationKey, extend ? 'range' : 'replace')
     : currentSelection(state);
+}
+
+export function moveActiveLocationWithinSelection(
+  state: AssetSelectionState,
+  delta: number,
+): AssetSelectionResult {
+  const currentIndex = Math.max(state.selectedLocationKeys.indexOf(state.selectedLocationKey ?? ''), 0);
+  const targetIndex = Math.min(
+    Math.max(currentIndex + delta, 0),
+    Math.max(state.selectedLocationKeys.length - 1, 0),
+  );
+  return activateSelectedLocationAt(state, targetIndex);
+}
+
+export function moveActiveLocationToSelectionBoundary(
+  state: AssetSelectionState,
+  boundary: 'first' | 'last',
+): AssetSelectionResult {
+  return activateSelectedLocationAt(
+    state,
+    boundary === 'first' ? 0 : Math.max(state.selectedLocationKeys.length - 1, 0),
+  );
 }
 
 export function selectAllAssets(state: AssetSelectionState): AssetSelectionResult {
@@ -130,6 +161,16 @@ function orderedSelection(
 function currentSelection(state: AssetSelectionState): AssetSelectionResult {
   return {
     selectedLocationKey: state.selectedLocationKey,
+    selectedLocationKeys: state.selectedLocationKeys,
+    selectionAnchorLocationKey: state.selectionAnchorLocationKey,
+  };
+}
+
+function activateSelectedLocationAt(state: AssetSelectionState, index: number): AssetSelectionResult {
+  const selectedLocationKey = state.selectedLocationKeys[index];
+  if (!selectedLocationKey) return currentSelection(state);
+  return {
+    selectedLocationKey,
     selectedLocationKeys: state.selectedLocationKeys,
     selectionAnchorLocationKey: state.selectionAnchorLocationKey,
   };

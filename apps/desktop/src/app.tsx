@@ -1,20 +1,15 @@
-import {
-  type BrowseClassificationFilter,
-  type LayoutMode,
-  type ViewportSyncResult,
-} from '@infinite-viewer/contracts';
-import { ViewerTooltipProvider } from '@infinite-viewer/ui';
-import { viewerLightTheme, viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
-import * as stylex from '@stylexjs/stylex';
+import { type BrowseClassificationFilter, type ViewportSyncResult } from '@infinite-viewer/contracts';
 import { Effect } from 'effect';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 
+import { ApplicationDeferredSurfaces } from './components/application-deferred-surfaces';
+import { ApplicationFrame } from './components/application-frame';
 import { ApplicationInspector } from './components/application-inspector';
 import { ApplicationStatusBar } from './components/application-status-bar';
 import { ApplicationToolbar } from './components/application-toolbar';
-import { CommandPalette } from './components/command-palette';
-import { DiagnosticConsole } from './components/diagnostic-console';
+import { ApplicationWorkspace } from './components/application-workspace';
 import { LibrarySidebar } from './components/library-sidebar';
+import { SpatialViewDock } from './components/spatial-view-dock';
 import { ViewportRegion } from './components/viewport-region';
 import { BROWSE_WINDOW_PAGE_SIZE } from './hooks/browse-window-scheduling';
 import { useApplicationShortcuts } from './hooks/use-application-shortcuts';
@@ -43,8 +38,6 @@ import {
 import { resetViewportCamera, revealViewportItem } from './services/viewport-service';
 import { useLibraryStore } from './stores/use-library-store';
 
-const WEBVIEW_READY_MS = performance.now();
-
 const EMPTY_RENDERER_STATE: ViewportSyncResult = {
   ready: false,
   backend: 'initializing',
@@ -70,36 +63,6 @@ function readInitialScanPage(scanRootId: string) {
 function readFilteredBrowsePage(rootId: string, filter: BrowseClassificationFilter) {
   return readBrowsePage(rootId, 0, BROWSE_WINDOW_PAGE_SIZE, filter);
 }
-
-const styles = stylex.create({
-  root: {
-    width: '100%',
-    height: '100%',
-    display: 'grid',
-    gridTemplateRows: `${viewerTokens.toolbarHeight} minmax(0, 1fr) ${viewerTokens.statusHeight}`,
-    backgroundColor: viewerTokens.canvas,
-    color: viewerTokens.text,
-    fontFamily: viewerTokens.fontSans,
-  },
-  rootWithJournal: {
-    gridTemplateRows: `${viewerTokens.toolbarHeight} minmax(0, 1fr) 220px ${viewerTokens.statusHeight}`,
-  },
-  workspace: {
-    display: 'grid',
-    gridTemplateColumns: `${viewerTokens.sidebarWidth} minmax(0, 1fr) ${viewerTokens.inspectorWidth}`,
-    minWidth: 0,
-    minHeight: 0,
-  },
-  noSidebar: {
-    gridTemplateColumns: `0 minmax(0, 1fr) ${viewerTokens.inspectorWidth}`,
-  },
-  noInspector: {
-    gridTemplateColumns: `${viewerTokens.sidebarWidth} minmax(0, 1fr) 0`,
-  },
-  noSidePanels: {
-    gridTemplateColumns: '0 minmax(0, 1fr) 0',
-  },
-});
 
 export function App() {
   const stores = useApplicationStoreBindings();
@@ -140,6 +103,24 @@ export function App() {
     filter: browse.filter,
     selectedLayoutIndex: selection.selectedAsset?.layoutIndex ?? null,
   });
+  const comparisonInspectionActive =
+    stores.layoutMode === 'compare' ||
+    (stores.layoutMode === 'focus' && stores.focusReturnMode === 'compare');
+  const comparisonActiveIndex = stores.selectedLocationKey
+    ? stores.selectedLocationKeys.indexOf(stores.selectedLocationKey)
+    : -1;
+  const activePosition = comparisonInspectionActive
+    ? comparisonActiveIndex >= 0
+      ? comparisonActiveIndex
+      : null
+    : (selection.selectedAsset?.layoutIndex ?? null);
+  const activeTotal = comparisonInspectionActive ? stores.selectedLocationKeys.length : stores.libraryTotal;
+  const navigateActive = comparisonInspectionActive
+    ? stores.moveActiveWithinSelection
+    : focusNavigation.navigate;
+  const navigateActiveBoundary = comparisonInspectionActive
+    ? stores.moveActiveToSelectionBoundary
+    : focusNavigation.navigateBoundary;
   const rename = useRenameSession({
     rootId: stores.rootId,
     selectedAssets: selection.selectedAssets,
@@ -170,14 +151,7 @@ export function App() {
     onSetCrop: geometry.setCrop,
   });
 
-  const collections = useMemo(
-    () => [['Toutes les images', stores.catalogTotal.toLocaleString('fr-FR')]] as const,
-    [stores.catalogTotal],
-  );
-
-  useEffect(() => {
-    document.documentElement.dataset['theme'] = stores.theme;
-  }, [stores.theme]);
+  const collections = [['Toutes les images', stores.catalogTotal.toLocaleString('fr-FR')]] as const;
 
   const handleRevealSelectionFromShortcut = useCallback(() => {
     const itemId = useLibraryStore.getState().selectedLocationKey;
@@ -198,14 +172,16 @@ export function App() {
     onSetCommandPaletteOpen: palette.setOpen,
     onToggleDiagnosticConsole: stores.toggleDiagnosticConsole,
     onDiscardCrop: geometry.discardCrop,
+    onEnterCompare: stores.enterCompare,
+    onExitCompare: stores.exitCompare,
     onEnterFocus: stores.enterFocus,
     onExitFocus: stores.exitFocus,
     onApplyCrop: geometry.applyCrop,
     onRotate: geometry.rotate,
     onClassificationChange: classification.change,
     onSelectAll: stores.selectAllAssets,
-    onNavigateFocus: focusNavigation.navigate,
-    onNavigateFocusBoundary: focusNavigation.navigateBoundary,
+    onNavigateFocus: navigateActive,
+    onNavigateFocusBoundary: navigateActiveBoundary,
     onMoveSelection: stores.moveSelection,
     onMoveSelectionToBoundary: stores.moveSelectionToBoundary,
     onRevealSelection: handleRevealSelectionFromShortcut,
@@ -219,6 +195,7 @@ export function App() {
     assets: stores.assets,
     layoutMode: stores.layoutMode,
     activeItemId: stores.selectedLocationKey,
+    selectedItemIds: stores.selectedLocationKeys,
     rendererGeneration: rendererState.rendererGeneration,
     onViewportSync: handleRendererStateChange,
   });
@@ -234,16 +211,6 @@ export function App() {
     onPage: stores.setBrowseWindow,
   });
 
-  const workspaceStyles = [
-    styles.workspace,
-    !stores.sidebarVisible && stores.inspectorVisible && styles.noSidebar,
-    stores.sidebarVisible && !stores.inspectorVisible && styles.noInspector,
-    !stores.sidebarVisible && !stores.inspectorVisible && styles.noSidePanels,
-  ];
-  const selectLayout = (mode: Exclude<LayoutMode, 'focus'>) => {
-    stores.setLayoutMode(mode);
-  };
-
   const activateFocus = useCallback(
     (itemId: string) => {
       selectLocation(itemId, 'replace');
@@ -255,40 +222,45 @@ export function App() {
   const diagnostics = useApplicationDiagnostics(rendererState);
 
   return (
-    <ViewerTooltipProvider>
-      <div
-        data-testid="atlas-app"
-        data-layout-mode={stores.layoutMode}
-        data-theme={stores.theme}
-        data-webview-ready-ms={WEBVIEW_READY_MS}
-        {...stylex.props(
-          styles.root,
-          stores.diagnosticConsoleOpen && styles.rootWithJournal,
-          stores.theme === 'light' && viewerLightTheme,
-        )}
-      >
-        <ApplicationToolbar
-          layoutMode={stores.layoutMode}
-          theme={stores.theme}
-          selectedLocationKey={stores.selectedLocationKey}
-          selectedLayoutIndex={selection.selectedAsset?.layoutIndex ?? null}
-          libraryTotal={stores.libraryTotal}
-          libraryStatus={stores.libraryStatus}
-          renameActive={rename.session !== null}
-          commandPaletteOpen={palette.open}
-          onNavigateFocus={focusNavigation.navigate}
-          onSelectLayout={selectLayout}
-          onEnterFocus={stores.enterFocus}
-          onExitFocus={stores.exitFocus}
-          onOpenFolder={() => void intake.openFolder()}
-          onOpenCommandPalette={() => palette.setOpen(true)}
-          onResetCamera={() => void resetViewportCamera()}
-          onSetTheme={stores.setTheme}
-        />
+    <ApplicationFrame
+      layoutMode={stores.layoutMode}
+      interfaceMode={stores.interfaceMode}
+      theme={stores.theme}
+      diagnosticConsoleOpen={stores.diagnosticConsoleOpen}
+    >
+      <ApplicationToolbar
+        layoutMode={stores.layoutMode}
+        interfaceMode={stores.interfaceMode}
+        theme={stores.theme}
+        selectedLocationKey={stores.selectedLocationKey}
+        selectedLocationCount={stores.selectedLocationKeys.length}
+        activePosition={activePosition}
+        activeTotal={activeTotal}
+        navigationScope={comparisonInspectionActive ? 'selection' : 'library'}
+        libraryStatus={stores.libraryStatus}
+        renameActive={rename.session !== null}
+        commandPaletteOpen={palette.open}
+        onNavigateFocus={navigateActive}
+        onSelectLayout={stores.setLayoutMode}
+        onEnterCompare={stores.enterCompare}
+        onExitCompare={stores.exitCompare}
+        onEnterFocus={stores.enterFocus}
+        onExitFocus={stores.exitFocus}
+        onOpenFolder={() => void intake.openFolder()}
+        onOpenCommandPalette={() => palette.setOpen(true)}
+        onResetCamera={() => void resetViewportCamera()}
+        onSetTheme={stores.setTheme}
+        onToggleInterfaceMode={stores.toggleInterfaceMode}
+      />
 
-        <div {...stylex.props(...workspaceStyles)}>
+      <ApplicationWorkspace
+        interfaceMode={stores.interfaceMode}
+        sidebarVisible={stores.sidebarVisible}
+        inspectorVisible={stores.inspectorVisible}
+        sidebar={
           <LibrarySidebar
             visible={stores.sidebarVisible}
+            interfaceMode={stores.interfaceMode}
             collections={collections}
             rootPath={stores.rootPath}
             filter={browse.filter}
@@ -301,7 +273,8 @@ export function App() {
             setFilter={browse.setFilter}
             onOpenFolder={() => void intake.openFolder()}
           />
-
+        }
+        viewport={
           <ViewportRegion
             layoutMode={stores.layoutMode}
             theme={stores.theme}
@@ -320,7 +293,27 @@ export function App() {
             onCropPreviewChange={geometry.updateCropPreview}
             onRendererStateChange={handleRendererStateChange}
           />
-
+        }
+        dock={
+          <SpatialViewDock
+            layoutMode={stores.layoutMode}
+            selectedLocationKey={stores.selectedLocationKey}
+            selectedLocationCount={stores.selectedLocationKeys.length}
+            activePosition={activePosition}
+            activeTotal={activeTotal}
+            navigationScope={comparisonInspectionActive ? 'selection' : 'library'}
+            commandPaletteOpen={palette.open}
+            onNavigateFocus={navigateActive}
+            onSelectLayout={stores.setLayoutMode}
+            onEnterCompare={stores.enterCompare}
+            onExitCompare={stores.exitCompare}
+            onEnterFocus={stores.enterFocus}
+            onExitFocus={stores.exitFocus}
+            onOpenCommandPalette={() => palette.setOpen(true)}
+            onResetCamera={() => void resetViewportCamera()}
+          />
+        }
+        inspector={
           <ApplicationInspector
             visible={stores.inspectorVisible}
             rootId={stores.rootId}
@@ -354,46 +347,46 @@ export function App() {
             onApplyCrop={geometry.applyCrop}
             onClassificationChange={classification.change}
           />
-        </div>
+        }
+      />
 
-        {stores.diagnosticConsoleOpen ? <DiagnosticConsole snapshot={diagnostics.snapshot} /> : null}
+      <ApplicationDeferredSurfaces
+        diagnosticConsoleOpen={stores.diagnosticConsoleOpen}
+        diagnosticSnapshot={diagnostics.snapshot}
+        commandPaletteOpen={palette.open}
+        theme={stores.theme}
+        query={palette.query}
+        commands={palette.commands}
+        rootAvailable={stores.rootId !== null}
+        librarySearch={palette.search}
+        onPaletteOpenChange={palette.changeOpen}
+        onQueryChange={palette.setQuery}
+        onRunCommand={palette.runCommand}
+        onOpenAsset={palette.openAsset}
+      />
 
-        <ApplicationStatusBar
-          diagnosticConsoleOpen={stores.diagnosticConsoleOpen}
-          diagnosticErrorCount={diagnostics.errorCount}
-          sidebarVisible={stores.sidebarVisible}
-          inspectorVisible={stores.inspectorVisible}
-          libraryStatus={stores.libraryStatus}
-          scanProgress={stores.scanProgress}
-          scanSummary={stores.scanSummary}
-          libraryError={stores.libraryError}
-          focusNavigationError={focusNavigation.error}
-          scanIssueCount={stores.scanIssues.length}
-          mediaWorkerFailure={stores.mediaWorkerFailure}
-          mediaWorkerStatus={stores.mediaWorkerStatus}
-          libraryTotal={stores.libraryTotal}
-          rendererState={rendererState}
-          onToggleDiagnosticConsole={stores.toggleDiagnosticConsole}
-          onToggleSidebar={stores.toggleSidebar}
-          onToggleInspector={stores.toggleInspector}
-          onCancelLibraryScan={scan.cancelLibraryScan}
-          onRetryFailedPreviews={stores.retryFailedPreviews}
-          onRestartMediaWorker={() => void palette.restartWorker()}
-        />
-
-        <CommandPalette
-          open={palette.open}
-          theme={stores.theme}
-          query={palette.query}
-          commands={palette.commands}
-          rootAvailable={stores.rootId !== null}
-          librarySearch={palette.search}
-          onOpenChange={palette.changeOpen}
-          onQueryChange={palette.setQuery}
-          onRunCommand={palette.runCommand}
-          onOpenAsset={palette.openAsset}
-        />
-      </div>
-    </ViewerTooltipProvider>
+      <ApplicationStatusBar
+        diagnosticConsoleOpen={stores.diagnosticConsoleOpen}
+        diagnosticErrorCount={diagnostics.errorCount}
+        sidebarVisible={stores.sidebarVisible}
+        inspectorVisible={stores.inspectorVisible}
+        libraryStatus={stores.libraryStatus}
+        scanProgress={stores.scanProgress}
+        scanSummary={stores.scanSummary}
+        libraryError={stores.libraryError}
+        focusNavigationError={focusNavigation.error}
+        scanIssueCount={stores.scanIssues.length}
+        mediaWorkerFailure={stores.mediaWorkerFailure}
+        mediaWorkerStatus={stores.mediaWorkerStatus}
+        libraryTotal={stores.libraryTotal}
+        rendererState={rendererState}
+        onToggleDiagnosticConsole={stores.toggleDiagnosticConsole}
+        onToggleSidebar={stores.toggleSidebar}
+        onToggleInspector={stores.toggleInspector}
+        onCancelLibraryScan={scan.cancelLibraryScan}
+        onRetryFailedPreviews={stores.retryFailedPreviews}
+        onRestartMediaWorker={() => void palette.restartWorker()}
+      />
+    </ApplicationFrame>
   );
 }

@@ -16,6 +16,8 @@ another runtime theme.
 
 - Radii: 6, 10 and 14 px. Nested surfaces keep the inner radius no larger than the outer radius.
 - Toolbar: 48 px. Status bar: 28 px. Sidebar: 232 px. Inspector: 280 px.
+- Optional spatial chrome: toolbar 44 px, status bar 26 px, sidebar 204 px and inspector 268 px; the renderer keeps
+  the remaining area and the floating view dock does not change its bounds.
 - Small controls use 32 px visual bounds; expand hit targets where the surrounding density permits.
 - Modal and popover layers use Base UI primitives and the existing semantic z-index ordering.
 

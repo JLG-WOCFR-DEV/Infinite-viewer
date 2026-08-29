@@ -28,7 +28,12 @@ path = "src/main.rs"
 
 [features]
 default = [  ]
-e2e = [ "dep:tauri-plugin-wdio", "dep:tauri-plugin-wdio-webdriver" ]
+e2e = [
+  "dep:objc2",
+  "dep:objc2-app-kit",
+  "dep:tauri-plugin-wdio",
+  "dep:tauri-plugin-wdio-webdriver",
+]
 
 [lints.rust]
 rust_2018_idioms = { level = "deny", priority = -1 }
@@ -86,6 +91,10 @@ tokio = { workspace = true, features = [ "macros" ] }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6.4", optional = true }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [ "NSApplication", "NSWindow" ], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle.workspace = true

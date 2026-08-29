@@ -9,7 +9,7 @@ import type {
   RotationDirection,
 } from '@infinite-viewer/contracts';
 import * as stylex from '@stylexjs/stylex';
-import type { RefObject } from 'react';
+import { lazy, Suspense, type RefObject } from 'react';
 
 import type { CropDraft } from '../geometry-model';
 import type { RenameSession } from '../hooks/use-rename-session';
@@ -17,8 +17,12 @@ import { AssetClassificationControls } from './asset-classification-controls';
 import { AssetGeometryControls } from './asset-geometry-controls';
 import { AssetMetadata } from './asset-metadata';
 import { renameSessionKey } from './application-inspector-model';
+import { DeferredSurfaceFallback } from './deferred-surface-fallback';
 import { InspectorSelectionHeader } from './inspector-selection-header';
-import { RenamePanel } from './rename-panel';
+
+const LazyRenamePanel = lazy(() =>
+  import('./rename-panel').then(({ RenamePanel }) => ({ default: RenamePanel })),
+);
 
 export interface ApplicationInspectorProps {
   readonly visible: boolean;
@@ -112,17 +116,21 @@ export function ApplicationInspector({
       inert={!visible}
     >
       {renameSession ? (
-        <RenamePanel
-          key={renameSessionKey(renameSession)}
-          rootId={renameSession.rootId}
-          selections={renameSession.selections}
-          {...(renameSession.historyOperation ? { historyOperation: renameSession.historyOperation } : {})}
-          onClose={onCloseRename}
-          onCompleted={onRenameCompleted}
-          onResumeCompleted={onRenameResumeCompleted}
-          onResumeInvalidated={onRenameResumeInvalidated}
-          onExecutionLost={() => onRefreshRenameHistory(rootId)}
-        />
+        <Suspense
+          fallback={<DeferredSurfaceFallback label="Chargement du renommage…" onCancel={onCloseRename} />}
+        >
+          <LazyRenamePanel
+            key={renameSessionKey(renameSession)}
+            rootId={renameSession.rootId}
+            selections={renameSession.selections}
+            {...(renameSession.historyOperation ? { historyOperation: renameSession.historyOperation } : {})}
+            onClose={onCloseRename}
+            onCompleted={onRenameCompleted}
+            onResumeCompleted={onRenameResumeCompleted}
+            onResumeInvalidated={onRenameResumeInvalidated}
+            onExecutionLost={() => onRefreshRenameHistory(rootId)}
+          />
+        </Suspense>
       ) : (
         <>
           <InspectorSelectionHeader

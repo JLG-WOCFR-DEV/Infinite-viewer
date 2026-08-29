@@ -3,10 +3,21 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-import { browserTestCount, pruneIncompleteChromedriverCache } from './browser-e2e-support.mjs';
+import {
+  browserE2EPort,
+  browserTestCount,
+  pruneIncompleteChromedriverCache,
+} from './browser-e2e-support.mjs';
 import { chromeCapabilities } from './wdio.browser.conf';
 
 describe('browser E2E support', () => {
+  it('accepts an isolated browser E2E port and rejects invalid overrides', () => {
+    expect(browserE2EPort(undefined)).toBe(1420);
+    expect(browserE2EPort('31420')).toBe(31_420);
+    expect(() => browserE2EPort('0')).toThrow('between 1 and 65535');
+    expect(() => browserE2EPort('not-a-port')).toThrow('between 1 and 65535');
+  });
+
   it('uses the runner Chrome instead of downloading a second browser', () => {
     expect(chromeCapabilities.browserName).toBe('chrome');
     expect(chromeCapabilities.browserVersion).toBeUndefined();

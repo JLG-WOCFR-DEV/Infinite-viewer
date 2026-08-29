@@ -548,7 +548,6 @@ export function RenamePanel({
     try {
       const execution = await Effect.runPromise(executeRenamePreview(preview));
       if (!mountedRef.current || requestGenerationRef.current !== generation) return;
-      setResult(execution);
       try {
         await onCompleted(preview, execution, 'forward');
       } catch {
@@ -556,6 +555,7 @@ export function RenamePanel({
           setRefreshWarning('Renommage terminé. Rouvrez le dossier pour actualiser les noms affichés.');
         }
       }
+      if (mountedRef.current && requestGenerationRef.current === generation) setResult(execution);
     } catch (cause: unknown) {
       if (!mountedRef.current || requestGenerationRef.current !== generation) return;
       if (isRetryableRenameExecutionError(cause)) {
@@ -628,7 +628,6 @@ export function RenamePanel({
     try {
       const execution = await Effect.runPromise(executeRenamePreview(undoPreview));
       if (!mountedRef.current || requestGenerationRef.current !== generation) return;
-      setUndoResult(execution);
       try {
         await onCompleted(undoPreview, execution, 'undo');
       } catch {
@@ -636,6 +635,7 @@ export function RenamePanel({
           setRefreshWarning('Rétablissement terminé. Rouvrez le dossier pour actualiser les noms affichés.');
         }
       }
+      if (mountedRef.current && requestGenerationRef.current === generation) setUndoResult(execution);
     } catch (cause: unknown) {
       if (!mountedRef.current || requestGenerationRef.current !== generation) return;
       if (isRetryableRenameExecutionError(cause)) {
@@ -698,7 +698,6 @@ export function RenamePanel({
       if (Either.isLeft(resumedOutcome)) throw resumedOutcome.left;
       const resumed = resumedOutcome.right;
       if (!mountedRef.current || requestGenerationRef.current !== generation) return;
-      setResumeResult(resumed);
       try {
         await onResumeCompleted(resumed);
       } catch {
@@ -706,6 +705,7 @@ export function RenamePanel({
           setRefreshWarning('Reprise terminée. Rouvrez le dossier pour actualiser les noms affichés.');
         }
       }
+      if (mountedRef.current && requestGenerationRef.current === generation) setResumeResult(resumed);
     } catch (cause: unknown) {
       if (!mountedRef.current || requestGenerationRef.current !== generation) return;
       if (isRetryableRenameResumeError(cause)) {

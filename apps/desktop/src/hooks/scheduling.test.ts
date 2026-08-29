@@ -88,6 +88,24 @@ describe('browse and preview scheduling', () => {
     expect(previewKey(thirdAsset)).toBe(`${locationKey(2)}:asset-2:7:160`);
   });
 
+  it('schedules high-detail previews for at most six compared selections', () => {
+    const selected = assets.slice(1, 9).map(({ locationKey: itemId }) => itemId);
+    const candidates = buildPreviewCandidates(
+      assets.slice(0, 10),
+      { visibleItemIds: [], overscanItemIds: [], sceneRevision: 2 },
+      'compare',
+      locationKey(1),
+      selected,
+    );
+    expect(candidates).toHaveLength(12);
+    expect(candidates.map(({ asset: item, lod }) => [item.assetId, lod])).toEqual(
+      assets.slice(1, 7).flatMap((item) => [
+        [item.assetId, BROWSE_PREVIEW_EDGE],
+        [item.assetId, FOCUS_PREVIEW_EDGE],
+      ]),
+    );
+  });
+
   it('bounds active media jobs and virtual window reloads', () => {
     expect(availablePreviewSlots(-1)).toBe(24);
     expect(availablePreviewSlots(23)).toBe(1);

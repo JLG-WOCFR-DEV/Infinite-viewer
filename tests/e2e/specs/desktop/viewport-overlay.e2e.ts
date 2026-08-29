@@ -2,7 +2,9 @@ import { expect } from '@wdio/globals';
 
 interface ViewportProbe {
   readonly benchmark: unknown;
+  readonly occlusionVisible: unknown;
   readonly visibility: unknown;
+  readonly windowState: unknown;
   readonly worker: unknown;
 }
 
@@ -24,23 +26,63 @@ function expectedPhysicalDimension(cssPixels: number, dpiScale: number): number 
 }
 
 async function presentNativeWindow(): Promise<void> {
-  await browser.tauri.execute(async ({ core }) => {
-    const payload = { label: 'main' };
-    await core.invoke('plugin:app|app_show');
-    await core.invoke('plugin:window|unminimize', payload);
-    await core.invoke('plugin:window|show', payload);
-    await core.invoke('plugin:window|set_focus', payload);
-  });
+  await browser.tauri.execute(
+    async ({ core }, { presentOnMac }) => {
+      const payload = { label: 'main' };
+      await core.invoke('plugin:window|unminimize', payload);
+      await core.invoke('plugin:window|hide', payload);
+      await core.invoke('plugin:window|set_always_on_top', { ...payload, value: true });
+      await core.invoke('plugin:app|app_show');
+      await core.invoke('plugin:window|show', payload);
+      if (presentOnMac) {
+        await core.invoke('viewport_e2e_present');
+      }
+      await core.invoke('plugin:window|set_focus', payload);
+    },
+    { presentOnMac: process.platform === 'darwin' },
+  );
   await browser.waitUntil(
     async () =>
-      browser.tauri.execute(async ({ core }) => {
-        const payload = { label: 'main' };
-        const visible = await core.invoke('plugin:window|is_visible', payload);
-        const minimized = await core.invoke('plugin:window|is_minimized', payload);
-        return visible === true && minimized === false;
-      }),
+      browser.tauri.execute(
+        async ({ core }, { requireAlwaysOnTop }) => {
+          const payload = { label: 'main' };
+          const visible = await core.invoke('plugin:window|is_visible', payload);
+          const minimized = await core.invoke('plugin:window|is_minimized', payload);
+          const alwaysOnTop = await core.invoke('plugin:window|is_always_on_top', payload);
+          return visible === true && minimized === false && (!requireAlwaysOnTop || alwaysOnTop === true);
+        },
+        { requireAlwaysOnTop: process.platform !== 'darwin' },
+      ),
     { timeout: 5_000, interval: 50, timeoutMsg: 'Native E2E window was not presentable' },
   );
+  if (process.platform === 'darwin') {
+    let windowState: unknown = null;
+    try {
+      await browser.waitUntil(
+        async () => {
+          const result = await browser.tauri.execute(async ({ core }) => {
+            await core.invoke('viewport_e2e_present');
+            const state = await core.invoke('viewport_e2e_window_state');
+            return { state };
+          });
+          windowState = result.state;
+          return (
+            Reflect.get(result.state ?? {}, 'windowVisible') === true &&
+            Reflect.get(result.state ?? {}, 'windowOnActiveSpace') === true &&
+            Number(Reflect.get(result.state ?? {}, 'frameWidth')) > 0 &&
+            Number(Reflect.get(result.state ?? {}, 'frameHeight')) > 0
+          );
+        },
+        {
+          timeout: 10_000,
+          interval: 100,
+          timeoutMsg: 'Native E2E window did not become AppKit-visible',
+        },
+      );
+    } catch (error: unknown) {
+      throw new Error(`Native E2E AppKit window state: ${JSON.stringify(windowState)}`, { cause: error });
+    }
+  }
 }
 
 async function readViewportGeometry(): Promise<ViewportGeometry> {
@@ -65,7 +107,7 @@ async function synchronizeAtScale(geometry: ViewportGeometry, dpiScale: number):
   return browser.tauri.execute(
     async ({ core }, payload) => {
       const { targetDpiScale, ...syncPayload } = payload;
-      await core.invoke('viewport_sync', {
+      return core.invoke('viewport_e2e_sync_and_surface_snapshot', {
         payload: {
           ...syncPayload,
           dpiScale: targetDpiScale,
@@ -73,7 +115,6 @@ async function synchronizeAtScale(geometry: ViewportGeometry, dpiScale: number):
           instanceCount: 3,
         },
       });
-      return core.invoke('viewport_e2e_surface_snapshot');
     },
     { ...geometry, targetDpiScale: dpiScale },
   );
@@ -130,10 +171,14 @@ describe('Infinite Viewer native viewport surface', () => {
       if (!Array.isArray(assets) || typeof total !== 'number') {
         throw new TypeError('Sample browse page is malformed');
       }
+      const locationKeys = assets.map((asset) => Reflect.get(asset ?? {}, 'locationKey'));
+      if (!locationKeys.every((locationKey) => typeof locationKey === 'string')) {
+        throw new TypeError('Sample browse page has invalid location keys');
+      }
       Reflect.apply(hydrateLibrary, bridge, [
         { rootId, rootPath: 'bundled-samples', total, offset: 0, assets },
       ]);
-      return { discoveredCount: Reflect.get(result ?? {}, 'discoveredCount'), rootId, total };
+      return { discoveredCount: Reflect.get(result ?? {}, 'discoveredCount'), locationKeys, rootId, total };
     });
 
     expect(scan.discoveredCount).toBe(3);
@@ -148,7 +193,9 @@ describe('Infinite Viewer native viewport surface', () => {
         async () => {
           probe = await browser.tauri.execute(async ({ core }) => ({
             benchmark: await core.invoke('viewport_benchmark_snapshot'),
+            occlusionVisible: await core.invoke('viewport_e2e_occlusion_visible'),
             visibility: await core.invoke('viewport_visibility_snapshot'),
+            windowState: await core.invoke('viewport_e2e_window_state'),
             worker: await core.invoke('media_worker_status'),
           }));
           const instanceCount = Number(Reflect.get(probe.benchmark ?? {}, 'instanceCount'));
@@ -158,6 +205,7 @@ describe('Infinite Viewer native viewport surface', () => {
           const health = Reflect.get(probe.worker ?? {}, 'health');
           return (
             instanceCount === 3 &&
+            probe.occlusionVisible === true &&
             frameIndex > 0 &&
             sceneRevision > 0 &&
             Array.isArray(visibleItemIds) &&
@@ -166,7 +214,7 @@ describe('Infinite Viewer native viewport surface', () => {
           );
         },
         {
-          timeout: 30_000,
+          timeout: 45_000,
           interval: 250,
           timeoutMsg: 'Native sample pipeline did not become visible',
         },
@@ -195,12 +243,90 @@ describe('Infinite Viewer native viewport surface', () => {
       },
     );
 
+    const diagnosticToggle = $('[data-testid="diagnostic-console-toggle"]');
+    await diagnosticToggle.click();
     const report = $('[data-testid="diagnostic-console-report"]');
+    await report.waitForDisplayed();
     await report.waitUntil(async () => (await report.getText()).includes('visibles 3'), {
       timeout: 30_000,
       timeoutMsg: 'The diagnostic report did not expose all three visible items',
     });
+    const closeDiagnosticToggle = $('[data-testid="diagnostic-console-toggle"]');
+    await closeDiagnosticToggle.waitForClickable();
+    await closeDiagnosticToggle.click();
+    await $('[data-testid="atlas-diagnostic-console"]').waitForExist({
+      reverse: true,
+      timeout: 5_000,
+      timeoutMsg: 'The diagnostic console did not close after its status-bar toggle was clicked',
+    });
     expect(cachedPreviewCount).toBe(3);
+
+    await browser.execute((locationKeys) => {
+      const bridge = Reflect.get(window, 'infiniteViewerE2E');
+      const selectLocation =
+        bridge && typeof bridge === 'object' ? Reflect.get(bridge, 'selectLocation') : null;
+      if (typeof selectLocation !== 'function') throw new TypeError('Missing location selection bridge');
+      for (const locationKey of locationKeys.slice(1)) {
+        Reflect.apply(selectLocation, bridge, [locationKey, 'toggle']);
+      }
+    }, scan.locationKeys);
+    const compare = $('[data-testid="layout-compare"]');
+    await compare.waitForEnabled();
+    await compare.click();
+    await expect(app).toHaveAttribute('data-layout-mode', 'compare');
+    let compareSnapshot: unknown = null;
+    await browser.waitUntil(
+      async () => {
+        compareSnapshot = await browser.tauri.execute(async ({ core }) => ({
+          accessibility: await core.invoke('viewport_accessibility_snapshot'),
+          benchmark: await core.invoke('viewport_benchmark_snapshot'),
+          visibility: await core.invoke('viewport_visibility_snapshot'),
+        }));
+        const instanceCount = Number(
+          Reflect.get(Reflect.get(compareSnapshot ?? {}, 'benchmark') ?? {}, 'instanceCount'),
+        );
+        const visibleItemIds = Reflect.get(
+          Reflect.get(compareSnapshot ?? {}, 'visibility') ?? {},
+          'visibleItemIds',
+        );
+        return instanceCount === 3 && Array.isArray(visibleItemIds) && visibleItemIds.length === 3;
+      },
+      {
+        timeout: 15_000,
+        interval: 100,
+        timeoutMsg: `Native Compare layout did not expose all three images: ${JSON.stringify(compareSnapshot)}`,
+      },
+    );
+    const compareNodes = Reflect.get(Reflect.get(compareSnapshot ?? {}, 'accessibility') ?? {}, 'nodes');
+    expect(Array.isArray(compareNodes)).toBe(true);
+    expect(
+      Array.isArray(compareNodes) &&
+        compareNodes.every((node) => Reflect.get(node ?? {}, 'selected') === true),
+    ).toBe(true);
+    await expect($('[data-testid="active-image-position"]')).toHaveText('3 / 3');
+    await $('[data-testid="active-image-previous"]').click();
+    await expect($('[data-testid="active-image-position"]')).toHaveText('2 / 3');
+    let focusedCompareItemId: unknown = null;
+    await browser.waitUntil(
+      async () => {
+        const nodes = await browser.tauri.execute(async ({ core }) => {
+          const snapshot = await core.invoke('viewport_accessibility_snapshot');
+          return Reflect.get(snapshot ?? {}, 'nodes');
+        });
+        const focusedNodes = Array.isArray(nodes)
+          ? nodes.filter((node) => Reflect.get(node ?? {}, 'focused') === true)
+          : [];
+        focusedCompareItemId = Reflect.get(focusedNodes[0] ?? {}, 'itemId');
+        return focusedNodes.length === 1 && focusedCompareItemId === scan.locationKeys[1];
+      },
+      {
+        timeout: 5_000,
+        interval: 50,
+        timeoutMsg: `Native Compare did not activate its second image: ${String(focusedCompareItemId)}`,
+      },
+    );
+    await compare.click();
+    await expect(app).toHaveAttribute('data-layout-mode', 'grid');
 
     const geometry = await readViewportGeometry();
     const beforeDpiTransition = await browser.tauri.execute(async ({ core }) =>

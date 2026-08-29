@@ -1,6 +1,7 @@
 # Infinite Viewer — implementation status and handoff
 
-> Snapshot: Viewer Windows truth updated on 21 August 2026.
+> Snapshot: Viewer macOS working-tree validation updated on 29 August 2026; clean cross-platform evidence remains
+> required.
 >
 > Scope: Viewer, geometry, local library scan/cache, safe rename and repository evidence. Other feature lines are not
 > re-evaluated by this snapshot.
@@ -14,7 +15,8 @@
 - Dark and light themes.
 - Sidebar, toolbar, contextual inspector, status line and command palette.
 - Native folder picker with the required Tauri dialog capability.
-- Grid, Canvas and Focus layout switch.
+- Grid, Canvas, Compare and Focus layout switch.
+- Optional Atlas-inspired spatial chrome; switching interface style preserves the active viewer layout and selection.
 - Browser fallback for chrome work when Tauri is absent.
 
 ### Real Browse path
@@ -38,6 +40,11 @@
 - Arrow keys move the active asset; Shift extends the range; Home/End reveal scene boundaries.
 - Keyboard navigation asks Rust to center the crop-aware visual bounds and redraw immediately.
 - Focus navigation spans the complete catalogue through bounded five-asset reads, stale-response generations and `Home`/`End`.
+- Compare displays two to six selected assets as one fitted GPU board and restores the previous Grid or Canvas mode on
+  exit. It retains the ordered selection while arrows, `Home`/`End`, the toolbar and the spatial dock move one active
+  image through the set and expose its `n / total` position. Double-clicking the active comparison enters Focus without
+  collapsing the set, and leaving Focus returns to Compare. `C`, `Escape`, the toolbar, the command palette and the
+  optional spatial dock expose the same transition.
 - Immediate Focus neighbours are prefetched in 160 and 640 px without pinning inactive 640 px textures in VRAM.
 - Ratings, favourite state, and yellow/red/blue/green labels persist through one atomic batch Tauri command.
 - A focused viewport maps `0`–`5`, `6`–`9`, and `F` to persisted rating, colour-label, and favourite mutations;
@@ -84,6 +91,7 @@
 - Before the native scene is ready, a bounded 32-visible/64-overscan fallback is used.
 - Valid disk-cache entries are attempted before worker decode.
 - Focus schedules active 160/640 pairs and predicted 160/640 pairs for immediate neighbours.
+- Compare schedules 160/640 pairs for at most the six displayed selections.
 - Invalid cache entries fall back to a new worker request.
 
 ### Native viewport and renderer
@@ -91,8 +99,10 @@
 - A wgpu surface is created from the Tauri `WebviewWindow`.
 - Surface resize, DPI changes, clipping and surface recreation are handled.
 - Rust owns camera state and the render path.
-- Grid, Canvas and Focus layouts are generated outside React.
+- Grid, Canvas, Compare and Focus layouts are generated outside React.
 - Focus filters rendering to the active asset, fits its crop-aware bounds and restores the Browse camera on exit.
+- Compare filters rendering, picking and high-detail residency to the first six selected assets, preserves each effective
+  aspect ratio, centres incomplete rows and fits their union without moving camera state into React.
 - Multi-LOD atlas keys allow 160 and 640 px representations to coexist during progressive replacement.
 - Synthetic 50,000-instance mode remains available when no catalogue is loaded.
 - Catalogue assets use stable renderer keys shared with preview jobs.
@@ -104,7 +114,8 @@
 - An sRGB texture-array atlas accepts real preview uploads.
 - Uploads are bounded to two per frame and 8 MiB per frame.
 - Scene instances carry atlas layer and UV information.
-- Selection is represented in the native scene shader.
+- Selection is represented in the native scene shader; the active item receives a thicker pixel-stable pastel-yellow
+  outline while the other compared selections retain the thinner selection outline.
 - Crop-aware scene bounds are indexed in a reusable `SpatialHash` for visibility and overscan queries.
 - Off-window atlas allocations are returned to a reusable free-slot list when the Grid page changes.
 - Retained selections outside the active page remain semantic nodes without pinning GPU residency.
@@ -336,6 +347,22 @@ component-structure warnings. Those results cover scan cancellation, worker reco
 by its confirmed Undo, and the 10 000-image Grid→Focus path at that older source state; they are not evidence for the
 current package migration. Generated E2E logs are sanitized before artifact validation.
 
+During development of the Viewer/Compare checkpoint based on
+`4aaa2e7bfe432cdbd7f3564f2f088927553154cd`, the macOS working tree had diagnostic, non-eligible validation because
+it was intentionally dirty while the tranche was being finished:
+
+- TypeScript typecheck is green; Vitest passes desktop 160/160, contracts 29/29, UI 3/3 and E2E support 24/24.
+- Browser E2E passes 23/23, including Compare active-item navigation, Focus return, rename refresh fencing and the
+  post-success negative case.
+- Native macOS E2E passes restart seed 1/1, restart verify 1/1, desktop smoke 17/17, Tauri bridge 1/1 and the Metal
+  viewport 1/1. The viewport proof includes three decoded samples, Compare accessibility/focus, simulated DPI
+  transitions and surface/device recovery.
+- Renderer tests pass 22/22, viewport-engine tests pass 12/12, desktop Rust tests pass 54/54 and strict desktop Clippy
+  passes with every target and feature.
+- The optimized smoke benchmark remains green at this base SHA on `iv-macos-arm64-local`; the Compare layout report
+  contains 1,000 samples, 0.073333 ms total measured duration and a 0.25 µs maximum. This is useful regression
+  evidence, not a milestone report, until the tree is committed and rerun clean.
+
 ## 4. Validation still required per platform
 
 The versioned local runner replaces hosted automation. Current Windows evidence is split by the contract it proves:
@@ -491,7 +518,8 @@ NVDA behavior, focus announcements and large-selection ergonomics still require 
 
 ## 6. Next implementation sequence
 
-1. Replay the current Viewer package/catalogue/process contracts on macOS at the same SHA as Windows.
+1. Commit the current Viewer/Compare tranche, rerun the macOS local profiles on that clean SHA, then replay the same
+   SHA on Windows.
 2. Execute the remaining human Windows gates: Precision Touchpad, physical mixed-DPI display movement, real
    sleep/resume, Narrator/NVDA and energy observation.
 3. Re-run the local `full` profile on both operating systems at one clean SHA and close the V16 truth snapshot from its

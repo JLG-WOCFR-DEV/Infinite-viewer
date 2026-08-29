@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 
 import {
   applyLocationSelection,
+  moveActiveLocationToSelectionBoundary,
+  moveActiveLocationWithinSelection,
   moveLocationSelection,
   moveLocationSelectionToBoundary,
   selectAllAssets,
@@ -70,6 +72,37 @@ describe('library selection', () => {
     );
     expect(toggled.selectedLocationKeys).toEqual([locationKey(1), locationKey(2), locationKey(3)]);
     expect(selectAllAssets(state()).selectedLocationKeys).toEqual(assets.map(({ locationKey: key }) => key));
+  });
+
+  it('activates one compared item without collapsing the multi-selection', () => {
+    const compared = state({
+      selectedLocationKeys: [locationKey(1), locationKey(2), locationKey(3)],
+    });
+    expect(applyLocationSelection(compared, locationKey(3), 'activate')).toEqual({
+      selectedLocationKey: locationKey(3),
+      selectedLocationKeys: [locationKey(1), locationKey(2), locationKey(3)],
+      selectionAnchorLocationKey: locationKey(1),
+    });
+    expect(applyLocationSelection(compared, locationKey(4), 'activate')).toEqual({
+      selectedLocationKey: locationKey(1),
+      selectedLocationKeys: [locationKey(1), locationKey(2), locationKey(3)],
+      selectionAnchorLocationKey: locationKey(1),
+    });
+  });
+
+  it('moves the active comparison item without changing the ordered selection', () => {
+    const compared = state({
+      selectedLocationKey: locationKey(2),
+      selectedLocationKeys: [locationKey(0), locationKey(2), locationKey(4)],
+    });
+    expect(moveActiveLocationWithinSelection(compared, 1)).toMatchObject({
+      selectedLocationKey: locationKey(4),
+      selectedLocationKeys: [locationKey(0), locationKey(2), locationKey(4)],
+    });
+    expect(moveActiveLocationWithinSelection(compared, -1).selectedLocationKey).toBe(locationKey(0));
+    expect(moveActiveLocationWithinSelection(compared, 20).selectedLocationKey).toBe(locationKey(4));
+    expect(moveActiveLocationToSelectionBoundary(compared, 'first').selectedLocationKey).toBe(locationKey(0));
+    expect(moveActiveLocationToSelectionBoundary(compared, 'last').selectedLocationKey).toBe(locationKey(4));
   });
 
   it('ignores identifiers outside the resident window', () => {
