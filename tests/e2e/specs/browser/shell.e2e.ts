@@ -511,6 +511,12 @@ describe('Infinite Viewer browser shell', () => {
     await $('[data-testid="interface-mode-toggle"]').click();
     await expect(app).toHaveAttribute('data-interface-mode', 'spatial');
     await expect($('[data-testid="spatial-view-dock"]')).toBeDisplayed();
+    await expect(
+      $('[data-testid="spatial-view-dock"] [data-testid="command-palette-trigger"]'),
+    ).toBeDisplayed();
+    await expect($('[data-testid="spatial-view-dock"] [data-testid="camera-reset"]')).toBeDisplayed();
+    await expect($('[data-testid="atlas-toolbar"] [data-testid="command-palette-trigger"]')).not.toExist();
+    await expect($('[data-testid="atlas-toolbar"] [data-testid="camera-reset"]')).not.toExist();
     await expect($('[data-testid="layout-switcher"]')).toHaveAttribute('data-floating', 'true');
     await $('[data-testid="layout-canvas"]').click();
     await expect(app).toHaveAttribute('data-layout-mode', 'canvas');

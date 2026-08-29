@@ -93,6 +93,7 @@ export function SpatialViewDock({
       />
       <div {...stylex.props(styles.tools)}>
         <IconButton
+          data-testid="command-palette-trigger"
           label="Rechercher ou commander"
           icon={<Command size={16} strokeWidth={1.7} />}
           active={commandPaletteOpen}
@@ -100,6 +101,7 @@ export function SpatialViewDock({
           onClick={onOpenCommandPalette}
         />
         <IconButton
+          data-testid="camera-reset"
           label="Réinitialiser la caméra"
           icon={<RotateCw size={16} strokeWidth={1.7} />}
           onClick={onResetCamera}

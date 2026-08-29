@@ -183,19 +183,24 @@ export function ApplicationToolbar({
           disabled={renameActive || folderBusy}
           onClick={onOpenFolder}
         />
-        <IconButton
-          data-testid="command-palette-trigger"
-          label="Rechercher ou commander"
-          icon={<Command size={16} strokeWidth={1.7} />}
-          active={commandPaletteOpen}
-          aria-expanded={commandPaletteOpen}
-          onClick={onOpenCommandPalette}
-        />
-        <IconButton
-          label="Réinitialiser la caméra"
-          icon={<RotateCw size={16} strokeWidth={1.7} />}
-          onClick={onResetCamera}
-        />
+        {interfaceMode === 'gallery' ? (
+          <>
+            <IconButton
+              data-testid="command-palette-trigger"
+              label="Rechercher ou commander"
+              icon={<Command size={16} strokeWidth={1.7} />}
+              active={commandPaletteOpen}
+              aria-expanded={commandPaletteOpen}
+              onClick={onOpenCommandPalette}
+            />
+            <IconButton
+              data-testid="camera-reset"
+              label="Réinitialiser la caméra"
+              icon={<RotateCw size={16} strokeWidth={1.7} />}
+              onClick={onResetCamera}
+            />
+          </>
+        ) : null}
         <IconButton
           data-testid="theme-toggle"
           label={theme === 'dark' ? 'Passer en mode clair' : 'Passer en mode sombre'}
