@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { calculateRenamePreviewWindow } from './rename-panel';
+import { calculateRenamePreviewWindow, resolveRenameEscapeAction } from './rename-panel-model';
 
 describe('rename preview virtualization', () => {
   it('keeps a ten-thousand-entry preview bounded around the visible rows', () => {
@@ -22,5 +22,17 @@ describe('rename preview virtualization', () => {
       paddingTop: 0,
       paddingBottom: 0,
     });
+  });
+});
+
+describe('rename panel Escape handling', () => {
+  it('closes only when the current operation allows dismissal', () => {
+    expect(resolveRenameEscapeAction('Escape', false, true)).toBe('close');
+    expect(resolveRenameEscapeAction('Escape', false, false)).toBe('block');
+  });
+
+  it('does not intercept unrelated keys or an active IME composition', () => {
+    expect(resolveRenameEscapeAction('Enter', false, true)).toBe('ignore');
+    expect(resolveRenameEscapeAction('Escape', true, true)).toBe('ignore');
   });
 });

@@ -12,7 +12,7 @@ import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
 import { Effect, Either } from 'effect';
 import { ArrowRight, Check, LoaderCircle, X } from 'lucide-react';
-import { useEffect, useId, useRef, useState, type UIEvent } from 'react';
+import { useEffect, useEffectEvent, useId, useRef, useState, type UIEvent } from 'react';
 
 import {
   executeRenamePreview,
@@ -25,11 +25,11 @@ import {
   prepareRenameResume,
   prepareRenameUndoPreview,
 } from '../services/rename-service';
+import { calculateRenamePreviewWindow, resolveRenameEscapeAction } from './rename-panel-model';
 
 const DEFAULT_RENAME_TEMPLATE = '{name}-{seq:000}.{ext}';
 const PREVIEW_ROW_HEIGHT = 44;
 const PREVIEW_VIEWPORT_HEIGHT = 264;
-const PREVIEW_OVERSCAN_ROWS = 5;
 
 type RenameBusyState = 'preview' | 'execute' | 'undoPreview' | 'undoExecute' | 'resume';
 
@@ -48,31 +48,6 @@ interface RenamePanelProps {
   readonly onResumeCompleted: (result: RenameResumeResult) => Promise<void>;
   readonly onResumeInvalidated: (rootId: string, operationId: string) => Promise<void>;
   readonly onExecutionLost?: () => Promise<void>;
-}
-
-export interface RenamePreviewWindow {
-  readonly start: number;
-  readonly end: number;
-  readonly paddingTop: number;
-  readonly paddingBottom: number;
-}
-
-export function calculateRenamePreviewWindow(
-  entryCount: number,
-  scrollTop: number,
-  viewportHeight = PREVIEW_VIEWPORT_HEIGHT,
-): RenamePreviewWindow {
-  const boundedCount = Math.max(Math.trunc(entryCount), 0);
-  const firstVisible = Math.floor(Math.max(scrollTop, 0) / PREVIEW_ROW_HEIGHT);
-  const visibleRows = Math.ceil(Math.max(viewportHeight, 1) / PREVIEW_ROW_HEIGHT);
-  const start = Math.max(firstVisible - PREVIEW_OVERSCAN_ROWS, 0);
-  const end = Math.min(firstVisible + visibleRows + PREVIEW_OVERSCAN_ROWS, boundedCount);
-  return {
-    start,
-    end,
-    paddingTop: start * PREVIEW_ROW_HEIGHT,
-    paddingBottom: Math.max((boundedCount - end) * PREVIEW_ROW_HEIGHT, 0),
-  };
 }
 
 const styles = stylex.create({
@@ -742,16 +717,19 @@ export function RenamePanel({
   const nonDraftMode = historyMode || undoMode;
   const activePreview = undoPreview ?? preview;
 
+  const handleEscapeCapture = useEffectEvent((event: KeyboardEvent) => {
+    const action = resolveRenameEscapeAction(event.key, event.isComposing, canClose);
+    if (action === 'ignore') return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (action === 'close') onClose();
+  });
+
   useEffect(() => {
-    const handleEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (canClose) onClose();
-    };
+    const handleEscape = (event: KeyboardEvent) => handleEscapeCapture(event);
     window.addEventListener('keydown', handleEscape, true);
     return () => window.removeEventListener('keydown', handleEscape, true);
-  }, [canClose, onClose]);
+  }, []);
 
   return (
     <section
