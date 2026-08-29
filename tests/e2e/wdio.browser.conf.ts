@@ -1,7 +1,7 @@
 import { mkdir } from 'node:fs/promises';
 
 import { sanitizeE2EArtifacts } from './desktop-e2e-support';
-import { browserE2EPort } from './browser-e2e-support.mjs';
+import { browserDriverPort, browserE2EPort } from './browser-e2e-support.mjs';
 
 interface BrowserLogEntry {
   readonly level?: string;
@@ -17,15 +17,24 @@ export const chromeCapabilities: WebdriverIO.Capabilities & {
   'goog:loggingPrefs': { browser: 'ALL' },
   'goog:chromeOptions': {
     args: ['--headless=new', '--disable-gpu', '--no-sandbox', '--window-size=1440,1000'],
+    ...(process.env['INFINITE_VIEWER_E2E_CHROME_BINARY']
+      ? { binary: process.env['INFINITE_VIEWER_E2E_CHROME_BINARY'] }
+      : {}),
   },
   'wdio:enforceWebDriverClassic': true,
 };
+
+const configuredDriverPort = process.env['INFINITE_VIEWER_E2E_DRIVER_PORT'];
+const remoteDriver = configuredDriverPort
+  ? { hostname: '127.0.0.1', port: browserDriverPort(configuredDriverPort), path: '/' }
+  : {};
 
 export const config: WebdriverIO.Config = {
   runner: 'local',
   cacheDir: './.cache/wdio',
   specs: ['./specs/browser/**/*.e2e.ts'],
   maxInstances: 1,
+  ...remoteDriver,
   capabilities: [chromeCapabilities],
   logLevel: 'warn',
   baseUrl: `http://127.0.0.1:${browserE2EPort()}`,

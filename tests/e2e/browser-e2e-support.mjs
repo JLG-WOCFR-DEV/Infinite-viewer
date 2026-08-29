@@ -11,6 +11,20 @@ export function browserE2EPort(value = process.env.INFINITE_VIEWER_E2E_PORT) {
   return port;
 }
 
+export function browserDriverPort(value = process.env.INFINITE_VIEWER_E2E_DRIVER_PORT) {
+  if (value === undefined || value === '') {
+    throw new Error('INFINITE_VIEWER_E2E_DRIVER_PORT must be provided by the browser E2E launcher');
+  }
+  return browserE2EPort(value);
+}
+
+export function chromeDriverPortFromOutput(output) {
+  const match = output.match(/ChromeDriver was started successfully on port (\d+)\./u);
+  if (!match) return null;
+  const port = Number(match[1]);
+  return Number.isInteger(port) && port >= 1 && port <= 65_535 ? port : null;
+}
+
 export function browserTestCount(junitReport) {
   const match = junitReport.match(/<testsuites\b[^>]*\btests="(\d+)"/u);
   return match ? Number.parseInt(match[1], 10) : 0;

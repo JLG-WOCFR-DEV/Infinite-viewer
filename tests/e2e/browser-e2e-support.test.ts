@@ -4,8 +4,10 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import {
+  browserDriverPort,
   browserE2EPort,
   browserTestCount,
+  chromeDriverPortFromOutput,
   pruneIncompleteChromedriverCache,
 } from './browser-e2e-support.mjs';
 import { chromeCapabilities } from './wdio.browser.conf';
@@ -16,6 +18,21 @@ describe('browser E2E support', () => {
     expect(browserE2EPort('31420')).toBe(31_420);
     expect(() => browserE2EPort('0')).toThrow('between 1 and 65535');
     expect(() => browserE2EPort('not-a-port')).toThrow('between 1 and 65535');
+  });
+
+  it('requires a launcher-provided ChromeDriver port', () => {
+    expect(browserDriverPort('61586')).toBe(61_586);
+    expect(() => browserDriverPort(undefined)).toThrow('must be provided');
+  });
+
+  it('accepts only an explicit successful ChromeDriver startup line', () => {
+    expect(
+      chromeDriverPortFromOutput(
+        'Starting ChromeDriver on port 0\nChromeDriver was started successfully on port 61586.\n',
+      ),
+    ).toBe(61_586);
+    expect(chromeDriverPortFromOutput('Cannot POST /session')).toBeNull();
+    expect(chromeDriverPortFromOutput('ChromeDriver was started successfully on port 0.')).toBeNull();
   });
 
   it('uses the runner Chrome instead of downloading a second browser', () => {
