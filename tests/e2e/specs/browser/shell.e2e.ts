@@ -21,6 +21,29 @@ async function waitForLibraryRefreshStart(): Promise<void> {
   );
 }
 
+function makeLibraryAsset(rootId: string, suffix: string) {
+  return {
+    assetId: `10000000-0000-4000-8000-0000000001${suffix}`,
+    locationKey: `10000000-0000-4000-8000-0000000002${suffix}`,
+    layoutIndex: 0,
+    rootId,
+    relativePath: `image-${suffix}.png`,
+    fileName: `image-${suffix}.png`,
+    mediaType: 'image/png',
+    width: 1_200,
+    height: 800,
+    rating: 0,
+    favorite: false,
+    label: null,
+    missing: false,
+    geometryRevision: 0,
+    quarterTurns: 0,
+    straightenDegrees: 0,
+    crop: null,
+    previewCachePath: null,
+  };
+}
+
 describe('Infinite Viewer browser shell', () => {
   beforeEach(async () => {
     await browser.url('/');
@@ -33,6 +56,14 @@ describe('Infinite Viewer browser shell', () => {
     await expect($('[data-testid="atlas-viewport"]')).toBeDisplayed();
     await expect($('[data-testid="atlas-empty-open-samples"]')).toBeDisplayed();
     await expect($('[data-testid="atlas-inspector"]')).toExist();
+    await expect($('[data-testid="atlas-inspector"]')).not.toBeDisplayed();
+    await expect($('[data-testid="atlas-status"]')).not.toBeDisplayed();
+    await $('[data-testid="preferences-trigger"]').click();
+    await $('[data-testid="preferences-tab-interface"]').click();
+    await expect($('[data-testid="preferences-preset-minimal"]')).toHaveAttribute('aria-pressed', 'true');
+    await $('[data-testid="preferences-preset-balanced"]').click();
+    await $('[data-testid="preferences-done"]').click();
+    await expect($('[data-testid="atlas-inspector"]')).toBeDisplayed();
     await expect($('[data-testid="atlas-status"]')).toBeDisplayed();
     await expect($('[data-testid="atlas-diagnostic-console"]')).not.toExist();
   });
@@ -96,6 +127,128 @@ describe('Infinite Viewer browser shell', () => {
     const summary = $('[data-testid="library-scan-summary"]');
     await expect(summary).toBeDisplayed();
     await expect(summary).toHaveText('3 indexées · 1 ignorée · 2 disparues · reprise');
+  });
+
+  it('switches between recent libraries from the quiet source rail', async () => {
+    const firstRootId = '10000000-0000-4000-8000-000000000001';
+    const secondRootId = '10000000-0000-4000-8000-000000000002';
+    const firstLibrary = {
+      rootId: firstRootId,
+      rootPath: 'Sélection A',
+      total: 1,
+      offset: 0,
+      assets: [makeLibraryAsset(firstRootId, '01')],
+    };
+    const secondLibrary = {
+      rootId: secondRootId,
+      rootPath: 'Sélection B',
+      total: 1,
+      offset: 0,
+      assets: [makeLibraryAsset(secondRootId, '02')],
+    };
+    await browser.waitUntil(() => browser.execute(() => Boolean(Reflect.get(window, 'infiniteViewerE2E'))));
+    await browser.execute(
+      (libraries) => {
+        const bridge = Reflect.get(window, 'infiniteViewerE2E');
+        if (!bridge || typeof bridge !== 'object') throw new TypeError('Missing Infinite Viewer E2E bridge');
+        const installRecentLibraries = Reflect.get(bridge, 'installRecentLibraries');
+        const hydrateLibrary = Reflect.get(bridge, 'hydrateLibrary');
+        if (typeof installRecentLibraries !== 'function' || typeof hydrateLibrary !== 'function') {
+          throw new TypeError('Missing recent library E2E bridge');
+        }
+        Reflect.apply(installRecentLibraries, bridge, [libraries]);
+        Reflect.apply(hydrateLibrary, bridge, [libraries[0]]);
+      },
+      [firstLibrary, secondLibrary],
+    );
+
+    const firstSource = $(`[data-testid="library-source-${firstRootId}"]`);
+    const secondSource = $(`[data-testid="library-source-${secondRootId}"]`);
+    await expect(firstSource).toHaveAttribute('aria-current', 'page');
+    await expect(secondSource).toBeDisplayed();
+    await secondSource.click();
+    await expect(secondSource).toHaveAttribute('aria-current', 'page');
+    await expect(firstSource).not.toHaveAttribute('aria-current');
+    await expect($('[data-testid="inspector-name"]')).toHaveText('image-02.png');
+  });
+
+  it('creates, browses, updates and deletes a persistent manual collection', async () => {
+    const rootId = '21000000-0000-4000-8000-000000000001';
+    const assets = ['31', '32', '33'].map((suffix, layoutIndex) => ({
+      ...makeLibraryAsset(rootId, suffix),
+      layoutIndex,
+    }));
+    await browser.waitUntil(() => browser.execute(() => Boolean(Reflect.get(window, 'infiniteViewerE2E'))));
+    await browser.execute(
+      (payload) => {
+        const bridge = Reflect.get(window, 'infiniteViewerE2E');
+        const hydrateLibrary =
+          bridge && typeof bridge === 'object' ? Reflect.get(bridge, 'hydrateLibrary') : null;
+        if (typeof hydrateLibrary !== 'function') throw new TypeError('Missing library bridge');
+        Reflect.apply(hydrateLibrary, bridge, [payload]);
+      },
+      {
+        rootId,
+        rootPath: 'Collections',
+        total: assets.length,
+        offset: 0,
+        assets,
+      },
+    );
+    await browser.execute((locationKey) => {
+      const bridge = Reflect.get(window, 'infiniteViewerE2E');
+      const selectLocation =
+        bridge && typeof bridge === 'object' ? Reflect.get(bridge, 'selectLocation') : null;
+      if (typeof selectLocation !== 'function') throw new TypeError('Missing selection bridge');
+      Reflect.apply(selectLocation, bridge, [locationKey, 'toggle']);
+    }, assets[1]?.locationKey);
+
+    await $('[data-testid="collection-create"]').click();
+    await $('[data-testid="collection-name-input"]').setValue('Portfolio');
+    await $('button[aria-label="Créer la collection"]').click();
+
+    const collection = $('button*=Portfolio');
+    await collection.waitForDisplayed();
+    await expect(collection).toHaveAttribute('aria-current', 'page');
+    await expect(collection).toHaveText(expect.stringContaining('2'));
+    await expect($('[data-testid="library-total"]')).toHaveText('2');
+
+    await $('[data-testid="layout-focus"]').click();
+    await expect($('[data-testid="active-image-position"]')).toHaveText('2 / 2');
+    await $('[data-testid="active-image-next"]').click();
+    await expect($('[data-testid="active-image-position"]')).toHaveText('2 / 2');
+    await $('[data-testid="active-image-previous"]').click();
+    await expect($('[data-testid="active-image-position"]')).toHaveText('1 / 2');
+    await $('[data-testid="active-image-previous"]').click();
+    await expect($('[data-testid="active-image-position"]')).toHaveText('1 / 2');
+    await browser.keys('Escape');
+
+    await $('[data-testid="collection-all-images"]').click();
+    await expect($('[data-testid="library-total"]')).toHaveText('3');
+    await browser.execute((locationKey) => {
+      const bridge = Reflect.get(window, 'infiniteViewerE2E');
+      const selectLocation =
+        bridge && typeof bridge === 'object' ? Reflect.get(bridge, 'selectLocation') : null;
+      if (typeof selectLocation !== 'function') throw new TypeError('Missing selection bridge');
+      Reflect.apply(selectLocation, bridge, [locationKey]);
+    }, assets[2]?.locationKey);
+
+    const collectionTestId = await collection.getAttribute('data-testid');
+    if (!collectionTestId?.startsWith('collection-')) throw new TypeError('Missing collection identity');
+    const collectionId = collectionTestId.slice('collection-'.length);
+    await $(`[data-testid="collection-membership-${collectionId}"]`).click();
+    await expect(collection).toHaveText(expect.stringContaining('3'));
+    await collection.click();
+    await expect($('[data-testid="library-total"]')).toHaveText('3');
+
+    await $(`[data-testid="collection-membership-${collectionId}"]`).click();
+    await expect($('[data-testid="library-total"]')).toHaveText('2');
+    await expect(collection).toHaveText(expect.stringContaining('2'));
+
+    await $('[data-testid="collection-delete"]').click();
+    await $('[data-testid="collection-delete-confirm"]').click();
+    await collection.waitForExist({ reverse: true });
+    await expect($('[data-testid="collection-all-images"]')).toHaveAttribute('aria-current', 'page');
   });
 
   it('shows an empty inspector note until an image is selected', async () => {
@@ -302,6 +455,73 @@ describe('Infinite Viewer browser shell', () => {
     await expect($('[data-testid="geometry-crop-apply"]')).not.toExist();
   });
 
+  it('keeps rotation and editing controls independently customizable', async () => {
+    const rootId = '00000000-0000-4000-8000-000000000031';
+    await browser.waitUntil(() => browser.execute(() => Boolean(Reflect.get(window, 'infiniteViewerE2E'))));
+    await browser.execute(
+      (payload) => {
+        const bridge = Reflect.get(window, 'infiniteViewerE2E');
+        if (!bridge || typeof bridge !== 'object') throw new TypeError('Missing Infinite Viewer E2E bridge');
+        const hydrateLibrary = Reflect.get(bridge, 'hydrateLibrary');
+        if (typeof hydrateLibrary !== 'function') throw new TypeError('Missing hydrateLibrary bridge');
+        Reflect.apply(hydrateLibrary, bridge, [payload]);
+      },
+      {
+        rootId,
+        rootPath: '/synthetic/custom-controls-library',
+        total: 1,
+        offset: 0,
+        assets: [
+          {
+            assetId: '00000000-0000-4000-8000-000000000032',
+            locationKey: '00000000-0000-4000-8000-000000000033',
+            layoutIndex: 0,
+            rootId,
+            relativePath: 'custom-controls.png',
+            fileName: 'custom-controls.png',
+            mediaType: 'image/png',
+            width: 1_200,
+            height: 800,
+            rating: 0,
+            favorite: false,
+            label: null,
+            missing: false,
+            geometryRevision: 0,
+            quarterTurns: 0,
+            straightenDegrees: 0,
+            crop: null,
+            previewCachePath: null,
+          },
+        ],
+      },
+    );
+
+    await $('[data-testid="preferences-trigger"]').click();
+    await $('[data-testid="preferences-tab-controls"]').click();
+    const editingSwitch = $('[aria-labelledby="pref-editing-label"]');
+    const rotationSwitch = $('[aria-labelledby="pref-rotation-label"]');
+    await expect(editingSwitch).toHaveAttribute('aria-checked', 'true');
+    await expect(rotationSwitch).toHaveAttribute('aria-checked', 'true');
+
+    await editingSwitch.click();
+    await expect($('[data-testid="geometry-controls"]')).toExist();
+    await expect($('[data-testid="geometry-rotate-left"]')).toExist();
+    await expect($('[data-testid="geometry-straighten"]')).not.toExist();
+    await expect($('[data-testid="geometry-crop-free"]')).not.toExist();
+
+    await rotationSwitch.click();
+    await expect($('[data-testid="geometry-controls"]')).not.toExist();
+
+    await editingSwitch.click();
+    await expect($('[data-testid="geometry-controls"]')).toExist();
+    await expect($('[data-testid="geometry-rotate-left"]')).not.toExist();
+    await expect($('[data-testid="geometry-straighten"]')).toExist();
+    await expect($('[data-testid="geometry-crop-free"]')).toExist();
+
+    await rotationSwitch.click();
+    await $('[data-testid="preferences-done"]').click();
+  });
+
   it('combines rating, favorite and label filters over the catalog', async () => {
     const rootId = '00000000-0000-4000-8000-000000000011';
     const classifications = [
@@ -384,7 +604,9 @@ describe('Infinite Viewer browser shell', () => {
     expect(geometry.journalHeight).toBeGreaterThan(100);
     expect(Math.abs(geometry.journalBottom - geometry.statusTop)).toBeLessThanOrEqual(1);
     expect(geometry.statusHeight).toBeLessThanOrEqual(32);
-    await $('[data-testid="diagnostic-console-toggle"]').click();
+    const close = $('[data-testid="diagnostic-console-close"]');
+    await expect(close).toHaveAttribute('aria-label', 'Fermer le journal');
+    await close.click();
     await expect($('[data-testid="atlas-diagnostic-console"]')).not.toExist();
   });
 
@@ -520,6 +742,7 @@ describe('Infinite Viewer browser shell', () => {
     await expect($('[data-testid="layout-switcher"]')).toHaveAttribute('data-floating', 'true');
     await $('[data-testid="layout-canvas"]').click();
     await expect(app).toHaveAttribute('data-layout-mode', 'canvas');
+    await expect($('[data-testid="canvas-reveal-selection"]')).toBeDisplayed();
 
     await browser.url('/');
     app = $('[data-testid="atlas-app"]');
@@ -532,6 +755,99 @@ describe('Infinite Viewer browser shell', () => {
     await expect($('[data-testid="layout-switcher"]')).toHaveAttribute('data-floating', 'false');
     await $('[data-testid="layout-grid"]').click();
     await expect(app).toHaveAttribute('data-layout-mode', 'grid');
+  });
+
+  it('persists a highly customizable interface and keeps settings recoverable in image-only mode', async () => {
+    const app = $('[data-testid="atlas-app"]');
+    await $('[data-testid="preferences-trigger"]').click();
+    await expect($('[data-testid="preferences-panel"]')).toBeDisplayed();
+
+    await $('[data-testid="theme-style-shadcn"]').click();
+    await $('[data-testid="theme-light"]').click();
+    await expect(app).toHaveAttribute('data-theme-style', 'shadcn');
+    await expect(app).toHaveAttribute('data-theme', 'light');
+
+    await $('[data-testid="font-family-humanist"]').click();
+    await $('[data-testid="font-scale"]').click();
+    await browser.keys([
+      'Home',
+      'ArrowRight',
+      'ArrowRight',
+      'ArrowRight',
+      'ArrowRight',
+      'ArrowRight',
+      'ArrowRight',
+    ]);
+    await expect(app).toHaveAttribute('data-font-family', 'humanist');
+    await expect(app).toHaveAttribute('data-font-scale', '1.2');
+    const typography = await browser.execute(() => {
+      const application = document.querySelector('[data-testid="atlas-app"]');
+      const panelTitle = document.querySelector('[data-testid="preferences-panel"] h2');
+      if (!(application instanceof HTMLElement) || !(panelTitle instanceof HTMLElement)) {
+        throw new TypeError('Missing typography verification surface');
+      }
+      return {
+        fontFamily: getComputedStyle(application).fontFamily,
+        panelTitleSize: Number.parseFloat(getComputedStyle(panelTitle).fontSize),
+      };
+    });
+    expect(typography.fontFamily).toContain('Avenir Next');
+    expect(typography.panelTitleSize).toBeCloseTo(21.6, 1);
+
+    await $('[data-testid="preferences-tab-interface"]').click();
+    const favoritesSwitch = $('[aria-labelledby="pref-favorites-label"]');
+    await favoritesSwitch.click();
+    await expect($('[data-testid="filter-favorite"]')).not.toExist();
+    await favoritesSwitch.click();
+    await expect($('[data-testid="filter-favorite"]')).toExist();
+    const preferencesAccessibility = await new AxeBuilder({ client: browser })
+      .include('[data-testid="preferences-panel"]')
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'])
+      .analyze();
+    expect(preferencesAccessibility.violations).toEqual([]);
+
+    await $('[data-testid="preferences-tab-shortcuts"]').click();
+    await expect($('[data-testid="shortcut-zoomIn"]')).toHaveText('+');
+    await expect($('[data-testid="shortcut-zoomOut"]')).toHaveText('-');
+    await $('[data-testid="preferences-tab-interface"]').click();
+    await $('[data-testid="preferences-preset-minimal"]').click();
+    await expect(app).toHaveAttribute('data-toolbar-visible', 'true');
+    await expect(app).toHaveAttribute('data-status-visible', 'false');
+    await expect($('[data-testid="atlas-sidebar"]')).toBeDisplayed();
+    await expect($('[data-testid="atlas-inspector"]')).not.toBeDisplayed();
+    await $('[data-testid="preferences-preset-image-only"]').click();
+    await expect(app).toHaveAttribute('data-toolbar-visible', 'false');
+    await expect($('[data-testid="atlas-sidebar"]')).not.toBeDisplayed();
+    await $('[data-testid="preferences-done"]').click();
+    await expect($('[data-testid="preferences-panel"]')).not.toExist();
+
+    await browser.execute(() => {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: ',',
+          metaKey: /Mac/.test(navigator.platform),
+          ctrlKey: !/Mac/.test(navigator.platform),
+          bubbles: true,
+        }),
+      );
+    });
+    await expect($('[data-testid="preferences-panel"]')).toBeDisplayed();
+    await $('[data-testid="preferences-tab-interface"]').click();
+    await $('[data-testid="preferences-preset-balanced"]').click();
+    await expect(app).toHaveAttribute('data-toolbar-visible', 'true');
+    await expect(app).toHaveAttribute('data-status-visible', 'true');
+    await expect($('[data-testid="atlas-sidebar"]')).toBeDisplayed();
+    await expect($('[data-testid="atlas-inspector"]')).toBeDisplayed();
+
+    await $('[data-testid="preferences-tab-appearance"]').click();
+    await expect(app).toHaveAttribute('data-font-family', 'humanist');
+    await expect(app).toHaveAttribute('data-font-scale', '1.2');
+    await $('[data-testid="theme-style-macos"]').click();
+    await $('[data-testid="theme-dark"]').click();
+    await $('[data-testid="font-family-geist"]').click();
+    await $('[data-testid="font-scale"]').click();
+    await browser.keys(['Home', 'ArrowRight', 'ArrowRight']);
+    await $('[data-testid="preferences-done"]').click();
   });
 
   it('keeps the spatial canvas and dock inside the minimum desktop window', async () => {
@@ -585,7 +901,6 @@ describe('Infinite Viewer browser shell', () => {
         '[data-testid="atlas-toolbar"]',
         '[data-testid="layout-switcher"]',
         '[data-testid="command-palette-trigger"]',
-        '[data-testid="app-mark"]',
         '[data-testid="atlas-sidebar"]',
         '[data-testid="atlas-inspector"]',
         '[data-testid="atlas-status"]',

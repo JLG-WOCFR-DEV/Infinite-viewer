@@ -4,6 +4,10 @@ import { describe, expect, it } from 'vitest';
 import {
   AssetNoteSchema,
   BrowseClassificationFilterSchema,
+  CanvasPositionBatchUpdateSchema,
+  CollectionMembershipMutationSchema,
+  ManualCollectionSummariesSchema,
+  RecentLibrarySummariesSchema,
   ScanProgressSchema,
   SearchBrowsePageSchema,
 } from './browse';
@@ -27,7 +31,22 @@ const SEARCH_ASSET = {
   straightenDegrees: 0,
   crop: null,
   previewCachePath: null,
+  canvasRect: null,
 } as const;
+
+describe('CanvasPositionBatchUpdateSchema', () => {
+  it('keeps location identities distinct in a group commit', () => {
+    const update = Schema.decodeUnknownSync(CanvasPositionBatchUpdateSchema)({
+      rootId: 'root-1',
+      positions: [
+        { locationKey: '00000000-0000-4000-8000-000000000001', rect: [-120, 80, 320, 180] },
+        { locationKey: '00000000-0000-4000-8000-000000000002', rect: [240, 200, 160, 90] },
+      ],
+    });
+
+    expect(update.positions).toHaveLength(2);
+  });
+});
 
 describe('AssetNoteSchema', () => {
   it('accepts a Unicode note at the durable bound', () => {
@@ -70,6 +89,46 @@ describe('BrowseClassificationFilterSchema', () => {
   });
 });
 
+describe('RecentLibrarySummariesSchema', () => {
+  it('keeps opaque roots and bounded display metadata at the IPC boundary', () => {
+    expect(
+      Schema.decodeUnknownSync(RecentLibrarySummariesSchema)([
+        { rootId: 'root-1', rootPath: 'Studio', total: 42 },
+      ]),
+    ).toEqual([{ rootId: 'root-1', rootPath: 'Studio', total: 42 }]);
+  });
+
+  it('rejects negative catalogue totals', () => {
+    expect(() =>
+      Schema.decodeUnknownSync(RecentLibrarySummariesSchema)([
+        { rootId: 'root-1', rootPath: 'Studio', total: -1 },
+      ]),
+    ).toThrow(/total|nonNegative/);
+  });
+});
+
+describe('manual collection schemas', () => {
+  it('accepts bounded summaries and membership mutation counts', () => {
+    const collectionId = '00000000-0000-4000-8000-000000000099';
+    expect(
+      Schema.decodeUnknownSync(ManualCollectionSummariesSchema)([
+        { collectionId, name: 'Portfolio', assetCount: 12 },
+      ]),
+    ).toEqual([{ collectionId, name: 'Portfolio', assetCount: 12 }]);
+    expect(
+      Schema.decodeUnknownSync(CollectionMembershipMutationSchema)({ collectionId, changedCount: 2 }),
+    ).toEqual({ collectionId, changedCount: 2 });
+  });
+
+  it('rejects malformed identities, empty names and negative counts', () => {
+    expect(() =>
+      Schema.decodeUnknownSync(ManualCollectionSummariesSchema)([
+        { collectionId: 'collection-1', name: '', assetCount: -1 },
+      ]),
+    ).toThrow(/collectionId|UUID|name|assetCount/);
+  });
+});
+
 describe('SearchBrowsePageSchema', () => {
   it('keeps the canonical layout index attached to each search result', () => {
     const page = Schema.decodeUnknownSync(SearchBrowsePageSchema)({
@@ -106,6 +165,26 @@ describe('SearchBrowsePageSchema', () => {
         assets: [withoutLocationKey],
       }),
     ).toThrow(/locationKey/);
+  });
+
+  it('accepts a persisted positive Canvas rectangle and rejects zero-sized placement', () => {
+    const page = Schema.decodeUnknownSync(SearchBrowsePageSchema)({
+      rootId: 'root-1',
+      query: 'bretagne',
+      offset: 0,
+      total: 1,
+      assets: [{ ...SEARCH_ASSET, canvasRect: [-120.5, 87.25, 320, 180] }],
+    });
+    expect(page.assets[0]?.canvasRect).toEqual([-120.5, 87.25, 320, 180]);
+    expect(() =>
+      Schema.decodeUnknownSync(SearchBrowsePageSchema)({
+        rootId: 'root-1',
+        query: 'bretagne',
+        offset: 0,
+        total: 1,
+        assets: [{ ...SEARCH_ASSET, canvasRect: [0, 0, 0, 180] }],
+      }),
+    ).toThrow(/canvasRect|positive/);
   });
 });
 

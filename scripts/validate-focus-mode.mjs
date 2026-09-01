@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 
 const require = createRequire(import.meta.url);
-const ts = require('typescript');
+const ts = require('typescript-compiler-api');
 const scheduling = await loadTypeScriptModule('apps/desktop/src/hooks/preview-scheduling.ts');
 
 const locationKey = (index) => `00000000-0000-4000-8000-${index.toString().padStart(12, '0')}`;
@@ -80,7 +80,10 @@ assert(app.includes('onItemActivate={activateFocus}'), 'Double-click item activa
 assert(app.includes('useFocusNavigation({'), 'Extracted Focus navigation owner is not wired');
 assert(focusNavigation.includes('private generation = 0'), 'Stale Focus navigation guard missing');
 assert(
-  focusNavigation.includes('attempt.readPage(attempt.rootId, request.offset, request.limit, attempt.filter)'),
+  focusNavigation.includes('const request = createFocusPageRequest(attempt.total, targetIndex)') &&
+    focusNavigation.includes('const page = await attempt.readPage(') &&
+    focusNavigation.includes('request.offset,') &&
+    focusNavigation.includes('request.limit,'),
   'Bounded Focus page read missing',
 );
 assert(focusNavigation.includes("boundary === 'first' ? 0 : total - 1"), 'Focus boundary navigation missing');

@@ -1,6 +1,7 @@
 import { VIEWPORT_EVENTS } from '@infinite-viewer/contracts';
 import type {
   BrowseAsset,
+  CanvasPositionBatchUpdate,
   LayoutMode,
   NormalizedCrop,
   ThemeMode,
@@ -17,6 +18,7 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type RefObject,
 } from 'react';
 
 import { useViewportInput } from '../hooks/use-viewport-input';
@@ -45,12 +47,14 @@ interface ViewportRegionProps {
     readonly straightenDegrees: number;
     readonly lockedAspectRatio: number | null;
   } | null;
+  readonly zoomSensitivity: number;
   readonly onItemSelect: (itemId: string | null, mode?: AssetSelectionMode) => void;
   readonly onItemActivate: (itemId: string) => void;
   readonly onOpenFolder: () => void;
   readonly onOpenSamples: () => void;
   readonly dropHover: boolean;
   readonly onCropPreviewChange: (assetId: string, crop: NormalizedCrop) => void;
+  readonly onCanvasPositionChange: (update: CanvasPositionBatchUpdate, anchorLocationKey: string) => void;
   readonly onRendererStateChange: (result: ViewportSyncResult) => void;
 }
 
@@ -76,7 +80,7 @@ const styles = stylex.create({
     alignItems: 'center',
     gap: 8,
     color: viewerTokens.textMuted,
-    fontSize: 11,
+    fontSize: viewerTokens.fontSizeLabel,
     letterSpacing: '0.01em',
     pointerEvents: 'none',
   },
@@ -97,21 +101,21 @@ const styles = stylex.create({
   },
   emptyMark: {
     color: viewerTokens.textMuted,
-    fontSize: 34,
+    fontSize: viewerTokens.fontSizeDisplay,
     fontWeight: 650,
     lineHeight: 1,
   },
   emptyTitle: {
     margin: 0,
     color: viewerTokens.text,
-    fontSize: 18,
+    fontSize: viewerTokens.fontSizeTitle,
     fontWeight: 650,
   },
   emptyDescription: {
     maxWidth: 360,
     margin: 0,
     color: viewerTokens.textMuted,
-    fontSize: 12,
+    fontSize: viewerTokens.fontSizeBody,
     lineHeight: 1.55,
   },
   emptyAction: {
@@ -126,7 +130,7 @@ const styles = stylex.create({
     backgroundColor: 'transparent',
     color: viewerTokens.text,
     cursor: 'pointer',
-    fontSize: 12,
+    fontSize: viewerTokens.fontSizeBody,
     fontWeight: 650,
     ':hover': {
       backgroundColor: viewerTokens.surfaceSelected,
@@ -226,6 +230,7 @@ function buildScenePayload(
         cropRect: crop ? ([crop.x, crop.y, crop.width, crop.height] as const) : ([0, 0, 1, 1] as const),
         cropEditing,
         cropAspectRatio: cropEditing ? cropPreview.lockedAspectRatio : null,
+        canvasRect: asset.canvasRect,
         selected: selected.has(asset.locationKey),
         active: asset.locationKey === activeItemId,
         accessibilityLabel: asset.fileName,
@@ -244,6 +249,60 @@ function accessibilityNodeId(itemId: string): string {
   return `atlas-visible-item-${itemId}`;
 }
 
+interface EmptyViewportProps {
+  readonly rootRef: RefObject<HTMLDivElement | null>;
+  readonly dropHover: boolean;
+  readonly onOpenFolder: () => void;
+  readonly onOpenSamples: () => void;
+}
+
+function EmptyViewport({ rootRef, dropHover, onOpenFolder, onOpenSamples }: EmptyViewportProps) {
+  return (
+    <main
+      data-testid="atlas-viewport"
+      data-drop-hover={dropHover ? 'true' : 'false'}
+      ref={rootRef}
+      {...stylex.props(styles.root)}
+      aria-label="Viewport Infinite Viewer"
+    >
+      <div
+        data-testid="atlas-library-drop-target"
+        data-drop-hover={dropHover ? 'true' : 'false'}
+        {...stylex.props(styles.emptyState, dropHover && styles.emptyDropTarget)}
+      >
+        <div {...stylex.props(styles.emptyContent)}>
+          <span {...stylex.props(styles.emptyMark)} aria-hidden="true">
+            ∞
+          </span>
+          <h1 {...stylex.props(styles.emptyTitle)}>Votre bibliothèque, sans friction</h1>
+          <p {...stylex.props(styles.emptyDescription)}>
+            Déposez un dossier d’images, ou ouvrez les trois exemples inclus. Les originaux restent à leur
+            place.
+          </p>
+          <div {...stylex.props(styles.emptyActions)}>
+            <button
+              type="button"
+              data-testid="atlas-empty-open-folder"
+              {...stylex.props(styles.emptyAction)}
+              onClick={onOpenFolder}
+            >
+              Ajouter un dossier
+            </button>
+            <button
+              type="button"
+              data-testid="atlas-empty-open-samples"
+              {...stylex.props(styles.emptyAction, styles.emptyActionAccent)}
+              onClick={onOpenSamples}
+            >
+              Ouvrir les exemples
+            </button>
+          </div>
+        </div>
+      </div>
+    </main>
+  );
+}
+
 export function ViewportRegion({
   layoutMode,
   theme,
@@ -254,12 +313,14 @@ export function ViewportRegion({
   selectedItemIds,
   activeItemId,
   cropPreview,
+  zoomSensitivity,
   onItemSelect,
   onItemActivate,
   onOpenFolder,
   onOpenSamples,
   dropHover,
   onCropPreviewChange,
+  onCanvasPositionChange,
   onRendererStateChange,
 }: ViewportRegionProps) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -271,7 +332,21 @@ export function ViewportRegion({
     targetRef: rootRef,
     enabled: nativeReady && totalAssets > 0,
     cropEditing: cropPreview !== null,
+    zoomSensitivity,
     onCropChange: (update) => onCropPreviewChange(update.assetId, update.crop),
+    onCanvasPositionChange: (commit) => {
+      const assetsByLocation = new Map(assets.map((asset) => [asset.locationKey, asset] as const));
+      const anchor = assetsByLocation.get(commit.anchorItemId);
+      if (!anchor) return;
+      const positions = commit.positions.flatMap((position) => {
+        const asset = assetsByLocation.get(position.itemId);
+        return asset?.rootId === anchor.rootId
+          ? [{ locationKey: asset.locationKey, rect: position.rect }]
+          : [];
+      });
+      if (positions.length !== commit.positions.length) return;
+      onCanvasPositionChange({ rootId: anchor.rootId, positions }, anchor.locationKey);
+    },
     onRendererStateChange,
   });
 
@@ -383,13 +458,26 @@ export function ViewportRegion({
       animationFrame = requestAnimationFrame(performSync);
     };
 
+    const scheduleResumeSync = () => {
+      if (retryTimeout !== null) {
+        window.clearTimeout(retryTimeout);
+        retryTimeout = null;
+      }
+      if (animationFrame !== null) {
+        cancelAnimationFrame(animationFrame);
+      }
+      // An occluded WebView can suspend animation frames. Resume recovery must
+      // still reach the native renderer so it can recreate a lost GPU device.
+      performSync();
+    };
+
     const observer = new ResizeObserver(scheduleSync);
     observer.observe(element);
     window.addEventListener('resize', scheduleSync);
     window.addEventListener('focus', scheduleSync);
     if (window.__TAURI_INTERNALS__ !== undefined) {
       void import('@tauri-apps/api/event')
-        .then(({ listen }) => listen(VIEWPORT_EVENTS.resume, scheduleSync))
+        .then(({ listen }) => listen(VIEWPORT_EVENTS.resume, scheduleResumeSync))
         .then((unlisten) => {
           if (cancelled) unlisten();
           else unlistenForResume = unlisten;
@@ -467,48 +555,12 @@ export function ViewportRegion({
 
   if (totalAssets === 0) {
     return (
-      <main
-        data-testid="atlas-viewport"
-        data-drop-hover={dropHover ? 'true' : 'false'}
-        ref={rootRef}
-        {...stylex.props(styles.root)}
-        aria-label="Viewport Infinite Viewer"
-      >
-        <div
-          data-testid="atlas-library-drop-target"
-          data-drop-hover={dropHover ? 'true' : 'false'}
-          {...stylex.props(styles.emptyState, dropHover && styles.emptyDropTarget)}
-        >
-          <div {...stylex.props(styles.emptyContent)}>
-            <span {...stylex.props(styles.emptyMark)} aria-hidden="true">
-              ∞
-            </span>
-            <h1 {...stylex.props(styles.emptyTitle)}>Votre bibliothèque, sans friction</h1>
-            <p {...stylex.props(styles.emptyDescription)}>
-              Déposez un dossier d’images, ou ouvrez les trois exemples inclus. Les originaux restent à leur
-              place.
-            </p>
-            <div {...stylex.props(styles.emptyActions)}>
-              <button
-                type="button"
-                data-testid="atlas-empty-open-folder"
-                {...stylex.props(styles.emptyAction)}
-                onClick={onOpenFolder}
-              >
-                Ajouter un dossier
-              </button>
-              <button
-                type="button"
-                data-testid="atlas-empty-open-samples"
-                {...stylex.props(styles.emptyAction, styles.emptyActionAccent)}
-                onClick={onOpenSamples}
-              >
-                Ouvrir les exemples
-              </button>
-            </div>
-          </div>
-        </div>
-      </main>
+      <EmptyViewport
+        rootRef={rootRef}
+        dropHover={dropHover}
+        onOpenFolder={onOpenFolder}
+        onOpenSamples={onOpenSamples}
+      />
     );
   }
 

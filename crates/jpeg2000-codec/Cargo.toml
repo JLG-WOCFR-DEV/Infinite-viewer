@@ -1,0 +1,23 @@
+[package]
+name = "infinite-viewer-jpeg2000-codec"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "atlas_jpeg2000_codec"
+path = "src/lib.rs"
+
+[dependencies]
+hayro-jpeg2000.workspace = true
+image.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+
+[lints]
+workspace = true

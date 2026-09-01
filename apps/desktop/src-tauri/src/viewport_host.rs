@@ -16,14 +16,16 @@ use std::time::{Duration, Instant};
 use atlas_accessibility_bridge::{VirtualAccessibilityNode, VirtualAccessibilityTree};
 use atlas_app::{
     NormalizedCropPayload, ThemeMode, ViewportAccessibilityNode, ViewportAccessibilitySnapshot,
-    ViewportBenchmarkSnapshot, ViewportCropUpdate, ViewportInputBatch, ViewportInputResult,
-    ViewportPageWindow, ViewportPickPayload, ViewportPickResult, ViewportReplayResult, ViewportScenePayload,
-    ViewportSyncPayload, ViewportSyncResult, ViewportVisibilitySnapshot,
+    ViewportBenchmarkSnapshot, ViewportCanvasPositionCommit, ViewportCanvasPositionUpdate,
+    ViewportCropUpdate, ViewportInputBatch, ViewportInputResult, ViewportPageWindow, ViewportPickPayload,
+    ViewportPickResult, ViewportReplayResult, ViewportScenePayload, ViewportSyncPayload, ViewportSyncResult,
+    ViewportVisibilitySnapshot,
 };
 use atlas_geometry_core::{CropDrag, CropDragConstraints, NormalizedRect, hit_test_crop_handle};
 use glam::{DVec2, Vec2};
 use renderer_wgpu::{
-    CameraUniform, SYNTHETIC_INSTANCE_COUNT, SceneAsset, SyntheticRenderer, grid_page_window,
+    CameraUniform, SYNTHETIC_INSTANCE_COUNT, SceneAsset, SyntheticRenderer, canvas_page_window,
+    grid_page_window,
 };
 use tauri::WebviewWindow;
 use viewport_engine::{COMPARE_MAX_ITEMS, Camera, LayoutMode, ViewportController, ViewportInputEvent};
@@ -56,7 +58,49 @@ struct CropInputOutcome {
     committed: Option<ViewportCropUpdate>,
 }
 
+const CANVAS_DRAG_THRESHOLD_PX: f32 = 4.0;
+const MAX_CANVAS_DRAG_ITEMS: usize = 1_024;
+
+#[derive(Debug, Clone)]
+struct CanvasDraggedAsset {
+    asset_key: u128,
+    item_id: String,
+    origin_rect: [f64; 4],
+    rect: [f64; 4],
+}
+
+#[derive(Debug, Clone)]
+struct CanvasInteraction {
+    anchor_item_id: String,
+    pointer_start_px: Vec2,
+    pointer_start_world: DVec2,
+    assets: Vec<CanvasDraggedAsset>,
+    active: bool,
+}
+
+impl CanvasInteraction {
+    fn update(&mut self, camera: Camera, pointer_px: Vec2) -> bool {
+        if !self.active && pointer_px.distance(self.pointer_start_px) < CANVAS_DRAG_THRESHOLD_PX {
+            return false;
+        }
+        self.active = true;
+        let delta = camera.screen_to_world(pointer_px) - self.pointer_start_world;
+        for asset in &mut self.assets {
+            asset.rect[0] = asset.origin_rect[0] + delta.x;
+            asset.rect[1] = asset.origin_rect[1] + delta.y;
+        }
+        true
+    }
+}
+
+#[derive(Debug, Default)]
+struct CanvasInputOutcome {
+    consumed: bool,
+    committed: Option<ViewportCanvasPositionCommit>,
+}
+
 pub struct ViewportHost {
+    instance: wgpu::Instance,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     device: wgpu::Device,
@@ -79,10 +123,13 @@ pub struct ViewportHost {
     camera_bookmarks: HashMap<LayoutMode, Camera>,
     fitted_compare_selection: Vec<u128>,
     crop_interaction: Option<CropInteraction>,
+    canvas_interaction: Option<CanvasInteraction>,
     #[cfg(feature = "e2e")]
     e2e_surface_fault: Cell<Option<ViewportE2eSurfaceFault>>,
     #[cfg(feature = "e2e")]
     e2e_surface_recovery_count: Cell<u64>,
+    #[cfg(feature = "e2e")]
+    e2e_last_frame_target: &'static str,
     #[cfg(windows)]
     overlay: WindowsViewportOverlay,
 }
@@ -113,6 +160,7 @@ pub struct ViewportE2eSurfaceSnapshot {
     pub device_lost: bool,
     pub textured_assets: u32,
     pub frame_index: u64,
+    pub frame_target: &'static str,
 }
 
 #[cfg(not(windows))]
@@ -261,6 +309,7 @@ impl ViewportHost {
         let renderer = SyntheticRenderer::new(&device, format, SYNTHETIC_INSTANCE_COUNT);
 
         Ok(Self {
+            instance,
             surface,
             config,
             device,
@@ -283,18 +332,80 @@ impl ViewportHost {
             camera_bookmarks: HashMap::new(),
             fitted_compare_selection: Vec::new(),
             crop_interaction: None,
+            canvas_interaction: None,
             #[cfg(feature = "e2e")]
             e2e_surface_fault: Cell::new(None),
             #[cfg(feature = "e2e")]
             e2e_surface_recovery_count: Cell::new(0),
+            #[cfg(feature = "e2e")]
+            e2e_last_frame_target: "none",
             #[cfg(windows)]
             overlay,
         })
     }
 
+    pub async fn recover_device(&mut self) -> Result<(), String> {
+        let adapter = self
+            .instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: Some(&self.surface),
+                force_fallback_adapter: false,
+            })
+            .await
+            .map_err(|error| format!("failed to request replacement wgpu adapter: {error}"))?;
+        let adapter_info = adapter.get_info();
+        let limits = adapter.limits();
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("Infinite Viewer replacement viewport device"),
+                required_features: wgpu::Features::empty(),
+                required_limits: limits,
+                experimental_features: wgpu::ExperimentalFeatures::default(),
+                memory_hints: wgpu::MemoryHints::Performance,
+                trace: wgpu::Trace::Off,
+            })
+            .await
+            .map_err(|error| format!("failed to request replacement wgpu device: {error}"))?;
+        let device_lost = Arc::new(AtomicBool::new(false));
+        let device_lost_callback = Arc::clone(&device_lost);
+        device.set_device_lost_callback(move |reason, _message| {
+            device_lost_callback.store(true, Ordering::Release);
+            eprintln!("viewport replacement wgpu device lost: {reason:?}");
+        });
+
+        let capabilities = self.surface.get_capabilities(&adapter);
+        let format = capabilities
+            .formats
+            .iter()
+            .copied()
+            .find(wgpu::TextureFormat::is_srgb)
+            .or_else(|| capabilities.formats.first().copied())
+            .ok_or_else(|| "replacement wgpu surface exposed no texture formats".to_owned())?;
+        self.config.format = format;
+        self.config.alpha_mode = preferred_alpha_mode(&capabilities.alpha_modes);
+        self.surface.configure(&device, &self.config);
+        let renderer = SyntheticRenderer::new(&device, format, SYNTHETIC_INSTANCE_COUNT);
+
+        self.renderer = renderer;
+        self.queue = queue;
+        self.device = device;
+        self.device_lost = device_lost;
+        self.adapter_name = adapter_info.name;
+        self.backend_name = format!("{:?}", adapter_info.backend);
+        self.renderer_generation = self.renderer_generation.saturating_add(1);
+        self.presentation_pending = false;
+        #[cfg(feature = "e2e")]
+        {
+            self.e2e_last_frame_target = "none";
+        }
+        Ok(())
+    }
+
     pub fn sync(&mut self, payload: &ViewportSyncPayload) -> Result<ViewportSyncResult, String> {
         let previous_layout = self.last_payload.layout_mode;
         if previous_layout != payload.layout_mode {
+            self.canvas_interaction = None;
             self.camera_bookmarks
                 .insert(previous_layout, self.controller.camera);
             if let Some(camera) = self.camera_bookmarks.get(&payload.layout_mode).copied() {
@@ -353,12 +464,18 @@ impl ViewportHost {
             device_lost: self.is_device_lost(),
             textured_assets: stats.textured_assets,
             frame_index: stats.frame_index,
+            frame_target: self.e2e_last_frame_target,
         })
     }
 
     #[cfg(feature = "e2e")]
     pub fn e2e_arm_surface_fault(&self, fault: ViewportE2eSurfaceFault) {
         self.e2e_surface_fault.set(Some(fault));
+    }
+
+    #[cfg(feature = "e2e")]
+    pub fn e2e_mark_device_lost(&self) {
+        self.device_lost.store(true, Ordering::Release);
     }
 
     #[cfg(feature = "e2e")]
@@ -395,20 +512,24 @@ impl ViewportHost {
         Ok(self.presentation_pending)
     }
 
-    #[must_use]
-    pub const fn renderer_generation(&self) -> u64 {
-        self.renderer_generation
-    }
-
     pub fn apply_input(&mut self, batch: ViewportInputBatch) -> Result<ViewportInputResult, String> {
         let mut applied_events = 0;
         let mut crop_update = None;
+        let mut canvas_position_commit = None;
         for event in batch.events {
-            let outcome = self.apply_crop_input(event)?;
-            if let Some(committed) = outcome.committed {
+            let crop_outcome = self.apply_crop_input(event)?;
+            if let Some(committed) = crop_outcome.committed {
                 crop_update = Some(committed);
             }
-            if !outcome.consumed {
+            let canvas_outcome = if crop_outcome.consumed {
+                CanvasInputOutcome::default()
+            } else {
+                self.apply_canvas_input(event)?
+            };
+            if let Some(committed) = canvas_outcome.committed {
+                canvas_position_commit = Some(committed);
+            }
+            if !crop_outcome.consumed && !canvas_outcome.consumed {
                 self.controller.apply(event);
             }
             applied_events += 1;
@@ -420,6 +541,7 @@ impl ViewportHost {
             log2_zoom: self.controller.camera.log2_zoom,
             animating: self.controller.is_animating(),
             crop_update,
+            canvas_position_commit,
             viewport,
         })
     }
@@ -474,9 +596,15 @@ impl ViewportHost {
         let surface_wait_started = Instant::now();
         let Some(output) = self.acquire_surface_texture()? else {
             self.presentation_pending = true;
+            #[cfg(feature = "e2e")]
+            self.render_e2e_offscreen(frame_started, &payload, viewport);
             return Ok(self.sync_result());
         };
         self.presentation_pending = false;
+        #[cfg(feature = "e2e")]
+        {
+            self.e2e_last_frame_target = "surface";
+        }
         let surface_wait = surface_wait_started.elapsed();
         let target = output
             .texture
@@ -494,6 +622,40 @@ impl ViewportHost {
         output.present();
 
         Ok(self.sync_result())
+    }
+
+    #[cfg(feature = "e2e")]
+    fn render_e2e_offscreen(
+        &mut self,
+        frame_started: Instant,
+        payload: &ViewportSyncPayload,
+        viewport: [u32; 4],
+    ) {
+        let target_texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Infinite Viewer E2E occluded viewport target"),
+            size: wgpu::Extent3d {
+                width: self.config.width,
+                height: self.config.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.config.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let target = target_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Infinite Viewer E2E occluded viewport encoder"),
+            });
+        self.renderer
+            .encode(&mut encoder, &target, clear_color(payload.theme), viewport);
+        self.queue.submit(Some(encoder.finish()));
+        self.renderer.record_frame_time(frame_started.elapsed());
+        self.e2e_last_frame_target = "offscreenE2e";
     }
 
     pub fn set_scene(&mut self, payload: ViewportScenePayload) -> Result<ViewportSyncResult, String> {
@@ -524,6 +686,17 @@ impl ViewportHost {
             .crop_interaction
             .as_ref()
             .map(|interaction| (interaction.asset_key, normalized_crop_array(interaction.crop)));
+        let interactive_canvas = self
+            .canvas_interaction
+            .as_ref()
+            .filter(|interaction| interaction.active)
+            .map(|interaction| {
+                interaction
+                    .assets
+                    .iter()
+                    .map(|asset| (asset.asset_key, asset.rect.map(|value| value as f32)))
+                    .collect::<HashMap<_, _>>()
+            });
         let assets = payload
             .assets
             .into_iter()
@@ -548,6 +721,10 @@ impl ViewportHost {
                 let crop_rect = interactive_crop
                     .filter(|(active_key, _)| *active_key == asset_key)
                     .map_or(asset.crop_rect, |(_, crop)| crop);
+                let canvas_rect = interactive_canvas
+                    .as_ref()
+                    .and_then(|positions| positions.get(&asset_key).copied())
+                    .map_or(asset.canvas_rect, Some);
                 SceneAsset {
                     asset_key,
                     layout_index: asset.layout_index,
@@ -558,6 +735,7 @@ impl ViewportHost {
                     straighten_degrees: asset.straighten_degrees,
                     crop_rect,
                     crop_editing: asset.crop_editing,
+                    canvas_rect,
                     selected: asset.selected,
                     active: asset.active,
                 }
@@ -732,6 +910,120 @@ impl ViewportHost {
         }
     }
 
+    fn apply_canvas_input(&mut self, event: ViewportInputEvent) -> Result<CanvasInputOutcome, String> {
+        if self.last_payload.layout_mode != LayoutMode::Canvas || self.crop_interaction.is_some() {
+            self.canvas_interaction = None;
+            return Ok(CanvasInputOutcome::default());
+        }
+        match event {
+            ViewportInputEvent::PointerDown { x, y } => {
+                let pointer_px = Vec2::new(x, y);
+                let pointer_world = self.controller.camera.screen_to_world(pointer_px);
+                let Some(asset_key) = self.renderer.hit_test(pointer_world.to_array()) else {
+                    self.canvas_interaction = None;
+                    return Ok(CanvasInputOutcome::default());
+                };
+                let Some(anchor_item_id) = self.scene_item_ids.get(&asset_key).cloned() else {
+                    return Ok(CanvasInputOutcome::default());
+                };
+                let target_is_selected = self
+                    .scene_accessibility
+                    .get(&asset_key)
+                    .is_some_and(|node| node.selected);
+                let mut asset_keys = if target_is_selected {
+                    self.scene_accessibility
+                        .iter()
+                        .filter_map(|(key, node)| node.selected.then_some((*key, node.position_in_set)))
+                        .collect::<Vec<_>>()
+                } else {
+                    vec![(asset_key, 0)]
+                };
+                asset_keys.sort_unstable_by_key(|(_, position)| *position);
+                if asset_keys.len() > MAX_CANVAS_DRAG_ITEMS {
+                    return Err(format!(
+                        "Canvas drag is limited to {MAX_CANVAS_DRAG_ITEMS} selected images"
+                    ));
+                }
+                let assets = asset_keys
+                    .into_iter()
+                    .map(|(key, _)| {
+                        let rect = self
+                            .renderer
+                            .asset_rect(key)
+                            .ok_or_else(|| "Canvas drag target left the native scene".to_owned())?;
+                        let item_id = self
+                            .scene_item_ids
+                            .get(&key)
+                            .cloned()
+                            .ok_or_else(|| "Canvas drag target has no semantic identity".to_owned())?;
+                        Ok(CanvasDraggedAsset {
+                            asset_key: key,
+                            item_id,
+                            origin_rect: rect,
+                            rect,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                self.canvas_interaction = Some(CanvasInteraction {
+                    anchor_item_id,
+                    pointer_start_px: pointer_px,
+                    pointer_start_world: pointer_world,
+                    assets,
+                    active: false,
+                });
+                self.controller.cancel_motion();
+                Ok(CanvasInputOutcome {
+                    consumed: true,
+                    committed: None,
+                })
+            }
+            ViewportInputEvent::PointerMove { x, y, .. } => {
+                let Some(interaction) = self.canvas_interaction.as_mut() else {
+                    return Ok(CanvasInputOutcome::default());
+                };
+                if interaction.update(self.controller.camera, Vec2::new(x, y)) {
+                    let all_updated = interaction.assets.iter().all(|asset| {
+                        self.renderer.update_asset_canvas_rect(
+                            &self.queue,
+                            asset.asset_key,
+                            asset.rect.map(|value| value as f32),
+                        )
+                    });
+                    if !all_updated {
+                        self.canvas_interaction = None;
+                        return Err("Canvas drag target left the native scene".to_owned());
+                    }
+                }
+                Ok(CanvasInputOutcome {
+                    consumed: true,
+                    committed: None,
+                })
+            }
+            ViewportInputEvent::PointerUp => {
+                let Some(interaction) = self.canvas_interaction.take() else {
+                    return Ok(CanvasInputOutcome::default());
+                };
+                Ok(CanvasInputOutcome {
+                    consumed: true,
+                    committed: interaction.active.then(|| ViewportCanvasPositionCommit {
+                        anchor_item_id: interaction.anchor_item_id,
+                        positions: interaction
+                            .assets
+                            .into_iter()
+                            .map(|asset| ViewportCanvasPositionUpdate {
+                                item_id: asset.item_id,
+                                rect: asset.rect,
+                            })
+                            .collect(),
+                    }),
+                })
+            }
+            ViewportInputEvent::ScrollPan { .. }
+            | ViewportInputEvent::Zoom { .. }
+            | ViewportInputEvent::Tick { .. } => Ok(CanvasInputOutcome::default()),
+        }
+    }
+
     #[must_use]
     pub fn pick(&self, payload: ViewportPickPayload) -> ViewportPickResult {
         let screen_point = Vec2::new(payload.x, payload.y);
@@ -843,7 +1135,11 @@ impl ViewportHost {
                 let window = grid_page_window(self.controller.camera, total, page_size, max_pages);
                 (window.offset, window.limit, total > window.limit)
             }
-            LayoutMode::Canvas | LayoutMode::Compare | LayoutMode::Focus => {
+            LayoutMode::Canvas => {
+                let window = canvas_page_window(self.controller.camera, total, page_size, max_pages);
+                (window.offset, window.limit, total > window.limit)
+            }
+            LayoutMode::Compare | LayoutMode::Focus => {
                 let offset = self.scene_window_offset.min(total);
                 let limit = if self.scene_window_limit > 0 {
                     self.scene_window_limit.min(total.saturating_sub(offset))
@@ -956,6 +1252,7 @@ impl ViewportHost {
                 match self.surface.get_current_texture() {
                     wgpu::CurrentSurfaceTexture::Success(texture)
                     | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => Ok(Some(texture)),
+                    wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => Ok(None),
                     other => Err(format!("surface did not recover after reconfigure: {other:?}")),
                 }
             }
@@ -1189,9 +1486,15 @@ mod tests {
     use viewport_engine::LayoutMode;
 
     use super::{
-        crop_interaction_metrics, crop_space_pointer, oriented_source_aspect, revealed_camera_center,
-        viewport_overlay_rect,
+        CanvasDraggedAsset, CanvasInteraction, crop_interaction_metrics, crop_space_pointer,
+        oriented_source_aspect, revealed_camera_center, viewport_overlay_rect,
     };
+
+    fn assert_rect_close(actual: [f64; 4], expected: [f64; 4]) {
+        for (actual_value, expected_value) in actual.into_iter().zip(expected) {
+            assert!((actual_value - expected_value).abs() < 1.0e-9);
+        }
+    }
 
     #[test]
     fn reveal_keeps_visible_rect_stable() {
@@ -1241,6 +1544,40 @@ mod tests {
     fn oriented_source_aspect_swaps_on_odd_quarter_turns() {
         assert!((oriented_source_aspect(1.5, 0) - 1.5).abs() < 1.0e-9);
         assert!((oriented_source_aspect(1.5, 1) - (2.0 / 3.0)).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn canvas_drag_waits_for_threshold_then_moves_a_group_one_to_one() {
+        let mut camera = Camera::default();
+        camera.resize(Vec2::new(1_000.0, 800.0), 2.0);
+        camera.log2_zoom = 1.0;
+        let pointer_start_px = Vec2::new(500.0, 400.0);
+        let mut interaction = CanvasInteraction {
+            anchor_item_id: "00000000-0000-4000-8000-000000000010".to_owned(),
+            pointer_start_px,
+            pointer_start_world: camera.screen_to_world(pointer_start_px),
+            assets: vec![
+                CanvasDraggedAsset {
+                    asset_key: 10,
+                    item_id: "00000000-0000-4000-8000-000000000010".to_owned(),
+                    origin_rect: [-100.0, -50.0, 200.0, 100.0],
+                    rect: [-100.0, -50.0, 200.0, 100.0],
+                },
+                CanvasDraggedAsset {
+                    asset_key: 11,
+                    item_id: "00000000-0000-4000-8000-000000000011".to_owned(),
+                    origin_rect: [400.0, 250.0, 160.0, 90.0],
+                    rect: [400.0, 250.0, 160.0, 90.0],
+                },
+            ],
+            active: false,
+        };
+
+        assert!(!interaction.update(camera, Vec2::new(503.0, 400.0)));
+        assert!(interaction.update(camera, Vec2::new(520.0, 410.0)));
+        assert_rect_close(interaction.assets[0].rect, [-90.0, -45.0, 200.0, 100.0]);
+        assert_rect_close(interaction.assets[1].rect, [410.0, 255.0, 160.0, 90.0]);
+        assert!(interaction.active);
     }
 
     #[test]

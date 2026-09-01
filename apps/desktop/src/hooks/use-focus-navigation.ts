@@ -24,6 +24,7 @@ export interface FocusNavigationAttempt {
   readonly rootId: string | null;
   readonly total: number;
   readonly filter: BrowseClassificationFilter;
+  readonly collectionId?: string | null;
   readonly selectedIndex: number | null;
   readonly getCatalogRevision: () => number;
   readonly findLoadedAsset: (layoutIndex: number) => BrowseAsset | undefined;
@@ -32,6 +33,7 @@ export interface FocusNavigationAttempt {
     offset: number,
     limit: number,
     filter: BrowseClassificationFilter,
+    collectionId?: string | null,
   ) => Promise<BrowsePage>;
   readonly onStart: () => void;
   readonly onPage: (page: BrowsePage, expectedCatalogRevision: number) => void;
@@ -73,7 +75,13 @@ export class FocusNavigationController {
 
     const request = createFocusPageRequest(attempt.total, targetIndex);
     try {
-      const page = await attempt.readPage(attempt.rootId, request.offset, request.limit, attempt.filter);
+      const page = await attempt.readPage(
+        attempt.rootId,
+        request.offset,
+        request.limit,
+        attempt.filter,
+        attempt.collectionId,
+      );
       if (this.generation !== generation || attempt.getCatalogRevision() !== expectedCatalogRevision) return;
       attempt.onPage(page, expectedCatalogRevision);
       const target = page.assets.find((asset) => asset.layoutIndex === targetIndex);
@@ -98,6 +106,7 @@ export interface UseFocusNavigationOptions {
   readonly rootId: string | null;
   readonly total: number;
   readonly filter: BrowseClassificationFilter;
+  readonly collectionId: string | null;
   readonly selectedLayoutIndex: number | null;
 }
 
@@ -111,6 +120,7 @@ export function useFocusNavigation({
   rootId,
   total,
   filter,
+  collectionId,
   selectedLayoutIndex,
 }: UseFocusNavigationOptions): FocusNavigationState {
   const setFocusWindow = useLibraryStore((state) => state.setFocusWindow);
@@ -125,7 +135,7 @@ export function useFocusNavigation({
     selectedIndexRef.current = selectedLayoutIndex;
     controller.syncTarget(selectedLayoutIndex);
   }, [controller, selectedLayoutIndex]);
-  useEffect(() => controller.invalidate(selectedIndexRef.current), [controller, rootId]);
+  useEffect(() => controller.invalidate(selectedIndexRef.current), [collectionId, controller, rootId]);
 
   const navigateTo = useCallback(
     (requestedIndex: number) =>
@@ -133,6 +143,7 @@ export function useFocusNavigation({
         rootId,
         total,
         filter,
+        collectionId,
         selectedIndex: selectedLayoutIndex,
         getCatalogRevision: () => useLibraryStore.getState().catalogRevision,
         findLoadedAsset: (layoutIndex) =>
@@ -145,7 +156,7 @@ export function useFocusNavigation({
           if (rootId) setFailure({ rootId, message });
         },
       }),
-    [controller, filter, rootId, selectLocation, selectedLayoutIndex, setFocusWindow, total],
+    [collectionId, controller, filter, rootId, selectLocation, selectedLayoutIndex, setFocusWindow, total],
   );
 
   const navigate = useCallback(

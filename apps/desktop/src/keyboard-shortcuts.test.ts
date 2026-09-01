@@ -24,15 +24,14 @@ describe('application keyboard shortcut targeting', () => {
 });
 
 describe('classificationShortcutFromKey', () => {
-  it('maps ratings, standard colour labels and favorite without stealing rotation R', () => {
+  it('maps ratings and standard colour labels without stealing configurable actions', () => {
     expect(classificationShortcutFromKey('0')).toEqual({ kind: 'rating', rating: 0 });
     expect(classificationShortcutFromKey('5')).toEqual({ kind: 'rating', rating: 5 });
     expect(classificationShortcutFromKey('6')).toEqual({ kind: 'label', label: 'red' });
     expect(classificationShortcutFromKey('7')).toEqual({ kind: 'label', label: 'yellow' });
     expect(classificationShortcutFromKey('8')).toEqual({ kind: 'label', label: 'green' });
     expect(classificationShortcutFromKey('9')).toEqual({ kind: 'label', label: 'blue' });
-    expect(classificationShortcutFromKey('f')).toEqual({ kind: 'favorite' });
-    expect(classificationShortcutFromKey('F')).toEqual({ kind: 'favorite' });
+    expect(classificationShortcutFromKey('f')).toBeNull();
     expect(classificationShortcutFromKey('r')).toBeNull();
     expect(classificationShortcutFromKey('R')).toBeNull();
   });

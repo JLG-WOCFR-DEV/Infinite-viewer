@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { extname, join, relative } from 'node:path';
 
 const require = createRequire(import.meta.url);
-const ts = require('typescript');
+const ts = require('typescript-compiler-api');
 const root = process.cwd();
 const sourceRoots = ['apps', 'packages', 'scripts', 'tests'];
 const ignoredDirectories = new Set(['node_modules', 'dist', 'target', '.git']);

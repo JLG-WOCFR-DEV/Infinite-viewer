@@ -15,6 +15,7 @@ import type { CropDraft } from '../geometry-model';
 import type { RenameSession } from '../hooks/use-rename-session';
 import { AssetClassificationControls } from './asset-classification-controls';
 import { AssetGeometryControls } from './asset-geometry-controls';
+import { assetGeometryControlsPresentation } from './asset-geometry-controls-model';
 import { AssetMetadata } from './asset-metadata';
 import { renameSessionKey } from './application-inspector-model';
 import { DeferredSurfaceFallback } from './deferred-surface-fallback';
@@ -39,6 +40,9 @@ export interface ApplicationInspectorProps {
   readonly geometryError: string | null;
   readonly classificationSaving: boolean;
   readonly classificationError: string | null;
+  readonly editingControlsVisible: boolean;
+  readonly rotationControlsVisible: boolean;
+  readonly favoritesVisible: boolean;
   readonly selectionLabelRef: RefObject<HTMLParagraphElement | null>;
   readonly renameOpenTriggerRef: RefObject<HTMLButtonElement | null>;
   readonly renameHistoryTriggerRef: RefObject<HTMLButtonElement | null>;
@@ -90,6 +94,9 @@ export function ApplicationInspector({
   geometryError,
   classificationSaving,
   classificationError,
+  editingControlsVisible,
+  rotationControlsVisible,
+  favoritesVisible,
   selectionLabelRef,
   renameOpenTriggerRef,
   renameHistoryTriggerRef,
@@ -108,6 +115,8 @@ export function ApplicationInspector({
   onApplyCrop,
   onClassificationChange,
 }: ApplicationInspectorProps) {
+  const geometryControls = assetGeometryControlsPresentation(editingControlsVisible, rotationControlsVisible);
+
   return (
     <aside
       data-testid="atlas-inspector"
@@ -148,7 +157,7 @@ export function ApplicationInspector({
             selectionCount={selectedLocationCount}
             layoutMode={layoutMode}
           />
-          {selectedAsset ? (
+          {selectedAsset && geometryControls.visible ? (
             <AssetGeometryControls
               asset={selectedAsset}
               displayAsset={cropDisplayAsset ?? selectedAsset}
@@ -156,6 +165,8 @@ export function ApplicationInspector({
               saving={geometrySaving}
               error={geometryError}
               draft={cropDraft}
+              editingControlsVisible={editingControlsVisible}
+              rotationControlsVisible={rotationControlsVisible}
               onRotate={onRotate}
               onStraightenChange={onStraightenChange}
               onSetFreeCrop={onSetFreeCrop}
@@ -170,6 +181,7 @@ export function ApplicationInspector({
               selectionCount={selectedLocationCount}
               saving={classificationSaving}
               error={classificationError}
+              favoritesVisible={favoritesVisible}
               onChange={onClassificationChange}
             />
           ) : null}

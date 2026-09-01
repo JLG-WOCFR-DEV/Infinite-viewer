@@ -1,8 +1,22 @@
 import type { LayoutMode, ThemeMode } from '@infinite-viewer/contracts';
 import { IconButton } from '@infinite-viewer/ui';
-import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
-import { Command, FolderOpen, LoaderCircle, Moon, PanelsTopLeft, RotateCw, Sun } from 'lucide-react';
+import {
+  Command,
+  FolderOpen,
+  LoaderCircle,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
+  PanelsTopLeft,
+  Scan,
+  Settings2,
+  Sun,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
 
 import type { InterfaceMode } from '../stores/use-ui-store';
 import type { LibraryStatus } from '../stores/use-library-store';
@@ -11,6 +25,7 @@ import { LayoutSwitcher } from './layout-switcher';
 type BrowseLayoutMode = Extract<LayoutMode, 'grid' | 'canvas'>;
 
 interface ApplicationToolbarProps {
+  readonly visible: boolean;
   readonly layoutMode: LayoutMode;
   readonly interfaceMode: InterfaceMode;
   readonly theme: ThemeMode;
@@ -22,6 +37,10 @@ interface ApplicationToolbarProps {
   readonly libraryStatus: LibraryStatus;
   readonly renameActive: boolean;
   readonly commandPaletteOpen: boolean;
+  readonly preferencesOpen: boolean;
+  readonly sidebarVisible: boolean;
+  readonly inspectorVisible: boolean;
+  readonly zoomControlsVisible: boolean;
   readonly onNavigateFocus: (delta: -1 | 1) => void;
   readonly onSelectLayout: (layoutMode: BrowseLayoutMode) => void;
   readonly onEnterCompare: () => void;
@@ -30,9 +49,13 @@ interface ApplicationToolbarProps {
   readonly onExitFocus: () => void;
   readonly onOpenFolder: () => void;
   readonly onOpenCommandPalette: () => void;
+  readonly onOpenPreferences: () => void;
   readonly onResetCamera: () => void;
   readonly onSetTheme: (theme: ThemeMode) => void;
+  readonly onToggleSidebar: () => void;
+  readonly onToggleInspector: () => void;
   readonly onToggleInterfaceMode: () => void;
+  readonly onZoom: (direction: -1 | 1) => void;
 }
 
 const styles = stylex.create({
@@ -43,6 +66,12 @@ const styles = stylex.create({
     padding: '0 10px',
     backgroundColor: 'transparent',
     userSelect: 'none',
+  },
+  hidden: {
+    minHeight: 0,
+    overflow: 'hidden',
+    visibility: 'hidden',
+    pointerEvents: 'none',
   },
   toolbarStart: {
     display: 'flex',
@@ -59,32 +88,6 @@ const styles = stylex.create({
   spatialToolbar: {
     gridTemplateColumns: '1fr auto',
   },
-  mark: {
-    width: 22,
-    height: 22,
-    display: 'grid',
-    placeItems: 'center',
-    color: viewerTokens.textMuted,
-    fontSize: 11,
-    fontWeight: 750,
-    letterSpacing: '-0.04em',
-  },
-  titleGroup: {
-    minWidth: 0,
-  },
-  title: {
-    margin: 0,
-    color: viewerTokens.text,
-    fontSize: 13,
-    fontWeight: 620,
-    lineHeight: 1.2,
-  },
-  subtitle: {
-    margin: 0,
-    color: viewerTokens.textMuted,
-    fontSize: 10,
-    lineHeight: 1.2,
-  },
   spinning: {
     animationName: stylex.keyframes({
       to: { transform: 'rotate(360deg)' },
@@ -100,6 +103,7 @@ const styles = stylex.create({
 });
 
 export function ApplicationToolbar({
+  visible,
   layoutMode,
   interfaceMode,
   theme,
@@ -111,6 +115,10 @@ export function ApplicationToolbar({
   libraryStatus,
   renameActive,
   commandPaletteOpen,
+  preferencesOpen,
+  sidebarVisible,
+  inspectorVisible,
+  zoomControlsVisible,
   onNavigateFocus,
   onSelectLayout,
   onEnterCompare,
@@ -119,28 +127,56 @@ export function ApplicationToolbar({
   onExitFocus,
   onOpenFolder,
   onOpenCommandPalette,
+  onOpenPreferences,
   onResetCamera,
   onSetTheme,
+  onToggleSidebar,
+  onToggleInspector,
   onToggleInterfaceMode,
+  onZoom,
 }: ApplicationToolbarProps) {
   const folderBusy = libraryStatus === 'selecting' || libraryStatus === 'scanning';
 
   return (
     <header
       data-testid="atlas-toolbar"
-      {...stylex.props(styles.toolbar, interfaceMode === 'spatial' && styles.spatialToolbar)}
+      {...stylex.props(
+        styles.toolbar,
+        interfaceMode === 'spatial' && styles.spatialToolbar,
+        !visible && styles.hidden,
+      )}
+      aria-hidden={!visible}
+      inert={!visible}
       data-tauri-drag-region
       role="toolbar"
       aria-label="Outils Infinite Viewer"
     >
       <div {...stylex.props(styles.toolbarStart)}>
-        <div data-testid="app-mark" {...stylex.props(styles.mark)} aria-hidden="true">
-          ∞
-        </div>
-        <div {...stylex.props(styles.titleGroup)}>
-          <p {...stylex.props(styles.title)}>Infinite Viewer</p>
-          <p {...stylex.props(styles.subtitle)}>Bibliothèque locale</p>
-        </div>
+        <IconButton
+          data-testid="sidebar-toggle"
+          label={sidebarVisible ? 'Masquer la barre latérale' : 'Afficher la barre latérale'}
+          icon={
+            sidebarVisible ? (
+              <PanelLeftClose size={16} strokeWidth={1.7} />
+            ) : (
+              <PanelLeftOpen size={16} strokeWidth={1.7} />
+            )
+          }
+          onClick={onToggleSidebar}
+        />
+        <IconButton
+          data-testid="open-folder"
+          label="Ajouter un dossier"
+          icon={
+            folderBusy ? (
+              <LoaderCircle size={16} {...stylex.props(styles.spinning)} />
+            ) : (
+              <FolderOpen size={16} strokeWidth={1.7} />
+            )
+          }
+          disabled={renameActive || folderBusy}
+          onClick={onOpenFolder}
+        />
       </div>
 
       {interfaceMode === 'gallery' ? (
@@ -170,19 +206,6 @@ export function ApplicationToolbar({
           active={interfaceMode === 'spatial'}
           onClick={onToggleInterfaceMode}
         />
-        <IconButton
-          data-testid="open-folder"
-          label="Ajouter un dossier"
-          icon={
-            folderBusy ? (
-              <LoaderCircle size={16} {...stylex.props(styles.spinning)} />
-            ) : (
-              <FolderOpen size={16} strokeWidth={1.7} />
-            )
-          }
-          disabled={renameActive || folderBusy}
-          onClick={onOpenFolder}
-        />
         {interfaceMode === 'gallery' ? (
           <>
             <IconButton
@@ -195,17 +218,53 @@ export function ApplicationToolbar({
             />
             <IconButton
               data-testid="camera-reset"
-              label="Réinitialiser la caméra"
-              icon={<RotateCw size={16} strokeWidth={1.7} />}
+              label="Ajuster la vue"
+              icon={<Scan size={16} strokeWidth={1.7} />}
               onClick={onResetCamera}
             />
           </>
         ) : null}
+        {zoomControlsVisible ? (
+          <>
+            <IconButton
+              data-testid="zoom-out"
+              label="Dézoomer"
+              icon={<ZoomOut size={16} strokeWidth={1.7} />}
+              onClick={() => onZoom(-1)}
+            />
+            <IconButton
+              data-testid="zoom-in"
+              label="Zoomer"
+              icon={<ZoomIn size={16} strokeWidth={1.7} />}
+              onClick={() => onZoom(1)}
+            />
+          </>
+        ) : null}
+        <IconButton
+          data-testid="inspector-toggle"
+          label={inspectorVisible ? 'Masquer l’inspecteur' : 'Afficher l’inspecteur'}
+          icon={
+            inspectorVisible ? (
+              <PanelRightClose size={16} strokeWidth={1.7} />
+            ) : (
+              <PanelRightOpen size={16} strokeWidth={1.7} />
+            )
+          }
+          onClick={onToggleInspector}
+        />
         <IconButton
           data-testid="theme-toggle"
           label={theme === 'dark' ? 'Passer en mode clair' : 'Passer en mode sombre'}
           icon={theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
           onClick={() => onSetTheme(theme === 'dark' ? 'light' : 'dark')}
+        />
+        <IconButton
+          data-testid="preferences-trigger"
+          label="Personnaliser Infinite Viewer"
+          icon={<Settings2 size={16} strokeWidth={1.7} />}
+          active={preferencesOpen}
+          aria-expanded={preferencesOpen}
+          onClick={onOpenPreferences}
         />
       </div>
     </header>

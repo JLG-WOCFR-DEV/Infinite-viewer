@@ -1,6 +1,10 @@
-import { type BrowseClassificationFilter, type ViewportSyncResult } from '@infinite-viewer/contracts';
+import {
+  type BrowseClassificationFilter,
+  type CanvasPositionBatchUpdate,
+  type ViewportSyncResult,
+} from '@infinite-viewer/contracts';
 import { Effect } from 'effect';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { ApplicationDeferredSurfaces } from './components/application-deferred-surfaces';
 import { ApplicationFrame } from './components/application-frame';
@@ -24,19 +28,25 @@ import { useFocusNavigation } from './hooks/use-focus-navigation';
 import { useLibraryFolderIntake } from './hooks/use-library-folder-intake';
 import { useLibraryScanController } from './hooks/use-library-scan-controller';
 import { useLibrarySelectionView } from './hooks/use-library-selection-view';
+import { useLibrarySwitcher } from './hooks/use-library-switcher';
+import { useManualCollections } from './hooks/use-manual-collections';
 import { useLastLibraryRestore } from './hooks/use-last-library-restore';
 import { useLibraryWatchRefresh } from './hooks/use-library-watch-refresh';
 import { useMediaPreviewPipeline } from './hooks/use-media-preview-pipeline';
 import { useRenameSession, type RenameSession } from './hooks/use-rename-session';
 import {
   chooseLibraryFolder,
+  listRecentLibraries,
+  openLibrary,
   openLastLibrary,
   openSampleLibrary,
   readBrowsePage,
   scanLibraryFolder,
+  setLibraryCanvasPositions,
 } from './services/library-service';
-import { resetViewportCamera, revealViewportItem } from './services/viewport-service';
+import { applyViewportInput, resetViewportCamera, revealViewportItem } from './services/viewport-service';
 import { useLibraryStore } from './stores/use-library-store';
+import type { ChromePreset, UiPreferences } from './stores/use-ui-store';
 
 const EMPTY_RENDERER_STATE: ViewportSyncResult = {
   ready: false,
@@ -60,10 +70,6 @@ function readInitialScanPage(scanRootId: string) {
   return readBrowsePage(scanRootId, 0, BROWSE_WINDOW_PAGE_SIZE);
 }
 
-function readFilteredBrowsePage(rootId: string, filter: BrowseClassificationFilter) {
-  return readBrowsePage(rootId, 0, BROWSE_WINDOW_PAGE_SIZE, filter);
-}
-
 export function App() {
   const stores = useApplicationStoreBindings();
   const { enterFocus, selectLocation } = stores;
@@ -71,19 +77,57 @@ export function App() {
   useLibraryWatchRefresh();
   const [rendererState, setRendererState] = useState(EMPTY_RENDERER_STATE);
   const renameSessionRef = useRef<RenameSession | null>(null);
+  const canvasPositionGenerationsRef = useRef(new Map<string, number>());
+  const isLibraryScanBlocked = useCallback(() => renameSessionRef.current !== null, []);
+  const isLibrarySwitchBlocked = useCallback(() => {
+    const status = useLibraryStore.getState().status;
+    return renameSessionRef.current !== null || status === 'selecting' || status === 'scanning';
+  }, []);
+  const collections = useManualCollections({
+    rootId: stores.rootId,
+    libraryStatus: stores.libraryStatus,
+    catalogRevision: stores.catalogRevision,
+    selectedLocationKeys: stores.selectedLocationKeys,
+    isBlocked: isLibrarySwitchBlocked,
+  });
+  const readScopedBrowsePage = useCallback(
+    (rootId: string, filter: BrowseClassificationFilter) =>
+      readBrowsePage(rootId, 0, BROWSE_WINDOW_PAGE_SIZE, filter, collections.activeCollectionId),
+    [collections.activeCollectionId],
+  );
   const browse = useBrowseClassificationFilter({
     rootId: stores.rootId,
     libraryStatus: stores.libraryStatus,
     catalogRevision: stores.catalogRevision,
-    readPage: readFilteredBrowsePage,
+    readPage: readScopedBrowsePage,
   });
-  const isLibraryScanBlocked = useCallback(() => renameSessionRef.current !== null, []);
+  const favoriteOnly = browse.filter.favoriteOnly;
+  const setBrowseFilter = browse.setFilter;
+  const resetBrowse = browse.reset;
+  const selectCollection = collections.select;
+
+  useEffect(() => {
+    if (stores.favoritesVisible || !favoriteOnly) return;
+    setBrowseFilter((current) => ({ ...current, favoriteOnly: false }));
+  }, [favoriteOnly, setBrowseFilter, stores.favoritesVisible]);
+  const prepareLibraryChange = useCallback(() => {
+    resetBrowse();
+    selectCollection(null);
+  }, [resetBrowse, selectCollection]);
+  const librarySwitcher = useLibrarySwitcher({
+    rootId: stores.rootId,
+    status: stores.libraryStatus,
+    isBlocked: isLibrarySwitchBlocked,
+    list: listRecentLibraries,
+    open: openLibrary,
+    beforeSwitch: prepareLibraryChange,
+  });
   const scan = useLibraryScanController({
     rootAvailable: stores.rootId !== null,
     isBlocked: isLibraryScanBlocked,
     runScan: runLibraryScan,
     readInitialPage: readInitialScanPage,
-    onPrepare: browse.reset,
+    onPrepare: prepareLibraryChange,
   });
   const intake = useLibraryFolderIntake({
     rootAvailable: stores.rootId !== null,
@@ -101,6 +145,7 @@ export function App() {
     rootId: stores.rootId,
     total: stores.libraryTotal,
     filter: browse.filter,
+    collectionId: collections.activeCollectionId,
     selectedLayoutIndex: selection.selectedAsset?.layoutIndex ?? null,
   });
   const comparisonInspectionActive =
@@ -126,6 +171,7 @@ export function App() {
     selectedAssets: selection.selectedAssets,
     inspectorVisible: stores.inspectorVisible,
     browseFilter: browse.filter,
+    browseCollectionId: collections.activeCollectionId,
     sessionRef: renameSessionRef,
     invalidateLibraryScan: scan.invalidateLibraryScan,
     setLibraryStatus: stores.setLibraryStatus,
@@ -150,8 +196,10 @@ export function App() {
     onRotate: geometry.rotate,
     onSetCrop: geometry.setCrop,
   });
-
-  const collections = [['Toutes les images', stores.catalogTotal.toLocaleString('fr-FR')]] as const;
+  const setPaletteOpen = palette.setOpen;
+  const setPreferencesOpen = stores.setPreferencesOpen;
+  const setDiagnosticConsoleOpen = stores.setDiagnosticConsoleOpen;
+  const applyChromePreset = stores.applyChromePreset;
 
   const handleRevealSelectionFromShortcut = useCallback(() => {
     const itemId = useLibraryStore.getState().selectedLocationKey;
@@ -161,15 +209,55 @@ export function App() {
       .catch((error: unknown) => console.error('Viewport reveal failed', error));
   }, []);
 
+  const handleZoom = useCallback(
+    (direction: -1 | 1) => {
+      const viewport = document.querySelector<HTMLElement>('[data-testid="atlas-viewport"]');
+      if (!viewport) return;
+      const rect = viewport.getBoundingClientRect();
+      void applyViewportInput({
+        events: [
+          {
+            type: 'zoom',
+            x: rect.width * 0.5,
+            y: rect.height * 0.5,
+            deltaLog2: direction * 0.25 * stores.zoomSensitivity,
+          },
+        ],
+      })
+        .then((result) => setRendererState(result.viewport))
+        .catch((error: unknown) => console.error('Viewport zoom failed', error));
+    },
+    [stores.zoomSensitivity],
+  );
+
+  const handlePreferencesOpenChange = useCallback(
+    (open: boolean) => {
+      if (open) setPaletteOpen(false);
+      setPreferencesOpen(open);
+    },
+    [setPaletteOpen, setPreferencesOpen],
+  );
+
+  const handleChromePreset = useCallback(
+    (preset: ChromePreset) => {
+      if (preset !== 'balanced') setDiagnosticConsoleOpen(false);
+      applyChromePreset(preset);
+    },
+    [applyChromePreset, setDiagnosticConsoleOpen],
+  );
+
   useApplicationShortcuts({
     commandPaletteOpen: palette.open,
+    preferencesOpen: stores.preferencesOpen,
     cropDraftActive: geometry.draft !== null,
     layoutMode: stores.layoutMode,
     renameActive: rename.session !== null,
     selectedLocationKey: stores.selectedLocationKey,
     selectedAssetCount: selection.selectedAssets.length,
     selectedContentAssets: selection.selectedContentAssets,
+    shortcutBindings: stores.shortcutBindings,
     onSetCommandPaletteOpen: palette.setOpen,
+    onSetPreferencesOpen: handlePreferencesOpenChange,
     onToggleDiagnosticConsole: stores.toggleDiagnosticConsole,
     onDiscardCrop: geometry.discardCrop,
     onEnterCompare: stores.enterCompare,
@@ -185,11 +273,62 @@ export function App() {
     onMoveSelection: stores.moveSelection,
     onMoveSelectionToBoundary: stores.moveSelectionToBoundary,
     onRevealSelection: handleRevealSelectionFromShortcut,
+    onZoom: handleZoom,
   });
 
   const handleRendererStateChange = useCallback((result: ViewportSyncResult) => {
     setRendererState(result);
   }, []);
+
+  const handleCanvasPositionChange = useCallback(
+    (update: CanvasPositionBatchUpdate, anchorLocationKey: string) => {
+      const state = useLibraryStore.getState();
+      if (state.rootId !== update.rootId || update.positions.length === 0) return;
+      const assetsByLocation = new Map(state.assets.map((asset) => [asset.locationKey, asset] as const));
+      if (update.positions.some((position) => !assetsByLocation.has(position.locationKey))) return;
+      const previousPositions = update.positions.map((position) => ({
+        locationKey: position.locationKey,
+        rect: assetsByLocation.get(position.locationKey)?.canvasRect ?? null,
+      }));
+      const generations = canvasPositionGenerationsRef.current;
+      const commitGenerations = new Map<string, number>();
+      for (const position of update.positions) {
+        const generation = (generations.get(position.locationKey) ?? 0) + 1;
+        generations.set(position.locationKey, generation);
+        commitGenerations.set(position.locationKey, generation);
+      }
+      if (!state.selectedLocationKeys.includes(anchorLocationKey)) {
+        state.selectLocation(anchorLocationKey, 'replace');
+      }
+      state.updateCanvasPositions(update.positions);
+      void setLibraryCanvasPositions(update)
+        .then((persisted) => {
+          const current = useLibraryStore.getState();
+          if (current.rootId !== persisted.rootId) return;
+          current.updateCanvasPositions(
+            persisted.positions.filter(
+              (position) =>
+                canvasPositionGenerationsRef.current.get(position.locationKey) ===
+                commitGenerations.get(position.locationKey),
+            ),
+          );
+        })
+        .catch((error: unknown) => {
+          const current = useLibraryStore.getState();
+          if (current.rootId === update.rootId) {
+            current.updateCanvasPositions(
+              previousPositions.filter(
+                (position) =>
+                  canvasPositionGenerationsRef.current.get(position.locationKey) ===
+                  commitGenerations.get(position.locationKey),
+              ),
+            );
+          }
+          console.error('Canvas position persistence failed', error);
+        });
+    },
+    [],
+  );
 
   useMediaPreviewPipeline({
     assets: stores.assets,
@@ -208,6 +347,7 @@ export function App() {
     loadedLimit: stores.browseWindowLimit,
     catalogRevision: stores.catalogRevision,
     filter: browse.filter,
+    collectionId: collections.activeCollectionId,
     onPage: stores.setBrowseWindow,
   });
 
@@ -221,14 +361,40 @@ export function App() {
 
   const diagnostics = useApplicationDiagnostics(rendererState);
 
+  const preferences: UiPreferences = {
+    interfaceMode: stores.interfaceMode,
+    theme: stores.theme,
+    themeStyle: stores.themeStyle,
+    fontFamily: stores.fontFamily,
+    fontScale: stores.fontScale,
+    sidebarVisible: stores.sidebarVisible,
+    inspectorVisible: stores.inspectorVisible,
+    toolbarVisible: stores.toolbarVisible,
+    statusBarVisible: stores.statusBarVisible,
+    spatialDockVisible: stores.spatialDockVisible,
+    collectionsVisible: stores.collectionsVisible,
+    favoritesVisible: stores.favoritesVisible,
+    editingControlsVisible: stores.editingControlsVisible,
+    rotationControlsVisible: stores.rotationControlsVisible,
+    zoomControlsVisible: stores.zoomControlsVisible,
+    zoomSensitivity: stores.zoomSensitivity,
+    shortcutBindings: stores.shortcutBindings,
+  };
+
   return (
     <ApplicationFrame
       layoutMode={stores.layoutMode}
       interfaceMode={stores.interfaceMode}
       theme={stores.theme}
+      themeStyle={stores.themeStyle}
+      fontFamily={stores.fontFamily}
+      fontScale={stores.fontScale}
+      toolbarVisible={stores.toolbarVisible}
+      statusBarVisible={stores.statusBarVisible}
       diagnosticConsoleOpen={stores.diagnosticConsoleOpen}
     >
       <ApplicationToolbar
+        visible={stores.toolbarVisible}
         layoutMode={stores.layoutMode}
         interfaceMode={stores.interfaceMode}
         theme={stores.theme}
@@ -240,6 +406,10 @@ export function App() {
         libraryStatus={stores.libraryStatus}
         renameActive={rename.session !== null}
         commandPaletteOpen={palette.open}
+        preferencesOpen={stores.preferencesOpen}
+        sidebarVisible={stores.sidebarVisible}
+        inspectorVisible={stores.inspectorVisible}
+        zoomControlsVisible={stores.zoomControlsVisible}
         onNavigateFocus={navigateActive}
         onSelectLayout={stores.setLayoutMode}
         onEnterCompare={stores.enterCompare}
@@ -248,30 +418,57 @@ export function App() {
         onExitFocus={stores.exitFocus}
         onOpenFolder={() => void intake.openFolder()}
         onOpenCommandPalette={() => palette.setOpen(true)}
+        onOpenPreferences={() => handlePreferencesOpenChange(true)}
         onResetCamera={() => void resetViewportCamera()}
         onSetTheme={stores.setTheme}
+        onToggleSidebar={stores.toggleSidebar}
+        onToggleInspector={stores.toggleInspector}
         onToggleInterfaceMode={stores.toggleInterfaceMode}
+        onZoom={handleZoom}
       />
 
       <ApplicationWorkspace
         interfaceMode={stores.interfaceMode}
         sidebarVisible={stores.sidebarVisible}
         inspectorVisible={stores.inspectorVisible}
+        spatialDockVisible={stores.spatialDockVisible}
         sidebar={
           <LibrarySidebar
             visible={stores.sidebarVisible}
             interfaceMode={stores.interfaceMode}
-            collections={collections}
+            collectionsVisible={stores.collectionsVisible}
+            favoritesVisible={stores.favoritesVisible}
+            collections={collections.collections}
+            activeCollectionId={collections.activeCollectionId}
+            collectionsLoading={collections.loading}
+            collectionsError={collections.error}
+            busyCollectionId={collections.busyCollectionId}
+            selectedLocationCount={stores.selectedLocationKeys.length}
+            rootId={stores.rootId}
             rootPath={stores.rootPath}
+            recentLibraries={librarySwitcher.libraries}
+            recentLibrariesLoading={librarySwitcher.loading}
+            recentLibrariesError={librarySwitcher.error}
+            switchingRootId={librarySwitcher.switchingRootId}
             filter={browse.filter}
             filteredTotal={stores.libraryTotal}
             catalogTotal={stores.catalogTotal}
             filterLoading={browse.loading}
             filterError={browse.error}
             filterDisabled={!stores.rootId || stores.libraryStatus !== 'ready' || rename.session !== null}
-            openDisabled={rename.session !== null}
+            openDisabled={
+              rename.session !== null ||
+              stores.libraryStatus === 'selecting' ||
+              stores.libraryStatus === 'scanning'
+            }
             setFilter={browse.setFilter}
+            onSelectCollection={collections.select}
+            onCreateCollection={collections.create}
+            onAddSelectionToCollection={collections.addSelection}
+            onRemoveSelectionFromCollection={collections.removeSelection}
+            onDeleteCollection={collections.deleteCollection}
             onOpenFolder={() => void intake.openFolder()}
+            onSwitchLibrary={(rootId) => void librarySwitcher.switchTo(rootId)}
           />
         }
         viewport={
@@ -285,12 +482,14 @@ export function App() {
             selectedItemIds={stores.selectedLocationKeys}
             activeItemId={stores.selectedLocationKey}
             cropPreview={geometry.cropPreview}
+            zoomSensitivity={stores.zoomSensitivity}
             onItemSelect={stores.selectLocation}
             onItemActivate={activateFocus}
             onOpenFolder={() => void intake.openFolder()}
             onOpenSamples={() => void intake.openSamples()}
             dropHover={intake.dropHover}
             onCropPreviewChange={geometry.updateCropPreview}
+            onCanvasPositionChange={handleCanvasPositionChange}
             onRendererStateChange={handleRendererStateChange}
           />
         }
@@ -303,6 +502,8 @@ export function App() {
             activeTotal={activeTotal}
             navigationScope={comparisonInspectionActive ? 'selection' : 'library'}
             commandPaletteOpen={palette.open}
+            preferencesOpen={stores.preferencesOpen}
+            zoomControlsVisible={stores.zoomControlsVisible}
             onNavigateFocus={navigateActive}
             onSelectLayout={stores.setLayoutMode}
             onEnterCompare={stores.enterCompare}
@@ -310,12 +511,18 @@ export function App() {
             onEnterFocus={stores.enterFocus}
             onExitFocus={stores.exitFocus}
             onOpenCommandPalette={() => palette.setOpen(true)}
+            onOpenPreferences={() => handlePreferencesOpenChange(true)}
             onResetCamera={() => void resetViewportCamera()}
+            onRevealSelection={handleRevealSelectionFromShortcut}
+            onZoom={handleZoom}
           />
         }
         inspector={
           <ApplicationInspector
             visible={stores.inspectorVisible}
+            editingControlsVisible={stores.editingControlsVisible}
+            rotationControlsVisible={stores.rotationControlsVisible}
+            favoritesVisible={stores.favoritesVisible}
             rootId={stores.rootId}
             layoutMode={stores.layoutMode}
             renameSession={rename.session}
@@ -354,18 +561,29 @@ export function App() {
         diagnosticConsoleOpen={stores.diagnosticConsoleOpen}
         diagnosticSnapshot={diagnostics.snapshot}
         commandPaletteOpen={palette.open}
+        preferencesOpen={stores.preferencesOpen}
+        preferences={preferences}
         theme={stores.theme}
+        themeStyle={stores.themeStyle}
         query={palette.query}
         commands={palette.commands}
         rootAvailable={stores.rootId !== null}
         librarySearch={palette.search}
+        onCloseDiagnosticConsole={() => stores.setDiagnosticConsoleOpen(false)}
         onPaletteOpenChange={palette.changeOpen}
         onQueryChange={palette.setQuery}
         onRunCommand={palette.runCommand}
         onOpenAsset={palette.openAsset}
+        onPreferencesOpenChange={handlePreferencesOpenChange}
+        onUpdatePreferences={stores.updatePreferences}
+        onSetShortcut={stores.setShortcutBinding}
+        onApplyChromePreset={handleChromePreset}
+        onResetPreferences={stores.resetPreferences}
       />
 
       <ApplicationStatusBar
+        visible={stores.statusBarVisible}
+        preferencesOpen={stores.preferencesOpen}
         diagnosticConsoleOpen={stores.diagnosticConsoleOpen}
         diagnosticErrorCount={diagnostics.errorCount}
         sidebarVisible={stores.sidebarVisible}
@@ -383,6 +601,7 @@ export function App() {
         onToggleDiagnosticConsole={stores.toggleDiagnosticConsole}
         onToggleSidebar={stores.toggleSidebar}
         onToggleInspector={stores.toggleInspector}
+        onOpenPreferences={() => handlePreferencesOpenChange(true)}
         onCancelLibraryScan={scan.cancelLibraryScan}
         onRetryFailedPreviews={stores.retryFailedPreviews}
         onRestartMediaWorker={() => void palette.restartWorker()}

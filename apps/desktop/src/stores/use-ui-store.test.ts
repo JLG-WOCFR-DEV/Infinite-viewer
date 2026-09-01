@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import { parseInterfaceMode, useUiStore } from './use-ui-store';
+import { DEFAULT_UI_PREFERENCES, parseInterfaceMode, parseUiPreferences, useUiStore } from './use-ui-store';
 
 describe('UI store', () => {
   beforeEach(() => {
     useUiStore.setState({
+      ...DEFAULT_UI_PREFERENCES,
       interfaceMode: 'gallery',
       layoutMode: 'grid',
       browseLayoutMode: 'grid',
@@ -19,11 +20,85 @@ describe('UI store', () => {
     expect(useUiStore.getState().diagnosticConsoleOpen).toBe(false);
   });
 
+  it('starts with the practical minimal chrome preset', () => {
+    expect(DEFAULT_UI_PREFERENCES).toMatchObject({
+      toolbarVisible: true,
+      sidebarVisible: true,
+      inspectorVisible: false,
+      statusBarVisible: false,
+      zoomControlsVisible: false,
+    });
+  });
+
   it('falls back to the gallery interface for unknown persisted values', () => {
     expect(parseInterfaceMode('spatial')).toBe('spatial');
     expect(parseInterfaceMode('gallery')).toBe('gallery');
     expect(parseInterfaceMode('atlas')).toBe('gallery');
     expect(parseInterfaceMode(null)).toBe('gallery');
+  });
+
+  it('recovers bounded persisted preferences without trusting malformed values', () => {
+    const parsed = parseUiPreferences(
+      JSON.stringify({
+        interfaceMode: 'spatial',
+        theme: 'light',
+        themeStyle: 'shadcn',
+        fontFamily: 'humanist',
+        fontScale: 99,
+        toolbarVisible: false,
+        zoomSensitivity: 99,
+        shortcutBindings: { ...DEFAULT_UI_PREFERENCES.shortcutBindings, zoomIn: 'f' },
+      }),
+    );
+
+    expect(parsed).toMatchObject({
+      interfaceMode: 'spatial',
+      theme: 'light',
+      themeStyle: 'shadcn',
+      fontFamily: 'humanist',
+      fontScale: 1.3,
+      toolbarVisible: false,
+      zoomSensitivity: 2,
+    });
+    expect(parsed.shortcutBindings).toEqual(DEFAULT_UI_PREFERENCES.shortcutBindings);
+  });
+
+  it('falls back to a safe font and clamps undersized persisted text', () => {
+    const parsed = parseUiPreferences(JSON.stringify({ fontFamily: 'comic-sans', fontScale: -4 }));
+
+    expect(parsed).toMatchObject({ fontFamily: 'geist', fontScale: 0.9 });
+  });
+
+  it('applies minimal, image-only and complete chrome presets atomically', () => {
+    useUiStore.getState().applyChromePreset('minimal');
+    expect(useUiStore.getState()).toMatchObject({
+      toolbarVisible: true,
+      statusBarVisible: false,
+      sidebarVisible: true,
+      inspectorVisible: false,
+      spatialDockVisible: true,
+      zoomControlsVisible: false,
+    });
+
+    useUiStore.getState().applyChromePreset('imageOnly');
+    expect(useUiStore.getState()).toMatchObject({
+      toolbarVisible: false,
+      statusBarVisible: false,
+      sidebarVisible: false,
+      inspectorVisible: false,
+      spatialDockVisible: false,
+      zoomControlsVisible: false,
+    });
+
+    useUiStore.getState().applyChromePreset('balanced');
+    expect(useUiStore.getState()).toMatchObject({
+      toolbarVisible: true,
+      statusBarVisible: true,
+      sidebarVisible: true,
+      inspectorVisible: true,
+      spatialDockVisible: true,
+      zoomControlsVisible: true,
+    });
   });
 
   it('switches chrome without changing the active viewer layout or panels', () => {

@@ -2,7 +2,7 @@
 import { IconButton } from '@infinite-viewer/ui';
 import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
-import { Eraser, Terminal } from 'lucide-react';
+import { Eraser, Terminal, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
@@ -19,6 +19,7 @@ import { useDiagnosticLogStore } from '../stores/use-diagnostic-log-store';
 
 interface DiagnosticConsoleProps {
   readonly snapshot: DiagnosticRuntimeSnapshot;
+  readonly onClose: () => void;
 }
 
 const styles = stylex.create({
@@ -37,7 +38,7 @@ const styles = stylex.create({
     padding: '0 10px',
     color: viewerTokens.textMuted,
     fontFamily: viewerTokens.fontSans,
-    fontSize: 10,
+    fontSize: viewerTokens.fontSizeCaption,
     userSelect: 'none',
   },
   title: {
@@ -70,7 +71,7 @@ const styles = stylex.create({
     backgroundColor: viewerTokens.accent,
     color: viewerTokens.accentText,
     fontFamily: viewerTokens.fontSans,
-    fontSize: 11,
+    fontSize: viewerTokens.fontSizeLabel,
     fontWeight: 650,
     cursor: 'pointer',
     ':hover': {
@@ -86,7 +87,7 @@ const styles = stylex.create({
     padding: '4px 10px 8px',
     overflow: 'auto',
     listStyle: 'none',
-    fontSize: 11,
+    fontSize: viewerTokens.fontSizeLabel,
     lineHeight: 1.45,
   },
   row: {
@@ -122,7 +123,7 @@ const styles = stylex.create({
     overflow: 'auto',
     color: viewerTokens.text,
     fontFamily: viewerTokens.fontMono,
-    fontSize: 11,
+    fontSize: viewerTokens.fontSizeLabel,
     lineHeight: 1.45,
     userSelect: 'text',
     whiteSpace: 'pre-wrap',
@@ -130,7 +131,7 @@ const styles = stylex.create({
   },
 });
 
-export function DiagnosticConsole({ snapshot }: DiagnosticConsoleProps) {
+export function DiagnosticConsole({ snapshot, onClose }: DiagnosticConsoleProps) {
   const entries = useDiagnosticLogStore((state) => state.entries);
   const clear = useDiagnosticLogStore((state) => state.clear);
   const listRef = useRef<HTMLUListElement | null>(null);
@@ -207,6 +208,12 @@ export function DiagnosticConsole({ snapshot }: DiagnosticConsoleProps) {
           icon={<Eraser size={13} />}
           data-testid="diagnostic-console-clear"
           onClick={clear}
+        />
+        <IconButton
+          label="Fermer le journal"
+          icon={<X size={13} />}
+          data-testid="diagnostic-console-close"
+          onClick={onClose}
         />
       </header>
       <pre

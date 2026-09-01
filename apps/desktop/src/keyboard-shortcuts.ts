@@ -59,7 +59,6 @@ export function targetIsViewport(target: EventTarget | null): boolean {
 
 export type ClassificationShortcut =
   | { readonly kind: 'rating'; readonly rating: 0 | 1 | 2 | 3 | 4 | 5 }
-  | { readonly kind: 'favorite' }
   | { readonly kind: 'label'; readonly label: 'yellow' | 'red' | 'blue' | 'green' };
 
 export function classificationShortcutFromKey(key: string, code?: string): ClassificationShortcut | null {
@@ -74,10 +73,5 @@ export function classificationShortcutFromKey(key: string, code?: string): Class
   if (digit === '7') return { kind: 'label', label: 'yellow' };
   if (digit === '8') return { kind: 'label', label: 'green' };
   if (digit === '9') return { kind: 'label', label: 'blue' };
-  switch (key.toLowerCase()) {
-    case 'f':
-      return { kind: 'favorite' };
-    default:
-      return null;
-  }
+  return null;
 }

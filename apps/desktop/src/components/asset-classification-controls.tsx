@@ -10,6 +10,7 @@ interface AssetClassificationControlsProps {
   readonly selectionCount: number;
   readonly saving: boolean;
   readonly error: string | null;
+  readonly favoritesVisible: boolean;
   readonly onChange: (changes: Partial<Omit<AssetClassification, 'assetId'>>) => Promise<void> | void;
 }
 
@@ -24,12 +25,12 @@ const styles = stylex.create({
     justifyContent: 'space-between',
     marginBottom: 8,
     color: viewerTokens.textMuted,
-    fontSize: 10,
+    fontSize: viewerTokens.fontSizeCaption,
     fontWeight: 650,
   },
   saving: {
     fontFamily: viewerTokens.fontMono,
-    fontSize: 9,
+    fontSize: viewerTokens.fontSizeCaption,
   },
   ratingRow: {
     display: 'flex',
@@ -78,7 +79,7 @@ const styles = stylex.create({
     borderRadius: viewerTokens.radiusSmall,
     backgroundColor: 'transparent',
     color: viewerTokens.textMuted,
-    fontSize: 11,
+    fontSize: viewerTokens.fontSizeLabel,
     cursor: 'pointer',
     ':hover': {
       backgroundColor: viewerTokens.surfaceRaised,
@@ -117,7 +118,7 @@ const styles = stylex.create({
     backgroundColor: 'transparent',
     color: viewerTokens.textMuted,
     fontFamily: viewerTokens.fontMono,
-    fontSize: 10,
+    fontSize: viewerTokens.fontSizeCaption,
     fontWeight: 650,
     cursor: 'pointer',
     ':hover': {
@@ -139,7 +140,7 @@ const styles = stylex.create({
   error: {
     margin: '8px 0 0',
     color: viewerTokens.danger,
-    fontSize: 10,
+    fontSize: viewerTokens.fontSizeCaption,
     lineHeight: 1.35,
   },
 });
@@ -149,6 +150,7 @@ export function AssetClassificationControls({
   selectionCount,
   saving,
   error,
+  favoritesVisible,
   onChange,
 }: AssetClassificationControlsProps) {
   return (
@@ -176,17 +178,19 @@ export function AssetClassificationControls({
           </button>
         ))}
       </fieldset>
-      <button
-        type="button"
-        data-testid="inspector-favorite"
-        {...stylex.props(styles.favoriteButton, asset.favorite && styles.activeFavoriteButton)}
-        aria-pressed={asset.favorite}
-        disabled={saving}
-        onClick={() => void onChange({ favorite: !asset.favorite })}
-      >
-        <Heart size={14} fill={asset.favorite ? 'currentColor' : 'none'} />
-        {asset.favorite ? 'Dans les favoris' : 'Ajouter aux favoris'}
-      </button>
+      {favoritesVisible ? (
+        <button
+          type="button"
+          data-testid="inspector-favorite"
+          {...stylex.props(styles.favoriteButton, asset.favorite && styles.activeFavoriteButton)}
+          aria-pressed={asset.favorite}
+          disabled={saving}
+          onClick={() => void onChange({ favorite: !asset.favorite })}
+        >
+          <Heart size={14} fill={asset.favorite ? 'currentColor' : 'none'} />
+          {asset.favorite ? 'Dans les favoris' : 'Ajouter aux favoris'}
+        </button>
+      ) : null}
       <fieldset {...stylex.props(styles.labelRow)} aria-label="Étiquette">
         {ASSET_LABELS.map((entry) => {
           const active = asset.label === entry.value;

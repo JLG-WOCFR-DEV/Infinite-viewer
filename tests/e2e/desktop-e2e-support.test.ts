@@ -3,7 +3,11 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { prepareDesktopArtifactDirectories, resolveDesktopBinaryPath } from './desktop-e2e-support';
+import {
+  desktopDriverPort,
+  prepareDesktopArtifactDirectories,
+  resolveDesktopBinaryPath,
+} from './desktop-e2e-support';
 
 const temporaryDirectories: Array<string> = [];
 
@@ -18,6 +22,13 @@ describe('desktop E2E support', () => {
     expect(resolveDesktopBinaryPath('target/debug/infinite-viewer')).toBe(
       resolve(import.meta.dirname, '../..', 'target/debug/infinite-viewer'),
     );
+  });
+
+  it('requires a valid launcher-owned WebDriver port', () => {
+    expect(desktopDriverPort('49152')).toBe(49_152);
+    expect(() => desktopDriverPort(undefined)).toThrow(/must be provided/u);
+    expect(() => desktopDriverPort('4445.5')).toThrow(/integer between 1 and 65535/u);
+    expect(() => desktopDriverPort('70000')).toThrow(/integer between 1 and 65535/u);
   });
 
   it('creates log and screenshot directories before WebDriver starts', async () => {
@@ -47,6 +58,28 @@ describe('desktop E2E support', () => {
     expect(buildCommand).toContain('--bin infinite-viewer-media-worker');
     expect(buildCommand).toContain('--bin atlas-media-worker');
     expect(buildCommand).toContain('tauri build');
+  });
+
+  it('launches macOS viewport tests through a foreground application bundle', async () => {
+    const repositoryRoot = resolve(import.meta.dirname, '../..');
+    const [configSource, runnerSource, launcherSource] = await Promise.all([
+      readFile(resolve(import.meta.dirname, 'wdio.desktop.conf.ts'), 'utf8'),
+      readFile(resolve(import.meta.dirname, 'scripts/run-desktop-e2e.mjs'), 'utf8'),
+      readFile(resolve(import.meta.dirname, 'scripts/launch-macos-e2e-app.mjs'), 'utf8'),
+    ]);
+    const bundleSource = await readFile(resolve(import.meta.dirname, 'scripts/macos-e2e-app.mjs'), 'utf8');
+
+    expect(configSource).toContain('launch-macos-e2e-app.mjs');
+    expect(configSource).toContain('INFINITE_VIEWER_E2E_APP_BUNDLE');
+    expect(configSource).toContain('embeddedPort: desktopDriverPort()');
+    expect(runnerSource).toContain('prepareMacosE2eApp');
+    expect(runnerSource).toContain('stopMacosE2eAppProcesses');
+    expect(runnerSource).toContain('desktopDriverEnvironment(driverPort)');
+    expect(launcherSource).toContain("spawn('/usr/bin/open'");
+    expect(launcherSource).toContain("'-W', '-n', '-F'");
+    expect(launcherSource).toContain('INFINITE_VIEWER_MEDIA_WORKER_PATH');
+    expect(bundleSource).toContain("'/usr/bin/codesign'");
+    expect(repositoryRoot).toBe(resolve(import.meta.dirname, '../..'));
   });
 
   it('keeps native E2E app data isolated from the regular desktop profile', async () => {

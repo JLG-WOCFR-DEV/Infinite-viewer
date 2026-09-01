@@ -46,7 +46,7 @@ const styles = stylex.create({
     minWidth: 38,
     color: viewerTokens.textMuted,
     fontFamily: viewerTokens.fontMono,
-    fontSize: 10,
+    fontSize: viewerTokens.fontSizeCaption,
     fontVariantNumeric: 'tabular-nums',
     textAlign: 'center',
   },

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use library_scanner::{RootWatcher, WatchSnapshot};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
-use tokio::sync::watch;
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, watch};
 use uuid::Uuid;
 
 use crate::library_commands::rescan_watched_root;
@@ -34,6 +34,7 @@ pub struct LibraryWatchRescanPayload {
 pub struct LibraryWatchState {
     active: Mutex<Option<WatchedRoot>>,
     last_rescan: Arc<Mutex<Option<LibraryWatchRescanPayload>>>,
+    scan_gate: Arc<AsyncMutex<()>>,
 }
 
 struct WatchedRoot {
@@ -49,6 +50,10 @@ struct WatchedRoot {
 }
 
 impl LibraryWatchState {
+    pub async fn acquire_scan_permit(&self) -> OwnedMutexGuard<()> {
+        Arc::clone(&self.scan_gate).lock_owned().await
+    }
+
     pub fn watch_root(&self, app: AppHandle, root_id: Uuid, path: &Path) -> Result<(), String> {
         self.last_rescan
             .lock()
@@ -179,5 +184,35 @@ async fn run_rescan_loop(
             diagnostic.replace(payload.clone());
         }
         let _ = app.emit(LIBRARY_WATCH_RESCANNED_EVENT, payload);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use super::LibraryWatchState;
+
+    #[tokio::test]
+    async fn scan_gate_serializes_manual_and_watcher_work() -> Result<(), String> {
+        let state = Arc::new(LibraryWatchState::default());
+        let first = state.acquire_scan_permit().await;
+        let waiting_state = Arc::clone(&state);
+        let mut waiting = Box::pin(async move { waiting_state.acquire_scan_permit().await });
+
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), &mut waiting)
+                .await
+                .is_err(),
+            "a watcher rescan must not overlap a manual scan"
+        );
+
+        drop(first);
+        let second = tokio::time::timeout(Duration::from_secs(1), waiting)
+            .await
+            .map_err(|_| "scan gate waiter did not resume after release".to_owned())?;
+        drop(second);
+        Ok(())
     }
 }

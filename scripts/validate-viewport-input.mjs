@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 
 const require = createRequire(import.meta.url);
-const ts = require('typescript');
+const ts = require('typescript-compiler-api');
 const sourcePath = resolve('apps/desktop/src/hooks/viewport-input-coalescing.ts');
 const source = await readFile(sourcePath, 'utf8');
 const output = ts.transpileModule(source, {

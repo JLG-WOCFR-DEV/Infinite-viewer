@@ -8,6 +8,7 @@ interface ApplicationWorkspaceProps {
   readonly interfaceMode: InterfaceMode;
   readonly sidebarVisible: boolean;
   readonly inspectorVisible: boolean;
+  readonly spatialDockVisible: boolean;
   readonly sidebar: ReactNode;
   readonly viewport: ReactNode;
   readonly dock: ReactNode;
@@ -65,6 +66,7 @@ export function ApplicationWorkspace({
   interfaceMode,
   sidebarVisible,
   inspectorVisible,
+  spatialDockVisible,
   sidebar,
   viewport,
   dock,
@@ -92,7 +94,7 @@ export function ApplicationWorkspace({
         {...stylex.props(styles.viewportShell, spatial && styles.spatialViewportShell)}
       >
         {viewport}
-        {spatial ? dock : null}
+        {spatial && spatialDockVisible ? dock : null}
       </div>
       {inspector}
     </div>

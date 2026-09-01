@@ -1,10 +1,33 @@
 # Infinite Viewer — implementation status and handoff
 
-> Snapshot: Viewer macOS working-tree validation updated on 29 August 2026; clean cross-platform evidence remains
+> Snapshot: Viewer macOS working-tree validation updated on 30 August 2026; clean cross-platform evidence remains
 > required.
 >
 > Scope: Viewer, geometry, local library scan/cache, safe rename and repository evidence. Other feature lines are not
 > re-evaluated by this snapshot.
+
+### Current macOS working-tree validation
+
+- Frontend checks are green: formatting, strict lint, typecheck and 253 unit tests across desktop, contracts, UI and
+  E2E support. Browser E2E is green 27/27.
+- Workspace Rust check, strict Clippy and the complete test suite are green. Native macOS E2E is green 23/23; its 10k
+  path pans Canvas into a deep catalogue window while keeping native residency bounded. The native format E2E is green for the
+  real scanner → SQLite → isolated worker path with AVIF, DDS, embedded-preview DNG, JPEG 2000 JP2/J2K, JPEG XL, PSD,
+  SVG/SVGZ and macOS HEIC.
+- The optimized `smoke` benchmark is green and records release-build p50/p95/p99/max, sample counts, duration, machine
+  identity and Git SHA in `artifacts/benchmarks/smoke.json`; the working tree remains deliberately dirty.
+- A pinned upstream libavif fixture now covers AVIF alpha composition and `irot`: the scanner and worker both expose
+  the transformed 256×512 display dimensions, the 640 px preview is 320×640 and translucent pixels are preserved.
+- The complete media worker, including AVIF, JPEG 2000, JPEG XL, PSD/PSB, RAW embedded previews, SVG and the HEIC/WIC
+  boundary, compiles and passes strict Clippy for `x86_64-pc-windows-gnu` without a MinGW C/C++ compiler. Native
+  HEIC/WIC and WebView2 execution evidence must still be rerun on Windows because cross-compilation cannot prove the
+  installed Microsoft codec or platform runtime.
+- `artifacts/benchmarks/ci-current-svg.json` is valid optimized evidence but remains red: p95/p99 stay inside budget,
+  while isolated maxima exceed the unchanged input-replay and Compare budgets. No retry or budget change converts it
+  into a pass.
+- Cargo Deny is green for advisories, bans, licenses and sources. The former `avif-decode`/`owning_ref` chain affected
+  by `RUSTSEC-2022-0040` has been removed; AVIF now uses the MIT-licensed pure-Rust `avif-rust` decoder behind the
+  existing isolated worker, dimension preflight and panic fence.
 
 ## 1. What exists
 
@@ -12,8 +35,13 @@
 
 - Tauri 2 application shell.
 - React 19 chrome using Base UI, StyleX and Quiet Gallery tokens.
-- Dark and light themes.
+- Dark and light themes with persisted neutral macOS and Shadcn-style palettes.
 - Sidebar, toolbar, contextual inspector, status line and command palette.
+- A persisted Base UI preferences panel can independently hide the toolbar, status line, side panels, spatial dock,
+  collections, favourites, retouching, rotation and zoom controls. Its `Image seule` preset removes all chrome while
+  Cmd/Ctrl+`,` remains a guaranteed recovery path.
+- Zoom sensitivity and eight viewer shortcuts are editable with normalized cross-platform chords, reserved-command
+  fencing and duplicate detection.
 - Native folder picker with the required Tauri dialog capability.
 - Grid, Canvas, Compare and Focus layout switch.
 - Optional Atlas-inspired spatial chrome; switching interface style preserves the active viewer layout and selection.
@@ -21,14 +49,30 @@
 
 ### Real Browse path
 
-- Recursive JPEG/PNG folder discovery.
+- Recursive discovery for common raster formats, SVG, AVIF/AV1 and JPEG XL on both platforms, plus HEIC/HEIF/HIF through
+  native ImageIO on macOS 13+ and WIC on Windows when the Microsoft HEIF/HEVC codec components are installed.
+- Bounded recent-library listing and switching through opaque root identifiers; the active native watcher follows the
+  selected library while the Quiet Gallery rail exposes display names and catalogue totals only.
+- Persistent manual collections can be created from the current multi-selection, browsed as a root-scoped page,
+  navigated in Focus, updated in place and deleted without mutating source files. Membership is asset-stable while
+  visible counts and rows remain location- and root-scoped.
 - Hidden entries ignored by default.
+- The macOS HEIF path reads dimensions and orientation through ImageIO, decodes from the already-opened source bytes
+  inside the isolated worker, enforces the existing 250 MP limit and converts premultiplied BGRA to RGBA. The Windows
+  path shares one safe core boundary around WIC, distinguishes an absent Store codec from corrupt input, reads EXIF
+  orientation, converts to bounded RGBA8 and has a native E2E contract ready for the Windows host. Both paths revalidate
+  file identity before publication; corrupt HEIC is a redacted decode failure, not a worker crash.
 - Deterministic scan ordering and stable asset IDs.
 - Source dimensions, byte size and modification time captured.
 - Transactional scan application to SQLite.
 - Missing locations reconciled by scan identity only after a complete scan; observed decode failures remain present.
-- Camera-driven Grid pagination with 512-asset pages and at most 1,024 catalogue assets resident at once.
-- Catalogue-global `layoutIndex` values preserve stable Grid positions across page replacement.
+- Camera-driven Grid and Canvas pagination with 512-asset pages and at most 1,024 catalogue assets in the active
+  window. Canvas derives an overlapping radial window from the native camera position on its deterministic spiral.
+- Catalogue-global `layoutIndex` values preserve stable Grid and Canvas positions across page replacement.
+- Canvas positions can be moved freely with a direct native drag after a 4 px intent threshold. Dragging a selected
+  item moves the currently resident selected group, up to 1,024 images, one-to-one in Rust; rendering and picking update
+  at pointer rate, then one semantic batch is persisted atomically in the root's default SQLite board on pointer-up.
+- The optional spatial dock can reveal the active selection without requiring the side panels or the full toolbar.
 - Stale asynchronous page results are rejected through a generation boundary.
 - Semantic scene payload containing stable asset IDs, aspect ratios and selection state.
 - React inspector populated from the selected catalogue asset.
@@ -71,7 +115,34 @@
 - Health state, heartbeat, queue counts and explicit restart.
 - Bounded event queue in the desktop supervisor.
 - Latest-wins scheduling, job deduplication and cancellation.
-- JPEG/PNG metadata and preview decoding.
+- JPEG/JFIF, PNG/APNG, WebP, GIF, BMP, ICO, TIFF, TGA, DDS DXT1/3/5 and DX10 BC1/2/3, QOI, PNM-family, HDR/RGBE,
+  OpenEXR, farbfeld, AVIF/AV1, JPEG 2000 JP2/J2K/J2C/JPC/JPF/JPG2 and JPEG XL metadata and preview decoding, plus
+  static SVG/SVGZ inspection and bounded raster previews.
+- AVIF inspection and decode share one panic-fenced core crate around the MIT-licensed pure-Rust `avif-rust` decoder;
+  clean-aperture and rotation dimensions are validated before catalogue publication and checked again against decoded
+  output. JPEG XL also uses a pure-Rust decoder. Neither path requires a system codec or C/C++ toolchain. Because
+  `avif-rust` is still marked experimental upstream, malformed and unsupported AVIF tools fail closed and the 250 MP
+  preflight remains authoritative.
+- JPEG 2000 uses the pure-Rust `hayro-jpeg2000` 0.4 decoder without its optional SIMD feature and without a native
+  OpenJPEG runtime. JP2 containers and raw Part-1 codestreams are capped at 256 MiB and 250 MP; the decoder receives a
+  reduced-resolution target before reconstruction, preserves alpha and converts supported ICC/CMYK inputs to sRGB.
+  Lossless RGBA JP2 and lossy RGB J2K fixtures cover both signatures through scanner and worker boundaries.
+- SVG and SVGZ are parsed and rendered in the isolated worker, never by the WebView; compressed and decompressed source
+  bytes are each capped at 16 MiB, source dimensions at 250 MP, preview allocation at the requested edge, and arbitrary
+  local image references are disabled.
+- Browse/Focus can index and decode the largest compatible embedded JPEG preview from DNG, CR2, CR3, NEF, NRW, ARW,
+  SR2, SRF, RAF, ORF, RW2, PEF and SRW. The pure-Rust boundary validates the claimed container family, caps RAW sources
+  at 256 MiB, tries at most 128 JPEG candidates and accepts at most 100 MP. It does not develop sensor mosaics.
+- Browse/Focus can index PSD and PSB documents that contain a flattened Photoshop compatibility composite. The local
+  pure-Rust boundary skips every layer/resource section by its bounded length, caps the source at 256 MiB and the
+  composite at 50 MP, and decodes bitmap, grayscale, indexed, RGB(A) and four-channel CMYK in their supported 1/8/16-bit
+  layouts. Raw, PackBits/RLE, ZIP and 8-bit ZIP prediction are supported; layers are never rendered in the WebView. A
+  versioned external regression set now covers layered RGB, RLE transparency, Photoshop-checked 16-bit grayscale and
+  a GIMP empty-channel edge case; the same decoder also completed all 46 files in the upstream `psd` 0.3.5 corpus.
+- Camera RAW files without a compatible embedded JPEG, sensor-pixel development, PDF, DDS encodings outside DXT1/3/5
+  and BC1/2/3, Photoshop documents without a flattened composite or using Lab/Duotone/multichannel, 32-bit samples or
+  16-bit ZIP prediction, multipart/composed JPX, HTJ2K and AV2 image containers are explicitly not claimed by the
+  current worker.
 - EXIF orientation applied before resize.
 - sRGB RGBA8 preview output.
 - File-backed leases with byte length and BLAKE3 checksum.
@@ -216,14 +287,16 @@
 
 ### Catalogue
 
-- SQLite migrations 1–6, including indexed root/search, canonical layout lookup paths and durable scan leases.
+- SQLite migrations 1–15, including indexed root/search, canonical layout lookup paths, durable scan leases and
+  root-scoped Canvas boards with location-specific freeform rectangles.
 - WAL mode, foreign keys and busy timeout.
 - Root-scoped, paged FTS5 search with canonical Grid indices and stale-result cancellation. A Unicode user note is
   stored on the asset (`asset_metadata` `user/note`) and indexed in the FTS `metadata` column in the same
   immediate transaction; it survives catalogue reopen. Semantic Tauri commands `library_set_asset_note` and
   `library_read_asset_note` decode at the Effect boundary. The Quiet Gallery inspector edits the note from the
   keyboard, shows empty and error states, and reloads a persisted Unicode note after a native scan.
-- Roots, assets, locations, metadata, collections, boards, tags, ratings, labels, geometry, cache and imports.
+- Roots, assets, locations, metadata, manual collections with ordered membership, boards, tags, ratings, labels,
+  geometry, cache and imports.
 - Root scan state and per-scan identity reconciliation, independent of wall-clock timestamp collisions.
 - Scan sessions enumerate candidates into anonymous sorted runs of at most 16 384 native path keys, merge at most 64
   runs, publish monotone progress through a Tauri channel, and commit assets in batches of 256. Public batches are
@@ -308,8 +381,8 @@ or per-frame camera JSON synchronization.
 - TypeScript syntax transpilation;
 - lexical Rust delimiter, duplicate top-level function, and Tauri command-registration checks;
 - Cargo/npm workspace membership, unique package names, confined path dependencies, and an acyclic local dependency graph;
-- SQLite migrations 1–11, including native paths, snapshot staging, cache fingerprints and the recoverable rename
-  journal, with N−1 upgrade and rollback fixtures;
+- SQLite migrations 1–15, including native paths, snapshot staging, cache fingerprints, the recoverable rename
+  journal and root-scoped Canvas boards, with N−1 upgrade and rollback fixtures;
 - root-scoped, paged FTS5 search with canonical layout indices;
 - root scan state;
 - Browse cache selection, geometry invalidation, classification mutation, persisted quarter-turn rotation, and centered crop persistence;
@@ -472,11 +545,13 @@ Windows routes wheel, Ctrl-wheel and pointer drag from the real Vulkan overlay H
 and back without losing the overlay or textures. Precision Touchpad gestures, physical mixed-DPI movement and the
 current macOS gesture path still require representative hardware. Rust continues to own camera, inertia and rendering.
 
-### Virtual pagination currently covers Grid only
+### Virtual pagination covers Grid and Canvas
 
-Grid loads a camera-derived window of at most 1,024 assets. Canvas still receives the currently loaded window rather
-than a dedicated virtual board store. Keyboard ranges and select-all are likewise limited to loaded assets plus
-retained selections.
+Grid loads a row-derived window and Canvas an overlapping radial window of at most 1,024 assets. Both are driven by
+the native camera without per-frame React or IPC state. Keyboard ranges and select-all remain limited to loaded assets
+plus retained selections. Canvas persists freeform positions and can move the currently resident selected group in one
+atomic commit, but catalogue paging still derives its window from the deterministic radial order. Spatial-bounds
+queries, group operations beyond the resident window, lasso selection, resize and a minimap remain future work.
 
 ### Crop manipulation is target-validated only on Windows automation
 
@@ -518,16 +593,16 @@ NVDA behavior, focus announcements and large-selection ergonomics still require 
 
 ## 6. Next implementation sequence
 
-1. Commit the current Viewer/Compare tranche, rerun the macOS local profiles on that clean SHA, then replay the same
-   SHA on Windows.
-2. Execute the remaining human Windows gates: Precision Touchpad, physical mixed-DPI display movement, real
-   sleep/resume, Narrator/NVDA and energy observation.
-3. Re-run the local `full` profile on both operating systems at one clean SHA and close the V16 truth snapshot from its
-   generated manifests.
-4. Keep `bundle.active=false` until the explicit B12/B13 licence and distribution decisions; the measured release
-   executable is not a distributable bundle.
-5. Continue feature lines outside the Viewer only from their dedicated contracts; this snapshot makes no completion
-   claim for them.
+The active task-by-task plan, including model, reasoning effort, engineering charge, dependencies and proofs, is the
+[Viewer delivery roadmap](viewer-delivery-roadmap.md).
+
+1. Close V0: restore Portly, split the working tree, fix device-loss and red benchmark maxima, then replay one clean
+   SHA on macOS and Windows.
+2. Close V1: make Grid ↔ Canvas reversible and measure the transition through the first correct native frame.
+3. Run V2 and V3 after that contract: spatial whole-board Canvas and global fast Grid.
+4. Close V4 on physical hardware, then produce the internal Viewer 0.1 bundle in V5.
+5. Keep `bundle.active=false` until B12/B13 are explicitly decided. Capture, cloud and product AI remain frozen until
+   the Viewer gate.
 
 ## 7. Target-machine acceptance corpus
 

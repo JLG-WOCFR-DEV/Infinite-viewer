@@ -1,16 +1,23 @@
 import type { BrowseAsset, ThemeMode } from '@infinite-viewer/contracts';
-import { viewerLightTheme, viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
+import {
+  viewerLightTheme,
+  viewerShadcnDarkTheme,
+  viewerShadcnLightTheme,
+  viewerTokens,
+} from '@infinite-viewer/ui/tokens.stylex';
 import { Dialog } from '@base-ui/react/dialog';
 import * as stylex from '@stylexjs/stylex';
 import { Command, Image } from 'lucide-react';
 import { useEffect, useEffectEvent, useRef } from 'react';
 
 import { MIN_LIBRARY_SEARCH_LENGTH, type LibrarySearchState } from '../hooks/use-library-search';
+import type { ThemeStyle } from '../stores/use-ui-store';
 import type { PaletteCommand } from './command-palette-model';
 
 interface CommandPaletteProps {
   readonly open: boolean;
   readonly theme: ThemeMode;
+  readonly themeStyle: ThemeStyle;
   readonly query: string;
   readonly commands: ReadonlyArray<PaletteCommand>;
   readonly rootAvailable: boolean;
@@ -60,7 +67,7 @@ const styles = stylex.create({
     outline: 0,
     backgroundColor: 'transparent',
     color: viewerTokens.text,
-    fontSize: 14,
+    fontSize: viewerTokens.fontSizeHeading,
     '::placeholder': {
       color: viewerTokens.textMuted,
     },
@@ -75,7 +82,7 @@ const styles = stylex.create({
     color: viewerTokens.textMuted,
     cursor: 'pointer',
     fontFamily: viewerTokens.fontMono,
-    fontSize: 9,
+    fontSize: viewerTokens.fontSizeCaption,
     ':hover': {
       backgroundColor: viewerTokens.surfaceSelected,
       color: viewerTokens.text,
@@ -94,7 +101,7 @@ const styles = stylex.create({
   groupLabel: {
     margin: '9px 8px 4px',
     color: viewerTokens.textMuted,
-    fontSize: 9,
+    fontSize: viewerTokens.fontSizeCaption,
     fontWeight: 700,
     letterSpacing: '0.09em',
     textTransform: 'uppercase',
@@ -131,7 +138,7 @@ const styles = stylex.create({
   commandMeta: {
     color: viewerTokens.textMuted,
     fontFamily: viewerTokens.fontMono,
-    fontSize: 10,
+    fontSize: viewerTokens.fontSizeCaption,
   },
   resultText: {
     minWidth: 0,
@@ -146,7 +153,7 @@ const styles = stylex.create({
   resultPath: {
     overflow: 'hidden',
     color: viewerTokens.textMuted,
-    fontSize: 10,
+    fontSize: viewerTokens.fontSizeCaption,
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
@@ -156,13 +163,13 @@ const styles = stylex.create({
     placeItems: 'center',
     padding: 16,
     color: viewerTokens.textMuted,
-    fontSize: 11,
+    fontSize: viewerTokens.fontSizeLabel,
     textAlign: 'center',
   },
   empty: {
     padding: 28,
     color: viewerTokens.textMuted,
-    fontSize: 12,
+    fontSize: viewerTokens.fontSizeBody,
     textAlign: 'center',
   },
 });
@@ -170,6 +177,7 @@ const styles = stylex.create({
 export function CommandPalette({
   open,
   theme,
+  themeStyle,
   query,
   commands,
   rootAvailable,
@@ -204,7 +212,12 @@ export function CommandPalette({
           data-testid="command-palette"
           aria-label="Palette de commandes"
           initialFocus={inputRef}
-          {...stylex.props(styles.palette, theme === 'light' && viewerLightTheme)}
+          {...stylex.props(
+            styles.palette,
+            themeStyle === 'macos' && theme === 'light' && viewerLightTheme,
+            themeStyle === 'shadcn' && theme === 'dark' && viewerShadcnDarkTheme,
+            themeStyle === 'shadcn' && theme === 'light' && viewerShadcnLightTheme,
+          )}
         >
           <div {...stylex.props(styles.header)}>
             <Command size={16} strokeWidth={1.7} aria-hidden="true" />

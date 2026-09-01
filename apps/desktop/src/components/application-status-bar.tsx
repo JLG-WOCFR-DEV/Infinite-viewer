@@ -15,7 +15,7 @@ import {
   PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
-  SlidersHorizontal,
+  Settings2,
   Terminal,
 } from 'lucide-react';
 
@@ -24,7 +24,9 @@ import type { LibraryStatus } from '../stores/use-library-store';
 import type { MediaWorkerFailure } from '../stores/use-media-worker-store';
 
 interface ApplicationStatusBarProps {
+  readonly visible: boolean;
   readonly diagnosticConsoleOpen: boolean;
+  readonly preferencesOpen: boolean;
   readonly diagnosticErrorCount: number;
   readonly sidebarVisible: boolean;
   readonly inspectorVisible: boolean;
@@ -44,6 +46,7 @@ interface ApplicationStatusBarProps {
   readonly onCancelLibraryScan: () => void;
   readonly onRetryFailedPreviews: () => void;
   readonly onRestartMediaWorker: () => void;
+  readonly onOpenPreferences: () => void;
 }
 
 const styles = stylex.create({
@@ -54,8 +57,14 @@ const styles = stylex.create({
     padding: '0 10px',
     backgroundColor: 'transparent',
     color: viewerTokens.textMuted,
-    fontSize: 10,
+    fontSize: viewerTokens.fontSizeCaption,
     userSelect: 'none',
+  },
+  hidden: {
+    minHeight: 0,
+    overflow: 'hidden',
+    visibility: 'hidden',
+    pointerEvents: 'none',
   },
   spacer: {
     flex: 1,
@@ -129,7 +138,9 @@ function mediaFailureLabel(code: WorkerFailureCode): string {
 }
 
 export function ApplicationStatusBar({
+  visible,
   diagnosticConsoleOpen,
+  preferencesOpen,
   diagnosticErrorCount,
   sidebarVisible,
   inspectorVisible,
@@ -149,9 +160,15 @@ export function ApplicationStatusBar({
   onCancelLibraryScan,
   onRetryFailedPreviews,
   onRestartMediaWorker,
+  onOpenPreferences,
 }: ApplicationStatusBarProps) {
   return (
-    <footer data-testid="atlas-status" {...stylex.props(styles.status)}>
+    <footer
+      data-testid="atlas-status"
+      {...stylex.props(styles.status, !visible && styles.hidden)}
+      aria-hidden={!visible}
+      inert={!visible}
+    >
       <IconButton
         label={
           diagnosticConsoleOpen
@@ -175,7 +192,14 @@ export function ApplicationStatusBar({
         icon={inspectorVisible ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
         onClick={onToggleInspector}
       />
-      <SlidersHorizontal size={13} aria-hidden="true" />
+      <IconButton
+        data-testid="preferences-status-trigger"
+        label="Personnaliser Infinite Viewer"
+        icon={<Settings2 size={14} />}
+        active={preferencesOpen}
+        aria-expanded={preferencesOpen}
+        onClick={onOpenPreferences}
+      />
       {libraryStatus === 'scanning' ? (
         <>
           <output aria-live="polite" data-testid="library-scan-progress">

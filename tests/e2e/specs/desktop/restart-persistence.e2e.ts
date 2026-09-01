@@ -63,6 +63,23 @@ async function waitForNativeInstance(): Promise<void> {
   );
 }
 
+async function waitForNativeSceneLocation(expectedLocationKey: string): Promise<void> {
+  await browser.waitUntil(
+    async () => {
+      const snapshot = await browser.tauri.execute(async ({ core }) =>
+        core.invoke('viewport_visibility_snapshot'),
+      );
+      const visibleItemIds = Reflect.get(snapshot ?? {}, 'visibleItemIds');
+      return (
+        Number(Reflect.get(snapshot ?? {}, 'sceneRevision')) > 0 &&
+        Array.isArray(visibleItemIds) &&
+        visibleItemIds.includes(expectedLocationKey)
+      );
+    },
+    { timeout: 15_000, timeoutMsg: `native viewport never received scene item ${expectedLocationKey}` },
+  );
+}
+
 async function waitForCanonicalWorker(): Promise<void> {
   await browser.waitUntil(
     async () => {
@@ -82,6 +99,16 @@ describe(`Infinite Viewer native restart persistence (${phase})`, () => {
   if (phase === 'seed') {
     it('persists classification and geometry before the process exits', async () => {
       await waitForCanonicalWorker();
+      await $('[data-testid="atlas-app"]').waitForDisplayed({ timeout: 15_000 });
+      await $('[data-testid="preferences-trigger"]').click();
+      await $('[data-testid="preferences-tab-interface"]').click();
+      await $('[data-testid="preferences-preset-balanced"]').click();
+      await $('[data-testid="preferences-done"]').click();
+      const inspector = $('[data-testid="atlas-inspector"]');
+      if ((await inspector.getAttribute('aria-hidden')) === 'true') {
+        await $('[data-testid="inspector-toggle"]').click();
+      }
+      await expect(inspector).toBeDisplayed();
       const scan = await browser.tauri.execute(async ({ core }, path) => {
         const internals = Reflect.get(window, '__TAURI_INTERNALS__');
         const transformCallback = Reflect.get(internals ?? {}, 'transformCallback');
@@ -99,7 +126,12 @@ describe(`Infinite Viewer native restart persistence (${phase})`, () => {
         const page = await core.invoke('library_browse_page', { rootId, offset: 0, limit: 1 });
         const assets = Reflect.get(page ?? {}, 'assets');
         if (!Array.isArray(assets) || assets.length !== 1) throw new TypeError('Restart fixture is missing');
-        return { rootId, total: Reflect.get(page ?? {}, 'total'), assets };
+        const offset = Reflect.get(page ?? {}, 'offset');
+        const total = Reflect.get(page ?? {}, 'total');
+        if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(total) || total < 0) {
+          throw new TypeError('Restart browse page has invalid pagination metadata');
+        }
+        return { rootId, offset, total, assets };
       }, libraryPath);
 
       await browser.execute(
@@ -111,22 +143,31 @@ describe(`Infinite Viewer native restart persistence (${phase})`, () => {
         },
         { ...scan, rootPath: 'library' },
       );
+      const locationKey = Reflect.get(scan.assets[0] ?? {}, 'locationKey');
+      if (typeof locationKey !== 'string') throw new TypeError('Restart fixture has no location key');
+      await waitForNativeSceneLocation(locationKey);
       await expect($('[data-testid="inspector-name"]')).toHaveText('restart.png');
       await $('[data-testid="inspector-rating-5"]').click();
+      await expect($('[data-testid="inspector-rating-5"]')).toHaveAttribute('aria-pressed', 'true');
       if ((await $('[data-testid="inspector-favorite"]').getAttribute('aria-pressed')) !== 'true') {
         await $('[data-testid="inspector-favorite"]').click();
       }
+      await expect($('[data-testid="inspector-favorite"]')).toHaveAttribute('aria-pressed', 'true');
       if ((await $('[data-testid="inspector-label-red"]').getAttribute('aria-pressed')) !== 'true') {
         await $('[data-testid="inspector-label-red"]').click();
       }
+      await expect($('[data-testid="inspector-label-red"]')).toHaveAttribute('aria-pressed', 'true');
       const initialQuarterTurns = Number(Reflect.get(scan.assets[0] ?? {}, 'quarterTurns'));
       const rotations = (1 - initialQuarterTurns + 4) % 4;
       for (let index = 0; index < rotations; index += 1) {
         // oxlint-disable-next-line eslint/no-await-in-loop -- Native geometry mutations must settle in order.
         await $('[data-testid="geometry-rotate-right"]').click();
       }
+      await expect($('[data-testid="inspector-rotation-value"]')).toHaveText('90°');
       await $('[data-testid="geometry-crop-free"]').click();
+      await expect($('[data-testid="geometry-crop-apply"]')).toBeDisplayed();
       await $('[data-testid="geometry-crop-apply"]').click();
+      await expect($('[data-testid="geometry-crop-apply"]')).not.toExist();
 
       const persisted = await browser.tauri.execute(async ({ core }, rootId) => {
         const page = await core.invoke('library_browse_page', { rootId, offset: 0, limit: 1 });

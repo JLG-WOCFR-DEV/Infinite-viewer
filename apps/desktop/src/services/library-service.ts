@@ -11,7 +11,12 @@ import type {
   BrowseClassificationFilter,
   BrowseLocationsPage,
   BrowsePage,
+  CanvasPositionBatchUpdate,
+  CanvasPositionUpdate,
+  CollectionMembershipMutation,
+  ManualCollectionSummary,
   NormalizedCrop,
+  RecentLibrarySummary,
   ReopenedLibrary,
   ScanFolderResult,
   ScanProgress,
@@ -20,9 +25,13 @@ import type {
 import {
   LIBRARY_COMMANDS,
   AssetNoteSchema,
+  CollectionMembershipMutationSchema,
   EMPTY_BROWSE_CLASSIFICATION_FILTER,
   BrowseLocationsPageSchema,
   BrowsePageSchema,
+  ManualCollectionSummariesSchema,
+  ManualCollectionSummarySchema,
+  RecentLibrarySummariesSchema,
   ReopenedLibrarySchema,
   ScanFolderResultSchema,
   ScanProgressSchema,
@@ -38,14 +47,26 @@ function hasTauriRuntime(): boolean {
 }
 
 interface LibraryServiceE2EAdapter {
+  readonly listRecentLibraries: () => Promise<unknown>;
+  readonly openLibrary: (rootId: string, limit: number) => Promise<unknown>;
   readonly browsePage: (
     rootId: string,
     offset: number,
     limit: number,
     filter: BrowseClassificationFilter,
+    collectionId: string | null,
   ) => Promise<unknown>;
   readonly browseLocations: (rootId: string, locationKeys: ReadonlyArray<string>) => Promise<unknown>;
   readonly updateClassifications: (payload: AssetClassificationBatch) => Promise<AssetClassificationBatch>;
+  readonly listCollections: (rootId: string) => Promise<unknown>;
+  readonly createCollection: (name: string) => Promise<unknown>;
+  readonly deleteCollection: (collectionId: string) => Promise<boolean>;
+  readonly mutateCollection: (
+    rootId: string,
+    collectionId: string,
+    locationKeys: ReadonlyArray<string>,
+    add: boolean,
+  ) => Promise<unknown>;
 }
 
 let e2eAdapter: LibraryServiceE2EAdapter | null = null;
@@ -80,6 +101,7 @@ export async function openSampleLibrary(): Promise<string | null> {
 }
 
 const decodeReopenedLibrary = Schema.decodeUnknownPromise(Schema.NullOr(ReopenedLibrarySchema));
+const decodeRecentLibraries = Schema.decodeUnknownPromise(RecentLibrarySummariesSchema);
 
 export async function openLastLibrary(limit = 512): Promise<ReopenedLibrary | null> {
   if (!hasTauriRuntime()) {
@@ -87,6 +109,28 @@ export async function openLastLibrary(limit = 512): Promise<ReopenedLibrary | nu
   }
 
   return decodeReopenedLibrary(await invoke<unknown>(LIBRARY_COMMANDS.openLastLibrary, { limit }));
+}
+
+export async function listRecentLibraries(limit = 12): Promise<ReadonlyArray<RecentLibrarySummary>> {
+  const payload = hasTauriRuntime()
+    ? await invoke<unknown>(LIBRARY_COMMANDS.listRecentLibraries, { limit })
+    : e2eAdapter
+      ? await e2eAdapter.listRecentLibraries()
+      : [];
+  return decodeRecentLibraries(payload);
+}
+
+export async function openLibrary(rootId: string, limit = 512): Promise<ReopenedLibrary | null> {
+  const payload = hasTauriRuntime()
+    ? await invoke<unknown>(LIBRARY_COMMANDS.openLibrary, { rootId, limit })
+    : e2eAdapter
+      ? await e2eAdapter.openLibrary(rootId, limit)
+      : null;
+  const library = await decodeReopenedLibrary(payload);
+  if (library && library.rootId.toLowerCase() !== rootId.toLowerCase()) {
+    throw new Error('La bibliothèque ouverte ne correspond pas à la racine demandée.');
+  }
+  return library;
 }
 
 const decodeScanFolderResult = Schema.decodeUnknown(ScanFolderResultSchema);
@@ -201,24 +245,101 @@ export async function readBrowsePage(
   offset = 0,
   limit = 2_000,
   filter: BrowseClassificationFilter = EMPTY_BROWSE_CLASSIFICATION_FILTER,
+  collectionId: string | null = null,
 ): Promise<BrowsePage> {
   if (hasTauriRuntime()) {
-    const command = browseClassificationFilterIsActive(filter)
-      ? LIBRARY_COMMANDS.browseFilteredPage
-      : LIBRARY_COMMANDS.browsePage;
+    const command = collectionId
+      ? LIBRARY_COMMANDS.browseCollectionPage
+      : browseClassificationFilterIsActive(filter)
+        ? LIBRARY_COMMANDS.browseFilteredPage
+        : LIBRARY_COMMANDS.browsePage;
     return invoke<BrowsePage>(command, {
       rootId,
       offset,
       limit,
-      ...(command === LIBRARY_COMMANDS.browseFilteredPage ? { filter } : {}),
+      ...(command === LIBRARY_COMMANDS.browseFilteredPage || command === LIBRARY_COMMANDS.browseCollectionPage
+        ? { filter }
+        : {}),
+      ...(collectionId ? { collectionId } : {}),
     });
   }
   if (e2eAdapter) {
     return Schema.decodeUnknownPromise(BrowsePageSchema)(
-      await e2eAdapter.browsePage(rootId, offset, limit, filter),
+      await e2eAdapter.browsePage(rootId, offset, limit, filter, collectionId),
     );
   }
   return { rootId, offset, total: 0, assets: [] };
+}
+
+const decodeCollections = Schema.decodeUnknownPromise(ManualCollectionSummariesSchema);
+const decodeCollection = Schema.decodeUnknownPromise(ManualCollectionSummarySchema);
+const decodeCollectionMutation = Schema.decodeUnknownPromise(CollectionMembershipMutationSchema);
+
+export async function listManualCollections(rootId: string): Promise<ReadonlyArray<ManualCollectionSummary>> {
+  const payload = hasTauriRuntime()
+    ? await invoke<unknown>(LIBRARY_COMMANDS.listCollections, { rootId })
+    : e2eAdapter
+      ? await e2eAdapter.listCollections(rootId)
+      : [];
+  return decodeCollections(payload);
+}
+
+export async function createManualCollection(name: string): Promise<ManualCollectionSummary> {
+  const payload = hasTauriRuntime()
+    ? await invoke<unknown>(LIBRARY_COMMANDS.createCollection, { name })
+    : e2eAdapter
+      ? await e2eAdapter.createCollection(name)
+      : { collectionId: crypto.randomUUID(), name: name.trim(), assetCount: 0 };
+  return decodeCollection(payload);
+}
+
+export async function deleteManualCollection(collectionId: string): Promise<boolean> {
+  return hasTauriRuntime()
+    ? invoke<boolean>(LIBRARY_COMMANDS.deleteCollection, { collectionId })
+    : e2eAdapter
+      ? e2eAdapter.deleteCollection(collectionId)
+      : true;
+}
+
+async function mutateManualCollection(
+  rootId: string,
+  collectionId: string,
+  locationKeys: ReadonlyArray<string>,
+  add: boolean,
+): Promise<CollectionMembershipMutation> {
+  if (locationKeys.length > 10_000) {
+    throw new RangeError('Une collection accepte au maximum 10 000 emplacements par opération.');
+  }
+  const payload = hasTauriRuntime()
+    ? await invoke<unknown>(add ? LIBRARY_COMMANDS.addToCollection : LIBRARY_COMMANDS.removeFromCollection, {
+        rootId,
+        collectionId,
+        locationKeys: [...locationKeys],
+      })
+    : e2eAdapter
+      ? await e2eAdapter.mutateCollection(rootId, collectionId, locationKeys, add)
+      : { collectionId, changedCount: 0 };
+  const mutation = await decodeCollectionMutation(payload);
+  if (mutation.collectionId.toLowerCase() !== collectionId.toLowerCase()) {
+    throw new Error('La mutation ne correspond pas à la collection demandée.');
+  }
+  return mutation;
+}
+
+export function addLocationsToManualCollection(
+  rootId: string,
+  collectionId: string,
+  locationKeys: ReadonlyArray<string>,
+): Promise<CollectionMembershipMutation> {
+  return mutateManualCollection(rootId, collectionId, locationKeys, true);
+}
+
+export function removeLocationsFromManualCollection(
+  rootId: string,
+  collectionId: string,
+  locationKeys: ReadonlyArray<string>,
+): Promise<CollectionMembershipMutation> {
+  return mutateManualCollection(rootId, collectionId, locationKeys, false);
 }
 
 export function browseClassificationFilterIsActive(filter: BrowseClassificationFilter): boolean {
@@ -399,6 +520,21 @@ export async function setLibraryAssetGeometry(
     };
   }
   return invoke<AssetGeometry>(LIBRARY_COMMANDS.setGeometry, { payload });
+}
+
+export async function setLibraryCanvasPosition(payload: CanvasPositionUpdate): Promise<CanvasPositionUpdate> {
+  if (!hasTauriRuntime()) return payload;
+  return invoke<CanvasPositionUpdate>(LIBRARY_COMMANDS.setCanvasPosition, { payload });
+}
+
+export async function setLibraryCanvasPositions(
+  payload: CanvasPositionBatchUpdate,
+): Promise<CanvasPositionBatchUpdate> {
+  if (payload.positions.length === 0 || payload.positions.length > 1_024) {
+    throw new RangeError('Canvas position batches must contain between 1 and 1024 images.');
+  }
+  if (!hasTauriRuntime()) return payload;
+  return invoke<CanvasPositionBatchUpdate>(LIBRARY_COMMANDS.setCanvasPositions, { payload });
 }
 
 function rotateNormalizedCrop(

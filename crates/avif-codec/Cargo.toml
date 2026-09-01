@@ -1,0 +1,19 @@
+[package]
+name = "infinite-viewer-avif-codec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "atlas_avif_codec"
+path = "src/lib.rs"
+
+[dependencies]
+avif-rust.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -2,6 +2,7 @@ import type {
   AssetClassification,
   AssetGeometry,
   BrowseAsset,
+  CanvasRect,
   BrowseLocationsPage,
   BrowsePage,
   ScanIssue,
@@ -58,6 +59,7 @@ interface LibraryState {
   readonly setFocusWindow: (page: BrowsePage, expectedCatalogRevision: number) => void;
   readonly reconcileRenameRefresh: (page: BrowsePage, renamed: BrowseLocationsPage) => void;
   readonly reconcileWatchRescan: (rootId: string, catalogTotal: number) => void;
+  readonly invalidateBrowse: () => void;
   readonly setError: (error: string) => void;
   readonly selectLocation: (locationKey: string | null, mode?: AssetSelectionMode) => void;
   readonly moveSelection: (delta: number, extend: boolean) => void;
@@ -70,6 +72,10 @@ interface LibraryState {
   readonly updateClassifications: (payloads: ReadonlyArray<AssetClassification>) => void;
   readonly updateGeometry: (payload: AssetGeometry) => void;
   readonly updateGeometries: (payloads: ReadonlyArray<AssetGeometry>) => void;
+  readonly updateCanvasPosition: (locationKey: string, rect: CanvasRect | null) => void;
+  readonly updateCanvasPositions: (
+    positions: ReadonlyArray<{ readonly locationKey: string; readonly rect: CanvasRect | null }>,
+  ) => void;
 }
 
 export const useLibraryStore = create<LibraryState>((set) => ({
@@ -194,6 +200,7 @@ export const useLibraryStore = create<LibraryState>((set) => ({
         catalogRevision: state.catalogRevision + 1,
       };
     }),
+  invalidateBrowse: () => set((state) => ({ catalogRevision: state.catalogRevision + 1 })),
   setError: (error) => set({ status: 'error', error, scanProgress: null, scanSummary: null }),
   selectLocation: (locationKey, mode = 'replace') =>
     set((state) => applyLocationSelection(state, locationKey, mode)),
@@ -274,6 +281,25 @@ export const useLibraryStore = create<LibraryState>((set) => ({
               }
             : asset;
         }),
+      };
+    }),
+  updateCanvasPosition: (locationKey, canvasRect) =>
+    set((state) => ({
+      assets: state.assets.map((asset) =>
+        asset.locationKey === locationKey ? { ...asset, canvasRect } : asset,
+      ),
+    })),
+  updateCanvasPositions: (positions) =>
+    set((state) => {
+      const positionsByLocation = new Map(
+        positions.map((position) => [position.locationKey, position.rect] as const),
+      );
+      return {
+        assets: state.assets.map((asset) =>
+          positionsByLocation.has(asset.locationKey)
+            ? { ...asset, canvasRect: positionsByLocation.get(asset.locationKey) ?? null }
+            : asset,
+        ),
       };
     }),
 }));

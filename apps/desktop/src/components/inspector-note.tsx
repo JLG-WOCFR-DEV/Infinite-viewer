@@ -12,7 +12,7 @@ const styles = stylex.create({
   label: {
     margin: '0 0 6px',
     color: viewerTokens.textMuted,
-    fontSize: 10,
+    fontSize: viewerTokens.fontSizeCaption,
     fontWeight: 680,
     letterSpacing: '0.08em',
     textTransform: 'uppercase',
@@ -20,7 +20,7 @@ const styles = stylex.create({
   empty: {
     margin: 0,
     color: viewerTokens.textMuted,
-    fontSize: 9,
+    fontSize: viewerTokens.fontSizeCaption,
     lineHeight: 1.4,
   },
   field: {
@@ -35,7 +35,7 @@ const styles = stylex.create({
     backgroundColor: 'transparent',
     color: viewerTokens.text,
     font: 'inherit',
-    fontSize: 11,
+    fontSize: viewerTokens.fontSizeLabel,
     lineHeight: 1.45,
     ':focus-visible': {
       outline: `2px solid ${viewerTokens.focus}`,
@@ -46,7 +46,7 @@ const styles = stylex.create({
     display: 'block',
     margin: '6px 0 0',
     color: viewerTokens.danger,
-    fontSize: 9,
+    fontSize: viewerTokens.fontSizeCaption,
     lineHeight: 1.4,
   },
 });

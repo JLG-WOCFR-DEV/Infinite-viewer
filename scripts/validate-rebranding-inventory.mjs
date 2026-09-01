@@ -33,6 +33,7 @@ const paths = {
   renderer: 'crates/renderer-wgpu/src/lib.rs',
   rendererAtlas: 'crates/renderer-wgpu/src/atlas.rs',
   app: 'apps/desktop/src/app.tsx',
+  applicationFrame: 'apps/desktop/src/components/application-frame.tsx',
   viewport: 'apps/desktop/src/components/viewport-region.tsx',
   status: 'apps/desktop/src/components/application-status-bar.tsx',
   desktopE2EConfig: 'tests/e2e/wdio.desktop.conf.ts',
@@ -183,7 +184,7 @@ requirePrecedes(
 );
 requirePrecedes(entries.mediaHost, '"infinite-viewer-media-worker"', '"atlas-media-worker"', paths.mediaHost);
 
-requireIncludes(entries.app, 'data-testid="atlas-app"', paths.app);
+requireIncludes(entries.applicationFrame, 'data-testid="atlas-app"', paths.applicationFrame);
 requireIncludes(entries.viewport, 'data-testid="atlas-viewport"', paths.viewport);
 requireIncludes(entries.status, 'data-testid="atlas-status"', paths.status);
 requireIncludes(entries.uiIndex, 'ViewerTooltipProvider', paths.uiIndex);

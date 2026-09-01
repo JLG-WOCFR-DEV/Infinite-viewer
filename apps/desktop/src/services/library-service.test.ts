@@ -4,18 +4,28 @@ import { Effect } from 'effect';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  addLocationsToManualCollection,
+  createManualCollection,
+  deleteManualCollection,
+  listRecentLibraries,
+  listManualCollections,
+  openLibrary,
   openLastLibrary,
   readAssetNote,
   readBrowsePage,
   readBrowseLocations,
+  removeLocationsFromManualCollection,
   scanLibraryFolder,
   searchLibraryAssets,
   setAssetNote,
+  setLibraryCanvasPosition,
+  setLibraryCanvasPositions,
 } from './library-service';
 
 const ROOT_ID = '00000000-0000-4000-8000-000000000001';
 const ASSET_ID = '00000000-0000-4000-8000-000000000002';
 const LOCATION_ID = '00000000-0000-4000-8000-000000000003';
+const COLLECTION_ID = '00000000-0000-4000-8000-000000000004';
 
 function browseLocation(locationKey = LOCATION_ID) {
   return {
@@ -84,6 +94,46 @@ describe('library search IPC boundary', () => {
   });
 });
 
+describe('Canvas position IPC boundary', () => {
+  it('sends one location-scoped rectangle commit', async () => {
+    const payload = {
+      rootId: ROOT_ID,
+      locationKey: LOCATION_ID,
+      rect: [-120, 80, 320, 180] as const,
+    };
+    mockIPC((command, args) => {
+      expect(command).toBe('library_set_canvas_position');
+      expect(args).toEqual({ payload });
+      return payload;
+    });
+
+    await expect(setLibraryCanvasPosition(payload)).resolves.toEqual(payload);
+  });
+
+  it('sends one atomic group commit and rejects an empty group', async () => {
+    const payload = {
+      rootId: ROOT_ID,
+      positions: [
+        { locationKey: LOCATION_ID, rect: [-120, 80, 320, 180] as const },
+        {
+          locationKey: '00000000-0000-4000-8000-000000000005',
+          rect: [240, 200, 160, 90] as const,
+        },
+      ],
+    };
+    mockIPC((command, args) => {
+      expect(command).toBe('library_set_canvas_positions');
+      expect(args).toEqual({ payload });
+      return payload;
+    });
+
+    await expect(setLibraryCanvasPositions(payload)).resolves.toEqual(payload);
+    await expect(setLibraryCanvasPositions({ rootId: ROOT_ID, positions: [] })).rejects.toThrow(
+      /between 1 and 1024/,
+    );
+  });
+});
+
 describe('last library IPC boundary', () => {
   it('decodes a bounded native startup page without exposing a filesystem path', async () => {
     mockIPC((command, args) => {
@@ -102,12 +152,55 @@ describe('last library IPC boundary', () => {
       rootId: ROOT_ID,
       rootPath: 'Photos',
       total: 1,
+      assets: [{ canvasRect: null }],
     });
   });
 
   it('rejects a malformed startup page before it reaches the library store', async () => {
     mockIPC(() => ({ rootId: ROOT_ID, rootPath: 'Photos', offset: -1, total: 0, assets: [] }));
     await expect(openLastLibrary()).rejects.toThrow(/Expected/);
+  });
+});
+
+describe('recent libraries IPC boundary', () => {
+  it('lists bounded display summaries without exposing native paths', async () => {
+    mockIPC((command, args) => {
+      expect(command).toBe('library_list_recent_libraries');
+      expect(args).toEqual({ limit: 12 });
+      return [{ rootId: ROOT_ID, rootPath: 'Photos', total: 42 }];
+    });
+
+    await expect(listRecentLibraries()).resolves.toEqual([
+      { rootId: ROOT_ID, rootPath: 'Photos', total: 42 },
+    ]);
+  });
+
+  it('opens only a response correlated to the requested opaque root', async () => {
+    mockIPC((command, args) => {
+      expect(command).toBe('library_open_library');
+      expect(args).toEqual({ rootId: ROOT_ID, limit: 512 });
+      return {
+        rootId: ROOT_ID.toUpperCase(),
+        rootPath: 'Photos',
+        offset: 0,
+        total: 1,
+        assets: [{ ...browseLocation(), rootId: ROOT_ID.toUpperCase() }],
+      };
+    });
+
+    await expect(openLibrary(ROOT_ID)).resolves.toMatchObject({ rootPath: 'Photos', total: 1 });
+  });
+
+  it('rejects a substituted root before it reaches the store', async () => {
+    mockIPC(() => ({
+      rootId: '00000000-0000-4000-8000-000000000099',
+      rootPath: 'Other',
+      offset: 0,
+      total: 0,
+      assets: [],
+    }));
+
+    await expect(openLibrary(ROOT_ID)).rejects.toThrow(/racine demandée/);
   });
 });
 
@@ -176,6 +269,102 @@ describe('classification-filtered browse IPC boundary', () => {
     });
 
     await expect(readBrowsePage(ROOT_ID, 8, 16, filter)).resolves.toMatchObject({ total: 1 });
+  });
+
+  it('routes collection pages through the collection-scoped command', async () => {
+    const filter = { minimumRating: null, favoriteOnly: false, label: null };
+    mockIPC((command, args) => {
+      expect(command).toBe('library_browse_collection_page');
+      expect(args).toEqual({
+        rootId: ROOT_ID,
+        collectionId: COLLECTION_ID,
+        offset: 0,
+        limit: 32,
+        filter,
+      });
+      return { rootId: ROOT_ID, offset: 0, total: 1, assets: [browseLocation()] };
+    });
+
+    await expect(readBrowsePage(ROOT_ID, 0, 32, filter, COLLECTION_ID)).resolves.toMatchObject({
+      total: 1,
+    });
+  });
+});
+
+describe('manual collection IPC boundary', () => {
+  it('decodes summaries and correlates membership mutations', async () => {
+    const calls: Array<{ readonly command: string; readonly args: unknown }> = [];
+    mockIPC((command, args) => {
+      calls.push({ command, args });
+      if (command === 'library_list_collections') {
+        return [{ collectionId: COLLECTION_ID, name: 'Portfolio', assetCount: 1 }];
+      }
+      if (command === 'library_add_to_collection') {
+        return { collectionId: COLLECTION_ID.toUpperCase(), changedCount: 1 };
+      }
+      if (command === 'library_remove_from_collection') {
+        return { collectionId: COLLECTION_ID, changedCount: 1 };
+      }
+      throw new Error(`Unexpected command ${command}`);
+    });
+
+    await expect(listManualCollections(ROOT_ID)).resolves.toEqual([
+      { collectionId: COLLECTION_ID, name: 'Portfolio', assetCount: 1 },
+    ]);
+    await expect(addLocationsToManualCollection(ROOT_ID, COLLECTION_ID, [LOCATION_ID])).resolves.toEqual({
+      collectionId: COLLECTION_ID.toUpperCase(),
+      changedCount: 1,
+    });
+    await expect(removeLocationsFromManualCollection(ROOT_ID, COLLECTION_ID, [LOCATION_ID])).resolves.toEqual(
+      {
+        collectionId: COLLECTION_ID,
+        changedCount: 1,
+      },
+    );
+    expect(calls).toEqual([
+      { command: 'library_list_collections', args: { rootId: ROOT_ID } },
+      {
+        command: 'library_add_to_collection',
+        args: { rootId: ROOT_ID, collectionId: COLLECTION_ID, locationKeys: [LOCATION_ID] },
+      },
+      {
+        command: 'library_remove_from_collection',
+        args: { rootId: ROOT_ID, collectionId: COLLECTION_ID, locationKeys: [LOCATION_ID] },
+      },
+    ]);
+  });
+
+  it('creates and deletes a bounded collection through opaque identifiers', async () => {
+    const calls: Array<{ readonly command: string; readonly args: unknown }> = [];
+    mockIPC((command, args) => {
+      calls.push({ command, args });
+      if (command === 'library_create_collection') {
+        return { collectionId: COLLECTION_ID, name: 'Portfolio', assetCount: 0 };
+      }
+      if (command === 'library_delete_collection') {
+        return true;
+      }
+      throw new Error(`Unexpected command ${command}`);
+    });
+
+    await expect(createManualCollection('Portfolio')).resolves.toMatchObject({
+      collectionId: COLLECTION_ID,
+    });
+    await expect(deleteManualCollection(COLLECTION_ID)).resolves.toBe(true);
+    expect(calls).toEqual([
+      { command: 'library_create_collection', args: { name: 'Portfolio' } },
+      { command: 'library_delete_collection', args: { collectionId: COLLECTION_ID } },
+    ]);
+  });
+
+  it('rejects a substituted collection mutation response', async () => {
+    mockIPC(() => ({
+      collectionId: '00000000-0000-4000-8000-000000000099',
+      changedCount: 1,
+    }));
+    await expect(addLocationsToManualCollection(ROOT_ID, COLLECTION_ID, [LOCATION_ID])).rejects.toThrow(
+      /collection demandée/,
+    );
   });
 });
 

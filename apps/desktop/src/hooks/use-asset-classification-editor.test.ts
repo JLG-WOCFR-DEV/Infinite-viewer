@@ -23,6 +23,7 @@ function asset(overrides: Partial<BrowseAsset> = {}): BrowseAsset {
     straightenDegrees: 0,
     crop: null,
     previewCachePath: null,
+    canvasRect: null,
     ...overrides,
   };
 }

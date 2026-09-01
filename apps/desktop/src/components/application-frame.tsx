@@ -1,10 +1,20 @@
 import type { LayoutMode, ThemeMode } from '@infinite-viewer/contracts';
 import { ViewerTooltipProvider } from '@infinite-viewer/ui';
-import { viewerLightTheme, viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
+import {
+  viewerLightTheme,
+  viewerShadcnDarkTheme,
+  viewerShadcnLightTheme,
+  viewerTokens,
+} from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, type CSSProperties, type ReactNode } from 'react';
 
-import type { InterfaceMode } from '../stores/use-ui-store';
+import {
+  FONT_FAMILY_STACKS,
+  type FontFamilyPreset,
+  type InterfaceMode,
+  type ThemeStyle,
+} from '../stores/use-ui-store';
 
 const WEBVIEW_READY_MS = performance.now();
 
@@ -12,8 +22,18 @@ interface ApplicationFrameProps {
   readonly layoutMode: LayoutMode;
   readonly interfaceMode: InterfaceMode;
   readonly theme: ThemeMode;
+  readonly themeStyle: ThemeStyle;
+  readonly fontFamily: FontFamilyPreset;
+  readonly fontScale: number;
+  readonly toolbarVisible: boolean;
+  readonly statusBarVisible: boolean;
   readonly diagnosticConsoleOpen: boolean;
   readonly children: ReactNode;
+}
+
+interface TypographyStyle extends CSSProperties {
+  readonly '--infinite-viewer-font-sans': string;
+  readonly '--infinite-viewer-font-scale': string;
 }
 
 const styles = stylex.create({
@@ -36,18 +56,68 @@ const styles = stylex.create({
   spatialRootWithJournal: {
     gridTemplateRows: `${viewerTokens.spatialToolbarHeight} minmax(0, 1fr) 220px ${viewerTokens.spatialStatusHeight}`,
   },
+  noToolbar: {
+    gridTemplateRows: `0 minmax(0, 1fr) ${viewerTokens.statusHeight}`,
+  },
+  noStatus: {
+    gridTemplateRows: `${viewerTokens.toolbarHeight} minmax(0, 1fr) 0`,
+  },
+  noChrome: {
+    gridTemplateRows: '0 minmax(0, 1fr) 0',
+  },
+  noToolbarWithJournal: {
+    gridTemplateRows: `0 minmax(0, 1fr) 220px ${viewerTokens.statusHeight}`,
+  },
+  noStatusWithJournal: {
+    gridTemplateRows: `${viewerTokens.toolbarHeight} minmax(0, 1fr) 220px 0`,
+  },
+  noChromeWithJournal: {
+    gridTemplateRows: '0 minmax(0, 1fr) 220px 0',
+  },
+  spatialNoToolbar: {
+    gridTemplateRows: `0 minmax(0, 1fr) ${viewerTokens.spatialStatusHeight}`,
+  },
+  spatialNoStatus: {
+    gridTemplateRows: `${viewerTokens.spatialToolbarHeight} minmax(0, 1fr) 0`,
+  },
+  spatialNoToolbarWithJournal: {
+    gridTemplateRows: `0 minmax(0, 1fr) 220px ${viewerTokens.spatialStatusHeight}`,
+  },
+  spatialNoStatusWithJournal: {
+    gridTemplateRows: `${viewerTokens.spatialToolbarHeight} minmax(0, 1fr) 220px 0`,
+  },
 });
 
 export function ApplicationFrame({
   layoutMode,
   interfaceMode,
   theme,
+  themeStyle,
+  fontFamily,
+  fontScale,
+  toolbarVisible,
+  statusBarVisible,
   diagnosticConsoleOpen,
   children,
 }: ApplicationFrameProps) {
   useEffect(() => {
     document.documentElement.dataset['theme'] = theme;
   }, [theme]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset['fontFamily'] = fontFamily;
+    root.dataset['fontScale'] = String(fontScale);
+    root.style.setProperty('--infinite-viewer-font-sans', FONT_FAMILY_STACKS[fontFamily]);
+    root.style.setProperty('--infinite-viewer-font-scale', String(fontScale));
+  }, [fontFamily, fontScale]);
+
+  const spatial = interfaceMode === 'spatial';
+  const noChrome = !toolbarVisible && !statusBarVisible;
+  const typographyStyle: TypographyStyle = {
+    '--infinite-viewer-font-sans': FONT_FAMILY_STACKS[fontFamily],
+    '--infinite-viewer-font-scale': String(fontScale),
+  };
 
   return (
     <ViewerTooltipProvider>
@@ -56,14 +126,48 @@ export function ApplicationFrame({
         data-layout-mode={layoutMode}
         data-interface-mode={interfaceMode}
         data-theme={theme}
+        data-theme-style={themeStyle}
+        data-font-family={fontFamily}
+        data-font-scale={fontScale}
+        data-toolbar-visible={toolbarVisible ? 'true' : 'false'}
+        data-status-visible={statusBarVisible ? 'true' : 'false'}
         data-webview-ready-ms={WEBVIEW_READY_MS}
         {...stylex.props(
           styles.root,
-          diagnosticConsoleOpen && styles.rootWithJournal,
-          interfaceMode === 'spatial' && styles.spatialRoot,
-          interfaceMode === 'spatial' && diagnosticConsoleOpen && styles.spatialRootWithJournal,
-          theme === 'light' && viewerLightTheme,
+          !spatial && diagnosticConsoleOpen && styles.rootWithJournal,
+          spatial && styles.spatialRoot,
+          spatial && diagnosticConsoleOpen && styles.spatialRootWithJournal,
+          !spatial && !diagnosticConsoleOpen && !toolbarVisible && statusBarVisible && styles.noToolbar,
+          !spatial && !diagnosticConsoleOpen && toolbarVisible && !statusBarVisible && styles.noStatus,
+          !diagnosticConsoleOpen && noChrome && styles.noChrome,
+          !spatial &&
+            diagnosticConsoleOpen &&
+            !toolbarVisible &&
+            statusBarVisible &&
+            styles.noToolbarWithJournal,
+          !spatial &&
+            diagnosticConsoleOpen &&
+            toolbarVisible &&
+            !statusBarVisible &&
+            styles.noStatusWithJournal,
+          diagnosticConsoleOpen && noChrome && styles.noChromeWithJournal,
+          spatial && !diagnosticConsoleOpen && !toolbarVisible && statusBarVisible && styles.spatialNoToolbar,
+          spatial && !diagnosticConsoleOpen && toolbarVisible && !statusBarVisible && styles.spatialNoStatus,
+          spatial &&
+            diagnosticConsoleOpen &&
+            !toolbarVisible &&
+            statusBarVisible &&
+            styles.spatialNoToolbarWithJournal,
+          spatial &&
+            diagnosticConsoleOpen &&
+            toolbarVisible &&
+            !statusBarVisible &&
+            styles.spatialNoStatusWithJournal,
+          themeStyle === 'macos' && theme === 'light' && viewerLightTheme,
+          themeStyle === 'shadcn' && theme === 'dark' && viewerShadcnDarkTheme,
+          themeStyle === 'shadcn' && theme === 'light' && viewerShadcnLightTheme,
         )}
+        style={typographyStyle}
       >
         {children}
       </div>

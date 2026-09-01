@@ -17,7 +17,7 @@ const documents = Object.fromEntries(
 for (const [key, tokens] of Object.entries({
   readme: ['État au 29 août 2026', '82b22e0', 'd319fb6', 'pas application'],
   implementation: [
-    'Viewer macOS working-tree validation updated on 29 August 2026',
+    'Viewer macOS working-tree validation updated on 30 August 2026',
     'native WebView2 smoke 19/19',
     '82b22e0',
     '5baafc0',

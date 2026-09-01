@@ -393,14 +393,80 @@ fn failure_code(error: &CodecError) -> WorkerFailureCode {
             std::io::ErrorKind::PermissionDenied => WorkerFailureCode::SourceDenied,
             _ => WorkerFailureCode::Io,
         },
-        CodecError::Image(_) => WorkerFailureCode::DecodeFailed,
+        CodecError::Avif(atlas_avif_codec::AvifCodecError::PixelLimitExceeded) => {
+            WorkerFailureCode::SourceLimitExceeded
+        }
+        CodecError::Avif(_) | CodecError::Image(_) | CodecError::InvalidDecodedBuffer => {
+            WorkerFailureCode::DecodeFailed
+        }
+        CodecError::Jpeg2000(
+            atlas_jpeg2000_codec::Jpeg2000CodecError::InvalidPreviewEdge
+            | atlas_jpeg2000_codec::Jpeg2000CodecError::PreviewEdgeTooLarge,
+        ) => WorkerFailureCode::InvalidRequest,
+        CodecError::Jpeg2000(
+            atlas_jpeg2000_codec::Jpeg2000CodecError::SourceTooLarge
+            | atlas_jpeg2000_codec::Jpeg2000CodecError::PixelLimitExceeded,
+        ) => WorkerFailureCode::SourceLimitExceeded,
+        CodecError::Jpeg2000(_) => WorkerFailureCode::DecodeFailed,
+        CodecError::Raw(atlas_raw_preview_codec::RawPreviewError::InvalidPreviewEdge) => {
+            WorkerFailureCode::InvalidRequest
+        }
+        CodecError::Raw(
+            atlas_raw_preview_codec::RawPreviewError::SourceTooLarge
+            | atlas_raw_preview_codec::RawPreviewError::PixelLimitExceeded,
+        ) => WorkerFailureCode::SourceLimitExceeded,
+        CodecError::Raw(_) => WorkerFailureCode::DecodeFailed,
+        CodecError::Psd(atlas_psd_codec::PsdCodecError::InvalidPreviewEdge) => {
+            WorkerFailureCode::InvalidRequest
+        }
+        CodecError::Psd(
+            atlas_psd_codec::PsdCodecError::SourceTooLarge
+            | atlas_psd_codec::PsdCodecError::PixelLimitExceeded
+            | atlas_psd_codec::PsdCodecError::DecodedDataLimitExceeded,
+        ) => WorkerFailureCode::SourceLimitExceeded,
+        CodecError::Psd(
+            atlas_psd_codec::PsdCodecError::UnsupportedVersion
+            | atlas_psd_codec::PsdCodecError::UnsupportedChannelLayout
+            | atlas_psd_codec::PsdCodecError::UnsupportedDepth
+            | atlas_psd_codec::PsdCodecError::UnsupportedColorMode
+            | atlas_psd_codec::PsdCodecError::UnsupportedCompression
+            | atlas_psd_codec::PsdCodecError::UnsupportedPrediction,
+        ) => WorkerFailureCode::UnsupportedFormat,
+        CodecError::Psd(_) => WorkerFailureCode::DecodeFailed,
+        CodecError::Svg(
+            atlas_svg_codec::SvgDecodeError::Parse(_)
+            | atlas_svg_codec::SvgDecodeError::SvgzDecompression
+            | atlas_svg_codec::SvgDecodeError::InvalidDimensions,
+        ) => WorkerFailureCode::DecodeFailed,
+        CodecError::Svg(atlas_svg_codec::SvgDecodeError::InvalidPreviewEdge) => {
+            WorkerFailureCode::InvalidRequest
+        }
+        CodecError::Svg(
+            atlas_svg_codec::SvgDecodeError::SourceTooLarge
+            | atlas_svg_codec::SvgDecodeError::PixelLimitExceeded { .. }
+            | atlas_svg_codec::SvgDecodeError::BufferAllocationFailed,
+        ) => WorkerFailureCode::SourceLimitExceeded,
+        #[cfg(target_os = "macos")]
+        CodecError::AppleImageIo(_) => WorkerFailureCode::DecodeFailed,
+        #[cfg(windows)]
+        CodecError::WindowsHeif(atlas_platform_image_codec::HeifDecodeError::CodecUnavailable) => {
+            WorkerFailureCode::UnsupportedFormat
+        }
+        #[cfg(windows)]
+        CodecError::WindowsHeif(
+            atlas_platform_image_codec::HeifDecodeError::PixelLimitExceeded
+            | atlas_platform_image_codec::HeifDecodeError::BufferOverflow,
+        ) => WorkerFailureCode::SourceLimitExceeded,
+        #[cfg(windows)]
+        CodecError::WindowsHeif(_) => WorkerFailureCode::DecodeFailed,
         CodecError::UnsupportedFormat => WorkerFailureCode::UnsupportedFormat,
         CodecError::InvalidPreviewEdge | CodecError::PreviewEdgeTooLarge | CodecError::TimestampOverflow => {
             WorkerFailureCode::InvalidRequest
         }
-        CodecError::SourceTooLarge | CodecError::SourcePixelsTooLarge | CodecError::StrideOverflow => {
-            WorkerFailureCode::SourceLimitExceeded
-        }
+        CodecError::DimensionOverflow
+        | CodecError::SourceTooLarge
+        | CodecError::SourcePixelsTooLarge
+        | CodecError::StrideOverflow => WorkerFailureCode::SourceLimitExceeded,
         CodecError::SourceSizeChanged { .. }
         | CodecError::SourceModified { .. }
         | CodecError::SourceIdentityChanged
@@ -459,6 +525,52 @@ mod tests {
         assert_eq!(
             failure_code(&CodecError::SourcePixelsTooLarge),
             WorkerFailureCode::SourceLimitExceeded
+        );
+        assert_eq!(
+            failure_code(&CodecError::Avif(
+                atlas_avif_codec::AvifCodecError::PixelLimitExceeded,
+            )),
+            WorkerFailureCode::SourceLimitExceeded
+        );
+        assert_eq!(
+            failure_code(&CodecError::Svg(
+                atlas_svg_codec::SvgDecodeError::SvgzDecompression,
+            )),
+            WorkerFailureCode::DecodeFailed
+        );
+        assert_eq!(
+            failure_code(&CodecError::Svg(atlas_svg_codec::SvgDecodeError::SourceTooLarge,)),
+            WorkerFailureCode::SourceLimitExceeded
+        );
+        assert_eq!(
+            failure_code(&CodecError::Jpeg2000(
+                atlas_jpeg2000_codec::Jpeg2000CodecError::PixelLimitExceeded,
+            )),
+            WorkerFailureCode::SourceLimitExceeded
+        );
+        assert_eq!(
+            failure_code(&CodecError::Jpeg2000(
+                atlas_jpeg2000_codec::Jpeg2000CodecError::DecoderPanicked,
+            )),
+            WorkerFailureCode::DecodeFailed
+        );
+        assert_eq!(
+            failure_code(&CodecError::Raw(
+                atlas_raw_preview_codec::RawPreviewError::EmbeddedPreviewMissing,
+            )),
+            WorkerFailureCode::DecodeFailed
+        );
+        assert_eq!(
+            failure_code(&CodecError::Psd(
+                atlas_psd_codec::PsdCodecError::DecodedDataLimitExceeded,
+            )),
+            WorkerFailureCode::SourceLimitExceeded
+        );
+        assert_eq!(
+            failure_code(&CodecError::Psd(
+                atlas_psd_codec::PsdCodecError::UnsupportedPrediction,
+            )),
+            WorkerFailureCode::UnsupportedFormat
         );
     }
 }

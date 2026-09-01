@@ -23,6 +23,14 @@
   --viewer-canvas: #edede8;
 }
 
+:root[data-theme-style='shadcn'] {
+  --viewer-canvas: #09090b;
+}
+
+:root[data-theme-style='shadcn'][data-theme='light'] {
+  --viewer-canvas: #fafafa;
+}
+
 * {
   box-sizing: border-box;
 }

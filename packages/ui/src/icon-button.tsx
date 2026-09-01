@@ -55,7 +55,7 @@ const styles = stylex.create({
     backgroundColor: viewerTokens.surfaceRaised,
     color: viewerTokens.text,
     fontFamily: viewerTokens.fontSans,
-    fontSize: 12,
+    fontSize: viewerTokens.fontSizeBody,
     lineHeight: 1.35,
     boxShadow: '0 8px 24px rgb(0 0 0 / 28%)',
     transformOrigin: 'var(--transform-origin)',

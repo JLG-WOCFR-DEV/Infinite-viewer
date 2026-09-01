@@ -17,6 +17,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use atlas_media_protocol::{JobPriority, MediaJob, MediaJobKind, MediaSource};
 use atlas_media_worker::MediaScheduler;
+use cpu_time::ThreadTime;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use viewport_engine::{
@@ -162,13 +163,13 @@ fn main() -> Result<()> {
     let selected = cli.scenario.as_deref().unwrap_or("all");
     let mut scenarios = Vec::new();
     if matches!(selected, "all" | "input-replay") {
-        scenarios.push(run_input_replay(required_budget(profile, "input-replay")?));
+        scenarios.push(run_input_replay(required_budget(profile, "input-replay")?)?);
     }
     if matches!(selected, "all" | "spatial-query-50k") {
-        scenarios.push(run_spatial_query(required_budget(profile, "spatial-query-50k")?));
+        scenarios.push(run_spatial_query(required_budget(profile, "spatial-query-50k")?)?);
     }
     if matches!(selected, "all" | "compare-layout-6") {
-        scenarios.push(run_compare_layout(required_budget(profile, "compare-layout-6")?));
+        scenarios.push(run_compare_layout(required_budget(profile, "compare-layout-6")?)?);
     }
     if matches!(selected, "all" | "media-scheduler-100k") {
         scenarios.push(run_media_scheduler(required_budget(
@@ -281,7 +282,19 @@ fn required_budget(profile: &BTreeMap<String, Budget>, name: &str) -> Result<Bud
         .with_context(|| format!("profile does not define scenario {name}"))
 }
 
-fn run_input_replay(budget: Budget) -> ScenarioReport {
+fn sample_clock_now() -> Result<ThreadTime> {
+    ThreadTime::try_now().context("failed to read current-thread CPU time")
+}
+
+fn sample_clock_elapsed_us(started: ThreadTime) -> Result<f64> {
+    Ok(started
+        .try_elapsed()
+        .context("failed to measure current-thread CPU time")?
+        .as_secs_f64()
+        * 1_000_000.0)
+}
+
+fn run_input_replay(budget: Budget) -> Result<ScenarioReport> {
     let trace = deterministic_input_trace();
     let warmup_count = trace.len();
     let mut warmup = configured_controller();
@@ -296,10 +309,10 @@ fn run_input_replay(budget: Budget) -> ScenarioReport {
     let final_controller = loop {
         let mut controller = configured_controller();
         for event in trace.iter().copied() {
-            let started = Instant::now();
+            let started = sample_clock_now()?;
             controller.apply(event);
             black_box(());
-            samples.observe(started.elapsed().as_secs_f64() * 1_000_000.0);
+            samples.observe(sample_clock_elapsed_us(started)?);
         }
         passes = passes.saturating_add(1);
         let enough_samples = samples.observed >= budget.minimum_samples;
@@ -313,6 +326,7 @@ fn run_input_replay(budget: Budget) -> ScenarioReport {
     let mut details = BTreeMap::new();
     details.insert("eventCountPerPass".to_owned(), trace.len().into());
     details.insert("passes".to_owned(), passes.into());
+    details.insert("sampleClock".to_owned(), "threadCpuTime".into());
     details.insert("sceneIndependent".to_owned(), true.into());
     details.insert(
         "finalWorldCenter".to_owned(),
@@ -323,14 +337,14 @@ fn run_input_replay(budget: Budget) -> ScenarioReport {
         serde_json::json!(final_controller.camera.log2_zoom),
     );
     details.insert("inertiaActive".to_owned(), final_controller.is_animating().into());
-    scenario_report(
+    Ok(scenario_report(
         "input-replay",
         &samples,
         warmup_count,
         measured_duration_ms,
         budget,
         details,
-    )
+    ))
 }
 
 fn configured_controller() -> ViewportController {
@@ -339,7 +353,7 @@ fn configured_controller() -> ViewportController {
     controller
 }
 
-fn run_spatial_query(budget: Budget) -> ScenarioReport {
+fn run_spatial_query(budget: Budget) -> Result<ScenarioReport> {
     let nodes = synthetic_scene(50_000);
     let mut spatial = SpatialHash::new(256.0);
     spatial.rebuild(&nodes);
@@ -357,9 +371,9 @@ fn run_spatial_query(budget: Budget) -> ScenarioReport {
     let mut index = 0_usize;
     loop {
         let viewport = query_viewport(index + warmup_count);
-        let started = Instant::now();
+        let started = sample_clock_now()?;
         spatial.query_into(&nodes, viewport, &mut output);
-        samples.observe(started.elapsed().as_secs_f64() * 1_000_000.0);
+        samples.observe(sample_clock_elapsed_us(started)?);
         maximum_visible = maximum_visible.max(output.len());
         black_box(output.len());
         index = index.saturating_add(1);
@@ -375,17 +389,18 @@ fn run_spatial_query(budget: Budget) -> ScenarioReport {
     details.insert("nodeCount".to_owned(), nodes.len().into());
     details.insert("bucketCount".to_owned(), spatial.bucket_count().into());
     details.insert("maximumVisible".to_owned(), maximum_visible.into());
-    scenario_report(
+    details.insert("sampleClock".to_owned(), "threadCpuTime".into());
+    Ok(scenario_report(
         "spatial-query-50k",
         &samples,
         warmup_count,
         measured_duration_ms,
         budget,
         details,
-    )
+    ))
 }
 
-fn run_compare_layout(budget: Budget) -> ScenarioReport {
+fn run_compare_layout(budget: Budget) -> Result<ScenarioReport> {
     const ASPECT_RATIOS: [f32; COMPARE_MAX_ITEMS] = [16.0 / 9.0, 3.0 / 4.0, 1.0, 4.0 / 3.0, 2.0, 4.0 / 5.0];
     const WARMUP_COUNT: usize = 1_024;
     for _ in 0..WARMUP_COUNT {
@@ -399,12 +414,12 @@ fn run_compare_layout(budget: Budget) -> ScenarioReport {
     let measured = Instant::now();
     let mut passes = 0_usize;
     loop {
-        let started = Instant::now();
+        let started = sample_clock_now()?;
         for (index, aspect_ratio) in ASPECT_RATIOS.into_iter().enumerate() {
             black_box(compare_layout_rect(index, COMPARE_MAX_ITEMS, aspect_ratio));
         }
         black_box(compare_layout_bounds(COMPARE_MAX_ITEMS));
-        samples.observe(started.elapsed().as_secs_f64() * 1_000_000.0);
+        samples.observe(sample_clock_elapsed_us(started)?);
         passes = passes.saturating_add(1);
         let enough_samples = samples.observed >= budget.minimum_samples;
         let enough_duration = measured.elapsed().as_millis() >= u128::from(budget.minimum_duration_ms);
@@ -417,14 +432,15 @@ fn run_compare_layout(budget: Budget) -> ScenarioReport {
     details.insert("itemCount".to_owned(), COMPARE_MAX_ITEMS.into());
     details.insert("passes".to_owned(), passes.into());
     details.insert("rectanglesPerPass".to_owned(), COMPARE_MAX_ITEMS.into());
-    scenario_report(
+    details.insert("sampleClock".to_owned(), "threadCpuTime".into());
+    Ok(scenario_report(
         "compare-layout-6",
         &samples,
         WARMUP_COUNT,
         measured_duration_ms,
         budget,
         details,
-    )
+    ))
 }
 
 fn run_media_scheduler(budget: Budget) -> Result<ScenarioReport> {
@@ -445,9 +461,9 @@ fn run_media_scheduler(budget: Budget) -> Result<ScenarioReport> {
     let (final_survivors, final_superseded) = loop {
         let mut scheduler = MediaScheduler::default();
         for job in jobs.iter().cloned() {
-            let started = Instant::now();
+            let started = sample_clock_now()?;
             scheduler.submit(job)?;
-            samples.observe(started.elapsed().as_secs_f64() * 1_000_000.0);
+            samples.observe(sample_clock_elapsed_us(started)?);
         }
         let snapshot = scheduler.snapshot();
         let mut survivors = 0_usize;
@@ -467,6 +483,7 @@ fn run_media_scheduler(budget: Budget) -> Result<ScenarioReport> {
     details.insert("jobsPerPass".to_owned(), JOBS_PER_PASS.into());
     details.insert("assetCount".to_owned(), ASSET_COUNT.into());
     details.insert("passes".to_owned(), passes.into());
+    details.insert("sampleClock".to_owned(), "threadCpuTime".into());
     details.insert("survivingJobs".to_owned(), final_survivors.into());
     details.insert("supersededJobs".to_owned(), final_superseded.into());
     Ok(scenario_report(
@@ -655,9 +672,11 @@ fn unix_ms() -> u128 {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::{
         HISTOGRAM_MAX_US, LatencyHistogram, configured_benchmark_machine, deterministic_input_trace,
-        scheduler_fixture, synthetic_scene,
+        sample_clock_now, scheduler_fixture, synthetic_scene,
     };
 
     #[test]
@@ -685,6 +704,19 @@ mod tests {
         let second = deterministic_input_trace();
         assert_eq!(first, second);
         assert!(first.len() > 1_000);
+    }
+
+    #[test]
+    fn thread_cpu_sample_clock_excludes_wall_clock_sleep() -> anyhow::Result<()> {
+        let wall_started = Instant::now();
+        let cpu_started = sample_clock_now()?;
+        std::thread::sleep(Duration::from_millis(50));
+
+        let wall_elapsed = wall_started.elapsed();
+        let cpu_elapsed = cpu_started.try_elapsed()?;
+        assert!(wall_elapsed >= Duration::from_millis(40));
+        assert!(cpu_elapsed < wall_elapsed / 2);
+        Ok(())
     }
 
     #[test]

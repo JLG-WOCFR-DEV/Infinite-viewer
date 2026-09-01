@@ -48,13 +48,16 @@ const RENAME_JOURNAL_MIGRATION_VERSION: i64 = 11;
 const RENAME_LINEAGE_MIGRATION_VERSION: i64 = 12;
 const SCAN_SOURCE_FINGERPRINT_MIGRATION_VERSION: i64 = 13;
 const FILE_TYPE_DETECTION_CACHE_MIGRATION_VERSION: i64 = 14;
+const CANVAS_BOARDS_MIGRATION_VERSION: i64 = 15;
 const MAX_BROWSE_LOCATION_KEYS: usize = 10_000;
+const MAX_COLLECTION_NAME_CHARS: usize = 80;
 const MAX_USER_RENAME_OPERATION_PAGE_SIZE: usize = 100;
 const MAX_ASSET_NOTE_CHARS: usize = 8_192;
+const MAX_CANVAS_POSITION_BATCH: usize = 1_024;
 const USER_NOTE_NAMESPACE: &str = "user";
 const USER_NOTE_KEY: &str = "note";
 #[cfg(test)]
-const CURRENT_SCHEMA_VERSION: i64 = FILE_TYPE_DETECTION_CACHE_MIGRATION_VERSION;
+const CURRENT_SCHEMA_VERSION: i64 = CANVAS_BOARDS_MIGRATION_VERSION;
 const MAX_FILE_TYPE_CANDIDATE_PAGE_SIZE: usize = 128;
 const MAX_FILE_TYPE_PENDING_GENERATION_PAGE_SIZE: usize = 128;
 const FILE_TYPE_CANDIDATES_FROM_START_SQL: &str =
@@ -200,6 +203,20 @@ pub struct RecentLibraryRoot {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryRootSummary {
+    pub id: Uuid,
+    pub path: PathBuf,
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManualCollectionSummary {
+    pub id: Uuid,
+    pub name: String,
+    pub asset_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssetRecord {
     pub id: Uuid,
     pub content_hash: Option<String>,
@@ -257,6 +274,47 @@ pub struct BrowseAssetRecord {
     pub straighten_degrees: f64,
     pub crop: Option<NormalizedRect>,
     pub preview_cache_path: Option<String>,
+    pub canvas_rect: Option<CanvasRect>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CanvasRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl CanvasRect {
+    const MAX_ABSOLUTE_COORDINATE: f64 = 1_000_000_000.0;
+    const MAX_DIMENSION: f64 = 1_000_000.0;
+
+    /// Builds a finite, positive world-space rectangle suitable for durable Canvas storage.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError::InvalidCanvasRect`] when a coordinate is not finite, when a
+    /// dimension is not positive, or when the rectangle exceeds the defensive world bounds.
+    pub fn new(x: f64, y: f64, width: f64, height: f64) -> Result<Self, CatalogError> {
+        let finite = [x, y, width, height].into_iter().all(f64::is_finite);
+        if !finite
+            || x.abs() > Self::MAX_ABSOLUTE_COORDINATE
+            || y.abs() > Self::MAX_ABSOLUTE_COORDINATE
+            || !(0.0..=Self::MAX_DIMENSION).contains(&width)
+            || !(0.0..=Self::MAX_DIMENSION).contains(&height)
+            || width == 0.0
+            || height == 0.0
+        {
+            return Err(CatalogError::InvalidCanvasRect);
+        }
+        Ok(Self { x, y, width, height })
+    }
+
+    #[must_use]
+    pub const fn to_array(self) -> [f64; 4] {
+        [self.x, self.y, self.width, self.height]
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -747,6 +805,10 @@ pub enum CatalogError {
     InvalidMinimumBrowseRating(u8),
     #[error("asset notes must contain at most {MAX_ASSET_NOTE_CHARS} characters")]
     AssetNoteTooLong,
+    #[error("collection names must contain between 1 and {MAX_COLLECTION_NAME_CHARS} visible characters")]
+    InvalidCollectionName,
+    #[error("manual collection {0} does not exist")]
+    ManualCollectionNotFound(Uuid),
     #[error("{field} does not fit into SQLite's signed integer range")]
     IntegerOverflow { field: &'static str },
     #[error("FTS5 search is disabled for this catalogue")]
@@ -771,6 +833,12 @@ pub enum CatalogError {
     MissingAssetDimensions(Uuid),
     #[error("catalogue contains a malformed geometry row for asset {0}")]
     MalformedGeometry(Uuid),
+    #[error("Canvas rectangles must be finite, positive, and inside the supported world bounds")]
+    InvalidCanvasRect,
+    #[error("Canvas position batches must contain between 1 and {MAX_CANVAS_POSITION_BATCH} locations")]
+    InvalidCanvasPositionBatch,
+    #[error("asset location {0} appears more than once in a Canvas position batch")]
+    DuplicateCanvasPosition(Uuid),
     #[error("catalogue native path key is invalid: {0}")]
     NativePath(#[from] NativePathKeyError),
     #[error("catalogue native file identity key is invalid: {0}")]
@@ -862,15 +930,19 @@ impl CatalogStore {
     /// Returns [`CatalogError`] when the parent directory, `SQLite` connection, configuration, or a
     /// migration cannot be completed.
     pub fn open(config: &CatalogStoreConfig) -> Result<Self, CatalogError> {
-        let _open_guard = CATALOG_OPEN_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         ensure_parent_directory(&config.database_path)?;
-        let _open_file_guard = acquire_catalog_open_lock(&config.database_path)?;
-
         let mut connection = Connection::open(&config.database_path)?;
-        configure_connection(&connection, config.enable_wal)?;
-        apply_migrations(&mut connection, config.enable_fts5)?;
+        connection.busy_timeout(BUSY_TIMEOUT)?;
+        if migrations_are_complete(&connection, config.enable_fts5)? {
+            configure_connection(&connection, config.enable_wal)?;
+        } else {
+            let _open_guard = CATALOG_OPEN_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _open_file_guard = acquire_catalog_open_lock(&config.database_path)?;
+            configure_connection(&connection, config.enable_wal)?;
+            apply_migrations(&mut connection, config.enable_fts5)?;
+        }
 
         Ok(Self {
             connection,
@@ -1467,30 +1539,423 @@ impl CatalogStore {
     ///
     /// Returns an error when `SQLite` access fails or the stored native root key is malformed.
     pub fn most_recent_library_root(&self) -> Result<Option<RecentLibraryRoot>, CatalogError> {
-        let row = self
-            .connection
-            .query_row(
-                "SELECT roots.id, roots.path_key
-                 FROM root_scan_state state
-                 JOIN roots ON roots.id = state.root_id
-                 WHERE roots.path_key_verified = 1 AND roots.path_key IS NOT NULL
-                 ORDER BY state.last_scan_completed_at DESC, roots.created_at DESC, roots.id DESC
-                 LIMIT 1",
-                [],
-                |row| Ok((row.get::<_, Uuid>(0)?, row.get::<_, Vec<u8>>(1)?)),
-            )
-            .optional()?;
-        row.map(|(id, path_key)| {
+        Ok(self
+            .recent_library_roots(1)?
+            .into_iter()
+            .next()
+            .map(|root| RecentLibraryRoot {
+                id: root.id,
+                path: root.path,
+            }))
+    }
+
+    /// Lists recently completed library roots using verified native path keys.
+    ///
+    /// Results are ordered by scan completion recency and include the current number of verified browse
+    /// locations. A zero limit returns an empty list.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `SQLite` access fails, a count cannot be represented, or a stored native root
+    /// key is malformed.
+    pub fn recent_library_roots(&self, limit: usize) -> Result<Vec<LibraryRootSummary>, CatalogError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let query_limit = sqlite_usize(limit, "recent library limit")?;
+        let mut statement = self.connection.prepare_cached(
+            "SELECT
+               roots.id,
+               roots.path_key,
+               (
+                 SELECT COUNT(*)
+                 FROM asset_locations locations
+                 WHERE locations.root_id = roots.id
+                   AND locations.path_key_verified = 1
+               ) AS total
+             FROM root_scan_state state
+             JOIN roots ON roots.id = state.root_id
+             WHERE roots.path_key_verified = 1 AND roots.path_key IS NOT NULL
+             ORDER BY state.last_scan_completed_at DESC, roots.created_at DESC, roots.id DESC
+             LIMIT ?1",
+        )?;
+        let rows = statement.query_map([query_limit], |row| {
+            Ok((
+                row.get::<_, Uuid>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })?;
+        let mut roots = Vec::new();
+        for row in rows {
+            let (id, path_key, total) = row?;
             let path_key = NativePathKey::from_blob(path_key)?;
             if path_key.kind() != NativePathKind::Absolute {
                 return Err(CatalogError::MalformedRecentLibraryRoot);
             }
-            Ok(RecentLibraryRoot {
+            roots.push(LibraryRootSummary {
                 id,
                 path: path_key.to_path_buf()?,
-            })
+                total: usize::try_from(total).map_err(|_| CatalogError::IntegerOverflow {
+                    field: "recent library total",
+                })?,
+            });
+        }
+        Ok(roots)
+    }
+
+    /// Creates one top-level manual collection with a stable opaque identifier.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the normalized name is empty, contains control characters, exceeds
+    /// the durable bound, or the transaction fails.
+    pub fn create_manual_collection(
+        &mut self,
+        name: &str,
+        created_at: i64,
+    ) -> Result<ManualCollectionSummary, CatalogError> {
+        let name = normalized_collection_name(name)?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let sort_order = transaction.query_row(
+            "SELECT COALESCE(MAX(sort_order), -1) + 1
+             FROM collections
+             WHERE parent_id IS NULL AND kind = 'manual'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )?;
+        let id = Uuid::new_v4();
+        transaction.execute(
+            "INSERT INTO collections (
+               id, parent_id, name, kind, query_json, sort_order, created_at, updated_at
+             ) VALUES (?1, NULL, ?2, 'manual', NULL, ?3, ?4, ?4)",
+            params![id, name, sort_order, created_at],
+        )?;
+        transaction.commit()?;
+        Ok(ManualCollectionSummary {
+            id,
+            name,
+            asset_count: 0,
         })
-        .transpose()
+    }
+
+    /// Lists top-level manual collections and their visible asset count for one catalogue root.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `SQLite` access fails or a count cannot be represented.
+    pub fn list_manual_collections(
+        &self,
+        root_id: Uuid,
+    ) -> Result<Vec<ManualCollectionSummary>, CatalogError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT
+               collections.id,
+               collections.name,
+               (
+                 SELECT COUNT(*)
+                 FROM collection_items AS items
+                 JOIN asset_locations AS locations ON locations.asset_id = items.asset_id
+                 WHERE items.collection_id = collections.id
+                   AND locations.root_id = ?1
+                   AND locations.path_key_verified = 1
+               ) AS asset_count
+             FROM collections
+             WHERE collections.parent_id IS NULL AND collections.kind = 'manual'
+             ORDER BY collections.sort_order, collections.name COLLATE NOCASE, collections.id",
+        )?;
+        let rows = statement.query_map([root_id], |row| {
+            Ok((
+                row.get::<_, Uuid>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })?;
+        let mut collections = Vec::new();
+        for row in rows {
+            let (id, name, asset_count) = row?;
+            collections.push(ManualCollectionSummary {
+                id,
+                name,
+                asset_count: usize::try_from(asset_count).map_err(|_| CatalogError::IntegerOverflow {
+                    field: "manual collection asset count",
+                })?,
+            });
+        }
+        Ok(collections)
+    }
+
+    /// Deletes one manual collection without deleting its assets or locations.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the `SQLite` write fails.
+    pub fn delete_manual_collection(&self, collection_id: Uuid) -> Result<bool, CatalogError> {
+        Ok(self.connection.execute(
+            "DELETE FROM collections WHERE id = ?1 AND kind = 'manual'",
+            [collection_id],
+        )? > 0)
+    }
+
+    /// Adds the assets owned by opaque, verified root locations to one manual collection.
+    ///
+    /// Every requested location must still belong to the requested root. Existing memberships are
+    /// idempotent and do not count as changes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an oversized request, an unknown capability or collection, or a failed
+    /// transaction.
+    pub fn add_locations_to_manual_collection(
+        &mut self,
+        root_id: Uuid,
+        collection_id: Uuid,
+        location_keys: &[Uuid],
+        added_at: i64,
+    ) -> Result<usize, CatalogError> {
+        let requested_count = self.prepare_collection_location_request(location_keys)?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        require_manual_collection(&transaction, collection_id)?;
+        verify_collection_location_request(&transaction, root_id, requested_count)?;
+        let changed = transaction.execute(
+            "WITH requested_assets AS (
+               SELECT DISTINCT locations.asset_id
+               FROM requested_collection_locations AS requested
+               JOIN asset_locations AS locations ON locations.location_id = requested.location_id
+               WHERE locations.root_id = ?1 AND locations.path_key_verified = 1
+             ),
+             positioned AS (
+               SELECT asset_id, ROW_NUMBER() OVER (ORDER BY asset_id) - 1 AS position_offset
+               FROM requested_assets
+             ),
+             next_position AS (
+               SELECT COALESCE(MAX(position), -1) + 1 AS value
+               FROM collection_items
+               WHERE collection_id = ?2
+             )
+             INSERT OR IGNORE INTO collection_items (collection_id, asset_id, position, added_at)
+             SELECT ?2, positioned.asset_id, next_position.value + positioned.position_offset, ?3
+             FROM positioned CROSS JOIN next_position",
+            params![root_id, collection_id, added_at],
+        )?;
+        if changed > 0 {
+            transaction.execute(
+                "UPDATE collections SET updated_at = ?2 WHERE id = ?1",
+                params![collection_id, added_at],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(changed)
+    }
+
+    /// Removes the assets owned by opaque, verified root locations from one manual collection.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an oversized request, an unknown capability or collection, or a failed
+    /// transaction.
+    pub fn remove_locations_from_manual_collection(
+        &mut self,
+        root_id: Uuid,
+        collection_id: Uuid,
+        location_keys: &[Uuid],
+        updated_at: i64,
+    ) -> Result<usize, CatalogError> {
+        let requested_count = self.prepare_collection_location_request(location_keys)?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        require_manual_collection(&transaction, collection_id)?;
+        verify_collection_location_request(&transaction, root_id, requested_count)?;
+        let changed = transaction.execute(
+            "DELETE FROM collection_items
+             WHERE collection_id = ?1
+               AND asset_id IN (
+                 SELECT DISTINCT locations.asset_id
+                 FROM requested_collection_locations AS requested
+                 JOIN asset_locations AS locations ON locations.location_id = requested.location_id
+                 WHERE locations.root_id = ?2 AND locations.path_key_verified = 1
+               )",
+            params![collection_id, root_id],
+        )?;
+        if changed > 0 {
+            transaction.execute(
+                "UPDATE collections SET updated_at = ?2 WHERE id = ?1",
+                params![collection_id, updated_at],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(changed)
+    }
+
+    /// Loads one root-scoped page from a manual collection with optional classification filters.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the collection is unavailable or browse validation fails.
+    pub fn list_manual_collection_assets(
+        &self,
+        root_id: Uuid,
+        collection_id: Uuid,
+        filter: &BrowseClassificationFilter,
+        offset: usize,
+        limit: usize,
+    ) -> Result<BrowsePage, CatalogError> {
+        require_manual_collection_on_connection(&self.connection, collection_id)?;
+        self.list_scoped_browse_assets(root_id, Some(collection_id), filter, offset, limit)
+    }
+
+    fn prepare_collection_location_request(&self, location_keys: &[Uuid]) -> Result<usize, CatalogError> {
+        if location_keys.len() > MAX_BROWSE_LOCATION_KEYS {
+            return Err(CatalogError::BrowseLocationLimitExceeded);
+        }
+        self.connection.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS requested_collection_locations (
+               location_id BLOB PRIMARY KEY CHECK(length(location_id) = 16)
+             ) WITHOUT ROWID;
+             DELETE FROM requested_collection_locations;",
+        )?;
+        let mut insert = self.connection.prepare_cached(
+            "INSERT INTO requested_collection_locations(location_id) VALUES (?1)
+             ON CONFLICT(location_id) DO NOTHING",
+        )?;
+        let mut unique = 0;
+        for location_key in location_keys {
+            unique += insert.execute([location_key])?;
+        }
+        Ok(unique)
+    }
+
+    /// Persists one freeform Canvas rectangle on the root's default board.
+    ///
+    /// The opaque location capability is checked against the requested root before any board is
+    /// created. The default board and asset node are then upserted in one immediate transaction so
+    /// another catalogue writer cannot expose a partial placement.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError::InvalidCanvasRect`] for unsafe world coordinates,
+    /// [`CatalogError::AssetLocationNotFound`] when the capability is stale or belongs to another
+    /// root, or the underlying `SQLite` error.
+    pub fn set_canvas_position(
+        &mut self,
+        root_id: Uuid,
+        location_key: Uuid,
+        rect: CanvasRect,
+        updated_at_ms: i64,
+    ) -> Result<CanvasRect, CatalogError> {
+        let positions = self.set_canvas_positions(root_id, &[(location_key, rect)], updated_at_ms)?;
+        Ok(positions[0].1)
+    }
+
+    /// Persists a bounded group of freeform Canvas rectangles atomically.
+    ///
+    /// Every opaque location capability must belong to the requested root. Validation, default-board
+    /// creation and all node upserts share one immediate transaction, so a multi-image gesture is
+    /// either fully visible or fully rolled back.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError::InvalidCanvasPositionBatch`] for an empty or oversized group,
+    /// [`CatalogError::DuplicateCanvasPosition`] for repeated locations, the same capability and
+    /// rectangle errors as [`Self::set_canvas_position`], or the underlying `SQLite` error.
+    pub fn set_canvas_positions(
+        &mut self,
+        root_id: Uuid,
+        positions: &[(Uuid, CanvasRect)],
+        updated_at_ms: i64,
+    ) -> Result<Vec<(Uuid, CanvasRect)>, CatalogError> {
+        if positions.is_empty() || positions.len() > MAX_CANVAS_POSITION_BATCH {
+            return Err(CatalogError::InvalidCanvasPositionBatch);
+        }
+        let mut seen = HashSet::with_capacity(positions.len());
+        let mut validated = Vec::with_capacity(positions.len());
+        for &(location_key, rect) in positions {
+            if !seen.insert(location_key) {
+                return Err(CatalogError::DuplicateCanvasPosition(location_key));
+            }
+            validated.push((
+                location_key,
+                CanvasRect::new(rect.x, rect.y, rect.width, rect.height)?,
+            ));
+        }
+        let transaction = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut resolved = Vec::with_capacity(validated.len());
+        {
+            let mut resolve = transaction.prepare_cached(
+                "SELECT asset_id
+                 FROM asset_locations
+                 WHERE root_id = ?1 AND location_id = ?2 AND path_key_verified = 1",
+            )?;
+            for &(location_key, rect) in &validated {
+                let asset_id = resolve
+                    .query_row(params![root_id, location_key], |row| row.get::<_, Uuid>(0))
+                    .optional()?
+                    .ok_or(CatalogError::AssetLocationNotFound)?;
+                resolved.push((location_key, asset_id, rect));
+            }
+        }
+
+        let proposed_board_id = Uuid::new_v4();
+        transaction.execute(
+            "INSERT INTO boards (
+               id, name, camera_x, camera_y, camera_log2_zoom,
+               created_at, updated_at, root_id, is_default
+             ) VALUES (?1, 'Canvas', 0, 0, 0, ?2, ?2, ?3, 1)
+             ON CONFLICT DO NOTHING",
+            params![proposed_board_id, updated_at_ms, root_id],
+        )?;
+        let board_id = transaction.query_row(
+            "SELECT id FROM boards WHERE root_id = ?1 AND is_default = 1",
+            [root_id],
+            |row| row.get::<_, Uuid>(0),
+        )?;
+        {
+            let mut upsert = transaction.prepare_cached(
+                "INSERT INTO board_nodes (
+                   id, board_id, asset_id, parent_id, node_kind,
+                   x, y, width, height, rotation_degrees, z_order,
+                   locked, collapsed, payload_json, updated_at, location_id
+                 ) VALUES (
+                   ?1, ?2, ?3, NULL, 'asset',
+                   ?4, ?5, ?6, ?7, 0,
+                   COALESCE((SELECT MAX(z_order) + 1 FROM board_nodes WHERE board_id = ?2), 0),
+                   0, 0, NULL, ?8, ?9
+                 )
+                 ON CONFLICT(board_id, location_id) WHERE location_id IS NOT NULL DO UPDATE SET
+                   asset_id = excluded.asset_id,
+                   x = excluded.x,
+                   y = excluded.y,
+                   width = excluded.width,
+                   height = excluded.height,
+                   updated_at = excluded.updated_at",
+            )?;
+            for &(location_key, asset_id, rect) in &resolved {
+                upsert.execute(params![
+                    Uuid::new_v4(),
+                    board_id,
+                    asset_id,
+                    rect.x,
+                    rect.y,
+                    rect.width,
+                    rect.height,
+                    updated_at_ms,
+                    location_key,
+                ])?;
+            }
+        }
+        transaction.execute(
+            "UPDATE boards SET updated_at = ?2 WHERE id = ?1",
+            params![board_id, updated_at_ms],
+        )?;
+        transaction.commit()?;
+        Ok(validated)
     }
 
     /// Loads one stable page of browse assets for a root.
@@ -1525,6 +1990,17 @@ impl CatalogStore {
         offset: usize,
         limit: usize,
     ) -> Result<BrowsePage, CatalogError> {
+        self.list_scoped_browse_assets(root_id, None, filter, offset, limit)
+    }
+
+    fn list_scoped_browse_assets(
+        &self,
+        root_id: Uuid,
+        collection_id: Option<Uuid>,
+        filter: &BrowseClassificationFilter,
+        offset: usize,
+        limit: usize,
+    ) -> Result<BrowsePage, CatalogError> {
         if let Some(rating) = filter.minimum_rating
             && !(1..=5).contains(&rating)
         {
@@ -1538,12 +2014,17 @@ impl CatalogStore {
                AND locations.path_key_verified = 1
                AND (?2 IS NULL OR assets.rating >= ?2)
                AND (?3 = 0 OR assets.favorite = 1)
-               AND (?4 IS NULL OR assets.label = ?4)",
+               AND (?4 IS NULL OR assets.label = ?4)
+               AND (?5 IS NULL OR EXISTS (
+                 SELECT 1 FROM collection_items AS items
+                 WHERE items.collection_id = ?5 AND items.asset_id = assets.id
+               ))",
             params![
                 root_id,
                 filter.minimum_rating,
                 filter.favorite_only,
-                filter.label.as_deref()
+                filter.label.as_deref(),
+                collection_id,
             ],
             |row| row.get::<_, i64>(0),
         )?;
@@ -1585,18 +2066,38 @@ impl CatalogStore {
                  ORDER BY ABS(cache.lod - 160), cache.created_at DESC
                  LIMIT 1
                ) AS preview_cache_path,
-               locations.location_id
+               locations.location_id,
+               canvas_node.x,
+               canvas_node.y,
+               canvas_node.width,
+               canvas_node.height
              FROM asset_locations locations
              JOIN assets ON assets.id = locations.asset_id
              JOIN roots ON roots.id = locations.root_id
              LEFT JOIN geometry_edits geometry ON geometry.asset_id = assets.id
+             LEFT JOIN boards canvas_board
+               ON canvas_board.root_id = locations.root_id AND canvas_board.is_default = 1
+             LEFT JOIN board_nodes canvas_node
+               ON canvas_node.board_id = canvas_board.id
+              AND canvas_node.location_id = locations.location_id
+              AND canvas_node.node_kind = 'asset'
              WHERE locations.root_id = ?1
                AND locations.path_key_verified = 1
                AND (?2 IS NULL OR assets.rating >= ?2)
                AND (?3 = 0 OR assets.favorite = 1)
                AND (?4 IS NULL OR assets.label = ?4)
-             ORDER BY locations.relative_path COLLATE NOCASE, assets.id
-             LIMIT ?5 OFFSET ?6",
+               AND (?5 IS NULL OR EXISTS (
+                 SELECT 1 FROM collection_items AS items
+                 WHERE items.collection_id = ?5 AND items.asset_id = assets.id
+               ))
+             ORDER BY
+               CASE WHEN ?5 IS NULL THEN 0 ELSE (
+                 SELECT items.position FROM collection_items AS items
+                 WHERE items.collection_id = ?5 AND items.asset_id = assets.id
+               ) END,
+               locations.relative_path COLLATE NOCASE,
+               assets.id
+             LIMIT ?6 OFFSET ?7",
         )?;
         let rows = statement.query_map(
             params![
@@ -1604,6 +2105,7 @@ impl CatalogStore {
                 filter.minimum_rating,
                 filter.favorite_only,
                 filter.label.as_deref(),
+                collection_id,
                 query_limit,
                 query_offset
             ],
@@ -1699,6 +2201,10 @@ impl CatalogStore {
                    LIMIT 1
                  ) AS preview_cache_path,
                  locations.location_id AS location_id,
+                 canvas_node.x AS canvas_x,
+                 canvas_node.y AS canvas_y,
+                 canvas_node.width AS canvas_width,
+                 canvas_node.height AS canvas_height,
                  ROW_NUMBER() OVER (
                    ORDER BY locations.relative_path COLLATE NOCASE, assets.id
                  ) - 1 AS layout_index
@@ -1706,6 +2212,12 @@ impl CatalogStore {
                JOIN assets ON assets.id = locations.asset_id
                JOIN roots ON roots.id = locations.root_id
                LEFT JOIN geometry_edits geometry ON geometry.asset_id = assets.id
+               LEFT JOIN boards canvas_board
+                 ON canvas_board.root_id = locations.root_id AND canvas_board.is_default = 1
+               LEFT JOIN board_nodes canvas_node
+                 ON canvas_node.board_id = canvas_board.id
+                AND canvas_node.location_id = locations.location_id
+                AND canvas_node.node_kind = 'asset'
                WHERE locations.root_id = ?1 AND locations.path_key_verified = 1
              )
              SELECT ranked.*
@@ -1716,7 +2228,7 @@ impl CatalogStore {
         )?;
         let rows = statement.query_map([root_id], |row| {
             let stored = stored_browse_asset_from_row(row, 0)?;
-            let layout_index = row.get::<_, i64>(20)?;
+            let layout_index = row.get::<_, i64>(24)?;
             Ok((stored, layout_index))
         })?;
         let mut assets = Vec::new();
@@ -2688,13 +3200,23 @@ impl CatalogStore {
                  ORDER BY ABS(cache.lod - 160), cache.created_at DESC
                  LIMIT 1
                ) AS preview_cache_path,
-               locations.location_id
+               locations.location_id,
+               canvas_node.x,
+               canvas_node.y,
+               canvas_node.width,
+               canvas_node.height
              FROM asset_search
              JOIN asset_locations locations INDEXED BY asset_locations_root_search_idx
                ON locations.root_id = ?1 AND locations.asset_id_search = asset_search.asset_id
              JOIN assets ON assets.id = locations.asset_id
              JOIN roots ON roots.id = locations.root_id
              LEFT JOIN geometry_edits geometry ON geometry.asset_id = assets.id
+             LEFT JOIN boards canvas_board
+               ON canvas_board.root_id = locations.root_id AND canvas_board.is_default = 1
+             LEFT JOIN board_nodes canvas_node
+               ON canvas_node.board_id = canvas_board.id
+              AND canvas_node.location_id = locations.location_id
+              AND canvas_node.node_kind = 'asset'
              WHERE asset_search MATCH ?2
              ORDER BY bm25(asset_search), locations.relative_path COLLATE NOCASE, assets.id
              LIMIT ?3 OFFSET ?4",
@@ -5012,6 +5534,10 @@ struct StoredBrowseAsset {
     crop_width: Option<f64>,
     crop_height: Option<f64>,
     preview_cache_path: Option<String>,
+    canvas_x: Option<f64>,
+    canvas_y: Option<f64>,
+    canvas_width: Option<f64>,
+    canvas_height: Option<f64>,
 }
 
 fn stored_browse_asset_from_row(
@@ -5039,6 +5565,10 @@ fn stored_browse_asset_from_row(
         crop_height: row.get(start + 17)?,
         preview_cache_path: row.get(start + 18)?,
         location_key: row.get(start + 19)?,
+        canvas_x: row.get(start + 20)?,
+        canvas_y: row.get(start + 21)?,
+        canvas_width: row.get(start + 22)?,
+        canvas_height: row.get(start + 23)?,
     })
 }
 
@@ -5079,6 +5609,16 @@ impl StoredBrowseAsset {
             ),
             _ => return Err(CatalogError::MalformedGeometry(self.asset_id)),
         };
+        let canvas_rect = match (
+            self.canvas_x,
+            self.canvas_y,
+            self.canvas_width,
+            self.canvas_height,
+        ) {
+            (None, None, None, None) => None,
+            (Some(x), Some(y), Some(width), Some(height)) => Some(CanvasRect::new(x, y, width, height)?),
+            _ => return Err(CatalogError::InvalidCanvasRect),
+        };
         let file_name = Path::new(&self.relative_path)
             .file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
@@ -5105,6 +5645,7 @@ impl StoredBrowseAsset {
             straighten_degrees: self.straighten_degrees,
             crop,
             preview_cache_path: self.preview_cache_path,
+            canvas_rect,
         })
     }
 }
@@ -6708,7 +7249,10 @@ fn configure_connection(connection: &Connection, enable_wal: bool) -> Result<(),
     )?;
 
     if enable_wal {
-        let _: String = connection.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+        let journal_mode: String = connection.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+        if !journal_mode.eq_ignore_ascii_case("wal") {
+            let _: String = connection.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+        }
     }
 
     Ok(())
@@ -6731,6 +7275,9 @@ fn apply_migrations_with_hook(
     enable_fts5: bool,
     hook: &mut dyn FnMut(NativePathMigrationStep) -> Result<(), CatalogError>,
 ) -> Result<(), CatalogError> {
+    if migrations_are_complete(connection, enable_fts5)? {
+        return Ok(());
+    }
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
            version INTEGER PRIMARY KEY NOT NULL,
@@ -6804,8 +7351,40 @@ fn apply_migrations_with_hook(
         FILE_TYPE_DETECTION_CACHE_MIGRATION_VERSION,
         include_str!("../migrations/0014_file_type_detection_cache.sql"),
     )?;
+    apply_migration(
+        connection,
+        CANVAS_BOARDS_MIGRATION_VERSION,
+        include_str!("../migrations/0015_canvas_boards.sql"),
+    )?;
 
     Ok(())
+}
+
+fn migrations_are_complete(connection: &Connection, enable_fts5: bool) -> Result<bool, CatalogError> {
+    let migration_table_exists = connection.query_row(
+        "SELECT EXISTS(
+           SELECT 1 FROM sqlite_master
+           WHERE type = 'table' AND name = 'schema_migrations'
+         )",
+        [],
+        |row| row.get::<_, i64>(0),
+    )? != 0;
+    if !migration_table_exists {
+        return Ok(false);
+    }
+    let applied_count = connection.query_row(
+        "SELECT COUNT(*) FROM schema_migrations
+         WHERE version BETWEEN 1 AND ?1
+           AND (?2 = 1 OR version <> ?3)",
+        params![
+            CANVAS_BOARDS_MIGRATION_VERSION,
+            bool_as_integer(enable_fts5),
+            FTS5_MIGRATION_VERSION,
+        ],
+        |row| row.get::<_, i64>(0),
+    )?;
+    let expected_count = CANVAS_BOARDS_MIGRATION_VERSION - i64::from(!enable_fts5);
+    Ok(applied_count == expected_count)
 }
 
 fn apply_native_path_migration(
@@ -7164,6 +7743,73 @@ fn current_schema_version(connection: &Connection) -> Result<i64, CatalogError> 
         .map_err(CatalogError::from)
 }
 
+fn normalized_collection_name(name: &str) -> Result<String, CatalogError> {
+    let normalized = name.trim();
+    let character_count = normalized.chars().count();
+    if character_count == 0
+        || character_count > MAX_COLLECTION_NAME_CHARS
+        || normalized.chars().any(char::is_control)
+    {
+        return Err(CatalogError::InvalidCollectionName);
+    }
+    Ok(normalized.to_owned())
+}
+
+fn require_manual_collection(transaction: &Transaction<'_>, collection_id: Uuid) -> Result<(), CatalogError> {
+    let exists = transaction
+        .query_row(
+            "SELECT 1 FROM collections WHERE id = ?1 AND kind = 'manual'",
+            [collection_id],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    if exists {
+        Ok(())
+    } else {
+        Err(CatalogError::ManualCollectionNotFound(collection_id))
+    }
+}
+
+fn require_manual_collection_on_connection(
+    connection: &Connection,
+    collection_id: Uuid,
+) -> Result<(), CatalogError> {
+    let exists = connection
+        .query_row(
+            "SELECT 1 FROM collections WHERE id = ?1 AND kind = 'manual'",
+            [collection_id],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    if exists {
+        Ok(())
+    } else {
+        Err(CatalogError::ManualCollectionNotFound(collection_id))
+    }
+}
+
+fn verify_collection_location_request(
+    transaction: &Transaction<'_>,
+    root_id: Uuid,
+    requested_count: usize,
+) -> Result<(), CatalogError> {
+    let resolved_count = transaction.query_row(
+        "SELECT COUNT(*)
+         FROM requested_collection_locations AS requested
+         JOIN asset_locations AS locations ON locations.location_id = requested.location_id
+         WHERE locations.root_id = ?1 AND locations.path_key_verified = 1",
+        [root_id],
+        |row| row.get::<_, i64>(0),
+    )?;
+    if resolved_count == sqlite_usize(requested_count, "manual collection location count")? {
+        Ok(())
+    } else {
+        Err(CatalogError::AssetLocationNotFound)
+    }
+}
+
 fn sqlite_integer(value: u64, field: &'static str) -> Result<i64, CatalogError> {
     i64::try_from(value).map_err(|_| CatalogError::IntegerOverflow { field })
 }
@@ -7196,8 +7842,9 @@ fn native_root_storage_key(root_id: Uuid) -> String {
 mod tests {
     use super::{
         AssetClassificationUpdate, AssetLocationRecord, AssetRecord, BROWSE_MIGRATION_VERSION,
-        BrowseClassificationFilter, CACHE_SOURCE_FINGERPRINT_MIGRATION_VERSION, CORE_MIGRATION_VERSION,
-        CURRENT_SCHEMA_VERSION, CacheEntryRecord, CatalogError, CatalogStore, CatalogStoreConfig,
+        BrowseClassificationFilter, CACHE_SOURCE_FINGERPRINT_MIGRATION_VERSION,
+        CANVAS_BOARDS_MIGRATION_VERSION, CORE_MIGRATION_VERSION, CURRENT_SCHEMA_VERSION, CacheEntryRecord,
+        CanvasRect, CatalogError, CatalogStore, CatalogStoreConfig,
         FILE_TYPE_DETECTION_CACHE_MIGRATION_VERSION, FTS5_MIGRATION_VERSION, FileTypeDetectionPublishStatus,
         LOCATION_OWNER_INDEX_MIGRATION_VERSION, MAX_ASSET_NOTE_CHARS, NativePathMigrationStep, OpenOptions,
         RENAME_JOURNAL_MIGRATION_VERSION, RENAME_LINEAGE_MIGRATION_VERSION, RootRecord,
@@ -7249,6 +7896,20 @@ mod tests {
         }
     }
 
+    fn browse_location_key(
+        store: &CatalogStore,
+        root_id: Uuid,
+        asset_id: Uuid,
+    ) -> Result<Uuid, CatalogError> {
+        store
+            .list_browse_assets(root_id, 0, 10)?
+            .assets
+            .into_iter()
+            .find(|asset| asset.asset_id == asset_id)
+            .map(|asset| asset.location_key)
+            .ok_or(CatalogError::AssetNotFound(asset_id))
+    }
+
     #[test]
     fn most_recent_library_root_tracks_the_latest_completed_scan() -> Result<(), CatalogError> {
         let store = CatalogStore::open_in_memory(false)?;
@@ -7279,7 +7940,7 @@ mod tests {
             store.most_recent_library_root()?,
             Some(super::RecentLibraryRoot {
                 id: second.id,
-                path: second.path,
+                path: second.path.clone(),
             })
         );
         store.connection.execute(
@@ -7290,9 +7951,25 @@ mod tests {
             store.most_recent_library_root()?,
             Some(super::RecentLibraryRoot {
                 id: first.id,
-                path: first.path,
+                path: first.path.clone(),
             })
         );
+        assert_eq!(
+            store.recent_library_roots(2)?,
+            vec![
+                super::LibraryRootSummary {
+                    id: first.id,
+                    path: first.path,
+                    total: 0,
+                },
+                super::LibraryRootSummary {
+                    id: second.id,
+                    path: second.path,
+                    total: 0,
+                },
+            ]
+        );
+        assert!(store.recent_library_roots(0)?.is_empty());
         Ok(())
     }
 
@@ -7440,6 +8117,16 @@ mod tests {
             &mut connection,
             SCAN_SOURCE_FINGERPRINT_MIGRATION_VERSION,
             include_str!("../migrations/0013_scan_source_fingerprint.sql"),
+        )?;
+        Ok(connection)
+    }
+
+    fn prepare_v14_catalog(database_path: &Path) -> Result<Connection, CatalogError> {
+        let mut connection = prepare_v13_catalog(database_path)?;
+        apply_migration(
+            &mut connection,
+            FILE_TYPE_DETECTION_CACHE_MIGRATION_VERSION,
+            include_str!("../migrations/0014_file_type_detection_cache.sql"),
         )?;
         Ok(connection)
     }
@@ -9224,6 +9911,23 @@ mod tests {
         })
     }
 
+    #[test]
+    fn recent_library_roots_report_verified_browse_totals() -> Result<(), CatalogError> {
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let report = synthetic_scan_report(3, 100)?;
+        store.apply_scan_report(&report)?;
+
+        assert_eq!(
+            store.recent_library_roots(1)?,
+            vec![super::LibraryRootSummary {
+                id: report.root_id,
+                path: test_absolute_root("benchmark"),
+                total: 3,
+            }]
+        );
+        Ok(())
+    }
+
     fn warm_scan_vm_steps(asset_count: usize) -> Result<u64, CatalogError> {
         let mut store = CatalogStore::open_in_memory(true)?;
         store.apply_scan_report(&synthetic_scan_report(asset_count, 100)?)?;
@@ -9313,6 +10017,162 @@ mod tests {
         assert_eq!(store.search_asset_ids("Bretagne", 10)?, vec![asset_id]);
         store.quick_check()?;
         Ok(())
+    }
+
+    #[test]
+    fn canvas_positions_are_atomic_root_scoped_upserted_and_returned_by_browse() -> Result<(), CatalogError> {
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let root_id = Uuid::new_v4();
+        let other_root_id = Uuid::new_v4();
+        let asset_id = Uuid::new_v4();
+        let second_asset_id = Uuid::new_v4();
+        for (id, name) in [(root_id, "canvas-primary"), (other_root_id, "canvas-other")] {
+            store.upsert_root(&RootRecord {
+                id,
+                path: test_absolute_root(name),
+                volume_id: None,
+                created_at: 1,
+            })?;
+        }
+        store.upsert_asset(&test_asset(asset_id))?;
+        store.upsert_asset_location(&AssetLocationRecord {
+            asset_id,
+            root_id,
+            relative_path: PathBuf::from("placed.jpg"),
+            file_id: None,
+            byte_size: 10,
+            modified_at: 2,
+            last_seen_at: 3,
+        })?;
+        let mut second_asset = test_asset(second_asset_id);
+        second_asset.content_hash = Some("blake3:second-canvas-asset".to_owned());
+        store.upsert_asset(&second_asset)?;
+        store.upsert_asset_location(&AssetLocationRecord {
+            asset_id: second_asset_id,
+            root_id,
+            relative_path: PathBuf::from("placed-second.jpg"),
+            file_id: None,
+            byte_size: 20,
+            modified_at: 2,
+            last_seen_at: 3,
+        })?;
+        let location_key = browse_location_key(&store, root_id, asset_id)?;
+        let second_location_key = browse_location_key(&store, root_id, second_asset_id)?;
+        let initial = CanvasRect::new(-120.5, 87.25, 320.0, 180.0)?;
+
+        assert_eq!(
+            store.set_canvas_position(root_id, location_key, initial, 10)?,
+            initial
+        );
+        assert_eq!(
+            store
+                .list_browse_assets(root_id, 0, 10)?
+                .assets
+                .into_iter()
+                .find(|asset| asset.location_key == location_key)
+                .and_then(|asset| asset.canvas_rect),
+            Some(initial)
+        );
+        let moved = CanvasRect::new(640.0, -48.0, 320.0, 180.0)?;
+        assert_eq!(
+            store.set_canvas_position(root_id, location_key, moved, 20)?,
+            moved
+        );
+        assert_eq!(
+            store.list_browse_locations(root_id, &[location_key])?.assets[0]
+                .asset
+                .canvas_rect,
+            Some(moved)
+        );
+        let second_moved = CanvasRect::new(-320.0, 240.0, 160.0, 90.0)?;
+        assert_eq!(
+            store.set_canvas_positions(
+                root_id,
+                &[(location_key, moved), (second_location_key, second_moved)],
+                25,
+            )?,
+            vec![(location_key, moved), (second_location_key, second_moved)]
+        );
+        let grouped = store.list_browse_locations(root_id, &[location_key, second_location_key])?;
+        assert_eq!(
+            grouped
+                .assets
+                .iter()
+                .find(|entry| entry.asset.location_key == location_key)
+                .and_then(|entry| entry.asset.canvas_rect),
+            Some(moved)
+        );
+        assert_eq!(
+            grouped
+                .assets
+                .iter()
+                .find(|entry| entry.asset.location_key == second_location_key)
+                .and_then(|entry| entry.asset.canvas_rect),
+            Some(second_moved)
+        );
+        assert!(matches!(
+            store.set_canvas_position(other_root_id, location_key, moved, 30),
+            Err(CatalogError::AssetLocationNotFound)
+        ));
+        let uncommitted = CanvasRect::new(999.0, 999.0, 320.0, 180.0)?;
+        assert!(matches!(
+            store.set_canvas_positions(
+                other_root_id,
+                &[(location_key, uncommitted), (second_location_key, uncommitted)],
+                31,
+            ),
+            Err(CatalogError::AssetLocationNotFound)
+        ));
+        assert_eq!(
+            store.list_browse_locations(root_id, &[location_key])?.assets[0]
+                .asset
+                .canvas_rect,
+            Some(moved),
+            "a rejected group must not partially update any rectangle"
+        );
+        assert!(matches!(
+            store.set_canvas_positions(root_id, &[], 32),
+            Err(CatalogError::InvalidCanvasPositionBatch)
+        ));
+        assert!(matches!(
+            store.set_canvas_positions(
+                root_id,
+                &[(location_key, moved), (location_key, uncommitted)],
+                33,
+            ),
+            Err(CatalogError::DuplicateCanvasPosition(duplicate)) if duplicate == location_key
+        ));
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT COUNT(*) FROM boards WHERE root_id = ?1",
+                [root_id],
+                |row| { row.get::<_, i64>(0) }
+            )?,
+            1
+        );
+        assert_eq!(
+            store
+                .connection
+                .query_row("SELECT COUNT(*) FROM board_nodes", [], |row| row.get::<_, i64>(0))?,
+            2
+        );
+        assert!(foreign_key_check_is_clean(&store.connection)?);
+        Ok(())
+    }
+
+    #[test]
+    fn canvas_rect_rejects_non_finite_zero_and_unbounded_values() {
+        for rect in [
+            [f64::NAN, 0.0, 10.0, 10.0],
+            [0.0, 0.0, 0.0, 10.0],
+            [0.0, 0.0, 10.0, f64::INFINITY],
+            [1_000_000_001.0, 0.0, 10.0, 10.0],
+        ] {
+            assert!(matches!(
+                CanvasRect::new(rect[0], rect[1], rect[2], rect[3]),
+                Err(CatalogError::InvalidCanvasRect)
+            ));
+        }
     }
 
     #[test]
@@ -11338,6 +12198,117 @@ mod tests {
     }
 
     #[test]
+    fn manual_collections_are_persistent_root_scoped_and_capability_fenced()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        for (name, channel) in [("a.png", 11_u8), ("b.png", 22_u8), ("c.png", 33_u8)] {
+            image::ImageBuffer::from_pixel(4, 4, image::Rgba([channel, 0, 0, 255]))
+                .save_with_format(directory.path().join(name), image::ImageFormat::Png)?;
+        }
+        let report = atlas_library_scanner::scan_root(
+            directory.path(),
+            atlas_library_scanner::ScanOptions::default(),
+        )?;
+        let other_directory = tempfile::tempdir()?;
+        image::ImageBuffer::from_pixel(4, 4, image::Rgba([44_u8, 0, 0, 255]))
+            .save_with_format(other_directory.path().join("other.png"), image::ImageFormat::Png)?;
+        let other_report = atlas_library_scanner::scan_root(
+            other_directory.path(),
+            atlas_library_scanner::ScanOptions::default(),
+        )?;
+
+        let mut store = CatalogStore::open_in_memory(true)?;
+        store.apply_scan_report(&report)?;
+        store.apply_scan_report(&other_report)?;
+        assert!(matches!(
+            store.create_manual_collection("  ", 1),
+            Err(CatalogError::InvalidCollectionName)
+        ));
+        assert!(matches!(
+            store.create_manual_collection("contrôle\ninterdit", 1),
+            Err(CatalogError::InvalidCollectionName)
+        ));
+        assert!(matches!(
+            store.create_manual_collection(&"x".repeat(super::MAX_COLLECTION_NAME_CHARS + 1), 1),
+            Err(CatalogError::InvalidCollectionName)
+        ));
+
+        let collection = store.create_manual_collection("  Sélection client  ", 10)?;
+        assert_eq!(collection.name, "Sélection client");
+        let page = store.list_browse_assets(report.root_id, 0, 10)?;
+        let selected = [page.assets[0].location_key, page.assets[1].location_key];
+        assert_eq!(
+            store.add_locations_to_manual_collection(report.root_id, collection.id, &selected, 20)?,
+            2
+        );
+        assert_eq!(
+            store.add_locations_to_manual_collection(report.root_id, collection.id, &selected, 21)?,
+            0
+        );
+        assert_eq!(store.list_manual_collections(report.root_id)?[0].asset_count, 2);
+        assert_eq!(
+            store.list_manual_collections(other_report.root_id)?[0].asset_count,
+            0
+        );
+
+        let collection_page = store.list_manual_collection_assets(
+            report.root_id,
+            collection.id,
+            &BrowseClassificationFilter::default(),
+            0,
+            10,
+        )?;
+        assert_eq!(collection_page.total, 2);
+        assert_eq!(collection_page.assets.len(), 2);
+
+        assert!(store.update_asset_classification(page.assets[0].asset_id, 5, true, None, 30)?);
+        let favorite_page = store.list_manual_collection_assets(
+            report.root_id,
+            collection.id,
+            &BrowseClassificationFilter {
+                favorite_only: true,
+                ..BrowseClassificationFilter::default()
+            },
+            0,
+            10,
+        )?;
+        assert_eq!(favorite_page.total, 1);
+        assert!(favorite_page.assets[0].favorite);
+
+        let invalid_request = [selected[0], Uuid::new_v4()];
+        assert!(matches!(
+            store.add_locations_to_manual_collection(report.root_id, collection.id, &invalid_request, 40),
+            Err(CatalogError::AssetLocationNotFound)
+        ));
+        assert_eq!(store.list_manual_collections(report.root_id)?[0].asset_count, 2);
+
+        assert_eq!(
+            store.remove_locations_from_manual_collection(
+                report.root_id,
+                collection.id,
+                &[selected[1]],
+                50
+            )?,
+            1
+        );
+        assert_eq!(store.list_manual_collections(report.root_id)?[0].asset_count, 1);
+        assert!(store.delete_manual_collection(collection.id)?);
+        assert!(!store.delete_manual_collection(collection.id)?);
+        assert!(store.list_manual_collections(report.root_id)?.is_empty());
+        assert!(matches!(
+            store.list_manual_collection_assets(
+                report.root_id,
+                collection.id,
+                &BrowseClassificationFilter::default(),
+                0,
+                10,
+            ),
+            Err(CatalogError::ManualCollectionNotFound(id)) if id == collection.id
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn native_location_resolution_rejects_unknown_and_deleted_keys_without_leaking_context()
     -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
@@ -12329,6 +13300,38 @@ mod tests {
     }
 
     #[test]
+    fn migrated_wal_catalog_opens_while_another_connection_is_writing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::mpsc;
+
+        let directory = tempfile::tempdir()?;
+        let config = CatalogStoreConfig::local_default(directory.path().join("catalog.sqlite3"));
+        let mut writer = CatalogStore::open(&config)?;
+        let transaction = writer
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let opener_config = config;
+        let (sender, receiver) = mpsc::channel();
+        let (started_sender, started_receiver) = mpsc::channel();
+        let opener = std::thread::spawn(move || {
+            let _ = started_sender.send(());
+            let result = CatalogStore::open(&opener_config).map(|_| ());
+            let _ = sender.send(result);
+        });
+
+        started_receiver
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|_| "catalog opener thread did not start")?;
+        let opened_while_writing = receiver.recv_timeout(Duration::from_millis(500));
+        drop(transaction);
+        opener.join().map_err(|_| "catalog opener panicked")?;
+        let opened_while_writing =
+            opened_while_writing.map_err(|_| "a migrated WAL catalog blocked behind an unrelated writer")?;
+        opened_while_writing?;
+        Ok(())
+    }
+
+    #[test]
     fn truncated_snapshot_never_reconciles_unseen_locations() -> Result<(), Box<dyn std::error::Error>> {
         use atlas_library_scanner::{ScanOptions, scan_root};
         use image::{ImageBuffer, ImageFormat, Rgba};
@@ -13163,16 +14166,70 @@ mod tests {
             enable_wal: false,
             enable_fts5: false,
         })?;
-        assert_eq!(
-            reopened.schema_version()?,
-            FILE_TYPE_DETECTION_CACHE_MIGRATION_VERSION
-        );
+        assert_eq!(reopened.schema_version()?, CURRENT_SCHEMA_VERSION);
         assert_eq!(
             reopened
                 .connection
                 .query_row("SELECT COUNT(*) FROM file_type_detections", [], |row| row
                     .get::<_, i64>(0),)?,
             0
+        );
+        assert!(foreign_key_check_is_clean(&reopened.connection)?);
+        reopened.quick_check()?;
+        Ok(())
+    }
+
+    #[test]
+    fn v15_canvas_board_migration_is_additive_atomic_and_reopenable() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let temporary = tempfile::tempdir()?;
+        let database_path = temporary.path().join("catalog.sqlite3");
+        let mut connection = prepare_v14_catalog(&database_path)?;
+        let legacy_board_id = Uuid::new_v4();
+        connection.execute(
+            "INSERT INTO boards (id, name, created_at, updated_at) VALUES (?1, 'Legacy', 1, 1)",
+            [legacy_board_id],
+        )?;
+        let faulty_migration = format!(
+            "{}\nSELECT missing_column FROM boards;",
+            include_str!("../migrations/0015_canvas_boards.sql")
+        );
+        assert!(
+            apply_migration(
+                &mut connection,
+                CANVAS_BOARDS_MIGRATION_VERSION,
+                &faulty_migration
+            )
+            .is_err()
+        );
+        assert_eq!(
+            connection.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row
+                .get::<_, i64>(0))?,
+            FILE_TYPE_DETECTION_CACHE_MIGRATION_VERSION
+        );
+        assert_eq!(
+            connection.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('boards') WHERE name IN ('root_id', 'is_default')",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?,
+            0
+        );
+        drop(connection);
+
+        let reopened = CatalogStore::open(&CatalogStoreConfig {
+            database_path,
+            enable_wal: false,
+            enable_fts5: false,
+        })?;
+        assert_eq!(reopened.schema_version()?, CANVAS_BOARDS_MIGRATION_VERSION);
+        assert_eq!(
+            reopened.connection.query_row(
+                "SELECT name FROM boards WHERE id = ?1 AND root_id IS NULL AND is_default = 0",
+                [legacy_board_id],
+                |row| row.get::<_, String>(0),
+            )?,
+            "Legacy"
         );
         assert!(foreign_key_check_is_clean(&reopened.connection)?);
         reopened.quick_check()?;
@@ -13394,10 +14451,7 @@ mod tests {
             page.generations,
             [super::FileTypePendingGeneration { root_id, generation }]
         );
-        assert_eq!(
-            store.schema_version()?,
-            FILE_TYPE_DETECTION_CACHE_MIGRATION_VERSION
-        );
+        assert_eq!(store.schema_version()?, CURRENT_SCHEMA_VERSION);
         store.quick_check()?;
         Ok(())
     }

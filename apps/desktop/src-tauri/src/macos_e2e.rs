@@ -3,7 +3,11 @@
     reason = "the feature-gated macOS E2E presenter must retain Tauri's borrowed NSWindow pointer"
 )]
 
-use objc2::{MainThreadMarker, rc::Retained};
+use objc2::{
+    MainThreadMarker, msg_send,
+    rc::Retained,
+    runtime::{AnyClass, AnyObject},
+};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy, NSRunningApplication,
     NSWindow, NSWindowCollectionBehavior, NSWindowOcclusionState,
@@ -11,6 +15,26 @@ use objc2_app_kit::{
 use tauri::WebviewWindow;
 
 use crate::ViewportE2eWindowState;
+
+const CORE_EVENT_CLASS: u32 = u32::from_be_bytes(*b"aevt");
+const QUIT_APPLICATION_EVENT: u32 = u32::from_be_bytes(*b"quit");
+
+fn suppress_external_quit_events() -> Result<(), String> {
+    let manager_class = AnyClass::get(c"NSAppleEventManager")
+        .ok_or_else(|| "NSAppleEventManager is unavailable".to_owned())?;
+    // SAFETY: NSAppleEventManager is a process singleton and both selectors are stable Foundation
+    // APIs. This E2E-only hook runs on the main thread before the WebDriver starts interacting with
+    // the native window.
+    let manager: Retained<AnyObject> = unsafe { msg_send![manager_class, sharedAppleEventManager] };
+    unsafe {
+        let _: () = msg_send![
+            &manager,
+            removeEventHandlerForEventClass: CORE_EVENT_CLASS,
+            andEventID: QUIT_APPLICATION_EVENT
+        ];
+    }
+    Ok(())
+}
 
 fn native_window(window: &WebviewWindow) -> Result<Retained<NSWindow>, String> {
     let raw_window = window
@@ -25,6 +49,7 @@ fn native_window(window: &WebviewWindow) -> Result<Retained<NSWindow>, String> {
 pub fn present_window(window: &WebviewWindow) -> Result<bool, String> {
     let main_thread = MainThreadMarker::new()
         .ok_or_else(|| "macOS E2E presentation must run on the main thread".to_owned())?;
+    suppress_external_quit_events()?;
     let native_window = native_window(window)?;
     let application = NSApplication::sharedApplication(main_thread);
 

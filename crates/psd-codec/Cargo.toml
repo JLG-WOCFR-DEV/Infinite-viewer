@@ -1,0 +1,23 @@
+[package]
+name = "infinite-viewer-psd-codec"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "atlas_psd_codec"
+path = "src/lib.rs"
+
+[dependencies]
+flate2.workspace = true
+image.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+
+[lints]
+workspace = true

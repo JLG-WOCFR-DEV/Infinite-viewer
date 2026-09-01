@@ -2,7 +2,7 @@ import type { LayoutMode } from '@infinite-viewer/contracts';
 import { IconButton } from '@infinite-viewer/ui';
 import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
-import { Command, RotateCw } from 'lucide-react';
+import { Command, LocateFixed, RotateCw, Settings2, ZoomIn, ZoomOut } from 'lucide-react';
 
 import { LayoutSwitcher } from './layout-switcher';
 
@@ -16,6 +16,8 @@ interface SpatialViewDockProps {
   readonly activeTotal: number;
   readonly navigationScope: 'library' | 'selection';
   readonly commandPaletteOpen: boolean;
+  readonly preferencesOpen: boolean;
+  readonly zoomControlsVisible: boolean;
   readonly onNavigateFocus: (delta: -1 | 1) => void;
   readonly onSelectLayout: (layoutMode: BrowseLayoutMode) => void;
   readonly onEnterCompare: () => void;
@@ -23,7 +25,10 @@ interface SpatialViewDockProps {
   readonly onEnterFocus: () => void;
   readonly onExitFocus: () => void;
   readonly onOpenCommandPalette: () => void;
+  readonly onOpenPreferences: () => void;
   readonly onResetCamera: () => void;
+  readonly onRevealSelection: () => void;
+  readonly onZoom: (direction: -1 | 1) => void;
 }
 
 const styles = stylex.create({
@@ -60,6 +65,8 @@ export function SpatialViewDock({
   activeTotal,
   navigationScope,
   commandPaletteOpen,
+  preferencesOpen,
+  zoomControlsVisible,
   onNavigateFocus,
   onSelectLayout,
   onEnterCompare,
@@ -67,7 +74,10 @@ export function SpatialViewDock({
   onEnterFocus,
   onExitFocus,
   onOpenCommandPalette,
+  onOpenPreferences,
   onResetCamera,
+  onRevealSelection,
+  onZoom,
 }: SpatialViewDockProps) {
   return (
     <div
@@ -105,6 +115,39 @@ export function SpatialViewDock({
           label="Réinitialiser la caméra"
           icon={<RotateCw size={16} strokeWidth={1.7} />}
           onClick={onResetCamera}
+        />
+        {layoutMode === 'canvas' ? (
+          <IconButton
+            data-testid="canvas-reveal-selection"
+            label="Centrer sur l’image sélectionnée"
+            icon={<LocateFixed size={16} strokeWidth={1.7} />}
+            disabled={!selectedLocationKey}
+            onClick={onRevealSelection}
+          />
+        ) : null}
+        {zoomControlsVisible ? (
+          <>
+            <IconButton
+              data-testid="spatial-zoom-out"
+              label="Dézoomer"
+              icon={<ZoomOut size={16} strokeWidth={1.7} />}
+              onClick={() => onZoom(-1)}
+            />
+            <IconButton
+              data-testid="spatial-zoom-in"
+              label="Zoomer"
+              icon={<ZoomIn size={16} strokeWidth={1.7} />}
+              onClick={() => onZoom(1)}
+            />
+          </>
+        ) : null}
+        <IconButton
+          data-testid="spatial-preferences-trigger"
+          label="Personnaliser Infinite Viewer"
+          icon={<Settings2 size={16} strokeWidth={1.7} />}
+          active={preferencesOpen}
+          aria-expanded={preferencesOpen}
+          onClick={onOpenPreferences}
         />
       </div>
     </div>

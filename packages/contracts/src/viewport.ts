@@ -1,6 +1,6 @@
 import { Schema } from 'effect';
 
-import { NormalizedCropSchema } from './browse';
+import { CanvasRectSchema, NormalizedCropSchema } from './browse';
 
 export const LayoutModeSchema = Schema.Literal('grid', 'canvas', 'compare', 'focus');
 export type LayoutMode = typeof LayoutModeSchema.Type;
@@ -41,6 +41,7 @@ export const ViewportSceneAssetSchema = Schema.Struct({
   cropRect: Schema.Tuple(Schema.Number, Schema.Number, Schema.Number, Schema.Number),
   cropEditing: Schema.Boolean,
   cropAspectRatio: Schema.NullOr(Schema.Number.pipe(Schema.positive())),
+  canvasRect: Schema.NullOr(CanvasRectSchema),
   selected: Schema.Boolean,
   active: Schema.Boolean,
   accessibilityLabel: Schema.String,
@@ -167,12 +168,25 @@ export const ViewportCropUpdateSchema = Schema.Struct({
 });
 export type ViewportCropUpdate = typeof ViewportCropUpdateSchema.Type;
 
+export const ViewportCanvasPositionUpdateSchema = Schema.Struct({
+  itemId: Schema.UUID,
+  rect: CanvasRectSchema,
+});
+export type ViewportCanvasPositionUpdate = typeof ViewportCanvasPositionUpdateSchema.Type;
+
+export const ViewportCanvasPositionCommitSchema = Schema.Struct({
+  anchorItemId: Schema.UUID,
+  positions: Schema.Array(ViewportCanvasPositionUpdateSchema),
+});
+export type ViewportCanvasPositionCommit = typeof ViewportCanvasPositionCommitSchema.Type;
+
 export const ViewportInputResultSchema = Schema.Struct({
   appliedEvents: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
   worldCenter: Schema.Tuple(Schema.Number, Schema.Number),
   log2Zoom: Schema.Number,
   animating: Schema.Boolean,
   cropUpdate: Schema.NullOr(ViewportCropUpdateSchema),
+  canvasPositionCommit: Schema.NullOr(ViewportCanvasPositionCommitSchema),
   viewport: ViewportSyncResultSchema,
 });
 export type ViewportInputResult = typeof ViewportInputResultSchema.Type;

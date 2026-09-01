@@ -5,24 +5,34 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { waitForProcessExit } from './native-process-lifecycle.mjs';
+import { desktopDriverEnvironment, findAvailableDesktopDriverPort } from './desktop-e2e-runtime.mjs';
+import { prepareMacosE2eApp, stopMacosE2eAppProcesses } from './macos-e2e-app.mjs';
 
 const e2eRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const repositoryRoot = resolve(e2eRoot, '../..');
 const wdioCli = resolve(repositoryRoot, 'node_modules/@wdio/cli/bin/wdio.js');
 const configPath = resolve(e2eRoot, 'wdio.desktop-restart.conf.ts');
-const applicationIdentifier = 'fr.jlgwocfr.infinite-viewer.e2e';
 const sqliteSuffixes = ['', '-journal', '-wal', '-shm'];
 
-function runPhase(phase, libraryPath, statePath, canonicalWorkerPath, compatibilityWorkerPath) {
+async function runPhase(
+  phase,
+  libraryPath,
+  statePath,
+  canonicalWorkerPath,
+  compatibilityWorkerPath,
+  profileRoot,
+) {
+  const driverPort = await findAvailableDesktopDriverPort();
   return new Promise((resolvePhase, rejectPhase) => {
     const child = spawn(process.execPath, [wdioCli, 'run', configPath], {
       cwd: e2eRoot,
       env: {
-        ...process.env,
+        ...desktopDriverEnvironment(driverPort),
         INFINITE_VIEWER_RESTART_PHASE: phase,
         INFINITE_VIEWER_RESTART_LIBRARY: libraryPath,
         INFINITE_VIEWER_RESTART_STATE: statePath,
         INFINITE_VIEWER_MEDIA_WORKER_PATH: canonicalWorkerPath,
+        INFINITE_VIEWER_TEST_PROFILE_ROOT: profileRoot,
         ATLAS_MEDIA_WORKER_PATH: compatibilityWorkerPath,
       },
       stdio: 'inherit',
@@ -36,20 +46,6 @@ function runPhase(phase, libraryPath, statePath, canonicalWorkerPath, compatibil
         );
     });
   });
-}
-
-function appDataDirectory() {
-  if (process.platform === 'win32') {
-    const roamingAppData = process.env['APPDATA'];
-    if (!roamingAppData) throw new Error('APPDATA is required for the Windows restart E2E.');
-    return join(roamingAppData, applicationIdentifier);
-  }
-  if (process.platform === 'darwin') {
-    const home = process.env['HOME'];
-    if (!home) throw new Error('HOME is required for the macOS restart E2E.');
-    return join(home, 'Library', 'Application Support', applicationIdentifier);
-  }
-  throw new Error(`Desktop restart E2E does not support ${process.platform}.`);
 }
 
 function isMissing(error) {
@@ -126,10 +122,11 @@ async function restorePreviousLegacyCatalog(catalogDirectory, backupDirectory, t
 }
 
 const fixtureRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-restart-'));
+const profileRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-profile-restart-'));
 const libraryPath = join(fixtureRoot, 'library');
 const statePath = join(fixtureRoot, 'state.json');
 const backupDirectory = join(fixtureRoot, 'legacy-catalog-backup');
-const catalogDirectory = join(appDataDirectory(), 'catalog');
+const catalogDirectory = join(profileRoot, 'app-data', 'catalog');
 const configuredBinary = process.env['INFINITE_VIEWER_E2E_BINARY'] ?? process.env['ATLAS_E2E_BINARY'];
 if (!configuredBinary) throw new Error('INFINITE_VIEWER_E2E_BINARY is required.');
 const desktopBinaryPath = resolve(repositoryRoot, configuredBinary);
@@ -144,6 +141,9 @@ const compatibilityWorkerPath = join(fixtureRoot, 'missing-atlas-media-worker');
 const catalogTransition = { started: false, originalLegacySuffixes: [] };
 try {
   await access(canonicalWorkerPath);
+  await stopMacosE2eAppProcesses(repositoryRoot);
+  const macosAppBundle = await prepareMacosE2eApp(repositoryRoot, desktopBinaryPath);
+  if (macosAppBundle) process.env['INFINITE_VIEWER_E2E_APP_BUNDLE'] = macosAppBundle;
   await mkdir(libraryPath);
   await writeFile(
     join(libraryPath, 'restart.png'),
@@ -152,14 +152,24 @@ try {
       'base64',
     ),
   );
-  await runPhase('seed', libraryPath, statePath, canonicalWorkerPath, compatibilityWorkerPath);
+  await runPhase('seed', libraryPath, statePath, canonicalWorkerPath, compatibilityWorkerPath, profileRoot);
   await waitForProcessExit(await recordedProcessId(statePath), { phase: 'restart seed' });
   await stageLegacyCatalog(catalogDirectory, backupDirectory, catalogTransition);
-  await runPhase('verify', libraryPath, statePath, canonicalWorkerPath, compatibilityWorkerPath);
+  await runPhase('verify', libraryPath, statePath, canonicalWorkerPath, compatibilityWorkerPath, profileRoot);
   await waitForProcessExit(await recordedProcessId(statePath), { phase: 'restart verify' });
   await access(join(catalogDirectory, 'infinite-viewer.sqlite3'));
   await access(join(catalogDirectory, 'atlas.sqlite3'));
 } finally {
-  await restorePreviousLegacyCatalog(catalogDirectory, backupDirectory, catalogTransition);
-  await rm(fixtureRoot, { recursive: true, force: true });
+  try {
+    await stopMacosE2eAppProcesses(repositoryRoot);
+  } finally {
+    try {
+      await restorePreviousLegacyCatalog(catalogDirectory, backupDirectory, catalogTransition);
+    } finally {
+      await Promise.all([
+        rm(fixtureRoot, { recursive: true, force: true }),
+        rm(profileRoot, { recursive: true, force: true }),
+      ]);
+    }
+  }
 }

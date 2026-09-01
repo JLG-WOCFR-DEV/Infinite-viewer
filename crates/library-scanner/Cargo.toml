@@ -14,10 +14,16 @@ name = "atlas_library_scanner"
 workspace = true
 
 [dependencies]
+atlas-avif-codec.workspace = true
+atlas-jpeg2000-codec.workspace = true
 atlas-native-file-id = { package = "infinite-viewer-native-file-id", path = "../native-file-id" }
 atlas-native-path-key = { package = "infinite-viewer-native-path-key", path = "../native-path-key" }
+atlas-psd-codec.workspace = true
+atlas-raw-preview-codec.workspace = true
+atlas-svg-codec = { package = "infinite-viewer-svg-codec", path = "../svg-codec" }
 blake3.workspace = true
 image.workspace = true
+jxl-oxide.workspace = true
 notify.workspace = true
 serde.workspace = true
 tempfile.workspace = true
@@ -25,5 +31,13 @@ thiserror.workspace = true
 uuid.workspace = true
 walkdir.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+imageio.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+atlas-platform-image-codec = { package = "infinite-viewer-platform-image-codec", path = "../platform-image-codec" }
+
 [dev-dependencies]
+base64.workspace = true
+image = { workspace = true, features = [ "avif" ] }
 serde_json.workspace = true

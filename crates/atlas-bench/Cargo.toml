@@ -23,6 +23,7 @@ atlas-catalog-store = { package = "infinite-viewer-catalog-store", path = "../ca
 atlas-library-scanner = { package = "infinite-viewer-library-scanner", path = "../library-scanner" }
 atlas-media-protocol = { package = "infinite-viewer-media-protocol", path = "../media-protocol" }
 atlas-media-worker = { package = "infinite-viewer-media-worker", path = "../media-worker" }
+cpu-time.workspace = true
 glam.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -55,7 +55,10 @@ describe('native process benchmark contract', () => {
       'cargo build --release --locked -p infinite-viewer-media-worker --bin infinite-viewer-media-worker --bin atlas-media-worker && tauri build',
     );
     expect(e2ePackage.scripts['test:desktop:production-idle']).toContain('run-production-idle-benchmark.mjs');
-    expect(configSource).toContain('embeddedPort: 4445');
+    expect(configSource).toContain('embeddedPort: desktopDriverPort()');
+    expect(e2ePackage.scripts['test:desktop:process-benchmark']).toContain(
+      'run-wdio-with-ephemeral-port.mjs',
+    );
     expect(benchmarkSource).toContain('const IDLE_SETTLE_MS = 10_000');
     expect(benchmarkSource).toContain('const IDLE_DURATION_MS = 30_000');
     expect(benchmarkSource).toContain('const IDLE_RENDERER_FRAME_DELTA_BUDGET = 0');

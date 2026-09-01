@@ -1,0 +1,19 @@
+[package]
+name = "infinite-viewer-svg-codec"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "atlas_svg_codec"
+
+[lints]
+workspace = true
+
+[dependencies]
+flate2.workspace = true
+resvg.workspace = true
+thiserror.workspace = true

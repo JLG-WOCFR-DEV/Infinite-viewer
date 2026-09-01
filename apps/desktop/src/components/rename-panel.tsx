@@ -76,14 +76,14 @@ const styles = stylex.create({
   title: {
     margin: 0,
     color: viewerTokens.text,
-    fontSize: 12,
+    fontSize: viewerTokens.fontSizeBody,
     fontWeight: 650,
     lineHeight: 1.3,
   },
   subtitle: {
     margin: '2px 0 0',
     color: viewerTokens.textMuted,
-    fontSize: 11,
+    fontSize: viewerTokens.fontSizeLabel,
     lineHeight: 1.35,
   },
   iconButton: {
@@ -116,7 +116,7 @@ const styles = stylex.create({
   },
   label: {
     color: viewerTokens.textMuted,
-    fontSize: 11,
+    fontSize: viewerTokens.fontSizeLabel,
     fontWeight: 650,
   },
   input: {
@@ -131,7 +131,7 @@ const styles = stylex.create({
     backgroundColor: 'transparent',
     color: viewerTokens.text,
     fontFamily: viewerTokens.fontMono,
-    fontSize: 11,
+    fontSize: viewerTokens.fontSizeLabel,
     ':focus': {
       borderBottomColor: viewerTokens.focus,
     },
@@ -142,7 +142,7 @@ const styles = stylex.create({
   help: {
     margin: 0,
     color: viewerTokens.textMuted,
-    fontSize: 11,
+    fontSize: viewerTokens.fontSizeLabel,
     lineHeight: 1.45,
   },
   preview: {
@@ -158,7 +158,7 @@ const styles = stylex.create({
     gap: 8,
     padding: '8px 0 6px',
     color: viewerTokens.textMuted,
-    fontSize: 11,
+    fontSize: viewerTokens.fontSizeLabel,
   },
   previewCount: {
     color: viewerTokens.text,
@@ -184,14 +184,14 @@ const styles = stylex.create({
     alignItems: 'center',
     gap: 5,
     color: viewerTokens.text,
-    fontSize: 11,
+    fontSize: viewerTokens.fontSizeLabel,
   },
   reportRow: {
     gridTemplateColumns: 'minmax(0, 1fr) 16px minmax(0, 1fr) auto',
   },
   reportState: {
     color: viewerTokens.textMuted,
-    fontSize: 10,
+    fontSize: viewerTokens.fontSizeCaption,
     fontVariantNumeric: 'tabular-nums',
     whiteSpace: 'nowrap',
   },
@@ -216,7 +216,7 @@ const styles = stylex.create({
     margin: 0,
     padding: '18px 0',
     color: viewerTokens.textMuted,
-    fontSize: 11,
+    fontSize: viewerTokens.fontSizeLabel,
     lineHeight: 1.5,
   },
   footer: {
@@ -231,7 +231,7 @@ const styles = stylex.create({
     gap: 6,
     margin: 0,
     color: viewerTokens.textMuted,
-    fontSize: 11,
+    fontSize: viewerTokens.fontSizeLabel,
     lineHeight: 1.4,
   },
   success: {
@@ -258,7 +258,7 @@ const styles = stylex.create({
     borderRadius: viewerTokens.radiusSmall,
     backgroundColor: 'transparent',
     color: viewerTokens.textMuted,
-    fontSize: 11,
+    fontSize: viewerTokens.fontSizeLabel,
     fontWeight: 650,
     cursor: 'pointer',
     ':hover': {

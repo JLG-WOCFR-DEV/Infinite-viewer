@@ -1,44 +1,249 @@
 import type { LayoutMode, ThemeMode } from '@infinite-viewer/contracts';
 import { create } from 'zustand';
 
+import {
+  DEFAULT_SHORTCUT_BINDINGS,
+  EDITABLE_SHORTCUT_ACTIONS,
+  type EditableShortcutAction,
+  type ShortcutBindings,
+} from '../shortcut-bindings';
+
 type BrowseLayoutMode = Extract<LayoutMode, 'grid' | 'canvas'>;
 type FocusReturnMode = BrowseLayoutMode | 'compare';
 export type InterfaceMode = 'gallery' | 'spatial';
+export type ThemeStyle = 'macos' | 'shadcn';
+export type ChromePreset = 'minimal' | 'imageOnly' | 'balanced';
+export type FontFamilyPreset = 'geist' | 'system' | 'humanist' | 'mono';
+
+export const FONT_FAMILY_STACKS: Readonly<Record<FontFamilyPreset, string>> = {
+  geist:
+    "'Geist', 'Inter', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+  system: "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+  humanist: "'Avenir Next', 'Avenir', 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif",
+  mono: "'Geist Mono', ui-monospace, 'SFMono-Regular', 'Cascadia Code', Consolas, monospace",
+};
+
+export const MIN_FONT_SCALE = 0.9;
+export const MAX_FONT_SCALE = 1.3;
 
 const INTERFACE_MODE_STORAGE_KEY = 'infinite-viewer.interface-mode';
+const UI_PREFERENCES_STORAGE_KEY = 'infinite-viewer.ui-preferences.v1';
+
+export interface UiPreferences {
+  readonly interfaceMode: InterfaceMode;
+  readonly theme: ThemeMode;
+  readonly themeStyle: ThemeStyle;
+  readonly fontFamily: FontFamilyPreset;
+  readonly fontScale: number;
+  readonly sidebarVisible: boolean;
+  readonly inspectorVisible: boolean;
+  readonly toolbarVisible: boolean;
+  readonly statusBarVisible: boolean;
+  readonly spatialDockVisible: boolean;
+  readonly collectionsVisible: boolean;
+  readonly favoritesVisible: boolean;
+  readonly editingControlsVisible: boolean;
+  readonly rotationControlsVisible: boolean;
+  readonly zoomControlsVisible: boolean;
+  readonly zoomSensitivity: number;
+  readonly shortcutBindings: ShortcutBindings;
+}
+
+type ChromePreferences = Pick<
+  UiPreferences,
+  | 'sidebarVisible'
+  | 'inspectorVisible'
+  | 'toolbarVisible'
+  | 'statusBarVisible'
+  | 'spatialDockVisible'
+  | 'collectionsVisible'
+  | 'favoritesVisible'
+  | 'editingControlsVisible'
+  | 'rotationControlsVisible'
+  | 'zoomControlsVisible'
+>;
+
+export const CHROME_PRESETS: Readonly<Record<ChromePreset, ChromePreferences>> = {
+  minimal: {
+    sidebarVisible: true,
+    inspectorVisible: false,
+    toolbarVisible: true,
+    statusBarVisible: false,
+    spatialDockVisible: true,
+    collectionsVisible: true,
+    favoritesVisible: false,
+    editingControlsVisible: false,
+    rotationControlsVisible: true,
+    zoomControlsVisible: false,
+  },
+  imageOnly: {
+    sidebarVisible: false,
+    inspectorVisible: false,
+    toolbarVisible: false,
+    statusBarVisible: false,
+    spatialDockVisible: false,
+    collectionsVisible: false,
+    favoritesVisible: false,
+    editingControlsVisible: false,
+    rotationControlsVisible: false,
+    zoomControlsVisible: false,
+  },
+  balanced: {
+    sidebarVisible: true,
+    inspectorVisible: true,
+    toolbarVisible: true,
+    statusBarVisible: true,
+    spatialDockVisible: true,
+    collectionsVisible: true,
+    favoritesVisible: true,
+    editingControlsVisible: true,
+    rotationControlsVisible: true,
+    zoomControlsVisible: true,
+  },
+};
+
+export function chromePresetIsActive(preferences: UiPreferences, preset: ChromePreset): boolean {
+  return Object.entries(CHROME_PRESETS[preset]).every(
+    ([key, value]) => Reflect.get(preferences, key) === value,
+  );
+}
+
+export const DEFAULT_UI_PREFERENCES: UiPreferences = {
+  interfaceMode: 'gallery',
+  theme: 'dark',
+  themeStyle: 'macos',
+  fontFamily: 'geist',
+  fontScale: 1,
+  ...CHROME_PRESETS.minimal,
+  zoomSensitivity: 1,
+  shortcutBindings: DEFAULT_SHORTCUT_BINDINGS,
+};
 
 export function parseInterfaceMode(value: string | null): InterfaceMode {
   return value === 'spatial' ? 'spatial' : 'gallery';
 }
 
-function readInterfaceMode(): InterfaceMode {
-  if (typeof window === 'undefined') return 'gallery';
+function booleanPreference(value: unknown, fallback: boolean): boolean {
+  return typeof value === 'boolean' ? value : fallback;
+}
+
+function fontFamilyPreference(value: unknown): FontFamilyPreset {
+  return value === 'system' || value === 'humanist' || value === 'mono' ? value : 'geist';
+}
+
+function parsedShortcutBindings(value: unknown): ShortcutBindings {
+  if (!value || typeof value !== 'object') return DEFAULT_SHORTCUT_BINDINGS;
+  const parsed = { ...DEFAULT_SHORTCUT_BINDINGS };
+  for (const action of EDITABLE_SHORTCUT_ACTIONS) {
+    const candidate = Reflect.get(value, action);
+    if (typeof candidate === 'string' && candidate.length > 0 && candidate.length <= 40) {
+      parsed[action] = candidate;
+    }
+  }
+  return new Set(Object.values(parsed)).size === Object.values(parsed).length
+    ? parsed
+    : DEFAULT_SHORTCUT_BINDINGS;
+}
+
+export function parseUiPreferences(
+  value: string | null,
+  legacyInterfaceMode: string | null = null,
+): UiPreferences {
+  let raw: unknown = null;
   try {
-    return parseInterfaceMode(window.localStorage.getItem(INTERFACE_MODE_STORAGE_KEY));
+    raw = value ? JSON.parse(value) : null;
   } catch {
-    return 'gallery';
+    raw = null;
+  }
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_UI_PREFERENCES, interfaceMode: parseInterfaceMode(legacyInterfaceMode) };
+  }
+  const zoomSensitivity = Number(Reflect.get(raw, 'zoomSensitivity'));
+  const fontScale = Number(Reflect.get(raw, 'fontScale'));
+  return {
+    interfaceMode: parseInterfaceMode(String(Reflect.get(raw, 'interfaceMode') ?? legacyInterfaceMode ?? '')),
+    theme: Reflect.get(raw, 'theme') === 'light' ? 'light' : 'dark',
+    themeStyle: Reflect.get(raw, 'themeStyle') === 'shadcn' ? 'shadcn' : 'macos',
+    fontFamily: fontFamilyPreference(Reflect.get(raw, 'fontFamily')),
+    fontScale: Number.isFinite(fontScale)
+      ? Math.min(Math.max(fontScale, MIN_FONT_SCALE), MAX_FONT_SCALE)
+      : DEFAULT_UI_PREFERENCES.fontScale,
+    sidebarVisible: booleanPreference(
+      Reflect.get(raw, 'sidebarVisible'),
+      DEFAULT_UI_PREFERENCES.sidebarVisible,
+    ),
+    inspectorVisible: booleanPreference(
+      Reflect.get(raw, 'inspectorVisible'),
+      DEFAULT_UI_PREFERENCES.inspectorVisible,
+    ),
+    toolbarVisible: booleanPreference(
+      Reflect.get(raw, 'toolbarVisible'),
+      DEFAULT_UI_PREFERENCES.toolbarVisible,
+    ),
+    statusBarVisible: booleanPreference(
+      Reflect.get(raw, 'statusBarVisible'),
+      DEFAULT_UI_PREFERENCES.statusBarVisible,
+    ),
+    spatialDockVisible: booleanPreference(
+      Reflect.get(raw, 'spatialDockVisible'),
+      DEFAULT_UI_PREFERENCES.spatialDockVisible,
+    ),
+    collectionsVisible: booleanPreference(
+      Reflect.get(raw, 'collectionsVisible'),
+      DEFAULT_UI_PREFERENCES.collectionsVisible,
+    ),
+    favoritesVisible: booleanPreference(
+      Reflect.get(raw, 'favoritesVisible'),
+      DEFAULT_UI_PREFERENCES.favoritesVisible,
+    ),
+    editingControlsVisible: booleanPreference(
+      Reflect.get(raw, 'editingControlsVisible'),
+      DEFAULT_UI_PREFERENCES.editingControlsVisible,
+    ),
+    rotationControlsVisible: booleanPreference(
+      Reflect.get(raw, 'rotationControlsVisible'),
+      DEFAULT_UI_PREFERENCES.rotationControlsVisible,
+    ),
+    zoomControlsVisible: booleanPreference(
+      Reflect.get(raw, 'zoomControlsVisible'),
+      DEFAULT_UI_PREFERENCES.zoomControlsVisible,
+    ),
+    zoomSensitivity: Number.isFinite(zoomSensitivity)
+      ? Math.min(Math.max(zoomSensitivity, 0.5), 2)
+      : DEFAULT_UI_PREFERENCES.zoomSensitivity,
+    shortcutBindings: parsedShortcutBindings(Reflect.get(raw, 'shortcutBindings')),
+  };
+}
+
+function readUiPreferences(): UiPreferences {
+  if (typeof window === 'undefined') return DEFAULT_UI_PREFERENCES;
+  try {
+    return parseUiPreferences(
+      window.localStorage.getItem(UI_PREFERENCES_STORAGE_KEY),
+      window.localStorage.getItem(INTERFACE_MODE_STORAGE_KEY),
+    );
+  } catch {
+    return DEFAULT_UI_PREFERENCES;
   }
 }
 
-function writeInterfaceMode(interfaceMode: InterfaceMode): void {
+function writeUiPreferences(preferences: UiPreferences): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(INTERFACE_MODE_STORAGE_KEY, interfaceMode);
+    window.localStorage.setItem(UI_PREFERENCES_STORAGE_KEY, JSON.stringify(preferences));
+    window.localStorage.setItem(INTERFACE_MODE_STORAGE_KEY, preferences.interfaceMode);
   } catch {
     // The visual preference remains valid for this session when storage is unavailable.
   }
 }
 
-interface UiState {
+interface UiState extends UiPreferences {
   readonly layoutMode: LayoutMode;
   readonly browseLayoutMode: BrowseLayoutMode;
   readonly focusReturnMode: FocusReturnMode;
-  readonly interfaceMode: InterfaceMode;
-  readonly theme: ThemeMode;
-  readonly sidebarVisible: boolean;
-  readonly inspectorVisible: boolean;
   readonly commandPaletteOpen: boolean;
   readonly diagnosticConsoleOpen: boolean;
+  readonly preferencesOpen: boolean;
   readonly setLayoutMode: (layoutMode: BrowseLayoutMode) => void;
   readonly setInterfaceMode: (interfaceMode: InterfaceMode) => void;
   readonly toggleInterfaceMode: () => void;
@@ -47,33 +252,61 @@ interface UiState {
   readonly enterFocus: () => void;
   readonly exitFocus: () => void;
   readonly setTheme: (theme: ThemeMode) => void;
+  readonly updatePreferences: (preferences: Partial<UiPreferences>) => void;
+  readonly setShortcutBinding: (action: EditableShortcutAction, shortcut: string) => void;
+  readonly applyChromePreset: (preset: ChromePreset) => void;
+  readonly resetPreferences: () => void;
   readonly toggleSidebar: () => void;
   readonly toggleInspector: () => void;
   readonly setCommandPaletteOpen: (commandPaletteOpen: boolean) => void;
   readonly setDiagnosticConsoleOpen: (diagnosticConsoleOpen: boolean) => void;
   readonly toggleDiagnosticConsole: () => void;
+  readonly setPreferencesOpen: (preferencesOpen: boolean) => void;
 }
 
+function preferencesFromState(state: UiPreferences): UiPreferences {
+  return {
+    interfaceMode: state.interfaceMode,
+    theme: state.theme,
+    themeStyle: state.themeStyle,
+    fontFamily: state.fontFamily,
+    fontScale: state.fontScale,
+    sidebarVisible: state.sidebarVisible,
+    inspectorVisible: state.inspectorVisible,
+    toolbarVisible: state.toolbarVisible,
+    statusBarVisible: state.statusBarVisible,
+    spatialDockVisible: state.spatialDockVisible,
+    collectionsVisible: state.collectionsVisible,
+    favoritesVisible: state.favoritesVisible,
+    editingControlsVisible: state.editingControlsVisible,
+    rotationControlsVisible: state.rotationControlsVisible,
+    zoomControlsVisible: state.zoomControlsVisible,
+    zoomSensitivity: state.zoomSensitivity,
+    shortcutBindings: state.shortcutBindings,
+  };
+}
+
+const initialPreferences = readUiPreferences();
+
 export const useUiStore = create<UiState>((set) => ({
+  ...initialPreferences,
   layoutMode: 'grid',
   browseLayoutMode: 'grid',
   focusReturnMode: 'grid',
-  interfaceMode: readInterfaceMode(),
-  theme: 'dark',
-  sidebarVisible: true,
-  inspectorVisible: true,
   commandPaletteOpen: false,
   diagnosticConsoleOpen: false,
+  preferencesOpen: false,
   setLayoutMode: (layoutMode) =>
     set({ layoutMode, browseLayoutMode: layoutMode, focusReturnMode: layoutMode }),
-  setInterfaceMode: (interfaceMode) => {
-    writeInterfaceMode(interfaceMode);
-    set({ interfaceMode });
-  },
+  setInterfaceMode: (interfaceMode) =>
+    set((state) => {
+      writeUiPreferences({ ...preferencesFromState(state), interfaceMode });
+      return { interfaceMode };
+    }),
   toggleInterfaceMode: () =>
     set((state) => {
       const interfaceMode = state.interfaceMode === 'gallery' ? 'spatial' : 'gallery';
-      writeInterfaceMode(interfaceMode);
+      writeUiPreferences({ ...preferencesFromState(state), interfaceMode });
       return { interfaceMode };
     }),
   enterCompare: () =>
@@ -95,10 +328,47 @@ export const useUiStore = create<UiState>((set) => ({
           : state.browseLayoutMode,
     })),
   exitFocus: () => set((state) => ({ layoutMode: state.focusReturnMode })),
-  setTheme: (theme) => set({ theme }),
-  toggleSidebar: () => set((state) => ({ sidebarVisible: !state.sidebarVisible })),
-  toggleInspector: () => set((state) => ({ inspectorVisible: !state.inspectorVisible })),
+  setTheme: (theme) =>
+    set((state) => {
+      writeUiPreferences({ ...preferencesFromState(state), theme });
+      return { theme };
+    }),
+  updatePreferences: (preferences) =>
+    set((state) => {
+      writeUiPreferences({ ...preferencesFromState(state), ...preferences });
+      return preferences;
+    }),
+  setShortcutBinding: (action, shortcut) =>
+    set((state) => {
+      const shortcutBindings = { ...state.shortcutBindings, [action]: shortcut };
+      writeUiPreferences({ ...preferencesFromState(state), shortcutBindings });
+      return { shortcutBindings };
+    }),
+  applyChromePreset: (preset) =>
+    set((state) => {
+      const chrome = CHROME_PRESETS[preset];
+      writeUiPreferences({ ...preferencesFromState(state), ...chrome });
+      return chrome;
+    }),
+  resetPreferences: () =>
+    set(() => {
+      writeUiPreferences(DEFAULT_UI_PREFERENCES);
+      return DEFAULT_UI_PREFERENCES;
+    }),
+  toggleSidebar: () =>
+    set((state) => {
+      const sidebarVisible = !state.sidebarVisible;
+      writeUiPreferences({ ...preferencesFromState(state), sidebarVisible });
+      return { sidebarVisible };
+    }),
+  toggleInspector: () =>
+    set((state) => {
+      const inspectorVisible = !state.inspectorVisible;
+      writeUiPreferences({ ...preferencesFromState(state), inspectorVisible });
+      return { inspectorVisible };
+    }),
   setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
   setDiagnosticConsoleOpen: (diagnosticConsoleOpen) => set({ diagnosticConsoleOpen }),
   toggleDiagnosticConsole: () => set((state) => ({ diagnosticConsoleOpen: !state.diagnosticConsoleOpen })),
+  setPreferencesOpen: (preferencesOpen) => set({ preferencesOpen }),
 }));

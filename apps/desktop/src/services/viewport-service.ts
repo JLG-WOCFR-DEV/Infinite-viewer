@@ -102,6 +102,7 @@ export async function applyViewportInput(batch: ViewportInputBatch): Promise<Vie
       log2Zoom: -3,
       animating: false,
       cropUpdate: null,
+      canvasPositionCommit: null,
       viewport: browserFallback,
     };
   }

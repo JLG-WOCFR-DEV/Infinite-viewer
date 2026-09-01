@@ -24,27 +24,62 @@ Le dépôt n’utilise ni GitHub Actions ni Dependabot. Un push ne lance aucun c
 validations s’exécutent avec le runner local versionné, séparément sur macOS et Windows.
 
 Le [bilan daté](docs/audit-2026-08-09.md) détaille cette frontière de vérité. La
-[roadmap produit vivante](docs/product-roadmap.md) remplace l’ancienne roadmap Atlas comme ordre d’exécution.
+[roadmap produit vivante](docs/product-roadmap.md) fixe la direction et la
+[roadmap de livraison Viewer](docs/viewer-delivery-roadmap.md) attribue chaque lot à Luna, Terra ou Sol avec son niveau
+de raisonnement et sa preuve de sortie.
 
 ## Ce qui existe aujourd’hui
 
 ### Viewer
 
-- shell Tauri 2 et chrome React 19 en thèmes clair et sombre ;
+- shell Tauri 2 et chrome React 19 en thèmes clair/sombre, avec styles persistants neutre macOS et Shadcn ;
 - viewport, caméra, scène spatiale, picking et entrées haute fréquence côté Rust ;
 - renderer `wgpu` et atlas de textures ;
 - catalogue local SQLite avec WAL et FTS5 ;
-- scan récursif JPEG/PNG, pagination de la grille et modes Grid, Canvas, Focus et Comparaison 2–6 images ; la
+- scan récursif des formats raster courants, composites Photoshop PSD/PSB, SVG, AVIF/AV1, JPEG XL et HEIC/HEIF natif sur macOS et Windows, pagination de la grille et modes Grid, Canvas,
+  Focus et Comparaison 2–6 images ; la
   comparaison conserve le lot, distingue l’image active, la parcourt au clavier ou par boutons et revient de Focus
   sans perdre la sélection ;
 - interface spatiale inspirée d’Atlas activable en option, sans remplacer le chrome Quiet Gallery classique ;
+- positions libres persistantes par bibliothèque dans Canvas, déplacées directement par le moteur natif avec une
+  seule écriture sémantique à la fin du geste et un contrôle pour recentrer la sélection ;
+- panneau de personnalisation persistant permettant une vue `Image seule` ou le masquage indépendant de la barre
+  d’outils, de l’état, des panneaux, des collections, favoris, retouches, rotations et contrôles de zoom ; le panneau
+  reste récupérable par `Cmd/Ctrl+,` et permet aussi de régler le zoom et huit raccourcis du viewer ;
+- rail de sources permettant de rouvrir et de basculer entre les bibliothèques locales récemment indexées ;
+- collections manuelles persistantes : création depuis la sélection courante, vue isolée, navigation Focus bornée,
+  ajout/retrait et suppression sans copier ni déplacer les originaux ; leurs compteurs restent propres à la
+  bibliothèque active ;
 - sélection, notation, favoris, labels, rotation, crop et redressement non destructifs ;
 - worker média Rust séparé, relançable, avec previews 160/640 px et cache disque ;
 - socle de tests, E2E navigateur/Tauri et benchmarks synthétiques.
 
+Les formats actuellement indexés et décodés sont JPEG/JFIF, PNG/APNG, WebP, GIF, BMP, ICO, TIFF, TGA, DDS
+(DXT1/3/5 et DX10 BC1/2/3), QOI, PNM/PAM/PBM/PGM/PPM, HDR/RGBE, OpenEXR, farbfeld, les composites aplatis
+Photoshop PSD/PSB, JPEG 2000 JP2/J2K/J2C/JPC/JPF/JPG2, SVG/SVGZ, AVIF (image AV1), JPEG XL et les aperçus JPEG
+embarqués des RAW DNG, CR2, CR3, NEF, NRW, ARW, SR2, SRF, RAF, ORF, RW2, PEF et SRW.
+Le RAW Browse ne développe pas la mosaïque capteur : il sélectionne le plus grand aperçu JPEG décodable sous 100 MP,
+borne le conteneur à 256 Mio et conserve le décodage dans le worker séparé. SVG et SVGZ sont rasterisés dans ce worker
+avec une limite de 16 Mio appliquée à la source compressée
+et décompressée, une limite de 250 MP et sans accès aux images locales référencées par le document ; ils ne sont jamais
+interprétés comme contenu actif par le WebView. AVIF, JPEG 2000 et JPEG XL utilisent des décodeurs Rust dans ce même
+worker et ne dépendent pas d’un codec système. JPEG 2000 accepte les conteneurs JP2 et les codestreams Part 1 bruts,
+préserve l’alpha, convertit les profils ICC/CMJN vers sRGB et demande une résolution réduite avant la reconstruction ;
+la source reste bornée à 256 Mio et 250 MP. Sur macOS 13+, HEIC, HEIF, HIF et la
+première image des séquences HEICS passent par ImageIO dans le worker séparé. Sur Windows, ces extensions passent par
+WIC avec détection explicite du codec ; l’extension Microsoft HEIF Image Extensions et le codec HEVC requis doivent être
+installés. Dans les deux cas, les pixels restent hors de l’IPC Tauri. Les PSD/PSB sont bornés à 256 Mio et 50 MP : le
+worker lit uniquement leur composite de compatibilité bitmap, niveaux de gris, indexé, RGB(A) ou CMJN en 1/8/16 bits,
+avec compression brute, PackBits/RLE, ZIP ou prédiction ZIP 8 bits. Il ne reconstruit jamais les calques. Les documents
+sans composite aplati, Lab/Duotone/multicanal, 32 bits ou prédiction ZIP 16 bits restent donc explicitement non pris en
+charge. Les formats animés sont ouverts comme images fixes dans cette tranche. Les autres variantes DDS, les RAW sans
+aperçu JPEG compatible, le développement des pixels capteur, PDF et les images encodées en AV2 restent hors de la
+matrice validée ; les compositions JPX/multiples et HTJ2K ne sont pas revendiquées non plus. L’application ne prétend
+pas les décoder.
+
 Ces éléments compilent et passent leurs tests sur la machine de reprise macOS. Le viewport GPU, l’IPC et le worker
-doivent également passer le profil natif local sur Windows au même commit ; les corpus réels, le mixed-DPI et les
-mesures prolongées restent à établir.
+doivent également passer le profil natif local sur Windows au même commit, y compris le nouveau scénario HEIC/WIC ; les
+corpus réels, le mixed-DPI et les mesures prolongées restent à établir.
 
 ### Capture
 
@@ -216,7 +251,8 @@ tests/e2e                E2E navigateur et desktop natif
 ## Documentation
 
 - [Roadmap produit vivante](docs/product-roadmap.md)
-- [Roadmap d’exécution détaillée par IA et effort](docs/execution-roadmap.md)
+- [Roadmap de livraison Viewer détaillée par IA et effort](docs/viewer-delivery-roadmap.md)
+- [Registre d’exécution technique et preuves historiques](docs/execution-roadmap.md)
 - [Baseline reproductible de Phase 0](docs/phase-0-baseline.md)
 - [Checklist packaging](docs/packaging-checklist.md)
 - [Audit de reprise du 9 août 2026](docs/audit-2026-08-09.md)

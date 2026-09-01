@@ -21,7 +21,7 @@ const styles = stylex.create({
     backgroundColor: viewerTokens.chrome,
     color: viewerTokens.textMuted,
     fontFamily: viewerTokens.fontSans,
-    fontSize: 11,
+    fontSize: viewerTokens.fontSizeLabel,
   },
   overlayBackdrop: {
     position: 'fixed',

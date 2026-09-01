@@ -1,7 +1,12 @@
 import { Schema } from 'effect';
 import { describe, expect, it } from 'vitest';
 
-import { ViewportScenePayloadSchema, ViewportSyncPayloadSchema, ViewportSyncResultSchema } from './viewport';
+import {
+  ViewportInputResultSchema,
+  ViewportScenePayloadSchema,
+  ViewportSyncPayloadSchema,
+  ViewportSyncResultSchema,
+} from './viewport';
 
 describe('ViewportSyncPayloadSchema', () => {
   it('accepts a physical viewport contract', () => {
@@ -63,6 +68,7 @@ describe('ViewportSyncPayloadSchema', () => {
         cropRect: [0, 0, 1, 1],
         cropEditing: false,
         cropAspectRatio: null,
+        canvasRect: layoutIndex === 0 ? ([-120, 80, 320, 180] as const) : null,
         selected: layoutIndex === 0,
         active: layoutIndex === 0,
         accessibilityLabel: `Image ${layoutIndex + 1}`,
@@ -70,6 +76,7 @@ describe('ViewportSyncPayloadSchema', () => {
     });
     expect(scene.assets.map((asset) => asset.itemId)).toEqual([firstItem, secondItem]);
     expect(new Set(scene.assets.map((asset) => asset.assetId))).toEqual(new Set(['shared-content-id']));
+    expect(scene.assets[0]?.canvasRect).toEqual([-120, 80, 320, 180]);
   });
 
   it('decodes the renderer generation used to rearm previews after device loss', () => {
@@ -84,5 +91,35 @@ describe('ViewportSyncPayloadSchema', () => {
     });
 
     expect(result.rendererGeneration).toBe(2);
+  });
+
+  it('decodes one semantic Canvas group commit after native input', () => {
+    const firstItem = '00000000-0000-4000-8000-000000000001';
+    const secondItem = '00000000-0000-4000-8000-000000000002';
+    const result = Schema.decodeUnknownSync(ViewportInputResultSchema)({
+      appliedEvents: 3,
+      worldCenter: [0, 0],
+      log2Zoom: -3,
+      animating: false,
+      cropUpdate: null,
+      canvasPositionCommit: {
+        anchorItemId: firstItem,
+        positions: [
+          { itemId: firstItem, rect: [-120, 80, 320, 180] },
+          { itemId: secondItem, rect: [240, 200, 160, 90] },
+        ],
+      },
+      viewport: {
+        ready: true,
+        backend: 'Vulkan',
+        adapter: 'Test adapter',
+        rendererGeneration: 2,
+        instanceCount: 2,
+        frameIndex: 42,
+        lastFrameCpuMs: 0.5,
+      },
+    });
+
+    expect(result.canvasPositionCommit?.positions).toHaveLength(2);
   });
 });

@@ -5,13 +5,16 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{
-    Arc,
+    Arc, OnceLock,
     atomic::{AtomicU8, Ordering},
 };
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use atlas_jpeg2000_codec::MAX_JPEG2000_SOURCE_BYTES;
 use atlas_native_file_id::{NativeFileIdKey, NativeFileIdProbe, probe_path};
 use atlas_native_path_key::{MAX_PAYLOAD_LEN, NativePathKey};
+use atlas_psd_codec::MAX_PSD_SOURCE_BYTES;
+use atlas_raw_preview_codec::{MAX_RAW_SOURCE_BYTES, RawFormat};
 use image::metadata::Orientation;
 use image::{ImageDecoder, ImageFormat, ImageReader};
 use serde::{Deserialize, Serialize};
@@ -23,6 +26,7 @@ const CANDIDATE_RUN_CAPACITY: usize = 16_384;
 const MAX_CANDIDATE_RUNS: usize = 64;
 const MAX_SCAN_BATCH_SIZE: usize = 4_096;
 const MAX_PENDING_ENUMERATION_ISSUES: usize = 256;
+const MAX_SOURCE_PIXELS: u64 = 250_000_000;
 
 mod watch;
 
@@ -784,22 +788,7 @@ fn scan_file(
     let file_id = &observation.file_id;
     let file_id_key = &observation.observed.file_id_key;
 
-    let reader = ImageReader::open(path)
-        .map_err(|error| error.to_string())?
-        .with_guessed_format()
-        .map_err(|error| error.to_string())?;
-    let format = reader
-        .format()
-        .ok_or_else(|| "image format could not be identified".to_owned())?;
-    let media_type = match format {
-        ImageFormat::Jpeg => "image/jpeg",
-        ImageFormat::Png => "image/png",
-        _ => return Err(format!("unsupported decoded image format: {format:?}")),
-    };
-    let mut decoder = reader.into_decoder().map_err(|error| error.to_string())?;
-    let (source_width, source_height) = decoder.dimensions();
-    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    let (width, height) = oriented_dimensions(source_width, source_height, orientation);
+    let (media_type, width, height) = inspect_image(path)?;
 
     // Keep the v6 compatibility identity until V21F owns reconciliation. In particular, do not
     // derive asset IDs from `file_id_key`: a file ID can be reused after deletion and hard links
@@ -827,7 +816,7 @@ fn scan_file(
         file_name: path
             .file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
-        media_type: media_type.to_owned(),
+        media_type,
         width,
         height,
         byte_size: metadata.len(),
@@ -873,7 +862,266 @@ const fn oriented_dimensions(width: u32, height: u32, orientation: Orientation) 
 pub(crate) fn has_supported_extension(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| matches!(extension.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "png"))
+        .is_some_and(|extension| {
+            let extension = extension.to_ascii_lowercase();
+            matches!(
+                extension.as_str(),
+                "apng"
+                    | "avif"
+                    | "bmp"
+                    | "dds"
+                    | "dng"
+                    | "exr"
+                    | "ff"
+                    | "gif"
+                    | "hdr"
+                    | "ico"
+                    | "jfif"
+                    | "j2c"
+                    | "j2k"
+                    | "jpeg"
+                    | "jpg"
+                    | "jpg2"
+                    | "jp2"
+                    | "jpc"
+                    | "jpf"
+                    | "jxl"
+                    | "cr2"
+                    | "cr3"
+                    | "nef"
+                    | "nrw"
+                    | "arw"
+                    | "sr2"
+                    | "srf"
+                    | "raf"
+                    | "orf"
+                    | "rw2"
+                    | "pef"
+                    | "srw"
+                    | "pam"
+                    | "pbm"
+                    | "pgm"
+                    | "png"
+                    | "pnm"
+                    | "ppm"
+                    | "psb"
+                    | "psd"
+                    | "qoi"
+                    | "svg"
+                    | "svgz"
+                    | "tga"
+                    | "tif"
+                    | "tiff"
+                    | "webp"
+            ) || (cfg!(any(target_os = "macos", windows))
+                && matches!(extension.as_str(), "heic" | "heics" | "heif" | "hif"))
+        })
+}
+
+static JPEG_XL_HOOK: OnceLock<()> = OnceLock::new();
+
+fn register_jpeg_xl_decoder() {
+    JPEG_XL_HOOK.get_or_init(|| {
+        let _ = jxl_oxide::integration::register_image_decoding_hook();
+    });
+}
+
+fn inspect_image(path: &Path) -> Result<(String, u32, u32), String> {
+    if let Some(format) = raw_format(path) {
+        let byte_len = fs::metadata(path).map_err(|error| error.to_string())?.len();
+        if byte_len > MAX_RAW_SOURCE_BYTES as u64 {
+            return Err("RAW source exceeds the configured byte limit".to_owned());
+        }
+        let bytes = fs::read(path).map_err(|error| error.to_string())?;
+        let metadata = atlas_raw_preview_codec::inspect_raw_preview(&bytes, format, MAX_SOURCE_PIXELS)
+            .map_err(|error| error.to_string())?;
+        let orientation =
+            Orientation::from_exif(metadata.orientation_exif).unwrap_or(Orientation::NoTransforms);
+        let (width, height) = oriented_dimensions(metadata.width, metadata.height, orientation);
+        return Ok((format.media_type().to_owned(), width, height));
+    }
+
+    if is_jpeg2000_extension(path) {
+        let byte_len = fs::metadata(path).map_err(|error| error.to_string())?.len();
+        if byte_len > MAX_JPEG2000_SOURCE_BYTES as u64 {
+            return Err("JPEG 2000 source exceeds the configured byte limit".to_owned());
+        }
+        let bytes = fs::read(path).map_err(|error| error.to_string())?;
+        let metadata = atlas_jpeg2000_codec::inspect_jpeg2000(&bytes, MAX_SOURCE_PIXELS)
+            .map_err(|error| error.to_string())?;
+        return Ok((
+            metadata.format.media_type().to_owned(),
+            metadata.width,
+            metadata.height,
+        ));
+    }
+
+    if has_extension(path, "psd") || has_extension(path, "psb") {
+        let byte_len = fs::metadata(path).map_err(|error| error.to_string())?.len();
+        if byte_len > MAX_PSD_SOURCE_BYTES as u64 {
+            return Err("Photoshop source exceeds the configured byte limit".to_owned());
+        }
+        let bytes = fs::read(path).map_err(|error| error.to_string())?;
+        let metadata =
+            atlas_psd_codec::inspect_psd(&bytes, MAX_SOURCE_PIXELS).map_err(|error| error.to_string())?;
+        return Ok((
+            "image/vnd.adobe.photoshop".to_owned(),
+            metadata.width,
+            metadata.height,
+        ));
+    }
+
+    if has_extension(path, "svg") || has_extension(path, "svgz") {
+        let bytes = fs::read(path).map_err(|error| error.to_string())?;
+        let metadata = if has_extension(path, "svgz") {
+            atlas_svg_codec::inspect_svgz(&bytes, MAX_SOURCE_PIXELS)
+        } else {
+            atlas_svg_codec::inspect_svg(&bytes, MAX_SOURCE_PIXELS)
+        }
+        .map_err(|error| error.to_string())?;
+        return Ok(("image/svg+xml".to_owned(), metadata.width, metadata.height));
+    }
+
+    register_jpeg_xl_decoder();
+    let reader = ImageReader::open(path)
+        .map_err(|error| error.to_string())?
+        .with_guessed_format()
+        .map_err(|error| error.to_string())?;
+
+    if matches!(reader.format(), Some(ImageFormat::Avif)) {
+        let bytes = fs::read(path).map_err(|error| error.to_string())?;
+        let metadata =
+            atlas_avif_codec::inspect_avif(&bytes, MAX_SOURCE_PIXELS).map_err(|error| error.to_string())?;
+        return Ok(("image/avif".to_owned(), metadata.width, metadata.height));
+    }
+
+    #[cfg(target_os = "macos")]
+    if reader.format().is_none() && has_heif_extension(path) {
+        return inspect_apple_heif(path);
+    }
+
+    #[cfg(windows)]
+    if reader.format().is_none() && has_heif_extension(path) {
+        return inspect_windows_heif(path);
+    }
+
+    let media_type = match reader.format() {
+        Some(format) => supported_media_type(format)
+            .ok_or_else(|| format!("unsupported decoded image format: {format:?}"))?,
+        None if has_extension(path, "jxl") => "image/jxl",
+        None => return Err("image format could not be identified".to_owned()),
+    };
+    let mut decoder = reader.into_decoder().map_err(|error| error.to_string())?;
+    let (source_width, source_height) = decoder.dimensions();
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let (width, height) = oriented_dimensions(source_width, source_height, orientation);
+    Ok((media_type.to_owned(), width, height))
+}
+
+fn has_extension(path: &Path, expected: &str) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case(expected))
+}
+
+fn raw_format(path: &Path) -> Option<RawFormat> {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .and_then(RawFormat::from_extension)
+}
+
+fn is_jpeg2000_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "j2c" | "j2k" | "jp2" | "jpc" | "jpf" | "jpg2"
+            )
+        })
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn has_heif_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "heic" | "heics" | "heif" | "hif"
+            )
+        })
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn heif_media_type(path: &Path) -> &'static str {
+    if has_extension(path, "heics") {
+        "image/heic-sequence"
+    } else if has_extension(path, "heif") || has_extension(path, "hif") {
+        "image/heif"
+    } else {
+        "image/heic"
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn inspect_apple_heif(path: &Path) -> Result<(String, u32, u32), String> {
+    let source = imageio::ImageSource::from_path(path).map_err(|error| error.to_string())?;
+    if source.frame_count() == 0 {
+        return Err("HEIF source contains no images".to_owned());
+    }
+    let properties = source.properties_at_index(0).map_err(|error| error.to_string())?;
+    let width = apple_image_dimension(&properties, "PixelWidth")?;
+    let height = apple_image_dimension(&properties, "PixelHeight")?;
+    let orientation = properties
+        .i64("Orientation")
+        .map_err(|error| error.to_string())?
+        .and_then(|value| u8::try_from(value).ok())
+        .and_then(Orientation::from_exif)
+        .unwrap_or(Orientation::NoTransforms);
+    let (width, height) = oriented_dimensions(width, height, orientation);
+    Ok((heif_media_type(path).to_owned(), width, height))
+}
+
+#[cfg(target_os = "macos")]
+fn apple_image_dimension(properties: &imageio::ImageProperties, key: &str) -> Result<u32, String> {
+    properties
+        .i64(key)
+        .map_err(|error| error.to_string())?
+        .and_then(|value| u32::try_from(value).ok())
+        .filter(|dimension| *dimension > 0)
+        .ok_or_else(|| format!("HEIF {key} is missing or invalid"))
+}
+
+#[cfg(windows)]
+fn inspect_windows_heif(path: &Path) -> Result<(String, u32, u32), String> {
+    let bytes = fs::read(path).map_err(|error| error.to_string())?;
+    let metadata = atlas_platform_image_codec::inspect_heif(&bytes, MAX_SOURCE_PIXELS)
+        .map_err(|error| error.to_string())?;
+    let orientation = Orientation::from_exif(metadata.orientation_exif).unwrap_or(Orientation::NoTransforms);
+    let (width, height) = oriented_dimensions(metadata.width, metadata.height, orientation);
+    Ok((heif_media_type(path).to_owned(), width, height))
+}
+
+const fn supported_media_type(format: ImageFormat) -> Option<&'static str> {
+    match format {
+        ImageFormat::Avif => Some("image/avif"),
+        ImageFormat::Bmp => Some("image/bmp"),
+        ImageFormat::Dds => Some("image/vnd-ms.dds"),
+        ImageFormat::Farbfeld => Some("image/x-farbfeld"),
+        ImageFormat::Gif => Some("image/gif"),
+        ImageFormat::Hdr => Some("image/vnd.radiance"),
+        ImageFormat::Ico => Some("image/x-icon"),
+        ImageFormat::Jpeg => Some("image/jpeg"),
+        ImageFormat::OpenExr => Some("image/x-exr"),
+        ImageFormat::Png => Some("image/png"),
+        ImageFormat::Pnm => Some("image/x-portable-anymap"),
+        ImageFormat::Qoi => Some("image/x-qoi"),
+        ImageFormat::Tga => Some("image/x-targa"),
+        ImageFormat::Tiff => Some("image/tiff"),
+        ImageFormat::WebP => Some("image/webp"),
+        _ => None,
+    }
 }
 
 pub(crate) fn is_hidden_relative_path(path: &Path) -> bool {
@@ -931,9 +1179,11 @@ const fn platform_file_id(_metadata: &fs::Metadata) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use base64::Engine as _;
     use std::fs::{self, FileTimes};
+    use std::path::Path;
     #[cfg(unix)]
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::time::{Duration, UNIX_EPOCH};
 
     use image::{ImageBuffer, ImageFormat, Rgba};
@@ -943,9 +1193,30 @@ mod tests {
     use super::native_path_fields;
     use super::{
         CANDIDATE_RUN_CAPACITY, CandidateSpoolBuilder, MAX_CANDIDATE_RUNS, MAX_SCAN_BATCH_SIZE,
-        ScanCancellationToken, ScanError, ScanOptions, ScanSession, native_timestamp, scan_batch_target,
-        scan_root, timestamp_to_milliseconds,
+        ScanCancellationToken, ScanError, ScanOptions, ScanSession, has_supported_extension,
+        native_timestamp, scan_batch_target, scan_root, timestamp_to_milliseconds,
     };
+
+    const JPEG_XL_FIXTURE: &[u8] = &[
+        0xff, 0x0a, 0x30, 0x54, 0x10, 0x09, 0x08, 0x06, 0x01, 0x00, 0x78, 0x00, 0x4b, 0x38, 0x41, 0x3c, 0xb6,
+        0x3a, 0x51, 0xfe, 0x00, 0x47, 0x1e, 0xa0, 0x85, 0xb8, 0x27, 0x1a, 0x48, 0x45, 0x84, 0x1b, 0x71, 0x4f,
+        0xa8, 0x3e, 0x8e, 0x30, 0x03, 0x92, 0x84, 0x01,
+    ];
+
+    const AVIF_ALPHA_IROT_FIXTURE_BASE64: &str =
+        include_str!("../../../tests/fixtures/libavif-alpha-irot.avif.b64");
+    const DDS_DXT1_FIXTURE_BASE64: &str = include_str!("../../../tests/fixtures/dds-dxt1-red-4x4.dds.b64");
+    const DNG_FIXTURE_BASE64: &str =
+        include_str!("../../../tests/fixtures/dng-embedded-preview-32x32.dng.b64");
+    const JP2_FIXTURE_BASE64: &str =
+        include_str!("../../../tests/fixtures/openjpeg-lossless-rgba-32x32.jp2.b64");
+    const J2K_FIXTURE_BASE64: &str =
+        include_str!("../../../tests/fixtures/openjpeg-lossy-rgb-512x384.j2k.b64");
+    const PSD_FIXTURE_BASE64: &str = include_str!("../../../tests/fixtures/photoshop-rle-32x32.psd.b64");
+    const SVGZ_FIXTURE_BASE64: &str = include_str!("../../../tests/fixtures/svgz-red-40x20.svgz.b64");
+
+    #[cfg(any(target_os = "macos", windows))]
+    const HEIC_FIXTURE_BASE64: &str = include_str!("../../../tests/fixtures/macos-imageio-tiny.heic.b64");
 
     #[test]
     fn native_timestamp_uses_floor_seconds_before_the_epoch() {
@@ -1013,6 +1284,289 @@ mod tests {
         assert_eq!((first.assets[0].width, first.assets[0].height), (120, 80));
         assert_eq!(first.assets[0].asset_id, second.assets[0].asset_id);
         assert_eq!(first.skipped_count, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn recognizes_the_supported_image_extension_matrix() {
+        for extension in [
+            "apng", "arw", "avif", "bmp", "cr2", "cr3", "dds", "dng", "exr", "ff", "gif", "hdr", "ico",
+            "jfif", "j2c", "j2k", "jpeg", "jpg", "jpg2", "jp2", "jpc", "jpf", "jxl", "nef", "nrw", "orf",
+            "pam", "pbm", "pef", "pgm", "png", "pnm", "ppm", "psb", "psd", "qoi", "raf", "rw2", "sr2", "srf",
+            "srw", "svg", "svgz", "tga", "tif", "tiff", "webp",
+        ] {
+            assert!(has_supported_extension(Path::new(&format!("image.{extension}"))));
+            assert!(has_supported_extension(Path::new(&format!(
+                "image.{}",
+                extension.to_ascii_uppercase()
+            ))));
+        }
+        #[cfg(any(target_os = "macos", windows))]
+        for extension in ["heic", "heics", "heif", "hif"] {
+            assert!(has_supported_extension(Path::new(&format!("image.{extension}"))));
+            assert!(has_supported_extension(Path::new(&format!(
+                "image.{}",
+                extension.to_ascii_uppercase()
+            ))));
+        }
+        for extension in ["av2", "pdf", "txt"] {
+            assert!(!has_supported_extension(Path::new(&format!("image.{extension}"))));
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        for extension in ["heic", "heics", "heif", "hif"] {
+            assert!(!has_supported_extension(Path::new(&format!("image.{extension}"))));
+        }
+    }
+
+    #[test]
+    fn scans_webp_avif_and_jpeg_xl_as_first_class_assets() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let image = ImageBuffer::from_pixel(32, 20, Rgba([190_u8, 120, 30, 255]));
+        for (name, format) in [
+            ("sample.webp", ImageFormat::WebP),
+            ("sample.avif", ImageFormat::Avif),
+        ] {
+            image.save_with_format(directory.path().join(name), format)?;
+        }
+        std::fs::write(directory.path().join("sample.jxl"), JPEG_XL_FIXTURE)?;
+
+        let report = scan_root(directory.path(), ScanOptions::default())?;
+        let media_types = report
+            .assets
+            .iter()
+            .map(|asset| asset.media_type.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            media_types,
+            ["image/avif", "image/jxl", "image/webp"].into_iter().collect()
+        );
+        assert_eq!(report.skipped_count, 0);
+        assert!(report.issues.is_empty(), "scan issues: {:?}", report.issues);
+        Ok(())
+    }
+
+    #[test]
+    fn scans_avif_using_its_transformed_display_dimensions() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let encoded =
+            base64::engine::general_purpose::STANDARD.decode(AVIF_ALPHA_IROT_FIXTURE_BASE64.trim())?;
+        std::fs::write(directory.path().join("alpha-rotated.avif"), encoded)?;
+
+        let report = scan_root(directory.path(), ScanOptions::default())?;
+        assert_eq!(report.assets.len(), 1, "scan issues: {:?}", report.issues);
+        assert_eq!(report.assets[0].media_type, "image/avif");
+        assert_eq!((report.assets[0].width, report.assets[0].height), (256, 512));
+        assert!(report.issues.is_empty(), "scan issues: {:?}", report.issues);
+        Ok(())
+    }
+
+    #[test]
+    fn scans_svg_as_a_first_class_asset_without_loading_external_resources()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        std::fs::write(
+            directory.path().join("vector.svg"),
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180">
+                <rect width="320" height="180" fill="#ffcc44"/>
+                <image href="/private/secret.png" width="100" height="100"/>
+            </svg>"##,
+        )?;
+
+        let report = scan_root(directory.path(), ScanOptions::default())?;
+        assert_eq!(report.assets.len(), 1, "scan issues: {:?}", report.issues);
+        assert_eq!(report.assets[0].media_type, "image/svg+xml");
+        assert_eq!((report.assets[0].width, report.assets[0].height), (320, 180));
+        assert_eq!(report.skipped_count, 0);
+        assert!(report.issues.is_empty(), "scan issues: {:?}", report.issues);
+        Ok(())
+    }
+
+    #[test]
+    fn scans_svgz_and_dxt1_dds_as_first_class_assets() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let svgz = base64::engine::general_purpose::STANDARD.decode(SVGZ_FIXTURE_BASE64.trim())?;
+        let dds = base64::engine::general_purpose::STANDARD.decode(DDS_DXT1_FIXTURE_BASE64.trim())?;
+        std::fs::write(directory.path().join("compressed.svgz"), svgz)?;
+        std::fs::write(directory.path().join("texture.dds"), dds)?;
+
+        let report = scan_root(directory.path(), ScanOptions::default())?;
+        assert_eq!(report.assets.len(), 2, "scan issues: {:?}", report.issues);
+        let svgz = report
+            .assets
+            .iter()
+            .find(|asset| asset.relative_path == "compressed.svgz")
+            .ok_or("missing SVGZ asset")?;
+        assert_eq!(svgz.media_type, "image/svg+xml");
+        assert_eq!((svgz.width, svgz.height), (40, 20));
+        let dds = report
+            .assets
+            .iter()
+            .find(|asset| asset.relative_path == "texture.dds")
+            .ok_or("missing DDS asset")?;
+        assert_eq!(dds.media_type, "image/vnd-ms.dds");
+        assert_eq!((dds.width, dds.height), (4, 4));
+        assert_eq!(report.skipped_count, 0);
+        assert!(report.issues.is_empty(), "scan issues: {:?}", report.issues);
+        Ok(())
+    }
+
+    #[test]
+    fn scans_a_dng_embedded_preview_as_a_first_class_asset() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let dng = base64::engine::general_purpose::STANDARD.decode(DNG_FIXTURE_BASE64.trim())?;
+        std::fs::write(directory.path().join("camera.dng"), dng)?;
+
+        let report = scan_root(directory.path(), ScanOptions::default())?;
+        assert_eq!(report.assets.len(), 1, "scan issues: {:?}", report.issues);
+        assert_eq!(report.assets[0].media_type, "image/x-adobe-dng");
+        assert_eq!((report.assets[0].width, report.assets[0].height), (32, 32));
+        assert!(report.issues.is_empty(), "scan issues: {:?}", report.issues);
+        Ok(())
+    }
+
+    #[test]
+    fn scans_jp2_and_raw_j2k_as_first_class_assets() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let jp2 = base64::engine::general_purpose::STANDARD
+            .decode(JP2_FIXTURE_BASE64.split_whitespace().collect::<String>())?;
+        let j2k = base64::engine::general_purpose::STANDARD
+            .decode(J2K_FIXTURE_BASE64.split_whitespace().collect::<String>())?;
+        std::fs::write(directory.path().join("lossless.jp2"), jp2)?;
+        std::fs::write(directory.path().join("lossy.j2k"), j2k)?;
+
+        let report = scan_root(directory.path(), ScanOptions::default())?;
+        assert_eq!(report.assets.len(), 2, "scan issues: {:?}", report.issues);
+        let jp2 = report
+            .assets
+            .iter()
+            .find(|asset| asset.media_type == "image/jp2")
+            .ok_or("missing JP2 asset")?;
+        let j2k = report
+            .assets
+            .iter()
+            .find(|asset| asset.media_type == "image/j2c")
+            .ok_or("missing J2K asset")?;
+        assert_eq!((jp2.width, jp2.height), (32, 32));
+        assert_eq!((j2k.width, j2k.height), (512, 384));
+        assert!(report.issues.is_empty(), "scan issues: {:?}", report.issues);
+        Ok(())
+    }
+
+    #[test]
+    fn scans_a_flattened_photoshop_document_as_a_first_class_asset() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let directory = tempdir()?;
+        let psd = base64::engine::general_purpose::STANDARD
+            .decode(PSD_FIXTURE_BASE64.split_whitespace().collect::<String>())?;
+        std::fs::write(directory.path().join("composition.psd"), psd)?;
+
+        let report = scan_root(directory.path(), ScanOptions::default())?;
+        assert_eq!(report.assets.len(), 1, "scan issues: {:?}", report.issues);
+        assert_eq!(report.assets[0].media_type, "image/vnd.adobe.photoshop");
+        assert_eq!((report.assets[0].width, report.assets[0].height), (32, 32));
+        assert!(report.issues.is_empty(), "scan issues: {:?}", report.issues);
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_dng_is_reported_without_aborting_the_scan() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        std::fs::write(directory.path().join("malformed.dng"), b"II*\0\x08\0\0\0")?;
+
+        let report = scan_root(directory.path(), ScanOptions::default())?;
+        assert!(report.assets.is_empty());
+        assert_eq!(report.observed_path_keys.len(), 1);
+        assert_eq!(report.issues.len(), 1);
+        assert!(report.reconciliation_safe);
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_psd_is_reported_without_aborting_the_scan() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        std::fs::write(directory.path().join("malformed.psd"), b"8BPS\0\x01")?;
+
+        let report = scan_root(directory.path(), ScanOptions::default())?;
+        assert!(report.assets.is_empty());
+        assert_eq!(report.observed_path_keys.len(), 1);
+        assert_eq!(report.issues.len(), 1);
+        assert!(report.reconciliation_safe);
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_svg_is_reported_without_aborting_the_scan() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        std::fs::write(directory.path().join("malformed.svg"), b"<svg")?;
+
+        let report = scan_root(directory.path(), ScanOptions::default())?;
+        assert!(report.assets.is_empty());
+        assert_eq!(report.issues.len(), 1);
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn scans_heic_as_a_first_class_asset_through_imageio() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let path = directory.path().join("iphone.heic");
+        let encoded = base64::engine::general_purpose::STANDARD.decode(HEIC_FIXTURE_BASE64.trim())?;
+        std::fs::write(path, encoded)?;
+
+        let report = scan_root(directory.path(), ScanOptions::default())?;
+        assert_eq!(report.assets.len(), 1);
+        assert_eq!(report.assets[0].media_type, "image/heic");
+        assert_eq!((report.assets[0].width, report.assets[0].height), (512, 384));
+        assert_eq!(report.skipped_count, 0);
+        assert!(report.issues.is_empty(), "scan issues: {:?}", report.issues);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn scans_heic_as_a_first_class_asset_through_wic() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let path = directory.path().join("iphone.heic");
+        let encoded = base64::engine::general_purpose::STANDARD.decode(HEIC_FIXTURE_BASE64.trim())?;
+        std::fs::write(path, encoded)?;
+
+        let report = scan_root(directory.path(), ScanOptions::default())?;
+        assert_eq!(report.assets.len(), 1, "scan issues: {:?}", report.issues);
+        assert_eq!(report.assets[0].media_type, "image/heic");
+        assert_eq!((report.assets[0].width, report.assets[0].height), (512, 384));
+        assert_eq!(report.skipped_count, 0);
+        assert!(report.issues.is_empty(), "scan issues: {:?}", report.issues);
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn malformed_heic_is_reported_without_aborting_the_scan() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        std::fs::write(
+            directory.path().join("malformed.heic"),
+            b"\0\0\0\x18ftypheic\0\0\0\0heic",
+        )?;
+
+        let report = scan_root(directory.path(), ScanOptions::default())?;
+        assert!(report.assets.is_empty());
+        assert_eq!(report.issues.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_avif_is_reported_without_aborting_the_scan() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let path = directory.path().join("malformed.avif");
+        let image = ImageBuffer::from_pixel(32, 20, Rgba([190_u8, 120, 30, 255]));
+        image.save_with_format(&path, ImageFormat::Avif)?;
+        let mut malformed = std::fs::read(&path)?;
+        malformed.truncate(malformed.len().saturating_sub(7));
+        std::fs::write(&path, malformed)?;
+
+        let report = scan_root(directory.path(), ScanOptions::default())?;
+        assert!(report.assets.is_empty());
+        assert_eq!(report.issues.len(), 1);
         Ok(())
     }
 

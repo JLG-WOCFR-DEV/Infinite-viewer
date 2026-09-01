@@ -6,6 +6,7 @@ members = [
   "apps/hdr-lab",
   "apps/file-type-lab",
   "crates/accessibility-bridge",
+  "crates/avif-codec",
   "crates/atlas-app",
   "crates/atlas-bench",
   "crates/cache-store",
@@ -23,12 +24,16 @@ members = [
   "crates/file-type-supervisor",
   "crates/file-type-worker",
   "crates/geometry-core",
+  "crates/jpeg2000-codec",
   "crates/library-scanner",
   "crates/media-protocol",
   "crates/media-worker",
   "crates/native-file-id",
   "crates/native-path-key",
+  "crates/platform-image-codec",
   "crates/platform-integration",
+  "crates/psd-codec",
+  "crates/raw-preview-codec",
   "crates/provider-filen-cli",
   "crates/provider-local-folder",
   "crates/provider-pcloud",
@@ -39,6 +44,7 @@ members = [
   "crates/rename-runtime",
   "crates/renderer-wgpu",
   "crates/secret-store",
+  "crates/svg-codec",
   "crates/viewport-engine",
 ]
 
@@ -52,12 +58,38 @@ publish = false
 
 [workspace.dependencies]
 anyhow = "1.0.103"
+atlas-avif-codec = { package = "infinite-viewer-avif-codec", path = "crates/avif-codec" }
+atlas-jpeg2000-codec = { package = "infinite-viewer-jpeg2000-codec", path = "crates/jpeg2000-codec" }
+atlas-psd-codec = { package = "infinite-viewer-psd-codec", path = "crates/psd-codec" }
+atlas-raw-preview-codec = { package = "infinite-viewer-raw-preview-codec", path = "crates/raw-preview-codec" }
+base64 = "0.22.1"
 bytemuck = { version = "1.25.0", features = [ "derive" ] }
 blake3 = { version = "1.8.5", features = [ "serde" ] }
 core-foundation-sys = "0.8.7"
+cpu-time = "1.0.0"
 fs2 = "0.4.3"
+flate2 = { version = "1.1.10", default-features = false, features = [ "rust_backend" ] }
 glam = { version = "0.33.2", features = [ "serde" ] }
-image = { version = "0.25.10", default-features = false, features = [ "jpeg", "png" ] }
+avif-rust = "0.0.6"
+image = { version = "0.25.10", default-features = false, features = [
+  "bmp",
+  "dds",
+  "exr",
+  "ff",
+  "gif",
+  "hdr",
+  "ico",
+  "jpeg",
+  "png",
+  "pnm",
+  "qoi",
+  "tga",
+  "tiff",
+  "webp",
+] }
+imageio = "0.9.1"
+hayro-jpeg2000 = { version = "0.4.0", default-features = false, features = [ "image", "std" ] }
+jxl-oxide = { version = "0.12.5", default-features = false, features = [ "image", "moxcms" ] }
 notify = "8.2.0"
 magika = "=1.1.0"
 ort = { version = "=2.0.0-rc.12", default-features = false, features = [
@@ -69,6 +101,11 @@ ort = { version = "=2.0.0-rc.12", default-features = false, features = [
 parking_lot = "0.12.5"
 pollster = "0.4.0"
 raw-window-handle = "0.6.2"
+resvg = { version = "0.48.1", default-features = false, features = [
+  "raster-images",
+  "system-fonts",
+  "text",
+] }
 rusqlite = { version = "0.40.1", features = [ "bundled", "functions", "hooks", "uuid" ] }
 serde = { version = "1.0.228", features = [ "derive" ] }
 serde_json = "1.0.149"
@@ -81,6 +118,7 @@ uuid = { version = "1.23.0", features = [ "serde", "v4" ] }
 walkdir = "2.5.0"
 wgpu = "29.0.3"
 windows-sys = "0.61.2"
+windows = { version = "0.62.2", default-features = false }
 libc = "0.2.189"
 
 [workspace.lints.rust]

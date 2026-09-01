@@ -12,12 +12,14 @@ use atlas_app::{
     AssetClassificationBatchPayload, AssetClassificationPayload, AssetCropPayload, AssetGeometryPayload,
     AssetGeometryUpdatePayload, AssetNotePayload, AssetRotationBatchPayload, AssetRotationPayload,
     BrowseAssetPayload, BrowseClassificationFilterPayload, BrowseLocationsPagePayload, BrowsePagePayload,
-    NormalizedCropPayload, ReopenedLibraryPayload, RotationDirection, ScanFolderResult, ScanIssuePayload,
-    ScanProgressPayload, SearchBrowsePagePayload,
+    CanvasPositionBatchUpdatePayload, CanvasPositionEntryPayload, CanvasPositionUpdatePayload,
+    CollectionMembershipMutationPayload, ManualCollectionSummaryPayload, NormalizedCropPayload,
+    RecentLibrarySummaryPayload, ReopenedLibraryPayload, RotationDirection, ScanFolderResult,
+    ScanIssuePayload, ScanProgressPayload, SearchBrowsePagePayload,
 };
 use catalog_store::{
-    AssetClassificationUpdate, BrowseAssetRecord, BrowseClassificationFilter, CatalogStore,
-    CatalogStoreConfig,
+    AssetClassificationUpdate, BrowseAssetRecord, BrowseClassificationFilter, CanvasRect, CatalogStore,
+    CatalogStoreConfig, LibraryRootSummary,
 };
 use library_scanner::{ScanCancellationToken, ScanOptions, ScanProgress, ScanSession};
 use tauri::{AppHandle, Manager, State, ipc::Channel};
@@ -40,6 +42,7 @@ const SCAN_HEARTBEAT_BUSY_RETRY: Duration = Duration::from_millis(250);
 const SCAN_IDLE_WAIT_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_PRE_CANCELLED_SCANS: usize = 1_024;
 const MAX_FOLDER_GRANTS: usize = 1_024;
+const MAX_RECENT_LIBRARIES: usize = 24;
 pub const LIBRARY_FOLDER_GRANTED_EVENT: &str = "library://folder-granted";
 pub const LIBRARY_FOLDER_REJECTED_EVENT: &str = "library://folder-rejected";
 pub const LIBRARY_DROP_HOVER_EVENT: &str = "library://drop-hover";
@@ -342,35 +345,15 @@ pub async fn library_open_last_library(
         move || -> Result<Option<(ReopenedLibraryPayload, Uuid, PathBuf)>, String> {
             let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
                 .map_err(|error| error.to_string())?;
-            let Some(root) = store
-                .most_recent_library_root()
-                .map_err(|error| error.to_string())?
-            else {
+            let Some(root) = select_reopenable_recent_library_root(
+                store
+                    .recent_library_roots(MAX_RECENT_LIBRARIES)
+                    .map_err(|error| error.to_string())?,
+            ) else {
                 return Ok(None);
             };
-            let page = store
-                .list_browse_assets(root.id, 0, limit.clamp(1, MAX_BROWSE_PAGE_SIZE))
-                .map_err(|error| error.to_string())?;
-            let root_path = root.path.file_name().map_or_else(
-                || "Bibliothèque".to_owned(),
-                |name| name.to_string_lossy().into_owned(),
-            );
-            Ok(Some((
-                ReopenedLibraryPayload {
-                    root_id: page.root_id.to_string(),
-                    root_path,
-                    offset: page.offset,
-                    total: page.total,
-                    assets: page
-                        .assets
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, asset)| map_browse_asset(asset, page.offset.saturating_add(index)))
-                        .collect(),
-                },
-                root.id,
-                root.path,
-            )))
+            let payload = reopened_library_payload(&store, root.id, &root.path, limit)?;
+            Ok(Some((payload, root.id, root.path)))
         },
     )
     .await
@@ -382,6 +365,242 @@ pub async fn library_open_last_library(
         eprintln!("library watcher restore failed: {error}");
     }
     Ok(Some(payload))
+}
+
+fn library_display_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || "Bibliothèque".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+fn reopened_library_payload(
+    store: &CatalogStore,
+    root_id: Uuid,
+    root_path: &Path,
+    limit: usize,
+) -> Result<ReopenedLibraryPayload, String> {
+    let page = store
+        .list_browse_assets(root_id, 0, limit.clamp(1, MAX_BROWSE_PAGE_SIZE))
+        .map_err(|error| error.to_string())?;
+    Ok(ReopenedLibraryPayload {
+        root_id: page.root_id.to_string(),
+        root_path: library_display_name(root_path),
+        offset: page.offset,
+        total: page.total,
+        assets: page
+            .assets
+            .into_iter()
+            .enumerate()
+            .map(|(index, asset)| map_browse_asset(asset, page.offset.saturating_add(index)))
+            .collect(),
+    })
+}
+
+#[tauri::command]
+pub async fn library_list_recent_libraries(
+    app: AppHandle,
+    limit: usize,
+) -> Result<Vec<RecentLibrarySummaryPayload>, String> {
+    let database_path = catalog_database_path(&app)?;
+    let limit = limit.clamp(1, MAX_RECENT_LIBRARIES);
+    tokio::task::spawn_blocking(move || {
+        let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+            .map_err(|error| error.to_string())?;
+        Ok(available_recent_library_roots(
+            store
+                .recent_library_roots(MAX_RECENT_LIBRARIES)
+                .map_err(|error| error.to_string())?,
+            limit,
+        )
+        .into_iter()
+        .map(|root| RecentLibrarySummaryPayload {
+            root_id: root.id.to_string(),
+            root_path: library_display_name(&root.path),
+            total: root.total,
+        })
+        .collect::<Vec<_>>())
+    })
+    .await
+    .map_err(|error| format!("recent libraries task failed: {error}"))?
+}
+
+#[tauri::command]
+pub async fn library_list_collections(
+    app: AppHandle,
+    root_id: String,
+) -> Result<Vec<ManualCollectionSummaryPayload>, String> {
+    let database_path = catalog_database_path(&app)?;
+    tokio::task::spawn_blocking(move || {
+        let root_id =
+            Uuid::parse_str(&root_id).map_err(|error| format!("invalid root identifier: {error}"))?;
+        let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+            .map_err(|error| error.to_string())?;
+        Ok(store
+            .list_manual_collections(root_id)
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .map(|collection| ManualCollectionSummaryPayload {
+                collection_id: collection.id.to_string(),
+                name: collection.name,
+                asset_count: collection.asset_count,
+            })
+            .collect::<Vec<_>>())
+    })
+    .await
+    .map_err(|error| format!("list collections task failed: {error}"))?
+}
+
+#[tauri::command]
+pub async fn library_create_collection(
+    app: AppHandle,
+    name: String,
+) -> Result<ManualCollectionSummaryPayload, String> {
+    let database_path = catalog_database_path(&app)?;
+    let created_at = epoch_ms()?;
+    tokio::task::spawn_blocking(move || {
+        let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+            .map_err(|error| error.to_string())?;
+        let collection = store
+            .create_manual_collection(&name, created_at)
+            .map_err(|error| error.to_string())?;
+        Ok(ManualCollectionSummaryPayload {
+            collection_id: collection.id.to_string(),
+            name: collection.name,
+            asset_count: collection.asset_count,
+        })
+    })
+    .await
+    .map_err(|error| format!("create collection task failed: {error}"))?
+}
+
+#[tauri::command]
+pub async fn library_delete_collection(app: AppHandle, collection_id: String) -> Result<bool, String> {
+    let database_path = catalog_database_path(&app)?;
+    tokio::task::spawn_blocking(move || {
+        let collection_id = Uuid::parse_str(&collection_id)
+            .map_err(|error| format!("invalid collection identifier: {error}"))?;
+        let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+            .map_err(|error| error.to_string())?;
+        store
+            .delete_manual_collection(collection_id)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| format!("delete collection task failed: {error}"))?
+}
+
+#[tauri::command]
+pub async fn library_add_to_collection(
+    app: AppHandle,
+    root_id: String,
+    collection_id: String,
+    location_keys: Vec<String>,
+) -> Result<CollectionMembershipMutationPayload, String> {
+    mutate_collection_membership(app, root_id, collection_id, location_keys, true).await
+}
+
+#[tauri::command]
+pub async fn library_remove_from_collection(
+    app: AppHandle,
+    root_id: String,
+    collection_id: String,
+    location_keys: Vec<String>,
+) -> Result<CollectionMembershipMutationPayload, String> {
+    mutate_collection_membership(app, root_id, collection_id, location_keys, false).await
+}
+
+async fn mutate_collection_membership(
+    app: AppHandle,
+    root_id: String,
+    collection_id: String,
+    location_keys: Vec<String>,
+    add: bool,
+) -> Result<CollectionMembershipMutationPayload, String> {
+    if location_keys.len() > MAX_BROWSE_LOCATION_KEYS {
+        return Err(format!(
+            "at most {MAX_BROWSE_LOCATION_KEYS} collection locations may be requested at once"
+        ));
+    }
+    let database_path = catalog_database_path(&app)?;
+    let updated_at = epoch_ms()?;
+    tokio::task::spawn_blocking(move || {
+        let root_id =
+            Uuid::parse_str(&root_id).map_err(|error| format!("invalid root identifier: {error}"))?;
+        let collection_id = Uuid::parse_str(&collection_id)
+            .map_err(|error| format!("invalid collection identifier: {error}"))?;
+        let location_keys = location_keys
+            .into_iter()
+            .map(|location_key| {
+                Uuid::parse_str(&location_key)
+                    .map_err(|error| format!("invalid location capability: {error}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+            .map_err(|error| error.to_string())?;
+        let changed_count = if add {
+            store.add_locations_to_manual_collection(root_id, collection_id, &location_keys, updated_at)
+        } else {
+            store.remove_locations_from_manual_collection(root_id, collection_id, &location_keys, updated_at)
+        }
+        .map_err(|error| error.to_string())?;
+        Ok(CollectionMembershipMutationPayload {
+            collection_id: collection_id.to_string(),
+            changed_count,
+        })
+    })
+    .await
+    .map_err(|error| format!("collection membership task failed: {error}"))?
+}
+
+fn select_recent_library_root(
+    roots: Vec<LibraryRootSummary>,
+    root_id: Uuid,
+) -> Result<LibraryRootSummary, String> {
+    roots
+        .into_iter()
+        .find(|root| root.id == root_id && root.path.is_dir())
+        .ok_or_else(|| "library root is unavailable or has no completed scan".to_owned())
+}
+
+fn available_recent_library_roots(roots: Vec<LibraryRootSummary>, limit: usize) -> Vec<LibraryRootSummary> {
+    roots
+        .into_iter()
+        .filter(|root| root.path.is_dir())
+        .take(limit)
+        .collect()
+}
+
+fn select_reopenable_recent_library_root(roots: Vec<LibraryRootSummary>) -> Option<LibraryRootSummary> {
+    available_recent_library_roots(roots, 1).into_iter().next()
+}
+
+#[tauri::command]
+pub async fn library_open_library(
+    app: AppHandle,
+    root_id: String,
+    limit: usize,
+    watch_state: State<'_, LibraryWatchState>,
+) -> Result<ReopenedLibraryPayload, String> {
+    let requested_root_id =
+        Uuid::parse_str(&root_id).map_err(|error| format!("invalid root identifier: {error}"))?;
+    let database_path = catalog_database_path(&app)?;
+    let (payload, root_path) = tokio::task::spawn_blocking(move || {
+        let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+            .map_err(|error| error.to_string())?;
+        let root = select_recent_library_root(
+            store
+                .recent_library_roots(MAX_RECENT_LIBRARIES)
+                .map_err(|error| error.to_string())?,
+            requested_root_id,
+        )?;
+        let payload = reopened_library_payload(&store, root.id, &root.path, limit)?;
+        Ok::<_, String>((payload, root.path))
+    })
+    .await
+    .map_err(|error| format!("open library task failed: {error}"))??;
+    watch_state.watch_root(app, requested_root_id, &root_path)?;
+    Ok(payload)
 }
 
 pub fn grant_dropped_folder(state: &LibraryScanState, paths: &[PathBuf]) -> Result<String, String> {
@@ -694,6 +913,7 @@ pub async fn library_scan_folder(
         .map_err(|error| format!("invalid folder grant identifier: {error}"))?;
     let path = state.take_folder_grant(folder_grant_id)?;
     let watch_path = path.clone();
+    let _scan_permit = watch_state.acquire_scan_permit().await;
     let registration = state.register(scan_id)?;
     let database_path = catalog_database_path(&app)?;
     let result = tokio::task::spawn_blocking(move || {
@@ -823,6 +1043,8 @@ pub async fn rescan_watched_root(
     expected_root_id: Uuid,
     path: PathBuf,
 ) -> Result<ScanFolderResult, String> {
+    let watch_state = app.state::<LibraryWatchState>();
+    let _scan_permit = watch_state.acquire_scan_permit().await;
     let scan_id = Uuid::new_v4();
     let registration = app.state::<LibraryScanState>().register(scan_id)?;
     let database_path = catalog_database_path(&app)?;
@@ -1024,6 +1246,59 @@ pub async fn library_browse_filtered_page(
     })
     .await
     .map_err(|error| format!("filtered browse page task failed: {error}"))?
+}
+
+#[tauri::command]
+pub async fn library_browse_collection_page(
+    app: AppHandle,
+    root_id: String,
+    collection_id: String,
+    filter: BrowseClassificationFilterPayload,
+    offset: usize,
+    limit: usize,
+) -> Result<BrowsePagePayload, String> {
+    if let Some(rating) = filter.minimum_rating
+        && !(1..=5).contains(&rating)
+    {
+        return Err("minimum rating must be between 1 and 5".to_owned());
+    }
+    validate_label(filter.label.as_deref())?;
+    let database_path = catalog_database_path(&app)?;
+    tokio::task::spawn_blocking(move || {
+        let root_id =
+            Uuid::parse_str(&root_id).map_err(|error| format!("invalid root identifier: {error}"))?;
+        let collection_id = Uuid::parse_str(&collection_id)
+            .map_err(|error| format!("invalid collection identifier: {error}"))?;
+        let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+            .map_err(|error| error.to_string())?;
+        let page = store
+            .list_manual_collection_assets(
+                root_id,
+                collection_id,
+                &BrowseClassificationFilter {
+                    minimum_rating: filter.minimum_rating,
+                    favorite_only: filter.favorite_only,
+                    label: filter.label,
+                },
+                offset,
+                limit.clamp(1, MAX_BROWSE_PAGE_SIZE),
+            )
+            .map_err(|error| error.to_string())?;
+        let page_offset = page.offset;
+        Ok(BrowsePagePayload {
+            root_id: page.root_id.to_string(),
+            offset: page_offset,
+            total: page.total,
+            assets: page
+                .assets
+                .into_iter()
+                .enumerate()
+                .map(|(index, asset)| map_browse_asset(asset, page_offset.saturating_add(index)))
+                .collect(),
+        })
+    })
+    .await
+    .map_err(|error| format!("collection browse page task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -1323,6 +1598,79 @@ pub async fn library_set_geometry(
     .map_err(|error| format!("asset geometry task failed: {error}"))?
 }
 
+#[tauri::command]
+pub async fn library_set_canvas_position(
+    app: AppHandle,
+    payload: CanvasPositionUpdatePayload,
+) -> Result<CanvasPositionUpdatePayload, String> {
+    let database_path = catalog_database_path(&app)?;
+    tokio::task::spawn_blocking(move || {
+        let root_id =
+            Uuid::parse_str(&payload.root_id).map_err(|error| format!("invalid root identifier: {error}"))?;
+        let location_key = Uuid::parse_str(&payload.location_key)
+            .map_err(|error| format!("invalid location capability: {error}"))?;
+        let rect = CanvasRect::new(payload.rect[0], payload.rect[1], payload.rect[2], payload.rect[3])
+            .map_err(|error| error.to_string())?;
+        let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+            .map_err(|error| error.to_string())?;
+        let persisted = store
+            .set_canvas_position(root_id, location_key, rect, epoch_ms()?)
+            .map_err(|error| error.to_string())?;
+        Ok(CanvasPositionUpdatePayload {
+            root_id: payload.root_id,
+            location_key: payload.location_key,
+            rect: persisted.to_array(),
+        })
+    })
+    .await
+    .map_err(|error| format!("Canvas position task failed: {error}"))?
+}
+
+#[tauri::command]
+pub async fn library_set_canvas_positions(
+    app: AppHandle,
+    payload: CanvasPositionBatchUpdatePayload,
+) -> Result<CanvasPositionBatchUpdatePayload, String> {
+    let database_path = catalog_database_path(&app)?;
+    tokio::task::spawn_blocking(move || {
+        let root_id =
+            Uuid::parse_str(&payload.root_id).map_err(|error| format!("invalid root identifier: {error}"))?;
+        let positions = payload
+            .positions
+            .iter()
+            .map(|position| {
+                let location_key = Uuid::parse_str(&position.location_key)
+                    .map_err(|error| format!("invalid location capability: {error}"))?;
+                let rect = CanvasRect::new(
+                    position.rect[0],
+                    position.rect[1],
+                    position.rect[2],
+                    position.rect[3],
+                )
+                .map_err(|error| error.to_string())?;
+                Ok((location_key, rect))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+            .map_err(|error| error.to_string())?;
+        let persisted = store
+            .set_canvas_positions(root_id, &positions, epoch_ms()?)
+            .map_err(|error| error.to_string())?;
+        Ok(CanvasPositionBatchUpdatePayload {
+            root_id: payload.root_id,
+            positions: persisted
+                .into_iter()
+                .map(|(location_key, rect)| CanvasPositionEntryPayload {
+                    location_key: location_key.to_string(),
+                    rect: rect.to_array(),
+                })
+                .collect(),
+        })
+    })
+    .await
+    .map_err(|error| format!("Canvas positions task failed: {error}"))?
+}
+
 pub fn catalog_database_path(app: &AppHandle) -> Result<PathBuf, String> {
     app_data_directory(app).map(|directory| crate::catalog_migration::canonical_catalog_path(&directory))
 }
@@ -1347,6 +1695,7 @@ fn map_browse_asset(asset: BrowseAssetRecord, layout_index: usize) -> BrowseAsse
         straighten_degrees: asset.straighten_degrees,
         crop: asset.crop.map(map_crop),
         preview_cache_path: asset.preview_cache_path,
+        canvas_rect: asset.canvas_rect.map(CanvasRect::to_array),
     }
 }
 
@@ -1393,13 +1742,14 @@ mod scan_state_tests {
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
-    use catalog_store::{CatalogError, CatalogStore, CatalogStoreConfig};
+    use catalog_store::{CatalogError, CatalogStore, CatalogStoreConfig, LibraryRootSummary};
     use library_scanner::{ScanCancellationToken, ScanOptions, ScanSession};
 
     use super::{
         DroppedFolderError, LibraryScanState, SCAN_HEARTBEAT_INTERVAL, SCAN_LEASE_DURATION_MS,
-        ScanFinishedSignal, ScanLeaseHeartbeat, record_heartbeat_failure, resolve_scan_shutdown,
-        select_dropped_folder, wait_for_scan_idle, write_sample_library,
+        ScanFinishedSignal, ScanLeaseHeartbeat, available_recent_library_roots, record_heartbeat_failure,
+        resolve_scan_shutdown, select_dropped_folder, select_recent_library_root,
+        select_reopenable_recent_library_root, wait_for_scan_idle, write_sample_library,
     };
     #[cfg(windows)]
     use super::{SAMPLE_LIBRARY_FILES, SCAN_IDLE_WAIT_TIMEOUT};
@@ -1477,6 +1827,107 @@ mod scan_state_tests {
             .map_err(|error| error.to_string())?;
         names.sort();
         assert_eq!(names, ["01-horizon.png", "02-portrait.png", "03-grid.png"]);
+        Ok(())
+    }
+
+    #[test]
+    fn recent_library_selection_accepts_only_a_listed_opaque_root() -> Result<(), String> {
+        let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let first = directory.path().join("first");
+        let second = directory.path().join("second");
+        fs::create_dir(&first).map_err(|error| error.to_string())?;
+        fs::create_dir(&second).map_err(|error| error.to_string())?;
+        let first_id = Uuid::new_v4();
+        let second_id = Uuid::new_v4();
+        let roots = vec![
+            LibraryRootSummary {
+                id: first_id,
+                path: first,
+                total: 2,
+            },
+            LibraryRootSummary {
+                id: second_id,
+                path: second,
+                total: 3,
+            },
+        ];
+
+        assert_eq!(select_recent_library_root(roots.clone(), second_id)?, roots[1]);
+        assert!(select_recent_library_root(roots, Uuid::new_v4()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn recent_library_selection_rejects_a_missing_listed_root() -> Result<(), String> {
+        let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let root_id = Uuid::new_v4();
+        let roots = vec![LibraryRootSummary {
+            id: root_id,
+            path: directory.path().join("missing"),
+            total: 2,
+        }];
+
+        assert!(select_recent_library_root(roots, root_id).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn last_library_restore_skips_a_missing_recent_root() -> Result<(), String> {
+        let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let available = directory.path().join("available");
+        fs::create_dir(&available).map_err(|error| error.to_string())?;
+        let available_id = Uuid::new_v4();
+        let roots = vec![
+            LibraryRootSummary {
+                id: Uuid::new_v4(),
+                path: directory.path().join("missing"),
+                total: 3,
+            },
+            LibraryRootSummary {
+                id: available_id,
+                path: available,
+                total: 2,
+            },
+        ];
+
+        let selected = select_reopenable_recent_library_root(roots)
+            .ok_or_else(|| "an available recent library should be restored".to_owned())?;
+        assert_eq!(selected.id, available_id);
+        Ok(())
+    }
+
+    #[test]
+    fn recent_library_list_hides_missing_roots_without_reordering_available_ones() -> Result<(), String> {
+        let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let first = directory.path().join("first");
+        let second = directory.path().join("second");
+        fs::create_dir(&first).map_err(|error| error.to_string())?;
+        fs::create_dir(&second).map_err(|error| error.to_string())?;
+        let first_id = Uuid::new_v4();
+        let second_id = Uuid::new_v4();
+        let roots = vec![
+            LibraryRootSummary {
+                id: Uuid::new_v4(),
+                path: directory.path().join("missing"),
+                total: 3,
+            },
+            LibraryRootSummary {
+                id: first_id,
+                path: first,
+                total: 2,
+            },
+            LibraryRootSummary {
+                id: second_id,
+                path: second,
+                total: 1,
+            },
+        ];
+
+        let available = available_recent_library_roots(roots, 2);
+        assert_eq!(
+            available.iter().map(|root| root.id).collect::<Vec<_>>(),
+            [first_id, second_id]
+        );
         Ok(())
     }
 

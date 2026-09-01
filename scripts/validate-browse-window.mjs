@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 
 const require = createRequire(import.meta.url);
-const ts = require('typescript');
+const ts = require('typescript-compiler-api');
 
 const scheduling = await importTypeScriptModule('apps/desktop/src/hooks/browse-window-scheduling.ts');
 const windowMerge = await importTypeScriptModule('apps/desktop/src/stores/library-window.ts');

@@ -2,21 +2,27 @@
 
 > Baseline de planification : 11 août 2026, commit local `5cedf95`
 >
-> Ce document décompose la roadmap produit en unités exécutables. La
-> [roadmap produit](product-roadmap.md) reste la vue stratégique ; ce fichier est la source de vérité opérationnelle.
+> Priorité produit révisée le 30 août 2026 : Viewer-first. La promesse Canvas infini ↔ Grid rapide décrite dans la
+> [roadmap produit](product-roadmap.md) passe avant Capture, IA et flux distant.
+>
+> Ce document conserve les identifiants techniques, les preuves par SHA et le backlog historique. La
+> [roadmap produit](product-roadmap.md) reste la vue stratégique ; la
+> [roadmap de livraison Viewer](viewer-delivery-roadmap.md) est désormais la source opérationnelle active, avec IA,
+> niveau de raisonnement, charge, dépendances et preuve pour chaque lot.
 
 ## 1. Résultat visé
 
-La première livraison interne non signée doit fonctionner sur macOS et Windows et réunir quatre résultats mesurables :
+La première livraison interne non signée doit fonctionner sur macOS et Windows et réunir cinq résultats mesurables :
 
-1. une baseline reproductible et verte ;
-2. un parcours dossier → index → grille → Focus validé sur au moins 10 000 JPEG/PNG ;
-3. un renommage par lots journalisé, récupérable et annulable, avec détection de type Magika optionnelle ;
-4. une capture native écran, fenêtre et région avec sauvegarde atomique et presse-papiers.
+1. une baseline reproductible et verte au même SHA sur les deux plateformes ;
+2. un parcours dossier → Grid/Canvas → Focus validé sur au moins 10 000 images réelles et synthétiques ;
+3. un Canvas interrogé par bornes spatiales, capable de cadrer tout le board sans le charger intégralement ;
+4. une bascule Grid ↔ Canvas qui conserve sélection, actif, recherche et filtres sans réindexation ni redécodage ;
+5. un Viewer 0.1 interne relançable qui conserve catalogue, boards, classement et géométrie.
 
-La signature, la notarisation, l’IA générative distante et la suite complète d’annotation restent hors périmètre de
-cette première livraison. Elles demandent respectivement des identifiants et certificats, une politique de données et
-des décisions produit qui ne doivent pas être inventées par l’implémentation.
+Le renommage existant reste maintenu et sécurisé, mais son enrichissement Magika/IA ne bloque plus le Viewer. Capture,
+annotation avancée, livraison distante, signature et notarisation sortent également de cette première livraison. Ces
+programmes reprennent seulement après la porte Viewer, ou en parallèle s’ils ne consomment pas son chemin critique.
 
 ## 2. Répartition par IA
 
@@ -61,35 +67,35 @@ principes et les cas limites, jamais du code sans décision de licence explicite
 - `PLANIFIÉ` : dépend d’un autre item ;
 - `BLOQUÉ` : attend une décision, un secret, un certificat ou du matériel spécifique.
 
-Chemin critique courant : `B15 → V21 → V10 → V15 → R01…R13 → C01…C15 → G01…G08`.
-La capture peut avancer après la baseline et le contrat de chemins natifs en parallèle du renommage, mais la porte
-Viewer reste prioritaire.
+Chemin critique courant : `B15 → fermeture V02…V27 → continuité Grid/Canvas → catalogue spatial → V17 → V18`.
+Les lots `R*`, `C*` et `G*` restent traçables, mais aucun ne doit retarder la porte Viewer. Le plan Viewer-first détaillé,
+ses budgets et sa définition de « terminé » vivent dans la [roadmap produit](product-roadmap.md).
 
-### Plan de fermeture IA/effort au 27 août 2026
+### Plan de fermeture IA/effort révisé au 30 août 2026
 
 La fermeture est organisée en vagues séquentielles. Une vague ne reçoit le statut `FAIT` que si sa commande de sortie
 est verte sur un arbre propre ; les validations physiques et les décisions produit ne sont jamais simulées par une IA.
 
-| Vague | Résultat livrable                                                                               | Pilote IA          | Effort restant         | Dépendances                 | Porte de sortie                                                                                    |
-| ----- | ----------------------------------------------------------------------------------------------- | ------------------ | ---------------------- | --------------------------- | -------------------------------------------------------------------------------------------------- |
-| F0    | stabiliser le candidat local : contrats Capture C02, clavier international et runner navigateur | Terra, revue Sol   | E2                     | aucune                      | `fast`, tests C02, React Doctor et navigateur 20/20 verts                                          |
-| F1    | rejouer le Viewer et le renommage natifs sur macOS au même contenu que Windows                  | Sol + Terra        | E3                     | F0                          | profil `full` macOS propre ; B11/B15, V02–V11, V19–V27 et R05–R13 réconciliés avec le manifeste    |
-| F2    | fermer les preuves physiques multiplateformes                                                   | Sol + humain       | E3 hors délai matériel | F1, machine Windows         | trackpad, mixed-DPI, veille réelle, VoiceOver/Narrator/NVDA et énergie observés sans extrapolation |
-| F3    | produire le bundle interne Viewer 0.1 puis fermer V17/V18                                       | Sol, revue Luna    | E3                     | F1, B12, B13                | bundle non signé macOS/Windows, migration et redémarrage verts ; licence et identifiant décidés    |
-| F4    | livrer Capture 0.1 SDR : permissions, écran/fenêtre/région, save et clipboard                   | Sol + Terra + Luna | E5                     | C02, matériel macOS/Windows | C03–C15, C20, C22–C25 et E2E natifs verts sur les deux OS                                          |
-| F5    | relier capture, viewer et renommage puis préparer la distribution                               | Terra + Sol        | E5                     | F3, F4, G05                 | G01–G08, installateurs, rollback et secrets système validés                                        |
+| Vague | Résultat livrable                                         | Pilote IA               | Effort restant         | Dépendances                | Porte de sortie                                                                                                            |
+| ----- | --------------------------------------------------------- | ----------------------- | ---------------------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| F0    | stabiliser le candidat Viewer et rejouer le même SHA      | Sol + Terra             | E3                     | aucune                     | device-loss/reprise fermé ; arbre propre ; profils macOS/Windows et navigateur verts sans retry masquant un rouge          |
+| F1    | figer le contrat réversible Grid ↔ Canvas                 | Terra + Luna, revue Sol | E4                     | F0                         | 100 bascules 10k conservent root, requête, sélection, actif, ancre Grid et caméra Canvas sous budget                       |
+| F2    | livrer le Canvas réellement spatial et sa vue whole-board | Sol + Terra             | E5                     | F1                         | requêtes par bornes, LOD overview, Fit board/selection, lasso et mouvement groupé ; 10k fonctionnel, 50k gate, 100k stress |
+| F3    | fermer la Grid réellement rapide                          | Terra + Luna            | E3–E4                  | F1, parallélisable avec F2 | projection dense, navigation/sélection globale, reveal actif et densités ; Grid chaude et bascule sous budget              |
+| F4    | durcir scale, LOD et matériel réel                        | Sol + humain            | E5 hors délai matériel | F2, F3                     | trois runs optimisés par OS ; disque lent, cache forcé, trackpad, mixed-DPI, veille, device-loss et accessibilité verts    |
+| F5    | produire le bundle interne Viewer 0.1 puis fermer V17/V18 | Sol, revue Luna         | E4                     | F4, B12, B13               | parcours whole-board complet, migration et redémarrage verts dans les bundles macOS/Windows                                |
 
-`F0` et la partie automatisable de `F1` sont exécutables sur l’hôte actuel. `F2` exige des gestes et du matériel
-réels. `F3` reste bloqué tant que Jérôme n’a pas choisi la licence, l’identifiant de bundle et la politique de
-distribution. `F4` et `F5` ne doivent pas retarder la fermeture du Viewer : ils constituent les programmes Capture et
-flux unifié, pas des correctifs de stabilisation du Viewer existant.
+`F0` est le seul travail immédiat. `F2` et `F3` peuvent être parallélisés après la fermeture du contrat `F1`. `F4`
+exige des gestes et du matériel réels. `F5` reste bloqué tant que Jérôme n’a pas choisi la licence, l’identifiant de
+bundle et la politique de distribution. Les programmes Capture, IA et flux unifié ne font plus partie de ces vagues ;
+leurs lots restent dans ce document comme backlog historique et reprennent après la porte Viewer.
 
 Décisions humaines minimales :
 
 1. licence du dépôt et des binaires (`B12`) ;
 2. identifiant de bundle, canaux de distribution et politique de mise à jour (`B13`) ;
 3. certificats de signature/notarisation, conservés hors dépôt (`G06`) ;
-4. acceptation physique trackpad, multi-écran/mixed-DPI, veille, accessibilité et énergie (`F2`).
+4. acceptation physique trackpad, multi-écran/mixed-DPI, veille, accessibilité et énergie (`F4`).
 
 ### Baseline d'exécution au 11 août 2026
 
@@ -187,35 +193,42 @@ et trois items visibles ; les deux écrans étant à 96 DPI, cette preuve ne fer
 ouverture NTFS bloquée/takeover 1/1 reste attribué à `3d57999`, et R13 8/8 à `f6ae31f`. Ces preuves ne remplacent ni les
 rejeux macOS au même contenu ni les portes matérielles et humaines.
 
-| ID  | État     | Pilote       | Effort | Dépend de | Livraison                                       | Critère de sortie et preuve                                                                        |
-| --- | -------- | ------------ | ------ | --------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| V01 | FAIT     | Terra        | E3     | B04       | scan par lots observable                        | lots 256 + canal natif prouvés macOS/Windows ; 257 fichiers verts à `add3e8b`                      |
-| V02 | EN COURS | Terra + Sol  | E3     | V01       | annulation coopérative et reprise du scan       | Windows éligible `3d57999` : cancel/retry + abandon/takeover 1/1 ; rejeu macOS courant reste       |
-| V03 | EN COURS | Luna + Terra | E2     | V01       | état de scan Quiet Gallery                      | Windows courant : Chrome 20/20 `e4c6421` + natif éligible `9bf4663` ; rejeu macOS reste            |
-| V04 | EN COURS | Terra        | E2     | V01       | détection des fichiers disparus/revenus         | Windows natif éligible `9bf4663` : même identité + métadonnées après retour ; macOS reste          |
-| V05 | FAIT     | Terra + Luna | E3     | V01       | recherche FTS root-scopée et paginée            | macOS/Windows natifs : deux racines non vides et pagination ; Windows `29dc567`                    |
-| V06 | EN COURS | Terra        | E2     | V05       | notes Unicode et indexation FTS atomique        | catalogue `260932e` + IPC `9875230` ; persistance native Windows éligible `9bf4663` ; macOS reste  |
-| V07 | EN COURS | Luna         | E2     | V06       | inspector métadonnées/notes                     | Chrome 20/20 `e4c6421` + persistance WebView2 Unicode éligible `9bf4663` ; macOS reste             |
-| V08 | FAIT     | Terra + Luna | E3     | B04       | erreurs worker structurées et action de reprise | macOS/Windows natifs : corrompu, restart explicite et original intact ; Windows `add3e8b`          |
-| V09 | FAIT     | Sol + Terra  | E3     | V08       | source modifiée pendant decode + cache stale    | macOS/Windows : fencing worker/hôte/cache ; natif `29dc567`, cœur Windows `81a5433`                |
-| V10 | FAIT     | Sol          | E3     | B05, V01  | parcours réel 10k froid/chaud                   | macOS/Windows natifs : 10k → page 512 → grille virtualisée → Focus ; Windows `ae069b4`             |
-| V11 | EN COURS | Luna + Terra | E2     | V10       | E2E classement/transformation/redémarrage       | Windows : état exact après deux processus Tauri à `a9e317c` ; rejeu macOS reste                    |
-| V12 | EN COURS | Sol          | E3     | V10       | mixed-DPI, trackpad, surface/device loss        | Windows : surface/device + écran physique 96→96 `8baf8f6` ; mixed-DPI/trackpad restent             |
-| V13 | EN COURS | Sol          | E2     | V12       | veille/reprise et changement d’écran            | Windows : écran physique 1/1 `8baf8f6` + reprise synthétique ; veille réelle reste                 |
-| V14 | EN COURS | Luna         | E2     | V03, V07  | accessibilité du parcours Viewer                | Chrome Axe + clavier/arbre virtuel WebView2 `722e09a` ; Narrator/VoiceOver humains restent         |
-| V15 | EN COURS | Sol          | E3     | V10–V14   | budgets optimisés et rapport prolongé           | Windows : OS + soak + WPR système verts `040e50d` ; process/macOS restent                          |
-| V16 | EN COURS | Luna         | E1     | V15       | mise à jour de la vérité documentaire           | vérité Windows + validateur local synchronisés ; natif courant `8baf8f6` ; manifeste macOS restant |
-| V17 | PLANIFIÉ | Sol          | E3     | V01–V16   | bundle interne non signé macOS/Windows          | démarre, migre et conserve catalogue ; explicitement non distribuable                              |
-| V18 | PLANIFIÉ | Sol + Luna   | E5     | V17       | porte Viewer 0.1                                | tous les gates verts sans flakiness convertie en succès                                            |
-| V19 | EN COURS | Terra + Sol  | E3     | V02, V04  | watcher root-scopé et rescan borné              | Windows : changements + overflow→rescan Tauri verts à `a749d03` ; rejeu macOS reste                |
-| V20 | EN COURS | Terra + Sol  | E3     | V02       | heartbeat temporel indépendant des lots         | Windows natif éligible `9bf4663` : lease sans lot + cancel/BUSY 3/3 ; macOS reste                  |
-| V21 | EN COURS | Sol + Terra  | E4     | V04, R01  | chemins OS réversibles + File ID Windows        | aucun alias lossy ; rename/case-only conserve identité sur macOS et Windows                        |
-| V22 | EN COURS | Terra + Sol  | E3     | V01, V20  | énumération réellement bornée/streamée          | Windows 1M : spool/ordre/mémoire/backpressure verts à `66153a2` ; rejeu macOS reste                |
-| V23 | EN COURS | Sol          | E2     | B02, V02  | ouverture/migrations catalogue sérialisées      | Windows natif éligible `48de411` : création + réouverture à 4 processus 2/2 ; macOS reste          |
-| V24 | FAIT     | Terra + Sol  | E2     | V02, V04  | présence par identité de scan                   | même milliseconde, decode rouge et snapshot tronqué ne purgent aucun présent                       |
-| V25 | EN COURS | Terra + Sol  | E2     | V02, V20  | ack d'abandon borné sur I/O fichier bloquée     | Windows natif éligible `212cb0b` : oplock + ack 1 s + takeover/fencing 1/1 ; macOS reste           |
-| V26 | FAIT     | Terra + Sol  | E2     | B04       | initialisation viewport native récupérable      | premier sync + tâche persistante prouvés macOS/Windows ; natif vert à `add3e8b`                    |
-| V27 | EN COURS | Luna + Terra | E2     | V01       | glisser-déposer d’un dossier sur la fenêtre     | Chrome 13/13 + natif Windows 11/11 verts ; preuve native macOS au SHA final restant                |
+| ID  | État     | Pilote                  | Effort | Dépend de          | Livraison                                       | Critère de sortie et preuve                                                                                                                                           |
+| --- | -------- | ----------------------- | ------ | ------------------ | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| V01 | FAIT     | Terra                   | E3     | B04                | scan par lots observable                        | lots 256 + canal natif prouvés macOS/Windows ; 257 fichiers verts à `add3e8b`                                                                                         |
+| V02 | EN COURS | Terra + Sol             | E3     | V01                | annulation coopérative et reprise du scan       | Windows éligible `3d57999` : cancel/retry + abandon/takeover 1/1 ; rejeu macOS courant reste                                                                          |
+| V03 | EN COURS | Luna + Terra            | E2     | V01                | état de scan Quiet Gallery                      | Windows courant : Chrome 20/20 `e4c6421` + natif éligible `9bf4663` ; rejeu macOS reste                                                                               |
+| V04 | EN COURS | Terra                   | E2     | V01                | détection des fichiers disparus/revenus         | Windows natif éligible `9bf4663` : même identité + métadonnées après retour ; macOS reste                                                                             |
+| V05 | FAIT     | Terra + Luna            | E3     | V01                | recherche FTS root-scopée et paginée            | macOS/Windows natifs : deux racines non vides et pagination ; Windows `29dc567`                                                                                       |
+| V06 | EN COURS | Terra                   | E2     | V05                | notes Unicode et indexation FTS atomique        | catalogue `260932e` + IPC `9875230` ; persistance native Windows éligible `9bf4663` ; macOS reste                                                                     |
+| V07 | EN COURS | Luna                    | E2     | V06                | inspector métadonnées/notes                     | Chrome 20/20 `e4c6421` + persistance WebView2 Unicode éligible `9bf4663` ; macOS reste                                                                                |
+| V08 | FAIT     | Terra + Luna            | E3     | B04                | erreurs worker structurées et action de reprise | macOS/Windows natifs : corrompu, restart explicite et original intact ; Windows `add3e8b`                                                                             |
+| V09 | FAIT     | Sol + Terra             | E3     | V08                | source modifiée pendant decode + cache stale    | macOS/Windows : fencing worker/hôte/cache ; natif `29dc567`, cœur Windows `81a5433`                                                                                   |
+| V10 | FAIT     | Sol                     | E3     | B05, V01           | parcours réel 10k froid/chaud                   | macOS/Windows natifs : 10k → page 512 → grille virtualisée → Focus ; Windows `ae069b4`                                                                                |
+| V11 | EN COURS | Luna + Terra            | E2     | V10                | E2E classement/transformation/redémarrage       | Windows : état exact après deux processus Tauri à `a9e317c` ; rejeu macOS reste                                                                                       |
+| V12 | EN COURS | Sol                     | E3     | V10                | mixed-DPI, trackpad, surface/device loss        | Windows : surface/device + écran physique 96→96 `8baf8f6` ; mixed-DPI/trackpad restent                                                                                |
+| V13 | EN COURS | Sol                     | E2     | V12                | veille/reprise et changement d’écran            | Windows : écran physique 1/1 `8baf8f6` + reprise synthétique ; veille réelle reste                                                                                    |
+| V14 | EN COURS | Luna                    | E2     | V03, V28, V33      | accessibilité du parcours Viewer                | Chrome Axe + clavier/arbre virtuel WebView2 `722e09a` ; parcours Grid/Canvas et Narrator/VoiceOver humains restent                                                    |
+| V15 | EN COURS | Sol                     | E3     | V10–V14            | budgets optimisés et rapport prolongé           | Windows : OS + soak + WPR système verts `040e50d` ; process/macOS restent                                                                                             |
+| V16 | EN COURS | Luna                    | E1     | V15                | mise à jour de la vérité documentaire           | vérité Windows + validateur local synchronisés ; natif courant `8baf8f6` ; manifeste macOS restant                                                                    |
+| V17 | PLANIFIÉ | Sol                     | E3     | V01–V16, V19–V34   | bundle interne non signé macOS/Windows          | démarre, migre et conserve catalogue/board ; explicitement non distribuable                                                                                           |
+| V18 | PLANIFIÉ | Sol + Luna              | E5     | V17                | porte Viewer 0.1                                | tous les gates verts sans flakiness convertie en succès                                                                                                               |
+| V19 | EN COURS | Terra + Sol             | E3     | V02, V04           | watcher root-scopé et rescan borné              | Windows : changements + overflow→rescan Tauri verts à `a749d03` ; rejeu macOS reste                                                                                   |
+| V20 | EN COURS | Terra + Sol             | E3     | V02                | heartbeat temporel indépendant des lots         | Windows natif éligible `9bf4663` : lease sans lot + cancel/BUSY 3/3 ; macOS reste                                                                                     |
+| V21 | EN COURS | Sol + Terra             | E4     | V04, R01           | chemins OS réversibles + File ID Windows        | aucun alias lossy ; rename/case-only conserve identité sur macOS et Windows                                                                                           |
+| V22 | EN COURS | Terra + Sol             | E3     | V01, V20           | énumération réellement bornée/streamée          | Windows 1M : spool/ordre/mémoire/backpressure verts à `66153a2` ; rejeu macOS reste                                                                                   |
+| V23 | EN COURS | Sol                     | E2     | B02, V02           | ouverture/migrations catalogue sérialisées      | Windows natif éligible `48de411` : création + réouverture à 4 processus 2/2 ; macOS reste                                                                             |
+| V24 | FAIT     | Terra + Sol             | E2     | V02, V04           | présence par identité de scan                   | même milliseconde, decode rouge et snapshot tronqué ne purgent aucun présent                                                                                          |
+| V25 | EN COURS | Terra + Sol             | E2     | V02, V20           | ack d'abandon borné sur I/O fichier bloquée     | Windows natif éligible `212cb0b` : oplock + ack 1 s + takeover/fencing 1/1 ; macOS reste                                                                              |
+| V26 | FAIT     | Terra + Sol             | E2     | B04                | initialisation viewport native récupérable      | premier sync + tâche persistante prouvés macOS/Windows ; natif vert à `add3e8b`                                                                                       |
+| V27 | EN COURS | Luna + Terra            | E2     | V01                | glisser-déposer d’un dossier sur la fenêtre     | Chrome 13/13 + natif Windows 11/11 verts ; preuve native macOS au SHA final restant                                                                                   |
+| V28 | PLANIFIÉ | Terra + Luna, revue Sol | E3     | V10, V11           | contrat réversible Grid ↔ Canvas                | root/query/sélection/actif communs ; ancre Grid et caméra root/board-scopée persistées ; 100 bascules 10k mesurées jusqu’à la première frame native correcte          |
+| V29 | PLANIFIÉ | Sol + Terra             | E4     | V21, V23, V26, V28 | index spatial catalogue et extents board        | migration N−1, positions par défaut interrogeables, requête rectangle root/board-scopée, révisions et bornes globales sans chargement complet                         |
+| V30 | PLANIFIÉ | Sol + Terra             | E4     | V29                | pagination Canvas par bornes et deltas          | détail visible + overscan bornés, stale fencing, overview complet, rendu rebasé précis, culling/draw et writes GPU incrémentaux, aucun board complet par IPC          |
+| V31 | PLANIFIÉ | Terra + Luna            | E3     | V30                | Fit board, Fit selection et minimap optionnelle | cadrage exact 10k/50k sous budget ; minimap fondée sur les extents/overview, jamais sur les seules textures résidentes                                                |
+| V32 | PLANIFIÉ | Terra + Sol             | E3     | V11, V30           | lasso, déplacement groupé et Undo/Redo          | 100 nœuds déplacés fluidement, 1 000 sélectionnés, commit coalescé et reprise après fermeture forcée                                                                  |
+| V33 | PLANIFIÉ | Terra + Luna            | E3     | V10, V28           | Grid dense et navigation globale                | densités, tri/reveal actif, plages et Select all hors page ; aucune image DOM ni rupture de contexte                                                                  |
+| V34 | PLANIFIÉ | Sol                     | E4     | V15, V31–V33       | hardening 50k/100k et matériel réel             | 2 000 textures visibles, entrée OS→frame présentée, grandes coordonnées, disque lent/cache forcé, mixed-DPI, trackpad, veille/device-loss et matrice native mêmes SHA |
 
 Preuve V15 Windows courante : au SHA `2a68b3a11c532371aea07bd311e42b3b8eec2bf0`, le binaire Tauri release SHA-256
 `11874D87F8F734A92DEF44982CFBC2833E29D5B0DAADDD60503E3302D810DC6F` passe l'entrée OS Win32 1/1, puis le soak

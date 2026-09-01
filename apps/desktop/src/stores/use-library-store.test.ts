@@ -29,11 +29,55 @@ function asset(
     straightenDegrees: 0,
     crop: null,
     previewCachePath: null,
+    canvasRect: null,
   };
 }
 
 beforeEach(() => {
   useLibraryStore.setState(useLibraryStore.getInitialState(), true);
+});
+
+describe('Canvas positions', () => {
+  it('updates one location without touching another location for the same asset', () => {
+    const first = asset(0, 'first.jpg');
+    const sibling = asset(1, 'sibling.jpg', first.assetId);
+    useLibraryStore.getState().setLibrary({
+      rootId: ROOT_ID,
+      rootPath: '/library',
+      total: 2,
+      offset: 0,
+      assets: [first, sibling],
+      issues: [],
+    });
+
+    useLibraryStore.getState().updateCanvasPosition(first.locationKey, [-120, 80, 320, 180]);
+
+    expect(useLibraryStore.getState().assets[0]?.canvasRect).toEqual([-120, 80, 320, 180]);
+    expect(useLibraryStore.getState().assets[1]?.canvasRect).toBeNull();
+  });
+
+  it('updates a selected Canvas group in one store transition', () => {
+    const first = asset(0, 'first.jpg');
+    const second = asset(1, 'second.jpg');
+    useLibraryStore.getState().setLibrary({
+      rootId: ROOT_ID,
+      rootPath: '/library',
+      total: 2,
+      offset: 0,
+      assets: [first, second],
+      issues: [],
+    });
+
+    useLibraryStore.getState().updateCanvasPositions([
+      { locationKey: first.locationKey, rect: [-120, 80, 320, 180] },
+      { locationKey: second.locationKey, rect: [240, 200, 160, 90] },
+    ]);
+
+    expect(useLibraryStore.getState().assets.map((candidate) => candidate.canvasRect)).toEqual([
+      [-120, 80, 320, 180],
+      [240, 200, 160, 90],
+    ]);
+  });
 });
 
 describe('library scan summary', () => {

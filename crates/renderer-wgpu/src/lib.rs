@@ -27,6 +27,9 @@ const FRAME_LATENCY_MAX_US: usize = 100_000;
 const FRAME_LATENCY_BUCKET_COUNT: usize = FRAME_LATENCY_MAX_US / FRAME_LATENCY_BIN_US + 1;
 pub const GRID_COLUMNS: usize = 12;
 pub const GRID_CELL_HEIGHT: f64 = 196.0;
+const CANVAS_GOLDEN_ANGLE: f32 = 2.399_963_1;
+const CANVAS_RADIUS_SCALE: f64 = 92.0;
+const CANVAS_RADIUS_OFFSET: f64 = 60.0;
 const VERTICES_PER_INSTANCE: u32 = 6;
 const ATLAS_PAGE_SIZE: [u32; 2] = [2_048, 2_048];
 const ATLAS_PADDING: u32 = 2;
@@ -71,6 +74,7 @@ pub struct SceneAsset {
     pub straighten_degrees: f32,
     pub crop_rect: [f32; 4],
     pub crop_editing: bool,
+    pub canvas_rect: Option<[f32; 4]>,
     pub selected: bool,
     pub active: bool,
 }
@@ -516,6 +520,34 @@ impl SyntheticRenderer {
         true
     }
 
+    /// Moves one scene asset directly in Canvas space and refreshes both GPU instances and the
+    /// CPU spatial index. Other layouts never consult this freeform rectangle.
+    pub fn update_asset_canvas_rect(
+        &mut self,
+        queue: &wgpu::Queue,
+        asset_key: u128,
+        canvas_rect: [f32; 4],
+    ) -> bool {
+        if self.layout_mode != LayoutMode::Canvas
+            || !canvas_rect.into_iter().all(f32::is_finite)
+            || canvas_rect[2] <= 0.0
+            || canvas_rect[3] <= 0.0
+        {
+            return false;
+        }
+        let Some(asset) = self
+            .scene_assets
+            .iter_mut()
+            .find(|asset| asset.asset_key == asset_key)
+        else {
+            return false;
+        };
+        asset.canvas_rect = Some(canvas_rect);
+        self.rebuild_instances(queue, self.stats.instance_count.max(1));
+        self.rebuild_spatial_index();
+        true
+    }
+
     /// Queues an RGBA8 preview upload for a resident asset.
     ///
     /// # Errors
@@ -585,6 +617,7 @@ impl SyntheticRenderer {
                     if let Some(existing) = existing {
                         self.atlas_allocations.remove(&upload.key);
                         self.atlas_allocator.deallocate(existing);
+                        scene_changed = true;
                     }
                     let Some(created) = self.atlas_allocator.allocate([upload.width, upload.height]) else {
                         continue;
@@ -622,9 +655,9 @@ impl SyntheticRenderer {
 
         let budget = self.upload_budget.snapshot();
         self.stats.atlas_pages = self.atlas_allocator.page_count();
-        self.update_textured_asset_count();
         self.stats.deferred_uploads = budget.deferred_uploads;
         if scene_changed {
+            self.update_textured_asset_count();
             self.rebuild_instances(queue, self.stats.instance_count.max(1));
         }
     }
@@ -903,6 +936,11 @@ fn scene_rect_for_asset(
     layout_index: usize,
     compare_count: usize,
 ) -> [f32; 4] {
+    if layout_mode == LayoutMode::Canvas
+        && let Some(canvas_rect) = asset.canvas_rect
+    {
+        return canvas_rect;
+    }
     scene_rect(
         layout_mode,
         layout_index,
@@ -996,6 +1034,35 @@ pub fn grid_page_window(
     GridPageWindow { offset, limit }
 }
 
+#[must_use]
+pub fn canvas_page_window(
+    camera: Camera,
+    total_assets: usize,
+    page_size: usize,
+    max_pages: usize,
+) -> GridPageWindow {
+    if total_assets == 0 {
+        return GridPageWindow { offset: 0, limit: 0 };
+    }
+
+    let page_size = page_size.max(1);
+    let max_pages = max_pages.max(1);
+    let radius = camera.world_center.length();
+    let radial_index = ((radius - CANVAS_RADIUS_OFFSET).max(0.0) / CANVAS_RADIUS_SCALE).powi(2);
+    let target_index = (radial_index.round() as usize).min(total_assets - 1);
+    let target_page = target_index / page_size;
+    let last_page = (total_assets - 1) / page_size;
+    let first_page = target_page
+        .saturating_sub(max_pages / 2)
+        .min(last_page.saturating_sub(max_pages - 1));
+    let offset = first_page.saturating_mul(page_size);
+    let limit = page_size
+        .saturating_mul(max_pages)
+        .min(total_assets.saturating_sub(offset));
+
+    GridPageWindow { offset, limit }
+}
+
 fn scene_rect(
     layout_mode: LayoutMode,
     index: usize,
@@ -1028,8 +1095,10 @@ fn scene_rect(
             let seed = color_seed as f32;
             let width = 170.0 + (seed % 110.0);
             let height = width / aspect_ratio;
-            let angle = index as f32 * 2.399_963_1;
-            let radius = (index as f32).sqrt().mul_add(92.0, 60.0);
+            let angle = index as f32 * CANVAS_GOLDEN_ANGLE;
+            let radius = (index as f32)
+                .sqrt()
+                .mul_add(CANVAS_RADIUS_SCALE as f32, CANVAS_RADIUS_OFFSET as f32);
             [
                 angle.cos().mul_add(radius, -(width * 0.5)),
                 angle.sin().mul_add(radius, -(height * 0.5)),
@@ -1269,9 +1338,9 @@ mod tests {
 
     use super::{
         AtlasAllocation, CameraUniform, FRAME_LATENCY_WINDOW_SIZE, FrameLatencyWindow, LayoutMode,
-        PreviewKey, SceneAsset, build_scene_nodes, generate_instances, generate_scene_instances,
-        grid_page_window, hit_test_scene, is_resident_preview_target, query_scene_visibility,
-        scene_asset_rect, scene_rect,
+        PreviewKey, SceneAsset, build_scene_nodes, canvas_page_window, generate_instances,
+        generate_scene_instances, grid_page_window, hit_test_scene, is_resident_preview_target,
+        query_scene_visibility, scene_asset_rect, scene_rect,
     };
 
     #[test]
@@ -1342,6 +1411,7 @@ mod tests {
                     [0.0, 0.0, 1.0, 1.0]
                 },
                 crop_editing: index == 3,
+                canvas_rect: None,
                 selected: index == 3,
                 active: index == 3,
             })
@@ -1387,6 +1457,7 @@ mod tests {
             straighten_degrees: 0.0,
             crop_rect: [0.0, 0.0, 1.0, 1.0],
             crop_editing: false,
+            canvas_rect: None,
             selected: false,
             active: false,
         }];
@@ -1450,6 +1521,7 @@ mod tests {
                 straighten_degrees: 0.0,
                 crop_rect: [0.0, 0.0, 1.0, 1.0],
                 crop_editing: false,
+                canvas_rect: None,
                 selected: false,
                 active: false,
             },
@@ -1463,6 +1535,7 @@ mod tests {
                 straighten_degrees: 0.0,
                 crop_rect: [0.0, 0.0, 1.0, 1.0],
                 crop_editing: false,
+                canvas_rect: None,
                 selected: false,
                 active: false,
             },
@@ -1491,12 +1564,46 @@ mod tests {
             straighten_degrees: 0.0,
             crop_rect: [0.125, 0.0, 0.75, 1.0],
             crop_editing: false,
+            canvas_rect: None,
             selected: true,
             active: true,
         }];
         let rect = scene_asset_rect(LayoutMode::Grid, &assets, 10);
         assert!(rect.is_some());
         assert_eq!(scene_asset_rect(LayoutMode::Grid, &assets, 99), None);
+    }
+
+    #[test]
+    fn persisted_canvas_rect_drives_rendering_and_picking_only_in_canvas() {
+        let persisted = [-420.0, 175.0, 320.0, 180.0];
+        let asset = SceneAsset {
+            asset_key: 10,
+            layout_index: 0,
+            resident: true,
+            aspect_ratio: 4.0 / 3.0,
+            color_seed: 1,
+            quarter_turns: 0,
+            straighten_degrees: 0.0,
+            crop_rect: [0.0, 0.0, 1.0, 1.0],
+            crop_editing: false,
+            canvas_rect: Some(persisted),
+            selected: false,
+            active: false,
+        };
+
+        assert_eq!(
+            scene_asset_rect(LayoutMode::Canvas, &[asset], 10),
+            Some(persisted.map(f64::from))
+        );
+        assert_ne!(
+            scene_asset_rect(LayoutMode::Grid, &[asset], 10),
+            Some(persisted.map(f64::from))
+        );
+        assert_eq!(
+            hit_test_scene(LayoutMode::Canvas, &[asset], [-260.0, 265.0]),
+            Some(10)
+        );
+        assert_eq!(hit_test_scene(LayoutMode::Canvas, &[asset], [0.0, 0.0]), None);
     }
 
     #[test]
@@ -1511,6 +1618,7 @@ mod tests {
             straighten_degrees: 0.0,
             crop_rect: [0.0, 0.0, 1.0, 1.0],
             crop_editing: true,
+            canvas_rect: None,
             selected: true,
             active: true,
         };
@@ -1552,6 +1660,25 @@ mod tests {
     }
 
     #[test]
+    fn canvas_page_window_tracks_a_deep_spiral_position_without_unbounding_residency() {
+        let target_index = 8_192;
+        let target_rect = scene_rect(LayoutMode::Canvas, target_index, 7, 4.0 / 3.0, 0);
+        let mut camera = Camera::default();
+        camera.resize(Vec2::new(1_200.0, 800.0), 2.0);
+        camera.world_center = DVec2::new(
+            f64::from(target_rect[2].mul_add(0.5, target_rect[0])),
+            f64::from(target_rect[3].mul_add(0.5, target_rect[1])),
+        );
+
+        let window = canvas_page_window(camera, 10_000, 512, 2);
+        assert_eq!(window.offset % 512, 0);
+        assert!(window.offset > 0);
+        assert!(window.limit <= 1_024);
+        assert!(window.offset <= target_index);
+        assert!(target_index < window.offset + window.limit);
+    }
+
+    #[test]
     fn focus_layout_renders_only_the_active_asset() {
         let assets = vec![
             SceneAsset {
@@ -1564,6 +1691,7 @@ mod tests {
                 straighten_degrees: 0.0,
                 crop_rect: [0.0, 0.0, 1.0, 1.0],
                 crop_editing: false,
+                canvas_rect: None,
                 selected: false,
                 active: false,
             },
@@ -1577,6 +1705,7 @@ mod tests {
                 straighten_degrees: 0.0,
                 crop_rect: [0.0, 0.0, 1.0, 1.0],
                 crop_editing: false,
+                canvas_rect: None,
                 selected: true,
                 active: true,
             },
@@ -1603,6 +1732,7 @@ mod tests {
                 straighten_degrees: 0.0,
                 crop_rect: [0.0, 0.0, 1.0, 1.0],
                 crop_editing: false,
+                canvas_rect: None,
                 selected: index != 1,
                 active: index == 0,
             })
@@ -1679,6 +1809,7 @@ mod tests {
                 straighten_degrees: 0.0,
                 crop_rect: [0.0, 0.0, 1.0, 1.0],
                 crop_editing: false,
+                canvas_rect: None,
                 selected: false,
                 active: index == 0,
             })

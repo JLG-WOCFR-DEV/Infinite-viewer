@@ -28,7 +28,7 @@ const styles = stylex.create({
   sectionLabel: {
     margin: 0,
     color: viewerTokens.textMuted,
-    fontSize: 10,
+    fontSize: viewerTokens.fontSizeCaption,
     fontWeight: 680,
     letterSpacing: '0.08em',
     textTransform: 'uppercase',
@@ -42,7 +42,7 @@ const styles = stylex.create({
     border: 0,
     backgroundColor: 'transparent',
     color: viewerTokens.textMuted,
-    fontSize: 9,
+    fontSize: viewerTokens.fontSizeCaption,
     cursor: 'pointer',
     ':hover': {
       color: viewerTokens.text,
@@ -63,7 +63,7 @@ const styles = stylex.create({
     border: 0,
     backgroundColor: 'transparent',
     color: viewerTokens.textMuted,
-    fontSize: 11,
+    fontSize: viewerTokens.fontSizeLabel,
     fontWeight: 650,
     cursor: 'pointer',
     ':hover': {

@@ -7,9 +7,13 @@ use tauri::{AppHandle, Manager};
 
 const BENCH_PROFILE_ROOT_ENV: &str = "INFINITE_VIEWER_BENCH_PROFILE_ROOT";
 const BENCH_PROFILE_PREFIX: &str = "infinite-viewer-production-idle-";
+#[cfg(feature = "e2e")]
+const TEST_PROFILE_ROOT_ENV: &str = "INFINITE_VIEWER_TEST_PROFILE_ROOT";
+#[cfg(feature = "e2e")]
+const TEST_PROFILE_PREFIX: &str = "infinite-viewer-e2e-profile-";
 
 pub fn app_data_directory(app: &AppHandle) -> Result<PathBuf, String> {
-    if let Some(root) = benchmark_profile_root() {
+    if let Some(root) = isolated_profile_root()? {
         return Ok(root.join("app-data"));
     }
     app.path()
@@ -18,7 +22,7 @@ pub fn app_data_directory(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 pub fn app_cache_directory(app: &AppHandle) -> Result<PathBuf, String> {
-    if let Some(root) = benchmark_profile_root() {
+    if let Some(root) = isolated_profile_root()? {
         return Ok(root.join("app-cache"));
     }
     app.path()
@@ -26,22 +30,55 @@ pub fn app_cache_directory(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|error| format!("failed to resolve Infinite Viewer app cache directory: {error}"))
 }
 
-fn benchmark_profile_root() -> Option<PathBuf> {
-    validated_benchmark_profile_root(env::var_os(BENCH_PROFILE_ROOT_ENV), &env::temp_dir())
+fn isolated_profile_root() -> Result<Option<PathBuf>, String> {
+    #[cfg(feature = "e2e")]
+    if let Some(root) = validated_profile_root(
+        env::var_os(TEST_PROFILE_ROOT_ENV),
+        &env::temp_dir(),
+        TEST_PROFILE_PREFIX,
+    )
+    .map_err(|error| format!("{TEST_PROFILE_ROOT_ENV} is invalid: {error}"))?
+    {
+        return Ok(Some(root));
+    }
+    benchmark_profile_root()
 }
 
-fn validated_benchmark_profile_root(candidate: Option<OsString>, temporary_root: &Path) -> Option<PathBuf> {
-    let candidate = PathBuf::from(candidate?);
+fn benchmark_profile_root() -> Result<Option<PathBuf>, String> {
+    validated_profile_root(
+        env::var_os(BENCH_PROFILE_ROOT_ENV),
+        &env::temp_dir(),
+        BENCH_PROFILE_PREFIX,
+    )
+    .map_err(|error| format!("{BENCH_PROFILE_ROOT_ENV} is invalid: {error}"))
+}
+
+fn validated_profile_root(
+    candidate: Option<OsString>,
+    temporary_root: &Path,
+    expected_prefix: &str,
+) -> Result<Option<PathBuf>, String> {
+    let Some(candidate) = candidate else {
+        return Ok(None);
+    };
+    let candidate = PathBuf::from(candidate);
     if !candidate.is_absolute() {
-        return None;
+        return Err("the profile root must be an absolute path".to_owned());
     }
-    let candidate = fs::canonicalize(candidate).ok()?;
-    let temporary_root = fs::canonicalize(temporary_root).ok()?;
+    let candidate = fs::canonicalize(candidate)
+        .map_err(|error| format!("the profile root must already exist and be resolvable: {error}"))?;
+    let temporary_root = fs::canonicalize(temporary_root)
+        .map_err(|error| format!("the system temporary directory could not be resolved: {error}"))?;
     let has_expected_name = candidate
         .file_name()
         .and_then(|name| name.to_str())
-        .is_some_and(|name| name.starts_with(BENCH_PROFILE_PREFIX));
-    (candidate.starts_with(temporary_root) && has_expected_name).then_some(candidate)
+        .is_some_and(|name| name.starts_with(expected_prefix));
+    if !candidate.starts_with(temporary_root) || !has_expected_name {
+        return Err(format!(
+            "the profile root must be inside the system temporary directory and start with `{expected_prefix}`"
+        ));
+    }
+    Ok(Some(candidate))
 }
 
 #[cfg(test)]
@@ -50,7 +87,7 @@ mod tests {
 
     use tempfile::tempdir;
 
-    use super::{BENCH_PROFILE_PREFIX, validated_benchmark_profile_root};
+    use super::{BENCH_PROFILE_PREFIX, validated_profile_root};
 
     #[test]
     fn accepts_only_a_named_existing_child_of_the_temporary_root() -> Result<(), Box<dyn std::error::Error>> {
@@ -59,16 +96,24 @@ mod tests {
         std::fs::create_dir(&profile)?;
 
         assert_eq!(
-            validated_benchmark_profile_root(Some(profile.as_os_str().to_owned()), temporary_root.path()),
-            Some(std::fs::canonicalize(profile)?)
+            validated_profile_root(
+                Some(profile.as_os_str().to_owned()),
+                temporary_root.path(),
+                BENCH_PROFILE_PREFIX,
+            ),
+            Ok(Some(std::fs::canonicalize(profile)?))
         );
         assert_eq!(
-            validated_benchmark_profile_root(None, temporary_root.path()),
-            None
+            validated_profile_root(None, temporary_root.path(), BENCH_PROFILE_PREFIX),
+            Ok(None)
         );
-        assert_eq!(
-            validated_benchmark_profile_root(Some(OsString::from("relative-profile")), temporary_root.path()),
-            None
+        assert!(
+            validated_profile_root(
+                Some(OsString::from("relative-profile")),
+                temporary_root.path(),
+                BENCH_PROFILE_PREFIX,
+            )
+            .is_err()
         );
         Ok(())
     }
@@ -80,9 +125,41 @@ mod tests {
         let profile = outside_root.path().join(format!("{BENCH_PROFILE_PREFIX}outside"));
         std::fs::create_dir(&profile)?;
 
+        assert!(
+            validated_profile_root(
+                Some(profile.into_os_string()),
+                temporary_root.path(),
+                BENCH_PROFILE_PREFIX,
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[cfg(feature = "e2e")]
+    #[test]
+    fn accepts_a_named_e2e_profile_but_not_a_benchmark_profile() -> Result<(), Box<dyn std::error::Error>> {
+        use super::TEST_PROFILE_PREFIX;
+
+        let temporary_root = tempdir()?;
+        let profile = temporary_root.path().join(format!("{TEST_PROFILE_PREFIX}proof"));
+        std::fs::create_dir(&profile)?;
+
         assert_eq!(
-            validated_benchmark_profile_root(Some(profile.into_os_string()), temporary_root.path()),
-            None
+            validated_profile_root(
+                Some(profile.as_os_str().to_owned()),
+                temporary_root.path(),
+                TEST_PROFILE_PREFIX,
+            ),
+            Ok(Some(std::fs::canonicalize(&profile)?))
+        );
+        assert!(
+            validated_profile_root(
+                Some(profile.into_os_string()),
+                temporary_root.path(),
+                BENCH_PROFILE_PREFIX,
+            )
+            .is_err()
         );
         Ok(())
     }

@@ -36,6 +36,7 @@ function asset(index: number): BrowseAsset {
     straightenDegrees: 0,
     crop: null,
     previewCachePath: null,
+    canvasRect: null,
   };
 }
 

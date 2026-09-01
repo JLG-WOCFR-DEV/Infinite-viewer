@@ -34,11 +34,15 @@ use atlas_media_protocol::{BufferLease, ColorSpace, ImageBufferDescriptor, Pixel
 use file_type_host::FileTypeHostState;
 use library_commands::{
     LIBRARY_DROP_HOVER_EVENT, LIBRARY_FOLDER_GRANTED_EVENT, LIBRARY_FOLDER_REJECTED_EVENT, LibraryScanState,
-    grant_dropped_folder, library_browse_filtered_page, library_browse_locations, library_browse_page,
-    library_cancel_scan, library_choose_folder, library_open_last_library, library_open_sample_library,
-    library_read_asset_note, library_rotate_asset, library_rotate_assets, library_scan_folder,
-    library_search_assets, library_set_asset_note, library_set_crop, library_set_geometry,
-    library_update_classification, library_update_classifications, library_wait_scan_idle,
+    grant_dropped_folder, library_add_to_collection, library_browse_collection_page,
+    library_browse_filtered_page, library_browse_locations, library_browse_page, library_cancel_scan,
+    library_choose_folder, library_create_collection, library_delete_collection, library_list_collections,
+    library_list_recent_libraries, library_open_last_library, library_open_library,
+    library_open_sample_library, library_read_asset_note, library_remove_from_collection,
+    library_rotate_asset, library_rotate_assets, library_scan_folder, library_search_assets,
+    library_set_asset_note, library_set_canvas_position, library_set_canvas_positions, library_set_crop,
+    library_set_geometry, library_update_classification, library_update_classifications,
+    library_wait_scan_idle,
 };
 #[cfg(feature = "e2e")]
 use library_commands::{
@@ -76,8 +80,10 @@ use viewport_host::{ViewportE2eSurfaceFault, ViewportE2eSurfaceSnapshot};
 #[cfg(windows)]
 use windows_viewport_overlay::WindowsViewportInputSender;
 
+#[cfg(feature = "e2e")]
 const VIEWPORT_RESUME_EVENT: &str = "viewport://resume";
 
+#[cfg(feature = "e2e")]
 fn emit_viewport_resume(app: &AppHandle) {
     let _ = app.emit(VIEWPORT_RESUME_EVENT, ());
 }
@@ -100,12 +106,20 @@ macro_rules! desktop_invoke_handler {
             viewport_load_cached_preview,
             library_scan_folder,
             library_choose_folder,
+            library_list_recent_libraries,
+            library_list_collections,
+            library_create_collection,
+            library_delete_collection,
+            library_add_to_collection,
+            library_remove_from_collection,
+            library_open_library,
             library_open_last_library,
             library_open_sample_library,
             library_cancel_scan,
             library_wait_scan_idle,
             library_browse_page,
             library_browse_filtered_page,
+            library_browse_collection_page,
             library_browse_locations,
             library_search_assets,
             library_update_classification,
@@ -116,6 +130,8 @@ macro_rules! desktop_invoke_handler {
             library_rotate_assets,
             library_set_crop,
             library_set_geometry,
+            library_set_canvas_position,
+            library_set_canvas_positions,
             media_worker_status,
             media_worker_poll_events,
             media_worker_submit_preview,
@@ -139,6 +155,15 @@ macro_rules! desktop_invoke_handler {
 #[tauri::command]
 fn app_e2e_process_id() -> u32 {
     std::process::id()
+}
+
+#[cfg(feature = "e2e")]
+#[tauri::command]
+fn app_e2e_request_exit(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        app.exit(0);
+    });
 }
 
 #[cfg(feature = "e2e")]
@@ -229,14 +254,42 @@ async fn viewport_e2e_sync_and_surface_snapshot(
     state: State<'_, ViewportState>,
     payload: ViewportSyncPayload,
 ) -> Result<ViewportE2eSurfaceSnapshot, String> {
-    let mut host_guard = state.host.lock().await;
-    let host = host_guard
-        .as_mut()
-        .ok_or_else(|| "viewport host must be initialized before an atomic E2E sync".to_owned())?;
-    host.sync(&payload)?;
-    let snapshot = host.e2e_surface_snapshot();
-    drop(host_guard);
-    snapshot
+    let (previous_frame_index, immediate_snapshot) = {
+        let mut host_guard = state.host.lock().await;
+        let host = host_guard
+            .as_mut()
+            .ok_or_else(|| "viewport host must be initialized before an atomic E2E sync".to_owned())?;
+        let previous_frame_index = host.e2e_surface_snapshot()?.frame_index;
+        host.sync(&payload)?;
+        let snapshot = host.e2e_surface_snapshot()?;
+        let immediate_snapshot = (snapshot.frame_index > previous_frame_index).then_some(snapshot);
+        drop(host_guard);
+        (previous_frame_index, immediate_snapshot)
+    };
+    if let Some(snapshot) = immediate_snapshot {
+        return Ok(snapshot);
+    }
+
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let snapshot = {
+            let mut host_guard = state.host.lock().await;
+            let host = host_guard
+                .as_mut()
+                .ok_or_else(|| "viewport host disappeared while waiting for E2E presentation".to_owned())?;
+            if host.presentation_pending() {
+                host.retry_pending_presentation()?;
+            }
+            let snapshot = host.e2e_surface_snapshot()?;
+            drop(host_guard);
+            snapshot
+        };
+        if snapshot.frame_index > previous_frame_index {
+            return Ok(snapshot);
+        }
+    }
+
+    Err("viewport E2E sync did not present a new frame within 200 ms".to_owned())
 }
 
 #[cfg(feature = "e2e")]
@@ -262,6 +315,19 @@ async fn viewport_e2e_destroy_device(state: State<'_, ViewportState>) -> Result<
     host_guard.as_ref().map_or_else(
         || Err("viewport host must be initialized before destroying its E2E device".to_owned()),
         ViewportHost::e2e_destroy_device,
+    )
+}
+
+#[cfg(feature = "e2e")]
+#[tauri::command]
+async fn viewport_e2e_mark_device_lost(state: State<'_, ViewportState>) -> Result<(), String> {
+    let host_guard = state.host.lock().await;
+    host_guard.as_ref().map_or_else(
+        || Err("viewport host must be initialized before marking its E2E device lost".to_owned()),
+        |host| {
+            host.e2e_mark_device_lost();
+            Ok(())
+        },
     )
 }
 
@@ -531,22 +597,6 @@ fn notify_pending_viewport_presentation(state: &ViewportState, host: &ViewportHo
     }
 }
 
-async fn dispose_viewport_host_on_main_thread(
-    window: &WebviewWindow,
-    host: ViewportHost,
-) -> Result<(), String> {
-    let (sender, receiver) = oneshot::channel();
-    window
-        .run_on_main_thread(move || {
-            drop(host);
-            let _send_result = sender.send(());
-        })
-        .map_err(|error| format!("failed to schedule lost viewport disposal on the UI thread: {error}"))?;
-    receiver
-        .await
-        .map_err(|error| format!("lost viewport disposal did not return from the UI thread: {error}"))
-}
-
 #[tauri::command]
 async fn viewport_sync(
     window: WebviewWindow,
@@ -554,17 +604,8 @@ async fn viewport_sync(
     payload: ViewportSyncPayload,
 ) -> Result<ViewportSyncResult, String> {
     let mut host_guard = state.host.lock().await;
-    let mut renderer_generation = 0;
-    if let Some(lost_generation) = host_guard
-        .as_ref()
-        .filter(|host| host.is_device_lost())
-        .map(|host| host.renderer_generation().saturating_add(1))
-    {
-        renderer_generation = lost_generation;
-        let lost_host = host_guard
-            .take()
-            .ok_or_else(|| "lost viewport host disappeared before recovery".to_owned())?;
-        dispose_viewport_host_on_main_thread(&window, lost_host).await?;
+    if let Some(lost_host) = host_guard.as_mut().filter(|host| host.is_device_lost()) {
+        lost_host.recover_device().await?;
     }
     if host_guard.is_none() {
         let initial_window = window.clone();
@@ -577,7 +618,7 @@ async fn viewport_sync(
                 ViewportHost::new(
                     initial_window,
                     &initial_payload,
-                    renderer_generation,
+                    0,
                     #[cfg(windows)]
                     windows_input_sender,
                 )
@@ -1055,9 +1096,11 @@ pub fn run() -> Result<(), tauri::Error> {
         .manage(RenameCommandState::default());
     #[cfg(feature = "e2e")]
     let builder = builder.invoke_handler(desktop_invoke_handler![
+        app_e2e_request_exit,
         app_e2e_process_id,
         viewport_e2e_arm_surface_fault,
         viewport_e2e_destroy_device,
+        viewport_e2e_mark_device_lost,
         viewport_e2e_emit_resume,
         viewport_e2e_occlusion_visible,
         viewport_e2e_present,

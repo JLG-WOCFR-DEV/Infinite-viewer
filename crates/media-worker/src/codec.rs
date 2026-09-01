@@ -1,13 +1,17 @@
 use std::fs::{self, OpenOptions};
-use std::io::BufReader;
+use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use atlas_jpeg2000_codec::MAX_JPEG2000_SOURCE_BYTES;
 use atlas_media_protocol::{
     ColorSpace, ImageBufferDescriptor, ImageMetadata, MAX_PREVIEW_EDGE, MediaSource, PixelFormat,
 };
 use atlas_native_file_id::{NativeFileIdKey, NativeFileIdProbe, probe_file};
+use atlas_psd_codec::MAX_PSD_SOURCE_BYTES;
+use atlas_raw_preview_codec::{MAX_RAW_SOURCE_BYTES, RawFormat};
 use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
+use image::{DynamicImage, ImageBuffer, ImageDecoder, ImageFormat, ImageReader, Rgba};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -16,6 +20,22 @@ pub enum CodecError {
     Io(#[from] std::io::Error),
     #[error("image decode error: {0}")]
     Image(#[from] image::ImageError),
+    #[error("AVIF decode error: {0}")]
+    Avif(#[from] atlas_avif_codec::AvifCodecError),
+    #[error("JPEG 2000 decode error: {0}")]
+    Jpeg2000(#[from] atlas_jpeg2000_codec::Jpeg2000CodecError),
+    #[error("RAW preview decode error: {0}")]
+    Raw(#[from] atlas_raw_preview_codec::RawPreviewError),
+    #[error("Photoshop composite decode error: {0}")]
+    Psd(#[from] atlas_psd_codec::PsdCodecError),
+    #[cfg(target_os = "macos")]
+    #[error("macOS ImageIO decode error: {0}")]
+    AppleImageIo(#[from] imageio::ImageError),
+    #[cfg(windows)]
+    #[error("Windows HEIF decode error: {0}")]
+    WindowsHeif(#[from] atlas_platform_image_codec::HeifDecodeError),
+    #[error("SVG decode error: {0}")]
+    Svg(#[from] atlas_svg_codec::SvgDecodeError),
     #[error("unsupported image format")]
     UnsupportedFormat,
     #[error("preview edge must be greater than zero")]
@@ -42,6 +62,10 @@ pub enum CodecError {
     TimestampOverflow,
     #[error("preview stride does not fit into u32")]
     StrideOverflow,
+    #[error("decoded image dimensions do not fit into u32")]
+    DimensionOverflow,
+    #[error("decoded image buffer is inconsistent with its dimensions")]
+    InvalidDecodedBuffer,
 }
 
 #[derive(Debug)]
@@ -58,6 +82,20 @@ struct SourceFingerprint {
     modified_at: Option<SystemTime>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DetectedFormat {
+    BuiltIn(ImageFormat),
+    Avif,
+    Jpeg2000(&'static str),
+    JpegXl,
+    Psd,
+    Raw(RawFormat),
+    Svg,
+    Svgz,
+    #[cfg(any(target_os = "macos", windows))]
+    PlatformHeif(&'static str),
+}
+
 const MAX_SOURCE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_SOURCE_PIXELS: u64 = 250_000_000;
 
@@ -70,17 +108,17 @@ const MAX_SOURCE_PIXELS: u64 = 250_000_000;
 pub fn inspect_source(source: &MediaSource) -> Result<ImageMetadata, CodecError> {
     let (file, file_metadata, initial_fingerprint) = open_validated_source(source)?;
     let validation_file = file.try_clone()?;
-    let reader = ImageReader::new(BufReader::new(file)).with_guessed_format()?;
-    let format = reader.format().ok_or(CodecError::UnsupportedFormat)?;
-    ensure_supported(format)?;
-    let mut decoder = reader.into_decoder()?;
-    let (source_width, source_height) = decoder.dimensions();
-    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let path = source
+        .native_path()
+        .to_path_buf()
+        .map_err(|_| CodecError::SourceIdentityUnavailable)?;
+    let (reader, format) = prepare_reader(file, &path)?;
+    let (source_width, source_height, orientation) = inspect_dimensions(reader, format)?;
     let (display_width, display_height) = oriented_dimensions(source_width, source_height, orientation);
     validate_source_unchanged(source, &validation_file, &initial_fingerprint)?;
 
     Ok(ImageMetadata {
-        media_type: media_type(format)?.to_owned(),
+        media_type: format.media_type().to_owned(),
         source_width,
         source_height,
         display_width,
@@ -115,14 +153,13 @@ fn decode_preview_with_hook(
 
     let (file, file_metadata, initial_fingerprint) = open_validated_source(source)?;
     let validation_file = file.try_clone()?;
-    let reader = ImageReader::new(BufReader::new(file)).with_guessed_format()?;
-    let format = reader.format().ok_or(CodecError::UnsupportedFormat)?;
-    ensure_supported(format)?;
-    let mut decoder = reader.into_decoder()?;
-    let (source_width, source_height) = decoder.dimensions();
-    ensure_source_pixels(source_width, source_height)?;
-    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    let mut image = DynamicImage::from_decoder(decoder)?;
+    let path = source
+        .native_path()
+        .to_path_buf()
+        .map_err(|_| CodecError::SourceIdentityUnavailable)?;
+    let (reader, format) = prepare_reader(file, &path)?;
+    let (mut image, source_width, source_height, orientation) = decode_image(reader, format, max_edge)?;
+    let (display_width, display_height) = oriented_dimensions(source_width, source_height, orientation);
     image.apply_orientation(orientation);
 
     let preview = image
@@ -137,11 +174,11 @@ fn decode_preview_with_hook(
 
     Ok(DecodedPreview {
         metadata: ImageMetadata {
-            media_type: media_type(format)?.to_owned(),
+            media_type: format.media_type().to_owned(),
             source_width,
             source_height,
-            display_width: image.width(),
-            display_height: image.height(),
+            display_width,
+            display_height,
             orientation: orientation.to_exif(),
             byte_size: file_metadata.len(),
             modified_at_ms: modified_at_ms(&file_metadata)?,
@@ -156,6 +193,482 @@ fn decode_preview_with_hook(
         },
         rgba,
     })
+}
+
+impl DetectedFormat {
+    const fn media_type(self) -> &'static str {
+        match self {
+            Self::Avif => "image/avif",
+            Self::Jpeg2000(media_type) => media_type,
+            Self::JpegXl => "image/jxl",
+            Self::Psd => "image/vnd.adobe.photoshop",
+            Self::Raw(format) => format.media_type(),
+            Self::Svg | Self::Svgz => "image/svg+xml",
+            #[cfg(any(target_os = "macos", windows))]
+            Self::PlatformHeif(media_type) => media_type,
+            Self::BuiltIn(format) => match format {
+                ImageFormat::Bmp => "image/bmp",
+                ImageFormat::Dds => "image/vnd-ms.dds",
+                ImageFormat::Farbfeld => "image/x-farbfeld",
+                ImageFormat::Gif => "image/gif",
+                ImageFormat::Hdr => "image/vnd.radiance",
+                ImageFormat::Ico => "image/x-icon",
+                ImageFormat::Jpeg => "image/jpeg",
+                ImageFormat::OpenExr => "image/x-exr",
+                ImageFormat::Png => "image/png",
+                ImageFormat::Pnm => "image/x-portable-anymap",
+                ImageFormat::Qoi => "image/x-qoi",
+                ImageFormat::Tga => "image/x-targa",
+                ImageFormat::Tiff => "image/tiff",
+                ImageFormat::WebP => "image/webp",
+                _ => "application/octet-stream",
+            },
+        }
+    }
+}
+
+type SourceReader = ImageReader<BufReader<fs::File>>;
+
+static JPEG_XL_HOOK: OnceLock<()> = OnceLock::new();
+
+fn register_jpeg_xl_decoder() {
+    JPEG_XL_HOOK.get_or_init(|| {
+        let _ = jxl_oxide::integration::register_image_decoding_hook();
+    });
+}
+
+fn prepare_reader(
+    mut file: fs::File,
+    path: &std::path::Path,
+) -> Result<(SourceReader, DetectedFormat), CodecError> {
+    let mut prefix = [0_u8; 64];
+    let prefix_len = file.read(&mut prefix)?;
+    file.seek(SeekFrom::Start(0))?;
+    register_jpeg_xl_decoder();
+    let mut reader = ImageReader::new(BufReader::new(file)).with_guessed_format()?;
+    let raw = path
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .and_then(RawFormat::from_extension);
+    let format = if let Some(format) = raw {
+        DetectedFormat::Raw(format)
+    } else if is_jpeg2000_extension(path) || jpeg2000_media_type(&prefix[..prefix_len]).is_some() {
+        DetectedFormat::Jpeg2000(
+            jpeg2000_media_type(&prefix[..prefix_len]).ok_or(CodecError::UnsupportedFormat)?,
+        )
+    } else if has_extension(path, "psd") || has_extension(path, "psb") {
+        DetectedFormat::Psd
+    } else {
+        match reader.format() {
+            Some(ImageFormat::Avif) => DetectedFormat::Avif,
+            Some(format) => {
+                ensure_supported(format)?;
+                DetectedFormat::BuiltIn(format)
+            }
+            None if is_jpeg_xl_signature(&prefix[..prefix_len]) => DetectedFormat::JpegXl,
+            None if has_extension(path, "svg") => DetectedFormat::Svg,
+            None if has_extension(path, "svgz") => DetectedFormat::Svgz,
+            #[cfg(any(target_os = "macos", windows))]
+            None if is_heif_signature(&prefix[..prefix_len]) || has_heif_extension(path) => {
+                DetectedFormat::PlatformHeif(heif_media_type(path))
+            }
+            None => {
+                let format = path
+                    .extension()
+                    .and_then(ImageFormat::from_extension)
+                    .ok_or(CodecError::UnsupportedFormat)?;
+                if format == ImageFormat::Avif {
+                    DetectedFormat::Avif
+                } else {
+                    ensure_supported(format)?;
+                    reader.set_format(format);
+                    DetectedFormat::BuiltIn(format)
+                }
+            }
+        }
+    };
+    Ok((reader, format))
+}
+
+fn inspect_dimensions(
+    reader: SourceReader,
+    format: DetectedFormat,
+) -> Result<(u32, u32, Orientation), CodecError> {
+    if format == DetectedFormat::Avif {
+        let mut reader = reader.into_inner();
+        reader.seek(SeekFrom::Start(0))?;
+        let (width, height) = inspect_avif_dimensions(&mut reader)?;
+        return Ok((width, height, Orientation::NoTransforms));
+    }
+
+    if let DetectedFormat::Raw(raw_format) = format {
+        let bytes = read_raw_source_bytes(reader)?;
+        let metadata = atlas_raw_preview_codec::inspect_raw_preview(&bytes, raw_format, MAX_SOURCE_PIXELS)?;
+        let orientation =
+            Orientation::from_exif(metadata.orientation_exif).unwrap_or(Orientation::NoTransforms);
+        return Ok((metadata.width, metadata.height, orientation));
+    }
+
+    if matches!(format, DetectedFormat::Jpeg2000(_)) {
+        let bytes = read_jpeg2000_source_bytes(reader)?;
+        let metadata = atlas_jpeg2000_codec::inspect_jpeg2000(&bytes, MAX_SOURCE_PIXELS)?;
+        return Ok((metadata.width, metadata.height, Orientation::NoTransforms));
+    }
+
+    if format == DetectedFormat::Psd {
+        let bytes = read_psd_source_bytes(reader)?;
+        let metadata = atlas_psd_codec::inspect_psd(&bytes, MAX_SOURCE_PIXELS)?;
+        return Ok((metadata.width, metadata.height, Orientation::NoTransforms));
+    }
+
+    if matches!(format, DetectedFormat::Svg | DetectedFormat::Svgz) {
+        let bytes = read_source_bytes(reader)?;
+        let metadata = if format == DetectedFormat::Svgz {
+            atlas_svg_codec::inspect_svgz(&bytes, MAX_SOURCE_PIXELS)?
+        } else {
+            atlas_svg_codec::inspect_svg(&bytes, MAX_SOURCE_PIXELS)?
+        };
+        return Ok((metadata.width, metadata.height, Orientation::NoTransforms));
+    }
+
+    #[cfg(target_os = "macos")]
+    if matches!(format, DetectedFormat::PlatformHeif(_)) {
+        let (_source, width, height, orientation) = prepare_apple_heif_source(reader)?;
+        return Ok((width, height, orientation));
+    }
+
+    #[cfg(windows)]
+    if matches!(format, DetectedFormat::PlatformHeif(_)) {
+        let bytes = read_source_bytes(reader)?;
+        let metadata = atlas_platform_image_codec::inspect_heif(&bytes, MAX_SOURCE_PIXELS)?;
+        let orientation =
+            Orientation::from_exif(metadata.orientation_exif).unwrap_or(Orientation::NoTransforms);
+        return Ok((metadata.width, metadata.height, orientation));
+    }
+
+    let mut decoder = reader.into_decoder()?;
+    let (width, height) = decoder.dimensions();
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    Ok((width, height, orientation))
+}
+
+fn decode_image(
+    reader: SourceReader,
+    format: DetectedFormat,
+    max_edge: u16,
+) -> Result<(DynamicImage, u32, u32, Orientation), CodecError> {
+    if format == DetectedFormat::Avif {
+        let mut reader = reader.into_inner();
+        reader.seek(SeekFrom::Start(0))?;
+        let (preflight_width, preflight_height) = inspect_avif_dimensions(&mut reader)?;
+        ensure_source_pixels(preflight_width, preflight_height)?;
+        reader.seek(SeekFrom::Start(0))?;
+        let image = decode_avif(&mut reader)?;
+        let (width, height) = (image.width(), image.height());
+        ensure_source_pixels(width, height)?;
+        return Ok((image, width, height, Orientation::NoTransforms));
+    }
+
+    if let DetectedFormat::Raw(raw_format) = format {
+        let bytes = read_raw_source_bytes(reader)?;
+        let decoded =
+            atlas_raw_preview_codec::decode_raw_preview(&bytes, raw_format, max_edge, MAX_SOURCE_PIXELS)?;
+        let orientation =
+            Orientation::from_exif(decoded.metadata.orientation_exif).unwrap_or(Orientation::NoTransforms);
+        let buffer = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(decoded.width, decoded.height, decoded.rgba)
+            .ok_or(CodecError::InvalidDecodedBuffer)?;
+        return Ok((
+            DynamicImage::ImageRgba8(buffer),
+            decoded.metadata.width,
+            decoded.metadata.height,
+            orientation,
+        ));
+    }
+
+    if matches!(format, DetectedFormat::Jpeg2000(_)) {
+        let bytes = read_jpeg2000_source_bytes(reader)?;
+        let decoded = atlas_jpeg2000_codec::decode_jpeg2000_preview(&bytes, max_edge, MAX_SOURCE_PIXELS)?;
+        let buffer = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(decoded.width, decoded.height, decoded.rgba)
+            .ok_or(CodecError::InvalidDecodedBuffer)?;
+        return Ok((
+            DynamicImage::ImageRgba8(buffer),
+            decoded.metadata.width,
+            decoded.metadata.height,
+            Orientation::NoTransforms,
+        ));
+    }
+
+    if format == DetectedFormat::Psd {
+        let bytes = read_psd_source_bytes(reader)?;
+        let decoded = atlas_psd_codec::decode_psd_preview(&bytes, max_edge, MAX_SOURCE_PIXELS)?;
+        let buffer = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(decoded.width, decoded.height, decoded.rgba)
+            .ok_or(CodecError::InvalidDecodedBuffer)?;
+        return Ok((
+            DynamicImage::ImageRgba8(buffer),
+            decoded.metadata.width,
+            decoded.metadata.height,
+            Orientation::NoTransforms,
+        ));
+    }
+
+    if matches!(format, DetectedFormat::Svg | DetectedFormat::Svgz) {
+        let bytes = read_source_bytes(reader)?;
+        let decoded = if format == DetectedFormat::Svgz {
+            atlas_svg_codec::render_svgz_preview(&bytes, max_edge, MAX_SOURCE_PIXELS)?
+        } else {
+            atlas_svg_codec::render_svg_preview(&bytes, max_edge, MAX_SOURCE_PIXELS)?
+        };
+        let buffer = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(decoded.width, decoded.height, decoded.rgba)
+            .ok_or(CodecError::InvalidDecodedBuffer)?;
+        return Ok((
+            DynamicImage::ImageRgba8(buffer),
+            decoded.metadata.width,
+            decoded.metadata.height,
+            Orientation::NoTransforms,
+        ));
+    }
+
+    #[cfg(target_os = "macos")]
+    if matches!(format, DetectedFormat::PlatformHeif(_)) {
+        let (source, preflight_width, preflight_height, orientation) = prepare_apple_heif_source(reader)?;
+        ensure_source_pixels(preflight_width, preflight_height)?;
+        let decoded = source.decode_image_at_index(0)?;
+        let width = u32::try_from(decoded.width).map_err(|_| CodecError::DimensionOverflow)?;
+        let height = u32::try_from(decoded.height).map_err(|_| CodecError::DimensionOverflow)?;
+        ensure_source_pixels(width, height)?;
+        let rgba = unpremultiplied_rgba_from_bgra(decoded.bgra);
+        let buffer = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(width, height, rgba)
+            .ok_or(CodecError::InvalidDecodedBuffer)?;
+        return Ok((DynamicImage::ImageRgba8(buffer), width, height, orientation));
+    }
+
+    #[cfg(windows)]
+    if matches!(format, DetectedFormat::PlatformHeif(_)) {
+        let bytes = read_source_bytes(reader)?;
+        let decoded = atlas_platform_image_codec::decode_heif(&bytes, MAX_SOURCE_PIXELS)?;
+        let width = decoded.metadata.width;
+        let height = decoded.metadata.height;
+        let orientation =
+            Orientation::from_exif(decoded.metadata.orientation_exif).unwrap_or(Orientation::NoTransforms);
+        let buffer = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(width, height, decoded.rgba)
+            .ok_or(CodecError::InvalidDecodedBuffer)?;
+        return Ok((DynamicImage::ImageRgba8(buffer), width, height, orientation));
+    }
+
+    let mut decoder = reader.into_decoder()?;
+    let (width, height) = decoder.dimensions();
+    ensure_source_pixels(width, height)?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let image = DynamicImage::from_decoder(decoder)?;
+    Ok((image, width, height, orientation))
+}
+
+fn decode_avif(reader: &mut impl Read) -> Result<DynamicImage, CodecError> {
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes)?;
+    let decoded = atlas_avif_codec::decode_avif(&bytes, MAX_SOURCE_PIXELS)?;
+    let buffer = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(
+        decoded.metadata.width,
+        decoded.metadata.height,
+        decoded.rgba,
+    )
+    .ok_or(CodecError::InvalidDecodedBuffer)?;
+    Ok(DynamicImage::ImageRgba8(buffer))
+}
+
+fn inspect_avif_dimensions(reader: &mut (impl Read + Seek)) -> Result<(u32, u32), CodecError> {
+    reader.seek(SeekFrom::Start(0))?;
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes)?;
+    let metadata = atlas_avif_codec::inspect_avif(&bytes, MAX_SOURCE_PIXELS)?;
+    Ok((metadata.width, metadata.height))
+}
+
+fn is_jpeg_xl_signature(prefix: &[u8]) -> bool {
+    const CODESTREAM: &[u8] = &[0xff, 0x0a];
+    const CONTAINER: &[u8] = &[
+        0x00, 0x00, 0x00, 0x0c, 0x4a, 0x58, 0x4c, 0x20, 0x0d, 0x0a, 0x87, 0x0a,
+    ];
+    prefix.starts_with(CODESTREAM) || prefix.starts_with(CONTAINER)
+}
+
+fn is_jpeg2000_extension(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "j2c" | "j2k" | "jp2" | "jpc" | "jpf" | "jpg2"
+            )
+        })
+}
+
+fn jpeg2000_media_type(prefix: &[u8]) -> Option<&'static str> {
+    if prefix.starts_with(b"\0\0\0\x0cjP  ") {
+        Some("image/jp2")
+    } else if prefix.starts_with(&[0xff, 0x4f, 0xff, 0x51]) {
+        Some("image/j2c")
+    } else {
+        None
+    }
+}
+
+fn has_extension(path: &std::path::Path, expected: &str) -> bool {
+    path.extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|extension| extension.eq_ignore_ascii_case(expected))
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn has_heif_extension(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "heic" | "heics" | "heif" | "hif"
+            )
+        })
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn heif_media_type(path: &std::path::Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("heics") => "image/heic-sequence",
+        Some("heif" | "hif") => "image/heif",
+        _ => "image/heic",
+    }
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn is_heif_signature(prefix: &[u8]) -> bool {
+    if prefix.len() < 12 || &prefix[4..8] != b"ftyp" {
+        return false;
+    }
+    let major_brand = &prefix[8..12];
+    is_hevc_heif_brand(major_brand)
+        || prefix
+            .get(16..)
+            .unwrap_or_default()
+            .chunks_exact(4)
+            .any(is_hevc_heif_brand)
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn is_hevc_heif_brand(brand: &[u8]) -> bool {
+    matches!(
+        brand,
+        b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"hevm" | b"hevs"
+    )
+}
+
+fn read_source_bytes(reader: SourceReader) -> Result<Vec<u8>, CodecError> {
+    let mut reader = reader.into_inner();
+    reader.seek(SeekFrom::Start(0))?;
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn read_raw_source_bytes(reader: SourceReader) -> Result<Vec<u8>, CodecError> {
+    let mut reader = reader.into_inner();
+    reader.seek(SeekFrom::Start(0))?;
+    let mut bytes = Vec::new();
+    reader
+        .take(MAX_RAW_SOURCE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_RAW_SOURCE_BYTES {
+        return Err(atlas_raw_preview_codec::RawPreviewError::SourceTooLarge.into());
+    }
+    Ok(bytes)
+}
+
+fn read_jpeg2000_source_bytes(reader: SourceReader) -> Result<Vec<u8>, CodecError> {
+    let mut reader = reader.into_inner();
+    reader.seek(SeekFrom::Start(0))?;
+    let mut bytes = Vec::new();
+    reader
+        .take(MAX_JPEG2000_SOURCE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_JPEG2000_SOURCE_BYTES {
+        return Err(atlas_jpeg2000_codec::Jpeg2000CodecError::SourceTooLarge.into());
+    }
+    Ok(bytes)
+}
+
+fn read_psd_source_bytes(reader: SourceReader) -> Result<Vec<u8>, CodecError> {
+    let mut reader = reader.into_inner();
+    reader.seek(SeekFrom::Start(0))?;
+    let mut bytes = Vec::new();
+    reader
+        .take(MAX_PSD_SOURCE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_PSD_SOURCE_BYTES {
+        return Err(atlas_psd_codec::PsdCodecError::SourceTooLarge.into());
+    }
+    Ok(bytes)
+}
+
+#[cfg(target_os = "macos")]
+fn prepare_apple_heif_source(
+    reader: SourceReader,
+) -> Result<(imageio::ImageSource, u32, u32, Orientation), CodecError> {
+    let mut reader = reader.into_inner();
+    reader.seek(SeekFrom::Start(0))?;
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes)?;
+    let source = imageio::ImageSource::from_bytes(&bytes)?;
+    if source.frame_count() == 0 {
+        return Err(imageio::ImageError::NoImagesInSource.into());
+    }
+    let properties = source.properties_at_index(0)?;
+    let width = apple_dimension(&properties, "PixelWidth")?;
+    let height = apple_dimension(&properties, "PixelHeight")?;
+    let orientation = properties
+        .i64("Orientation")?
+        .and_then(|value| u8::try_from(value).ok())
+        .and_then(Orientation::from_exif)
+        .unwrap_or(Orientation::NoTransforms);
+    Ok((source, width, height, orientation))
+}
+
+#[cfg(target_os = "macos")]
+fn apple_dimension(properties: &imageio::ImageProperties, key: &str) -> Result<u32, CodecError> {
+    let value = properties.i64(key)?.ok_or(CodecError::InvalidDecodedBuffer)?;
+    u32::try_from(value)
+        .ok()
+        .filter(|dimension| *dimension > 0)
+        .ok_or(CodecError::DimensionOverflow)
+}
+
+#[cfg(target_os = "macos")]
+fn unpremultiplied_rgba_from_bgra(mut bgra: Vec<u8>) -> Vec<u8> {
+    for pixel in bgra.chunks_exact_mut(4) {
+        let alpha = pixel[3];
+        let red = unpremultiply_channel(pixel[2], alpha);
+        let green = unpremultiply_channel(pixel[1], alpha);
+        let blue = unpremultiply_channel(pixel[0], alpha);
+        pixel.copy_from_slice(&[red, green, blue, alpha]);
+    }
+    bgra
+}
+
+#[cfg(target_os = "macos")]
+fn unpremultiply_channel(value: u8, alpha: u8) -> u8 {
+    match alpha {
+        0 => 0,
+        u8::MAX => value,
+        _ => {
+            let unpremultiplied =
+                (u16::from(value) * u16::from(u8::MAX) + u16::from(alpha) / 2) / u16::from(alpha);
+            u8::try_from(unpremultiplied.min(u16::from(u8::MAX))).unwrap_or(u8::MAX)
+        }
+    }
 }
 
 fn open_validated_source(
@@ -291,15 +804,20 @@ fn modified_at_ms(metadata: &fs::Metadata) -> Result<Option<i64>, CodecError> {
 
 const fn ensure_supported(format: ImageFormat) -> Result<(), CodecError> {
     match format {
-        ImageFormat::Jpeg | ImageFormat::Png => Ok(()),
-        _ => Err(CodecError::UnsupportedFormat),
-    }
-}
-
-const fn media_type(format: ImageFormat) -> Result<&'static str, CodecError> {
-    match format {
-        ImageFormat::Jpeg => Ok("image/jpeg"),
-        ImageFormat::Png => Ok("image/png"),
+        ImageFormat::Bmp
+        | ImageFormat::Dds
+        | ImageFormat::Farbfeld
+        | ImageFormat::Gif
+        | ImageFormat::Hdr
+        | ImageFormat::Ico
+        | ImageFormat::Jpeg
+        | ImageFormat::OpenExr
+        | ImageFormat::Png
+        | ImageFormat::Pnm
+        | ImageFormat::Qoi
+        | ImageFormat::Tga
+        | ImageFormat::Tiff
+        | ImageFormat::WebP => Ok(()),
         _ => Err(CodecError::UnsupportedFormat),
     }
 }
@@ -322,12 +840,58 @@ mod tests {
     use atlas_media_protocol::MediaSource;
     #[cfg(any(unix, windows))]
     use atlas_native_file_id::{NativeFileIdProbe, probe_path};
+    use base64::Engine as _;
     use image::{ImageBuffer, ImageFormat, Rgba};
     use tempfile::tempdir;
 
     #[cfg(any(unix, windows))]
     use super::decode_preview_with_hook;
     use super::{CodecError, decode_preview, inspect_source};
+
+    const JPEG_XL_FIXTURE: &[u8] = &[
+        0xff, 0x0a, 0x30, 0x54, 0x10, 0x09, 0x08, 0x06, 0x01, 0x00, 0x78, 0x00, 0x4b, 0x38, 0x41, 0x3c, 0xb6,
+        0x3a, 0x51, 0xfe, 0x00, 0x47, 0x1e, 0xa0, 0x85, 0xb8, 0x27, 0x1a, 0x48, 0x45, 0x84, 0x1b, 0x71, 0x4f,
+        0xa8, 0x3e, 0x8e, 0x30, 0x03, 0x92, 0x84, 0x01,
+    ];
+
+    // 64x64 lossless reference image from the permissively licensed OxideAV AVIF corpus.
+    const AVIF_FIXTURE: &[u8] = &[
+        0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66, 0x00, 0x00, 0x00, 0x00, 0x61,
+        0x76, 0x69, 0x66, 0x6d, 0x69, 0x66, 0x31, 0x6d, 0x69, 0x61, 0x66, 0x4d, 0x41, 0x31, 0x41, 0x00, 0x00,
+        0x00, 0xeb, 0x6d, 0x65, 0x74, 0x61, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x21, 0x68, 0x64, 0x6c,
+        0x72, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x70, 0x69, 0x63, 0x74, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0e, 0x70, 0x69, 0x74, 0x6d,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x1e, 0x69, 0x6c, 0x6f, 0x63, 0x00, 0x00, 0x00,
+        0x00, 0x44, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x13, 0x00, 0x00,
+        0x00, 0x24, 0x00, 0x00, 0x00, 0x28, 0x69, 0x69, 0x6e, 0x66, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x00, 0x00, 0x1a, 0x69, 0x6e, 0x66, 0x65, 0x02, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x61, 0x76,
+        0x30, 0x31, 0x43, 0x6f, 0x6c, 0x6f, 0x72, 0x00, 0x00, 0x00, 0x00, 0x6a, 0x69, 0x70, 0x72, 0x70, 0x00,
+        0x00, 0x00, 0x4b, 0x69, 0x70, 0x63, 0x6f, 0x00, 0x00, 0x00, 0x14, 0x69, 0x73, 0x70, 0x65, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0x10, 0x70, 0x69, 0x78,
+        0x69, 0x00, 0x00, 0x00, 0x00, 0x03, 0x08, 0x08, 0x08, 0x00, 0x00, 0x00, 0x0c, 0x61, 0x76, 0x31, 0x43,
+        0x81, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x13, 0x63, 0x6f, 0x6c, 0x72, 0x6e, 0x63, 0x6c, 0x78, 0x00,
+        0x01, 0x00, 0x02, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x17, 0x69, 0x70, 0x6d, 0x61, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x04, 0x01, 0x02, 0x83, 0x04, 0x00, 0x00, 0x00, 0x2c, 0x6d,
+        0x64, 0x61, 0x74, 0x12, 0x00, 0x0a, 0x06, 0x38, 0x15, 0x7f, 0xfd, 0x82, 0x40, 0x32, 0x18, 0x10, 0x00,
+        0x00, 0xb4, 0x51, 0xb4, 0xf0, 0xc4, 0xf3, 0x81, 0x19, 0x01, 0xe6, 0xef, 0x6a, 0x5f, 0x44, 0xd0, 0x79,
+        0x17, 0xc5, 0xfe, 0x06, 0x54,
+    ];
+
+    const AVIF_ALPHA_IROT_FIXTURE_BASE64: &str =
+        include_str!("../../../tests/fixtures/libavif-alpha-irot.avif.b64");
+    const DDS_DXT1_FIXTURE_BASE64: &str = include_str!("../../../tests/fixtures/dds-dxt1-red-4x4.dds.b64");
+    const DNG_FIXTURE_BASE64: &str =
+        include_str!("../../../tests/fixtures/dng-embedded-preview-32x32.dng.b64");
+    const JP2_FIXTURE_BASE64: &str =
+        include_str!("../../../tests/fixtures/openjpeg-lossless-rgba-32x32.jp2.b64");
+    const J2K_FIXTURE_BASE64: &str =
+        include_str!("../../../tests/fixtures/openjpeg-lossy-rgb-512x384.j2k.b64");
+    const PSD_FIXTURE_BASE64: &str =
+        include_str!("../../../tests/fixtures/upstream-psd-0.3.5-rle-alpha.psd.b64");
+    const SVGZ_FIXTURE_BASE64: &str = include_str!("../../../tests/fixtures/svgz-red-40x20.svgz.b64");
+
+    #[cfg(any(target_os = "macos", windows))]
+    const HEIC_FIXTURE_BASE64: &str = include_str!("../../../tests/fixtures/macos-imageio-tiny.heic.b64");
 
     #[test]
     fn inspects_and_decodes_png_without_exceeding_requested_edge() -> Result<(), Box<dyn std::error::Error>> {
@@ -350,6 +914,333 @@ mod tests {
             decode_preview(&source, atlas_media_protocol::MAX_PREVIEW_EDGE.saturating_add(1)),
             Err(CodecError::PreviewEdgeTooLarge)
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn decodes_common_raster_formats_through_the_worker() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let image = ImageBuffer::from_pixel(12, 7, Rgba([10_u8, 20, 30, 255]));
+        for (extension, format, expected_media_type) in [
+            ("bmp", ImageFormat::Bmp, "image/bmp"),
+            ("gif", ImageFormat::Gif, "image/gif"),
+            ("ico", ImageFormat::Ico, "image/x-icon"),
+            ("qoi", ImageFormat::Qoi, "image/x-qoi"),
+            ("tga", ImageFormat::Tga, "image/x-targa"),
+            ("tiff", ImageFormat::Tiff, "image/tiff"),
+            ("webp", ImageFormat::WebP, "image/webp"),
+        ] {
+            let path = directory.path().join(format!("sample.{extension}"));
+            image.save_with_format(&path, format)?;
+            let source = MediaSource::from_absolute_path(&path, None, None, None)?;
+            let metadata = inspect_source(&source)?;
+            let preview = decode_preview(&source, 32)?;
+            assert_eq!(metadata.media_type, expected_media_type);
+            assert_eq!((metadata.source_width, metadata.source_height), (12, 7));
+            assert!(preview.descriptor.width <= 32 && preview.descriptor.height <= 32);
+            assert_eq!(
+                preview.rgba.len(),
+                preview.descriptor.width as usize * preview.descriptor.height as usize * 4
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn decodes_jpeg_xl_and_avif_without_system_codecs() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        for (file_name, bytes, expected_media_type) in [
+            ("tiny.jxl", JPEG_XL_FIXTURE, "image/jxl"),
+            ("red.avif", AVIF_FIXTURE, "image/avif"),
+        ] {
+            let path = directory.path().join(file_name);
+            std::fs::write(&path, bytes)?;
+            let source = MediaSource::from_absolute_path(&path, None, None, None)?;
+            let metadata = inspect_source(&source)?;
+            let preview = decode_preview(&source, 64)?;
+            assert_eq!(metadata.media_type, expected_media_type);
+            assert!(metadata.source_width > 0 && metadata.source_height > 0);
+            assert!(preview.descriptor.width > 0 && preview.descriptor.height > 0);
+            assert_eq!(
+                preview.rgba.len(),
+                preview.descriptor.width as usize * preview.descriptor.height as usize * 4
+            );
+            if file_name == "red.avif" {
+                assert_eq!((metadata.source_width, metadata.source_height), (64, 64));
+                assert_eq!((preview.descriptor.width, preview.descriptor.height), (64, 64));
+                assert!(
+                    preview
+                        .rgba
+                        .chunks_exact(4)
+                        .all(|pixel| { pixel[0] > pixel[1] && pixel[0] > pixel[2] && pixel[3] == u8::MAX })
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn decodes_avif_alpha_with_transformed_catalogue_dimensions() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let path = directory.path().join("alpha-rotated.avif");
+        let encoded =
+            base64::engine::general_purpose::STANDARD.decode(AVIF_ALPHA_IROT_FIXTURE_BASE64.trim())?;
+        std::fs::write(&path, encoded)?;
+        let source = MediaSource::from_absolute_path(&path, None, None, None)?;
+
+        let metadata = inspect_source(&source)?;
+        assert_eq!(metadata.media_type, "image/avif");
+        assert_eq!((metadata.source_width, metadata.source_height), (256, 512));
+        let preview = decode_preview(&source, 640)?;
+        assert_eq!((preview.descriptor.width, preview.descriptor.height), (320, 640));
+        assert!(preview.rgba.chunks_exact(4).any(|pixel| pixel[3] < u8::MAX));
+        assert!(preview.rgba.chunks_exact(4).any(|pixel| pixel[3] == u8::MAX));
+        Ok(())
+    }
+
+    #[test]
+    fn inspects_and_decodes_svg_at_the_requested_preview_edge() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let path = directory.path().join("vector.svg");
+        std::fs::write(
+            &path,
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400">
+                <rect width="800" height="400" fill="#22aa66"/>
+            </svg>"##,
+        )?;
+        let source = MediaSource::from_absolute_path(&path, None, None, None)?;
+
+        let metadata = inspect_source(&source)?;
+        assert_eq!(metadata.media_type, "image/svg+xml");
+        assert_eq!((metadata.source_width, metadata.source_height), (800, 400));
+        assert_eq!((metadata.display_width, metadata.display_height), (800, 400));
+
+        let preview = decode_preview(&source, 100)?;
+        assert_eq!((preview.descriptor.width, preview.descriptor.height), (100, 50));
+        assert_eq!(
+            (preview.metadata.display_width, preview.metadata.display_height),
+            (800, 400)
+        );
+        assert_eq!(preview.rgba.len(), 100 * 50 * 4);
+        Ok(())
+    }
+
+    #[test]
+    fn inspects_and_decodes_svgz_and_dxt1_dds() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        for (file_name, fixture, media_type, source_size, preview_size) in [
+            (
+                "compressed.svgz",
+                SVGZ_FIXTURE_BASE64,
+                "image/svg+xml",
+                (40, 20),
+                (10, 5),
+            ),
+            (
+                "texture.dds",
+                DDS_DXT1_FIXTURE_BASE64,
+                "image/vnd-ms.dds",
+                (4, 4),
+                (10, 10),
+            ),
+        ] {
+            let path = directory.path().join(file_name);
+            let encoded = base64::engine::general_purpose::STANDARD.decode(fixture.trim())?;
+            std::fs::write(&path, encoded)?;
+            let source = MediaSource::from_absolute_path(&path, None, None, None)?;
+            let metadata = inspect_source(&source)?;
+            assert_eq!(metadata.media_type, media_type);
+            assert_eq!((metadata.source_width, metadata.source_height), source_size);
+            let preview = decode_preview(&source, 10)?;
+            assert_eq!(
+                (preview.descriptor.width, preview.descriptor.height),
+                preview_size
+            );
+            assert_eq!(
+                preview.rgba.len(),
+                preview.descriptor.width as usize * preview.descriptor.height as usize * 4
+            );
+            assert!(
+                preview
+                    .rgba
+                    .chunks_exact(4)
+                    .all(|pixel| pixel[0] > pixel[1] && pixel[0] > pixel[2])
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn inspects_and_decodes_a_dng_embedded_preview() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let path = directory.path().join("camera.dng");
+        let encoded = base64::engine::general_purpose::STANDARD.decode(DNG_FIXTURE_BASE64.trim())?;
+        std::fs::write(&path, encoded)?;
+        let source = MediaSource::from_absolute_path(&path, None, None, None)?;
+
+        let metadata = inspect_source(&source)?;
+        assert_eq!(metadata.media_type, "image/x-adobe-dng");
+        assert_eq!((metadata.source_width, metadata.source_height), (32, 32));
+        let preview = decode_preview(&source, 16)?;
+        assert_eq!((preview.descriptor.width, preview.descriptor.height), (16, 16));
+        assert_eq!(preview.rgba.len(), 16 * 16 * 4);
+        Ok(())
+    }
+
+    #[test]
+    fn inspects_and_decodes_jp2_and_raw_j2k() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let jp2_path = directory.path().join("lossless.jp2");
+        let j2k_path = directory.path().join("signature-wins.jp2");
+        std::fs::write(
+            &jp2_path,
+            base64::engine::general_purpose::STANDARD
+                .decode(JP2_FIXTURE_BASE64.split_whitespace().collect::<String>())?,
+        )?;
+        std::fs::write(
+            &j2k_path,
+            base64::engine::general_purpose::STANDARD
+                .decode(J2K_FIXTURE_BASE64.split_whitespace().collect::<String>())?,
+        )?;
+
+        let jp2_source = MediaSource::from_absolute_path(&jp2_path, None, None, None)?;
+        let jp2_metadata = inspect_source(&jp2_source)?;
+        assert_eq!(jp2_metadata.media_type, "image/jp2");
+        assert_eq!((jp2_metadata.source_width, jp2_metadata.source_height), (32, 32));
+        let jp2_preview = decode_preview(&jp2_source, 16)?;
+        assert_eq!(
+            (jp2_preview.descriptor.width, jp2_preview.descriptor.height),
+            (16, 16)
+        );
+        assert!(jp2_preview.rgba.chunks_exact(4).any(|pixel| pixel[3] < u8::MAX));
+
+        let j2k_source = MediaSource::from_absolute_path(&j2k_path, None, None, None)?;
+        let j2k_metadata = inspect_source(&j2k_source)?;
+        assert_eq!(j2k_metadata.media_type, "image/j2c");
+        assert_eq!(
+            (j2k_metadata.source_width, j2k_metadata.source_height),
+            (512, 384)
+        );
+        let j2k_preview = decode_preview(&j2k_source, 128)?;
+        assert_eq!(
+            (j2k_preview.descriptor.width, j2k_preview.descriptor.height),
+            (128, 96)
+        );
+        assert!(j2k_preview.rgba.chunks_exact(4).all(|pixel| pixel[3] == u8::MAX));
+        Ok(())
+    }
+
+    #[test]
+    fn inspects_and_decodes_a_flattened_photoshop_document() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let path = directory.path().join("composition.psd");
+        let encoded = base64::engine::general_purpose::STANDARD
+            .decode(PSD_FIXTURE_BASE64.split_whitespace().collect::<String>())?;
+        std::fs::write(&path, encoded)?;
+        let source = MediaSource::from_absolute_path(&path, None, None, None)?;
+
+        let metadata = inspect_source(&source)?;
+        assert_eq!(metadata.media_type, "image/vnd.adobe.photoshop");
+        assert_eq!((metadata.source_width, metadata.source_height), (16, 16));
+        let preview = decode_preview(&source, 16)?;
+        assert_eq!((preview.descriptor.width, preview.descriptor.height), (16, 16));
+        for (index, pixel) in preview.rgba.chunks_exact(4).enumerate() {
+            let x = index % 16;
+            let y = index / 16;
+            if (1..=9).contains(&x) && (1..=9).contains(&y) {
+                assert_eq!(pixel, [255, 0, 0, 255]);
+            } else {
+                assert_eq!(pixel[3], 0);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_dng_is_rejected_without_aborting_the_worker() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let path = directory.path().join("malformed.dng");
+        std::fs::write(&path, b"II*\0\x08\0\0\0")?;
+        let source = MediaSource::from_absolute_path(&path, None, None, None)?;
+
+        assert!(matches!(
+            inspect_source(&source),
+            Err(CodecError::Raw(
+                atlas_raw_preview_codec::RawPreviewError::EmbeddedPreviewMissing
+            ))
+        ));
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn decodes_heic_through_macos_imageio_with_worker_guardrails() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let path = directory.path().join("iphone.heic");
+        let encoded = base64::engine::general_purpose::STANDARD.decode(HEIC_FIXTURE_BASE64.trim())?;
+        std::fs::write(&path, encoded)?;
+        let source = MediaSource::from_absolute_path(&path, None, None, None)?;
+
+        let metadata = inspect_source(&source)?;
+        assert_eq!(metadata.media_type, "image/heic");
+        assert_eq!((metadata.source_width, metadata.source_height), (512, 384));
+        let preview = decode_preview(&source, 8)?;
+        assert_eq!((preview.descriptor.width, preview.descriptor.height), (8, 6));
+        assert_eq!(preview.rgba.len(), 8 * 6 * 4);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn decodes_heic_through_windows_wic_with_worker_guardrails() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let path = directory.path().join("iphone.heic");
+        let encoded = base64::engine::general_purpose::STANDARD.decode(HEIC_FIXTURE_BASE64.trim())?;
+        std::fs::write(&path, encoded)?;
+        let source = MediaSource::from_absolute_path(&path, None, None, None)?;
+
+        let metadata = inspect_source(&source)?;
+        assert_eq!(metadata.media_type, "image/heic");
+        assert_eq!((metadata.source_width, metadata.source_height), (512, 384));
+        let preview = decode_preview(&source, 8)?;
+        assert_eq!((preview.descriptor.width, preview.descriptor.height), (8, 6));
+        assert_eq!(preview.rgba.len(), 8 * 6 * 4);
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn malformed_heic_is_rejected_without_aborting_the_worker() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let path = directory.path().join("malformed.heic");
+        std::fs::write(&path, b"\0\0\0\x18ftypheic\0\0\0\0heic")?;
+        let source = MediaSource::from_absolute_path(&path, None, None, None)?;
+        assert!(matches!(
+            inspect_source(&source),
+            Err(CodecError::AppleImageIo(_))
+        ));
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn unpremultiplies_and_reorders_imageio_bgra_pixels() {
+        assert_eq!(
+            super::unpremultiplied_rgba_from_bgra(vec![25, 50, 100, 128, 4, 3, 2, 0]),
+            [199, 100, 50, 128, 0, 0, 0, 0]
+        );
+    }
+
+    #[test]
+    fn malformed_avif_is_rejected_without_aborting_the_worker() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let path = directory.path().join("malformed.avif");
+        let mut malformed = AVIF_FIXTURE.to_vec();
+        malformed.remove(79);
+        std::fs::write(&path, malformed)?;
+        let source = MediaSource::from_absolute_path(&path, None, None, None)?;
+
+        assert!(matches!(inspect_source(&source), Err(CodecError::Avif(_))));
         Ok(())
     }
 

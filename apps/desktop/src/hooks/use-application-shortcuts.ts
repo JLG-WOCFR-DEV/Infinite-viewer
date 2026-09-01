@@ -11,18 +11,22 @@ import {
   eventBlocksApplicationShortcut,
   targetIsViewport,
 } from '../keyboard-shortcuts';
+import { shortcutMatches, type ShortcutBindings } from '../shortcut-bindings';
 
 type ShortcutActionResult = void | Promise<unknown>;
 
 interface UseApplicationShortcutsOptions {
   readonly commandPaletteOpen: boolean;
+  readonly preferencesOpen: boolean;
   readonly cropDraftActive: boolean;
   readonly layoutMode: LayoutMode;
   readonly renameActive: boolean;
   readonly selectedLocationKey: string | null;
   readonly selectedAssetCount: number;
   readonly selectedContentAssets: ReadonlyArray<BrowseAsset>;
+  readonly shortcutBindings: ShortcutBindings;
   readonly onSetCommandPaletteOpen: (open: boolean) => void;
+  readonly onSetPreferencesOpen: (open: boolean) => void;
   readonly onToggleDiagnosticConsole: () => void;
   readonly onDiscardCrop: () => void;
   readonly onEnterCompare: () => void;
@@ -40,17 +44,21 @@ interface UseApplicationShortcutsOptions {
   readonly onMoveSelection: (delta: number, extend: boolean) => void;
   readonly onMoveSelectionToBoundary: (boundary: 'first' | 'last', extend: boolean) => void;
   readonly onRevealSelection: () => void;
+  readonly onZoom: (direction: -1 | 1) => void;
 }
 
 export function useApplicationShortcuts({
   commandPaletteOpen,
+  preferencesOpen,
   cropDraftActive,
   layoutMode,
   renameActive,
   selectedLocationKey,
   selectedAssetCount,
   selectedContentAssets,
+  shortcutBindings,
   onSetCommandPaletteOpen,
+  onSetPreferencesOpen,
   onToggleDiagnosticConsole,
   onDiscardCrop,
   onEnterCompare,
@@ -66,9 +74,17 @@ export function useApplicationShortcuts({
   onMoveSelection,
   onMoveSelectionToBoundary,
   onRevealSelection,
+  onZoom,
 }: UseApplicationShortcutsOptions) {
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    if (event.defaultPrevented || event.isComposing || renameActive) return;
+    if (event.defaultPrevented || event.isComposing) return;
+
+    if (shortcutMatches(event, 'primary+,')) {
+      event.preventDefault();
+      onSetPreferencesOpen(!preferencesOpen);
+      return;
+    }
+    if (preferencesOpen || renameActive) return;
 
     const modifier = event.metaKey || event.ctrlKey;
     if (modifier && event.key.toLowerCase() === 'k') {
@@ -121,7 +137,7 @@ export function useApplicationShortcuts({
       return;
     }
     if (
-      event.key === 'Enter' &&
+      shortcutMatches(event, shortcutBindings.enterFocus) &&
       !commandPaletteOpen &&
       selectedLocationKey &&
       targetIsViewport(event.target)
@@ -149,11 +165,27 @@ export function useApplicationShortcuts({
       !event.ctrlKey &&
       !event.altKey &&
       targetIsViewport(event.target) &&
-      event.key.toLowerCase() === 'r' &&
+      (shortcutMatches(event, shortcutBindings.rotateClockwise) ||
+        shortcutMatches(event, shortcutBindings.rotateCounterclockwise)) &&
       selectedAssetCount > 0
     ) {
       event.preventDefault();
-      void onRotate(event.shiftKey ? 'counterclockwise' : 'clockwise');
+      void onRotate(
+        shortcutMatches(event, shortcutBindings.rotateCounterclockwise) ? 'counterclockwise' : 'clockwise',
+      );
+      return;
+    }
+
+    if (
+      !event.defaultPrevented &&
+      !commandPaletteOpen &&
+      targetIsViewport(event.target) &&
+      selectedContentAssets.length > 0 &&
+      shortcutMatches(event, shortcutBindings.toggleFavorite)
+    ) {
+      event.preventDefault();
+      const favorite = selectedContentAssets.every((asset) => asset.favorite);
+      void onClassificationChange({ favorite: !favorite });
       return;
     }
 
@@ -170,9 +202,6 @@ export function useApplicationShortcuts({
         event.preventDefault();
         if (shortcut.kind === 'rating') {
           void onClassificationChange({ rating: shortcut.rating });
-        } else if (shortcut.kind === 'favorite') {
-          const favorite = selectedContentAssets.every((asset) => asset.favorite);
-          void onClassificationChange({ favorite: !favorite });
         } else {
           const labelled = selectedContentAssets.every((asset) => asset.label === shortcut.label);
           void onClassificationChange({ label: labelled ? null : shortcut.label });
@@ -182,6 +211,16 @@ export function useApplicationShortcuts({
     }
 
     if (event.defaultPrevented || commandPaletteOpen || !targetIsViewport(event.target)) return;
+    if (shortcutMatches(event, shortcutBindings.zoomIn)) {
+      event.preventDefault();
+      onZoom(1);
+      return;
+    }
+    if (shortcutMatches(event, shortcutBindings.zoomOut)) {
+      event.preventDefault();
+      onZoom(-1);
+      return;
+    }
     if (modifier && event.key.toLowerCase() === 'a') {
       event.preventDefault();
       if (layoutMode !== 'compare') onSelectAll();
@@ -190,13 +229,21 @@ export function useApplicationShortcuts({
     if (modifier || event.altKey) return;
 
     if (layoutMode === 'focus') {
+      if (shortcutMatches(event, shortcutBindings.previousImage)) {
+        event.preventDefault();
+        onNavigateFocus(-1);
+        return;
+      }
+      if (shortcutMatches(event, shortcutBindings.nextImage)) {
+        event.preventDefault();
+        onNavigateFocus(1);
+        return;
+      }
       switch (event.key) {
-        case 'ArrowLeft':
         case 'ArrowUp':
           event.preventDefault();
           onNavigateFocus(-1);
           return;
-        case 'ArrowRight':
         case 'ArrowDown':
           event.preventDefault();
           onNavigateFocus(1);
@@ -214,13 +261,21 @@ export function useApplicationShortcuts({
       }
     }
     if (layoutMode === 'compare') {
+      if (shortcutMatches(event, shortcutBindings.previousImage)) {
+        event.preventDefault();
+        onNavigateFocus(-1);
+        return;
+      }
+      if (shortcutMatches(event, shortcutBindings.nextImage)) {
+        event.preventDefault();
+        onNavigateFocus(1);
+        return;
+      }
       switch (event.key) {
-        case 'ArrowLeft':
         case 'ArrowUp':
           event.preventDefault();
           onNavigateFocus(-1);
           return;
-        case 'ArrowRight':
         case 'ArrowDown':
           event.preventDefault();
           onNavigateFocus(1);

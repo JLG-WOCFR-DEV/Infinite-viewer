@@ -19,6 +19,7 @@ interface BrowsePageWindowOptions {
   readonly loadedLimit: number;
   readonly catalogRevision: number;
   readonly filter: BrowseClassificationFilter;
+  readonly collectionId: string | null;
   readonly onPage: (page: BrowsePage, expectedCatalogRevision: number) => void;
 }
 
@@ -30,6 +31,7 @@ export function useBrowsePageWindow({
   loadedLimit,
   catalogRevision,
   filter,
+  collectionId,
   onPage,
 }: BrowsePageWindowOptions): void {
   const loadedRef = useRef({ offset: loadedOffset, limit: loadedLimit });
@@ -60,7 +62,7 @@ export function useBrowsePageWindow({
         requestedKey = requestKey;
         const generation = ++pageGeneration;
         const expectedCatalogRevision = catalogRevision;
-        void readBrowsePage(rootId, target.offset, target.limit, filter)
+        void readBrowsePage(rootId, target.offset, target.limit, filter, collectionId)
           .then((page) => {
             if (cancelled || generation !== pageGeneration) return;
             onPageRef.current(page, expectedCatalogRevision);
@@ -83,5 +85,5 @@ export function useBrowsePageWindow({
       pageGeneration += 1;
       window.clearInterval(interval);
     };
-  }, [catalogRevision, filter, layoutMode, rootId, total]);
+  }, [catalogRevision, collectionId, filter, layoutMode, rootId, total]);
 }

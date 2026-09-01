@@ -4,7 +4,9 @@ import type { WdioTauriConfig } from '@wdio/native-types';
 
 import {
   desktopArtifactRoot,
+  desktopDriverPort,
   prepareDesktopArtifactDirectories,
+  requestDesktopE2EExit,
   resolveDesktopBinaryPath,
   sanitizeE2EArtifacts,
 } from './desktop-e2e-support';
@@ -55,7 +57,7 @@ export const config: WdioTauriConfig = {
       {
         appBinaryPath,
         driverProvider: 'embedded',
-        embeddedPort: 4445,
+        embeddedPort: desktopDriverPort(),
         captureBackendLogs: true,
         captureFrontendLogs: true,
         startTimeout: 90_000,
@@ -66,4 +68,5 @@ export const config: WdioTauriConfig = {
   mochaOpts: { ui: 'bdd', timeout: 90_000 },
   onPrepare: async () => prepareDesktopArtifactDirectories(),
   onComplete: async () => sanitizeE2EArtifacts(),
+  after: requestDesktopE2EExit,
 };

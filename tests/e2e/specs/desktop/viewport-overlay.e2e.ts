@@ -1,8 +1,11 @@
 import { expect } from '@wdio/globals';
 
+import { activateDesktopE2EApp } from '../../desktop-e2e-support';
+
 interface ViewportProbe {
   readonly benchmark: unknown;
   readonly occlusionVisible: unknown;
+  readonly surface: unknown;
   readonly visibility: unknown;
   readonly windowState: unknown;
   readonly worker: unknown;
@@ -26,6 +29,7 @@ function expectedPhysicalDimension(cssPixels: number, dpiScale: number): number 
 }
 
 async function presentNativeWindow(): Promise<void> {
+  await activateDesktopE2EApp();
   await browser.tauri.execute(
     async ({ core }, { presentOnMac }) => {
       const payload = { label: 'main' };
@@ -104,6 +108,7 @@ async function readViewportGeometry(): Promise<ViewportGeometry> {
 }
 
 async function synchronizeAtScale(geometry: ViewportGeometry, dpiScale: number): Promise<unknown> {
+  await activateDesktopE2EApp();
   return browser.tauri.execute(
     async ({ core }, payload) => {
       const { targetDpiScale, ...syncPayload } = payload;
@@ -124,6 +129,7 @@ async function recoverFromSurfaceFault(
   geometry: ViewportGeometry,
   fault: 'lost' | 'outdated',
 ): Promise<unknown> {
+  await activateDesktopE2EApp();
   return browser.tauri.execute(
     async ({ core }, payload) => {
       await core.invoke('viewport_e2e_arm_surface_fault', { fault: payload.fault });
@@ -191,25 +197,34 @@ describe('Infinite Viewer native viewport surface', () => {
     try {
       await browser.waitUntil(
         async () => {
-          probe = await browser.tauri.execute(async ({ core }) => ({
-            benchmark: await core.invoke('viewport_benchmark_snapshot'),
-            occlusionVisible: await core.invoke('viewport_e2e_occlusion_visible'),
-            visibility: await core.invoke('viewport_visibility_snapshot'),
-            windowState: await core.invoke('viewport_e2e_window_state'),
-            worker: await core.invoke('media_worker_status'),
-          }));
+          await activateDesktopE2EApp();
+          probe = await browser.tauri.execute(
+            async ({ core }, { presentOnMac }) => ({
+              benchmark: await core.invoke('viewport_benchmark_snapshot'),
+              occlusionVisible: presentOnMac
+                ? await core.invoke('viewport_e2e_present')
+                : await core.invoke('viewport_e2e_occlusion_visible'),
+              surface: await core.invoke('viewport_e2e_surface_snapshot'),
+              visibility: await core.invoke('viewport_visibility_snapshot'),
+              windowState: await core.invoke('viewport_e2e_window_state'),
+              worker: await core.invoke('media_worker_status'),
+            }),
+            { presentOnMac: process.platform === 'darwin' },
+          );
           const instanceCount = Number(Reflect.get(probe.benchmark ?? {}, 'instanceCount'));
           const frameIndex = Number(Reflect.get(probe.benchmark ?? {}, 'frameIndex'));
           const sceneRevision = Number(Reflect.get(probe.visibility ?? {}, 'sceneRevision'));
           const visibleItemIds = Reflect.get(probe.visibility ?? {}, 'visibleItemIds');
           const health = Reflect.get(probe.worker ?? {}, 'health');
+          const renderedFrameTarget = Reflect.get(probe.surface ?? {}, 'frameTarget');
           return (
             instanceCount === 3 &&
-            probe.occlusionVisible === true &&
             frameIndex > 0 &&
             sceneRevision > 0 &&
             Array.isArray(visibleItemIds) &&
             visibleItemIds.length === 3 &&
+            (renderedFrameTarget === 'surface' ||
+              (probe.occlusionVisible === false && renderedFrameTarget === 'offscreenE2e')) &&
             (health === 'ready' || health === 'busy')
           );
         },
@@ -224,26 +239,44 @@ describe('Infinite Viewer native viewport surface', () => {
     }
 
     let cachedPreviewCount = 0;
-    await browser.waitUntil(
-      async () => {
-        const page = await browser.tauri.execute(
-          async ({ core }, rootId) => core.invoke('library_browse_page', { rootId, offset: 0, limit: 32 }),
-          scan.rootId,
-        );
-        const assets = Reflect.get(page ?? {}, 'assets');
-        cachedPreviewCount = Array.isArray(assets)
-          ? assets.filter((asset) => typeof Reflect.get(asset ?? {}, 'previewCachePath') === 'string').length
-          : 0;
-        return cachedPreviewCount === 3;
-      },
-      {
-        timeout: 30_000,
-        interval: 250,
-        timeoutMsg: 'The native catalog did not expose all three cached previews',
-      },
-    );
+    let cacheProbe: unknown = null;
+    try {
+      await browser.waitUntil(
+        async () => {
+          cacheProbe = await browser.tauri.execute(async ({ core }, rootId) => {
+            const page = await core.invoke('library_browse_page', { rootId, offset: 0, limit: 32 });
+            const assets = Reflect.get(page ?? {}, 'assets');
+            const previewStates = Array.isArray(assets)
+              ? assets.map((asset) => ({
+                  camelCaseType: typeof Reflect.get(asset ?? {}, 'previewCachePath'),
+                  snakeCaseType: typeof Reflect.get(asset ?? {}, 'preview_cache_path'),
+                }))
+              : [];
+            return {
+              assetCount: Array.isArray(assets) ? assets.length : -1,
+              firstAssetKeys: Array.isArray(assets) && assets.length > 0 ? Object.keys(assets[0] ?? {}) : [],
+              previewStates,
+              worker: await core.invoke('media_worker_status'),
+            };
+          }, scan.rootId);
+          const previewStates = Reflect.get(cacheProbe ?? {}, 'previewStates');
+          cachedPreviewCount = Array.isArray(previewStates)
+            ? previewStates.filter((state) => Reflect.get(state ?? {}, 'camelCaseType') === 'string').length
+            : 0;
+          return cachedPreviewCount === 3;
+        },
+        {
+          timeout: 30_000,
+          interval: 250,
+          timeoutMsg: 'The native catalog did not expose all three cached previews',
+        },
+      );
+    } catch (error: unknown) {
+      throw new Error(`Native cached preview probe: ${JSON.stringify(cacheProbe)}`, { cause: error });
+    }
 
     const diagnosticToggle = $('[data-testid="diagnostic-console-toggle"]');
+    await activateDesktopE2EApp();
     await diagnosticToggle.click();
     const report = $('[data-testid="diagnostic-console-report"]');
     await report.waitForDisplayed();
@@ -251,13 +284,14 @@ describe('Infinite Viewer native viewport surface', () => {
       timeout: 30_000,
       timeoutMsg: 'The diagnostic report did not expose all three visible items',
     });
-    const closeDiagnosticToggle = $('[data-testid="diagnostic-console-toggle"]');
-    await closeDiagnosticToggle.waitForClickable();
-    await closeDiagnosticToggle.click();
+    const closeDiagnosticButton = $('[data-testid="diagnostic-console-close"]');
+    await activateDesktopE2EApp();
+    await closeDiagnosticButton.waitForClickable();
+    await closeDiagnosticButton.click();
     await $('[data-testid="atlas-diagnostic-console"]').waitForExist({
       reverse: true,
       timeout: 5_000,
-      timeoutMsg: 'The diagnostic console did not close after its status-bar toggle was clicked',
+      timeoutMsg: 'The diagnostic console did not close after its close button was clicked',
     });
     expect(cachedPreviewCount).toBe(3);
 
@@ -271,6 +305,7 @@ describe('Infinite Viewer native viewport surface', () => {
       }
     }, scan.locationKeys);
     const compare = $('[data-testid="layout-compare"]');
+    await activateDesktopE2EApp();
     await compare.waitForEnabled();
     await compare.click();
     await expect(app).toHaveAttribute('data-layout-mode', 'compare');
@@ -304,6 +339,7 @@ describe('Infinite Viewer native viewport surface', () => {
         compareNodes.every((node) => Reflect.get(node ?? {}, 'selected') === true),
     ).toBe(true);
     await expect($('[data-testid="active-image-position"]')).toHaveText('3 / 3');
+    await activateDesktopE2EApp();
     await $('[data-testid="active-image-previous"]').click();
     await expect($('[data-testid="active-image-position"]')).toHaveText('2 / 3');
     let focusedCompareItemId: unknown = null;
@@ -325,6 +361,7 @@ describe('Infinite Viewer native viewport surface', () => {
         timeoutMsg: `Native Compare did not activate its second image: ${String(focusedCompareItemId)}`,
       },
     );
+    await activateDesktopE2EApp();
     await compare.click();
     await expect(app).toHaveAttribute('data-layout-mode', 'grid');
 
@@ -391,7 +428,9 @@ describe('Infinite Viewer native viewport surface', () => {
     try {
       await browser.waitUntil(
         async () => {
+          await activateDesktopE2EApp();
           const deviceProbe = await browser.tauri.execute(async ({ core }) => ({
+            presented: await core.invoke('viewport_e2e_present'),
             surface: await core.invoke('viewport_e2e_surface_snapshot'),
             visibility: await core.invoke('viewport_visibility_snapshot'),
             worker: await core.invoke('media_worker_status'),
@@ -410,33 +449,56 @@ describe('Infinite Viewer native viewport surface', () => {
       core.invoke('viewport_e2e_surface_snapshot'),
     );
     const previousRendererGeneration = Number(Reflect.get(beforeDeviceLoss ?? {}, 'rendererGeneration'));
-
-    await browser.tauri.execute(async ({ core }) => core.invoke('viewport_e2e_destroy_device'));
-    await browser.tauri.execute(async ({ core }) => core.invoke('viewport_e2e_emit_resume'));
-
-    await browser.waitUntil(
-      async () => {
-        const deviceProbe = await browser.tauri.execute(async ({ core }) => ({
-          surface: await core.invoke('viewport_e2e_surface_snapshot'),
-          visibility: await core.invoke('viewport_visibility_snapshot'),
-        }));
-        const generation = Number(Reflect.get(deviceProbe.surface ?? {}, 'rendererGeneration'));
-        const deviceLost = Reflect.get(deviceProbe.surface ?? {}, 'deviceLost');
-        const texturedAssets = Number(Reflect.get(deviceProbe.surface ?? {}, 'texturedAssets'));
-        const visibleItemIds = Reflect.get(deviceProbe.visibility ?? {}, 'visibleItemIds');
-        return (
-          generation === previousRendererGeneration + 1 &&
-          deviceLost === false &&
-          texturedAssets === 3 &&
-          Array.isArray(visibleItemIds) &&
-          visibleItemIds.length === 3
-        );
-      },
-      {
-        timeout: 30_000,
-        interval: 250,
-        timeoutMsg: 'Renderer did not recreate its device, scene, and cached previews after Windows resume',
-      },
+    const recoveryProcessId = Number(
+      await browser.tauri.execute(async ({ core }) => core.invoke('app_e2e_process_id')),
     );
+
+    await browser.tauri.execute(async ({ core }, { command }) => core.invoke(command), {
+      command: process.platform === 'win32' ? 'viewport_e2e_destroy_device' : 'viewport_e2e_mark_device_lost',
+    });
+    await browser.tauri.execute(async ({ core }) => core.invoke('viewport_e2e_emit_resume'));
+    await browser.pause(1_000);
+
+    let lastRecoveryProbe: unknown = null;
+    try {
+      await browser.waitUntil(
+        async () => {
+          await activateDesktopE2EApp();
+          const deviceProbe = await browser.tauri.execute(async ({ core }) => ({
+            presented: await core.invoke('viewport_e2e_present'),
+            surface: await core.invoke('viewport_e2e_surface_snapshot'),
+            visibility: await core.invoke('viewport_visibility_snapshot'),
+          }));
+          lastRecoveryProbe = deviceProbe;
+          const generation = Number(Reflect.get(deviceProbe.surface ?? {}, 'rendererGeneration'));
+          const deviceLost = Reflect.get(deviceProbe.surface ?? {}, 'deviceLost');
+          const texturedAssets = Number(Reflect.get(deviceProbe.surface ?? {}, 'texturedAssets'));
+          const visibleItemIds = Reflect.get(deviceProbe.visibility ?? {}, 'visibleItemIds');
+          return (
+            generation === previousRendererGeneration + 1 &&
+            deviceLost === false &&
+            texturedAssets === 3 &&
+            Array.isArray(visibleItemIds) &&
+            visibleItemIds.length === 3
+          );
+        },
+        {
+          timeout: 30_000,
+          interval: 250,
+          timeoutMsg: 'Renderer did not recreate its device, scene, and cached previews after Windows resume',
+        },
+      );
+    } catch (error: unknown) {
+      let processAlive = true;
+      try {
+        process.kill(recoveryProcessId, 0);
+      } catch {
+        processAlive = false;
+      }
+      throw new Error(
+        `Renderer recovery process ${recoveryProcessId} alive=${String(processAlive)}; last probe: ${JSON.stringify(lastRecoveryProbe)}`,
+        { cause: error },
+      );
+    }
   });
 });

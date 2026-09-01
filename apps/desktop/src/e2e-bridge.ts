@@ -1,5 +1,7 @@
 import {
   EMPTY_BROWSE_CLASSIFICATION_FILTER,
+  BrowseAssetSchema,
+  ScanIssueSchema,
   type BrowseClassificationFilter,
   type BrowseAsset,
   type RenameExecutionResult,
@@ -7,27 +9,39 @@ import {
   type RenameOperationSummary,
   type RenamePreviewResult,
   type RenameResumeResult,
-  type ScanIssue,
 } from '@infinite-viewer/contracts';
+import { Schema } from 'effect';
 
 import {
   browseClassificationFilterIsActive,
   installLibraryServiceE2EAdapter,
 } from './services/library-service';
 import { installRenameServiceE2EAdapter } from './services/rename-service';
-import type { LibraryScanSummary } from './scan-summary';
 import type { AssetSelectionMode } from './stores/library-selection';
 import { useLibraryStore } from './stores/use-library-store';
 
-interface E2ELibraryPayload {
-  readonly rootId: string;
-  readonly rootPath: string;
-  readonly total: number;
-  readonly offset: number;
-  readonly assets: ReadonlyArray<BrowseAsset>;
-  readonly issues?: ReadonlyArray<ScanIssue>;
-  readonly scanSummary?: LibraryScanSummary | null;
-}
+const E2ELibraryPayloadSchema = Schema.Struct({
+  rootId: Schema.String,
+  rootPath: Schema.String,
+  total: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  offset: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  assets: Schema.Array(BrowseAssetSchema),
+  issues: Schema.optional(Schema.Array(ScanIssueSchema)),
+  scanSummary: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        discoveredCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+        skippedCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+        removedLocationCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+        recoveredFromScanId: Schema.NullOr(Schema.String),
+      }),
+    ),
+  ),
+});
+type E2ELibraryPayload = typeof E2ELibraryPayloadSchema.Type;
+
+export const decodeE2ELibraryPayload = Schema.decodeUnknownSync(E2ELibraryPayloadSchema);
+const decodeE2ELibraryPayloads = Schema.decodeUnknownSync(Schema.Array(E2ELibraryPayloadSchema));
 
 interface E2ERenameScenario {
   readonly preview?: RenamePreviewResult;
@@ -53,6 +67,7 @@ interface E2ERenameScenario {
 
 interface InfiniteViewerE2EBridge {
   readonly hydrateLibrary: (payload: E2ELibraryPayload) => void;
+  readonly installRecentLibraries: (payloads: ReadonlyArray<E2ELibraryPayload>) => void;
   readonly installRenameScenario: (scenario: E2ERenameScenario | null) => void;
   readonly setLibraryReadDelay: (delayMs: number) => void;
   readonly getActiveLibraryReadCount: () => number;
@@ -89,6 +104,11 @@ export function installE2EBridge(): void {
   let catalogRootId: string | null = null;
   let catalogAssets: ReadonlyArray<BrowseAsset> = [];
   let catalogTotal = 0;
+  const recentLibraries = new Map<string, E2ELibraryPayload>();
+  const manualCollections = new Map<
+    string,
+    { readonly collectionId: string; readonly name: string; readonly assetIds: Set<string> }
+  >();
   let renameOperations: ReadonlyArray<RenameOperationSummary> = [];
   let libraryReadDelayMs = 0;
   let activeLibraryReadCount = 0;
@@ -122,10 +142,39 @@ export function installE2EBridge(): void {
   };
 
   installLibraryServiceE2EAdapter({
-    browsePage: async (rootId, offset, limit, filter) => {
+    listRecentLibraries: async () =>
+      [...recentLibraries.values()].map((library) => ({
+        rootId: library.rootId,
+        rootPath: library.rootPath,
+        total: library.total,
+      })),
+    openLibrary: async (rootId, limit) => {
+      const library = recentLibraries.get(rootId.toLowerCase());
+      if (!library) return null;
+      catalogRootId = library.rootId;
+      catalogTotal = library.total;
+      catalogAssets = library.assets.map((asset) => ({ ...asset }));
+      return {
+        rootId: library.rootId,
+        rootPath: library.rootPath,
+        offset: library.offset,
+        total: library.total,
+        assets: library.assets.slice(0, limit).map((asset) => ({ ...asset })),
+      };
+    },
+    browsePage: async (rootId, offset, limit, filter, collectionId) => {
       await waitForLibraryRead();
-      const assets = rootId === catalogRootId ? sortedCatalogAssets(filter) : [];
-      const total = browseClassificationFilterIsActive(filter) ? assets.length : catalogTotal;
+      const scopedAssets = rootId === catalogRootId ? sortedCatalogAssets(filter) : [];
+      const collection = collectionId ? manualCollections.get(collectionId.toLowerCase()) : null;
+      const assets = collection
+        ? scopedAssets.reduce<Array<BrowseAsset>>((matches, asset) => {
+            if (collection.assetIds.has(asset.assetId.toLowerCase())) {
+              matches.push({ ...asset, layoutIndex: matches.length });
+            }
+            return matches;
+          }, [])
+        : scopedAssets;
+      const total = collectionId || browseClassificationFilterIsActive(filter) ? assets.length : catalogTotal;
       return { rootId, offset, total, assets: assets.slice(offset, offset + limit) };
     },
     browseLocations: async (rootId, locationKeys) => {
@@ -153,17 +202,85 @@ export function installE2EBridge(): void {
       });
       return payload;
     },
+    listCollections: async (rootId) =>
+      [...manualCollections.values()].map((collection) => ({
+        collectionId: collection.collectionId,
+        name: collection.name,
+        assetCount:
+          rootId === catalogRootId
+            ? catalogAssets.filter((asset) => collection.assetIds.has(asset.assetId.toLowerCase())).length
+            : 0,
+      })),
+    createCollection: async (name) => {
+      const normalized = name.trim();
+      const characters = Array.from(normalized);
+      if (
+        !normalized ||
+        characters.length > 80 ||
+        characters.some((character) => /\p{Cc}/u.test(character))
+      ) {
+        throw new Error('Nom de collection invalide.');
+      }
+      const collectionId = crypto.randomUUID();
+      manualCollections.set(collectionId.toLowerCase(), {
+        collectionId,
+        name: normalized,
+        assetIds: new Set(),
+      });
+      return { collectionId, name: normalized, assetCount: 0 };
+    },
+    deleteCollection: async (collectionId) => manualCollections.delete(collectionId.toLowerCase()),
+    mutateCollection: async (rootId, collectionId, locationKeys, add) => {
+      const collection = manualCollections.get(collectionId.toLowerCase());
+      if (!collection || rootId !== catalogRootId) throw new Error('Collection indisponible.');
+      const requested = new Set(locationKeys);
+      const assets = catalogAssets.filter((asset) => requested.has(asset.locationKey));
+      if (assets.length !== requested.size) throw new Error('Emplacement indisponible.');
+      let changedCount = 0;
+      for (const asset of assets) {
+        const assetId = asset.assetId.toLowerCase();
+        if (add) {
+          if (!collection.assetIds.has(assetId)) {
+            collection.assetIds.add(assetId);
+            changedCount += 1;
+          }
+        } else if (collection.assetIds.delete(assetId)) {
+          changedCount += 1;
+        }
+      }
+      return { collectionId: collection.collectionId, changedCount };
+    },
   });
 
   window.infiniteViewerE2E = {
     hydrateLibrary: (payload) => {
-      catalogRootId = payload.rootId;
-      catalogTotal = payload.total;
-      catalogAssets = payload.assets.map((asset) => ({ ...asset }));
-      useLibraryStore.getState().setLibrary({
-        ...payload,
-        issues: payload.issues ?? [],
+      const library = decodeE2ELibraryPayload(payload);
+      catalogRootId = library.rootId;
+      catalogTotal = library.total;
+      catalogAssets = library.assets.map((asset) => ({ ...asset }));
+      recentLibraries.set(library.rootId.toLowerCase(), {
+        ...library,
+        assets: library.assets.map((asset) => ({ ...asset })),
       });
+      useLibraryStore.getState().setLibrary({
+        rootId: library.rootId,
+        rootPath: library.rootPath,
+        total: library.total,
+        offset: library.offset,
+        assets: library.assets,
+        issues: library.issues ?? [],
+        ...(library.scanSummary === undefined ? {} : { scanSummary: library.scanSummary }),
+      });
+    },
+    installRecentLibraries: (payloads) => {
+      const libraries = decodeE2ELibraryPayloads(payloads);
+      recentLibraries.clear();
+      for (const payload of libraries) {
+        recentLibraries.set(payload.rootId.toLowerCase(), {
+          ...payload,
+          assets: payload.assets.map((asset) => ({ ...asset })),
+        });
+      }
     },
     installRenameScenario: (scenario) => {
       renameOperations = scenario?.operations ?? [];

@@ -1,4 +1,9 @@
-import type { ViewportCropUpdate, ViewportInputEvent, ViewportSyncResult } from '@infinite-viewer/contracts';
+import type {
+  ViewportCanvasPositionCommit,
+  ViewportCropUpdate,
+  ViewportInputEvent,
+  ViewportSyncResult,
+} from '@infinite-viewer/contracts';
 import { useCallback, useEffect, useRef, type RefObject } from 'react';
 
 import { applyViewportInput } from '../services/viewport-service';
@@ -9,11 +14,18 @@ const MAX_POINTER_DT_MS = 50;
 const RENDERER_REPORT_INTERVAL_MS = 250;
 const WHEEL_ZOOM_LOG2_PER_PIXEL = 0.0025;
 
+export function wheelZoomDeltaLog2(deltaY: number, sensitivity: number): number {
+  const boundedSensitivity = Math.min(Math.max(sensitivity, 0.5), 2);
+  return Math.max(Math.min(-deltaY * WHEEL_ZOOM_LOG2_PER_PIXEL * boundedSensitivity, 0.5), -0.5);
+}
+
 interface ViewportInputOptions {
   readonly targetRef: RefObject<HTMLElement | null>;
   readonly enabled?: boolean;
   readonly cropEditing?: boolean;
+  readonly zoomSensitivity?: number;
   readonly onCropChange?: (update: ViewportCropUpdate) => void;
+  readonly onCanvasPositionChange?: (commit: ViewportCanvasPositionCommit) => void;
   readonly onRendererStateChange: (result: ViewportSyncResult) => void;
 }
 
@@ -48,17 +60,21 @@ export function useViewportInput({
   targetRef,
   enabled = true,
   cropEditing = false,
+  zoomSensitivity = 1,
   onCropChange,
+  onCanvasPositionChange,
   onRendererStateChange,
 }: ViewportInputOptions): ViewportInputBridge {
   const suppressClickRef = useRef(false);
   const rendererCallbackRef = useRef(onRendererStateChange);
   const cropCallbackRef = useRef(onCropChange);
+  const canvasPositionCallbackRef = useRef(onCanvasPositionChange);
 
   useEffect(() => {
     rendererCallbackRef.current = onRendererStateChange;
     cropCallbackRef.current = onCropChange;
-  }, [onCropChange, onRendererStateChange]);
+    canvasPositionCallbackRef.current = onCanvasPositionChange;
+  }, [onCanvasPositionChange, onCropChange, onRendererStateChange]);
 
   useEffect(() => {
     const element = targetRef.current;
@@ -89,6 +105,9 @@ export function useViewportInput({
           .then((result) => {
             if (cancelled) return;
             if (result.cropUpdate) cropCallbackRef.current?.(result.cropUpdate);
+            if (result.canvasPositionCommit) {
+              canvasPositionCallbackRef.current?.(result.canvasPositionCommit);
+            }
             const now = performance.now();
             if (forceRendererReport || now - lastRendererReport >= RENDERER_REPORT_INTERVAL_MS) {
               lastRendererReport = now;
@@ -168,7 +187,7 @@ export function useViewportInput({
         enqueue({
           type: 'zoom',
           ...point,
-          deltaLog2: Math.max(Math.min(-deltaY * WHEEL_ZOOM_LOG2_PER_PIXEL, 0.5), -0.5),
+          deltaLog2: wheelZoomDeltaLog2(deltaY, zoomSensitivity),
         });
         return;
       }
@@ -197,7 +216,7 @@ export function useViewportInput({
       enqueue({
         type: 'zoom',
         ...point,
-        deltaLog2: Math.log2(scale / previousGestureScale),
+        deltaLog2: Math.log2(scale / previousGestureScale) * zoomSensitivity,
       });
       previousGestureScale = scale;
     };
@@ -235,7 +254,7 @@ export function useViewportInput({
       element.removeEventListener('gesturecancel', handleGestureEnd);
       if (animationFrame !== null) cancelAnimationFrame(animationFrame);
     };
-  }, [cropEditing, enabled, targetRef]);
+  }, [cropEditing, enabled, targetRef, zoomSensitivity]);
 
   const consumeSuppressedClick = useCallback(() => {
     if (!suppressClickRef.current) return false;

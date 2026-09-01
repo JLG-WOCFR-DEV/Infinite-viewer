@@ -75,6 +75,7 @@ pub struct ViewportSceneAsset {
     pub crop_rect: [f32; 4],
     pub crop_editing: bool,
     pub crop_aspect_ratio: Option<f32>,
+    pub canvas_rect: Option<[f32; 4]>,
     pub selected: bool,
     pub active: bool,
     pub accessibility_label: String,
@@ -211,6 +212,7 @@ pub struct BrowseAssetPayload {
     pub straighten_degrees: f64,
     pub crop: Option<NormalizedCropPayload>,
     pub preview_cache_path: Option<String>,
+    pub canvas_rect: Option<[f64; 4]>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -230,6 +232,29 @@ pub struct ReopenedLibraryPayload {
     pub offset: usize,
     pub total: usize,
     pub assets: Vec<BrowseAssetPayload>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentLibrarySummaryPayload {
+    pub root_id: String,
+    pub root_path: String,
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ManualCollectionSummaryPayload {
+    pub collection_id: String,
+    pub name: String,
+    pub asset_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionMembershipMutationPayload {
+    pub collection_id: String,
+    pub changed_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -328,6 +353,28 @@ pub struct AssetGeometryUpdatePayload {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct CanvasPositionUpdatePayload {
+    pub root_id: String,
+    pub location_key: String,
+    pub rect: [f64; 4],
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CanvasPositionEntryPayload {
+    pub location_key: String,
+    pub rect: [f64; 4],
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CanvasPositionBatchUpdatePayload {
+    pub root_id: String,
+    pub positions: Vec<CanvasPositionEntryPayload>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct ViewportInputBatch {
     pub events: Vec<viewport_engine::ViewportInputEvent>,
 }
@@ -350,11 +397,26 @@ pub struct ViewportCropUpdate {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct ViewportCanvasPositionUpdate {
+    pub item_id: String,
+    pub rect: [f64; 4],
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportCanvasPositionCommit {
+    pub anchor_item_id: String,
+    pub positions: Vec<ViewportCanvasPositionUpdate>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct ViewportInputResult {
     pub applied_events: usize,
     pub world_center: [f64; 2],
     pub log2_zoom: f64,
     pub animating: bool,
     pub crop_update: Option<ViewportCropUpdate>,
+    pub canvas_position_commit: Option<ViewportCanvasPositionCommit>,
     pub viewport: ViewportSyncResult,
 }

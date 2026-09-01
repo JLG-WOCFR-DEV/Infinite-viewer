@@ -26,19 +26,30 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+atlas-avif-codec.workspace = true
+atlas-jpeg2000-codec.workspace = true
 atlas-media-protocol = { package = "infinite-viewer-media-protocol", path = "../media-protocol" }
 atlas-native-file-id = { package = "infinite-viewer-native-file-id", path = "../native-file-id" }
+atlas-psd-codec.workspace = true
+atlas-raw-preview-codec.workspace = true
+atlas-svg-codec = { package = "infinite-viewer-svg-codec", path = "../svg-codec" }
 blake3.workspace = true
 image.workspace = true
+jxl-oxide.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+imageio.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+atlas-platform-image-codec = { package = "infinite-viewer-platform-image-codec", path = "../platform-image-codec" }
 windows-sys = { workspace = true, features = [ "Win32_Storage_FileSystem" ] }
 
 [dev-dependencies]
+base64.workspace = true
 tempfile.workspace = true

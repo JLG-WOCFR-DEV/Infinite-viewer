@@ -4,7 +4,9 @@ import type { WdioTauriConfig } from '@wdio/native-types';
 
 import {
   desktopArtifactRoot,
+  desktopDriverPort,
   prepareDesktopArtifactDirectories,
+  requestDesktopE2EExit,
   resolveDesktopBinaryPath,
   sanitizeE2EArtifacts,
 } from './desktop-e2e-support';
@@ -19,6 +21,15 @@ const appBinaryPath = resolveDesktopBinaryPath(configuredBinary);
 if (!existsSync(appBinaryPath)) {
   throw new Error(`Infinite Viewer E2E binary does not exist: ${appBinaryPath}`);
 }
+const repositoryRoot = resolve(import.meta.dirname, '../..');
+const macosBundlePath = resolve(repositoryRoot, 'target/debug/e2e-bundle/Infinite Viewer E2E.app');
+const macosLauncherPath = resolve(import.meta.dirname, 'scripts/launch-macos-e2e-app.mjs');
+const canonicalWorkerPath = resolve(
+  process.platform === 'darwin' ? macosBundlePath : appBinaryPath,
+  process.platform === 'darwin' ? 'Contents/MacOS' : '..',
+  process.platform === 'win32' ? 'infinite-viewer-media-worker.exe' : 'infinite-viewer-media-worker',
+);
+const launchBinaryPath = process.platform === 'darwin' ? process.execPath : appBinaryPath;
 
 export const config: WdioTauriConfig = {
   runner: 'local',
@@ -28,7 +39,7 @@ export const config: WdioTauriConfig = {
   capabilities: [
     {
       browserName: 'tauri',
-      'tauri:options': { application: appBinaryPath },
+      'tauri:options': { application: launchBinaryPath },
     },
   ],
   logLevel: 'info',
@@ -42,9 +53,18 @@ export const config: WdioTauriConfig = {
     [
       '@wdio/tauri-service',
       {
-        appBinaryPath,
+        appBinaryPath: launchBinaryPath,
+        ...(process.platform === 'darwin'
+          ? {
+              appArgs: [macosLauncherPath],
+              env: {
+                INFINITE_VIEWER_E2E_APP_BUNDLE: macosBundlePath,
+                INFINITE_VIEWER_MEDIA_WORKER_PATH: canonicalWorkerPath,
+              },
+            }
+          : {}),
         driverProvider: 'embedded',
-        embeddedPort: 4445,
+        embeddedPort: desktopDriverPort(),
         captureBackendLogs: true,
         captureFrontendLogs: true,
         startTimeout: 90_000,
@@ -55,6 +75,7 @@ export const config: WdioTauriConfig = {
   mochaOpts: { ui: 'bdd', timeout: 60_000 },
   onPrepare: async () => prepareDesktopArtifactDirectories(),
   onComplete: async () => sanitizeE2EArtifacts(),
+  after: requestDesktopE2EExit,
   afterTest: async function (test, _context, { passed }) {
     if (passed) return;
     const fileName = test.title.replaceAll(/[^a-zA-Z0-9_-]+/g, '-').replaceAll(/^-|-$/g, '');

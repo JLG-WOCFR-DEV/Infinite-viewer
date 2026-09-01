@@ -10,6 +10,7 @@ import type { Dispatch, SetStateAction } from 'react';
 import { ASSET_LABELS } from '../classification-options';
 
 interface BrowseFiltersProps {
+  readonly favoritesVisible: boolean;
   readonly filter: BrowseClassificationFilter;
   readonly total: number;
   readonly catalogTotal: number;
@@ -33,7 +34,7 @@ const styles = stylex.create({
   label: {
     margin: 0,
     color: viewerTokens.textMuted,
-    fontSize: 10,
+    fontSize: viewerTokens.fontSizeCaption,
     fontWeight: 680,
     letterSpacing: '0.08em',
     textTransform: 'uppercase',
@@ -41,7 +42,7 @@ const styles = stylex.create({
   result: {
     color: viewerTokens.textMuted,
     fontFamily: viewerTokens.fontMono,
-    fontSize: 9,
+    fontSize: viewerTokens.fontSizeCaption,
   },
   group: {
     display: 'grid',
@@ -65,7 +66,7 @@ const styles = stylex.create({
     backgroundColor: 'transparent',
     color: viewerTokens.textMuted,
     fontFamily: viewerTokens.fontMono,
-    fontSize: 10,
+    fontSize: viewerTokens.fontSizeCaption,
     fontWeight: 650,
     cursor: 'pointer',
     ':hover': {
@@ -95,7 +96,7 @@ const styles = stylex.create({
     border: 0,
     backgroundColor: 'transparent',
     color: viewerTokens.textMuted,
-    fontSize: 10,
+    fontSize: viewerTokens.fontSizeCaption,
     textAlign: 'left',
     cursor: 'pointer',
     ':hover': {
@@ -111,12 +112,13 @@ const styles = stylex.create({
   error: {
     margin: 0,
     color: viewerTokens.danger,
-    fontSize: 10,
+    fontSize: viewerTokens.fontSizeCaption,
     lineHeight: 1.35,
   },
 });
 
 export function BrowseFilters({
+  favoritesVisible,
   filter,
   total,
   catalogTotal,
@@ -162,16 +164,18 @@ export function BrowseFilters({
             );
           })}
         </div>
-        <button
-          type="button"
-          data-testid="filter-favorite"
-          aria-pressed={filter.favoriteOnly}
-          {...stylex.props(styles.button, styles.wideButton, filter.favoriteOnly && styles.activeButton)}
-          disabled={disabled}
-          onClick={() => setFilter((current) => ({ ...current, favoriteOnly: !current.favoriteOnly }))}
-        >
-          <Heart size={13} aria-hidden="true" /> Favoris uniquement
-        </button>
+        {favoritesVisible ? (
+          <button
+            type="button"
+            data-testid="filter-favorite"
+            aria-pressed={filter.favoriteOnly}
+            {...stylex.props(styles.button, styles.wideButton, filter.favoriteOnly && styles.activeButton)}
+            disabled={disabled}
+            onClick={() => setFilter((current) => ({ ...current, favoriteOnly: !current.favoriteOnly }))}
+          >
+            <Heart size={13} aria-hidden="true" /> Favoris uniquement
+          </button>
+        ) : null}
         <div {...stylex.props(styles.row)} aria-label="Libellé">
           {ASSET_LABELS.map((entry) => {
             const isPressed = filter.label === entry.value;

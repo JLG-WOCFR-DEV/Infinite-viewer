@@ -314,6 +314,32 @@ def assert_v14_structure(connection: sqlite3.Connection) -> None:
     }
 
 
+def assert_v15_structure(connection: sqlite3.Connection) -> None:
+    board_columns = {row[1] for row in connection.execute("PRAGMA table_info(boards)")}
+    node_columns = {row[1] for row in connection.execute("PRAGMA table_info(board_nodes)")}
+    assert {"root_id", "is_default"} <= board_columns
+    assert "location_id" in node_columns
+    indexes = {
+        row[0]
+        for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN "
+            "('boards_default_root_idx', 'boards_root_idx', 'board_nodes_location_idx')"
+        )
+    }
+    assert indexes == {
+        "boards_default_root_idx",
+        "boards_root_idx",
+        "board_nodes_location_idx",
+    }
+    assert any(
+        row[2] == "asset_locations"
+        and row[3] == "location_id"
+        and row[4] == "location_id"
+        and row[6] == "CASCADE"
+        for row in connection.execute("PRAGMA foreign_key_list(board_nodes)")
+    )
+
+
 def finalize_v8_sql_contract(connection: sqlite3.Connection) -> None:
     """Emulate the Rust v8 copy/swap and exact production index set."""
     connection.execute(
@@ -405,13 +431,14 @@ def main() -> None:
     connection = sqlite3.connect(":memory:")
     connection.execute("PRAGMA foreign_keys = ON")
     latest_version = apply_migrations(connection)
-    assert latest_version == 14, latest_version
+    assert latest_version == 15, latest_version
     assert_v8_structure(connection)
     assert_v10_structure(connection)
     assert_v11_structure(connection)
     assert_v12_structure(connection)
     assert_v13_structure(connection)
     assert_v14_structure(connection)
+    assert_v15_structure(connection)
 
     root_id = uuid.uuid4().bytes
     asset_id = uuid.uuid4().bytes
@@ -639,7 +666,7 @@ def main() -> None:
         latest_version,
     )
     assert connection.execute("SELECT COUNT(*) FROM asset_locations").fetchone() == (1,)
-    assert latest_version == 14, latest_version
+    assert latest_version == 15, latest_version
     operation_id = uuid.uuid4().bytes
     connection.execute(
         """INSERT INTO rename_operations(
@@ -688,7 +715,7 @@ def main() -> None:
     fts5 = connection.execute("SELECT sqlite_compileoption_used('ENABLE_FTS5')").fetchone()[0]
     print(
         f"SQLite catalogue validated: schema={latest_version}, SQLite {sqlite3.sqlite_version}, "
-        f"FTS5={'yes' if fts5 else 'runtime-available'}, browse-cache=ok, v14-structure=ok, "
+        f"FTS5={'yes' if fts5 else 'runtime-available'}, browse-cache=ok, v15-structure=ok, "
         "rotation=ok, crop=ok, foreign-key-check=ok, quick_check=ok."
     )
 
