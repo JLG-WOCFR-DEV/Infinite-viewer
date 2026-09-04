@@ -71,6 +71,14 @@ describe('desktop E2E support', () => {
 
     expect(configSource).toContain('launch-macos-e2e-app.mjs');
     expect(configSource).toContain('INFINITE_VIEWER_E2E_APP_BUNDLE');
+    expect(configSource).toContain('WEBKIT_DISABLE_DMABUF_RENDERER');
+    expect(configSource).toContain("GDK_BACKEND: 'x11'");
+    expect(configSource).toContain("GDK_SCALE: '1'");
+    const overlaySource = await readFile(
+      resolve(import.meta.dirname, 'specs/desktop/viewport-overlay.e2e.ts'),
+      'utf8',
+    );
+    expect(overlaySource).toContain("process.platform === 'win32' || process.platform === 'linux'");
     expect(configSource).toContain('embeddedPort: desktopDriverPort()');
     expect(runnerSource).toContain('prepareMacosE2eApp');
     expect(runnerSource).toContain('stopMacosE2eAppProcesses');

@@ -1841,7 +1841,7 @@ mod tests {
         .map_err(Into::into)
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(unix, windows))]
     #[test]
     fn batch_preview_resolves_opaque_locations_and_executes_the_confirmed_plan()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -1890,7 +1890,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(unix, windows))]
     #[test]
     fn batch_preview_rejects_stale_or_cross_root_location_capabilities()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -1960,7 +1960,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(unix, windows))]
     #[test]
     fn forward_execution_publishes_and_checkpoints_every_entry() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
@@ -1993,7 +1993,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(unix, windows))]
     #[test]
     fn forward_execution_uses_staging_to_complete_a_swap() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
@@ -2033,7 +2033,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(unix, windows))]
     #[test]
     fn thousand_file_cycle_preserves_every_byte_and_catalogue_identity()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -2106,7 +2106,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(unix, windows))]
     #[test]
     fn undo_preview_is_redacted_and_does_not_mutate_or_journal() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
@@ -2154,7 +2154,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(unix, windows))]
     #[test]
     fn undo_preview_checks_expected_root_before_native_preflight() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
@@ -2185,7 +2185,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(unix, windows))]
     #[test]
     fn undo_preview_revalidates_again_at_confirmation_before_any_mutation()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -2218,7 +2218,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(unix, windows))]
     #[test]
     fn undo_is_a_new_operation_that_restores_a_swap_and_catalogue_identities()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -2271,7 +2271,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(unix, windows))]
     #[test]
     fn undo_rejects_same_size_timestamp_third_party_replacement_before_any_mutation()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -2312,7 +2312,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(unix, windows))]
     #[test]
     fn interrupted_undo_recovers_idempotently_from_its_new_operation_id()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -2392,7 +2392,7 @@ mod tests {
         }
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(unix, windows))]
     #[test]
     fn persisted_report_is_exhaustive_redacted_and_marks_operation_attention()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -2604,7 +2604,7 @@ mod tests {
         }
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(unix, windows))]
     #[test]
     fn rollback_cancels_prepared_idempotently_and_requires_undo_after_completion()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -2640,7 +2640,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(unix, windows))]
     #[test]
     fn rollback_restores_partial_staging_and_publication_of_a_swap() -> Result<(), Box<dyn std::error::Error>>
     {
@@ -2709,7 +2709,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(unix, windows))]
     #[test]
     fn rollback_restores_a_catalog_pending_three_file_cycle() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
@@ -2757,7 +2757,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(unix, windows))]
     #[test]
     fn every_rollback_boundary_resumes_without_losing_or_duplicating_a_file()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -2863,7 +2863,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(unix, windows))]
     #[test]
     fn startup_recovery_resumes_an_interrupted_rollback() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
@@ -2920,7 +2920,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(unix, windows))]
     #[test]
     fn rollback_never_overwrites_a_third_party_source_and_can_resolve_a_target_conflict()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -3008,7 +3008,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(unix, windows))]
     #[test]
     fn every_forward_boundary_keeps_one_file_and_a_reopenable_journal()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -3118,7 +3118,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(unix, windows))]
     #[test]
     fn recovery_never_overwrites_a_third_party_target() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
@@ -3158,7 +3158,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(unix, windows))]
     #[test]
     fn startup_recovery_completes_an_interrupted_operation_once() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
@@ -3202,7 +3202,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(unix, windows))]
     #[test]
     fn startup_recovery_counts_safe_cancellation_and_attention_without_guessing()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -3253,7 +3253,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(unix, windows))]
     #[test]
     fn startup_recovery_continues_across_independent_roots_after_a_fenced_conflict()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -3329,7 +3329,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(unix, windows))]
     #[test]
     fn recovery_completes_a_partially_staged_or_published_swap() -> Result<(), Box<dyn std::error::Error>> {
         let boundaries = [

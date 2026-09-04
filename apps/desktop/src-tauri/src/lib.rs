@@ -3,6 +3,10 @@ mod catalog_migration;
 mod file_type_host;
 mod library_commands;
 mod library_watcher;
+#[cfg(target_os = "linux")]
+mod linux_viewport_overlay;
+#[cfg(target_os = "linux")]
+mod linux_window;
 #[cfg(all(feature = "e2e", target_os = "macos"))]
 mod macos_e2e;
 mod media_worker_host;
@@ -51,6 +55,8 @@ use library_commands::{
 #[cfg(feature = "e2e")]
 use library_watcher::LibraryWatchRescanPayload;
 use library_watcher::LibraryWatchState;
+#[cfg(target_os = "linux")]
+use linux_viewport_overlay::LinuxViewportInputSender as OverlayInputSender;
 use media_worker_host::{
     MediaWorkerState, media_worker_cancel, media_worker_poll_events, media_worker_release_lease,
     media_worker_restart, media_worker_status, media_worker_submit_preview,
@@ -68,17 +74,19 @@ use rename_commands::{rename_e2e_arm_interrupt_after_prepare, rename_e2e_run_sta
 use rename_recovery::recover_startup_renames;
 use serde::Deserialize;
 use tauri::{AppHandle, DragDropEvent, Emitter, Manager, State, WebviewWindow, WindowEvent};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use tokio::sync::mpsc::{Receiver, channel};
-use tokio::sync::{Mutex, Notify, oneshot};
+#[cfg(all(feature = "e2e", target_os = "macos"))]
+use tokio::sync::oneshot;
+use tokio::sync::{Mutex, Notify};
 use tokio::time::{Instant as TokioInstant, MissedTickBehavior};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use viewport_engine::ViewportInputEvent;
 use viewport_host::ViewportHost;
 #[cfg(feature = "e2e")]
 use viewport_host::{ViewportE2eSurfaceFault, ViewportE2eSurfaceSnapshot};
 #[cfg(windows)]
-use windows_viewport_overlay::WindowsViewportInputSender;
+use windows_viewport_overlay::WindowsViewportInputSender as OverlayInputSender;
 
 #[cfg(feature = "e2e")]
 const VIEWPORT_RESUME_EVENT: &str = "viewport://resume";
@@ -408,12 +416,12 @@ struct ViewportState {
     animation_notify: Arc<Notify>,
     presentation_loop_started: AtomicBool,
     presentation_notify: Arc<Notify>,
-    #[cfg(windows)]
-    windows_input_sender: WindowsViewportInputSender,
-    #[cfg(windows)]
-    windows_input_receiver: Mutex<Option<Receiver<ViewportInputEvent>>>,
-    #[cfg(windows)]
-    windows_input_loop_started: AtomicBool,
+    #[cfg(any(windows, target_os = "linux"))]
+    overlay_input_sender: OverlayInputSender,
+    #[cfg(any(windows, target_os = "linux"))]
+    overlay_input_receiver: Mutex<Option<Receiver<ViewportInputEvent>>>,
+    #[cfg(any(windows, target_os = "linux"))]
+    overlay_input_loop_started: AtomicBool,
 }
 
 const VIEWPORT_INITIALIZATION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -452,8 +460,8 @@ impl<T: Send + 'static> PersistentInitialization<T> {
 
 impl Default for ViewportState {
     fn default() -> Self {
-        #[cfg(windows)]
-        let (windows_input_sender, windows_input_receiver) = channel(1_024);
+        #[cfg(any(windows, target_os = "linux"))]
+        let (overlay_input_sender, overlay_input_receiver) = channel(1_024);
         Self {
             host: Arc::new(Mutex::new(None)),
             initialization: PersistentInitialization::default(),
@@ -461,24 +469,24 @@ impl Default for ViewportState {
             animation_notify: Arc::new(Notify::new()),
             presentation_loop_started: AtomicBool::new(false),
             presentation_notify: Arc::new(Notify::new()),
-            #[cfg(windows)]
-            windows_input_sender,
-            #[cfg(windows)]
-            windows_input_receiver: Mutex::new(Some(windows_input_receiver)),
-            #[cfg(windows)]
-            windows_input_loop_started: AtomicBool::new(false),
+            #[cfg(any(windows, target_os = "linux"))]
+            overlay_input_sender,
+            #[cfg(any(windows, target_os = "linux"))]
+            overlay_input_receiver: Mutex::new(Some(overlay_input_receiver)),
+            #[cfg(any(windows, target_os = "linux"))]
+            overlay_input_loop_started: AtomicBool::new(false),
         }
     }
 }
 
-#[cfg(windows)]
-async fn ensure_windows_viewport_input_loop(state: &ViewportState) -> Result<(), String> {
-    if state.windows_input_loop_started.swap(true, Ordering::AcqRel) {
+#[cfg(any(windows, target_os = "linux"))]
+async fn ensure_overlay_viewport_input_loop(state: &ViewportState) -> Result<(), String> {
+    if state.overlay_input_loop_started.swap(true, Ordering::AcqRel) {
         return Ok(());
     }
-    let Some(mut receiver) = state.windows_input_receiver.lock().await.take() else {
-        state.windows_input_loop_started.store(false, Ordering::Release);
-        return Err("Windows viewport input receiver was already consumed".to_owned());
+    let Some(mut receiver) = state.overlay_input_receiver.lock().await.take() else {
+        state.overlay_input_loop_started.store(false, Ordering::Release);
+        return Err("viewport overlay input receiver was already consumed".to_owned());
     };
     let host = Arc::clone(&state.host);
     let animation_notify = Arc::clone(&state.animation_notify);
@@ -495,14 +503,14 @@ async fn ensure_windows_viewport_input_loop(state: &ViewportState) -> Result<(),
             let result = {
                 let mut host_guard = host.lock().await;
                 host_guard.as_mut().map_or_else(
-                    || Err("viewport host is unavailable for Windows native input".to_owned()),
+                    || Err("viewport host is unavailable for native overlay input".to_owned()),
                     |viewport| viewport.apply_input(ViewportInputBatch { events }),
                 )
             };
             match result {
                 Ok(input) if input.animating => animation_notify.notify_one(),
                 Ok(_) => {}
-                Err(error) => eprintln!("Windows viewport input failed: {error}"),
+                Err(error) => eprintln!("viewport overlay input failed: {error}"),
             }
         }
     });
@@ -610,8 +618,8 @@ async fn viewport_sync(
     if host_guard.is_none() {
         let initial_window = window.clone();
         let initial_payload = payload.clone();
-        #[cfg(windows)]
-        let windows_input_sender = state.windows_input_sender.clone();
+        #[cfg(any(windows, target_os = "linux"))]
+        let overlay_input_sender = state.overlay_input_sender.clone();
         let host = state
             .initialization
             .wait(VIEWPORT_INITIALIZATION_TIMEOUT, move || async move {
@@ -619,8 +627,8 @@ async fn viewport_sync(
                     initial_window,
                     &initial_payload,
                     0,
-                    #[cfg(windows)]
-                    windows_input_sender,
+                    #[cfg(any(windows, target_os = "linux"))]
+                    overlay_input_sender,
                 )
                 .await
             })
@@ -633,8 +641,8 @@ async fn viewport_sync(
     }
     ensure_viewport_animation_loop(state.inner());
     ensure_viewport_presentation_loop(state.inner());
-    #[cfg(windows)]
-    ensure_windows_viewport_input_loop(state.inner()).await?;
+    #[cfg(any(windows, target_os = "linux"))]
+    ensure_overlay_viewport_input_loop(state.inner()).await?;
 
     let host = host_guard
         .as_mut()
@@ -1056,6 +1064,8 @@ fn library_e2e_watch_snapshot(
 ///
 /// Returns [`tauri::Error`] when application setup or the native event loop cannot start.
 pub fn run() -> Result<(), tauri::Error> {
+    #[cfg(target_os = "linux")]
+    linux_window::prepare_display_env();
     let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
     #[cfg(feature = "e2e")]
     let builder = builder
@@ -1082,6 +1092,8 @@ pub fn run() -> Result<(), tauri::Error> {
             app.manage(MediaWorkerState::start(app.handle()));
             install_library_drop_target(app.handle());
             install_viewport_presentation_events(app.handle());
+            #[cfg(target_os = "linux")]
+            linux_window::install(app.handle());
             #[cfg(windows)]
             app.manage(
                 windows_power_resume::WindowsPowerResumeRegistration::register(app.handle().clone())

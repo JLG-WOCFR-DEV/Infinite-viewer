@@ -1164,14 +1164,47 @@ fn native_rename_no_replace(
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
+#[allow(
+    unsafe_code,
+    reason = "renameat2 only reads two NUL-terminated sibling leaf names and two live directory descriptors; RENAME_NOREPLACE supplies the required atomic no-replace contract"
+)]
 fn native_rename_no_replace(
     _source: &File,
-    _directory: &File,
-    _source_leaf: &OsStr,
-    _destination_leaf: &OsStr,
+    directory: &File,
+    source_leaf: &OsStr,
+    destination_leaf: &OsStr,
     _destination_path: &Path,
 ) -> Result<(), NativeRenameMutationError> {
-    Err(NativeRenameMutationError::NoReplaceUnsupported)
+    use std::ffi::CString;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+
+    let source_leaf =
+        CString::new(source_leaf.as_bytes()).map_err(|_| NativeRenameMutationError::UnsupportedEntryType)?;
+    let destination_leaf = CString::new(destination_leaf.as_bytes())
+        .map_err(|_| NativeRenameMutationError::UnsupportedEntryType)?;
+    let directory_fd = directory.as_raw_fd();
+    let result = unsafe {
+        libc::renameat2(
+            directory_fd,
+            source_leaf.as_ptr(),
+            directory_fd,
+            destination_leaf.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if result == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(code) if code == libc::EEXIST => Err(NativeRenameMutationError::DestinationOccupied),
+        Some(code) if code == libc::EXDEV => Err(NativeRenameMutationError::DifferentVolume),
+        Some(code) if code == libc::ENOSYS || code == libc::EINVAL => {
+            Err(NativeRenameMutationError::NoReplaceUnsupported)
+        }
+        _ => Err(NativeRenameMutationError::Io(error)),
+    }
 }
 
 #[cfg(windows)]
@@ -1359,6 +1392,11 @@ fn query_directory_name_policy(directory: &File) -> Result<DirectoryNamePolicy, 
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
+#[allow(
+    clippy::missing_const_for_fn,
+    clippy::unnecessary_wraps,
+    reason = "Linux keeps the same Result signature as the macOS and Windows policy probes"
+)]
 fn query_directory_name_policy(_directory: &File) -> Result<DirectoryNamePolicy, NativeRenamePreflightError> {
     Ok(DirectoryNamePolicy { case_sensitive: true })
 }
@@ -1536,6 +1574,10 @@ fn native_name_compare(left: &OsStr, right: &OsStr, case_sensitive: bool) -> Res
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "Linux keeps the same Result signature as the macOS and Windows name comparators"
+)]
 fn native_name_compare(left: &OsStr, right: &OsStr, _case_sensitive: bool) -> Result<Ordering, ()> {
     use std::os::unix::ffi::OsStrExt;
 
@@ -1932,7 +1974,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(unix, windows))]
     #[test]
     fn native_stage_and_publish_preserve_the_exact_fingerprint() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
@@ -2273,7 +2315,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(unix, windows))]
     #[test]
     fn native_publish_never_replaces_a_target_created_after_preflight()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -2301,7 +2343,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(unix, windows))]
     #[test]
     fn native_stage_rejects_replacement_with_the_same_size_and_timestamp()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -2332,7 +2374,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(unix, windows))]
     #[test]
     fn native_staging_resolves_an_exact_swap_without_overwrite() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;

@@ -510,6 +510,8 @@ const fn expected_sidecar_name() -> &'static str {
 const fn expected_runtime_names() -> &'static [&'static str] {
     if cfg!(target_os = "windows") {
         &["onnxruntime.dll", "onnxruntime_providers_shared.dll"]
+    } else if cfg!(target_os = "linux") {
+        &["libonnxruntime.so"]
     } else {
         &["libonnxruntime.dylib"]
     }
@@ -522,6 +524,8 @@ fn expected_runtime_sha256(name: &str) -> Option<&'static str> {
     match name {
         #[cfg(target_os = "macos")]
         "libonnxruntime.dylib" => Some("87df6f94dd559ea958748adc80fd4c46d91c52bc025771f513291d155539590a"),
+        #[cfg(target_os = "linux")]
+        "libonnxruntime.so" => Some("ffc84d48e845cf0b562ba4ea5ca32aaafc0d4069019fef4f63095b307d0270ad"),
         #[cfg(target_os = "windows")]
         "onnxruntime.dll" => Some("114947d633e6844ce3c4b51ef6678f776628571d08a5763859c61642c8dcca9c"),
         #[cfg(target_os = "windows")]
@@ -541,9 +545,14 @@ const fn expected_target() -> &'static str {
     {
         "x86_64-pc-windows-msvc"
     }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        "x86_64-unknown-linux-gnu"
+    }
     #[cfg(not(any(
         all(target_os = "macos", target_arch = "aarch64"),
-        all(target_os = "windows", target_arch = "x86_64")
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "x86_64")
     )))]
     {
         "unsupported"
@@ -822,11 +831,7 @@ mod tests {
             "bytes": 7,
             "sha256": fixture_sha256(b"sidecar"),
         })];
-        let runtime_names: &[&str] = if cfg!(target_os = "windows") {
-            &["onnxruntime.dll", "onnxruntime_providers_shared.dll"]
-        } else {
-            &["libonnxruntime.dylib"]
-        };
+        let runtime_names = expected_runtime_names();
         for name in runtime_names {
             fs::write(directory.path().join(name), b"runtime")
                 .unwrap_or_else(|error| unreachable!("runtime fixture must write: {error}"));

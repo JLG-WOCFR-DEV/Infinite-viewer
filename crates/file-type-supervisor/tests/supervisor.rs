@@ -484,7 +484,9 @@ async fn explicitly_staged_native_sidecar_detects_through_the_pure_adapter() {
         "atlas-file-type-worker.exe",
         vec!["onnxruntime.dll", "onnxruntime_providers_shared.dll"],
     );
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    let (binary_name, runtime_names) = ("atlas-file-type-worker", vec!["libonnxruntime.so"]);
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     let (binary_name, runtime_names) = ("atlas-file-type-worker", Vec::<&str>::new());
     let runtimes = runtime_names.into_iter().map(|name| artifact(&stage.join(name)));
     let spec = SidecarSpec::new(artifact(&stage.join(binary_name)), runtimes, [] as [OsString; 0])
@@ -802,6 +804,8 @@ async fn missing_or_altered_adjacent_runtime_is_rejected_before_spawn() {
         .unwrap_or_else(|error| unreachable!("fixture sidecar must copy: {error}"));
     let runtime = directory.path().join(if cfg!(target_os = "windows") {
         "onnxruntime.dll"
+    } else if cfg!(target_os = "linux") {
+        "libonnxruntime.so"
     } else {
         "libonnxruntime.dylib"
     });

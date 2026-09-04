@@ -24,6 +24,7 @@ const paths = {
   canonicalMediaWorkerBinary: 'crates/media-worker/src/bin/infinite-viewer-media-worker.rs',
   viewportHost: 'apps/desktop/src-tauri/src/viewport_host.rs',
   windowsOverlay: 'apps/desktop/src-tauri/src/windows_viewport_overlay.rs',
+  linuxOverlay: 'apps/desktop/src-tauri/src/linux_viewport_overlay.rs',
   capability: 'apps/desktop/src-tauri/capabilities/default.json',
   budgetSchema: 'benchmarks/budgets.schema.json',
   reportSchema: 'benchmarks/report.schema.json',
@@ -208,7 +209,7 @@ for (const technicalName of [
 requireIncludes(entries.rendererAtlas, 'pub struct AtlasAllocation', paths.rendererAtlas);
 requireIncludes(entries.rendererAtlas, 'pub struct DynamicAtlasAllocator', paths.rendererAtlas);
 
-for (const key of ['libraryCommands', 'previewCache', 'viewportHost', 'windowsOverlay']) {
+for (const key of ['libraryCommands', 'previewCache', 'viewportHost', 'windowsOverlay', 'linuxOverlay']) {
   requireIncludes(entries[key], 'Infinite Viewer', paths[key]);
   requireExcludes(entries[key], 'Atlas ', paths[key]);
 }

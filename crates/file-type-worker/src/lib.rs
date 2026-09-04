@@ -4,7 +4,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use atlas_file_type_protocol::{
@@ -190,6 +190,47 @@ pub enum WorkerStartupError {
     DetectorUnavailable,
 }
 
+/// File name of the ONNX Runtime library that must sit next to the sidecar.
+#[must_use]
+pub const fn adjacent_runtime_file_name() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "libonnxruntime.dylib"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "onnxruntime.dll"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        "libonnxruntime.so"
+    }
+}
+
+/// Resolves the application-owned ONNX Runtime path next to the sidecar.
+#[must_use]
+pub fn adjacent_runtime_path(directory: &Path) -> PathBuf {
+    directory.join(adjacent_runtime_file_name())
+}
+
+/// Rejects a missing or non-regular adjacent runtime before native loading.
+///
+/// `ort::init_from` can hang on Linux when the library path does not exist. The sidecar therefore
+/// fails closed on metadata before asking the native loader to open the file.
+///
+/// # Errors
+///
+/// Returns [`WorkerStartupError::RuntimeUnavailable`] when the adjacent library is missing, not a
+/// regular file, or cannot be inspected.
+pub fn require_adjacent_runtime(directory: &Path) -> Result<PathBuf, WorkerStartupError> {
+    let path = adjacent_runtime_path(directory);
+    let metadata = std::fs::metadata(&path).map_err(|_| WorkerStartupError::RuntimeUnavailable)?;
+    if !metadata.is_file() {
+        return Err(WorkerStartupError::RuntimeUnavailable);
+    }
+    Ok(path)
+}
+
 /// Official Magika 1.1 adapter hosted only in the dedicated sidecar.
 #[cfg(feature = "magika-runtime")]
 pub struct MagikaClassifier {
@@ -277,6 +318,52 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+
+    #[test]
+    fn adjacent_runtime_name_is_platform_specific() {
+        let name = adjacent_runtime_file_name();
+        #[cfg(target_os = "linux")]
+        assert_eq!(name, "libonnxruntime.so");
+        #[cfg(target_os = "macos")]
+        assert_eq!(name, "libonnxruntime.dylib");
+        #[cfg(target_os = "windows")]
+        assert_eq!(name, "onnxruntime.dll");
+        assert!(!name.is_empty());
+    }
+
+    #[test]
+    fn missing_adjacent_runtime_fails_before_native_load() {
+        let directory =
+            TempDir::new().unwrap_or_else(|error| unreachable!("temporary directory must exist: {error}"));
+        assert_eq!(
+            require_adjacent_runtime(directory.path()),
+            Err(WorkerStartupError::RuntimeUnavailable)
+        );
+    }
+
+    #[test]
+    fn directory_adjacent_runtime_is_rejected() {
+        let directory =
+            TempDir::new().unwrap_or_else(|error| unreachable!("temporary directory must exist: {error}"));
+        let path = directory.path().join(adjacent_runtime_file_name());
+        fs::create_dir(&path).unwrap_or_else(|error| unreachable!("fixture directory must create: {error}"));
+        assert_eq!(
+            require_adjacent_runtime(directory.path()),
+            Err(WorkerStartupError::RuntimeUnavailable)
+        );
+    }
+
+    #[test]
+    fn regular_adjacent_runtime_file_is_accepted() {
+        let directory =
+            TempDir::new().unwrap_or_else(|error| unreachable!("temporary directory must exist: {error}"));
+        let path = directory.path().join(adjacent_runtime_file_name());
+        fs::write(&path, b"placeholder")
+            .unwrap_or_else(|error| unreachable!("fixture runtime must write: {error}"));
+        let resolved = require_adjacent_runtime(directory.path())
+            .unwrap_or_else(|error| unreachable!("regular runtime must be accepted: {error}"));
+        assert_eq!(resolved, path);
+    }
 
     struct FakeClassifier {
         mutate_path: Option<std::path::PathBuf>,
@@ -427,5 +514,43 @@ mod tests {
             decode_response(&frame).unwrap_or_else(|error| unreachable!("response must decode: {error}")),
             WorkerResponse::ShutdownAck
         );
+    }
+
+    #[cfg(feature = "magika-runtime")]
+    const MINIMAL_PNG: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00,
+        0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xDE, 0x00,
+        0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x00, 0x03,
+        0x00, 0x01, 0x00, 0x05, 0xFE, 0x02, 0xEF, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42,
+        0x60, 0x82,
+    ];
+
+    #[cfg(feature = "magika-runtime")]
+    #[test]
+    #[ignore = "requires INFINITE_VIEWER_ONNX_RUNTIME_LIB pointing at a provisioned ONNX Runtime"]
+    fn classifies_png_through_the_pinned_onnx_runtime() {
+        let runtime = PathBuf::from(
+            std::env::var_os("INFINITE_VIEWER_ONNX_RUNTIME_LIB").unwrap_or_else(|| {
+                unreachable!("set INFINITE_VIEWER_ONNX_RUNTIME_LIB to the provisioned runtime library")
+            }),
+        );
+        let committed = ort::init_from(&runtime)
+            .unwrap_or_else(|error| unreachable!("ONNX Runtime must initialize: {error}"))
+            .commit();
+        assert!(committed, "ONNX Runtime commit must succeed");
+        let mut classifier = MagikaClassifier::new()
+            .unwrap_or_else(|error| unreachable!("Magika session must initialize: {error}"));
+        let directory =
+            TempDir::new().unwrap_or_else(|error| unreachable!("temporary directory must exist: {error}"));
+        let path = directory.path().join("tiny.png");
+        fs::write(&path, MINIMAL_PNG).unwrap_or_else(|error| unreachable!("png fixture must write: {error}"));
+        let mut file =
+            File::open(&path).unwrap_or_else(|error| unreachable!("png fixture must open: {error}"));
+        let payload = classifier
+            .classify(&mut file)
+            .unwrap_or_else(|error| unreachable!("png must classify: {error:?}"));
+        assert_eq!(payload.mime_type(), "image/png");
+        assert_eq!(payload.group(), "image");
+        assert!(payload.score_parts() > 0);
     }
 }

@@ -55,7 +55,7 @@ async function presentNativeWindow(): Promise<void> {
           const alwaysOnTop = await core.invoke('plugin:window|is_always_on_top', payload);
           return visible === true && minimized === false && (!requireAlwaysOnTop || alwaysOnTop === true);
         },
-        { requireAlwaysOnTop: process.platform !== 'darwin' },
+        { requireAlwaysOnTop: process.platform === 'win32' },
       ),
     { timeout: 5_000, interval: 50, timeoutMsg: 'Native E2E window was not presentable' },
   );
@@ -147,7 +147,8 @@ async function recoverFromSurfaceFault(
 }
 
 describe('Infinite Viewer native viewport surface', () => {
-  it('hydrates and renders the three bundled samples through the native pipeline', async () => {
+  it('hydrates and renders the three bundled samples through the native pipeline', async function () {
+    this.timeout(180_000);
     const app = $('[data-testid="atlas-app"]');
     await app.waitForDisplayed({ timeout: 15_000 });
     await presentNativeWindow();
@@ -375,14 +376,13 @@ describe('Infinite Viewer native viewport surface', () => {
       const snapshot = await synchronizeAtScale(geometry, dpiScale);
       const expectedOverlayWidth = expectedPhysicalDimension(geometry.viewport.width, dpiScale);
       const expectedOverlayHeight = expectedPhysicalDimension(geometry.viewport.height, dpiScale);
-      const expectedSurfaceWidth =
-        process.platform === 'win32'
-          ? expectedOverlayWidth
-          : expectedPhysicalDimension(geometry.windowWidth, dpiScale);
-      const expectedSurfaceHeight =
-        process.platform === 'win32'
-          ? expectedOverlayHeight
-          : expectedPhysicalDimension(geometry.windowHeight, dpiScale);
+      const usesSiblingOverlay = process.platform === 'win32' || process.platform === 'linux';
+      const expectedSurfaceWidth = usesSiblingOverlay
+        ? expectedOverlayWidth
+        : expectedPhysicalDimension(geometry.windowWidth, dpiScale);
+      const expectedSurfaceHeight = usesSiblingOverlay
+        ? expectedOverlayHeight
+        : expectedPhysicalDimension(geometry.windowHeight, dpiScale);
       expect(Reflect.get(snapshot ?? {}, 'dpiScale')).toBe(dpiScale);
       expect(Reflect.get(snapshot ?? {}, 'surfaceWidth')).toBe(expectedSurfaceWidth);
       expect(Reflect.get(snapshot ?? {}, 'surfaceHeight')).toBe(expectedSurfaceHeight);

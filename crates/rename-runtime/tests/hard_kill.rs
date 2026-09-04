@@ -6,7 +6,7 @@
     clippy::unwrap_used,
     reason = "this integration test drives a real child process"
 )]
-#![cfg(any(target_os = "macos", windows))]
+#![cfg(any(unix, windows))]
 
 use std::fs;
 use std::path::Path;

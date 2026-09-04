@@ -531,6 +531,9 @@ describe('Infinite Viewer native desktop smoke', () => {
 
       const locationKey = Reflect.get(scan.assets[0] ?? {}, 'locationKey');
       if (typeof locationKey !== 'string') throw new TypeError('Classification fixture has no location key');
+      await browser.tauri.execute(async ({ core }) => {
+        await core.invoke('viewport_reset_camera');
+      });
       await waitForNativeSceneLocation(locationKey);
 
       await expect($('[data-testid="inspector-name"]')).toHaveText('image-00000.png');
@@ -1746,7 +1749,9 @@ describe('Infinite Viewer native desktop smoke', () => {
     }
   });
 
-  it('indexes ten thousand images and keeps Grid to Focus native state bounded', async () => {
+  it('indexes ten thousand images and keeps Grid to Focus native state bounded', async function () {
+    this.timeout(180_000);
+    await browser.setTimeout({ script: 120_000 });
     const scanRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-10k-'));
     try {
       await writeTinyPngCorpus(scanRoot, 10_000);

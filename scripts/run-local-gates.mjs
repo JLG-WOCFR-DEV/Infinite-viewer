@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 export const LOCAL_GATE_PROFILES = Object.freeze(['fast', 'quality', 'native', 'performance', 'full']);
 
 const workspaceRoot = resolve(fileURLToPath(new URL('../', import.meta.url)));
-const nativePlatforms = new Set(['darwin', 'win32']);
+const nativePlatforms = new Set(['darwin', 'linux', 'win32']);
 
 const npmStep = (id, label, script, options = {}) => ({
   id,
@@ -266,7 +266,7 @@ const dependencyAuditToolStep = Object.freeze(
 
 export function nativeBinaryPath(platform) {
   if (!nativePlatforms.has(platform)) {
-    throw new Error(`Native E2E is supported on macOS and Windows, not ${platform}.`);
+    throw new Error(`Native E2E is supported on macOS, Linux and Windows, not ${platform}.`);
   }
   return platform === 'win32' ? 'target/debug/infinite-viewer.exe' : 'target/debug/infinite-viewer';
 }

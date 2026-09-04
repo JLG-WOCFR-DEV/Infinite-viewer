@@ -46,7 +46,7 @@ const workflowEntries = existsSync('.github/workflows') ? await readdir('.github
 assert(workflowEntries.length === 0, '.github/workflows must remain absent or empty');
 assert(!existsSync('.github/dependabot.yml'), '.github/dependabot.yml must remain absent');
 
-for (const platform of ['darwin', 'win32']) {
+for (const platform of ['darwin', 'linux', 'win32']) {
   for (const profile of LOCAL_GATE_PROFILES) {
     const plan = createLocalGatePlan({
       profile,
@@ -346,11 +346,12 @@ try {
 }
 
 assert(nativeBinaryPath('darwin') === 'target/debug/infinite-viewer', 'macOS binary path changed');
+assert(nativeBinaryPath('linux') === 'target/debug/infinite-viewer', 'Linux binary path changed');
 assert(nativeBinaryPath('win32') === 'target/debug/infinite-viewer.exe', 'Windows binary path changed');
 assert(sourceEvidenceEligible('0123456789abcdef', false), 'clean commits must be evidence eligible');
 assert(!sourceEvidenceEligible('0123456789abcdef', true), 'dirty trees must not be milestone evidence');
 assert(!sourceEvidenceEligible('unknown', false), 'unknown revisions must not be milestone evidence');
-assertThrows(() => nativeBinaryPath('linux'), 'native E2E must reject unsupported platforms');
+assertThrows(() => nativeBinaryPath('freebsd'), 'native E2E must reject unsupported platforms');
 assertThrows(
   () => createLocalGatePlan({ profile: 'unknown', platform: 'darwin' }),
   'unknown profiles must fail closed',

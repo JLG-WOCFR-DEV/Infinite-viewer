@@ -3,7 +3,9 @@
 use std::env;
 use std::io;
 
-use atlas_file_type_worker::{MagikaClassifier, WorkerEngine, WorkerStartupError, serve};
+use atlas_file_type_worker::{
+    MagikaClassifier, WorkerEngine, WorkerStartupError, require_adjacent_runtime, serve,
+};
 
 fn main() {
     if let Err(error) = run() {
@@ -17,12 +19,7 @@ fn run() -> Result<(), WorkerStartupError> {
     let directory = executable
         .parent()
         .ok_or(WorkerStartupError::RuntimeUnavailable)?;
-    #[cfg(target_os = "macos")]
-    let runtime = directory.join("libonnxruntime.dylib");
-    #[cfg(target_os = "windows")]
-    let runtime = directory.join("onnxruntime.dll");
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let runtime = directory.join("libonnxruntime.so");
+    let runtime = require_adjacent_runtime(directory)?;
     let committed = ort::init_from(runtime)
         .map_err(|_| WorkerStartupError::RuntimeUnavailable)?
         .commit();

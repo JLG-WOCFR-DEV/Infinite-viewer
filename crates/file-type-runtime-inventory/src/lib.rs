@@ -32,6 +32,8 @@ pub enum RuntimeTarget {
     MacOsArm64,
     /// 64-bit Windows MSVC runtime.
     WindowsX64,
+    /// 64-bit Linux GNU runtime.
+    LinuxX64,
 }
 
 impl RuntimeTarget {
@@ -41,6 +43,7 @@ impl RuntimeTarget {
         match self {
             Self::MacOsArm64 => "aarch64-apple-darwin",
             Self::WindowsX64 => "x86_64-pc-windows-msvc",
+            Self::LinuxX64 => "x86_64-unknown-linux-gnu",
         }
     }
 
@@ -51,6 +54,8 @@ impl RuntimeTarget {
             Some(Self::MacOsArm64)
         } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
             Some(Self::WindowsX64)
+        } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            Some(Self::LinuxX64)
         } else {
             None
         }
@@ -396,6 +401,19 @@ const WINDOWS_ARTIFACTS: [ExpectedArtifact; 3] = [
     },
 ];
 
+const LINUX_ARTIFACTS: [ExpectedArtifact; 2] = [
+    ExpectedArtifact {
+        name: "atlas-file-type-worker",
+        role: RuntimeArtifactRole::Sidecar,
+        pinned_sha256: None,
+    },
+    ExpectedArtifact {
+        name: "libonnxruntime.so",
+        role: RuntimeArtifactRole::Runtime,
+        pinned_sha256: Some("ffc84d48e845cf0b562ba4ea5ca32aaafc0d4069019fef4f63095b307d0270ad"),
+    },
+];
+
 fn validate_wire(
     wire: InventoryWire,
     target: RuntimeTarget,
@@ -469,6 +487,7 @@ const fn expected_artifacts(target: RuntimeTarget) -> &'static [ExpectedArtifact
     match target {
         RuntimeTarget::MacOsArm64 => &MACOS_ARTIFACTS,
         RuntimeTarget::WindowsX64 => &WINDOWS_ARTIFACTS,
+        RuntimeTarget::LinuxX64 => &LINUX_ARTIFACTS,
     }
 }
 
@@ -592,8 +611,12 @@ mod tests {
     }
 
     #[test]
-    fn parses_exact_inventories_for_both_supported_targets() {
-        for target in [RuntimeTarget::MacOsArm64, RuntimeTarget::WindowsX64] {
+    fn parses_exact_inventories_for_supported_targets() {
+        for target in [
+            RuntimeTarget::MacOsArm64,
+            RuntimeTarget::WindowsX64,
+            RuntimeTarget::LinuxX64,
+        ] {
             let value = manifest(target);
             let bytes = serde_json::to_vec(&value)
                 .unwrap_or_else(|error| unreachable!("fixture must serialize: {error}"));
@@ -628,6 +651,19 @@ mod tests {
             );
             assert_eq!(cache_descriptor.mode(), MODE);
         }
+    }
+
+    #[test]
+    fn linux_x64_pins_the_shared_object_and_is_current_on_this_host() {
+        let artifacts = expected_artifacts(RuntimeTarget::LinuxX64);
+        assert_eq!(artifacts[1].name, "libonnxruntime.so");
+        assert_eq!(
+            artifacts[1].pinned_sha256,
+            Some("ffc84d48e845cf0b562ba4ea5ca32aaafc0d4069019fef4f63095b307d0270ad")
+        );
+        assert_eq!(RuntimeTarget::LinuxX64.triple(), "x86_64-unknown-linux-gnu");
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        assert_eq!(RuntimeTarget::current(), Some(RuntimeTarget::LinuxX64));
     }
 
     #[test]
@@ -727,7 +763,7 @@ mod tests {
         let value = manifest(RuntimeTarget::MacOsArm64);
         assert!(parse(&value, RuntimeTarget::WindowsX64).is_err());
         let mut unknown = value;
-        unknown["target"] = json!("x86_64-unknown-linux-gnu");
+        unknown["target"] = json!("aarch64-unknown-linux-gnu");
         assert!(parse(&unknown, RuntimeTarget::MacOsArm64).is_err());
     }
 

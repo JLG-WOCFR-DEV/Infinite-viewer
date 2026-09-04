@@ -32,6 +32,29 @@ const TARGETS = Object.freeze({
       },
     ],
   },
+  'x86_64-unknown-linux-gnu': {
+    archiveName: 'onnxruntime-linux-x64-1.24.2.tgz',
+    archiveSha256: '43725474ba5663642e17684717946693850e2005efbd724ac72da278fead25e6',
+    archiveRoot: 'onnxruntime-linux-x64-1.24.2',
+    url: 'https://github.com/microsoft/onnxruntime/releases/download/v1.24.2/onnxruntime-linux-x64-1.24.2.tgz',
+    files: [
+      {
+        member: 'lib/libonnxruntime.so.1.24.2',
+        output: 'libonnxruntime.so',
+        sha256: 'ffc84d48e845cf0b562ba4ea5ca32aaafc0d4069019fef4f63095b307d0270ad',
+      },
+      {
+        member: 'LICENSE',
+        output: 'LICENSE.onnxruntime.txt',
+        sha256: '2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c',
+      },
+      {
+        member: 'ThirdPartyNotices.txt',
+        output: 'ThirdPartyNotices.onnxruntime.txt',
+        sha256: '0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2',
+      },
+    ],
+  },
   'x86_64-pc-windows-msvc': {
     archiveName: 'onnxruntime-win-x64-1.24.2.zip',
     archiveSha256: '8e3e9c826375352e29cb2614fe44f3d7a4b0ff7b8028ad7a456af9d949a7e8b0',

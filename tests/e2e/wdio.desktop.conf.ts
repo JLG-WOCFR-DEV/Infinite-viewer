@@ -62,7 +62,16 @@ export const config: WdioTauriConfig = {
                 INFINITE_VIEWER_MEDIA_WORKER_PATH: canonicalWorkerPath,
               },
             }
-          : {}),
+          : process.platform === 'linux'
+            ? {
+                env: {
+                  GDK_BACKEND: 'x11',
+                  GDK_SCALE: '1',
+                  INFINITE_VIEWER_MEDIA_WORKER_PATH: canonicalWorkerPath,
+                  WEBKIT_DISABLE_DMABUF_RENDERER: '1',
+                },
+              }
+            : {}),
         driverProvider: 'embedded',
         embeddedPort: desktopDriverPort(),
         captureBackendLogs: true,

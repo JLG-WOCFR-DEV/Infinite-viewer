@@ -15,6 +15,14 @@ const TARGETS = Object.freeze({
       'ThirdPartyNotices.onnxruntime.txt': '0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2',
     },
   },
+  'x86_64-unknown-linux-gnu': {
+    binaryName: 'atlas-file-type-worker',
+    runtimeFiles: {
+      'libonnxruntime.so': 'ffc84d48e845cf0b562ba4ea5ca32aaafc0d4069019fef4f63095b307d0270ad',
+      'LICENSE.onnxruntime.txt': '2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c',
+      'ThirdPartyNotices.onnxruntime.txt': '0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2',
+    },
+  },
   'x86_64-pc-windows-msvc': {
     binaryName: 'atlas-file-type-worker.exe',
     runtimeFiles: {

@@ -30,10 +30,12 @@ use renderer_wgpu::{
 use tauri::WebviewWindow;
 use viewport_engine::{COMPARE_MAX_ITEMS, Camera, LayoutMode, ViewportController, ViewportInputEvent};
 
+#[cfg(target_os = "linux")]
+use crate::linux_viewport_overlay::{LinuxViewportInputSender, LinuxViewportOverlay, OverlayRect};
 #[cfg(windows)]
 use crate::windows_viewport_overlay::{OverlayRect, WindowsViewportInputSender, WindowsViewportOverlay};
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct OverlayRect {
     x: i32,
@@ -132,6 +134,8 @@ pub struct ViewportHost {
     e2e_last_frame_target: &'static str,
     #[cfg(windows)]
     overlay: WindowsViewportOverlay,
+    #[cfg(target_os = "linux")]
+    overlay: LinuxViewportOverlay,
 }
 
 #[cfg(feature = "e2e")]
@@ -163,7 +167,7 @@ pub struct ViewportE2eSurfaceSnapshot {
     pub frame_target: &'static str,
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn create_instance_and_surface(
     window: WebviewWindow,
 ) -> Result<(wgpu::Instance, wgpu::Surface<'static>), String> {
@@ -225,6 +229,49 @@ fn create_windows_overlay_surface_on_main_thread(
     Ok((instance, surface, overlay))
 }
 
+#[cfg(target_os = "linux")]
+async fn create_linux_overlay_surface(
+    window: WebviewWindow,
+    payload: &ViewportSyncPayload,
+    input_sender: LinuxViewportInputSender,
+) -> Result<(wgpu::Instance, wgpu::Surface<'static>, LinuxViewportOverlay), String> {
+    let rect = viewport_overlay_rect(payload);
+    let dpi_scale = payload.dpi_scale;
+    let dispatch_window = window.clone();
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    window
+        .run_on_main_thread(move || {
+            let _send_result = sender.send(create_linux_overlay_surface_on_main_thread(
+                &dispatch_window,
+                rect,
+                dpi_scale,
+                input_sender,
+            ));
+        })
+        .map_err(|error| format!("failed to schedule the viewport overlay on the UI thread: {error}"))?;
+    receiver
+        .await
+        .map_err(|error| format!("viewport overlay creation did not return from the UI thread: {error}"))?
+}
+
+#[cfg(target_os = "linux")]
+fn create_linux_overlay_surface_on_main_thread(
+    window: &WebviewWindow,
+    rect: OverlayRect,
+    dpi_scale: f32,
+    input_sender: LinuxViewportInputSender,
+) -> Result<(wgpu::Instance, wgpu::Surface<'static>, LinuxViewportOverlay), String> {
+    let overlay = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        LinuxViewportOverlay::create(window, rect, dpi_scale, input_sender)
+    }))
+    .unwrap_or_else(|_| Err("viewport overlay creation panicked on the UI thread".to_owned()))?;
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let surface = instance
+        .create_surface(overlay.surface_target())
+        .map_err(|error| format!("failed to create wgpu surface on the viewport overlay: {error}"))?;
+    Ok((instance, surface, overlay))
+}
+
 #[cfg(target_os = "macos")]
 async fn create_surface_on_main_thread(
     window: WebviewWindow,
@@ -247,13 +294,17 @@ impl ViewportHost {
         payload: &ViewportSyncPayload,
         renderer_generation: u64,
         #[cfg(windows)] input_sender: WindowsViewportInputSender,
+        #[cfg(target_os = "linux")] input_sender: LinuxViewportInputSender,
     ) -> Result<Self, String> {
         #[cfg(target_os = "macos")]
         let (instance, surface) = create_surface_on_main_thread(window).await?;
         #[cfg(windows)]
         let (instance, surface, overlay) =
             create_windows_overlay_surface(window, payload, input_sender).await?;
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(target_os = "linux")]
+        let (instance, surface, overlay) =
+            create_linux_overlay_surface(window, payload, input_sender).await?;
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         let (instance, surface) = create_instance_and_surface(window)?;
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
@@ -339,7 +390,7 @@ impl ViewportHost {
             e2e_surface_recovery_count: Cell::new(0),
             #[cfg(feature = "e2e")]
             e2e_last_frame_target: "none",
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             overlay,
         })
     }
@@ -416,9 +467,9 @@ impl ViewportHost {
             }
         }
         self.last_payload.clone_from(payload);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         let (target_width, target_height) = self.surface_extent(payload)?;
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         let (target_width, target_height) = Self::surface_extent(payload);
         if self.config.width != target_width || self.config.height != target_height {
             self.config.width = target_width;
@@ -436,17 +487,17 @@ impl ViewportHost {
 
     #[cfg(feature = "e2e")]
     #[cfg_attr(
-        not(windows),
+        not(any(windows, target_os = "linux")),
         allow(
             clippy::unnecessary_wraps,
-            reason = "the shared E2E command must retain the Windows overlay error contract"
+            reason = "the shared E2E command must retain the native overlay error contract"
         )
     )]
     pub fn e2e_surface_snapshot(&self) -> Result<ViewportE2eSurfaceSnapshot, String> {
         let overlay = viewport_overlay_rect(&self.last_payload);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         let (actual_overlay_width, actual_overlay_height) = self.overlay.client_extent()?;
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         let (actual_overlay_width, actual_overlay_height) = (self.config.width, self.config.height);
         let stats = self.renderer.stats();
         Ok(ViewportE2eSurfaceSnapshot {
@@ -562,14 +613,14 @@ impl ViewportHost {
         self.controller.is_animating()
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     fn surface_extent(&mut self, payload: &ViewportSyncPayload) -> Result<(u32, u32), String> {
         let rect = viewport_overlay_rect(payload);
         self.overlay.sync_rect(rect, payload.dpi_scale)?;
         Ok((u32_dimension(rect.width), u32_dimension(rect.height)))
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     fn surface_extent(payload: &ViewportSyncPayload) -> (u32, u32) {
         (
             physical_dimension(payload.window_width, payload.dpi_scale),
@@ -1248,13 +1299,21 @@ impl ViewportHost {
                     self.e2e_surface_recovery_count
                         .set(self.e2e_surface_recovery_count.get().saturating_add(1));
                 }
-                self.surface.configure(&self.device, &self.config);
-                match self.surface.get_current_texture() {
-                    wgpu::CurrentSurfaceTexture::Success(texture)
-                    | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => Ok(Some(texture)),
-                    wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => Ok(None),
-                    other => Err(format!("surface did not recover after reconfigure: {other:?}")),
+                for _ in 0..8 {
+                    self.surface.configure(&self.device, &self.config);
+                    match self.surface.get_current_texture() {
+                        wgpu::CurrentSurfaceTexture::Success(texture)
+                        | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => return Ok(Some(texture)),
+                        wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                            return Ok(None);
+                        }
+                        wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {}
+                        other @ wgpu::CurrentSurfaceTexture::Validation => {
+                            return Err(format!("surface did not recover after reconfigure: {other:?}"));
+                        }
+                    }
                 }
+                Err("surface did not recover after reconfigure: Outdated".to_owned())
             }
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => Ok(None),
             other @ wgpu::CurrentSurfaceTexture::Validation => {
@@ -1422,7 +1481,7 @@ fn physical_dimension(css_pixels: f32, dpi_scale: f32) -> u32 {
 }
 
 fn initial_surface_extent(payload: &ViewportSyncPayload) -> (u32, u32) {
-    if cfg!(windows) {
+    if cfg!(any(windows, target_os = "linux")) {
         let rect = viewport_overlay_rect(payload);
         (u32_dimension(rect.width), u32_dimension(rect.height))
     } else {
