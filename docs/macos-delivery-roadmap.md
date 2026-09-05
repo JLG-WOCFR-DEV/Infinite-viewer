@@ -20,9 +20,10 @@
   scanner, worker et tests filesystem. Ils justifient une nouvelle validation macOS.
 - Le Mac courant est arm64, sous macOS 26.6.2. Portly répond hors sandbox ; Node 22.23.2 est installé, mais le shell
   sélectionne Node 26.5.1. Les commandes du projet doivent sélectionner Node 22 explicitement.
-- Vérification exécutée pendant cette reprise : E2E navigateur **27/27 verts**, en un run via Portly, Node 22.23.2
-  et Chrome 152 sur le port 15420. Cela valide le chrome navigateur ; le profil natif et les benchmarks du SHA
-  récupéré restent à exécuter dans M1/M6.
+- M1 est validé sur `6bdf9f5`, après correction des échecs reproductibles : profil complet **51/51 vert**, arbre
+  propre, preuve éligible, navigateur, natif et quatre rapports optimisés du même SHA. Le
+  [bilan M1](macos-baseline-m1.md) précise les correctifs, preuves et limites. Les mesures physiques et d'énergie
+  restent à produire dans M2/M5/M6.
 
 ### Écarts concrets dans les sources
 
@@ -57,19 +58,48 @@ E4 = 2–4 semaines ; E5 = 4–8 semaines. Les charges ci-dessous portent sur le
 
 ## A — rendre la version actuelle fiable sur Mac
 
-| Lot | Résultat à livrer                                | IA pilote / revue        | Effort IA | Charge | Dépendances | Preuve de sortie                                                                                                                                            |
-| --- | ------------------------------------------------ | ------------------------ | --------- | ------ | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| M0  | Récupérer la version GitHub Linux                | Réalisé dans cette tâche | —         | E0     | —           | `HEAD=origin/main=1ce04b7`, avance rapide, aucun conflit                                                                                                    |
-| M1  | Reconstituer une baseline macOS reproductible    | Sol / Terra              | `high`    | E1–E2  | M0          | Node 22, dépendances verrouillées, format/lint/types/React Doctor/Rust, navigateur et Tauri ; rapport de chaque échec                                       |
-| M2  | Fermer viewport Metal, input et cycle de fenêtre | Astra / Sol              | `xhigh`   | E2–E3  | M1          | Pan/pinch/zoom/drag, crop, overlays, resize, occultation, reprise device/surface ; E2E sans retry masquant un rouge                                         |
-| M3  | Valider médias et Magika arm64 après Linux       | Terra / Sol              | `xhigh`   | E2     | M1          | Dossier réel → scanner → SQLite → worker → rendu ; HEIC ImageIO ; Magika disponible/absent/corrompu, annulation et arrêt du processus                       |
-| M4  | Fermer catalogue, watcher et renommage APFS      | Terra / Astra            | `xhigh`   | E2–E3  | M1, M3      | Annulation/reprise scan, racine remplacée, missing/returned, Unicode/casse/hardlinks, collisions, Undo et hard-kill Forward/Undo ; originaux intacts        |
-| M5  | Valider ergonomie macOS et VoiceOver             | Luna / Terra             | `high`    | E2     | M2, M4      | Cmd, focus, édition de texte, picker/drop dossier, presets/thèmes, retour d'Image seule et navigation sans souris ; gestes réels et VoiceOver consignés     |
-| M6  | Instrumenter performance, repos et énergie macOS | Sol / Astra              | `xhigh`   | E3     | M2–M4       | Mesures release de démarrage, entrée → frame présentée, arbre de processus, mémoire/VRAM, repos et activité ; trois runs comparables avec budgets inchangés |
+| Lot | Résultat à livrer                                | IA pilote / revue        | Effort IA | Charge | Dépendances | Preuve de sortie                                                                                                                                             |
+| --- | ------------------------------------------------ | ------------------------ | --------- | ------ | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| M0  | Récupérer la version GitHub Linux                | Réalisé dans cette tâche | —         | E0     | —           | `HEAD=origin/main=1ce04b7`, avance rapide, aucun conflit                                                                                                     |
+| M1  | Baseline macOS reproductible — validée           | Sol / Terra              | `high`    | E1–E2  | M0          | `6bdf9f5` propre : 51/51, navigateur, Tauri, soak et benchmarks optimisés verts ; rouges précédents conservés                                                |
+| U1  | Simplifier le thème par défaut, référence Atlas  | Luna / Terra             | `high`    | E2     | M1          | Captures comparables clair/sombre, chrome réduit, états accessibles, préférences conservées ; oxlint/oxfmt/types/React Doctor, navigateur et Tauri Mac verts |
+| M2  | Fermer viewport Metal, input et cycle de fenêtre | Astra / Sol              | `xhigh`   | E2–E3  | M1          | Pan/pinch/zoom/drag, crop, overlays, resize, occultation, reprise device/surface ; E2E sans retry masquant un rouge                                          |
+| M3  | Valider médias et Magika arm64 après Linux       | Terra / Sol              | `xhigh`   | E2     | M1          | Dossier réel → scanner → SQLite → worker → rendu ; HEIC ImageIO ; Magika disponible/absent/corrompu, annulation et arrêt du processus                        |
+| M4  | Fermer catalogue, watcher et renommage APFS      | Terra / Astra            | `xhigh`   | E2–E3  | M1, M3      | Annulation/reprise scan, racine remplacée, missing/returned, Unicode/casse/hardlinks, collisions, Undo et hard-kill Forward/Undo ; originaux intacts         |
+| M5  | Valider ergonomie macOS et VoiceOver             | Luna / Terra             | `high`    | E2     | M2, M4      | Cmd, focus, édition de texte, picker/drop dossier, presets/thèmes, retour d'Image seule et navigation sans souris ; gestes réels et VoiceOver consignés      |
+| M6  | Instrumenter performance, repos et énergie macOS | Sol / Astra              | `xhigh`   | E3     | M2–M4       | Mesures release de démarrage, entrée → frame présentée, arbre de processus, mémoire/VRAM, repos et activité ; trois runs comparables avec budgets inchangés  |
 
-**Ordre :** M1, puis M2/M3/M4 par tranches cohérentes, puis M5 et M6. Les frontières partagées de viewport et de
+**Ordre :** M1 est fermé ; U1 est le prochain lot d'interface demandé, puis M2/M3/M4 par tranches cohérentes,
+puis M5 et M6. Les frontières partagées de viewport et de
 catalogue restent séquencées. M2 commence par rejouer les tests existants ; un correctif n'est ajouté qu'après échec
 reproduit. M6 ajoute les adaptateurs de mesure manquants, sans réécrire les benchmarks de cœur déjà portables.
+
+### U1 — direction du thème par défaut
+
+Jérôme demande une simplicité proche d'[Atlas for Mac, d'Alexey Sekachov](https://asekachov.com/atlasformac),
+avec le caractère familier d'une application Apple. Cette référence concerne la hiérarchie et la discrétion de
+l'interface. Le périmètre est une évolution du thème par défaut et du chrome Quiet Gallery existant.
+
+Le cadre retenu est une bibliothèque visuelle sur Mac pour parcourir, organiser et comparer des images : calme,
+compacte, lisible et familière. Trois structures ont été considérées : conserver tous les outils au premier plan,
+ouvrir directement en image seule, ou garder une barre latérale simple et une barre d'outils courte avec les
+actions secondaires accessibles à la demande. La troisième répond le mieux à la simplicité souhaitée tout en
+gardant la navigation découvrable.
+
+- Images prioritaires, grille lisible et panneaux peu contrastés ; séparations par alignement et espacement.
+- Barre latérale simplifiée, titres sobres, commandes secondaires regroupées dans les menus ou l'inspecteur.
+- Typographie système macOS à évaluer face au défaut actuel Geist ; icônes et dimensions cohérentes.
+- Variantes claire et sombre dès ce lot ; jaune pastel réservé à l'actif, à la sélection et au focus.
+- États vide, chargement, erreur, sélection et focus clavier explicites ; préférences enregistrées conservées.
+
+L'implémentation commence par comparer les captures de l'application actuelle et la référence, puis fixe les
+tokens et les changements de hiérarchie avant de modifier les composants. Les points d'entrée existants sont
+`packages/ui/src/tokens.stylex.ts`, `application-frame.tsx`, `application-toolbar.tsx`, `library-sidebar.tsx` et
+`use-ui-store.ts`. StyleX et Base UI restent les fondations ; le travail de thème reste dans le chrome.
+
+**IA / effort : Luna `high`, revue Terra `high` ; charge indicative E2 (2–4 jours d'ingénierie).**
+La direction est consignée ; le nouveau thème n'est pas encore implémenté. La validation visuelle de U1 complète
+les tests fonctionnels ; M5 conserve les preuves de gestes physiques et de VoiceOver.
 
 **Porte A :** le Viewer existant fonctionne et retrouve son état après deux processus Tauri sur Apple Silicon.
 Les résultats physiques (trackpad, Retina/non-Retina, déplacement entre écrans, veille réelle et VoiceOver) sont
@@ -125,8 +155,8 @@ Magika déjà présent reste couvert par M3 et par le packaging : « IA / effort
 Le [protocole M1](macos-baseline-m1.md) décrit les corrections de préparation, la version locale de l'outil de
 couverture et les critères à vérifier dans le manifeste final.
 
-La première tâche d'implémentation est **M1 — Sol, effort `high`**. Son livrable est un inventaire précis des gates
-verts/rouges sur le code récupéré, puis les seuls correctifs nécessaires au démarrage de M2–M4.
+**M1 est fermé sur `6bdf9f5`**. Son bilan consigne les gates, les échecs rencontrés et les correctifs vérifiés.
+Le prochain lot d'interface est **U1 — Luna, effort `high`**, selon la direction Atlas demandée.
 
 Portly supervise les builds, tests et générateurs. Commencer par `portly status`, sélectionner Node 22 et vérifier que
 le port du navigateur est disponible. Au moment de l'audit, 1420 appartient à un autre projet ; ne pas l'arrêter.
@@ -149,5 +179,5 @@ Conserver les rapports rouges et les budgets. Un résultat provenant d'un arbre 
 preuve finale exige un SHA propre et `evidenceEligible=true`.
 
 Les artefacts restent sous `artifacts/` ou `tests/e2e/artifacts/`, expurgés, sans données source ni chemins de
-bibliothèque. Aucun runner hébergé n'est ajouté. La rédaction de cette roadmap ne ferme aucune gate native ou
-performance au nouveau SHA.
+bibliothèque. Aucun runner hébergé n'est ajouté. La preuve M1 reste attachée à `6bdf9f5` ; les modifications
+documentaires ultérieures ne requalifient pas les mesures sous un nouveau SHA.

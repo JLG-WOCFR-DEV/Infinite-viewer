@@ -4,6 +4,25 @@ Ce protocole accompagne la [roadmap macOS](macos-delivery-roadmap.md). Il vérif
 sur Apple Silicon avant les lots de stabilisation M2–M6. Le manifeste de chaque exécution reste la preuve de son
 résultat ; un build ou un ancien résultat macOS ne suffit pas à fermer M1.
 
+## M1 validé le 5 septembre 2026
+
+Le profil complet a terminé sur `6bdf9f56bf03df9d621dc5198892be552f4e0b5b`, branche `codex/macos-baseline`,
+avec **51 étapes vertes, zéro échec et zéro étape sautée**. Le manifeste constate `gitDirty=false`,
+`evidenceEligible=true`, `platform=darwin`, `architecture=arm64`, avec concurrence catalogue et arrêt forcé du
+renommage activés. Le run s'étend de 15:54:24 à 16:07:57 UTC.
+
+Les preuves de ce commit sont conservées sous
+[`artifacts/validation/m1-clean-6bdf9f5-green/`](../artifacts/validation/m1-clean-6bdf9f5-green/local-gates-full.json).
+Les tests navigateur et natifs, la couverture, Clippy, le soak strict et les quatre rapports optimisés sont verts.
+Les rapports de performance portent tous le même SHA et la même identité machine ; leurs budgets sont conservés.
+Les échecs des candidats précédents restent archivés avec leurs propres SHA.
+
+La gate React Doctor passe avec des avertissements structurels préexistants. Le score relevé pendant la reprise
+est 76/100, avec 21 avertissements et zéro erreur ; aucun composant React n'a été modifié dans M1.
+
+Cette clôture concerne la baseline automatisée. Les limites matérielles et de distribution décrites plus bas
+restent ouvertes. La mise à jour documentaire qui consigne ce résultat ne change pas le code validé.
+
 ## Corrections de préparation
 
 ### Ports E2E indépendants de l'environnement des tests
