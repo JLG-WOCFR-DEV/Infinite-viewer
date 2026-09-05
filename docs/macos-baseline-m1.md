@@ -60,6 +60,26 @@ augmenté. Après ces corrections : quatre tests unitaires verts, Clippy strict 
 des vingt tests d'intégration, sans retry. Le test nécessitant un runtime Magika préparé reste explicitement ignoré
 dans cette suite. Ces mesures ciblées ne remplacent pas le profil complet sur le nouveau commit propre.
 
+### Découverte Magika hors du thread principal
+
+Le profil propre de `980dfd8` a franchi Rust, la couverture, les 66 tests Tauri, les deux tests catalogue et les
+quatre tests d'arrêt forcé du renommage. Il a ensuite échoué au démarrage du premier E2E natif : 41 étapes vertes,
+une rouge et neuf sautées. La fenêtre existait, mais aucune commande JavaScript ne terminait. Un rejeu limité
+au redémarrage natif a reproduit le blocage avec le même binaire.
+
+Un échantillonnage de trois secondes du processus a retrouvé le thread AppKit principal dans
+`FileTypeHostState::start → discover_sidecar_spec → hash_regular_file → File::open`. Les rapports sont conservés
+sous `artifacts/validation/m1-clean-980dfd8-red/`. Cette découverte synchrone pendant le setup rendait le lancement
+de la WebView dépendant d'un accès fichier optionnel ; la pile ne suffit pas à attribuer le blocage système à
+une permission ou à un périphérique particulier.
+
+Le setup programme désormais découverte, vérification d'intégrité et ouverture du catalogue dans le pool bloquant.
+L'état partagé est immédiatement disponible et ne retient que la dernière génération terminée pendant cette
+initialisation. La génération est transmise au coordinateur lorsque l'hôte est prêt ; un échec laisse la détection
+désactivée. Le mutex protège uniquement cet état et l'admission, jamais les I/O d'initialisation. Trois tests
+couvrent une découverte volontairement bloquée, le report borné des scans et la résolution vers prêt ou désactivé.
+Le test de retour immédiat a été observé rouge avant déplacement de l'initialisation.
+
 ## Reproduire sur le Mac courant
 
 Le dépôt fixe Rust 1.96 et Node 22.18+. Node 22.23.2/npm 10.9.2 sont disponibles sur ce Mac. Les commandes ci-dessous

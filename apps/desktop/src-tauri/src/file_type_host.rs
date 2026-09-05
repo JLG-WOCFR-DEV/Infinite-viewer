@@ -31,16 +31,23 @@ const SCHEDULER_CONCURRENCY: usize = 1;
 const SCHEDULER_QUEUE: usize = 0;
 const SCHEDULER_CACHE: usize = 128;
 
-/// Native Magika file-type host.
+/// Native Magika file-type host, with optional initialization isolated from the UI thread.
 ///
 /// Detection is optional and fail-closed: a missing or untrusted sidecar leaves this host disabled
 /// without affecting scan success. Magika is Apache-2.0, so presence of the application-owned
 /// sidecar and pinned ONNX Runtime is sufficient; there is no product-activation gate.
+#[derive(Clone, Debug, Default)]
+pub struct FileTypeHostState {
+    initialization: Arc<Mutex<FileTypeHostInitialization>>,
+}
+
 #[derive(Debug, Default)]
-pub enum FileTypeHostState {
+enum FileTypeHostInitialization {
     /// Optional detection is not configured for this runtime.
     #[default]
     Disabled,
+    /// Only the latest completed generation is retained while optional startup is pending.
+    Loading(Option<(Uuid, Uuid)>),
     /// Sidecar, scheduler, and catalogue connection are ready; the detector process stays lazy.
     Ready(FileTypeHost),
 }
@@ -50,6 +57,8 @@ pub enum FileTypeHostState {
 pub enum FileTypeHostNotification {
     /// Optional file-type analysis is disabled and no work was started.
     Disabled,
+    /// The latest generation is retained until optional initialization completes.
+    Deferred,
     /// Deferred advisory detection was admitted for the completed generation.
     Started,
     /// The host is configured but could not schedule work on the current runtime.
@@ -69,41 +78,76 @@ enum FileTypeHostError {
 }
 
 impl FileTypeHostState {
-    /// Discovers a hash-pinned sidecar and opens a dedicated catalogue connection.
+    /// Schedules discovery of a hash-pinned sidecar and a dedicated catalogue connection.
     ///
     /// Missing artifacts, hash mismatches, and catalogue errors stay disabled. Scan commands must
-    /// not depend on this result.
+    /// not depend on this result. Filesystem discovery never runs on the startup caller's thread.
     #[must_use]
     pub fn start(app: &AppHandle) -> Self {
-        let Some(target) = RuntimeTarget::current() else {
-            return Self::Disabled;
+        let app = app.clone();
+        Self::start_with(move || Self::discover(&app))
+    }
+
+    fn start_with(initialize: impl FnOnce() -> Option<FileTypeHost> + Send + 'static) -> Self {
+        let state = Self {
+            initialization: Arc::new(Mutex::new(FileTypeHostInitialization::Loading(None))),
         };
-        let Some((spec, identity)) = discover_sidecar_spec(
+        let startup = state.clone();
+        drop(tauri::async_runtime::spawn_blocking(move || {
+            let initialized = initialize();
+            let _ = startup.complete_initialization(initialized);
+        }));
+        state
+    }
+
+    fn discover(app: &AppHandle) -> Option<FileTypeHost> {
+        let target = RuntimeTarget::current()?;
+        let (spec, identity) = discover_sidecar_spec(
             |name| std::env::var_os(name),
             std::env::current_exe().ok().as_deref(),
             debug_workspace_root().as_deref(),
             target,
-        ) else {
-            return Self::Disabled;
+        )?;
+        let database_path = catalog_database_path(app).ok()?;
+        let catalog = CatalogStore::open(&CatalogStoreConfig::local_default(database_path)).ok()?;
+        FileTypeHost::try_new(spec, &identity, catalog).ok()
+    }
+
+    fn complete_initialization(&self, host: Option<FileTypeHost>) -> Option<FileTypeHostNotification> {
+        let mut initialization = self.initialization.lock().ok()?;
+        let pending = match &*initialization {
+            FileTypeHostInitialization::Loading(pending) => *pending,
+            _ => return None,
         };
-        let Ok(database_path) = catalog_database_path(app) else {
-            return Self::Disabled;
-        };
-        let Ok(catalog) = CatalogStore::open(&CatalogStoreConfig::local_default(database_path)) else {
-            return Self::Disabled;
-        };
-        match FileTypeHost::try_new(spec, &identity, catalog) {
-            Ok(host) => Self::Ready(host),
-            Err(FileTypeHostError::Unavailable) => Self::Disabled,
-        }
+        *initialization = host.map_or(
+            FileTypeHostInitialization::Disabled,
+            FileTypeHostInitialization::Ready,
+        );
+        // Admit the retained generation before a later scan can replace its coordination control.
+        let notification = pending.map(|(root_id, generation)| initialization.notify(root_id, generation));
+        drop(initialization);
+        notification
     }
 
     /// Accepts an authoritative generation notification without making scan success depend on the
     /// optional detector.
     #[must_use]
     pub fn notify_completed_generation(&self, root_id: Uuid, generation: Uuid) -> FileTypeHostNotification {
+        let Ok(mut initialization) = self.initialization.lock() else {
+            return FileTypeHostNotification::Unavailable;
+        };
+        initialization.notify(root_id, generation)
+    }
+}
+
+impl FileTypeHostInitialization {
+    fn notify(&mut self, root_id: Uuid, generation: Uuid) -> FileTypeHostNotification {
         match self {
             Self::Disabled => FileTypeHostNotification::Disabled,
+            Self::Loading(pending) => {
+                *pending = Some((root_id, generation));
+                FileTypeHostNotification::Deferred
+            }
             Self::Ready(host) => host.schedule(root_id, generation),
         }
     }
@@ -272,6 +316,93 @@ mod tests {
 
     use super::*;
 
+    fn ready_host(host: FileTypeHost) -> FileTypeHostState {
+        FileTypeHostState {
+            initialization: Arc::new(Mutex::new(FileTypeHostInitialization::Ready(host))),
+        }
+    }
+
+    fn starting_host(root_id: Uuid, generation: Uuid) -> FileTypeHostState {
+        FileTypeHostState {
+            initialization: Arc::new(Mutex::new(FileTypeHostInitialization::Loading(Some((
+                root_id, generation,
+            ))))),
+        }
+    }
+
+    #[test]
+    fn failed_initialization_resolves_pending_analysis_to_disabled() {
+        let host = starting_host(Uuid::new_v4(), Uuid::new_v4());
+        assert_eq!(
+            host.complete_initialization(None),
+            Some(FileTypeHostNotification::Disabled)
+        );
+        assert_eq!(
+            host.notify_completed_generation(Uuid::new_v4(), Uuid::new_v4()),
+            FileTypeHostNotification::Disabled
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn successful_initialization_admits_the_pending_generation() {
+        let directory = TempDir::new().unwrap_or_else(|error| unreachable!("fixture directory: {error}"));
+        let executable = ExpectedArtifact::new(directory.path().join(target().sidecar_name()), [1; 32])
+            .unwrap_or_else(|error| unreachable!("fixture executable: {error}"));
+        let runtimes = target().pinned_runtime_artifacts().map(|(name, hash)| {
+            ExpectedArtifact::new(directory.path().join(name), *hash.as_bytes())
+                .unwrap_or_else(|error| unreachable!("fixture runtime: {error}"))
+        });
+        let spec = SidecarSpec::new(executable, runtimes, std::iter::empty::<OsString>())
+            .unwrap_or_else(|error| unreachable!("fixture launch specification: {error}"));
+        let binary =
+            Sha256Digest::from_bytes([1; 32]).unwrap_or_else(|error| unreachable!("fixture hash: {error}"));
+        let model = pinned_model_sha256().unwrap_or_else(|error| unreachable!("pinned model: {error}"));
+        let identity = RuntimeDescriptorIdentity::from_binary_and_model(binary, model);
+        let catalog = CatalogStore::open_in_memory(true)
+            .unwrap_or_else(|error| unreachable!("fixture catalog: {error}"));
+        let initialized = FileTypeHost::try_new(spec, &identity, catalog)
+            .unwrap_or_else(|error| unreachable!("fixture host: {error:?}"));
+        let host = starting_host(Uuid::new_v4(), Uuid::new_v4());
+        assert_eq!(
+            host.complete_initialization(Some(initialized)),
+            Some(FileTypeHostNotification::Started)
+        );
+    }
+
+    #[test]
+    fn blocked_discovery_returns_to_the_caller_and_defers_only_the_latest_scan() {
+        let (entered, observed_entry) = std::sync::mpsc::sync_channel(1);
+        let (release, wait_for_release) = std::sync::mpsc::sync_channel(1);
+        let (returned, observed_return) = std::sync::mpsc::sync_channel(1);
+        let caller = std::thread::spawn(move || {
+            let host = FileTypeHostState::start_with(move || {
+                let _ = entered.send(());
+                let _ = wait_for_release.recv_timeout(Duration::from_secs(5));
+                None
+            });
+            let _ = returned.send(host);
+        });
+        let entered = observed_entry.recv_timeout(Duration::from_secs(5));
+        let returned = observed_return.recv_timeout(Duration::from_secs(1));
+        let deferred = returned.as_ref().map(|host| {
+            let root_id = Uuid::new_v4();
+            let all_deferred = (0..100).all(|_| host.notify_completed_generation(root_id, Uuid::new_v4()) == FileTypeHostNotification::Deferred);
+            let generation = Uuid::new_v4();
+            let result = host.notify_completed_generation(root_id, generation);
+            let state = host.initialization.lock().unwrap_or_else(|error| unreachable!("startup state: {error}"));
+            let keeps_latest = matches!(&*state, FileTypeHostInitialization::Loading(Some(ids)) if *ids == (root_id, generation));
+            drop(state);
+            (result, all_deferred, keeps_latest)
+        });
+        // Release and join before assertions so the deliberately blocked fixture always cleans up.
+        let _ = release.send(());
+        let joined = caller.join();
+        assert!(entered.is_ok());
+        assert!(joined.is_ok());
+        assert!(returned.is_ok(), "optional discovery blocked the startup caller");
+        assert_eq!(deferred, Ok((FileTypeHostNotification::Deferred, true, true)));
+    }
+
     fn target() -> RuntimeTarget {
         RuntimeTarget::current().unwrap_or_else(|| unreachable!("host tests require a supported target"))
     }
@@ -434,7 +565,7 @@ mod tests {
             .unwrap_or_else(|error| unreachable!("provisioned runtime spec must load: {error:?}"));
         let catalog = CatalogStore::open_in_memory(true)
             .unwrap_or_else(|error| unreachable!("in-memory catalog must open: {error}"));
-        let host = FileTypeHostState::Ready(
+        let host = ready_host(
             FileTypeHost::try_new(spec, &identity, catalog)
                 .unwrap_or_else(|error| unreachable!("host must construct: {error:?}")),
         );
@@ -469,7 +600,7 @@ mod tests {
         let cache_descriptor = identity
             .cache_descriptor()
             .unwrap_or_else(|error| unreachable!("cache descriptor must build: {error}"));
-        let host = FileTypeHostState::Ready(
+        let host = ready_host(
             FileTypeHost::try_new(spec, &identity, catalog)
                 .unwrap_or_else(|error| unreachable!("host must construct: {error:?}")),
         );
