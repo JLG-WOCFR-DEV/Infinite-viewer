@@ -2650,6 +2650,11 @@ dependencies = [
 name = "infinite-viewer-desktop"
 version = "0.0.1"
 dependencies = [
+ "atlas-file-type-coordinator",
+ "atlas-file-type-core",
+ "atlas-file-type-runtime-inventory",
+ "atlas-file-type-scheduler",
+ "atlas-file-type-supervisor",
  "blake3",
  "fs2",
  "gdk",
@@ -2677,6 +2682,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
@@ -2791,6 +2797,7 @@ dependencies = [
 name = "infinite-viewer-platform-image-codec"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
  "thiserror 2.0.20",
  "windows 0.62.2",
 ]

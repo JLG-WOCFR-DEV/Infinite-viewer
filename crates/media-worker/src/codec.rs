@@ -31,9 +31,9 @@ pub enum CodecError {
     #[cfg(target_os = "macos")]
     #[error("macOS ImageIO decode error: {0}")]
     AppleImageIo(#[from] imageio::ImageError),
-    #[cfg(windows)]
-    #[error("Windows HEIF decode error: {0}")]
-    WindowsHeif(#[from] atlas_platform_image_codec::HeifDecodeError),
+    #[cfg(any(windows, target_os = "linux"))]
+    #[error("platform HEIF decode error: {0}")]
+    PlatformHeif(#[from] atlas_platform_image_codec::HeifDecodeError),
     #[error("SVG decode error: {0}")]
     Svg(#[from] atlas_svg_codec::SvgDecodeError),
     #[error("unsupported image format")]
@@ -92,7 +92,7 @@ enum DetectedFormat {
     Raw(RawFormat),
     Svg,
     Svgz,
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     PlatformHeif(&'static str),
 }
 
@@ -204,7 +204,7 @@ impl DetectedFormat {
             Self::Psd => "image/vnd.adobe.photoshop",
             Self::Raw(format) => format.media_type(),
             Self::Svg | Self::Svgz => "image/svg+xml",
-            #[cfg(any(target_os = "macos", windows))]
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             Self::PlatformHeif(media_type) => media_type,
             Self::BuiltIn(format) => match format {
                 ImageFormat::Bmp => "image/bmp",
@@ -268,7 +268,7 @@ fn prepare_reader(
             None if is_jpeg_xl_signature(&prefix[..prefix_len]) => DetectedFormat::JpegXl,
             None if has_extension(path, "svg") => DetectedFormat::Svg,
             None if has_extension(path, "svgz") => DetectedFormat::Svgz,
-            #[cfg(any(target_os = "macos", windows))]
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             None if is_heif_signature(&prefix[..prefix_len]) || has_heif_extension(path) => {
                 DetectedFormat::PlatformHeif(heif_media_type(path))
             }
@@ -337,7 +337,7 @@ fn inspect_dimensions(
         return Ok((width, height, orientation));
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     if matches!(format, DetectedFormat::PlatformHeif(_)) {
         let bytes = read_source_bytes(reader)?;
         let metadata = atlas_platform_image_codec::inspect_heif(&bytes, MAX_SOURCE_PIXELS)?;
@@ -442,7 +442,7 @@ fn decode_image(
         return Ok((DynamicImage::ImageRgba8(buffer), width, height, orientation));
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     if matches!(format, DetectedFormat::PlatformHeif(_)) {
         let bytes = read_source_bytes(reader)?;
         let decoded = atlas_platform_image_codec::decode_heif(&bytes, MAX_SOURCE_PIXELS)?;
@@ -519,7 +519,7 @@ fn has_extension(path: &std::path::Path, expected: &str) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case(expected))
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn has_heif_extension(path: &std::path::Path) -> bool {
     path.extension()
         .and_then(std::ffi::OsStr::to_str)
@@ -531,7 +531,7 @@ fn has_heif_extension(path: &std::path::Path) -> bool {
         })
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn heif_media_type(path: &std::path::Path) -> &'static str {
     match path
         .extension()
@@ -545,7 +545,7 @@ fn heif_media_type(path: &std::path::Path) -> &'static str {
     }
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn is_heif_signature(prefix: &[u8]) -> bool {
     if prefix.len() < 12 || &prefix[4..8] != b"ftyp" {
         return false;
@@ -559,7 +559,7 @@ fn is_heif_signature(prefix: &[u8]) -> bool {
             .any(is_hevc_heif_brand)
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn is_hevc_heif_brand(brand: &[u8]) -> bool {
     matches!(
         brand,
@@ -890,7 +890,7 @@ mod tests {
         include_str!("../../../tests/fixtures/upstream-psd-0.3.5-rle-alpha.psd.b64");
     const SVGZ_FIXTURE_BASE64: &str = include_str!("../../../tests/fixtures/svgz-red-40x20.svgz.b64");
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     const HEIC_FIXTURE_BASE64: &str = include_str!("../../../tests/fixtures/macos-imageio-tiny.heic.b64");
 
     #[test]
@@ -1190,6 +1190,24 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn decodes_heic_through_libheif_with_worker_guardrails() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let path = directory.path().join("iphone.heic");
+        let encoded = base64::engine::general_purpose::STANDARD.decode(HEIC_FIXTURE_BASE64.trim())?;
+        std::fs::write(&path, encoded)?;
+        let source = MediaSource::from_absolute_path(&path, None, None, None)?;
+
+        let metadata = inspect_source(&source)?;
+        assert_eq!(metadata.media_type, "image/heic");
+        assert_eq!((metadata.source_width, metadata.source_height), (512, 384));
+        let preview = decode_preview(&source, 8)?;
+        assert_eq!((preview.descriptor.width, preview.descriptor.height), (8, 6));
+        assert_eq!(preview.rgba.len(), 8 * 6 * 4);
+        Ok(())
+    }
+
     #[cfg(windows)]
     #[test]
     fn decodes_heic_through_windows_wic_with_worker_guardrails() -> Result<(), Box<dyn std::error::Error>> {
@@ -1208,16 +1226,22 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn malformed_heic_is_rejected_without_aborting_the_worker() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempdir()?;
         let path = directory.path().join("malformed.heic");
         std::fs::write(&path, b"\0\0\0\x18ftypheic\0\0\0\0heic")?;
         let source = MediaSource::from_absolute_path(&path, None, None, None)?;
+        #[cfg(target_os = "macos")]
         assert!(matches!(
             inspect_source(&source),
             Err(CodecError::AppleImageIo(_))
+        ));
+        #[cfg(target_os = "linux")]
+        assert!(matches!(
+            inspect_source(&source),
+            Err(CodecError::PlatformHeif(_))
         ));
         Ok(())
     }

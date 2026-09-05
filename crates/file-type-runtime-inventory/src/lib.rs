@@ -60,6 +60,23 @@ impl RuntimeTarget {
             None
         }
     }
+
+    /// Returns the exact sidecar leaf name for this target.
+    #[must_use]
+    pub const fn sidecar_name(self) -> &'static str {
+        expected_artifacts(self)[0].name
+    }
+
+    /// Returns pinned adjacent ONNX Runtime libraries for this target.
+    pub fn pinned_runtime_artifacts(self) -> impl Iterator<Item = (&'static str, Sha256Digest)> {
+        expected_artifacts(self).iter().filter_map(|artifact| {
+            if artifact.role != RuntimeArtifactRole::Runtime {
+                return None;
+            }
+            let digest = Sha256Digest::from_lower_hex(artifact.pinned_sha256?).ok()?;
+            Some((artifact.name, digest))
+        })
+    }
 }
 
 /// Role of one executable runtime artifact.
@@ -111,6 +128,18 @@ impl Sha256Digest {
             let _ = write!(value, "{byte:02x}");
         }
         value
+    }
+
+    /// Creates a digest from exactly 32 nonzero bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns a redacted contract error for an all-zero digest.
+    pub fn from_bytes(bytes: [u8; 32]) -> Result<Self, RuntimeInventoryError> {
+        if bytes.iter().all(|byte| *byte == 0) {
+            return Err(RuntimeInventoryError);
+        }
+        Ok(Self(bytes))
     }
 }
 
@@ -205,6 +234,22 @@ impl fmt::Debug for RuntimeDescriptorIdentity {
 }
 
 impl RuntimeDescriptorIdentity {
+    /// Builds Magika cache and protocol identity from the worker binary and embedded model hashes.
+    #[must_use]
+    pub fn from_binary_and_model(binary_sha256: Sha256Digest, model_sha256: Sha256Digest) -> Self {
+        Self {
+            detector_id: DETECTOR_ID,
+            cache_adapter_version: format!(
+                "{ADAPTER_BASE_VERSION}+binary.sha256.{}",
+                binary_sha256.to_lower_hex()
+            ),
+            cache_model_version: format!("{MODEL_NAME}+sha256.{}", model_sha256.to_lower_hex()),
+            mode: MODE,
+            binary_sha256,
+            model_sha256,
+        }
+    }
+
     /// Builds the descriptor emitted by and expected from the current worker protocol.
     ///
     /// # Errors
@@ -519,17 +564,16 @@ fn derive_build_identity(
 }
 
 fn descriptor_identity(binary_sha256: Sha256Digest, model_sha256: Sha256Digest) -> RuntimeDescriptorIdentity {
-    RuntimeDescriptorIdentity {
-        detector_id: DETECTOR_ID,
-        cache_adapter_version: format!(
-            "{ADAPTER_BASE_VERSION}+binary.sha256.{}",
-            binary_sha256.to_lower_hex()
-        ),
-        cache_model_version: format!("{MODEL_NAME}+sha256.{}", model_sha256.to_lower_hex()),
-        mode: MODE,
-        binary_sha256,
-        model_sha256,
-    }
+    RuntimeDescriptorIdentity::from_binary_and_model(binary_sha256, model_sha256)
+}
+
+/// Returns the pinned SHA-256 of the embedded Magika `standard_v3_3` model.
+///
+/// # Errors
+///
+/// Returns a redacted contract error if the compile-time model pin is not canonical.
+pub fn pinned_model_sha256() -> Result<Sha256Digest, RuntimeInventoryError> {
+    Sha256Digest::from_lower_hex(MODEL_SHA256)
 }
 
 fn valid_git_sha(value: &str) -> bool {
@@ -662,8 +706,27 @@ mod tests {
             Some("ffc84d48e845cf0b562ba4ea5ca32aaafc0d4069019fef4f63095b307d0270ad")
         );
         assert_eq!(RuntimeTarget::LinuxX64.triple(), "x86_64-unknown-linux-gnu");
+        assert_eq!(RuntimeTarget::LinuxX64.sidecar_name(), "atlas-file-type-worker");
+        let runtimes: Vec<_> = RuntimeTarget::LinuxX64.pinned_runtime_artifacts().collect();
+        assert_eq!(runtimes.len(), 1);
+        assert_eq!(runtimes[0].0, "libonnxruntime.so");
+        assert_eq!(
+            runtimes[0].1.to_lower_hex(),
+            "ffc84d48e845cf0b562ba4ea5ca32aaafc0d4069019fef4f63095b307d0270ad"
+        );
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         assert_eq!(RuntimeTarget::current(), Some(RuntimeTarget::LinuxX64));
+    }
+
+    #[test]
+    fn digest_from_bytes_rejects_all_zero_and_round_trips() {
+        assert!(Sha256Digest::from_bytes([0; 32]).is_err());
+        let digest = Sha256Digest::from_bytes([7; 32])
+            .unwrap_or_else(|error| unreachable!("nonzero digest must parse: {error}"));
+        assert_eq!(digest.as_bytes(), &[7; 32]);
+        let model = pinned_model_sha256()
+            .unwrap_or_else(|error| unreachable!("pinned model digest must parse: {error}"));
+        assert_eq!(model.to_lower_hex(), MODEL_SHA256);
     }
 
     #[test]

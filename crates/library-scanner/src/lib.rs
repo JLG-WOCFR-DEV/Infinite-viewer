@@ -913,7 +913,7 @@ pub(crate) fn has_supported_extension(path: &Path) -> bool {
                     | "tif"
                     | "tiff"
                     | "webp"
-            ) || (cfg!(any(target_os = "macos", windows))
+            ) || (cfg!(any(target_os = "macos", target_os = "linux", windows))
                 && matches!(extension.as_str(), "heic" | "heics" | "heif" | "hif"))
         })
 }
@@ -1000,9 +1000,9 @@ fn inspect_image(path: &Path) -> Result<(String, u32, u32), String> {
         return inspect_apple_heif(path);
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     if reader.format().is_none() && has_heif_extension(path) {
-        return inspect_windows_heif(path);
+        return inspect_platform_heif(path);
     }
 
     let media_type = match reader.format() {
@@ -1041,7 +1041,7 @@ fn is_jpeg2000_extension(path: &Path) -> bool {
         })
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn has_heif_extension(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
@@ -1053,7 +1053,7 @@ fn has_heif_extension(path: &Path) -> bool {
         })
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn heif_media_type(path: &Path) -> &'static str {
     if has_extension(path, "heics") {
         "image/heic-sequence"
@@ -1093,8 +1093,8 @@ fn apple_image_dimension(properties: &imageio::ImageProperties, key: &str) -> Re
         .ok_or_else(|| format!("HEIF {key} is missing or invalid"))
 }
 
-#[cfg(windows)]
-fn inspect_windows_heif(path: &Path) -> Result<(String, u32, u32), String> {
+#[cfg(any(windows, target_os = "linux"))]
+fn inspect_platform_heif(path: &Path) -> Result<(String, u32, u32), String> {
     let bytes = fs::read(path).map_err(|error| error.to_string())?;
     let metadata = atlas_platform_image_codec::inspect_heif(&bytes, MAX_SOURCE_PIXELS)
         .map_err(|error| error.to_string())?;
@@ -1215,7 +1215,7 @@ mod tests {
     const PSD_FIXTURE_BASE64: &str = include_str!("../../../tests/fixtures/photoshop-rle-32x32.psd.b64");
     const SVGZ_FIXTURE_BASE64: &str = include_str!("../../../tests/fixtures/svgz-red-40x20.svgz.b64");
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     const HEIC_FIXTURE_BASE64: &str = include_str!("../../../tests/fixtures/macos-imageio-tiny.heic.b64");
 
     #[test]
@@ -1301,7 +1301,7 @@ mod tests {
                 extension.to_ascii_uppercase()
             ))));
         }
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         for extension in ["heic", "heics", "heif", "hif"] {
             assert!(has_supported_extension(Path::new(&format!("image.{extension}"))));
             assert!(has_supported_extension(Path::new(&format!(
@@ -1312,7 +1312,7 @@ mod tests {
         for extension in ["av2", "pdf", "txt"] {
             assert!(!has_supported_extension(Path::new(&format!("image.{extension}"))));
         }
-        #[cfg(not(any(target_os = "macos", windows)))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         for extension in ["heic", "heics", "heif", "hif"] {
             assert!(!has_supported_extension(Path::new(&format!("image.{extension}"))));
         }
@@ -1522,6 +1522,23 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn scans_heic_as_a_first_class_asset_through_libheif() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let path = directory.path().join("iphone.heic");
+        let encoded = base64::engine::general_purpose::STANDARD.decode(HEIC_FIXTURE_BASE64.trim())?;
+        std::fs::write(path, encoded)?;
+
+        let report = scan_root(directory.path(), ScanOptions::default())?;
+        assert_eq!(report.assets.len(), 1, "scan issues: {:?}", report.issues);
+        assert_eq!(report.assets[0].media_type, "image/heic");
+        assert_eq!((report.assets[0].width, report.assets[0].height), (512, 384));
+        assert_eq!(report.skipped_count, 0);
+        assert!(report.issues.is_empty(), "scan issues: {:?}", report.issues);
+        Ok(())
+    }
+
     #[cfg(windows)]
     #[test]
     fn scans_heic_as_a_first_class_asset_through_wic() -> Result<(), Box<dyn std::error::Error>> {
@@ -1539,7 +1556,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn malformed_heic_is_reported_without_aborting_the_scan() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempdir()?;

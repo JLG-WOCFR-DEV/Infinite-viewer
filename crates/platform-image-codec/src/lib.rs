@@ -1,7 +1,11 @@
 //! Safe platform decoder boundaries that are shared by the scanner and media worker.
 
+#[cfg(target_os = "linux")]
+mod linux_heif;
 #[cfg(windows)]
 mod windows_heif;
 
+#[cfg(target_os = "linux")]
+pub use linux_heif::{DecodedHeif, HeifDecodeError, HeifMetadata, decode_heif, inspect_heif};
 #[cfg(windows)]
 pub use windows_heif::{DecodedHeif, HeifDecodeError, HeifMetadata, decode_heif, inspect_heif};

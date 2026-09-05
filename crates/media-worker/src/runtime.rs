@@ -448,17 +448,17 @@ fn failure_code(error: &CodecError) -> WorkerFailureCode {
         ) => WorkerFailureCode::SourceLimitExceeded,
         #[cfg(target_os = "macos")]
         CodecError::AppleImageIo(_) => WorkerFailureCode::DecodeFailed,
-        #[cfg(windows)]
-        CodecError::WindowsHeif(atlas_platform_image_codec::HeifDecodeError::CodecUnavailable) => {
+        #[cfg(any(windows, target_os = "linux"))]
+        CodecError::PlatformHeif(atlas_platform_image_codec::HeifDecodeError::CodecUnavailable) => {
             WorkerFailureCode::UnsupportedFormat
         }
-        #[cfg(windows)]
-        CodecError::WindowsHeif(
+        #[cfg(any(windows, target_os = "linux"))]
+        CodecError::PlatformHeif(
             atlas_platform_image_codec::HeifDecodeError::PixelLimitExceeded
             | atlas_platform_image_codec::HeifDecodeError::BufferOverflow,
         ) => WorkerFailureCode::SourceLimitExceeded,
-        #[cfg(windows)]
-        CodecError::WindowsHeif(_) => WorkerFailureCode::DecodeFailed,
+        #[cfg(any(windows, target_os = "linux"))]
+        CodecError::PlatformHeif(_) => WorkerFailureCode::DecodeFailed,
         CodecError::UnsupportedFormat => WorkerFailureCode::UnsupportedFormat,
         CodecError::InvalidPreviewEdge | CodecError::PreviewEdgeTooLarge | CodecError::TimestampOverflow => {
             WorkerFailureCode::InvalidRequest

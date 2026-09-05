@@ -1169,7 +1169,7 @@ describe('Infinite Viewer native desktop smoke', () => {
     const scanRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-modern-formats-'));
     try {
       const platformFixtures =
-        process.platform === 'darwin' || process.platform === 'win32'
+        process.platform === 'darwin' || process.platform === 'win32' || process.platform === 'linux'
           ? [
               writeFile(
                 join(scanRoot, 'reference.heic'),
@@ -1334,7 +1334,10 @@ describe('Infinite Viewer native desktop smoke', () => {
           return results;
         },
         {
-          expectedCount: process.platform === 'darwin' || process.platform === 'win32' ? 10 : 9,
+          expectedCount:
+            process.platform === 'darwin' || process.platform === 'win32' || process.platform === 'linux'
+              ? 10
+              : 9,
           path: scanRoot,
         },
       );
@@ -1343,7 +1346,7 @@ describe('Infinite Viewer native desktop smoke', () => {
         { fileName: 'reference.avif', mediaType: 'image/avif', outcome: 'finished' },
         { fileName: 'reference.dds', mediaType: 'image/vnd-ms.dds', outcome: 'finished' },
         { fileName: 'reference.dng', mediaType: 'image/x-adobe-dng', outcome: 'finished' },
-        ...(process.platform === 'darwin' || process.platform === 'win32'
+        ...(process.platform === 'darwin' || process.platform === 'win32' || process.platform === 'linux'
           ? [{ fileName: 'reference.heic', mediaType: 'image/heic', outcome: 'finished' }]
           : []),
         { fileName: 'reference.j2k', mediaType: 'image/j2c', outcome: 'finished' },

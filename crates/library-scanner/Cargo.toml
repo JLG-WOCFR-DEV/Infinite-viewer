@@ -34,7 +34,7 @@ walkdir.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 imageio.workspace = true
 
-[target.'cfg(windows)'.dependencies]
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 atlas-platform-image-codec = { package = "infinite-viewer-platform-image-codec", path = "../platform-image-codec" }
 
 [dev-dependencies]

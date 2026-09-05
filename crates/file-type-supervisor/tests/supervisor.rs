@@ -860,3 +860,37 @@ async fn missing_or_altered_adjacent_runtime_is_rejected_before_spawn() {
     );
     assert_eq!(supervisor.metrics().starts(), 0);
 }
+
+#[test]
+fn production_spec_requires_the_platform_runtime_count() {
+    let directory =
+        TempDir::new().unwrap_or_else(|error| unreachable!("temporary directory must exist: {error}"));
+    let copied_sidecar = directory.path().join("fixture-sidecar");
+    std::fs::copy(executable(), &copied_sidecar)
+        .unwrap_or_else(|error| unreachable!("fixture sidecar must copy: {error}"));
+    let runtime_a = directory.path().join("runtime-a");
+    let runtime_b = directory.path().join("runtime-b");
+    std::fs::write(&runtime_a, b"runtime-a")
+        .unwrap_or_else(|error| unreachable!("runtime fixture must write: {error}"));
+    std::fs::write(&runtime_b, b"runtime-b")
+        .unwrap_or_else(|error| unreachable!("runtime fixture must write: {error}"));
+    let sidecar = artifact(&copied_sidecar);
+    let empty = SidecarSpec::new(sidecar.clone(), [] as [ExpectedArtifact; 0], [] as [OsString; 0]);
+    let one = SidecarSpec::new(sidecar.clone(), [artifact(&runtime_a)], [] as [OsString; 0]);
+    let two = SidecarSpec::new(
+        sidecar,
+        [artifact(&runtime_a), artifact(&runtime_b)],
+        [] as [OsString; 0],
+    );
+    assert!(empty.is_err());
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        assert!(one.is_ok());
+        assert!(two.is_err());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        assert!(one.is_err());
+        assert!(two.is_ok());
+    }
+}

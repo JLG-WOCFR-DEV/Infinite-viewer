@@ -13,6 +13,9 @@ name = "atlas_platform_image_codec"
 [dependencies]
 thiserror.workspace = true
 
+[dev-dependencies]
+base64.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
   "Win32_Foundation",

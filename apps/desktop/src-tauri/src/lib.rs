@@ -1090,6 +1090,7 @@ pub fn run() -> Result<(), tauri::Error> {
             app.manage(recovery);
             schedule_preview_cache_maintenance(app.handle().clone());
             app.manage(MediaWorkerState::start(app.handle()));
+            app.manage(FileTypeHostState::start(app.handle()));
             install_library_drop_target(app.handle());
             install_viewport_presentation_events(app.handle());
             #[cfg(target_os = "linux")]
@@ -1102,7 +1103,6 @@ pub fn run() -> Result<(), tauri::Error> {
             Ok(())
         })
         .manage(ViewportState::default())
-        .manage(FileTypeHostState::default())
         .manage(LibraryScanState::default())
         .manage(LibraryWatchState::default())
         .manage(RenameCommandState::default());

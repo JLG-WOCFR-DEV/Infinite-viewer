@@ -65,9 +65,15 @@ catalog-store = { package = "infinite-viewer-catalog-store", path = "../../../cr
 library-scanner = { package = "infinite-viewer-library-scanner", path = "../../../crates/library-scanner" }
 atlas-media-protocol = { package = "infinite-viewer-media-protocol", path = "../../../crates/media-protocol" }
 atlas-native-file-id = { package = "infinite-viewer-native-file-id", path = "../../../crates/native-file-id" }
+atlas-file-type-core = { path = "../../../crates/file-type-core" }
+atlas-file-type-coordinator = { path = "../../../crates/file-type-coordinator" }
+atlas-file-type-runtime-inventory = { path = "../../../crates/file-type-runtime-inventory" }
+atlas-file-type-scheduler = { path = "../../../crates/file-type-scheduler" }
+atlas-file-type-supervisor = { path = "../../../crates/file-type-supervisor" }
 atlas-rename-core = { package = "infinite-viewer-rename-core", path = "../../../crates/rename-core" }
 atlas-rename-runtime = { package = "infinite-viewer-rename-runtime", path = "../../../crates/rename-runtime" }
 blake3.workspace = true
+sha2.workspace = true
 fs2.workspace = true
 renderer-wgpu = { package = "infinite-viewer-renderer-wgpu", path = "../../../crates/renderer-wgpu" }
 viewport-engine = { package = "infinite-viewer-viewport-engine", path = "../../../crates/viewport-engine" }

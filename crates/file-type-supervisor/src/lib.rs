@@ -66,7 +66,7 @@ impl SidecarSpec {
         if arguments.len() > 8 || !artifacts_are_adjacent(&executable, &runtimes) {
             return Err(SupervisorConfigError::Launch);
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         if runtimes.len() != 1 {
             return Err(SupervisorConfigError::Launch);
         }

@@ -46,6 +46,9 @@ imageio.workspace = true
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+atlas-platform-image-codec = { package = "infinite-viewer-platform-image-codec", path = "../platform-image-codec" }
+
 [target.'cfg(windows)'.dependencies]
 atlas-platform-image-codec = { package = "infinite-viewer-platform-image-codec", path = "../platform-image-codec" }
 windows-sys = { workspace = true, features = [ "Win32_Storage_FileSystem" ] }
