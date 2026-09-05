@@ -560,7 +560,7 @@ async fn unsolicited_response_burst_cannot_deadlock_process_reaping() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn non_cooperative_timeout_is_killed_and_reaped_within_bound() {
+async fn cold_start_timeout_is_bounded_and_reaps_any_started_child() {
     let supervisor = FileTypeSupervisor::new(
         spec("hang", []),
         config(Duration::from_millis(60), Duration::from_secs(1), 0),
@@ -573,9 +573,14 @@ async fn non_cooperative_timeout_is_killed_and_reaped_within_bound() {
             .await,
         Err(SupervisorError::TimedOut)
     );
-    assert!(started.elapsed() < Duration::from_millis(250));
-    assert_eq!(metrics.kills(), 1);
-    assert_eq!(metrics.reaps(), 1);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(250),
+        "cold timeout took {elapsed:?}"
+    );
+    // Integrity verification can consume the deadline before launch. Any child that did start
+    // must still be reaped; shutdown_interrupts_active_hang covers forced kill after launch.
+    assert_eq!(metrics.reaps(), metrics.starts());
     assert!(!metrics.is_running());
 }
 

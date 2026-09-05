@@ -2,6 +2,9 @@
 
 #![deny(missing_docs)]
 
+#[cfg(test)]
+mod tests;
+
 use std::ffi::OsString;
 use std::fmt;
 use std::io::Read;
@@ -774,14 +777,9 @@ impl Actor {
         invocation: &Invocation,
         shutdown: &AtomicBool,
     ) -> Result<WorkerResponse, SupervisorError> {
-        if shutdown.load(Ordering::Acquire) {
-            return Err(SupervisorError::Unavailable);
-        }
-        if *invocation.cancellation.borrow() || *invocation.abandoned.borrow() {
-            return Err(SupervisorError::Cancelled);
-        }
+        check_invocation(invocation, shutdown)?;
         if self.process.is_none() {
-            self.spawn()?;
+            self.spawn(invocation, shutdown)?;
         }
         let result = exchange(
             self.process.as_mut().ok_or(SupervisorError::Unavailable)?,
@@ -794,11 +792,13 @@ impl Actor {
         result
     }
 
-    fn spawn(&mut self) -> Result<(), SupervisorError> {
-        verify_artifact(&self.spec.executable)?;
+    fn spawn(&mut self, invocation: &Invocation, shutdown: &AtomicBool) -> Result<(), SupervisorError> {
+        let check = || check_invocation(invocation, shutdown);
+        verify_artifact(&self.spec.executable, check)?;
         for runtime in &self.spec.runtimes {
-            verify_artifact(runtime)?;
+            verify_artifact(runtime, check)?;
         }
+        check()?;
         let mut command = Command::new(&self.spec.executable.path);
         command
             .args(&self.spec.arguments)
@@ -872,28 +872,26 @@ fn request_shutdown_ack(process: &ManagedChild, deadline: Instant) -> bool {
     {
         return false;
     }
-    loop {
-        if Instant::now() >= deadline {
-            return false;
-        }
-        match receipt.try_recv() {
-            Ok(Ok(())) => break,
-            Ok(Err(_)) | Err(TryRecvError::Disconnected) => return false,
-            Err(TryRecvError::Empty) => thread::sleep(Duration::from_millis(2)),
-        }
+    receive_shutdown_ack(&receipt, &process.responses, deadline)
+}
+
+fn receive_shutdown_ack(
+    receipt: &Receiver<Result<(), SupervisorError>>,
+    responses: &Receiver<Result<Vec<u8>, SupervisorError>>,
+    deadline: Instant,
+) -> bool {
+    // A queued acknowledgement remains observable if the actor was descheduled at the deadline.
+    // Both waits share the same grace period; zero remaining time only inspects queued messages.
+    if !matches!(
+        receipt.recv_timeout(deadline.saturating_duration_since(Instant::now())),
+        Ok(Ok(()))
+    ) {
+        return false;
     }
-    loop {
-        if Instant::now() >= deadline {
-            return false;
-        }
-        match process.responses.try_recv() {
-            Ok(Ok(payload)) => {
-                return matches!(decode_response(&payload), Ok(WorkerResponse::ShutdownAck));
-            }
-            Ok(Err(_)) | Err(TryRecvError::Disconnected) => return false,
-            Err(TryRecvError::Empty) => thread::sleep(Duration::from_millis(2)),
-        }
-    }
+    let Ok(Ok(payload)) = responses.recv_timeout(deadline.saturating_duration_since(Instant::now())) else {
+        return false;
+    };
+    matches!(decode_response(&payload), Ok(WorkerResponse::ShutdownAck))
 }
 
 fn artifacts_are_adjacent(executable: &ExpectedArtifact, runtimes: &[ExpectedArtifact]) -> bool {
@@ -908,7 +906,11 @@ fn artifacts_are_adjacent(executable: &ExpectedArtifact, runtimes: &[ExpectedArt
     })
 }
 
-fn verify_artifact(artifact: &ExpectedArtifact) -> Result<(), SupervisorError> {
+fn verify_artifact(
+    artifact: &ExpectedArtifact,
+    mut check: impl FnMut() -> Result<(), SupervisorError>,
+) -> Result<(), SupervisorError> {
+    check()?;
     let path_metadata = std::fs::symlink_metadata(&artifact.path).map_err(|_| SupervisorError::Integrity)?;
     if !path_metadata.file_type().is_file() || path_metadata.file_type().is_symlink() {
         return Err(SupervisorError::Integrity);
@@ -918,16 +920,7 @@ fn verify_artifact(artifact: &ExpectedArtifact) -> Result<(), SupervisorError> {
     if !metadata.file_type().is_file() {
         return Err(SupervisorError::Integrity);
     }
-    let mut hasher = Sha256::new();
-    let mut buffer = [0_u8; 8 * 1024];
-    loop {
-        let read = file.read(&mut buffer).map_err(|_| SupervisorError::Integrity)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    let observed: [u8; 32] = hasher.finalize().into();
+    let observed = hash_artifact(&mut file, check)?;
     if observed == artifact.sha256 {
         Ok(())
     } else {
@@ -935,11 +928,45 @@ fn verify_artifact(artifact: &ExpectedArtifact) -> Result<(), SupervisorError> {
     }
 }
 
+fn hash_artifact(
+    reader: &mut impl Read,
+    mut check: impl FnMut() -> Result<(), SupervisorError>,
+) -> Result<[u8; 32], SupervisorError> {
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 8 * 1024];
+    loop {
+        check()?;
+        let read = reader.read(&mut buffer).map_err(|_| SupervisorError::Integrity)?;
+        check()?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    let digest = hasher.finalize().into();
+    check()?;
+    Ok(digest)
+}
+
+fn check_invocation(invocation: &Invocation, shutdown: &AtomicBool) -> Result<(), SupervisorError> {
+    if shutdown.load(Ordering::Acquire) {
+        return Err(SupervisorError::Unavailable);
+    }
+    if *invocation.abandoned.borrow() || *invocation.cancellation.borrow() {
+        return Err(SupervisorError::Cancelled);
+    }
+    if Instant::now() >= invocation.deadline {
+        return Err(SupervisorError::TimedOut);
+    }
+    Ok(())
+}
+
 fn exchange(
     process: &ManagedChild,
     invocation: &Invocation,
     shutdown: &AtomicBool,
 ) -> Result<WorkerResponse, SupervisorError> {
+    check_invocation(invocation, shutdown)?;
     let generation = process.generation;
     let payload = encode_command(&WorkerCommand::Detect(invocation.request.clone()))
         .map_err(|_| SupervisorError::Protocol)?;
@@ -953,15 +980,7 @@ fn exchange(
         .map_err(|_| SupervisorError::Unavailable)?;
     wait_for_write(&write_receipt, invocation, shutdown)?;
     let payload = loop {
-        if shutdown.load(Ordering::Acquire) {
-            return Err(SupervisorError::Unavailable);
-        }
-        if *invocation.abandoned.borrow() || *invocation.cancellation.borrow() {
-            return Err(SupervisorError::Cancelled);
-        }
-        if Instant::now() >= invocation.deadline {
-            return Err(SupervisorError::TimedOut);
-        }
+        check_invocation(invocation, shutdown)?;
         match process.responses.try_recv() {
             Ok(result) => break result?,
             Err(TryRecvError::Empty) => thread::sleep(Duration::from_millis(2)),
@@ -990,15 +1009,7 @@ fn wait_for_write(
     shutdown: &AtomicBool,
 ) -> Result<(), SupervisorError> {
     loop {
-        if shutdown.load(Ordering::Acquire) {
-            return Err(SupervisorError::Unavailable);
-        }
-        if *invocation.abandoned.borrow() || *invocation.cancellation.borrow() {
-            return Err(SupervisorError::Cancelled);
-        }
-        if Instant::now() >= invocation.deadline {
-            return Err(SupervisorError::TimedOut);
-        }
+        check_invocation(invocation, shutdown)?;
         match receipt.try_recv() {
             Ok(result) => return result,
             Err(TryRecvError::Empty) => thread::sleep(Duration::from_millis(2)),

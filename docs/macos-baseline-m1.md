@@ -35,6 +35,31 @@ des autres produits générés dans `.taplo.toml`. `test-toml-scope.mjs`, exécu
 Taplo dans un dossier temporaire pour vérifier que le cache est exclu et qu'un manifeste workspace mal formaté
 reste refusé. Ce test reproduit l'échec avant la modification de configuration.
 
+### Délais et accusé d'arrêt du superviseur natif
+
+Le rejeu propre de `048a623` a échoué dans Nextest : 25 étapes vertes, une rouge, 25 sautées. Deux tests du
+superviseur dépassaient leurs délais ; un succès au retry est bien resté rouge. Le manifeste et le JUnit sont
+préservés sous `artifacts/validation/m1-clean-048a623-red/`.
+
+Un stress ciblé de la suite a reproduit quatre répétitions rouges sur douze. Limiter Tokio à deux workers n'a pas
+résolu le défaut. Les mesures temporaires ont montré une vérification SHA-256 prenant 420 à 527 ms sous contention,
+sans consulter le délai de la requête de 60 ou 500 ms. Le processus était alors lancé après expiration. Le
+superviseur vérifie désormais délai, annulation et arrêt entre les blocs lus et avant le lancement. Les appels
+filesystem bloquants et l'ordonnancement du système restent des limites de toute borne en temps réel.
+
+Un second défaut concernait l'accusé d'arrêt : le polling vérifiait l'heure avant de lire un message déjà en file.
+Deux attentes de canal partagent maintenant la même échéance de grâce ; un message déjà disponible reste lu à
+l'expiration, sans ajouter de temps d'attente. Les quatre tests unitaires couvrent l'expiration avant les I/O,
+l'interruption entre blocs, l'accusé déjà disponible et l'absence d'accusé à l'échéance. Les cas de régression ont
+été observés rouges avant correction.
+
+Le test de démarrage froid conserve sa borne de 250 ms et vérifie que tout enfant lancé est réabsorbé. Il accepte
+désormais l'absence de lancement si l'intégrité consomme le délai. Le test d'arrêt forcé d'un enfant déjà lancé
+conserve ses assertions `kills=1`, `reaps=1` et sa borne de 250 ms. Aucun délai, budget ou réglage Nextest n'est
+augmenté. Après ces corrections : quatre tests unitaires verts, Clippy strict vert et douze répétitions vertes
+des vingt tests d'intégration, sans retry. Le test nécessitant un runtime Magika préparé reste explicitement ignoré
+dans cette suite. Ces mesures ciblées ne remplacent pas le profil complet sur le nouveau commit propre.
+
 ## Reproduire sur le Mac courant
 
 Le dépôt fixe Rust 1.96 et Node 22.18+. Node 22.23.2/npm 10.9.2 sont disponibles sur ce Mac. Les commandes ci-dessous
