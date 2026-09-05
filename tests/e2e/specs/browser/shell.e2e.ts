@@ -1,6 +1,8 @@
 import { AxeBuilder } from '@axe-core/webdriverio';
 import { expect } from '@wdio/globals';
 
+import { chooseViewerOption, expandBrowseFilters } from '../../viewer-ui-support';
+
 async function waitForLibraryRefreshStart(): Promise<void> {
   await browser.waitUntil(
     () =>
@@ -567,6 +569,7 @@ describe('Infinite Viewer browser shell', () => {
       },
     );
 
+    await expandBrowseFilters();
     await expect($('[data-testid="filter-result"]')).toHaveText('4/4');
     await $('[data-testid="filter-rating-4"]').click();
     await expect($('[data-testid="library-total"]')).toHaveText('3');
@@ -577,6 +580,10 @@ describe('Infinite Viewer browser shell', () => {
     await expect($('[data-testid="library-total"]')).toHaveText('1');
     await expect($('[data-testid="inspector-name"]')).toHaveText('a-red-favorite.png');
     await expect($('[data-testid="filter-result"]')).toHaveText('1/4');
+    await $('[data-testid="browse-filters-toggle"]').click();
+    await expect($('[data-testid="filter-rating-4"]')).not.toBeDisplayed();
+    await expect($('[data-testid="filter-result"]')).toHaveText('1/4');
+    await expandBrowseFilters();
     await $('[data-testid="filter-clear"]').click();
     await expect($('[data-testid="library-total"]')).toHaveText('4');
     await expect($('[data-testid="filter-result"]')).toHaveText('4/4');
@@ -710,7 +717,15 @@ describe('Infinite Viewer browser shell', () => {
     await expect(app).toHaveAttribute('data-layout-mode', 'grid');
 
     await compare.click();
-    await $('[data-testid="interface-mode-toggle"]').click();
+    await expect(app).toHaveAttribute('data-layout-mode', 'compare');
+    await $('[data-testid="viewer-options-trigger"]').click();
+    await expect($('[data-testid="viewer-options-menu"]')).toBeDisplayed();
+
+    await browser.keys('Escape');
+
+    await expect($('[data-testid="viewer-options-menu"]')).not.toExist();
+    await expect(app).toHaveAttribute('data-layout-mode', 'compare');
+    await chooseViewerOption('interface-mode-toggle');
     await expect(app).toHaveAttribute('data-interface-mode', 'spatial');
     await expect(app).toHaveAttribute('data-layout-mode', 'compare');
     await expect($('[data-testid="spatial-view-dock"] [data-testid="layout-compare"]')).toHaveAttribute(
@@ -719,18 +734,18 @@ describe('Infinite Viewer browser shell', () => {
     );
     await browser.keys('Escape');
     await expect(app).toHaveAttribute('data-layout-mode', 'grid');
-    await $('[data-testid="interface-mode-toggle"]').click();
+    await chooseViewerOption('interface-mode-toggle');
   });
 
   it('offers a persistent optional spatial interface without changing viewer modes', async () => {
     let app = $('[data-testid="atlas-app"]');
     if ((await app.getAttribute('data-interface-mode')) === 'spatial') {
-      await $('[data-testid="interface-mode-toggle"]').click();
+      await chooseViewerOption('interface-mode-toggle');
     }
     await expect(app).toHaveAttribute('data-interface-mode', 'gallery');
     await expect($('[data-testid="spatial-view-dock"]')).not.toExist();
 
-    await $('[data-testid="interface-mode-toggle"]').click();
+    await chooseViewerOption('interface-mode-toggle');
     await expect(app).toHaveAttribute('data-interface-mode', 'spatial');
     await expect($('[data-testid="spatial-view-dock"]')).toBeDisplayed();
     await expect(
@@ -749,7 +764,7 @@ describe('Infinite Viewer browser shell', () => {
     await app.waitForDisplayed();
     await expect(app).toHaveAttribute('data-interface-mode', 'spatial');
 
-    await $('[data-testid="interface-mode-toggle"]').click();
+    await chooseViewerOption('interface-mode-toggle');
     await expect(app).toHaveAttribute('data-interface-mode', 'gallery');
     await expect($('[data-testid="spatial-view-dock"]')).not.toExist();
     await expect($('[data-testid="layout-switcher"]')).toHaveAttribute('data-floating', 'false');
@@ -855,7 +870,7 @@ describe('Infinite Viewer browser shell', () => {
     try {
       const app = $('[data-testid="atlas-app"]');
       if ((await app.getAttribute('data-interface-mode')) !== 'spatial') {
-        await $('[data-testid="interface-mode-toggle"]').click();
+        await chooseViewerOption('interface-mode-toggle');
       }
 
       const geometry = await browser.execute(() => {
@@ -890,7 +905,7 @@ describe('Infinite Viewer browser shell', () => {
       await browser.setWindowSize(1_440, 1_000);
       const app = $('[data-testid="atlas-app"]');
       if ((await app.getAttribute('data-interface-mode')) === 'spatial') {
-        await $('[data-testid="interface-mode-toggle"]').click();
+        await chooseViewerOption('interface-mode-toggle');
       }
     }
   });
@@ -1024,7 +1039,7 @@ describe('Infinite Viewer browser shell', () => {
     const before = await app.getAttribute('data-theme');
     expect(before).not.toBeNull();
     if (before === null) throw new TypeError('The app theme attribute is missing');
-    await $('[data-testid="theme-toggle"]').click();
+    await chooseViewerOption('theme-toggle');
     await expect(app).not.toHaveAttribute('data-theme', before);
     const results = await new AxeBuilder({ client: browser })
       .withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'])

@@ -1,0 +1,18 @@
+import { expect } from '@wdio/globals';
+
+export async function chooseViewerOption(
+  testId: 'interface-mode-toggle' | 'theme-toggle' | 'camera-reset',
+): Promise<void> {
+  await $('[data-testid="viewer-options-trigger"]').click();
+  const menu = $('[data-testid="viewer-options-menu"]');
+  await expect(menu).toBeDisplayed();
+  await expect(menu).toHaveAttribute('data-open');
+  await menu.$(`[data-testid="${testId}"]`).click();
+  await expect($('[data-testid="viewer-options-menu"]')).not.toExist();
+}
+
+export async function expandBrowseFilters(): Promise<void> {
+  const trigger = $('[data-testid="browse-filters-toggle"]');
+  if ((await trigger.getAttribute('aria-expanded')) !== 'true') await trigger.click();
+  await expect(trigger).toHaveAttribute('aria-expanded', 'true');
+}

@@ -2,18 +2,14 @@ import type { LayoutMode, ThemeMode } from '@infinite-viewer/contracts';
 import { IconButton } from '@infinite-viewer/ui';
 import * as stylex from '@stylexjs/stylex';
 import {
-  Command,
   FolderOpen,
   LoaderCircle,
-  Moon,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
-  PanelsTopLeft,
-  Scan,
+  Search,
   Settings2,
-  Sun,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -21,6 +17,7 @@ import {
 import type { InterfaceMode } from '../stores/use-ui-store';
 import type { LibraryStatus } from '../stores/use-library-store';
 import { LayoutSwitcher } from './layout-switcher';
+import { ViewerOptionsMenu } from './viewer-options-menu';
 
 type BrowseLayoutMode = Extract<LayoutMode, 'grid' | 'canvas'>;
 
@@ -197,32 +194,15 @@ export function ApplicationToolbar({
       ) : null}
 
       <div {...stylex.props(styles.toolbarEnd)}>
-        <IconButton
-          data-testid="interface-mode-toggle"
-          label={
-            interfaceMode === 'spatial' ? 'Utiliser l’interface galerie' : 'Utiliser l’interface spatiale'
-          }
-          icon={<PanelsTopLeft size={16} strokeWidth={1.7} />}
-          active={interfaceMode === 'spatial'}
-          onClick={onToggleInterfaceMode}
-        />
         {interfaceMode === 'gallery' ? (
-          <>
-            <IconButton
-              data-testid="command-palette-trigger"
-              label="Rechercher ou commander"
-              icon={<Command size={16} strokeWidth={1.7} />}
-              active={commandPaletteOpen}
-              aria-expanded={commandPaletteOpen}
-              onClick={onOpenCommandPalette}
-            />
-            <IconButton
-              data-testid="camera-reset"
-              label="Ajuster la vue"
-              icon={<Scan size={16} strokeWidth={1.7} />}
-              onClick={onResetCamera}
-            />
-          </>
+          <IconButton
+            data-testid="command-palette-trigger"
+            label="Rechercher ou commander"
+            icon={<Search size={16} strokeWidth={1.7} />}
+            active={commandPaletteOpen}
+            aria-expanded={commandPaletteOpen}
+            onClick={onOpenCommandPalette}
+          />
         ) : null}
         {zoomControlsVisible ? (
           <>
@@ -253,18 +233,19 @@ export function ApplicationToolbar({
           onClick={onToggleInspector}
         />
         <IconButton
-          data-testid="theme-toggle"
-          label={theme === 'dark' ? 'Passer en mode clair' : 'Passer en mode sombre'}
-          icon={theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
-          onClick={() => onSetTheme(theme === 'dark' ? 'light' : 'dark')}
-        />
-        <IconButton
           data-testid="preferences-trigger"
           label="Personnaliser Infinite Viewer"
           icon={<Settings2 size={16} strokeWidth={1.7} />}
           active={preferencesOpen}
           aria-expanded={preferencesOpen}
           onClick={onOpenPreferences}
+        />
+        <ViewerOptionsMenu
+          interfaceMode={interfaceMode}
+          theme={theme}
+          onResetCamera={onResetCamera}
+          onSetTheme={onSetTheme}
+          onToggleInterfaceMode={onToggleInterfaceMode}
         />
       </div>
     </header>

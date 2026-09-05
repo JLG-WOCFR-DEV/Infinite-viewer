@@ -126,7 +126,7 @@ const styles = stylex.create({
     marginTop: 4,
     padding: '0 16px',
     border: 0,
-    borderRadius: 7,
+    borderRadius: viewerTokens.radiusSmall,
     backgroundColor: 'transparent',
     color: viewerTokens.text,
     cursor: 'pointer',
@@ -148,10 +148,10 @@ const styles = stylex.create({
     marginTop: 4,
   },
   emptyActionAccent: {
-    backgroundColor: viewerTokens.accent,
-    color: viewerTokens.accentText,
+    backgroundColor: viewerTokens.surfaceRaised,
+    color: viewerTokens.text,
     ':hover': {
-      backgroundColor: viewerTokens.accentStrong,
+      backgroundColor: viewerTokens.surfaceSelected,
     },
   },
   emptyDropTarget: {
@@ -274,16 +274,15 @@ function EmptyViewport({ rootRef, dropHover, onOpenFolder, onOpenSamples }: Empt
           <span {...stylex.props(styles.emptyMark)} aria-hidden="true">
             ∞
           </span>
-          <h1 {...stylex.props(styles.emptyTitle)}>Votre bibliothèque, sans friction</h1>
+          <h1 {...stylex.props(styles.emptyTitle)}>Un espace pour vos images</h1>
           <p {...stylex.props(styles.emptyDescription)}>
-            Déposez un dossier d’images, ou ouvrez les trois exemples inclus. Les originaux restent à leur
-            place.
+            Déposez un dossier d’images pour commencer. Vos originaux restent à leur place.
           </p>
           <div {...stylex.props(styles.emptyActions)}>
             <button
               type="button"
               data-testid="atlas-empty-open-folder"
-              {...stylex.props(styles.emptyAction)}
+              {...stylex.props(styles.emptyAction, styles.emptyActionAccent)}
               onClick={onOpenFolder}
             >
               Ajouter un dossier
@@ -291,7 +290,7 @@ function EmptyViewport({ rootRef, dropHover, onOpenFolder, onOpenSamples }: Empt
             <button
               type="button"
               data-testid="atlas-empty-open-samples"
-              {...stylex.props(styles.emptyAction, styles.emptyActionAccent)}
+              {...stylex.props(styles.emptyAction)}
               onClick={onOpenSamples}
             >
               Ouvrir les exemples

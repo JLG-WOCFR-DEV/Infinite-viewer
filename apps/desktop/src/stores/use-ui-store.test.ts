@@ -66,7 +66,15 @@ describe('UI store', () => {
   it('falls back to a safe font and clamps undersized persisted text', () => {
     const parsed = parseUiPreferences(JSON.stringify({ fontFamily: 'comic-sans', fontScale: -4 }));
 
-    expect(parsed).toMatchObject({ fontFamily: 'geist', fontScale: 0.9 });
+    expect(parsed).toMatchObject({ fontFamily: 'system', fontScale: 0.9 });
+  });
+
+  it('uses system typography for new preferences and preserves every explicit font choice', () => {
+    expect(parseUiPreferences(null).fontFamily).toBe('system');
+    expect(parseUiPreferences('{}').fontFamily).toBe('system');
+    for (const fontFamily of ['geist', 'system', 'humanist', 'mono']) {
+      expect(parseUiPreferences(JSON.stringify({ fontFamily })).fontFamily).toBe(fontFamily);
+    }
   });
 
   it('applies minimal, image-only and complete chrome presets atomically', () => {

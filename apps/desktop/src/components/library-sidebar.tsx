@@ -3,13 +3,14 @@ import type {
   ManualCollectionSummary,
   RecentLibrarySummary,
 } from '@infinite-viewer/contracts';
-import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
-import { Folder, FolderPlus, Images, Minus, Plus, Trash2, X } from 'lucide-react';
+import { Folder, Images, Minus, Plus, Trash2, X } from 'lucide-react';
 import { useEffect, useRef, useState, type Dispatch, type FormEvent, type SetStateAction } from 'react';
 
 import type { InterfaceMode } from '../stores/use-ui-store';
 import { BrowseFilters } from './browse-filters';
+import { LibrarySources } from './library-sources';
+import { librarySidebarStyles as styles } from './library-sidebar.stylex';
 
 interface LibrarySidebarProps {
   readonly visible: boolean;
@@ -43,194 +44,6 @@ interface LibrarySidebarProps {
   readonly onDeleteCollection: (collectionId: string) => Promise<boolean>;
   readonly onOpenFolder: () => void;
   readonly onSwitchLibrary: (rootId: string) => void;
-}
-
-const styles = stylex.create({
-  root: {
-    minWidth: 0,
-    minHeight: 0,
-    overflow: 'hidden',
-    borderRight: 0,
-    backgroundColor: 'transparent',
-    transition: 'opacity 120ms ease',
-  },
-  hidden: {
-    opacity: 0,
-    pointerEvents: 'none',
-  },
-  spatialRoot: {
-    backgroundColor: viewerTokens.chrome,
-  },
-  section: {
-    padding: '13px 12px 8px',
-  },
-  spatialSection: {
-    padding: '10px 8px 6px',
-  },
-  sectionLabel: {
-    margin: '0 0 8px',
-    color: viewerTokens.textMuted,
-    fontSize: viewerTokens.fontSizeCaption,
-    fontWeight: 680,
-    letterSpacing: '0.08em',
-    textTransform: 'uppercase',
-  },
-  navList: {
-    display: 'grid',
-    gap: 2,
-  },
-  collectionRow: {
-    display: 'grid',
-    gridTemplateColumns: 'minmax(0, 1fr) 28px',
-    gap: 2,
-  },
-  collectionAction: {
-    width: 28,
-    height: 30,
-    display: 'grid',
-    placeItems: 'center',
-    border: 0,
-    borderRadius: 6,
-    backgroundColor: 'transparent',
-    color: viewerTokens.textMuted,
-    cursor: 'pointer',
-    ':hover': {
-      backgroundColor: viewerTokens.surface,
-      color: viewerTokens.text,
-    },
-    ':focus-visible': {
-      outline: `2px solid ${viewerTokens.focus}`,
-      outlineOffset: -2,
-    },
-    ':disabled': {
-      cursor: 'default',
-      opacity: 0.38,
-    },
-  },
-  navItem: {
-    height: 30,
-    display: 'flex',
-    alignItems: 'center',
-    gap: 8,
-    padding: '0 8px',
-    border: 0,
-    borderRadius: 6,
-    backgroundColor: 'transparent',
-    color: viewerTokens.textMuted,
-    fontSize: viewerTokens.fontSizeBody,
-    textAlign: 'left',
-    cursor: 'pointer',
-    ':disabled': {
-      cursor: 'default',
-      opacity: 0.58,
-    },
-    ':focus-visible': {
-      outline: `2px solid ${viewerTokens.focus}`,
-      outlineOffset: -2,
-    },
-    ':hover': {
-      backgroundColor: viewerTokens.surface,
-      color: viewerTokens.text,
-    },
-  },
-  activeItem: {
-    backgroundColor: viewerTokens.surfaceSelected,
-    color: viewerTokens.text,
-    fontWeight: 650,
-  },
-  count: {
-    marginLeft: 'auto',
-    color: viewerTokens.textMuted,
-    fontFamily: viewerTokens.fontMono,
-    fontSize: viewerTokens.fontSizeCaption,
-    fontVariantNumeric: 'tabular-nums',
-  },
-  activeMarker: {
-    width: 5,
-    height: 5,
-    flex: '0 0 auto',
-    borderRadius: 999,
-    backgroundColor: viewerTokens.accent,
-  },
-  sourceIcon: {
-    flex: '0 0 auto',
-  },
-  sourcePath: {
-    minWidth: 0,
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap',
-  },
-  sourceStatus: {
-    display: 'block',
-    margin: '6px 8px 4px',
-    color: viewerTokens.textMuted,
-    fontSize: viewerTokens.fontSizeLabel,
-    lineHeight: 1.35,
-  },
-  sourceError: {
-    color: viewerTokens.danger,
-  },
-  collectionFooter: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: 4,
-    marginTop: 7,
-  },
-  textAction: {
-    minHeight: 26,
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: 5,
-    padding: '0 7px',
-    border: 0,
-    borderRadius: 5,
-    backgroundColor: 'transparent',
-    color: viewerTokens.textMuted,
-    fontSize: viewerTokens.fontSizeLabel,
-    cursor: 'pointer',
-    ':hover': {
-      backgroundColor: viewerTokens.surface,
-      color: viewerTokens.text,
-    },
-    ':focus-visible': {
-      outline: `2px solid ${viewerTokens.focus}`,
-      outlineOffset: 1,
-    },
-    ':disabled': {
-      cursor: 'default',
-      opacity: 0.45,
-    },
-  },
-  dangerAction: {
-    color: viewerTokens.danger,
-  },
-  createForm: {
-    display: 'grid',
-    gridTemplateColumns: 'minmax(0, 1fr) 28px 28px',
-    gap: 3,
-    marginTop: 7,
-  },
-  createInput: {
-    minWidth: 0,
-    height: 28,
-    padding: '0 7px',
-    border: `1px solid ${viewerTokens.border}`,
-    borderRadius: 5,
-    backgroundColor: viewerTokens.surface,
-    color: viewerTokens.text,
-    fontSize: viewerTokens.fontSizeLabel,
-    outline: 'none',
-    ':focus': {
-      borderColor: viewerTokens.focus,
-      boxShadow: `0 0 0 1px ${viewerTokens.focus}`,
-    },
-  },
-});
-
-function displayRootName(rootPath: string): string {
-  const segments = rootPath.split(/[\\/]/).filter(Boolean);
-  return segments.at(-1) ?? rootPath;
 }
 
 export function LibrarySidebar({
@@ -270,12 +83,6 @@ export function LibrarySidebar({
   const [collectionName, setCollectionName] = useState('');
   const [deleteConfirmationId, setDeleteConfirmationId] = useState<string | null>(null);
   const collectionNameInputRef = useRef<HTMLInputElement | null>(null);
-  const currentSource = rootId && rootPath ? { rootId, rootPath, total: catalogTotal } : null;
-  const currentSourceListed =
-    currentSource !== null &&
-    recentLibraries.some((library) => library.rootId.toLowerCase() === currentSource.rootId.toLowerCase());
-  const sources =
-    currentSource && !currentSourceListed ? [currentSource, ...recentLibraries] : recentLibraries;
 
   useEffect(() => {
     if (!creatingCollection) return undefined;
@@ -324,7 +131,7 @@ export function LibrarySidebar({
               disabled={busyCollectionId !== null}
               onClick={() => onSelectCollection(null)}
             >
-              {interfaceMode === 'spatial' ? <Images size={14} strokeWidth={1.7} aria-hidden="true" /> : null}
+              <Images size={14} strokeWidth={1.7} aria-hidden="true" />
               <span {...stylex.props(styles.sourcePath)}>Toutes les images</span>
               <span {...stylex.props(styles.count)}>{catalogTotal.toLocaleString('fr-FR')}</span>
             </button>
@@ -342,9 +149,7 @@ export function LibrarySidebar({
                     disabled={busyCollectionId !== null}
                     onClick={() => onSelectCollection(collection.collectionId)}
                   >
-                    {interfaceMode === 'spatial' ? (
-                      <Images size={14} strokeWidth={1.7} aria-hidden="true" />
-                    ) : null}
+                    <Folder size={14} strokeWidth={1.7} aria-hidden="true" />
                     <span {...stylex.props(styles.sourcePath)}>{collection.name}</span>
                     <span {...stylex.props(styles.count)}>
                       {collection.assetCount.toLocaleString('fr-FR')}
@@ -473,63 +278,19 @@ export function LibrarySidebar({
         disabled={filterDisabled}
         setFilter={setFilter}
       />
-      <section {...stylex.props(styles.section, interfaceMode === 'spatial' && styles.spatialSection)}>
-        <p {...stylex.props(styles.sectionLabel)}>Sources</p>
-        <div {...stylex.props(styles.navList)} aria-busy={recentLibrariesLoading}>
-          {sources.map((library) => {
-            const active = rootId?.toLowerCase() === library.rootId.toLowerCase();
-            const switching = switchingRootId?.toLowerCase() === library.rootId.toLowerCase();
-            return (
-              <button
-                key={library.rootId}
-                type="button"
-                data-testid={`library-source-${library.rootId}`}
-                aria-current={active ? 'page' : undefined}
-                aria-label={`${active ? 'Bibliothèque active' : 'Ouvrir la bibliothèque'} ${displayRootName(library.rootPath)}, ${library.total.toLocaleString('fr-FR')} images`}
-                aria-busy={switching}
-                title={library.rootPath}
-                {...stylex.props(styles.navItem, active && styles.activeItem)}
-                disabled={openDisabled || switchingRootId !== null}
-                onClick={() => {
-                  if (!active) onSwitchLibrary(library.rootId);
-                }}
-              >
-                {active ? (
-                  <span {...stylex.props(styles.activeMarker)} aria-hidden="true" />
-                ) : (
-                  <Folder
-                    size={13}
-                    strokeWidth={1.7}
-                    aria-hidden="true"
-                    {...stylex.props(styles.sourceIcon)}
-                  />
-                )}
-                <span {...stylex.props(styles.sourcePath)}>{displayRootName(library.rootPath)}</span>
-                <span {...stylex.props(styles.count)}>
-                  {switching ? 'Ouverture…' : library.total.toLocaleString('fr-FR')}
-                </span>
-              </button>
-            );
-          })}
-          {recentLibrariesLoading && sources.length === 0 ? (
-            <output {...stylex.props(styles.sourceStatus)}>Chargement des bibliothèques…</output>
-          ) : null}
-          {recentLibrariesError ? (
-            <p role="alert" {...stylex.props(styles.sourceStatus, styles.sourceError)}>
-              Sources indisponibles
-            </p>
-          ) : null}
-          <button
-            type="button"
-            data-testid="library-add-folder"
-            {...stylex.props(styles.navItem)}
-            disabled={openDisabled || switchingRootId !== null}
-            onClick={onOpenFolder}
-          >
-            <FolderPlus size={14} strokeWidth={1.7} aria-hidden="true" /> Ajouter un dossier
-          </button>
-        </div>
-      </section>
+      <LibrarySources
+        interfaceMode={interfaceMode}
+        rootId={rootId}
+        rootPath={rootPath}
+        catalogTotal={catalogTotal}
+        recentLibraries={recentLibraries}
+        recentLibrariesLoading={recentLibrariesLoading}
+        recentLibrariesError={recentLibrariesError}
+        switchingRootId={switchingRootId}
+        openDisabled={openDisabled}
+        onOpenFolder={onOpenFolder}
+        onSwitchLibrary={onSwitchLibrary}
+      />
     </aside>
   );
 }

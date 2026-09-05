@@ -69,7 +69,7 @@ E4 = 2–4 semaines ; E5 = 4–8 semaines. Les charges ci-dessous portent sur le
 | M5  | Valider ergonomie macOS et VoiceOver             | Luna / Terra             | `high`    | E2     | M2, M4      | Cmd, focus, édition de texte, picker/drop dossier, presets/thèmes, retour d'Image seule et navigation sans souris ; gestes réels et VoiceOver consignés      |
 | M6  | Instrumenter performance, repos et énergie macOS | Sol / Astra              | `xhigh`   | E3     | M2–M4       | Mesures release de démarrage, entrée → frame présentée, arbre de processus, mémoire/VRAM, repos et activité ; trois runs comparables avec budgets inchangés  |
 
-**Ordre :** M1 est fermé ; U1 est le prochain lot d'interface demandé, puis M2/M3/M4 par tranches cohérentes,
+**Ordre :** M1 est fermé ; U1 est implémenté et attend sa validation native en session déverrouillée, puis M2/M3/M4 par tranches cohérentes,
 puis M5 et M6. Les frontières partagées de viewport et de
 catalogue restent séquencées. M2 commence par rejouer les tests existants ; un correctif n'est ajouté qu'après échec
 reproduit. M6 ajoute les adaptateurs de mesure manquants, sans réécrire les benchmarks de cœur déjà portables.
@@ -88,7 +88,7 @@ gardant la navigation découvrable.
 
 - Images prioritaires, grille lisible et panneaux peu contrastés ; séparations par alignement et espacement.
 - Barre latérale simplifiée, titres sobres, commandes secondaires regroupées dans les menus ou l'inspecteur.
-- Typographie système macOS à évaluer face au défaut actuel Geist ; icônes et dimensions cohérentes.
+- Typographie système macOS par défaut, choix explicites enregistrés conservés ; icônes et dimensions cohérentes.
 - Variantes claire et sombre dès ce lot ; jaune pastel réservé à l'actif, à la sélection et au focus.
 - États vide, chargement, erreur, sélection et focus clavier explicites ; préférences enregistrées conservées.
 
@@ -98,8 +98,9 @@ tokens et les changements de hiérarchie avant de modifier les composants. Les p
 `use-ui-store.ts`. StyleX et Base UI restent les fondations ; le travail de thème reste dans le chrome.
 
 **IA / effort : Luna `high`, revue Terra `high` ; charge indicative E2 (2–4 jours d'ingénierie).**
-La direction est consignée ; le nouveau thème n'est pas encore implémenté. La validation visuelle de U1 complète
-les tests fonctionnels ; M5 conserve les preuves de gestes physiques et de VoiceOver.
+Le [bilan U1](macos-theme-u1.md) consigne le thème implémenté et les preuves : 30 tests navigateur et 271 tests
+unitaires passent. La validation native reste ouverte, la session macOS étant verrouillée au dernier essai.
+M5 conserve les preuves de gestes physiques et de VoiceOver.
 
 **Porte A :** le Viewer existant fonctionne et retrouve son état après deux processus Tauri sur Apple Silicon.
 Les résultats physiques (trackpad, Retina/non-Retina, déplacement entre écrans, veille réelle et VoiceOver) sont

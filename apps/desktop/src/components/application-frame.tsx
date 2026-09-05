@@ -42,7 +42,7 @@ const styles = stylex.create({
     height: '100%',
     display: 'grid',
     gridTemplateRows: `${viewerTokens.toolbarHeight} minmax(0, 1fr) ${viewerTokens.statusHeight}`,
-    backgroundColor: viewerTokens.canvas,
+    backgroundColor: viewerTokens.chrome,
     color: viewerTokens.text,
     fontFamily: viewerTokens.fontSans,
   },

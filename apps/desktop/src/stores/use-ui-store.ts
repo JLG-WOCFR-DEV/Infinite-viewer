@@ -112,7 +112,7 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   interfaceMode: 'gallery',
   theme: 'dark',
   themeStyle: 'macos',
-  fontFamily: 'geist',
+  fontFamily: 'system',
   fontScale: 1,
   ...CHROME_PRESETS.minimal,
   zoomSensitivity: 1,
@@ -128,7 +128,9 @@ function booleanPreference(value: unknown, fallback: boolean): boolean {
 }
 
 function fontFamilyPreference(value: unknown): FontFamilyPreset {
-  return value === 'system' || value === 'humanist' || value === 'mono' ? value : 'geist';
+  return value === 'geist' || value === 'system' || value === 'humanist' || value === 'mono'
+    ? value
+    : DEFAULT_UI_PREFERENCES.fontFamily;
 }
 
 function parsedShortcutBindings(value: unknown): ShortcutBindings {

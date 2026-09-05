@@ -78,6 +78,8 @@ export function useApplicationShortcuts({
 }: UseApplicationShortcutsOptions) {
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing) return;
+    // Base UI owns keyboard input while a menu is open, including its initial focus handoff.
+    if (document.querySelector('[role="menu"][data-open]')) return;
 
     if (shortcutMatches(event, 'primary+,')) {
       event.preventDefault();

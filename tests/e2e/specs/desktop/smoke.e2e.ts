@@ -1,4 +1,6 @@
 import { expect } from '@wdio/globals';
+
+import { chooseViewerOption, expandBrowseFilters } from '../../viewer-ui-support';
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -184,6 +186,25 @@ describe('Infinite Viewer native desktop smoke', () => {
     expect(benchmark.frameCpuP99Ms).toBeLessThanOrEqual(benchmark.frameCpuMaxMs);
   });
 
+  it('opens the display menu and restores focus without changing the native viewport mode', async () => {
+    const app = $('[data-testid="atlas-app"]');
+    const layout = await app.getAttribute('data-layout-mode');
+    const initialTheme = await app.getAttribute('data-theme');
+    if (initialTheme !== 'light' && initialTheme !== 'dark') throw new TypeError('Missing native theme');
+    await chooseViewerOption('theme-toggle');
+    await expect(app).not.toHaveAttribute('data-theme', initialTheme);
+    await $('[data-testid="viewer-options-trigger"]').click();
+    await expect($('[data-testid="viewer-options-menu"]')).toBeDisplayed();
+    await browser.execute(() => {
+      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    await expect($('[data-testid="viewer-options-menu"]')).not.toBeDisplayed();
+    await expect($('[data-testid="viewer-options-trigger"]')).toBeFocused();
+    await expect(app).toHaveAttribute('data-layout-mode', layout ?? 'grid');
+    await chooseViewerOption('theme-toggle');
+    await expect(app).toHaveAttribute('data-theme', initialTheme ?? 'dark');
+  });
+
   it('keeps image-only customization recoverable inside the native WebView', async () => {
     const app = $('[data-testid="atlas-app"]');
     await $('[data-testid="preferences-trigger"]').click();
@@ -364,7 +385,7 @@ describe('Infinite Viewer native desktop smoke', () => {
     const app = $('[data-testid="atlas-app"]');
     await $('[data-testid="layout-canvas"]').click();
     await expect(app).toHaveAttribute('data-layout-mode', 'canvas');
-    await $('[data-testid="theme-toggle"]').click();
+    await chooseViewerOption('theme-toggle');
     await $('[data-testid="command-palette-trigger"]').click();
     await expect($('[data-testid="command-palette"]')).toBeDisplayed();
     const restingPaletteButtons = await browser.execute(() => {
@@ -647,6 +668,7 @@ describe('Infinite Viewer native desktop smoke', () => {
         { ...scan, rootPath: scanRoot },
       );
 
+      await expandBrowseFilters();
       await expect($('[data-testid="filter-result"]')).toHaveText('3/3');
       await $('[data-testid="filter-rating-4"]').click();
       await expect($('[data-testid="library-total"]')).toHaveText('3');

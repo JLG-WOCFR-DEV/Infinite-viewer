@@ -1,6 +1,8 @@
 import { expect } from '@wdio/globals';
 import { readFile, writeFile } from 'node:fs/promises';
 
+import { activateDesktopE2EApp } from '../../desktop-e2e-support';
+
 interface RestartState {
   readonly processId: number;
   readonly rootId: string;
@@ -100,14 +102,16 @@ describe(`Infinite Viewer native restart persistence (${phase})`, () => {
     it('persists classification and geometry before the process exits', async () => {
       await waitForCanonicalWorker();
       await $('[data-testid="atlas-app"]').waitForDisplayed({ timeout: 15_000 });
+      await activateDesktopE2EApp();
       await $('[data-testid="preferences-trigger"]').click();
+      await expect($('[data-testid="preferences-panel"]')).toBeDisplayed();
       await $('[data-testid="preferences-tab-interface"]').click();
       await $('[data-testid="preferences-preset-balanced"]').click();
+      await expect($('[data-testid="preferences-preset-balanced"]')).toHaveAttribute('aria-pressed', 'true');
       await $('[data-testid="preferences-done"]').click();
+      await expect($('[data-testid="preferences-panel"]')).not.toBeDisplayed();
       const inspector = $('[data-testid="atlas-inspector"]');
-      if ((await inspector.getAttribute('aria-hidden')) === 'true') {
-        await $('[data-testid="inspector-toggle"]').click();
-      }
+      await expect(inspector).toHaveAttribute('aria-hidden', 'false');
       await expect(inspector).toBeDisplayed();
       const scan = await browser.tauri.execute(async ({ core }, path) => {
         const internals = Reflect.get(window, '__TAURI_INTERNALS__');

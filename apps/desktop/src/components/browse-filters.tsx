@@ -1,11 +1,12 @@
+import { Collapsible } from '@base-ui/react/collapsible';
 import {
   EMPTY_BROWSE_CLASSIFICATION_FILTER,
   type BrowseClassificationFilter,
 } from '@infinite-viewer/contracts';
-import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
+import { chromeMetrics, viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
-import { Heart } from 'lucide-react';
-import type { Dispatch, SetStateAction } from 'react';
+import { ChevronRight, Heart } from 'lucide-react';
+import { useState, type Dispatch, type SetStateAction } from 'react';
 
 import { ASSET_LABELS } from '../classification-options';
 
@@ -22,26 +23,34 @@ interface BrowseFiltersProps {
 
 const styles = stylex.create({
   section: {
-    padding: '13px 12px 8px',
+    paddingInline: chromeMetrics.sectionPadding,
+    flexShrink: 0,
   },
   header: {
+    width: '100%',
+    minHeight: chromeMetrics.controlSize,
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
-    marginBottom: 8,
-  },
-  label: {
-    margin: 0,
+    padding: '0 8px',
+    border: 0,
+    borderRadius: viewerTokens.radiusSmall,
+    backgroundColor: 'transparent',
     color: viewerTokens.textMuted,
     fontSize: viewerTokens.fontSizeCaption,
-    fontWeight: 680,
-    letterSpacing: '0.08em',
-    textTransform: 'uppercase',
+    fontWeight: 600,
+    textAlign: 'left',
+    cursor: 'pointer',
+    ':hover': { backgroundColor: viewerTokens.surface, color: viewerTokens.text },
+    ':focus-visible': { outline: `2px solid ${viewerTokens.focus}`, outlineOffset: 1 },
   },
+  label: { flex: 1 },
+  expandedChevron: { transform: 'rotate(90deg)' },
+  panel: { paddingTop: 8 },
   result: {
     color: viewerTokens.textMuted,
-    fontFamily: viewerTokens.fontMono,
+    fontFamily: viewerTokens.fontSans,
     fontSize: viewerTokens.fontSizeCaption,
   },
   group: {
@@ -65,7 +74,7 @@ const styles = stylex.create({
     borderRadius: viewerTokens.radiusSmall,
     backgroundColor: 'transparent',
     color: viewerTokens.textMuted,
-    fontFamily: viewerTokens.fontMono,
+    fontFamily: viewerTokens.fontSans,
     fontSize: viewerTokens.fontSizeCaption,
     fontWeight: 650,
     cursor: 'pointer',
@@ -128,95 +137,107 @@ export function BrowseFilters({
   setFilter,
 }: BrowseFiltersProps) {
   const active = filter.minimumRating !== null || filter.favoriteOnly || filter.label !== null;
+  const [open, setOpen] = useState(active);
 
   return (
-    <section {...stylex.props(styles.section)} aria-labelledby="browse-filter-heading">
-      <div {...stylex.props(styles.header)}>
-        <p id="browse-filter-heading" {...stylex.props(styles.label)}>
-          Filtres
-        </p>
+    <Collapsible.Root
+      open={open}
+      onOpenChange={setOpen}
+      render={<section />}
+      {...stylex.props(styles.section)}
+      aria-labelledby="browse-filter-heading"
+    >
+      <Collapsible.Trigger
+        data-testid="browse-filters-toggle"
+        id="browse-filter-heading"
+        {...stylex.props(styles.header)}
+      >
+        <ChevronRight size={12} aria-hidden="true" {...stylex.props(open && styles.expandedChevron)} />
+        <span {...stylex.props(styles.label)}>Filtres</span>
         <span data-testid="filter-result" aria-live="polite" {...stylex.props(styles.result)}>
-          {loading ? '…' : `${total}/${catalogTotal}`}
+          {loading ? '…' : open || active ? `${total}/${catalogTotal}` : ''}
         </span>
-      </div>
-      <div {...stylex.props(styles.group)}>
-        <div {...stylex.props(styles.row)} aria-label="Note minimale">
-          {[1, 2, 3, 4, 5].map((rating) => {
-            const isPressed = filter.minimumRating === rating;
-            return (
-              <button
-                key={rating}
-                type="button"
-                data-testid={`filter-rating-${rating}`}
-                aria-label={`Note minimale ${rating} sur 5`}
-                aria-pressed={isPressed}
-                {...stylex.props(styles.button, isPressed && styles.activeButton)}
-                disabled={disabled}
-                onClick={() =>
-                  setFilter((current) => ({
-                    ...current,
-                    minimumRating: current.minimumRating === rating ? null : rating,
-                  }))
-                }
-              >
-                {rating}+
-              </button>
-            );
-          })}
+      </Collapsible.Trigger>
+      <Collapsible.Panel keepMounted {...stylex.props(styles.panel)}>
+        <div {...stylex.props(styles.group)}>
+          <div {...stylex.props(styles.row)} aria-label="Note minimale">
+            {[1, 2, 3, 4, 5].map((rating) => {
+              const isPressed = filter.minimumRating === rating;
+              return (
+                <button
+                  key={rating}
+                  type="button"
+                  data-testid={`filter-rating-${rating}`}
+                  aria-label={`Note minimale ${rating} sur 5`}
+                  aria-pressed={isPressed}
+                  {...stylex.props(styles.button, isPressed && styles.activeButton)}
+                  disabled={disabled}
+                  onClick={() =>
+                    setFilter((current) => ({
+                      ...current,
+                      minimumRating: current.minimumRating === rating ? null : rating,
+                    }))
+                  }
+                >
+                  {rating}+
+                </button>
+              );
+            })}
+          </div>
+          {favoritesVisible ? (
+            <button
+              type="button"
+              data-testid="filter-favorite"
+              aria-pressed={filter.favoriteOnly}
+              {...stylex.props(styles.button, styles.wideButton, filter.favoriteOnly && styles.activeButton)}
+              disabled={disabled}
+              onClick={() => setFilter((current) => ({ ...current, favoriteOnly: !current.favoriteOnly }))}
+            >
+              <Heart size={13} aria-hidden="true" /> Favoris uniquement
+            </button>
+          ) : null}
+          <div {...stylex.props(styles.row)} aria-label="Libellé">
+            {ASSET_LABELS.map((entry) => {
+              const isPressed = filter.label === entry.value;
+              return (
+                <button
+                  key={entry.value}
+                  type="button"
+                  data-testid={`filter-label-${entry.value}`}
+                  aria-label={`Libellé ${entry.label}`}
+                  aria-pressed={isPressed}
+                  {...stylex.props(styles.button, styles.wideButton, isPressed && styles.activeButton)}
+                  disabled={disabled}
+                  onClick={() =>
+                    setFilter((current) => ({
+                      ...current,
+                      label: current.label === entry.value ? null : entry.value,
+                    }))
+                  }
+                >
+                  {entry.label.slice(0, 1)}
+                </button>
+              );
+            })}
+          </div>
+          {active ? (
+            <button
+              type="button"
+              data-testid="filter-clear"
+              {...stylex.props(styles.clear)}
+              disabled={disabled}
+              onClick={() => setFilter(EMPTY_BROWSE_CLASSIFICATION_FILTER)}
+            >
+              Effacer les filtres
+            </button>
+          ) : null}
         </div>
-        {favoritesVisible ? (
-          <button
-            type="button"
-            data-testid="filter-favorite"
-            aria-pressed={filter.favoriteOnly}
-            {...stylex.props(styles.button, styles.wideButton, filter.favoriteOnly && styles.activeButton)}
-            disabled={disabled}
-            onClick={() => setFilter((current) => ({ ...current, favoriteOnly: !current.favoriteOnly }))}
-          >
-            <Heart size={13} aria-hidden="true" /> Favoris uniquement
-          </button>
-        ) : null}
-        <div {...stylex.props(styles.row)} aria-label="Libellé">
-          {ASSET_LABELS.map((entry) => {
-            const isPressed = filter.label === entry.value;
-            return (
-              <button
-                key={entry.value}
-                type="button"
-                data-testid={`filter-label-${entry.value}`}
-                aria-label={`Libellé ${entry.label}`}
-                aria-pressed={isPressed}
-                {...stylex.props(styles.button, styles.wideButton, isPressed && styles.activeButton)}
-                disabled={disabled}
-                onClick={() =>
-                  setFilter((current) => ({
-                    ...current,
-                    label: current.label === entry.value ? null : entry.value,
-                  }))
-                }
-              >
-                {entry.label.slice(0, 1)}
-              </button>
-            );
-          })}
-        </div>
-        {active ? (
-          <button
-            type="button"
-            data-testid="filter-clear"
-            {...stylex.props(styles.clear)}
-            disabled={disabled}
-            onClick={() => setFilter(EMPTY_BROWSE_CLASSIFICATION_FILTER)}
-          >
-            Effacer les filtres
-          </button>
-        ) : null}
-        {error ? (
-          <p role="alert" {...stylex.props(styles.error)}>
-            {error}
-          </p>
-        ) : null}
-      </div>
-    </section>
+      </Collapsible.Panel>
+      {error ? (
+        <p role="alert" {...stylex.props(styles.error)}>
+          {error}
+        </p>
+      ) : null}
+    </Collapsible.Root>
   );
 }

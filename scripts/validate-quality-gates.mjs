@@ -117,10 +117,13 @@ assert(browserE2e.includes('wcag2aa'), 'browser E2E must retain WCAG AA coverage
 
 const stableSelectorFiles = {
   'apps/desktop/src/components/application-frame.tsx': ['atlas-app'],
-  'apps/desktop/src/components/application-toolbar.tsx': [
-    'atlas-toolbar',
-    'command-palette-trigger',
+  'apps/desktop/src/components/application-toolbar.tsx': ['atlas-toolbar', 'command-palette-trigger'],
+  'apps/desktop/src/components/viewer-options-menu.tsx': [
+    'viewer-options-trigger',
+    'viewer-options-menu',
     'theme-toggle',
+    'interface-mode-toggle',
+    'camera-reset',
   ],
   'apps/desktop/src/components/layout-switcher.tsx': ['layout-grid', 'layout-canvas', 'layout-focus'],
   'apps/desktop/src/components/application-status-bar.tsx': [
