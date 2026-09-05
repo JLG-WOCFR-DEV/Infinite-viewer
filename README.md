@@ -251,6 +251,7 @@ tests/e2e                E2E navigateur et desktop natif
 ## Documentation
 
 - [Roadmap produit vivante](docs/product-roadmap.md)
+- [Roadmap macOS — reprise après Linux, IA et effort](docs/macos-delivery-roadmap.md)
 - [Roadmap de livraison Viewer détaillée par IA et effort](docs/viewer-delivery-roadmap.md)
 - [Registre d’exécution technique et preuves historiques](docs/execution-roadmap.md)
 - [Baseline reproductible de Phase 0](docs/phase-0-baseline.md)

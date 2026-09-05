@@ -9,6 +9,11 @@
 > Périmètre critique : **Canvas infini ultra-fluide ↔ Grid rapide**. Capture, cloud et fonctions IA produit restent
 > gelés jusqu’à la porte V5.
 
+> Reprise du 5 septembre 2026 : après synchronisation des commits Linux à `1ce04b7`, la
+> [roadmap macOS — IA et effort](macos-delivery-roadmap.md) fixe le prochain ordre d'exécution. Les consignes V0 de
+> commit/push et de rejeu Windows ci-dessous décrivent la situation du 30 août ; les lots fonctionnels V1–V6 restent
+> le détail du backlog commun.
+
 ## 1. Lecture de la roadmap
 
 Chaque lot sépare deux notions différentes :

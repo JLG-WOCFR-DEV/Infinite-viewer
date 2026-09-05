@@ -104,7 +104,7 @@
     "bench:file-type": "cargo run --release --locked --offline -p atlas-file-type-lab -- benchmark",
     "sanitize:artifacts": "node scripts/sanitize-text-artifacts.mjs",
     "toml:format": "taplo fmt",
-    "toml:check": "taplo fmt --check && taplo check",
+    "toml:check": "taplo fmt --check && taplo check && node scripts/test-toml-scope.mjs",
     "audit:frontend": "npm audit --audit-level=high"
   },
   "devDependencies": {

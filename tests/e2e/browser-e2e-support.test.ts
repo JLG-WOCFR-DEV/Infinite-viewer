@@ -1,7 +1,7 @@
 import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   browserDriverPort,
@@ -13,6 +13,15 @@ import {
 import { chromeCapabilities } from './wdio.browser.conf';
 
 describe('browser E2E support', () => {
+  beforeEach(() => {
+    vi.stubEnv('INFINITE_VIEWER_E2E_PORT', undefined);
+    vi.stubEnv('INFINITE_VIEWER_E2E_DRIVER_PORT', undefined);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it('accepts an isolated browser E2E port and rejects invalid overrides', () => {
     expect(browserE2EPort(undefined)).toBe(1420);
     expect(browserE2EPort('31420')).toBe(31_420);
@@ -20,9 +29,30 @@ describe('browser E2E support', () => {
     expect(() => browserE2EPort('not-a-port')).toThrow('between 1 and 65535');
   });
 
+  it('reads and validates the configured browser port when no explicit port is supplied', () => {
+    vi.stubEnv('INFINITE_VIEWER_E2E_PORT', '15420');
+    expect(browserE2EPort()).toBe(15_420);
+    expect(browserE2EPort('31420')).toBe(31_420);
+
+    vi.stubEnv('INFINITE_VIEWER_E2E_PORT', '');
+    expect(browserE2EPort()).toBe(1420);
+    vi.stubEnv('INFINITE_VIEWER_E2E_PORT', '65536');
+    expect(() => browserE2EPort()).toThrow('between 1 and 65535');
+  });
+
   it('requires a launcher-provided ChromeDriver port', () => {
     expect(browserDriverPort('61586')).toBe(61_586);
     expect(() => browserDriverPort(undefined)).toThrow('must be provided');
+  });
+
+  it('reads the launcher driver port independently from the browser server port', () => {
+    vi.stubEnv('INFINITE_VIEWER_E2E_PORT', '15420');
+    vi.stubEnv('INFINITE_VIEWER_E2E_DRIVER_PORT', '61586');
+    expect(browserDriverPort()).toBe(61_586);
+    expect(browserDriverPort('61587')).toBe(61_587);
+
+    vi.stubEnv('INFINITE_VIEWER_E2E_DRIVER_PORT', '');
+    expect(() => browserDriverPort()).toThrow('must be provided');
   });
 
   it('accepts only an explicit successful ChromeDriver startup line', () => {
