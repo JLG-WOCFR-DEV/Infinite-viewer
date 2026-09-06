@@ -10,6 +10,8 @@ import {
 
 type BrowseLayoutMode = Extract<LayoutMode, 'grid' | 'canvas'>;
 type FocusReturnMode = BrowseLayoutMode | 'compare';
+export type FocusSession = 'none' | 'preview' | 'persistent';
+export type FocusInspect = 'fit' | 'actual';
 export type InterfaceMode = 'gallery' | 'spatial';
 export type ThemeStyle = 'macos' | 'shadcn';
 export type ChromePreset = 'minimal' | 'imageOnly' | 'balanced';
@@ -239,6 +241,21 @@ function readUiPreferences(): UiPreferences {
   }
 }
 
+const CLOSED_FOCUS_STATE = {
+  focusSession: 'none' as const,
+  focusInspect: 'fit' as const,
+  inspectImmersive: false,
+};
+
+function browseLayoutFrom(state: {
+  layoutMode: LayoutMode;
+  browseLayoutMode: BrowseLayoutMode;
+}): BrowseLayoutMode {
+  return state.layoutMode === 'grid' || state.layoutMode === 'canvas'
+    ? state.layoutMode
+    : state.browseLayoutMode;
+}
+
 function writeUiPreferences(preferences: UiPreferences): void {
   if (typeof window === 'undefined') return;
   try {
@@ -253,6 +270,9 @@ interface UiState extends UiPreferences {
   readonly layoutMode: LayoutMode;
   readonly browseLayoutMode: BrowseLayoutMode;
   readonly focusReturnMode: FocusReturnMode;
+  readonly focusSession: FocusSession;
+  readonly focusInspect: FocusInspect;
+  readonly inspectImmersive: boolean;
   readonly commandPaletteOpen: boolean;
   readonly diagnosticConsoleOpen: boolean;
   readonly preferencesOpen: boolean;
@@ -261,8 +281,10 @@ interface UiState extends UiPreferences {
   readonly toggleInterfaceMode: () => void;
   readonly enterCompare: () => void;
   readonly exitCompare: () => void;
+  readonly enterPreview: () => void;
   readonly enterFocus: () => void;
   readonly exitFocus: () => void;
+  readonly setFocusInspect: (inspect: FocusInspect) => void;
   readonly setTheme: (theme: ThemeMode) => void;
   readonly updatePreferences: (preferences: Partial<UiPreferences>) => void;
   readonly setShortcutBinding: (action: EditableShortcutAction, shortcut: string) => void;
@@ -306,11 +328,12 @@ export const useUiStore = create<UiState>((set) => ({
   layoutMode: 'grid',
   browseLayoutMode: 'grid',
   focusReturnMode: 'grid',
+  ...CLOSED_FOCUS_STATE,
   commandPaletteOpen: false,
   diagnosticConsoleOpen: false,
   preferencesOpen: false,
   setLayoutMode: (layoutMode) =>
-    set({ layoutMode, browseLayoutMode: layoutMode, focusReturnMode: layoutMode }),
+    set({ layoutMode, browseLayoutMode: layoutMode, focusReturnMode: layoutMode, ...CLOSED_FOCUS_STATE }),
   setInterfaceMode: (interfaceMode) =>
     set((state) => {
       writeUiPreferences({ ...preferencesFromState(state), interfaceMode });
@@ -325,22 +348,38 @@ export const useUiStore = create<UiState>((set) => ({
   enterCompare: () =>
     set((state) => ({
       layoutMode: 'compare',
-      browseLayoutMode:
-        state.layoutMode === 'grid' || state.layoutMode === 'canvas'
-          ? state.layoutMode
-          : state.browseLayoutMode,
+      browseLayoutMode: browseLayoutFrom(state),
+      ...CLOSED_FOCUS_STATE,
     })),
-  exitCompare: () => set((state) => ({ layoutMode: state.browseLayoutMode })),
+  exitCompare: () => set((state) => ({ layoutMode: state.browseLayoutMode, ...CLOSED_FOCUS_STATE })),
+  enterPreview: () =>
+    set((state) => ({
+      layoutMode: 'focus',
+      focusSession: 'preview',
+      focusInspect: 'fit',
+      inspectImmersive: false,
+      focusReturnMode: state.layoutMode === 'compare' ? 'compare' : state.browseLayoutMode,
+      browseLayoutMode: browseLayoutFrom(state),
+    })),
   enterFocus: () =>
     set((state) => ({
       layoutMode: 'focus',
+      focusSession: 'persistent',
+      focusInspect: state.layoutMode === 'focus' ? state.focusInspect : 'fit',
+      inspectImmersive: state.layoutMode === 'focus' ? state.inspectImmersive : false,
       focusReturnMode: state.layoutMode === 'compare' ? 'compare' : state.browseLayoutMode,
-      browseLayoutMode:
-        state.layoutMode === 'grid' || state.layoutMode === 'canvas'
-          ? state.layoutMode
-          : state.browseLayoutMode,
+      browseLayoutMode: browseLayoutFrom(state),
     })),
-  exitFocus: () => set((state) => ({ layoutMode: state.focusReturnMode })),
+  exitFocus: () =>
+    set((state) => ({
+      layoutMode: state.focusReturnMode,
+      ...CLOSED_FOCUS_STATE,
+    })),
+  setFocusInspect: (focusInspect) =>
+    set({
+      focusInspect,
+      inspectImmersive: focusInspect === 'actual',
+    }),
   setTheme: (theme) =>
     set((state) => {
       writeUiPreferences({ ...preferencesFromState(state), theme });

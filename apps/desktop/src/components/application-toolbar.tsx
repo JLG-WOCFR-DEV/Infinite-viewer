@@ -15,9 +15,10 @@ import {
   ZoomOut,
 } from 'lucide-react';
 
-import type { InterfaceMode } from '../stores/use-ui-store';
+import type { InterfaceMode, FocusInspect } from '../stores/use-ui-store';
 import type { LibraryStatus } from '../stores/use-library-store';
 import { LayoutSwitcher } from './layout-switcher';
+import { FocusInspectControls } from './focus-inspect-controls';
 import { ViewerOptionsMenu } from './viewer-options-menu';
 
 type BrowseLayoutMode = Extract<LayoutMode, 'grid' | 'canvas'>;
@@ -55,6 +56,9 @@ interface ApplicationToolbarProps {
   readonly onToggleInspector: () => void;
   readonly onToggleInterfaceMode: () => void;
   readonly onZoom: (direction: -1 | 1) => void;
+  readonly focusInspect: FocusInspect;
+  readonly onFocusFit: () => void;
+  readonly onFocusActualSize: () => void;
 }
 
 const styles = stylex.create({
@@ -142,6 +146,9 @@ export function ApplicationToolbar({
   onToggleInspector,
   onToggleInterfaceMode,
   onZoom,
+  focusInspect,
+  onFocusFit,
+  onFocusActualSize,
 }: ApplicationToolbarProps) {
   const folderBusy = libraryStatus === 'selecting' || libraryStatus === 'scanning';
 
@@ -214,6 +221,9 @@ export function ApplicationToolbar({
             aria-expanded={commandPaletteOpen}
             onClick={onOpenCommandPalette}
           />
+        ) : null}
+        {layoutMode === 'focus' ? (
+          <FocusInspectControls inspect={focusInspect} onFit={onFocusFit} onActualSize={onFocusActualSize} />
         ) : null}
         {zoomControlsVisible ? (
           <>

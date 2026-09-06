@@ -211,6 +211,7 @@ function buildPayload(element: HTMLElement, layoutMode: LayoutMode, theme: Theme
     layoutMode,
     theme,
     instanceCount: Math.max(instanceCount, 1),
+    reducedMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
   } as const;
 }
 
@@ -253,6 +254,8 @@ function buildScenePayload(
         selected: selected.has(asset.locationKey),
         active: asset.locationKey === activeItemId,
         accessibilityLabel: asset.fileName,
+        sourceWidth: asset.width ?? undefined,
+        sourceHeight: asset.height ?? undefined,
       };
     }),
   };

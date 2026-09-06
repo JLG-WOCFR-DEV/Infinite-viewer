@@ -52,6 +52,7 @@ import {
   revealViewportItem,
   setViewportGridDensity,
   readViewportGridSnapshot,
+  setViewportFocusInspect,
 } from './services/viewport-service';
 import {
   createCanvasHistory,
@@ -91,7 +92,7 @@ function readInitialScanPage(scanRootId: string) {
 
 export function App() {
   const stores = useApplicationStoreBindings();
-  const { enterFocus, selectLocation } = stores;
+  const { enterFocus, enterPreview, setFocusInspect, selectLocation } = stores;
   useLastLibraryRestore(openLastLibrary);
   useLibraryWatchRefresh();
   const [rendererState, setRendererState] = useState(EMPTY_RENDERER_STATE);
@@ -326,10 +327,23 @@ export function App() {
     if (layoutMode === 'grid') {
       updatePreferences({ gridTargetHeight: DEFAULT_GRID_TARGET_HEIGHT });
     }
+    if (layoutMode === 'focus') {
+      setFocusInspect('fit');
+    }
     void resetViewportCamera()
       .then(setRendererState)
       .catch((error: unknown) => console.error('Viewport camera reset failed', error));
-  }, [layoutMode, updatePreferences]);
+  }, [layoutMode, setFocusInspect, updatePreferences]);
+
+  const handleFocusInspect = useCallback(
+    (mode: 'fit' | 'actual') => {
+      setFocusInspect(mode);
+      void setViewportFocusInspect({ mode })
+        .then(setRendererState)
+        .catch((error: unknown) => console.error('Focus inspect change failed', error));
+    },
+    [setFocusInspect],
+  );
 
   const handlePreferencesOpenChange = useCallback(
     (open: boolean) => {
@@ -469,6 +483,8 @@ export function App() {
     preferencesOpen: stores.preferencesOpen,
     cropDraftActive: geometry.draft !== null,
     layoutMode: stores.layoutMode,
+    focusSession: stores.focusSession,
+    focusInspect: stores.focusInspect,
     renameActive: rename.session !== null,
     selectedLocationKey: stores.selectedLocationKey,
     selectedAssetCount: selection.selectedAssets.length,
@@ -481,7 +497,9 @@ export function App() {
     onEnterCompare: stores.enterCompare,
     onExitCompare: stores.exitCompare,
     onEnterFocus: stores.enterFocus,
+    onEnterPreview: enterPreview,
     onExitFocus: stores.exitFocus,
+    onSetFocusInspect: handleFocusInspect,
     onApplyCrop: geometry.applyCrop,
     onRotate: geometry.rotate,
     onClassificationChange: async (changes) => {
@@ -503,6 +521,7 @@ export function App() {
   useMediaPreviewPipeline({
     assets: stores.assets,
     layoutMode: stores.layoutMode,
+    inspectActual: stores.focusInspect === 'actual',
     activeItemId: stores.selectedLocationKey,
     selectedItemIds: stores.selectedLocationKeys,
     rendererGeneration: rendererState.rendererGeneration,
@@ -560,12 +579,15 @@ export function App() {
       themeStyle={stores.themeStyle}
       fontFamily={stores.fontFamily}
       fontScale={stores.fontScale}
-      toolbarVisible={stores.toolbarVisible}
-      statusBarVisible={stores.statusBarVisible}
+      toolbarVisible={stores.toolbarVisible && !stores.inspectImmersive}
+      statusBarVisible={stores.statusBarVisible && !stores.inspectImmersive}
       diagnosticConsoleOpen={stores.diagnosticConsoleOpen}
+      focusSession={stores.focusSession}
+      focusInspect={stores.focusInspect}
+      inspectImmersive={stores.inspectImmersive}
     >
       <ApplicationToolbar
-        visible={stores.toolbarVisible}
+        visible={stores.toolbarVisible && !stores.inspectImmersive}
         layoutMode={stores.layoutMode}
         interfaceMode={stores.interfaceMode}
         theme={stores.theme}
@@ -597,16 +619,20 @@ export function App() {
         onToggleInspector={stores.toggleInspector}
         onToggleInterfaceMode={stores.toggleInterfaceMode}
         onZoom={handleZoom}
+        focusInspect={stores.focusInspect}
+        onFocusFit={() => handleFocusInspect('fit')}
+        onFocusActualSize={() => handleFocusInspect('actual')}
       />
 
       <ApplicationWorkspace
         interfaceMode={stores.interfaceMode}
-        sidebarVisible={stores.sidebarVisible}
-        inspectorVisible={stores.inspectorVisible}
-        spatialDockVisible={stores.spatialDockVisible}
+        sidebarVisible={stores.sidebarVisible && !stores.inspectImmersive}
+        inspectorVisible={stores.inspectorVisible && !stores.inspectImmersive}
+        spatialDockVisible={stores.spatialDockVisible || stores.inspectImmersive}
+        inspectImmersive={stores.inspectImmersive}
         sidebar={
           <LibrarySidebar
-            visible={stores.sidebarVisible}
+            visible={stores.sidebarVisible && !stores.inspectImmersive}
             interfaceMode={stores.interfaceMode}
             collectionsVisible={stores.collectionsVisible}
             favoritesVisible={stores.favoritesVisible}
@@ -690,11 +716,14 @@ export function App() {
             onResetCamera={handleResetCamera}
             onRevealSelection={handleRevealSelectionFromShortcut}
             onZoom={handleZoom}
+            focusInspect={stores.focusInspect}
+            onFocusFit={() => handleFocusInspect('fit')}
+            onFocusActualSize={() => handleFocusInspect('actual')}
           />
         }
         inspector={
           <ApplicationInspector
-            visible={stores.inspectorVisible}
+            visible={stores.inspectorVisible && !stores.inspectImmersive}
             editingControlsVisible={stores.editingControlsVisible}
             rotationControlsVisible={stores.rotationControlsVisible}
             favoritesVisible={stores.favoritesVisible}

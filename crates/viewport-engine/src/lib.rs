@@ -1,4 +1,5 @@
 mod canvas_pack;
+mod focus_inspect;
 mod grid;
 mod grid_view;
 mod scene;
@@ -7,6 +8,10 @@ pub use canvas_pack::{
     CANVAS_FLOW_ROW_WIDTH, CANVAS_GAP, CANVAS_TARGET_HEIGHT, CanvasLayoutInput, CanvasPackedItem,
     canvas_display_size, canvas_gaps_satisfied, layout_canvas_items, pack_canvas_flow, resolve_canvas_drop,
     resolve_canvas_neighborhood,
+};
+pub use focus_inspect::{
+    FOCUS_FIT_MARGIN_PX, FOCUS_TRANSITION_SECONDS, FocusInspectKind, actual_size_zoom,
+    displayed_source_pixels, ease_out_cubic, zoom_camera_to_actual_size,
 };
 pub use grid::{GridAnchor, GridDirection, GridLayout, GridNavigation, GridOptions, GridRow};
 pub use grid_view::{GridIdentityAnchor, GridView};
@@ -187,6 +192,10 @@ impl Camera {
         self.world_center += before - after;
     }
 
+    pub fn zoom_to_actual_size(&mut self, rect: WorldRect, displayed_source_width: f64) {
+        focus_inspect::zoom_camera_to_actual_size(self, rect, displayed_source_width);
+    }
+
     pub fn fit_world_rect(&mut self, rect: WorldRect, margin_px: f32) {
         let width = (rect.max_x - rect.min_x).max(1.0);
         let height = (rect.max_y - rect.min_y).max(1.0);
@@ -220,11 +229,22 @@ struct DragState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+struct CameraTransition {
+    from_center: DVec2,
+    from_log2_zoom: f64,
+    to_center: DVec2,
+    to_log2_zoom: f64,
+    elapsed: f32,
+    duration: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ViewportController {
     pub camera: Camera,
     drag: Option<DragState>,
     velocity_px_per_second: Vec2,
     friction_per_second: f32,
+    transition: Option<CameraTransition>,
 }
 
 impl Default for ViewportController {
@@ -234,6 +254,7 @@ impl Default for ViewportController {
             drag: None,
             velocity_px_per_second: Vec2::ZERO,
             friction_per_second: 8.5,
+            transition: None,
         }
     }
 }
@@ -248,16 +269,21 @@ impl ViewportController {
 
     pub fn apply(&mut self, event: ViewportInputEvent) {
         match event {
-            ViewportInputEvent::PointerDown { x, y } => self.pointer_down(Vec2::new(x, y)),
+            ViewportInputEvent::PointerDown { x, y } => {
+                self.cancel_camera_transition();
+                self.pointer_down(Vec2::new(x, y));
+            }
             ViewportInputEvent::PointerMove { x, y, dt_ms } => {
                 self.pointer_move(Vec2::new(x, y), milliseconds(dt_ms));
             }
             ViewportInputEvent::PointerUp => self.pointer_up(),
             ViewportInputEvent::ScrollPan { delta_x, delta_y } => {
+                self.cancel_camera_transition();
                 self.camera.pan_screen_delta(Vec2::new(delta_x, delta_y));
                 self.velocity_px_per_second = Vec2::ZERO;
             }
             ViewportInputEvent::Zoom { x, y, delta_log2 } => {
+                self.cancel_camera_transition();
                 self.camera.zoom_at(Vec2::new(x, y), delta_log2);
                 self.velocity_px_per_second = Vec2::ZERO;
             }
@@ -298,7 +324,13 @@ impl ViewportController {
     }
 
     pub fn tick(&mut self, dt_seconds: f32) {
-        if self.drag.is_some() || dt_seconds <= 0.0 {
+        if dt_seconds <= 0.0 {
+            return;
+        }
+        if self.tick_camera_transition(dt_seconds) {
+            return;
+        }
+        if self.drag.is_some() {
             return;
         }
 
@@ -318,18 +350,21 @@ impl ViewportController {
         self.camera.log2_zoom = log2_zoom.clamp(-8.0, 8.0);
         self.drag = None;
         self.velocity_px_per_second = Vec2::ZERO;
+        self.transition = None;
     }
 
     pub const fn center_on(&mut self, world_center: DVec2) {
         self.camera.world_center = world_center;
         self.drag = None;
         self.velocity_px_per_second = Vec2::ZERO;
+        self.transition = None;
     }
 
     pub const fn set_camera(&mut self, camera: Camera) {
         self.camera = camera;
         self.drag = None;
         self.velocity_px_per_second = Vec2::ZERO;
+        self.transition = None;
     }
 
     /// Stop an active drag or inertial movement without changing the camera.
@@ -341,14 +376,93 @@ impl ViewportController {
     }
 
     pub fn fit_world_rect(&mut self, rect: WorldRect, margin_px: f32) {
+        self.cancel_camera_transition();
         self.camera.fit_world_rect(rect, margin_px);
         self.drag = None;
         self.velocity_px_per_second = Vec2::ZERO;
     }
 
+    pub fn animate_fit_world_rect(&mut self, rect: WorldRect, margin_px: f32, duration_seconds: f32) {
+        let mut target = self.camera;
+        target.fit_world_rect(rect, margin_px);
+        self.animate_to_camera(target, duration_seconds);
+    }
+
+    pub fn animate_actual_size(
+        &mut self,
+        rect: WorldRect,
+        displayed_source_width: f64,
+        duration_seconds: f32,
+    ) {
+        let mut target = self.camera;
+        target.zoom_to_actual_size(rect, displayed_source_width);
+        self.animate_to_camera(target, duration_seconds);
+    }
+
+    pub fn animate_to_camera(&mut self, target: Camera, duration_seconds: f32) {
+        self.apply_displayed_camera();
+        self.drag = None;
+        self.velocity_px_per_second = Vec2::ZERO;
+        if duration_seconds <= 0.0 {
+            self.camera.world_center = target.world_center;
+            self.camera.log2_zoom = target.log2_zoom.clamp(-8.0, 8.0);
+            self.transition = None;
+            return;
+        }
+        self.transition = Some(CameraTransition {
+            from_center: self.camera.world_center,
+            from_log2_zoom: self.camera.log2_zoom,
+            to_center: target.world_center,
+            to_log2_zoom: target.log2_zoom.clamp(-8.0, 8.0),
+            elapsed: 0.0,
+            duration: duration_seconds,
+        });
+    }
+
+    pub fn cancel_camera_transition(&mut self) {
+        self.apply_displayed_camera();
+        self.transition = None;
+    }
+
+    #[must_use]
+    pub fn transition_progress(self) -> Option<f32> {
+        let transition = self.transition?;
+        Some((transition.elapsed / transition.duration.max(f32::EPSILON)).clamp(0.0, 1.0))
+    }
+
     #[must_use]
     pub fn is_animating(self) -> bool {
-        self.drag.is_none() && self.velocity_px_per_second.length_squared() >= 0.25
+        self.transition.is_some()
+            || (self.drag.is_none() && self.velocity_px_per_second.length_squared() >= 0.25)
+    }
+
+    fn apply_displayed_camera(&mut self) {
+        let Some(progress) = self.transition_progress() else {
+            return;
+        };
+        let Some(transition) = self.transition else {
+            return;
+        };
+        let eased = f64::from(focus_inspect::ease_out_cubic(progress));
+        self.camera.world_center = transition.from_center.lerp(transition.to_center, eased);
+        self.camera.log2_zoom = (transition.to_log2_zoom - transition.from_log2_zoom)
+            .mul_add(eased, transition.from_log2_zoom)
+            .clamp(-8.0, 8.0);
+    }
+
+    fn tick_camera_transition(&mut self, dt_seconds: f32) -> bool {
+        let Some(mut transition) = self.transition else {
+            return false;
+        };
+        transition.elapsed = (transition.elapsed + dt_seconds).min(transition.duration);
+        self.transition = Some(transition);
+        self.apply_displayed_camera();
+        if transition.elapsed >= transition.duration {
+            self.camera.world_center = transition.to_center;
+            self.camera.log2_zoom = transition.to_log2_zoom;
+            self.transition = None;
+        }
+        true
     }
 
     #[must_use]
@@ -607,5 +721,46 @@ mod tests {
             }
         );
         Ok(())
+    }
+
+    #[test]
+    fn camera_transition_is_interruptible_and_reduced_motion_snaps() {
+        let mut controller = ViewportController::default();
+        controller.camera.resize(Vec2::new(1_000.0, 800.0), 2.0);
+        let rect = super::WorldRect {
+            min_x: -200.0,
+            min_y: -100.0,
+            max_x: 200.0,
+            max_y: 100.0,
+        };
+        controller.animate_fit_world_rect(rect, 48.0, 0.28);
+        assert!(controller.is_animating());
+        controller.apply(ViewportInputEvent::Tick { dt_ms: 40.0 });
+        let mid_zoom = controller.camera.log2_zoom;
+        assert!(controller.transition_progress().is_some());
+
+        controller.apply(ViewportInputEvent::PointerDown { x: 10.0, y: 10.0 });
+        assert!(controller.transition_progress().is_none());
+        assert!((controller.camera.log2_zoom - mid_zoom).abs() < 1.0e-9);
+
+        controller.animate_fit_world_rect(rect, 48.0, 0.0);
+        assert!(!controller.is_animating());
+        let mut snapped = Camera::default();
+        snapped.resize(Vec2::new(1_000.0, 800.0), 2.0);
+        snapped.fit_world_rect(rect, 48.0);
+        assert!((controller.camera.log2_zoom - snapped.log2_zoom).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn reversing_a_transition_starts_from_the_displayed_pose() {
+        let mut controller = ViewportController::default();
+        controller.camera.resize(Vec2::new(800.0, 600.0), 1.0);
+        let fit = super::WorldRect::from_xywh(-80.0, -40.0, 160.0, 80.0);
+        controller.animate_fit_world_rect(fit, 0.0, 0.28);
+        controller.apply(ViewportInputEvent::Tick { dt_ms: 80.0 });
+        let displayed = controller.camera.log2_zoom;
+        controller.animate_to_camera(Camera::default(), 0.28);
+        assert!((controller.camera.log2_zoom - displayed).abs() < 1.0e-9);
+        assert!(controller.is_animating());
     }
 }

@@ -10,6 +10,9 @@ describe('UI store', () => {
       layoutMode: 'grid',
       browseLayoutMode: 'grid',
       focusReturnMode: 'grid',
+      focusSession: 'none',
+      focusInspect: 'fit',
+      inspectImmersive: false,
       sidebarVisible: true,
       inspectorVisible: true,
       diagnosticConsoleOpen: false,
@@ -166,5 +169,35 @@ describe('UI store', () => {
     });
     useUiStore.getState().exitCompare();
     expect(useUiStore.getState().layoutMode).toBe('canvas');
+  });
+
+  it('keeps a Space preview distinct from persistent Focus and 100% inspection', () => {
+    useUiStore.getState().setLayoutMode('grid');
+    useUiStore.getState().enterPreview();
+    expect(useUiStore.getState()).toMatchObject({
+      layoutMode: 'focus',
+      focusSession: 'preview',
+      focusInspect: 'fit',
+      inspectImmersive: false,
+      focusReturnMode: 'grid',
+    });
+
+    useUiStore.getState().enterFocus();
+    expect(useUiStore.getState().focusSession).toBe('persistent');
+
+    useUiStore.getState().setFocusInspect('actual');
+    expect(useUiStore.getState()).toMatchObject({
+      focusInspect: 'actual',
+      inspectImmersive: true,
+      layoutMode: 'focus',
+    });
+
+    useUiStore.getState().exitFocus();
+    expect(useUiStore.getState()).toMatchObject({
+      layoutMode: 'grid',
+      focusSession: 'none',
+      focusInspect: 'fit',
+      inspectImmersive: false,
+    });
   });
 });

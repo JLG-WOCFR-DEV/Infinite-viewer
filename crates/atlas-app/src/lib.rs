@@ -27,6 +27,8 @@ pub struct ViewportSyncPayload {
     pub layout_mode: LayoutMode,
     pub theme: ThemeMode,
     pub instance_count: u32,
+    #[serde(default)]
+    pub reduced_motion: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -79,6 +81,10 @@ pub struct ViewportSceneAsset {
     pub selected: bool,
     pub active: bool,
     pub accessibility_label: String,
+    #[serde(default)]
+    pub source_width: Option<u32>,
+    #[serde(default)]
+    pub source_height: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -136,6 +142,19 @@ pub struct ViewportGridSnapshot {
     pub target_height: f64,
     pub total: usize,
     pub items: Vec<ViewportGridLayoutItem>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ViewportFocusInspectMode {
+    Fit,
+    Actual,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportFocusInspectPayload {
+    pub mode: ViewportFocusInspectMode,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

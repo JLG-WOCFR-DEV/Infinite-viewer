@@ -36,6 +36,7 @@ const VISIBILITY_POLL_INTERVAL_MS = 250;
 interface MediaPreviewPipelineOptions {
   readonly assets: ReadonlyArray<BrowseAsset>;
   readonly layoutMode: LayoutMode;
+  readonly inspectActual?: boolean;
   readonly activeItemId: string | null;
   readonly selectedItemIds: ReadonlyArray<string>;
   readonly rendererGeneration: number;
@@ -62,6 +63,7 @@ function canSubmit(status: MediaWorkerStatus): boolean {
 export function useMediaPreviewPipeline({
   assets,
   layoutMode,
+  inspectActual = false,
   activeItemId,
   selectedItemIds,
   rendererGeneration,
@@ -89,8 +91,9 @@ export function useMediaPreviewPipeline({
     [assets],
   );
   const candidates = useMemo(
-    () => buildPreviewCandidates(assets, visibility, layoutMode, activeItemId, selectedItemIds),
-    [activeItemId, assets, layoutMode, selectedItemIds, visibility],
+    () =>
+      buildPreviewCandidates(assets, visibility, layoutMode, activeItemId, selectedItemIds, inspectActual),
+    [activeItemId, assets, inspectActual, layoutMode, selectedItemIds, visibility],
   );
 
   useEffect(() => {

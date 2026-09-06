@@ -172,6 +172,8 @@ export {
   ViewportGridNavigateResultSchema,
   ViewportGridLayoutItemSchema,
   ViewportGridSnapshotSchema,
+  ViewportFocusInspectModeSchema,
+  ViewportFocusInspectPayloadSchema,
   ViewportSyncPayloadSchema,
   ViewportSyncResultSchema,
   VIEWPORT_EVENTS,
@@ -206,6 +208,8 @@ export type {
   ViewportGridNavigateResult,
   ViewportGridLayoutItem,
   ViewportGridSnapshot,
+  ViewportFocusInspectMode,
+  ViewportFocusInspectPayload,
   ViewportSyncPayload,
   ViewportSyncResult,
 } from './viewport';

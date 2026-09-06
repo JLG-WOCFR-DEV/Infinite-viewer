@@ -36,6 +36,7 @@ const MAX_UPLOAD_BYTES_PER_FRAME: u64 = 8 * 1_024 * 1_024;
 const MAX_UPLOADS_PER_FRAME: u32 = 2;
 pub const BROWSE_PREVIEW_LOD: u16 = 160;
 pub const FOCUS_PREVIEW_LOD: u16 = 640;
+pub const INSPECT_PREVIEW_LOD: u16 = 1_280;
 const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
     0 => Float32x4,
     1 => Float32x4,
@@ -247,6 +248,7 @@ pub struct SyntheticRenderer {
     spatial_hash: SpatialHash,
     visible_indices: Vec<usize>,
     overscan_indices: Vec<usize>,
+    focus_neighbor_opacity: f32,
     frame_latency: FrameLatencyWindow,
     stats: RenderStats,
 }
@@ -425,6 +427,7 @@ impl SyntheticRenderer {
             spatial_hash: SpatialHash::new(256.0),
             visible_indices: Vec::with_capacity(512),
             overscan_indices: Vec::with_capacity(1_024),
+            focus_neighbor_opacity: 0.0,
             frame_latency: FrameLatencyWindow::default(),
             stats: RenderStats {
                 instance_count: capacity,
@@ -444,6 +447,17 @@ impl SyntheticRenderer {
         self.layout_mode = layout_mode;
         self.rebuild_instances(queue, instance_count);
         self.rebuild_spatial_index();
+    }
+
+    pub fn set_focus_neighbor_opacity(&mut self, queue: &wgpu::Queue, opacity: f32) {
+        let opacity = opacity.clamp(0.0, 1.0);
+        if (self.focus_neighbor_opacity - opacity).abs() < 0.001 {
+            return;
+        }
+        self.focus_neighbor_opacity = opacity;
+        if self.layout_mode == LayoutMode::Focus && !self.scene_assets.is_empty() {
+            self.rebuild_instances(queue, self.stats.instance_count.max(1));
+        }
     }
 
     pub fn set_scene(&mut self, queue: &wgpu::Queue, assets: &[SceneAsset]) {
@@ -817,7 +831,12 @@ impl SyntheticRenderer {
         let instances = if self.scene_assets.is_empty() {
             generate_instances(self.layout_mode, fallback_instance_count.clamp(1, self.capacity))
         } else {
-            generate_scene_instances(self.layout_mode, &self.scene_assets, &self.atlas_allocations)
+            generate_scene_instances(
+                self.layout_mode,
+                &self.scene_assets,
+                &self.atlas_allocations,
+                self.focus_neighbor_opacity,
+            )
         };
         queue.write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(&instances));
         self.stats.instance_count = u32::try_from(instances.len()).unwrap_or(self.capacity);
@@ -919,6 +938,7 @@ fn generate_scene_instances(
     layout_mode: LayoutMode,
     assets: &[SceneAsset],
     allocations: &HashMap<PreviewKey, AtlasAllocation>,
+    neighbor_opacity: f32,
 ) -> Vec<RenderInstance> {
     let compare_count = assets
         .iter()
@@ -931,7 +951,7 @@ fn generate_scene_instances(
         .iter()
         .filter_map(|asset| {
             let layout_index = match layout_mode {
-                LayoutMode::Focus if !asset.active => return None,
+                LayoutMode::Focus if !asset.active && neighbor_opacity <= 0.001 => return None,
                 LayoutMode::Compare if !asset.selected || compare_index >= COMPARE_MAX_ITEMS => return None,
                 LayoutMode::Compare => {
                     let index = compare_index;
@@ -942,11 +962,14 @@ fn generate_scene_instances(
             };
             let oriented_aspect = oriented_aspect_ratio(asset.aspect_ratio, asset.quarter_turns);
             let rect = scene_rect_for_asset(layout_mode, asset, layout_index, compare_count, &canvas_rects);
-            let color = if asset.selected {
+            let mut color = if asset.selected {
                 [0.91, 0.85, 0.47, 1.0]
             } else {
                 seeded_color(asset.color_seed)
             };
+            if layout_mode == LayoutMode::Focus && !asset.active {
+                color[3] *= neighbor_opacity;
+            }
             Some(instance_from_parts(
                 rect,
                 color,
@@ -965,7 +988,7 @@ fn generate_scene_instances(
 
 const fn desired_preview_lod(layout_mode: LayoutMode) -> u16 {
     match layout_mode {
-        LayoutMode::Compare | LayoutMode::Focus => FOCUS_PREVIEW_LOD,
+        LayoutMode::Compare | LayoutMode::Focus => INSPECT_PREVIEW_LOD,
         LayoutMode::Grid | LayoutMode::Canvas => BROWSE_PREVIEW_LOD,
     }
 }
@@ -988,6 +1011,14 @@ fn scene_rect_for_asset(
         }
         if let Some(rect) = canvas_rects.get(&asset.asset_key) {
             return *rect;
+        }
+    }
+    if layout_mode == LayoutMode::Focus {
+        if let Some(canvas_rect) = asset.canvas_rect {
+            return canvas_rect;
+        }
+        if let Some(rect) = asset.grid_rect {
+            return rect;
         }
     }
     scene_rect(
@@ -1518,7 +1549,7 @@ mod tests {
             },
         );
         for layout in [LayoutMode::Grid, LayoutMode::Canvas] {
-            let instances = generate_scene_instances(layout, &assets, &allocations);
+            let instances = generate_scene_instances(layout, &assets, &allocations, 0.0);
             assert_eq!(instances.len(), assets.len());
             assert!(
                 instances
@@ -1798,6 +1829,41 @@ mod tests {
     }
 
     #[test]
+    fn focus_layout_keeps_the_browse_world_rect_when_present() {
+        let asset = SceneAsset {
+            grid_rect: Some([120.0, 40.0, 160.0, 90.0]),
+            asset_key: 7,
+            layout_index: 3,
+            resident: true,
+            aspect_ratio: 16.0 / 9.0,
+            color_seed: 1,
+            quarter_turns: 0,
+            straighten_degrees: 0.0,
+            crop_rect: [0.0, 0.0, 1.0, 1.0],
+            crop_editing: false,
+            canvas_rect: None,
+            selected: true,
+            active: true,
+        };
+        assert_eq!(
+            scene_asset_rect(LayoutMode::Focus, &[asset], 7),
+            Some([120.0, 40.0, 160.0, 90.0])
+        );
+        let neighbor = SceneAsset {
+            asset_key: 8,
+            active: false,
+            selected: false,
+            grid_rect: Some([300.0, 40.0, 160.0, 90.0]),
+            ..asset
+        };
+        let faded = generate_scene_instances(LayoutMode::Focus, &[asset, neighbor], &HashMap::new(), 0.4);
+        assert_eq!(faded.len(), 2);
+        assert!((faded[1].color[3] - 0.4).abs() < 1.0e-5);
+        let hidden = generate_scene_instances(LayoutMode::Focus, &[asset, neighbor], &HashMap::new(), 0.0);
+        assert_eq!(hidden.len(), 1);
+    }
+
+    #[test]
     fn grid_page_window_is_aligned_bounded_and_camera_driven() {
         let mut camera = Camera::default();
         camera.resize(Vec2::new(1_000.0, 800.0), 2.0);
@@ -1884,7 +1950,7 @@ mod tests {
                 active: true,
             },
         ];
-        let instances = generate_scene_instances(LayoutMode::Focus, &assets, &HashMap::new());
+        let instances = generate_scene_instances(LayoutMode::Focus, &assets, &HashMap::new(), 0.0);
         let (nodes, asset_indices) = build_scene_nodes(LayoutMode::Focus, &assets);
 
         assert_eq!(instances.len(), 1);
@@ -1912,7 +1978,7 @@ mod tests {
                 active: index == 0,
             })
             .collect::<Vec<_>>();
-        let instances = generate_scene_instances(LayoutMode::Compare, &assets, &HashMap::new());
+        let instances = generate_scene_instances(LayoutMode::Compare, &assets, &HashMap::new(), 0.0);
         let (nodes, asset_indices) = build_scene_nodes(LayoutMode::Compare, &assets);
 
         assert_eq!(instances.len(), 6);

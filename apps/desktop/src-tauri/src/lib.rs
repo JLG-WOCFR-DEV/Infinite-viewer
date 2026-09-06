@@ -31,10 +31,11 @@ use std::time::{Duration, Instant};
 use app_paths::app_data_directory;
 use atlas_app::{
     PreviewIngestResult, ViewportAccessibilitySnapshot, ViewportBenchmarkSnapshot,
-    ViewportGridDensityPayload, ViewportGridLayoutItem, ViewportGridNavigatePayload,
-    ViewportGridNavigateResult, ViewportGridSnapshot, ViewportInputBatch, ViewportInputResult,
-    ViewportPageWindow, ViewportPickPayload, ViewportPickResult, ViewportReplayResult, ViewportRevealPayload,
-    ViewportScenePayload, ViewportSyncPayload, ViewportSyncResult, ViewportVisibilitySnapshot,
+    ViewportFocusInspectPayload, ViewportGridDensityPayload, ViewportGridLayoutItem,
+    ViewportGridNavigatePayload, ViewportGridNavigateResult, ViewportGridSnapshot, ViewportInputBatch,
+    ViewportInputResult, ViewportPageWindow, ViewportPickPayload, ViewportPickResult, ViewportReplayResult,
+    ViewportRevealPayload, ViewportScenePayload, ViewportSyncPayload, ViewportSyncResult,
+    ViewportVisibilitySnapshot,
 };
 use atlas_media_protocol::{BufferLease, ColorSpace, ImageBufferDescriptor, PixelFormat};
 use file_type_host::FileTypeHostState;
@@ -117,6 +118,7 @@ macro_rules! desktop_invoke_handler {
             viewport_set_grid_density,
             viewport_navigate_grid,
             viewport_grid_snapshot,
+            viewport_set_focus_inspect,
             library_scan_folder,
             library_choose_folder,
             library_list_recent_libraries,
@@ -612,6 +614,12 @@ fn notify_pending_viewport_presentation(state: &ViewportState, host: &ViewportHo
     }
 }
 
+fn notify_viewport_animation(state: &ViewportState, host: &ViewportHost) {
+    if host.is_animating() {
+        state.animation_notify.notify_one();
+    }
+}
+
 #[tauri::command]
 async fn viewport_sync(
     window: WebviewWindow,
@@ -656,6 +664,7 @@ async fn viewport_sync(
         .ok_or_else(|| "viewport host was not initialized".to_owned())?;
     let result = host.sync(&payload);
     notify_pending_viewport_presentation(state.inner(), host);
+    notify_viewport_animation(state.inner(), host);
     drop(host_guard);
     result
 }
@@ -724,6 +733,7 @@ async fn viewport_set_scene(
     }
     let result = host.set_scene(payload);
     notify_pending_viewport_presentation(state.inner(), host);
+    notify_viewport_animation(state.inner(), host);
     drop(host_guard);
     result
 }
@@ -806,6 +816,21 @@ async fn viewport_grid_snapshot(state: State<'_, ViewportState>) -> Result<Viewp
     };
     drop(host_guard);
     Ok(snapshot)
+}
+
+#[tauri::command]
+async fn viewport_set_focus_inspect(
+    state: State<'_, ViewportState>,
+    payload: ViewportFocusInspectPayload,
+) -> Result<ViewportSyncResult, String> {
+    let mut host_guard = state.host.lock().await;
+    let host = host_guard
+        .as_mut()
+        .ok_or_else(|| "viewport host must be initialized before focus inspect".to_owned())?;
+    let result = host.set_focus_inspect(payload.mode)?;
+    notify_viewport_animation(state.inner(), host);
+    drop(host_guard);
+    Ok(result)
 }
 
 #[tauri::command]
@@ -1019,10 +1044,13 @@ async fn viewport_load_cached_preview(
 #[tauri::command]
 async fn viewport_reset_camera(state: State<'_, ViewportState>) -> Result<ViewportSyncResult, String> {
     let mut host_guard = state.host.lock().await;
-    host_guard.as_mut().map_or_else(
-        || Err("viewport host must be initialized before camera reset".to_owned()),
-        ViewportHost::reset_camera,
-    )
+    let host = host_guard
+        .as_mut()
+        .ok_or_else(|| "viewport host must be initialized before camera reset".to_owned())?;
+    let result = host.reset_camera()?;
+    notify_viewport_animation(state.inner(), host);
+    drop(host_guard);
+    Ok(result)
 }
 
 #[tauri::command]

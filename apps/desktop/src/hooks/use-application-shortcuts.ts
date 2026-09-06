@@ -21,6 +21,8 @@ interface UseApplicationShortcutsOptions {
   readonly preferencesOpen: boolean;
   readonly cropDraftActive: boolean;
   readonly layoutMode: LayoutMode;
+  readonly focusSession: 'none' | 'preview' | 'persistent';
+  readonly focusInspect: 'fit' | 'actual';
   readonly renameActive: boolean;
   readonly selectedLocationKey: string | null;
   readonly selectedAssetCount: number;
@@ -33,7 +35,9 @@ interface UseApplicationShortcutsOptions {
   readonly onEnterCompare: () => void;
   readonly onExitCompare: () => void;
   readonly onEnterFocus: () => void;
+  readonly onEnterPreview: () => void;
   readonly onExitFocus: () => void;
+  readonly onSetFocusInspect: (mode: 'fit' | 'actual') => void;
   readonly onApplyCrop: () => ShortcutActionResult;
   readonly onRotate: (direction: RotationDirection) => ShortcutActionResult;
   readonly onClassificationChange: (
@@ -56,6 +60,8 @@ export function useApplicationShortcuts({
   preferencesOpen,
   cropDraftActive,
   layoutMode,
+  focusSession,
+  focusInspect,
   renameActive,
   selectedLocationKey,
   selectedAssetCount,
@@ -68,7 +74,9 @@ export function useApplicationShortcuts({
   onEnterCompare,
   onExitCompare,
   onEnterFocus,
+  onEnterPreview,
   onExitFocus,
+  onSetFocusInspect,
   onApplyCrop,
   onRotate,
   onClassificationChange,
@@ -115,6 +123,11 @@ export function useApplicationShortcuts({
       if (commandPaletteOpen) {
         return;
       }
+      if (layoutMode === 'focus' && focusInspect === 'actual') {
+        event.preventDefault();
+        onSetFocusInspect('fit');
+        return;
+      }
       if (layoutMode === 'focus') {
         event.preventDefault();
         onExitFocus();
@@ -127,6 +140,20 @@ export function useApplicationShortcuts({
       }
     }
     if (eventBlocksApplicationShortcut(event)) return;
+    if (
+      event.key === ' ' &&
+      !event.repeat &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      targetIsViewport(event.target) &&
+      selectedLocationKey
+    ) {
+      event.preventDefault();
+      if (layoutMode === 'focus' && focusSession === 'preview') onExitFocus();
+      else if (layoutMode !== 'focus') onEnterPreview();
+      return;
+    }
     if (layoutMode === 'canvas' && shortcutMatches(event, 'primary+shift+z')) {
       event.preventDefault();
       onRedoCanvas();
@@ -163,6 +190,7 @@ export function useApplicationShortcuts({
     ) {
       event.preventDefault();
       onEnterFocus();
+      return;
     }
 
     if (

@@ -725,6 +725,92 @@ describe('Infinite Viewer browser shell', () => {
     await expect($('[data-testid="layout-compare"]')).toBeEnabled();
   });
 
+  it('opens a Space preview, persistent Focus and 100% inspection without deselecting on Escape', async () => {
+    const rootId = '51000000-0000-4000-8000-000000000001';
+    const locationKeys = Array.from(
+      { length: 2 },
+      (_, index) => `51000000-0000-4000-8000-${(index + 1).toString().padStart(12, '0')}`,
+    );
+    await browser.waitUntil(() => browser.execute(() => Boolean(Reflect.get(window, 'infiniteViewerE2E'))));
+    await browser.execute(
+      (payload) => {
+        const { rootId: payloadRootId, locationKeys: payloadLocationKeys } = payload;
+        const bridge = Reflect.get(window, 'infiniteViewerE2E');
+        if (!bridge || typeof bridge !== 'object') throw new TypeError('Missing Infinite Viewer E2E bridge');
+        const hydrateLibrary = Reflect.get(bridge, 'hydrateLibrary');
+        if (typeof hydrateLibrary !== 'function') throw new TypeError('Missing hydrateLibrary bridge');
+        Reflect.apply(hydrateLibrary, bridge, [
+          {
+            rootId: payloadRootId,
+            rootPath: '/synthetic/focus-inspect',
+            total: payloadLocationKeys.length,
+            offset: 0,
+            assets: payloadLocationKeys.map((locationKey, index) => ({
+              assetId: `focus-asset-${index}`,
+              locationKey,
+              layoutIndex: index,
+              rootId: payloadRootId,
+              relativePath: `focus-${index}.png`,
+              fileName: `focus-${index}.png`,
+              mediaType: 'image/png',
+              width: 2_000,
+              height: 1_200,
+              rating: 0,
+              favorite: false,
+              label: null,
+              missing: false,
+              geometryRevision: 0,
+              quarterTurns: 0,
+              straightenDegrees: 0,
+              crop: null,
+              previewCachePath: null,
+            })),
+          },
+        ]);
+      },
+      { rootId, locationKeys },
+    );
+
+    await expect($('[data-testid="library-total"]')).toHaveText('2');
+    const app = $('[data-testid="atlas-app"]');
+    await browser.execute(() => {
+      const listbox = document.querySelector('[data-testid="atlas-viewport"] [role="listbox"]');
+      if (!(listbox instanceof HTMLElement)) throw new TypeError('Missing viewport listbox');
+      listbox.focus();
+    });
+    expect((await readLibrarySelection()).selectedLocationKey).toBe(locationKeys[0]);
+    await browser.keys('Space');
+    await expect(app).toHaveAttribute('data-layout-mode', 'focus');
+    await expect(app).toHaveAttribute('data-focus-session', 'preview');
+    await expect(app).toHaveAttribute('data-focus-inspect', 'fit');
+    await expect($('[data-testid="focus-actual-size"]')).toBeDisplayed();
+    await $('[data-testid="focus-actual-size"]').click();
+    await expect(app).toHaveAttribute('data-focus-inspect', 'actual');
+    await expect(app).toHaveAttribute('data-inspect-immersive', 'true');
+    await browser.keys('Escape');
+    await expect(app).toHaveAttribute('data-focus-inspect', 'fit');
+    await expect(app).toHaveAttribute('data-inspect-immersive', 'false');
+    await expect(app).toHaveAttribute('data-layout-mode', 'focus');
+    await browser.keys('Escape');
+    await expect(app).toHaveAttribute('data-layout-mode', 'grid');
+    await expect(app).toHaveAttribute('data-focus-session', 'none');
+    expect((await readLibrarySelection()).selectedLocationKey).toBe(locationKeys[0]);
+
+    await browser.execute(() => {
+      const listbox = document.querySelector('[data-testid="atlas-viewport"] [role="listbox"]');
+      if (!(listbox instanceof HTMLElement)) throw new TypeError('Missing viewport listbox');
+      listbox.focus();
+    });
+    await browser.keys('Enter');
+    await expect(app).toHaveAttribute('data-layout-mode', 'focus');
+    await expect(app).toHaveAttribute('data-focus-session', 'persistent');
+    await browser.keys('Space');
+    await expect(app).toHaveAttribute('data-layout-mode', 'focus');
+    await expect(app).toHaveAttribute('data-focus-session', 'persistent');
+    await browser.keys('Escape');
+    await expect(app).toHaveAttribute('data-layout-mode', 'grid');
+  });
+
   it('compares two to six selected images and returns to the browsing layout', async () => {
     const rootId = '40000000-0000-4000-8000-000000000001';
     const locationKeys = Array.from(

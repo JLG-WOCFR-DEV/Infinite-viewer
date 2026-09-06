@@ -16,6 +16,7 @@ import type {
   ViewportGridNavigatePayload,
   ViewportGridNavigateResult,
   ViewportGridSnapshot,
+  ViewportFocusInspectPayload,
 } from '@infinite-viewer/contracts';
 import { VIEWPORT_COMMANDS } from '@infinite-viewer/contracts';
 import { invoke } from '@tauri-apps/api/core';
@@ -167,4 +168,13 @@ export async function readViewportGridSnapshot(): Promise<ViewportGridSnapshot> 
     return { targetHeight: DEFAULT_GRID_TARGET_HEIGHT, total: 0, items: [] };
   }
   return invoke<ViewportGridSnapshot>(VIEWPORT_COMMANDS.gridSnapshot);
+}
+
+export async function setViewportFocusInspect(
+  payload: ViewportFocusInspectPayload,
+): Promise<ViewportSyncResult> {
+  if (!hasTauriRuntime()) {
+    return { ...browserFallback, instanceCount: browserFallback.instanceCount };
+  }
+  return invoke<ViewportSyncResult>(VIEWPORT_COMMANDS.setFocusInspect, { payload });
 }

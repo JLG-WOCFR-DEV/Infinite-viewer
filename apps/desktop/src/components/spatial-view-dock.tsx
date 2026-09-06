@@ -4,6 +4,8 @@ import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
 import { Command, LocateFixed, RotateCw, Settings2, ZoomIn, ZoomOut } from 'lucide-react';
 
+import type { FocusInspect } from '../stores/use-ui-store';
+import { FocusInspectControls } from './focus-inspect-controls';
 import { LayoutSwitcher } from './layout-switcher';
 
 type BrowseLayoutMode = Extract<LayoutMode, 'grid' | 'canvas'>;
@@ -30,6 +32,9 @@ interface SpatialViewDockProps {
   readonly onResetCamera: () => void;
   readonly onRevealSelection: () => void;
   readonly onZoom: (direction: -1 | 1) => void;
+  readonly focusInspect: FocusInspect;
+  readonly onFocusFit: () => void;
+  readonly onFocusActualSize: () => void;
 }
 
 const styles = stylex.create({
@@ -80,6 +85,9 @@ export function SpatialViewDock({
   onResetCamera,
   onRevealSelection,
   onZoom,
+  focusInspect,
+  onFocusFit,
+  onFocusActualSize,
 }: SpatialViewDockProps) {
   return (
     <div
@@ -126,6 +134,9 @@ export function SpatialViewDock({
             disabled={!selectedLocationKey}
             onClick={onRevealSelection}
           />
+        ) : null}
+        {layoutMode === 'focus' ? (
+          <FocusInspectControls inspect={focusInspect} onFit={onFocusFit} onActualSize={onFocusActualSize} />
         ) : null}
         {zoomControlsVisible ? (
           <>

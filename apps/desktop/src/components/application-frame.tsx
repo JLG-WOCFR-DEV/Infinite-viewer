@@ -15,6 +15,8 @@ import {
   type FontFamilyPreset,
   type InterfaceMode,
   type ThemeStyle,
+  type FocusInspect,
+  type FocusSession,
 } from '../stores/use-ui-store';
 
 const WEBVIEW_READY_MS = performance.now();
@@ -29,6 +31,9 @@ interface ApplicationFrameProps {
   readonly toolbarVisible: boolean;
   readonly statusBarVisible: boolean;
   readonly diagnosticConsoleOpen: boolean;
+  readonly focusSession: FocusSession;
+  readonly focusInspect: FocusInspect;
+  readonly inspectImmersive: boolean;
   readonly children: ReactNode;
 }
 
@@ -103,6 +108,9 @@ export function ApplicationFrame({
   toolbarVisible,
   statusBarVisible,
   diagnosticConsoleOpen,
+  focusSession,
+  focusInspect,
+  inspectImmersive,
   children,
 }: ApplicationFrameProps) {
   useEffect(() => {
@@ -136,6 +144,9 @@ export function ApplicationFrame({
         data-font-scale={fontScale}
         data-toolbar-visible={toolbarVisible ? 'true' : 'false'}
         data-status-visible={statusBarVisible ? 'true' : 'false'}
+        data-focus-session={focusSession}
+        data-focus-inspect={focusInspect}
+        data-inspect-immersive={inspectImmersive ? 'true' : 'false'}
         data-webview-ready-ms={WEBVIEW_READY_MS}
         {...stylex.props(
           styles.root,

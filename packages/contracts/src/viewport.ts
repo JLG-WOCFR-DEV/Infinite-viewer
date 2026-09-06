@@ -28,6 +28,7 @@ export const ViewportSyncPayloadSchema = Schema.Struct({
   layoutMode: LayoutModeSchema,
   theme: ThemeModeSchema,
   instanceCount: Schema.Number.pipe(Schema.int(), Schema.positive()),
+  reducedMotion: Schema.optionalWith(Schema.Boolean, { default: () => false }),
 });
 export type ViewportSyncPayload = typeof ViewportSyncPayloadSchema.Type;
 
@@ -45,6 +46,8 @@ export const ViewportSceneAssetSchema = Schema.Struct({
   selected: Schema.Boolean,
   active: Schema.Boolean,
   accessibilityLabel: Schema.String,
+  sourceWidth: Schema.optional(Schema.Number.pipe(Schema.int(), Schema.positive())),
+  sourceHeight: Schema.optional(Schema.Number.pipe(Schema.int(), Schema.positive())),
 });
 export type ViewportSceneAsset = typeof ViewportSceneAssetSchema.Type;
 
@@ -108,6 +111,14 @@ export const ViewportGridSnapshotSchema = Schema.Struct({
   items: Schema.Array(ViewportGridLayoutItemSchema),
 });
 export type ViewportGridSnapshot = typeof ViewportGridSnapshotSchema.Type;
+
+export const ViewportFocusInspectModeSchema = Schema.Literal('fit', 'actual');
+export type ViewportFocusInspectMode = typeof ViewportFocusInspectModeSchema.Type;
+
+export const ViewportFocusInspectPayloadSchema = Schema.Struct({
+  mode: ViewportFocusInspectModeSchema,
+});
+export type ViewportFocusInspectPayload = typeof ViewportFocusInspectPayloadSchema.Type;
 
 /** Coordinates are logical viewport pixels, independent of the display scale factor. */
 export const ViewportPickPayloadSchema = Schema.Struct({
@@ -282,4 +293,5 @@ export const VIEWPORT_COMMANDS = {
   setGridDensity: 'viewport_set_grid_density',
   navigateGrid: 'viewport_navigate_grid',
   gridSnapshot: 'viewport_grid_snapshot',
+  setFocusInspect: 'viewport_set_focus_inspect',
 } as const;

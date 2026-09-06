@@ -12,10 +12,8 @@ et propositions. Il constitue la référence fonctionnelle ; les tests historiqu
 
 ## 1. État de départ réel
 
-Branche locale : `codex/macos-theme-u1`. Base commitée :
-`b43b8ca68f28056298704e23295f738acce62773`. Les changements D1–D4 de cette reprise sont **dans le working
-tree, non commités**. Ne pas les écraser avec un checkout ou un pull. Vérifier `git status --short`.
-Aucun push GitHub.
+Branche locale : `codex/macos-theme-u1`, suivi de `origin/codex/macos-theme-u1`. Commit D1–D4 :
+`0e6c577`. D5 est dans le working tree de cette session jusqu’au commit suivant.
 
 | Lot                    | État au 6 sept. 2026 (Grok 4.6)                                                                 | Ce qui existe réellement                                                                                                                                                         |
 | ---------------------- | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -24,11 +22,12 @@ Aucun push GitHub.
 | D2 — intégration Grid  | Code + preuves moteur/frontend/E2E navigateur ; E2E natif non relancé                           | Catalogue natif, densité « Taille des vignettes », ancre par identité, zoom Grid ≠ zoom Canvas                                                                                   |
 | D3 — clavier/sélection | Code + E2E navigateur verts ; touches maintenues natives non prouvées                           | Navigation géométrique native, Cmd+A via pont, flèches Compare Left/Right, classification refusée si sélection non résidente                                                     |
 | D4 — Canvas assisté    | **Code branché + preuves unitaires. Pas présenté comme recette D6.**                            | Solveur de marge 24, pack d’import, dépôt avec voisins, compactage d’origine, lasso, undo/redo atomique UI, piège des voisins non résidents levé. E2E Canvas non exécuté         |
-| D5 — consultation      | **Non commencé**                                                                                | Focus et bookmarks historiques présents ; contrat aperçu rapide / 100 % / retour ancré à terminer                                                                                |
-| D6 — recette finale    | À faire sur le comportement terminé                                                             | Matrice A1–A12 non relancée après D4                                                                                                                                             |
+| D5 — consultation      | **Code + preuves unitaires/E2E chrome. Pas une recette A6 native.**                             | Aperçu Espace, Focus Entrée, 100 % Retina caméra, Échap en couches, transitions interruptibles, chrome immersif. Damier natif et LOD source pleine non obtenus                   |
+| D6 — recette finale    | À faire sur le comportement terminé                                                             | Matrice A1–A12 non relancée après D5                                                                                                                                             |
 
-**Ne pas annoncer D4 ou D5 livrés :** le solveur et le lasso ont des preuves unitaires, pas de recette
-Canvas native ni navigateur. D5 n’a pas été traité. Ne pas transformer un contrôle non exécuté en « passé ».
+**Ne pas annoncer D4 ou D5 livrés comme recette D6 :** le 100 % a une preuve unitaire Retina, pas un
+damier natif. Les transitions ont des tests moteur, pas de capture Metal. Ne pas transformer un
+contrôle non exécuté en « passé ».
 
 ## 2. IA / effort et ordre de travail
 
@@ -317,6 +316,38 @@ Limites restantes, donc **D4 n’est pas une recette livrée** :
 - Pas de preuve visuelle native A 16–21 s / 25–27 s.
 - Glisser dans le vide Canvas = lasso (plus un pan caméra) ; la caméra reste molette / défilement.
 - Undo omet une identité dont le rectangle précédent est inconnu (`null`).
+- Lot de persistance porté à 4096 ; au-delà, l’écriture échoue encore.
+- Le compactage d’origine est un reflow local, pas une physique d’attraction continue.
+
+### D5 (aperçu / Focus / 100 %)
+
+Fichiers : `crates/viewport-engine/src/focus_inspect.rs` (pixels source, zoom 1:1 physique, easing) ;
+`crates/viewport-engine/src/lib.rs` (transition caméra interruptible) ; `crates/renderer-wgpu/src/lib.rs`
+(Focus conserve le rectangle Grid/Canvas, fondu des voisins, LOD inspect 1280) ;
+`apps/desktop/src-tauri/src/viewport_host.rs` (`set_focus_inspect`, plus de refit à chaque scène) ;
+`apps/desktop/src/stores/use-ui-store.ts` (`focusSession`, `focusInspect`, `inspectImmersive`) ;
+`use-application-shortcuts.ts` (Espace, Entrée avec `return`, Échap 100 % puis aperçu/Focus) ;
+`focus-inspect-controls.tsx` (`data-testid` `focus-fit` / `focus-actual-size`).
+
+Commandes :
+
+- `cargo test --locked -p infinite-viewer-viewport-engine -p infinite-viewer-renderer-wgpu` — **41 + 26
+  verts**.
+- Clippy desktop+bench `-D warnings` — **passé**.
+- `npm test --workspaces` — desktop 205, contrats 37, UI 3, e2e unit 34.
+- oxlint / oxfmt / typecheck — passés.
+- E2E navigateur `INFINITE_VIEWER_E2E_PORT=15421` — **2 specs, 33 tests, 0 échec** (dont Espace /
+  Focus / 100 % / Échap sans désélection).
+- E2E natif, damier Retina visuel, React Doctor : **non obtenus**.
+
+Limites, donc **D5 n’est pas A6 livré** :
+
+- Le 100 % caméra est prouvé unitairement (1 px source = 1 px physique via `dpi_scale`). La texture
+  d’inspect est plafonnée à **1280** (page d’atlas 2048) : ce n’est pas un décodage source tuilé.
+- Les autres images s’atténuent pendant la transition Focus ; au repos elles ne sont plus dessinées.
+- `prefers-reduced-motion` est transmis dans `ViewportSyncPayload` et coupe la durée à 0.
+- Pas de Space plein écran macOS. Le chrome immersif 100 % garde Ajuster / 100 % / Focus pour revenir.
+- D6 / A6 (damier natif, pan 2D du détail, même scénario Canvas filmé) restent à faire.
 - Lot de persistance porté à 4096 ; au-delà, l’écriture échoue encore.
 - Le compactage d’origine est un reflow local, pas une physique d’attraction continue.
 - D5 (Espace / 100 % Retina / transitions) **non commencé**.

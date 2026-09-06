@@ -10,6 +10,7 @@ interface ApplicationWorkspaceProps {
   readonly sidebarVisible: boolean;
   readonly inspectorVisible: boolean;
   readonly spatialDockVisible: boolean;
+  readonly inspectImmersive: boolean;
   readonly sidebar: ReactNode;
   readonly viewport: ReactNode;
   readonly dock: ReactNode;
@@ -71,6 +72,7 @@ export function ApplicationWorkspace({
   sidebarVisible,
   inspectorVisible,
   spatialDockVisible,
+  inspectImmersive,
   sidebar,
   viewport,
   dock,
@@ -103,6 +105,7 @@ export function ApplicationWorkspace({
       >
         {viewport}
         {spatial && spatialDockVisible ? dock : null}
+        {!spatial && inspectImmersive ? dock : null}
       </div>
       {inspector}
     </div>

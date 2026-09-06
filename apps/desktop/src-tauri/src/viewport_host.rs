@@ -23,9 +23,9 @@ use atlas_accessibility_bridge::{VirtualAccessibilityNode, VirtualAccessibilityT
 use atlas_app::{
     NormalizedCropPayload, ThemeMode, ViewportAccessibilityNode, ViewportAccessibilitySnapshot,
     ViewportBenchmarkSnapshot, ViewportCanvasPositionCommit, ViewportCanvasSelectionCommit,
-    ViewportCropUpdate, ViewportInputBatch, ViewportInputResult, ViewportPageWindow, ViewportPickPayload,
-    ViewportPickResult, ViewportReplayResult, ViewportScenePayload, ViewportSyncPayload, ViewportSyncResult,
-    ViewportVisibilitySnapshot,
+    ViewportCropUpdate, ViewportFocusInspectMode, ViewportInputBatch, ViewportInputResult,
+    ViewportPageWindow, ViewportPickPayload, ViewportPickResult, ViewportReplayResult, ViewportScenePayload,
+    ViewportSyncPayload, ViewportSyncResult, ViewportVisibilitySnapshot,
 };
 use atlas_geometry_core::{CropDrag, CropDragConstraints, NormalizedRect, hit_test_crop_handle};
 use glam::{DVec2, Vec2};
@@ -34,7 +34,10 @@ use renderer_wgpu::{
     grid_page_window,
 };
 use tauri::WebviewWindow;
-use viewport_engine::{COMPARE_MAX_ITEMS, Camera, LayoutMode, ViewportController, ViewportInputEvent};
+use viewport_engine::{
+    COMPARE_MAX_ITEMS, Camera, FOCUS_FIT_MARGIN_PX, FOCUS_TRANSITION_SECONDS, FocusInspectKind, LayoutMode,
+    ViewportController, ViewportInputEvent, displayed_source_pixels,
+};
 
 #[cfg(target_os = "linux")]
 use crate::linux_viewport_overlay::{LinuxViewportInputSender, LinuxViewportOverlay, OverlayRect};
@@ -64,6 +67,16 @@ struct CropInteraction {
 struct CropInputOutcome {
     consumed: bool,
     committed: Option<ViewportCropUpdate>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct FocusSource {
+    asset_key: u128,
+    source_width: u32,
+    source_height: u32,
+    quarter_turns: u8,
+    crop_rect: [f32; 4],
+    crop_editing: bool,
 }
 
 const CANVAS_DRAG_THRESHOLD_PX: f32 = 4.0;
@@ -133,6 +146,10 @@ pub struct ViewportHost {
     grid_target_height: f64,
     camera_bookmarks: HashMap<LayoutMode, Camera>,
     fitted_compare_selection: Vec<u128>,
+    focus_inspect: FocusInspectKind,
+    focus_origin: LayoutMode,
+    focus_source: Option<FocusSource>,
+    fitted_focus_asset: Option<u128>,
     crop_interaction: Option<CropInteraction>,
     canvas_interaction: Option<CanvasInteraction>,
     canvas_marquee: Option<CanvasMarquee>,
@@ -394,6 +411,10 @@ impl ViewportHost {
             grid_target_height: 164.0,
             camera_bookmarks: HashMap::new(),
             fitted_compare_selection: Vec::new(),
+            focus_inspect: FocusInspectKind::Fit,
+            focus_origin: LayoutMode::Grid,
+            focus_source: None,
+            fitted_focus_asset: None,
             crop_interaction: None,
             canvas_interaction: None,
             canvas_marquee: None,
@@ -474,7 +495,22 @@ impl ViewportHost {
             self.canvas_marquee = None;
             self.camera_bookmarks
                 .insert(previous_layout, self.controller.camera);
-            if let Some(camera) = self.camera_bookmarks.get(&payload.layout_mode).copied() {
+            let duration = Self::focus_transition_duration(payload.reduced_motion);
+            if payload.layout_mode == LayoutMode::Focus {
+                self.focus_origin = previous_layout;
+                self.fitted_focus_asset = None;
+            } else if previous_layout == LayoutMode::Focus {
+                self.fitted_focus_asset = None;
+                self.focus_source = None;
+                self.focus_inspect = FocusInspectKind::Fit;
+                self.renderer.set_focus_neighbor_opacity(&self.queue, 0.0);
+                if let Some(camera) = self.camera_bookmarks.get(&payload.layout_mode).copied() {
+                    self.controller.animate_to_camera(camera, duration);
+                } else if payload.layout_mode == LayoutMode::Canvas {
+                    self.controller
+                        .animate_to_camera(ViewportController::with_initial_zoom(-3.0).camera, duration);
+                }
+            } else if let Some(camera) = self.camera_bookmarks.get(&payload.layout_mode).copied() {
                 self.controller.set_camera(camera);
             } else if payload.layout_mode == LayoutMode::Canvas {
                 self.controller
@@ -630,6 +666,7 @@ impl ViewportHost {
         self.controller.apply(ViewportInputEvent::Tick {
             dt_ms: elapsed.as_secs_f32() * 1_000.0,
         });
+        self.sync_focus_neighbor_opacity();
         self.render_current()?;
         Ok(self.controller.is_animating())
     }
@@ -789,6 +826,22 @@ impl ViewportHost {
                     .collect::<HashMap<_, _>>()
             });
         let catalog_canvas = self.canvas_layout_rect_map();
+        let next_focus_source = payload
+            .assets
+            .iter()
+            .find(|asset| asset.active)
+            .and_then(|active| {
+                let width = active.source_width?;
+                let height = active.source_height?;
+                Some(FocusSource {
+                    asset_key: stable_asset_key(&active.item_id),
+                    source_width: width,
+                    source_height: height,
+                    quarter_turns: active.quarter_turns,
+                    crop_rect: active.crop_rect,
+                    crop_editing: active.crop_editing,
+                })
+            });
         let assets = payload
             .assets
             .into_iter()
@@ -813,12 +866,18 @@ impl ViewportHost {
                 let crop_rect = interactive_crop
                     .filter(|(active_key, _)| *active_key == asset_key)
                     .map_or(asset.crop_rect, |(_, crop)| crop);
-                let canvas_rect = interactive_canvas
-                    .as_ref()
-                    .and_then(|positions| positions.get(&asset_key).copied())
-                    .or_else(|| {
-                        Self::stamp_canvas_layout_rect(&asset.item_id, asset.canvas_rect, &catalog_canvas)
-                    });
+                let canvas_rect = if self.last_payload.layout_mode == LayoutMode::Focus
+                    && self.focus_origin != LayoutMode::Canvas
+                {
+                    None
+                } else {
+                    interactive_canvas
+                        .as_ref()
+                        .and_then(|positions| positions.get(&asset_key).copied())
+                        .or_else(|| {
+                            Self::stamp_canvas_layout_rect(&asset.item_id, asset.canvas_rect, &catalog_canvas)
+                        })
+                };
                 SceneAsset {
                     grid_rect: None,
                     asset_key,
@@ -836,20 +895,17 @@ impl ViewportHost {
                 }
             })
             .collect::<Vec<_>>();
+        self.focus_source = next_focus_source;
         self.renderer.set_scene(&self.queue, &assets);
         if self.last_payload.layout_mode == LayoutMode::Focus
             && let Some(asset_key) = active_item_key
-            && let Some(rect) = self.renderer.asset_rect(asset_key)
+            && self.fitted_focus_asset != Some(asset_key)
         {
-            self.controller.fit_world_rect(
-                viewport_engine::WorldRect {
-                    min_x: rect[0],
-                    min_y: rect[1],
-                    max_x: rect[0] + rect[2],
-                    max_y: rect[1] + rect[3],
-                },
-                48.0,
-            );
+            self.apply_focus_inspect(true);
+            self.fitted_focus_asset = Some(asset_key);
+        }
+        if self.last_payload.layout_mode != LayoutMode::Focus {
+            self.fitted_focus_asset = None;
         }
         if self.last_payload.layout_mode == LayoutMode::Compare
             && compare_item_keys != self.fitted_compare_selection
@@ -884,6 +940,94 @@ impl ViewportHost {
             });
         if let Some(bounds) = bounds {
             self.controller.fit_world_rect(bounds, margin_px);
+        }
+    }
+
+    pub fn set_focus_inspect(
+        &mut self,
+        mode: ViewportFocusInspectMode,
+    ) -> Result<ViewportSyncResult, String> {
+        self.focus_inspect = match mode {
+            ViewportFocusInspectMode::Fit => FocusInspectKind::Fit,
+            ViewportFocusInspectMode::Actual => FocusInspectKind::ActualSize,
+        };
+        self.apply_focus_inspect(true);
+        self.render_current()
+    }
+
+    fn apply_focus_inspect(&mut self, animated: bool) {
+        if self.last_payload.layout_mode != LayoutMode::Focus {
+            self.renderer.set_focus_neighbor_opacity(&self.queue, 0.0);
+            return;
+        }
+        let Some(asset_key) = self
+            .focus_source
+            .map(|source| source.asset_key)
+            .or(self.fitted_focus_asset)
+            .or_else(|| {
+                self.scene_item_ids
+                    .keys()
+                    .copied()
+                    .find(|asset_key| self.renderer.asset_rect(*asset_key).is_some())
+            })
+        else {
+            return;
+        };
+        let Some(rect) = self.renderer.asset_rect(asset_key) else {
+            return;
+        };
+        let world = viewport_engine::WorldRect {
+            min_x: rect[0],
+            min_y: rect[1],
+            max_x: rect[0] + rect[2],
+            max_y: rect[1] + rect[3],
+        };
+        let duration = if animated {
+            Self::focus_transition_duration(self.last_payload.reduced_motion)
+        } else {
+            0.0
+        };
+        match self.focus_inspect {
+            FocusInspectKind::Fit => {
+                self.controller
+                    .animate_fit_world_rect(world, FOCUS_FIT_MARGIN_PX, duration);
+            }
+            FocusInspectKind::ActualSize => {
+                let Some(source) = self.focus_source else {
+                    self.controller
+                        .animate_fit_world_rect(world, FOCUS_FIT_MARGIN_PX, duration);
+                    self.sync_focus_neighbor_opacity();
+                    return;
+                };
+                let source_width = displayed_source_pixels(
+                    source.source_width,
+                    source.source_height,
+                    source.quarter_turns,
+                    source.crop_rect,
+                    source.crop_editing,
+                )[0];
+                self.controller.animate_actual_size(world, source_width, duration);
+            }
+        }
+        self.sync_focus_neighbor_opacity();
+    }
+
+    fn sync_focus_neighbor_opacity(&mut self) {
+        let opacity = if self.last_payload.layout_mode == LayoutMode::Focus {
+            self.controller
+                .transition_progress()
+                .map_or(0.0, |progress| 1.0 - progress)
+        } else {
+            0.0
+        };
+        self.renderer.set_focus_neighbor_opacity(&self.queue, opacity);
+    }
+
+    const fn focus_transition_duration(reduced_motion: bool) -> f32 {
+        if reduced_motion {
+            0.0
+        } else {
+            FOCUS_TRANSITION_SECONDS
         }
     }
 
@@ -1304,24 +1448,8 @@ impl ViewportHost {
             self.grid_target_height = 164.0;
             self.refresh_grid_layout(true);
         } else if self.last_payload.layout_mode == LayoutMode::Focus {
-            let active = self
-                .scene_item_ids
-                .keys()
-                .copied()
-                .find(|asset_key| self.renderer.asset_rect(*asset_key).is_some());
-            if let Some(asset_key) = active
-                && let Some(rect) = self.renderer.asset_rect(asset_key)
-            {
-                self.controller.fit_world_rect(
-                    viewport_engine::WorldRect {
-                        min_x: rect[0],
-                        min_y: rect[1],
-                        max_x: rect[0] + rect[2],
-                        max_y: rect[1] + rect[3],
-                    },
-                    48.0,
-                );
-            }
+            self.focus_inspect = FocusInspectKind::Fit;
+            self.apply_focus_inspect(true);
         } else if self.last_payload.layout_mode == LayoutMode::Compare {
             let asset_keys = self.fitted_compare_selection.clone();
             self.fit_asset_keys(&asset_keys, 32.0);
@@ -1769,6 +1897,7 @@ mod tests {
             layout_mode: LayoutMode::Grid,
             theme: ThemeMode::Dark,
             instance_count: 3,
+            reduced_motion: false,
         });
         assert_eq!(rect.x, 360);
         assert_eq!(rect.y, 72);

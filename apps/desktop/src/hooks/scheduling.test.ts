@@ -5,6 +5,7 @@ import { browseWindowKey, shouldLoadBrowseWindow } from './browse-window-schedul
 import {
   BROWSE_PREVIEW_EDGE,
   FOCUS_PREVIEW_EDGE,
+  INSPECT_PREVIEW_EDGE,
   availablePreviewSlots,
   buildPreviewCandidates,
   holdFailedPreviewKey,
@@ -78,6 +79,7 @@ describe('browse and preview scheduling', () => {
     expect(candidates.map(({ asset: item, lod }) => [item.assetId, lod])).toEqual([
       ['asset-1', BROWSE_PREVIEW_EDGE],
       ['asset-1', FOCUS_PREVIEW_EDGE],
+      ['asset-1', INSPECT_PREVIEW_EDGE],
       ['asset-0', BROWSE_PREVIEW_EDGE],
       ['asset-0', FOCUS_PREVIEW_EDGE],
       ['asset-2', BROWSE_PREVIEW_EDGE],
