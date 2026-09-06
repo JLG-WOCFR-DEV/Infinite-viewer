@@ -12,6 +12,10 @@ import type {
   ViewportScenePayload,
   ViewportSyncPayload,
   ViewportSyncResult,
+  ViewportGridDensityPayload,
+  ViewportGridNavigatePayload,
+  ViewportGridNavigateResult,
+  ViewportGridSnapshot,
 } from '@infinite-viewer/contracts';
 import { VIEWPORT_COMMANDS } from '@infinite-viewer/contracts';
 import { invoke } from '@tauri-apps/api/core';
@@ -103,6 +107,8 @@ export async function applyViewportInput(batch: ViewportInputBatch): Promise<Vie
       animating: false,
       cropUpdate: null,
       canvasPositionCommit: null,
+      canvasSelectionCommit: null,
+      canvasMarquee: null,
       viewport: browserFallback,
     };
   }
@@ -134,4 +140,31 @@ export async function readBenchmarkSnapshot(): Promise<BenchmarkSnapshot> {
   }
 
   return invoke<BenchmarkSnapshot>(VIEWPORT_COMMANDS.benchmarkSnapshot);
+}
+
+export const DEFAULT_GRID_TARGET_HEIGHT = 164;
+
+export async function setViewportGridDensity(
+  payload: ViewportGridDensityPayload,
+): Promise<ViewportSyncResult> {
+  if (!hasTauriRuntime()) {
+    return { ...browserFallback, instanceCount: browserFallback.instanceCount };
+  }
+  return invoke<ViewportSyncResult>(VIEWPORT_COMMANDS.setGridDensity, { payload });
+}
+
+export async function navigateViewportGrid(
+  payload: ViewportGridNavigatePayload,
+): Promise<ViewportGridNavigateResult | null> {
+  if (!hasTauriRuntime()) {
+    return null;
+  }
+  return invoke<ViewportGridNavigateResult>(VIEWPORT_COMMANDS.navigateGrid, { payload });
+}
+
+export async function readViewportGridSnapshot(): Promise<ViewportGridSnapshot> {
+  if (!hasTauriRuntime()) {
+    return { targetHeight: DEFAULT_GRID_TARGET_HEIGHT, total: 0, items: [] };
+  }
+  return invoke<ViewportGridSnapshot>(VIEWPORT_COMMANDS.gridSnapshot);
 }

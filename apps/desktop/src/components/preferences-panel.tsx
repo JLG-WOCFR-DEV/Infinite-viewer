@@ -44,8 +44,8 @@ const shortcutLabels: ReadonlyArray<readonly [EditableShortcutAction, string, st
   ['toggleFavorite', 'Ajouter ou retirer des favoris', 'S’applique à la sélection active.'],
   ['rotateClockwise', 'Rotation à droite', 'Rotation non destructive.'],
   ['rotateCounterclockwise', 'Rotation à gauche', 'Rotation non destructive.'],
-  ['zoomIn', 'Zoomer', 'Centre le zoom sur le viewport.'],
-  ['zoomOut', 'Dézoomer', 'Centre le zoom sur le viewport.'],
+  ['zoomIn', 'Agrandir ou zoomer', 'Taille des vignettes en Grid ; zoom de la vue en Canvas et Focus.'],
+  ['zoomOut', 'Réduire ou dézoomer', 'Taille des vignettes en Grid ; zoom de la vue en Canvas et Focus.'],
 ];
 
 const fontFamilyLabels: ReadonlyArray<readonly [FontFamilyPreset, string]> = [

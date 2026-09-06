@@ -51,6 +51,41 @@ describe('ViewportSyncPayloadSchema', () => {
     expect(value.layoutMode).toBe('compare');
   });
 
+  it('accepts a native catalog context without treating location keys as content ids', () => {
+    const firstItem = '00000000-0000-4000-8000-000000000001';
+    const scene = Schema.decodeUnknownSync(ViewportScenePayloadSchema)({
+      catalogContext: {
+        rootId: '00000000-0000-4000-8000-000000000099',
+        collectionId: null,
+        filter: { minimumRating: null, favoriteOnly: false, label: null },
+        revision: 3,
+      },
+      totalAssets: 1,
+      windowOffset: 0,
+      windowLimit: 1,
+      assets: [
+        {
+          itemId: firstItem,
+          assetId: 'shared-content-id',
+          layoutIndex: 0,
+          aspectRatio: 1.5,
+          quarterTurns: 0,
+          straightenDegrees: 0,
+          cropRect: [0, 0, 1, 1],
+          cropEditing: false,
+          cropAspectRatio: null,
+          canvasRect: null,
+          selected: true,
+          active: true,
+          accessibilityLabel: 'Image 1',
+        },
+      ],
+    });
+    expect(scene.catalogContext?.revision).toBe(3);
+    expect(scene.assets[0]?.itemId).toBe(firstItem);
+    expect(scene.assets[0]?.assetId).toBe('shared-content-id');
+  });
+
   it('keeps hardlink locations distinct while sharing one content asset', () => {
     const firstItem = '00000000-0000-4000-8000-000000000001';
     const secondItem = '00000000-0000-4000-8000-000000000002';
@@ -109,6 +144,8 @@ describe('ViewportSyncPayloadSchema', () => {
           { itemId: secondItem, rect: [240, 200, 160, 90] },
         ],
       },
+      canvasSelectionCommit: null,
+      canvasMarquee: null,
       viewport: {
         ready: true,
         backend: 'Vulkan',

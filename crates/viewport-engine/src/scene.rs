@@ -16,6 +16,23 @@ pub struct WorldRect {
 
 impl WorldRect {
     #[must_use]
+    pub fn from_xywh(x: f64, y: f64, width: f64, height: f64) -> Self {
+        let width = width.max(0.0);
+        let height = height.max(0.0);
+        Self {
+            min_x: x,
+            min_y: y,
+            max_x: x + width,
+            max_y: y + height,
+        }
+    }
+
+    #[must_use]
+    pub fn to_xywh(self) -> [f64; 4] {
+        [self.min_x, self.min_y, self.width(), self.height()]
+    }
+
+    #[must_use]
     pub fn from_center_size(center: [f64; 2], size: [f64; 2]) -> Self {
         let half_width = size[0].max(0.0) * 0.5;
         let half_height = size[1].max(0.0) * 0.5;
@@ -43,6 +60,34 @@ impl WorldRect {
             min_y: self.min_y - margin,
             max_x: self.max_x + margin,
             max_y: self.max_y + margin,
+        }
+    }
+
+    #[must_use]
+    pub fn width(self) -> f64 {
+        (self.max_x - self.min_x).max(0.0)
+    }
+
+    #[must_use]
+    pub fn height(self) -> f64 {
+        (self.max_y - self.min_y).max(0.0)
+    }
+
+    #[must_use]
+    pub const fn center(self) -> [f64; 2] {
+        [
+            f64::midpoint(self.min_x, self.max_x),
+            f64::midpoint(self.min_y, self.max_y),
+        ]
+    }
+
+    #[must_use]
+    pub fn translated(self, delta_x: f64, delta_y: f64) -> Self {
+        Self {
+            min_x: self.min_x + delta_x,
+            min_y: self.min_y + delta_y,
+            max_x: self.max_x + delta_x,
+            max_y: self.max_y + delta_y,
         }
     }
 }

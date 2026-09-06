@@ -13,10 +13,12 @@ import { create } from 'zustand';
 import type { LibraryScanSummary } from '../scan-summary';
 import {
   applyLocationSelection,
+  applyLocationSet,
   moveActiveLocationToSelectionBoundary,
   moveActiveLocationWithinSelection,
   moveLocationSelection,
   moveLocationSelectionToBoundary,
+  orderedSelectionKeys,
   selectAllAssets,
   type AssetSelectionMode,
 } from './library-selection';
@@ -43,6 +45,7 @@ interface LibraryState {
   readonly selectedLocationKey: string | null;
   readonly selectedLocationKeys: ReadonlyArray<string>;
   readonly selectionAnchorLocationKey: string | null;
+  readonly orderedLocationKeys: ReadonlyArray<string>;
   readonly setStatus: (status: LibraryStatus) => void;
   readonly setScanProgress: (progress: ScanProgress | null) => void;
   readonly setLibrary: (payload: {
@@ -62,11 +65,13 @@ interface LibraryState {
   readonly invalidateBrowse: () => void;
   readonly setError: (error: string) => void;
   readonly selectLocation: (locationKey: string | null, mode?: AssetSelectionMode) => void;
+  readonly selectLocationSet: (locationKeys: ReadonlyArray<string>, mode?: 'replace' | 'add') => void;
   readonly moveSelection: (delta: number, extend: boolean) => void;
   readonly moveSelectionToBoundary: (boundary: 'first' | 'last', extend: boolean) => void;
   readonly moveActiveWithinSelection: (delta: number) => void;
   readonly moveActiveToSelectionBoundary: (boundary: 'first' | 'last') => void;
   readonly selectAll: () => void;
+  readonly setOrderedLocationKeys: (keys: ReadonlyArray<string>) => void;
   readonly markPreviewCached: (locationKey: string, cachePath: string | null) => void;
   readonly updateClassification: (payload: AssetClassification) => void;
   readonly updateClassifications: (payloads: ReadonlyArray<AssetClassification>) => void;
@@ -95,6 +100,7 @@ export const useLibraryStore = create<LibraryState>((set) => ({
   selectedLocationKey: null,
   selectedLocationKeys: [],
   selectionAnchorLocationKey: null,
+  orderedLocationKeys: [],
   setStatus: (status) =>
     set({
       status,
@@ -121,6 +127,7 @@ export const useLibraryStore = create<LibraryState>((set) => ({
       selectedLocationKey: assets[0]?.locationKey ?? null,
       selectedLocationKeys: assets[0] ? [assets[0].locationKey] : [],
       selectionAnchorLocationKey: assets[0]?.locationKey ?? null,
+      orderedLocationKeys: assets.map((asset) => asset.locationKey),
     }),
   setBrowseWindow: (page, expectedCatalogRevision) =>
     set((state) => {
@@ -204,6 +211,13 @@ export const useLibraryStore = create<LibraryState>((set) => ({
   setError: (error) => set({ status: 'error', error, scanProgress: null, scanSummary: null }),
   selectLocation: (locationKey, mode = 'replace') =>
     set((state) => applyLocationSelection(state, locationKey, mode)),
+  selectLocationSet: (locationKeys, mode = 'replace') =>
+    set((state) => {
+      const ordered = orderedSelectionKeys(state);
+      const extras = locationKeys.filter((key) => !ordered.includes(key));
+      const selection = applyLocationSet(state, locationKeys, mode);
+      return extras.length > 0 ? { ...selection, orderedLocationKeys: [...ordered, ...extras] } : selection;
+    }),
   moveSelection: (delta, extend) => set((state) => moveLocationSelection(state, delta, extend)),
   moveSelectionToBoundary: (boundary, extend) =>
     set((state) => moveLocationSelectionToBoundary(state, boundary, extend)),
@@ -211,6 +225,7 @@ export const useLibraryStore = create<LibraryState>((set) => ({
   moveActiveToSelectionBoundary: (boundary) =>
     set((state) => moveActiveLocationToSelectionBoundary(state, boundary)),
   selectAll: () => set((state) => selectAllAssets(state)),
+  setOrderedLocationKeys: (orderedLocationKeys) => set({ orderedLocationKeys }),
   markPreviewCached: (locationKey, cachePath) =>
     set((state) => ({
       assets: state.assets.map((asset) =>

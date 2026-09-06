@@ -46,6 +46,7 @@ export interface UiPreferences {
   readonly rotationControlsVisible: boolean;
   readonly zoomControlsVisible: boolean;
   readonly zoomSensitivity: number;
+  readonly gridTargetHeight: number;
   readonly shortcutBindings: ShortcutBindings;
 }
 
@@ -108,6 +109,10 @@ export function chromePresetIsActive(preferences: UiPreferences, preset: ChromeP
   );
 }
 
+export const MIN_GRID_TARGET_HEIGHT = 64;
+export const MAX_GRID_TARGET_HEIGHT = 512;
+export const DEFAULT_GRID_TARGET_HEIGHT = 164;
+
 export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   interfaceMode: 'gallery',
   theme: 'dark',
@@ -116,6 +121,7 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   fontScale: 1,
   ...CHROME_PRESETS.minimal,
   zoomSensitivity: 1,
+  gridTargetHeight: DEFAULT_GRID_TARGET_HEIGHT,
   shortcutBindings: DEFAULT_SHORTCUT_BINDINGS,
 };
 
@@ -162,6 +168,7 @@ export function parseUiPreferences(
   }
   const zoomSensitivity = Number(Reflect.get(raw, 'zoomSensitivity'));
   const fontScale = Number(Reflect.get(raw, 'fontScale'));
+  const gridTargetHeight = Number(Reflect.get(raw, 'gridTargetHeight'));
   return {
     interfaceMode: parseInterfaceMode(String(Reflect.get(raw, 'interfaceMode') ?? legacyInterfaceMode ?? '')),
     theme: Reflect.get(raw, 'theme') === 'light' ? 'light' : 'dark',
@@ -213,6 +220,9 @@ export function parseUiPreferences(
     zoomSensitivity: Number.isFinite(zoomSensitivity)
       ? Math.min(Math.max(zoomSensitivity, 0.5), 2)
       : DEFAULT_UI_PREFERENCES.zoomSensitivity,
+    gridTargetHeight: Number.isFinite(gridTargetHeight)
+      ? Math.min(Math.max(gridTargetHeight, MIN_GRID_TARGET_HEIGHT), MAX_GRID_TARGET_HEIGHT)
+      : DEFAULT_UI_PREFERENCES.gridTargetHeight,
     shortcutBindings: parsedShortcutBindings(Reflect.get(raw, 'shortcutBindings')),
   };
 }
@@ -284,6 +294,7 @@ function preferencesFromState(state: UiPreferences): UiPreferences {
     rotationControlsVisible: state.rotationControlsVisible,
     zoomControlsVisible: state.zoomControlsVisible,
     zoomSensitivity: state.zoomSensitivity,
+    gridTargetHeight: state.gridTargetHeight,
     shortcutBindings: state.shortcutBindings,
   };
 }

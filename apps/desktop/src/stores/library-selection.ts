@@ -4,6 +4,7 @@ export type AssetSelectionMode = 'replace' | 'toggle' | 'range' | 'activate';
 
 export interface AssetSelectionState {
   readonly assets: ReadonlyArray<BrowseAsset>;
+  readonly orderedLocationKeys?: ReadonlyArray<string>;
   readonly selectedLocationKey: string | null;
   readonly selectedLocationKeys: ReadonlyArray<string>;
   readonly selectionAnchorLocationKey: string | null;
@@ -14,6 +15,36 @@ export type AssetSelectionResult = Pick<
   'selectedLocationKey' | 'selectedLocationKeys' | 'selectionAnchorLocationKey'
 >;
 
+export function orderedSelectionKeys(state: AssetSelectionState): ReadonlyArray<string> {
+  return state.orderedLocationKeys && state.orderedLocationKeys.length > 0
+    ? state.orderedLocationKeys
+    : state.assets.map((asset) => asset.locationKey);
+}
+
+export function applyLocationSet(
+  state: AssetSelectionState,
+  locationKeys: ReadonlyArray<string>,
+  mode: 'replace' | 'add' = 'replace',
+): AssetSelectionResult {
+  const ordered = orderedSelectionKeys(state);
+  const known = new Set(ordered);
+  const extras = locationKeys.filter((key) => !known.has(key));
+  const nextOrdered = extras.length > 0 ? [...ordered, ...extras] : ordered;
+  const selected = locationKeys.filter((key) => nextOrdered.includes(key));
+  if (selected.length === 0) {
+    return mode === 'replace' ? emptySelection() : currentSelection(state);
+  }
+  const nextSelected =
+    mode === 'add' ? new Set([...state.selectedLocationKeys, ...selected]) : new Set(selected);
+  const active = selected[0];
+  if (!active) return currentSelection(state);
+  return {
+    selectedLocationKey: active,
+    selectedLocationKeys: orderedSelection(nextOrdered, nextSelected),
+    selectionAnchorLocationKey: active,
+  };
+}
+
 export function applyLocationSelection(
   state: AssetSelectionState,
   locationKey: string | null,
@@ -23,7 +54,7 @@ export function applyLocationSelection(
     return emptySelection();
   }
 
-  if (!state.assets.some((asset) => asset.locationKey === locationKey)) {
+  if (!orderedSelectionKeys(state).includes(locationKey)) {
     return currentSelection(state);
   }
 
@@ -56,15 +87,16 @@ export function moveLocationSelection(
   delta: number,
   extend: boolean,
 ): AssetSelectionResult {
-  if (state.assets.length === 0) return currentSelection(state);
+  const keys = orderedSelectionKeys(state);
+  if (keys.length === 0) return currentSelection(state);
   const currentIndex = Math.max(
-    state.assets.findIndex((asset) => asset.locationKey === state.selectedLocationKey),
+    keys.findIndex((key) => key === state.selectedLocationKey),
     0,
   );
-  const targetIndex = Math.min(Math.max(currentIndex + delta, 0), state.assets.length - 1);
-  const target = state.assets[targetIndex];
+  const targetIndex = Math.min(Math.max(currentIndex + delta, 0), keys.length - 1);
+  const target = keys[targetIndex];
   return target
-    ? applyLocationSelection(state, target.locationKey, extend ? 'range' : 'replace')
+    ? applyLocationSelection(state, target, extend ? 'range' : 'replace')
     : currentSelection(state);
 }
 
@@ -73,10 +105,11 @@ export function moveLocationSelectionToBoundary(
   boundary: 'first' | 'last',
   extend: boolean,
 ): AssetSelectionResult {
-  if (state.assets.length === 0) return currentSelection(state);
-  const target = boundary === 'first' ? state.assets[0] : state.assets.at(-1);
+  const keys = orderedSelectionKeys(state);
+  if (keys.length === 0) return currentSelection(state);
+  const target = boundary === 'first' ? keys[0] : keys.at(-1);
   return target
-    ? applyLocationSelection(state, target.locationKey, extend ? 'range' : 'replace')
+    ? applyLocationSelection(state, target, extend ? 'range' : 'replace')
     : currentSelection(state);
 }
 
@@ -103,25 +136,27 @@ export function moveActiveLocationToSelectionBoundary(
 }
 
 export function selectAllAssets(state: AssetSelectionState): AssetSelectionResult {
-  if (state.assets.length === 0) return emptySelection();
-  const selectedLocationKey = state.selectedLocationKey ?? state.assets[0]?.locationKey ?? null;
+  const keys = orderedSelectionKeys(state);
+  if (keys.length === 0) return emptySelection();
+  const selectedLocationKey = state.selectedLocationKey ?? keys[0] ?? null;
   return {
     selectedLocationKey,
-    selectedLocationKeys: state.assets.map((asset) => asset.locationKey),
+    selectedLocationKeys: [...keys],
     selectionAnchorLocationKey: state.selectionAnchorLocationKey ?? selectedLocationKey,
   };
 }
 
 function rangeSelection(state: AssetSelectionState, locationKey: string): AssetSelectionResult {
+  const keys = orderedSelectionKeys(state);
   const anchorKey = state.selectionAnchorLocationKey ?? state.selectedLocationKey ?? locationKey;
-  const anchorIndex = state.assets.findIndex((asset) => asset.locationKey === anchorKey);
-  const targetIndex = state.assets.findIndex((asset) => asset.locationKey === locationKey);
+  const anchorIndex = keys.findIndex((key) => key === anchorKey);
+  const targetIndex = keys.findIndex((key) => key === locationKey);
   const resolvedAnchor = anchorIndex < 0 ? targetIndex : anchorIndex;
   const start = Math.min(resolvedAnchor, targetIndex);
   const end = Math.max(resolvedAnchor, targetIndex);
   return {
     selectedLocationKey: locationKey,
-    selectedLocationKeys: state.assets.slice(start, end + 1).map((asset) => asset.locationKey),
+    selectedLocationKeys: keys.slice(start, end + 1),
     selectionAnchorLocationKey: anchorKey,
   };
 }
@@ -130,7 +165,7 @@ function toggleSelection(state: AssetSelectionState, locationKey: string): Asset
   const selected = new Set(state.selectedLocationKeys);
   if (selected.has(locationKey)) {
     selected.delete(locationKey);
-    const remaining = orderedSelection(state.assets, selected);
+    const remaining = orderedSelection(orderedSelectionKeys(state), selected);
     const selectedLocationKey = remaining.at(-1) ?? null;
     return {
       selectedLocationKey,
@@ -142,20 +177,13 @@ function toggleSelection(state: AssetSelectionState, locationKey: string): Asset
   selected.add(locationKey);
   return {
     selectedLocationKey: locationKey,
-    selectedLocationKeys: orderedSelection(state.assets, selected),
+    selectedLocationKeys: orderedSelection(orderedSelectionKeys(state), selected),
     selectionAnchorLocationKey: locationKey,
   };
 }
 
-function orderedSelection(
-  assets: ReadonlyArray<BrowseAsset>,
-  selected: ReadonlySet<string>,
-): ReadonlyArray<string> {
-  const ordered: string[] = [];
-  for (const asset of assets) {
-    if (selected.has(asset.locationKey)) ordered.push(asset.locationKey);
-  }
-  return ordered;
+function orderedSelection(keys: ReadonlyArray<string>, selected: ReadonlySet<string>): ReadonlyArray<string> {
+  return keys.filter((key) => selected.has(key));
 }
 
 function currentSelection(state: AssetSelectionState): AssetSelectionResult {

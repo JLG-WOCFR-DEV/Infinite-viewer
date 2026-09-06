@@ -1,6 +1,7 @@
 import type {
   AssetClassification,
   BrowseAsset,
+  GridDirection,
   LayoutMode,
   RotationDirection,
 } from '@infinite-viewer/contracts';
@@ -43,8 +44,11 @@ interface UseApplicationShortcutsOptions {
   readonly onNavigateFocusBoundary: (boundary: 'first' | 'last') => void;
   readonly onMoveSelection: (delta: number, extend: boolean) => void;
   readonly onMoveSelectionToBoundary: (boundary: 'first' | 'last', extend: boolean) => void;
+  readonly onNavigateGrid: (direction: GridDirection, extend: boolean) => void;
   readonly onRevealSelection: () => void;
   readonly onZoom: (direction: -1 | 1) => void;
+  readonly onUndoCanvas: () => void;
+  readonly onRedoCanvas: () => void;
 }
 
 export function useApplicationShortcuts({
@@ -73,8 +77,11 @@ export function useApplicationShortcuts({
   onNavigateFocusBoundary,
   onMoveSelection,
   onMoveSelectionToBoundary,
+  onNavigateGrid,
   onRevealSelection,
   onZoom,
+  onUndoCanvas,
+  onRedoCanvas,
 }: UseApplicationShortcutsOptions) {
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing) return;
@@ -120,6 +127,16 @@ export function useApplicationShortcuts({
       }
     }
     if (eventBlocksApplicationShortcut(event)) return;
+    if (layoutMode === 'canvas' && shortcutMatches(event, 'primary+shift+z')) {
+      event.preventDefault();
+      onRedoCanvas();
+      return;
+    }
+    if (layoutMode === 'canvas' && shortcutMatches(event, 'primary+z')) {
+      event.preventDefault();
+      onUndoCanvas();
+      return;
+    }
     if (
       !commandPaletteOpen &&
       !event.metaKey &&
@@ -228,6 +245,17 @@ export function useApplicationShortcuts({
       if (layoutMode !== 'compare') onSelectAll();
       return;
     }
+    if (
+      layoutMode === 'grid' &&
+      modifier &&
+      !event.altKey &&
+      (event.key === 'ArrowUp' || event.key === 'ArrowDown')
+    ) {
+      event.preventDefault();
+      onNavigateGrid(event.key === 'ArrowUp' ? 'first' : 'last', event.shiftKey);
+      onRevealSelection();
+      return;
+    }
     if (modifier || event.altKey) return;
 
     if (layoutMode === 'focus') {
@@ -274,10 +302,12 @@ export function useApplicationShortcuts({
         return;
       }
       switch (event.key) {
+        case 'ArrowLeft':
         case 'ArrowUp':
           event.preventDefault();
           onNavigateFocus(-1);
           return;
+        case 'ArrowRight':
         case 'ArrowDown':
           event.preventDefault();
           onNavigateFocus(1);
@@ -296,6 +326,32 @@ export function useApplicationShortcuts({
     }
 
     const extend = event.shiftKey;
+    if (layoutMode === 'grid') {
+      const direction: GridDirection | null =
+        event.key === 'ArrowLeft'
+          ? 'previous'
+          : event.key === 'ArrowRight'
+            ? 'next'
+            : event.key === 'ArrowUp'
+              ? 'up'
+              : event.key === 'ArrowDown'
+                ? 'down'
+                : event.key === 'PageUp'
+                  ? 'pageUp'
+                  : event.key === 'PageDown'
+                    ? 'pageDown'
+                    : event.key === 'Home'
+                      ? 'first'
+                      : event.key === 'End'
+                        ? 'last'
+                        : null;
+      if (direction) {
+        event.preventDefault();
+        onNavigateGrid(direction, extend);
+        onRevealSelection();
+      }
+      return;
+    }
     switch (event.key) {
       case 'ArrowLeft':
       case 'ArrowUp':

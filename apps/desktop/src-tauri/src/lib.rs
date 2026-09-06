@@ -13,6 +13,7 @@ mod media_worker_host;
 mod preview_cache;
 mod rename_commands;
 mod rename_recovery;
+mod viewport_catalog;
 mod viewport_host;
 #[cfg(windows)]
 mod windows_power_resume;
@@ -23,16 +24,17 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::time::{Duration, Instant};
 
 use app_paths::app_data_directory;
 use atlas_app::{
-    PreviewIngestResult, ViewportAccessibilitySnapshot, ViewportBenchmarkSnapshot, ViewportInputBatch,
-    ViewportInputResult, ViewportPageWindow, ViewportPickPayload, ViewportPickResult, ViewportReplayResult,
-    ViewportRevealPayload, ViewportScenePayload, ViewportSyncPayload, ViewportSyncResult,
-    ViewportVisibilitySnapshot,
+    PreviewIngestResult, ViewportAccessibilitySnapshot, ViewportBenchmarkSnapshot,
+    ViewportGridDensityPayload, ViewportGridLayoutItem, ViewportGridNavigatePayload,
+    ViewportGridNavigateResult, ViewportGridSnapshot, ViewportInputBatch, ViewportInputResult,
+    ViewportPageWindow, ViewportPickPayload, ViewportPickResult, ViewportReplayResult, ViewportRevealPayload,
+    ViewportScenePayload, ViewportSyncPayload, ViewportSyncResult, ViewportVisibilitySnapshot,
 };
 use atlas_media_protocol::{BufferLease, ColorSpace, ImageBufferDescriptor, PixelFormat};
 use file_type_host::FileTypeHostState;
@@ -112,6 +114,9 @@ macro_rules! desktop_invoke_handler {
             viewport_page_window,
             viewport_ingest_preview,
             viewport_load_cached_preview,
+            viewport_set_grid_density,
+            viewport_navigate_grid,
+            viewport_grid_snapshot,
             library_scan_folder,
             library_choose_folder,
             library_list_recent_libraries,
@@ -410,6 +415,7 @@ async fn viewport_e2e_occlusion_visible(
 }
 
 struct ViewportState {
+    scene_request_generation: AtomicU64,
     host: Arc<Mutex<Option<ViewportHost>>>,
     initialization: PersistentInitialization<ViewportHost>,
     animation_loop_started: AtomicBool,
@@ -463,6 +469,7 @@ impl Default for ViewportState {
         #[cfg(any(windows, target_os = "linux"))]
         let (overlay_input_sender, overlay_input_receiver) = channel(1_024);
         Self {
+            scene_request_generation: AtomicU64::new(0),
             host: Arc::new(Mutex::new(None)),
             initialization: PersistentInitialization::default(),
             animation_loop_started: AtomicBool::new(false),
@@ -673,13 +680,48 @@ async fn viewport_apply_input(
 
 #[tauri::command]
 async fn viewport_set_scene(
+    app: tauri::AppHandle,
     state: State<'_, ViewportState>,
     payload: ViewportScenePayload,
 ) -> Result<ViewportSyncResult, String> {
+    let generation = state
+        .scene_request_generation
+        .fetch_add(1, Ordering::AcqRel)
+        .wrapping_add(1);
+    let load_context = {
+        let mut host_guard = state.host.lock().await;
+        let host = host_guard
+            .as_mut()
+            .ok_or_else(|| "viewport host is not initialized".to_owned())?;
+        let context = match &payload.catalog_context {
+            None => {
+                host.clear_layout_catalog();
+                None
+            }
+            Some(context) if host.catalog_matches(context) => None,
+            Some(context) => {
+                host.invalidate_layout_catalog();
+                Some(context.clone())
+            }
+        };
+        drop(host_guard);
+        context
+    };
+    let layout_catalog = if let Some(context) = load_context {
+        Some(viewport_catalog::load(&app, context).await?)
+    } else {
+        None
+    };
     let mut host_guard = state.host.lock().await;
+    if state.scene_request_generation.load(Ordering::Acquire) != generation {
+        return Err("viewport scene was superseded by a newer request".to_owned());
+    }
     let host = host_guard
         .as_mut()
         .ok_or_else(|| "viewport host must be initialized before setting the scene".to_owned())?;
+    if let Some((context, catalog)) = layout_catalog {
+        host.set_layout_catalog(context, catalog);
+    }
     let result = host.set_scene(payload);
     notify_pending_viewport_presentation(state.inner(), host);
     drop(host_guard);
@@ -709,6 +751,61 @@ async fn viewport_reveal_item(
         Some(host) => host.reveal_item(&payload.item_id),
         None => Err("viewport host must be initialized before revealing an asset".to_owned()),
     }
+}
+
+#[tauri::command]
+async fn viewport_set_grid_density(
+    state: State<'_, ViewportState>,
+    payload: ViewportGridDensityPayload,
+) -> Result<ViewportSyncResult, String> {
+    let mut host_guard = state.host.lock().await;
+    host_guard.as_mut().map_or_else(
+        || Err("viewport host must be initialized before setting grid density".to_owned()),
+        |host| host.set_grid_density(payload.target_height),
+    )
+}
+
+#[tauri::command]
+async fn viewport_navigate_grid(
+    state: State<'_, ViewportState>,
+    payload: ViewportGridNavigatePayload,
+) -> Result<Option<ViewportGridNavigateResult>, String> {
+    let mut host_guard = state.host.lock().await;
+    let host = host_guard
+        .as_mut()
+        .ok_or_else(|| "viewport host must be initialized before grid navigation".to_owned())?;
+    let result = host
+        .navigate_grid(payload.current_item_id.as_deref(), payload.direction)
+        .map(|(item_id, navigation)| ViewportGridNavigateResult {
+            item_id,
+            index: navigation.index,
+            total: host.grid_identity_count(),
+        });
+    drop(host_guard);
+    Ok(result)
+}
+
+#[tauri::command]
+async fn viewport_grid_snapshot(state: State<'_, ViewportState>) -> Result<ViewportGridSnapshot, String> {
+    let host_guard = state.host.lock().await;
+    let host = host_guard
+        .as_ref()
+        .ok_or_else(|| "viewport host must be initialized before reading the grid snapshot".to_owned())?;
+    let items = host.grid_layout_identities().unwrap_or_default();
+    let snapshot = ViewportGridSnapshot {
+        target_height: host.grid_target_height(),
+        total: items.len(),
+        items: items
+            .into_iter()
+            .map(|(location_key, asset_id, layout_index)| ViewportGridLayoutItem {
+                location_key,
+                asset_id,
+                layout_index,
+            })
+            .collect(),
+    };
+    drop(host_guard);
+    Ok(snapshot)
 }
 
 #[tauri::command]

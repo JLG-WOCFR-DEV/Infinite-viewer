@@ -4,6 +4,12 @@
     clippy::cast_sign_loss
 )]
 
+mod canvas;
+mod grid;
+
+use canvas::CanvasMarquee;
+use grid::GridCatalog;
+
 #[cfg(feature = "e2e")]
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -16,7 +22,7 @@ use std::time::{Duration, Instant};
 use atlas_accessibility_bridge::{VirtualAccessibilityNode, VirtualAccessibilityTree};
 use atlas_app::{
     NormalizedCropPayload, ThemeMode, ViewportAccessibilityNode, ViewportAccessibilitySnapshot,
-    ViewportBenchmarkSnapshot, ViewportCanvasPositionCommit, ViewportCanvasPositionUpdate,
+    ViewportBenchmarkSnapshot, ViewportCanvasPositionCommit, ViewportCanvasSelectionCommit,
     ViewportCropUpdate, ViewportInputBatch, ViewportInputResult, ViewportPageWindow, ViewportPickPayload,
     ViewportPickResult, ViewportReplayResult, ViewportScenePayload, ViewportSyncPayload, ViewportSyncResult,
     ViewportVisibilitySnapshot,
@@ -99,6 +105,7 @@ impl CanvasInteraction {
 struct CanvasInputOutcome {
     consumed: bool,
     committed: Option<ViewportCanvasPositionCommit>,
+    selection: Option<ViewportCanvasSelectionCommit>,
 }
 
 pub struct ViewportHost {
@@ -122,10 +129,13 @@ pub struct ViewportHost {
     scene_total_assets: usize,
     scene_window_offset: usize,
     scene_window_limit: usize,
+    grid_catalog: Option<GridCatalog>,
+    grid_target_height: f64,
     camera_bookmarks: HashMap<LayoutMode, Camera>,
     fitted_compare_selection: Vec<u128>,
     crop_interaction: Option<CropInteraction>,
     canvas_interaction: Option<CanvasInteraction>,
+    canvas_marquee: Option<CanvasMarquee>,
     #[cfg(feature = "e2e")]
     e2e_surface_fault: Cell<Option<ViewportE2eSurfaceFault>>,
     #[cfg(feature = "e2e")]
@@ -380,10 +390,13 @@ impl ViewportHost {
             scene_total_assets: 0,
             scene_window_offset: 0,
             scene_window_limit: 0,
+            grid_catalog: None,
+            grid_target_height: 164.0,
             camera_bookmarks: HashMap::new(),
             fitted_compare_selection: Vec::new(),
             crop_interaction: None,
             canvas_interaction: None,
+            canvas_marquee: None,
             #[cfg(feature = "e2e")]
             e2e_surface_fault: Cell::new(None),
             #[cfg(feature = "e2e")]
@@ -446,6 +459,7 @@ impl ViewportHost {
         self.backend_name = format!("{:?}", adapter_info.backend);
         self.renderer_generation = self.renderer_generation.saturating_add(1);
         self.presentation_pending = false;
+        self.restore_grid_layout_to_renderer();
         #[cfg(feature = "e2e")]
         {
             self.e2e_last_frame_target = "none";
@@ -457,10 +471,14 @@ impl ViewportHost {
         let previous_layout = self.last_payload.layout_mode;
         if previous_layout != payload.layout_mode {
             self.canvas_interaction = None;
+            self.canvas_marquee = None;
             self.camera_bookmarks
                 .insert(previous_layout, self.controller.camera);
             if let Some(camera) = self.camera_bookmarks.get(&payload.layout_mode).copied() {
                 self.controller.set_camera(camera);
+            } else if payload.layout_mode == LayoutMode::Canvas {
+                self.controller
+                    .set_camera(ViewportController::with_initial_zoom(-3.0).camera);
             }
             if payload.layout_mode == LayoutMode::Compare {
                 self.fitted_compare_selection.clear();
@@ -482,6 +500,8 @@ impl ViewportHost {
             payload.layout_mode,
             payload.instance_count.min(SYNTHETIC_INSTANCE_COUNT),
         );
+        let restore_grid = previous_layout != payload.layout_mode && payload.layout_mode == LayoutMode::Grid;
+        self.refresh_grid_layout(restore_grid);
         self.render_current()
     }
 
@@ -567,6 +587,7 @@ impl ViewportHost {
         let mut applied_events = 0;
         let mut crop_update = None;
         let mut canvas_position_commit = None;
+        let mut canvas_selection_commit = None;
         for event in batch.events {
             let crop_outcome = self.apply_crop_input(event)?;
             if let Some(committed) = crop_outcome.committed {
@@ -580,7 +601,10 @@ impl ViewportHost {
             if let Some(committed) = canvas_outcome.committed {
                 canvas_position_commit = Some(committed);
             }
-            if !crop_outcome.consumed && !canvas_outcome.consumed {
+            if let Some(selection) = canvas_outcome.selection {
+                canvas_selection_commit = Some(selection);
+            }
+            if !crop_outcome.consumed && !canvas_outcome.consumed && !self.apply_grid_input(event) {
                 self.controller.apply(event);
             }
             applied_events += 1;
@@ -593,6 +617,8 @@ impl ViewportHost {
             animating: self.controller.is_animating(),
             crop_update,
             canvas_position_commit,
+            canvas_selection_commit,
+            canvas_marquee: self.canvas_marquee_css(),
             viewport,
         })
     }
@@ -636,6 +662,7 @@ impl ViewportHost {
             Vec2::new(payload.viewport.width, payload.viewport.height),
             payload.dpi_scale,
         );
+        self.constrain_grid_camera();
         let uniform = CameraUniform::from_camera(
             self.controller.camera,
             [viewport[0] as f32, viewport[1] as f32],
@@ -717,8 +744,13 @@ impl ViewportHost {
         self.e2e_last_frame_target = "offscreenE2e";
     }
 
-    pub fn set_scene(&mut self, payload: ViewportScenePayload) -> Result<ViewportSyncResult, String> {
+    pub fn set_scene(&mut self, mut payload: ViewportScenePayload) -> Result<ViewportSyncResult, String> {
+        if payload.catalog_context.is_none() {
+            self.clear_layout_catalog();
+        }
+        self.align_catalog_scene(&mut payload);
         self.synchronize_crop_interaction(&payload);
+        self.update_grid_metadata(&payload);
         self.scene_item_ids.clear();
         self.scene_accessibility.clear();
         let total_assets = payload.total_assets;
@@ -756,6 +788,7 @@ impl ViewportHost {
                     .map(|asset| (asset.asset_key, asset.rect.map(|value| value as f32)))
                     .collect::<HashMap<_, _>>()
             });
+        let catalog_canvas = self.canvas_layout_rect_map();
         let assets = payload
             .assets
             .into_iter()
@@ -783,8 +816,11 @@ impl ViewportHost {
                 let canvas_rect = interactive_canvas
                     .as_ref()
                     .and_then(|positions| positions.get(&asset_key).copied())
-                    .map_or(asset.canvas_rect, Some);
+                    .or_else(|| {
+                        Self::stamp_canvas_layout_rect(&asset.item_id, asset.canvas_rect, &catalog_canvas)
+                    });
                 SceneAsset {
+                    grid_rect: None,
                     asset_key,
                     layout_index: asset.layout_index,
                     resident,
@@ -972,6 +1008,7 @@ impl ViewportHost {
     fn apply_canvas_input(&mut self, event: ViewportInputEvent) -> Result<CanvasInputOutcome, String> {
         if self.last_payload.layout_mode != LayoutMode::Canvas || self.crop_interaction.is_some() {
             self.canvas_interaction = None;
+            self.canvas_marquee = None;
             return Ok(CanvasInputOutcome::default());
         }
         match event {
@@ -980,11 +1017,23 @@ impl ViewportHost {
                 let pointer_world = self.controller.camera.screen_to_world(pointer_px);
                 let Some(asset_key) = self.renderer.hit_test(pointer_world.to_array()) else {
                     self.canvas_interaction = None;
-                    return Ok(CanvasInputOutcome::default());
+                    self.canvas_marquee = Some(CanvasMarquee {
+                        pointer_start_px: pointer_px,
+                        start_world: pointer_world,
+                        current_world: pointer_world,
+                        active: false,
+                    });
+                    self.controller.cancel_motion();
+                    return Ok(CanvasInputOutcome {
+                        consumed: true,
+                        committed: None,
+                        selection: None,
+                    });
                 };
                 let Some(anchor_item_id) = self.scene_item_ids.get(&asset_key).cloned() else {
                     return Ok(CanvasInputOutcome::default());
                 };
+                self.canvas_marquee = None;
                 let target_is_selected = self
                     .scene_accessibility
                     .get(&asset_key)
@@ -1034,9 +1083,18 @@ impl ViewportHost {
                 Ok(CanvasInputOutcome {
                     consumed: true,
                     committed: None,
+                    selection: None,
                 })
             }
             ViewportInputEvent::PointerMove { x, y, .. } => {
+                if let Some(marquee) = self.canvas_marquee.as_mut() {
+                    marquee.update(self.controller.camera, Vec2::new(x, y));
+                    return Ok(CanvasInputOutcome {
+                        consumed: true,
+                        committed: None,
+                        selection: None,
+                    });
+                }
                 let Some(interaction) = self.canvas_interaction.as_mut() else {
                     return Ok(CanvasInputOutcome::default());
                 };
@@ -1056,25 +1114,24 @@ impl ViewportHost {
                 Ok(CanvasInputOutcome {
                     consumed: true,
                     committed: None,
+                    selection: None,
                 })
             }
             ViewportInputEvent::PointerUp => {
+                if let Some(marquee) = self.canvas_marquee.take() {
+                    return Ok(CanvasInputOutcome {
+                        consumed: true,
+                        committed: None,
+                        selection: self.commit_canvas_marquee(&marquee),
+                    });
+                }
                 let Some(interaction) = self.canvas_interaction.take() else {
                     return Ok(CanvasInputOutcome::default());
                 };
                 Ok(CanvasInputOutcome {
                     consumed: true,
-                    committed: interaction.active.then(|| ViewportCanvasPositionCommit {
-                        anchor_item_id: interaction.anchor_item_id,
-                        positions: interaction
-                            .assets
-                            .into_iter()
-                            .map(|asset| ViewportCanvasPositionUpdate {
-                                item_id: asset.item_id,
-                                rect: asset.rect,
-                            })
-                            .collect(),
-                    }),
+                    committed: self.commit_canvas_drop(interaction),
+                    selection: None,
                 })
             }
             ViewportInputEvent::ScrollPan { .. }
@@ -1095,6 +1152,10 @@ impl ViewportHost {
     }
 
     pub fn reveal_item(&mut self, item_id: &str) -> Result<ViewportSyncResult, String> {
+        if self.last_payload.layout_mode == LayoutMode::Grid && self.reveal_grid_item(item_id) {
+            let payload = self.last_payload.clone();
+            return self.sync(&payload);
+        }
         let asset_key = stable_asset_key(item_id);
         let rect = self
             .renderer
@@ -1191,10 +1252,16 @@ impl ViewportHost {
             .max(self.last_payload.instance_count as usize);
         let (offset, limit, virtualized) = match self.last_payload.layout_mode {
             LayoutMode::Grid => {
+                if let Some(window) = self.justified_grid_page_window(page_size, max_pages) {
+                    return window;
+                }
                 let window = grid_page_window(self.controller.camera, total, page_size, max_pages);
                 (window.offset, window.limit, total > window.limit)
             }
             LayoutMode::Canvas => {
+                if let Some(window) = self.canvas_catalog_page_window(page_size, max_pages) {
+                    return window;
+                }
                 let window = canvas_page_window(self.controller.camera, total, page_size, max_pages);
                 (window.offset, window.limit, total > window.limit)
             }
@@ -1233,7 +1300,10 @@ impl ViewportHost {
     }
 
     pub fn reset_camera(&mut self) -> Result<ViewportSyncResult, String> {
-        if self.last_payload.layout_mode == LayoutMode::Focus {
+        if self.last_payload.layout_mode == LayoutMode::Grid && self.grid_catalog.is_some() {
+            self.grid_target_height = 164.0;
+            self.refresh_grid_layout(true);
+        } else if self.last_payload.layout_mode == LayoutMode::Focus {
             let active = self
                 .scene_item_ids
                 .keys()

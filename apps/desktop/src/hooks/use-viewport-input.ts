@@ -1,5 +1,6 @@
 import type {
   ViewportCanvasPositionCommit,
+  ViewportCanvasSelectionCommit,
   ViewportCropUpdate,
   ViewportInputEvent,
   ViewportSyncResult,
@@ -26,6 +27,8 @@ interface ViewportInputOptions {
   readonly zoomSensitivity?: number;
   readonly onCropChange?: (update: ViewportCropUpdate) => void;
   readonly onCanvasPositionChange?: (commit: ViewportCanvasPositionCommit) => void;
+  readonly onCanvasSelectionChange?: (commit: ViewportCanvasSelectionCommit) => void;
+  readonly onCanvasMarqueeChange?: (rect: readonly [number, number, number, number] | null) => void;
   readonly onRendererStateChange: (result: ViewportSyncResult) => void;
 }
 
@@ -63,18 +66,30 @@ export function useViewportInput({
   zoomSensitivity = 1,
   onCropChange,
   onCanvasPositionChange,
+  onCanvasSelectionChange,
+  onCanvasMarqueeChange,
   onRendererStateChange,
 }: ViewportInputOptions): ViewportInputBridge {
   const suppressClickRef = useRef(false);
   const rendererCallbackRef = useRef(onRendererStateChange);
   const cropCallbackRef = useRef(onCropChange);
   const canvasPositionCallbackRef = useRef(onCanvasPositionChange);
+  const canvasSelectionCallbackRef = useRef(onCanvasSelectionChange);
+  const canvasMarqueeCallbackRef = useRef(onCanvasMarqueeChange);
 
   useEffect(() => {
     rendererCallbackRef.current = onRendererStateChange;
     cropCallbackRef.current = onCropChange;
     canvasPositionCallbackRef.current = onCanvasPositionChange;
-  }, [onCanvasPositionChange, onCropChange, onRendererStateChange]);
+    canvasSelectionCallbackRef.current = onCanvasSelectionChange;
+    canvasMarqueeCallbackRef.current = onCanvasMarqueeChange;
+  }, [
+    onCanvasMarqueeChange,
+    onCanvasPositionChange,
+    onCanvasSelectionChange,
+    onCropChange,
+    onRendererStateChange,
+  ]);
 
   useEffect(() => {
     const element = targetRef.current;
@@ -108,6 +123,10 @@ export function useViewportInput({
             if (result.canvasPositionCommit) {
               canvasPositionCallbackRef.current?.(result.canvasPositionCommit);
             }
+            if (result.canvasSelectionCommit) {
+              canvasSelectionCallbackRef.current?.(result.canvasSelectionCommit);
+            }
+            canvasMarqueeCallbackRef.current?.(result.canvasMarquee);
             const now = performance.now();
             if (forceRendererReport || now - lastRendererReport >= RENDERER_REPORT_INTERVAL_MS) {
               lastRendererReport = now;

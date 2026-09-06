@@ -21,8 +21,8 @@ use cpu_time::ThreadTime;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use viewport_engine::{
-    COMPARE_MAX_ITEMS, SceneNode, SpatialHash, ViewportController, ViewportInputEvent, WorldRect,
-    compare_layout_bounds, compare_layout_rect,
+    COMPARE_MAX_ITEMS, GridDirection, GridLayout, GridOptions, SceneNode, SpatialHash, ViewportController,
+    ViewportInputEvent, WorldRect, compare_layout_bounds, compare_layout_rect,
 };
 
 const BENCHMARK_SCHEMA_VERSION: u32 = 1;
@@ -170,6 +170,11 @@ fn main() -> Result<()> {
     }
     if matches!(selected, "all" | "compare-layout-6") {
         scenarios.push(run_compare_layout(required_budget(profile, "compare-layout-6")?)?);
+    }
+    for name in ["grid-reflow-50k", "grid-navigation-50k"] {
+        if selected == "all" || selected == name {
+            scenarios.push(run_justified_grid(name, required_budget(profile, name)?)?);
+        }
     }
     if matches!(selected, "all" | "media-scheduler-100k") {
         scenarios.push(run_media_scheduler(required_budget(
@@ -438,6 +443,70 @@ fn run_compare_layout(budget: Budget) -> Result<ScenarioReport> {
         &samples,
         WARMUP_COUNT,
         measured_duration_ms,
+        budget,
+        details,
+    ))
+}
+
+fn run_justified_grid(name: &str, budget: Budget) -> Result<ScenarioReport> {
+    const ITEM_COUNT: usize = 50_000;
+    const WARMUP_COUNT: usize = 64;
+    let aspects = [0.5, 1.5, 4.0, 1.0, 0.75, 2.0, 1.333_333]
+        .into_iter()
+        .cycle()
+        .take(ITEM_COUNT)
+        .collect::<Vec<_>>();
+    let layout = GridLayout::new(&aspects, GridOptions::default());
+    let operation = |pass: usize| {
+        if name == "grid-reflow-50k" {
+            let options = GridOptions {
+                width: ((pass % 5) as f64).mul_add(100.0, 900.0),
+                target_height: ((pass % 4) as f64).mul_add(40.0, 100.0),
+                ..GridOptions::default()
+            };
+            black_box(GridLayout::new(black_box(&aspects), options));
+        } else {
+            let mut index = (pass * 17) % ITEM_COUNT;
+            let mut intended_x = None;
+            for _ in 0..64 {
+                if let Some(next) = layout.navigate(Some(index), GridDirection::Down, intended_x, 800.0) {
+                    index = next.index;
+                    intended_x = next.intended_x;
+                    let scroll = black_box(layout.reveal(index, 0.0, 800.0));
+                    black_box(layout.visible_range(scroll, scroll + 800.0));
+                }
+            }
+            black_box((index, intended_x));
+        }
+    };
+    for pass in 0..WARMUP_COUNT {
+        operation(pass);
+    }
+    let mut samples = LatencyHistogram::new();
+    let measured = Instant::now();
+    loop {
+        let started = sample_clock_now()?;
+        operation(samples.observed);
+        samples.observe(sample_clock_elapsed_us(started)?);
+        if samples.observed >= budget.minimum_samples
+            && measured.elapsed().as_millis() >= u128::from(budget.minimum_duration_ms)
+        {
+            break;
+        }
+    }
+    let details = BTreeMap::from([
+        ("itemCount".to_owned(), ITEM_COUNT.into()),
+        (
+            "navigationStepsPerSample".to_owned(),
+            if name == "grid-navigation-50k" { 64 } else { 0 }.into(),
+        ),
+        ("sampleClock".to_owned(), "threadCpuTime".into()),
+    ]);
+    Ok(scenario_report(
+        name,
+        &samples,
+        WARMUP_COUNT,
+        measured.elapsed().as_secs_f64() * 1_000.0,
         budget,
         details,
     ))

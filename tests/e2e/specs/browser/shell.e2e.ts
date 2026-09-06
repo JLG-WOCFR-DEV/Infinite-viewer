@@ -23,6 +23,27 @@ async function waitForLibraryRefreshStart(): Promise<void> {
   );
 }
 
+async function readLibrarySelection(): Promise<{
+  selectedLocationKey: string | null;
+  selectedLocationKeys: string[];
+}> {
+  return browser.execute(() => {
+    const bridge = Reflect.get(window, 'infiniteViewerE2E');
+    const getSelection = bridge && typeof bridge === 'object' ? Reflect.get(bridge, 'getSelection') : null;
+    if (typeof getSelection !== 'function') throw new TypeError('Missing selection bridge');
+    const value = Reflect.apply(getSelection, bridge, []);
+    if (!value || typeof value !== 'object') throw new TypeError('Selection bridge returned no object');
+    const selectedLocationKey = Reflect.get(value, 'selectedLocationKey');
+    const selectedLocationKeys = Reflect.get(value, 'selectedLocationKeys');
+    return {
+      selectedLocationKey: typeof selectedLocationKey === 'string' ? selectedLocationKey : null,
+      selectedLocationKeys: Array.isArray(selectedLocationKeys)
+        ? selectedLocationKeys.filter((key) => typeof key === 'string')
+        : [],
+    };
+  });
+}
+
 function makeLibraryAsset(rootId: string, suffix: string) {
   return {
     assetId: `10000000-0000-4000-8000-0000000001${suffix}`,
@@ -623,6 +644,85 @@ describe('Infinite Viewer browser shell', () => {
     await expect(app).toHaveAttribute('data-layout-mode', 'canvas');
     await $('[data-testid="layout-grid"]').click();
     await expect(app).toHaveAttribute('data-layout-mode', 'grid');
+  });
+
+  it('walks the grid result from the keyboard and selects the whole filtered set', async () => {
+    const rootId = '41000000-0000-4000-8000-000000000001';
+    const locationKeys = Array.from(
+      { length: 6 },
+      (_, index) => `41000000-0000-4000-8000-${(index + 1).toString().padStart(12, '0')}`,
+    );
+    await browser.waitUntil(() => browser.execute(() => Boolean(Reflect.get(window, 'infiniteViewerE2E'))));
+    await browser.execute(
+      (payload) => {
+        const { rootId: payloadRootId, locationKeys: payloadLocationKeys } = payload;
+        const bridge = Reflect.get(window, 'infiniteViewerE2E');
+        if (!bridge || typeof bridge !== 'object') throw new TypeError('Missing Infinite Viewer E2E bridge');
+        const hydrateLibrary = Reflect.get(bridge, 'hydrateLibrary');
+        if (typeof hydrateLibrary !== 'function') throw new TypeError('Missing hydrateLibrary bridge');
+        Reflect.apply(hydrateLibrary, bridge, [
+          {
+            rootId: payloadRootId,
+            rootPath: '/synthetic/grid-keyboard',
+            total: payloadLocationKeys.length,
+            offset: 0,
+            assets: payloadLocationKeys.map((locationKey, index) => ({
+              assetId: `grid-asset-${index}`,
+              locationKey,
+              layoutIndex: index,
+              rootId: payloadRootId,
+              relativePath: `grid-${index}.png`,
+              fileName: `grid-${index}.png`,
+              mediaType: 'image/png',
+              width: index % 2 === 0 ? 1_600 : 900,
+              height: index % 2 === 0 ? 900 : 1_600,
+              rating: 0,
+              favorite: false,
+              label: null,
+              missing: false,
+              geometryRevision: 0,
+              quarterTurns: 0,
+              straightenDegrees: 0,
+              crop: null,
+              previewCachePath: null,
+            })),
+          },
+        ]);
+      },
+      { rootId, locationKeys },
+    );
+
+    await expect($('[data-testid="library-total"]')).toHaveText('6');
+    await browser.execute(() => {
+      const listbox = document.querySelector('[data-testid="atlas-viewport"] [role="listbox"]');
+      if (!(listbox instanceof HTMLElement)) throw new TypeError('Missing viewport listbox');
+      listbox.focus();
+    });
+    expect((await readLibrarySelection()).selectedLocationKey).toBe(locationKeys[0]);
+    await browser.keys('ArrowRight');
+    expect((await readLibrarySelection()).selectedLocationKey).toBe(locationKeys[1]);
+    await browser.keys('End');
+    expect((await readLibrarySelection()).selectedLocationKey).toBe(locationKeys[5]);
+    await browser.keys('Home');
+    expect((await readLibrarySelection()).selectedLocationKey).toBe(locationKeys[0]);
+    await browser.execute(() => {
+      const listbox = document.querySelector('[data-testid="atlas-viewport"] [role="listbox"]');
+      if (!(listbox instanceof HTMLElement)) throw new TypeError('Missing viewport listbox');
+      listbox.focus();
+      const mac = /Mac/.test(navigator.platform);
+      listbox.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'a',
+          code: 'KeyA',
+          metaKey: mac,
+          ctrlKey: !mac,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect((await readLibrarySelection()).selectedLocationKeys).toEqual(locationKeys);
+    await expect($('[data-testid="layout-compare"]')).toBeEnabled();
   });
 
   it('compares two to six selected images and returns to the browsing layout', async () => {

@@ -59,8 +59,15 @@ describe('UI store', () => {
       fontScale: 1.3,
       toolbarVisible: false,
       zoomSensitivity: 2,
+      gridTargetHeight: 164,
     });
     expect(parsed.shortcutBindings).toEqual(DEFAULT_UI_PREFERENCES.shortcutBindings);
+  });
+
+  it('clamps persisted grid thumbnail density without touching canvas zoom', () => {
+    expect(parseUiPreferences(JSON.stringify({ gridTargetHeight: 12 })).gridTargetHeight).toBe(64);
+    expect(parseUiPreferences(JSON.stringify({ gridTargetHeight: 900 })).gridTargetHeight).toBe(512);
+    expect(parseUiPreferences(JSON.stringify({ gridTargetHeight: 200 })).gridTargetHeight).toBe(200);
   });
 
   it('falls back to a safe font and clamps undersized persisted text', () => {

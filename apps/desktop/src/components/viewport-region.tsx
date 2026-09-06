@@ -2,10 +2,12 @@ import { VIEWPORT_EVENTS } from '@infinite-viewer/contracts';
 import type {
   BrowseAsset,
   CanvasPositionBatchUpdate,
+  CanvasRect,
   LayoutMode,
   NormalizedCrop,
   ThemeMode,
   ViewportAccessibilitySnapshot,
+  ViewportCatalogContext,
   ViewportScenePayload,
   ViewportSyncResult,
 } from '@infinite-viewer/contracts';
@@ -33,6 +35,7 @@ import type { AssetSelectionMode } from '../stores/use-library-store';
 const SYNTHETIC_INSTANCES = 50_000;
 
 interface ViewportRegionProps {
+  readonly catalogContext: ViewportCatalogContext | null;
   readonly layoutMode: LayoutMode;
   readonly theme: ThemeMode;
   readonly assets: ReadonlyArray<BrowseAsset>;
@@ -54,7 +57,15 @@ interface ViewportRegionProps {
   readonly onOpenSamples: () => void;
   readonly dropHover: boolean;
   readonly onCropPreviewChange: (assetId: string, crop: NormalizedCrop) => void;
-  readonly onCanvasPositionChange: (update: CanvasPositionBatchUpdate, anchorLocationKey: string) => void;
+  readonly onCanvasPositionChange: (
+    update: CanvasPositionBatchUpdate,
+    anchorLocationKey: string,
+    previous: ReadonlyArray<{
+      readonly locationKey: string;
+      readonly rect: CanvasRect | null;
+    }>,
+  ) => void;
+  readonly onCanvasSelectionSet: (itemIds: ReadonlyArray<string>) => void;
   readonly onRendererStateChange: (result: ViewportSyncResult) => void;
 }
 
@@ -176,6 +187,12 @@ const styles = stylex.create({
     whiteSpace: 'nowrap',
     border: 0,
   },
+  canvasMarquee: {
+    position: 'absolute',
+    pointerEvents: 'none',
+    border: `1px solid ${viewerTokens.accent}`,
+    backgroundColor: 'transparent',
+  },
 });
 
 function buildPayload(element: HTMLElement, layoutMode: LayoutMode, theme: ThemeMode, instanceCount: number) {
@@ -198,6 +215,7 @@ function buildPayload(element: HTMLElement, layoutMode: LayoutMode, theme: Theme
 }
 
 function buildScenePayload(
+  catalogContext: ViewportCatalogContext | null,
   assets: ReadonlyArray<BrowseAsset>,
   selectedItemIds: ReadonlyArray<string>,
   activeItemId: string | null,
@@ -213,6 +231,7 @@ function buildScenePayload(
 ): ViewportScenePayload {
   const selected = new Set(selectedItemIds);
   return {
+    catalogContext,
     totalAssets,
     windowOffset,
     windowLimit,
@@ -224,7 +243,7 @@ function buildScenePayload(
         itemId: asset.locationKey,
         assetId: asset.assetId,
         layoutIndex: asset.layoutIndex,
-        aspectRatio: asset.width && asset.height ? Math.max(asset.width / asset.height, 0.1) : 4 / 3,
+        aspectRatio: asset.width && asset.height ? asset.width / asset.height : 4 / 3,
         quarterTurns: asset.quarterTurns,
         straightenDegrees,
         cropRect: crop ? ([crop.x, crop.y, crop.width, crop.height] as const) : ([0, 0, 1, 1] as const),
@@ -303,6 +322,7 @@ function EmptyViewport({ rootRef, dropHover, onOpenFolder, onOpenSamples }: Empt
 }
 
 export function ViewportRegion({
+  catalogContext,
   layoutMode,
   theme,
   assets,
@@ -320,10 +340,12 @@ export function ViewportRegion({
   dropHover,
   onCropPreviewChange,
   onCanvasPositionChange,
+  onCanvasSelectionSet,
   onRendererStateChange,
 }: ViewportRegionProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const [nativeReady, setNativeReady] = useState(false);
+  const [canvasMarquee, setCanvasMarquee] = useState<readonly [number, number, number, number] | null>(null);
   const [accessibility, setAccessibility] = useState<ViewportAccessibilitySnapshot>(
     EMPTY_ACCESSIBILITY_SNAPSHOT,
   );
@@ -336,16 +358,22 @@ export function ViewportRegion({
     onCanvasPositionChange: (commit) => {
       const assetsByLocation = new Map(assets.map((asset) => [asset.locationKey, asset] as const));
       const anchor = assetsByLocation.get(commit.anchorItemId);
-      if (!anchor) return;
-      const positions = commit.positions.flatMap((position) => {
-        const asset = assetsByLocation.get(position.itemId);
-        return asset?.rootId === anchor.rootId
-          ? [{ locationKey: asset.locationKey, rect: position.rect }]
-          : [];
-      });
-      if (positions.length !== commit.positions.length) return;
-      onCanvasPositionChange({ rootId: anchor.rootId, positions }, anchor.locationKey);
+      const rootId = anchor?.rootId ?? assets[0]?.rootId;
+      if (!rootId) return;
+      const positions = commit.positions.map((position) => ({
+        locationKey: position.itemId,
+        rect: position.rect,
+      }));
+      const previous = commit.positions.map((position) => ({
+        locationKey: position.itemId,
+        rect: position.previousRect ?? assetsByLocation.get(position.itemId)?.canvasRect ?? null,
+      }));
+      onCanvasPositionChange({ rootId, positions }, commit.anchorItemId, previous);
     },
+    onCanvasSelectionChange: (commit) => {
+      onCanvasSelectionSet(commit.itemIds);
+    },
+    onCanvasMarqueeChange: setCanvasMarquee,
     onRendererStateChange,
   });
 
@@ -417,6 +445,7 @@ export function ViewportRegion({
             result.ready && assets.length > 0
               ? await setViewportScene(
                   buildScenePayload(
+                    catalogContext,
                     assets,
                     selectedItemIds,
                     activeItemId,
@@ -503,6 +532,7 @@ export function ViewportRegion({
   }, [
     activeItemId,
     assets,
+    catalogContext,
     cropPreview,
     layoutMode,
     onRendererStateChange,
@@ -610,6 +640,18 @@ export function ViewportRegion({
             <span {...stylex.props(styles.dot)} />
             Aperçu navigateur · la surface wgpu apparaît dans Tauri
           </div>
+        ) : null}
+        {canvasMarquee && canvasMarquee[2] > 0 && canvasMarquee[3] > 0 ? (
+          <div
+            data-testid="canvas-marquee"
+            {...stylex.props(styles.canvasMarquee)}
+            style={{
+              left: canvasMarquee[0],
+              top: canvasMarquee[1],
+              width: canvasMarquee[2],
+              height: canvasMarquee[3],
+            }}
+          />
         ) : null}
       </div>
     </main>

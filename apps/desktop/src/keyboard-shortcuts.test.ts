@@ -16,7 +16,16 @@ describe('application keyboard shortcut targeting', () => {
     ).toBe(true);
   });
 
-  it('allows shortcuts from the viewport surface', () => {
+  it('does not steal keys from a search textbox or rename field', () => {
+    expect(
+      descriptorBlocksApplicationShortcut({ tagName: 'input', role: 'textbox', contentEditable: false }),
+    ).toBe(true);
+    expect(
+      descriptorBlocksApplicationShortcut({ tagName: 'div', role: 'textbox', contentEditable: false }),
+    ).toBe(true);
+  });
+
+  it('lets the viewport listbox keep arrow and select-all shortcuts', () => {
     expect(
       descriptorBlocksApplicationShortcut({ tagName: 'main', role: 'listbox', contentEditable: false }),
     ).toBe(false);

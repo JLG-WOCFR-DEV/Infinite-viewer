@@ -18,6 +18,7 @@ interface SpatialViewDockProps {
   readonly commandPaletteOpen: boolean;
   readonly preferencesOpen: boolean;
   readonly zoomControlsVisible: boolean;
+  readonly gridTargetHeight: number;
   readonly onNavigateFocus: (delta: -1 | 1) => void;
   readonly onSelectLayout: (layoutMode: BrowseLayoutMode) => void;
   readonly onEnterCompare: () => void;
@@ -67,6 +68,7 @@ export function SpatialViewDock({
   commandPaletteOpen,
   preferencesOpen,
   zoomControlsVisible,
+  gridTargetHeight,
   onNavigateFocus,
   onSelectLayout,
   onEnterCompare,
@@ -129,13 +131,16 @@ export function SpatialViewDock({
           <>
             <IconButton
               data-testid="spatial-zoom-out"
-              label="Dézoomer"
+              label={layoutMode === 'grid' ? 'Réduire les vignettes' : 'Dézoomer'}
               icon={<ZoomOut size={16} strokeWidth={1.7} />}
               onClick={() => onZoom(-1)}
             />
+            {layoutMode === 'grid' ? (
+              <span data-testid="spatial-thumbnail-size-value">×{(gridTargetHeight / 164).toFixed(1)}</span>
+            ) : null}
             <IconButton
               data-testid="spatial-zoom-in"
-              label="Zoomer"
+              label={layoutMode === 'grid' ? 'Agrandir les vignettes' : 'Zoomer'}
               icon={<ZoomIn size={16} strokeWidth={1.7} />}
               onClick={() => onZoom(1)}
             />

@@ -16,7 +16,8 @@ use std::time::Duration;
 
 use bytemuck::{Pod, Zeroable};
 use viewport_engine::{
-    COMPARE_MAX_ITEMS, Camera, LayoutMode, SceneNode, SpatialHash, WorldRect, compare_layout_rect,
+    CANVAS_FLOW_ROW_WIDTH, CANVAS_GAP, COMPARE_MAX_ITEMS, Camera, CanvasLayoutInput, GridLayout, LayoutMode,
+    SceneNode, SpatialHash, WorldRect, canvas_display_size, compare_layout_rect, layout_canvas_items,
 };
 use wgpu::util::DeviceExt;
 
@@ -27,9 +28,6 @@ const FRAME_LATENCY_MAX_US: usize = 100_000;
 const FRAME_LATENCY_BUCKET_COUNT: usize = FRAME_LATENCY_MAX_US / FRAME_LATENCY_BIN_US + 1;
 pub const GRID_COLUMNS: usize = 12;
 pub const GRID_CELL_HEIGHT: f64 = 196.0;
-const CANVAS_GOLDEN_ANGLE: f32 = 2.399_963_1;
-const CANVAS_RADIUS_SCALE: f64 = 92.0;
-const CANVAS_RADIUS_OFFSET: f64 = 60.0;
 const VERTICES_PER_INSTANCE: u32 = 6;
 const ATLAS_PAGE_SIZE: [u32; 2] = [2_048, 2_048];
 const ATLAS_PADDING: u32 = 2;
@@ -65,6 +63,7 @@ pub struct GridPageWindow {
     reason = "residency, crop interaction, selection, and focus are independent renderer flags"
 )]
 pub struct SceneAsset {
+    pub grid_rect: Option<[f32; 4]>,
     pub asset_key: u128,
     pub layout_index: usize,
     pub resident: bool,
@@ -242,6 +241,7 @@ pub struct SyntheticRenderer {
     capacity: u32,
     layout_mode: LayoutMode,
     scene_assets: Vec<SceneAsset>,
+    grid_layout: Option<GridLayout>,
     scene_nodes: Vec<SceneNode>,
     scene_node_asset_indices: Vec<usize>,
     spatial_hash: SpatialHash,
@@ -419,6 +419,7 @@ impl SyntheticRenderer {
             capacity,
             layout_mode: LayoutMode::Grid,
             scene_assets: Vec::new(),
+            grid_layout: None,
             scene_nodes: Vec::new(),
             scene_node_asset_indices: Vec::new(),
             spatial_hash: SpatialHash::new(256.0),
@@ -489,9 +490,46 @@ impl SyntheticRenderer {
         self.scene_assets.clear();
         self.scene_assets
             .extend(assets.iter().copied().take(self.capacity as usize));
+        self.assign_grid_rects();
         self.rebuild_instances(queue, self.stats.instance_count.max(1));
         self.rebuild_spatial_index();
         self.update_textured_asset_count();
+    }
+
+    #[must_use]
+    pub const fn grid_layout(&self) -> Option<&GridLayout> {
+        self.grid_layout.as_ref()
+    }
+
+    pub fn set_grid_layout(&mut self, queue: &wgpu::Queue, layout: GridLayout) {
+        self.grid_layout = Some(layout);
+        self.assign_grid_rects();
+        if self.layout_mode == LayoutMode::Grid {
+            self.rebuild_instances(queue, self.stats.instance_count.max(1));
+            self.rebuild_spatial_index();
+        }
+    }
+
+    pub fn clear_grid_layout(&mut self) {
+        self.grid_layout = None;
+        self.assign_grid_rects();
+    }
+
+    fn assign_grid_rects(&mut self) {
+        for asset in &mut self.scene_assets {
+            asset.grid_rect = self
+                .grid_layout
+                .as_ref()
+                .and_then(|layout| layout.rects().get(asset.layout_index))
+                .map(|rect| {
+                    [
+                        rect.min_x as f32,
+                        rect.min_y as f32,
+                        (rect.max_x - rect.min_x) as f32,
+                        (rect.max_y - rect.min_y) as f32,
+                    ]
+                });
+        }
     }
 
     /// Update the crop overlay for a resident scene asset without replacing
@@ -809,6 +847,7 @@ fn build_scene_nodes(layout_mode: LayoutMode, assets: &[SceneAsset]) -> (Vec<Sce
         .filter(|asset| asset.selected)
         .take(COMPARE_MAX_ITEMS)
         .count();
+    let canvas_rects = canvas_layout_rect_map(layout_mode, assets);
     let mut compare_index = 0;
     for (asset_index, asset) in assets.iter().enumerate() {
         let layout_index = match layout_mode {
@@ -821,7 +860,7 @@ fn build_scene_nodes(layout_mode: LayoutMode, assets: &[SceneAsset]) -> (Vec<Sce
             }
             LayoutMode::Grid | LayoutMode::Canvas | LayoutMode::Focus => asset.layout_index,
         };
-        let rect = scene_rect_for_asset(layout_mode, asset, layout_index, compare_count);
+        let rect = scene_rect_for_asset(layout_mode, asset, layout_index, compare_count, &canvas_rects);
         nodes.push(SceneNode {
             id: u64::try_from(asset_index).unwrap_or(u64::MAX),
             bounds: world_rect_from_scene_rect(rect),
@@ -887,6 +926,7 @@ fn generate_scene_instances(
         .take(COMPARE_MAX_ITEMS)
         .count();
     let mut compare_index = 0;
+    let canvas_rects = canvas_layout_rect_map(layout_mode, assets);
     assets
         .iter()
         .filter_map(|asset| {
@@ -901,7 +941,7 @@ fn generate_scene_instances(
                 LayoutMode::Grid | LayoutMode::Canvas | LayoutMode::Focus => asset.layout_index,
             };
             let oriented_aspect = oriented_aspect_ratio(asset.aspect_ratio, asset.quarter_turns);
-            let rect = scene_rect_for_asset(layout_mode, asset, layout_index, compare_count);
+            let rect = scene_rect_for_asset(layout_mode, asset, layout_index, compare_count, &canvas_rects);
             let color = if asset.selected {
                 [0.91, 0.85, 0.47, 1.0]
             } else {
@@ -935,11 +975,20 @@ fn scene_rect_for_asset(
     asset: &SceneAsset,
     layout_index: usize,
     compare_count: usize,
+    canvas_rects: &HashMap<u128, [f32; 4]>,
 ) -> [f32; 4] {
-    if layout_mode == LayoutMode::Canvas
-        && let Some(canvas_rect) = asset.canvas_rect
+    if layout_mode == LayoutMode::Grid
+        && let Some(rect) = asset.grid_rect
     {
-        return canvas_rect;
+        return rect;
+    }
+    if layout_mode == LayoutMode::Canvas {
+        if let Some(canvas_rect) = asset.canvas_rect {
+            return canvas_rect;
+        }
+        if let Some(rect) = canvas_rects.get(&asset.asset_key) {
+            return *rect;
+        }
     }
     scene_rect(
         layout_mode,
@@ -953,6 +1002,41 @@ fn scene_rect_for_asset(
         ),
         compare_count,
     )
+}
+
+fn canvas_layout_rect_map(layout_mode: LayoutMode, assets: &[SceneAsset]) -> HashMap<u128, [f32; 4]> {
+    if layout_mode != LayoutMode::Canvas {
+        return HashMap::new();
+    }
+    let inputs = assets
+        .iter()
+        .map(|asset| CanvasLayoutInput {
+            id: asset.asset_key.to_string(),
+            aspect: f64::from(effective_aspect_ratio(
+                asset.aspect_ratio,
+                asset.quarter_turns,
+                asset.crop_rect,
+                asset.crop_editing,
+            )),
+            bounds: asset.canvas_rect.map(world_rect_from_scene_rect),
+        })
+        .collect::<Vec<_>>();
+    layout_canvas_items(&inputs, CANVAS_GAP)
+        .into_iter()
+        .filter_map(|item| {
+            let key = item.id.parse::<u128>().ok()?;
+            Some((key, world_rect_to_scene_rect(item.bounds)))
+        })
+        .collect()
+}
+
+fn world_rect_to_scene_rect(bounds: WorldRect) -> [f32; 4] {
+    [
+        bounds.min_x as f32,
+        bounds.min_y as f32,
+        bounds.width() as f32,
+        bounds.height() as f32,
+    ]
 }
 
 fn allocation_for_asset(
@@ -994,11 +1078,11 @@ fn effective_aspect_ratio(
     }
     let crop_width = crop_rect[2].clamp(0.000_1, 1.0);
     let crop_height = crop_rect[3].clamp(0.000_1, 1.0);
-    (oriented * crop_width / crop_height).clamp(0.1, 10.0)
+    (oriented * crop_width / crop_height).clamp(0.000_1, 10_000.0)
 }
 
 fn oriented_aspect_ratio(aspect_ratio: f32, quarter_turns: u8) -> f32 {
-    let base = aspect_ratio.clamp(0.1, 10.0);
+    let base = aspect_ratio.clamp(0.000_1, 10_000.0);
     if quarter_turns % 2 == 1 { 1.0 / base } else { base }
 }
 
@@ -1047,9 +1131,14 @@ pub fn canvas_page_window(
 
     let page_size = page_size.max(1);
     let max_pages = max_pages.max(1);
-    let radius = camera.world_center.length();
-    let radial_index = ((radius - CANVAS_RADIUS_OFFSET).max(0.0) / CANVAS_RADIUS_SCALE).powi(2);
-    let target_index = (radial_index.round() as usize).min(total_assets - 1);
+    let (typical_width, typical_height) = canvas_display_size(4.0 / 3.0);
+    let stride_x = typical_width + CANVAS_GAP;
+    let stride_y = typical_height + CANVAS_GAP;
+    let columns = (CANVAS_FLOW_ROW_WIDTH / stride_x).floor().max(1.0) as usize;
+    let rows = total_assets.div_ceil(columns.max(1));
+    let origin_y = -((rows as f64) * stride_y) * 0.5;
+    let row = ((camera.world_center.y - origin_y) / stride_y).floor().max(0.0) as usize;
+    let target_index = row.saturating_mul(columns.max(1)).min(total_assets - 1);
     let target_page = target_index / page_size;
     let last_page = (total_assets - 1) / page_size;
     let first_page = target_page
@@ -1066,7 +1155,7 @@ pub fn canvas_page_window(
 fn scene_rect(
     layout_mode: LayoutMode,
     index: usize,
-    color_seed: u32,
+    _color_seed: u32,
     aspect_ratio: f32,
     item_count: usize,
 ) -> [f32; 4] {
@@ -1092,19 +1181,10 @@ fn scene_rect(
             ]
         }
         LayoutMode::Canvas => {
-            let seed = color_seed as f32;
-            let width = 170.0 + (seed % 110.0);
-            let height = width / aspect_ratio;
-            let angle = index as f32 * CANVAS_GOLDEN_ANGLE;
-            let radius = (index as f32)
-                .sqrt()
-                .mul_add(CANVAS_RADIUS_SCALE as f32, CANVAS_RADIUS_OFFSET as f32);
-            [
-                angle.cos().mul_add(radius, -(width * 0.5)),
-                angle.sin().mul_add(radius, -(height * 0.5)),
-                width,
-                height,
-            ]
+            let (width, height) = canvas_display_size(f64::from(aspect_ratio));
+            let width = width as f32;
+            let height = height as f32;
+            [width.mul_add(-0.5, 0.0), height.mul_add(-0.5, 0.0), width, height]
         }
         LayoutMode::Compare => compare_layout_rect(index, item_count, aspect_ratio),
         LayoutMode::Focus => {
@@ -1119,6 +1199,7 @@ fn scene_rect(
 }
 
 fn hit_test_scene(layout_mode: LayoutMode, assets: &[SceneAsset], world_point: [f64; 2]) -> Option<u128> {
+    let canvas_rects = canvas_layout_rect_map(layout_mode, assets);
     if layout_mode == LayoutMode::Compare {
         let compared = assets
             .iter()
@@ -1127,7 +1208,7 @@ fn hit_test_scene(layout_mode: LayoutMode, assets: &[SceneAsset], world_point: [
             .collect::<Vec<_>>();
         let item_count = compared.len();
         return compared.iter().enumerate().rev().find_map(|(index, asset)| {
-            let rect = scene_rect_for_asset(layout_mode, asset, index, item_count);
+            let rect = scene_rect_for_asset(layout_mode, asset, index, item_count, &canvas_rects);
             point_in_rect(world_point, rect).then_some(asset.asset_key)
         });
     }
@@ -1136,12 +1217,13 @@ fn hit_test_scene(layout_mode: LayoutMode, assets: &[SceneAsset], world_point: [
         if layout_mode == LayoutMode::Focus && !asset.active {
             return None;
         }
-        let rect = scene_rect_for_asset(layout_mode, asset, asset.layout_index, 0);
+        let rect = scene_rect_for_asset(layout_mode, asset, asset.layout_index, 0, &canvas_rects);
         point_in_rect(world_point, rect).then_some(asset.asset_key)
     })
 }
 
 fn scene_asset_rect(layout_mode: LayoutMode, assets: &[SceneAsset], asset_key: u128) -> Option<[f64; 4]> {
+    let canvas_rects = canvas_layout_rect_map(layout_mode, assets);
     if layout_mode == LayoutMode::Compare {
         let compared = assets
             .iter()
@@ -1154,14 +1236,16 @@ fn scene_asset_rect(layout_mode: LayoutMode, assets: &[SceneAsset], asset_key: u
             .enumerate()
             .find(|(_, asset)| asset.asset_key == asset_key)
             .map(|(index, asset)| {
-                scene_rect_for_asset(layout_mode, asset, index, item_count).map(f64::from)
+                scene_rect_for_asset(layout_mode, asset, index, item_count, &canvas_rects).map(f64::from)
             });
     }
 
     assets
         .iter()
         .find(|asset| asset.asset_key == asset_key && (layout_mode != LayoutMode::Focus || asset.active))
-        .map(|asset| scene_rect_for_asset(layout_mode, asset, asset.layout_index, 0).map(f64::from))
+        .map(|asset| {
+            scene_rect_for_asset(layout_mode, asset, asset.layout_index, 0, &canvas_rects).map(f64::from)
+        })
 }
 
 fn point_in_rect(point: [f64; 2], rect: [f32; 4]) -> bool {
@@ -1334,13 +1418,15 @@ mod tests {
     use std::time::Duration;
 
     use glam::{DVec2, Vec2};
-    use viewport_engine::{Camera, SpatialHash};
+    use viewport_engine::{
+        CANVAS_FLOW_ROW_WIDTH, CANVAS_GAP, Camera, SpatialHash, WorldRect, canvas_display_size,
+    };
 
     use super::{
         AtlasAllocation, CameraUniform, FRAME_LATENCY_WINDOW_SIZE, FrameLatencyWindow, LayoutMode,
         PreviewKey, SceneAsset, build_scene_nodes, canvas_page_window, generate_instances,
         generate_scene_instances, grid_page_window, hit_test_scene, is_resident_preview_target,
-        query_scene_visibility, scene_asset_rect, scene_rect,
+        query_scene_visibility, scene_asset_rect, scene_rect, scene_rect_for_asset,
     };
 
     #[test]
@@ -1398,6 +1484,7 @@ mod tests {
     fn scene_layout_preserves_asset_count_and_finite_rects() {
         let assets = (0..128)
             .map(|index| SceneAsset {
+                grid_rect: None,
                 asset_key: index,
                 layout_index: index as usize,
                 resident: true,
@@ -1448,6 +1535,7 @@ mod tests {
     #[test]
     fn preview_target_must_still_be_resident_when_the_upload_arrives() {
         let mut scene_assets = [SceneAsset {
+            grid_rect: None,
             asset_key: 10,
             layout_index: 0,
             resident: false,
@@ -1512,6 +1600,7 @@ mod tests {
     fn hit_test_returns_the_asset_under_the_world_point() {
         let assets = vec![
             SceneAsset {
+                grid_rect: None,
                 asset_key: 10,
                 layout_index: 0,
                 resident: true,
@@ -1526,6 +1615,7 @@ mod tests {
                 active: false,
             },
             SceneAsset {
+                grid_rect: None,
                 asset_key: 20,
                 layout_index: 1,
                 resident: true,
@@ -1555,6 +1645,7 @@ mod tests {
     #[test]
     fn scene_asset_rect_resolves_known_assets() {
         let assets = vec![SceneAsset {
+            grid_rect: None,
             asset_key: 10,
             layout_index: 0,
             resident: true,
@@ -1577,6 +1668,7 @@ mod tests {
     fn persisted_canvas_rect_drives_rendering_and_picking_only_in_canvas() {
         let persisted = [-420.0, 175.0, 320.0, 180.0];
         let asset = SceneAsset {
+            grid_rect: None,
             asset_key: 10,
             layout_index: 0,
             resident: true,
@@ -1590,6 +1682,31 @@ mod tests {
             selected: false,
             active: false,
         };
+
+        let justified = SceneAsset {
+            grid_rect: Some([16.0, 900.0, 240.0, 180.0]),
+            ..asset
+        };
+        assert_eq!(
+            scene_asset_rect(LayoutMode::Grid, &[justified], 10),
+            Some([16.0, 900.0, 240.0, 180.0])
+        );
+        assert_eq!(
+            hit_test_scene(LayoutMode::Grid, &[justified], [120.0, 950.0]),
+            Some(10)
+        );
+        assert_eq!(
+            hit_test_scene(LayoutMode::Grid, &[justified], [120.0, 200.0]),
+            None
+        );
+        assert_eq!(
+            scene_rect_for_asset(LayoutMode::Grid, &justified, 0, 0, &HashMap::new()),
+            [16.0, 900.0, 240.0, 180.0]
+        );
+        assert_eq!(
+            scene_asset_rect(LayoutMode::Canvas, &[justified], 10),
+            Some(persisted.map(f64::from))
+        );
 
         assert_eq!(
             scene_asset_rect(LayoutMode::Canvas, &[asset], 10),
@@ -1607,8 +1724,54 @@ mod tests {
     }
 
     #[test]
+    fn unpositioned_canvas_assets_use_a_gapped_flow_instead_of_a_spiral() {
+        let assets = vec![
+            SceneAsset {
+                grid_rect: None,
+                asset_key: 10,
+                layout_index: 0,
+                resident: true,
+                aspect_ratio: 3.0 / 4.0,
+                color_seed: 1,
+                quarter_turns: 0,
+                straighten_degrees: 0.0,
+                crop_rect: [0.0, 0.0, 1.0, 1.0],
+                crop_editing: false,
+                canvas_rect: None,
+                selected: false,
+                active: false,
+            },
+            SceneAsset {
+                grid_rect: None,
+                asset_key: 20,
+                layout_index: 1,
+                resident: true,
+                aspect_ratio: 16.0 / 9.0,
+                color_seed: 2,
+                quarter_turns: 0,
+                straighten_degrees: 0.0,
+                crop_rect: [0.0, 0.0, 1.0, 1.0],
+                crop_editing: false,
+                canvas_rect: None,
+                selected: false,
+                active: false,
+            },
+        ];
+        let first = scene_asset_rect(LayoutMode::Canvas, &assets, 10).expect("first");
+        let second = scene_asset_rect(LayoutMode::Canvas, &assets, 20).expect("second");
+        let left = WorldRect::from_xywh(first[0], first[1], first[2], first[3]);
+        let right = WorldRect::from_xywh(second[0], second[1], second[2], second[3]);
+        assert!(!left.intersects(right.expanded(viewport_engine::CANVAS_GAP / 2.0 - 0.5)));
+        assert!(
+            (left.width() / left.height() - 3.0 / 4.0).abs() < 0.02,
+            "portrait ratio must be preserved"
+        );
+    }
+
+    #[test]
     fn crop_editing_keeps_outer_scene_rect_stable() {
         let full = SceneAsset {
+            grid_rect: None,
             asset_key: 10,
             layout_index: 0,
             resident: true,
@@ -1623,6 +1786,7 @@ mod tests {
             active: true,
         };
         let cropped = SceneAsset {
+            grid_rect: None,
             crop_rect: [0.2, 0.1, 0.5, 0.7],
             ..full
         };
@@ -1660,17 +1824,25 @@ mod tests {
     }
 
     #[test]
-    fn canvas_page_window_tracks_a_deep_spiral_position_without_unbounding_residency() {
-        let target_index = 8_192;
-        let target_rect = scene_rect(LayoutMode::Canvas, target_index, 7, 4.0 / 3.0, 0);
+    fn canvas_page_window_tracks_a_deep_flow_position_without_unbounding_residency() {
+        let target_index = 8_000;
+        let total: usize = 10_000;
+        let (typical_width, typical_height) = canvas_display_size(4.0 / 3.0);
+        let stride_x = typical_width + CANVAS_GAP;
+        let stride_y = typical_height + CANVAS_GAP;
+        let columns = (CANVAS_FLOW_ROW_WIDTH / stride_x).floor().max(1.0) as usize;
+        let rows = total.div_ceil(columns.max(1));
+        let origin_y = -((rows as f64) * stride_y) * 0.5;
+        let row = target_index / columns.max(1);
+        let column = target_index % columns.max(1);
         let mut camera = Camera::default();
         camera.resize(Vec2::new(1_200.0, 800.0), 2.0);
         camera.world_center = DVec2::new(
-            f64::from(target_rect[2].mul_add(0.5, target_rect[0])),
-            f64::from(target_rect[3].mul_add(0.5, target_rect[1])),
+            (column as f64 + 0.5).mul_add(stride_x, -(columns as f64 * stride_x) * 0.5),
+            (row as f64 + 0.5).mul_add(stride_y, origin_y),
         );
 
-        let window = canvas_page_window(camera, 10_000, 512, 2);
+        let window = canvas_page_window(camera, total, 512, 2);
         assert_eq!(window.offset % 512, 0);
         assert!(window.offset > 0);
         assert!(window.limit <= 1_024);
@@ -1682,6 +1854,7 @@ mod tests {
     fn focus_layout_renders_only_the_active_asset() {
         let assets = vec![
             SceneAsset {
+                grid_rect: None,
                 asset_key: 10,
                 layout_index: 0,
                 resident: true,
@@ -1696,6 +1869,7 @@ mod tests {
                 active: false,
             },
             SceneAsset {
+                grid_rect: None,
                 asset_key: 20,
                 layout_index: 1,
                 resident: true,
@@ -1723,6 +1897,7 @@ mod tests {
     fn compare_layout_renders_and_picks_only_the_first_six_selected_assets() {
         let assets = (0..9)
             .map(|index| SceneAsset {
+                grid_rect: None,
                 asset_key: u128::from(index + 10),
                 layout_index: index as usize,
                 resident: true,
@@ -1800,6 +1975,7 @@ mod tests {
     fn visibility_separates_camera_bounds_from_overscan() {
         let assets = (0..36)
             .map(|index| SceneAsset {
+                grid_rect: None,
                 asset_key: u128::from(index),
                 layout_index: index as usize,
                 resident: true,

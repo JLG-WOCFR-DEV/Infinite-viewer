@@ -39,6 +39,7 @@ interface ApplicationToolbarProps {
   readonly sidebarVisible: boolean;
   readonly inspectorVisible: boolean;
   readonly zoomControlsVisible: boolean;
+  readonly gridTargetHeight: number;
   readonly onNavigateFocus: (delta: -1 | 1) => void;
   readonly onSelectLayout: (layoutMode: BrowseLayoutMode) => void;
   readonly onEnterCompare: () => void;
@@ -98,6 +99,14 @@ const styles = stylex.create({
       animationIterationCount: 1,
     },
   },
+  densityValue: {
+    minWidth: 36,
+    padding: '0 4px',
+    fontSize: 11,
+    fontVariantNumeric: 'tabular-nums',
+    color: viewerTokens.textMuted,
+    textAlign: 'center',
+  },
 });
 
 export function ApplicationToolbar({
@@ -117,6 +126,7 @@ export function ApplicationToolbar({
   sidebarVisible,
   inspectorVisible,
   zoomControlsVisible,
+  gridTargetHeight,
   onNavigateFocus,
   onSelectLayout,
   onEnterCompare,
@@ -209,13 +219,18 @@ export function ApplicationToolbar({
           <>
             <IconButton
               data-testid="zoom-out"
-              label="Dézoomer"
+              label={layoutMode === 'grid' ? 'Réduire les vignettes' : 'Dézoomer'}
               icon={<ZoomOut size={16} strokeWidth={1.7} />}
               onClick={() => onZoom(-1)}
             />
+            {layoutMode === 'grid' ? (
+              <span data-testid="thumbnail-size-value" {...stylex.props(styles.densityValue)}>
+                ×{(gridTargetHeight / 164).toFixed(1)}
+              </span>
+            ) : null}
             <IconButton
               data-testid="zoom-in"
-              label="Zoomer"
+              label={layoutMode === 'grid' ? 'Agrandir les vignettes' : 'Zoomer'}
               icon={<ZoomIn size={16} strokeWidth={1.7} />}
               onClick={() => onZoom(1)}
             />

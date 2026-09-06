@@ -28,7 +28,7 @@ function asset(assetId: string, locationKey: string): BrowseAsset {
 }
 
 describe('createLibrarySelectionView', () => {
-  it('preserves selection order and ignores locations outside the loaded window', () => {
+  it('preserves selection order and reports locations outside the loaded window', () => {
     const first = asset('asset-1', 'location-1');
     const second = asset('asset-2', 'location-2');
     const view = createLibrarySelectionView([first, second], 'location-2', [
@@ -38,6 +38,9 @@ describe('createLibrarySelectionView', () => {
     ]);
     expect(view.selectedAsset).toBe(second);
     expect(view.selectedAssets).toEqual([second, first]);
+    expect(view.unresolvedSelectedCount).toBe(1);
+    expect(view.selectionFullyResident).toBe(false);
+    expect(view.selectedLocationCount).toBe(3);
   });
 
   it('deduplicates content assets while retaining distinct selected locations', () => {

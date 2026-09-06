@@ -71,11 +71,16 @@ interface InfiniteViewerE2EBridge {
   readonly installRenameScenario: (scenario: E2ERenameScenario | null) => void;
   readonly setLibraryReadDelay: (delayMs: number) => void;
   readonly getActiveLibraryReadCount: () => number;
+  readonly getSelection: () => {
+    readonly selectedLocationKey: string | null;
+    readonly selectedLocationKeys: ReadonlyArray<string>;
+  };
   readonly navigateBrowseWindow: (offset: number, limit: number) => void;
   readonly clearSelection: () => void;
   readonly getCatalogAssets: () => ReadonlyArray<BrowseAsset>;
   readonly getResumeExecuteCount: () => number;
   readonly selectLocation: (locationKey: string, mode?: AssetSelectionMode) => void;
+  readonly selectLocationSet: (locationKeys: ReadonlyArray<string>) => void;
 }
 
 const E2E_RENAME_CURSOR_PREFIX = 'ivr1_';
@@ -455,6 +460,13 @@ export function installE2EBridge(): void {
       libraryReadDelayMs = Math.max(0, delayMs);
     },
     getActiveLibraryReadCount: () => activeLibraryReadCount,
+    getSelection: () => {
+      const state = useLibraryStore.getState();
+      return {
+        selectedLocationKey: state.selectedLocationKey,
+        selectedLocationKeys: [...state.selectedLocationKeys],
+      };
+    },
     navigateBrowseWindow: (offset, limit) => {
       if (!catalogRootId) throw new Error('No E2E catalogue root is installed.');
       const state = useLibraryStore.getState();
@@ -474,5 +486,7 @@ export function installE2EBridge(): void {
     getCatalogAssets: () => sortedCatalogAssets(EMPTY_BROWSE_CLASSIFICATION_FILTER),
     selectLocation: (locationKey, mode = 'replace') =>
       useLibraryStore.getState().selectLocation(locationKey, mode),
+    selectLocationSet: (locationKeys: ReadonlyArray<string>) =>
+      useLibraryStore.getState().selectLocationSet(locationKeys),
   };
 }

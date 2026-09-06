@@ -82,6 +82,21 @@ describe('macOS gallery theme', () => {
     await expect($('[data-testid="filter-result"]')).toHaveText('');
   });
 
+  it('names grid density separately from canvas zoom', async () => {
+    await $('[data-testid="preferences-trigger"]').click();
+    await $('[data-testid="preferences-tab-interface"]').click();
+    await $('[data-testid="preferences-preset-balanced"]').click();
+    await $('[data-testid="preferences-done"]').click();
+    await expect($('[data-testid="zoom-in"]')).toHaveAttribute('aria-label', 'Agrandir les vignettes');
+    await expect($('[data-testid="zoom-out"]')).toHaveAttribute('aria-label', 'Réduire les vignettes');
+    await expect($('[data-testid="thumbnail-size-value"]')).toHaveText('×1.0');
+    await $('[data-testid="layout-canvas"]').click();
+    await expect($('[data-testid="zoom-in"]')).toHaveAttribute('aria-label', 'Zoomer');
+    await expect($('[data-testid="thumbnail-size-value"]')).not.toExist();
+    await $('[data-testid="layout-grid"]').click();
+    await expect($('[data-testid="thumbnail-size-value"]')).toHaveText('×1.0');
+  });
+
   it('keeps the light and dark chrome accessible at minimum size with enlarged text', async () => {
     await browser.execute(() => {
       localStorage.setItem('infinite-viewer.ui-preferences.v1', JSON.stringify({ fontScale: 1.3 }));

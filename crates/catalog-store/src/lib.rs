@@ -53,7 +53,7 @@ const MAX_BROWSE_LOCATION_KEYS: usize = 10_000;
 const MAX_COLLECTION_NAME_CHARS: usize = 80;
 const MAX_USER_RENAME_OPERATION_PAGE_SIZE: usize = 100;
 const MAX_ASSET_NOTE_CHARS: usize = 8_192;
-const MAX_CANVAS_POSITION_BATCH: usize = 1_024;
+const MAX_CANVAS_POSITION_BATCH: usize = 4_096;
 const USER_NOTE_NAMESPACE: &str = "user";
 const USER_NOTE_KEY: &str = "note";
 #[cfg(test)]
@@ -275,6 +275,35 @@ pub struct BrowseAssetRecord {
     pub crop: Option<NormalizedRect>,
     pub preview_cache_path: Option<String>,
     pub canvas_rect: Option<CanvasRect>,
+}
+
+/// Complete-result metadata for native layout; deliberately excludes paths, previews and pixels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BrowseLayoutAsset {
+    pub asset_id: Uuid,
+    pub location_key: Uuid,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub quarter_turns: u8,
+    pub crop_width: f64,
+    pub crop_height: f64,
+    pub canvas_rect: Option<CanvasRect>,
+}
+
+impl BrowseLayoutAsset {
+    #[must_use]
+    pub fn display_aspect(&self) -> f64 {
+        let source = match (self.width, self.height) {
+            (Some(width), Some(height)) if width > 0 && height > 0 => f64::from(width) / f64::from(height),
+            _ => 4.0 / 3.0,
+        };
+        let oriented = if self.quarter_turns % 2 == 1 {
+            1.0 / source
+        } else {
+            source
+        };
+        oriented * self.crop_width.clamp(0.000_1, 1.0) / self.crop_height.clamp(0.000_1, 1.0)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -1991,6 +2020,91 @@ impl CatalogStore {
         limit: usize,
     ) -> Result<BrowsePage, CatalogError> {
         self.list_scoped_browse_assets(root_id, None, filter, offset, limit)
+    }
+
+    /// Reads the complete ordered layout metadata in one `SQLite` statement. Uses the same scope and
+    /// ordering as browse pages, without the correlated preview-cache lookup for each image.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid rating, malformed stored geometry or a `SQLite` failure.
+    pub fn list_browse_layout(
+        &self,
+        root_id: Uuid,
+        collection_id: Option<Uuid>,
+        filter: &BrowseClassificationFilter,
+    ) -> Result<Vec<BrowseLayoutAsset>, CatalogError> {
+        if let Some(rating) = filter.minimum_rating
+            && !(1..=5).contains(&rating)
+        {
+            return Err(CatalogError::InvalidMinimumBrowseRating(rating));
+        }
+        let mut statement = self.connection.prepare_cached(
+            "SELECT assets.id, locations.location_id, assets.width, assets.height,
+                    COALESCE(geometry.quarter_turns, 0),
+                    COALESCE(geometry.crop_width, 1.0), COALESCE(geometry.crop_height, 1.0),
+                    node.x, node.y, node.width, node.height
+             FROM asset_locations locations
+             JOIN assets ON assets.id = locations.asset_id
+             LEFT JOIN geometry_edits geometry ON geometry.asset_id = assets.id
+             LEFT JOIN boards board ON board.root_id = locations.root_id AND board.is_default = 1
+             LEFT JOIN board_nodes node ON node.board_id = board.id
+               AND node.location_id = locations.location_id AND node.node_kind = 'asset'
+             WHERE locations.root_id = ?1 AND locations.path_key_verified = 1
+               AND (?2 IS NULL OR assets.rating >= ?2)
+               AND (?3 = 0 OR assets.favorite = 1)
+               AND (?4 IS NULL OR assets.label = ?4)
+               AND (?5 IS NULL OR EXISTS (
+                 SELECT 1 FROM collection_items items
+                 WHERE items.collection_id = ?5 AND items.asset_id = assets.id
+               ))
+             ORDER BY
+               CASE WHEN ?5 IS NULL THEN 0 ELSE (
+                 SELECT items.position FROM collection_items items
+                 WHERE items.collection_id = ?5 AND items.asset_id = assets.id
+               ) END,
+               locations.relative_path COLLATE NOCASE, assets.id",
+        )?;
+        let rows = statement.query_map(
+            params![
+                root_id,
+                filter.minimum_rating,
+                filter.favorite_only,
+                filter.label.as_deref(),
+                collection_id
+            ],
+            |row| {
+                let canvas_rect = row
+                    .get::<_, Option<f64>>(7)?
+                    .map(|x| {
+                        Ok::<_, rusqlite::Error>(CanvasRect {
+                            x,
+                            y: row.get(8)?,
+                            width: row.get(9)?,
+                            height: row.get(10)?,
+                        })
+                    })
+                    .transpose()?;
+                Ok(BrowseLayoutAsset {
+                    asset_id: row.get(0)?,
+                    location_key: row.get(1)?,
+                    width: row.get(2)?,
+                    height: row.get(3)?,
+                    quarter_turns: row.get(4)?,
+                    crop_width: row.get(5)?,
+                    crop_height: row.get(6)?,
+                    canvas_rect,
+                })
+            },
+        )?;
+        let mut assets = Vec::new();
+        for row in rows {
+            let asset = row?;
+            if let Some(rect) = asset.canvas_rect {
+                CanvasRect::new(rect.x, rect.y, rect.width, rect.height)?;
+            }
+            assets.push(asset);
+        }
+        Ok(assets)
     }
 
     fn list_scoped_browse_assets(
@@ -12133,6 +12247,21 @@ mod tests {
         assert_eq!(minimum_page.total, 3);
         assert_eq!(minimum_page.offset, 1);
         assert_eq!(minimum_page.assets[0].file_name, "b-yellow-four.png");
+        let layout = store.list_browse_layout(report.root_id, None, &minimum_three)?;
+        assert_eq!(layout.len(), minimum_page.total);
+        assert_eq!(layout[1].location_key, minimum_page.assets[0].location_key);
+        for (index, item) in layout.iter().enumerate() {
+            let paged = store.list_filtered_browse_assets(report.root_id, &minimum_three, index, 1)?;
+            assert_eq!(item.location_key, paged.assets[0].location_key);
+            assert_eq!(item.width, paged.assets[0].width);
+            assert_eq!(item.height, paged.assets[0].height);
+            assert!(item.display_aspect().is_finite() && item.display_aspect() > 0.0);
+        }
+        assert!(
+            store
+                .list_browse_layout(Uuid::new_v4(), None, &minimum_three)?
+                .is_empty()
+        );
 
         let combined = BrowseClassificationFilter {
             minimum_rating: Some(4),
@@ -12142,6 +12271,12 @@ mod tests {
         let combined_page = store.list_filtered_browse_assets(report.root_id, &combined, 0, 10)?;
         assert_eq!(combined_page.total, 1);
         assert_eq!(combined_page.assets[0].file_name, "b-yellow-four.png");
+        let combined_layout = store.list_browse_layout(report.root_id, None, &combined)?;
+        assert_eq!(combined_layout.len(), 1);
+        assert_eq!(
+            combined_layout[0].location_key,
+            combined_page.assets[0].location_key
+        );
 
         let favorites = store.list_filtered_browse_assets(
             report.root_id,
@@ -12260,6 +12395,28 @@ mod tests {
         )?;
         assert_eq!(collection_page.total, 2);
         assert_eq!(collection_page.assets.len(), 2);
+        let layout = store.list_browse_layout(
+            report.root_id,
+            Some(collection.id),
+            &BrowseClassificationFilter::default(),
+        )?;
+        assert_eq!(
+            layout.iter().map(|item| item.location_key).collect::<Vec<_>>(),
+            collection_page
+                .assets
+                .iter()
+                .map(|item| item.location_key)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            store
+                .list_browse_layout(
+                    other_report.root_id,
+                    Some(collection.id),
+                    &BrowseClassificationFilter::default()
+                )?
+                .is_empty()
+        );
 
         assert!(store.update_asset_classification(page.assets[0].asset_id, 5, true, None, 30)?);
         let favorite_page = store.list_manual_collection_assets(

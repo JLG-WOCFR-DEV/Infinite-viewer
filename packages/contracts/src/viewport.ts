@@ -1,6 +1,6 @@
 import { Schema } from 'effect';
 
-import { CanvasRectSchema, NormalizedCropSchema } from './browse';
+import { BrowseClassificationFilterSchema, CanvasRectSchema, NormalizedCropSchema } from './browse';
 
 export const LayoutModeSchema = Schema.Literal('grid', 'canvas', 'compare', 'focus');
 export type LayoutMode = typeof LayoutModeSchema.Type;
@@ -48,13 +48,66 @@ export const ViewportSceneAssetSchema = Schema.Struct({
 });
 export type ViewportSceneAsset = typeof ViewportSceneAssetSchema.Type;
 
+export const ViewportCatalogContextSchema = Schema.Struct({
+  rootId: Schema.UUID,
+  collectionId: Schema.NullOr(Schema.UUID),
+  filter: BrowseClassificationFilterSchema,
+  revision: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+});
+export type ViewportCatalogContext = typeof ViewportCatalogContextSchema.Type;
+
 export const ViewportScenePayloadSchema = Schema.Struct({
+  catalogContext: Schema.optional(Schema.NullOr(ViewportCatalogContextSchema)),
   totalAssets: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
   windowOffset: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
   windowLimit: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
   assets: Schema.Array(ViewportSceneAssetSchema),
 });
 export type ViewportScenePayload = typeof ViewportScenePayloadSchema.Type;
+
+export const GridDirectionSchema = Schema.Literal(
+  'previous',
+  'next',
+  'up',
+  'down',
+  'pageUp',
+  'pageDown',
+  'first',
+  'last',
+);
+export type GridDirection = typeof GridDirectionSchema.Type;
+
+export const ViewportGridDensityPayloadSchema = Schema.Struct({
+  targetHeight: Schema.Number.pipe(Schema.positive()),
+});
+export type ViewportGridDensityPayload = typeof ViewportGridDensityPayloadSchema.Type;
+
+export const ViewportGridNavigatePayloadSchema = Schema.Struct({
+  direction: GridDirectionSchema,
+  currentItemId: Schema.NullOr(Schema.UUID),
+});
+export type ViewportGridNavigatePayload = typeof ViewportGridNavigatePayloadSchema.Type;
+
+export const ViewportGridNavigateResultSchema = Schema.Struct({
+  itemId: Schema.UUID,
+  index: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  total: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+});
+export type ViewportGridNavigateResult = typeof ViewportGridNavigateResultSchema.Type;
+
+export const ViewportGridLayoutItemSchema = Schema.Struct({
+  locationKey: Schema.UUID,
+  assetId: Schema.String,
+  layoutIndex: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+});
+export type ViewportGridLayoutItem = typeof ViewportGridLayoutItemSchema.Type;
+
+export const ViewportGridSnapshotSchema = Schema.Struct({
+  targetHeight: Schema.Number.pipe(Schema.positive()),
+  total: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  items: Schema.Array(ViewportGridLayoutItemSchema),
+});
+export type ViewportGridSnapshot = typeof ViewportGridSnapshotSchema.Type;
 
 /** Coordinates are logical viewport pixels, independent of the display scale factor. */
 export const ViewportPickPayloadSchema = Schema.Struct({
@@ -171,6 +224,7 @@ export type ViewportCropUpdate = typeof ViewportCropUpdateSchema.Type;
 export const ViewportCanvasPositionUpdateSchema = Schema.Struct({
   itemId: Schema.UUID,
   rect: CanvasRectSchema,
+  previousRect: Schema.optional(Schema.NullOr(CanvasRectSchema)),
 });
 export type ViewportCanvasPositionUpdate = typeof ViewportCanvasPositionUpdateSchema.Type;
 
@@ -180,6 +234,11 @@ export const ViewportCanvasPositionCommitSchema = Schema.Struct({
 });
 export type ViewportCanvasPositionCommit = typeof ViewportCanvasPositionCommitSchema.Type;
 
+export const ViewportCanvasSelectionCommitSchema = Schema.Struct({
+  itemIds: Schema.Array(Schema.UUID),
+});
+export type ViewportCanvasSelectionCommit = typeof ViewportCanvasSelectionCommitSchema.Type;
+
 export const ViewportInputResultSchema = Schema.Struct({
   appliedEvents: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
   worldCenter: Schema.Tuple(Schema.Number, Schema.Number),
@@ -187,6 +246,8 @@ export const ViewportInputResultSchema = Schema.Struct({
   animating: Schema.Boolean,
   cropUpdate: Schema.NullOr(ViewportCropUpdateSchema),
   canvasPositionCommit: Schema.NullOr(ViewportCanvasPositionCommitSchema),
+  canvasSelectionCommit: Schema.NullOr(ViewportCanvasSelectionCommitSchema),
+  canvasMarquee: Schema.NullOr(Schema.Tuple(Schema.Number, Schema.Number, Schema.Number, Schema.Number)),
   viewport: ViewportSyncResultSchema,
 });
 export type ViewportInputResult = typeof ViewportInputResultSchema.Type;
@@ -218,4 +279,7 @@ export const VIEWPORT_COMMANDS = {
   pageWindow: 'viewport_page_window',
   ingestPreview: 'viewport_ingest_preview',
   loadCachedPreview: 'viewport_load_cached_preview',
+  setGridDensity: 'viewport_set_grid_density',
+  navigateGrid: 'viewport_navigate_grid',
+  gridSnapshot: 'viewport_grid_snapshot',
 } as const;

@@ -106,12 +106,30 @@ describe('library selection', () => {
     expect(moveActiveLocationToSelectionBoundary(compared, 'last').selectedLocationKey).toBe(locationKey(4));
   });
 
-  it('ignores identifiers outside the resident window', () => {
+  it('ignores identifiers outside the ordered result', () => {
     expect(applyLocationSelection(state(), 'outside', 'replace')).toEqual({
       selectedLocationKey: locationKey(1),
       selectedLocationKeys: [locationKey(1)],
       selectionAnchorLocationKey: locationKey(1),
     });
+  });
+
+  it('selects and ranges across identities that are not in the resident page', () => {
+    const fullOrder = [locationKey(0), locationKey(1), locationKey(2), locationKey(8), locationKey(9)];
+    const partial = state({
+      assets: [asset(0), asset(1)],
+      orderedLocationKeys: fullOrder,
+    });
+    const selected = applyLocationSelection(partial, locationKey(8), 'replace');
+    expect(selected.selectedLocationKey).toBe(locationKey(8));
+    expect(selected.selectedLocationKeys).toEqual([locationKey(8)]);
+    expect(selectAllAssets(partial).selectedLocationKeys).toEqual(fullOrder);
+    expect(applyLocationSelection(partial, locationKey(9), 'range').selectedLocationKeys).toEqual([
+      locationKey(1),
+      locationKey(2),
+      locationKey(8),
+      locationKey(9),
+    ]);
   });
 
   it('distinguishes two hardlink locations that share one asset identity', () => {

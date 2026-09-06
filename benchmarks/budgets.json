@@ -93,6 +93,20 @@
         "maxUs": 1000000,
         "minimumSamples": 20,
         "minimumDurationMs": 0
+      },
+      "grid-reflow-50k": {
+        "p95Us": 8000,
+        "p99Us": 12000,
+        "maxUs": 20000,
+        "minimumSamples": 250,
+        "minimumDurationMs": 0
+      },
+      "grid-navigation-50k": {
+        "p95Us": 250,
+        "p99Us": 500,
+        "maxUs": 5000,
+        "minimumSamples": 1000,
+        "minimumDurationMs": 0
       }
     },
     "ci": {
@@ -186,6 +200,20 @@
         "maxUs": 1000000,
         "minimumSamples": 20,
         "minimumDurationMs": 0
+      },
+      "grid-reflow-50k": {
+        "p95Us": 8000,
+        "p99Us": 12000,
+        "maxUs": 20000,
+        "minimumSamples": 1000,
+        "minimumDurationMs": 1000
+      },
+      "grid-navigation-50k": {
+        "p95Us": 250,
+        "p99Us": 500,
+        "maxUs": 5000,
+        "minimumSamples": 1000,
+        "minimumDurationMs": 1000
       }
     },
     "workstation": {
@@ -300,6 +328,20 @@
         "maxUs": 1000000,
         "minimumSamples": 20,
         "minimumDurationMs": 0
+      },
+      "grid-reflow-50k": {
+        "p95Us": 8000,
+        "p99Us": 12000,
+        "maxUs": 20000,
+        "minimumSamples": 1000,
+        "minimumDurationMs": 1000
+      },
+      "grid-navigation-50k": {
+        "p95Us": 250,
+        "p99Us": 500,
+        "maxUs": 5000,
+        "minimumSamples": 1000,
+        "minimumDurationMs": 1000
       }
     }
   }

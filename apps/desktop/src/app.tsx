@@ -1,10 +1,11 @@
 import {
   type BrowseClassificationFilter,
   type CanvasPositionBatchUpdate,
+  type CanvasRect,
   type ViewportSyncResult,
 } from '@infinite-viewer/contracts';
 import { Effect } from 'effect';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { ApplicationDeferredSurfaces } from './components/application-deferred-surfaces';
 import { ApplicationFrame } from './components/application-frame';
@@ -25,6 +26,7 @@ import { useAssetGeometryEditor } from './hooks/use-asset-geometry-editor';
 import { useBrowseClassificationFilter } from './hooks/use-browse-classification-filter';
 import { useBrowsePageWindow } from './hooks/use-browse-page-window';
 import { useFocusNavigation } from './hooks/use-focus-navigation';
+import { useGridNavigation } from './hooks/use-grid-navigation';
 import { useLibraryFolderIntake } from './hooks/use-library-folder-intake';
 import { useLibraryScanController } from './hooks/use-library-scan-controller';
 import { useLibrarySelectionView } from './hooks/use-library-selection-view';
@@ -44,9 +46,26 @@ import {
   scanLibraryFolder,
   setLibraryCanvasPositions,
 } from './services/library-service';
-import { applyViewportInput, resetViewportCamera, revealViewportItem } from './services/viewport-service';
+import {
+  applyViewportInput,
+  resetViewportCamera,
+  revealViewportItem,
+  setViewportGridDensity,
+  readViewportGridSnapshot,
+} from './services/viewport-service';
+import {
+  createCanvasHistory,
+  historyPositionsForRedo,
+  historyPositionsForUndo,
+} from './stores/canvas-history';
 import { useLibraryStore } from './stores/use-library-store';
-import type { ChromePreset, UiPreferences } from './stores/use-ui-store';
+import {
+  DEFAULT_GRID_TARGET_HEIGHT,
+  MAX_GRID_TARGET_HEIGHT,
+  MIN_GRID_TARGET_HEIGHT,
+  type ChromePreset,
+  type UiPreferences,
+} from './stores/use-ui-store';
 
 const EMPTY_RENDERER_STATE: ViewportSyncResult = {
   ready: false,
@@ -78,6 +97,8 @@ export function App() {
   const [rendererState, setRendererState] = useState(EMPTY_RENDERER_STATE);
   const renameSessionRef = useRef<RenameSession | null>(null);
   const canvasPositionGenerationsRef = useRef(new Map<string, number>());
+  const canvasHistoryRef = useRef(createCanvasHistory());
+  const canvasHistoryPlaybackRef = useRef(false);
   const isLibraryScanBlocked = useCallback(() => renameSessionRef.current !== null, []);
   const isLibrarySwitchBlocked = useCallback(() => {
     const status = useLibraryStore.getState().status;
@@ -110,6 +131,9 @@ export function App() {
     if (stores.favoritesVisible || !favoriteOnly) return;
     setBrowseFilter((current) => ({ ...current, favoriteOnly: false }));
   }, [favoriteOnly, setBrowseFilter, stores.favoritesVisible]);
+  useEffect(() => {
+    canvasHistoryRef.current.clear();
+  }, [stores.rootId]);
   const prepareLibraryChange = useCallback(() => {
     resetBrowse();
     selectCollection(null);
@@ -136,6 +160,18 @@ export function App() {
     openSamples: openSampleLibrary,
     ingestFolderGrant: scan.ingestFolderGrant,
   });
+  const catalogContext = useMemo(
+    () =>
+      stores.rootId
+        ? {
+            rootId: stores.rootId,
+            collectionId: collections.activeCollectionId,
+            filter: browse.filter,
+            revision: stores.catalogRevision,
+          }
+        : null,
+    [browse.filter, collections.activeCollectionId, stores.catalogRevision, stores.rootId],
+  );
   const selection = useLibrarySelectionView(
     stores.assets,
     stores.selectedLocationKey,
@@ -148,6 +184,51 @@ export function App() {
     collectionId: collections.activeCollectionId,
     selectedLayoutIndex: selection.selectedAsset?.layoutIndex ?? null,
   });
+  const gridNavigation = useGridNavigation({
+    rootId: stores.rootId,
+    total: stores.libraryTotal,
+    filter: browse.filter,
+    collectionId: collections.activeCollectionId,
+    selectedLayoutIndex: selection.selectedAsset?.layoutIndex ?? null,
+  });
+  const setOrderedLocationKeys = stores.setOrderedLocationKeys;
+  const libraryTotal = stores.libraryTotal;
+  const layoutMode = stores.layoutMode;
+  const gridTargetHeight = stores.gridTargetHeight;
+  const zoomSensitivity = stores.zoomSensitivity;
+  const updatePreferences = stores.updatePreferences;
+  useEffect(() => {
+    void setViewportGridDensity({ targetHeight: gridTargetHeight }).catch((error: unknown) => {
+      console.error('Grid density restore failed', error);
+    });
+  }, [gridTargetHeight]);
+  useEffect(() => {
+    if (!catalogContext) {
+      setOrderedLocationKeys([]);
+      return undefined;
+    }
+    let cancelled = false;
+    const loadSnapshot = async () => {
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        if (cancelled) return;
+        // oxlint-disable-next-line eslint/no-await-in-loop -- Native catalog identity list can arrive after the first scene.
+        const snapshot = await readViewportGridSnapshot();
+        if (cancelled) return;
+        if (snapshot.total > 0 || libraryTotal === 0) {
+          setOrderedLocationKeys(snapshot.items.map((item) => item.locationKey));
+          return;
+        }
+        // oxlint-disable-next-line eslint/no-await-in-loop -- Backoff until the native identity catalog is displayable.
+        await new Promise((resolve) => {
+          window.setTimeout(resolve, 40 * (attempt + 1));
+        });
+      }
+    };
+    void loadSnapshot().catch((error: unknown) => console.error('Grid snapshot failed', error));
+    return () => {
+      cancelled = true;
+    };
+  }, [catalogContext, libraryTotal, setOrderedLocationKeys]);
   const comparisonInspectionActive =
     stores.layoutMode === 'compare' ||
     (stores.layoutMode === 'focus' && stores.focusReturnMode === 'compare');
@@ -211,6 +292,17 @@ export function App() {
 
   const handleZoom = useCallback(
     (direction: -1 | 1) => {
+      if (layoutMode === 'grid') {
+        const next = Math.min(
+          MAX_GRID_TARGET_HEIGHT,
+          Math.max(MIN_GRID_TARGET_HEIGHT, gridTargetHeight * 2 ** (direction * 0.25 * zoomSensitivity)),
+        );
+        updatePreferences({ gridTargetHeight: next });
+        void setViewportGridDensity({ targetHeight: next })
+          .then(setRendererState)
+          .catch((error: unknown) => console.error('Grid density change failed', error));
+        return;
+      }
       const viewport = document.querySelector<HTMLElement>('[data-testid="atlas-viewport"]');
       if (!viewport) return;
       const rect = viewport.getBoundingClientRect();
@@ -220,15 +312,24 @@ export function App() {
             type: 'zoom',
             x: rect.width * 0.5,
             y: rect.height * 0.5,
-            deltaLog2: direction * 0.25 * stores.zoomSensitivity,
+            deltaLog2: direction * 0.25 * zoomSensitivity,
           },
         ],
       })
         .then((result) => setRendererState(result.viewport))
         .catch((error: unknown) => console.error('Viewport zoom failed', error));
     },
-    [stores.zoomSensitivity],
+    [gridTargetHeight, layoutMode, updatePreferences, zoomSensitivity],
   );
+
+  const handleResetCamera = useCallback(() => {
+    if (layoutMode === 'grid') {
+      updatePreferences({ gridTargetHeight: DEFAULT_GRID_TARGET_HEIGHT });
+    }
+    void resetViewportCamera()
+      .then(setRendererState)
+      .catch((error: unknown) => console.error('Viewport camera reset failed', error));
+  }, [layoutMode, updatePreferences]);
 
   const handlePreferencesOpenChange = useCallback(
     (open: boolean) => {
@@ -246,50 +347,45 @@ export function App() {
     [applyChromePreset, setDiagnosticConsoleOpen],
   );
 
-  useApplicationShortcuts({
-    commandPaletteOpen: palette.open,
-    preferencesOpen: stores.preferencesOpen,
-    cropDraftActive: geometry.draft !== null,
-    layoutMode: stores.layoutMode,
-    renameActive: rename.session !== null,
-    selectedLocationKey: stores.selectedLocationKey,
-    selectedAssetCount: selection.selectedAssets.length,
-    selectedContentAssets: selection.selectedContentAssets,
-    shortcutBindings: stores.shortcutBindings,
-    onSetCommandPaletteOpen: palette.setOpen,
-    onSetPreferencesOpen: handlePreferencesOpenChange,
-    onToggleDiagnosticConsole: stores.toggleDiagnosticConsole,
-    onDiscardCrop: geometry.discardCrop,
-    onEnterCompare: stores.enterCompare,
-    onExitCompare: stores.exitCompare,
-    onEnterFocus: stores.enterFocus,
-    onExitFocus: stores.exitFocus,
-    onApplyCrop: geometry.applyCrop,
-    onRotate: geometry.rotate,
-    onClassificationChange: classification.change,
-    onSelectAll: stores.selectAllAssets,
-    onNavigateFocus: navigateActive,
-    onNavigateFocusBoundary: navigateActiveBoundary,
-    onMoveSelection: stores.moveSelection,
-    onMoveSelectionToBoundary: stores.moveSelectionToBoundary,
-    onRevealSelection: handleRevealSelectionFromShortcut,
-    onZoom: handleZoom,
-  });
-
   const handleRendererStateChange = useCallback((result: ViewportSyncResult) => {
     setRendererState(result);
   }, []);
 
   const handleCanvasPositionChange = useCallback(
-    (update: CanvasPositionBatchUpdate, anchorLocationKey: string) => {
+    (
+      update: CanvasPositionBatchUpdate,
+      anchorLocationKey: string,
+      previous: ReadonlyArray<{
+        readonly locationKey: string;
+        readonly rect: CanvasRect | null;
+      }> = [],
+    ) => {
       const state = useLibraryStore.getState();
       if (state.rootId !== update.rootId || update.positions.length === 0) return;
       const assetsByLocation = new Map(state.assets.map((asset) => [asset.locationKey, asset] as const));
-      if (update.positions.some((position) => !assetsByLocation.has(position.locationKey))) return;
+      const previousByLocation = new Map(previous.map((entry) => [entry.locationKey, entry.rect] as const));
       const previousPositions = update.positions.map((position) => ({
         locationKey: position.locationKey,
-        rect: assetsByLocation.get(position.locationKey)?.canvasRect ?? null,
+        rect: previousByLocation.has(position.locationKey)
+          ? (previousByLocation.get(position.locationKey) ?? null)
+          : (assetsByLocation.get(position.locationKey)?.canvasRect ?? null),
       }));
+      if (!canvasHistoryPlaybackRef.current) {
+        canvasHistoryRef.current.push({
+          rootId: update.rootId,
+          positions: update.positions.flatMap((position, index) => {
+            const after = position.rect;
+            if (!after) return [];
+            return [
+              {
+                locationKey: position.locationKey,
+                before: previousPositions[index]?.rect ?? null,
+                after,
+              },
+            ];
+          }),
+        });
+      }
       const generations = canvasPositionGenerationsRef.current;
       const commitGenerations = new Map<string, number>();
       for (const position of update.positions) {
@@ -329,6 +425,80 @@ export function App() {
     },
     [],
   );
+
+  const playCanvasHistory = useCallback(
+    (
+      rootId: string,
+      positions: ReadonlyArray<{
+        readonly locationKey: string;
+        readonly rect: CanvasRect;
+      }>,
+    ) => {
+      if (positions.length === 0) return;
+      canvasHistoryPlaybackRef.current = true;
+      handleCanvasPositionChange({ rootId, positions }, positions[0]?.locationKey ?? '', []);
+      canvasHistoryPlaybackRef.current = false;
+    },
+    [handleCanvasPositionChange],
+  );
+
+  const handleUndoCanvas = useCallback(() => {
+    const rootId = useLibraryStore.getState().rootId;
+    if (!rootId) return;
+    const entry = canvasHistoryRef.current.undo();
+    if (!entry || entry.rootId !== rootId) {
+      if (entry) canvasHistoryRef.current.redo();
+      return;
+    }
+    playCanvasHistory(rootId, historyPositionsForUndo(entry));
+  }, [playCanvasHistory]);
+
+  const handleRedoCanvas = useCallback(() => {
+    const rootId = useLibraryStore.getState().rootId;
+    if (!rootId) return;
+    const entry = canvasHistoryRef.current.redo();
+    if (!entry || entry.rootId !== rootId) {
+      if (entry) canvasHistoryRef.current.undo();
+      return;
+    }
+    playCanvasHistory(rootId, historyPositionsForRedo(entry));
+  }, [playCanvasHistory]);
+
+  useApplicationShortcuts({
+    commandPaletteOpen: palette.open,
+    preferencesOpen: stores.preferencesOpen,
+    cropDraftActive: geometry.draft !== null,
+    layoutMode: stores.layoutMode,
+    renameActive: rename.session !== null,
+    selectedLocationKey: stores.selectedLocationKey,
+    selectedAssetCount: selection.selectedAssets.length,
+    selectedContentAssets: selection.selectedContentAssets,
+    shortcutBindings: stores.shortcutBindings,
+    onSetCommandPaletteOpen: palette.setOpen,
+    onSetPreferencesOpen: handlePreferencesOpenChange,
+    onToggleDiagnosticConsole: stores.toggleDiagnosticConsole,
+    onDiscardCrop: geometry.discardCrop,
+    onEnterCompare: stores.enterCompare,
+    onExitCompare: stores.exitCompare,
+    onEnterFocus: stores.enterFocus,
+    onExitFocus: stores.exitFocus,
+    onApplyCrop: geometry.applyCrop,
+    onRotate: geometry.rotate,
+    onClassificationChange: async (changes) => {
+      if (!selection.selectionFullyResident) return;
+      await classification.change(changes);
+    },
+    onSelectAll: stores.selectAllAssets,
+    onNavigateFocus: navigateActive,
+    onNavigateFocusBoundary: navigateActiveBoundary,
+    onMoveSelection: stores.moveSelection,
+    onMoveSelectionToBoundary: stores.moveSelectionToBoundary,
+    onNavigateGrid: gridNavigation.navigate,
+    onRevealSelection: handleRevealSelectionFromShortcut,
+    onZoom: handleZoom,
+    onUndoCanvas: handleUndoCanvas,
+    onRedoCanvas: handleRedoCanvas,
+  });
 
   useMediaPreviewPipeline({
     assets: stores.assets,
@@ -378,6 +548,7 @@ export function App() {
     rotationControlsVisible: stores.rotationControlsVisible,
     zoomControlsVisible: stores.zoomControlsVisible,
     zoomSensitivity: stores.zoomSensitivity,
+    gridTargetHeight: stores.gridTargetHeight,
     shortcutBindings: stores.shortcutBindings,
   };
 
@@ -410,6 +581,7 @@ export function App() {
         sidebarVisible={stores.sidebarVisible}
         inspectorVisible={stores.inspectorVisible}
         zoomControlsVisible={stores.zoomControlsVisible}
+        gridTargetHeight={stores.gridTargetHeight}
         onNavigateFocus={navigateActive}
         onSelectLayout={stores.setLayoutMode}
         onEnterCompare={stores.enterCompare}
@@ -419,7 +591,7 @@ export function App() {
         onOpenFolder={() => void intake.openFolder()}
         onOpenCommandPalette={() => palette.setOpen(true)}
         onOpenPreferences={() => handlePreferencesOpenChange(true)}
-        onResetCamera={() => void resetViewportCamera()}
+        onResetCamera={handleResetCamera}
         onSetTheme={stores.setTheme}
         onToggleSidebar={stores.toggleSidebar}
         onToggleInspector={stores.toggleInspector}
@@ -473,6 +645,7 @@ export function App() {
         }
         viewport={
           <ViewportRegion
+            catalogContext={catalogContext}
             layoutMode={stores.layoutMode}
             theme={stores.theme}
             assets={stores.assets}
@@ -490,6 +663,7 @@ export function App() {
             dropHover={intake.dropHover}
             onCropPreviewChange={geometry.updateCropPreview}
             onCanvasPositionChange={handleCanvasPositionChange}
+            onCanvasSelectionSet={stores.selectLocationSet}
             onRendererStateChange={handleRendererStateChange}
           />
         }
@@ -504,6 +678,7 @@ export function App() {
             commandPaletteOpen={palette.open}
             preferencesOpen={stores.preferencesOpen}
             zoomControlsVisible={stores.zoomControlsVisible}
+            gridTargetHeight={stores.gridTargetHeight}
             onNavigateFocus={navigateActive}
             onSelectLayout={stores.setLayoutMode}
             onEnterCompare={stores.enterCompare}
@@ -512,7 +687,7 @@ export function App() {
             onExitFocus={stores.exitFocus}
             onOpenCommandPalette={() => palette.setOpen(true)}
             onOpenPreferences={() => handlePreferencesOpenChange(true)}
-            onResetCamera={() => void resetViewportCamera()}
+            onResetCamera={handleResetCamera}
             onRevealSelection={handleRevealSelectionFromShortcut}
             onZoom={handleZoom}
           />
@@ -552,7 +727,10 @@ export function App() {
             onSetCrop={geometry.setCrop}
             onCancelCrop={geometry.cancelCrop}
             onApplyCrop={geometry.applyCrop}
-            onClassificationChange={classification.change}
+            onClassificationChange={async (changes) => {
+              if (!selection.selectionFullyResident) return;
+              await classification.change(changes);
+            }}
           />
         }
       />

@@ -84,10 +84,58 @@ pub struct ViewportSceneAsset {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewportScenePayload {
+    #[serde(default)]
+    pub catalog_context: Option<ViewportCatalogContext>,
     pub total_assets: usize,
     pub window_offset: usize,
     pub window_limit: usize,
     pub assets: Vec<ViewportSceneAsset>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportCatalogContext {
+    pub root_id: String,
+    pub collection_id: Option<String>,
+    pub filter: BrowseClassificationFilterPayload,
+    pub revision: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportGridDensityPayload {
+    pub target_height: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportGridNavigatePayload {
+    pub direction: viewport_engine::GridDirection,
+    pub current_item_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportGridNavigateResult {
+    pub item_id: String,
+    pub index: usize,
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportGridLayoutItem {
+    pub location_key: String,
+    pub asset_id: String,
+    pub layout_index: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportGridSnapshot {
+    pub target_height: f64,
+    pub total: usize,
+    pub items: Vec<ViewportGridLayoutItem>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -400,6 +448,8 @@ pub struct ViewportCropUpdate {
 pub struct ViewportCanvasPositionUpdate {
     pub item_id: String,
     pub rect: [f64; 4],
+    #[serde(default)]
+    pub previous_rect: Option<[f64; 4]>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -407,6 +457,12 @@ pub struct ViewportCanvasPositionUpdate {
 pub struct ViewportCanvasPositionCommit {
     pub anchor_item_id: String,
     pub positions: Vec<ViewportCanvasPositionUpdate>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportCanvasSelectionCommit {
+    pub item_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -418,5 +474,7 @@ pub struct ViewportInputResult {
     pub animating: bool,
     pub crop_update: Option<ViewportCropUpdate>,
     pub canvas_position_commit: Option<ViewportCanvasPositionCommit>,
+    pub canvas_selection_commit: Option<ViewportCanvasSelectionCommit>,
+    pub canvas_marquee: Option<[f32; 4]>,
     pub viewport: ViewportSyncResult,
 }

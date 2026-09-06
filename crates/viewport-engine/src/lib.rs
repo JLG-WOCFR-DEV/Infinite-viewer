@@ -1,5 +1,15 @@
+mod canvas_pack;
+mod grid;
+mod grid_view;
 mod scene;
 
+pub use canvas_pack::{
+    CANVAS_FLOW_ROW_WIDTH, CANVAS_GAP, CANVAS_TARGET_HEIGHT, CanvasLayoutInput, CanvasPackedItem,
+    canvas_display_size, canvas_gaps_satisfied, layout_canvas_items, pack_canvas_flow, resolve_canvas_drop,
+    resolve_canvas_neighborhood,
+};
+pub use grid::{GridAnchor, GridDirection, GridLayout, GridNavigation, GridOptions, GridRow};
+pub use grid_view::{GridIdentityAnchor, GridView};
 pub use scene::{SceneNode, SpatialHash, WorldRect};
 
 use glam::{DVec2, Vec2};
@@ -158,6 +168,16 @@ impl Camera {
     pub fn screen_to_world(self, screen_px: Vec2) -> DVec2 {
         let local = screen_px - self.viewport_px * 0.5;
         self.world_center + DVec2::new(f64::from(local.x), f64::from(local.y)) / self.zoom()
+    }
+
+    #[must_use]
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "viewport pixels are stored as f32"
+    )]
+    pub fn world_to_screen(self, world: DVec2) -> Vec2 {
+        let local = (world - self.world_center) * self.zoom();
+        Vec2::new(local.x as f32, local.y as f32) + self.viewport_px * 0.5
     }
 
     pub fn zoom_at(&mut self, anchor_px: Vec2, delta_log2: f64) {
@@ -435,6 +455,19 @@ mod tests {
         camera.zoom_at(anchor, 1.0);
         let after = camera.screen_to_world(anchor);
         assert!((before - after).length() < 1.0e-9);
+    }
+
+    #[test]
+    fn world_to_screen_inverts_screen_to_world() {
+        let mut camera = Camera::default();
+        camera.resize(Vec2::new(1_000.0, 800.0), 2.0);
+        camera.log2_zoom = -1.0;
+        camera.world_center = glam::DVec2::new(40.0, -12.0);
+        let screen = Vec2::new(120.0, 80.0);
+        let world = camera.screen_to_world(screen);
+        let roundtrip = camera.world_to_screen(world);
+        assert!((f64::from(roundtrip.x) - f64::from(screen.x)).abs() < 0.01);
+        assert!((f64::from(roundtrip.y) - f64::from(screen.y)).abs() < 0.01);
     }
 
     #[test]
