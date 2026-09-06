@@ -23,10 +23,10 @@ D1–D4 : `0e6c577`. D5 : `53938f4`. D6 partiel sur la branche (`2bc5d54` + undo
 | D3 — clavier/sélection | Code + E2E navigateur verts ; Focus next 10k natif **vert** (fenêtre hydratée 512 → 513) | Navigation géométrique native, Cmd+A via pont, flèches Compare Left/Right, concurrence A4 unitaire                                                                               |
 | D4 — Canvas assisté    | Code + unitaires + smoke natif pack (plus de spirale). Pas de lasso filmé                       | Solveur de marge 24, pack d’import, dépôt avec voisins, compactage d’origine, lasso, undo/redo atomique UI                                                                       |
 | D5 — consultation      | Code + unitaires/E2E chrome. Pas A6 damier Metal                                                | Aperçu Espace, Focus Entrée, 100 % Retina caméra, Échap en couches, transitions interruptibles. LOD inspect 1280                                                                 |
-| D6 — recette finale    | **Matrice exécutée, pas entièrement verte.**                                                    | Preuves A1–A12. Benches `53938f4`. E2E lasso + undo Canvas A10 verts. Damier Metal / persist-fail A10 absents |
+| D6 — recette finale    | **Matrice exécutée, pas entièrement verte.**                                                    | Preuves A1–A12. Benches `53938f4`. E2E lasso + undo A10 verts. Readback damier A6 vert. Capture fenêtre / persist-fail absents |
 
 **Ne pas annoncer D6 livré :** la matrice mélange des verts unitaires/E2E chrome, un E2E natif smoke
-lasso et undo Canvas, et l’absence de damier Metal / erreur persist A10. Un contrôle non exécuté reste
+lasso et undo Canvas, et l’absence de capture fenêtre A1 / erreur persist A10. Un contrôle non exécuté reste
 non passé.
 
 ## 2. IA / effort et ordre de travail
@@ -231,6 +231,7 @@ SHA des benches : `53938f4` (working tree D6 modifié). Machine :
 `artifacts/benchmarks/smoke-b43b8ca-u1.json` et `ci-b43b8ca-u1.json`.
 
 Commandes D6 : `cargo test --locked -p infinite-viewer-viewport-engine --lib` (45 verts) ;
+`cargo test --locked -p infinite-viewer-renderer-wgpu --lib` (27 verts, damier A6) ;
 `npm test --workspace @infinite-viewer/desktop` (208 verts) ;
 `INFINITE_VIEWER_E2E_BINARY=… npm run test:e2e:desktop` (restart 2/2 ; smoke **22/22** + lasso + undo A10 ;
 tauri-bridge, theme, viewport-device-recovery, viewport-overlay verts) ;
@@ -245,7 +246,7 @@ E2E navigateur `INFINITE_VIEWER_E2E_PORT=15421` : **2 specs, 33 tests, 0 échec*
 | A3  | Haut/bas, pages, début/fin | Rust + E2E clavier | Rust nav ; E2E navigateur grille ; smoke 10k Focus next `image-00512.png` | **Partiel.** Next Focus 10k natif **vert**. Pages/held-keys natives non filmées à part | `smoke.e2e.ts` 10k |
 | A4  | Touches maintenues, filtre, tardif | Concurrence + E2E | `FocusNavigationController` held-key + `invalidate` ; `BrowseFilterLoadController` | **Unitaire vert.** Held-keys natives non filmées | `use-focus-navigation.test.ts` |
 | A5  | Cmd+A, plages, action globale | Store + E2E | `selectAllAssets` ; E2E navigateur Cmd+A ; rename natif 2 images | **Partiel.** Cmd+A navigateur + rename natif verts | `library-selection.test.ts`, `shell.e2e.ts`, smoke rename |
-| A6  | Aperçu/100 %/retour Retina | Natif + damier | `eight_by_eight_checkerboard_on_retina…` ; E2E chrome Espace/Focus/100 % | **Moteur + chrome.** Pas de damier Metal ni pan 2D filmé | `focus_inspect.rs` ; `shell.e2e.ts` Focus |
+| A6  | Aperçu/100 %/retour Retina | Natif + damier | `eight_by_eight_checkerboard_on_retina…` (caméra) ; readback wgpu 8×8 à 100 % | **Moteur + readback GPU vert.** Pas de capture fenêtre / pan 2D filmé | `focus_inspect.rs` ; `renderer-wgpu` readback |
 | A7  | Lasso / multi-move | E2E natif + capture | Unitaires `canvas_pack` ; smoke lasso cluster vs distant ; 10k groupe pack | **Partiel.** Lasso natif **vert** (2 proches, 1 distant hors). Pas de capture Metal | `canvas_pack.rs` ; `smoke.e2e.ts` lasso / 10k |
 | A8  | Dépôt voisinage occupé | Solveur + E2E | `dropping_onto_an_occupied_rect…` | **Solveur vert.** E2E dépôt absent | `canvas_pack.rs` |
 | A9  | Ratios extrêmes, crop, restore | Géométrie + catalogue | `extreme_aspects…` ; `flow_pack…extreme_ratios` ; crop `displayed_source_pixels` | **Unitaire vert.** Pas d’E2E restauration ancienne | moteur |
@@ -376,7 +377,7 @@ mesurer le p95 Focus idle ; pont E2E `applyCanvasNativeCommit` / `undoCanvas` po
 Commandes :
 
 - `cargo test --locked -p infinite-viewer-viewport-engine --lib` — **45 verts**.
-- `cargo test --locked -p infinite-viewer-renderer-wgpu --lib` — **26 verts**.
+- `cargo test --locked -p infinite-viewer-renderer-wgpu --lib` — **27 verts** (damier A6 readback).
 - `npm test --workspace @infinite-viewer/desktop` — **208 verts** (session précédente) puis
   `library-selection` + `use-library-store` **19 verts** (2 cas A3 ajoutés).
 - `npm run build:e2e:desktop` puis `INFINITE_VIEWER_E2E_BINARY=… npm run test:e2e:desktop` —
@@ -391,7 +392,7 @@ Commandes :
 
 Limites, donc **D6 n’est pas une recette complète** :
 
-- Pas de damier Metal A6 ni de capture native A1.
+- Readback wgpu A6 8×8 à 100 % Retina **vert** (pas de pixels via IPC Tauri). Capture fenêtre A1 et pan 2D absents.
 - Touches maintenues natives A4 non filmées.
 - Undo Canvas A10 E2E **vert** (pont `undoCanvas` = même handler que Cmd+Z ; Meta+Z WebDriver
   intercepté par le menu natif). Erreur persist A10 sans E2E.

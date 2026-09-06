@@ -1465,13 +1465,15 @@ mod tests {
     use glam::{DVec2, Vec2};
     use viewport_engine::{
         CANVAS_FLOW_ROW_WIDTH, CANVAS_GAP, Camera, SpatialHash, WorldRect, canvas_display_size,
+        zoom_camera_to_actual_size,
     };
 
     use super::{
-        AtlasAllocation, CameraUniform, FRAME_LATENCY_WINDOW_SIZE, FrameLatencyWindow, LayoutMode,
-        PreviewKey, SceneAsset, build_scene_nodes, canvas_page_window, generate_instances,
-        generate_scene_instances, grid_page_window, hit_test_scene, is_resident_preview_target,
-        query_scene_visibility, scene_asset_rect, scene_rect, scene_rect_for_asset,
+        AtlasAllocation, CameraUniform, FRAME_LATENCY_WINDOW_SIZE, FrameLatencyWindow, INSPECT_PREVIEW_LOD,
+        LayoutMode, PreviewKey, SceneAsset, SyntheticRenderer, build_scene_nodes, canvas_page_window,
+        generate_instances, generate_scene_instances, grid_page_window, hit_test_scene,
+        is_resident_preview_target, query_scene_visibility, scene_asset_rect, scene_rect,
+        scene_rect_for_asset,
     };
 
     #[test]
@@ -2101,5 +2103,210 @@ mod tests {
         assert!(!overscan.is_empty());
         assert!(visible.iter().all(|index| !overscan.contains(index)));
         assert!(visible.len() < visible.len() + overscan.len());
+    }
+
+    const CHECKERBOARD_SOURCE: u32 = 8;
+    const CHECKERBOARD_VIEWPORT_CSS: f32 = 16.0;
+    const CHECKERBOARD_DPI: f32 = 2.0;
+
+    fn checkerboard_rgba(size: u32) -> Vec<u8> {
+        let mut rgba = vec![0_u8; usize::try_from(size.saturating_mul(size).saturating_mul(4)).unwrap_or(0)];
+        for y in 0..size {
+            for x in 0..size {
+                let on = (x + y) % 2 == 0;
+                let index = usize::try_from((y * size + x) * 4).unwrap_or(0);
+                let value = if on { 255 } else { 0 };
+                rgba[index] = value;
+                rgba[index + 1] = value;
+                rgba[index + 2] = value;
+                rgba[index + 3] = 255;
+            }
+        }
+        rgba
+    }
+
+    fn request_test_gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+        }))
+        .ok()?;
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("checkerboard actual-size test"),
+            required_features: wgpu::Features::empty(),
+            required_limits: adapter.limits(),
+            experimental_features: wgpu::ExperimentalFeatures::default(),
+            memory_hints: wgpu::MemoryHints::Performance,
+            trace: wgpu::Trace::Off,
+        }))
+        .ok()
+    }
+
+    #[test]
+    #[allow(
+        clippy::expect_used,
+        clippy::panic,
+        clippy::too_many_lines,
+        reason = "live Metal/wgpu readback needs a sequential GPU setup and fails closed without an adapter"
+    )]
+    fn eight_by_eight_checkerboard_at_actual_size_on_retina_reads_one_source_pixel_per_physical_pixel() {
+        let Some((device, queue)) = request_test_gpu() else {
+            panic!("Metal/wgpu adapter required for the A6 checkerboard readback");
+        };
+        let physical = (CHECKERBOARD_VIEWPORT_CSS * CHECKERBOARD_DPI) as u32;
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let mut renderer = SyntheticRenderer::new(&device, format, 4);
+        renderer.set_layout(&queue, LayoutMode::Focus, 1);
+
+        let asset_key = 42_u128;
+        renderer.set_scene(
+            &queue,
+            &[SceneAsset {
+                grid_rect: None,
+                asset_key,
+                layout_index: 0,
+                resident: true,
+                aspect_ratio: 1.0,
+                color_seed: 1,
+                quarter_turns: 0,
+                straighten_degrees: 0.0,
+                crop_rect: [0.0, 0.0, 1.0, 1.0],
+                crop_editing: false,
+                canvas_rect: Some([0.0, 0.0, CHECKERBOARD_SOURCE as f32, CHECKERBOARD_SOURCE as f32]),
+                selected: false,
+                active: true,
+            }],
+        );
+        renderer
+            .queue_preview(
+                asset_key,
+                INSPECT_PREVIEW_LOD,
+                CHECKERBOARD_SOURCE,
+                CHECKERBOARD_SOURCE,
+                checkerboard_rgba(CHECKERBOARD_SOURCE),
+            )
+            .expect("queue checkerboard preview");
+        renderer.process_preview_uploads(&queue);
+
+        let mut camera = Camera::default();
+        camera.resize(
+            Vec2::new(CHECKERBOARD_VIEWPORT_CSS, CHECKERBOARD_VIEWPORT_CSS),
+            CHECKERBOARD_DPI,
+        );
+        let rect = WorldRect::from_xywh(
+            0.0,
+            0.0,
+            f64::from(CHECKERBOARD_SOURCE),
+            f64::from(CHECKERBOARD_SOURCE),
+        );
+        zoom_camera_to_actual_size(&mut camera, rect, f64::from(CHECKERBOARD_SOURCE));
+        renderer.update_camera(
+            &queue,
+            CameraUniform::from_camera(camera, [0.0, 0.0], [physical as f32, physical as f32]),
+        );
+
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("checkerboard readback target"),
+            size: wgpu::Extent3d {
+                width: physical,
+                height: physical,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let bytes_per_row = physical
+            .saturating_mul(4)
+            .div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("checkerboard readback buffer"),
+            size: u64::from(bytes_per_row.saturating_mul(physical)),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("checkerboard encode"),
+        });
+        renderer.encode(
+            &mut encoder,
+            &target.create_view(&wgpu::TextureViewDescriptor::default()),
+            wgpu::Color {
+                r: 0.2,
+                g: 0.0,
+                b: 0.8,
+                a: 1.0,
+            },
+            [0, 0, physical, physical],
+        );
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &target,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: Some(physical),
+                },
+            },
+            wgpu::Extent3d {
+                width: physical,
+                height: physical,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit(Some(encoder.finish()));
+        let slice = buffer.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| ());
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(Duration::from_secs(5)),
+            })
+            .expect("wait for checkerboard readback");
+        let data = slice.get_mapped_range();
+
+        let origin = ((physical - CHECKERBOARD_SOURCE) / 2) as usize;
+        let sample = |x: usize, y: usize| -> [u8; 4] {
+            let row = y * bytes_per_row as usize;
+            let column = x * 4;
+            [
+                data[row + column],
+                data[row + column + 1],
+                data[row + column + 2],
+                data[row + column + 3],
+            ]
+        };
+        for y in 0..CHECKERBOARD_SOURCE as usize {
+            for x in 0..CHECKERBOARD_SOURCE as usize {
+                let pixel = sample(origin + x, origin + y);
+                let expected = if (x + y) % 2 == 0 { 255 } else { 0 };
+                assert!(
+                    pixel[0].abs_diff(expected) < 48
+                        && pixel[1].abs_diff(expected) < 48
+                        && pixel[2].abs_diff(expected) < 48,
+                    "physical pixel ({x},{y}) at framebuffer ({}, {}) = {pixel:?}, expected gray {expected}",
+                    origin + x,
+                    origin + y
+                );
+            }
+        }
+        let outside = sample(1, 1);
+        assert!(
+            outside[0].abs_diff(124) < 12 && outside[1] < 12 && outside[2] > 200,
+            "framebuffer origin should stay the sRGB clear color, got {outside:?}"
+        );
     }
 }
