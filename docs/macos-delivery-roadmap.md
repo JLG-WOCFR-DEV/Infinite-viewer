@@ -1,6 +1,6 @@
 # Infinite Viewer — roadmap macOS, IA et effort
 
-> Mise à jour : 5 septembre 2026.
+> Mise à jour : 6 septembre 2026.
 >
 > Reprise après Linux : `main` synchronisé par avance rapide de `7afa1a4` vers `1ce04b7`.
 > Cette roadmap fixe l'ordre de reprise macOS. La [roadmap Viewer](viewer-delivery-roadmap.md) conserve le détail
@@ -58,18 +58,18 @@ E4 = 2–4 semaines ; E5 = 4–8 semaines. Les charges ci-dessous portent sur le
 
 ## A — rendre la version actuelle fiable sur Mac
 
-| Lot | Résultat à livrer                                | IA pilote / revue        | Effort IA | Charge | Dépendances | Preuve de sortie                                                                                                                                             |
-| --- | ------------------------------------------------ | ------------------------ | --------- | ------ | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| M0  | Récupérer la version GitHub Linux                | Réalisé dans cette tâche | —         | E0     | —           | `HEAD=origin/main=1ce04b7`, avance rapide, aucun conflit                                                                                                     |
-| M1  | Baseline macOS reproductible — validée           | Sol / Terra              | `high`    | E1–E2  | M0          | `6bdf9f5` propre : 51/51, navigateur, Tauri, soak et benchmarks optimisés verts ; rouges précédents conservés                                                |
-| U1  | Simplifier le thème par défaut, référence Atlas  | Luna / Terra             | `high`    | E2     | M1          | Captures comparables clair/sombre, chrome réduit, états accessibles, préférences conservées ; oxlint/oxfmt/types/React Doctor, navigateur et Tauri Mac verts |
-| M2  | Fermer viewport Metal, input et cycle de fenêtre | Astra / Sol              | `xhigh`   | E2–E3  | M1          | Pan/pinch/zoom/drag, crop, overlays, resize, occultation, reprise device/surface ; E2E sans retry masquant un rouge                                          |
-| M3  | Valider médias et Magika arm64 après Linux       | Terra / Sol              | `xhigh`   | E2     | M1          | Dossier réel → scanner → SQLite → worker → rendu ; HEIC ImageIO ; Magika disponible/absent/corrompu, annulation et arrêt du processus                        |
-| M4  | Fermer catalogue, watcher et renommage APFS      | Terra / Astra            | `xhigh`   | E2–E3  | M1, M3      | Annulation/reprise scan, racine remplacée, missing/returned, Unicode/casse/hardlinks, collisions, Undo et hard-kill Forward/Undo ; originaux intacts         |
-| M5  | Valider ergonomie macOS et VoiceOver             | Luna / Terra             | `high`    | E2     | M2, M4      | Cmd, focus, édition de texte, picker/drop dossier, presets/thèmes, retour d'Image seule et navigation sans souris ; gestes réels et VoiceOver consignés      |
-| M6  | Instrumenter performance, repos et énergie macOS | Sol / Astra              | `xhigh`   | E3     | M2–M4       | Mesures release de démarrage, entrée → frame présentée, arbre de processus, mémoire/VRAM, repos et activité ; trois runs comparables avec budgets inchangés  |
+| Lot | Résultat à livrer                                    | IA pilote / revue        | Effort IA | Charge | Dépendances | Preuve de sortie                                                                                                                                            |
+| --- | ---------------------------------------------------- | ------------------------ | --------- | ------ | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| M0  | Récupérer la version GitHub Linux                    | Réalisé dans cette tâche | —         | E0     | —           | `HEAD=origin/main=1ce04b7`, avance rapide, aucun conflit                                                                                                    |
+| M1  | Baseline macOS reproductible — validée               | Sol / Terra              | `high`    | E1–E2  | M0          | `6bdf9f5` propre : 51/51, navigateur, Tauri, soak et benchmarks optimisés verts ; rouges précédents conservés                                               |
+| U1  | Thème par défaut simplifié, référence Atlas — validé | Luna / Terra             | `high`    | E2     | M1          | Captures macOS composées clair/sombre, chrome réduit, préférences conservées ; qualité locale, 30 tests navigateur et 28 tests Tauri Mac verts              |
+| M2  | Fermer viewport Metal, input et cycle de fenêtre     | Astra / Sol              | `xhigh`   | E2–E3  | M1          | Pan/pinch/zoom/drag, crop, overlays, resize, occultation, reprise device/surface ; E2E sans retry masquant un rouge                                         |
+| M3  | Valider médias et Magika arm64 après Linux           | Terra / Sol              | `xhigh`   | E2     | M1          | Dossier réel → scanner → SQLite → worker → rendu ; HEIC ImageIO ; Magika disponible/absent/corrompu, annulation et arrêt du processus                       |
+| M4  | Fermer catalogue, watcher et renommage APFS          | Terra / Astra            | `xhigh`   | E2–E3  | M1, M3      | Annulation/reprise scan, racine remplacée, missing/returned, Unicode/casse/hardlinks, collisions, Undo et hard-kill Forward/Undo ; originaux intacts        |
+| M5  | Valider ergonomie macOS et VoiceOver                 | Luna / Terra             | `high`    | E2     | M2, M4      | Cmd, focus, édition de texte, picker/drop dossier, presets/thèmes, retour d'Image seule et navigation sans souris ; gestes réels et VoiceOver consignés     |
+| M6  | Instrumenter performance, repos et énergie macOS     | Sol / Astra              | `xhigh`   | E3     | M2–M4       | Mesures release de démarrage, entrée → frame présentée, arbre de processus, mémoire/VRAM, repos et activité ; trois runs comparables avec budgets inchangés |
 
-**Ordre :** M1 est fermé ; U1 est implémenté et attend sa validation native en session déverrouillée, puis M2/M3/M4 par tranches cohérentes,
+**Ordre :** M1 et U1 sont fermés ; poursuivre avec M2/M3/M4 par tranches cohérentes,
 puis M5 et M6. Les frontières partagées de viewport et de
 catalogue restent séquencées. M2 commence par rejouer les tests existants ; un correctif n'est ajouté qu'après échec
 reproduit. M6 ajoute les adaptateurs de mesure manquants, sans réécrire les benchmarks de cœur déjà portables.
@@ -98,8 +98,9 @@ tokens et les changements de hiérarchie avant de modifier les composants. Les p
 `use-ui-store.ts`. StyleX et Base UI restent les fondations ; le travail de thème reste dans le chrome.
 
 **IA / effort : Luna `high`, revue Terra `high` ; charge indicative E2 (2–4 jours d'ingénierie).**
-Le [bilan U1](macos-theme-u1.md) consigne le thème implémenté et les preuves : 30 tests navigateur et 271 tests
-unitaires passent. La validation native reste ouverte, la session macOS étant verrouillée au dernier essai.
+Le [bilan U1](macos-theme-u1.md) consigne le thème validé et les preuves : 30 tests navigateur, 28 tests Tauri,
+271 tests unitaires frontend et 71 tests Rust desktop passent. Les captures macOS confirment la composition
+Metal en clair et sombre après correction du fond opaque et de l'encodage sRGB ; les essais rouges restent archivés.
 M5 conserve les preuves de gestes physiques et de VoiceOver.
 
 **Porte A :** le Viewer existant fonctionne et retrouve son état après deux processus Tauri sur Apple Silicon.
@@ -157,7 +158,8 @@ Le [protocole M1](macos-baseline-m1.md) décrit les corrections de préparation,
 couverture et les critères à vérifier dans le manifeste final.
 
 **M1 est fermé sur `6bdf9f5`**. Son bilan consigne les gates, les échecs rencontrés et les correctifs vérifiés.
-Le prochain lot d'interface est **U1 — Luna, effort `high`**, selon la direction Atlas demandée.
+**U1 est également fermé**, selon la direction Atlas demandée. Le prochain lot natif est **M2 — Astra, effort
+`xhigh`, revue Sol**, en commençant par les tests existants et les limites de caméra/fenêtre consignées dans le bilan U1.
 
 Portly supervise les builds, tests et générateurs. Commencer par `portly status`, sélectionner Node 22 et vérifier que
 le port du navigateur est disponible. Au moment de l'audit, 1420 appartient à un autre projet ; ne pas l'arrêter.

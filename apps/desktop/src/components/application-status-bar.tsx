@@ -55,7 +55,7 @@ const styles = stylex.create({
     alignItems: 'center',
     gap: 12,
     padding: '0 10px',
-    backgroundColor: 'transparent',
+    backgroundColor: viewerTokens.chrome,
     color: viewerTokens.textMuted,
     fontSize: viewerTokens.fontSizeCaption,
     userSelect: 'none',

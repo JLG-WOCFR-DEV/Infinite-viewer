@@ -12,7 +12,7 @@ export const librarySidebarStyles = stylex.create({
     overflowX: 'hidden',
     overflowY: 'auto',
     borderRight: 0,
-    backgroundColor: 'transparent',
+    backgroundColor: viewerTokens.chrome,
     transition: 'opacity 120ms ease',
   },
   hidden: {

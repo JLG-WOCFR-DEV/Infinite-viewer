@@ -20,7 +20,7 @@ l'espace des images, les préférences déjà choisies et la découvrabilité de
 | ----------------- | --------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
 | Police par défaut | Police système ; choix Geist, humaniste et mono enregistrés conservés                         | `use-ui-store.ts`                                    |
 | Corps / légende   | 13 / 11 px, échelle personnalisable conservée                                                 | `tokens.stylex.ts`                                   |
-| Fenêtre           | Fond chrome neutre ; surface des images conservée                                             | `application-frame.tsx`                              |
+| Fenêtre           | Fond neutre porté par les panneaux ; WebView transparente au-dessus du viewport Metal macOS   | `application-frame.tsx`, composants de chrome        |
 | Navigation        | Rail 216 px, lignes 32 px, sections espacées de 24 px, compteurs proportionnels               | `library-sidebar.tsx`                                |
 | Barre d'outils    | Navigation, recherche, inspecteur et préférences visibles ; affichage secondaire dans le menu | `application-toolbar.tsx`, `viewer-options-menu.tsx` |
 | Filtres           | Groupe repliable ; résultat et état actif lisibles même replié                                | `browse-filters.tsx`                                 |
@@ -39,18 +39,33 @@ Comparer le premier lancement, une bibliothèque chargée, les variantes claire 
 la restauration des préférences, Grid/Canvas/Compare/Focus et les presets de chrome. Les preuves sont locales
 sous `artifacts/` ; les tests navigateur et Tauri macOS complètent l'inspection visuelle.
 
-### État du 5 septembre 2026
+### État du 6 septembre 2026
 
-Le thème est implémenté sur `codex/macos-theme-u1`. Les 30 scénarios navigateur passent, dont le menu au
+U1 est validé sur `codex/macos-theme-u1`. Les 30 scénarios navigateur passent, dont le menu au
 clavier, Échap en mode Comparer, les filtres actifs repliés et les deux thèmes à 1024 × 700 avec texte à 130 %.
 Les contrôles Axe A/AA ne signalent aucune violation sur ces états. Les 271 tests unitaires passent.
 React Doctor : 77/100, 21 avertissements préexistants, aucune erreur.
 
-La validation Tauri du lot reste ouverte : la session macOS s'est verrouillée pendant les essais. La sonde
-constate `document.visibilityState = hidden`, aucune frame après le clic et une fenêtre non visible pour
-AppKit. Le bouton reçoit le clic et le menu passe à `data-closed`, mais WebKit suspend la frame nécessaire
-à son démontage. Les essais rouges restent rouges ; ils ne sont pas requalifiés en réussite.
+Les **28 tests Tauri macOS** passent dans la session déverrouillée : deux étapes de redémarrage, 22 scénarios
+smoke et les quatre spécifications bridge, thème, reprise GPU et surface native. Le paquet Rust desktop passe
+71 tests ; son test d'intégration Magika déjà ignoré reste ignoré. rustfmt, Clippy strict, oxlint, oxfmt et les
+types passent. Le profil complet M1 51/51 reste une preuve historique de `6bdf9f5`, distincte de cette validation U1.
 
-Reprendre les tests natifs dans une session déverrouillée, puis inspecter la composition Metal réelle en clair
-et sombre avec les trois exemples intégrés. Les captures de la WebView seule ne prouvent pas cette composition.
-M5 conserve la validation physique au trackpad et VoiceOver.
+L'inspection de la fenêtre composée par macOS a révélé deux défauts que les captures de la WebView seule ne
+montraient pas. Le fond HTML masquait le viewport Metal placé dessous ; il appartient maintenant aux panneaux,
+avec une chaîne de conteneurs transparente sur Mac, en galerie et en interface spatiale. La couleur de fond
+Metal était ensuite encodée deux fois en sRGB ; sa conversion utilise désormais le format de surface macOS.
+Le chemin de composition Windows/Linux conserve son comportement. Un test natif vérifie les ancêtres du viewport,
+et deux tests Rust couvrent les couleurs sRGB et unorm. Les régressions ont été observées rouges avant correction.
+
+Les captures de la fenêtre macOS complète montrent les trois exemples intégrés, les deux thèmes et le menu
+d'affichage. Elles sont archivées avec les résultats synthétiques sous `artifacts/validation/u1-macos-final/`.
+Les quatre rapports optimisés sont conservés dans son sous-dossier `benchmarks/` avec leur SHA, identité machine,
+quantiles, maximum, échantillons et durée. Le manifeste associe chaque vérification à son exécution Portly ;
+les budgets M1 sont conservés. Les rapports précédents restent sous `artifacts/validation/u1-afb82e7/` et
+`artifacts/validation/m1-clean-6bdf9f5-green/`.
+
+Les premiers essais interrompus par le verrouillage macOS restent rouges : WebKit suspendait la frame alors que
+`document.visibilityState` était `hidden`. Leur historique n'est pas requalifié par les passages ultérieurs.
+M2 conserve le travail sur la caméra et le cycle de fenêtre ; M5 conserve la validation physique au trackpad,
+VoiceOver et la finition native de la barre de titre. U1 ne ferme pas ces lots.

@@ -1,5 +1,6 @@
 import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
+import { isTauri } from '@tauri-apps/api/core';
 import type { ReactNode } from 'react';
 
 import type { InterfaceMode } from '../stores/use-ui-store';
@@ -60,6 +61,9 @@ const styles = stylex.create({
     backgroundColor: viewerTokens.canvas,
     boxShadow: `0 10px 30px ${viewerTokens.shadow}`,
   },
+  nativeViewportShell: {
+    backgroundColor: 'transparent',
+  },
 });
 
 export function ApplicationWorkspace({
@@ -91,7 +95,11 @@ export function ApplicationWorkspace({
       {sidebar}
       <div
         data-testid="viewport-shell"
-        {...stylex.props(styles.viewportShell, spatial && styles.spatialViewportShell)}
+        {...stylex.props(
+          styles.viewportShell,
+          spatial && styles.spatialViewportShell,
+          isTauri() && navigator.platform.startsWith('Mac') && styles.nativeViewportShell,
+        )}
       >
         {viewport}
         {spatial && spatialDockVisible ? dock : null}

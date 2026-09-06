@@ -912,24 +912,34 @@ describe('Infinite Viewer browser shell', () => {
 
   it('keeps resting chrome flat and reserves fill for active state', async () => {
     const restingChrome = await browser.execute(() => {
-      const selectors = [
+      const panelSelectors = [
         '[data-testid="atlas-toolbar"]',
-        '[data-testid="layout-switcher"]',
-        '[data-testid="command-palette-trigger"]',
         '[data-testid="atlas-sidebar"]',
         '[data-testid="atlas-inspector"]',
         '[data-testid="atlas-status"]',
       ];
+      const selectors = [
+        ...panelSelectors,
+        '[data-testid="layout-switcher"]',
+        '[data-testid="command-palette-trigger"]',
+      ];
+      const frame = document.querySelector('[data-testid="atlas-app"]');
+      if (!frame) throw new TypeError('Missing application frame');
+      const chromeBackground = getComputedStyle(frame).backgroundColor;
       return selectors.map((selector) => {
         const element = document.querySelector(selector);
         if (!(element instanceof HTMLElement)) throw new TypeError(`Missing ${selector}`);
         const style = getComputedStyle(element);
-        return { backgroundColor: style.backgroundColor, borderWidth: style.borderWidth };
+        return {
+          backgroundColor: style.backgroundColor,
+          borderWidth: style.borderWidth,
+          expectedBackground: panelSelectors.includes(selector) ? chromeBackground : 'rgba(0, 0, 0, 0)',
+        };
       });
     });
     expect(
       restingChrome.every(
-        ({ backgroundColor }) => backgroundColor === 'rgba(0, 0, 0, 0)' || backgroundColor === 'transparent',
+        ({ backgroundColor, expectedBackground }) => backgroundColor === expectedBackground,
       ),
     ).toBe(true);
     expect(restingChrome.every(({ borderWidth }) => borderWidth === '0px')).toBe(true);

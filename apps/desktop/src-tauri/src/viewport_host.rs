@@ -665,8 +665,12 @@ impl ViewportHost {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Infinite Viewer viewport encoder"),
             });
-        self.renderer
-            .encode(&mut encoder, &target, clear_color(payload.theme), viewport);
+        self.renderer.encode(
+            &mut encoder,
+            &target,
+            clear_color(payload.theme, self.config.format),
+            viewport,
+        );
         self.queue.submit(Some(encoder.finish()));
         self.renderer
             .record_frame_time(frame_started.elapsed().saturating_sub(surface_wait));
@@ -702,8 +706,12 @@ impl ViewportHost {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Infinite Viewer E2E occluded viewport encoder"),
             });
-        self.renderer
-            .encode(&mut encoder, &target, clear_color(payload.theme), viewport);
+        self.renderer.encode(
+            &mut encoder,
+            &target,
+            clear_color(payload.theme, self.config.format),
+            viewport,
+        );
         self.queue.submit(Some(encoder.finish()));
         self.renderer.record_frame_time(frame_started.elapsed());
         self.e2e_last_frame_target = "offscreenE2e";
@@ -1519,21 +1527,24 @@ fn physical_viewport(payload: &ViewportSyncPayload, surface_width: u32, surface_
     [clamped_x, clamped_y, clamped_width, clamped_height]
 }
 
-fn clear_color(theme: ThemeMode) -> wgpu::Color {
-    match theme {
-        ThemeMode::Dark => wgpu::Color {
-            r: 17.0 / 255.0,
-            g: 17.0 / 255.0,
-            b: 16.0 / 255.0,
-            a: 1.0,
-        },
-        ThemeMode::Light => wgpu::Color {
-            r: 237.0 / 255.0,
-            g: 237.0 / 255.0,
-            b: 232.0 / 255.0,
-            a: 1.0,
-        },
-    }
+fn clear_color(theme: ThemeMode, format: wgpu::TextureFormat) -> wgpu::Color {
+    let srgb = match theme {
+        ThemeMode::Dark => [17_u8, 17, 16],
+        ThemeMode::Light => [237, 237, 232],
+    };
+    // The macOS Metal sRGB attachment encodes a linear clear value. Decode the CSS
+    // palette there; the Windows/Linux overlay color path retains its existing behavior.
+    let [r, g, b] = srgb.map(|channel| {
+        let encoded = f64::from(channel) / 255.0;
+        if !cfg!(target_os = "macos") || !format.is_srgb() {
+            encoded
+        } else if encoded <= 0.040_45 {
+            encoded / 12.92
+        } else {
+            ((encoded + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    wgpu::Color { r, g, b, a: 1.0 }
 }
 
 #[cfg(test)]
@@ -1545,7 +1556,7 @@ mod tests {
     use viewport_engine::LayoutMode;
 
     use super::{
-        CanvasDraggedAsset, CanvasInteraction, crop_interaction_metrics, crop_space_pointer,
+        CanvasDraggedAsset, CanvasInteraction, clear_color, crop_interaction_metrics, crop_space_pointer,
         oriented_source_aspect, revealed_camera_center, viewport_overlay_rect,
     };
 
@@ -1553,6 +1564,40 @@ mod tests {
         for (actual_value, expected_value) in actual.into_iter().zip(expected) {
             assert!((actual_value - expected_value).abs() < 1.0e-9);
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn srgb_surface_clear_matches_the_css_canvas_color() {
+        let dark = clear_color(ThemeMode::Dark, wgpu::TextureFormat::Bgra8UnormSrgb);
+        assert_rect_close(
+            [dark.r, dark.g, dark.b, dark.a],
+            [
+                0.005_605_391_624_202_723,
+                0.005_605_391_624_202_723,
+                0.005_181_516_702_338_386,
+                1.0,
+            ],
+        );
+        let light = clear_color(ThemeMode::Light, wgpu::TextureFormat::Bgra8UnormSrgb);
+        assert_rect_close(
+            [light.r, light.g, light.b, light.a],
+            [
+                0.846_873_231_509_858,
+                0.846_873_231_509_858,
+                0.806_952_257_669_251_6,
+                1.0,
+            ],
+        );
+    }
+
+    #[test]
+    fn unorm_surface_clear_keeps_encoded_canvas_values() {
+        let color = clear_color(ThemeMode::Dark, wgpu::TextureFormat::Bgra8Unorm);
+        assert_rect_close(
+            [color.r, color.g, color.b, color.a],
+            [17.0 / 255.0, 17.0 / 255.0, 16.0 / 255.0, 1.0],
+        );
     }
 
     #[test]

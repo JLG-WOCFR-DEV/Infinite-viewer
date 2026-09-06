@@ -1,6 +1,7 @@
 import type { LayoutMode, ThemeMode } from '@infinite-viewer/contracts';
 import { IconButton } from '@infinite-viewer/ui';
 import * as stylex from '@stylexjs/stylex';
+import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import {
   FolderOpen,
   LoaderCircle,
@@ -61,7 +62,7 @@ const styles = stylex.create({
     gridTemplateColumns: '1fr auto 1fr',
     alignItems: 'center',
     padding: '0 10px',
-    backgroundColor: 'transparent',
+    backgroundColor: viewerTokens.chrome,
     userSelect: 'none',
   },
   hidden: {

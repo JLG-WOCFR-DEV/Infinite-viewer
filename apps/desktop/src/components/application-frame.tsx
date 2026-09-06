@@ -7,6 +7,7 @@ import {
   viewerTokens,
 } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
+import { isTauri } from '@tauri-apps/api/core';
 import { useEffect, type CSSProperties, type ReactNode } from 'react';
 
 import {
@@ -52,6 +53,10 @@ const styles = stylex.create({
   spatialRoot: {
     gridTemplateRows: `${viewerTokens.spatialToolbarHeight} minmax(0, 1fr) ${viewerTokens.spatialStatusHeight}`,
     backgroundColor: viewerTokens.chrome,
+  },
+  nativeSurface: {
+    // Metal is composed below the WebView on macOS; only the chrome may paint an opaque background.
+    backgroundColor: 'transparent',
   },
   spatialRootWithJournal: {
     gridTemplateRows: `${viewerTokens.spatialToolbarHeight} minmax(0, 1fr) 220px ${viewerTokens.spatialStatusHeight}`,
@@ -166,6 +171,7 @@ export function ApplicationFrame({
           themeStyle === 'macos' && theme === 'light' && viewerLightTheme,
           themeStyle === 'shadcn' && theme === 'dark' && viewerShadcnDarkTheme,
           themeStyle === 'shadcn' && theme === 'light' && viewerShadcnLightTheme,
+          isTauri() && navigator.platform.startsWith('Mac') && styles.nativeSurface,
         )}
         style={typographyStyle}
       >

@@ -9,6 +9,7 @@ import type {
   RotationDirection,
 } from '@infinite-viewer/contracts';
 import * as stylex from '@stylexjs/stylex';
+import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import { lazy, Suspense, type RefObject } from 'react';
 
 import type { CropDraft } from '../geometry-model';
@@ -70,7 +71,7 @@ const styles = stylex.create({
     minHeight: 0,
     overflow: 'hidden',
     borderLeft: 0,
-    backgroundColor: 'transparent',
+    backgroundColor: viewerTokens.chrome,
     transition: 'opacity 120ms ease',
   },
   hidden: {

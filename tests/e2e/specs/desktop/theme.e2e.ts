@@ -4,6 +4,25 @@ import { join } from 'node:path';
 import { activateDesktopE2EApp, desktopArtifactRoot } from '../../desktop-e2e-support';
 import { chooseViewerOption } from '../../viewer-ui-support';
 
+async function expectUncoveredNativeViewport(): Promise<void> {
+  // Windows/Linux use native overlays above the WebView; Metal sits below it on macOS.
+  if (process.platform !== 'darwin') return;
+  const opaqueLayers = await browser.execute(() => {
+    const layers: Array<{ element: string; background: string }> = [];
+    let element = document.querySelector('[data-testid="atlas-viewport"]');
+    if (!element) throw new Error('Native viewport is missing');
+    while (element) {
+      const background = getComputedStyle(element).backgroundColor;
+      if (background !== 'transparent' && background !== 'rgba(0, 0, 0, 0)') {
+        layers.push({ element: element.getAttribute('data-testid') ?? element.tagName, background });
+      }
+      element = element.parentElement;
+    }
+    return layers;
+  });
+  expect(opaqueLayers).toEqual([]);
+}
+
 async function captureGallery(theme: 'dark' | 'light'): Promise<void> {
   await expect($('[data-testid="atlas-app"]')).toHaveAttribute('data-theme', theme);
   await browser.waitUntil(
@@ -18,6 +37,7 @@ async function captureGallery(theme: 'dark' | 'light'): Promise<void> {
     },
     { timeout: 15_000, timeoutMsg: 'The native sample gallery did not render' },
   );
+  await expectUncoveredNativeViewport();
   await browser.saveScreenshot(join(desktopArtifactRoot, 'screenshots', `u1-${theme}-gallery.png`));
 }
 
@@ -46,6 +66,10 @@ describe('macOS theme in the native WebView', () => {
     await captureGallery('dark');
     await chooseViewerOption('theme-toggle');
     await captureGallery('light');
+    await chooseViewerOption('interface-mode-toggle');
+    await expect($('[data-testid="atlas-app"]')).toHaveAttribute('data-interface-mode', 'spatial');
+    await expectUncoveredNativeViewport();
+    await chooseViewerOption('interface-mode-toggle');
     await $('[data-testid="viewer-options-trigger"]').click();
     await expect($('[data-testid="viewer-options-menu"]')).toBeDisplayed();
     await browser.saveScreenshot(join(desktopArtifactRoot, 'screenshots', 'u1-light-gallery-menu.png'));
