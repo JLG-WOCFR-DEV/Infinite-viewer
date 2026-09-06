@@ -670,4 +670,35 @@ mod tests {
         assert!(edge_gap(left, right) < 120.0);
         assert!(edge_gap(extracted, host) >= CANVAS_GAP - 0.05);
     }
+
+    #[test]
+    fn a_marquee_query_selects_nearby_items_and_skips_a_distant_cluster() {
+        let packed = layout_canvas_items(
+            &[
+                CanvasLayoutInput {
+                    id: "near-a".to_owned(),
+                    aspect: 1.5,
+                    bounds: Some(WorldRect::from_xywh(0.0, 0.0, 120.0, 80.0)),
+                },
+                CanvasLayoutInput {
+                    id: "near-b".to_owned(),
+                    aspect: 1.5,
+                    bounds: Some(WorldRect::from_xywh(144.0, 0.0, 120.0, 80.0)),
+                },
+                CanvasLayoutInput {
+                    id: "distant".to_owned(),
+                    aspect: 1.5,
+                    bounds: Some(WorldRect::from_xywh(8_000.0, 8_000.0, 120.0, 80.0)),
+                },
+            ],
+            CANVAS_GAP,
+        );
+        let query = WorldRect::from_xywh(-20.0, -20.0, 400.0, 200.0);
+        let selected = packed
+            .iter()
+            .filter(|item| item.bounds.intersects(query))
+            .map(|item| item.id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(selected, ["near-a", "near-b"]);
+    }
 }

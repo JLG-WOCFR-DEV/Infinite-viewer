@@ -23,10 +23,10 @@ D1–D4 : `0e6c577`. D5 : `53938f4`. D6 est dans le working tree de cette sessio
 | D3 — clavier/sélection | Code + E2E navigateur verts ; Focus next 10k natif **vert** (fenêtre hydratée 512 → 513) | Navigation géométrique native, Cmd+A via pont, flèches Compare Left/Right, concurrence A4 unitaire                                                                               |
 | D4 — Canvas assisté    | Code + unitaires + smoke natif pack (plus de spirale). Pas de lasso filmé                       | Solveur de marge 24, pack d’import, dépôt avec voisins, compactage d’origine, lasso, undo/redo atomique UI                                                                       |
 | D5 — consultation      | Code + unitaires/E2E chrome. Pas A6 damier Metal                                                | Aperçu Espace, Focus Entrée, 100 % Retina caméra, Échap en couches, transitions interruptibles. LOD inspect 1280                                                                 |
-| D6 — recette finale    | **Matrice exécutée, pas entièrement verte.**                                                    | Preuves A1–A12 ci-dessous. Benches smoke/ci `53938f4` (working tree modifié). E2E natif smoke **22/22**. Damier Metal et lasso filmé absents                                      |
+| D6 — recette finale    | **Matrice exécutée, pas entièrement verte.**                                                    | Preuves A1–A12. Benches `53938f4` (WT). E2E natif smoke **22/22** + lasso (working tree). Damier Metal absent |
 
 **Ne pas annoncer D6 livré :** la matrice mélange des verts unitaires/E2E chrome, un E2E natif smoke
-vert, et l’absence de damier Metal / lasso filmé / undo Canvas E2E. Un contrôle non exécuté reste non
+et lasso verts, et l’absence de damier Metal / undo Canvas E2E. Un contrôle non exécuté reste non
 passé.
 
 ## 2. IA / effort et ordre de travail
@@ -246,7 +246,7 @@ E2E navigateur `INFINITE_VIEWER_E2E_PORT=15421` : **2 specs, 33 tests, 0 échec*
 | A4  | Touches maintenues, filtre, tardif | Concurrence + E2E | `FocusNavigationController` held-key + `invalidate` ; `BrowseFilterLoadController` | **Unitaire vert.** Held-keys natives non filmées | `use-focus-navigation.test.ts` |
 | A5  | Cmd+A, plages, action globale | Store + E2E | `selectAllAssets` ; E2E navigateur Cmd+A ; rename natif 2 images | **Partiel.** Cmd+A navigateur + rename natif verts | `library-selection.test.ts`, `shell.e2e.ts`, smoke rename |
 | A6  | Aperçu/100 %/retour Retina | Natif + damier | `eight_by_eight_checkerboard_on_retina…` ; E2E chrome Espace/Focus/100 % | **Moteur + chrome.** Pas de damier Metal ni pan 2D filmé | `focus_inspect.rs` ; `shell.e2e.ts` Focus |
-| A7  | Lasso / multi-move | E2E natif + capture | Unitaires `canvas_pack` ; smoke 10k groupe pack (plus spirale) | **Partiel.** Groupe Canvas natif packé. Lasso non E2E | `canvas_pack.rs` ; `smoke.e2e.ts` 10k (jusqu’au pack) |
+| A7  | Lasso / multi-move | E2E natif + capture | Unitaires `canvas_pack` ; smoke lasso cluster vs distant ; 10k groupe pack | **Partiel.** Lasso natif **vert** (2 proches, 1 distant hors). Pas de capture Metal | `canvas_pack.rs` ; `smoke.e2e.ts` lasso / 10k |
 | A8  | Dépôt voisinage occupé | Solveur + E2E | `dropping_onto_an_occupied_rect…` | **Solveur vert.** E2E dépôt absent | `canvas_pack.rs` |
 | A9  | Ratios extrêmes, crop, restore | Géométrie + catalogue | `extreme_aspects…` ; `flow_pack…extreme_ratios` ; crop `displayed_source_pixels` | **Unitaire vert.** Pas d’E2E restauration ancienne | moteur |
 | A10 | Undo/redo + erreur persist | Transaction + E2E | `canvas-history` undo atomique ; `canvasPositionsMatchingCommitGeneration` | **Unitaire vert.** E2E undo Canvas et erreur persist absents | `canvas-history.test.ts` |
@@ -389,9 +389,9 @@ Commandes :
 
 Limites, donc **D6 n’est pas une recette complète** :
 
-- Pas de damier Metal A6 ni de capture native A1/A7.
+- Pas de damier Metal A6 ni de capture native A1.
 - Touches maintenues natives A4 non filmées.
 - Undo Canvas / erreur persist A10 sans E2E.
-- Lasso A7 sans spec dédiée.
+- Lasso A7 : E2E natif cluster vs distant **vert** ; pas de capture Metal.
 - Le budget p95 8,34 ms du smoke 10k n’a pas été assoupli : il s’applique aux frames Focus idle
   après reset, pas à la fenêtre mixte Grid/Canvas 1024 instances.
