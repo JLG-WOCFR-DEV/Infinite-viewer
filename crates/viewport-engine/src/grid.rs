@@ -366,6 +366,28 @@ mod tests {
     }
 
     #[test]
+    fn justified_rows_cover_portrait_square_landscape_and_panorama() {
+        let aspects = [0.5, 1.0, 1.5, 4.0]
+            .into_iter()
+            .cycle()
+            .take(32)
+            .collect::<Vec<_>>();
+        let grid = GridLayout::new(&aspects, GridOptions::default());
+        assert!(grid.rows.len() > 1);
+        for row in grid.rows.iter().take(grid.rows.len() - 1) {
+            near(grid.rects[row.items.start].min_x, grid.options.padding);
+            near(
+                grid.rects[row.items.end - 1].max_x,
+                grid.options.width - grid.options.padding,
+            );
+        }
+        for (index, aspect) in aspects.iter().enumerate() {
+            let rect = grid.rects[index];
+            near((rect.max_x - rect.min_x) / (rect.max_y - rect.min_y), *aspect);
+        }
+    }
+
+    #[test]
     fn justified_rows_preserve_ratios_fill_width_and_keep_gaps() {
         let aspects = mixed_aspects(67);
         let grid = GridLayout::new(&aspects, GridOptions::default());

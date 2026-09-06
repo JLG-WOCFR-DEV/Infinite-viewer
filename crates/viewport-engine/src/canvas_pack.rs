@@ -618,6 +618,30 @@ mod tests {
     }
 
     #[test]
+    fn packing_the_same_catalog_twice_does_not_drift() {
+        let inputs = [
+            CanvasLayoutInput {
+                id: "a".to_owned(),
+                aspect: 4.0 / 3.0,
+                bounds: Some(WorldRect::from_xywh(12.0, -8.0, 160.0, 120.0)),
+            },
+            CanvasLayoutInput {
+                id: "b".to_owned(),
+                aspect: 1.0,
+                bounds: Some(WorldRect::from_xywh(200.0, 0.0, 140.0, 140.0)),
+            },
+            CanvasLayoutInput {
+                id: "incoming".to_owned(),
+                aspect: 3.0 / 4.0,
+                bounds: None,
+            },
+        ];
+        let first = layout_canvas_items(&inputs, CANVAS_GAP);
+        let second = layout_canvas_items(&inputs, CANVAS_GAP);
+        assert_eq!(first, second);
+    }
+
+    #[test]
     fn extracting_from_a_cluster_compacts_the_origin_and_keeps_the_destination_margin() {
         let origin = vec![
             item("left", 0.0, 0.0, 120.0, 80.0),

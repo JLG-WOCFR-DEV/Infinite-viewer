@@ -111,8 +111,10 @@ describe(`Infinite Viewer native restart persistence (${phase})`, () => {
       await $('[data-testid="preferences-done"]').click();
       await expect($('[data-testid="preferences-panel"]')).not.toBeDisplayed();
       const inspector = $('[data-testid="atlas-inspector"]');
-      await expect(inspector).toHaveAttribute('aria-hidden', 'false');
-      await expect(inspector).toBeDisplayed();
+      if (!(await inspector.isDisplayed())) {
+        await $('[data-testid="inspector-toggle"]').click();
+      }
+      await inspector.waitForDisplayed({ timeout: 5_000 });
       const scan = await browser.tauri.execute(async ({ core }, path) => {
         const internals = Reflect.get(window, '__TAURI_INTERNALS__');
         const transformCallback = Reflect.get(internals ?? {}, 'transformCallback');

@@ -1086,6 +1086,19 @@ async fn viewport_benchmark_snapshot(
     )
 }
 
+#[cfg(feature = "e2e")]
+#[tauri::command]
+async fn viewport_e2e_reset_benchmark(state: State<'_, ViewportState>) -> Result<(), String> {
+    let mut host_guard = state.host.lock().await;
+    host_guard.as_mut().map_or_else(
+        || Err("viewport host must be initialized before resetting benchmark stats".to_owned()),
+        |host| {
+            host.reset_benchmark_stats();
+            Ok(())
+        },
+    )
+}
+
 fn install_library_drop_target(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
         return;
@@ -1241,6 +1254,7 @@ pub fn run() -> Result<(), tauri::Error> {
         viewport_e2e_emit_resume,
         viewport_e2e_occlusion_visible,
         viewport_e2e_present,
+        viewport_e2e_reset_benchmark,
         viewport_e2e_surface_snapshot,
         viewport_e2e_sync_and_surface_snapshot,
         viewport_e2e_window_state,

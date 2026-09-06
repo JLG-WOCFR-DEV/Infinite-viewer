@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import { applyLocationSet } from './library-selection';
-import { createCanvasHistory, historyPositionsForRedo, historyPositionsForUndo } from './canvas-history';
+import {
+  canvasPositionsMatchingCommitGeneration,
+  createCanvasHistory,
+  historyPositionsForRedo,
+  historyPositionsForUndo,
+} from './canvas-history';
 
 const KEY_A = '00000000-0000-4000-8000-00000000000a';
 const KEY_B = '00000000-0000-4000-8000-00000000000b';
@@ -26,6 +31,24 @@ describe('canvas history', () => {
     expect(undone).not.toBeNull();
     expect(historyPositionsForUndo(undone!).map((position) => position.locationKey)).toEqual([KEY_A, KEY_B]);
     expect(historyPositionsForRedo(history.redo()!).map((position) => position.rect[0])).toEqual([200, 368]);
+  });
+
+  it('rolls back a failed persist without overwriting a newer in-flight drag', () => {
+    const previous = [
+      { locationKey: KEY_A, rect: rect(0) },
+      { locationKey: KEY_B, rect: rect(144) },
+    ];
+    const generations = new Map<string, number>([
+      [KEY_A, 2],
+      [KEY_B, 1],
+    ]);
+    const failedCommit = new Map<string, number>([
+      [KEY_A, 1],
+      [KEY_B, 1],
+    ]);
+    expect(canvasPositionsMatchingCommitGeneration(previous, generations, failedCommit)).toEqual([
+      { locationKey: KEY_B, rect: rect(144) },
+    ]);
   });
 });
 

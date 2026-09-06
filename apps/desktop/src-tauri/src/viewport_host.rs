@@ -1485,6 +1485,11 @@ impl ViewportHost {
         }
     }
 
+    #[cfg(feature = "e2e")]
+    pub fn reset_benchmark_stats(&mut self) {
+        self.renderer.reset_frame_stats();
+    }
+
     fn acquire_surface_texture(&self) -> Result<Option<wgpu::SurfaceTexture>, String> {
         #[cfg(feature = "e2e")]
         let current_texture = self.e2e_surface_fault.take().map_or_else(

@@ -226,6 +226,10 @@ impl FrameLatencyWindow {
             .rposition(|count| *count > 0)
             .map_or(0.0, |index| index as f64 * FRAME_LATENCY_BIN_US as f64 / 1_000.0)
     }
+
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
 }
 
 pub struct SyntheticRenderer {
@@ -762,6 +766,16 @@ impl SyntheticRenderer {
         self.stats.frame_cpu_p95_ms = self.frame_latency.percentile_ms(0.95);
         self.stats.frame_cpu_p99_ms = self.frame_latency.percentile_ms(0.99);
         self.stats.frame_cpu_max_ms = self.frame_latency.maximum_ms();
+    }
+
+    pub fn reset_frame_stats(&mut self) {
+        self.frame_latency.clear();
+        self.stats.last_frame_cpu_ms = 0.0;
+        self.stats.frame_sample_count = 0;
+        self.stats.frame_cpu_p50_ms = 0.0;
+        self.stats.frame_cpu_p95_ms = 0.0;
+        self.stats.frame_cpu_p99_ms = 0.0;
+        self.stats.frame_cpu_max_ms = 0.0;
     }
 
     #[must_use]
@@ -1488,6 +1502,11 @@ mod tests {
         assert_eq!(latency.len, FRAME_LATENCY_WINDOW_SIZE);
         assert!((latency.percentile_ms(0.95) - 1.0).abs() <= 0.05);
         assert!((latency.maximum_ms() - 10.0).abs() <= 0.05);
+
+        latency.clear();
+        assert_eq!(latency.len, 0);
+        assert!(latency.percentile_ms(0.95).abs() <= f64::EPSILON);
+        assert!(latency.maximum_ms().abs() <= f64::EPSILON);
     }
 
     #[test]

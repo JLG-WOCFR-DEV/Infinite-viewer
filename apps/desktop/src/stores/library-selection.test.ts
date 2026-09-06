@@ -114,6 +114,19 @@ describe('library selection', () => {
     });
   });
 
+  it('selects a resident identity that the bounded snapshot has not listed yet', () => {
+    const loaded = asset(8);
+    const partial = state({
+      assets: [asset(0), asset(1), loaded],
+      orderedLocationKeys: [locationKey(0), locationKey(1)],
+    });
+    expect(applyLocationSelection(partial, loaded.locationKey, 'replace')).toEqual({
+      selectedLocationKey: loaded.locationKey,
+      selectedLocationKeys: [loaded.locationKey],
+      selectionAnchorLocationKey: loaded.locationKey,
+    });
+  });
+
   it('selects and ranges across identities that are not in the resident page', () => {
     const fullOrder = [locationKey(0), locationKey(1), locationKey(2), locationKey(8), locationKey(9)];
     const partial = state({

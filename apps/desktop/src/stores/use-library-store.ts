@@ -22,7 +22,7 @@ import {
   selectAllAssets,
   type AssetSelectionMode,
 } from './library-selection';
-import { mergeBrowseWindowAssets } from './library-window';
+import { extendOrderedLocationKeys, mergeBrowseWindowAssets } from './library-window';
 
 export type { AssetSelectionMode } from './library-selection';
 
@@ -137,6 +137,7 @@ export const useLibraryStore = create<LibraryState>((set) => ({
         windowOffset: page.offset,
         windowLimit: page.assets.length,
         assets: mergeBrowseWindowAssets(state.assets, page.assets, state.selectedLocationKeys),
+        orderedLocationKeys: extendOrderedLocationKeys(state.orderedLocationKeys, page.assets),
       };
     }),
   setBrowseView: (page, expectedCatalogRevision) =>
@@ -174,6 +175,7 @@ export const useLibraryStore = create<LibraryState>((set) => ({
       return {
         total: page.total,
         assets: [...merged.values()].toSorted((left, right) => left.layoutIndex - right.layoutIndex),
+        orderedLocationKeys: extendOrderedLocationKeys(state.orderedLocationKeys, page.assets),
       };
     }),
   reconcileRenameRefresh: (page, renamed) =>

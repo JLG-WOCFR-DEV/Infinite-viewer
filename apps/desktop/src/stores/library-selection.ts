@@ -21,6 +21,11 @@ export function orderedSelectionKeys(state: AssetSelectionState): ReadonlyArray<
     : state.assets.map((asset) => asset.locationKey);
 }
 
+function locationIsKnown(state: AssetSelectionState, locationKey: string): boolean {
+  if (orderedSelectionKeys(state).includes(locationKey)) return true;
+  return state.assets.some((asset) => asset.locationKey === locationKey);
+}
+
 export function applyLocationSet(
   state: AssetSelectionState,
   locationKeys: ReadonlyArray<string>,
@@ -54,7 +59,7 @@ export function applyLocationSelection(
     return emptySelection();
   }
 
-  if (!orderedSelectionKeys(state).includes(locationKey)) {
+  if (!locationIsKnown(state, locationKey)) {
     return currentSelection(state);
   }
 

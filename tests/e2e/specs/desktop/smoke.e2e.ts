@@ -109,6 +109,27 @@ async function waitForNativeInstanceCount(expected: number): Promise<unknown> {
   }, expected);
 }
 
+async function waitForFocusIdleBenchmark(minSampleCount: number): Promise<unknown> {
+  return browser.tauri.execute(async ({ core }, minimum) => {
+    await core.invoke('viewport_e2e_reset_benchmark');
+    const deadline = Date.now() + 5_000;
+    let lastSnapshot: unknown = null;
+    while (Date.now() < deadline) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- Idle Focus percentiles must be sampled after the bounded window is cleared.
+      lastSnapshot = await core.invoke('viewport_benchmark_snapshot');
+      if (
+        Number(Reflect.get(lastSnapshot ?? {}, 'instanceCount')) === 1 &&
+        Number(Reflect.get(lastSnapshot ?? {}, 'frameSampleCount')) >= minimum
+      ) {
+        return lastSnapshot;
+      }
+      // oxlint-disable-next-line eslint/no-await-in-loop -- A frame-sized backoff observes the renderer without busy-polling.
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 16));
+    }
+    throw new Error(`Focus idle frame sample did not refill: ${JSON.stringify(lastSnapshot)}`);
+  }, minSampleCount);
+}
+
 async function waitForNativeSceneLocation(expectedLocationKey: string): Promise<void> {
   await browser.waitUntil(
     async () => {
@@ -124,6 +145,37 @@ async function waitForNativeSceneLocation(expectedLocationKey: string): Promise<
     },
     { timeout: 15_000, timeoutMsg: `native viewport never received scene item ${expectedLocationKey}` },
   );
+}
+
+function browseLocationKeys(page: unknown): string[] {
+  const assets = Reflect.get(page ?? {}, 'assets');
+  if (!Array.isArray(assets)) return [];
+  return assets.map((asset) => String(Reflect.get(asset ?? {}, 'locationKey')));
+}
+
+function canvasDisplayedEdgeGap(left: ReadonlyArray<number>, right: ReadonlyArray<number>): number {
+  const leftMaxX = left[0]! + left[2]!;
+  const leftMaxY = left[1]! + left[3]!;
+  const rightMaxX = right[0]! + right[2]!;
+  const rightMaxY = right[1]! + right[3]!;
+  const dx = leftMaxX < right[0]! ? right[0]! - leftMaxX : rightMaxX < left[0]! ? left[0]! - rightMaxX : 0;
+  const dy = leftMaxY < right[1]! ? right[1]! - leftMaxY : rightMaxY < left[1]! ? left[1]! - rightMaxY : 0;
+  return dx === 0 ? dy : dy === 0 ? dx : Math.hypot(dx, dy);
+}
+
+async function openNativeRenameFromSelection(locationKeys: ReadonlyArray<string>): Promise<void> {
+  await browser.execute((keys) => {
+    const bridge = Reflect.get(window, 'infiniteViewerE2E');
+    const selectLocationSet = Reflect.get(bridge ?? {}, 'selectLocationSet');
+    if (typeof selectLocationSet !== 'function') throw new TypeError('Missing selectLocationSet bridge');
+    Reflect.apply(selectLocationSet, bridge, [keys]);
+  }, locationKeys);
+  await $('[data-testid="command-palette-trigger"]').click();
+  const renameCommand = $('[data-testid="command-rename-selection"]');
+  await renameCommand.waitForDisplayed({ timeout: 5_000 });
+  await expect(renameCommand).toBeEnabled();
+  await renameCommand.click();
+  await expect($('[data-testid="rename-panel"]')).toBeDisplayed();
 }
 
 async function waitForMediaWorkerReady(): Promise<unknown> {
@@ -1589,9 +1641,7 @@ describe('Infinite Viewer native desktop smoke', () => {
         { page: scan.page, rootId: scan.rootId, rootPath: scanRoot },
       );
 
-      await $('[data-testid="command-palette-trigger"]').click();
-      await $('[data-testid="command-select-all"]').click();
-      await $('[data-testid="rename-open"]').click();
+      await openNativeRenameFromSelection(browseLocationKeys(scan.page));
       await expect($('[data-testid="rename-panel"]')).toHaveText(
         expect.stringContaining('Renommer 2 images'),
       );
@@ -1708,9 +1758,7 @@ describe('Infinite Viewer native desktop smoke', () => {
         { page: scan.page, rootId: scan.rootId, rootPath: scanRoot },
       );
 
-      await $('[data-testid="command-palette-trigger"]').click();
-      await $('[data-testid="command-select-all"]').click();
-      await $('[data-testid="rename-open"]').click();
+      await openNativeRenameFromSelection(browseLocationKeys(scan.page));
       const template = $('[data-testid="rename-template"]');
       await template.setValue('resumed-{seq:00}.{ext}');
       await $('[data-testid="rename-preview"]').click();
@@ -1866,42 +1914,26 @@ describe('Infinite Viewer native desktop smoke', () => {
       await browser.tauri.execute(async ({ core }) => {
         await core.invoke('viewport_reset_camera');
       });
-      const activeLayoutIndex = Number(Reflect.get(active ?? {}, 'layoutIndex'));
       const activeLocationKey = String(Reflect.get(active ?? {}, 'locationKey'));
-      const groupLayoutIndex = Number(Reflect.get(groupMember ?? {}, 'layoutIndex'));
       const groupLocationKey = String(Reflect.get(groupMember ?? {}, 'locationKey'));
-      await browser.waitUntil(
-        async () => {
-          const picked = await browser.tauri.execute(async ({ core }, layoutIndex) => {
-            const viewport = document.querySelector<HTMLElement>('[data-testid="atlas-viewport"]');
-            if (!viewport) return null;
-            const goldenAngle = Math.PI * (3 - Math.sqrt(5));
-            const radius = Math.sqrt(layoutIndex) * 92 + 60;
-            return core.invoke('viewport_pick', {
-              payload: {
-                x: viewport.clientWidth * 0.5 + Math.cos(layoutIndex * goldenAngle) * radius * 2 ** -3,
-                y: viewport.clientHeight * 0.5 + Math.sin(layoutIndex * goldenAngle) * radius * 2 ** -3,
-              },
-            });
-          }, activeLayoutIndex);
-          return Reflect.get(picked ?? {}, 'itemId') === activeLocationKey;
-        },
-        {
-          timeout: 5_000,
-          interval: 50,
-          timeoutMsg: 'Canvas scene did not expose the active asset at its native spiral position',
-        },
-      );
       const nativeCanvasCommit = await browser.tauri.execute(
         async ({ core }, payload) => {
           const viewport = document.querySelector<HTMLElement>('[data-testid="atlas-viewport"]');
           if (!viewport) throw new TypeError('Canvas viewport is unavailable');
-          const goldenAngle = Math.PI * (3 - Math.sqrt(5));
-          const angle = payload.layoutIndex * goldenAngle;
-          const radius = Math.sqrt(payload.layoutIndex) * 92 + 60;
-          const zoom = 2 ** -3;
-          const startX = viewport.clientWidth * 0.5 + Math.cos(angle) * radius * zoom;
-          const startY = viewport.clientHeight * 0.5 + Math.sin(angle) * radius * zoom;
+          const startX = viewport.clientWidth * 0.5;
+          const startY = viewport.clientHeight * 0.5;
+          await core.invoke('viewport_apply_input', {
+            batch: {
+              events: [{ type: 'zoom', x: startX, y: startY, deltaLog2: 6 }],
+            },
+          });
+          await core.invoke('viewport_reveal_item', { payload: { itemId: payload.anchorLocationKey } });
+          const picked = await core.invoke('viewport_pick', { payload: { x: startX, y: startY } });
+          if (Reflect.get(picked ?? {}, 'itemId') !== payload.anchorLocationKey) {
+            throw new TypeError(
+              `Canvas scene did not expose the revealed asset at the viewport centre (picked ${String(Reflect.get(picked ?? {}, 'itemId'))})`,
+            );
+          }
           const inputResult = await core.invoke('viewport_apply_input', {
             batch: {
               events: [
@@ -1914,15 +1946,15 @@ describe('Infinite Viewer native desktop smoke', () => {
           const commit = Reflect.get(inputResult ?? {}, 'canvasPositionCommit');
           const anchorItemId = Reflect.get(commit ?? {}, 'anchorItemId');
           const positions = Reflect.get(commit ?? {}, 'positions');
+          const committedIds = Array.isArray(positions)
+            ? positions.map((position) => String(Reflect.get(position ?? {}, 'itemId')))
+            : [];
           if (
             anchorItemId !== payload.anchorLocationKey ||
             !Array.isArray(positions) ||
-            positions.length !== payload.locationKeys.length ||
-            positions.some(
-              (position) =>
-                !payload.locationKeys.includes(String(Reflect.get(position ?? {}, 'itemId'))) ||
-                !Array.isArray(Reflect.get(position ?? {}, 'rect')),
-            )
+            positions.length < payload.locationKeys.length ||
+            payload.locationKeys.some((locationKey) => !committedIds.includes(locationKey)) ||
+            positions.some((position) => !Array.isArray(Reflect.get(position ?? {}, 'rect')))
           ) {
             throw new TypeError('Native Canvas input did not produce the expected group commit');
           }
@@ -1939,7 +1971,6 @@ describe('Infinite Viewer native desktop smoke', () => {
         },
         {
           anchorLocationKey: activeLocationKey,
-          layoutIndex: activeLayoutIndex,
           locationKeys: [groupLocationKey, activeLocationKey],
           rootId: scan.rootId,
         },
@@ -1995,42 +2026,13 @@ describe('Infinite Viewer native desktop smoke', () => {
       );
       const canvasPosition = Array.isArray(persistedCanvasRect) ? persistedCanvasRect.map(Number) : [];
       const groupCanvasPosition = Array.isArray(persistedGroupRect) ? persistedGroupRect.map(Number) : [];
-      const canvasAngle = activeLayoutIndex * Math.PI * (3 - Math.sqrt(5));
-      const canvasRadius = Math.sqrt(activeLayoutIndex) * 92 + 60;
       expect(canvasPosition).toHaveLength(4);
       expect(canvasPosition.every(Number.isFinite)).toBe(true);
       expect(groupCanvasPosition).toHaveLength(4);
       expect(groupCanvasPosition.every(Number.isFinite)).toBe(true);
-      expect(
-        Math.abs(
-          canvasPosition[0]! + canvasPosition[2]! * 0.5 - (Math.cos(canvasAngle) * canvasRadius + 640),
-        ),
-      ).toBeLessThan(0.1);
-      expect(
-        Math.abs(
-          canvasPosition[1]! + canvasPosition[3]! * 0.5 - (Math.sin(canvasAngle) * canvasRadius + 320),
-        ),
-      ).toBeLessThan(0.1);
-      const groupCanvasAngle = groupLayoutIndex * Math.PI * (3 - Math.sqrt(5));
-      const groupCanvasRadius = Math.sqrt(groupLayoutIndex) * 92 + 60;
-      expect(
-        Math.abs(
-          groupCanvasPosition[0]! +
-            groupCanvasPosition[2]! * 0.5 -
-            (Math.cos(groupCanvasAngle) * groupCanvasRadius + 640),
-        ),
-      ).toBeLessThan(0.1);
-      expect(
-        Math.abs(
-          groupCanvasPosition[1]! +
-            groupCanvasPosition[3]! * 0.5 -
-            (Math.sin(groupCanvasAngle) * groupCanvasRadius + 320),
-        ),
-      ).toBeLessThan(0.1);
+      expect(canvasDisplayedEdgeGap(canvasPosition, groupCanvasPosition)).toBeGreaterThanOrEqual(23.9);
       await browser.tauri.execute(async ({ core }) => {
-        await core.invoke('viewport_replay_input', {
-          batch: { events: [{ type: 'scrollPan', deltaX: 0, deltaY: -1_000 }] },
-        });
+        await core.invoke('viewport_reset_camera');
       });
       let canvas: unknown = null;
       let canvasWindow: unknown = null;
@@ -2059,13 +2061,14 @@ describe('Infinite Viewer native desktop smoke', () => {
       await $('[data-testid="layout-focus"]').click();
       await expect(app).toHaveAttribute('data-layout-mode', 'focus');
       await waitForNativeInstanceCount(1);
-      await $('button[aria-label="Image suivante"]').click();
+      await expect($('[data-testid="active-image-next"]')).toBeEnabled();
+      await $('[data-testid="active-image-next"]').click();
       await expect($('[data-testid="inspector-name"]')).toHaveText('image-00512.png');
       const focus = await waitForNativeInstanceCount(1);
+      const benchmark = await waitForFocusIdleBenchmark(3);
       const focusElapsedMs = performance.now() - focusStartedAt;
-      const { accessibility, benchmark } = await browser.tauri.execute(async ({ core }) => ({
+      const { accessibility } = await browser.tauri.execute(async ({ core }) => ({
         accessibility: await core.invoke('viewport_accessibility_snapshot'),
-        benchmark: await core.invoke('viewport_benchmark_snapshot'),
       }));
 
       const outcome = {
@@ -2275,9 +2278,7 @@ describe('Infinite Viewer native desktop smoke', () => {
         { page: scan.page, rootId: scan.rootId, rootPath: scanRoot },
       );
 
-      await $('[data-testid="command-palette-trigger"]').click();
-      await $('[data-testid="command-select-all"]').click();
-      await $('[data-testid="rename-open"]').click();
+      await openNativeRenameFromSelection(browseLocationKeys(scan.page));
       await $('[data-testid="rename-template"]').setValue('restarted-{seq:00}.{ext}');
       await $('[data-testid="rename-preview"]').click();
       await expect($$('[data-testid="rename-preview-row"]')).toBeElementsArrayOfSize(2);

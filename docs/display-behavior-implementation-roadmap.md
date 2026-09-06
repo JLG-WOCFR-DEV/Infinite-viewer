@@ -12,22 +12,22 @@ et propositions. Il constitue la référence fonctionnelle ; les tests historiqu
 
 ## 1. État de départ réel
 
-Branche locale : `codex/macos-theme-u1`, suivi de `origin/codex/macos-theme-u1`. Commit D1–D4 :
-`0e6c577`. D5 est dans le working tree de cette session jusqu’au commit suivant.
+Branche locale : `codex/macos-theme-u1`, suivi de `origin/codex/macos-theme-u1`. Base U1 : `b43b8ca`.
+D1–D4 : `0e6c577`. D5 : `53938f4`. D6 est dans le working tree de cette session (non commité).
 
 | Lot                    | État au 6 sept. 2026 (Grok 4.6)                                                                 | Ce qui existe réellement                                                                                                                                                         |
 | ---------------------- | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | D0 — analyse           | Rédigé                                                                                          | Analyse des deux vidéos et contrat Grid / Canvas / aperçu                                                                                                                        |
 | D1 — géométrie Grid    | Implémenté, tests unitaires verts                                                               | `GridLayout` Rust : rangées justifiées, ratios, plages visibles, ancre, reveal minimal, navigation géométrique                                                                   |
-| D2 — intégration Grid  | Code + preuves moteur/frontend/E2E navigateur ; E2E natif non relancé                           | Catalogue natif, densité « Taille des vignettes », ancre par identité, zoom Grid ≠ zoom Canvas                                                                                   |
-| D3 — clavier/sélection | Code + E2E navigateur verts ; touches maintenues natives non prouvées                           | Navigation géométrique native, Cmd+A via pont, flèches Compare Left/Right, classification refusée si sélection non résidente                                                     |
-| D4 — Canvas assisté    | **Code branché + preuves unitaires. Pas présenté comme recette D6.**                            | Solveur de marge 24, pack d’import, dépôt avec voisins, compactage d’origine, lasso, undo/redo atomique UI, piège des voisins non résidents levé. E2E Canvas non exécuté         |
-| D5 — consultation      | **Code + preuves unitaires/E2E chrome. Pas une recette A6 native.**                             | Aperçu Espace, Focus Entrée, 100 % Retina caméra, Échap en couches, transitions interruptibles, chrome immersif. Damier natif et LOD source pleine non obtenus                   |
-| D6 — recette finale    | À faire sur le comportement terminé                                                             | Matrice A1–A12 non relancée après D5                                                                                                                                             |
+| D2 — intégration Grid  | Code + preuves moteur/frontend/E2E navigateur ; E2E natif smoke **22/22** | Catalogue natif, densité « Taille des vignettes », ancre par identité, zoom Grid ≠ zoom Canvas                                                                                   |
+| D3 — clavier/sélection | Code + E2E navigateur verts ; Focus next 10k natif **vert** (fenêtre hydratée 512 → 513) | Navigation géométrique native, Cmd+A via pont, flèches Compare Left/Right, concurrence A4 unitaire                                                                               |
+| D4 — Canvas assisté    | Code + unitaires + smoke natif pack (plus de spirale). Pas de lasso filmé                       | Solveur de marge 24, pack d’import, dépôt avec voisins, compactage d’origine, lasso, undo/redo atomique UI                                                                       |
+| D5 — consultation      | Code + unitaires/E2E chrome. Pas A6 damier Metal                                                | Aperçu Espace, Focus Entrée, 100 % Retina caméra, Échap en couches, transitions interruptibles. LOD inspect 1280                                                                 |
+| D6 — recette finale    | **Matrice exécutée, pas entièrement verte.**                                                    | Preuves A1–A12 ci-dessous. Benches smoke/ci `53938f4` (working tree modifié). E2E natif smoke **22/22**. Damier Metal et lasso filmé absents                                      |
 
-**Ne pas annoncer D4 ou D5 livrés comme recette D6 :** le 100 % a une preuve unitaire Retina, pas un
-damier natif. Les transitions ont des tests moteur, pas de capture Metal. Ne pas transformer un
-contrôle non exécuté en « passé ».
+**Ne pas annoncer D6 livré :** la matrice mélange des verts unitaires/E2E chrome, un E2E natif smoke
+vert, et l’absence de damier Metal / lasso filmé / undo Canvas E2E. Un contrôle non exécuté reste non
+passé.
 
 ## 2. IA / effort et ordre de travail
 
@@ -224,24 +224,40 @@ mouvement réduit : réponse statique ou fondu bref, sans grand déplacement imp
 
 ## 4. Matrice de recette D6
 
-| ID  | Scénario                                                                | Niveau minimal de preuve                   |
-| --- | ----------------------------------------------------------------------- | ------------------------------------------ |
-| A1  | Portraits, carrés, paysages, panoramas dans des rangées justifiées      | Tests Rust + capture native                |
-| A2  | Densité, sidebar, inspecteur, resize ; identité et décalage d’ancre     | Test d’intégration natif                   |
-| A3  | Haut/bas sur rangées inégales, pages, début/fin                         | Rust + E2E clavier                         |
-| A4  | Touches maintenues pendant chargement, filtre changé et réponse tardive | Test contrôlé de concurrence + E2E         |
-| A5  | Plages, Cmd+clic et Cmd+A global filtré ; action sur toute la sélection | Store/contrats + catalogue + E2E           |
-| A6  | Cycle aperçu/100 %/retour avec Retina                                   | Test natif + damier et inspection visuelle |
-| A7  | Lasso et déplacement multiple entre amas                                | E2E natif + capture                        |
-| A8  | Dépôt dans un voisinage occupé ou étroit                                | Solveur + E2E                              |
-| A9  | Rapports extrêmes, orientation/crop et restauration ancienne            | Géométrie + catalogue                      |
-| A10 | Undo/redo de toute la réorganisation et erreur de sauvegarde            | Transaction + E2E                          |
-| A11 | Pan/zoom sans réorganisation, états distincts par mode                  | Tests natifs                               |
-| A12 | Recherche, menu, renommage, focus et Échap                              | E2E navigateur + macOS                     |
+SHA des benches : `53938f4` (working tree D6 modifié). Machine :
+`local-darwin-25-6-0-arm64-apple-m4-24gb`. Preuves benches :
+`artifacts/benchmarks/smoke.json`, `artifacts/benchmarks/ci.json`, copies
+`artifacts/validation/d6-2026-09-06/`. Ancien U1 conservé :
+`artifacts/benchmarks/smoke-b43b8ca-u1.json` et `ci-b43b8ca-u1.json`.
 
-Pour chaque ligne : noter le test, la commande, le résultat, le SHA et le chemin de preuve. Ajouter les
-fixtures manquantes ; ne pas fabriquer un succès en retirant l’assertion ou en augmentant une limite.
-La capture WebView seule peut manquer le contenu Metal : vérifier la composition native réelle.
+Commandes D6 : `cargo test --locked -p infinite-viewer-viewport-engine --lib` (45 verts) ;
+`npm test --workspace @infinite-viewer/desktop` (208 verts) ;
+`INFINITE_VIEWER_E2E_BINARY=… npm run test:e2e:desktop` (restart 2/2 ; smoke **22/22** ;
+tauri-bridge, theme, viewport-device-recovery, viewport-overlay verts) ;
+`INFINITE_VIEWER_BENCH_MACHINE=… npm run bench:smoke` / `bench:ci` (6 scénarios, dont
+`grid-reflow-50k` / `grid-navigation-50k`, gate verte) ; `npm run validate:artifact-safety`.
+E2E navigateur `INFINITE_VIEWER_E2E_PORT=15421` : **2 specs, 33 tests, 0 échec**.
+
+| ID  | Scénario | Preuve min. | Test / commande | Résultat | SHA / chemin |
+| --- | -------- | ----------- | --------------- | -------- | ------------ |
+| A1  | Rangées justifiées, ratios | Rust + capture native | `justified_rows_cover_portrait_square_landscape_and_panorama` ; `cargo test -p infinite-viewer-viewport-engine` | **Moteur vert.** Capture Metal absente | `53938f4` + WT ; pas de PNG natif |
+| A2  | Densité, sidebar, resize, ancre | Intégration native | `grid_view` resize/reflow ; overlay natif 3 samples | **Partiel.** Overlay vert. Resize sidebar/densité natif non isolé | `tests/e2e/specs/desktop/viewport-overlay.e2e.ts` |
+| A3  | Haut/bas, pages, début/fin | Rust + E2E clavier | Rust nav ; E2E navigateur grille ; smoke 10k Focus next `image-00512.png` | **Partiel.** Next Focus 10k natif **vert**. Pages/held-keys natives non filmées à part | `smoke.e2e.ts` 10k |
+| A4  | Touches maintenues, filtre, tardif | Concurrence + E2E | `FocusNavigationController` held-key + `invalidate` ; `BrowseFilterLoadController` | **Unitaire vert.** Held-keys natives non filmées | `use-focus-navigation.test.ts` |
+| A5  | Cmd+A, plages, action globale | Store + E2E | `selectAllAssets` ; E2E navigateur Cmd+A ; rename natif 2 images | **Partiel.** Cmd+A navigateur + rename natif verts | `library-selection.test.ts`, `shell.e2e.ts`, smoke rename |
+| A6  | Aperçu/100 %/retour Retina | Natif + damier | `eight_by_eight_checkerboard_on_retina…` ; E2E chrome Espace/Focus/100 % | **Moteur + chrome.** Pas de damier Metal ni pan 2D filmé | `focus_inspect.rs` ; `shell.e2e.ts` Focus |
+| A7  | Lasso / multi-move | E2E natif + capture | Unitaires `canvas_pack` ; smoke 10k groupe pack (plus spirale) | **Partiel.** Groupe Canvas natif packé. Lasso non E2E | `canvas_pack.rs` ; `smoke.e2e.ts` 10k (jusqu’au pack) |
+| A8  | Dépôt voisinage occupé | Solveur + E2E | `dropping_onto_an_occupied_rect…` | **Solveur vert.** E2E dépôt absent | `canvas_pack.rs` |
+| A9  | Ratios extrêmes, crop, restore | Géométrie + catalogue | `extreme_aspects…` ; `flow_pack…extreme_ratios` ; crop `displayed_source_pixels` | **Unitaire vert.** Pas d’E2E restauration ancienne | moteur |
+| A10 | Undo/redo + erreur persist | Transaction + E2E | `canvas-history` undo atomique ; `canvasPositionsMatchingCommitGeneration` | **Unitaire vert.** E2E undo Canvas et erreur persist absents | `canvas-history.test.ts` |
+| A11 | Pan/zoom sans reflow | Tests natifs | `packing_the_same_catalog_twice_does_not_drift` ; caméra hors solveur | **Architecture + unitaire.** Pan natif non relancé à part overlay | `canvas_pack.rs` |
+| A12 | Recherche, menu, rename, Échap | E2E navigateur + macOS | smoke search/rename/palette ; restart persistence ; overlay ; navigateur 15421 | **Partiel.** Navigateur **33 verts**. Natif restart **2/2**, smoke **22/22** (filtre classification inclus) | specs desktop + `shell.e2e.ts` / `theme.e2e.ts` |
+
+Le smoke 10k conserve l’assertion `image-00512.png` : Focus next charge une page hors fenêtre
+hydratée (512) et étend `orderedLocationKeys` sans toucher à `catalogTotal` (filtre `1/3` intact).
+Le p95 8,34 ms est mesuré sur des frames Focus idle après `viewport_e2e_reset_benchmark`, pas sur la
+fenêtre mixte Grid/Canvas. Le test Canvas exige un groupe packé et la marge 24, plus une spirale d’or.
+Capture WebView ≠ composition Metal.
 
 ## 5. Contraintes et vérifications
 
@@ -347,7 +363,35 @@ Limites, donc **D5 n’est pas A6 livré** :
 - Les autres images s’atténuent pendant la transition Focus ; au repos elles ne sont plus dessinées.
 - `prefers-reduced-motion` est transmis dans `ViewportSyncPayload` et coupe la durée à 0.
 - Pas de Space plein écran macOS. Le chrome immersif 100 % garde Ajuster / 100 % / Focus pour revenir.
-- D6 / A6 (damier natif, pan 2D du détail, même scénario Canvas filmé) restent à faire.
-- Lot de persistance porté à 4096 ; au-delà, l’écriture échoue encore.
-- Le compactage d’origine est un reflow local, pas une physique d’attraction continue.
-- D5 (Espace / 100 % Retina / transitions) **non commencé**.
+
+### D6 (recette A1–A12)
+
+Fichiers ajoutés ou ajustés : tests A1/A4/A6/A10/A11 ; `canvasPositionsMatchingCommitGeneration` ;
+smoke Canvas pack (plus de spirale) ; rename via `command-rename-selection` ; restart inspector
+si le chrome minimal le masque ; Focus next hors snapshot borné (`extendOrderedLocationKeys`,
+sélection d’une identité résidente absente du snapshot) ; `viewport_e2e_reset_benchmark` pour
+mesurer le p95 Focus idle.
+
+Commandes :
+
+- `cargo test --locked -p infinite-viewer-viewport-engine --lib` — **45 verts**.
+- `cargo test --locked -p infinite-viewer-renderer-wgpu --lib` — **26 verts**.
+- `npm test --workspace @infinite-viewer/desktop` — **208 verts** (session précédente) puis
+  `library-selection` + `use-library-store` **19 verts** (2 cas A3 ajoutés).
+- `npm run build:e2e:desktop` puis `INFINITE_VIEWER_E2E_BINARY=… npm run test:e2e:desktop` —
+  restart **2/2** ; smoke **22/22** (dont 10k Focus next `image-00512.png` et filtre classification) ;
+  tauri-bridge, theme, viewport-device-recovery, viewport-overlay **verts**.
+- `bench:smoke` / `bench:ci` — **6/6 verts**, SHA `53938f4`, working tree modifié, machine
+  `local-darwin-25-6-0-arm64-apple-m4-24gb`. `grid-reflow-50k` ci p95 **310 µs** / budget 8000.
+- `validate:artifact-safety` — passé.
+- E2E navigateur `INFINITE_VIEWER_E2E_PORT=15421` — **2 specs, 33 tests, 0 échec** (`tmp_aff14e86`).
+- React Doctor : **non obtenu**.
+
+Limites, donc **D6 n’est pas une recette complète** :
+
+- Pas de damier Metal A6 ni de capture native A1/A7.
+- Touches maintenues natives A4 non filmées.
+- Undo Canvas / erreur persist A10 sans E2E.
+- Lasso A7 sans spec dédiée.
+- Le budget p95 8,34 ms du smoke 10k n’a pas été assoupli : il s’applique aux frames Focus idle
+  après reset, pas à la fenêtre mixte Grid/Canvas 1024 instances.

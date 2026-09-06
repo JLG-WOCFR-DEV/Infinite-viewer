@@ -123,4 +123,45 @@ describe('FocusNavigationController', () => {
     expect(onPage).not.toHaveBeenCalled();
     expect(onSelect).not.toHaveBeenCalled();
   });
+
+  it('keeps only the latest destination when keys repeat before pages resolve', async () => {
+    const pending = Array.from({ length: 8 }, () => deferred<BrowsePage>());
+    const onPage = vi.fn<FocusNavigationAttempt['onPage']>();
+    const onSelect = vi.fn<FocusNavigationAttempt['onSelect']>();
+    const controller = new FocusNavigationController();
+    const navigations = pending.map((request, offset) =>
+      controller.navigateTo(520 + offset, attempt({ readPage: () => request.promise, onPage, onSelect })),
+    );
+
+    pending[0]?.resolve(page(520, [asset(520), asset(521), asset(522)]));
+    pending[3]?.resolve(page(523, [asset(523), asset(524), asset(525)]));
+    pending[7]?.resolve(page(525, [asset(525), asset(526), asset(527)]));
+    await navigations[7];
+    pending[1]?.resolve(page(521, [asset(521), asset(522), asset(523)]));
+    pending[2]?.resolve(page(522, [asset(522), asset(523), asset(524)]));
+    pending[4]?.resolve(page(524, [asset(524), asset(525), asset(526)]));
+    pending[5]?.resolve(page(525, [asset(525), asset(526), asset(527)]));
+    pending[6]?.resolve(page(526, [asset(526), asset(527), asset(528)]));
+    await Promise.all(navigations);
+
+    expect(onPage).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith('location-527');
+  });
+
+  it('drops a pending page after invalidate, as if the filter changed during a held key', async () => {
+    const pending = deferred<BrowsePage>();
+    const onPage = vi.fn<FocusNavigationAttempt['onPage']>();
+    const onSelect = vi.fn<FocusNavigationAttempt['onSelect']>();
+    const controller = new FocusNavigationController();
+    const navigation = controller.navigateTo(
+      512,
+      attempt({ readPage: () => pending.promise, onPage, onSelect }),
+    );
+    controller.invalidate(null);
+    pending.resolve(page(510, [asset(510), asset(511), asset(512), asset(513), asset(514)]));
+    await navigation;
+    expect(onPage).not.toHaveBeenCalled();
+    expect(onSelect).not.toHaveBeenCalled();
+  });
 });

@@ -55,6 +55,7 @@ import {
   setViewportFocusInspect,
 } from './services/viewport-service';
 import {
+  canvasPositionsMatchingCommitGeneration,
   createCanvasHistory,
   historyPositionsForRedo,
   historyPositionsForUndo,
@@ -416,10 +417,10 @@ export function App() {
           const current = useLibraryStore.getState();
           if (current.rootId !== persisted.rootId) return;
           current.updateCanvasPositions(
-            persisted.positions.filter(
-              (position) =>
-                canvasPositionGenerationsRef.current.get(position.locationKey) ===
-                commitGenerations.get(position.locationKey),
+            canvasPositionsMatchingCommitGeneration(
+              persisted.positions,
+              canvasPositionGenerationsRef.current,
+              commitGenerations,
             ),
           );
         })
@@ -427,10 +428,10 @@ export function App() {
           const current = useLibraryStore.getState();
           if (current.rootId === update.rootId) {
             current.updateCanvasPositions(
-              previousPositions.filter(
-                (position) =>
-                  canvasPositionGenerationsRef.current.get(position.locationKey) ===
-                  commitGenerations.get(position.locationKey),
+              canvasPositionsMatchingCommitGeneration(
+                previousPositions,
+                canvasPositionGenerationsRef.current,
+                commitGenerations,
               ),
             );
           }

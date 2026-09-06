@@ -137,6 +137,37 @@ describe('classification-filtered browse view', () => {
     expect(state.selectedLocationKeys).toEqual([filtered.locationKey]);
   });
 
+  it('keeps the catalogue total when a Focus page hydrates past a bounded identity snapshot', () => {
+    const first = asset(0, 'image-00000.png');
+    const selected = asset(1, 'image-00001.png');
+    const next = asset(2, 'image-00002.png');
+    useLibraryStore.getState().setLibrary({
+      rootId: ROOT_ID,
+      rootPath: '/library',
+      total: 4,
+      offset: 0,
+      assets: [first, selected],
+      issues: [],
+    });
+    useLibraryStore.getState().selectLocation(selected.locationKey);
+
+    useLibraryStore
+      .getState()
+      .setFocusWindow({ rootId: ROOT_ID, offset: 1, total: 4, assets: [selected, next] }, 0);
+    useLibraryStore.getState().selectLocation(next.locationKey);
+
+    const state = useLibraryStore.getState();
+    expect(state.catalogTotal).toBe(4);
+    expect(state.total).toBe(4);
+    expect(state.selectedLocationKey).toBe(next.locationKey);
+    expect(state.assets.map(({ fileName }) => fileName)).toEqual([
+      'image-00000.png',
+      'image-00001.png',
+      'image-00002.png',
+    ]);
+    expect(state.orderedLocationKeys).toEqual([first.locationKey, selected.locationKey, next.locationKey]);
+  });
+
   it('rejects a filtered page requested before a classification mutation', () => {
     const first = asset(0, 'a.jpg');
     useLibraryStore.getState().setLibrary({

@@ -101,6 +101,34 @@ mod tests {
     }
 
     #[test]
+    fn eight_by_eight_checkerboard_on_retina_maps_one_source_pixel_to_one_physical_pixel() {
+        let mut camera = Camera::default();
+        camera.resize(Vec2::new(640.0, 480.0), 2.0);
+        let rect = WorldRect::from_xywh(0.0, 0.0, 8.0, 8.0);
+        let source = displayed_source_pixels(8, 8, 0, [0.0, 0.0, 1.0, 1.0], false);
+        zoom_camera_to_actual_size(&mut camera, rect, source[0]);
+
+        let physical_width = rect.width() * camera.zoom() * f64::from(camera.dpi_scale);
+        let physical_height = rect.height() * camera.zoom() * f64::from(camera.dpi_scale);
+        assert!((physical_width - 8.0).abs() < 1.0e-6);
+        assert!((physical_height - 8.0).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn repeating_actual_size_after_a_scene_refresh_does_not_change_zoom() {
+        let mut camera = Camera::default();
+        camera.resize(Vec2::new(1_200.0, 800.0), 2.0);
+        let rect = WorldRect::from_xywh(-80.0, -40.0, 160.0, 80.0);
+        zoom_camera_to_actual_size(&mut camera, rect, 320.0);
+        let zoom = camera.log2_zoom;
+        let center = camera.world_center;
+        zoom_camera_to_actual_size(&mut camera, rect, 320.0);
+        assert!((camera.log2_zoom - zoom).abs() < 1.0e-12);
+        assert!((camera.world_center.x - center.x).abs() < 1.0e-12);
+        assert!((camera.world_center.y - center.y).abs() < 1.0e-12);
+    }
+
+    #[test]
     fn ease_out_cubic_starts_and_ends_on_the_unit_interval() {
         assert!((ease_out_cubic(0.0) - 0.0).abs() < 1.0e-6);
         assert!((ease_out_cubic(1.0) - 1.0).abs() < 1.0e-6);

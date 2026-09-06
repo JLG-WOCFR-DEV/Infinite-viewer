@@ -66,3 +66,13 @@ export function historyPositionsForRedo(
     rect: position.after,
   }));
 }
+
+export function canvasPositionsMatchingCommitGeneration<T extends { readonly locationKey: string }>(
+  positions: ReadonlyArray<T>,
+  generations: ReadonlyMap<string, number>,
+  commitGenerations: ReadonlyMap<string, number>,
+): T[] {
+  return positions.filter(
+    (position) => generations.get(position.locationKey) === commitGenerations.get(position.locationKey),
+  );
+}
