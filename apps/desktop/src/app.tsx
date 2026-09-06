@@ -478,6 +478,37 @@ export function App() {
     }
     playCanvasHistory(rootId, historyPositionsForRedo(entry));
   }, [playCanvasHistory]);
+  useEffect(() => {
+    const bridge = window.infiniteViewerE2E;
+    if (!bridge) return undefined;
+    bridge.registerCanvasHistory({
+      undo: handleUndoCanvas,
+      redo: handleRedoCanvas,
+      applyNativeCommit: (commit) => {
+        const state = useLibraryStore.getState();
+        const rootId = state.rootId;
+        if (!rootId) return;
+        const assetsByLocation = new Map(state.assets.map((asset) => [asset.locationKey, asset] as const));
+        handleCanvasPositionChange(
+          {
+            rootId,
+            positions: commit.positions.map((position) => ({
+              locationKey: position.itemId,
+              rect: position.rect,
+            })),
+          },
+          commit.anchorItemId,
+          commit.positions.map((position) => ({
+            locationKey: position.itemId,
+            rect: position.previousRect ?? assetsByLocation.get(position.itemId)?.canvasRect ?? null,
+          })),
+        );
+      },
+    });
+    return () => {
+      window.infiniteViewerE2E?.registerCanvasHistory(null);
+    };
+  }, [handleCanvasPositionChange, handleRedoCanvas, handleUndoCanvas]);
 
   useApplicationShortcuts({
     commandPaletteOpen: palette.open,

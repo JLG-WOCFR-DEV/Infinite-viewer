@@ -4,6 +4,7 @@ import {
   ScanIssueSchema,
   type BrowseClassificationFilter,
   type BrowseAsset,
+  type CanvasRect,
   type RenameExecutionResult,
   type RenameOperationReport,
   type RenameOperationSummary,
@@ -65,6 +66,21 @@ interface E2ERenameScenario {
   };
 }
 
+interface CanvasNativePositionCommit {
+  readonly anchorItemId: string;
+  readonly positions: ReadonlyArray<{
+    readonly itemId: string;
+    readonly rect: CanvasRect;
+    readonly previousRect?: CanvasRect | null;
+  }>;
+}
+
+interface CanvasHistoryE2EHooks {
+  readonly undo: () => void;
+  readonly redo: () => void;
+  readonly applyNativeCommit: (commit: CanvasNativePositionCommit) => void;
+}
+
 interface InfiniteViewerE2EBridge {
   readonly hydrateLibrary: (payload: E2ELibraryPayload) => void;
   readonly installRecentLibraries: (payloads: ReadonlyArray<E2ELibraryPayload>) => void;
@@ -81,6 +97,11 @@ interface InfiniteViewerE2EBridge {
   readonly getResumeExecuteCount: () => number;
   readonly selectLocation: (locationKey: string, mode?: AssetSelectionMode) => void;
   readonly selectLocationSet: (locationKeys: ReadonlyArray<string>) => void;
+  readonly registerCanvasHistory: (hooks: CanvasHistoryE2EHooks | null) => void;
+  readonly applyCanvasNativeCommit: (commit: CanvasNativePositionCommit) => void;
+  readonly undoCanvas: () => void;
+  readonly redoCanvas: () => void;
+  readonly getLibraryCanvasRects: () => Record<string, CanvasRect | null>;
 }
 
 const E2E_RENAME_CURSOR_PREFIX = 'ivr1_';
@@ -118,6 +139,7 @@ export function installE2EBridge(): void {
   let libraryReadDelayMs = 0;
   let activeLibraryReadCount = 0;
   let resumeExecuteCount = 0;
+  let canvasHistoryHooks: CanvasHistoryE2EHooks | null = null;
   const waitForLibraryRead = async () => {
     activeLibraryReadCount += 1;
     try {
@@ -488,5 +510,21 @@ export function installE2EBridge(): void {
       useLibraryStore.getState().selectLocation(locationKey, mode),
     selectLocationSet: (locationKeys: ReadonlyArray<string>) =>
       useLibraryStore.getState().selectLocationSet(locationKeys),
+    registerCanvasHistory: (hooks) => {
+      canvasHistoryHooks = hooks;
+    },
+    applyCanvasNativeCommit: (commit) => {
+      canvasHistoryHooks?.applyNativeCommit(commit);
+    },
+    undoCanvas: () => {
+      canvasHistoryHooks?.undo();
+    },
+    redoCanvas: () => {
+      canvasHistoryHooks?.redo();
+    },
+    getLibraryCanvasRects: () =>
+      Object.fromEntries(
+        useLibraryStore.getState().assets.map((asset) => [asset.locationKey, asset.canvasRect]),
+      ),
   };
 }
