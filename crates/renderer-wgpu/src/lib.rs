@@ -1464,14 +1464,14 @@ mod tests {
 
     use glam::{DVec2, Vec2};
     use viewport_engine::{
-        CANVAS_FLOW_ROW_WIDTH, CANVAS_GAP, Camera, SpatialHash, WorldRect, canvas_display_size,
-        zoom_camera_to_actual_size,
+        CANVAS_FLOW_ROW_WIDTH, CANVAS_GAP, Camera, GridLayout, GridOptions, SpatialHash, WorldRect,
+        canvas_display_size, zoom_camera_to_actual_size,
     };
 
     use super::{
-        AtlasAllocation, CameraUniform, FRAME_LATENCY_WINDOW_SIZE, FrameLatencyWindow, INSPECT_PREVIEW_LOD,
-        LayoutMode, PreviewKey, SceneAsset, SyntheticRenderer, build_scene_nodes, canvas_page_window,
-        generate_instances, generate_scene_instances, grid_page_window, hit_test_scene,
+        AtlasAllocation, BROWSE_PREVIEW_LOD, CameraUniform, FRAME_LATENCY_WINDOW_SIZE, FrameLatencyWindow,
+        INSPECT_PREVIEW_LOD, LayoutMode, PreviewKey, SceneAsset, SyntheticRenderer, build_scene_nodes,
+        canvas_page_window, generate_instances, generate_scene_instances, grid_page_window, hit_test_scene,
         is_resident_preview_target, query_scene_visibility, scene_asset_rect, scene_rect,
         scene_rect_for_asset,
     };
@@ -2307,6 +2307,298 @@ mod tests {
         assert!(
             outside[0].abs_diff(124) < 12 && outside[1] < 12 && outside[2] > 200,
             "framebuffer origin should stay the sRGB clear color, got {outside:?}"
+        );
+    }
+
+    const JUSTIFIED_ASPECTS: [f64; 4] = [0.5, 1.0, 1.5, 4.0];
+    const JUSTIFIED_COLORS: [[u8; 3]; 4] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0]];
+    const JUSTIFIED_GRID_WIDTH: f64 = 320.0;
+    const JUSTIFIED_VIEWPORT_HEIGHT: f32 = 96.0;
+
+    fn solid_rgba(size: u32, rgb: [u8; 3]) -> Vec<u8> {
+        let pixels = usize::try_from(size.saturating_mul(size)).unwrap_or(0);
+        let mut rgba = vec![0_u8; pixels.saturating_mul(4)];
+        for pixel in rgba.chunks_exact_mut(4) {
+            pixel[0] = rgb[0];
+            pixel[1] = rgb[1];
+            pixel[2] = rgb[2];
+            pixel[3] = 255;
+        }
+        rgba
+    }
+
+    fn clamp_px(value: f64, max: u32) -> u32 {
+        if !value.is_finite() || value <= 0.0 {
+            0
+        } else {
+            let rounded = value.round();
+            let limit = f64::from(max.saturating_sub(1));
+            if rounded >= limit {
+                max.saturating_sub(1)
+            } else {
+                rounded as u32
+            }
+        }
+    }
+
+    fn classified_justified_tile(pixel: [u8; 4]) -> Option<usize> {
+        JUSTIFIED_COLORS
+            .iter()
+            .enumerate()
+            .find(|(_, rgb)| {
+                pixel[0].abs_diff(rgb[0]) < 64
+                    && pixel[1].abs_diff(rgb[1]) < 64
+                    && pixel[2].abs_diff(rgb[2]) < 64
+            })
+            .map(|(index, _)| index)
+    }
+
+    #[test]
+    #[allow(
+        clippy::expect_used,
+        clippy::panic,
+        clippy::too_many_lines,
+        reason = "live Metal/wgpu readback needs a sequential GPU setup and fails closed without an adapter"
+    )]
+    fn justified_grid_row_of_portrait_square_landscape_and_panorama_reads_distinct_aspect_widths() {
+        let Some((device, queue)) = request_test_gpu() else {
+            panic!("Metal/wgpu adapter required for the A1 justified-row readback");
+        };
+        let options = GridOptions {
+            width: JUSTIFIED_GRID_WIDTH,
+            target_height: 40.0,
+            gap: 8.0,
+            padding: 8.0,
+        };
+        let aspects = JUSTIFIED_ASPECTS.into_iter().cycle().take(8).collect::<Vec<_>>();
+        let layout = GridLayout::new(&aspects, options);
+        assert!(
+            layout.rows().len() > 1,
+            "A1 needs a complete justified row plus a following row"
+        );
+        let first_row = &layout.rows()[0];
+        assert_eq!(first_row.items.len(), 4);
+        assert!((layout.rects()[first_row.items.start].min_x - options.padding).abs() < 0.001);
+        assert!(
+            (layout.rects()[first_row.items.end - 1].max_x - (options.width - options.padding)).abs() < 0.001
+        );
+        for (offset, aspect) in JUSTIFIED_ASPECTS.iter().enumerate() {
+            let rect = layout.rects()[first_row.items.start + offset];
+            let ratio = rect.width() / rect.height();
+            assert!(
+                (ratio - aspect).abs() < 0.001,
+                "layout ratio {ratio} != {aspect} at column {offset}"
+            );
+        }
+
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let mut renderer = SyntheticRenderer::new(&device, format, 8);
+        renderer.set_layout(&queue, LayoutMode::Grid, 8);
+        let assets = (0..8)
+            .map(|index| SceneAsset {
+                grid_rect: None,
+                asset_key: (index + 1) as u128,
+                layout_index: index,
+                resident: true,
+                aspect_ratio: JUSTIFIED_ASPECTS[index % 4] as f32,
+                color_seed: (index + 1) as u32,
+                quarter_turns: 0,
+                straighten_degrees: 0.0,
+                crop_rect: [0.0, 0.0, 1.0, 1.0],
+                crop_editing: false,
+                canvas_rect: None,
+                selected: false,
+                active: index == 0,
+            })
+            .collect::<Vec<_>>();
+        renderer.set_scene(&queue, &assets);
+        renderer.set_grid_layout(&queue, layout.clone());
+        for (index, asset) in assets.iter().enumerate() {
+            renderer
+                .queue_preview(
+                    asset.asset_key,
+                    BROWSE_PREVIEW_LOD,
+                    8,
+                    8,
+                    solid_rgba(8, JUSTIFIED_COLORS[index % 4]),
+                )
+                .expect("queue justified tile preview");
+        }
+        for _ in 0..8 {
+            renderer.process_preview_uploads(&queue);
+            if renderer.stats().textured_assets >= 8 {
+                break;
+            }
+        }
+        assert_eq!(
+            renderer.stats().textured_assets,
+            8,
+            "justified-row previews must all reach the atlas before readback"
+        );
+
+        let physical_width = JUSTIFIED_GRID_WIDTH as u32;
+        let physical_height = JUSTIFIED_VIEWPORT_HEIGHT as u32;
+        let mut camera = Camera::default();
+        camera.resize(
+            Vec2::new(JUSTIFIED_GRID_WIDTH as f32, JUSTIFIED_VIEWPORT_HEIGHT),
+            1.0,
+        );
+        camera.world_center = DVec2::new(
+            JUSTIFIED_GRID_WIDTH * 0.5,
+            f64::from(JUSTIFIED_VIEWPORT_HEIGHT) * 0.5,
+        );
+        renderer.update_camera(
+            &queue,
+            CameraUniform::from_camera(
+                camera,
+                [0.0, 0.0],
+                [physical_width as f32, physical_height as f32],
+            ),
+        );
+
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("justified row readback target"),
+            size: wgpu::Extent3d {
+                width: physical_width,
+                height: physical_height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let bytes_per_row = physical_width
+            .saturating_mul(4)
+            .div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("justified row readback buffer"),
+            size: u64::from(bytes_per_row.saturating_mul(physical_height)),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("justified row encode"),
+        });
+        renderer.encode(
+            &mut encoder,
+            &target.create_view(&wgpu::TextureViewDescriptor::default()),
+            wgpu::Color {
+                r: 0.2,
+                g: 0.0,
+                b: 0.8,
+                a: 1.0,
+            },
+            [0, 0, physical_width, physical_height],
+        );
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &target,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: Some(physical_height),
+                },
+            },
+            wgpu::Extent3d {
+                width: physical_width,
+                height: physical_height,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit(Some(encoder.finish()));
+        let slice = buffer.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| ());
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(Duration::from_secs(5)),
+            })
+            .expect("wait for justified-row readback");
+        let data = slice.get_mapped_range();
+        let sample = |x: u32, y: u32| -> [u8; 4] {
+            let x = usize::try_from(x.min(physical_width.saturating_sub(1))).unwrap_or(0);
+            let y = usize::try_from(y.min(physical_height.saturating_sub(1))).unwrap_or(0);
+            let row = y * bytes_per_row as usize;
+            let column = x * 4;
+            [
+                data[row + column],
+                data[row + column + 1],
+                data[row + column + 2],
+                data[row + column + 3],
+            ]
+        };
+
+        let row_mid_y = clamp_px(
+            f64::midpoint(
+                layout.rects()[first_row.items.start].min_y,
+                layout.rects()[first_row.items.start].max_y,
+            ),
+            physical_height,
+        );
+        let mut previous_interior = 0_u32;
+        for (offset, aspect) in JUSTIFIED_ASPECTS.iter().enumerate() {
+            let rect = layout.rects()[first_row.items.start + offset];
+            for frac_x in [0.25, 0.5, 0.75] {
+                for frac_y in [0.25, 0.5, 0.75] {
+                    let x = clamp_px(rect.width().mul_add(frac_x, rect.min_x), physical_width);
+                    let y = clamp_px(rect.height().mul_add(frac_y, rect.min_y), physical_height);
+                    let pixel = sample(x, y);
+                    assert_eq!(
+                        classified_justified_tile(pixel),
+                        Some(offset),
+                        "interior ({frac_x},{frac_y}) of aspect {aspect} = {pixel:?}"
+                    );
+                }
+            }
+            if offset > 0 {
+                let previous = layout.rects()[first_row.items.start + offset - 1];
+                let gap = sample(
+                    clamp_px(f64::midpoint(previous.max_x, rect.min_x), physical_width),
+                    row_mid_y,
+                );
+                assert!(
+                    classified_justified_tile(gap).is_none(),
+                    "gap before aspect {aspect} should stay clear, got {gap:?}"
+                );
+            }
+            let start = clamp_px(rect.min_x + 2.0, physical_width);
+            let end = clamp_px(rect.max_x - 2.0, physical_width);
+            let mut interior_width = 0_u32;
+            for x in start..end {
+                if classified_justified_tile(sample(x, row_mid_y)) == Some(offset) {
+                    interior_width += 1;
+                }
+            }
+            assert!(
+                interior_width > previous_interior + 4,
+                "aspect {aspect} interior width {interior_width} should exceed previous {previous_interior}"
+            );
+            previous_interior = interior_width;
+        }
+        let last = layout.rects()[first_row.items.end - 1];
+        let near_right = sample(
+            clamp_px(last.width().mul_add(0.8, last.min_x), physical_width),
+            row_mid_y,
+        );
+        assert_eq!(
+            classified_justified_tile(near_right),
+            Some(3),
+            "justified panorama should occupy the right-hand column, got {near_right:?}"
+        );
+        let past_row = sample(clamp_px(last.max_x + 4.0, physical_width), row_mid_y);
+        assert!(
+            classified_justified_tile(past_row).is_none(),
+            "pixels past the justified row must stay clear, got {past_row:?}"
         );
     }
 }
