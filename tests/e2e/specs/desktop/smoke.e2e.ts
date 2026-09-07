@@ -228,7 +228,7 @@ async function applyCanvasHistory(kind: 'undo' | 'redo'): Promise<void> {
 }
 
 async function dispatchViewportKey(
-  key: 'ArrowRight' | 'ArrowLeft' | 'PageDown' | 'PageUp' | 'Home' | 'End',
+  key: 'ArrowRight' | 'ArrowLeft' | 'ArrowUp' | 'ArrowDown' | 'PageDown' | 'PageUp' | 'Home' | 'End',
   count = 1,
 ): Promise<void> {
   await browser.execute(
@@ -3287,6 +3287,116 @@ describe('Infinite Viewer native desktop smoke', () => {
       await expect($('[data-testid="inspector-name"]')).toHaveText(anchorName);
       await waitForNativeSceneLocation(anchorKey);
       expect(afterSidebar.rowItemCount).toBeGreaterThan(afterDensity.rowItemCount);
+    } finally {
+      await rm(scanRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('moves Grid ArrowUp and ArrowDown by row instead of the next neighbour', async function () {
+    this.timeout(60_000);
+    const scanRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-grid-row-arrow-'));
+    const total = 80;
+    try {
+      await writeTinyPngCorpus(scanRoot, total);
+      const scan = await browser.tauri.execute(async ({ core }, path) => {
+        const internals = Reflect.get(window, '__TAURI_INTERNALS__');
+        const transformCallback = Reflect.get(internals ?? {}, 'transformCallback');
+        if (typeof transformCallback !== 'function') throw new TypeError('Tauri callback API is unavailable');
+        const callbackId = Number(Reflect.apply(transformCallback, internals, [() => undefined]));
+        if (!Number.isInteger(callbackId)) throw new TypeError('Tauri callback identifier is invalid');
+        const folderGrantId = await core.invoke('library_e2e_grant_folder', { path });
+        const result = await core.invoke('library_scan_folder', {
+          folderGrantId,
+          scanId: crypto.randomUUID(),
+          onProgress: `__CHANNEL__:${callbackId}`,
+        });
+        const rootId = Reflect.get(result ?? {}, 'rootId');
+        if (typeof rootId !== 'string') throw new TypeError('Scan did not return a root identifier');
+        const page = await core.invoke('library_browse_page', { rootId, offset: 0, limit: 80 });
+        const assets = Reflect.get(page ?? {}, 'assets');
+        if (!Array.isArray(assets) || assets.length !== 80) {
+          throw new TypeError('Grid row-arrow fixture did not return 80 browse assets');
+        }
+        const pageTotal = Reflect.get(page ?? {}, 'total');
+        const offset = Reflect.get(page ?? {}, 'offset');
+        return { assets, offset, rootId, total: pageTotal };
+      }, scanRoot);
+
+      const firstKey = String(Reflect.get(scan.assets[0] ?? {}, 'locationKey'));
+      await browser.execute(
+        (payload) => {
+          const bridge = Reflect.get(window, 'infiniteViewerE2E');
+          const hydrateLibrary = Reflect.get(bridge ?? {}, 'hydrateLibrary');
+          const selectLocation = Reflect.get(bridge ?? {}, 'selectLocation');
+          if (typeof hydrateLibrary !== 'function' || typeof selectLocation !== 'function') {
+            throw new TypeError('Missing E2E library bridge');
+          }
+          Reflect.apply(hydrateLibrary, bridge, [{ ...payload, issues: [], rootPath: payload.rootPath }]);
+          Reflect.apply(selectLocation, bridge, [payload.firstKey]);
+        },
+        { ...scan, firstKey, rootPath: scanRoot },
+      );
+
+      const app = $('[data-testid="atlas-app"]');
+      if ((await app.getAttribute('data-layout-mode')) !== 'grid') {
+        await $('[data-testid="layout-grid"]').click();
+      }
+      await expect(app).toHaveAttribute('data-layout-mode', 'grid');
+      await browser.tauri.execute(async ({ core }) => {
+        await core.invoke('viewport_reset_camera');
+      });
+      await waitForNativeSceneLocation(firstKey);
+      await browser.waitUntil(
+        async () => {
+          const snapshot = await browser.tauri.execute(async ({ core }) =>
+            core.invoke('viewport_grid_snapshot'),
+          );
+          return Number(Reflect.get(snapshot ?? {}, 'total')) === total;
+        },
+        { timeout: 10_000, timeoutMsg: 'Native Grid catalog did not expose 80 identities' },
+      );
+      await expect($('[data-testid="inspector-name"]')).toHaveText('image-00000.png');
+
+      await dispatchViewportKey('ArrowRight', 2);
+      await browser.waitUntil(
+        async () => (await $('[data-testid="inspector-name"]').getText()) === 'image-00002.png',
+        { timeout: 5_000, timeoutMsg: 'Grid ArrowRight did not reach the third thumbnail of the first row' },
+      );
+      const columnName = 'image-00002.png';
+      const columnSequence = inspectorSequence(columnName);
+
+      await dispatchViewportKey('ArrowDown');
+      let downName = columnName;
+      await browser.waitUntil(
+        async () => {
+          downName = await $('[data-testid="inspector-name"]').getText();
+          return downName !== columnName;
+        },
+        { timeout: 5_000, timeoutMsg: 'Grid ArrowDown did not leave the current row' },
+      );
+      expect(inspectorSequence(downName)).toBeGreaterThan(columnSequence + 1);
+
+      await dispatchViewportKey('ArrowDown');
+      let fartherName = downName;
+      await browser.waitUntil(
+        async () => {
+          fartherName = await $('[data-testid="inspector-name"]').getText();
+          return fartherName !== downName;
+        },
+        { timeout: 5_000, timeoutMsg: 'Grid ArrowDown did not reach a second neighbouring row' },
+      );
+      expect(inspectorSequence(fartherName)).toBeGreaterThan(inspectorSequence(downName));
+
+      await dispatchViewportKey('ArrowUp');
+      await browser.waitUntil(
+        async () => (await $('[data-testid="inspector-name"]').getText()) === downName,
+        { timeout: 5_000, timeoutMsg: 'Grid ArrowUp did not reverse to the previous row' },
+      );
+      await dispatchViewportKey('ArrowUp');
+      await browser.waitUntil(
+        async () => (await $('[data-testid="inspector-name"]').getText()) === columnName,
+        { timeout: 5_000, timeoutMsg: 'Grid ArrowUp did not restore the intended column' },
+      );
     } finally {
       await rm(scanRoot, { recursive: true, force: true });
     }
