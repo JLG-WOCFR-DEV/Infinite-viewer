@@ -112,6 +112,7 @@ pub struct LibraryScanState {
     folder_grants: Arc<Mutex<HashMap<Uuid, PathBuf>>>,
     #[cfg(feature = "e2e")]
     e2e_pause: E2eScanPause,
+    e2e_canvas_persist_fail: Arc<AtomicBool>,
 }
 
 #[cfg(feature = "e2e")]
@@ -215,6 +216,15 @@ impl LibraryScanState {
             .map_err(|_| "library folder grant lock is poisoned".to_owned())?
             .remove(&grant_id)
             .ok_or_else(|| "library folder grant is unavailable or already consumed".to_owned())
+    }
+
+    #[cfg(any(test, feature = "e2e"))]
+    fn arm_canvas_persist_fail(&self) {
+        self.e2e_canvas_persist_fail.store(true, Ordering::SeqCst);
+    }
+
+    fn take_canvas_persist_fail(&self) -> bool {
+        self.e2e_canvas_persist_fail.swap(false, Ordering::SeqCst)
     }
 
     fn register(&self, scan_id: Uuid) -> Result<ActiveScanRegistration, String> {
@@ -1143,6 +1153,18 @@ pub fn library_e2e_grant_folder(state: State<'_, LibraryScanState>, path: String
         .map(|grant_id| grant_id.to_string())
 }
 
+#[cfg(feature = "e2e")]
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    clippy::unnecessary_wraps,
+    reason = "Tauri E2E commands keep a Result contract; this one-shot arm cannot fail"
+)]
+pub fn library_e2e_arm_canvas_persist_fail(state: State<'_, LibraryScanState>) -> Result<(), String> {
+    state.arm_canvas_persist_fail();
+    Ok(())
+}
+
 fn send_scan_progress(
     channel: &Channel<ScanProgressPayload>,
     progress: &ScanProgress,
@@ -1629,8 +1651,12 @@ pub async fn library_set_canvas_position(
 #[tauri::command]
 pub async fn library_set_canvas_positions(
     app: AppHandle,
+    state: State<'_, LibraryScanState>,
     payload: CanvasPositionBatchUpdatePayload,
 ) -> Result<CanvasPositionBatchUpdatePayload, String> {
+    if state.take_canvas_persist_fail() {
+        return Err("e2e canvas persist failure".to_owned());
+    }
     let database_path = catalog_database_path(&app)?;
     tokio::task::spawn_blocking(move || {
         let root_id =
@@ -1775,6 +1801,15 @@ mod scan_state_tests {
         assert!(state.cancel(scan_id)?);
         assert!(state.register(scan_id).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn canvas_persist_failure_is_consumed_once() {
+        let state = LibraryScanState::default();
+        assert!(!state.take_canvas_persist_fail());
+        state.arm_canvas_persist_fail();
+        assert!(state.take_canvas_persist_fail());
+        assert!(!state.take_canvas_persist_fail());
     }
 
     #[test]

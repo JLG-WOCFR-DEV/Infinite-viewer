@@ -190,6 +190,30 @@ async function readLibraryCanvasRects(): Promise<Record<string, number[] | null>
   );
 }
 
+async function applyCanvasNativeCommit(commit: unknown): Promise<void> {
+  await browser.execute((payload) => {
+    const bridge = Reflect.get(window, 'infiniteViewerE2E');
+    const applyCommit = Reflect.get(bridge ?? {}, 'applyCanvasNativeCommit');
+    if (typeof applyCommit !== 'function') throw new TypeError('Missing applyCanvasNativeCommit bridge');
+    const positions = Reflect.get(payload ?? {}, 'positions');
+    const normalized = {
+      anchorItemId:
+        Reflect.get(payload ?? {}, 'anchorItemId') ?? Reflect.get(payload ?? {}, 'anchor_item_id'),
+      positions: Array.isArray(positions)
+        ? positions.map((position) => ({
+            itemId: Reflect.get(position ?? {}, 'itemId') ?? Reflect.get(position ?? {}, 'item_id'),
+            rect: Reflect.get(position ?? {}, 'rect'),
+            previousRect:
+              Reflect.get(position ?? {}, 'previousRect') ??
+              Reflect.get(position ?? {}, 'previous_rect') ??
+              null,
+          }))
+        : [],
+    };
+    Reflect.apply(applyCommit, bridge, [normalized]);
+  }, commit);
+}
+
 async function applyCanvasHistory(kind: 'undo' | 'redo'): Promise<void> {
   await browser.execute((redo: boolean) => {
     const active = document.activeElement;
@@ -2489,24 +2513,7 @@ describe('Infinite Viewer native desktop smoke', () => {
         );
       }
 
-      await browser.execute((commit) => {
-        const bridge = Reflect.get(window, 'infiniteViewerE2E');
-        const applyCommit = Reflect.get(bridge ?? {}, 'applyCanvasNativeCommit');
-        if (typeof applyCommit !== 'function') throw new TypeError('Missing applyCanvasNativeCommit bridge');
-        const positions = Reflect.get(commit ?? {}, 'positions');
-        const normalized = {
-          anchorItemId: Reflect.get(commit ?? {}, 'anchorItemId') ?? Reflect.get(commit ?? {}, 'anchor_item_id'),
-          positions: Array.isArray(positions)
-            ? positions.map((position) => ({
-                itemId: Reflect.get(position ?? {}, 'itemId') ?? Reflect.get(position ?? {}, 'item_id'),
-                rect: Reflect.get(position ?? {}, 'rect'),
-                previousRect:
-                  Reflect.get(position ?? {}, 'previousRect') ?? Reflect.get(position ?? {}, 'previous_rect') ?? null,
-              }))
-            : [],
-        };
-        Reflect.apply(applyCommit, bridge, [normalized]);
-      }, moved);
+      await applyCanvasNativeCommit(moved);
 
       await browser.waitUntil(
         async () => {
@@ -2565,6 +2572,150 @@ describe('Infinite Viewer native desktop smoke', () => {
         },
         { timeout: 5_000, timeoutMsg: 'Canvas redo did not restore the moved group' },
       );
+    } finally {
+      await rm(scanRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('rolls a failed Canvas persist back without writing the catalogue', async function () {
+    this.timeout(60_000);
+    const scanRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-canvas-persist-fail-'));
+    const originalA: [number, number, number, number] = [0, 0, 120, 80];
+    const originalB: [number, number, number, number] = [144, 0, 120, 80];
+    try {
+      await writeTinyPngCorpus(scanRoot, 2);
+      const scan = await browser.tauri.execute(async ({ core }, path) => {
+        const scanId = crypto.randomUUID();
+        const internals = Reflect.get(window, '__TAURI_INTERNALS__');
+        const transformCallback = Reflect.get(internals ?? {}, 'transformCallback');
+        if (typeof transformCallback !== 'function') throw new TypeError('Tauri callback API is unavailable');
+        const callbackId = Number(Reflect.apply(transformCallback, internals, [() => undefined]));
+        if (!Number.isInteger(callbackId)) throw new TypeError('Tauri callback identifier is invalid');
+        const folderGrantId = await core.invoke('library_e2e_grant_folder', { path });
+        const result = await core.invoke('library_scan_folder', {
+          folderGrantId,
+          scanId,
+          onProgress: `__CHANNEL__:${callbackId}`,
+        });
+        const rootId = Reflect.get(result ?? {}, 'rootId');
+        if (typeof rootId !== 'string') throw new TypeError('Scan did not return a root identifier');
+        const page = await core.invoke('library_browse_page', { rootId, offset: 0, limit: 8 });
+        const assets = Reflect.get(page ?? {}, 'assets');
+        if (!Array.isArray(assets) || assets.length !== 2) {
+          throw new TypeError('Canvas persist-fail fixture did not return two browse assets');
+        }
+        return { assets, rootId };
+      }, scanRoot);
+
+      const nearA = String(Reflect.get(scan.assets[0] ?? {}, 'locationKey'));
+      const nearB = String(Reflect.get(scan.assets[1] ?? {}, 'locationKey'));
+      const positions = [
+        { locationKey: nearA, rect: originalA },
+        { locationKey: nearB, rect: originalB },
+      ];
+      await browser.tauri.execute(
+        async ({ core }, payload) => {
+          await core.invoke('library_set_canvas_positions', {
+            payload: { rootId: payload.rootId, positions: payload.positions },
+          });
+        },
+        { positions, rootId: scan.rootId },
+      );
+      await browser.execute(
+        (payload) => {
+          const bridge = Reflect.get(window, 'infiniteViewerE2E');
+          const hydrateLibrary = Reflect.get(bridge ?? {}, 'hydrateLibrary');
+          if (typeof hydrateLibrary !== 'function') throw new TypeError('Missing E2E library bridge');
+          const rects = new Map(payload.positions.map((position) => [position.locationKey, position.rect]));
+          Reflect.apply(hydrateLibrary, bridge, [
+            {
+              rootId: payload.rootId,
+              rootPath: payload.rootPath,
+              total: 2,
+              offset: 0,
+              assets: payload.assets.map((asset) => {
+                const locationKey = String(Reflect.get(asset, 'locationKey'));
+                const canvasRect = rects.get(locationKey);
+                return canvasRect ? { ...asset, canvasRect } : asset;
+              }),
+              issues: [],
+            },
+          ]);
+        },
+        { assets: scan.assets, positions, rootId: scan.rootId, rootPath: scanRoot },
+      );
+
+      const app = $('[data-testid="atlas-app"]');
+      await $('[data-testid="layout-canvas"]').click();
+      await expect(app).toHaveAttribute('data-layout-mode', 'canvas');
+      const beforeMove = await readLibraryCanvasRects();
+      const startA = beforeMove[nearA];
+      const startB = beforeMove[nearB];
+      if (!startA || !startB) {
+        throw new TypeError('Canvas persist-fail fixture did not expose starting rectangles');
+      }
+
+      await browser.tauri.execute(async ({ core }) => {
+        await core.invoke('library_e2e_arm_canvas_persist_fail');
+      });
+      await applyCanvasNativeCommit({
+        anchorItemId: nearA,
+        positions: [
+          {
+            itemId: nearA,
+            rect: [startA[0]! + 400, startA[1]! + 200, startA[2]!, startA[3]!],
+            previousRect: startA,
+          },
+          {
+            itemId: nearB,
+            rect: [startB[0]! + 400, startB[1]! + 200, startB[2]!, startB[3]!],
+            previousRect: startB,
+          },
+        ],
+      });
+
+      await browser.waitUntil(
+        async () => {
+          const rects = await readLibraryCanvasRects();
+          const currentA = rects[nearA];
+          const currentB = rects[nearB];
+          return Boolean(
+            currentA && currentB && canvasRectsClose(currentA, startA) && canvasRectsClose(currentB, startB),
+          );
+        },
+        { timeout: 5_000, timeoutMsg: 'Failed Canvas persist did not restore the previous rectangles' },
+      );
+
+      const catalogRects = await browser.tauri.execute(
+        async ({ core }, payload) => {
+          const page = await core.invoke('library_browse_page', {
+            rootId: payload.rootId,
+            offset: 0,
+            limit: 8,
+          });
+          const assets = Reflect.get(page ?? {}, 'assets');
+          if (!Array.isArray(assets)) return {};
+          return Object.fromEntries(
+            assets.map((asset) => [
+              String(Reflect.get(asset ?? {}, 'locationKey')),
+              Reflect.get(asset ?? {}, 'canvasRect'),
+            ]),
+          );
+        },
+        { rootId: scan.rootId },
+      );
+      const catalogA = canvasRectFromUnknown(Reflect.get(catalogRects ?? {}, nearA));
+      const catalogB = canvasRectFromUnknown(Reflect.get(catalogRects ?? {}, nearB));
+      if (
+        !catalogA ||
+        !catalogB ||
+        !canvasRectsClose(catalogA, startA) ||
+        !canvasRectsClose(catalogB, startB)
+      ) {
+        throw new TypeError(
+          `Catalogue diverged after a failed Canvas persist: ${JSON.stringify(catalogRects)}`,
+        );
+      }
     } finally {
       await rm(scanRoot, { recursive: true, force: true });
     }

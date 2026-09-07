@@ -53,7 +53,8 @@ use library_commands::{
 };
 #[cfg(feature = "e2e")]
 use library_commands::{
-    library_e2e_arm_scan_pause, library_e2e_grant_folder, library_e2e_release_scan_pause,
+    library_e2e_arm_canvas_persist_fail, library_e2e_arm_scan_pause, library_e2e_grant_folder,
+    library_e2e_release_scan_pause,
 };
 #[cfg(feature = "e2e")]
 use library_watcher::LibraryWatchRescanPayload;
@@ -1258,6 +1259,7 @@ pub fn run() -> Result<(), tauri::Error> {
         viewport_e2e_surface_snapshot,
         viewport_e2e_sync_and_surface_snapshot,
         viewport_e2e_window_state,
+        library_e2e_arm_canvas_persist_fail,
         library_e2e_arm_scan_pause,
         library_e2e_drop_paths,
         library_e2e_grant_folder,
