@@ -262,6 +262,60 @@ function inspectorSequence(name: string): number {
   return Number(match[1]);
 }
 
+async function enableBalancedChrome(): Promise<void> {
+  await $('[data-testid="preferences-trigger"]').click();
+  await $('[data-testid="preferences-tab-interface"]').click();
+  await $('[data-testid="preferences-preset-balanced"]').click();
+  await $('[data-testid="preferences-done"]').click();
+  await $('[data-testid="zoom-in"]').waitForDisplayed({ timeout: 5_000 });
+}
+
+interface NativeGridDensityProbe {
+  readonly targetHeight: number;
+  readonly viewportWidth: number;
+  readonly rowItemCount: number;
+  readonly anchorVisible: boolean;
+}
+
+async function readNativeGridDensityProbe(anchorLocationKey: string): Promise<NativeGridDensityProbe> {
+  return browser.tauri.execute(async ({ core }, expectedAnchor) => {
+    const viewport = document.querySelector<HTMLElement>('[data-testid="atlas-viewport"]');
+    if (!viewport) throw new TypeError('Grid viewport is unavailable');
+    const viewportWidth = viewport.clientWidth;
+    const viewportHeight = viewport.clientHeight;
+    let scanY: number | null = null;
+    for (let y = 12; y < viewportHeight - 12 && scanY === null; y += 28) {
+      for (let x = 16; x < viewportWidth - 16; x += 48) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- Bounded native picks locate the visible anchor row.
+        const picked = await core.invoke('viewport_pick', { payload: { x, y } });
+        if (Reflect.get(picked ?? {}, 'itemId') === expectedAnchor) {
+          scanY = y;
+          break;
+        }
+      }
+    }
+    if (scanY === null) {
+      throw new TypeError(`Native Grid pick never hit the active anchor ${expectedAnchor}`);
+    }
+    const ids = new Set<string>();
+    for (let x = 12; x < viewportWidth - 12; x += 12) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- One scanline counts justified items on the anchor row.
+      const picked = await core.invoke('viewport_pick', { payload: { x, y: scanY } });
+      const itemId = Reflect.get(picked ?? {}, 'itemId');
+      if (typeof itemId === 'string' && itemId.length > 0) ids.add(itemId);
+    }
+    const grid = await core.invoke('viewport_grid_snapshot');
+    const visibility = await core.invoke('viewport_visibility_snapshot');
+    const visibleItemIds = Reflect.get(visibility ?? {}, 'visibleItemIds');
+    return {
+      targetHeight: Number(Reflect.get(grid ?? {}, 'targetHeight')),
+      viewportWidth,
+      rowItemCount: ids.size,
+      anchorVisible: Array.isArray(visibleItemIds) && visibleItemIds.includes(expectedAnchor),
+    };
+  }, anchorLocationKey);
+}
+
 async function openNativeRenameFromSelection(locationKeys: ReadonlyArray<string>): Promise<void> {
   await browser.execute((keys) => {
     const bridge = Reflect.get(window, 'infiniteViewerE2E');
@@ -3083,6 +3137,156 @@ describe('Infinite Viewer native desktop smoke', () => {
           timeoutMsg: 'Grid Home did not return to the first image',
         },
       );
+    } finally {
+      await rm(scanRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps Grid density and the active anchor across thumbnail size and sidebar changes', async function () {
+    this.timeout(60_000);
+    const scanRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-grid-density-'));
+    const total = 80;
+    const anchorName = 'image-00020.png';
+    try {
+      await enableBalancedChrome();
+      await writeTinyPngCorpus(scanRoot, total);
+      const scan = await browser.tauri.execute(async ({ core }, path) => {
+        const internals = Reflect.get(window, '__TAURI_INTERNALS__');
+        const transformCallback = Reflect.get(internals ?? {}, 'transformCallback');
+        if (typeof transformCallback !== 'function') throw new TypeError('Tauri callback API is unavailable');
+        const callbackId = Number(Reflect.apply(transformCallback, internals, [() => undefined]));
+        if (!Number.isInteger(callbackId)) throw new TypeError('Tauri callback identifier is invalid');
+        const folderGrantId = await core.invoke('library_e2e_grant_folder', { path });
+        const result = await core.invoke('library_scan_folder', {
+          folderGrantId,
+          scanId: crypto.randomUUID(),
+          onProgress: `__CHANNEL__:${callbackId}`,
+        });
+        const rootId = Reflect.get(result ?? {}, 'rootId');
+        if (typeof rootId !== 'string') throw new TypeError('Scan did not return a root identifier');
+        const page = await core.invoke('library_browse_page', { rootId, offset: 0, limit: 80 });
+        const assets = Reflect.get(page ?? {}, 'assets');
+        if (!Array.isArray(assets) || assets.length !== 80) {
+          throw new TypeError('Grid density fixture did not return 80 browse assets');
+        }
+        const pageTotal = Reflect.get(page ?? {}, 'total');
+        const offset = Reflect.get(page ?? {}, 'offset');
+        return { assets, offset, rootId, total: pageTotal };
+      }, scanRoot);
+
+      const firstKey = String(Reflect.get(scan.assets[0] ?? {}, 'locationKey'));
+      const anchorKey = String(Reflect.get(scan.assets[20] ?? {}, 'locationKey'));
+      await browser.execute(
+        (payload) => {
+          const bridge = Reflect.get(window, 'infiniteViewerE2E');
+          const hydrateLibrary = Reflect.get(bridge ?? {}, 'hydrateLibrary');
+          const selectLocation = Reflect.get(bridge ?? {}, 'selectLocation');
+          if (typeof hydrateLibrary !== 'function' || typeof selectLocation !== 'function') {
+            throw new TypeError('Missing E2E library bridge');
+          }
+          Reflect.apply(hydrateLibrary, bridge, [{ ...payload, issues: [], rootPath: payload.rootPath }]);
+          Reflect.apply(selectLocation, bridge, [payload.firstKey]);
+        },
+        { ...scan, firstKey, rootPath: scanRoot },
+      );
+
+      const app = $('[data-testid="atlas-app"]');
+      if ((await app.getAttribute('data-layout-mode')) !== 'grid') {
+        await $('[data-testid="layout-grid"]').click();
+      }
+      await expect(app).toHaveAttribute('data-layout-mode', 'grid');
+      await browser.tauri.execute(async ({ core }) => {
+        await core.invoke('viewport_reset_camera');
+      });
+      await waitForNativeSceneLocation(firstKey);
+      await browser.waitUntil(
+        async () => {
+          const snapshot = await browser.tauri.execute(async ({ core }) =>
+            core.invoke('viewport_grid_snapshot'),
+          );
+          return Number(Reflect.get(snapshot ?? {}, 'total')) === total;
+        },
+        { timeout: 10_000, timeoutMsg: 'Native Grid catalog did not expose 80 identities' },
+      );
+
+      await browser.execute((locationKey) => {
+        const bridge = Reflect.get(window, 'infiniteViewerE2E');
+        const selectLocation = Reflect.get(bridge ?? {}, 'selectLocation');
+        if (typeof selectLocation !== 'function') throw new TypeError('Missing selectLocation bridge');
+        Reflect.apply(selectLocation, bridge, [locationKey]);
+      }, anchorKey);
+      await browser.tauri.execute(async ({ core }, itemId) => {
+        await core.invoke('viewport_reveal_item', { payload: { itemId } });
+      }, anchorKey);
+      await waitForNativeSceneLocation(anchorKey);
+      await expect($('[data-testid="inspector-name"]')).toHaveText(anchorName);
+      await expect($('[data-testid="zoom-in"]')).toHaveAttribute('aria-label', 'Agrandir les vignettes');
+      await expect($('[data-testid="thumbnail-size-value"]')).toHaveText('×1.0');
+      await expect($('[data-testid="atlas-sidebar"]')).toBeDisplayed();
+
+      const before = await readNativeGridDensityProbe(anchorKey);
+      expect(before.anchorVisible).toBe(true);
+      expect(before.targetHeight).toBe(164);
+      expect(before.rowItemCount).toBeGreaterThan(1);
+
+      let densityLabel = '×1.0';
+      await $('[data-testid="zoom-in"]').click();
+      await browser.waitUntil(
+        async () => {
+          densityLabel = await $('[data-testid="thumbnail-size-value"]').getText();
+          return densityLabel !== '×1.0';
+        },
+        { timeout: 5_000, timeoutMsg: 'Grid thumbnail size control did not leave ×1.0' },
+      );
+      const afterFirstZoomLabel = densityLabel;
+      await $('[data-testid="zoom-in"]').click();
+      await browser.waitUntil(
+        async () => {
+          densityLabel = await $('[data-testid="thumbnail-size-value"]').getText();
+          return densityLabel !== afterFirstZoomLabel;
+        },
+        { timeout: 5_000, timeoutMsg: 'Grid thumbnail size control did not advance a second step' },
+      );
+      expect(densityLabel).not.toBe('×1.0');
+
+      let afterDensity = before;
+      await browser.waitUntil(
+        async () => {
+          afterDensity = await readNativeGridDensityProbe(anchorKey);
+          return afterDensity.targetHeight > before.targetHeight + 1 && afterDensity.anchorVisible;
+        },
+        { timeout: 5_000, timeoutMsg: 'Native Grid density did not increase with the thumbnail control' },
+      );
+      await expect($('[data-testid="inspector-name"]')).toHaveText(anchorName);
+      await waitForNativeSceneLocation(anchorKey);
+      expect(afterDensity.rowItemCount).toBeLessThan(before.rowItemCount);
+      expect(afterDensity.viewportWidth).toBe(before.viewportWidth);
+
+      await $('[data-testid="sidebar-toggle"]').click();
+      await browser.waitUntil(
+        async () => (await $('[data-testid="atlas-sidebar"]').getAttribute('aria-hidden')) === 'true',
+        { timeout: 5_000, timeoutMsg: 'Sidebar toggle did not hide the library sidebar' },
+      );
+
+      let afterSidebar = afterDensity;
+      await browser.waitUntil(
+        async () => {
+          afterSidebar = await readNativeGridDensityProbe(anchorKey);
+          return (
+            afterSidebar.viewportWidth > afterDensity.viewportWidth + 80 &&
+            afterSidebar.anchorVisible &&
+            Math.abs(afterSidebar.targetHeight - afterDensity.targetHeight) < 0.5
+          );
+        },
+        {
+          timeout: 5_000,
+          timeoutMsg: 'Hiding the sidebar did not widen the native Grid while keeping density',
+        },
+      );
+      await expect($('[data-testid="thumbnail-size-value"]')).toHaveText(densityLabel);
+      await expect($('[data-testid="inspector-name"]')).toHaveText(anchorName);
+      await waitForNativeSceneLocation(anchorKey);
+      expect(afterSidebar.rowItemCount).toBeGreaterThan(afterDensity.rowItemCount);
     } finally {
       await rm(scanRoot, { recursive: true, force: true });
     }
