@@ -227,7 +227,10 @@ async function applyCanvasHistory(kind: 'undo' | 'redo'): Promise<void> {
   }, kind === 'redo');
 }
 
-async function dispatchViewportHeldArrow(key: 'ArrowRight' | 'ArrowLeft', count: number): Promise<void> {
+async function dispatchViewportKey(
+  key: 'ArrowRight' | 'ArrowLeft' | 'PageDown' | 'PageUp' | 'Home' | 'End',
+  count = 1,
+): Promise<void> {
   await browser.execute(
     (payload) => {
       const listbox = document.querySelector('[data-testid="atlas-viewport"] [role="listbox"]');
@@ -247,6 +250,16 @@ async function dispatchViewportHeldArrow(key: 'ArrowRight' | 'ArrowLeft', count:
     },
     { count, key },
   );
+}
+
+async function dispatchViewportHeldArrow(key: 'ArrowRight' | 'ArrowLeft', count: number): Promise<void> {
+  await dispatchViewportKey(key, count);
+}
+
+function inspectorSequence(name: string): number {
+  const match = /^image-(\d+)\.png$/u.exec(name);
+  if (!match) throw new TypeError(`Inspector name is not a smoke corpus file: ${name}`);
+  return Number(match[1]);
 }
 
 async function openNativeRenameFromSelection(locationKeys: ReadonlyArray<string>): Promise<void> {
@@ -2955,6 +2968,119 @@ describe('Infinite Viewer native desktop smoke', () => {
         {
           timeout: 5_000,
           timeoutMsg: 'Held Grid ArrowRight did not advance past the immediate neighbour',
+        },
+      );
+    } finally {
+      await rm(scanRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('pages, homes and ends through a native Grid result', async function () {
+    this.timeout(60_000);
+    const scanRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-grid-page-'));
+    const total = 80;
+    const lastName = `image-${String(total - 1).padStart(5, '0')}.png`;
+    try {
+      await writeTinyPngCorpus(scanRoot, total);
+      const scan = await browser.tauri.execute(async ({ core }, path) => {
+        const internals = Reflect.get(window, '__TAURI_INTERNALS__');
+        const transformCallback = Reflect.get(internals ?? {}, 'transformCallback');
+        if (typeof transformCallback !== 'function') throw new TypeError('Tauri callback API is unavailable');
+        const callbackId = Number(Reflect.apply(transformCallback, internals, [() => undefined]));
+        if (!Number.isInteger(callbackId)) throw new TypeError('Tauri callback identifier is invalid');
+        const folderGrantId = await core.invoke('library_e2e_grant_folder', { path });
+        const result = await core.invoke('library_scan_folder', {
+          folderGrantId,
+          scanId: crypto.randomUUID(),
+          onProgress: `__CHANNEL__:${callbackId}`,
+        });
+        const rootId = Reflect.get(result ?? {}, 'rootId');
+        if (typeof rootId !== 'string') throw new TypeError('Scan did not return a root identifier');
+        const page = await core.invoke('library_browse_page', { rootId, offset: 0, limit: 80 });
+        const assets = Reflect.get(page ?? {}, 'assets');
+        if (!Array.isArray(assets) || assets.length !== 80) {
+          throw new TypeError('Grid page fixture did not return 80 browse assets');
+        }
+        const pageTotal = Reflect.get(page ?? {}, 'total');
+        const offset = Reflect.get(page ?? {}, 'offset');
+        return { assets, offset, rootId, total: pageTotal };
+      }, scanRoot);
+
+      await browser.execute(
+        (payload) => {
+          const bridge = Reflect.get(window, 'infiniteViewerE2E');
+          const hydrateLibrary = Reflect.get(bridge ?? {}, 'hydrateLibrary');
+          const selectLocation = Reflect.get(bridge ?? {}, 'selectLocation');
+          if (typeof hydrateLibrary !== 'function' || typeof selectLocation !== 'function') {
+            throw new TypeError('Missing E2E library bridge');
+          }
+          Reflect.apply(hydrateLibrary, bridge, [{ ...payload, issues: [], rootPath: payload.rootPath }]);
+          const firstKey = String(Reflect.get(payload.assets[0] ?? {}, 'locationKey'));
+          Reflect.apply(selectLocation, bridge, [firstKey]);
+        },
+        { ...scan, rootPath: scanRoot },
+      );
+
+      const firstKey = String(Reflect.get(scan.assets[0] ?? {}, 'locationKey'));
+      const lastKey = String(Reflect.get(scan.assets[total - 1] ?? {}, 'locationKey'));
+      const app = $('[data-testid="atlas-app"]');
+      if ((await app.getAttribute('data-layout-mode')) !== 'grid') {
+        await $('[data-testid="layout-grid"]').click();
+      }
+      await expect(app).toHaveAttribute('data-layout-mode', 'grid');
+      await browser.tauri.execute(async ({ core }) => {
+        await core.invoke('viewport_reset_camera');
+      });
+      await waitForNativeSceneLocation(firstKey);
+      await browser.waitUntil(
+        async () => {
+          const snapshot = await browser.tauri.execute(async ({ core }) =>
+            core.invoke('viewport_grid_snapshot'),
+          );
+          return Number(Reflect.get(snapshot ?? {}, 'total')) === total;
+        },
+        { timeout: 10_000, timeoutMsg: 'Native Grid catalog did not expose 80 identities' },
+      );
+      await expect($('[data-testid="inspector-name"]')).toHaveText('image-00000.png');
+
+      await dispatchViewportKey('PageDown');
+      let pageDownName = 'image-00000.png';
+      await browser.waitUntil(
+        async () => {
+          pageDownName = await $('[data-testid="inspector-name"]').getText();
+          return pageDownName !== 'image-00000.png';
+        },
+        { timeout: 5_000, timeoutMsg: 'Grid PageDown did not leave the first image' },
+      );
+      expect(inspectorSequence(pageDownName)).toBeGreaterThan(1);
+
+      await dispatchViewportKey('End');
+      await browser.waitUntil(
+        async () => (await $('[data-testid="inspector-name"]').getText()) === lastName,
+        {
+          timeout: 5_000,
+          timeoutMsg: 'Grid End did not select the last image',
+        },
+      );
+      await waitForNativeSceneLocation(lastKey);
+
+      await dispatchViewportKey('PageUp');
+      let pageUpName = lastName;
+      await browser.waitUntil(
+        async () => {
+          pageUpName = await $('[data-testid="inspector-name"]').getText();
+          return pageUpName !== lastName;
+        },
+        { timeout: 5_000, timeoutMsg: 'Grid PageUp did not leave the last image' },
+      );
+      expect(inspectorSequence(pageUpName)).toBeLessThan(total - 2);
+
+      await dispatchViewportKey('Home');
+      await browser.waitUntil(
+        async () => (await $('[data-testid="inspector-name"]').getText()) === 'image-00000.png',
+        {
+          timeout: 5_000,
+          timeoutMsg: 'Grid Home did not return to the first image',
         },
       );
     } finally {
