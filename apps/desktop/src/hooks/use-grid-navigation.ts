@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import { navigateViewportGrid, revealViewportItem } from '../services/viewport-service';
 import { readBrowsePage } from '../services/library-service';
 import { useLibraryStore } from '../stores/use-library-store';
+import { createGridNavigationQueue } from './grid-navigation-queue';
 import { FocusNavigationController } from './use-focus-navigation';
 
 interface UseGridNavigationOptions {
@@ -28,6 +29,8 @@ export function useGridNavigation({
   const controllerRef = useRef<FocusNavigationController | null>(null);
   if (controllerRef.current === null) controllerRef.current = new FocusNavigationController();
   const controller = controllerRef.current;
+  const queueRef = useRef(createGridNavigationQueue());
+  const queue = queueRef.current;
 
   useEffect(() => {
     controller.syncTarget(selectedLayoutIndex);
@@ -36,6 +39,9 @@ export function useGridNavigation({
     () => controller.invalidate(selectedLayoutIndex),
     [collectionId, controller, rootId, selectedLayoutIndex],
   );
+  useEffect(() => {
+    queue.reset(useLibraryStore.getState().selectedLocationKey);
+  }, [collectionId, filter, queue, rootId]);
 
   const loadAndSelect = useCallback(
     (index: number, locationKey: string, extend: boolean) => {
@@ -64,13 +70,14 @@ export function useGridNavigation({
 
   const navigate = useCallback(
     (direction: GridDirection, extend: boolean) => {
-      const currentItemId = useLibraryStore.getState().selectedLocationKey;
-      void navigateViewportGrid({ direction, currentItemId })
-        .then((result) => {
-          if (result) {
-            loadAndSelect(result.index, result.itemId, extend);
-            return;
-          }
+      queue.enqueue({
+        direction,
+        selectedLocationKey: useLibraryStore.getState().selectedLocationKey,
+        navigateNative: navigateViewportGrid,
+        onResult: (result) => {
+          loadAndSelect(result.index, result.itemId, extend);
+        },
+        onFallback: () => {
           if (direction === 'first' || direction === 'last') {
             useLibraryStore
               .getState()
@@ -79,12 +86,13 @@ export function useGridNavigation({
           }
           const delta = direction === 'previous' || direction === 'up' || direction === 'pageUp' ? -1 : 1;
           useLibraryStore.getState().moveSelection(delta, extend);
-        })
-        .catch((error: unknown) => {
+        },
+        onError: (error: unknown) => {
           console.error('Grid navigation failed', error);
-        });
+        },
+      });
     },
-    [loadAndSelect],
+    [loadAndSelect, queue],
   );
 
   return { navigate };

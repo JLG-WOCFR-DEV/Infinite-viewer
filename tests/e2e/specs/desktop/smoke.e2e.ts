@@ -227,6 +227,28 @@ async function applyCanvasHistory(kind: 'undo' | 'redo'): Promise<void> {
   }, kind === 'redo');
 }
 
+async function dispatchViewportHeldArrow(key: 'ArrowRight' | 'ArrowLeft', count: number): Promise<void> {
+  await browser.execute(
+    (payload) => {
+      const listbox = document.querySelector('[data-testid="atlas-viewport"] [role="listbox"]');
+      if (!(listbox instanceof HTMLElement)) throw new TypeError('Viewport listbox is unavailable');
+      listbox.focus();
+      for (let index = 0; index < payload.count; index += 1) {
+        listbox.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: payload.key,
+            code: payload.key,
+            bubbles: true,
+            cancelable: true,
+            repeat: index > 0,
+          }),
+        );
+      }
+    },
+    { count, key },
+  );
+}
+
 async function openNativeRenameFromSelection(locationKeys: ReadonlyArray<string>): Promise<void> {
   await browser.execute((keys) => {
     const bridge = Reflect.get(window, 'infiniteViewerE2E');
@@ -2716,6 +2738,75 @@ describe('Infinite Viewer native desktop smoke', () => {
           `Catalogue diverged after a failed Canvas persist: ${JSON.stringify(catalogRects)}`,
         );
       }
+    } finally {
+      await rm(scanRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('advances a held Grid ArrowRight past the next neighbour', async function () {
+    this.timeout(60_000);
+    const scanRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-held-arrow-'));
+    try {
+      await writeTinyPngCorpus(scanRoot, 24);
+      const scan = await browser.tauri.execute(async ({ core }, path) => {
+        const internals = Reflect.get(window, '__TAURI_INTERNALS__');
+        const transformCallback = Reflect.get(internals ?? {}, 'transformCallback');
+        if (typeof transformCallback !== 'function') throw new TypeError('Tauri callback API is unavailable');
+        const callbackId = Number(Reflect.apply(transformCallback, internals, [() => undefined]));
+        if (!Number.isInteger(callbackId)) throw new TypeError('Tauri callback identifier is invalid');
+        const folderGrantId = await core.invoke('library_e2e_grant_folder', { path });
+        const result = await core.invoke('library_scan_folder', {
+          folderGrantId,
+          scanId: crypto.randomUUID(),
+          onProgress: `__CHANNEL__:${callbackId}`,
+        });
+        const rootId = Reflect.get(result ?? {}, 'rootId');
+        if (typeof rootId !== 'string') throw new TypeError('Scan did not return a root identifier');
+        const page = await core.invoke('library_browse_page', { rootId, offset: 0, limit: 24 });
+        const assets = Reflect.get(page ?? {}, 'assets');
+        if (!Array.isArray(assets) || assets.length !== 24) {
+          throw new TypeError('Held-arrow fixture did not return 24 browse assets');
+        }
+        const total = Reflect.get(page ?? {}, 'total');
+        const offset = Reflect.get(page ?? {}, 'offset');
+        return { assets, offset, rootId, total };
+      }, scanRoot);
+
+      await browser.execute(
+        (payload) => {
+          const bridge = Reflect.get(window, 'infiniteViewerE2E');
+          const hydrateLibrary = Reflect.get(bridge ?? {}, 'hydrateLibrary');
+          const selectLocation = Reflect.get(bridge ?? {}, 'selectLocation');
+          if (typeof hydrateLibrary !== 'function' || typeof selectLocation !== 'function') {
+            throw new TypeError('Missing E2E library bridge');
+          }
+          Reflect.apply(hydrateLibrary, bridge, [{ ...payload, issues: [], rootPath: payload.rootPath }]);
+          const firstKey = String(Reflect.get(payload.assets[0] ?? {}, 'locationKey'));
+          Reflect.apply(selectLocation, bridge, [firstKey]);
+        },
+        { ...scan, rootPath: scanRoot },
+      );
+
+      const firstKey = String(Reflect.get(scan.assets[0] ?? {}, 'locationKey'));
+      const app = $('[data-testid="atlas-app"]');
+      if ((await app.getAttribute('data-layout-mode')) !== 'grid') {
+        await $('[data-testid="layout-grid"]').click();
+      }
+      await expect(app).toHaveAttribute('data-layout-mode', 'grid');
+      await browser.tauri.execute(async ({ core }) => {
+        await core.invoke('viewport_reset_camera');
+      });
+      await waitForNativeSceneLocation(firstKey);
+      await expect($('[data-testid="inspector-name"]')).toHaveText('image-00000.png');
+
+      await dispatchViewportHeldArrow('ArrowRight', 8);
+      await browser.waitUntil(
+        async () => (await $('[data-testid="inspector-name"]').getText()) === 'image-00008.png',
+        {
+          timeout: 5_000,
+          timeoutMsg: 'Held Grid ArrowRight did not advance past the immediate neighbour',
+        },
+      );
     } finally {
       await rm(scanRoot, { recursive: true, force: true });
     }
