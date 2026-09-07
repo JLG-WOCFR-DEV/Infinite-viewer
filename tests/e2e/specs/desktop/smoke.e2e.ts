@@ -2402,6 +2402,156 @@ describe('Infinite Viewer native desktop smoke', () => {
     }
   });
 
+  it('drops onto an occupied Canvas neighbour without moving a distant cluster', async function () {
+    this.timeout(60_000);
+    const scanRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-canvas-drop-'));
+    const hostRect: [number, number, number, number] = [0, 0, 120, 80];
+    const incomingRect: [number, number, number, number] = [80, 0, 120, 80];
+    const distantRect: [number, number, number, number] = [8_000, 8_000, 120, 80];
+    try {
+      await writeTinyPngCorpus(scanRoot, 3);
+      const scan = await browser.tauri.execute(async ({ core }, path) => {
+        const internals = Reflect.get(window, '__TAURI_INTERNALS__');
+        const transformCallback = Reflect.get(internals ?? {}, 'transformCallback');
+        if (typeof transformCallback !== 'function') throw new TypeError('Tauri callback API is unavailable');
+        const callbackId = Number(Reflect.apply(transformCallback, internals, [() => undefined]));
+        if (!Number.isInteger(callbackId)) throw new TypeError('Tauri callback identifier is invalid');
+        const folderGrantId = await core.invoke('library_e2e_grant_folder', { path });
+        const result = await core.invoke('library_scan_folder', {
+          folderGrantId,
+          scanId: crypto.randomUUID(),
+          onProgress: `__CHANNEL__:${callbackId}`,
+        });
+        const rootId = Reflect.get(result ?? {}, 'rootId');
+        if (typeof rootId !== 'string') throw new TypeError('Scan did not return a root identifier');
+        const page = await core.invoke('library_browse_page', { rootId, offset: 0, limit: 8 });
+        const assets = Reflect.get(page ?? {}, 'assets');
+        if (!Array.isArray(assets) || assets.length !== 3) {
+          throw new TypeError('Canvas drop fixture did not return three browse assets');
+        }
+        return { assets, rootId };
+      }, scanRoot);
+
+      const host = String(Reflect.get(scan.assets[0] ?? {}, 'locationKey'));
+      const incoming = String(Reflect.get(scan.assets[1] ?? {}, 'locationKey'));
+      const distant = String(Reflect.get(scan.assets[2] ?? {}, 'locationKey'));
+      const positions = [
+        { locationKey: host, rect: hostRect },
+        { locationKey: incoming, rect: incomingRect },
+        { locationKey: distant, rect: distantRect },
+      ];
+      await browser.tauri.execute(
+        async ({ core }, payload) => {
+          await core.invoke('library_set_canvas_positions', {
+            payload: { rootId: payload.rootId, positions: payload.positions },
+          });
+        },
+        { positions, rootId: scan.rootId },
+      );
+      await browser.execute(
+        (payload) => {
+          const bridge = Reflect.get(window, 'infiniteViewerE2E');
+          const hydrateLibrary = Reflect.get(bridge ?? {}, 'hydrateLibrary');
+          if (typeof hydrateLibrary !== 'function') throw new TypeError('Missing E2E library bridge');
+          const rects = new Map(payload.positions.map((position) => [position.locationKey, position.rect]));
+          Reflect.apply(hydrateLibrary, bridge, [
+            {
+              rootId: payload.rootId,
+              rootPath: payload.rootPath,
+              total: 3,
+              offset: 0,
+              assets: payload.assets.map((asset) => {
+                const locationKey = String(Reflect.get(asset, 'locationKey'));
+                const canvasRect = rects.get(locationKey);
+                return canvasRect ? { ...asset, canvasRect } : asset;
+              }),
+              issues: [],
+            },
+          ]);
+        },
+        { assets: scan.assets, positions, rootId: scan.rootId, rootPath: scanRoot },
+      );
+
+      const app = $('[data-testid="atlas-app"]');
+      await $('[data-testid="layout-canvas"]').click();
+      await expect(app).toHaveAttribute('data-layout-mode', 'canvas');
+      await browser.execute((locationKey) => {
+        const bridge = Reflect.get(window, 'infiniteViewerE2E');
+        const selectLocationSet = Reflect.get(bridge ?? {}, 'selectLocationSet');
+        if (typeof selectLocationSet !== 'function') throw new TypeError('Missing selectLocationSet bridge');
+        Reflect.apply(selectLocationSet, bridge, [[locationKey]]);
+      }, incoming);
+      await browser.tauri.execute(async ({ core }) => {
+        await core.invoke('viewport_reset_camera');
+      });
+      await waitForNativeSceneLocation(incoming);
+
+      const dropped = await browser.tauri.execute(
+        async ({ core }, payload) => {
+          const viewport = document.querySelector<HTMLElement>('[data-testid="atlas-viewport"]');
+          if (!viewport) throw new TypeError('Canvas viewport is unavailable');
+          const startX = viewport.clientWidth * 0.5;
+          const startY = viewport.clientHeight * 0.5;
+          await core.invoke('viewport_apply_input', {
+            batch: { events: [{ type: 'zoom', x: startX, y: startY, deltaLog2: 6 }] },
+          });
+          await core.invoke('viewport_reveal_item', { payload: { itemId: payload.incomingLocationKey } });
+          const picked = await core.invoke('viewport_pick', { payload: { x: startX, y: startY } });
+          if (Reflect.get(picked ?? {}, 'itemId') !== payload.incomingLocationKey) {
+            throw new TypeError(
+              `Canvas scene did not expose the incoming asset at the viewport centre (picked ${String(Reflect.get(picked ?? {}, 'itemId'))})`,
+            );
+          }
+          const inputResult = await core.invoke('viewport_apply_input', {
+            batch: {
+              events: [
+                { type: 'pointerDown', x: startX, y: startY },
+                { type: 'pointerMove', x: startX + 80, y: startY + 40, dtMs: 16 },
+                { type: 'pointerUp' },
+              ],
+            },
+          });
+          return Reflect.get(inputResult ?? {}, 'canvasPositionCommit');
+        },
+        { incomingLocationKey: incoming },
+      );
+
+      const droppedPositions = Reflect.get(dropped ?? {}, 'positions');
+      const droppedIds = Array.isArray(droppedPositions)
+        ? droppedPositions.map((position) => String(Reflect.get(position ?? {}, 'itemId')))
+        : [];
+      if (Reflect.get(dropped ?? {}, 'anchorItemId') !== incoming || !droppedIds.includes(host)) {
+        throw new TypeError(`Occupied Canvas drop did not move the neighbour: ${JSON.stringify(dropped)}`);
+      }
+      expect(droppedIds).not.toContain(distant);
+
+      await applyCanvasNativeCommit(dropped);
+      await browser.waitUntil(
+        async () => {
+          const rects = await readLibraryCanvasRects();
+          const currentHost = rects[host];
+          const currentIncoming = rects[incoming];
+          const currentDistant = rects[distant];
+          return Boolean(
+            currentHost &&
+            currentIncoming &&
+            currentDistant &&
+            !canvasRectsClose(currentHost, hostRect) &&
+            canvasDisplayedEdgeGap(currentHost, currentIncoming) >= 23.4 &&
+            canvasRectsClose(currentDistant, distantRect),
+          );
+        },
+        {
+          timeout: 5_000,
+          timeoutMsg:
+            'Occupied Canvas drop did not separate the neighbourhood while leaving the distant cluster',
+        },
+      );
+    } finally {
+      await rm(scanRoot, { recursive: true, force: true });
+    }
+  });
+
   it('undoes and redoes a native Canvas group move as one history entry', async function () {
     this.timeout(60_000);
     const scanRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-canvas-undo-'));
