@@ -213,3 +213,19 @@ export type {
   ViewportSyncPayload,
   ViewportSyncResult,
 } from './viewport';
+export {
+  ViewerContextKindSchema,
+  ViewerLoadingStateSchema,
+  ViewerModeSchema,
+  ViewerSessionPageSchema,
+  ViewerSnapshotSchema,
+  VIEWER_COMMANDS,
+  VIEWER_EVENTS,
+} from './viewer';
+export type {
+  ViewerContextKind,
+  ViewerLoadingState,
+  ViewerMode,
+  ViewerSessionPage,
+  ViewerSnapshot,
+} from './viewer';

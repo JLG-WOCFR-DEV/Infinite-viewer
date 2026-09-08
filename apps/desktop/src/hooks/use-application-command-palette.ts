@@ -16,6 +16,7 @@ export interface UseApplicationCommandPaletteOptions {
   readonly renameActive: boolean;
   readonly selectedCount: number;
   readonly onOpenFolder: () => PaletteActionResult;
+  readonly onOpenImage: () => PaletteActionResult;
   readonly onOpenSamples: () => PaletteActionResult;
   readonly onOpenRename: () => void;
   readonly onRotate: (direction: RotationDirection) => PaletteActionResult;
@@ -55,6 +56,7 @@ export function useApplicationCommandPalette({
   renameActive,
   selectedCount,
   onOpenFolder,
+  onOpenImage,
   onOpenSamples,
   onOpenRename,
   onRotate,
@@ -110,6 +112,7 @@ export function useApplicationCommandPalette({
     rootAvailable: rootId !== null,
     selectedCount,
     onOpenFolder,
+    onOpenImage,
     onOpenSamples,
     onRestartMediaWorker: restartWorker,
     onSetLayoutMode: setLayoutMode,

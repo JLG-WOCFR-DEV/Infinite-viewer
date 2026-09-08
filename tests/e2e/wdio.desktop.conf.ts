@@ -10,6 +10,7 @@ import {
   resolveDesktopBinaryPath,
   sanitizeE2EArtifacts,
 } from './desktop-e2e-support';
+import PerSpecJunitReporter from './junit-per-spec-reporter';
 
 const configuredBinary = process.env['INFINITE_VIEWER_E2E_BINARY'] ?? process.env['ATLAS_E2E_BINARY'];
 if (!configuredBinary) {
@@ -48,7 +49,7 @@ export const config: WdioTauriConfig = {
   connectionRetryTimeout: 45_000,
   connectionRetryCount: 1,
   framework: 'mocha',
-  reporters: ['spec', ['junit', { outputDir: desktopArtifactRoot, outputFileFormat: () => 'junit.xml' }]],
+  reporters: ['spec', [PerSpecJunitReporter, { outputDir: desktopArtifactRoot }]],
   services: [
     [
       '@wdio/tauri-service',

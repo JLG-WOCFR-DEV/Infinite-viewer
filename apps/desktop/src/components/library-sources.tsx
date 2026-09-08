@@ -46,7 +46,7 @@ export function LibrarySources({
 
   return (
     <section {...stylex.props(styles.section, interfaceMode === 'spatial' && styles.spatialSection)}>
-      <p {...stylex.props(styles.sectionLabel)}>Sources</p>
+      <p {...stylex.props(styles.sectionLabel)}>Dossiers</p>
       <div {...stylex.props(styles.navList)} aria-busy={recentLibrariesLoading}>
         {sources.map((library) => {
           const active = rootId?.toLowerCase() === library.rootId.toLowerCase();
@@ -57,7 +57,7 @@ export function LibrarySources({
               type="button"
               data-testid={`library-source-${library.rootId}`}
               aria-current={active ? 'page' : undefined}
-              aria-label={`${active ? 'Bibliothèque active' : 'Ouvrir la bibliothèque'} ${displayRootName(library.rootPath)}, ${library.total.toLocaleString('fr-FR')} images`}
+              aria-label={`${active ? 'Dossier actif' : 'Ouvrir le dossier'} ${displayRootName(library.rootPath)}${library.total === 0 ? '' : `, ${library.total.toLocaleString('fr-FR')} images`}`}
               aria-busy={switching}
               title={library.rootPath}
               {...stylex.props(styles.navItem, active && styles.activeItem)}

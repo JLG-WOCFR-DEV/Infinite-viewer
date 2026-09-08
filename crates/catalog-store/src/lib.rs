@@ -49,6 +49,7 @@ const RENAME_LINEAGE_MIGRATION_VERSION: i64 = 12;
 const SCAN_SOURCE_FINGERPRINT_MIGRATION_VERSION: i64 = 13;
 const FILE_TYPE_DETECTION_CACHE_MIGRATION_VERSION: i64 = 14;
 const CANVAS_BOARDS_MIGRATION_VERSION: i64 = 15;
+const SCAN_SCOPE_MIGRATION_VERSION: i64 = 16;
 const MAX_BROWSE_LOCATION_KEYS: usize = 10_000;
 const MAX_COLLECTION_NAME_CHARS: usize = 80;
 const MAX_USER_RENAME_OPERATION_PAGE_SIZE: usize = 100;
@@ -57,7 +58,7 @@ const MAX_CANVAS_POSITION_BATCH: usize = 4_096;
 const USER_NOTE_NAMESPACE: &str = "user";
 const USER_NOTE_KEY: &str = "note";
 #[cfg(test)]
-const CURRENT_SCHEMA_VERSION: i64 = CANVAS_BOARDS_MIGRATION_VERSION;
+const CURRENT_SCHEMA_VERSION: i64 = SCAN_SCOPE_MIGRATION_VERSION;
 const MAX_FILE_TYPE_CANDIDATE_PAGE_SIZE: usize = 128;
 const MAX_FILE_TYPE_PENDING_GENERATION_PAGE_SIZE: usize = 128;
 const FILE_TYPE_CANDIDATES_FROM_START_SQL: &str =
@@ -898,6 +899,8 @@ pub enum CatalogError {
     ScanBatchGap { scan_id: Uuid },
     #[error("scan {scan_id} batch regresses, overlaps, or changes immutable progress")]
     ScanBatchProgressConflict { scan_id: Uuid },
+    #[error("scan {scan_id} completed with a different filesystem scope than its lease")]
+    ScanScopeConflict { scan_id: Uuid },
     #[error("scan reconciliation is ambiguous or malformed: {0}")]
     Reconciliation(#[from] ReconciliationError),
     #[error("file type candidate page must contain between 1 and 128 entries")]
@@ -1355,6 +1358,24 @@ impl CatalogStore {
         progress: &atlas_library_scanner::ScanProgress,
         lease_duration_ms: i64,
     ) -> Result<ScanClaim, CatalogError> {
+        self.begin_scan_with_depth(
+            progress,
+            lease_duration_ms,
+            atlas_library_scanner::ScanDepth::Recursive,
+        )
+    }
+
+    /// Claims a scan lease with an explicit filesystem scope.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid lease window, a concurrent live scan, or a failed transaction.
+    pub fn begin_scan_with_depth(
+        &mut self,
+        progress: &atlas_library_scanner::ScanProgress,
+        lease_duration_ms: i64,
+        scan_depth: atlas_library_scanner::ScanDepth,
+    ) -> Result<ScanClaim, CatalogError> {
         if lease_duration_ms <= 0 {
             return Err(CatalogError::InvalidScanLease);
         }
@@ -1369,6 +1390,7 @@ impl CatalogStore {
             .checked_add(lease_duration_ms)
             .ok_or(CatalogError::InvalidScanLease)?;
         let claim = begin_scan_in_transaction(&transaction, progress, claimed_at_ms, lease_expires_at_ms)?;
+        persist_scan_depth_in_transaction(&transaction, claim.root_id, progress.scan_id, scan_depth)?;
         transaction.commit()?;
         Ok(claim)
     }
@@ -1385,6 +1407,30 @@ impl CatalogStore {
         }
         let transaction = self.connection.transaction()?;
         let claim = begin_scan_in_transaction(&transaction, progress, claimed_at_ms, lease_expires_at_ms)?;
+        persist_scan_depth_in_transaction(
+            &transaction,
+            claim.root_id,
+            progress.scan_id,
+            atlas_library_scanner::ScanDepth::Recursive,
+        )?;
+        transaction.commit()?;
+        Ok(claim)
+    }
+
+    #[cfg(test)]
+    fn begin_scan_at_with_depth(
+        &mut self,
+        progress: &atlas_library_scanner::ScanProgress,
+        claimed_at_ms: i64,
+        lease_expires_at_ms: i64,
+        scan_depth: atlas_library_scanner::ScanDepth,
+    ) -> Result<ScanClaim, CatalogError> {
+        if lease_expires_at_ms <= claimed_at_ms {
+            return Err(CatalogError::InvalidScanLease);
+        }
+        let transaction = self.connection.transaction()?;
+        let claim = begin_scan_in_transaction(&transaction, progress, claimed_at_ms, lease_expires_at_ms)?;
+        persist_scan_depth_in_transaction(&transaction, claim.root_id, progress.scan_id, scan_depth)?;
         transaction.commit()?;
         Ok(claim)
     }
@@ -5940,6 +5986,47 @@ fn begin_scan_in_transaction(
     })
 }
 
+fn persist_scan_depth_in_transaction(
+    transaction: &Transaction<'_>,
+    root_id: Uuid,
+    scan_id: Uuid,
+    scan_depth: atlas_library_scanner::ScanDepth,
+) -> Result<(), CatalogError> {
+    let updated = transaction.execute(
+        "UPDATE active_root_scans SET scan_depth = ?1 WHERE root_id = ?2 AND scan_id = ?3",
+        params![scan_depth.as_str(), root_id, scan_id],
+    )?;
+    if updated != 1 {
+        return Err(CatalogError::ScanLeaseLost { root_id, scan_id });
+    }
+    Ok(())
+}
+
+fn filter_existing_for_scan_depth(
+    existing: Vec<ExistingReconciliationRow>,
+    scan_depth: atlas_library_scanner::ScanDepth,
+) -> Vec<ExistingReconciliationRow> {
+    existing
+        .into_iter()
+        .filter(|row| location_in_scan_depth(row.path_key.as_deref(), scan_depth))
+        .collect()
+}
+
+fn location_in_scan_depth(path_key: Option<&[u8]>, scan_depth: atlas_library_scanner::ScanDepth) -> bool {
+    match scan_depth {
+        atlas_library_scanner::ScanDepth::Recursive => true,
+        atlas_library_scanner::ScanDepth::Direct => {
+            let Some(blob) = path_key else {
+                return false;
+            };
+            NativePathKey::from_blob(Box::<[u8]>::from(blob))
+                .ok()
+                .and_then(|key| key.relative_component_count().ok())
+                == Some(1)
+        }
+    }
+}
+
 fn apply_scan_batch_in_transaction(
     transaction: &Transaction<'_>,
     batch: &ScanBatch,
@@ -6225,7 +6312,21 @@ fn complete_scan_in_transaction(
         });
     }
 
-    let existing = load_existing_for_reconciliation(transaction, progress.root_id)?;
+    let stored_depth: String = transaction.query_row(
+        "SELECT scan_depth FROM active_root_scans WHERE root_id = ?1 AND scan_id = ?2",
+        params![progress.root_id, progress.scan_id],
+        |row| row.get(0),
+    )?;
+    if stored_depth != completion.scan_depth.as_str() {
+        return Err(CatalogError::ScanScopeConflict {
+            scan_id: progress.scan_id,
+        });
+    }
+
+    let existing = filter_existing_for_scan_depth(
+        load_existing_for_reconciliation(transaction, progress.root_id)?,
+        completion.scan_depth,
+    );
     let observations = load_staged_for_reconciliation(transaction, progress.root_id, progress.scan_id)?;
     let planner_existing = existing
         .iter()
@@ -6263,18 +6364,20 @@ fn complete_scan_in_transaction(
     )?;
     transaction.execute(
         "INSERT INTO root_scan_state (root_id, last_scan_started_at, last_scan_completed_at, discovered_count, issue_count,
-           last_completed_scan_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+           last_completed_scan_id, last_scan_depth)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT(root_id) DO UPDATE SET last_scan_started_at=excluded.last_scan_started_at,
            last_scan_completed_at=excluded.last_scan_completed_at, discovered_count=excluded.discovered_count,
-           issue_count=excluded.issue_count, last_completed_scan_id=excluded.last_completed_scan_id",
+           issue_count=excluded.issue_count, last_completed_scan_id=excluded.last_completed_scan_id,
+           last_scan_depth=excluded.last_scan_depth",
         params![
             progress.root_id,
             progress.started_at_ms,
             completion.completed_at_ms,
             expected.3,
             expected.4,
-            completion.reconciliation_safe.then_some(progress.scan_id)
+            completion.reconciliation_safe.then_some(progress.scan_id),
+            completion.scan_depth.as_str()
         ],
     )?;
     transaction.execute(
@@ -7470,6 +7573,11 @@ fn apply_migrations_with_hook(
         CANVAS_BOARDS_MIGRATION_VERSION,
         include_str!("../migrations/0015_canvas_boards.sql"),
     )?;
+    apply_migration(
+        connection,
+        SCAN_SCOPE_MIGRATION_VERSION,
+        include_str!("../migrations/0016_scan_scope.sql"),
+    )?;
 
     Ok(())
 }
@@ -7491,13 +7599,13 @@ fn migrations_are_complete(connection: &Connection, enable_fts5: bool) -> Result
          WHERE version BETWEEN 1 AND ?1
            AND (?2 = 1 OR version <> ?3)",
         params![
-            CANVAS_BOARDS_MIGRATION_VERSION,
+            SCAN_SCOPE_MIGRATION_VERSION,
             bool_as_integer(enable_fts5),
             FTS5_MIGRATION_VERSION,
         ],
         |row| row.get::<_, i64>(0),
     )?;
-    let expected_count = CANVAS_BOARDS_MIGRATION_VERSION - i64::from(!enable_fts5);
+    let expected_count = SCAN_SCOPE_MIGRATION_VERSION - i64::from(!enable_fts5);
     Ok(applied_count == expected_count)
 }
 
@@ -7956,17 +8064,18 @@ fn native_root_storage_key(root_id: Uuid) -> String {
 mod tests {
     use super::{
         AssetClassificationUpdate, AssetLocationRecord, AssetRecord, BROWSE_MIGRATION_VERSION,
-        BrowseClassificationFilter, CACHE_SOURCE_FINGERPRINT_MIGRATION_VERSION,
-        CANVAS_BOARDS_MIGRATION_VERSION, CORE_MIGRATION_VERSION, CURRENT_SCHEMA_VERSION, CacheEntryRecord,
-        CanvasRect, CatalogError, CatalogStore, CatalogStoreConfig,
+        BrowseAssetRecord, BrowseClassificationFilter, BrowsePage,
+        CACHE_SOURCE_FINGERPRINT_MIGRATION_VERSION, CANVAS_BOARDS_MIGRATION_VERSION, CORE_MIGRATION_VERSION,
+        CURRENT_SCHEMA_VERSION, CacheEntryRecord, CanvasRect, CatalogError, CatalogStore, CatalogStoreConfig,
         FILE_TYPE_DETECTION_CACHE_MIGRATION_VERSION, FTS5_MIGRATION_VERSION, FileTypeDetectionPublishStatus,
         LOCATION_OWNER_INDEX_MIGRATION_VERSION, MAX_ASSET_NOTE_CHARS, NativePathMigrationStep, OpenOptions,
         RENAME_JOURNAL_MIGRATION_VERSION, RENAME_LINEAGE_MIGRATION_VERSION, RootRecord,
-        SCAN_LEASE_MIGRATION_VERSION, SCAN_SOURCE_FINGERPRINT_MIGRATION_VERSION,
-        SNAPSHOT_STAGING_MIGRATION_VERSION, SearchDocument, UserRenameOperation, UserRenameOperationAction,
-        UserRenameOperationCursor, acquire_catalog_open_lock, apply_migration, apply_migrations_with_hook,
-        apply_native_path_migration, apply_snapshot_staging_migration, catalog_open_lock_path,
-        claimed_extension_for_relative_path, configure_connection,
+        SCAN_LEASE_MIGRATION_VERSION, SCAN_SCOPE_MIGRATION_VERSION,
+        SCAN_SOURCE_FINGERPRINT_MIGRATION_VERSION, SNAPSHOT_STAGING_MIGRATION_VERSION, SearchDocument,
+        UserRenameOperation, UserRenameOperationAction, UserRenameOperationCursor, acquire_catalog_open_lock,
+        apply_migration, apply_migrations_with_hook, apply_native_path_migration,
+        apply_snapshot_staging_migration, catalog_open_lock_path, claimed_extension_for_relative_path,
+        configure_connection,
     };
     #[cfg(unix)]
     use super::{ReconciliationError, RenameCatalogCommitBoundary, commit_published_rename_with_hook};
@@ -9877,10 +9986,26 @@ mod tests {
         root: &Path,
         clock_ms: i64,
     ) -> Result<atlas_library_scanner::ScanCompletion, Box<dyn std::error::Error>> {
-        use atlas_library_scanner::{ScanOptions, ScanSession};
+        use atlas_library_scanner::ScanOptions;
 
-        let mut session = ScanSession::start(root, ScanOptions::default())?;
-        store.begin_scan_at(&session.progress(), clock_ms, clock_ms.saturating_add(100))?;
+        reconcile_directory_snapshot_with_options(store, root, clock_ms, ScanOptions::default())
+    }
+
+    fn reconcile_directory_snapshot_with_options(
+        store: &mut CatalogStore,
+        root: &Path,
+        clock_ms: i64,
+        options: atlas_library_scanner::ScanOptions,
+    ) -> Result<atlas_library_scanner::ScanCompletion, Box<dyn std::error::Error>> {
+        use atlas_library_scanner::ScanSession;
+
+        let mut session = ScanSession::start(root, options)?;
+        store.begin_scan_at_with_depth(
+            &session.progress(),
+            clock_ms,
+            clock_ms.saturating_add(100),
+            atlas_library_scanner::ScanDepth::from_recursive(options.recursive),
+        )?;
         while let Some(batch) = session.next_batch(256) {
             store.apply_scan_batch_at(&batch, clock_ms.saturating_add(1), clock_ms.saturating_add(101))?;
         }
@@ -14379,7 +14504,7 @@ mod tests {
             enable_wal: false,
             enable_fts5: false,
         })?;
-        assert_eq!(reopened.schema_version()?, CANVAS_BOARDS_MIGRATION_VERSION);
+        assert_eq!(reopened.schema_version()?, SCAN_SCOPE_MIGRATION_VERSION);
         assert_eq!(
             reopened.connection.query_row(
                 "SELECT name FROM boards WHERE id = ?1 AND root_id IS NULL AND is_default = 0",
@@ -14388,8 +14513,166 @@ mod tests {
             )?,
             "Legacy"
         );
+        assert_eq!(
+            reopened.connection.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('roots') WHERE name = 'preferred_scan_depth'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?,
+            1
+        );
+        assert_eq!(
+            reopened.connection.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('active_root_scans') WHERE name = 'scan_depth'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?,
+            1
+        );
         assert!(foreign_key_check_is_clean(&reopened.connection)?);
         reopened.quick_check()?;
+        Ok(())
+    }
+
+    fn write_scope_png(path: &Path, pixel: [u8; 4]) -> Result<(), Box<dyn std::error::Error>> {
+        use image::{ImageBuffer, ImageFormat, Rgba};
+
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        ImageBuffer::from_pixel(8, 8, Rgba(pixel)).save_with_format(path, ImageFormat::Png)?;
+        Ok(())
+    }
+
+    fn browse_by_relative_path<'a>(
+        page: &'a BrowsePage,
+        relative_path: &str,
+    ) -> Option<&'a BrowseAssetRecord> {
+        page.assets
+            .iter()
+            .find(|asset| asset.relative_path == relative_path)
+    }
+
+    #[test]
+    fn direct_rescan_preserves_recursive_descendants_and_notes() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        write_scope_png(&root.join("sibling-a.png"), [10, 20, 30, 255])?;
+        write_scope_png(&root.join("sibling-b.png"), [40, 50, 60, 255])?;
+        write_scope_png(&root.join("sub/nested.png"), [70, 80, 90, 255])?;
+
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let recursive = reconcile_directory_snapshot(&mut store, root, 10)?;
+        let root_id = recursive.progress.root_id;
+        let page = store.list_browse_assets(root_id, 0, 20)?;
+        assert_eq!(page.total, 3);
+        let nested = browse_by_relative_path(&page, "sub/nested.png").ok_or("missing nested location")?;
+        let nested_id = nested.asset_id;
+        store.set_asset_note(nested_id, "keep nested note")?;
+        store.update_asset_classifications(
+            &[AssetClassificationUpdate {
+                asset_id: nested_id,
+                rating: 5,
+                favorite: true,
+                label: Some("blue".to_owned()),
+            }],
+            20,
+        )?;
+
+        let direct_options = atlas_library_scanner::ScanOptions {
+            recursive: false,
+            include_hidden: false,
+            max_entries: None,
+        };
+        let direct = reconcile_directory_snapshot_with_options(&mut store, root, 30, direct_options)?;
+        assert_eq!(direct.scan_depth, atlas_library_scanner::ScanDepth::Direct);
+        let after = store.list_browse_assets(root_id, 0, 20)?;
+        assert_eq!(after.total, 3);
+        let nested_after =
+            browse_by_relative_path(&after, "sub/nested.png").ok_or("nested location disappeared")?;
+        assert!(!nested_after.missing);
+        assert_eq!(store.asset_note(nested_id)?, Some("keep nested note".to_owned()));
+        let classified = after
+            .assets
+            .iter()
+            .find(|asset| asset.asset_id == nested_id)
+            .ok_or("nested classification missing")?;
+        assert_eq!(classified.rating, 5);
+        assert!(classified.favorite);
+        assert_eq!(classified.label.as_deref(), Some("blue"));
+        let last_depth: String = store.connection.query_row(
+            "SELECT last_scan_depth FROM root_scan_state WHERE root_id = ?1",
+            [root_id],
+            |row| row.get(0),
+        )?;
+        assert_eq!(last_depth, "direct");
+        let preferred: String = store.connection.query_row(
+            "SELECT preferred_scan_depth FROM roots WHERE id = ?1",
+            [root_id],
+            |row| row.get(0),
+        )?;
+        assert_eq!(preferred, "direct");
+        Ok(())
+    }
+
+    #[test]
+    fn direct_rescan_reconciles_only_missing_direct_siblings() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        write_scope_png(&root.join("sibling-a.png"), [11, 21, 31, 255])?;
+        write_scope_png(&root.join("sibling-b.png"), [41, 51, 61, 255])?;
+        write_scope_png(&root.join("sub/nested.png"), [71, 81, 91, 255])?;
+
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let recursive = reconcile_directory_snapshot(&mut store, root, 10)?;
+        let root_id = recursive.progress.root_id;
+        std::fs::remove_file(root.join("sibling-a.png"))?;
+
+        let direct_options = atlas_library_scanner::ScanOptions {
+            recursive: false,
+            include_hidden: false,
+            max_entries: None,
+        };
+        let summary_completion =
+            reconcile_directory_snapshot_with_options(&mut store, root, 40, direct_options)?;
+        assert_eq!(
+            summary_completion.scan_depth,
+            atlas_library_scanner::ScanDepth::Direct
+        );
+        let after = store.list_browse_assets(root_id, 0, 20)?;
+        assert_eq!(after.total, 2);
+        assert!(browse_by_relative_path(&after, "sibling-a.png").is_none());
+        assert!(browse_by_relative_path(&after, "sibling-b.png").is_some());
+        let nested = browse_by_relative_path(&after, "sub/nested.png").ok_or("nested should stay")?;
+        assert!(!nested.missing);
+        Ok(())
+    }
+
+    #[test]
+    fn scan_completion_rejects_a_mismatched_filesystem_scope() -> Result<(), Box<dyn std::error::Error>> {
+        use atlas_library_scanner::{ScanOptions, ScanSession};
+
+        let directory = tempfile::tempdir()?;
+        write_scope_png(&directory.path().join("photo.png"), [1, 2, 3, 255])?;
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let mut session = ScanSession::start(directory.path(), ScanOptions::default())?;
+        store.begin_scan_at_with_depth(
+            &session.progress(),
+            10,
+            110,
+            atlas_library_scanner::ScanDepth::Direct,
+        )?;
+        while let Some(batch) = session.next_batch(256) {
+            store.apply_scan_batch_at(&batch, 11, 111)?;
+        }
+        let completion = session.finish()?;
+        let Err(error) = store.complete_scan_at(&completion, 12) else {
+            return Err("recursive completion must not close a direct lease".into());
+        };
+        assert!(matches!(
+            error,
+            CatalogError::ScanScopeConflict { scan_id } if scan_id == completion.progress.scan_id
+        ));
         Ok(())
     }
 

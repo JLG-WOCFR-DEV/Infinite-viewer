@@ -119,6 +119,19 @@ export function LibrarySidebar({
       aria-hidden={!visible}
       inert={!visible}
     >
+      <LibrarySources
+        interfaceMode={interfaceMode}
+        rootId={rootId}
+        rootPath={rootPath}
+        catalogTotal={catalogTotal}
+        recentLibraries={recentLibraries}
+        recentLibrariesLoading={recentLibrariesLoading}
+        recentLibrariesError={recentLibrariesError}
+        switchingRootId={switchingRootId}
+        openDisabled={openDisabled}
+        onOpenFolder={onOpenFolder}
+        onSwitchLibrary={onSwitchLibrary}
+      />
       {collectionsVisible ? (
         <section {...stylex.props(styles.section, interfaceMode === 'spatial' && styles.spatialSection)}>
           <p {...stylex.props(styles.sectionLabel)}>Collections</p>
@@ -133,7 +146,9 @@ export function LibrarySidebar({
             >
               <Images size={14} strokeWidth={1.7} aria-hidden="true" />
               <span {...stylex.props(styles.sourcePath)}>Toutes les images</span>
-              <span {...stylex.props(styles.count)}>{catalogTotal.toLocaleString('fr-FR')}</span>
+              <span {...stylex.props(styles.count)}>
+                {rootId ? catalogTotal.toLocaleString('fr-FR') : '—'}
+              </span>
             </button>
             {collections.map((collection) => {
               const active = activeCollectionId === collection.collectionId;
@@ -277,19 +292,6 @@ export function LibrarySidebar({
         error={filterError}
         disabled={filterDisabled}
         setFilter={setFilter}
-      />
-      <LibrarySources
-        interfaceMode={interfaceMode}
-        rootId={rootId}
-        rootPath={rootPath}
-        catalogTotal={catalogTotal}
-        recentLibraries={recentLibraries}
-        recentLibrariesLoading={recentLibrariesLoading}
-        recentLibrariesError={recentLibrariesError}
-        switchingRootId={switchingRootId}
-        openDisabled={openDisabled}
-        onOpenFolder={onOpenFolder}
-        onSwitchLibrary={onSwitchLibrary}
       />
     </aside>
   );

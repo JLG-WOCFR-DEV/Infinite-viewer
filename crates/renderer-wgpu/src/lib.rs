@@ -37,6 +37,8 @@ const MAX_UPLOADS_PER_FRAME: u32 = 2;
 pub const BROWSE_PREVIEW_LOD: u16 = 160;
 pub const FOCUS_PREVIEW_LOD: u16 = 640;
 pub const INSPECT_PREVIEW_LOD: u16 = 1_280;
+/// Longest edge accepted on the dedicated photo-detail target. Atlas pages stay 2048².
+pub const PHOTO_DETAIL_MAX_EDGE: u16 = 4_096;
 const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
     0 => Float32x4,
     1 => Float32x4,
@@ -91,6 +93,7 @@ struct PreviewUpload {
     width: u32,
     height: u32,
     rgba: Vec<u8>,
+    uploaded_rows: u32,
 }
 
 #[repr(C)]
@@ -650,6 +653,7 @@ impl SyntheticRenderer {
             width,
             height,
             rgba,
+            uploaded_rows: 0,
         });
         Ok(true)
     }
@@ -658,55 +662,96 @@ impl SyntheticRenderer {
         self.upload_budget.begin_frame();
         let mut scene_changed = false;
         while let Some(front) = self.pending_uploads.front() {
-            let byte_len = u64::try_from(front.rgba.len()).unwrap_or(u64::MAX);
+            let remaining_rows = front.height.saturating_sub(front.uploaded_rows);
+            if remaining_rows == 0 {
+                self.pending_uploads.pop_front();
+                continue;
+            }
+            if self.upload_budget.remaining_uploads() == 0 {
+                self.upload_budget.record_deferred();
+                break;
+            }
+            let key = front.key;
+            let width = front.width;
+            let height = front.height;
+            let uploaded_rows = front.uploaded_rows;
+            let rows = UploadBudget::atlas_strip_row_count(width, self.upload_budget.remaining_bytes())
+                .min(remaining_rows);
+            if rows == 0 {
+                self.upload_budget.record_deferred();
+                break;
+            }
+            let stride = u64::from(width).saturating_mul(4);
+            let Some(byte_len) = stride.checked_mul(u64::from(rows)) else {
+                self.pending_uploads.pop_front();
+                continue;
+            };
             if !self.upload_budget.try_reserve(byte_len) {
                 break;
             }
-            let Some(upload) = self.pending_uploads.pop_front() else {
-                break;
-            };
-            let allocation = match self.atlas_allocations.get(&upload.key).copied() {
-                Some(existing) if existing.width == upload.width && existing.height == upload.height => {
-                    existing
-                }
+            let allocation = match self.atlas_allocations.get(&key).copied() {
+                Some(existing) if existing.width == width && existing.height == height => existing,
                 existing => {
                     if let Some(existing) = existing {
-                        self.atlas_allocations.remove(&upload.key);
+                        self.atlas_allocations.remove(&key);
                         self.atlas_allocator.deallocate(existing);
                         scene_changed = true;
                     }
-                    let Some(created) = self.atlas_allocator.allocate([upload.width, upload.height]) else {
+                    let Some(created) = self.atlas_allocator.allocate([width, height]) else {
+                        self.pending_uploads.pop_front();
                         continue;
                     };
-                    self.atlas_allocations.insert(upload.key, created);
+                    self.atlas_allocations.insert(key, created);
                     scene_changed = true;
                     created
                 }
             };
+            let Ok(row_offset) = usize::try_from(u64::from(uploaded_rows).saturating_mul(stride)) else {
+                self.pending_uploads.pop_front();
+                continue;
+            };
+            let Ok(byte_len_usize) = usize::try_from(byte_len) else {
+                self.pending_uploads.pop_front();
+                continue;
+            };
+            let Some(upload) = self.pending_uploads.front() else {
+                break;
+            };
+            if upload.rgba.len() < row_offset.saturating_add(byte_len_usize) {
+                self.pending_uploads.pop_front();
+                continue;
+            }
+            let origin_y = allocation.y.saturating_add(uploaded_rows);
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &self.atlas_texture,
                     mip_level: 0,
                     origin: wgpu::Origin3d {
                         x: allocation.x,
-                        y: allocation.y,
+                        y: origin_y,
                         z: allocation.page,
                     },
                     aspect: wgpu::TextureAspect::All,
                 },
-                &upload.rgba,
+                &upload.rgba[row_offset..row_offset.saturating_add(byte_len_usize)],
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(upload.width.saturating_mul(4)),
-                    rows_per_image: Some(upload.height),
+                    bytes_per_row: Some(width.saturating_mul(4)),
+                    rows_per_image: Some(rows),
                 },
                 wgpu::Extent3d {
-                    width: upload.width,
-                    height: upload.height,
+                    width,
+                    height: rows,
                     depth_or_array_layers: 1,
                 },
             );
             self.stats.upload_bytes = self.stats.upload_bytes.saturating_add(byte_len);
+            if let Some(pending) = self.pending_uploads.front_mut() {
+                pending.uploaded_rows = pending.uploaded_rows.saturating_add(rows);
+                if pending.uploaded_rows >= pending.height {
+                    self.pending_uploads.pop_front();
+                }
+            }
         }
 
         let budget = self.upload_budget.snapshot();

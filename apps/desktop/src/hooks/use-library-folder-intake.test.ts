@@ -69,5 +69,8 @@ describe('folderDropRejectionMessage', () => {
   it('keeps the native single-folder and non-folder rejection messages distinct', () => {
     expect(folderDropRejectionMessage('singleFolderRequired')).toBe('Déposez un seul dossier à la fois.');
     expect(folderDropRejectionMessage('folderRequired')).toBe('Déposez un dossier, pas des fichiers isolés.');
+    expect(folderDropRejectionMessage('mixedDropPartial')).toBe(
+      'Dépôt mixte : l’image a été ouverte, le dossier n’a pas été ajouté.',
+    );
   });
 });

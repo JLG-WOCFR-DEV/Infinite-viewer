@@ -20,11 +20,37 @@ export function wheelZoomDeltaLog2(deltaY: number, sensitivity: number): number 
   return Math.max(Math.min(-deltaY * WHEEL_ZOOM_LOG2_PER_PIXEL * boundedSensitivity, 0.5), -0.5);
 }
 
+export type PointerWheelMode = 'auto' | 'mouse' | 'trackpad';
+
+export interface WheelGestureInput {
+  readonly ctrlKey: boolean;
+  readonly deltaX: number;
+  readonly deltaY: number;
+  readonly deltaMode: number;
+}
+
+export function classifyWheelGesture(
+  event: WheelGestureInput,
+  mode: PointerWheelMode = 'auto',
+): 'zoom' | 'pan' {
+  if (mode === 'mouse') return 'zoom';
+  if (event.ctrlKey) return 'zoom';
+  if (mode === 'trackpad') return 'pan';
+  if (event.deltaMode === 1 || event.deltaMode === 2) return 'zoom';
+  const absX = Math.abs(event.deltaX);
+  const absY = Math.abs(event.deltaY);
+  if (absX > 0 && absY > 0) return 'pan';
+  if (absX === 0 && absY > 0 && absY % 120 === 0) return 'zoom';
+  if (absX === 0 && Number.isInteger(event.deltaY) && absY >= 40) return 'zoom';
+  return 'pan';
+}
+
 interface ViewportInputOptions {
   readonly targetRef: RefObject<HTMLElement | null>;
   readonly enabled?: boolean;
   readonly cropEditing?: boolean;
   readonly zoomSensitivity?: number;
+  readonly pointerWheelMode?: PointerWheelMode;
   readonly onCropChange?: (update: ViewportCropUpdate) => void;
   readonly onCanvasPositionChange?: (commit: ViewportCanvasPositionCommit) => void;
   readonly onCanvasSelectionChange?: (commit: ViewportCanvasSelectionCommit) => void;
@@ -64,6 +90,7 @@ export function useViewportInput({
   enabled = true,
   cropEditing = false,
   zoomSensitivity = 1,
+  pointerWheelMode = 'auto',
   onCropChange,
   onCanvasPositionChange,
   onCanvasSelectionChange,
@@ -200,8 +227,8 @@ export function useViewportInput({
     const handleWheel = (event: WheelEvent) => {
       event.preventDefault();
       const [deltaX, deltaY] = wheelDeltaPixels(event, element.clientHeight);
-      if (event.ctrlKey) {
-        if (gestureActive) return;
+      if (classifyWheelGesture(event, pointerWheelMode) === 'zoom') {
+        if (gestureActive && event.ctrlKey) return;
         const point = relativeViewportPoint(element, event.clientX, event.clientY);
         enqueue({
           type: 'zoom',
@@ -273,7 +300,7 @@ export function useViewportInput({
       element.removeEventListener('gesturecancel', handleGestureEnd);
       if (animationFrame !== null) cancelAnimationFrame(animationFrame);
     };
-  }, [cropEditing, enabled, targetRef, zoomSensitivity]);
+  }, [cropEditing, enabled, pointerWheelMode, targetRef, zoomSensitivity]);
 
   const consumeSuppressedClick = useCallback(() => {
     if (!suppressClickRef.current) return false;

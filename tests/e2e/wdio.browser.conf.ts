@@ -1,7 +1,8 @@
 import { mkdir } from 'node:fs/promises';
 
-import { sanitizeE2EArtifacts } from './desktop-e2e-support';
 import { browserDriverPort, browserE2EPort } from './browser-e2e-support.mjs';
+import { sanitizeE2EArtifacts } from './desktop-e2e-support';
+import PerSpecJunitReporter from './junit-per-spec-reporter';
 
 interface BrowserLogEntry {
   readonly level?: string;
@@ -42,7 +43,7 @@ export const config: WebdriverIO.Config = {
   connectionRetryTimeout: 30_000,
   connectionRetryCount: 1,
   framework: 'mocha',
-  reporters: ['spec', ['junit', { outputDir: './artifacts/browser', outputFileFormat: () => 'junit.xml' }]],
+  reporters: ['spec', [PerSpecJunitReporter, { outputDir: './artifacts/browser' }]],
   mochaOpts: { ui: 'bdd', timeout: 30_000 },
   onComplete: async () => sanitizeE2EArtifacts(),
   afterTest: async function (test, _context, { passed }) {

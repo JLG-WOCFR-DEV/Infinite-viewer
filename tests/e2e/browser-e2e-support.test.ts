@@ -8,7 +8,10 @@ import {
   browserE2EPort,
   browserTestCount,
   chromeDriverPortFromOutput,
+  junitArtifactFileName,
+  junitFileNamesCollide,
   pruneIncompleteChromedriverCache,
+  sumBrowserTestCounts,
 } from './browser-e2e-support.mjs';
 import { chromeCapabilities } from './wdio.browser.conf';
 
@@ -78,6 +81,22 @@ describe('browser E2E support', () => {
     expect(browserTestCount('<testsuites tests="6" failures="0"></testsuites>')).toBe(6);
     expect(browserTestCount('<testsuites tests="0" failures="0"></testsuites>')).toBe(0);
     expect(browserTestCount('<testsuites></testsuites>')).toBe(0);
+  });
+
+  it('writes a unique JUnit file per spec instead of overwriting a shared report', () => {
+    const shell = junitArtifactFileName('./specs/browser/shell.e2e.ts', '0-0');
+    const theme = junitArtifactFileName('./specs/browser/theme.e2e.ts', '0-0');
+    expect(shell).toBe('junit-shell.e2e.ts-0-0.xml');
+    expect(theme).toBe('junit-theme.e2e.ts-0-0.xml');
+    expect(junitFileNamesCollide([shell, theme])).toBe(false);
+    expect(junitFileNamesCollide(['junit.xml', 'junit.xml'])).toBe(true);
+    expect(
+      sumBrowserTestCounts([
+        '<testsuites tests="29" failures="0"></testsuites>',
+        '<testsuites tests="4" failures="0"></testsuites>',
+      ]),
+    ).toBe(33);
+    expect(sumBrowserTestCounts(['<testsuites tests="4" failures="0"></testsuites>'])).toBe(4);
   });
 
   it('removes an interrupted driver download but preserves complete caches', async () => {

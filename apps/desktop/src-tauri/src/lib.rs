@@ -13,6 +13,7 @@ mod media_worker_host;
 mod preview_cache;
 mod rename_commands;
 mod rename_recovery;
+mod viewer_commands;
 mod viewport_catalog;
 mod viewport_host;
 #[cfg(windows)]
@@ -84,6 +85,13 @@ use tokio::sync::mpsc::{Receiver, channel};
 use tokio::sync::oneshot;
 use tokio::sync::{Mutex, Notify};
 use tokio::time::{Instant as TokioInstant, MissedTickBehavior};
+#[cfg(feature = "e2e")]
+use viewer_commands::viewer_e2e_open_path;
+use viewer_commands::{
+    DropIntent, ViewerSessionState, classify_drop, enqueue_startup_paths, handle_run_event,
+    last_dropped_image, open_image_path, viewer_choose_image, viewer_consume_pending, viewer_navigate,
+    viewer_snapshot,
+};
 #[cfg(any(windows, target_os = "linux"))]
 use viewport_engine::ViewportInputEvent;
 use viewport_host::ViewportHost;
@@ -154,6 +162,10 @@ macro_rules! desktop_invoke_handler {
             media_worker_cancel,
             media_worker_release_lease,
             media_worker_restart,
+            viewer_choose_image,
+            viewer_snapshot,
+            viewer_navigate,
+            viewer_consume_pending,
             rename_preview,
             rename_undo_preview,
             rename_execute,
@@ -621,6 +633,71 @@ fn notify_viewport_animation(state: &ViewportState, host: &ViewportHost) {
     }
 }
 
+fn ensure_media_dispatch_loop(app: &AppHandle) {
+    let media = app.state::<MediaWorkerState>();
+    if !media.claim_dispatch_loop() {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_micros(8_333));
+        ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut pending = Vec::new();
+        loop {
+            ticker.tick().await;
+            let Some(media) = app.try_state::<MediaWorkerState>() else {
+                continue;
+            };
+            match media.drain_worker_into_diagnostics(256) {
+                Ok(events) => pending.extend(events),
+                Err(error) => {
+                    eprintln!("media dispatch drain failed: {error}");
+                    continue;
+                }
+            }
+            if pending.len() > 2_048 {
+                let overflow = pending.len().saturating_sub(2_048);
+                pending.drain(..overflow);
+            }
+            if pending.is_empty() {
+                continue;
+            }
+            let viewport_ready = {
+                let Some(state) = app.try_state::<ViewportState>() else {
+                    continue;
+                };
+                state.host.lock().await.is_some()
+            };
+            if !viewport_ready {
+                continue;
+            }
+            let events = std::mem::take(&mut pending);
+            for event in events {
+                let Some((asset_id, location_key, lod, geometry_revision, image, lease)) =
+                    media.dispatched_preview_from_event(&event)
+                else {
+                    continue;
+                };
+                if let Err(error) = ingest_dispatched_preview(
+                    &app,
+                    ViewportIngestPreviewPayload {
+                        asset_id,
+                        location_key,
+                        geometry_revision,
+                        lod,
+                        image,
+                        lease,
+                    },
+                )
+                .await
+                {
+                    eprintln!("native preview ingest failed: {error}");
+                }
+            }
+        }
+    });
+}
+
 #[tauri::command]
 async fn viewport_sync(
     window: WebviewWindow,
@@ -897,10 +974,17 @@ struct ViewportIngestPreviewPayload {
 #[tauri::command]
 async fn viewport_ingest_preview(
     app: AppHandle,
-    viewport_state: State<'_, ViewportState>,
-    media_state: State<'_, MediaWorkerState>,
     payload: ViewportIngestPreviewPayload,
 ) -> Result<PreviewIngestResult, String> {
+    ingest_dispatched_preview(&app, payload).await
+}
+
+async fn ingest_dispatched_preview(
+    app: &AppHandle,
+    payload: ViewportIngestPreviewPayload,
+) -> Result<PreviewIngestResult, String> {
+    let viewport_state = app.state::<ViewportState>();
+    let media_state = app.state::<MediaWorkerState>();
     let ViewportIngestPreviewPayload {
         asset_id,
         location_key,
@@ -986,11 +1070,16 @@ async fn viewport_ingest_preview(
 
     let release_result = media_state.release_lease(lease.lease_id);
     match release_result {
-        Ok(()) => Ok(PreviewIngestResult {
-            viewport,
-            cache_path,
-            cache_warning,
-        }),
+        Ok(()) => {
+            if let Ok(Some(page)) = app.state::<ViewerSessionState>().present_item(location_key) {
+                let _ = app.emit(viewer_commands::VIEWER_SNAPSHOT_EVENT, &page);
+            }
+            Ok(PreviewIngestResult {
+                viewport,
+                cache_path,
+                cache_warning,
+            })
+        }
         Err(error) => Err(format!("preview rendered but lease release failed: {error}")),
     }
 }
@@ -1141,13 +1230,33 @@ fn install_viewport_presentation_events(app: &AppHandle) {
 }
 
 fn emit_library_drop_result(app: &AppHandle, paths: &[PathBuf]) {
-    let state = app.state::<LibraryScanState>();
-    match grant_dropped_folder(&state, paths) {
-        Ok(grant_id) => {
-            let _ = app.emit(LIBRARY_FOLDER_GRANTED_EVENT, grant_id);
+    match classify_drop(paths) {
+        DropIntent::Images => {
+            if let Some(path) = last_dropped_image(paths)
+                && let Err(error) = open_image_path(app, &path)
+            {
+                let _ = app.emit(LIBRARY_FOLDER_REJECTED_EVENT, error);
+            }
         }
-        Err(code) => {
-            let _ = app.emit(LIBRARY_FOLDER_REJECTED_EVENT, code);
+        DropIntent::Mixed => {
+            if let Some(path) = last_dropped_image(paths) {
+                let _ = open_image_path(app, &path);
+            }
+            let _ = app.emit(LIBRARY_FOLDER_REJECTED_EVENT, "mixedDropPartial");
+        }
+        DropIntent::Rejected => {
+            let _ = app.emit(LIBRARY_FOLDER_REJECTED_EVENT, "folderRequired");
+        }
+        DropIntent::Folder => {
+            let state = app.state::<LibraryScanState>();
+            match grant_dropped_folder(&state, paths) {
+                Ok(grant_id) => {
+                    let _ = app.emit(LIBRARY_FOLDER_GRANTED_EVENT, grant_id);
+                }
+                Err(code) => {
+                    let _ = app.emit(LIBRARY_FOLDER_REJECTED_EVENT, code);
+                }
+            }
         }
     }
 }
@@ -1230,6 +1339,12 @@ pub fn run() -> Result<(), tauri::Error> {
             schedule_preview_cache_maintenance(app.handle().clone());
             app.manage(MediaWorkerState::start(app.handle()));
             app.manage(FileTypeHostState::start(app.handle()));
+            let viewer_state = app.state::<ViewerSessionState>();
+            enqueue_startup_paths(&viewer_state).map_err(std::io::Error::other)?;
+            if let Some(path) = viewer_state.take_pending_path().map_err(std::io::Error::other)? {
+                let _ = open_image_path(app.handle(), &path);
+            }
+            ensure_media_dispatch_loop(app.handle());
             install_library_drop_target(app.handle());
             install_viewport_presentation_events(app.handle());
             #[cfg(target_os = "linux")]
@@ -1242,6 +1357,7 @@ pub fn run() -> Result<(), tauri::Error> {
             Ok(())
         })
         .manage(ViewportState::default())
+        .manage(ViewerSessionState::default())
         .manage(LibraryScanState::default())
         .manage(LibraryWatchState::default())
         .manage(RenameCommandState::default());
@@ -1269,13 +1385,17 @@ pub fn run() -> Result<(), tauri::Error> {
         library_e2e_watch_snapshot,
         media_worker_e2e_job_outcome,
         media_worker_e2e_reject_stale_preview,
+        viewer_e2e_open_path,
         rename_e2e_arm_interrupt_after_prepare,
         rename_e2e_run_startup_recovery,
     ]);
     #[cfg(not(feature = "e2e"))]
     let builder = builder.invoke_handler(desktop_invoke_handler![]);
 
-    builder.run(tauri::generate_context!())
+    builder.build(tauri::generate_context!())?.run(|app, event| {
+        handle_run_event(app, &event);
+    });
+    Ok(())
 }
 
 #[cfg(test)]

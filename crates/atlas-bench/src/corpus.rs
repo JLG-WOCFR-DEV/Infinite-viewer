@@ -373,6 +373,7 @@ fn staged_snapshot(scan: &ScanReport) -> (ScanProgress, ScanBatch, ScanCompletio
         progress: final_progress,
         completed_at_ms: scan.completed_at_ms,
         reconciliation_safe: scan.reconciliation_safe,
+        scan_depth: atlas_library_scanner::ScanDepth::Recursive,
     };
     (initial_progress, batch, completion)
 }

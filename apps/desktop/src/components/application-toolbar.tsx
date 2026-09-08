@@ -4,6 +4,7 @@ import * as stylex from '@stylexjs/stylex';
 import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import {
   FolderOpen,
+  Image,
   LoaderCircle,
   PanelLeftClose,
   PanelLeftOpen,
@@ -48,6 +49,7 @@ interface ApplicationToolbarProps {
   readonly onEnterFocus: () => void;
   readonly onExitFocus: () => void;
   readonly onOpenFolder: () => void;
+  readonly onOpenImage: () => void;
   readonly onOpenCommandPalette: () => void;
   readonly onOpenPreferences: () => void;
   readonly onResetCamera: () => void;
@@ -138,6 +140,7 @@ export function ApplicationToolbar({
   onEnterFocus,
   onExitFocus,
   onOpenFolder,
+  onOpenImage,
   onOpenCommandPalette,
   onOpenPreferences,
   onResetCamera,
@@ -178,6 +181,13 @@ export function ApplicationToolbar({
             )
           }
           onClick={onToggleSidebar}
+        />
+        <IconButton
+          data-testid="open-image"
+          label="Ouvrir une image"
+          icon={<Image size={16} strokeWidth={1.7} />}
+          disabled={renameActive}
+          onClick={onOpenImage}
         />
         <IconButton
           data-testid="open-folder"

@@ -46,6 +46,7 @@ members = [
   "crates/secret-store",
   "crates/svg-codec",
   "crates/viewport-engine",
+  "crates/viewer-session",
 ]
 
 [workspace.package]

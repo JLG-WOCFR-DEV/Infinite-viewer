@@ -4,6 +4,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -13,12 +14,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use fs2::FileExt;
 
 use atlas_media_protocol::{
-    BoundedLine, BufferLease, JobPriority, LeaseTransport, MAX_COMMAND_FRAME_BYTES, MAX_EVENT_FRAME_BYTES,
-    MAX_PREVIEW_EDGE, MAX_STDERR_FRAME_BYTES, MediaJob, MediaJobKind, MediaJobResult, MediaSource,
-    PROTOCOL_VERSION, WorkerCapabilities, WorkerCommand, WorkerEvent, WorkerHealth, WorkerProtocolErrorCode,
-    read_bounded_line,
+    BoundedLine, BufferLease, ImageBufferDescriptor, JobPriority, LeaseTransport, MAX_COMMAND_FRAME_BYTES,
+    MAX_EVENT_FRAME_BYTES, MAX_PREVIEW_EDGE, MAX_STDERR_FRAME_BYTES, MediaJob, MediaJobKind, MediaJobResult,
+    MediaSource, PROTOCOL_VERSION, WorkerCapabilities, WorkerCommand, WorkerEvent, WorkerHealth,
+    WorkerProtocolErrorCode, read_bounded_line,
 };
-use atlas_native_file_id::{NativeFileIdProbe, probe_file};
+use atlas_native_file_id::{NativeFileIdProbe, probe_file, probe_path};
 use catalog_store::{CatalogStore, CatalogStoreConfig};
 use serde::Serialize;
 use tauri::{AppHandle, State};
@@ -645,6 +646,9 @@ pub struct MediaWorkerState {
     supervisor: Mutex<MediaWorkerSupervisor>,
     capabilities: Mutex<MediaCapabilityRegistry>,
     source_resolver: Result<Arc<MediaSourceResolver>, String>,
+    session_sources: Arc<Mutex<HashMap<Uuid, ResolvedPreviewSource>>>,
+    diagnostic_events: Mutex<VecDeque<SequencedWorkerEvent>>,
+    dispatch_loop_started: AtomicBool,
 }
 
 #[derive(Default)]
@@ -666,11 +670,38 @@ struct ResolvedPreviewSource {
     fingerprint: PreviewSourceFingerprint,
 }
 
+#[derive(Clone)]
+struct PreviewSourceLookup {
+    resolver: Result<Arc<MediaSourceResolver>, String>,
+    session_sources: Arc<Mutex<HashMap<Uuid, ResolvedPreviewSource>>>,
+}
+
+impl PreviewSourceLookup {
+    fn resolve(&self, asset_id: Uuid, location_key: Uuid) -> Result<ResolvedPreviewSource, String> {
+        {
+            let sessions = self
+                .session_sources
+                .lock()
+                .map_err(|_| "media session source lock is poisoned".to_owned())?;
+            if let Some(source) = sessions.get(&location_key) {
+                return Ok(source.clone());
+            }
+        }
+        self.resolver
+            .as_ref()
+            .map(Arc::clone)
+            .map_err(Clone::clone)?
+            .source_from_location(asset_id, location_key)
+    }
+}
+
 #[derive(Debug, Clone)]
 struct PendingPreviewSource {
     asset_id: Uuid,
     worker_generation: u64,
     fingerprint: PreviewSourceFingerprint,
+    lod: u16,
+    geometry_revision: u64,
 }
 
 impl MediaSourceResolver {
@@ -810,6 +841,8 @@ struct RegisteredLease {
     worker_generation: u64,
     lease: BufferLease,
     source: PreviewSourceFingerprint,
+    lod: u16,
+    geometry_revision: u64,
 }
 
 pub struct VerifiedLeasePayload {
@@ -826,6 +859,9 @@ impl MediaWorkerState {
             source_resolver: catalog_database_path(app_handle)
                 .map(MediaSourceResolver::new)
                 .map(Arc::new),
+            session_sources: Arc::new(Mutex::new(HashMap::new())),
+            diagnostic_events: Mutex::new(VecDeque::new()),
+            dispatch_loop_started: AtomicBool::new(false),
         }
     }
 
@@ -834,6 +870,182 @@ impl MediaWorkerState {
             .as_ref()
             .map(Arc::clone)
             .map_err(Clone::clone)
+    }
+
+    pub fn claim_dispatch_loop(&self) -> bool {
+        self.dispatch_loop_started.swap(true, AtomicOrdering::AcqRel)
+    }
+
+    pub fn register_session_source(
+        &self,
+        location_key: Uuid,
+        path: &Path,
+    ) -> Result<PreviewSourceFingerprint, String> {
+        let metadata = std::fs::metadata(path).map_err(|_| "media source is unavailable".to_owned())?;
+        if !metadata.file_type().is_file() {
+            return Err("media source is unavailable".to_owned());
+        }
+        let modified_at_ms = metadata
+            .modified()
+            .ok()
+            .and_then(system_time_to_epoch_ms)
+            .ok_or_else(|| "media source metadata is unavailable".to_owned())?;
+        let NativeFileIdProbe::Supported(file_id) =
+            probe_path(path).map_err(|_| "media source native identity is unavailable".to_owned())?
+        else {
+            return Err("media source native identity is unavailable".to_owned());
+        };
+        let source =
+            MediaSource::from_absolute_path(path, Some(&file_id), Some(metadata.len()), Some(modified_at_ms))
+                .map_err(|_| "media source path is invalid".to_owned())?;
+        let resolved = ResolvedPreviewSource {
+            source,
+            fingerprint: PreviewSourceFingerprint {
+                location_key,
+                file_id_key: file_id,
+                byte_size: metadata.len(),
+                modified_at_ms,
+            },
+        };
+        let fingerprint = resolved.fingerprint.clone();
+        self.session_sources
+            .lock()
+            .map_err(|_| "media session source lock is poisoned".to_owned())?
+            .insert(location_key, resolved);
+        Ok(fingerprint)
+    }
+
+    pub fn clear_session_sources(&self) -> Result<(), String> {
+        self.session_sources
+            .lock()
+            .map_err(|_| "media session source lock is poisoned".to_owned())?
+            .clear();
+        Ok(())
+    }
+
+    fn resolve_preview_source(
+        &self,
+        asset_id: Uuid,
+        location_key: Uuid,
+    ) -> Result<ResolvedPreviewSource, String> {
+        self.preview_lookup().resolve(asset_id, location_key)
+    }
+
+    fn preview_lookup(&self) -> PreviewSourceLookup {
+        PreviewSourceLookup {
+            resolver: self.source_resolver.clone(),
+            session_sources: Arc::clone(&self.session_sources),
+        }
+    }
+
+    pub fn drain_worker_into_diagnostics(
+        &self,
+        max_events: usize,
+    ) -> Result<Vec<SequencedWorkerEvent>, String> {
+        let mut events = self
+            .supervisor
+            .lock()
+            .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?
+            .drain_events(max_events)?;
+        self.register_and_redact_leases(&mut events)?;
+        let mut diagnostics = self
+            .diagnostic_events
+            .lock()
+            .map_err(|_| "media diagnostic event lock is poisoned".to_owned())?;
+        for event in &events {
+            if diagnostics.len() >= EVENT_QUEUE_CAPACITY {
+                diagnostics.pop_front();
+            }
+            diagnostics.push_back(event.clone());
+        }
+        drop(diagnostics);
+        Ok(events)
+    }
+
+    pub fn take_diagnostic_events(&self, max_events: usize) -> Result<Vec<SequencedWorkerEvent>, String> {
+        let mut diagnostics = self
+            .diagnostic_events
+            .lock()
+            .map_err(|_| "media diagnostic event lock is poisoned".to_owned())?;
+        let count = max_events.clamp(1, EVENT_QUEUE_CAPACITY).min(diagnostics.len());
+        Ok(diagnostics.drain(..count).collect())
+    }
+
+    pub fn dispatched_preview_from_event(
+        &self,
+        event: &SequencedWorkerEvent,
+    ) -> Option<(Uuid, Uuid, u16, u64, ImageBufferDescriptor, BufferLease)> {
+        let WorkerEvent::JobFinished {
+            asset_id,
+            result: MediaJobResult::Preview { image, lease, .. },
+            ..
+        } = &event.event
+        else {
+            return None;
+        };
+        let capabilities = self.capabilities.lock().ok()?;
+        let registered = capabilities.leases.get(&lease.lease_id)?;
+        let location_key = registered.source.location_key;
+        let lod = registered.lod;
+        let geometry_revision = registered.geometry_revision;
+        drop(capabilities);
+        Some((
+            *asset_id,
+            location_key,
+            lod,
+            geometry_revision,
+            image.clone(),
+            lease.clone(),
+        ))
+    }
+
+    pub fn submit_preview_job(
+        &self,
+        asset_id: Uuid,
+        location_key: Uuid,
+        geometry_revision: u64,
+        max_edge: u16,
+        priority: JobPriority,
+    ) -> Result<Uuid, String> {
+        let resolved = self.resolve_preview_source(asset_id, location_key)?;
+        let job_id = Uuid::new_v4();
+        let max_edge = max_edge.clamp(32, MAX_PREVIEW_EDGE);
+        let command = WorkerCommand::Submit {
+            job: MediaJob {
+                id: job_id,
+                asset_id,
+                priority,
+                geometry_revision,
+                source: resolved.source,
+                kind: MediaJobKind::DecodePreview { max_edge },
+            },
+        };
+        let mut supervisor = self
+            .supervisor
+            .lock()
+            .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?;
+        let mut capabilities = self
+            .capabilities
+            .lock()
+            .map_err(|_| "media capability registry lock is poisoned".to_owned())?;
+        if capabilities.pending_previews.len() >= EVENT_QUEUE_CAPACITY {
+            return Err("media preview capability queue is full".to_owned());
+        }
+        supervisor.send(&command)?;
+        let worker_generation = supervisor.status()?.worker_generation;
+        drop(supervisor);
+        capabilities.pending_previews.insert(
+            job_id,
+            PendingPreviewSource {
+                asset_id,
+                worker_generation,
+                fingerprint: resolved.fingerprint,
+                lod: max_edge,
+                geometry_revision,
+            },
+        );
+        drop(capabilities);
+        Ok(job_id)
     }
 
     fn register_and_redact_leases(&self, events: &mut [SequencedWorkerEvent]) -> Result<(), String> {
@@ -955,6 +1167,8 @@ fn collect_private_leases(
                         worker_generation: sequenced.worker_generation,
                         lease: private_lease,
                         source: pending.fingerprint,
+                        lod: pending.lod,
+                        geometry_revision: pending.geometry_revision,
                     },
                 );
                 lease.mapping_name.clear();
@@ -992,13 +1206,7 @@ pub fn media_worker_poll_events(
     state: State<'_, MediaWorkerState>,
     max_events: Option<usize>,
 ) -> Result<Vec<SequencedWorkerEvent>, String> {
-    let mut events = state
-        .supervisor
-        .lock()
-        .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?
-        .drain_events(max_events.unwrap_or(256))?;
-    state.register_and_redact_leases(&mut events)?;
-    Ok(events)
+    state.take_diagnostic_events(max_events.unwrap_or(256))
 }
 
 #[tauri::command]
@@ -1015,15 +1223,10 @@ pub async fn media_worker_submit_preview(
     priority: JobPriority,
 ) -> Result<Uuid, String> {
     let job_id = Uuid::new_v4();
-    let resolver = state
-        .source_resolver
-        .as_ref()
-        .map(Arc::clone)
-        .map_err(Clone::clone)?;
-    let resolved_source =
-        tokio::task::spawn_blocking(move || resolver.source_from_location(asset_id, location_key))
-            .await
-            .map_err(|error| format!("media source resolution task failed: {error}"))??;
+    let lookup = state.preview_lookup();
+    let resolved_source = tokio::task::spawn_blocking(move || lookup.resolve(asset_id, location_key))
+        .await
+        .map_err(|error| format!("media source resolution task failed: {error}"))??;
     let command = WorkerCommand::Submit {
         job: MediaJob {
             id: job_id,
@@ -1055,6 +1258,8 @@ pub async fn media_worker_submit_preview(
             asset_id,
             worker_generation,
             fingerprint: resolved_source.fingerprint,
+            lod: max_edge.clamp(32, MAX_PREVIEW_EDGE),
+            geometry_revision,
         },
     );
     drop(capabilities);
@@ -1186,13 +1391,16 @@ pub fn media_worker_e2e_reject_stale_preview(
             asset_id,
             worker_generation,
             fingerprint: selected.fingerprint,
+            lod: 160,
+            geometry_revision,
         },
     );
+    drop(capabilities);
+    drop(supervisor);
 
     let deadline = Instant::now() + Duration::from_secs(10);
     let (image, lease) = loop {
-        let mut events = supervisor.drain_events(256)?;
-        collect_private_leases(&mut events, &mut capabilities)?;
+        let events = state.drain_worker_into_diagnostics(256)?;
         let mut completed = None;
         for sequenced in events {
             match sequenced.event {
@@ -1222,8 +1430,6 @@ pub fn media_worker_e2e_reject_stale_preview(
         }
         thread::sleep(Duration::from_millis(10));
     };
-    drop(capabilities);
-    drop(supervisor);
 
     let mut retired_name = selected_path
         .file_name()
@@ -1898,6 +2104,8 @@ mod tests {
                 asset_id,
                 worker_generation: 7,
                 fingerprint: fingerprint.clone(),
+                lod: 160,
+                geometry_revision: 0,
             },
         );
         let stale_job_id = Uuid::new_v4();
@@ -1907,6 +2115,8 @@ mod tests {
                 asset_id,
                 worker_generation: 6,
                 fingerprint,
+                lod: 160,
+                geometry_revision: 0,
             },
         );
         collect_private_leases(&mut events, &mut registry)?;

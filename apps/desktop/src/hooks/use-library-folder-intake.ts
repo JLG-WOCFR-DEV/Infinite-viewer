@@ -37,9 +37,14 @@ export async function selectLibraryFolder({
 }
 
 export function folderDropRejectionMessage(code: string): string {
-  return code === 'singleFolderRequired'
-    ? 'Déposez un seul dossier à la fois.'
-    : 'Déposez un dossier, pas des fichiers isolés.';
+  switch (code) {
+    case 'singleFolderRequired':
+      return 'Déposez un seul dossier à la fois.';
+    case 'mixedDropPartial':
+      return 'Dépôt mixte : l’image a été ouverte, le dossier n’a pas été ajouté.';
+    default:
+      return 'Déposez un dossier, pas des fichiers isolés.';
+  }
 }
 
 export interface UseLibraryFolderIntakeOptions {

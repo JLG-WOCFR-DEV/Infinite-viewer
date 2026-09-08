@@ -36,6 +36,7 @@ import { useLastLibraryRestore } from './hooks/use-last-library-restore';
 import { useLibraryWatchRefresh } from './hooks/use-library-watch-refresh';
 import { useMediaPreviewPipeline } from './hooks/use-media-preview-pipeline';
 import { useRenameSession, type RenameSession } from './hooks/use-rename-session';
+import { useViewerSession } from './hooks/use-viewer-session';
 import {
   chooseLibraryFolder,
   listRecentLibraries,
@@ -61,6 +62,7 @@ import {
   historyPositionsForUndo,
 } from './stores/canvas-history';
 import { useLibraryStore } from './stores/use-library-store';
+import { useViewerStore } from './stores/use-viewer-store';
 import {
   DEFAULT_GRID_TARGET_HEIGHT,
   MAX_GRID_TARGET_HEIGHT,
@@ -94,6 +96,8 @@ function readInitialScanPage(scanRootId: string) {
 export function App() {
   const stores = useApplicationStoreBindings();
   const { enterFocus, enterPreview, setFocusInspect, selectLocation } = stores;
+  const viewer = useViewerSession();
+  const viewerActive = useViewerStore((state) => state.snapshot !== null);
   useLastLibraryRestore(openLastLibrary);
   useLibraryWatchRefresh();
   const [rendererState, setRendererState] = useState(EMPTY_RENDERER_STATE);
@@ -107,8 +111,8 @@ export function App() {
     return renameSessionRef.current !== null || status === 'selecting' || status === 'scanning';
   }, []);
   const collections = useManualCollections({
-    rootId: stores.rootId,
-    libraryStatus: stores.libraryStatus,
+    rootId: viewerActive ? null : stores.rootId,
+    libraryStatus: viewerActive ? 'idle' : stores.libraryStatus,
     catalogRevision: stores.catalogRevision,
     selectedLocationKeys: stores.selectedLocationKeys,
     isBlocked: isLibrarySwitchBlocked,
@@ -245,10 +249,18 @@ export function App() {
   const activeTotal = comparisonInspectionActive ? stores.selectedLocationKeys.length : stores.libraryTotal;
   const navigateActive = comparisonInspectionActive
     ? stores.moveActiveWithinSelection
-    : focusNavigation.navigate;
+    : viewerActive
+      ? (delta: number) => {
+          void viewer.navigate(delta > 0 ? 'next' : 'previous');
+        }
+      : focusNavigation.navigate;
   const navigateActiveBoundary = comparisonInspectionActive
     ? stores.moveActiveToSelectionBoundary
-    : focusNavigation.navigateBoundary;
+    : viewerActive
+      ? (boundary: 'first' | 'last') => {
+          void viewer.navigate(boundary);
+        }
+      : focusNavigation.navigateBoundary;
   const rename = useRenameSession({
     rootId: stores.rootId,
     selectedAssets: selection.selectedAssets,
@@ -276,6 +288,7 @@ export function App() {
     renameActive: rename.session !== null,
     selectedCount: selection.selectedAssets.length,
     onOpenFolder: intake.openFolder,
+    onOpenImage: viewer.openImage,
     onOpenSamples: intake.openSamples,
     onOpenRename: rename.open,
     onRotate: geometry.rotate,
@@ -559,7 +572,7 @@ export function App() {
   });
 
   useBrowsePageWindow({
-    rootId: stores.rootId,
+    rootId: viewerActive ? null : stores.rootId,
     total: stores.libraryTotal,
     layoutMode: stores.layoutMode,
     loadedOffset: stores.browseWindowOffset,
@@ -641,6 +654,7 @@ export function App() {
         onEnterFocus={stores.enterFocus}
         onExitFocus={stores.exitFocus}
         onOpenFolder={() => void intake.openFolder()}
+        onOpenImage={() => void viewer.openImage()}
         onOpenCommandPalette={() => palette.setOpen(true)}
         onOpenPreferences={() => handlePreferencesOpenChange(true)}
         onResetCamera={handleResetCamera}
@@ -715,6 +729,7 @@ export function App() {
             onItemSelect={stores.selectLocation}
             onItemActivate={activateFocus}
             onOpenFolder={() => void intake.openFolder()}
+            onOpenImage={() => void viewer.openImage()}
             onOpenSamples={() => void intake.openSamples()}
             dropHover={intake.dropHover}
             onCropPreviewChange={geometry.updateCropPreview}

@@ -1,19 +1,20 @@
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { readFile, rm } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { startWebDriver } from '@wdio/utils/node';
 
 import {
   browserE2EPort,
-  browserTestCount,
   chromeDriverPortFromOutput,
+  collectJunitReports,
   pruneIncompleteChromedriverCache,
+  removeJunitReports,
+  sumBrowserTestCounts,
 } from '../browser-e2e-support.mjs';
 
 const desktopRoot = fileURLToPath(new URL('../../../apps/desktop/', import.meta.url));
-const junitReportPath = fileURLToPath(new URL('../artifacts/browser/junit.xml', import.meta.url));
+const browserArtifactRoot = fileURLToPath(new URL('../artifacts/browser', import.meta.url));
 const chromedriverCachePath = fileURLToPath(new URL('../.cache/wdio/chromedriver', import.meta.url));
 const viteCli = fileURLToPath(new URL('../../../node_modules/vite/bin/vite.js', import.meta.url));
 const wdioCli = fileURLToPath(new URL('../../../node_modules/@wdio/cli/bin/wdio.js', import.meta.url));
@@ -105,7 +106,7 @@ async function startBrowserDriver() {
 }
 
 await Promise.all([
-  rm(junitReportPath, { force: true }),
+  removeJunitReports(browserArtifactRoot),
   pruneIncompleteChromedriverCache(chromedriverCachePath),
 ]);
 const { chromeBinary, driver, driverPort } = await startBrowserDriver();
@@ -148,9 +149,11 @@ try {
   });
   exitCode = await new Promise((resolve) => runner.once('exit', (code) => resolve(code ?? 1)));
   if (exitCode === 0) {
-    const junitReport = await readFile(junitReportPath, 'utf8').catch(() => '');
-    if (browserTestCount(junitReport) === 0) {
-      console.error('Browser E2E produced no fresh JUnit evidence; treating the run as failed.');
+    const { files, reports } = await collectJunitReports(browserArtifactRoot);
+    if (files.length < 2 || sumBrowserTestCounts(reports) === 0) {
+      console.error(
+        `Browser E2E produced incomplete JUnit evidence (files=${files.join(', ') || 'none'}); treating the run as failed.`,
+      );
       exitCode = 1;
     }
   }

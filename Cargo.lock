@@ -2674,6 +2674,7 @@ dependencies = [
  "infinite-viewer-rename-core",
  "infinite-viewer-rename-runtime",
  "infinite-viewer-renderer-wgpu",
+ "infinite-viewer-viewer-session",
  "infinite-viewer-viewport-engine",
  "libc",
  "objc2",
@@ -2888,6 +2889,17 @@ dependencies = [
  "flate2",
  "resvg",
  "thiserror 2.0.20",
+]
+
+[[package]]
+name = "infinite-viewer-viewer-session"
+version = "0.0.1"
+dependencies = [
+ "infinite-viewer-native-path-key",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.20",
+ "uuid",
 ]
 
 [[package]]

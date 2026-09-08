@@ -1,5 +1,11 @@
 # Infinite Viewer — roadmap de livraison Viewer détaillée
 
+> **Priorité révisée le 8 septembre 2026 :** commencer par le
+> [plan Photo, Grille et Moodboards](plans/2026-09-08-folder-viewer-plan.md) et sa
+> [matrice de validation](plans/2026-09-08-folder-viewer-tests.md). Le parcours Photo dans le dossier immédiat passe
+> avant les anciens lots Canvas. Les tableaux ci-dessous conservent les travaux et preuves historiques ; leur ordre
+> et leurs affectations ne pilotent plus ce recentrage. Le [handoff Grok](handoffs/grok-folder-viewer.md) précise la reprise.
+
 > Mise à jour : 30 août 2026
 >
 > Statut : plan opérationnel actif pour terminer le Viewer. La

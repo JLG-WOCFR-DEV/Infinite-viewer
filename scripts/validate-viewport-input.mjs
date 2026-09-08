@@ -81,6 +81,7 @@ async function validateSourceContracts() {
   assert(files.hook.includes('requestAnimationFrame'), 'input bridge must flush on display frames');
   assert(files.hook.includes('inFlight'), 'input bridge must serialize Tauri batches');
   assert(files.hook.includes("addEventListener('pointerdown'"), 'pointer input listener is missing');
+  assert(files.hook.includes('classifyWheelGesture'), 'mouse/trackpad wheel classification is missing');
   assert(files.hook.includes("addEventListener('wheel'"), 'wheel input listener is missing');
   assert(files.hook.includes("addEventListener('gesturechange'"), 'macOS gesture listener is missing');
   assert(files.hook.includes('RENDERER_REPORT_INTERVAL_MS'), 'React status updates must be throttled');

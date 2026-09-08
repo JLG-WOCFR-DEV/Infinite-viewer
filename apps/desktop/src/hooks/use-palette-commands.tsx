@@ -40,6 +40,7 @@ export interface UsePaletteCommandsOptions {
   readonly rootAvailable: boolean;
   readonly selectedCount: number;
   readonly onOpenFolder: () => PaletteActionResult;
+  readonly onOpenImage: () => PaletteActionResult;
   readonly onOpenSamples: () => PaletteActionResult;
   readonly onRestartMediaWorker: () => PaletteActionResult;
   readonly onSetLayoutMode: (layoutMode: BrowseLayoutMode) => void;
@@ -71,6 +72,7 @@ export function usePaletteCommands({
   rootAvailable,
   selectedCount,
   onOpenFolder,
+  onOpenImage,
   onOpenSamples,
   onRestartMediaWorker,
   onSetLayoutMode,
@@ -91,6 +93,15 @@ export function usePaletteCommands({
 }: UsePaletteCommandsOptions): ReadonlyArray<PaletteCommand> {
   const commands = useMemo<ReadonlyArray<PaletteCommand>>(
     () => [
+      {
+        id: 'open-image',
+        label: 'Ouvrir une image',
+        group: 'Bibliothèque',
+        meta: '',
+        icon: <Image size={15} />,
+        disabled: renameActive,
+        run: () => void onOpenImage(),
+      },
       {
         id: 'open-folder',
         label: 'Ajouter un dossier',
@@ -271,6 +282,7 @@ export function usePaletteCommands({
       onExitCompare,
       onExitFocus,
       onOpenFolder,
+      onOpenImage,
       onOpenRename,
       onOpenSamples,
       onResetCamera,

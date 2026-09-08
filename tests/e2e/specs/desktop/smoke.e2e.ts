@@ -2545,9 +2545,8 @@ describe('Infinite Viewer native desktop smoke', () => {
         });
         return Reflect.get(inputResult ?? {}, 'canvasSelectionCommit');
       });
-      const itemIds = Array.isArray(Reflect.get(selection ?? {}, 'itemIds'))
-        ? (Reflect.get(selection ?? {}, 'itemIds') as unknown[]).map((itemId) => String(itemId))
-        : [];
+      const rawItemIds = Reflect.get(selection ?? {}, 'itemIds');
+      const itemIds = Array.isArray(rawItemIds) ? rawItemIds.map((itemId) => String(itemId)) : [];
       expect(itemIds).toEqual(expect.arrayContaining([nearA, nearB]));
       expect(itemIds).not.toContain(distant);
       expect(itemIds).toHaveLength(2);
@@ -2990,9 +2989,10 @@ describe('Infinite Viewer native desktop smoke', () => {
           canvasPositionCommit: Reflect.get(inputResult ?? {}, 'canvasPositionCommit'),
         };
       });
-      if (Reflect.get(panResult ?? {}, 'canvasPositionCommit') != null) {
+      const canvasPositionCommit = Reflect.get(panResult ?? {}, 'canvasPositionCommit');
+      if (canvasPositionCommit !== null && canvasPositionCommit !== undefined) {
         throw new TypeError(
-          `Canvas pan/zoom rewrote packed positions: ${JSON.stringify(Reflect.get(panResult ?? {}, 'canvasPositionCommit'))}`,
+          `Canvas pan/zoom rewrote packed positions: ${JSON.stringify(canvasPositionCommit)}`,
         );
       }
       const beforeCenter = Reflect.get(panResult ?? {}, 'beforeCenter');
@@ -3170,13 +3170,15 @@ describe('Infinite Viewer native desktop smoke', () => {
           const rects = await readLibraryCanvasRects();
           const currentA = rects[nearA];
           const currentB = rects[nearB];
+          const startA = beforeMove[nearA];
+          const startB = beforeMove[nearB];
           return Boolean(
             currentA &&
             currentB &&
-            beforeMove[nearA] &&
-            beforeMove[nearB] &&
-            !canvasRectsClose(currentA, beforeMove[nearA]!) &&
-            !canvasRectsClose(currentB, beforeMove[nearB]!),
+            startA &&
+            startB &&
+            !canvasRectsClose(currentA, startA) &&
+            !canvasRectsClose(currentB, startB),
           );
         },
         { timeout: 5_000, timeoutMsg: 'Canvas history did not record the native group move' },

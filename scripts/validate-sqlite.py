@@ -340,6 +340,20 @@ def assert_v15_structure(connection: sqlite3.Connection) -> None:
     )
 
 
+def assert_v16_structure(connection: sqlite3.Connection) -> None:
+    root_columns = {row[1]: row for row in connection.execute("PRAGMA table_info(roots)")}
+    scan_columns = {row[1]: row for row in connection.execute("PRAGMA table_info(active_root_scans)")}
+    state_columns = {row[1]: row for row in connection.execute("PRAGMA table_info(root_scan_state)")}
+    assert "preferred_scan_depth" in root_columns
+    assert "scan_depth" in scan_columns
+    assert "last_scan_depth" in state_columns
+    assert root_columns["preferred_scan_depth"][3] == 1
+    assert scan_columns["scan_depth"][3] == 1
+    assert "direct" in (root_columns["preferred_scan_depth"][4] or "")
+    assert "recursive" in (scan_columns["scan_depth"][4] or "")
+    assert state_columns["last_scan_depth"][3] == 0
+
+
 def finalize_v8_sql_contract(connection: sqlite3.Connection) -> None:
     """Emulate the Rust v8 copy/swap and exact production index set."""
     connection.execute(
@@ -431,7 +445,7 @@ def main() -> None:
     connection = sqlite3.connect(":memory:")
     connection.execute("PRAGMA foreign_keys = ON")
     latest_version = apply_migrations(connection)
-    assert latest_version == 15, latest_version
+    assert latest_version == 16, latest_version
     assert_v8_structure(connection)
     assert_v10_structure(connection)
     assert_v11_structure(connection)
@@ -439,6 +453,7 @@ def main() -> None:
     assert_v13_structure(connection)
     assert_v14_structure(connection)
     assert_v15_structure(connection)
+    assert_v16_structure(connection)
 
     root_id = uuid.uuid4().bytes
     asset_id = uuid.uuid4().bytes
@@ -447,6 +462,19 @@ def main() -> None:
         "INSERT INTO roots(id, path, volume_id, created_at) VALUES (?, ?, ?, ?)",
         (root_id, "/library", "volume-1", 1),
     )
+    assert connection.execute(
+        "SELECT preferred_scan_depth FROM roots WHERE id = ?",
+        (root_id,),
+    ).fetchone() == ("direct",)
+    try:
+        connection.execute(
+            "UPDATE roots SET preferred_scan_depth = 'nested' WHERE id = ?",
+            (root_id,),
+        )
+    except sqlite3.IntegrityError:
+        pass
+    else:
+        raise AssertionError("v16 accepted an invalid preferred_scan_depth")
     connection.execute(
         """
         INSERT INTO assets(
@@ -666,7 +694,7 @@ def main() -> None:
         latest_version,
     )
     assert connection.execute("SELECT COUNT(*) FROM asset_locations").fetchone() == (1,)
-    assert latest_version == 15, latest_version
+    assert latest_version == 16, latest_version
     operation_id = uuid.uuid4().bytes
     connection.execute(
         """INSERT INTO rename_operations(
@@ -715,7 +743,7 @@ def main() -> None:
     fts5 = connection.execute("SELECT sqlite_compileoption_used('ENABLE_FTS5')").fetchone()[0]
     print(
         f"SQLite catalogue validated: schema={latest_version}, SQLite {sqlite3.sqlite_version}, "
-        f"FTS5={'yes' if fts5 else 'runtime-available'}, browse-cache=ok, v15-structure=ok, "
+        f"FTS5={'yes' if fts5 else 'runtime-available'}, browse-cache=ok, v16-structure=ok, "
         "rotation=ok, crop=ok, foreign-key-check=ok, quick_check=ok."
     )
 

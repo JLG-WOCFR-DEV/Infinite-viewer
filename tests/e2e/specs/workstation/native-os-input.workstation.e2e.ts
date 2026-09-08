@@ -321,7 +321,7 @@ describe('Infinite Viewer Windows native OS input', () => {
     await runWindowsSendInput(
       `[AtlasWindowsSendInput]::Wheel(${processId}, ${centerX}, ${centerY}, -120, $false)`,
     );
-    await expectFrameAfterOsInput(frameIndex, 'Windows wheel pan');
+    await expectFrameAfterOsInput(frameIndex, 'Windows wheel zoom');
 
     frameIndex = await waitForStableFrame();
     await runWindowsSendInput(

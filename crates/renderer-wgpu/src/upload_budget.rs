@@ -46,6 +46,29 @@ impl UploadBudget {
         true
     }
 
+    pub const fn record_deferred(&mut self) {
+        self.deferred_uploads = self.deferred_uploads.saturating_add(1);
+    }
+
+    #[must_use]
+    pub const fn remaining_bytes(self) -> u64 {
+        self.max_bytes_per_frame.saturating_sub(self.used_bytes)
+    }
+
+    #[must_use]
+    pub const fn remaining_uploads(self) -> u32 {
+        self.max_uploads_per_frame.saturating_sub(self.used_uploads)
+    }
+
+    /// Number of RGBA8 rows that fit in `remaining_bytes` for a `width`-wide strip.
+    #[must_use]
+    pub fn atlas_strip_row_count(width: u32, remaining_bytes: u64) -> u32 {
+        let stride = u64::from(width).saturating_mul(4);
+        remaining_bytes
+            .checked_div(stride)
+            .map_or(0, |rows| u32::try_from(rows).unwrap_or(u32::MAX))
+    }
+
     #[must_use]
     pub const fn snapshot(self) -> UploadBudgetSnapshot {
         UploadBudgetSnapshot {
@@ -83,5 +106,25 @@ mod tests {
         budget.begin_frame();
         assert!(budget.try_reserve(50));
         assert_eq!(budget.snapshot().deferred_uploads, 1);
+    }
+
+    #[test]
+    fn atlas_strips_fit_the_frame_budget_instead_of_raising_it() {
+        assert_eq!(
+            UploadBudget::atlas_strip_row_count(2_048, 8 * 1_024 * 1_024),
+            1_024
+        );
+        assert_eq!(
+            UploadBudget::atlas_strip_row_count(2_048, 8 * 1_024 * 1_024 - 1),
+            1_023
+        );
+        assert_eq!(UploadBudget::atlas_strip_row_count(0, 8 * 1_024 * 1_024), 0);
+        let mut budget = UploadBudget::new(8 * 1_024 * 1_024, 2);
+        let first_rows = UploadBudget::atlas_strip_row_count(2_048, budget.remaining_bytes());
+        let first_bytes = u64::from(first_rows) * 2_048 * 4;
+        assert!(budget.try_reserve(first_bytes));
+        let second_rows = UploadBudget::atlas_strip_row_count(2_048, budget.remaining_bytes());
+        assert_eq!(second_rows, 0);
+        assert_eq!(budget.remaining_uploads(), 1);
     }
 }

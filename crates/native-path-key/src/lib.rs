@@ -268,6 +268,58 @@ impl NativePathKey {
             blob: blob.into_boxed_slice(),
         })
     }
+
+    /// Returns the parent directory key, or `None` at the filesystem root or a single-component
+    /// relative path.
+    ///
+    /// Parent identity is derived from the native payload, never from a display string.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the stored BLOB cannot be parsed.
+    pub fn parent(&self) -> Result<Option<Self>, NativePathKeyError> {
+        let metadata = parse_blob(&self.blob)?;
+        match metadata.platform {
+            NativePathPlatform::Unix => unix_parent(metadata.kind, metadata.payload),
+            NativePathPlatform::Windows => windows_parent(metadata.kind, metadata.payload),
+        }
+    }
+
+    /// Returns the last path component as native payload bytes.
+    ///
+    /// Unix values are the raw file-name bytes. Windows values are the UTF-16LE units of the
+    /// last component. This is never a display string.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the stored BLOB cannot be parsed or has no file-name component.
+    pub fn file_name_payload(&self) -> Result<&[u8], NativePathKeyError> {
+        let metadata = parse_blob(&self.blob)?;
+        match metadata.platform {
+            NativePathPlatform::Unix => unix_file_name(metadata.payload),
+            NativePathPlatform::Windows => windows_file_name(metadata.payload),
+        }
+    }
+
+    /// Counts relative path components using native separators, not display text.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NativePathKeyError::KindMismatch`] for an absolute key, or a parse error for a
+    /// malformed BLOB.
+    pub fn relative_component_count(&self) -> Result<usize, NativePathKeyError> {
+        let metadata = parse_blob(&self.blob)?;
+        if metadata.kind != NativePathKind::Relative {
+            return Err(NativePathKeyError::KindMismatch {
+                expected: NativePathKind::Relative,
+                actual: metadata.kind,
+            });
+        }
+        Ok(match metadata.platform {
+            NativePathPlatform::Unix => unix_relative_component_count(metadata.payload),
+            NativePathPlatform::Windows => windows_relative_component_count(metadata.payload)?,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -384,6 +436,112 @@ fn validate_payload(
     }
 }
 
+fn unix_parent(kind: NativePathKind, payload: &[u8]) -> Result<Option<NativePathKey>, NativePathKeyError> {
+    match kind {
+        NativePathKind::Absolute => {
+            if payload == b"/" {
+                return Ok(None);
+            }
+            let Some(slash) = payload.iter().rposition(|byte| *byte == b'/') else {
+                return Err(NativePathKeyError::MalformedHeader);
+            };
+            let parent = if slash == 0 { b"/" } else { &payload[..slash] };
+            NativePathKey::from_parts(NativePathPlatform::Unix, NativePathKind::Absolute, parent).map(Some)
+        }
+        NativePathKind::Relative => {
+            let Some(slash) = payload.iter().rposition(|byte| *byte == b'/') else {
+                return Ok(None);
+            };
+            NativePathKey::from_parts(
+                NativePathPlatform::Unix,
+                NativePathKind::Relative,
+                &payload[..slash],
+            )
+            .map(Some)
+        }
+    }
+}
+
+fn unix_file_name(payload: &[u8]) -> Result<&[u8], NativePathKeyError> {
+    if payload == b"/" {
+        return Err(NativePathKeyError::EmptyPath);
+    }
+    payload
+        .rsplit(|byte| *byte == b'/')
+        .next()
+        .filter(|component| !component.is_empty())
+        .ok_or(NativePathKeyError::EmptyPath)
+}
+
+fn unix_relative_component_count(payload: &[u8]) -> usize {
+    payload
+        .split(|byte| *byte == b'/')
+        .filter(|component| !component.is_empty())
+        .count()
+}
+
+fn windows_parent(kind: NativePathKind, payload: &[u8]) -> Result<Option<NativePathKey>, NativePathKeyError> {
+    let units = decode_utf16le(payload)?;
+    let Some((name_start, _name_len)) = windows_last_component_range(&units) else {
+        return Ok(None);
+    };
+    if name_start == 0 {
+        return Ok(None);
+    }
+    let mut parent_end = name_start;
+    while parent_end > 0 && is_windows_separator(units[parent_end - 1]) {
+        parent_end -= 1;
+    }
+    if parent_end == 0 {
+        return Ok(None);
+    }
+    let mut parent = units[..parent_end].to_vec();
+    if kind == NativePathKind::Absolute && windows_needs_root_separator(&parent) {
+        parent.push(u16::from(b'\\'));
+    }
+    NativePathKey::from_parts(NativePathPlatform::Windows, kind, &encode_utf16le(&parent)).map(Some)
+}
+
+fn windows_needs_root_separator(units: &[u16]) -> bool {
+    units.len() == 2 && is_ascii_alpha(units[0]) && units[1] == u16::from(b':')
+}
+
+fn windows_file_name(payload: &[u8]) -> Result<&[u8], NativePathKeyError> {
+    let units = decode_utf16le(payload)?;
+    let Some((start, len)) = windows_last_component_range(&units) else {
+        return Err(NativePathKeyError::EmptyPath);
+    };
+    let byte_start = start.saturating_mul(2);
+    let byte_end = start.saturating_add(len).saturating_mul(2);
+    payload
+        .get(byte_start..byte_end)
+        .ok_or(NativePathKeyError::MalformedWindowsUtf16)
+}
+
+fn windows_relative_component_count(payload: &[u8]) -> Result<usize, NativePathKeyError> {
+    let units = decode_utf16le(payload)?;
+    Ok(windows_components(&units).count())
+}
+
+fn windows_last_component_range(units: &[u16]) -> Option<(usize, usize)> {
+    let mut end = units.len();
+    while end > 0 && is_windows_separator(units[end - 1]) {
+        end -= 1;
+    }
+    if end == 0 {
+        return None;
+    }
+    let mut start = end;
+    while start > 0 && !is_windows_separator(units[start - 1]) {
+        start -= 1;
+    }
+    Some((start, end.saturating_sub(start)))
+}
+
+fn is_windows_separator(unit: u16) -> bool {
+    unit == u16::from(b'\\') || unit == u16::from(b'/')
+}
+
 fn validate_unix_payload(kind: NativePathKind, payload: &[u8]) -> Result<(), NativePathKeyError> {
     if payload.is_empty() {
         return Err(NativePathKeyError::EmptyPath);
@@ -471,7 +629,6 @@ const fn is_ascii_alpha(unit: u16) -> bool {
     matches!(unit, 65..=90 | 97..=122)
 }
 
-#[cfg(any(test, windows))]
 fn encode_utf16le(units: &[u16]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(units.len().saturating_mul(2));
     for unit in units {
@@ -535,6 +692,87 @@ mod tests {
         ])))?;
         assert_ne!(left, right);
         assert_eq!(left.display_lossy(), right.display_lossy());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parent_and_file_name_use_native_payload_not_display() -> Result<(), NativePathKeyError> {
+        use std::os::unix::ffi::OsStringExt;
+
+        let path = PathBuf::from(std::ffi::OsString::from_vec(vec![
+            b'/', b'a', 0xff, b'b', b'/', b'c',
+        ]));
+        let key = NativePathKey::from_absolute_path(&path)?;
+        let parent = key.parent()?.ok_or(NativePathKeyError::EmptyPath)?;
+        assert_eq!(
+            parent.to_path_buf()?,
+            PathBuf::from(std::ffi::OsString::from_vec(vec![b'/', b'a', 0xff, b'b']))
+        );
+        assert_eq!(key.file_name_payload()?, b"c");
+        assert_eq!(NativePathKey::from_absolute_path(Path::new("/"))?.parent()?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn relative_component_count_distinguishes_direct_children() -> Result<(), NativePathKeyError> {
+        assert_eq!(
+            NativePathKey::from_relative_path(Path::new("photo.jpg"))?.relative_component_count()?,
+            1
+        );
+        assert_eq!(
+            NativePathKey::from_relative_path(Path::new("nested/photo.jpg"))?.relative_component_count()?,
+            2
+        );
+        assert!(matches!(
+            NativePathKey::from_blob(blob(1, 1, 0, b"/photos/photo.jpg"))?.relative_component_count(),
+            Err(NativePathKeyError::KindMismatch { .. })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn windows_parent_is_derived_from_utf16_payload() -> Result<(), NativePathKeyError> {
+        let payload = encode_utf16le(&[
+            u16::from(b'C'),
+            u16::from(b':'),
+            u16::from(b'\\'),
+            u16::from(b'p'),
+            u16::from(b'h'),
+            u16::from(b'o'),
+            u16::from(b't'),
+            u16::from(b'o'),
+            u16::from(b's'),
+            u16::from(b'\\'),
+            u16::from(b'a'),
+            u16::from(b'.'),
+            u16::from(b'j'),
+            u16::from(b'p'),
+            u16::from(b'g'),
+        ]);
+        let key = NativePathKey::from_blob(blob(2, 1, 0, &payload))?;
+        let parent = key.parent()?.ok_or(NativePathKeyError::EmptyPath)?;
+        assert_eq!(
+            parent.file_name_payload()?,
+            &encode_utf16le(&[
+                u16::from(b'p'),
+                u16::from(b'h'),
+                u16::from(b'o'),
+                u16::from(b't'),
+                u16::from(b'o'),
+                u16::from(b's'),
+            ])
+        );
+        assert_eq!(
+            key.file_name_payload()?,
+            &encode_utf16le(&[
+                u16::from(b'a'),
+                u16::from(b'.'),
+                u16::from(b'j'),
+                u16::from(b'p'),
+                u16::from(b'g'),
+            ])
+        );
         Ok(())
     }
 

@@ -1,5 +1,10 @@
 # Infinite Viewer — roadmap produit vivante
 
+> **Recentrage demandé le 8 septembre 2026 :** le
+> [plan Photo, Grille et Moodboards](plans/2026-09-08-folder-viewer-plan.md) définit désormais l’ordre de travail de ce
+> chantier : ouverture d’une photo et parcours de son dossier, fluidité, grille spatiale, puis documents moodboards.
+> Les états et preuves ci-dessous restent historiques ; les nouveaux lots ne sont pas encore implémentés.
+
 > Mise à jour : 30 août 2026
 >
 > Statut : source de vérité stratégique. La

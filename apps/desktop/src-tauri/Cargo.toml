@@ -59,6 +59,8 @@ tauri-build = { version = "2.6.0", features = [  ] }
 [dependencies]
 atlas-accessibility-bridge = { package = "infinite-viewer-accessibility-bridge", path = "../../../crates/accessibility-bridge" }
 atlas-app = { package = "infinite-viewer-app", path = "../../../crates/atlas-app" }
+atlas-viewer-session = { package = "infinite-viewer-viewer-session", path = "../../../crates/viewer-session" }
+atlas-native-path-key = { package = "infinite-viewer-native-path-key", path = "../../../crates/native-path-key" }
 atlas-geometry-core = { package = "infinite-viewer-geometry-core", path = "../../../crates/geometry-core" }
 cache-store = { package = "infinite-viewer-cache-store", path = "../../../crates/cache-store" }
 catalog-store = { package = "infinite-viewer-catalog-store", path = "../../../crates/catalog-store" }
@@ -91,7 +93,6 @@ uuid.workspace = true
 wgpu.workspace = true
 
 [dev-dependencies]
-atlas-native-path-key = { package = "infinite-viewer-native-path-key", path = "../../../crates/native-path-key" }
 tempfile.workspace = true
 tokio = { workspace = true, features = [ "macros" ] }
 

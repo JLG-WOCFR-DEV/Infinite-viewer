@@ -250,6 +250,9 @@ tests/e2e                E2E navigateur et desktop natif
 
 ## Documentation
 
+- [Plan Photo, Grille et Moodboards — recentrage sur les dossiers](docs/plans/2026-09-08-folder-viewer-plan.md)
+- [Matrice de validation du nouveau parcours](docs/plans/2026-09-08-folder-viewer-tests.md)
+- [Dossier de transmission à Grok](docs/handoffs/grok-folder-viewer.md)
 - [Roadmap produit vivante](docs/product-roadmap.md)
 - [Roadmap macOS — reprise après Linux, IA et effort](docs/macos-delivery-roadmap.md)
 - [Roadmap de livraison Viewer détaillée par IA et effort](docs/viewer-delivery-roadmap.md)

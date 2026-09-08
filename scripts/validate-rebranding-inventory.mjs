@@ -101,6 +101,7 @@ const canonicalRustPackages = {
   'crates/rename-runtime/Cargo.toml': 'infinite-viewer-rename-runtime',
   'crates/renderer-wgpu/Cargo.toml': 'infinite-viewer-renderer-wgpu',
   'crates/viewport-engine/Cargo.toml': 'infinite-viewer-viewport-engine',
+  'crates/viewer-session/Cargo.toml': 'infinite-viewer-viewer-session',
 };
 await Promise.all(
   Object.entries(canonicalRustPackages).map(async ([manifest, packageName]) => {

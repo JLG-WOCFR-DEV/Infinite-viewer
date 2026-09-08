@@ -36,6 +36,30 @@ pub use watch::{
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub enum ScanDepth {
+    Direct,
+    Recursive,
+}
+
+impl ScanDepth {
+    /// Maps the historical recursive flag onto a typed depth.
+    #[must_use]
+    pub const fn from_recursive(recursive: bool) -> Self {
+        if recursive { Self::Recursive } else { Self::Direct }
+    }
+
+    /// Stable SQL/token form.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::Recursive => "recursive",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct ScanOptions {
     pub recursive: bool,
     pub include_hidden: bool,
@@ -164,6 +188,7 @@ pub struct ScanCompletion {
     pub progress: ScanProgress,
     pub completed_at_ms: i64,
     pub reconciliation_safe: bool,
+    pub scan_depth: ScanDepth,
 }
 
 #[derive(Debug)]
@@ -183,6 +208,7 @@ pub struct ScanSession {
     issue_count: usize,
     reconciliation_safe: bool,
     pending_issues: Vec<ScanIssue>,
+    scan_depth: ScanDepth,
 }
 
 #[derive(Debug)]
@@ -528,6 +554,7 @@ impl ScanSession {
             issue_count,
             reconciliation_safe,
             pending_issues,
+            scan_depth: ScanDepth::from_recursive(options.recursive),
         })
     }
 
@@ -668,6 +695,7 @@ impl ScanSession {
             progress: self.progress(),
             completed_at_ms: now_ms()?,
             reconciliation_safe: self.reconciliation_safe,
+            scan_depth: self.scan_depth,
         })
     }
 }

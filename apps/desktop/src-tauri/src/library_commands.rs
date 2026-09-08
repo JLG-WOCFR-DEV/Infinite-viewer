@@ -955,12 +955,21 @@ fn run_scan_path(
     mut report_progress: impl FnMut(&ScanProgress, usize, Option<Uuid>, bool),
 ) -> Result<(ScanFolderResult, Uuid, Uuid), String> {
     let cancellation = registration.cancellation.clone();
-    let mut session = ScanSession::start_cancellable(path, ScanOptions::default(), scan_id, &cancellation)
+    let user_folder_options = ScanOptions {
+        recursive: false,
+        include_hidden: false,
+        max_entries: None,
+    };
+    let mut session = ScanSession::start_cancellable(path, user_folder_options, scan_id, &cancellation)
         .map_err(|_| "selected folder could not be indexed".to_owned())?;
     let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path.clone()))
         .map_err(|error| error.to_string())?;
     let claim = store
-        .begin_scan(&session.progress(), SCAN_LEASE_DURATION_MS)
+        .begin_scan_with_depth(
+            &session.progress(),
+            SCAN_LEASE_DURATION_MS,
+            library_scanner::ScanDepth::Direct,
+        )
         .map_err(|error| error.to_string())?;
     let recovered_from_scan_id = claim.recovered_scan_id;
     let root_id = claim.root_id;

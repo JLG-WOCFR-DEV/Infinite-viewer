@@ -1,0 +1,542 @@
+use atlas_native_path_key::NativePathKey;
+use serde::{Deserialize, Serialize};
+
+use crate::enumerate::DirectFolderListing;
+use crate::ids::{
+    ContentContext, ContentItemId, ContentRevision, RequestGeneration, SessionId, SourceCapabilityId,
+    SourceRef, ViewMode,
+};
+
+/// Item owned by a viewer session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionItem {
+    pub item_id: ContentItemId,
+    pub source: SourceRef,
+    pub path_key: NativePathKey,
+    pub file_name: Vec<u8>,
+}
+
+/// Semantic snapshot published to the chrome. No pixels or private paths.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewerSnapshot {
+    pub session_id: String,
+    pub content_revision: u64,
+    pub sequence: u64,
+    pub context_kind: String,
+    pub mode: ViewMode,
+    pub requested_item_id: Option<String>,
+    pub presented_item_id: Option<String>,
+    pub total: Option<u64>,
+    pub order_ready: bool,
+    pub can_previous: bool,
+    pub can_next: bool,
+    pub loading: LoadingState,
+}
+
+/// Visible loading phase. Unknown totals stay `None` rather than zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LoadingState {
+    Enumerating,
+    Preparing,
+    Ready,
+    Error,
+}
+
+/// Navigation command resolved against the session order, never a JS window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavigateCommand {
+    Previous,
+    Next,
+    First,
+    Last,
+}
+
+/// Whether a completed decode may become the presented image or only warm cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryDecision {
+    Present,
+    CacheOnly,
+    Reject,
+}
+
+/// Session state machine error.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum SessionError {
+    #[error("session is closed")]
+    Closed,
+    #[error("content revision mismatch")]
+    RevisionMismatch,
+    #[error("folder listing is empty")]
+    EmptyListing,
+    #[error("opened item is missing from the listing")]
+    OpenedItemMissing,
+}
+
+/// Viewer session: requested, prepared, and presented identities with a generation.
+#[derive(Debug, Clone)]
+pub struct ViewerSession {
+    id: SessionId,
+    context: ContentContext,
+    mode: ViewMode,
+    content_revision: ContentRevision,
+    request_generation: RequestGeneration,
+    sequence: u64,
+    items: Vec<SessionItem>,
+    order_ready: bool,
+    requested: Option<ContentItemId>,
+    prepared: Option<ContentItemId>,
+    presented: Option<ContentItemId>,
+    pending_steps: i64,
+    closed: bool,
+    capability_id: SourceCapabilityId,
+}
+
+impl ViewerSession {
+    /// Opens a session on a single file before folder order is known.
+    #[must_use]
+    pub fn open_file(item: SessionItem, capability_id: SourceCapabilityId) -> Self {
+        let id = SessionId::new();
+        let requested = item.item_id;
+        Self {
+            id,
+            context: ContentContext::FolderSession { session_id: id },
+            mode: ViewMode::Photo,
+            content_revision: ContentRevision::zero(),
+            request_generation: RequestGeneration::zero().next(),
+            sequence: 1,
+            items: vec![item],
+            order_ready: false,
+            requested: Some(requested),
+            prepared: None,
+            presented: None,
+            pending_steps: 0,
+            closed: false,
+            capability_id,
+        }
+    }
+
+    /// Current content revision that navigation commands must supply.
+    #[must_use]
+    pub const fn content_revision(&self) -> ContentRevision {
+        self.content_revision
+    }
+
+    /// Session identifier.
+    #[must_use]
+    pub const fn id(&self) -> SessionId {
+        self.id
+    }
+
+    /// Private capability used to resolve the opened file.
+    #[must_use]
+    pub const fn capability_id(&self) -> SourceCapabilityId {
+        self.capability_id
+    }
+
+    /// Ordered session items. Empty only before `open_file`.
+    #[must_use]
+    pub const fn items(&self) -> &[SessionItem] {
+        self.items.as_slice()
+    }
+
+    /// Currently requested item identity.
+    #[must_use]
+    pub const fn requested_item_id(&self) -> Option<ContentItemId> {
+        self.requested
+    }
+
+    /// Preload window: current, ±1, then up to two behind and four ahead.
+    #[must_use]
+    pub fn preload_item_ids(&self) -> Vec<ContentItemId> {
+        let Some(index) = self.requested_index() else {
+            return Vec::new();
+        };
+        let mut ordered = Vec::new();
+        let mut push = |candidate: Option<usize>| {
+            if let Some(item) = candidate.and_then(|value| self.items.get(value))
+                && !ordered.contains(&item.item_id)
+            {
+                ordered.push(item.item_id);
+            }
+        };
+        push(Some(index));
+        push(index.checked_add(1));
+        push(index.checked_sub(1));
+        for ahead in 2..=4 {
+            push(index.checked_add(ahead));
+        }
+        push(index.checked_sub(2));
+        ordered
+    }
+
+    /// Current request generation. Worker results must match this to become presented.
+    #[must_use]
+    pub const fn request_generation(&self) -> RequestGeneration {
+        self.request_generation
+    }
+
+    /// Applies a completed direct listing. Pending navigation is resolved against the new order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the session is closed, the listing is empty, or the opened file is
+    /// absent after merging.
+    pub fn apply_direct_listing(&mut self, listing: DirectFolderListing) -> Result<(), SessionError> {
+        self.ensure_open()?;
+        if listing.entries.is_empty() {
+            return Err(SessionError::EmptyListing);
+        }
+        let opened_key = self
+            .items
+            .first()
+            .map(|item| item.path_key.clone())
+            .ok_or(SessionError::OpenedItemMissing)?;
+        let DirectFolderListing {
+            folder_path_key: _,
+            entries,
+        } = listing;
+        let mut items: Vec<SessionItem> = entries
+            .into_iter()
+            .map(|entry| SessionItem {
+                item_id: entry.item_id,
+                source: SourceRef::SessionCapability {
+                    capability_id: self.capability_id,
+                },
+                path_key: entry.path_key,
+                file_name: entry.file_name,
+            })
+            .collect();
+        if let Some(opened) = items.iter_mut().find(|item| item.path_key == opened_key)
+            && let Some(existing) = self.items.first()
+        {
+            opened.item_id = existing.item_id;
+        }
+        let opened_index = items
+            .iter()
+            .position(|item| item.path_key == opened_key)
+            .ok_or(SessionError::OpenedItemMissing)?;
+        let last = i64::try_from(items.len().saturating_sub(1)).unwrap_or(i64::MAX);
+        let target = (i64::try_from(opened_index)
+            .unwrap_or(0)
+            .saturating_add(self.pending_steps))
+        .clamp(0, last);
+        let target_index = usize::try_from(target).unwrap_or(0);
+        let requested = items.get(target_index).map(|item| item.item_id);
+        self.items = items;
+        self.order_ready = true;
+        self.pending_steps = 0;
+        self.requested = requested;
+        self.content_revision = self.content_revision.next();
+        self.request_generation = self.request_generation.next();
+        self.sequence = self.sequence.saturating_add(1);
+        self.bump_context();
+        Ok(())
+    }
+
+    /// Records a navigation intention. The target is computed from the requested item, not the
+    /// presented one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Closed`] or [`SessionError::RevisionMismatch`].
+    pub fn navigate(
+        &mut self,
+        expected: ContentRevision,
+        command: NavigateCommand,
+    ) -> Result<RequestGeneration, SessionError> {
+        self.ensure_open()?;
+        if expected != self.content_revision {
+            return Err(SessionError::RevisionMismatch);
+        }
+        if !self.order_ready {
+            self.pending_steps = match command {
+                NavigateCommand::Previous => self.pending_steps.saturating_sub(1),
+                NavigateCommand::Next => self.pending_steps.saturating_add(1),
+                NavigateCommand::First => i64::MIN / 2,
+                NavigateCommand::Last => i64::MAX / 2,
+            };
+            self.request_generation = self.request_generation.next();
+            self.sequence = self.sequence.saturating_add(1);
+            return Ok(self.request_generation);
+        }
+        let Some(current_index) = self.requested_index() else {
+            return Err(SessionError::OpenedItemMissing);
+        };
+        let last = self.items.len().saturating_sub(1);
+        let next_index = match command {
+            NavigateCommand::Previous => current_index.saturating_sub(1),
+            NavigateCommand::Next => current_index.saturating_add(1).min(last),
+            NavigateCommand::First => 0,
+            NavigateCommand::Last => last,
+        };
+        if let Some(item) = self.items.get(next_index) {
+            self.requested = Some(item.item_id);
+        }
+        self.request_generation = self.request_generation.next();
+        self.sequence = self.sequence.saturating_add(1);
+        Ok(self.request_generation)
+    }
+
+    /// Decides whether a completed decode may replace the presented image.
+    #[must_use]
+    pub fn decide_delivery(&self, item_id: ContentItemId, generation: RequestGeneration) -> DeliveryDecision {
+        if self.closed {
+            return DeliveryDecision::Reject;
+        }
+        if generation == self.request_generation && self.requested == Some(item_id) {
+            return DeliveryDecision::Present;
+        }
+        if self.items.iter().any(|item| item.item_id == item_id) {
+            return DeliveryDecision::CacheOnly;
+        }
+        DeliveryDecision::Reject
+    }
+
+    /// Marks an item prepared. Presentation still requires [`Self::present`].
+    pub fn mark_prepared(&mut self, item_id: ContentItemId, generation: RequestGeneration) {
+        if self.decide_delivery(item_id, generation) == DeliveryDecision::Present {
+            self.prepared = Some(item_id);
+            self.sequence = self.sequence.saturating_add(1);
+        }
+    }
+
+    /// Marks the matching requested item presented. Stale generations never take over.
+    pub fn present(&mut self, item_id: ContentItemId, generation: RequestGeneration) -> DeliveryDecision {
+        let decision = self.decide_delivery(item_id, generation);
+        if decision == DeliveryDecision::Present {
+            self.prepared = Some(item_id);
+            self.presented = Some(item_id);
+            self.sequence = self.sequence.saturating_add(1);
+        }
+        decision
+    }
+
+    /// Closes the session so later results cannot mutate it.
+    pub const fn close(&mut self) {
+        self.closed = true;
+        self.sequence = self.sequence.saturating_add(1);
+    }
+
+    /// Returns a chrome-safe snapshot.
+    #[must_use]
+    pub fn snapshot(&self) -> ViewerSnapshot {
+        let requested_index = self.requested_index();
+        let last = self.items.len().saturating_sub(1);
+        let can_previous = self.order_ready && requested_index.is_some_and(|index| index > 0);
+        let can_next = self.order_ready && requested_index.is_some_and(|index| index < last);
+        let loading = if self.closed {
+            LoadingState::Error
+        } else if !self.order_ready {
+            LoadingState::Enumerating
+        } else if self.presented != self.requested {
+            LoadingState::Preparing
+        } else {
+            LoadingState::Ready
+        };
+        ViewerSnapshot {
+            session_id: self.id.to_string(),
+            content_revision: self.content_revision.get(),
+            sequence: self.sequence,
+            context_kind: match self.context {
+                ContentContext::FolderSession { .. } => "folder".to_owned(),
+                ContentContext::SourceQuery { .. } => "sources".to_owned(),
+                ContentContext::ExplicitSelection { .. } => "selection".to_owned(),
+                ContentContext::Board { .. } => "board".to_owned(),
+            },
+            mode: self.mode,
+            requested_item_id: self.requested.map(|item| item.to_string()),
+            presented_item_id: self.presented.map(|item| item.to_string()),
+            total: self
+                .order_ready
+                .then_some(u64::try_from(self.items.len()).unwrap_or(u64::MAX)),
+            order_ready: self.order_ready,
+            can_previous,
+            can_next,
+            loading,
+        }
+    }
+
+    fn requested_index(&self) -> Option<usize> {
+        let requested = self.requested?;
+        self.items.iter().position(|item| item.item_id == requested)
+    }
+
+    const fn ensure_open(&self) -> Result<(), SessionError> {
+        if self.closed {
+            Err(SessionError::Closed)
+        } else {
+            Ok(())
+        }
+    }
+
+    const fn bump_context(&mut self) {
+        self.context = ContentContext::FolderSession { session_id: self.id };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use atlas_native_path_key::NativePathKey;
+    use std::path::Path;
+
+    use super::{DeliveryDecision, LoadingState, NavigateCommand, SessionError, SessionItem, ViewerSession};
+    use crate::enumerate::{EnumerationCancellation, enumerate_direct_siblings};
+    use crate::ids::{ContentItemId, SourceCapabilityId, SourceRef};
+
+    fn item(name: &str) -> Result<SessionItem, atlas_native_path_key::NativePathKeyError> {
+        let relative = NativePathKey::from_relative_path(Path::new(name))?;
+        Ok(SessionItem {
+            item_id: ContentItemId::new(),
+            source: SourceRef::SessionCapability {
+                capability_id: SourceCapabilityId::new(),
+            },
+            path_key: relative,
+            file_name: name.as_bytes().to_vec(),
+        })
+    }
+
+    fn listing_from_names(names: &[&str], opened: &str) -> Result<crate::DirectFolderListing, SessionError> {
+        let entries = names
+            .iter()
+            .map(|name| {
+                Ok(crate::FolderEntry {
+                    item_id: ContentItemId::new(),
+                    path_key: NativePathKey::from_relative_path(Path::new(name))
+                        .map_err(|_| SessionError::OpenedItemMissing)?,
+                    file_name: name.as_bytes().to_vec(),
+                    opened: *name == opened,
+                })
+            })
+            .collect::<Result<Vec<_>, SessionError>>()?;
+        Ok(crate::DirectFolderListing {
+            folder_path_key: NativePathKey::from_relative_path(Path::new("folder"))
+                .map_err(|_| SessionError::OpenedItemMissing)?,
+            entries,
+        })
+    }
+
+    #[test]
+    fn late_result_cannot_replace_a_newer_request() -> Result<(), SessionError> {
+        let first = item("a.jpg").map_err(|_| SessionError::OpenedItemMissing)?;
+        let capability = SourceCapabilityId::new();
+        let mut session = ViewerSession::open_file(first.clone(), capability);
+        session.apply_direct_listing(listing_from_names(&["a.jpg", "b.jpg", "c.jpg"], "a.jpg")?)?;
+        let generation_a = session.request_generation();
+        session.navigate(session.content_revision(), NavigateCommand::Next)?;
+        let generation_b = session.request_generation();
+        assert_eq!(
+            session.decide_delivery(first.item_id, generation_a),
+            DeliveryDecision::CacheOnly
+        );
+        let b_id = session.requested.ok_or(SessionError::OpenedItemMissing)?;
+        assert_eq!(session.present(b_id, generation_b), DeliveryDecision::Present);
+        assert_eq!(
+            session.decide_delivery(first.item_id, generation_a),
+            DeliveryDecision::CacheOnly
+        );
+        assert_eq!(session.snapshot().presented_item_id, Some(b_id.to_string()));
+        Ok(())
+    }
+
+    #[test]
+    fn one_hundred_next_presses_use_the_intention_not_the_presented_item() -> Result<(), SessionError> {
+        let names: Vec<String> = (0..120).map(|index| format!("{index}.jpg")).collect();
+        let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let first = item("0.jpg").map_err(|_| SessionError::OpenedItemMissing)?;
+        let mut session = ViewerSession::open_file(first, SourceCapabilityId::new());
+        session.apply_direct_listing(listing_from_names(&name_refs, "0.jpg")?)?;
+        let revision = session.content_revision();
+        for _ in 0..100 {
+            session.navigate(revision, NavigateCommand::Next)?;
+        }
+        assert_eq!(
+            session.snapshot().requested_item_id,
+            session.items.get(100).map(|item| item.item_id.to_string())
+        );
+        session.navigate(revision, NavigateCommand::Last)?;
+        assert!(!session.snapshot().can_next);
+        assert!(session.snapshot().can_previous);
+        Ok(())
+    }
+
+    #[test]
+    fn close_rejects_late_updates_from_a_previous_session() -> Result<(), SessionError> {
+        let first = item("a.jpg").map_err(|_| SessionError::OpenedItemMissing)?;
+        let mut session = ViewerSession::open_file(first.clone(), SourceCapabilityId::new());
+        let generation = session.request_generation();
+        session.close();
+        assert_eq!(
+            session.decide_delivery(first.item_id, generation),
+            DeliveryDecision::Reject
+        );
+        assert!(matches!(
+            session.navigate(session.content_revision(), NavigateCommand::Next),
+            Err(SessionError::Closed)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn snapshot_keeps_unknown_totals_none_while_enumerating() -> Result<(), SessionError> {
+        let first = item("a.jpg").map_err(|_| SessionError::OpenedItemMissing)?;
+        let session = ViewerSession::open_file(first, SourceCapabilityId::new());
+        let snapshot = session.snapshot();
+        assert!(!snapshot.order_ready);
+        assert_eq!(snapshot.total, None);
+        assert_eq!(snapshot.loading, LoadingState::Enumerating);
+        assert_eq!(snapshot.context_kind, "folder");
+        Ok(())
+    }
+
+    #[test]
+    fn filesystem_listing_feeds_the_session_order() -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let root_path = root.path().canonicalize()?;
+        std::fs::write(root_path.join("2.jpg"), b"x")?;
+        std::fs::write(root_path.join("10.jpg"), b"x")?;
+        std::fs::create_dir(root_path.join("nested"))?;
+        std::fs::write(root_path.join("nested").join("hidden.jpg"), b"x")?;
+        let opened = root_path.join("2.jpg");
+        let listing = enumerate_direct_siblings(&opened, false, &EnumerationCancellation::default())?;
+        let opened_item = SessionItem {
+            item_id: ContentItemId::new(),
+            source: SourceRef::SessionCapability {
+                capability_id: SourceCapabilityId::new(),
+            },
+            path_key: atlas_native_path_key::NativePathKey::from_absolute_path(&opened)?,
+            file_name: b"2.jpg".to_vec(),
+        };
+        let mut session = ViewerSession::open_file(opened_item, SourceCapabilityId::new());
+        session.apply_direct_listing(listing)?;
+        let snapshot = session.snapshot();
+        assert_eq!(snapshot.total, Some(2));
+        assert!(snapshot.can_next);
+        assert!(!snapshot.can_previous);
+        let preload = session.preload_item_ids();
+        assert_eq!(preload.len(), 2);
+        assert_eq!(
+            preload[0],
+            session
+                .requested_item_id()
+                .ok_or(SessionError::OpenedItemMissing)?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn preload_window_is_current_then_neighbors_then_lookahead() -> Result<(), SessionError> {
+        let names: Vec<String> = (0..8).map(|index| format!("{index}.jpg")).collect();
+        let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let first = item("3.jpg").map_err(|_| SessionError::OpenedItemMissing)?;
+        let mut session = ViewerSession::open_file(first, SourceCapabilityId::new());
+        session.apply_direct_listing(listing_from_names(&name_refs, "3.jpg")?)?;
+        let ids: Vec<ContentItemId> = session.items().iter().map(|item| item.item_id).collect();
+        assert_eq!(
+            session.preload_item_ids(),
+            vec![ids[3], ids[4], ids[2], ids[5], ids[6], ids[7], ids[1]]
+        );
+        Ok(())
+    }
+}

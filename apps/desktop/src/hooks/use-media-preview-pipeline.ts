@@ -9,11 +9,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 import {
   cancelMediaJob,
-  ingestPreviewIntoViewport,
   loadCachedPreviewIntoViewport,
   pollMediaWorkerEvents,
   readMediaWorkerStatus,
-  releaseMediaLease,
   submitPreviewJob,
 } from '../services/media-worker-service';
 import { readViewportVisibility } from '../services/viewport-service';
@@ -202,51 +200,10 @@ export function useMediaPreviewPipeline({
             activeJobIdsRef.current.delete(event.jobId);
             const descriptor = jobKeysRef.current.get(event.jobId);
             const key = descriptor?.key;
-            const lod = descriptor?.lod;
             jobKeysRef.current.delete(event.jobId);
             if (event.result.type === 'preview') {
-              if (!key || !wantedKeysRef.current.has(key)) {
-                // oxlint-disable-next-line eslint/no-await-in-loop -- Event order and lease lifetime must stay serialized.
-                await releaseMediaLease(event.result.lease.leaseId).catch(() => undefined);
-                continue;
-              }
-              const asset = descriptor
-                ? assetsRef.current.find(
-                    (candidate) =>
-                      descriptor.assetId === event.assetId &&
-                      candidate.assetId === descriptor.assetId &&
-                      candidate.locationKey === descriptor.locationKey,
-                  )
-                : undefined;
-              if (!asset || lod === undefined || key !== previewKey(asset, lod)) {
-                if (key) submittedKeysRef.current.delete(key);
-                // oxlint-disable-next-line eslint/no-await-in-loop -- Event order and lease lifetime must stay serialized.
-                await releaseMediaLease(event.result.lease.leaseId).catch(() => undefined);
-                continue;
-              }
-              try {
-                // oxlint-disable-next-line eslint/no-await-in-loop -- Preview ingestion is serialized to respect renderer backpressure.
-                const result = await ingestPreviewIntoViewport({
-                  assetId: event.assetId,
-                  locationKey: asset.locationKey,
-                  geometryRevision: asset.geometryRevision,
-                  lod,
-                  image: event.result.image,
-                  lease: event.result.lease,
-                });
-                if (result.cachePath && lod === BROWSE_PREVIEW_EDGE) {
-                  markPreviewCached(asset.locationKey, result.cachePath);
-                }
-                if (result.cacheWarning) {
-                  console.warn('Preview rendered without persistent cache', result.cacheWarning);
-                }
-                onViewportSync(result.viewport);
-              } catch (error: unknown) {
-                if (key) submittedKeysRef.current.delete(key);
-                console.error('Preview ingestion failed', error);
-                // oxlint-disable-next-line eslint/no-await-in-loop -- A failed ingestion must release its lease before the next event.
-                await releaseMediaLease(event.result.lease.leaseId).catch(() => undefined);
-              }
+              // Native dispatcher owns lease verification, ingest, and release.
+              continue;
             } else if (key) {
               submittedKeysRef.current.delete(key);
             }
@@ -265,7 +222,7 @@ export function useMediaPreviewPipeline({
       disposed = true;
       if (pollTimeout !== null) window.clearTimeout(pollTimeout);
     };
-  }, [assets.length, markPreviewCached, observeEvent, onViewportSync, setStatus]);
+  }, [assets.length, observeEvent, setStatus]);
 
   useEffect(() => {
     for (const jobId of activeJobIdsRef.current) {

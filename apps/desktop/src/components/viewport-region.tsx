@@ -54,6 +54,7 @@ interface ViewportRegionProps {
   readonly onItemSelect: (itemId: string | null, mode?: AssetSelectionMode) => void;
   readonly onItemActivate: (itemId: string) => void;
   readonly onOpenFolder: () => void;
+  readonly onOpenImage?: (() => void) | undefined;
   readonly onOpenSamples: () => void;
   readonly dropHover: boolean;
   readonly onCropPreviewChange: (assetId: string, crop: NormalizedCrop) => void;
@@ -275,10 +276,11 @@ interface EmptyViewportProps {
   readonly rootRef: RefObject<HTMLDivElement | null>;
   readonly dropHover: boolean;
   readonly onOpenFolder: () => void;
+  readonly onOpenImage?: (() => void) | undefined;
   readonly onOpenSamples: () => void;
 }
 
-function EmptyViewport({ rootRef, dropHover, onOpenFolder, onOpenSamples }: EmptyViewportProps) {
+function EmptyViewport({ rootRef, dropHover, onOpenFolder, onOpenImage, onOpenSamples }: EmptyViewportProps) {
   return (
     <main
       data-testid="atlas-viewport"
@@ -298,13 +300,23 @@ function EmptyViewport({ rootRef, dropHover, onOpenFolder, onOpenSamples }: Empt
           </span>
           <h1 {...stylex.props(styles.emptyTitle)}>Un espace pour vos images</h1>
           <p {...stylex.props(styles.emptyDescription)}>
-            Déposez un dossier d’images pour commencer. Vos originaux restent à leur place.
+            Déposez un dossier d’images, ou ouvrez une image. Vos originaux restent à leur place.
           </p>
           <div {...stylex.props(styles.emptyActions)}>
+            {onOpenImage ? (
+              <button
+                type="button"
+                data-testid="atlas-empty-open-image"
+                {...stylex.props(styles.emptyAction, styles.emptyActionAccent)}
+                onClick={onOpenImage}
+              >
+                Ouvrir une image
+              </button>
+            ) : null}
             <button
               type="button"
               data-testid="atlas-empty-open-folder"
-              {...stylex.props(styles.emptyAction, styles.emptyActionAccent)}
+              {...stylex.props(styles.emptyAction, !onOpenImage && styles.emptyActionAccent)}
               onClick={onOpenFolder}
             >
               Ajouter un dossier
@@ -339,6 +351,7 @@ export function ViewportRegion({
   onItemSelect,
   onItemActivate,
   onOpenFolder,
+  onOpenImage,
   onOpenSamples,
   dropHover,
   onCropPreviewChange,
@@ -591,6 +604,7 @@ export function ViewportRegion({
         rootRef={rootRef}
         dropHover={dropHover}
         onOpenFolder={onOpenFolder}
+        onOpenImage={onOpenImage}
         onOpenSamples={onOpenSamples}
       />
     );
