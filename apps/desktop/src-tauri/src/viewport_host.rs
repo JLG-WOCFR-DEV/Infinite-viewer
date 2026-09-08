@@ -1758,9 +1758,11 @@ mod tests {
     use atlas_app::{ThemeMode, ViewportRect, ViewportSyncPayload};
     use viewport_engine::LayoutMode;
 
+    use std::collections::HashMap;
+
     use super::{
-        CanvasDraggedAsset, CanvasInteraction, clear_color, crop_interaction_metrics, crop_space_pointer,
-        oriented_source_aspect, revealed_camera_center, viewport_overlay_rect,
+        CanvasDraggedAsset, CanvasInteraction, ViewportHost, clear_color, crop_interaction_metrics,
+        crop_space_pointer, oriented_source_aspect, revealed_camera_center, viewport_overlay_rect,
     };
 
     fn assert_rect_close(actual: [f64; 4], expected: [f64; 4]) {
@@ -1885,6 +1887,23 @@ mod tests {
         assert_rect_close(interaction.assets[0].rect, [-90.0, -45.0, 200.0, 100.0]);
         assert_rect_close(interaction.assets[1].rect, [410.0, 255.0, 160.0, 90.0]);
         assert!(interaction.active);
+    }
+
+    #[test]
+    fn canvas_stamp_prefers_restored_layout_over_a_persisted_overlap() {
+        let mut layout = HashMap::new();
+        layout.insert("a".to_owned(), [200.0_f32, 0.0, 120.0, 80.0]);
+        let payload = Some([0.0_f32, 0.0, 120.0, 80.0]);
+        let stamped = ViewportHost::stamp_canvas_layout_rect("a", payload, &layout);
+        assert!(stamped.is_some());
+        if let Some(rect) = stamped {
+            assert!((rect[0] - 200.0).abs() < 0.05);
+            assert!(rect[1].abs() < 0.05);
+            assert!((rect[2] - 120.0).abs() < 0.05);
+            assert!((rect[3] - 80.0).abs() < 0.05);
+        }
+        assert!(ViewportHost::stamp_canvas_layout_rect("missing", payload, &layout).is_some());
+        assert!(ViewportHost::stamp_canvas_layout_rect("missing", None, &layout).is_none());
     }
 
     #[test]

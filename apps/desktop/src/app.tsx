@@ -216,7 +216,7 @@ export function App() {
         // oxlint-disable-next-line eslint/no-await-in-loop -- Native catalog identity list can arrive after the first scene.
         const snapshot = await readViewportGridSnapshot();
         if (cancelled) return;
-        if (snapshot.total > 0 || libraryTotal === 0) {
+        if (snapshot.total === libraryTotal) {
           setOrderedLocationKeys(snapshot.items.map((item) => item.locationKey));
           return;
         }
@@ -262,8 +262,10 @@ export function App() {
     reconcileRenameRefresh: stores.reconcileRenameRefresh,
   });
   const classification = useAssetClassificationEditor({
+    rootId: stores.rootId,
     selectedLocationKey: stores.selectedLocationKey,
-    selectedContentAssets: selection.selectedContentAssets,
+    selectedLocationKeys: stores.selectedLocationKeys,
+    residentAssets: stores.assets,
   });
   const geometry = useAssetGeometryEditor({
     selectedLocationKey: stores.selectedLocationKey,
@@ -520,7 +522,6 @@ export function App() {
     renameActive: rename.session !== null,
     selectedLocationKey: stores.selectedLocationKey,
     selectedAssetCount: selection.selectedAssets.length,
-    selectedContentAssets: selection.selectedContentAssets,
     shortcutBindings: stores.shortcutBindings,
     onSetCommandPaletteOpen: palette.setOpen,
     onSetPreferencesOpen: handlePreferencesOpenChange,
@@ -534,10 +535,7 @@ export function App() {
     onSetFocusInspect: handleFocusInspect,
     onApplyCrop: geometry.applyCrop,
     onRotate: geometry.rotate,
-    onClassificationChange: async (changes) => {
-      if (!selection.selectionFullyResident) return;
-      await classification.change(changes);
-    },
+    onClassificationChange: classification.change,
     onSelectAll: stores.selectAllAssets,
     onNavigateFocus: navigateActive,
     onNavigateFocusBoundary: navigateActiveBoundary,
@@ -788,10 +786,7 @@ export function App() {
             onSetCrop={geometry.setCrop}
             onCancelCrop={geometry.cancelCrop}
             onApplyCrop={geometry.applyCrop}
-            onClassificationChange={async (changes) => {
-              if (!selection.selectionFullyResident) return;
-              await classification.change(changes);
-            }}
+            onClassificationChange={classification.change}
           />
         }
       />

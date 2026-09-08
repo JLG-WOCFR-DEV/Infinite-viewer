@@ -135,6 +135,41 @@ describe('classification-filtered browse view', () => {
     expect(state.assets).toEqual([filtered]);
     expect(state.selectedLocationKey).toBe(filtered.locationKey);
     expect(state.selectedLocationKeys).toEqual([filtered.locationKey]);
+    expect(state.orderedLocationKeys).toEqual([filtered.locationKey]);
+  });
+
+  it('keeps off-page Cmd+A identities when a same-total browse window refreshes', () => {
+    const first = asset(0, 'a.jpg');
+    const second = asset(1, 'b.jpg');
+    const third = asset(2, 'c.jpg');
+    const fourth = asset(3, 'd.jpg');
+    useLibraryStore.getState().setLibrary({
+      rootId: ROOT_ID,
+      rootPath: '/library',
+      total: 4,
+      offset: 0,
+      assets: [first, second],
+      issues: [],
+    });
+    useLibraryStore
+      .getState()
+      .setOrderedLocationKeys([first.locationKey, second.locationKey, third.locationKey, fourth.locationKey]);
+    useLibraryStore.getState().selectLocationSet([first.locationKey, third.locationKey]);
+    useLibraryStore
+      .getState()
+      .setBrowseView({ rootId: ROOT_ID, offset: 0, total: 4, assets: [first, second] }, 0);
+
+    const state = useLibraryStore.getState();
+    expect(state.catalogTotal).toBe(4);
+    expect(state.total).toBe(4);
+    expect(state.orderedLocationKeys).toEqual([
+      first.locationKey,
+      second.locationKey,
+      third.locationKey,
+      fourth.locationKey,
+    ]);
+    expect(state.selectedLocationKeys).toEqual([first.locationKey, third.locationKey]);
+    expect(state.selectedLocationKey).toBe(first.locationKey);
   });
 
   it('keeps the catalogue total when a Focus page hydrates past a bounded identity snapshot', () => {

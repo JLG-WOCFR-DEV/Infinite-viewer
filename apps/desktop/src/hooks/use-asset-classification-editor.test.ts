@@ -1,7 +1,10 @@
 import type { BrowseAsset } from '@infinite-viewer/contracts';
 import { describe, expect, it } from 'vitest';
 
-import { createAssetClassificationUpdates } from './use-asset-classification-editor';
+import {
+  classificationChangesForIntent,
+  createAssetClassificationUpdates,
+} from './use-asset-classification-editor';
 
 function asset(overrides: Partial<BrowseAsset> = {}): BrowseAsset {
   return {
@@ -44,5 +47,29 @@ describe('createAssetClassificationUpdates', () => {
   it('distinguishes an omitted label from an explicit label removal', () => {
     expect(createAssetClassificationUpdates([asset()], {})[0]?.label).toBe('yellow');
     expect(createAssetClassificationUpdates([asset()], { label: null })[0]?.label).toBeNull();
+  });
+});
+
+describe('classificationChangesForIntent', () => {
+  it('toggles favorite from the complete resolved set, not only resident assets', () => {
+    const residentFavorite = asset();
+    const distantUnset = asset({ assetId: 'asset-80', favorite: false });
+    expect(classificationChangesForIntent([residentFavorite], { toggleFavorite: true })).toEqual({
+      favorite: false,
+    });
+    expect(
+      classificationChangesForIntent([residentFavorite, distantUnset], { toggleFavorite: true }),
+    ).toEqual({ favorite: true });
+  });
+
+  it('clears a label only when every resolved asset already has it', () => {
+    expect(classificationChangesForIntent([asset()], { toggleLabel: 'yellow' })).toEqual({
+      label: null,
+    });
+    expect(
+      classificationChangesForIntent([asset(), asset({ assetId: 'asset-2', label: 'red' })], {
+        toggleLabel: 'yellow',
+      }),
+    ).toEqual({ label: 'yellow' });
   });
 });

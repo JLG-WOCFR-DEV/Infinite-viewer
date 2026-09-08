@@ -1,10 +1,4 @@
-import type {
-  AssetClassification,
-  BrowseAsset,
-  GridDirection,
-  LayoutMode,
-  RotationDirection,
-} from '@infinite-viewer/contracts';
+import type { GridDirection, LayoutMode, RotationDirection } from '@infinite-viewer/contracts';
 import { useEffect, useEffectEvent } from 'react';
 
 import {
@@ -13,6 +7,7 @@ import {
   targetIsViewport,
 } from '../keyboard-shortcuts';
 import { shortcutMatches, type ShortcutBindings } from '../shortcut-bindings';
+import type { ClassificationIntent } from './use-asset-classification-editor';
 
 type ShortcutActionResult = void | Promise<unknown>;
 
@@ -26,7 +21,6 @@ interface UseApplicationShortcutsOptions {
   readonly renameActive: boolean;
   readonly selectedLocationKey: string | null;
   readonly selectedAssetCount: number;
-  readonly selectedContentAssets: ReadonlyArray<BrowseAsset>;
   readonly shortcutBindings: ShortcutBindings;
   readonly onSetCommandPaletteOpen: (open: boolean) => void;
   readonly onSetPreferencesOpen: (open: boolean) => void;
@@ -40,9 +34,7 @@ interface UseApplicationShortcutsOptions {
   readonly onSetFocusInspect: (mode: 'fit' | 'actual') => void;
   readonly onApplyCrop: () => ShortcutActionResult;
   readonly onRotate: (direction: RotationDirection) => ShortcutActionResult;
-  readonly onClassificationChange: (
-    changes: Partial<Omit<AssetClassification, 'assetId'>>,
-  ) => ShortcutActionResult;
+  readonly onClassificationChange: (intent: ClassificationIntent) => ShortcutActionResult;
   readonly onSelectAll: () => void;
   readonly onNavigateFocus: (delta: number) => void;
   readonly onNavigateFocusBoundary: (boundary: 'first' | 'last') => void;
@@ -65,7 +57,6 @@ export function useApplicationShortcuts({
   renameActive,
   selectedLocationKey,
   selectedAssetCount,
-  selectedContentAssets,
   shortcutBindings,
   onSetCommandPaletteOpen,
   onSetPreferencesOpen,
@@ -227,12 +218,11 @@ export function useApplicationShortcuts({
       !event.defaultPrevented &&
       !commandPaletteOpen &&
       targetIsViewport(event.target) &&
-      selectedContentAssets.length > 0 &&
+      selectedLocationKey !== null &&
       shortcutMatches(event, shortcutBindings.toggleFavorite)
     ) {
       event.preventDefault();
-      const favorite = selectedContentAssets.every((asset) => asset.favorite);
-      void onClassificationChange({ favorite: !favorite });
+      void onClassificationChange({ toggleFavorite: true });
       return;
     }
 
@@ -245,13 +235,12 @@ export function useApplicationShortcuts({
       targetIsViewport(event.target)
     ) {
       const shortcut = classificationShortcutFromKey(event.key, event.code);
-      if (shortcut && selectedContentAssets.length > 0) {
+      if (shortcut && selectedLocationKey !== null) {
         event.preventDefault();
         if (shortcut.kind === 'rating') {
           void onClassificationChange({ rating: shortcut.rating });
         } else {
-          const labelled = selectedContentAssets.every((asset) => asset.label === shortcut.label);
-          void onClassificationChange({ label: labelled ? null : shortcut.label });
+          void onClassificationChange({ toggleLabel: shortcut.label });
         }
         return;
       }

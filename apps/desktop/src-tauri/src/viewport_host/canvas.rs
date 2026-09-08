@@ -42,12 +42,14 @@ impl ViewportHost {
         layout_canvas_items(&inputs, CANVAS_GAP)
     }
 
+    /// Displayed Canvas rects come from the restored layout. A persisted overlap is only an input
+    /// to `layout_canvas_items`. Live drag overlays still win in `set_scene` before this stamp.
     pub(super) fn stamp_canvas_layout_rect(
         item_id: &str,
         payload_rect: Option<[f32; 4]>,
         layout: &HashMap<String, [f32; 4]>,
     ) -> Option<[f32; 4]> {
-        payload_rect.or_else(|| layout.get(item_id).copied())
+        layout.get(item_id).copied().or(payload_rect)
     }
 
     pub(super) fn canvas_layout_rect_map(&self) -> HashMap<String, [f32; 4]> {

@@ -20,13 +20,13 @@ D1–D4 : `0e6c577`. D5 : `53938f4`. D6 partiel sur la branche (`6d6c7d9` + page
 | D0 — analyse           | Rédigé                                                                                                  | Analyse des deux vidéos et contrat Grid / Canvas / aperçu                                                                                                                                   |
 | D1 — géométrie Grid    | Implémenté, tests unitaires verts                                                                       | `GridLayout` Rust : rangées justifiées, ratios, plages visibles, ancre, reveal minimal, navigation géométrique                                                                              |
 | D2 — intégration Grid  | Code + preuves moteur/frontend/E2E navigateur ; E2E natif smoke **22/22**                               | Catalogue natif, densité « Taille des vignettes », ancre par identité, zoom Grid ≠ zoom Canvas                                                                                              |
-| D3 — clavier/sélection | Code + E2E navigateur verts ; Focus next 10k natif **vert** ; held-keys A4 + pages/rangées A3 **verts** | Navigation géométrique native, Cmd+A via pont, flèches Compare Left/Right, file held-keys Grid, PageDown/Home/End et ArrowUp/Down de rangée natifs                                          |
+| D3 — clavier/sélection | Code + E2E navigateur verts ; Focus next 10k natif **vert** ; held-keys A4 + pages/rangées A3 + Cmd+A A5 **verts** | Navigation géométrique native, Cmd+A via pont (y compris hors page et résultat filtré), classement de toute la sélection, flèches Compare Left/Right, file held-keys Grid, PageDown/Home/End et ArrowUp/Down de rangée natifs |
 | D4 — Canvas assisté    | Code + unitaires + smoke natif pack, lasso, undo, persist-fail, dépôt A8                                | Solveur de marge 24, pack d’import, dépôt avec voisins, compactage d’origine, lasso, undo/redo atomique UI                                                                                  |
 | D5 — consultation      | Code + unitaires/E2E chrome. Pas A6 damier Metal                                                        | Aperçu Espace, Focus Entrée, 100 % Retina caméra, Échap en couches, transitions interruptibles. LOD inspect 1280                                                                            |
-| D6 — recette finale    | **Matrice exécutée, pas entièrement verte.**                                                            | Preuves A1–A12. Benches `53938f4`. E2E lasso + undo + persist-fail A10 + held-keys A4 + dépôt A8 + pages/rangées A3 + densité A2 verts. Readback A1/A6 verts. Capture fenêtre Metal absente |
+| D6 — recette finale    | **Matrice exécutée, pas entièrement verte.**                                                            | Preuves A1–A12. Benches `53938f4`. E2E lasso + undo + persist-fail A10 + held-keys A4 + dépôt A8 + pages/rangées A3 + densité A2 + Cmd+A/classement A5 + restore Canvas A9 + pan/zoom A11 verts. Readback A1/A6 verts. Capture fenêtre Metal absente |
 
 **Ne pas annoncer D6 livré :** la matrice mélange des verts unitaires/E2E chrome, un E2E natif smoke
-lasso, undo Canvas, persist-fail, held-keys A4, dépôt A8, pages/rangées Grid A3 et densité/sidebar A2, un readback GPU A1/A6,
+lasso, undo Canvas, persist-fail, held-keys A4, dépôt A8, pages/rangées Grid A3, densité/sidebar A2, Cmd+A/classement A5, restore Canvas A9 et pan/zoom A11, un readback GPU A1/A6,
 et l’absence de capture fenêtre Metal. Un contrôle non exécuté reste non passé.
 
 ## 2. IA / effort et ordre de travail
@@ -233,7 +233,7 @@ SHA des benches : `53938f4` (working tree D6 modifié). Machine :
 Commandes D6 : `cargo test --locked -p infinite-viewer-viewport-engine --lib` (45 verts) ;
 `cargo test --locked -p infinite-viewer-renderer-wgpu --lib` (28 verts, damier A6 + rangée A1) ;
 `npm test --workspace @infinite-viewer/desktop` (208 verts) ;
-`INFINITE_VIEWER_E2E_BINARY=… npm run test:e2e:desktop` (restart 2/2 ; smoke **22/22** + lasso + undo + persist-fail A10 + held-keys A4 + dépôt A8 + pages/rangées A3 + densité/sidebar A2 ;
+`INFINITE_VIEWER_E2E_BINARY=… npm run test:e2e:desktop` (restart 2/2 ; smoke **22/22** + lasso + undo + persist-fail A10 + held-keys A4 + dépôt A8 + pages/rangées A3 + densité/sidebar A2 + Cmd+A A5 ;
 tauri-bridge, theme, viewport-device-recovery, viewport-overlay verts) ;
 `INFINITE_VIEWER_BENCH_MACHINE=… npm run bench:smoke` / `bench:ci` (6 scénarios, dont
 `grid-reflow-50k` / `grid-navigation-50k`, gate verte) ; `npm run validate:artifact-safety`.
@@ -245,13 +245,13 @@ E2E navigateur `INFINITE_VIEWER_E2E_PORT=15421` : **2 specs, 33 tests, 0 échec*
 | A2  | Densité, sidebar, resize, ancre    | Intégration native     | `grid_view` resize/reflow ; overlay natif 3 samples ; smoke densité/sidebar 80 images       | **Partiel.** Overlay vert. Densité + sidebar + ancre E2E **verts** (`tmp_11fdbf41`). Resize fenêtre non isolé | `smoke.e2e.ts` grid-density ; `viewport-overlay.e2e.ts`       |
 | A3  | Haut/bas, pages, début/fin         | Rust + E2E clavier     | Rust nav ; smoke PageDown/Home/End 80 images ; ArrowUp/Down de rangée ; Focus next 10k      | **Unitaire + E2E natif verts** (`tmp_fc5f38cd`, `tmp_bafded3e`)                                               | `grid.rs` ; `smoke.e2e.ts` grid-page / grid-row-arrow / 10k   |
 | A4  | Touches maintenues, filtre, tardif | Concurrence + E2E      | `createGridNavigationQueue` ; smoke 8× ArrowRight → `image-00008.png`                       | **Unitaire + E2E natif verts** (`tmp_0f0cda29`, `tmp_51c98487`)                                               | `grid-navigation-queue.test.ts` ; `smoke.e2e.ts` held-arrow   |
-| A5  | Cmd+A, plages, action globale      | Store + E2E            | `selectAllAssets` ; E2E navigateur Cmd+A ; rename natif 2 images                            | **Partiel.** Cmd+A navigateur + rename natif verts                                                            | `library-selection.test.ts`, `shell.e2e.ts`, smoke rename     |
+| A5  | Cmd+A, plages, action globale      | Store + E2E            | `selectAllAssets` ; `resolveClassificationTargets` ; smoke Cmd+A 80 hors page ; classement note 3 hors page ; Cmd+A filtré favoris | **Unitaire + E2E natif verts** (`tmp_211822df`, `tmp_a76b6161`, `tmp_4ccd1d79`, `tmp_a2e18a5f`). Géométrie/renommage encore bornés à la page résidente | `resolve-classification-targets.ts` ; `smoke.e2e.ts` select-all |
 | A6  | Aperçu/100 %/retour Retina         | Natif + damier         | `eight_by_eight_checkerboard_on_retina…` (caméra) ; readback wgpu 8×8 à 100 %               | **Moteur + readback GPU vert.** Pas de capture fenêtre / pan 2D filmé                                         | `focus_inspect.rs` ; `renderer-wgpu` readback                 |
 | A7  | Lasso / multi-move                 | E2E natif + capture    | Unitaires `canvas_pack` ; smoke lasso cluster vs distant ; 10k groupe pack                  | **Partiel.** Lasso natif **vert** (2 proches, 1 distant hors). Pas de capture Metal                           | `canvas_pack.rs` ; `smoke.e2e.ts` lasso / 10k                 |
-| A8  | Dépôt voisinage occupé             | Solveur + E2E          | `dropping_onto_an_occupied_rect…` ; smoke overlap → marge 24, distant inchangé              | **Solveur + E2E natif verts** (`tmp_9d58d573`)                                                                | `canvas_pack.rs` ; `smoke.e2e.ts` occupied drop               |
-| A9  | Ratios extrêmes, crop, restore     | Géométrie + catalogue  | `extreme_aspects…` ; `flow_pack…extreme_ratios` ; crop `displayed_source_pixels`            | **Unitaire vert.** Pas d’E2E restauration ancienne                                                            | moteur                                                        |
+| A8  | Dépôt voisinage occupé             | Solveur + E2E          | `dropping_onto_an_occupied_rect…` ; smoke overlap → marge 24, distant inchangé              | **Solveur + E2E natif verts** (`tmp_9d58d573`, régression restore `tmp_8a66a564`)                            | `canvas_pack.rs` ; `smoke.e2e.ts` occupied drop               |
+| A9  | Ratios extrêmes, crop, restore     | Géométrie + catalogue  | `extreme_aspects…` ; `flow_pack…extreme_ratios` ; crop `displayed_source_pixels` ; restore overlap + distant ; smoke restore 4 images | **Unitaire + E2E natif verts** (`tmp_02540989`, `tmp_8a66a564`). Catalogue SQLite encore chevauchant ; affichage séparé | `canvas_pack.rs` ; `smoke.e2e.ts` canvas-restore |
 | A10 | Undo/redo + erreur persist         | Transaction + E2E      | `canvas-history` undo atomique ; smoke undo/redo ; persist-fail rollback                    | **Undo + persist-fail E2E verts** (`tmp_dcadd277`, `tmp_f7dce4d4`)                                            | `canvas-history.test.ts` ; `smoke.e2e.ts` undo / persist-fail |
-| A11 | Pan/zoom sans reflow               | Tests natifs           | `packing_the_same_catalog_twice_does_not_drift` ; caméra hors solveur                       | **Architecture + unitaire.** Pan natif non relancé à part overlay                                             | `canvas_pack.rs`                                              |
+| A11 | Pan/zoom sans reflow               | Tests natifs           | `a_gapped_persisted_board…` ; `packing_the_same_catalog_twice…` ; smoke pan/zoom sans commit | **Unitaire + E2E natif verts** (`tmp_9f9a782a`, `tmp_cde5df78`). Rects catalogue inchangés ; caméra seule bouge | `canvas_pack.rs` ; `smoke.e2e.ts` canvas-pan |
 | A12 | Recherche, menu, rename, Échap     | E2E navigateur + macOS | smoke search/rename/palette ; restart persistence ; overlay ; navigateur 15421              | **Partiel.** Navigateur **33 verts**. Natif restart **2/2**, smoke **22/22** + lasso + undo + persist-fail    | specs desktop + `shell.e2e.ts` / `theme.e2e.ts`               |
 
 Le smoke 10k conserve l’assertion `image-00512.png` : Focus next charge une page hors fenêtre
@@ -379,7 +379,9 @@ smoke dépôt A8 sur voisin occupé (voisin séparé à 24, cluster distant inch
 readback wgpu A1 d’une rangée justifiée portrait/carré/paysage/panorama (pas de pixels via Tauri) ;
 smoke pages Grid A3 (PageDown saute le voisin immédiat, End/Home bornent le résultat, PageUp depuis la fin) ;
 smoke rangées Grid A3 (ArrowDown depuis la 3ᵉ vignette saute le voisin, ArrowUp restaure la colonne) ;
-smoke densité/sidebar A2 (taille des vignettes native, rangée plus courte, sidebar masquée → rangée plus longue, ancre `image-00020.png` conservée).
+smoke densité/sidebar A2 (taille des vignettes native, rangée plus courte, sidebar masquée → rangée plus longue, ancre `image-00020.png` conservée) ;
+smoke Cmd+A A5 (page résidente 24, catalogue 80, Shift+ArrowRight étend, Cmd+A prend les identités hors page, actif conservé, Comparer désactivé au-delà de 6) ;
+smoke classement A5 (Cmd+A 80 → note 3 persistée sur `image-00079.png` et `image-00040.png` hors page ; filtre favoris 4 ; Cmd+A ne reprend pas le catalogue entier).
 
 Commandes :
 
@@ -394,7 +396,9 @@ Commandes :
   (`tmp_9d58d573`, marge 24, distant à 8000) et pages Grid A3 (`tmp_fc5f38cd`, PageDown/Home/End sur
   80 images) et densité/sidebar A2 (`tmp_11fdbf41`, `×1.0` → plus grand, ancre `image-00020.png`,
   rangée justifiée plus courte puis plus longue sans sidebar) et ArrowUp/Down de rangée A3
-  (`tmp_bafded3e`, depuis `image-00002.png` le Down saute le voisin, deux Up restaurent la colonne) ;
+  (`tmp_bafded3e`, depuis `image-00002.png` le Down saute le voisin, deux Up restaurent la colonne)
+  et Cmd+A A5 (`tmp_211822df`, page 24 / total 80, Shift+ArrowRight, identités hors page, Comparer > 6)
+  et classement/Cmd+A filtré A5 (`tmp_4ccd1d79`, `tmp_a2e18a5f` : note 3 hors page puis Cmd+A limité aux 4 favoris) ;
   tauri-bridge, theme, viewport-device-recovery,
   viewport-overlay **verts**.
 - `npm test --workspace @infinite-viewer/desktop -- src/hooks/grid-navigation-queue.test.ts` — **2 verts** (`tmp_0f0cda29`).
@@ -411,10 +415,13 @@ Limites, donc **D6 n’est pas une recette complète** :
 - Pages Grid A3 E2E **vert** (PageDown > voisin +1, End `image-00079.png`, PageUp depuis la fin, Home `image-00000.png`, `tmp_fc5f38cd`).
 - ArrowUp/Down de rangée A3 E2E **vert** (`tmp_bafded3e` : depuis `image-00002.png`, ArrowDown saute le voisin immédiat, un second Down avance encore, deux ArrowUp restaurent la colonne).
 - Densité/sidebar A2 E2E **vert** (`tmp_11fdbf41` : `zoom-in` augmente `targetHeight`, moins d’items par rangée, masquage sidebar élargit le viewport sans changer la densité, ancre `image-00020.png` toujours visible). Resize de fenêtre native non isolé à part overlay.
+- Cmd+A A5 E2E **vert** (`tmp_211822df` : page résidente 24, Cmd+A sélectionne les 80 identités du catalogue natif dont la dernière hors page ; Shift+ArrowRight étend ; l’actif reste `image-00001.png` ; Comparer désactivé au-delà de 6). Classement global + Cmd+A filtré **verts** (`tmp_4ccd1d79`, `tmp_a2e18a5f` : note 3 persistée sur `image-00079.png` / `image-00040.png` ; filtre favoris 4 dont deux hors page ; Cmd+A ne reprend pas les 80). Géométrie et renommage restent bornés aux assets résidents. Premier run `tmp_354a256e` : assertions OK, teardown WebDriver ECONNRESET.
 - Undo Canvas A10 E2E **vert** (pont `undoCanvas` = même handler que Cmd+Z ; Meta+Z WebDriver
   intercepté par le menu natif). Persist-fail A10 E2E **vert** (`library_e2e_arm_canvas_persist_fail`,
   rollback UI + catalogue inchangé, `tmp_f7dce4d4`).
 - Lasso A7 : E2E natif cluster vs distant **vert** ; pas de capture Metal.
 - Dépôt voisin occupé A8 E2E **vert** (incoming chevauche l’hôte, l’hôte recule à la marge 24, distant à 8000 inchangé).
+- Restore Canvas A9 E2E **vert** (`tmp_8a66a564` : catalogue SQLite encore chevauchant, affichage séparé, amas distant inchangé).
+- Pan/zoom A11 E2E **vert** (`tmp_cde5df78` : caméra seule bouge, aucun `canvasPositionCommit`, rects catalogue inchangés).
 - Le budget p95 8,34 ms du smoke 10k n’a pas été assoupli : il s’applique aux frames Focus idle
   après reset, pas à la fenêtre mixte Grid/Canvas 1024 instances.

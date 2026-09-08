@@ -1821,6 +1821,49 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_stamped_canvas_rects_stay_overlapping_during_interaction() {
+        let assets = [
+            SceneAsset {
+                grid_rect: None,
+                asset_key: 10,
+                layout_index: 0,
+                resident: true,
+                aspect_ratio: 4.0 / 3.0,
+                color_seed: 1,
+                quarter_turns: 0,
+                straighten_degrees: 0.0,
+                crop_rect: [0.0, 0.0, 1.0, 1.0],
+                crop_editing: false,
+                canvas_rect: Some([0.0, 0.0, 120.0, 80.0]),
+                selected: false,
+                active: false,
+            },
+            SceneAsset {
+                grid_rect: None,
+                asset_key: 20,
+                layout_index: 1,
+                resident: true,
+                aspect_ratio: 4.0 / 3.0,
+                color_seed: 2,
+                quarter_turns: 0,
+                straighten_degrees: 0.0,
+                crop_rect: [0.0, 0.0, 1.0, 1.0],
+                crop_editing: false,
+                canvas_rect: Some([10.0, 10.0, 120.0, 80.0]),
+                selected: false,
+                active: false,
+            },
+        ];
+        let first = scene_asset_rect(LayoutMode::Canvas, &assets, 10).expect("first");
+        let second = scene_asset_rect(LayoutMode::Canvas, &assets, 20).expect("second");
+        assert_eq!(first, [0.0, 0.0, 120.0, 80.0]);
+        assert_eq!(second, [10.0, 10.0, 120.0, 80.0]);
+        let left = WorldRect::from_xywh(first[0], first[1], first[2], first[3]);
+        let right = WorldRect::from_xywh(second[0], second[1], second[2], second[3]);
+        assert!(left.intersects(right));
+    }
+
+    #[test]
     fn crop_editing_keeps_outer_scene_rect_stable() {
         let full = SceneAsset {
             grid_rect: None,

@@ -101,8 +101,10 @@ pub fn canvas_display_size(aspect: f64) -> (f64, f64) {
 
 /// Compose persisted Canvas rectangles with a flow pack for identities that still lack a rect.
 ///
-/// Camera motion is not an input. Distant persisted clusters stay put; only missing items are
-/// inserted beside the occupied union, then the insertion neighbourhood is separated.
+/// Camera motion is not an input. Distant persisted clusters stay put. A catalogue that already
+/// has rectangles is restored per inflated-overlap component instead of being returned as-is.
+/// Missing items are inserted beside the occupied union, then the insertion neighbourhood is
+/// separated.
 #[must_use]
 pub fn layout_canvas_items(inputs: &[CanvasLayoutInput], gap: f64) -> Vec<CanvasPackedItem> {
     let gap = finite_or(gap, CANVAS_GAP).max(0.0);
@@ -120,7 +122,7 @@ pub fn layout_canvas_items(inputs: &[CanvasLayoutInput], gap: f64) -> Vec<Canvas
         }
     }
     if unpositioned.is_empty() {
-        return positioned;
+        return restore_overlapping_canvas_items(&positioned, gap);
     }
     let packed = pack_canvas_flow(&unpositioned, gap, CANVAS_FLOW_ROW_WIDTH);
     if positioned.is_empty() {
@@ -187,6 +189,94 @@ fn center_on_origin(mut items: Vec<CanvasPackedItem>) -> Vec<CanvasPackedItem> {
         item.bounds = item.bounds.translated(delta_x, delta_y);
     }
     items
+}
+
+/// Separate persisted overlaps inside each inflated-overlap component.
+///
+/// Empty pins on the whole catalogue would translate every cluster. Restore only rewrites
+/// components with at least two members, so a distant board stays put and a camera pan is a no-op.
+fn restore_overlapping_canvas_items(items: &[CanvasPackedItem], gap: f64) -> Vec<CanvasPackedItem> {
+    if items.len() < 2 {
+        return items.to_vec();
+    }
+    let mut next = items.to_vec();
+    let empty_pins = HashSet::<String>::new();
+    for component in overlapping_components(items, gap) {
+        if component.len() < 2 {
+            continue;
+        }
+        let subset = component
+            .iter()
+            .map(|&index| next[index].clone())
+            .collect::<Vec<_>>();
+        let resolved = resolve_canvas_neighborhood(&subset, &empty_pins, gap);
+        for (resolved_item, &index) in resolved.into_iter().zip(&component) {
+            next[index] = resolved_item;
+        }
+    }
+    next
+}
+
+fn overlapping_components(items: &[CanvasPackedItem], gap: f64) -> Vec<Vec<usize>> {
+    let count = items.len();
+    let mut parent = (0..count).collect::<Vec<_>>();
+    let nodes = items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| SceneNode {
+            id: u64::try_from(index).unwrap_or(u64::MAX),
+            bounds: item.bounds.expanded(gap * 0.5),
+            z_index: 0.0,
+        })
+        .collect::<Vec<_>>();
+    let mut hash = SpatialHash::new((gap * 2.0).max(64.0));
+    hash.rebuild(&nodes);
+    let mut found = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        hash.query_into(&nodes, item.bounds.expanded(gap * 0.5), &mut found);
+        for &other in &found {
+            if other <= index {
+                continue;
+            }
+            if inflated_overlap(items[index].bounds, items[other].bounds, gap).is_some() {
+                union_index(&mut parent, index, other);
+            }
+        }
+    }
+    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    for index in 0..count {
+        groups
+            .entry(find_index(&mut parent, index))
+            .or_default()
+            .push(index);
+    }
+    let mut components = groups.into_values().collect::<Vec<_>>();
+    for component in &mut components {
+        component.sort_unstable();
+    }
+    components.sort_unstable_by_key(|component| component.first().copied().unwrap_or(0));
+    components
+}
+
+fn find_index(parent: &mut [usize], mut index: usize) -> usize {
+    while parent[index] != index {
+        parent[index] = parent[parent[index]];
+        index = parent[index];
+    }
+    index
+}
+
+fn union_index(parent: &mut [usize], left: usize, right: usize) {
+    let left_root = find_index(parent, left);
+    let right_root = find_index(parent, right);
+    if left_root == right_root {
+        return;
+    }
+    if left_root < right_root {
+        parent[right_root] = left_root;
+    } else {
+        parent[left_root] = right_root;
+    }
 }
 
 fn neighbourhood_indices<S: BuildHasher>(
@@ -615,6 +705,116 @@ mod tests {
             ],
             CANVAS_GAP
         ));
+    }
+
+    #[test]
+    fn restoring_a_persisted_overlap_keeps_extreme_ratios_and_a_distant_cluster() -> Result<(), &'static str>
+    {
+        let distant = WorldRect::from_xywh(8_000.0, 8_000.0, 140.0, 90.0);
+        let inputs = [
+            CanvasLayoutInput {
+                id: "panorama".to_owned(),
+                aspect: 400.0 / 70.0,
+                bounds: Some(WorldRect::from_xywh(0.0, 0.0, 400.0, 70.0)),
+            },
+            CanvasLayoutInput {
+                id: "portrait".to_owned(),
+                aspect: 60.0 / 240.0,
+                bounds: Some(WorldRect::from_xywh(20.0, 10.0, 60.0, 240.0)),
+            },
+            CanvasLayoutInput {
+                id: "square".to_owned(),
+                aspect: 1.0,
+                bounds: Some(WorldRect::from_xywh(40.0, 20.0, 120.0, 120.0)),
+            },
+            CanvasLayoutInput {
+                id: "distant".to_owned(),
+                aspect: 140.0 / 90.0,
+                bounds: Some(distant),
+            },
+        ];
+        let restored = layout_canvas_items(&inputs, CANVAS_GAP);
+        let by_id = restored
+            .iter()
+            .map(|item| (item.id.as_str(), item.bounds))
+            .collect::<HashMap<_, _>>();
+        let panorama = *by_id.get("panorama").ok_or("panorama")?;
+        let portrait = *by_id.get("portrait").ok_or("portrait")?;
+        let square = *by_id.get("square").ok_or("square")?;
+        assert_eq!(*by_id.get("distant").ok_or("distant")?, distant);
+        near(panorama.width(), 400.0);
+        near(panorama.height(), 70.0);
+        near(portrait.width() / portrait.height(), 60.0 / 240.0);
+        near(square.width(), 120.0);
+        near(square.height(), 120.0);
+        assert!(canvas_gaps_satisfied(
+            &[
+                CanvasPackedItem {
+                    id: "panorama".to_owned(),
+                    bounds: panorama,
+                },
+                CanvasPackedItem {
+                    id: "portrait".to_owned(),
+                    bounds: portrait,
+                },
+                CanvasPackedItem {
+                    id: "square".to_owned(),
+                    bounds: square,
+                },
+            ],
+            CANVAS_GAP
+        ));
+        assert_eq!(layout_canvas_items(&inputs, CANVAS_GAP), restored);
+        let gapped_inputs = restored
+            .iter()
+            .map(|item| CanvasLayoutInput {
+                id: item.id.clone(),
+                aspect: item.bounds.width() / item.bounds.height(),
+                bounds: Some(item.bounds),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(layout_canvas_items(&gapped_inputs, CANVAS_GAP), restored);
+        Ok(())
+    }
+
+    #[test]
+    fn a_gapped_persisted_board_is_stable_across_repeated_layout_passes() -> Result<(), &'static str> {
+        let inputs = [
+            CanvasLayoutInput {
+                id: "near-a".to_owned(),
+                aspect: 1.5,
+                bounds: Some(WorldRect::from_xywh(0.0, 0.0, 120.0, 80.0)),
+            },
+            CanvasLayoutInput {
+                id: "near-b".to_owned(),
+                aspect: 1.5,
+                bounds: Some(WorldRect::from_xywh(144.0, 0.0, 120.0, 80.0)),
+            },
+            CanvasLayoutInput {
+                id: "distant".to_owned(),
+                aspect: 1.5,
+                bounds: Some(WorldRect::from_xywh(8_000.0, 8_000.0, 120.0, 80.0)),
+            },
+        ];
+        let first = layout_canvas_items(&inputs, CANVAS_GAP);
+        let by_id = first
+            .iter()
+            .map(|item| (item.id.as_str(), item.bounds))
+            .collect::<HashMap<_, _>>();
+        assert_eq!(
+            *by_id.get("near-a").ok_or("near-a")?,
+            WorldRect::from_xywh(0.0, 0.0, 120.0, 80.0)
+        );
+        assert_eq!(
+            *by_id.get("near-b").ok_or("near-b")?,
+            WorldRect::from_xywh(144.0, 0.0, 120.0, 80.0)
+        );
+        assert_eq!(
+            *by_id.get("distant").ok_or("distant")?,
+            WorldRect::from_xywh(8_000.0, 8_000.0, 120.0, 80.0)
+        );
+        assert_eq!(layout_canvas_items(&inputs, CANVAS_GAP), first);
+        Ok(())
     }
 
     #[test]

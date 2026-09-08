@@ -143,10 +143,15 @@ export const useLibraryStore = create<LibraryState>((set) => ({
   setBrowseView: (page, expectedCatalogRevision) =>
     set((state) => {
       if (state.rootId !== page.rootId || state.catalogRevision !== expectedCatalogRevision) return {};
-      const locations = new Set(page.assets.map((asset) => asset.locationKey));
-      const retainedSelection = state.selectedLocationKeys.filter((key) => locations.has(key));
+      const pageKeys = page.assets.map((asset) => asset.locationKey);
+      const knownOrdered = new Set(state.orderedLocationKeys);
+      const orderedStillComplete =
+        state.orderedLocationKeys.length === page.total && pageKeys.every((key) => knownOrdered.has(key));
+      const orderedLocationKeys = orderedStillComplete ? state.orderedLocationKeys : pageKeys;
+      const retainable = new Set(orderedLocationKeys);
+      const retainedSelection = state.selectedLocationKeys.filter((key) => retainable.has(key));
       const selectedLocationKey =
-        state.selectedLocationKey && locations.has(state.selectedLocationKey)
+        state.selectedLocationKey && retainable.has(state.selectedLocationKey)
           ? state.selectedLocationKey
           : (page.assets[0]?.locationKey ?? null);
       return {
@@ -158,6 +163,7 @@ export const useLibraryStore = create<LibraryState>((set) => ({
         selectedLocationKeys:
           retainedSelection.length > 0 ? retainedSelection : selectedLocationKey ? [selectedLocationKey] : [],
         selectionAnchorLocationKey: selectedLocationKey,
+        orderedLocationKeys,
       };
     }),
   setFocusWindow: (page, expectedCatalogRevision) =>
