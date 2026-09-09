@@ -10,8 +10,9 @@ pub use canvas_pack::{
     resolve_canvas_neighborhood,
 };
 pub use focus_inspect::{
-    FOCUS_FIT_MARGIN_PX, FOCUS_TRANSITION_SECONDS, FocusInspectKind, actual_size_zoom,
-    displayed_source_pixels, ease_out_cubic, zoom_camera_to_actual_size,
+    FOCUS_FIT_MARGIN_PX, FOCUS_TRANSITION_SECONDS, FocusInspectAction, FocusInspectKind, actual_size_zoom,
+    displayed_source_pixels, ease_out_cubic, resolve_focus_inspect, zoom_camera_to_actual_size,
+    zoom_camera_to_actual_size_with_dpi,
 };
 pub use grid::{GridAnchor, GridDirection, GridLayout, GridNavigation, GridOptions, GridRow};
 pub use grid_view::{GridIdentityAnchor, GridView};
@@ -394,8 +395,28 @@ impl ViewportController {
         displayed_source_width: f64,
         duration_seconds: f32,
     ) {
+        self.animate_actual_size_with_dpi(
+            rect,
+            displayed_source_width,
+            self.camera.dpi_scale,
+            duration_seconds,
+        );
+    }
+
+    pub fn animate_actual_size_with_dpi(
+        &mut self,
+        rect: WorldRect,
+        displayed_source_width: f64,
+        dpi_scale: f32,
+        duration_seconds: f32,
+    ) {
         let mut target = self.camera;
-        target.zoom_to_actual_size(rect, displayed_source_width);
+        focus_inspect::zoom_camera_to_actual_size_with_dpi(
+            &mut target,
+            rect,
+            displayed_source_width,
+            dpi_scale,
+        );
         self.animate_to_camera(target, duration_seconds);
     }
 

@@ -12,6 +12,8 @@ interface LayoutSwitcherProps {
   readonly selectedLocationCount: number;
   readonly activePosition: number | null;
   readonly activeTotal: number;
+  readonly canPrevious: boolean;
+  readonly canNext: boolean;
   readonly navigationScope: 'library' | 'selection';
   readonly floating?: boolean;
   readonly onNavigateFocus: (delta: -1 | 1) => void;
@@ -58,6 +60,8 @@ export function LayoutSwitcher({
   selectedLocationCount,
   activePosition,
   activeTotal,
+  canPrevious,
+  canNext,
   navigationScope,
   floating = false,
   onNavigateFocus,
@@ -92,7 +96,7 @@ export function LayoutSwitcher({
           data-testid="active-image-previous"
           label={previousLabel}
           icon={<ChevronLeft size={16} strokeWidth={1.7} />}
-          disabled={activePosition === null || activePosition <= 0}
+          disabled={!canPrevious}
           onClick={() => onNavigateFocus(-1)}
         />
       ) : null}
@@ -146,7 +150,7 @@ export function LayoutSwitcher({
             data-testid="active-image-next"
             label={nextLabel}
             icon={<ChevronRight size={16} strokeWidth={1.7} />}
-            disabled={activePosition === null || activePosition >= Math.max(activeTotal - 1, 0)}
+            disabled={!canNext}
             onClick={() => onNavigateFocus(1)}
           />
         </>

@@ -108,13 +108,8 @@ pub fn render_svg_preview(
     let metadata = metadata_for_tree(&tree, max_pixels)?;
     let source_size = tree.size().to_int_size();
     let max_edge = u32::from(max_edge);
-    let target_size = if source_size.width() <= max_edge && source_size.height() <= max_edge {
-        source_size
-    } else {
-        let bounds =
-            tiny_skia::IntSize::from_wh(max_edge, max_edge).ok_or(SvgDecodeError::InvalidPreviewEdge)?;
-        source_size.scale_to(bounds)
-    };
+    let bounds = tiny_skia::IntSize::from_wh(max_edge, max_edge).ok_or(SvgDecodeError::InvalidPreviewEdge)?;
+    let target_size = source_size.scale_to(bounds);
     let mut pixmap = tiny_skia::Pixmap::new(target_size.width(), target_size.height())
         .ok_or(SvgDecodeError::BufferAllocationFailed)?;
     let source_size = tree.size();
@@ -168,6 +163,34 @@ fn decompress_svgz(bytes: &[u8]) -> Result<Vec<u8>, SvgDecodeError> {
         return Err(SvgDecodeError::SourceTooLarge);
     }
     Ok(svg)
+}
+
+/// Returns whether `bytes` look like an uncompressed SVG document prefix.
+///
+/// The sniff requires an XML/SVG tag start after an optional UTF-8 BOM and
+/// ASCII whitespace, so binary formats are not misdetected from a coincidental
+/// `<svg` byte run.
+#[must_use]
+pub fn looks_like_svg(bytes: &[u8]) -> bool {
+    let trimmed = trim_svg_prefix(bytes);
+    trimmed.starts_with(b"<")
+        && trimmed
+            .windows(4)
+            .any(|window| window.eq_ignore_ascii_case(b"<svg"))
+}
+
+/// Returns whether `bytes` start with the gzip magic used by SVGZ.
+#[must_use]
+pub fn looks_like_svgz(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0x1F, 0x8B])
+}
+
+fn trim_svg_prefix(bytes: &[u8]) -> &[u8] {
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    bytes
+        .iter()
+        .position(|byte| !byte.is_ascii_whitespace())
+        .map_or(bytes, |index| &bytes[index..])
 }
 
 fn parse_svg(bytes: &[u8]) -> Result<usvg::Tree, SvgDecodeError> {
@@ -251,6 +274,44 @@ mod tests {
                 .all(|pixel| pixel[1] == 0 && pixel[2] == 0 && pixel[3] == 128)
         );
         Ok(())
+    }
+
+    #[test]
+    fn rasterizes_vectors_up_to_the_requested_preview_edge() -> Result<(), SvgDecodeError> {
+        let decoded = render_svg_preview(RECTANGLE, 80, 1_000)?;
+        assert_eq!((decoded.width, decoded.height), (80, 40));
+        assert_eq!(decoded.rgba.len(), 80 * 40 * 4);
+        assert!(decoded.rgba.chunks_exact(4).all(|pixel| pixel[0] == 255));
+        Ok(())
+    }
+
+    #[test]
+    fn view_box_only_svg_uses_the_requested_preview_edge() -> Result<(), SvgDecodeError> {
+        const ICON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+            <rect width="24" height="24" fill="#00aa00"/>
+        </svg>"##;
+        assert_eq!(
+            inspect_svg(ICON, 1_000)?,
+            SvgMetadata {
+                width: 24,
+                height: 24
+            }
+        );
+        let decoded = render_svg_preview(ICON, 96, 10_000)?;
+        assert_eq!((decoded.width, decoded.height), (96, 96));
+        Ok(())
+    }
+
+    #[test]
+    fn sniffs_svg_prefixes_without_mistaking_binary_payloads() {
+        assert!(looks_like_svg(RECTANGLE));
+        assert!(looks_like_svg(
+            b"\xEF\xBB\xBF<?xml version=\"1.0\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>"
+        ));
+        assert!(!looks_like_svg(b"\x89PNG\r\n\x1a\n<svg"));
+        assert!(!looks_like_svg(b"not xml"));
+        assert!(looks_like_svgz(&[0x1F, 0x8B, 0x08]));
+        assert!(!looks_like_svgz(RECTANGLE));
     }
 
     #[test]

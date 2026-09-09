@@ -11,13 +11,21 @@ import { useViewerStore } from '../stores/use-viewer-store';
 export function applyViewerSessionPage(page: ViewerSessionPage): void {
   const requested = page.snapshot.requestedItemId;
   const total = page.snapshot.total;
+  const previousAssets = useLibraryStore.getState().assets;
   useViewerStore.getState().setSnapshot(page.snapshot);
   useLibraryStore.getState().setLibrary({
     rootId: page.snapshot.sessionId,
     rootPath: 'Dossier ouvert',
     total: total ?? page.items.length,
     offset: page.items[0]?.layoutIndex ?? 0,
-    assets: page.items,
+    assets: page.items.map((item) => {
+      const previous = previousAssets.find((asset) => asset.locationKey === item.locationKey);
+      return {
+        ...item,
+        width: item.width ?? previous?.width ?? null,
+        height: item.height ?? previous?.height ?? null,
+      };
+    }),
     issues: [],
     scanSummary: null,
   });

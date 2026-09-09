@@ -120,6 +120,8 @@ def validate_source_contracts() -> None:
     assert "sort_indices_by_camera_distance" in renderer
     assert "visibility_snapshot" in host and "scene_revision" in host
     assert "viewport_visibility_snapshot" in tauri
+    assert "displayed_preview_snapshot" in host
+    assert "viewport_displayed_preview" in tauri
     assert "ViewportVisibilitySnapshotSchema" in contract
     assert "readViewportVisibility" in scheduler and "wantedKeysRef" in scheduler
 

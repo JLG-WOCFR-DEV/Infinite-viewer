@@ -974,10 +974,16 @@ impl MediaWorkerState {
     pub fn dispatched_preview_from_event(
         &self,
         event: &SequencedWorkerEvent,
-    ) -> Option<(Uuid, Uuid, u16, u64, ImageBufferDescriptor, BufferLease)> {
+    ) -> Option<(Uuid, Uuid, u16, u64, ImageBufferDescriptor, BufferLease, u32, u32)> {
         let WorkerEvent::JobFinished {
             asset_id,
-            result: MediaJobResult::Preview { image, lease, .. },
+            result:
+                MediaJobResult::Preview {
+                    metadata,
+                    image,
+                    lease,
+                    ..
+                },
             ..
         } = &event.event
         else {
@@ -996,6 +1002,8 @@ impl MediaWorkerState {
             geometry_revision,
             image.clone(),
             lease.clone(),
+            metadata.display_width,
+            metadata.display_height,
         ))
     }
 

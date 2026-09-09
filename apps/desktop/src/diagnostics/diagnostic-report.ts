@@ -1,4 +1,7 @@
 import { formatDiagnosticLine, type DiagnosticEntry } from './diagnostic-log';
+import { formatDisplayedPreviewLine, type DiagnosticDisplayedPreview } from './displayed-preview';
+
+export type { DiagnosticDisplayedPreview } from './displayed-preview';
 
 export interface DiagnosticViewportProbe {
   readonly sceneRevision: number;
@@ -6,6 +9,7 @@ export interface DiagnosticViewportProbe {
   readonly overscanCount: number;
   readonly candidateCount: number;
   readonly assetCount: number;
+  readonly displayed: DiagnosticDisplayedPreview | null;
 }
 
 export interface DiagnosticRuntimeSnapshot {
@@ -48,6 +52,7 @@ export function formatDiagnosticReport(
     snapshot.probe
       ? `Visibilité scène ${snapshot.probe.sceneRevision} · visibles ${snapshot.probe.visibleCount} · overscan ${snapshot.probe.overscanCount} · candidats preview ${snapshot.probe.candidateCount} · assets fenêtre ${snapshot.probe.assetCount}`
       : 'Visibilité (pas encore sondée)',
+    formatDisplayedPreviewLine(snapshot.probe?.displayed),
     '---',
     ...entries.map((entry) => formatDiagnosticLine(entry)),
   ];

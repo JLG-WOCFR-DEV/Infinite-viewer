@@ -37,6 +37,9 @@ var atlas_texture: texture_2d_array<f32>;
 @group(1) @binding(1)
 var atlas_sampler: sampler;
 
+@group(1) @binding(2)
+var detail_texture: texture_2d<f32>;
+
 fn inverse_straighten(
   point: vec2<f32>,
   radians: f32,
@@ -136,13 +139,20 @@ fn crop_handle_distance(
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
   let has_texture = (input.flags & 1u) != 0u;
+  let has_detail = (input.flags & 64u) != 0u;
   let selected = (input.flags & 2u) != 0u;
   let is_active = (input.flags & 32u) != 0u;
   let crop_editing = (input.flags & 16u) != 0u;
   let valid_source = source_uv_is_valid(input.source_uv);
 
   var color = input.color;
-  if has_texture && valid_source {
+  if has_detail && valid_source {
+    color = textureSample(
+      detail_texture,
+      atlas_sampler,
+      input.uv,
+    );
+  } else if has_texture && valid_source {
     color = textureSample(
       atlas_texture,
       atlas_sampler,

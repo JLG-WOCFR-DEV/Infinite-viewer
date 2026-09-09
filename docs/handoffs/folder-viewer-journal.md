@@ -89,15 +89,16 @@ soumis par React (chemin catalogue). Double soumission session Rust + pipeline J
 
 ### F5 — préchargement et HR bornée
 
-**Fichiers :** `crates/renderer-wgpu/src/upload_budget.rs`, `crates/renderer-wgpu/src/lib.rs`.
+**Fichiers :** `crates/renderer-wgpu/src/upload_budget.rs`, `crates/renderer-wgpu/src/lib.rs`,
+`apps/desktop/src/hooks/preview-scheduling.ts`, `crates/media-worker/src/scheduler.rs`.
 
-**Décision :** bandes d’atlas sous le budget de frame existant (`atlas_strip_row_count` via `checked_div`) ;
-pas de second bind group ni texture 4096. Photo native soumet `max(INSPECT, FOCUS)` (1280) pour l’actif,
-640 pour les voisins — **pas 4096**.
+**Décision :** bandes d’atlas sous le budget de frame existant ; texture photo-detail dédiée jusqu’à 4096.
+Le worker pop les jobs Focus **les plus anciens d’abord** : un 640 Focus enfilé avant le 4096 volait le
+décodage. Focus actif soumet maintenant **160 puis 4096** (tous deux Focus), sans 640/1280.
+Session Rust : `PHOTO_DETAIL_MAX_EDGE` pour l’actif, 640 Predicted pour les voisins.
 
-**Tests :** `atlas_strips_fit_the_frame_budget_instead_of_raising_it` OK.
-Clippy renderer **lib** `-D warnings` : OK. Clippy `--all-targets` du crate : **non relancé après le correctif**
-dans cette clôture (compilation test concurrente).
+**Tests :** `atlas_strips_fit_the_frame_budget_instead_of_raising_it` ;
+`older_focus_job_runs_before_a_newer_focus_job` ; Vitest scheduling 160/4096.
 
 ### F6 — molette zoom / trackpad
 
@@ -158,7 +159,7 @@ Portly CLI a parfois perdu l’app (`Cannot reach Portly`) sous charge parallèl
 
 ## Limites H1 (honnêtes)
 
-1. Chemin haute résolution : bandes atlas seulement ; actif photo à 1280, pas 4096.
+1. Chemin haute résolution : photo-detail 4096 après un 160 ; le 100 % source > 4096 n’est pas tuilé.
 2. Polling 350 ms retiré de l’ingest, pas de la file de jobs JS ; duplication possible avec les preloads Rust.
 3. Listing chrome ≤ 256 items ; l’ordre complet reste dans la session Rust.
 4. Dépôt mixte : ouvre l’image, n’ajoute pas le dossier.

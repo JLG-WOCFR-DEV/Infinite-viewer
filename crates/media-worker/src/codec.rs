@@ -241,7 +241,7 @@ fn prepare_reader(
     mut file: fs::File,
     path: &std::path::Path,
 ) -> Result<(SourceReader, DetectedFormat), CodecError> {
-    let mut prefix = [0_u8; 64];
+    let mut prefix = [0_u8; 1_024];
     let prefix_len = file.read(&mut prefix)?;
     file.seek(SeekFrom::Start(0))?;
     register_jpeg_xl_decoder();
@@ -258,6 +258,8 @@ fn prepare_reader(
         )
     } else if has_extension(path, "psd") || has_extension(path, "psb") {
         DetectedFormat::Psd
+    } else if let Some(format) = detect_svg_format(path, &prefix[..prefix_len]) {
+        format
     } else {
         match reader.format() {
             Some(ImageFormat::Avif) => DetectedFormat::Avif,
@@ -266,8 +268,6 @@ fn prepare_reader(
                 DetectedFormat::BuiltIn(format)
             }
             None if is_jpeg_xl_signature(&prefix[..prefix_len]) => DetectedFormat::JpegXl,
-            None if has_extension(path, "svg") => DetectedFormat::Svg,
-            None if has_extension(path, "svgz") => DetectedFormat::Svgz,
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             None if is_heif_signature(&prefix[..prefix_len]) || has_heif_extension(path) => {
                 DetectedFormat::PlatformHeif(heif_media_type(path))
@@ -517,6 +517,17 @@ fn has_extension(path: &std::path::Path, expected: &str) -> bool {
     path.extension()
         .and_then(std::ffi::OsStr::to_str)
         .is_some_and(|extension| extension.eq_ignore_ascii_case(expected))
+}
+
+fn detect_svg_format(path: &std::path::Path, prefix: &[u8]) -> Option<DetectedFormat> {
+    if has_extension(path, "svgz") || (has_extension(path, "svg") && atlas_svg_codec::looks_like_svgz(prefix))
+    {
+        return Some(DetectedFormat::Svgz);
+    }
+    if has_extension(path, "svg") || atlas_svg_codec::looks_like_svg(prefix) {
+        return Some(DetectedFormat::Svg);
+    }
+    None
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -1022,6 +1033,28 @@ mod tests {
             (800, 400)
         );
         assert_eq!(preview.rgba.len(), 100 * 50 * 4);
+
+        let sharp = decode_preview(&source, 1_600)?;
+        assert_eq!((sharp.descriptor.width, sharp.descriptor.height), (1_600, 800));
+        Ok(())
+    }
+
+    #[test]
+    fn detects_svg_from_xml_content_when_the_extension_is_wrong() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let path = directory.path().join("icon.png");
+        std::fs::write(
+            &path,
+            br##"<?xml version="1.0" encoding="UTF-8"?>
+            <svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">
+                <rect width="40" height="20" fill="#ff0000"/>
+            </svg>"##,
+        )?;
+        let source = MediaSource::from_absolute_path(&path, None, None, None)?;
+        let metadata = inspect_source(&source)?;
+        assert_eq!(metadata.media_type, "image/svg+xml");
+        let preview = decode_preview(&source, 80)?;
+        assert_eq!((preview.descriptor.width, preview.descriptor.height), (80, 40));
         Ok(())
     }
 

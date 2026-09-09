@@ -10,6 +10,7 @@ describe('createDiagnosticRuntimeSnapshot', () => {
       overscanCount: 2,
       candidateCount: 5,
       assetCount: 8,
+      displayed: null,
     };
 
     expect(

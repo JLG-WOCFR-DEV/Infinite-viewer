@@ -6,8 +6,11 @@ import {
   BROWSE_PREVIEW_EDGE,
   FOCUS_PREVIEW_EDGE,
   INSPECT_PREVIEW_EDGE,
+  PHOTO_DETAIL_EDGE,
   availablePreviewSlots,
   buildPreviewCandidates,
+  inspectPreviewEdge,
+  isVectorMediaType,
   holdFailedPreviewKey,
   previewKey,
   rearmSubmittedPreviewKeys,
@@ -76,19 +79,70 @@ describe('browse and preview scheduling', () => {
       'focus',
       locationKey(1),
     );
-    expect(candidates.map(({ asset: item, lod }) => [item.assetId, lod])).toEqual([
-      ['asset-1', BROWSE_PREVIEW_EDGE],
-      ['asset-1', FOCUS_PREVIEW_EDGE],
-      ['asset-1', INSPECT_PREVIEW_EDGE],
-      ['asset-0', BROWSE_PREVIEW_EDGE],
-      ['asset-0', FOCUS_PREVIEW_EDGE],
-      ['asset-2', BROWSE_PREVIEW_EDGE],
-      ['asset-2', FOCUS_PREVIEW_EDGE],
+    expect(candidates.map(({ asset: item, priority, lod }) => [item.assetId, priority, lod])).toEqual([
+      ['asset-1', 'focus', BROWSE_PREVIEW_EDGE],
+      ['asset-1', 'focus', PHOTO_DETAIL_EDGE],
+      ['asset-0', 'predicted', BROWSE_PREVIEW_EDGE],
+      ['asset-0', 'predicted', FOCUS_PREVIEW_EDGE],
+      ['asset-2', 'predicted', BROWSE_PREVIEW_EDGE],
+      ['asset-2', 'predicted', FOCUS_PREVIEW_EDGE],
     ]);
     const thirdAsset = assets[2];
     expect(thirdAsset).toBeDefined();
     if (!thirdAsset) throw new TypeError('The third scheduling fixture is missing');
     expect(previewKey(thirdAsset)).toBe(`${locationKey(2)}:asset-2:7:160`);
+  });
+
+  it('skips the 640/1280 Focus chain so photo-detail is not starved', () => {
+    const first = assets[0];
+    expect(first).toBeDefined();
+    if (!first) throw new TypeError('The first scheduling fixture is missing');
+    const candidates = buildPreviewCandidates(
+      [first],
+      { visibleItemIds: [], overscanItemIds: [], sceneRevision: 1 },
+      'focus',
+      locationKey(0),
+    );
+    expect(candidates.map(({ lod }) => lod)).toEqual([BROWSE_PREVIEW_EDGE, PHOTO_DETAIL_EDGE]);
+    expect(candidates.every(({ priority }) => priority === 'focus')).toBe(true);
+  });
+
+  it('requests only photo-detail when inspecting at actual size', () => {
+    const candidates = buildPreviewCandidates(
+      assets.slice(0, 1),
+      { visibleItemIds: [], overscanItemIds: [], sceneRevision: 1 },
+      'focus',
+      locationKey(0),
+      [],
+      true,
+    );
+    expect(candidates.map(({ lod, priority }) => [priority, lod])).toEqual([['focus', PHOTO_DETAIL_EDGE]]);
+  });
+
+  it('requests inspect and photo-detail LODs before source pixels are known', () => {
+    const first = assets[0];
+    expect(first).toBeDefined();
+    if (!first) throw new TypeError('The first scheduling fixture is missing');
+    const unknown = { ...first, width: null, height: null };
+    const candidates = buildPreviewCandidates(
+      [unknown],
+      { visibleItemIds: [], overscanItemIds: [], sceneRevision: 1 },
+      'focus',
+      locationKey(0),
+    );
+    expect(candidates.map(({ lod }) => lod)).toEqual([BROWSE_PREVIEW_EDGE, PHOTO_DETAIL_EDGE]);
+    expect(inspectPreviewEdge(unknown)).toBe(INSPECT_PREVIEW_EDGE);
+    expect(inspectPreviewEdge(unknown, true)).toBe(PHOTO_DETAIL_EDGE);
+  });
+
+  it('requests photo-detail LOD for SVG regardless of intrinsic CSS pixels', () => {
+    const first = assets[0];
+    expect(first).toBeDefined();
+    if (!first) throw new TypeError('The first scheduling fixture is missing');
+    const icon = { ...first, mediaType: 'image/svg+xml', width: 24, height: 24 };
+    expect(isVectorMediaType(icon.mediaType)).toBe(true);
+    expect(inspectPreviewEdge(icon)).toBe(PHOTO_DETAIL_EDGE);
+    expect(inspectPreviewEdge(icon, true)).toBe(PHOTO_DETAIL_EDGE);
   });
 
   it('schedules high-detail previews for at most six compared selections', () => {

@@ -36,12 +36,12 @@ const focus = scheduling.buildPreviewCandidates(
   'focus',
   locationKey(1),
 );
-assert(focus.length === 6, 'Focus must schedule the active progressive pair and both neighbour pairs');
+assert(focus.length === 6, 'Focus must schedule the active 160 then 4096 jobs and both neighbour pairs');
 assertDeepEqual(
   focus.map(({ asset, priority, lod }) => [asset.locationKey, asset.assetId, priority, lod]),
   [
-    [locationKey(1), 'asset-b', 'visible', 160],
-    [locationKey(1), 'asset-b', 'focus', 640],
+    [locationKey(1), 'asset-b', 'focus', 160],
+    [locationKey(1), 'asset-b', 'focus', 4096],
     [locationKey(0), 'asset-a', 'predicted', 160],
     [locationKey(0), 'asset-a', 'predicted', 640],
     [locationKey(2), 'asset-c', 'predicted', 160],
@@ -107,7 +107,7 @@ assert(
 assert(catalog.includes('pub fn cache_entry_path'), 'Exact LOD cache lookup missing');
 
 console.log(
-  'Focus mode validated: UI transitions, global bounded navigation, neighbour prefetch, active scene residency, camera restoration, progressive 160→640 scheduling and exact cache lookup.',
+  'Focus mode validated: UI transitions, global bounded navigation, neighbour prefetch, active scene residency, camera restoration, progressive 160 then 4096 scheduling and exact cache lookup.',
 );
 
 async function loadTypeScriptModule(path) {

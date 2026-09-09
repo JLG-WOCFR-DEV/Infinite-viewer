@@ -616,6 +616,10 @@ describe('Infinite Viewer browser shell', () => {
     await $('[data-testid="diagnostic-console-toggle"]').click();
     await expect($('[data-testid="atlas-diagnostic-console"]')).toBeDisplayed();
     await expect($('[data-testid="diagnostic-console-copy"]')).toBeDisplayed();
+    await expect($('[data-testid="diagnostic-displayed-preview"]')).toBeDisplayed();
+    await expect($('[data-testid="diagnostic-displayed-preview"]')).toHaveText(
+      expect.stringContaining('Affichage'),
+    );
     const geometry = await browser.execute(() => {
       const journal = document.querySelector<HTMLElement>('[data-testid="atlas-diagnostic-console"]');
       const status = document.querySelector<HTMLElement>('[data-testid="atlas-status"]');
@@ -783,10 +787,28 @@ describe('Infinite Viewer browser shell', () => {
     await expect(app).toHaveAttribute('data-layout-mode', 'focus');
     await expect(app).toHaveAttribute('data-focus-session', 'preview');
     await expect(app).toHaveAttribute('data-focus-inspect', 'fit');
+    await $('[data-testid="diagnostic-console-toggle"]').click();
+    await expect($('[data-testid="diagnostic-displayed-preview"]')).toHaveText(
+      expect.stringContaining('2000×1200'),
+    );
+    await $('[data-testid="diagnostic-console-close"]').click();
+    await expect($('[data-testid="focus-navigate-previous"]')).toBeDisplayed();
+    await expect($('[data-testid="focus-navigate-previous"]')).toBeDisabled();
+    await expect($('[data-testid="focus-navigate-next"]')).toBeEnabled();
+    await $('[data-testid="focus-navigate-next"]').click();
+    expect((await readLibrarySelection()).selectedLocationKey).toBe(locationKeys[1]);
+    await $('[data-testid="focus-navigate-previous"]').click();
+    expect((await readLibrarySelection()).selectedLocationKey).toBe(locationKeys[0]);
     await expect($('[data-testid="focus-actual-size"]')).toBeDisplayed();
     await $('[data-testid="focus-actual-size"]').click();
     await expect(app).toHaveAttribute('data-focus-inspect', 'actual');
     await expect(app).toHaveAttribute('data-inspect-immersive', 'true');
+    await expect($('[data-testid="atlas-toolbar"]')).not.toBeDisplayed();
+    await expect($('[data-testid="focus-navigate-previous"]')).toBeDisplayed();
+    await expect($('[data-testid="focus-navigate-next"]')).toBeDisplayed();
+    await expect($('[data-testid="focus-navigate-next"]')).toBeEnabled();
+    await $('[data-testid="focus-navigate-next"]').click();
+    expect((await readLibrarySelection()).selectedLocationKey).toBe(locationKeys[1]);
     await browser.keys('Escape');
     await expect(app).toHaveAttribute('data-focus-inspect', 'fit');
     await expect(app).toHaveAttribute('data-inspect-immersive', 'false');
@@ -794,7 +816,7 @@ describe('Infinite Viewer browser shell', () => {
     await browser.keys('Escape');
     await expect(app).toHaveAttribute('data-layout-mode', 'grid');
     await expect(app).toHaveAttribute('data-focus-session', 'none');
-    expect((await readLibrarySelection()).selectedLocationKey).toBe(locationKeys[0]);
+    expect((await readLibrarySelection()).selectedLocationKey).toBe(locationKeys[1]);
 
     await browser.execute(() => {
       const listbox = document.querySelector('[data-testid="atlas-viewport"] [role="listbox"]');

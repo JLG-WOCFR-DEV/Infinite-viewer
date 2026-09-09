@@ -67,6 +67,10 @@ pub struct ViewportBenchmarkSnapshot {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "viewport scene assets are a wire snapshot of independent UI flags, not a state machine"
+)]
 pub struct ViewportSceneAsset {
     pub item_id: String,
     pub asset_id: String,
@@ -85,6 +89,8 @@ pub struct ViewportSceneAsset {
     pub source_width: Option<u32>,
     #[serde(default)]
     pub source_height: Option<u32>,
+    #[serde(default)]
+    pub vector: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -192,6 +198,27 @@ pub struct ViewportVisibilitySnapshot {
     pub visible_item_ids: Vec<String>,
     pub overscan_item_ids: Vec<String>,
     pub scene_revision: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportDisplayedPreviewSnapshot {
+    pub item_id: Option<String>,
+    pub asset_id: Option<String>,
+    pub label: Option<String>,
+    pub source_width: Option<u32>,
+    pub source_height: Option<u32>,
+    pub resident_width: Option<u32>,
+    pub resident_height: Option<u32>,
+    pub resident_lod: Option<u16>,
+    pub storage: String,
+    pub upload_lod: Option<u16>,
+    pub upload_percent: Option<u8>,
+    pub pending_uploads: u32,
+    pub deferred_uploads: u32,
+    pub screen_css_width: Option<f32>,
+    pub screen_css_height: Option<f32>,
+    pub dpi_scale: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

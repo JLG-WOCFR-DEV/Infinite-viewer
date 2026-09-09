@@ -164,6 +164,22 @@ mod tests {
     }
 
     #[test]
+    fn older_focus_job_runs_before_a_newer_focus_job() -> Result<(), Box<dyn std::error::Error>> {
+        let asset = Uuid::new_v4();
+        let browse = job(asset, JobPriority::Focus, 160)?;
+        let detail = job(asset, JobPriority::Focus, 4_096)?;
+        let browse_id = browse.id;
+        let detail_id = detail.id;
+        let mut scheduler = MediaScheduler::default();
+        scheduler.submit(browse)?;
+        scheduler.submit(detail)?;
+
+        assert_eq!(scheduler.pop_next().map(|value| value.id), Some(browse_id));
+        assert_eq!(scheduler.pop_next().map(|value| value.id), Some(detail_id));
+        Ok(())
+    }
+
+    #[test]
     fn pops_focus_before_background_jobs() -> Result<(), Box<dyn std::error::Error>> {
         let asset = Uuid::new_v4();
         let mut scheduler = MediaScheduler::default();

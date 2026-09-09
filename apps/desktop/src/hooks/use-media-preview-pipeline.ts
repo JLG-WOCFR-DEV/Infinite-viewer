@@ -7,6 +7,7 @@ import type {
 } from '@infinite-viewer/contracts';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
+import type { DiagnosticLodOrigin, DiagnosticPreviewLod } from '../diagnostics/displayed-preview';
 import {
   cancelMediaJob,
   loadCachedPreviewIntoViewport,
@@ -79,11 +80,13 @@ export function useMediaPreviewPipeline({
   const activeJobIdsRef = useRef(new Set<string>());
   const failedKeysRef = useRef(new Set<string>());
   const wantedKeysRef = useRef(new Set<string>());
+  const lodOriginsRef = useRef(new Map<string, DiagnosticLodOrigin>());
   const assetsRef = useRef(assets);
   const visibilityKeyRef = useRef('');
   const workerGenerationRef = useRef(0);
   const lastEventSequenceRef = useRef<number | null>(null);
   const [visibility, setVisibility] = useState<ViewportVisibilitySnapshot>(EMPTY_VISIBILITY);
+  const [lodEpoch, setLodEpoch] = useState(0);
   const assetIdentity = useMemo(
     () => assets.map((asset) => `${asset.locationKey}:${asset.assetId}`).join('|'),
     [assets],
@@ -194,6 +197,8 @@ export function useMediaPreviewPipeline({
             if (descriptor && event.type === 'jobCancelled') submittedKeysRef.current.delete(descriptor.key);
             if (descriptor && event.type === 'jobFailed') {
               holdFailedPreviewKey(submittedKeysRef.current, failedKeysRef.current, descriptor.key);
+              lodOriginsRef.current.set(descriptor.key, 'failed');
+              setLodEpoch((value) => value + 1);
             }
             jobKeysRef.current.delete(event.jobId);
           } else if (event.type === 'jobFinished') {
@@ -201,6 +206,10 @@ export function useMediaPreviewPipeline({
             const descriptor = jobKeysRef.current.get(event.jobId);
             const key = descriptor?.key;
             jobKeysRef.current.delete(event.jobId);
+            if (key) {
+              lodOriginsRef.current.set(key, 'decode');
+              setLodEpoch((value) => value + 1);
+            }
             if (event.result.type === 'preview') {
               // Native dispatcher owns lease verification, ingest, and release.
               continue;
@@ -245,12 +254,37 @@ export function useMediaPreviewPipeline({
   }, [rendererGeneration]);
 
   useEffect(() => {
+    const active = assets.find((asset) => asset.locationKey === activeItemId) ?? null;
+    const requestedLods: number[] = [];
+    const lods: DiagnosticPreviewLod[] = [];
+    if (active) {
+      for (const candidate of candidates) {
+        if (candidate.asset.locationKey !== activeItemId) continue;
+        requestedLods.push(candidate.lod);
+        lods.push({
+          lod: candidate.lod,
+          origin: lodOriginsRef.current.get(previewKey(active, candidate.lod)) ?? 'pending',
+        });
+      }
+    }
+    const previousGpu = useDiagnosticLogStore.getState().probe?.displayed?.gpu ?? null;
     setProbe({
       sceneRevision: visibility.sceneRevision,
       visibleCount: visibility.visibleItemIds.length,
       overscanCount: visibility.overscanItemIds.length,
       candidateCount: candidates.length,
       assetCount: assets.length,
+      displayed: active
+        ? {
+            itemId: active.locationKey,
+            fileName: active.fileName,
+            sourceWidth: active.width,
+            sourceHeight: active.height,
+            requestedLods,
+            lods,
+            gpu: previousGpu,
+          }
+        : null,
     });
     if (assets.length > 0 && candidates.length === 0) {
       recordDiagnostic(
@@ -259,7 +293,7 @@ export function useMediaPreviewPipeline({
         `0 candidat pour ${assets.length} asset(s) (scène ${visibility.sceneRevision}, visibles ${visibility.visibleItemIds.length})`,
       );
     }
-  }, [assets.length, candidates.length, setProbe, visibility]);
+  }, [activeItemId, assets, candidates, lodEpoch, setProbe, visibility]);
 
   useEffect(() => {
     if (!canSubmit(workerStatus)) return undefined;
@@ -304,6 +338,8 @@ export function useMediaPreviewPipeline({
               relativePath,
             });
             if (result) {
+              lodOriginsRef.current.set(key, 'cache');
+              setLodEpoch((value) => value + 1);
               onViewportSync(result);
               continue;
             }
@@ -328,6 +364,8 @@ export function useMediaPreviewPipeline({
             locationKey: asset.locationKey,
           });
           activeJobIdsRef.current.add(jobId);
+          lodOriginsRef.current.set(key, 'pending');
+          setLodEpoch((value) => value + 1);
         } catch (error: unknown) {
           submittedKeysRef.current.delete(key);
           console.error(`Preview submission failed for ${asset.fileName}`, error);

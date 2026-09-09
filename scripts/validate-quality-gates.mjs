@@ -126,6 +126,15 @@ const stableSelectorFiles = {
     'camera-reset',
   ],
   'apps/desktop/src/components/layout-switcher.tsx': ['layout-grid', 'layout-canvas', 'layout-focus'],
+  'apps/desktop/src/components/focus-navigate-controls.tsx': [
+    'focus-navigate-previous',
+    'focus-navigate-next',
+  ],
+  'apps/desktop/src/components/diagnostic-console.tsx': [
+    'atlas-diagnostic-console',
+    'diagnostic-displayed-preview',
+    'diagnostic-console-copy',
+  ],
   'apps/desktop/src/components/application-status-bar.tsx': [
     'atlas-status',
     'media-worker-health',

@@ -271,6 +271,7 @@ def validate_tauri_commands() -> None:
         "viewport_pick",
         "viewport_reveal_item",
         "viewport_visibility_snapshot",
+        "viewport_displayed_preview",
         "viewport_accessibility_snapshot",
         "viewport_page_window",
         "viewport_ingest_preview",

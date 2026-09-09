@@ -39,6 +39,8 @@ pub const FOCUS_PREVIEW_LOD: u16 = 640;
 pub const INSPECT_PREVIEW_LOD: u16 = 1_280;
 /// Longest edge accepted on the dedicated photo-detail target. Atlas pages stay 2048².
 pub const PHOTO_DETAIL_MAX_EDGE: u16 = 4_096;
+const PHOTO_DETAIL_FLAG: u32 = 64;
+const MAX_DEFERRED_PREVIEW_UPLOADS: usize = 2;
 const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
     0 => Float32x4,
     1 => Float32x4,
@@ -81,6 +83,64 @@ pub struct SceneAsset {
     pub active: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewStorage {
+    Atlas,
+    PhotoDetail,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResidentPreview {
+    pub lod: u16,
+    pub width: u32,
+    pub height: u32,
+    pub storage: PreviewStorage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreviewUploadProgress {
+    pub lod: u16,
+    pub width: u32,
+    pub height: u32,
+    pub uploaded_rows: u32,
+    pub deferred: bool,
+}
+
+#[must_use]
+pub const fn atlas_usable_edge() -> u32 {
+    ATLAS_PAGE_SIZE[0].saturating_sub(ATLAS_PADDING.saturating_mul(2))
+}
+
+/// Routes a decoded preview to the atlas or the dedicated photo-detail target.
+///
+/// # Errors
+///
+/// Returns an error when either edge is zero or exceeds [`PHOTO_DETAIL_MAX_EDGE`].
+pub fn preview_storage_for_size(width: u32, height: u32) -> Result<PreviewStorage, String> {
+    if width == 0 || height == 0 {
+        return Err("preview dimensions must be greater than zero".to_owned());
+    }
+    let max_detail = u32::from(PHOTO_DETAIL_MAX_EDGE);
+    if width > max_detail || height > max_detail {
+        return Err(format!(
+            "preview {width}x{height} exceeds photo-detail {max_detail}x{max_detail}"
+        ));
+    }
+    if width <= atlas_usable_edge() && height <= atlas_usable_edge() {
+        Ok(PreviewStorage::Atlas)
+    } else {
+        Ok(PreviewStorage::PhotoDetail)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PhotoDetailSlot {
+    asset_key: u128,
+    lod: u16,
+    width: u32,
+    height: u32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct PreviewKey {
     asset_key: u128,
@@ -94,6 +154,7 @@ struct PreviewUpload {
     height: u32,
     rgba: Vec<u8>,
     uploaded_rows: u32,
+    storage: PreviewStorage,
 }
 
 #[repr(C)]
@@ -243,7 +304,10 @@ pub struct SyntheticRenderer {
     atlas_bind_group: wgpu::BindGroup,
     atlas_allocator: DynamicAtlasAllocator,
     atlas_allocations: HashMap<PreviewKey, AtlasAllocation>,
+    detail_texture: wgpu::Texture,
+    photo_detail: Option<PhotoDetailSlot>,
     pending_uploads: VecDeque<PreviewUpload>,
+    deferred_uploads: VecDeque<PreviewUpload>,
     upload_budget: UploadBudget,
     instance_buffer: wgpu::Buffer,
     capacity: u32,
@@ -342,6 +406,26 @@ impl SyntheticRenderer {
             mipmap_filter: wgpu::MipmapFilterMode::Nearest,
             ..Default::default()
         });
+        let detail_extent = u32::from(PHOTO_DETAIL_MAX_EDGE);
+        let detail_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Photo detail texture"),
+            size: wgpu::Extent3d {
+                width: detail_extent,
+                height: detail_extent,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let detail_view = detail_texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("Photo detail texture view"),
+            dimension: Some(wgpu::TextureViewDimension::D2),
+            ..Default::default()
+        });
         let atlas_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Atlas preview bind group layout"),
             entries: &[
@@ -361,6 +445,16 @@ impl SyntheticRenderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let atlas_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -374,6 +468,10 @@ impl SyntheticRenderer {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(&atlas_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&detail_view),
                 },
             ],
         });
@@ -422,7 +520,10 @@ impl SyntheticRenderer {
             atlas_bind_group,
             atlas_allocator: DynamicAtlasAllocator::new(ATLAS_PAGE_SIZE, ATLAS_PADDING, ATLAS_MAX_PAGES),
             atlas_allocations: HashMap::new(),
+            detail_texture,
+            photo_detail: None,
             pending_uploads: VecDeque::new(),
+            deferred_uploads: VecDeque::new(),
             upload_budget: UploadBudget::new(MAX_UPLOAD_BYTES_PER_FRAME, MAX_UPLOADS_PER_FRAME),
             instance_buffer,
             capacity,
@@ -507,10 +608,20 @@ impl SyntheticRenderer {
                 self.atlas_allocator.deallocate(allocation);
             }
         }
+        if self
+            .photo_detail
+            .is_some_and(|slot| !detail_keys.contains(&slot.asset_key))
+        {
+            self.photo_detail = None;
+        }
+        self.deferred_uploads.retain(|upload| {
+            detail_keys.contains(&upload.key.asset_key) || upload.key.lod <= BROWSE_PREVIEW_LOD
+        });
 
         self.scene_assets.clear();
         self.scene_assets
             .extend(assets.iter().copied().take(self.capacity as usize));
+        self.promote_deferred_uploads();
         self.assign_grid_rects();
         self.rebuild_instances(queue, self.stats.instance_count.max(1));
         self.rebuild_spatial_index();
@@ -607,13 +718,13 @@ impl SyntheticRenderer {
         true
     }
 
-    /// Queues an RGBA8 preview upload for a resident asset.
+    /// Queues an RGBA8 preview upload for a resident asset, or defers it until
+    /// the asset becomes resident so a faster decode cannot be dropped.
     ///
     /// # Errors
     ///
-    /// Returns `Ok(false)` when the asset left the resident scene before the upload reached the
-    /// renderer. Returns an error when the LOD or dimensions are zero, the preview exceeds an atlas
-    /// page, or the byte length does not match the declared dimensions.
+    /// Returns an error when the LOD or dimensions are zero, the preview exceeds
+    /// [`PHOTO_DETAIL_MAX_EDGE`], or the byte length does not match the declared dimensions.
     pub fn queue_preview(
         &mut self,
         asset_key: u128,
@@ -622,21 +733,10 @@ impl SyntheticRenderer {
         height: u32,
         rgba: Vec<u8>,
     ) -> Result<bool, String> {
-        if !is_resident_preview_target(&self.scene_assets, asset_key) {
-            return Ok(false);
-        }
         if lod == 0 {
             return Err("preview LOD must be greater than zero".to_owned());
         }
-        if width == 0 || height == 0 {
-            return Err("preview dimensions must be greater than zero".to_owned());
-        }
-        if width > ATLAS_PAGE_SIZE[0] || height > ATLAS_PAGE_SIZE[1] {
-            return Err(format!(
-                "preview {width}x{height} exceeds atlas page {}x{}",
-                ATLAS_PAGE_SIZE[0], ATLAS_PAGE_SIZE[1]
-            ));
-        }
+        let storage = preview_storage_for_size(width, height)?;
         let expected_len = u64::from(width)
             .saturating_mul(u64::from(height))
             .saturating_mul(4);
@@ -647,15 +747,38 @@ impl SyntheticRenderer {
             ));
         }
         let key = PreviewKey { asset_key, lod };
-        self.pending_uploads.retain(|pending| pending.key != key);
-        self.pending_uploads.push_back(PreviewUpload {
+        let upload = PreviewUpload {
             key,
             width,
             height,
             rgba,
             uploaded_rows: 0,
-        });
+            storage,
+        };
+        if !is_resident_preview_target(&self.scene_assets, asset_key) {
+            self.deferred_uploads.retain(|pending| pending.key != key);
+            self.deferred_uploads.push_back(upload);
+            while self.deferred_uploads.len() > MAX_DEFERRED_PREVIEW_UPLOADS {
+                self.deferred_uploads.pop_front();
+            }
+            return Ok(true);
+        }
+        self.pending_uploads.retain(|pending| pending.key != key);
+        self.pending_uploads.push_back(upload);
         Ok(true)
+    }
+
+    fn promote_deferred_uploads(&mut self) {
+        let mut still_deferred = VecDeque::new();
+        while let Some(upload) = self.deferred_uploads.pop_front() {
+            if is_resident_preview_target(&self.scene_assets, upload.key.asset_key) {
+                self.pending_uploads.retain(|pending| pending.key != upload.key);
+                self.pending_uploads.push_back(upload);
+            } else {
+                still_deferred.push_back(upload);
+            }
+        }
+        self.deferred_uploads = still_deferred;
     }
 
     pub fn process_preview_uploads(&mut self, queue: &wgpu::Queue) {
@@ -675,6 +798,8 @@ impl SyntheticRenderer {
             let width = front.width;
             let height = front.height;
             let uploaded_rows = front.uploaded_rows;
+            let storage = front.storage;
+            let rgba_len = front.rgba.len();
             let rows = UploadBudget::atlas_strip_row_count(width, self.upload_budget.remaining_bytes())
                 .min(remaining_rows);
             if rows == 0 {
@@ -689,23 +814,6 @@ impl SyntheticRenderer {
             if !self.upload_budget.try_reserve(byte_len) {
                 break;
             }
-            let allocation = match self.atlas_allocations.get(&key).copied() {
-                Some(existing) if existing.width == width && existing.height == height => existing,
-                existing => {
-                    if let Some(existing) = existing {
-                        self.atlas_allocations.remove(&key);
-                        self.atlas_allocator.deallocate(existing);
-                        scene_changed = true;
-                    }
-                    let Some(created) = self.atlas_allocator.allocate([width, height]) else {
-                        self.pending_uploads.pop_front();
-                        continue;
-                    };
-                    self.atlas_allocations.insert(key, created);
-                    scene_changed = true;
-                    created
-                }
-            };
             let Ok(row_offset) = usize::try_from(u64::from(uploaded_rows).saturating_mul(stride)) else {
                 self.pending_uploads.pop_front();
                 continue;
@@ -714,41 +822,40 @@ impl SyntheticRenderer {
                 self.pending_uploads.pop_front();
                 continue;
             };
-            let Some(upload) = self.pending_uploads.front() else {
-                break;
-            };
-            if upload.rgba.len() < row_offset.saturating_add(byte_len_usize) {
+            if rgba_len < row_offset.saturating_add(byte_len_usize) {
                 self.pending_uploads.pop_front();
                 continue;
             }
-            let origin_y = allocation.y.saturating_add(uploaded_rows);
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &self.atlas_texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d {
-                        x: allocation.x,
-                        y: origin_y,
-                        z: allocation.page,
-                    },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &upload.rgba[row_offset..row_offset.saturating_add(byte_len_usize)],
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(width.saturating_mul(4)),
-                    rows_per_image: Some(rows),
-                },
-                wgpu::Extent3d {
-                    width,
-                    height: rows,
-                    depth_or_array_layers: 1,
-                },
-            );
+            let rows_bytes_end = row_offset.saturating_add(byte_len_usize);
+            match self.write_pending_preview_strip(
+                queue,
+                key,
+                width,
+                height,
+                uploaded_rows,
+                storage,
+                row_offset,
+                rows_bytes_end,
+                rows,
+                &mut scene_changed,
+            ) {
+                Some(true) => {}
+                Some(false) => continue,
+                None => break,
+            }
             self.stats.upload_bytes = self.stats.upload_bytes.saturating_add(byte_len);
             if let Some(pending) = self.pending_uploads.front_mut() {
                 pending.uploaded_rows = pending.uploaded_rows.saturating_add(rows);
                 if pending.uploaded_rows >= pending.height {
+                    if pending.storage == PreviewStorage::PhotoDetail {
+                        self.photo_detail = Some(PhotoDetailSlot {
+                            asset_key: pending.key.asset_key,
+                            lod: pending.key.lod,
+                            width: pending.width,
+                            height: pending.height,
+                        });
+                        scene_changed = true;
+                    }
                     self.pending_uploads.pop_front();
                 }
             }
@@ -761,6 +868,75 @@ impl SyntheticRenderer {
             self.update_textured_asset_count();
             self.rebuild_instances(queue, self.stats.instance_count.max(1));
         }
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "strip upload copies independent atlas or photo-detail fields in one GPU write"
+    )]
+    fn write_pending_preview_strip(
+        &mut self,
+        queue: &wgpu::Queue,
+        key: PreviewKey,
+        width: u32,
+        height: u32,
+        uploaded_rows: u32,
+        storage: PreviewStorage,
+        row_offset: usize,
+        rows_bytes_end: usize,
+        rows: u32,
+        scene_changed: &mut bool,
+    ) -> Option<bool> {
+        match storage {
+            PreviewStorage::Atlas => {
+                let allocation = match self.atlas_allocations.get(&key).copied() {
+                    Some(existing) if existing.width == width && existing.height == height => existing,
+                    existing => {
+                        if let Some(existing) = existing {
+                            self.atlas_allocations.remove(&key);
+                            self.atlas_allocator.deallocate(existing);
+                            *scene_changed = true;
+                        }
+                        let Some(created) = self.atlas_allocator.allocate([width, height]) else {
+                            self.pending_uploads.pop_front();
+                            return Some(false);
+                        };
+                        self.atlas_allocations.insert(key, created);
+                        *scene_changed = true;
+                        created
+                    }
+                };
+                let upload = self.pending_uploads.front()?;
+                write_rgba_strip(
+                    queue,
+                    &self.atlas_texture,
+                    wgpu::Origin3d {
+                        x: allocation.x,
+                        y: allocation.y.saturating_add(uploaded_rows),
+                        z: allocation.page,
+                    },
+                    &upload.rgba[row_offset..rows_bytes_end],
+                    width,
+                    rows,
+                );
+            }
+            PreviewStorage::PhotoDetail => {
+                let upload = self.pending_uploads.front()?;
+                write_rgba_strip(
+                    queue,
+                    &self.detail_texture,
+                    wgpu::Origin3d {
+                        x: 0,
+                        y: uploaded_rows,
+                        z: 0,
+                    },
+                    &upload.rgba[row_offset..rows_bytes_end],
+                    width,
+                    rows,
+                );
+            }
+        }
+        Some(true)
     }
 
     pub fn update_camera(&self, queue: &wgpu::Queue, camera: CameraUniform) {
@@ -838,6 +1014,42 @@ impl SyntheticRenderer {
         scene_asset_rect(self.layout_mode, &self.scene_assets, asset_key)
     }
 
+    #[must_use]
+    pub fn active_asset_key(&self) -> Option<u128> {
+        self.scene_assets
+            .iter()
+            .find(|asset| asset.active)
+            .map(|asset| asset.asset_key)
+    }
+
+    #[must_use]
+    pub fn displayed_preview(&self, asset_key: u128) -> Option<ResidentPreview> {
+        resident_preview(self.photo_detail.as_ref(), &self.atlas_allocations, asset_key)
+    }
+
+    #[must_use]
+    pub fn preview_upload_progress(&self, asset_key: u128) -> Option<PreviewUploadProgress> {
+        preview_upload_progress(&self.pending_uploads, &self.deferred_uploads, asset_key)
+    }
+
+    #[must_use]
+    pub fn preview_upload_counts(&self, asset_key: u128) -> (u32, u32) {
+        let pending = self
+            .pending_uploads
+            .iter()
+            .filter(|upload| upload.key.asset_key == asset_key)
+            .count();
+        let deferred = self
+            .deferred_uploads
+            .iter()
+            .filter(|upload| upload.key.asset_key == asset_key)
+            .count();
+        (
+            u32::try_from(pending).unwrap_or(u32::MAX),
+            u32::try_from(deferred).unwrap_or(u32::MAX),
+        )
+    }
+
     pub fn visibility(&mut self, camera: Camera, overscan_scale: f64) -> SceneVisibility {
         query_scene_visibility(
             &mut self.spatial_hash,
@@ -877,13 +1089,15 @@ impl SyntheticRenderer {
     }
 
     fn update_textured_asset_count(&mut self) {
-        let unique_assets = self
+        let mut unique_assets = self
             .atlas_allocations
             .keys()
             .map(|key| key.asset_key)
-            .collect::<HashSet<_>>()
-            .len();
-        self.stats.textured_assets = u32::try_from(unique_assets).unwrap_or(u32::MAX);
+            .collect::<HashSet<_>>();
+        if let Some(slot) = self.photo_detail {
+            unique_assets.insert(slot.asset_key);
+        }
+        self.stats.textured_assets = u32::try_from(unique_assets.len()).unwrap_or(u32::MAX);
     }
 
     fn rebuild_instances(&mut self, queue: &wgpu::Queue, fallback_instance_count: u32) {
@@ -895,6 +1109,7 @@ impl SyntheticRenderer {
                 &self.scene_assets,
                 &self.atlas_allocations,
                 self.focus_neighbor_opacity,
+                self.photo_detail.as_ref(),
             )
         };
         queue.write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(&instances));
@@ -998,6 +1213,7 @@ fn generate_scene_instances(
     assets: &[SceneAsset],
     allocations: &HashMap<PreviewKey, AtlasAllocation>,
     neighbor_opacity: f32,
+    photo_detail: Option<&PhotoDetailSlot>,
 ) -> Vec<RenderInstance> {
     let compare_count = assets
         .iter()
@@ -1032,7 +1248,8 @@ fn generate_scene_instances(
             Some(instance_from_parts(
                 rect,
                 color,
-                allocation_for_asset(allocations, asset.asset_key, desired_preview_lod(layout_mode)),
+                allocation_for_asset(allocations, asset.asset_key),
+                photo_detail.filter(|slot| slot.asset_key == asset.asset_key),
                 asset.selected,
                 asset.active,
                 asset.quarter_turns,
@@ -1043,13 +1260,6 @@ fn generate_scene_instances(
             ))
         })
         .collect()
-}
-
-const fn desired_preview_lod(layout_mode: LayoutMode) -> u16 {
-    match layout_mode {
-        LayoutMode::Compare | LayoutMode::Focus => INSPECT_PREVIEW_LOD,
-        LayoutMode::Grid | LayoutMode::Canvas => BROWSE_PREVIEW_LOD,
-    }
 }
 
 fn scene_rect_for_asset(
@@ -1132,28 +1342,64 @@ fn world_rect_to_scene_rect(bounds: WorldRect) -> [f32; 4] {
 fn allocation_for_asset(
     allocations: &HashMap<PreviewKey, AtlasAllocation>,
     asset_key: u128,
-    desired_lod: u16,
 ) -> Option<AtlasAllocation> {
     allocations
-        .get(&PreviewKey {
-            asset_key,
-            lod: desired_lod,
+        .iter()
+        .filter(|(key, _)| key.asset_key == asset_key)
+        .max_by_key(|(key, _)| key.lod)
+        .map(|(_, allocation)| *allocation)
+}
+
+fn resident_preview(
+    photo_detail: Option<&PhotoDetailSlot>,
+    allocations: &HashMap<PreviewKey, AtlasAllocation>,
+    asset_key: u128,
+) -> Option<ResidentPreview> {
+    if let Some(detail) = photo_detail.filter(|slot| slot.asset_key == asset_key) {
+        return Some(ResidentPreview {
+            lod: detail.lod,
+            width: detail.width,
+            height: detail.height,
+            storage: PreviewStorage::PhotoDetail,
+        });
+    }
+    allocations
+        .iter()
+        .filter(|(key, _)| key.asset_key == asset_key)
+        .max_by_key(|(key, _)| key.lod)
+        .map(|(key, allocation)| ResidentPreview {
+            lod: key.lod,
+            width: allocation.width,
+            height: allocation.height,
+            storage: PreviewStorage::Atlas,
         })
-        .copied()
+}
+
+fn preview_upload_progress(
+    pending: &VecDeque<PreviewUpload>,
+    deferred: &VecDeque<PreviewUpload>,
+    asset_key: u128,
+) -> Option<PreviewUploadProgress> {
+    pending
+        .iter()
+        .find(|upload| upload.key.asset_key == asset_key)
+        .map(|upload| progress_from_upload(upload, false))
         .or_else(|| {
-            allocations
+            deferred
                 .iter()
-                .filter(|(key, _)| key.asset_key == asset_key && key.lod <= desired_lod)
-                .max_by_key(|(key, _)| key.lod)
-                .map(|(_, allocation)| *allocation)
+                .find(|upload| upload.key.asset_key == asset_key)
+                .map(|upload| progress_from_upload(upload, true))
         })
-        .or_else(|| {
-            allocations
-                .iter()
-                .filter(|(key, _)| key.asset_key == asset_key)
-                .min_by_key(|(key, _)| key.lod)
-                .map(|(_, allocation)| *allocation)
-        })
+}
+
+const fn progress_from_upload(upload: &PreviewUpload, deferred: bool) -> PreviewUploadProgress {
+    PreviewUploadProgress {
+        lod: upload.key.lod,
+        width: upload.width,
+        height: upload.height,
+        uploaded_rows: upload.uploaded_rows,
+        deferred,
+    }
 }
 
 fn effective_aspect_ratio(
@@ -1338,6 +1584,35 @@ fn scene_asset_rect(layout_mode: LayoutMode, assets: &[SceneAsset], asset_key: u
         })
 }
 
+fn write_rgba_strip(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    origin: wgpu::Origin3d,
+    bytes: &[u8],
+    width: u32,
+    rows: u32,
+) {
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin,
+            aspect: wgpu::TextureAspect::All,
+        },
+        bytes,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width.saturating_mul(4)),
+            rows_per_image: Some(rows),
+        },
+        wgpu::Extent3d {
+            width,
+            height: rows,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
 fn point_in_rect(point: [f64; 2], rect: [f32; 4]) -> bool {
     let min_x = f64::from(rect[0]);
     let min_y = f64::from(rect[1]);
@@ -1354,6 +1629,7 @@ fn instance_from_parts(
     rect: [f32; 4],
     color: [f32; 4],
     allocation: Option<AtlasAllocation>,
+    photo_detail: Option<&PhotoDetailSlot>,
     selected: bool,
     active: bool,
     quarter_turns: u8,
@@ -1366,18 +1642,32 @@ fn instance_from_parts(
         | (u32::from(selected) << 1)
         | (u32::from(crop_editing) << 4)
         | (u32::from(active) << 5);
-    let (uv_rect, layer) = allocation.map_or(([0.0, 0.0, 1.0, 1.0], 0), |slot| {
-        flags |= 1;
+    let (uv_rect, layer) = if let Some(detail) = photo_detail {
+        flags |= PHOTO_DETAIL_FLAG;
+        let extent = f32::from(PHOTO_DETAIL_MAX_EDGE);
         (
             [
-                slot.x as f32 / ATLAS_PAGE_SIZE[0] as f32,
-                slot.y as f32 / ATLAS_PAGE_SIZE[1] as f32,
-                slot.width as f32 / ATLAS_PAGE_SIZE[0] as f32,
-                slot.height as f32 / ATLAS_PAGE_SIZE[1] as f32,
+                0.0,
+                0.0,
+                (detail.width as f32 / extent).clamp(0.0, 1.0),
+                (detail.height as f32 / extent).clamp(0.0, 1.0),
             ],
-            slot.page,
+            0,
         )
-    });
+    } else {
+        allocation.map_or(([0.0, 0.0, 1.0, 1.0], 0), |slot| {
+            flags |= 1;
+            (
+                [
+                    slot.x as f32 / ATLAS_PAGE_SIZE[0] as f32,
+                    slot.y as f32 / ATLAS_PAGE_SIZE[1] as f32,
+                    slot.width as f32 / ATLAS_PAGE_SIZE[0] as f32,
+                    slot.height as f32 / ATLAS_PAGE_SIZE[1] as f32,
+                ],
+                slot.page,
+            )
+        })
+    };
     RenderInstance {
         rect,
         color,
@@ -1422,6 +1712,7 @@ fn generate_compare(instance_count: u32) -> Vec<RenderInstance> {
                 compare_layout_rect(index as usize, instance_count as usize, aspect_ratio),
                 card_color(index),
                 None,
+                None,
                 false,
                 false,
                 0,
@@ -1453,6 +1744,7 @@ fn generate_grid(instance_count: u32) -> Vec<RenderInstance> {
                 [x, y, card_width, card_height],
                 card_color(index),
                 None,
+                None,
                 false,
                 false,
                 0,
@@ -1478,6 +1770,7 @@ fn generate_canvas(instance_count: u32) -> Vec<RenderInstance> {
             instance_from_parts(
                 [angle.cos() * radius, angle.sin() * radius, width, height],
                 card_color(index.wrapping_mul(17)),
+                None,
                 None,
                 false,
                 false,
@@ -1515,10 +1808,11 @@ mod tests {
 
     use super::{
         AtlasAllocation, BROWSE_PREVIEW_LOD, CameraUniform, FRAME_LATENCY_WINDOW_SIZE, FrameLatencyWindow,
-        INSPECT_PREVIEW_LOD, LayoutMode, PreviewKey, SceneAsset, SyntheticRenderer, build_scene_nodes,
-        canvas_page_window, generate_instances, generate_scene_instances, grid_page_window, hit_test_scene,
-        is_resident_preview_target, query_scene_visibility, scene_asset_rect, scene_rect,
-        scene_rect_for_asset,
+        INSPECT_PREVIEW_LOD, LayoutMode, PHOTO_DETAIL_FLAG, PHOTO_DETAIL_MAX_EDGE, PhotoDetailSlot,
+        PreviewKey, PreviewStorage, ResidentPreview, SceneAsset, SyntheticRenderer, atlas_usable_edge,
+        build_scene_nodes, canvas_page_window, generate_instances, generate_scene_instances,
+        grid_page_window, hit_test_scene, is_resident_preview_target, preview_storage_for_size,
+        query_scene_visibility, scene_asset_rect, scene_rect, scene_rect_for_asset,
     };
 
     #[test]
@@ -1615,7 +1909,7 @@ mod tests {
             },
         );
         for layout in [LayoutMode::Grid, LayoutMode::Canvas] {
-            let instances = generate_scene_instances(layout, &assets, &allocations, 0.0);
+            let instances = generate_scene_instances(layout, &assets, &allocations, 0.0, None);
             assert_eq!(instances.len(), assets.len());
             assert!(
                 instances
@@ -1651,6 +1945,69 @@ mod tests {
         assert!(!is_resident_preview_target(&scene_assets, 99));
         scene_assets[0].resident = true;
         assert!(is_resident_preview_target(&scene_assets, 10));
+    }
+
+    #[test]
+    fn previews_that_exceed_the_padded_atlas_use_the_photo_detail_target() {
+        assert_eq!(atlas_usable_edge(), 2_044);
+        assert_eq!(preview_storage_for_size(1_280, 960), Ok(PreviewStorage::Atlas));
+        assert_eq!(
+            preview_storage_for_size(2_048, 1_536),
+            Ok(PreviewStorage::PhotoDetail)
+        );
+        assert_eq!(
+            preview_storage_for_size(u32::from(PHOTO_DETAIL_MAX_EDGE), 2_304),
+            Ok(PreviewStorage::PhotoDetail)
+        );
+        assert!(preview_storage_for_size(4_097, 64).is_err());
+    }
+
+    #[test]
+    fn focus_samples_photo_detail_instead_of_a_640_atlas_slot() {
+        let detail = PhotoDetailSlot {
+            asset_key: 7,
+            lod: PHOTO_DETAIL_MAX_EDGE,
+            width: 3_000,
+            height: 2_000,
+        };
+        let mut allocations = HashMap::new();
+        allocations.insert(
+            PreviewKey {
+                asset_key: 7,
+                lod: 640,
+            },
+            AtlasAllocation {
+                page: 0,
+                x: 2,
+                y: 2,
+                width: 640,
+                height: 427,
+            },
+        );
+        let asset = SceneAsset {
+            grid_rect: None,
+            asset_key: 7,
+            layout_index: 0,
+            resident: true,
+            aspect_ratio: 1.5,
+            color_seed: 1,
+            quarter_turns: 0,
+            straighten_degrees: 0.0,
+            crop_rect: [0.0, 0.0, 1.0, 1.0],
+            crop_editing: false,
+            canvas_rect: None,
+            selected: false,
+            active: true,
+        };
+        let instances =
+            generate_scene_instances(LayoutMode::Focus, &[asset], &allocations, 0.0, Some(&detail));
+        assert_eq!(instances.len(), 1);
+        assert_eq!(
+            instances[0].texture_info[1] & PHOTO_DETAIL_FLAG,
+            PHOTO_DETAIL_FLAG
+        );
+        assert!((instances[0].uv_rect[2] - 3_000.0 / f32::from(PHOTO_DETAIL_MAX_EDGE)).abs() < 1.0e-5);
+        assert_eq!(instances[0].texture_info[1] & 1, 0);
     }
 
     #[test]
@@ -1965,10 +2322,12 @@ mod tests {
             grid_rect: Some([300.0, 40.0, 160.0, 90.0]),
             ..asset
         };
-        let faded = generate_scene_instances(LayoutMode::Focus, &[asset, neighbor], &HashMap::new(), 0.4);
+        let faded =
+            generate_scene_instances(LayoutMode::Focus, &[asset, neighbor], &HashMap::new(), 0.4, None);
         assert_eq!(faded.len(), 2);
         assert!((faded[1].color[3] - 0.4).abs() < 1.0e-5);
-        let hidden = generate_scene_instances(LayoutMode::Focus, &[asset, neighbor], &HashMap::new(), 0.0);
+        let hidden =
+            generate_scene_instances(LayoutMode::Focus, &[asset, neighbor], &HashMap::new(), 0.0, None);
         assert_eq!(hidden.len(), 1);
     }
 
@@ -2059,7 +2418,7 @@ mod tests {
                 active: true,
             },
         ];
-        let instances = generate_scene_instances(LayoutMode::Focus, &assets, &HashMap::new(), 0.0);
+        let instances = generate_scene_instances(LayoutMode::Focus, &assets, &HashMap::new(), 0.0, None);
         let (nodes, asset_indices) = build_scene_nodes(LayoutMode::Focus, &assets);
 
         assert_eq!(instances.len(), 1);
@@ -2087,7 +2446,7 @@ mod tests {
                 active: index == 0,
             })
             .collect::<Vec<_>>();
-        let instances = generate_scene_instances(LayoutMode::Compare, &assets, &HashMap::new(), 0.0);
+        let instances = generate_scene_instances(LayoutMode::Compare, &assets, &HashMap::new(), 0.0, None);
         let (nodes, asset_indices) = build_scene_nodes(LayoutMode::Compare, &assets);
 
         assert_eq!(instances.len(), 6);
@@ -2111,7 +2470,7 @@ mod tests {
     }
 
     #[test]
-    fn focus_prefers_640_but_falls_back_to_160() {
+    fn focus_samples_the_highest_resident_atlas_lod() {
         let low = AtlasAllocation {
             page: 0,
             x: 2,
@@ -2119,12 +2478,19 @@ mod tests {
             width: 160,
             height: 90,
         };
-        let high = AtlasAllocation {
+        let inspect = AtlasAllocation {
             page: 1,
             x: 2,
             y: 2,
-            width: 640,
-            height: 360,
+            width: 1_280,
+            height: 853,
+        };
+        let detail = AtlasAllocation {
+            page: 2,
+            x: 2,
+            y: 2,
+            width: 2_000,
+            height: 1_333,
         };
         let mut allocations = HashMap::new();
         allocations.insert(
@@ -2134,16 +2500,46 @@ mod tests {
             },
             low,
         );
-        assert_eq!(super::allocation_for_asset(&allocations, 42, 640), Some(low));
+        assert_eq!(super::allocation_for_asset(&allocations, 42), Some(low));
         allocations.insert(
             PreviewKey {
                 asset_key: 42,
-                lod: 640,
+                lod: 1_280,
             },
-            high,
+            inspect,
         );
-        assert_eq!(super::allocation_for_asset(&allocations, 42, 640), Some(high));
-        assert_eq!(super::allocation_for_asset(&allocations, 42, 160), Some(low));
+        allocations.insert(
+            PreviewKey {
+                asset_key: 42,
+                lod: PHOTO_DETAIL_MAX_EDGE,
+            },
+            detail,
+        );
+        assert_eq!(super::allocation_for_asset(&allocations, 42), Some(detail));
+        assert_eq!(
+            super::resident_preview(None, &allocations, 42),
+            Some(ResidentPreview {
+                lod: PHOTO_DETAIL_MAX_EDGE,
+                width: 2_000,
+                height: 1_333,
+                storage: PreviewStorage::Atlas,
+            })
+        );
+        let photo_detail = PhotoDetailSlot {
+            asset_key: 42,
+            lod: PHOTO_DETAIL_MAX_EDGE,
+            width: 4_096,
+            height: 2_731,
+        };
+        assert_eq!(
+            super::resident_preview(Some(&photo_detail), &allocations, 42),
+            Some(ResidentPreview {
+                lod: PHOTO_DETAIL_MAX_EDGE,
+                width: 4_096,
+                height: 2_731,
+                storage: PreviewStorage::PhotoDetail,
+            })
+        );
     }
 
     #[test]

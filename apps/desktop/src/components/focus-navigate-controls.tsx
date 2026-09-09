@@ -1,0 +1,110 @@
+import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
+import * as stylex from '@stylexjs/stylex';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
+
+interface FocusNavigateControlsProps {
+  readonly canPrevious: boolean;
+  readonly canNext: boolean;
+  readonly previousLabel: string;
+  readonly nextLabel: string;
+  readonly onNavigate: (delta: -1 | 1) => void;
+}
+
+const styles = stylex.create({
+  root: {
+    position: 'absolute',
+    inset: 0,
+    zIndex: 12,
+    pointerEvents: 'none',
+  },
+  previous: {
+    position: 'absolute',
+    left: 12,
+    top: '50%',
+    transform: 'translateY(-50%)',
+  },
+  next: {
+    position: 'absolute',
+    right: 12,
+    top: '50%',
+    transform: 'translateY(-50%)',
+  },
+  button: {
+    width: 40,
+    height: 40,
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    pointerEvents: 'auto',
+    borderWidth: 1,
+    borderStyle: 'solid',
+    borderColor: viewerTokens.border,
+    borderRadius: viewerTokens.radiusMedium,
+    backgroundColor: viewerTokens.surfaceRaised,
+    color: viewerTokens.text,
+    boxShadow: `0 8px 20px ${viewerTokens.shadow}`,
+    cursor: 'pointer',
+    userSelect: 'none',
+    transition: 'background-color 120ms ease, color 120ms ease, border-color 120ms ease',
+    ':hover': {
+      backgroundColor: viewerTokens.surfaceSelected,
+      color: viewerTokens.text,
+    },
+    ':focus-visible': {
+      outline: `2px solid ${viewerTokens.focus}`,
+      outlineOffset: 2,
+    },
+    ':disabled': {
+      opacity: 0.4,
+      cursor: 'default',
+    },
+    ':disabled:hover': {
+      backgroundColor: viewerTokens.surfaceRaised,
+      color: viewerTokens.text,
+    },
+    '@media (prefers-reduced-motion: reduce)': {
+      transitionDuration: '1ms',
+    },
+  },
+});
+
+export function FocusNavigateControls({
+  canPrevious,
+  canNext,
+  previousLabel,
+  nextLabel,
+  onNavigate,
+}: FocusNavigateControlsProps) {
+  return (
+    <nav {...stylex.props(styles.root)} aria-label="Navigation des images">
+      <div {...stylex.props(styles.previous)}>
+        <button
+          type="button"
+          data-testid="focus-navigate-previous"
+          {...stylex.props(styles.button)}
+          aria-label={previousLabel}
+          disabled={!canPrevious}
+          tabIndex={-1}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => onNavigate(-1)}
+        >
+          <ChevronLeft size={18} strokeWidth={1.7} aria-hidden="true" />
+        </button>
+      </div>
+      <div {...stylex.props(styles.next)}>
+        <button
+          type="button"
+          data-testid="focus-navigate-next"
+          {...stylex.props(styles.button)}
+          aria-label={nextLabel}
+          disabled={!canNext}
+          tabIndex={-1}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => onNavigate(1)}
+        >
+          <ChevronRight size={18} strokeWidth={1.7} aria-hidden="true" />
+        </button>
+      </div>
+    </nav>
+  );
+}

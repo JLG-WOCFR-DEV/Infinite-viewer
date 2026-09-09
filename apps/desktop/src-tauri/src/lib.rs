@@ -32,11 +32,11 @@ use std::time::{Duration, Instant};
 use app_paths::app_data_directory;
 use atlas_app::{
     PreviewIngestResult, ViewportAccessibilitySnapshot, ViewportBenchmarkSnapshot,
-    ViewportFocusInspectPayload, ViewportGridDensityPayload, ViewportGridLayoutItem,
-    ViewportGridNavigatePayload, ViewportGridNavigateResult, ViewportGridSnapshot, ViewportInputBatch,
-    ViewportInputResult, ViewportPageWindow, ViewportPickPayload, ViewportPickResult, ViewportReplayResult,
-    ViewportRevealPayload, ViewportScenePayload, ViewportSyncPayload, ViewportSyncResult,
-    ViewportVisibilitySnapshot,
+    ViewportDisplayedPreviewSnapshot, ViewportFocusInspectPayload, ViewportGridDensityPayload,
+    ViewportGridLayoutItem, ViewportGridNavigatePayload, ViewportGridNavigateResult, ViewportGridSnapshot,
+    ViewportInputBatch, ViewportInputResult, ViewportPageWindow, ViewportPickPayload, ViewportPickResult,
+    ViewportReplayResult, ViewportRevealPayload, ViewportScenePayload, ViewportSyncPayload,
+    ViewportSyncResult, ViewportVisibilitySnapshot,
 };
 use atlas_media_protocol::{BufferLease, ColorSpace, ImageBufferDescriptor, PixelFormat};
 use file_type_host::FileTypeHostState;
@@ -120,6 +120,7 @@ macro_rules! desktop_invoke_handler {
             viewport_pick,
             viewport_reveal_item,
             viewport_visibility_snapshot,
+            viewport_displayed_preview,
             viewport_accessibility_snapshot,
             viewport_page_window,
             viewport_ingest_preview,
@@ -673,8 +674,16 @@ fn ensure_media_dispatch_loop(app: &AppHandle) {
             }
             let events = std::mem::take(&mut pending);
             for event in events {
-                let Some((asset_id, location_key, lod, geometry_revision, image, lease)) =
-                    media.dispatched_preview_from_event(&event)
+                let Some((
+                    asset_id,
+                    location_key,
+                    lod,
+                    geometry_revision,
+                    image,
+                    lease,
+                    display_width,
+                    display_height,
+                )) = media.dispatched_preview_from_event(&event)
                 else {
                     continue;
                 };
@@ -687,6 +696,8 @@ fn ensure_media_dispatch_loop(app: &AppHandle) {
                         lod,
                         image,
                         lease,
+                        display_width: Some(display_width),
+                        display_height: Some(display_height),
                     },
                 )
                 .await
@@ -927,6 +938,34 @@ async fn viewport_visibility_snapshot(
 }
 
 #[tauri::command]
+async fn viewport_displayed_preview(
+    state: State<'_, ViewportState>,
+) -> Result<ViewportDisplayedPreviewSnapshot, String> {
+    let host_guard = state.host.lock().await;
+    Ok(host_guard.as_ref().map_or_else(
+        || ViewportDisplayedPreviewSnapshot {
+            item_id: None,
+            asset_id: None,
+            label: None,
+            source_width: None,
+            source_height: None,
+            resident_width: None,
+            resident_height: None,
+            resident_lod: None,
+            storage: "none".to_owned(),
+            upload_lod: None,
+            upload_percent: None,
+            pending_uploads: 0,
+            deferred_uploads: 0,
+            screen_css_width: None,
+            screen_css_height: None,
+            dpi_scale: 1.0,
+        },
+        ViewportHost::displayed_preview_snapshot,
+    ))
+}
+
+#[tauri::command]
 async fn viewport_accessibility_snapshot(
     state: State<'_, ViewportState>,
 ) -> Result<ViewportAccessibilitySnapshot, String> {
@@ -969,6 +1008,10 @@ struct ViewportIngestPreviewPayload {
     lod: u16,
     image: ImageBufferDescriptor,
     lease: BufferLease,
+    #[serde(default)]
+    display_width: Option<u32>,
+    #[serde(default)]
+    display_height: Option<u32>,
 }
 
 #[tauri::command]
@@ -992,6 +1035,8 @@ async fn ingest_dispatched_preview(
         lod,
         image,
         lease,
+        display_width,
+        display_height,
     } = payload;
     let release_with_error = |message: String| {
         let _release_result = media_state.release_lease(lease.lease_id);
@@ -1036,6 +1081,9 @@ async fn ingest_dispatched_preview(
                     image.height,
                     bytes.clone(),
                 );
+                if let (Some(width), Some(height)) = (display_width, display_height) {
+                    host.note_source_pixels(location_key.as_u128(), width, height);
+                }
                 notify_pending_viewport_presentation(viewport_state.inner(), host);
                 result
             }
@@ -1071,7 +1119,13 @@ async fn ingest_dispatched_preview(
     let release_result = media_state.release_lease(lease.lease_id);
     match release_result {
         Ok(()) => {
-            if let Ok(Some(page)) = app.state::<ViewerSessionState>().present_item(location_key) {
+            let viewer = app.state::<ViewerSessionState>();
+            if let (Some(width), Some(height)) = (display_width, display_height)
+                && let Ok(Some(page)) = viewer.record_item_dimensions(location_key, width, height)
+            {
+                let _ = app.emit(viewer_commands::VIEWER_SNAPSHOT_EVENT, &page);
+            }
+            if let Ok(Some(page)) = viewer.present_item(location_key) {
                 let _ = app.emit(viewer_commands::VIEWER_SNAPSHOT_EVENT, &page);
             }
             Ok(PreviewIngestResult {

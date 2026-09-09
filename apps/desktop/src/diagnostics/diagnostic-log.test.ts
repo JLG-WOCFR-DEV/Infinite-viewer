@@ -80,6 +80,15 @@ describe('diagnostic log', () => {
           overscanCount: 0,
           candidateCount: 0,
           assetCount: 3,
+          displayed: {
+            itemId: 'item-photo',
+            fileName: 'photo.jpg',
+            sourceWidth: 6000,
+            sourceHeight: 4000,
+            requestedLods: [160, 640, 1280, 4096],
+            lods: [{ lod: 160, origin: 'cache' }],
+            gpu: null,
+          },
         },
       },
       second.entries,
@@ -89,6 +98,7 @@ describe('diagnostic log', () => {
     expect(report).toContain('Catalogue ready · 3 images');
     expect(report).toContain('Renderer prêt · dx12');
     expect(report).toContain('visibles 0');
+    expect(report).toContain('Affichage photo.jpg · source 6000×4000');
     expect(report).toContain('Viewport synchronization failed');
     expect(report).not.toMatch(/data:image|base64,/i);
     expect(diagnosticReportFileName(1_700_000_000_000)).toBe('infinite-viewer-diagnostic-1700000000000.txt');

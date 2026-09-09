@@ -252,6 +252,34 @@ fn has_image_candidate_extension(file_name: &[u8], platform: NativePathPlatform)
     )
 }
 
+/// Best-effort media type from a native file-name payload, without opening the file.
+#[must_use]
+pub fn image_candidate_media_type(file_name: &[u8], platform: NativePathPlatform) -> &'static str {
+    let Some(mut extension) = extension_bytes(file_name, platform) else {
+        return "application/octet-stream";
+    };
+    for byte in &mut extension {
+        byte.make_ascii_lowercase();
+    }
+    match extension.as_slice() {
+        b"svg" | b"svgz" => "image/svg+xml",
+        b"png" | b"apng" => "image/png",
+        b"jpg" | b"jpeg" | b"jfif" => "image/jpeg",
+        b"webp" => "image/webp",
+        b"gif" => "image/gif",
+        b"bmp" => "image/bmp",
+        b"tif" | b"tiff" => "image/tiff",
+        b"avif" => "image/avif",
+        b"jxl" => "image/jxl",
+        b"heic" | b"heics" => "image/heic",
+        b"heif" | b"hif" => "image/heif",
+        b"psd" | b"psb" => "image/vnd.adobe.photoshop",
+        b"jp2" | b"jpg2" | b"jpf" => "image/jp2",
+        b"j2k" | b"j2c" | b"jpc" => "image/j2c",
+        _ => "application/octet-stream",
+    }
+}
+
 fn extension_bytes(file_name: &[u8], platform: NativePathPlatform) -> Option<Vec<u8>> {
     match platform {
         NativePathPlatform::Unix => {
@@ -286,7 +314,10 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use super::{EnumerateError, EnumerationCancellation, enumerate_direct_siblings};
+    use super::{
+        EnumerateError, EnumerationCancellation, enumerate_direct_siblings, image_candidate_media_type,
+    };
+    use atlas_native_path_key::NativePathPlatform;
 
     fn write_file(path: &Path) -> Result<(), EnumerateError> {
         fs::write(path, b"not-decoded")?;
@@ -319,6 +350,35 @@ mod tests {
                 .entries
                 .iter()
                 .any(|entry| entry.opened && entry.file_name == b"10.jpg")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn lists_svg_and_svgz_as_image_siblings() -> Result<(), EnumerateError> {
+        let root = tempfile::tempdir()?;
+        let root_path = root.path().canonicalize()?;
+        write_file(&root_path.join("icon.svg"))?;
+        write_file(&root_path.join("icon.svgz"))?;
+        write_file(&root_path.join("notes.txt"))?;
+        let listing = enumerate_direct_siblings(
+            &root_path.join("icon.svg"),
+            false,
+            &EnumerationCancellation::default(),
+        )?;
+        let names: Vec<&[u8]> = listing
+            .entries
+            .iter()
+            .map(|entry| entry.file_name.as_slice())
+            .collect();
+        assert_eq!(names, vec![b"icon.svg".as_slice(), b"icon.svgz".as_slice()]);
+        assert_eq!(
+            image_candidate_media_type(b"icon.svg", NativePathPlatform::Unix),
+            "image/svg+xml"
+        );
+        assert_eq!(
+            image_candidate_media_type(b"icon.svgz", NativePathPlatform::Unix),
+            "image/svg+xml"
         );
         Ok(())
     }

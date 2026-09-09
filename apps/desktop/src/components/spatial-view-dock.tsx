@@ -16,6 +16,8 @@ interface SpatialViewDockProps {
   readonly selectedLocationCount: number;
   readonly activePosition: number | null;
   readonly activeTotal: number;
+  readonly canPrevious: boolean;
+  readonly canNext: boolean;
   readonly navigationScope: 'library' | 'selection';
   readonly commandPaletteOpen: boolean;
   readonly preferencesOpen: boolean;
@@ -69,6 +71,8 @@ export function SpatialViewDock({
   selectedLocationCount,
   activePosition,
   activeTotal,
+  canPrevious,
+  canNext,
   navigationScope,
   commandPaletteOpen,
   preferencesOpen,
@@ -103,6 +107,8 @@ export function SpatialViewDock({
         selectedLocationCount={selectedLocationCount}
         activePosition={activePosition}
         activeTotal={activeTotal}
+        canPrevious={canPrevious}
+        canNext={canNext}
         navigationScope={navigationScope}
         onNavigateFocus={onNavigateFocus}
         onSelectLayout={onSelectLayout}

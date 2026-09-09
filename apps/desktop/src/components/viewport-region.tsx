@@ -23,6 +23,7 @@ import {
   type RefObject,
 } from 'react';
 
+import { isVectorMediaType } from '../hooks/preview-scheduling';
 import { useViewportInput } from '../hooks/use-viewport-input';
 import {
   pickViewportAsset,
@@ -31,6 +32,7 @@ import {
   syncViewport,
 } from '../services/viewport-service';
 import type { AssetSelectionMode } from '../stores/use-library-store';
+import { FocusNavigateControls } from './focus-navigate-controls';
 
 const SYNTHETIC_INSTANCES = 50_000;
 
@@ -57,6 +59,11 @@ interface ViewportRegionProps {
   readonly onOpenImage?: (() => void) | undefined;
   readonly onOpenSamples: () => void;
   readonly dropHover: boolean;
+  readonly canPrevious: boolean;
+  readonly canNext: boolean;
+  readonly navigatePreviousLabel: string;
+  readonly navigateNextLabel: string;
+  readonly onNavigateFocus: (delta: -1 | 1) => void;
   readonly onCropPreviewChange: (assetId: string, crop: NormalizedCrop) => void;
   readonly onCanvasPositionChange: (
     update: CanvasPositionBatchUpdate,
@@ -257,6 +264,7 @@ function buildScenePayload(
         accessibilityLabel: asset.fileName,
         sourceWidth: asset.width ?? undefined,
         sourceHeight: asset.height ?? undefined,
+        vector: isVectorMediaType(asset.mediaType),
       };
     }),
   };
@@ -354,6 +362,11 @@ export function ViewportRegion({
   onOpenImage,
   onOpenSamples,
   dropHover,
+  canPrevious,
+  canNext,
+  navigatePreviousLabel,
+  navigateNextLabel,
+  onNavigateFocus,
   onCropPreviewChange,
   onCanvasPositionChange,
   onCanvasSelectionSet,
@@ -671,6 +684,15 @@ export function ViewportRegion({
           />
         ) : null}
       </div>
+      {layoutMode === 'focus' ? (
+        <FocusNavigateControls
+          canPrevious={canPrevious}
+          canNext={canNext}
+          previousLabel={navigatePreviousLabel}
+          nextLabel={navigateNextLabel}
+          onNavigate={onNavigateFocus}
+        />
+      ) : null}
     </main>
   );
 }

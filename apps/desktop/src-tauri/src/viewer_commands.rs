@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -7,7 +7,7 @@ use atlas_native_path_key::NativePathKey;
 use atlas_viewer_session::{
     ContentItemId, ContentRevision, DeliveryDecision, EnumerationCancellation, NavigateCommand, SessionItem,
     SourceCapabilityId, SourceRef, ViewerSession, ViewerSnapshot, enumerate_direct_siblings,
-    path_is_image_candidate,
+    image_candidate_media_type, path_is_image_candidate,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -21,7 +21,7 @@ pub const VIEWER_OPENED_EVENT: &str = "viewer://opened";
 
 const IMAGE_DIALOG_EXTENSIONS: &[&str] = &[
     "apng", "avif", "bmp", "dds", "dng", "exr", "gif", "hdr", "heic", "heif", "ico", "j2k", "jp2", "jpeg",
-    "jpg", "jxl", "png", "psd", "svg", "tif", "tiff", "webp",
+    "jpg", "jxl", "png", "psd", "svg", "svgz", "tif", "tiff", "webp",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +41,7 @@ pub struct ViewerSessionState {
 struct ViewerSessionInner {
     session: Option<ViewerSession>,
     pending_paths: VecDeque<PathBuf>,
+    dimensions: HashMap<Uuid, (u32, u32)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -75,17 +76,39 @@ impl ViewerSessionState {
             .inner
             .lock()
             .map_err(|_| "viewer session lock is poisoned".to_owned())?;
-        let Some(session) = inner.session.as_mut() else {
+        {
+            let Some(session) = inner.session.as_mut() else {
+                return Ok(None);
+            };
+            let generation = session.request_generation();
+            if session.present(ContentItemId::from_uuid(item_id), generation) != DeliveryDecision::Present {
+                return Ok(None);
+            }
+        }
+        Ok(inner
+            .session
+            .as_ref()
+            .map(|session| session_page(session, &inner.dimensions)))
+    }
+
+    pub fn record_item_dimensions(
+        &self,
+        item_id: Uuid,
+        width: u32,
+        height: u32,
+    ) -> Result<Option<ViewerSessionPage>, String> {
+        if width == 0 || height == 0 {
+            return Ok(None);
+        }
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| "viewer session lock is poisoned".to_owned())?;
+        inner.dimensions.insert(item_id, (width, height));
+        let Some(session) = inner.session.as_ref() else {
             return Ok(None);
         };
-        let generation = session.request_generation();
-        if session.present(ContentItemId::from_uuid(item_id), generation) == DeliveryDecision::Present {
-            let page = session_page(session);
-            drop(inner);
-            Ok(Some(page))
-        } else {
-            Ok(None)
-        }
+        Ok(Some(session_page(session, &inner.dimensions)))
     }
 }
 
@@ -182,7 +205,10 @@ pub fn viewer_snapshot(state: State<'_, ViewerSessionState>) -> Result<Option<Vi
         .inner
         .lock()
         .map_err(|_| "viewer session lock is poisoned".to_owned())?;
-    Ok(inner.session.as_ref().map(session_page))
+    Ok(inner
+        .session
+        .as_ref()
+        .map(|session| session_page(session, &inner.dimensions)))
 }
 
 #[tauri::command]
@@ -209,17 +235,21 @@ pub fn viewer_navigate(
             .inner
             .lock()
             .map_err(|_| "viewer session lock is poisoned".to_owned())?;
-        let session = inner
+        {
+            let session = inner
+                .session
+                .as_mut()
+                .ok_or_else(|| "viewer session is not open".to_owned())?;
+            session
+                .navigate(ContentRevision::from_raw(content_revision), parsed)
+                .map_err(|error| error.to_string())?;
+            submit_session_preloads(&media, session)?;
+        }
+        inner
             .session
-            .as_mut()
-            .ok_or_else(|| "viewer session is not open".to_owned())?;
-        session
-            .navigate(ContentRevision::from_raw(content_revision), parsed)
-            .map_err(|error| error.to_string())?;
-        submit_session_preloads(&media, session)?;
-        let page = session_page(session);
-        drop(inner);
-        page
+            .as_ref()
+            .map(|session| session_page(session, &inner.dimensions))
+            .ok_or_else(|| "viewer session is not open".to_owned())?
     };
     let _ = app.emit(VIEWER_SNAPSHOT_EVENT, &page);
     Ok(page)
@@ -287,7 +317,7 @@ pub fn open_image_path(app: &AppHandle, path: &Path) -> Result<ViewerSessionPage
         media.register_session_source(item.item_id.as_uuid(), &path)?;
     }
 
-    let page = session_page(&session);
+    let page = session_page(&session, &HashMap::new());
     submit_session_preloads(&media, &session)?;
 
     let viewer_state = app.state::<ViewerSessionState>();
@@ -297,6 +327,7 @@ pub fn open_image_path(app: &AppHandle, path: &Path) -> Result<ViewerSessionPage
         .map_err(|_| "viewer session lock is poisoned".to_owned())?;
     inner.session = Some(session);
     inner.pending_paths.clear();
+    inner.dimensions.clear();
     drop(inner);
     let _ = app.emit(VIEWER_SNAPSHOT_EVENT, &page);
     let _ = app.emit(VIEWER_OPENED_EVENT, &page);
@@ -305,7 +336,7 @@ pub fn open_image_path(app: &AppHandle, path: &Path) -> Result<ViewerSessionPage
 
 const SNAPSHOT_UI_ITEM_LIMIT: usize = 256;
 
-fn session_page(session: &ViewerSession) -> ViewerSessionPage {
+fn session_page(session: &ViewerSession, dimensions: &HashMap<Uuid, (u32, u32)>) -> ViewerSessionPage {
     let snapshot = session.snapshot();
     let items = session.items();
     let requested_index = session
@@ -320,7 +351,7 @@ fn session_page(session: &ViewerSession) -> ViewerSessionPage {
             .enumerate()
             .skip(window.start)
             .take(window.len)
-            .map(|(index, item)| session_item_payload(session.id().as_uuid(), index, item))
+            .map(|(index, item)| session_item_payload(session.id().as_uuid(), index, item, dimensions))
             .collect(),
     }
 }
@@ -350,8 +381,17 @@ fn session_item_display_name(item: &SessionItem) -> String {
         .unwrap_or_else(|| String::from_utf8_lossy(&item.file_name).into_owned())
 }
 
-fn session_item_payload(session_id: Uuid, layout_index: usize, item: &SessionItem) -> BrowseAssetPayload {
+fn session_item_payload(
+    session_id: Uuid,
+    layout_index: usize,
+    item: &SessionItem,
+    dimensions: &HashMap<Uuid, (u32, u32)>,
+) -> BrowseAssetPayload {
     let file_name = session_item_display_name(item);
+    let (width, height) = dimensions
+        .get(&item.item_id.as_uuid())
+        .copied()
+        .map_or((None, None), |(width, height)| (Some(width), Some(height)));
     BrowseAssetPayload {
         asset_id: item.item_id.to_string(),
         location_key: item.item_id.to_string(),
@@ -359,9 +399,9 @@ fn session_item_payload(session_id: Uuid, layout_index: usize, item: &SessionIte
         root_id: session_id.to_string(),
         relative_path: file_name.clone(),
         file_name,
-        media_type: "application/octet-stream".to_owned(),
-        width: None,
-        height: None,
+        media_type: image_candidate_media_type(&item.file_name, item.path_key.platform()).to_owned(),
+        width,
+        height,
         rating: 0,
         favorite: false,
         label: None,
@@ -383,7 +423,7 @@ fn submit_session_preloads(media: &MediaWorkerState, session: &ViewerSession) ->
             continue;
         }
         let max_edge = if requested == Some(item.item_id) {
-            renderer_wgpu::INSPECT_PREVIEW_LOD.max(renderer_wgpu::FOCUS_PREVIEW_LOD)
+            renderer_wgpu::PHOTO_DETAIL_MAX_EDGE
         } else {
             renderer_wgpu::FOCUS_PREVIEW_LOD
         };
@@ -431,6 +471,10 @@ mod tests {
         std::fs::write(&notes, b"not an image").map_err(|error| error.to_string())?;
         assert_eq!(classify_drop(std::slice::from_ref(&folder)), DropIntent::Folder);
         assert_eq!(classify_drop(std::slice::from_ref(&image)), DropIntent::Images);
+        let vector = root.path().join("icon.svg");
+        std::fs::write(&vector, b"<svg xmlns='http://www.w3.org/2000/svg'/>")
+            .map_err(|error| error.to_string())?;
+        assert_eq!(classify_drop(std::slice::from_ref(&vector)), DropIntent::Images);
         assert_eq!(classify_drop(&[folder, image]), DropIntent::Mixed);
         assert_eq!(classify_drop(std::slice::from_ref(&notes)), DropIntent::Rejected);
         Ok(())

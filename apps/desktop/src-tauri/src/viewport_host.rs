@@ -23,20 +23,21 @@ use atlas_accessibility_bridge::{VirtualAccessibilityNode, VirtualAccessibilityT
 use atlas_app::{
     NormalizedCropPayload, ThemeMode, ViewportAccessibilityNode, ViewportAccessibilitySnapshot,
     ViewportBenchmarkSnapshot, ViewportCanvasPositionCommit, ViewportCanvasSelectionCommit,
-    ViewportCropUpdate, ViewportFocusInspectMode, ViewportInputBatch, ViewportInputResult,
-    ViewportPageWindow, ViewportPickPayload, ViewportPickResult, ViewportReplayResult, ViewportScenePayload,
-    ViewportSyncPayload, ViewportSyncResult, ViewportVisibilitySnapshot,
+    ViewportCropUpdate, ViewportDisplayedPreviewSnapshot, ViewportFocusInspectMode, ViewportInputBatch,
+    ViewportInputResult, ViewportPageWindow, ViewportPickPayload, ViewportPickResult, ViewportReplayResult,
+    ViewportSceneAsset, ViewportScenePayload, ViewportSyncPayload, ViewportSyncResult,
+    ViewportVisibilitySnapshot,
 };
 use atlas_geometry_core::{CropDrag, CropDragConstraints, NormalizedRect, hit_test_crop_handle};
 use glam::{DVec2, Vec2};
 use renderer_wgpu::{
-    CameraUniform, SYNTHETIC_INSTANCE_COUNT, SceneAsset, SyntheticRenderer, canvas_page_window,
-    grid_page_window,
+    CameraUniform, PreviewStorage, SYNTHETIC_INSTANCE_COUNT, SceneAsset, SyntheticRenderer,
+    canvas_page_window, grid_page_window,
 };
 use tauri::WebviewWindow;
 use viewport_engine::{
-    COMPARE_MAX_ITEMS, Camera, FOCUS_FIT_MARGIN_PX, FOCUS_TRANSITION_SECONDS, FocusInspectKind, LayoutMode,
-    ViewportController, ViewportInputEvent, displayed_source_pixels,
+    COMPARE_MAX_ITEMS, Camera, FOCUS_FIT_MARGIN_PX, FOCUS_TRANSITION_SECONDS, FocusInspectAction,
+    FocusInspectKind, LayoutMode, ViewportController, ViewportInputEvent, resolve_focus_inspect,
 };
 
 #[cfg(target_os = "linux")]
@@ -77,6 +78,24 @@ struct FocusSource {
     quarter_turns: u8,
     crop_rect: [f32; 4],
     crop_editing: bool,
+}
+
+fn focus_source_from_scene(assets: &[ViewportSceneAsset]) -> (Option<FocusSource>, bool) {
+    let Some(active) = assets.iter().find(|asset| asset.active) else {
+        return (None, false);
+    };
+    let source = active.source_width.filter(|value| *value > 0).and_then(|width| {
+        let height = active.source_height.filter(|value| *value > 0)?;
+        Some(FocusSource {
+            asset_key: stable_asset_key(&active.item_id),
+            source_width: width,
+            source_height: height,
+            quarter_turns: active.quarter_turns,
+            crop_rect: active.crop_rect,
+            crop_editing: active.crop_editing,
+        })
+    });
+    (source, active.vector)
 }
 
 const CANVAS_DRAG_THRESHOLD_PX: f32 = 4.0;
@@ -121,6 +140,15 @@ struct CanvasInputOutcome {
     selection: Option<ViewportCanvasSelectionCommit>,
 }
 
+#[derive(Debug, Clone)]
+struct ScenePreviewIdentity {
+    item_id: String,
+    asset_id: String,
+    label: String,
+    source_width: Option<u32>,
+    source_height: Option<u32>,
+}
+
 pub struct ViewportHost {
     instance: wgpu::Instance,
     surface: wgpu::Surface<'static>,
@@ -136,6 +164,7 @@ pub struct ViewportHost {
     presentation_pending: bool,
     last_payload: ViewportSyncPayload,
     scene_item_ids: HashMap<u128, String>,
+    scene_preview: HashMap<u128, ScenePreviewIdentity>,
     scene_accessibility: HashMap<u128, VirtualAccessibilityNode>,
     accessibility_tree: VirtualAccessibilityTree,
     scene_revision: u64,
@@ -149,6 +178,7 @@ pub struct ViewportHost {
     focus_inspect: FocusInspectKind,
     focus_origin: LayoutMode,
     focus_source: Option<FocusSource>,
+    focus_vector: bool,
     fitted_focus_asset: Option<u128>,
     crop_interaction: Option<CropInteraction>,
     canvas_interaction: Option<CanvasInteraction>,
@@ -401,6 +431,7 @@ impl ViewportHost {
             presentation_pending: false,
             last_payload: payload.clone(),
             scene_item_ids: HashMap::new(),
+            scene_preview: HashMap::new(),
             scene_accessibility: HashMap::new(),
             accessibility_tree: VirtualAccessibilityTree::default(),
             scene_revision: 0,
@@ -414,6 +445,7 @@ impl ViewportHost {
             focus_inspect: FocusInspectKind::Fit,
             focus_origin: LayoutMode::Grid,
             focus_source: None,
+            focus_vector: false,
             fitted_focus_asset: None,
             crop_interaction: None,
             canvas_interaction: None,
@@ -502,6 +534,7 @@ impl ViewportHost {
             } else if previous_layout == LayoutMode::Focus {
                 self.fitted_focus_asset = None;
                 self.focus_source = None;
+                self.focus_vector = false;
                 self.focus_inspect = FocusInspectKind::Fit;
                 self.renderer.set_focus_neighbor_opacity(&self.queue, 0.0);
                 if let Some(camera) = self.camera_bookmarks.get(&payload.layout_mode).copied() {
@@ -789,6 +822,7 @@ impl ViewportHost {
         self.synchronize_crop_interaction(&payload);
         self.update_grid_metadata(&payload);
         self.scene_item_ids.clear();
+        self.scene_preview.clear();
         self.scene_accessibility.clear();
         let total_assets = payload.total_assets;
         self.scene_total_assets = total_assets;
@@ -826,28 +860,24 @@ impl ViewportHost {
                     .collect::<HashMap<_, _>>()
             });
         let catalog_canvas = self.canvas_layout_rect_map();
-        let next_focus_source = payload
-            .assets
-            .iter()
-            .find(|asset| asset.active)
-            .and_then(|active| {
-                let width = active.source_width?;
-                let height = active.source_height?;
-                Some(FocusSource {
-                    asset_key: stable_asset_key(&active.item_id),
-                    source_width: width,
-                    source_height: height,
-                    quarter_turns: active.quarter_turns,
-                    crop_rect: active.crop_rect,
-                    crop_editing: active.crop_editing,
-                })
-            });
+        let (next_focus_source, focus_vector) = focus_source_from_scene(&payload.assets);
+        self.focus_vector = focus_vector;
         let assets = payload
             .assets
             .into_iter()
             .map(|asset| {
                 let asset_key = stable_asset_key(&asset.item_id);
                 self.scene_item_ids.insert(asset_key, asset.item_id.clone());
+                self.scene_preview.insert(
+                    asset_key,
+                    ScenePreviewIdentity {
+                        item_id: asset.item_id.clone(),
+                        asset_id: asset.asset_id.clone(),
+                        label: asset.accessibility_label.clone(),
+                        source_width: asset.source_width,
+                        source_height: asset.source_height,
+                    },
+                );
                 self.scene_accessibility.insert(
                     asset_key,
                     VirtualAccessibilityNode {
@@ -895,7 +925,10 @@ impl ViewportHost {
                 }
             })
             .collect::<Vec<_>>();
-        self.focus_source = next_focus_source;
+        self.focus_source = next_focus_source.or_else(|| {
+            self.focus_source
+                .filter(|source| active_item_key == Some(source.asset_key))
+        });
         self.renderer.set_scene(&self.queue, &assets);
         if self.last_payload.layout_mode == LayoutMode::Focus
             && let Some(asset_key) = active_item_key
@@ -987,29 +1020,58 @@ impl ViewportHost {
         } else {
             0.0
         };
-        match self.focus_inspect {
-            FocusInspectKind::Fit => {
+        match resolve_focus_inspect(
+            self.focus_inspect,
+            self.focus_source.map(|source| source.source_width),
+            self.focus_source.map(|source| source.source_height),
+            self.focus_source.map_or(0, |source| source.quarter_turns),
+            self.focus_source
+                .map_or([0.0, 0.0, 1.0, 1.0], |source| source.crop_rect),
+            self.focus_source.is_some_and(|source| source.crop_editing),
+            self.focus_vector,
+        ) {
+            FocusInspectAction::Fit => {
                 self.controller
                     .animate_fit_world_rect(world, FOCUS_FIT_MARGIN_PX, duration);
             }
-            FocusInspectKind::ActualSize => {
-                let Some(source) = self.focus_source else {
-                    self.controller
-                        .animate_fit_world_rect(world, FOCUS_FIT_MARGIN_PX, duration);
-                    self.sync_focus_neighbor_opacity();
-                    return;
-                };
-                let source_width = displayed_source_pixels(
-                    source.source_width,
-                    source.source_height,
-                    source.quarter_turns,
-                    source.crop_rect,
-                    source.crop_editing,
-                )[0];
-                self.controller.animate_actual_size(world, source_width, duration);
+            FocusInspectAction::ActualSize {
+                displayed_source_width,
+            } => {
+                self.controller
+                    .animate_actual_size(world, displayed_source_width, duration);
             }
+            FocusInspectAction::CssActualSize {
+                displayed_source_width,
+            } => {
+                self.controller
+                    .animate_actual_size_with_dpi(world, displayed_source_width, 1.0, duration);
+            }
+            FocusInspectAction::Keep => {}
         }
         self.sync_focus_neighbor_opacity();
+    }
+
+    pub fn note_source_pixels(&mut self, asset_key: u128, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        let (quarter_turns, crop_rect, crop_editing) = self
+            .focus_source
+            .filter(|source| source.asset_key == asset_key)
+            .map_or((0, [0.0, 0.0, 1.0, 1.0], false), |source| {
+                (source.quarter_turns, source.crop_rect, source.crop_editing)
+            });
+        self.focus_source = Some(FocusSource {
+            asset_key,
+            source_width: width,
+            source_height: height,
+            quarter_turns,
+            crop_rect,
+            crop_editing,
+        });
+        if self.focus_inspect == FocusInspectKind::ActualSize {
+            self.apply_focus_inspect(true);
+        }
     }
 
     fn sync_focus_neighbor_opacity(&mut self) {
@@ -1325,6 +1387,72 @@ impl ViewportHost {
                 .filter_map(|key| self.scene_item_ids.get(key).cloned())
                 .collect(),
             scene_revision: self.scene_revision,
+        }
+    }
+
+    pub fn displayed_preview_snapshot(&self) -> ViewportDisplayedPreviewSnapshot {
+        let dpi_scale = self.controller.camera.dpi_scale.max(0.25);
+        let empty = ViewportDisplayedPreviewSnapshot {
+            item_id: None,
+            asset_id: None,
+            label: None,
+            source_width: None,
+            source_height: None,
+            resident_width: None,
+            resident_height: None,
+            resident_lod: None,
+            storage: "none".to_owned(),
+            upload_lod: None,
+            upload_percent: None,
+            pending_uploads: 0,
+            deferred_uploads: 0,
+            screen_css_width: None,
+            screen_css_height: None,
+            dpi_scale,
+        };
+        let Some(asset_key) = self.renderer.active_asset_key() else {
+            return empty;
+        };
+        let identity = self.scene_preview.get(&asset_key);
+        let resident = self.renderer.displayed_preview(asset_key);
+        let (pending_uploads, deferred_uploads) = self.renderer.preview_upload_counts(asset_key);
+        let upload = self.renderer.preview_upload_progress(asset_key);
+        let upload_percent = upload.and_then(|progress| {
+            if progress.deferred || progress.height == 0 {
+                return None;
+            }
+            Some(
+                u8::try_from(
+                    u64::from(progress.uploaded_rows).saturating_mul(100) / u64::from(progress.height),
+                )
+                .unwrap_or(100),
+            )
+        });
+        let screen = self
+            .renderer
+            .asset_rect(asset_key)
+            .map(|rect| preview_screen_extent(rect, self.controller.camera.zoom()));
+        ViewportDisplayedPreviewSnapshot {
+            item_id: identity.map(|identity| identity.item_id.clone()),
+            asset_id: identity.map(|identity| identity.asset_id.clone()),
+            label: identity.map(|identity| identity.label.clone()),
+            source_width: identity.and_then(|identity| identity.source_width),
+            source_height: identity.and_then(|identity| identity.source_height),
+            resident_width: resident.map(|preview| preview.width),
+            resident_height: resident.map(|preview| preview.height),
+            resident_lod: resident.map(|preview| preview.lod),
+            storage: match resident.map(|preview| preview.storage) {
+                Some(PreviewStorage::PhotoDetail) => "photoDetail".to_owned(),
+                Some(PreviewStorage::Atlas) => "atlas".to_owned(),
+                None => "none".to_owned(),
+            },
+            upload_lod: upload.map(|progress| progress.lod),
+            upload_percent,
+            pending_uploads,
+            deferred_uploads,
+            screen_css_width: screen.map(|extent| extent[0]),
+            screen_css_height: screen.map(|extent| extent[1]),
+            ..empty
         }
     }
 
@@ -1662,6 +1790,10 @@ fn revealed_camera_center(camera: Camera, rect: [f64; 4], margin_px: f64) -> DVe
     center
 }
 
+const fn preview_screen_extent(rect: [f64; 4], zoom: f64) -> [f32; 2] {
+    [(rect[2] * zoom).max(0.0) as f32, (rect[3] * zoom).max(0.0) as f32]
+}
+
 fn stable_asset_key(value: &str) -> u128 {
     uuid::Uuid::parse_str(value).map_or_else(
         |_| u128::from(stable_color_seed(value)),
@@ -1762,7 +1894,8 @@ mod tests {
 
     use super::{
         CanvasDraggedAsset, CanvasInteraction, ViewportHost, clear_color, crop_interaction_metrics,
-        crop_space_pointer, oriented_source_aspect, revealed_camera_center, viewport_overlay_rect,
+        crop_space_pointer, oriented_source_aspect, preview_screen_extent, revealed_camera_center,
+        viewport_overlay_rect,
     };
 
     fn assert_rect_close(actual: [f64; 4], expected: [f64; 4]) {
@@ -1927,5 +2060,12 @@ mod tests {
         assert_eq!(rect.y, 72);
         assert_eq!(rect.width, 1_440);
         assert_eq!(rect.height, 1_080);
+    }
+
+    #[test]
+    fn preview_screen_extent_maps_world_quad_through_camera_zoom() {
+        let extent = preview_screen_extent([-100.0, -50.0, 400.0, 300.0], 2.0);
+        assert!((f64::from(extent[0]) - 800.0).abs() < 1.0e-6);
+        assert!((f64::from(extent[1]) - 600.0).abs() < 1.0e-6);
     }
 }

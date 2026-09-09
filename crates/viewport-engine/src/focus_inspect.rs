@@ -9,6 +9,62 @@ pub enum FocusInspectKind {
     ActualSize,
 }
 
+/// Camera action for Focus inspect.
+///
+/// Missing source pixels must not refit: that collapse is what made 100 % look
+/// like the photo vanished. Vector sources use CSS pixels so a 24 px icon does
+/// not shrink to 12 CSS px on Retina, and a mockup's 100 % matches its design size.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FocusInspectAction {
+    Fit,
+    ActualSize { displayed_source_width: f64 },
+    CssActualSize { displayed_source_width: f64 },
+    Keep,
+}
+
+/// Resolves Ajuster / 100 % from known displayed source pixels.
+///
+/// `source_width`/`source_height` are oriented display pixels. Zero or missing
+/// sizes keep the current camera rather than fitting to a degenerate viewport.
+/// `vector` maps one design pixel to one CSS pixel instead of one physical pixel.
+#[must_use]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "inspect inputs are independent; packing them would hide the camera contract"
+)]
+pub fn resolve_focus_inspect(
+    kind: FocusInspectKind,
+    source_width: Option<u32>,
+    source_height: Option<u32>,
+    quarter_turns: u8,
+    crop_rect: [f32; 4],
+    crop_editing: bool,
+    vector: bool,
+) -> FocusInspectAction {
+    match kind {
+        FocusInspectKind::Fit => FocusInspectAction::Fit,
+        FocusInspectKind::ActualSize => {
+            let Some(width) = source_width.filter(|value| *value > 0) else {
+                return FocusInspectAction::Keep;
+            };
+            let Some(height) = source_height.filter(|value| *value > 0) else {
+                return FocusInspectAction::Keep;
+            };
+            let displayed_source_width =
+                displayed_source_pixels(width, height, quarter_turns, crop_rect, crop_editing)[0];
+            if vector {
+                FocusInspectAction::CssActualSize {
+                    displayed_source_width,
+                }
+            } else {
+                FocusInspectAction::ActualSize {
+                    displayed_source_width,
+                }
+            }
+        }
+    }
+}
+
 /// Visible source pixels after orientation and crop.
 ///
 /// Crop editing keeps the outer rectangle, so the full oriented source is used.
@@ -44,9 +100,19 @@ pub fn actual_size_zoom(world_width: f64, displayed_source_width: f64, dpi_scale
 }
 
 pub fn zoom_camera_to_actual_size(camera: &mut Camera, rect: WorldRect, displayed_source_width: f64) {
+    zoom_camera_to_actual_size_with_dpi(camera, rect, displayed_source_width, camera.dpi_scale);
+}
+
+/// Same as [`zoom_camera_to_actual_size`], with an explicit DPI used for the mapping.
+pub fn zoom_camera_to_actual_size_with_dpi(
+    camera: &mut Camera,
+    rect: WorldRect,
+    displayed_source_width: f64,
+    dpi_scale: f32,
+) {
     let center = rect.center();
     camera.world_center = glam::DVec2::new(center[0], center[1]);
-    camera.log2_zoom = actual_size_zoom(rect.width(), displayed_source_width, camera.dpi_scale).log2();
+    camera.log2_zoom = actual_size_zoom(rect.width(), displayed_source_width, dpi_scale).log2();
 }
 
 #[must_use]
@@ -60,8 +126,8 @@ mod tests {
     use glam::Vec2;
 
     use super::{
-        FocusInspectKind, actual_size_zoom, displayed_source_pixels, ease_out_cubic,
-        zoom_camera_to_actual_size,
+        FocusInspectAction, FocusInspectKind, actual_size_zoom, displayed_source_pixels, ease_out_cubic,
+        resolve_focus_inspect, zoom_camera_to_actual_size, zoom_camera_to_actual_size_with_dpi,
     };
     use crate::{Camera, WorldRect};
 
@@ -133,5 +199,103 @@ mod tests {
         assert!((ease_out_cubic(0.0) - 0.0).abs() < 1.0e-6);
         assert!((ease_out_cubic(1.0) - 1.0).abs() < 1.0e-6);
         assert!(ease_out_cubic(0.5) > 0.5);
+    }
+
+    #[test]
+    fn actual_size_without_source_pixels_keeps_the_current_camera() {
+        assert_eq!(
+            resolve_focus_inspect(
+                FocusInspectKind::ActualSize,
+                None,
+                None,
+                0,
+                [0.0, 0.0, 1.0, 1.0],
+                false,
+                false,
+            ),
+            FocusInspectAction::Keep
+        );
+        assert_eq!(
+            resolve_focus_inspect(
+                FocusInspectKind::ActualSize,
+                Some(0),
+                Some(4_000),
+                0,
+                [0.0, 0.0, 1.0, 1.0],
+                false,
+                false,
+            ),
+            FocusInspectAction::Keep
+        );
+        assert_eq!(
+            resolve_focus_inspect(
+                FocusInspectKind::Fit,
+                None,
+                None,
+                0,
+                [0.0, 0.0, 1.0, 1.0],
+                false,
+                false
+            ),
+            FocusInspectAction::Fit
+        );
+    }
+
+    #[test]
+    fn actual_size_uses_oriented_display_pixels_when_known() {
+        assert_eq!(
+            resolve_focus_inspect(
+                FocusInspectKind::ActualSize,
+                Some(4_000),
+                Some(3_000),
+                0,
+                [0.0, 0.0, 1.0, 1.0],
+                false,
+                false,
+            ),
+            FocusInspectAction::ActualSize {
+                displayed_source_width: 4_000.0
+            }
+        );
+        assert_eq!(
+            resolve_focus_inspect(
+                FocusInspectKind::ActualSize,
+                Some(4_000),
+                Some(3_000),
+                1,
+                [0.0, 0.0, 1.0, 1.0],
+                false,
+                false,
+            ),
+            FocusInspectAction::ActualSize {
+                displayed_source_width: 3_000.0
+            }
+        );
+    }
+
+    #[test]
+    fn vector_actual_size_maps_one_design_pixel_to_one_css_pixel_on_retina() {
+        assert_eq!(
+            resolve_focus_inspect(
+                FocusInspectKind::ActualSize,
+                Some(24),
+                Some(24),
+                0,
+                [0.0, 0.0, 1.0, 1.0],
+                false,
+                true,
+            ),
+            FocusInspectAction::CssActualSize {
+                displayed_source_width: 24.0
+            }
+        );
+        let mut camera = Camera::default();
+        camera.resize(Vec2::new(1_200.0, 800.0), 2.0);
+        let rect = WorldRect::from_xywh(-12.0, -12.0, 24.0, 24.0);
+        zoom_camera_to_actual_size_with_dpi(&mut camera, rect, 24.0, 1.0);
+        let css_width = rect.width() * camera.zoom();
+        let physical_width = css_width * f64::from(camera.dpi_scale);
+        assert!((css_width - 24.0).abs() < 1.0e-6);
+        assert!((physical_width - 48.0).abs() < 1.0e-6);
     }
 }

@@ -15,6 +15,7 @@ import {
   formatDiagnosticReport,
   type DiagnosticRuntimeSnapshot,
 } from '../diagnostics/diagnostic-report';
+import { formatDisplayedPreviewLine } from '../diagnostics/displayed-preview';
 import { useDiagnosticLogStore } from '../stores/use-diagnostic-log-store';
 
 interface DiagnosticConsoleProps {
@@ -25,7 +26,7 @@ interface DiagnosticConsoleProps {
 const styles = stylex.create({
   root: {
     display: 'grid',
-    gridTemplateRows: '40px auto minmax(0, 1fr)',
+    gridTemplateRows: '40px auto auto minmax(0, 1fr)',
     minHeight: 0,
     backgroundColor: viewerTokens.chrome,
     color: viewerTokens.text,
@@ -114,6 +115,17 @@ const styles = stylex.create({
     color: viewerTokens.textMuted,
     padding: '8px 0',
   },
+  displayed: {
+    margin: 0,
+    padding: '8px 10px',
+    borderTop: `1px solid ${viewerTokens.border}`,
+    color: viewerTokens.text,
+    fontFamily: viewerTokens.fontMono,
+    fontSize: viewerTokens.fontSizeLabel,
+    lineHeight: 1.45,
+    userSelect: 'text',
+    overflowWrap: 'anywhere',
+  },
   report: {
     margin: 0,
     padding: '8px 10px',
@@ -138,6 +150,10 @@ export function DiagnosticConsole({ snapshot, onClose }: DiagnosticConsoleProps)
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const counts = useMemo(() => countDiagnosticLevels(entries), [entries]);
   const report = useMemo(() => formatDiagnosticReport(snapshot, entries), [entries, snapshot]);
+  const displayedLine = useMemo(
+    () => formatDisplayedPreviewLine(snapshot.probe?.displayed),
+    [snapshot.probe?.displayed],
+  );
 
   useEffect(() => {
     const list = listRef.current;
@@ -216,6 +232,13 @@ export function DiagnosticConsole({ snapshot, onClose }: DiagnosticConsoleProps)
           onClick={onClose}
         />
       </header>
+      <p
+        data-testid="diagnostic-displayed-preview"
+        aria-label="Résolution affichée"
+        {...stylex.props(styles.displayed)}
+      >
+        {displayedLine}
+      </p>
       <pre
         data-testid="diagnostic-console-report"
         aria-label="Rapport de diagnostic"

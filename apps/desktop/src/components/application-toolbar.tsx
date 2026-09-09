@@ -33,6 +33,8 @@ interface ApplicationToolbarProps {
   readonly selectedLocationCount: number;
   readonly activePosition: number | null;
   readonly activeTotal: number;
+  readonly canPrevious: boolean;
+  readonly canNext: boolean;
   readonly navigationScope: 'library' | 'selection';
   readonly libraryStatus: LibraryStatus;
   readonly renameActive: boolean;
@@ -124,6 +126,8 @@ export function ApplicationToolbar({
   selectedLocationCount,
   activePosition,
   activeTotal,
+  canPrevious,
+  canNext,
   navigationScope,
   libraryStatus,
   renameActive,
@@ -211,6 +215,8 @@ export function ApplicationToolbar({
           selectedLocationCount={selectedLocationCount}
           activePosition={activePosition}
           activeTotal={activeTotal}
+          canPrevious={canPrevious}
+          canNext={canNext}
           navigationScope={navigationScope}
           onNavigateFocus={onNavigateFocus}
           onSelectLayout={onSelectLayout}

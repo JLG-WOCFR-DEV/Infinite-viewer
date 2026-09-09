@@ -10,7 +10,7 @@ mod session;
 
 pub use enumerate::{
     DirectFolderListing, EnumerateError, EnumerationCancellation, FolderEntry, enumerate_direct_folder,
-    enumerate_direct_siblings, path_is_image_candidate,
+    enumerate_direct_siblings, image_candidate_media_type, path_is_image_candidate,
 };
 pub use ids::{
     BoardNodeId, ContentContext, ContentItemId, ContentRevision, MediaResourceId, QueryId, RequestGeneration,

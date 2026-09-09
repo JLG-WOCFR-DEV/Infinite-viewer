@@ -1,6 +1,7 @@
 import type {
   BenchmarkSnapshot,
   ViewportAccessibilitySnapshot,
+  ViewportDisplayedPreviewSnapshot,
   ViewportInputBatch,
   ViewportInputResult,
   ViewportPageWindow,
@@ -89,6 +90,33 @@ export async function readViewportVisibility(): Promise<ViewportVisibilitySnapsh
   }
 
   return invoke<ViewportVisibilitySnapshot>(VIEWPORT_COMMANDS.visibilitySnapshot);
+}
+
+const EMPTY_DISPLAYED_PREVIEW: ViewportDisplayedPreviewSnapshot = {
+  itemId: null,
+  assetId: null,
+  label: null,
+  sourceWidth: null,
+  sourceHeight: null,
+  residentWidth: null,
+  residentHeight: null,
+  residentLod: null,
+  storage: 'none',
+  uploadLod: null,
+  uploadPercent: null,
+  pendingUploads: 0,
+  deferredUploads: 0,
+  screenCssWidth: null,
+  screenCssHeight: null,
+  dpiScale: 1,
+};
+
+export async function readDisplayedPreview(): Promise<ViewportDisplayedPreviewSnapshot> {
+  if (!hasTauriRuntime()) {
+    return EMPTY_DISPLAYED_PREVIEW;
+  }
+
+  return invoke<ViewportDisplayedPreviewSnapshot>(VIEWPORT_COMMANDS.displayedPreview);
 }
 
 export async function resetViewportCamera(): Promise<ViewportSyncResult> {

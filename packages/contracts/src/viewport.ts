@@ -48,6 +48,7 @@ export const ViewportSceneAssetSchema = Schema.Struct({
   accessibilityLabel: Schema.String,
   sourceWidth: Schema.optional(Schema.Number.pipe(Schema.int(), Schema.positive())),
   sourceHeight: Schema.optional(Schema.Number.pipe(Schema.int(), Schema.positive())),
+  vector: Schema.optionalWith(Schema.Boolean, { default: () => false }),
 });
 export type ViewportSceneAsset = typeof ViewportSceneAssetSchema.Type;
 
@@ -152,6 +153,26 @@ export const ViewportVisibilitySnapshotSchema = Schema.Struct({
   sceneRevision: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
 });
 export type ViewportVisibilitySnapshot = typeof ViewportVisibilitySnapshotSchema.Type;
+
+export const ViewportDisplayedPreviewSnapshotSchema = Schema.Struct({
+  itemId: Schema.NullOr(Schema.String),
+  assetId: Schema.NullOr(Schema.String),
+  label: Schema.NullOr(Schema.String),
+  sourceWidth: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.positive())),
+  sourceHeight: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.positive())),
+  residentWidth: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.positive())),
+  residentHeight: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.positive())),
+  residentLod: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.positive())),
+  storage: Schema.Literal('atlas', 'photoDetail', 'none'),
+  uploadLod: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.positive())),
+  uploadPercent: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.between(0, 100))),
+  pendingUploads: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  deferredUploads: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  screenCssWidth: Schema.NullOr(Schema.Number.pipe(Schema.nonNegative())),
+  screenCssHeight: Schema.NullOr(Schema.Number.pipe(Schema.nonNegative())),
+  dpiScale: Schema.Number.pipe(Schema.positive()),
+});
+export type ViewportDisplayedPreviewSnapshot = typeof ViewportDisplayedPreviewSnapshotSchema.Type;
 
 export const ViewportAccessibilityNodeSchema = Schema.Struct({
   itemId: Schema.UUID,
@@ -286,6 +307,7 @@ export const VIEWPORT_COMMANDS = {
   pick: 'viewport_pick',
   revealItem: 'viewport_reveal_item',
   visibilitySnapshot: 'viewport_visibility_snapshot',
+  displayedPreview: 'viewport_displayed_preview',
   accessibilitySnapshot: 'viewport_accessibility_snapshot',
   pageWindow: 'viewport_page_window',
   ingestPreview: 'viewport_ingest_preview',

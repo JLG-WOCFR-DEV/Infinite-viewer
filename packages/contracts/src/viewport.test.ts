@@ -2,6 +2,7 @@ import { Schema } from 'effect';
 import { describe, expect, it } from 'vitest';
 
 import {
+  ViewportDisplayedPreviewSnapshotSchema,
   ViewportInputResultSchema,
   ViewportScenePayloadSchema,
   ViewportSyncPayloadSchema,
@@ -84,6 +85,7 @@ describe('ViewportSyncPayloadSchema', () => {
     expect(scene.catalogContext?.revision).toBe(3);
     expect(scene.assets[0]?.itemId).toBe(firstItem);
     expect(scene.assets[0]?.assetId).toBe('shared-content-id');
+    expect(scene.assets[0]?.vector).toBe(false);
   });
 
   it('keeps hardlink locations distinct while sharing one content asset', () => {
@@ -158,5 +160,31 @@ describe('ViewportSyncPayloadSchema', () => {
     });
 
     expect(result.canvasPositionCommit?.positions).toHaveLength(2);
+  });
+});
+
+describe('ViewportDisplayedPreviewSnapshotSchema', () => {
+  it('decodes a diagnostic GPU coverage snapshot without pixels', () => {
+    const value = Schema.decodeUnknownSync(ViewportDisplayedPreviewSnapshotSchema)({
+      itemId: '00000000-0000-4000-8000-000000000001',
+      assetId: 'asset-a',
+      label: 'sunset.jpg',
+      sourceWidth: 6_000,
+      sourceHeight: 4_000,
+      residentWidth: 1_280,
+      residentHeight: 853,
+      residentLod: 1_280,
+      storage: 'atlas',
+      uploadLod: 4_096,
+      uploadPercent: 41,
+      pendingUploads: 1,
+      deferredUploads: 0,
+      screenCssWidth: 1_420,
+      screenCssHeight: 947,
+      dpiScale: 2,
+    });
+    expect(value.storage).toBe('atlas');
+    expect(value.residentWidth).toBe(1_280);
+    expect(value.uploadPercent).toBe(41);
   });
 });

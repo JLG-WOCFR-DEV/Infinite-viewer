@@ -17,6 +17,7 @@ import { LibrarySidebar } from './components/library-sidebar';
 import { SpatialViewDock } from './components/spatial-view-dock';
 import { ViewportRegion } from './components/viewport-region';
 import { BROWSE_WINDOW_PAGE_SIZE } from './hooks/browse-window-scheduling';
+import { resolveFocusNavigateAvailability } from './hooks/focus-navigate-availability';
 import { useApplicationShortcuts } from './hooks/use-application-shortcuts';
 import { useApplicationCommandPalette } from './hooks/use-application-command-palette';
 import { useApplicationDiagnostics } from './hooks/use-application-diagnostics';
@@ -25,6 +26,7 @@ import { useAssetClassificationEditor } from './hooks/use-asset-classification-e
 import { useAssetGeometryEditor } from './hooks/use-asset-geometry-editor';
 import { useBrowseClassificationFilter } from './hooks/use-browse-classification-filter';
 import { useBrowsePageWindow } from './hooks/use-browse-page-window';
+import { useDisplayedPreviewDiagnostics } from './hooks/use-displayed-preview-diagnostics';
 import { useFocusNavigation } from './hooks/use-focus-navigation';
 import { useGridNavigation } from './hooks/use-grid-navigation';
 import { useLibraryFolderIntake } from './hooks/use-library-folder-intake';
@@ -98,6 +100,8 @@ export function App() {
   const { enterFocus, enterPreview, setFocusInspect, selectLocation } = stores;
   const viewer = useViewerSession();
   const viewerActive = useViewerStore((state) => state.snapshot !== null);
+  const viewerCanPrevious = useViewerStore((state) => state.snapshot?.canPrevious ?? false);
+  const viewerCanNext = useViewerStore((state) => state.snapshot?.canNext ?? false);
   useLastLibraryRestore(openLastLibrary);
   useLibraryWatchRefresh();
   const [rendererState, setRendererState] = useState(EMPTY_RENDERER_STATE);
@@ -247,6 +251,13 @@ export function App() {
       : null
     : (selection.selectedAsset?.layoutIndex ?? null);
   const activeTotal = comparisonInspectionActive ? stores.selectedLocationKeys.length : stores.libraryTotal;
+  const navigateAvailability = resolveFocusNavigateAvailability({
+    session: viewerActive ? { canPrevious: viewerCanPrevious, canNext: viewerCanNext } : null,
+    activePosition,
+    activeTotal,
+  });
+  const navigatePreviousLabel = comparisonInspectionActive ? 'Image comparée précédente' : 'Image précédente';
+  const navigateNextLabel = comparisonInspectionActive ? 'Image comparée suivante' : 'Image suivante';
   const navigateActive = comparisonInspectionActive
     ? stores.moveActiveWithinSelection
     : viewerActive
@@ -570,6 +581,7 @@ export function App() {
     rendererGeneration: rendererState.rendererGeneration,
     onViewportSync: handleRendererStateChange,
   });
+  useDisplayedPreviewDiagnostics(stores.diagnosticConsoleOpen);
 
   useBrowsePageWindow({
     rootId: viewerActive ? null : stores.rootId,
@@ -638,6 +650,8 @@ export function App() {
         selectedLocationCount={stores.selectedLocationKeys.length}
         activePosition={activePosition}
         activeTotal={activeTotal}
+        canPrevious={navigateAvailability.canPrevious}
+        canNext={navigateAvailability.canNext}
         navigationScope={comparisonInspectionActive ? 'selection' : 'library'}
         libraryStatus={stores.libraryStatus}
         renameActive={rename.session !== null}
@@ -732,6 +746,11 @@ export function App() {
             onOpenImage={() => void viewer.openImage()}
             onOpenSamples={() => void intake.openSamples()}
             dropHover={intake.dropHover}
+            canPrevious={navigateAvailability.canPrevious}
+            canNext={navigateAvailability.canNext}
+            navigatePreviousLabel={navigatePreviousLabel}
+            navigateNextLabel={navigateNextLabel}
+            onNavigateFocus={(delta) => navigateActive(delta)}
             onCropPreviewChange={geometry.updateCropPreview}
             onCanvasPositionChange={handleCanvasPositionChange}
             onCanvasSelectionSet={stores.selectLocationSet}
@@ -745,6 +764,8 @@ export function App() {
             selectedLocationCount={stores.selectedLocationKeys.length}
             activePosition={activePosition}
             activeTotal={activeTotal}
+            canPrevious={navigateAvailability.canPrevious}
+            canNext={navigateAvailability.canNext}
             navigationScope={comparisonInspectionActive ? 'selection' : 'library'}
             commandPaletteOpen={palette.open}
             preferencesOpen={stores.preferencesOpen}
