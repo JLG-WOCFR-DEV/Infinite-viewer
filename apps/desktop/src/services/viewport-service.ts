@@ -86,7 +86,14 @@ export async function readViewportPageWindow(pageSize = 512, maxPages = 2): Prom
 
 export async function readViewportVisibility(): Promise<ViewportVisibilitySnapshot> {
   if (!hasTauriRuntime()) {
-    return { visibleItemIds: [], overscanItemIds: [], sceneRevision: 0 };
+    return {
+      visibleItemIds: [],
+      overscanItemIds: [],
+      sceneRevision: 0,
+      viewportCssWidth: 0,
+      viewportCssHeight: 0,
+      dpiScale: 1,
+    };
   }
 
   return invoke<ViewportVisibilitySnapshot>(VIEWPORT_COMMANDS.visibilitySnapshot);

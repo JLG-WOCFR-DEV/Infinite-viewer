@@ -7,6 +7,7 @@ import {
   ViewportScenePayloadSchema,
   ViewportSyncPayloadSchema,
   ViewportSyncResultSchema,
+  ViewportVisibilitySnapshotSchema,
 } from './viewport';
 
 describe('ViewportSyncPayloadSchema', () => {
@@ -186,5 +187,20 @@ describe('ViewportDisplayedPreviewSnapshotSchema', () => {
     expect(value.storage).toBe('atlas');
     expect(value.residentWidth).toBe(1_280);
     expect(value.uploadPercent).toBe(41);
+  });
+});
+
+describe('ViewportVisibilitySnapshotSchema', () => {
+  it('includes the CSS viewport used to size Focus Fit previews', () => {
+    const value = Schema.decodeUnknownSync(ViewportVisibilitySnapshotSchema)({
+      visibleItemIds: ['00000000-0000-4000-8000-000000000001'],
+      overscanItemIds: [],
+      sceneRevision: 4,
+      viewportCssWidth: 1_800,
+      viewportCssHeight: 1_200,
+      dpiScale: 2,
+    });
+    expect(value.viewportCssWidth).toBe(1_800);
+    expect(value.dpiScale).toBe(2);
   });
 });

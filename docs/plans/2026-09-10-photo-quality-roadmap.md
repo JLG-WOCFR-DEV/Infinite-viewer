@@ -16,17 +16,16 @@ sauf option explicite ; pas de scan Pictures/Downloads/Home ; originaux inchang�
 
 ## Ordre d’exécution
 
-Exécuter **un lot à la fois**, portes vertes, puis le suivant. Premier lot : **Q0** (déjà codé,
-non commité).
+Exécuter **un lot à la fois**, portes vertes, puis le suivant.
 
-| Lot | Thème                         | Pourquoi maintenant                                      | Effort |
-| --- | ------------------------------ | -------------------------------------------------------- | ------ |
-| Q0  | File d’upload GPU              | Un 4096 ne doit plus attendre un 640 voisin             | heures |
-| Q1  | LOD écran (F5.4)               | Le flou vient du saut 160→4096                          | 1–2 j  |
-| Q2  | Première peinture EXIF/RAW    | Première frame sans attendre un decode 160              | 1–2 j  |
-| Q3  | Navigation Photo               | keep zoom, wrap optionnel, compteur n/N                | 1 j    |
-| Q4  | Accueil sans rescan surprise   | Restauration dernière biblio vs décision « pas de grande racine » | 0.5–1 j |
-| Q5  | Prefs cache / volumes réseau   | Budget 2 GiB invisible ; NAS = piège                    | 1 j    |
+| Lot | Thème                        | Pourquoi maintenant                                               | Effort  |
+| --- | ---------------------------- | ----------------------------------------------------------------- | ------- |
+| Q0  | File d’upload GPU            | Livré : `d2423d5`                                                | heures  |
+| Q1  | LOD écran (F5.4)             | Le flou vient du saut 160→4096                                    | 1–2 j   |
+| Q2  | Première peinture EXIF/RAW   | Première frame sans attendre un decode 160                        | 1–2 j   |
+| Q3  | Navigation Photo             | keep zoom, wrap optionnel, compteur n/N                           | 1 j     |
+| Q4  | Accueil sans rescan surprise | Restauration dernière biblio vs décision « pas de grande racine » | 0.5–1 j |
+| Q5  | Prefs cache / volumes réseau | Budget 2 GiB invisible ; NAS = piège                              | 1 j     |
 
 Après Q1, le geste Photo doit être rejoué à l’œil (F8.3) avant d’enchaîner Q2+. Ne pas enchaîner
 Q3–Q5 pour « faire de la surface » si Q1 n’a pas rendu Ajuster net sur Retina.
@@ -105,11 +104,11 @@ thumb / trop petite → chemin 160 inchangé. Pas de pixels dans IPC.
 
 **But :** livrer les deux options déjà prévues par le plan, plus le compteur.
 
-| Réglage                         | Défaut | Référence          |
-| ------------------------------- | ------ | ------------------ |
+| Réglage                         | Défaut | Référence           |
+| ------------------------------- | ------ | ------------------- |
 | Conserver le zoom (`keep_view`) | off    | plan §1.3, oculante |
-| Boucler le dossier (`wrap`)     | off    | plan §1.3, F1      |
-| Compteur n/N                    | on     | qView              |
+| Boucler le dossier (`wrap`)     | off    | plan §1.3, F1       |
+| Compteur n/N                    | on     | qView               |
 
 **Fichiers :** `crates/viewer-session` (wrap optionnel, tests clamp vs wrap), `use-ui-store` /
 `preferences-panel`, overlays Focus, chrome compteur (`data-testid` stable).
@@ -147,17 +146,17 @@ cache. Prefs UI + reset. Aucun secret dans `artifacts/`.
 
 ## Parqué (ne pas commencer dans cette tranche)
 
-| Sujet                         | Pourquoi plus tard                                      |
-| ----------------------------- | ------------------------------------------------------- |
-| F5.5 tuilage 100 % > 4096     | Nouveau contrat de représentation, pas un bump de LOD   |
-| G1–G2 grille multi-sources    | Attente validation humaine du geste Photo              |
-| B moodboards                  | Idem ; BeeRef copies ≠ notre défaut                     |
-| Copy/move 1–9 (qimgv)         | Tri de fichiers, pas netteté                            |
-| Booster voisin full-res      | RAM bomb / leçon qView #476                             |
-| Cache Freedesktop partagé     | Linux ; pas le jalon macOS                             |
-| Settings manager type PhotoQt | Surface prefs ≠ produit                                  |
-| Benches qView/ApolloOne        | F8.2 ; seulement si on revendique une latence           |
-| Tauri E2E macOS / Windows      | Gate F8, pas une feature ; à rejouer après Q1           |
+| Sujet                         | Pourquoi plus tard                                    |
+| ----------------------------- | ----------------------------------------------------- |
+| F5.5 tuilage 100 % > 4096     | Nouveau contrat de représentation, pas un bump de LOD |
+| G1–G2 grille multi-sources    | Attente validation humaine du geste Photo             |
+| B moodboards                  | Idem ; BeeRef copies ≠ notre défaut                   |
+| Copy/move 1–9 (qimgv)         | Tri de fichiers, pas netteté                          |
+| Booster voisin full-res       | RAM bomb / leçon qView #476                           |
+| Cache Freedesktop partagé     | Linux ; pas le jalon macOS                            |
+| Settings manager type PhotoQt | Surface prefs ≠ produit                               |
+| Benches qView/ApolloOne       | F8.2 ; seulement si on revendique une latence         |
+| Tauri E2E macOS / Windows     | Gate F8, pas une feature ; à rejouer après Q1         |
 
 ## Preuves par lot
 

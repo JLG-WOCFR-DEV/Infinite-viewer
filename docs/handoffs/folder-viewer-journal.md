@@ -183,9 +183,15 @@ Portly CLI a parfois perdu l’app (`Cannot reach Portly`) sous charge parallèl
 Ouvrir une photo au milieu d’un dossier, tenir droite, inverser, zoomer à la molette sans Ctrl, fermer et rouvrir.
 Ne pas traiter G/B comme chantier principal tant que ce geste n’est pas accepté.
 
-## Prochaine étape
+## Q1 — LOD écran (11 septembre 2026)
 
-1. Vérification humaine du geste Photo (ouvrir, tenir droite, inverser, molette sans Ctrl, fermer/rouvrir).
+**Décision :** en Photo / Ajuster, 160 puis `max_edge` = pixels physiques de l’image ajustée (`css × dpi`, marge Fit 48 px). Plus de 4096 systématique. Inspect 100 % / SVG restent à 4096. Voisins 160+640. Session Rust soumet 160 pour l’actif (le palier écran vient du pipeline une fois le viewport connu).
+
+**Preuve (cette passe) :** `fit_display_lod_*` viewport-engine ; Vitest scheduling (Retina 2944, 800 CSS → 672) ; `validate:focus` ; contrat visibilité + taille CSS.
+
+**Non rejoué :** Tauri E2E macOS, benches perc., geste humain Retina.
+
+1. Vérification humaine du geste Photo après Q1 : Ajuster doit être net sur Retina (pas un 160 figé, pas un 4096 systématique).
 2. Tauri E2E macOS (`test:e2e:desktop`) pour IPC/WebView/worker.
-3. Benches release seulement si une latence est revendiquée ; ne pas desserrer les budgets historiques.
-4. Ne pas commencer G/B tant que le geste n’est pas accepté.
+3. Benches release seulement si une latence est revendiquée.
+4. Q2 (EXIF thumb) seulement après acceptation visuelle de Q1. Ne pas commencer G/B.

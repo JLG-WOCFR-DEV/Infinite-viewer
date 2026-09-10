@@ -28,6 +28,7 @@ import {
   previewKey,
   rearmSubmittedPreviewKeys,
   releaseFailedPreviewKeys,
+  visibilityDisplayTarget,
 } from './preview-scheduling';
 
 const VISIBILITY_POLL_INTERVAL_MS = 250;
@@ -53,6 +54,9 @@ const EMPTY_VISIBILITY: ViewportVisibilitySnapshot = {
   visibleItemIds: [],
   overscanItemIds: [],
   sceneRevision: 0,
+  viewportCssWidth: 0,
+  viewportCssHeight: 0,
+  dpiScale: 1,
 };
 
 function canSubmit(status: MediaWorkerStatus): boolean {
@@ -93,7 +97,15 @@ export function useMediaPreviewPipeline({
   );
   const candidates = useMemo(
     () =>
-      buildPreviewCandidates(assets, visibility, layoutMode, activeItemId, selectedItemIds, inspectActual),
+      buildPreviewCandidates(
+        assets,
+        visibility,
+        layoutMode,
+        activeItemId,
+        selectedItemIds,
+        inspectActual,
+        visibilityDisplayTarget(visibility),
+      ),
     [activeItemId, assets, inspectActual, layoutMode, selectedItemIds, visibility],
   );
 
@@ -114,6 +126,9 @@ export function useMediaPreviewPipeline({
           snapshot.sceneRevision > 0 ? 'ready' : 'pending',
           snapshot.visibleItemIds.join(','),
           snapshot.overscanItemIds.join(','),
+          snapshot.viewportCssWidth.toFixed(1),
+          snapshot.viewportCssHeight.toFixed(1),
+          snapshot.dpiScale.toFixed(2),
         ].join('|');
         if (!disposed && key !== visibilityKeyRef.current) {
           visibilityKeyRef.current = key;

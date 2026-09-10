@@ -9,6 +9,7 @@ export const BROWSE_PREVIEW_EDGE = 160;
 export const FOCUS_PREVIEW_EDGE = 640;
 export const INSPECT_PREVIEW_EDGE = 1_280;
 export const PHOTO_DETAIL_EDGE = 4_096;
+export const FOCUS_FIT_MARGIN_CSS = 48;
 export const FALLBACK_PREVIEW_WINDOW = 96;
 export const FALLBACK_VISIBLE_WINDOW = 32;
 export const MAX_ACTIVE_PREVIEW_JOBS = 24;
@@ -17,6 +18,12 @@ export interface PreviewCandidate {
   readonly asset: BrowseAsset;
   readonly priority: JobPriority;
   readonly lod: number;
+}
+
+export interface FocusDisplayTarget {
+  readonly cssWidth: number;
+  readonly cssHeight: number;
+  readonly dpiScale: number;
 }
 
 export function previewKey(asset: BrowseAsset, lod = BROWSE_PREVIEW_EDGE): string {
@@ -34,6 +41,44 @@ export function inspectPreviewEdge(asset: BrowseAsset, inspectActual = false): n
   return Math.min(Math.max(longEdge, FOCUS_PREVIEW_EDGE), INSPECT_PREVIEW_EDGE);
 }
 
+export function visibilityDisplayTarget(visibility: ViewportVisibilitySnapshot): FocusDisplayTarget | null {
+  if (visibility.viewportCssWidth <= 0 || visibility.viewportCssHeight <= 0) return null;
+  return {
+    cssWidth: visibility.viewportCssWidth,
+    cssHeight: visibility.viewportCssHeight,
+    dpiScale: visibility.dpiScale,
+  };
+}
+
+export function focusFitDisplayLod(asset: BrowseAsset, target: FocusDisplayTarget | null): number | null {
+  if (target === null || target.cssWidth <= 0 || target.cssHeight <= 0) return null;
+  const dpi = Math.max(target.dpiScale, 0.25);
+  const margin = FOCUS_FIT_MARGIN_CSS * 2;
+  const availableWidth = Math.max(target.cssWidth - margin, 1);
+  const availableHeight = Math.max(target.cssHeight - margin, 1);
+  const displayed = displayedSourceSize(asset);
+  if (displayed === null) {
+    return Math.min(
+      PHOTO_DETAIL_EDGE,
+      Math.max(1, Math.ceil(Math.max(availableWidth, availableHeight) * dpi)),
+    );
+  }
+  const scale = Math.min(availableWidth / displayed.width, availableHeight / displayed.height);
+  const physical = Math.ceil(Math.max(displayed.width, displayed.height) * scale * dpi);
+  return Math.min(PHOTO_DETAIL_EDGE, Math.max(displayed.width, displayed.height), Math.max(1, physical));
+}
+
+export function focusActiveLods(
+  asset: BrowseAsset,
+  inspectActual: boolean,
+  target: FocusDisplayTarget | null,
+): ReadonlyArray<number> {
+  if (inspectActual || isVectorMediaType(asset.mediaType)) return [PHOTO_DETAIL_EDGE];
+  const detail = focusFitDisplayLod(asset, target);
+  if (detail === null || detail <= BROWSE_PREVIEW_EDGE) return [BROWSE_PREVIEW_EDGE];
+  return [BROWSE_PREVIEW_EDGE, detail];
+}
+
 export function buildPreviewCandidates(
   assets: ReadonlyArray<BrowseAsset>,
   visibility: ViewportVisibilitySnapshot,
@@ -41,19 +86,19 @@ export function buildPreviewCandidates(
   activeItemId: string | null = null,
   selectedItemIds: ReadonlyArray<string> = [],
   inspectActual = false,
+  display: FocusDisplayTarget | null = null,
 ): ReadonlyArray<PreviewCandidate> {
   if (assets.length === 0) return [];
   if (layoutMode === 'focus') {
     const active = assets.find((asset) => asset.locationKey === activeItemId);
     if (!active) return [];
     // Both active LODs are Focus. The worker pops older Focus jobs first, so 160
-    // must be enqueued before 4096. A 640 Focus job would otherwise starve 4096.
-    const result: PreviewCandidate[] = inspectActual
-      ? [{ asset: active, priority: 'focus', lod: PHOTO_DETAIL_EDGE }]
-      : [
-          { asset: active, priority: 'focus', lod: BROWSE_PREVIEW_EDGE },
-          { asset: active, priority: 'focus', lod: PHOTO_DETAIL_EDGE },
-        ];
+    // must be enqueued before the screen-sized decode. A 640 Focus job would starve it.
+    const result: PreviewCandidate[] = focusActiveLods(active, inspectActual, display).map((lod) => ({
+      asset: active,
+      priority: 'focus' as const,
+      lod,
+    }));
     const assetsByLayoutIndex = new Map(assets.map((asset) => [asset.layoutIndex, asset]));
     for (const layoutIndex of [active.layoutIndex - 1, active.layoutIndex + 1]) {
       const neighbor = assetsByLayoutIndex.get(layoutIndex);
@@ -112,6 +157,19 @@ export function rearmSubmittedPreviewKeys(
 ): void {
   submittedKeys.clear();
   for (const { key } of activeJobs.values()) submittedKeys.add(key);
+}
+
+function displayedSourceSize(asset: BrowseAsset): { width: number; height: number } | null {
+  const width = asset.width ?? 0;
+  const height = asset.height ?? 0;
+  if (width <= 0 || height <= 0) return null;
+  const oriented = asset.quarterTurns % 2 === 1 ? { width: height, height: width } : { width, height };
+  const cropWidth = asset.crop?.width ?? 1;
+  const cropHeight = asset.crop?.height ?? 1;
+  return {
+    width: Math.max(1, oriented.width * cropWidth),
+    height: Math.max(1, oriented.height * cropHeight),
+  };
 }
 
 function appendCandidates(

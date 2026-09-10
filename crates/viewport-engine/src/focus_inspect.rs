@@ -121,13 +121,70 @@ pub fn ease_out_cubic(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
+/// Longest edge to decode so Fit covers the physical pixels of the fitted image.
+///
+/// Returns at least `min_edge`. Callers skip a second job when the result equals `min_edge`.
+#[must_use]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::too_many_arguments,
+    reason = "ceil'd physical pixels are a positive finite edge; Fit inputs are independent"
+)]
+pub fn focus_fit_display_lod(
+    source_width: Option<u32>,
+    source_height: Option<u32>,
+    quarter_turns: u8,
+    crop_rect: [f32; 4],
+    crop_editing: bool,
+    viewport_css_width: f32,
+    viewport_css_height: f32,
+    dpi_scale: f32,
+    max_edge: u16,
+    min_edge: u16,
+) -> u16 {
+    if viewport_css_width <= 0.0 || viewport_css_height <= 0.0 {
+        return min_edge;
+    }
+    let dpi = f64::from(dpi_scale.max(0.25));
+    let margin = f64::from(FOCUS_FIT_MARGIN_PX.max(0.0)) * 2.0;
+    let available_width = (f64::from(viewport_css_width) - margin).max(1.0);
+    let available_height = (f64::from(viewport_css_height) - margin).max(1.0);
+    let max_edge = u32::from(max_edge.max(min_edge));
+    let displayed = source_width
+        .filter(|value| *value > 0)
+        .zip(source_height.filter(|value| *value > 0))
+        .map(|(width, height)| {
+            displayed_source_pixels(width, height, quarter_turns, crop_rect, crop_editing)
+        });
+    let physical = displayed.map_or_else(
+        || (available_width.max(available_height) * dpi).ceil(),
+        |displayed| {
+            let scale = (available_width / displayed[0]).min(available_height / displayed[1]);
+            (displayed[0].max(displayed[1]) * scale * dpi).ceil()
+        },
+    );
+    let source_cap = displayed.map_or_else(|| f64::from(max_edge), |size| size[0].max(size[1]).ceil());
+    let mut lod = physical.min(source_cap).min(f64::from(max_edge)).max(1.0);
+    if !lod.is_finite() {
+        lod = f64::from(min_edge);
+    }
+    let lod = if lod >= f64::from(u32::MAX) {
+        max_edge
+    } else {
+        lod as u32
+    };
+    u16::try_from(lod.max(u32::from(min_edge))).unwrap_or(min_edge)
+}
+
 #[cfg(test)]
 mod tests {
     use glam::Vec2;
 
     use super::{
         FocusInspectAction, FocusInspectKind, actual_size_zoom, displayed_source_pixels, ease_out_cubic,
-        resolve_focus_inspect, zoom_camera_to_actual_size, zoom_camera_to_actual_size_with_dpi,
+        focus_fit_display_lod, resolve_focus_inspect, zoom_camera_to_actual_size,
+        zoom_camera_to_actual_size_with_dpi,
     };
     use crate::{Camera, WorldRect};
 
@@ -297,5 +354,59 @@ mod tests {
         let physical_width = css_width * f64::from(camera.dpi_scale);
         assert!((css_width - 24.0).abs() < 1.0e-6);
         assert!((physical_width - 48.0).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn fit_display_lod_matches_fitted_physical_pixels_instead_of_the_4096_cap() {
+        let crop = [0.0, 0.0, 1.0, 1.0];
+        assert_eq!(
+            focus_fit_display_lod(
+                Some(4_000),
+                Some(3_000),
+                0,
+                crop,
+                false,
+                1_800.0,
+                1_200.0,
+                2.0,
+                4_096,
+                160,
+            ),
+            2_944
+        );
+        assert_eq!(
+            focus_fit_display_lod(
+                Some(4_000),
+                Some(3_000),
+                0,
+                crop,
+                false,
+                800.0,
+                600.0,
+                1.0,
+                4_096,
+                160,
+            ),
+            672
+        );
+        assert_eq!(
+            focus_fit_display_lod(None, None, 0, crop, false, 1_800.0, 1_200.0, 2.0, 4_096, 160),
+            3_408
+        );
+        assert_eq!(
+            focus_fit_display_lod(
+                Some(4_000),
+                Some(3_000),
+                0,
+                crop,
+                false,
+                0.0,
+                0.0,
+                2.0,
+                4_096,
+                160,
+            ),
+            160
+        );
     }
 }

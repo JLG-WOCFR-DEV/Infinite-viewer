@@ -32,22 +32,34 @@ const assets = [
 ];
 const focus = scheduling.buildPreviewCandidates(
   assets,
-  { visibleItemIds: [], overscanItemIds: [], sceneRevision: 12 },
+  { visibleItemIds: [], overscanItemIds: [], sceneRevision: 12, viewportCssWidth: 0, viewportCssHeight: 0, dpiScale: 1 },
   'focus',
   locationKey(1),
 );
-assert(focus.length === 6, 'Focus must schedule the active 160 then 4096 jobs and both neighbour pairs');
+assert(focus.length === 5, 'Focus without a viewport must keep 160 on the active image and both neighbour pairs');
 assertDeepEqual(
   focus.map(({ asset, priority, lod }) => [asset.locationKey, asset.assetId, priority, lod]),
   [
     [locationKey(1), 'asset-b', 'focus', 160],
-    [locationKey(1), 'asset-b', 'focus', 4096],
     [locationKey(0), 'asset-a', 'predicted', 160],
     [locationKey(0), 'asset-a', 'predicted', 640],
     [locationKey(2), 'asset-c', 'predicted', 160],
     [locationKey(2), 'asset-c', 'predicted', 640],
   ],
   'Focus scheduling order is incorrect',
+);
+const retina = scheduling.buildPreviewCandidates(
+  assets.map((asset, index) => ({ ...asset, width: 4000, height: 3000, mediaType: 'image/jpeg', quarterTurns: 0, crop: null })),
+  { visibleItemIds: [], overscanItemIds: [], sceneRevision: 12, viewportCssWidth: 1800, viewportCssHeight: 1200, dpiScale: 2 },
+  'focus',
+  locationKey(1),
+  [],
+  false,
+  { cssWidth: 1800, cssHeight: 1200, dpiScale: 2 },
+);
+assert(
+  retina[0].lod === 160 && retina[1].lod === 2944 && retina[1].lod !== 4096,
+  'Retina Fit must request a screen-sized decode instead of 4096',
 );
 assert(
   scheduling.previewKey(assets[1], 160) !== scheduling.previewKey(assets[1], 640),
@@ -107,7 +119,7 @@ assert(
 assert(catalog.includes('pub fn cache_entry_path'), 'Exact LOD cache lookup missing');
 
 console.log(
-  'Focus mode validated: UI transitions, global bounded navigation, neighbour prefetch, active scene residency, camera restoration, progressive 160 then 4096 scheduling and exact cache lookup.',
+  'Focus mode validated: UI transitions, global bounded navigation, neighbour prefetch, active scene residency, camera restoration, progressive 160 then screen-sized Fit decode and exact cache lookup.',
 );
 
 async function loadTypeScriptModule(path) {

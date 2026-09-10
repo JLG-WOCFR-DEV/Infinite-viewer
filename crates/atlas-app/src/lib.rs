@@ -192,12 +192,15 @@ pub struct ViewportRevealPayload {
     pub item_id: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewportVisibilitySnapshot {
     pub visible_item_ids: Vec<String>,
     pub overscan_item_ids: Vec<String>,
     pub scene_revision: u64,
+    pub viewport_css_width: f32,
+    pub viewport_css_height: f32,
+    pub dpi_scale: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

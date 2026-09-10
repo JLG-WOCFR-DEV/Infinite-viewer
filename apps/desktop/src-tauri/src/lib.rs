@@ -932,6 +932,9 @@ async fn viewport_visibility_snapshot(
             visible_item_ids: Vec::new(),
             overscan_item_ids: Vec::new(),
             scene_revision: 0,
+            viewport_css_width: 0.0,
+            viewport_css_height: 0.0,
+            dpi_scale: 1.0,
         },
         ViewportHost::visibility_snapshot,
     ))

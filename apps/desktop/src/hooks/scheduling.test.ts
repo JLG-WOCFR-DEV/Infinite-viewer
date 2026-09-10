@@ -1,4 +1,4 @@
-import type { BrowseAsset, ViewportPageWindow } from '@infinite-viewer/contracts';
+import type { BrowseAsset, ViewportPageWindow, ViewportVisibilitySnapshot } from '@infinite-viewer/contracts';
 import { describe, expect, it } from 'vitest';
 
 import { browseWindowKey, shouldLoadBrowseWindow } from './browse-window-scheduling';
@@ -9,15 +9,35 @@ import {
   PHOTO_DETAIL_EDGE,
   availablePreviewSlots,
   buildPreviewCandidates,
+  focusFitDisplayLod,
   inspectPreviewEdge,
   isVectorMediaType,
   holdFailedPreviewKey,
   previewKey,
   rearmSubmittedPreviewKeys,
   releaseFailedPreviewKeys,
+  type FocusDisplayTarget,
 } from './preview-scheduling';
 
 const assets = Array.from({ length: 120 }, (_, index) => asset(index));
+
+const RETINA_FIT: FocusDisplayTarget = { cssWidth: 1_800, cssHeight: 1_200, dpiScale: 2 };
+const SMALL_FIT: FocusDisplayTarget = { cssWidth: 800, cssHeight: 600, dpiScale: 1 };
+
+function visibility(
+  sceneRevision: number,
+  visibleItemIds: string[] = [],
+  overscanItemIds: string[] = [],
+): ViewportVisibilitySnapshot {
+  return {
+    visibleItemIds,
+    overscanItemIds,
+    sceneRevision,
+    viewportCssWidth: 0,
+    viewportCssHeight: 0,
+    dpiScale: 1,
+  };
+}
 
 function locationKey(index: number): string {
   return `00000000-0000-4000-8000-${index.toString().padStart(12, '0')}`;
@@ -49,22 +69,17 @@ function asset(index: number): BrowseAsset {
 
 describe('browse and preview scheduling', () => {
   it('uses a bounded fallback before native visibility is ready', () => {
-    const candidates = buildPreviewCandidates(assets, {
-      visibleItemIds: [],
-      overscanItemIds: [],
-      sceneRevision: 0,
-    });
+    const candidates = buildPreviewCandidates(assets, visibility(0));
     expect(candidates).toHaveLength(96);
     expect(candidates.slice(0, 32).every(({ priority }) => priority === 'visible')).toBe(true);
     expect(candidates.slice(32).every(({ priority }) => priority === 'overscan')).toBe(true);
   });
 
   it('deduplicates visible and overscan assets without changing priority order', () => {
-    const candidates = buildPreviewCandidates(assets, {
-      visibleItemIds: [locationKey(2), locationKey(1)],
-      overscanItemIds: [locationKey(1), locationKey(4)],
-      sceneRevision: 12,
-    });
+    const candidates = buildPreviewCandidates(
+      assets,
+      visibility(12, [locationKey(2), locationKey(1)], [locationKey(1), locationKey(4)]),
+    );
     expect(candidates.map(({ asset: item, priority }) => [item.assetId, priority])).toEqual([
       ['asset-2', 'visible'],
       ['asset-1', 'visible'],
@@ -75,13 +90,16 @@ describe('browse and preview scheduling', () => {
   it('schedules progressive Focus previews and immediate neighbours', () => {
     const candidates = buildPreviewCandidates(
       assets.slice(0, 3),
-      { visibleItemIds: [], overscanItemIds: [], sceneRevision: 2 },
+      visibility(2),
       'focus',
       locationKey(1),
+      [],
+      false,
+      RETINA_FIT,
     );
     expect(candidates.map(({ asset: item, priority, lod }) => [item.assetId, priority, lod])).toEqual([
       ['asset-1', 'focus', BROWSE_PREVIEW_EDGE],
-      ['asset-1', 'focus', PHOTO_DETAIL_EDGE],
+      ['asset-1', 'focus', 2_944],
       ['asset-0', 'predicted', BROWSE_PREVIEW_EDGE],
       ['asset-0', 'predicted', FOCUS_PREVIEW_EDGE],
       ['asset-2', 'predicted', BROWSE_PREVIEW_EDGE],
@@ -93,24 +111,38 @@ describe('browse and preview scheduling', () => {
     expect(previewKey(thirdAsset)).toBe(`${locationKey(2)}:asset-2:7:160`);
   });
 
-  it('skips the 640/1280 Focus chain so photo-detail is not starved', () => {
+  it('keeps only the 160 Focus job until the viewport size is known', () => {
     const first = assets[0];
     expect(first).toBeDefined();
     if (!first) throw new TypeError('The first scheduling fixture is missing');
+    const candidates = buildPreviewCandidates([first], visibility(1), 'focus', locationKey(0));
+    expect(candidates.map(({ lod }) => lod)).toEqual([BROWSE_PREVIEW_EDGE]);
+    expect(candidates.every(({ priority }) => priority === 'focus')).toBe(true);
+  });
+
+  it('requests a screen-sized decode on Retina Fit instead of 4096', () => {
+    const first = assets[0];
+    expect(first).toBeDefined();
+    if (!first) throw new TypeError('The first scheduling fixture is missing');
+    expect(focusFitDisplayLod(first, RETINA_FIT)).toBe(2_944);
+    expect(focusFitDisplayLod(first, SMALL_FIT)).toBe(672);
     const candidates = buildPreviewCandidates(
       [first],
-      { visibleItemIds: [], overscanItemIds: [], sceneRevision: 1 },
+      visibility(1),
       'focus',
       locationKey(0),
+      [],
+      false,
+      SMALL_FIT,
     );
-    expect(candidates.map(({ lod }) => lod)).toEqual([BROWSE_PREVIEW_EDGE, PHOTO_DETAIL_EDGE]);
+    expect(candidates.map(({ lod }) => lod)).toEqual([BROWSE_PREVIEW_EDGE, 672]);
     expect(candidates.every(({ priority }) => priority === 'focus')).toBe(true);
   });
 
   it('requests only photo-detail when inspecting at actual size', () => {
     const candidates = buildPreviewCandidates(
       assets.slice(0, 1),
-      { visibleItemIds: [], overscanItemIds: [], sceneRevision: 1 },
+      visibility(1),
       'focus',
       locationKey(0),
       [],
@@ -119,18 +151,23 @@ describe('browse and preview scheduling', () => {
     expect(candidates.map(({ lod, priority }) => [priority, lod])).toEqual([['focus', PHOTO_DETAIL_EDGE]]);
   });
 
-  it('requests inspect and photo-detail LODs before source pixels are known', () => {
+  it('requests a viewport-bounded decode when source pixels are unknown', () => {
     const first = assets[0];
     expect(first).toBeDefined();
     if (!first) throw new TypeError('The first scheduling fixture is missing');
     const unknown = { ...first, width: null, height: null };
+    const pending = buildPreviewCandidates([unknown], visibility(1), 'focus', locationKey(0));
+    expect(pending.map(({ lod }) => lod)).toEqual([BROWSE_PREVIEW_EDGE]);
     const candidates = buildPreviewCandidates(
       [unknown],
-      { visibleItemIds: [], overscanItemIds: [], sceneRevision: 1 },
+      visibility(1),
       'focus',
       locationKey(0),
+      [],
+      false,
+      RETINA_FIT,
     );
-    expect(candidates.map(({ lod }) => lod)).toEqual([BROWSE_PREVIEW_EDGE, PHOTO_DETAIL_EDGE]);
+    expect(candidates.map(({ lod }) => lod)).toEqual([BROWSE_PREVIEW_EDGE, 3_408]);
     expect(inspectPreviewEdge(unknown)).toBe(INSPECT_PREVIEW_EDGE);
     expect(inspectPreviewEdge(unknown, true)).toBe(PHOTO_DETAIL_EDGE);
   });
@@ -149,7 +186,7 @@ describe('browse and preview scheduling', () => {
     const selected = assets.slice(1, 9).map(({ locationKey: itemId }) => itemId);
     const candidates = buildPreviewCandidates(
       assets.slice(0, 10),
-      { visibleItemIds: [], overscanItemIds: [], sceneRevision: 2 },
+      visibility(2),
       'compare',
       locationKey(1),
       selected,

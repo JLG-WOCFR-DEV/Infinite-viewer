@@ -422,11 +422,7 @@ fn submit_session_preloads(media: &MediaWorkerState, session: &ViewerSession) ->
         if !preload.contains(&item.item_id) {
             continue;
         }
-        let max_edge = if requested == Some(item.item_id) {
-            renderer_wgpu::PHOTO_DETAIL_MAX_EDGE
-        } else {
-            renderer_wgpu::FOCUS_PREVIEW_LOD
-        };
+        let max_edge = session_item_preview_edge(requested == Some(item.item_id));
         let priority = if requested == Some(item.item_id) {
             atlas_media_protocol::JobPriority::Focus
         } else {
@@ -442,6 +438,14 @@ fn submit_session_preloads(media: &MediaWorkerState, session: &ViewerSession) ->
         )?;
     }
     Ok(())
+}
+
+fn session_item_preview_edge(requested: bool) -> u16 {
+    if requested {
+        renderer_wgpu::BROWSE_PREVIEW_LOD
+    } else {
+        renderer_wgpu::FOCUS_PREVIEW_LOD
+    }
 }
 
 fn submit_preview_now(
@@ -491,5 +495,15 @@ mod tests {
         let late = super::snapshot_item_window(400, 300, 256);
         assert_eq!(late.start, 144);
         assert_eq!(late.len, 256);
+    }
+
+    #[test]
+    fn session_preloads_browse_lod_for_the_requested_photo_until_fit_size_is_known() {
+        assert_eq!(super::session_item_preview_edge(true), 160);
+        assert_eq!(super::session_item_preview_edge(false), 640);
+        assert_ne!(
+            super::session_item_preview_edge(true),
+            renderer_wgpu::PHOTO_DETAIL_MAX_EDGE
+        );
     }
 }

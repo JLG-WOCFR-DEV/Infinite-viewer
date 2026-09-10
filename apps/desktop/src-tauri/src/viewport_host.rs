@@ -1387,6 +1387,9 @@ impl ViewportHost {
                 .filter_map(|key| self.scene_item_ids.get(key).cloned())
                 .collect(),
             scene_revision: self.scene_revision,
+            viewport_css_width: self.controller.camera.viewport_px.x,
+            viewport_css_height: self.controller.camera.viewport_px.y,
+            dpi_scale: self.controller.camera.dpi_scale.max(0.25),
         }
     }
 

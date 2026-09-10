@@ -151,6 +151,9 @@ export const ViewportVisibilitySnapshotSchema = Schema.Struct({
   visibleItemIds: Schema.Array(Schema.UUID),
   overscanItemIds: Schema.Array(Schema.UUID),
   sceneRevision: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  viewportCssWidth: Schema.Number.pipe(Schema.nonNegative()),
+  viewportCssHeight: Schema.Number.pipe(Schema.nonNegative()),
+  dpiScale: Schema.Number.pipe(Schema.positive()),
 });
 export type ViewportVisibilitySnapshot = typeof ViewportVisibilitySnapshotSchema.Type;
 
