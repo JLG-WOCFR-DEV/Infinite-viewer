@@ -756,15 +756,10 @@ impl SyntheticRenderer {
             storage,
         };
         if !is_resident_preview_target(&self.scene_assets, asset_key) {
-            self.deferred_uploads.retain(|pending| pending.key != key);
-            self.deferred_uploads.push_back(upload);
-            while self.deferred_uploads.len() > MAX_DEFERRED_PREVIEW_UPLOADS {
-                self.deferred_uploads.pop_front();
-            }
+            replace_deferred_preview_upload(&mut self.deferred_uploads, upload);
             return Ok(true);
         }
-        self.pending_uploads.retain(|pending| pending.key != key);
-        self.pending_uploads.push_back(upload);
+        enqueue_resident_preview_upload(&mut self.pending_uploads, upload);
         Ok(true)
     }
 
@@ -772,8 +767,7 @@ impl SyntheticRenderer {
         let mut still_deferred = VecDeque::new();
         while let Some(upload) = self.deferred_uploads.pop_front() {
             if is_resident_preview_target(&self.scene_assets, upload.key.asset_key) {
-                self.pending_uploads.retain(|pending| pending.key != upload.key);
-                self.pending_uploads.push_back(upload);
+                enqueue_resident_preview_upload(&mut self.pending_uploads, upload);
             } else {
                 still_deferred.push_back(upload);
             }
@@ -1339,6 +1333,40 @@ fn world_rect_to_scene_rect(bounds: WorldRect) -> [f32; 4] {
     ]
 }
 
+fn enqueue_resident_preview_upload(queue: &mut VecDeque<PreviewUpload>, upload: PreviewUpload) {
+    let asset_key = upload.key.asset_key;
+    let lod = upload.key.lod;
+    let key = upload.key;
+    queue.retain(|pending| keep_queued_preview(pending, key, asset_key, lod));
+    let insert_at = queue
+        .iter()
+        .position(|pending| {
+            pending.uploaded_rows == 0
+                && !(pending.key.asset_key == asset_key && pending.key.lod <= BROWSE_PREVIEW_LOD)
+        })
+        .unwrap_or(queue.len());
+    queue.insert(insert_at, upload);
+}
+
+fn replace_deferred_preview_upload(queue: &mut VecDeque<PreviewUpload>, upload: PreviewUpload) {
+    let asset_key = upload.key.asset_key;
+    let lod = upload.key.lod;
+    let key = upload.key;
+    queue.retain(|pending| keep_queued_preview(pending, key, asset_key, lod));
+    queue.push_back(upload);
+    while queue.len() > MAX_DEFERRED_PREVIEW_UPLOADS {
+        queue.pop_front();
+    }
+}
+
+fn keep_queued_preview(pending: &PreviewUpload, key: PreviewKey, asset_key: u128, lod: u16) -> bool {
+    pending.key != key
+        && (pending.key.asset_key != asset_key
+            || pending.uploaded_rows > 0
+            || pending.key.lod >= lod
+            || pending.key.lod <= BROWSE_PREVIEW_LOD)
+}
+
 fn allocation_for_asset(
     allocations: &HashMap<PreviewKey, AtlasAllocation>,
     asset_key: u128,
@@ -1797,7 +1825,7 @@ fn card_color(index: u32) -> [f32; 4] {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, VecDeque};
     use std::time::Duration;
 
     use glam::{DVec2, Vec2};
@@ -1848,6 +1876,38 @@ mod tests {
         assert_eq!(latency.len, 0);
         assert!(latency.percentile_ms(0.95).abs() <= f64::EPSILON);
         assert!(latency.maximum_ms().abs() <= f64::EPSILON);
+    }
+
+    fn queued_upload(asset_key: u128, lod: u16, uploaded_rows: u32) -> super::PreviewUpload {
+        super::PreviewUpload {
+            key: PreviewKey { asset_key, lod },
+            width: 4,
+            height: 4,
+            rgba: vec![0; 64],
+            uploaded_rows,
+            storage: PreviewStorage::Atlas,
+        }
+    }
+
+    #[test]
+    fn higher_lod_upload_drops_unstarted_inspect_and_jumps_ahead_of_neighbours() {
+        let mut queue = VecDeque::new();
+        queue.push_back(queued_upload(1, BROWSE_PREVIEW_LOD, 2));
+        queue.push_back(queued_upload(1, INSPECT_PREVIEW_LOD, 0));
+        queue.push_back(queued_upload(2, 640, 0));
+        super::enqueue_resident_preview_upload(&mut queue, queued_upload(1, PHOTO_DETAIL_MAX_EDGE, 0));
+        let lods = queue
+            .iter()
+            .map(|upload| (upload.key.asset_key, upload.key.lod, upload.uploaded_rows))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            lods,
+            vec![
+                (1, BROWSE_PREVIEW_LOD, 2),
+                (1, PHOTO_DETAIL_MAX_EDGE, 0),
+                (2, 640, 0),
+            ]
+        );
     }
 
     #[test]
