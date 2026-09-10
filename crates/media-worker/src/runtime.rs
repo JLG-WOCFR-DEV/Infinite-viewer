@@ -13,7 +13,7 @@ use atlas_media_protocol::{
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::codec::{CodecError, DecodedPreview, decode_preview, inspect_source};
+use crate::codec::{CodecError, DecodedPreview, decode_preview, extract_embedded_preview, inspect_source};
 use crate::lease::{LeaseError, LeaseManager};
 use crate::{MediaScheduler, hello_event};
 
@@ -370,8 +370,11 @@ fn spawn_stdin_reader(sender: Sender<Inbound>) {
 fn execute_job(job: &MediaJob) -> Result<ExecutionPayload, CodecError> {
     match job.kind {
         MediaJobKind::ScanMetadata => inspect_source(&job.source).map(ExecutionPayload::Metadata),
-        MediaJobKind::DecodePreview { max_edge } | MediaJobKind::ExtractEmbeddedPreview { max_edge } => {
+        MediaJobKind::DecodePreview { max_edge } => {
             decode_preview(&job.source, max_edge).map(ExecutionPayload::Preview)
+        }
+        MediaJobKind::ExtractEmbeddedPreview { max_edge } => {
+            extract_embedded_preview(&job.source, max_edge).map(ExecutionPayload::Preview)
         }
         MediaJobKind::BuildLod { edge } => decode_preview(&job.source, edge).map(ExecutionPayload::Preview),
     }
@@ -460,6 +463,7 @@ fn failure_code(error: &CodecError) -> WorkerFailureCode {
         #[cfg(any(windows, target_os = "linux"))]
         CodecError::PlatformHeif(_) => WorkerFailureCode::DecodeFailed,
         CodecError::UnsupportedFormat => WorkerFailureCode::UnsupportedFormat,
+        CodecError::EmbeddedPreviewMissing => WorkerFailureCode::DecodeFailed,
         CodecError::InvalidPreviewEdge | CodecError::PreviewEdgeTooLarge | CodecError::TimestampOverflow => {
             WorkerFailureCode::InvalidRequest
         }
@@ -552,6 +556,10 @@ mod tests {
             failure_code(&CodecError::Jpeg2000(
                 atlas_jpeg2000_codec::Jpeg2000CodecError::DecoderPanicked,
             )),
+            WorkerFailureCode::DecodeFailed
+        );
+        assert_eq!(
+            failure_code(&CodecError::EmbeddedPreviewMissing),
             WorkerFailureCode::DecodeFailed
         );
         assert_eq!(

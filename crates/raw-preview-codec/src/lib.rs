@@ -12,6 +12,8 @@ use thiserror::Error;
 pub const MAX_RAW_SOURCE_BYTES: usize = 256 * 1024 * 1024;
 /// Maximum decoded size of a selected embedded preview.
 pub const MAX_RAW_PREVIEW_PIXELS: u64 = 100_000_000;
+/// Smallest camera JPEG accepted as a first-paint preview. Smaller EXIF/RAW thumbs stay unused.
+pub const MIN_USABLE_EMBEDDED_LONG_EDGE: u32 = 256;
 
 const MAX_JPEG_CANDIDATES: usize = 128;
 const MAX_JPEG_MARKERS: usize = 256;
@@ -124,18 +126,15 @@ pub fn inspect_raw_preview(
     max_pixels: u64,
 ) -> Result<RawPreviewMetadata, RawPreviewError> {
     validate_source(bytes, format)?;
-    let candidate = find_best_jpeg(bytes, max_pixels.min(MAX_RAW_PREVIEW_PIXELS))?;
-    let mut decoder = JpegDecoder::new(Cursor::new(&bytes[candidate.offset..]))
-        .map_err(|_| RawPreviewError::PreviewDecodeFailed)?;
-    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    Ok(RawPreviewMetadata {
-        width: candidate.width,
-        height: candidate.height,
-        orientation_exif: orientation.to_exif(),
-    })
+    let candidates = collect_jpeg_candidates(bytes, max_pixels.min(MAX_RAW_PREVIEW_PIXELS))?;
+    let candidate = largest_jpeg(&candidates).ok_or(RawPreviewError::EmbeddedPreviewMissing)?;
+    jpeg_metadata(bytes, candidate)
 }
 
-/// Decodes the largest supported embedded JPEG preview and scales it to `max_edge`.
+/// Decodes an embedded JPEG preview and scales it to `max_edge`.
+///
+/// Catalogue metadata always comes from the largest candidate. Pixel decode prefers the smallest
+/// JPEG whose long edge is at least `max(max_edge, MIN_USABLE_EMBEDDED_LONG_EDGE)`.
 ///
 /// # Errors
 ///
@@ -150,28 +149,34 @@ pub fn decode_raw_preview(
         return Err(RawPreviewError::InvalidPreviewEdge);
     }
     validate_source(bytes, format)?;
-    let candidate = find_best_jpeg(bytes, max_pixels.min(MAX_RAW_PREVIEW_PIXELS))?;
-    let mut decoder = JpegDecoder::new(Cursor::new(&bytes[candidate.offset..]))
-        .map_err(|_| RawPreviewError::PreviewDecodeFailed)?;
-    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    let image = DynamicImage::from_decoder(decoder).map_err(|_| RawPreviewError::PreviewDecodeFailed)?;
-    if image.width() != candidate.width || image.height() != candidate.height {
-        return Err(RawPreviewError::InvalidDecodedBuffer);
+    let candidates = collect_jpeg_candidates(bytes, max_pixels.min(MAX_RAW_PREVIEW_PIXELS))?;
+    let largest = largest_jpeg(&candidates).ok_or(RawPreviewError::EmbeddedPreviewMissing)?;
+    let selected = jpeg_for_preview_edge(&candidates, max_edge)?;
+    decode_selected_jpeg(bytes, selected, largest, max_edge)
+}
+
+/// Decodes the smallest embedded JPEG whose long edge meets the usable floor.
+///
+/// Unlike [`decode_raw_preview`], this fails when every candidate is below
+/// [`MIN_USABLE_EMBEDDED_LONG_EDGE`]. Catalogue metadata still comes from the largest JPEG.
+///
+/// # Errors
+///
+/// Returns a bounded, redacted error for oversized, malformed, mismatched or unsupported input.
+pub fn extract_raw_embedded_preview(
+    bytes: &[u8],
+    format: RawFormat,
+    max_edge: u16,
+    max_pixels: u64,
+) -> Result<DecodedRawPreview, RawPreviewError> {
+    if max_edge == 0 {
+        return Err(RawPreviewError::InvalidPreviewEdge);
     }
-    let preview = image
-        .thumbnail(u32::from(max_edge), u32::from(max_edge))
-        .to_rgba8();
-    let (width, height) = preview.dimensions();
-    Ok(DecodedRawPreview {
-        metadata: RawPreviewMetadata {
-            width: candidate.width,
-            height: candidate.height,
-            orientation_exif: orientation.to_exif(),
-        },
-        width,
-        height,
-        rgba: preview.into_raw(),
-    })
+    validate_source(bytes, format)?;
+    let candidates = collect_jpeg_candidates(bytes, max_pixels.min(MAX_RAW_PREVIEW_PIXELS))?;
+    let largest = largest_jpeg(&candidates).ok_or(RawPreviewError::EmbeddedPreviewMissing)?;
+    let selected = smallest_usable_jpeg(&candidates).ok_or(RawPreviewError::EmbeddedPreviewMissing)?;
+    decode_selected_jpeg(bytes, selected, largest, max_edge)
 }
 
 fn validate_source(bytes: &[u8], format: RawFormat) -> Result<(), RawPreviewError> {
@@ -221,12 +226,12 @@ struct JpegCandidate {
     height: u32,
 }
 
-fn find_best_jpeg(bytes: &[u8], max_pixels: u64) -> Result<JpegCandidate, RawPreviewError> {
-    let mut best = None;
+fn collect_jpeg_candidates(bytes: &[u8], max_pixels: u64) -> Result<Vec<JpegCandidate>, RawPreviewError> {
+    let mut found = Vec::new();
     let mut offset = 0_usize;
-    let mut candidates = 0_usize;
+    let mut scanned = 0_usize;
     let mut oversized = false;
-    while candidates < MAX_JPEG_CANDIDATES {
+    while scanned < MAX_JPEG_CANDIDATES {
         if bytes.len().saturating_sub(offset) < 3 {
             break;
         }
@@ -237,17 +242,13 @@ fn find_best_jpeg(bytes: &[u8], max_pixels: u64) -> Result<JpegCandidate, RawPre
             break;
         };
         let candidate_offset = offset + relative;
-        candidates += 1;
+        scanned += 1;
         if let Some((width, height)) = jpeg_dimensions(bytes, candidate_offset) {
             let pixels = u64::from(width).saturating_mul(u64::from(height));
             if pixels > max_pixels {
                 oversized = true;
-            } else if pixels > 0
-                && best.is_none_or(|current: JpegCandidate| {
-                    pixels > u64::from(current.width) * u64::from(current.height)
-                })
-            {
-                best = Some(JpegCandidate {
+            } else if pixels > 0 {
+                found.push(JpegCandidate {
                     offset: candidate_offset,
                     width,
                     height,
@@ -256,10 +257,84 @@ fn find_best_jpeg(bytes: &[u8], max_pixels: u64) -> Result<JpegCandidate, RawPre
         }
         offset = candidate_offset.saturating_add(3);
     }
-    best.ok_or(if oversized {
-        RawPreviewError::PixelLimitExceeded
+    if found.is_empty() {
+        Err(if oversized {
+            RawPreviewError::PixelLimitExceeded
+        } else {
+            RawPreviewError::EmbeddedPreviewMissing
+        })
     } else {
-        RawPreviewError::EmbeddedPreviewMissing
+        Ok(found)
+    }
+}
+
+fn candidate_pixels(candidate: &JpegCandidate) -> u64 {
+    u64::from(candidate.width).saturating_mul(u64::from(candidate.height))
+}
+
+fn largest_jpeg(candidates: &[JpegCandidate]) -> Option<JpegCandidate> {
+    candidates.iter().copied().max_by_key(candidate_pixels)
+}
+
+fn smallest_usable_jpeg(candidates: &[JpegCandidate]) -> Option<JpegCandidate> {
+    candidates
+        .iter()
+        .filter(|candidate| candidate.width.max(candidate.height) >= MIN_USABLE_EMBEDDED_LONG_EDGE)
+        .min_by_key(|candidate| candidate_pixels(candidate))
+        .copied()
+}
+
+fn jpeg_for_preview_edge(
+    candidates: &[JpegCandidate],
+    max_edge: u16,
+) -> Result<JpegCandidate, RawPreviewError> {
+    let needed = u32::from(max_edge).max(MIN_USABLE_EMBEDDED_LONG_EDGE);
+    candidates
+        .iter()
+        .filter(|candidate| candidate.width.max(candidate.height) >= needed)
+        .min_by_key(|candidate| candidate_pixels(candidate))
+        .copied()
+        .or_else(|| largest_jpeg(candidates))
+        .ok_or(RawPreviewError::EmbeddedPreviewMissing)
+}
+
+fn jpeg_metadata(bytes: &[u8], candidate: JpegCandidate) -> Result<RawPreviewMetadata, RawPreviewError> {
+    let mut decoder = JpegDecoder::new(Cursor::new(&bytes[candidate.offset..]))
+        .map_err(|_| RawPreviewError::PreviewDecodeFailed)?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    Ok(RawPreviewMetadata {
+        width: candidate.width,
+        height: candidate.height,
+        orientation_exif: orientation.to_exif(),
+    })
+}
+
+fn decode_selected_jpeg(
+    bytes: &[u8],
+    selected: JpegCandidate,
+    largest: JpegCandidate,
+    max_edge: u16,
+) -> Result<DecodedRawPreview, RawPreviewError> {
+    let mut decoder = JpegDecoder::new(Cursor::new(&bytes[selected.offset..]))
+        .map_err(|_| RawPreviewError::PreviewDecodeFailed)?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let image = DynamicImage::from_decoder(decoder).map_err(|_| RawPreviewError::PreviewDecodeFailed)?;
+    if image.width() != selected.width || image.height() != selected.height {
+        return Err(RawPreviewError::InvalidDecodedBuffer);
+    }
+    let preview = image
+        .thumbnail(u32::from(max_edge), u32::from(max_edge))
+        .to_rgba8();
+    let (width, height) = preview.dimensions();
+    Ok(DecodedRawPreview {
+        metadata: RawPreviewMetadata {
+            width: largest.width,
+            height: largest.height,
+            orientation_exif: orientation.to_exif(),
+        },
+        width,
+        height,
+        rgba: preview.into_raw(),
     })
 }
 
@@ -316,8 +391,8 @@ mod tests {
     use image::{ImageBuffer, Rgb, codecs::jpeg::JpegEncoder};
 
     use super::{
-        MAX_RAW_SOURCE_BYTES, RawFormat, RawPreviewError, decode_raw_preview, inspect_raw_preview,
-        validate_source_len,
+        MAX_RAW_SOURCE_BYTES, RawFormat, RawPreviewError, decode_raw_preview, extract_raw_embedded_preview,
+        inspect_raw_preview, validate_source_len,
     };
 
     fn jpeg(width: u32, height: u32, color: Rgb<u8>) -> Result<Vec<u8>, image::ImageError> {
@@ -361,6 +436,54 @@ mod tests {
                 .rgba
                 .chunks_exact(4)
                 .all(|pixel| pixel[0] > 240 && pixel[1] < 16)
+        );
+        assert_eq!(
+            extract_raw_embedded_preview(&bytes, RawFormat::Dng, 10, 10_000),
+            Err(RawPreviewError::EmbeddedPreviewMissing)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn first_paint_uses_the_smallest_usable_jpeg_and_keeps_largest_metadata()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let bytes = synthetic_dng(&[
+            jpeg(80, 60, Rgb([255, 0, 0]))?,
+            jpeg(320, 200, Rgb([0, 0, 255]))?,
+            jpeg(800, 400, Rgb([0, 255, 0]))?,
+        ]);
+        let metadata = inspect_raw_preview(&bytes, RawFormat::Dng, 1_000_000)?;
+        assert_eq!((metadata.width, metadata.height), (800, 400));
+
+        let first_paint = decode_raw_preview(&bytes, RawFormat::Dng, 160, 1_000_000)?;
+        assert_eq!(
+            (first_paint.metadata.width, first_paint.metadata.height),
+            (800, 400)
+        );
+        assert_eq!((first_paint.width, first_paint.height), (160, 100));
+        assert!(
+            first_paint
+                .rgba
+                .chunks_exact(4)
+                .all(|pixel| pixel[2] > 200 && pixel[0] < 40 && pixel[1] < 40)
+        );
+
+        let screen = decode_raw_preview(&bytes, RawFormat::Dng, 500, 1_000_000)?;
+        assert_eq!((screen.metadata.width, screen.metadata.height), (800, 400));
+        assert!(
+            screen
+                .rgba
+                .chunks_exact(4)
+                .all(|pixel| pixel[1] > 200 && pixel[0] < 40 && pixel[2] < 40)
+        );
+
+        let extracted = extract_raw_embedded_preview(&bytes, RawFormat::Dng, 160, 1_000_000)?;
+        assert_eq!((extracted.metadata.width, extracted.metadata.height), (800, 400));
+        assert!(
+            extracted
+                .rgba
+                .chunks_exact(4)
+                .all(|pixel| pixel[2] > 200 && pixel[0] < 40 && pixel[1] < 40)
         );
         Ok(())
     }

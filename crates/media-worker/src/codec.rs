@@ -66,6 +66,8 @@ pub enum CodecError {
     DimensionOverflow,
     #[error("decoded image buffer is inconsistent with its dimensions")]
     InvalidDecodedBuffer,
+    #[error("no usable embedded preview")]
+    EmbeddedPreviewMissing,
 }
 
 #[derive(Debug)]
@@ -137,6 +139,74 @@ pub fn inspect_source(source: &MediaSource) -> Result<ImageMetadata, CodecError>
 /// format is unsupported, or derived metadata exceeds protocol limits.
 pub fn decode_preview(source: &MediaSource, max_edge: u16) -> Result<DecodedPreview, CodecError> {
     decode_preview_with_hook(source, max_edge, || {})
+}
+
+/// Decodes a usable embedded JPEG/RAW thumbnail without falling back to a full source decode.
+///
+/// # Errors
+///
+/// Returns [`CodecError::EmbeddedPreviewMissing`] when the source has no thumbnail whose long edge
+/// is at least [`atlas_raw_preview_codec::MIN_USABLE_EMBEDDED_LONG_EDGE`]. Other errors match
+/// [`decode_preview`].
+pub fn extract_embedded_preview(source: &MediaSource, max_edge: u16) -> Result<DecodedPreview, CodecError> {
+    extract_embedded_preview_with_hook(source, max_edge, || {})
+}
+
+fn extract_embedded_preview_with_hook(
+    source: &MediaSource,
+    max_edge: u16,
+    before_revalidation: impl FnOnce(),
+) -> Result<DecodedPreview, CodecError> {
+    if max_edge == 0 {
+        return Err(CodecError::InvalidPreviewEdge);
+    }
+    if max_edge > MAX_PREVIEW_EDGE {
+        return Err(CodecError::PreviewEdgeTooLarge);
+    }
+
+    let (file, file_metadata, initial_fingerprint) = open_validated_source(source)?;
+    let validation_file = file.try_clone()?;
+    let path = source
+        .native_path()
+        .to_path_buf()
+        .map_err(|_| CodecError::SourceIdentityUnavailable)?;
+    let (reader, format) = prepare_reader(file, &path)?;
+    let (mut image, source_width, source_height, orientation) =
+        extract_embedded_image(reader, format, max_edge)?;
+    let (display_width, display_height) = oriented_dimensions(source_width, source_height, orientation);
+    image.apply_orientation(orientation);
+
+    let preview = image
+        .thumbnail(u32::from(max_edge), u32::from(max_edge))
+        .to_rgba8();
+    let (width, height) = preview.dimensions();
+    let stride_bytes = width.checked_mul(4).ok_or(CodecError::StrideOverflow)?;
+    let rgba = preview.into_raw();
+    let content_hash = format!("blake3:{}", blake3::hash(&rgba).to_hex());
+    before_revalidation();
+    validate_source_unchanged(source, &validation_file, &initial_fingerprint)?;
+
+    Ok(DecodedPreview {
+        metadata: ImageMetadata {
+            media_type: format.media_type().to_owned(),
+            source_width,
+            source_height,
+            display_width,
+            display_height,
+            orientation: orientation.to_exif(),
+            byte_size: file_metadata.len(),
+            modified_at_ms: modified_at_ms(&file_metadata)?,
+        },
+        descriptor: ImageBufferDescriptor {
+            width,
+            height,
+            stride_bytes,
+            pixel_format: PixelFormat::Rgba8Unorm,
+            color_space: ColorSpace::Srgb,
+            content_hash,
+        },
+        rgba,
+    })
 }
 
 fn decode_preview_with_hook(
@@ -455,12 +525,82 @@ fn decode_image(
         return Ok((DynamicImage::ImageRgba8(buffer), width, height, orientation));
     }
 
+    let reader = if format == DetectedFormat::BuiltIn(ImageFormat::Jpeg)
+        && max_edge <= crate::embedded_preview::FIRST_PAINT_MAX_EDGE
+    {
+        let mut buffered = reader.into_inner();
+        buffered.seek(SeekFrom::Start(0))?;
+        let mut prefix = Vec::new();
+        buffered
+            .by_ref()
+            .take(crate::embedded_preview::MAX_EXIF_SCAN_BYTES)
+            .read_to_end(&mut prefix)?;
+        buffered.seek(SeekFrom::Start(0))?;
+        if let Some(decoded) = crate::embedded_preview::decode_usable_jpeg_exif_thumbnail(&prefix) {
+            return Ok(decoded);
+        }
+        let mut rebuilt = ImageReader::new(buffered).with_guessed_format()?;
+        rebuilt.set_format(ImageFormat::Jpeg);
+        rebuilt
+    } else {
+        reader
+    };
+
     let mut decoder = reader.into_decoder()?;
     let (width, height) = decoder.dimensions();
     ensure_source_pixels(width, height)?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let image = DynamicImage::from_decoder(decoder)?;
     Ok((image, width, height, orientation))
+}
+
+fn extract_embedded_image(
+    reader: SourceReader,
+    format: DetectedFormat,
+    max_edge: u16,
+) -> Result<(DynamicImage, u32, u32, Orientation), CodecError> {
+    if let DetectedFormat::Raw(raw_format) = format {
+        let bytes = read_raw_source_bytes(reader)?;
+        let decoded = atlas_raw_preview_codec::extract_raw_embedded_preview(
+            &bytes,
+            raw_format,
+            max_edge,
+            MAX_SOURCE_PIXELS,
+        )?;
+        let orientation =
+            Orientation::from_exif(decoded.metadata.orientation_exif).unwrap_or(Orientation::NoTransforms);
+        let buffer = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(decoded.width, decoded.height, decoded.rgba)
+            .ok_or(CodecError::InvalidDecodedBuffer)?;
+        return Ok((
+            DynamicImage::ImageRgba8(buffer),
+            decoded.metadata.width,
+            decoded.metadata.height,
+            orientation,
+        ));
+    }
+
+    if format != DetectedFormat::BuiltIn(ImageFormat::Jpeg) {
+        return Err(CodecError::EmbeddedPreviewMissing);
+    }
+
+    let mut buffered = reader.into_inner();
+    buffered.seek(SeekFrom::Start(0))?;
+    let mut prefix = Vec::new();
+    buffered
+        .by_ref()
+        .take(crate::embedded_preview::MAX_EXIF_SCAN_BYTES)
+        .read_to_end(&mut prefix)?;
+    match crate::embedded_preview::load_jpeg_exif_thumbnail(&prefix) {
+        crate::embedded_preview::JpegExifThumbnail::Ready {
+            image,
+            source_width,
+            source_height,
+            orientation,
+        } => Ok((image, source_width, source_height, orientation)),
+        crate::embedded_preview::JpegExifThumbnail::DecodeFailed => Err(CodecError::InvalidDecodedBuffer),
+        crate::embedded_preview::JpegExifThumbnail::Missing
+        | crate::embedded_preview::JpegExifThumbnail::TooSmall => Err(CodecError::EmbeddedPreviewMissing),
+    }
 }
 
 fn decode_avif(reader: &mut impl Read) -> Result<DynamicImage, CodecError> {
@@ -852,12 +992,12 @@ mod tests {
     #[cfg(any(unix, windows))]
     use atlas_native_file_id::{NativeFileIdProbe, probe_path};
     use base64::Engine as _;
-    use image::{ImageBuffer, ImageFormat, Rgba};
+    use image::{ImageBuffer, ImageFormat, Rgb, Rgba, codecs::jpeg::JpegEncoder};
     use tempfile::tempdir;
 
     #[cfg(any(unix, windows))]
     use super::decode_preview_with_hook;
-    use super::{CodecError, decode_preview, inspect_source};
+    use super::{CodecError, decode_preview, extract_embedded_preview, inspect_source};
 
     const JPEG_XL_FIXTURE: &[u8] = &[
         0xff, 0x0a, 0x30, 0x54, 0x10, 0x09, 0x08, 0x06, 0x01, 0x00, 0x78, 0x00, 0x4b, 0x38, 0x41, 0x3c, 0xb6,
@@ -924,6 +1064,201 @@ mod tests {
         assert!(matches!(
             decode_preview(&source, atlas_media_protocol::MAX_PREVIEW_EDGE.saturating_add(1)),
             Err(CodecError::PreviewEdgeTooLarge)
+        ));
+        Ok(())
+    }
+
+    fn encode_solid_jpeg(width: u32, height: u32, color: Rgb<u8>) -> Result<Vec<u8>, image::ImageError> {
+        let image = ImageBuffer::from_pixel(width, height, color);
+        let mut bytes = Vec::new();
+        JpegEncoder::new_with_quality(&mut bytes, 95).encode_image(&image)?;
+        Ok(bytes)
+    }
+
+    fn synthetic_dng(previews: &[Vec<u8>]) -> Vec<u8> {
+        let mut bytes = b"II*\0\x08\0\0\0\0\0\0\0".to_vec();
+        for preview in previews {
+            bytes.extend_from_slice(preview);
+        }
+        bytes.extend_from_slice(b"bounded RAW trailer");
+        bytes
+    }
+
+    fn mean_rgb(rgba: &[u8]) -> (u32, u32, u32) {
+        let pixels = u64::try_from(rgba.len() / 4).unwrap_or(1).max(1);
+        let mut red = 0_u64;
+        let mut green = 0_u64;
+        let mut blue = 0_u64;
+        for pixel in rgba.chunks_exact(4) {
+            red += u64::from(pixel[0]);
+            green += u64::from(pixel[1]);
+            blue += u64::from(pixel[2]);
+        }
+        (
+            u32::try_from(red / pixels).unwrap_or(0),
+            u32::try_from(green / pixels).unwrap_or(0),
+            u32::try_from(blue / pixels).unwrap_or(0),
+        )
+    }
+
+    #[test]
+    fn first_paint_jpeg_uses_a_usable_exif_thumbnail_and_keeps_main_source_size()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let path = directory.path().join("exif-thumb.jpg");
+        let main = encode_solid_jpeg(800, 600, Rgb([0, 0, 255]))?;
+        let thumb = encode_solid_jpeg(320, 240, Rgb([255, 0, 0]))?;
+        std::fs::write(
+            &path,
+            crate::embedded_preview::wrap_jpeg_with_exif_thumbnail(&main, &thumb)?,
+        )?;
+        let source = MediaSource::from_absolute_path(&path, None, None, None)?;
+
+        let metadata = inspect_source(&source)?;
+        assert_eq!((metadata.source_width, metadata.source_height), (800, 600));
+
+        let first_paint = decode_preview(&source, 160)?;
+        assert_eq!(
+            (
+                first_paint.metadata.source_width,
+                first_paint.metadata.source_height
+            ),
+            (800, 600)
+        );
+        assert_eq!(
+            (first_paint.descriptor.width, first_paint.descriptor.height),
+            (160, 120)
+        );
+        let (red, green, blue) = mean_rgb(&first_paint.rgba);
+        assert!(
+            red > 180 && green < 80 && blue < 80,
+            "first paint should be the red thumb, got {red},{green},{blue}"
+        );
+
+        let screen = decode_preview(&source, 800)?;
+        assert_eq!(
+            (screen.metadata.source_width, screen.metadata.source_height),
+            (800, 600)
+        );
+        let (red, green, blue) = mean_rgb(&screen.rgba);
+        assert!(
+            blue > 180 && red < 80 && green < 80,
+            "screen LOD should decode the blue main JPEG, got {red},{green},{blue}"
+        );
+
+        let extracted = extract_embedded_preview(&source, 160)?;
+        let (red, green, blue) = mean_rgb(&extracted.rgba);
+        assert!(red > 180 && green < 80 && blue < 80);
+        assert_eq!(
+            (extracted.metadata.source_width, extracted.metadata.source_height),
+            (800, 600)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn tiny_exif_thumbnail_leaves_the_first_paint_decode_path_unchanged()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let path = directory.path().join("tiny-thumb.jpg");
+        let main = encode_solid_jpeg(400, 300, Rgb([0, 0, 255]))?;
+        let thumb = encode_solid_jpeg(80, 60, Rgb([255, 0, 0]))?;
+        std::fs::write(
+            &path,
+            crate::embedded_preview::wrap_jpeg_with_exif_thumbnail(&main, &thumb)?,
+        )?;
+        let source = MediaSource::from_absolute_path(&path, None, None, None)?;
+
+        let first_paint = decode_preview(&source, 160)?;
+        assert_eq!(
+            (
+                first_paint.metadata.source_width,
+                first_paint.metadata.source_height
+            ),
+            (400, 300)
+        );
+        let (red, green, blue) = mean_rgb(&first_paint.rgba);
+        assert!(
+            blue > 180 && red < 80 && green < 80,
+            "tiny thumb must be ignored, got {red},{green},{blue}"
+        );
+        assert!(matches!(
+            extract_embedded_preview(&source, 160),
+            Err(CodecError::EmbeddedPreviewMissing)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn jpeg_without_exif_still_decodes_the_main_image_at_160() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let path = directory.path().join("plain.jpg");
+        std::fs::write(&path, encode_solid_jpeg(120, 80, Rgb([0, 255, 0]))?)?;
+        let source = MediaSource::from_absolute_path(&path, None, None, None)?;
+        let preview = decode_preview(&source, 160)?;
+        assert_eq!(
+            (preview.metadata.source_width, preview.metadata.source_height),
+            (120, 80)
+        );
+        let (red, green, blue) = mean_rgb(&preview.rgba);
+        assert!(green > 180 && red < 80 && blue < 80);
+        assert!(matches!(
+            extract_embedded_preview(&source, 160),
+            Err(CodecError::EmbeddedPreviewMissing)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn first_paint_raw_keeps_largest_metadata_and_extract_rejects_tiny_previews()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let usable_path = directory.path().join("camera.dng");
+        std::fs::write(
+            &usable_path,
+            synthetic_dng(&[
+                encode_solid_jpeg(80, 60, Rgb([255, 0, 0]))?,
+                encode_solid_jpeg(320, 200, Rgb([0, 0, 255]))?,
+                encode_solid_jpeg(800, 400, Rgb([0, 255, 0]))?,
+            ]),
+        )?;
+        let source = MediaSource::from_absolute_path(&usable_path, None, None, None)?;
+        let metadata = inspect_source(&source)?;
+        assert_eq!((metadata.source_width, metadata.source_height), (800, 400));
+        let first_paint = decode_preview(&source, 160)?;
+        assert_eq!(
+            (
+                first_paint.metadata.source_width,
+                first_paint.metadata.source_height
+            ),
+            (800, 400)
+        );
+        let (red, green, blue) = mean_rgb(&first_paint.rgba);
+        assert!(
+            blue > 180 && red < 80 && green < 80,
+            "first paint should use the 320 JPEG, got {red},{green},{blue}"
+        );
+        let extracted = extract_embedded_preview(&source, 160)?;
+        let (red, green, blue) = mean_rgb(&extracted.rgba);
+        assert!(blue > 180 && red < 80 && green < 80);
+
+        let tiny_path = directory.path().join("tiny.dng");
+        let encoded = base64::engine::general_purpose::STANDARD.decode(DNG_FIXTURE_BASE64.trim())?;
+        std::fs::write(&tiny_path, encoded)?;
+        let tiny = MediaSource::from_absolute_path(&tiny_path, None, None, None)?;
+        let tiny_preview = decode_preview(&tiny, 16)?;
+        assert_eq!(
+            (
+                tiny_preview.metadata.source_width,
+                tiny_preview.metadata.source_height
+            ),
+            (32, 32)
+        );
+        assert!(matches!(
+            extract_embedded_preview(&tiny, 16),
+            Err(CodecError::Raw(
+                atlas_raw_preview_codec::RawPreviewError::EmbeddedPreviewMissing
+            ))
         ));
         Ok(())
     }

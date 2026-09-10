@@ -1,11 +1,12 @@
 mod cli;
 mod codec;
+mod embedded_preview;
 mod lease;
 mod runtime;
 mod scheduler;
 
 pub use cli::run_cli;
-pub use codec::{CodecError, DecodedPreview, decode_preview, inspect_source};
+pub use codec::{CodecError, DecodedPreview, decode_preview, extract_embedded_preview, inspect_source};
 pub use lease::{LeaseError, LeaseManager};
 pub use runtime::{RuntimeError, WorkerRuntime, default_lease_directory};
 pub use scheduler::{MediaScheduler, SchedulerError, SchedulerSnapshot};
@@ -35,6 +36,7 @@ pub fn hello_event(max_parallel_decodes: u16) -> WorkerEvent {
                 "decode-photoshop-composite".to_owned(),
                 "decode-qoi".to_owned(),
                 "decode-raw-embedded-preview".to_owned(),
+                "extract-embedded-preview".to_owned(),
                 "decode-svg".to_owned(),
                 "decode-svgz".to_owned(),
                 "decode-tga".to_owned(),

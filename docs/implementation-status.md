@@ -132,7 +132,10 @@
   local image references are disabled.
 - Browse/Focus can index and decode the largest compatible embedded JPEG preview from DNG, CR2, CR3, NEF, NRW, ARW,
   SR2, SRF, RAF, ORF, RW2, PEF and SRW. The pure-Rust boundary validates the claimed container family, caps RAW sources
-  at 256 MiB, tries at most 128 JPEG candidates and accepts at most 100 MP. It does not develop sensor mosaics.
+  at 256 MiB, tries at most 128 JPEG candidates and accepts at most 100 MP. It does not develop sensor mosaics. First-paint
+  jobs pick the smallest JPEG whose long edge is at least 256 px and still publish the largest candidate as source
+  metadata. JPEG EXIF IFD1 thumbnails meeting the same floor can paint the 160 preview before a full main-image decode;
+  smaller thumbs (for example 160×120) stay unused. HEIC embedded thumbs are not yet extracted.
 - Browse/Focus can index PSD and PSB documents that contain a flattened Photoshop compatibility composite. The local
   pure-Rust boundary skips every layer/resource section by its bounded length, caps the source at 256 MiB and the
   composite at 50 MP, and decodes bitmap, grayscale, indexed, RGB(A) and four-channel CMYK in their supported 1/8/16-bit

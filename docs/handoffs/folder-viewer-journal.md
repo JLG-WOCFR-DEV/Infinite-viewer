@@ -191,7 +191,13 @@ Ne pas traiter G/B comme chantier principal tant que ce geste n’est pas accept
 
 **Non rejoué :** Tauri E2E macOS, benches perc., geste humain Retina.
 
-1. Vérification humaine du geste Photo après Q1 : Ajuster doit être net sur Retina (pas un 160 figé, pas un 4096 systématique).
+## Q2 — Première peinture EXIF/RAW (11 septembre 2026)
+
+**Décision :** seuil min 256 px grand côté. JPEG : IFD1 JPEG (compression 6) uniquement, scan borné à 1 MiB, metadata = SOF principal. RAW : decode 160 choisit le plus petit JPEG ≥ max(max_edge, 256), inspect reste le plus grand. En dessous du seuil : chemin 160 inchangé. `ExtractEmbeddedPreview` échoue au lieu de décoder le fichier. HEIC non branché.
+
+**Preuve (cette passe) :** `cargo test` raw-preview-codec 4 + media-worker 37, Clippy `-D warnings` (`tmp_912daae3`). E2E navigateur `INFINITE_VIEWER_E2E_PORT=15421` : 2 specs, 33 tests, Chrome 152 (`tmp_21513ae0`).
+
+1. Vérification humaine du geste Photo : Ajuster net sur Retina, première peinture JPEG/RAW plus tôt quand un thumb ≥ 256 existe.
 2. Tauri E2E macOS (`test:e2e:desktop`) pour IPC/WebView/worker.
 3. Benches release seulement si une latence est revendiquée.
-4. Q2 (EXIF thumb) seulement après acceptation visuelle de Q1. Ne pas commencer G/B.
+4. Q3 (keep zoom / wrap / compteur) ensuite. Ne pas commencer G/B.
