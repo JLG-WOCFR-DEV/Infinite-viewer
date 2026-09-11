@@ -99,6 +99,37 @@ describe('Infinite Viewer browser shell', () => {
     await expect(target.$('input[type="file"]')).not.toExist();
   });
 
+  it('lists recent folders on an empty home without restoring a library', async () => {
+    const rootId = '12000000-0000-4000-8000-000000000001';
+    const recentLibrary = {
+      rootId,
+      rootPath: 'Sélection récente',
+      total: 1,
+      offset: 0,
+      assets: [makeLibraryAsset(rootId, '11')],
+    };
+    await browser.waitUntil(() => browser.execute(() => Boolean(Reflect.get(window, 'infiniteViewerE2E'))));
+    await browser.execute((library) => {
+      const bridge = Reflect.get(window, 'infiniteViewerE2E');
+      if (!bridge || typeof bridge !== 'object') throw new TypeError('Missing Infinite Viewer E2E bridge');
+      const installRecentLibraries = Reflect.get(bridge, 'installRecentLibraries');
+      if (typeof installRecentLibraries !== 'function') {
+        throw new TypeError('Missing recent library E2E bridge');
+      }
+      Reflect.apply(installRecentLibraries, bridge, [[library]]);
+    }, recentLibrary);
+
+    await expect($('[data-testid="atlas-empty-open-folder"]')).toBeDisplayed();
+    await expect($('[data-testid="atlas-empty-open-samples"]')).toBeDisplayed();
+    const source = $(`[data-testid="library-source-${rootId}"]`);
+    await expect(source).toBeDisplayed();
+    await expect(source).not.toHaveAttribute('aria-current');
+    await source.click();
+    await expect(source).toHaveAttribute('aria-current', 'page');
+    await expect($('[data-testid="atlas-empty-open-folder"]')).not.toBeDisplayed();
+    await expect($('[data-testid="inspector-name"]')).toHaveText('image-11.png');
+  });
+
   it('shows a compact scan summary after a completed library hydrate', async () => {
     const rootId = '00000000-0000-4000-8000-000000000001';
     const assetId = '00000000-0000-4000-8000-000000000002';

@@ -205,7 +205,15 @@ Ne pas traiter G/B comme chantier principal tant que ce geste n’est pas accept
 
 **Non rejoué :** Tauri E2E macOS, benches perc., geste humain keep-zoom / wrap.
 
-1. Vérification humaine du geste Photo : Ajuster net sur Retina, première peinture JPEG/RAW plus tôt quand un thumb ≥ 256 existe ; optionnellement keep-zoom et wrap.
+## Q4 — Accueil sans auto-restore (11 septembre 2026)
+
+**Décision :** pas d’auto-restore. `restoreLastLibrary` n’appelle plus `load()` au lancement idle. Les récents s’affichent dès l’accueil (`idle` / `ready` / `error`) ; réouverture uniquement au clic. Empty state inchangé (pas Pictures). `library_open_last_library` reste disponible pour un clic / IPC desktop, pas pour le boot.
+
+**Preuve (cette passe) :** Vitest restore + switcher 6 (`tmp_c25c846c`). E2E navigateur `INFINITE_VIEWER_E2E_PORT=15421` : 2 specs, 34 tests, Chrome 152 (`tmp_e1f15c72`), dont accueil vide + récents cliquables sans hydrate. React Doctor 79, mêmes warnings hors Q4.
+
+**Non rejoué :** Tauri E2E macOS, benches perc.
+
+1. Vérification humaine du geste Photo : Ajuster net sur Retina ; optionnellement keep-zoom et wrap.
 2. Tauri E2E macOS (`test:e2e:desktop`) pour IPC/WebView/worker.
 3. Benches release seulement si une latence est revendiquée.
-4. Q4 (auto-restore) ensuite. Ne pas commencer G/B.
+4. Q5 (prefs cache / volumes réseau) ensuite. Ne pas commencer G/B.

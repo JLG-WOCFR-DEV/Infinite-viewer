@@ -13,6 +13,7 @@ import {
 } from '@infinite-viewer/contracts';
 import { Schema } from 'effect';
 
+import { RECENT_LIBRARIES_REFRESH_EVENT } from './hooks/use-library-switcher';
 import {
   browseClassificationFilterIsActive,
   installLibraryServiceE2EAdapter,
@@ -308,6 +309,7 @@ export function installE2EBridge(): void {
           assets: payload.assets.map((asset) => ({ ...asset })),
         });
       }
+      window.dispatchEvent(new Event(RECENT_LIBRARIES_REFRESH_EVENT));
     },
     installRenameScenario: (scenario) => {
       renameOperations = scenario?.operations ?? [];

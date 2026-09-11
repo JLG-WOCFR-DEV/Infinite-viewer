@@ -4,6 +4,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { recordDiagnostic } from '../stores/use-diagnostic-log-store';
 import { useLibraryStore, type LibraryStatus } from '../stores/use-library-store';
 
+export const RECENT_LIBRARIES_REFRESH_EVENT = 'infinite-viewer:recent-libraries-refresh';
+
+export function shouldListRecentLibraries(status: LibraryStatus): boolean {
+  return status === 'idle' || status === 'ready' || status === 'error';
+}
+
 export interface SwitchRecentLibraryAttempt {
   readonly currentRootId: string | null;
   readonly requestedRootId: string;
@@ -77,26 +83,31 @@ export function useLibrarySwitcher({
   );
 
   useEffect(() => {
-    if (status !== 'ready') return undefined;
+    if (!shouldListRecentLibraries(status)) return undefined;
     let active = true;
-    setLoading(true);
-    setError(null);
-    void list().then(
-      (nextLibraries) => {
-        if (!active) return;
-        setLibraries(nextLibraries);
-        setLoading(false);
-      },
-      (cause: unknown) => {
-        if (!active) return;
-        const message = cause instanceof Error ? cause.message : String(cause);
-        setError(message);
-        setLoading(false);
-        recordDiagnostic('warn', 'library', message);
-      },
-    );
+    const loadList = () => {
+      setLoading(true);
+      setError(null);
+      void list().then(
+        (nextLibraries) => {
+          if (!active) return;
+          setLibraries(nextLibraries);
+          setLoading(false);
+        },
+        (cause: unknown) => {
+          if (!active) return;
+          const message = cause instanceof Error ? cause.message : String(cause);
+          setError(message);
+          setLoading(false);
+          recordDiagnostic('warn', 'library', message);
+        },
+      );
+    };
+    loadList();
+    window.addEventListener(RECENT_LIBRARIES_REFRESH_EVENT, loadList);
     return () => {
       active = false;
+      window.removeEventListener(RECENT_LIBRARIES_REFRESH_EVENT, loadList);
     };
   }, [list, rootId, status]);
 

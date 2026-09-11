@@ -1,7 +1,11 @@
 import type { ReopenedLibrary } from '@infinite-viewer/contracts';
 import { describe, expect, it, vi, type Mock } from 'vitest';
 
-import { switchRecentLibrary, type SwitchRecentLibraryAttempt } from './use-library-switcher';
+import {
+  switchRecentLibrary,
+  shouldListRecentLibraries,
+  type SwitchRecentLibraryAttempt,
+} from './use-library-switcher';
 
 const FIRST_ROOT = '00000000-0000-4000-8000-000000000001';
 const SECOND_ROOT = '00000000-0000-4000-8000-000000000002';
@@ -66,5 +70,15 @@ describe('switchRecentLibrary', () => {
     expect(stale.fail).not.toHaveBeenCalled();
     await expect(switchRecentLibrary(failed)).resolves.toBe(false);
     expect(failed.fail).toHaveBeenCalledWith('unavailable');
+  });
+});
+
+describe('shouldListRecentLibraries', () => {
+  it('lists recents on idle home and after a ready or failed library, not during a scan', () => {
+    expect(shouldListRecentLibraries('idle')).toBe(true);
+    expect(shouldListRecentLibraries('ready')).toBe(true);
+    expect(shouldListRecentLibraries('error')).toBe(true);
+    expect(shouldListRecentLibraries('selecting')).toBe(false);
+    expect(shouldListRecentLibraries('scanning')).toBe(false);
   });
 });

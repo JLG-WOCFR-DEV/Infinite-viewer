@@ -29,13 +29,13 @@ import { useBrowsePageWindow } from './hooks/use-browse-page-window';
 import { useDisplayedPreviewDiagnostics } from './hooks/use-displayed-preview-diagnostics';
 import { useFocusNavigation } from './hooks/use-focus-navigation';
 import { useGridNavigation } from './hooks/use-grid-navigation';
+import { useLastLibraryRestore } from './hooks/use-last-library-restore';
 import { useLibraryFolderIntake } from './hooks/use-library-folder-intake';
 import { useLibraryScanController } from './hooks/use-library-scan-controller';
 import { useLibrarySelectionView } from './hooks/use-library-selection-view';
 import { useLibrarySwitcher } from './hooks/use-library-switcher';
-import { useManualCollections } from './hooks/use-manual-collections';
-import { useLastLibraryRestore } from './hooks/use-last-library-restore';
 import { useLibraryWatchRefresh } from './hooks/use-library-watch-refresh';
+import { useManualCollections } from './hooks/use-manual-collections';
 import { useMediaPreviewPipeline } from './hooks/use-media-preview-pipeline';
 import { useRenameSession, type RenameSession } from './hooks/use-rename-session';
 import { applyViewerSessionPage, useViewerSession } from './hooks/use-viewer-session';
@@ -44,7 +44,6 @@ import {
   chooseLibraryFolder,
   listRecentLibraries,
   openLibrary,
-  openLastLibrary,
   openSampleLibrary,
   readBrowsePage,
   scanLibraryFolder,
@@ -106,7 +105,7 @@ export function App() {
   const viewerCanNext = useViewerStore((state) => state.snapshot?.canNext ?? false);
   const viewerIndex = useViewerStore((state) => state.snapshot?.index ?? null);
   const viewerTotal = useViewerStore((state) => state.snapshot?.total ?? null);
-  useLastLibraryRestore(openLastLibrary);
+  useLastLibraryRestore();
   useLibraryWatchRefresh();
   const [rendererState, setRendererState] = useState(EMPTY_RENDERER_STATE);
   const renameSessionRef = useRef<RenameSession | null>(null);
