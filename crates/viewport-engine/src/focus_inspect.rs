@@ -115,6 +115,22 @@ pub fn zoom_camera_to_actual_size_with_dpi(
     camera.log2_zoom = actual_size_zoom(rect.width(), displayed_source_width, dpi_scale).log2();
 }
 
+/// Remaps a camera onto the next photo while keeping log2 zoom and the normalized
+/// world-center inside the previous image rectangle.
+#[must_use]
+pub fn keep_view_camera(previous: WorldRect, next: WorldRect, camera: Camera) -> Camera {
+    let previous_width = previous.width().max(f64::EPSILON);
+    let previous_height = previous.height().max(f64::EPSILON);
+    let nx = ((camera.world_center.x - previous.min_x) / previous_width).clamp(0.0, 1.0);
+    let ny = ((camera.world_center.y - previous.min_y) / previous_height).clamp(0.0, 1.0);
+    Camera {
+        world_center: glam::DVec2::new(next.min_x + nx * next.width(), next.min_y + ny * next.height()),
+        log2_zoom: camera.log2_zoom,
+        viewport_px: camera.viewport_px,
+        dpi_scale: camera.dpi_scale,
+    }
+}
+
 #[must_use]
 pub fn ease_out_cubic(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
@@ -183,7 +199,7 @@ mod tests {
 
     use super::{
         FocusInspectAction, FocusInspectKind, actual_size_zoom, displayed_source_pixels, ease_out_cubic,
-        focus_fit_display_lod, resolve_focus_inspect, zoom_camera_to_actual_size,
+        focus_fit_display_lod, keep_view_camera, resolve_focus_inspect, zoom_camera_to_actual_size,
         zoom_camera_to_actual_size_with_dpi,
     };
     use crate::{Camera, WorldRect};
@@ -408,5 +424,36 @@ mod tests {
             ),
             160
         );
+    }
+
+    #[test]
+    fn keep_view_camera_preserves_zoom_and_normalized_center() {
+        let previous = WorldRect::from_xywh(0.0, 0.0, 100.0, 50.0);
+        let next = WorldRect::from_xywh(200.0, 80.0, 400.0, 200.0);
+        let mut camera = Camera {
+            world_center: glam::DVec2::new(25.0, 40.0),
+            log2_zoom: 1.5,
+            ..Camera::default()
+        };
+        camera.resize(Vec2::new(1280.0, 800.0), 2.0);
+        let kept = keep_view_camera(previous, next, camera);
+        assert!((kept.log2_zoom - 1.5).abs() < 1.0e-12);
+        assert!((kept.world_center.x - 300.0).abs() < 1.0e-9);
+        assert!((kept.world_center.y - 240.0).abs() < 1.0e-9);
+        assert_eq!(kept.viewport_px, camera.viewport_px);
+        assert!((kept.dpi_scale - 2.0).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn keep_view_camera_clamps_centers_outside_the_previous_rect() {
+        let previous = WorldRect::from_xywh(0.0, 0.0, 10.0, 10.0);
+        let next = WorldRect::from_xywh(0.0, 0.0, 20.0, 40.0);
+        let camera = Camera {
+            world_center: glam::DVec2::new(-4.0, 30.0),
+            ..Camera::default()
+        };
+        let kept = keep_view_camera(previous, next, camera);
+        assert!((kept.world_center.x).abs() < 1.0e-9);
+        assert!((kept.world_center.y - 40.0).abs() < 1.0e-9);
     }
 }

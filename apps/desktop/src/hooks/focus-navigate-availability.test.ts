@@ -46,4 +46,34 @@ describe('resolveFocusNavigateAvailability', () => {
       }),
     ).toEqual({ canPrevious: false, canNext: false });
   });
+
+  it('enables both directions when catalogue wrap is on and the folder has more than one image', () => {
+    expect(
+      resolveFocusNavigateAvailability({
+        session: null,
+        activePosition: 0,
+        activeTotal: 3,
+        wrap: true,
+      }),
+    ).toEqual({ canPrevious: true, canNext: true });
+    expect(
+      resolveFocusNavigateAvailability({
+        session: null,
+        activePosition: 0,
+        activeTotal: 1,
+        wrap: true,
+      }),
+    ).toEqual({ canPrevious: false, canNext: false });
+  });
+
+  it('trusts the viewer session flags even when wrap is requested in the chrome', () => {
+    expect(
+      resolveFocusNavigateAvailability({
+        session: { canPrevious: false, canNext: false },
+        activePosition: 0,
+        activeTotal: 3,
+        wrap: true,
+      }),
+    ).toEqual({ canPrevious: false, canNext: false });
+  });
 });

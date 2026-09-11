@@ -20,6 +20,7 @@ export const ViewerSnapshotSchema = Schema.Struct({
   requestedItemId: Schema.NullOr(Schema.String),
   presentedItemId: Schema.NullOr(Schema.String),
   total: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.nonNegative())),
+  index: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.positive())),
   orderReady: Schema.Boolean,
   canPrevious: Schema.Boolean,
   canNext: Schema.Boolean,
@@ -38,6 +39,7 @@ export const VIEWER_COMMANDS = {
   snapshot: 'viewer_snapshot',
   navigate: 'viewer_navigate',
   consumePending: 'viewer_consume_pending',
+  setWrap: 'viewer_set_wrap',
 } as const;
 
 export const VIEWER_EVENTS = {

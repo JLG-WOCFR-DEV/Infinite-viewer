@@ -39,3 +39,10 @@ export async function navigateViewer(
   const payload = await invoke<unknown>(VIEWER_COMMANDS.navigate, { command, contentRevision });
   return decodePage(payload);
 }
+
+export async function setViewerWrap(wrap: boolean): Promise<ViewerSessionPage | null> {
+  if (!hasTauriRuntime()) return null;
+  const payload = await invoke<unknown>(VIEWER_COMMANDS.setWrap, { wrap });
+  if (payload === null) return null;
+  return decodePage(payload);
+}

@@ -312,6 +312,7 @@ function ToggleRow({ id, label, hint, checked, onCheckedChange }: ToggleRowProps
       </div>
       <Switch.Root
         id={id}
+        data-testid={id}
         checked={checked}
         aria-labelledby={`${id}-label`}
         aria-describedby={`${id}-hint`}
@@ -660,6 +661,27 @@ export function PreferencesPanel({
                   Les outils restent optionnels ; la navigation et le rendu natif continuent de fonctionner
                   quand ils sont masqués.
                 </p>
+                <ToggleRow
+                  id="pref-keep-view"
+                  label="Conserver le zoom"
+                  hint="Garde l’échelle et le centre d’une photo à l’autre. Sinon chaque image s’ajuste."
+                  checked={preferences.keepView}
+                  onCheckedChange={(keepView) => onUpdate({ keepView })}
+                />
+                <ToggleRow
+                  id="pref-wrap-folder"
+                  label="Boucler le dossier"
+                  hint="Passe de la dernière image à la première, et inversement."
+                  checked={preferences.wrapFolder}
+                  onCheckedChange={(wrapFolder) => onUpdate({ wrapFolder })}
+                />
+                <ToggleRow
+                  id="pref-photo-counter"
+                  label="Compteur n / N"
+                  hint="Affiche la position dans le dossier en Focus."
+                  checked={preferences.photoCounterVisible}
+                  onCheckedChange={(photoCounterVisible) => onUpdate({ photoCounterVisible })}
+                />
                 <ToggleRow
                   id="pref-editing"
                   label="Options de retouche"

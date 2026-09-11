@@ -8,6 +8,7 @@ interface FocusNavigateControlsProps {
   readonly previousLabel: string;
   readonly nextLabel: string;
   readonly onNavigate: (delta: -1 | 1) => void;
+  readonly counter: { readonly index: number; readonly total: number } | null;
 }
 
 const styles = stylex.create({
@@ -28,6 +29,25 @@ const styles = stylex.create({
     right: 12,
     top: '50%',
     transform: 'translateY(-50%)',
+  },
+  counter: {
+    position: 'absolute',
+    left: '50%',
+    bottom: 16,
+    transform: 'translateX(-50%)',
+    pointerEvents: 'none',
+    paddingBlock: 4,
+    paddingInline: 10,
+    borderWidth: 1,
+    borderStyle: 'solid',
+    borderColor: viewerTokens.border,
+    borderRadius: viewerTokens.radiusSmall,
+    backgroundColor: viewerTokens.surfaceRaised,
+    color: viewerTokens.textMuted,
+    fontSize: viewerTokens.fontSizeLabel,
+    fontVariantNumeric: 'tabular-nums',
+    letterSpacing: '0.02em',
+    userSelect: 'none',
   },
   button: {
     width: 40,
@@ -74,6 +94,7 @@ export function FocusNavigateControls({
   previousLabel,
   nextLabel,
   onNavigate,
+  counter,
 }: FocusNavigateControlsProps) {
   return (
     <nav {...stylex.props(styles.root)} aria-label="Navigation des images">
@@ -91,6 +112,11 @@ export function FocusNavigateControls({
           <ChevronLeft size={18} strokeWidth={1.7} aria-hidden="true" />
         </button>
       </div>
+      {counter ? (
+        <div data-testid="focus-photo-counter" {...stylex.props(styles.counter)} aria-live="polite">
+          {counter.index} / {counter.total}
+        </div>
+      ) : null}
       <div {...stylex.props(styles.next)}>
         <button
           type="button"

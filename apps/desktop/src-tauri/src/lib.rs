@@ -34,9 +34,9 @@ use atlas_app::{
     PreviewIngestResult, ViewportAccessibilitySnapshot, ViewportBenchmarkSnapshot,
     ViewportDisplayedPreviewSnapshot, ViewportFocusInspectPayload, ViewportGridDensityPayload,
     ViewportGridLayoutItem, ViewportGridNavigatePayload, ViewportGridNavigateResult, ViewportGridSnapshot,
-    ViewportInputBatch, ViewportInputResult, ViewportPageWindow, ViewportPickPayload, ViewportPickResult,
-    ViewportReplayResult, ViewportRevealPayload, ViewportScenePayload, ViewportSyncPayload,
-    ViewportSyncResult, ViewportVisibilitySnapshot,
+    ViewportInputBatch, ViewportInputResult, ViewportKeepViewPayload, ViewportPageWindow,
+    ViewportPickPayload, ViewportPickResult, ViewportReplayResult, ViewportRevealPayload,
+    ViewportScenePayload, ViewportSyncPayload, ViewportSyncResult, ViewportVisibilitySnapshot,
 };
 use atlas_media_protocol::{BufferLease, ColorSpace, ImageBufferDescriptor, PixelFormat};
 use file_type_host::FileTypeHostState;
@@ -90,7 +90,7 @@ use viewer_commands::viewer_e2e_open_path;
 use viewer_commands::{
     DropIntent, ViewerSessionState, classify_drop, enqueue_startup_paths, handle_run_event,
     last_dropped_image, open_image_path, viewer_choose_image, viewer_consume_pending, viewer_navigate,
-    viewer_snapshot,
+    viewer_set_wrap, viewer_snapshot,
 };
 #[cfg(any(windows, target_os = "linux"))]
 use viewport_engine::ViewportInputEvent;
@@ -129,6 +129,7 @@ macro_rules! desktop_invoke_handler {
             viewport_navigate_grid,
             viewport_grid_snapshot,
             viewport_set_focus_inspect,
+            viewport_set_keep_view,
             library_scan_folder,
             library_choose_folder,
             library_list_recent_libraries,
@@ -166,6 +167,7 @@ macro_rules! desktop_invoke_handler {
             viewer_choose_image,
             viewer_snapshot,
             viewer_navigate,
+            viewer_set_wrap,
             viewer_consume_pending,
             rename_preview,
             rename_undo_preview,
@@ -917,6 +919,21 @@ async fn viewport_set_focus_inspect(
         .as_mut()
         .ok_or_else(|| "viewport host must be initialized before focus inspect".to_owned())?;
     let result = host.set_focus_inspect(payload.mode)?;
+    notify_viewport_animation(state.inner(), host);
+    drop(host_guard);
+    Ok(result)
+}
+
+#[tauri::command]
+async fn viewport_set_keep_view(
+    state: State<'_, ViewportState>,
+    payload: ViewportKeepViewPayload,
+) -> Result<ViewportSyncResult, String> {
+    let mut host_guard = state.host.lock().await;
+    let host = host_guard
+        .as_mut()
+        .ok_or_else(|| "viewport host must be initialized before keep view".to_owned())?;
+    let result = host.set_keep_view(payload.keep_view)?;
     notify_viewport_animation(state.inner(), host);
     drop(host_guard);
     Ok(result)

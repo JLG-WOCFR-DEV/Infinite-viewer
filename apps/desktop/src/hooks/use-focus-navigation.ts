@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { readBrowsePage } from '../services/library-service';
 import { useLibraryStore } from '../stores/use-library-store';
+import { resolveFocusIndex } from './focus-navigate-availability';
 
 const FOCUS_PAGE_LIMIT = 5;
 
@@ -26,6 +27,7 @@ export interface FocusNavigationAttempt {
   readonly filter: BrowseClassificationFilter;
   readonly collectionId?: string | null;
   readonly selectedIndex: number | null;
+  readonly wrap?: boolean;
   readonly getCatalogRevision: () => number;
   readonly findLoadedAsset: (layoutIndex: number) => BrowseAsset | undefined;
   readonly readPage: (
@@ -60,7 +62,8 @@ export class FocusNavigationController {
 
   async navigateTo(requestedIndex: number, attempt: FocusNavigationAttempt): Promise<void> {
     if (!attempt.rootId || attempt.total <= 0) return;
-    const targetIndex = Math.min(Math.max(requestedIndex, 0), attempt.total - 1);
+    const targetIndex = resolveFocusIndex(requestedIndex, attempt.total, attempt.wrap ?? false);
+    if (targetIndex === null) return;
     const generation = this.generation + 1;
     const expectedCatalogRevision = attempt.getCatalogRevision();
     this.generation = generation;
@@ -108,6 +111,7 @@ export interface UseFocusNavigationOptions {
   readonly filter: BrowseClassificationFilter;
   readonly collectionId: string | null;
   readonly selectedLayoutIndex: number | null;
+  readonly wrap?: boolean;
 }
 
 export interface FocusNavigationState {
@@ -122,6 +126,7 @@ export function useFocusNavigation({
   filter,
   collectionId,
   selectedLayoutIndex,
+  wrap = false,
 }: UseFocusNavigationOptions): FocusNavigationState {
   const setFocusWindow = useLibraryStore((state) => state.setFocusWindow);
   const selectLocation = useLibraryStore((state) => state.selectLocation);
@@ -145,6 +150,7 @@ export function useFocusNavigation({
         filter,
         collectionId,
         selectedIndex: selectedLayoutIndex,
+        wrap,
         getCatalogRevision: () => useLibraryStore.getState().catalogRevision,
         findLoadedAsset: (layoutIndex) =>
           useLibraryStore.getState().assets.find((asset) => asset.layoutIndex === layoutIndex),
@@ -156,7 +162,17 @@ export function useFocusNavigation({
           if (rootId) setFailure({ rootId, message });
         },
       }),
-    [collectionId, controller, filter, rootId, selectLocation, selectedLayoutIndex, setFocusWindow, total],
+    [
+      collectionId,
+      controller,
+      filter,
+      rootId,
+      selectLocation,
+      selectedLayoutIndex,
+      setFocusWindow,
+      total,
+      wrap,
+    ],
   );
 
   const navigate = useCallback(

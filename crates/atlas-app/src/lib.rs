@@ -165,6 +165,12 @@ pub struct ViewportFocusInspectPayload {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct ViewportKeepViewPayload {
+    pub keep_view: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct ViewportPageWindow {
     pub offset: usize,
     pub limit: usize,

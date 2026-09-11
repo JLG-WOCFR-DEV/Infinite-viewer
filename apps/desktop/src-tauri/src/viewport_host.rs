@@ -37,7 +37,8 @@ use renderer_wgpu::{
 use tauri::WebviewWindow;
 use viewport_engine::{
     COMPARE_MAX_ITEMS, Camera, FOCUS_FIT_MARGIN_PX, FOCUS_TRANSITION_SECONDS, FocusInspectAction,
-    FocusInspectKind, LayoutMode, ViewportController, ViewportInputEvent, resolve_focus_inspect,
+    FocusInspectKind, LayoutMode, ViewportController, ViewportInputEvent, keep_view_camera,
+    resolve_focus_inspect,
 };
 
 #[cfg(target_os = "linux")]
@@ -176,6 +177,7 @@ pub struct ViewportHost {
     camera_bookmarks: HashMap<LayoutMode, Camera>,
     fitted_compare_selection: Vec<u128>,
     focus_inspect: FocusInspectKind,
+    keep_view: bool,
     focus_origin: LayoutMode,
     focus_source: Option<FocusSource>,
     focus_vector: bool,
@@ -443,6 +445,7 @@ impl ViewportHost {
             camera_bookmarks: HashMap::new(),
             fitted_compare_selection: Vec::new(),
             focus_inspect: FocusInspectKind::Fit,
+            keep_view: false,
             focus_origin: LayoutMode::Grid,
             focus_source: None,
             focus_vector: false,
@@ -929,17 +932,9 @@ impl ViewportHost {
             self.focus_source
                 .filter(|source| active_item_key == Some(source.asset_key))
         });
+        let previous_focus_rect = self.current_focus_world_rect();
         self.renderer.set_scene(&self.queue, &assets);
-        if self.last_payload.layout_mode == LayoutMode::Focus
-            && let Some(asset_key) = active_item_key
-            && self.fitted_focus_asset != Some(asset_key)
-        {
-            self.apply_focus_inspect(true);
-            self.fitted_focus_asset = Some(asset_key);
-        }
-        if self.last_payload.layout_mode != LayoutMode::Focus {
-            self.fitted_focus_asset = None;
-        }
+        self.update_fitted_focus(active_item_key, previous_focus_rect);
         if self.last_payload.layout_mode == LayoutMode::Compare
             && compare_item_keys != self.fitted_compare_selection
         {
@@ -986,6 +981,67 @@ impl ViewportHost {
         };
         self.apply_focus_inspect(true);
         self.render_current()
+    }
+
+    pub fn set_keep_view(&mut self, keep_view: bool) -> Result<ViewportSyncResult, String> {
+        self.keep_view = keep_view;
+        self.render_current()
+    }
+
+    fn current_focus_world_rect(&self) -> Option<(u128, viewport_engine::WorldRect)> {
+        let asset_key = self.fitted_focus_asset?;
+        let rect = self.renderer.asset_rect(asset_key)?;
+        Some((
+            asset_key,
+            viewport_engine::WorldRect::from_xywh(rect[0], rect[1], rect[2], rect[3]),
+        ))
+    }
+
+    fn update_fitted_focus(
+        &mut self,
+        active_item_key: Option<u128>,
+        previous_focus_rect: Option<(u128, viewport_engine::WorldRect)>,
+    ) {
+        if self.last_payload.layout_mode != LayoutMode::Focus {
+            self.fitted_focus_asset = None;
+            return;
+        }
+        let Some(asset_key) = active_item_key else {
+            return;
+        };
+        if self.fitted_focus_asset == Some(asset_key) {
+            return;
+        }
+        self.apply_focus_item_transition(asset_key, previous_focus_rect);
+        self.fitted_focus_asset = Some(asset_key);
+    }
+
+    fn apply_focus_item_transition(
+        &mut self,
+        asset_key: u128,
+        previous_focus_rect: Option<(u128, viewport_engine::WorldRect)>,
+    ) {
+        if self.keep_view {
+            if let Some((_, previous_world)) = previous_focus_rect.filter(|(key, _)| *key != asset_key)
+                && let Some(next_rect) = self.renderer.asset_rect(asset_key)
+            {
+                let next_world = viewport_engine::WorldRect::from_xywh(
+                    next_rect[0],
+                    next_rect[1],
+                    next_rect[2],
+                    next_rect[3],
+                );
+                let target = keep_view_camera(previous_world, next_world, self.controller.camera);
+                let duration = Self::focus_transition_duration(self.last_payload.reduced_motion);
+                self.controller.animate_to_camera(target, duration);
+                self.sync_focus_neighbor_opacity();
+                return;
+            }
+            self.apply_focus_inspect(true);
+            return;
+        }
+        self.focus_inspect = FocusInspectKind::Fit;
+        self.apply_focus_inspect(true);
     }
 
     fn apply_focus_inspect(&mut self, animated: bool) {

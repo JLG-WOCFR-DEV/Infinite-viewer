@@ -10,6 +10,7 @@ import {
   FocusNavigationController,
   type FocusNavigationAttempt,
 } from './use-focus-navigation';
+import { resolveFocusIndex } from './focus-navigate-availability';
 
 const ROOT_ID = '00000000-0000-4000-8000-000000000001';
 
@@ -163,5 +164,35 @@ describe('FocusNavigationController', () => {
     await navigation;
     expect(onPage).not.toHaveBeenCalled();
     expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('wraps a negative catalogue index to the last image', async () => {
+    const onSelect = vi.fn<FocusNavigationAttempt['onSelect']>();
+    const controller = new FocusNavigationController();
+    await controller.navigateTo(
+      -1,
+      attempt({
+        total: 3,
+        wrap: true,
+        findLoadedAsset: (layoutIndex) => asset(layoutIndex),
+        onSelect,
+      }),
+    );
+    expect(onSelect).toHaveBeenCalledWith('location-2');
+  });
+
+  it('clamps a negative catalogue index when wrap is off', async () => {
+    const onSelect = vi.fn<FocusNavigationAttempt['onSelect']>();
+    const controller = new FocusNavigationController();
+    await controller.navigateTo(-1, attempt({ total: 3, findLoadedAsset: () => asset(0), onSelect }));
+    expect(onSelect).toHaveBeenCalledWith('location-0');
+  });
+});
+
+describe('resolveFocusIndex', () => {
+  it('uses Euclidean remainder so JavaScript modulo wrap is not negative', () => {
+    expect(resolveFocusIndex(-1, 4, true)).toBe(3);
+    expect(resolveFocusIndex(4, 4, true)).toBe(0);
+    expect(resolveFocusIndex(-1, 4, false)).toBe(0);
   });
 });

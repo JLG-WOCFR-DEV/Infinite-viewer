@@ -42,6 +42,7 @@ struct ViewerSessionInner {
     session: Option<ViewerSession>,
     pending_paths: VecDeque<PathBuf>,
     dimensions: HashMap<Uuid, (u32, u32)>,
+    wrap_navigation: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -69,6 +70,29 @@ impl ViewerSessionState {
             .lock()
             .map_err(|_| "viewer session lock is poisoned".to_owned())?;
         Ok(inner.pending_paths.pop_back())
+    }
+
+    pub fn wrap_navigation(&self) -> Result<bool, String> {
+        let inner = self
+            .inner
+            .lock()
+            .map_err(|_| "viewer session lock is poisoned".to_owned())?;
+        Ok(inner.wrap_navigation)
+    }
+
+    pub fn set_wrap_navigation(&self, wrap: bool) -> Result<Option<ViewerSessionPage>, String> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| "viewer session lock is poisoned".to_owned())?;
+        inner.wrap_navigation = wrap;
+        if let Some(session) = inner.session.as_mut() {
+            session.set_wrap_navigation(wrap);
+        }
+        Ok(inner
+            .session
+            .as_ref()
+            .map(|session| session_page(session, &inner.dimensions)))
     }
 
     pub fn present_item(&self, item_id: Uuid) -> Result<Option<ViewerSessionPage>, String> {
@@ -216,6 +240,20 @@ pub fn viewer_snapshot(state: State<'_, ViewerSessionState>) -> Result<Option<Vi
     clippy::needless_pass_by_value,
     reason = "Tauri injects managed State by value for the native command"
 )]
+pub fn viewer_set_wrap(app: AppHandle, wrap: bool) -> Result<Option<ViewerSessionPage>, String> {
+    let state = app.state::<ViewerSessionState>();
+    let page = state.set_wrap_navigation(wrap)?;
+    if let Some(page) = &page {
+        let _ = app.emit(VIEWER_SNAPSHOT_EVENT, page);
+    }
+    Ok(page)
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects managed State by value for the native command"
+)]
 pub fn viewer_navigate(
     app: AppHandle,
     state: State<'_, ViewerSessionState>,
@@ -300,7 +338,9 @@ pub fn open_image_path(app: &AppHandle, path: &Path) -> Result<ViewerSessionPage
         path_key,
         file_name,
     };
+    let wrap = app.state::<ViewerSessionState>().wrap_navigation()?;
     let mut session = ViewerSession::open_file(item, capability_id);
+    session.set_wrap_navigation(wrap);
     let listing = enumerate_direct_siblings(&canonical, false, &EnumerationCancellation::default())
         .map_err(|_| "the parent folder could not be listed".to_owned())?;
     session
@@ -440,7 +480,7 @@ fn submit_session_preloads(media: &MediaWorkerState, session: &ViewerSession) ->
     Ok(())
 }
 
-fn session_item_preview_edge(requested: bool) -> u16 {
+const fn session_item_preview_edge(requested: bool) -> u16 {
     if requested {
         renderer_wgpu::BROWSE_PREVIEW_LOD
     } else {

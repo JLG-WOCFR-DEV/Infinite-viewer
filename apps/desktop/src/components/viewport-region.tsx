@@ -64,6 +64,7 @@ interface ViewportRegionProps {
   readonly navigatePreviousLabel: string;
   readonly navigateNextLabel: string;
   readonly onNavigateFocus: (delta: -1 | 1) => void;
+  readonly photoCounter: { readonly index: number; readonly total: number } | null;
   readonly onCropPreviewChange: (assetId: string, crop: NormalizedCrop) => void;
   readonly onCanvasPositionChange: (
     update: CanvasPositionBatchUpdate,
@@ -367,6 +368,7 @@ export function ViewportRegion({
   navigatePreviousLabel,
   navigateNextLabel,
   onNavigateFocus,
+  photoCounter,
   onCropPreviewChange,
   onCanvasPositionChange,
   onCanvasSelectionSet,
@@ -691,6 +693,7 @@ export function ViewportRegion({
           previousLabel={navigatePreviousLabel}
           nextLabel={navigateNextLabel}
           onNavigate={onNavigateFocus}
+          counter={photoCounter}
         />
       ) : null}
     </main>

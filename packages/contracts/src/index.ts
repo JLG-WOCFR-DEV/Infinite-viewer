@@ -175,6 +175,7 @@ export {
   ViewportGridSnapshotSchema,
   ViewportFocusInspectModeSchema,
   ViewportFocusInspectPayloadSchema,
+  ViewportKeepViewPayloadSchema,
   ViewportSyncPayloadSchema,
   ViewportSyncResultSchema,
   VIEWPORT_EVENTS,
@@ -212,6 +213,7 @@ export type {
   ViewportGridSnapshot,
   ViewportFocusInspectMode,
   ViewportFocusInspectPayload,
+  ViewportKeepViewPayload,
   ViewportSyncPayload,
   ViewportSyncResult,
 } from './viewport';

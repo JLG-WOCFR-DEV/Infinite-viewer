@@ -122,40 +122,40 @@ pendant une session viewer. Chemin privé non affiché (`rootPath: 'Dossier ouve
 
 ### F8 — gates de clôture (cette passe)
 
-| Gate | Résultat |
-| ---- | -------- |
-| Clippy desktop `--all-features` | exit 0 (`tmp_b74c50af`) |
-| Clippy renderer lib | exit 0 |
-| Clippy renderer `--all-targets` | exit 101 : `float_cmp` / `expect_used` dans des tests canvas **préexistants** (`lib.rs` ~1799–1905), hors diff HR |
-| Clippy library-scanner | exit 0 |
-| `cargo fmt --check` | exit 0 |
-| `cargo test -p infinite-viewer-viewer-session` | 13 passed |
-| native-path-key parent/relative | 2 passed |
-| catalogue `direct_rescan*` + `scan_completion_rejects*` | 3 passed (`tmp_a24d7eb4`) |
-| `atlas_strips_fit_the_frame_budget_instead_of_raising_it` | 1 passed |
-| desktop `drop_intent_*` + `snapshot_window_*` | 2 passed |
-| `validate-sqlite.py` schéma 16 | exit 0 |
-| `npm run quality:fast` | exit 0 (`h1-quality-fast-6`, Node 22.23.2) |
-| E2E navigateur | **33 tests, 2 specs, Chrome 152.0.7977.83, exit 0** (`h1-browser-e2e-2`) ; JUnit par spec exigé par le runner |
-| Tauri E2E macOS | **non exécuté** (build WebView trop long pour cette clôture) |
-| Benches release perc. | **non exécutés** |
-| Windows natif | **non disponible** |
-| qView / ApolloOne | **non mesurés** |
+| Gate                                                      | Résultat                                                                                                          |
+| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Clippy desktop `--all-features`                           | exit 0 (`tmp_b74c50af`)                                                                                           |
+| Clippy renderer lib                                       | exit 0                                                                                                            |
+| Clippy renderer `--all-targets`                           | exit 101 : `float_cmp` / `expect_used` dans des tests canvas **préexistants** (`lib.rs` ~1799–1905), hors diff HR |
+| Clippy library-scanner                                    | exit 0                                                                                                            |
+| `cargo fmt --check`                                       | exit 0                                                                                                            |
+| `cargo test -p infinite-viewer-viewer-session`            | 13 passed                                                                                                         |
+| native-path-key parent/relative                           | 2 passed                                                                                                          |
+| catalogue `direct_rescan*` + `scan_completion_rejects*`   | 3 passed (`tmp_a24d7eb4`)                                                                                         |
+| `atlas_strips_fit_the_frame_budget_instead_of_raising_it` | 1 passed                                                                                                          |
+| desktop `drop_intent_*` + `snapshot_window_*`             | 2 passed                                                                                                          |
+| `validate-sqlite.py` schéma 16                            | exit 0                                                                                                            |
+| `npm run quality:fast`                                    | exit 0 (`h1-quality-fast-6`, Node 22.23.2)                                                                        |
+| E2E navigateur                                            | **33 tests, 2 specs, Chrome 152.0.7977.83, exit 0** (`h1-browser-e2e-2`) ; JUnit par spec exigé par le runner     |
+| Tauri E2E macOS                                           | **non exécuté** (build WebView trop long pour cette clôture)                                                      |
+| Benches release perc.                                     | **non exécutés**                                                                                                  |
+| Windows natif                                             | **non disponible**                                                                                                |
+| qView / ApolloOne                                         | **non mesurés**                                                                                                   |
 
 Portly CLI a parfois perdu l’app (`Cannot reach Portly`) sous charge parallèle d’autres projets. Les jobs utiles ont été relancés ; les codes ci-dessus viennent des runs qui ont abouti.
 
 ## Matrice Photo — état utile
 
-| ID                           | Couche obtenue        | Statut                                                     |
-| ---------------------------- | --------------------- | ---------------------------------------------------------- |
-| FS01, FS02, FS03, FS05, FS14 | Rust pur / I/O        | Implémenté + tests crate                                   |
-| DB01, DB02, DB04             | SQLite                | Tests catalogue verts à l’implémentation                   |
-| NV01, NV02, NV05             | Session Rust          | Tests crate                                                |
-| PX03                         | Renderer déterministe | Bandes atlas, budget inchangé                              |
-| IN01                         | Heuristique JS        | Vitest ; geste physique souris **à valider par Jérôme**    |
-| OS05, OS06 | Drop natif | Unitaires drop ; E2E chrome conserve « Déposez un dossier d’images » |
-| PX01, PX02, PX04             | HR                    | **Partiel** : pas de 4096 dédié                            |
-| OS01–OS03, IN02, IN03        | OS / périphérique     | **Non exécuté**                                            |
+| ID                           | Couche obtenue        | Statut                                                               |
+| ---------------------------- | --------------------- | -------------------------------------------------------------------- |
+| FS01, FS02, FS03, FS05, FS14 | Rust pur / I/O        | Implémenté + tests crate                                             |
+| DB01, DB02, DB04             | SQLite                | Tests catalogue verts à l’implémentation                             |
+| NV01, NV02, NV05             | Session Rust          | Tests crate                                                          |
+| PX03                         | Renderer déterministe | Bandes atlas, budget inchangé                                        |
+| IN01                         | Heuristique JS        | Vitest ; geste physique souris **à valider par Jérôme**              |
+| OS05, OS06                   | Drop natif            | Unitaires drop ; E2E chrome conserve « Déposez un dossier d’images » |
+| PX01, PX02, PX04             | HR                    | **Partiel** : pas de 4096 dédié                                      |
+| OS01–OS03, IN02, IN03        | OS / périphérique     | **Non exécuté**                                                      |
 
 ## Limites H1 (honnêtes)
 
@@ -174,9 +174,9 @@ Portly CLI a parfois perdu l’app (`Cannot reach Portly`) sous charge parallèl
 | ---------------- | ------------------------------------------------------------------------------ |
 | Conçu            | Oui (plan + ce journal)                                                        |
 | Implémenté       | Oui pour ouvrir une image, parcourir les frères, molette zoom JS, chrome Photo |
-| Testé navigateur | **Oui** : 33/33, Chrome 152, Node 22.23.2 ; ce n’est pas un parcours Finder     |
+| Testé navigateur | **Oui** : 33/33, Chrome 152, Node 22.23.2 ; ce n’est pas un parcours Finder    |
 | Testé nativement | Unitaires + clippy desktop ; **pas** de WebView/IPC E2E                        |
-| Mesuré           | Non (aucun JSON perc. SHA/machine)                                           |
+| Mesuré           | Non (aucun JSON perc. SHA/machine)                                             |
 
 ## Geste humain demandé avant les boards
 
@@ -197,7 +197,15 @@ Ne pas traiter G/B comme chantier principal tant que ce geste n’est pas accept
 
 **Preuve (cette passe) :** `cargo test` raw-preview-codec 4 + media-worker 37, Clippy `-D warnings` (`tmp_912daae3`). E2E navigateur `INFINITE_VIEWER_E2E_PORT=15421` : 2 specs, 33 tests, Chrome 152 (`tmp_21513ae0`).
 
-1. Vérification humaine du geste Photo : Ajuster net sur Retina, première peinture JPEG/RAW plus tôt quand un thumb ≥ 256 existe.
+## Q3 — Wrap, keep zoom, compteur (11 septembre 2026)
+
+**Décision :** `keepView` et `wrapFolder` **off** par défaut. Off = Ajuster à chaque photo et clamp F1. On = conserver `log2_zoom` + centre normalisé dans le rectangle world (Rust, pas de caméra par frame via IPC) ; wrap last→first / first→last sur session Rust **et** catalogue Focus (pas Compare). Compteur n/N Focus **on**, `data-testid="focus-photo-counter"`. Totaux inconnus restent `None`. First/Last ignorent le wrap. Prefs persistées hors presets chrome.
+
+**Preuve (cette passe) :** `cargo test` viewer-session 21 + viewport-engine 54 (`tmp_a0cd42d2`). Clippy `-D warnings` viewer-session (all-targets), viewport-engine (lib), desktop all-targets/all-features (`tmp_c4591afc`). Vitest contracts + ui-store + focus-nav 30. E2E navigateur `INFINITE_VIEWER_E2E_PORT=15421` : 2 specs, 33 tests, Chrome 152 (`tmp_2153211a`).
+
+**Non rejoué :** Tauri E2E macOS, benches perc., geste humain keep-zoom / wrap.
+
+1. Vérification humaine du geste Photo : Ajuster net sur Retina, première peinture JPEG/RAW plus tôt quand un thumb ≥ 256 existe ; optionnellement keep-zoom et wrap.
 2. Tauri E2E macOS (`test:e2e:desktop`) pour IPC/WebView/worker.
 3. Benches release seulement si une latence est revendiquée.
-4. Q3 (keep zoom / wrap / compteur) ensuite. Ne pas commencer G/B.
+4. Q4 (auto-restore) ensuite. Ne pas commencer G/B.

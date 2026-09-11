@@ -121,6 +121,11 @@ export const ViewportFocusInspectPayloadSchema = Schema.Struct({
 });
 export type ViewportFocusInspectPayload = typeof ViewportFocusInspectPayloadSchema.Type;
 
+export const ViewportKeepViewPayloadSchema = Schema.Struct({
+  keepView: Schema.Boolean,
+});
+export type ViewportKeepViewPayload = typeof ViewportKeepViewPayloadSchema.Type;
+
 /** Coordinates are logical viewport pixels, independent of the display scale factor. */
 export const ViewportPickPayloadSchema = Schema.Struct({
   x: Schema.Number.pipe(Schema.nonNegative()),
@@ -319,4 +324,5 @@ export const VIEWPORT_COMMANDS = {
   navigateGrid: 'viewport_navigate_grid',
   gridSnapshot: 'viewport_grid_snapshot',
   setFocusInspect: 'viewport_set_focus_inspect',
+  setKeepView: 'viewport_set_keep_view',
 } as const;

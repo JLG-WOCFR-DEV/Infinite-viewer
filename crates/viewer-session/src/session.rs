@@ -28,6 +28,7 @@ pub struct ViewerSnapshot {
     pub requested_item_id: Option<String>,
     pub presented_item_id: Option<String>,
     pub total: Option<u64>,
+    pub index: Option<u64>,
     pub order_ready: bool,
     pub can_previous: bool,
     pub can_next: bool,
@@ -90,6 +91,7 @@ pub struct ViewerSession {
     presented: Option<ContentItemId>,
     pending_steps: i64,
     closed: bool,
+    wrap_navigation: bool,
     capability_id: SourceCapabilityId,
 }
 
@@ -113,8 +115,18 @@ impl ViewerSession {
             presented: None,
             pending_steps: 0,
             closed: false,
+            wrap_navigation: false,
             capability_id,
         }
+    }
+
+    /// Folder wrap: last→first / first→last. Off (default) keeps F1 clamp.
+    pub const fn set_wrap_navigation(&mut self, wrap: bool) {
+        if self.wrap_navigation == wrap {
+            return;
+        }
+        self.wrap_navigation = wrap;
+        self.sequence = self.sequence.saturating_add(1);
     }
 
     /// Current content revision that navigation commands must supply.
@@ -162,12 +174,12 @@ impl ViewerSession {
             }
         };
         push(Some(index));
-        push(index.checked_add(1));
-        push(index.checked_sub(1));
+        push(self.offset_index(index, 1));
+        push(self.offset_index(index, -1));
         for ahead in 2..=4 {
-            push(index.checked_add(ahead));
+            push(self.offset_index(index, ahead));
         }
-        push(index.checked_sub(2));
+        push(self.offset_index(index, -2));
         ordered
     }
 
@@ -217,12 +229,12 @@ impl ViewerSession {
             .iter()
             .position(|item| item.path_key == opened_key)
             .ok_or(SessionError::OpenedItemMissing)?;
-        let last = i64::try_from(items.len().saturating_sub(1)).unwrap_or(i64::MAX);
-        let target = (i64::try_from(opened_index)
-            .unwrap_or(0)
-            .saturating_add(self.pending_steps))
-        .clamp(0, last);
-        let target_index = usize::try_from(target).unwrap_or(0);
+        let target_index = resolve_listing_target(
+            opened_index,
+            self.pending_steps,
+            items.len(),
+            self.wrap_navigation,
+        );
         let requested = items.get(target_index).map(|item| item.item_id);
         self.items = items;
         self.order_ready = true;
@@ -254,8 +266,8 @@ impl ViewerSession {
             self.pending_steps = match command {
                 NavigateCommand::Previous => self.pending_steps.saturating_sub(1),
                 NavigateCommand::Next => self.pending_steps.saturating_add(1),
-                NavigateCommand::First => i64::MIN / 2,
-                NavigateCommand::Last => i64::MAX / 2,
+                NavigateCommand::First => PENDING_FIRST,
+                NavigateCommand::Last => PENDING_LAST,
             };
             self.request_generation = self.request_generation.next();
             self.sequence = self.sequence.saturating_add(1);
@@ -265,8 +277,11 @@ impl ViewerSession {
             return Err(SessionError::OpenedItemMissing);
         };
         let last = self.items.len().saturating_sub(1);
+        let wrap = self.wrap_navigation && last > 0;
         let next_index = match command {
+            NavigateCommand::Previous if wrap && current_index == 0 => last,
             NavigateCommand::Previous => current_index.saturating_sub(1),
+            NavigateCommand::Next if wrap && current_index == last => 0,
             NavigateCommand::Next => current_index.saturating_add(1).min(last),
             NavigateCommand::First => 0,
             NavigateCommand::Last => last,
@@ -324,8 +339,9 @@ impl ViewerSession {
     pub fn snapshot(&self) -> ViewerSnapshot {
         let requested_index = self.requested_index();
         let last = self.items.len().saturating_sub(1);
-        let can_previous = self.order_ready && requested_index.is_some_and(|index| index > 0);
-        let can_next = self.order_ready && requested_index.is_some_and(|index| index < last);
+        let wrap = self.wrap_navigation && self.items.len() > 1;
+        let can_previous = self.order_ready && requested_index.is_some_and(|index| wrap || index > 0);
+        let can_next = self.order_ready && requested_index.is_some_and(|index| wrap || index < last);
         let loading = if self.closed {
             LoadingState::Error
         } else if !self.order_ready {
@@ -351,6 +367,11 @@ impl ViewerSession {
             total: self
                 .order_ready
                 .then_some(u64::try_from(self.items.len()).unwrap_or(u64::MAX)),
+            index: if self.order_ready {
+                requested_index.and_then(one_based_index)
+            } else {
+                None
+            },
             order_ready: self.order_ready,
             can_previous,
             can_next,
@@ -363,6 +384,10 @@ impl ViewerSession {
         self.items.iter().position(|item| item.item_id == requested)
     }
 
+    fn offset_index(&self, index: usize, delta: isize) -> Option<usize> {
+        offset_index(index, delta, self.items.len(), self.wrap_navigation)
+    }
+
     const fn ensure_open(&self) -> Result<(), SessionError> {
         if self.closed {
             Err(SessionError::Closed)
@@ -373,6 +398,48 @@ impl ViewerSession {
 
     const fn bump_context(&mut self) {
         self.context = ContentContext::FolderSession { session_id: self.id };
+    }
+}
+
+const PENDING_FIRST: i64 = i64::MIN / 2;
+const PENDING_LAST: i64 = i64::MAX / 2;
+
+fn one_based_index(index: usize) -> Option<u64> {
+    u64::try_from(index.saturating_add(1)).ok()
+}
+
+fn offset_index(index: usize, delta: isize, len: usize, wrap: bool) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    if wrap {
+        let len_i = i128::try_from(len).ok()?;
+        let raw = i128::try_from(index).ok()? + i128::try_from(delta).ok()?;
+        usize::try_from(raw.rem_euclid(len_i)).ok()
+    } else {
+        let candidate = isize::try_from(index).ok()?.checked_add(delta)?;
+        usize::try_from(candidate).ok().filter(|value| *value < len)
+    }
+}
+
+fn resolve_listing_target(opened_index: usize, pending_steps: i64, len: usize, wrap: bool) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let last = len.saturating_sub(1);
+    if pending_steps <= PENDING_FIRST {
+        return 0;
+    }
+    if pending_steps >= PENDING_LAST {
+        return last;
+    }
+    let opened = i64::try_from(opened_index).unwrap_or(0);
+    if wrap && len > 1 {
+        let len_i = i64::try_from(len).unwrap_or(1);
+        usize::try_from(opened.saturating_add(pending_steps).rem_euclid(len_i)).unwrap_or(0)
+    } else {
+        let last_i = i64::try_from(last).unwrap_or(i64::MAX);
+        usize::try_from(opened.saturating_add(pending_steps).clamp(0, last_i)).unwrap_or(0)
     }
 }
 
@@ -537,6 +604,127 @@ mod tests {
             session.preload_item_ids(),
             vec![ids[3], ids[4], ids[2], ids[5], ids[6], ids[7], ids[1]]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn wrap_off_clamps_at_the_folder_edges() -> Result<(), SessionError> {
+        let first = item("a.jpg").map_err(|_| SessionError::OpenedItemMissing)?;
+        let mut session = ViewerSession::open_file(first, SourceCapabilityId::new());
+        session.apply_direct_listing(listing_from_names(&["a.jpg", "b.jpg", "c.jpg"], "a.jpg")?)?;
+        let revision = session.content_revision();
+        session.navigate(revision, NavigateCommand::Last)?;
+        let last_id = session.requested.ok_or(SessionError::OpenedItemMissing)?;
+        session.navigate(revision, NavigateCommand::Next)?;
+        assert_eq!(session.requested, Some(last_id));
+        assert!(!session.snapshot().can_next);
+        assert!(session.snapshot().can_previous);
+        assert_eq!(session.snapshot().index, Some(3));
+        session.navigate(revision, NavigateCommand::First)?;
+        let first_id = session.requested.ok_or(SessionError::OpenedItemMissing)?;
+        session.navigate(revision, NavigateCommand::Previous)?;
+        assert_eq!(session.requested, Some(first_id));
+        assert!(!session.snapshot().can_previous);
+        assert_eq!(session.snapshot().index, Some(1));
+        Ok(())
+    }
+
+    #[test]
+    fn wrap_on_cycles_last_to_first_and_first_to_last() -> Result<(), SessionError> {
+        let first = item("a.jpg").map_err(|_| SessionError::OpenedItemMissing)?;
+        let mut session = ViewerSession::open_file(first, SourceCapabilityId::new());
+        session.apply_direct_listing(listing_from_names(&["a.jpg", "b.jpg", "c.jpg"], "a.jpg")?)?;
+        session.set_wrap_navigation(true);
+        let revision = session.content_revision();
+        let ids: Vec<ContentItemId> = session.items().iter().map(|item| item.item_id).collect();
+        session.navigate(revision, NavigateCommand::Last)?;
+        assert!(session.snapshot().can_next);
+        assert!(session.snapshot().can_previous);
+        session.navigate(revision, NavigateCommand::Next)?;
+        assert_eq!(session.requested, Some(ids[0]));
+        assert_eq!(session.snapshot().index, Some(1));
+        session.navigate(revision, NavigateCommand::Previous)?;
+        assert_eq!(session.requested, Some(ids[2]));
+        assert_eq!(session.snapshot().index, Some(3));
+        session.navigate(revision, NavigateCommand::First)?;
+        assert_eq!(session.requested, Some(ids[0]));
+        session.navigate(revision, NavigateCommand::Last)?;
+        assert_eq!(session.requested, Some(ids[2]));
+        Ok(())
+    }
+
+    #[test]
+    fn wrap_does_not_cycle_a_single_item() -> Result<(), SessionError> {
+        let first = item("solo.jpg").map_err(|_| SessionError::OpenedItemMissing)?;
+        let mut session = ViewerSession::open_file(first, SourceCapabilityId::new());
+        session.apply_direct_listing(listing_from_names(&["solo.jpg"], "solo.jpg")?)?;
+        session.set_wrap_navigation(true);
+        let snapshot = session.snapshot();
+        assert!(!snapshot.can_previous);
+        assert!(!snapshot.can_next);
+        assert_eq!(snapshot.index, Some(1));
+        assert_eq!(snapshot.total, Some(1));
+        Ok(())
+    }
+
+    #[test]
+    fn wrap_pending_steps_modulo_the_listing_when_it_arrives() -> Result<(), SessionError> {
+        let first = item("a.jpg").map_err(|_| SessionError::OpenedItemMissing)?;
+        let mut session = ViewerSession::open_file(first, SourceCapabilityId::new());
+        session.set_wrap_navigation(true);
+        let revision = session.content_revision();
+        session.navigate(revision, NavigateCommand::Next)?;
+        session.navigate(revision, NavigateCommand::Next)?;
+        session.navigate(revision, NavigateCommand::Next)?;
+        session.apply_direct_listing(listing_from_names(&["a.jpg", "b.jpg", "c.jpg"], "a.jpg")?)?;
+        assert_eq!(session.snapshot().index, Some(1));
+        Ok(())
+    }
+
+    #[test]
+    fn pending_first_and_last_ignore_wrap() -> Result<(), SessionError> {
+        let first = item("b.jpg").map_err(|_| SessionError::OpenedItemMissing)?;
+        let mut session = ViewerSession::open_file(first, SourceCapabilityId::new());
+        session.set_wrap_navigation(true);
+        let revision = session.content_revision();
+        session.navigate(revision, NavigateCommand::Next)?;
+        session.navigate(revision, NavigateCommand::First)?;
+        session.apply_direct_listing(listing_from_names(&["a.jpg", "b.jpg", "c.jpg"], "b.jpg")?)?;
+        assert_eq!(session.snapshot().index, Some(1));
+
+        let first = item("b.jpg").map_err(|_| SessionError::OpenedItemMissing)?;
+        let mut session = ViewerSession::open_file(first, SourceCapabilityId::new());
+        session.set_wrap_navigation(true);
+        let revision = session.content_revision();
+        session.navigate(revision, NavigateCommand::Previous)?;
+        session.navigate(revision, NavigateCommand::Last)?;
+        session.apply_direct_listing(listing_from_names(&["a.jpg", "b.jpg", "c.jpg"], "b.jpg")?)?;
+        assert_eq!(session.snapshot().index, Some(3));
+        Ok(())
+    }
+
+    #[test]
+    fn wrap_preload_includes_neighbors_across_the_folder_edge() -> Result<(), SessionError> {
+        let names: Vec<String> = (0..8).map(|index| format!("{index}.jpg")).collect();
+        let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let first = item("0.jpg").map_err(|_| SessionError::OpenedItemMissing)?;
+        let mut session = ViewerSession::open_file(first, SourceCapabilityId::new());
+        session.apply_direct_listing(listing_from_names(&name_refs, "0.jpg")?)?;
+        session.set_wrap_navigation(true);
+        let ids: Vec<ContentItemId> = session.items().iter().map(|item| item.item_id).collect();
+        assert_eq!(
+            session.preload_item_ids(),
+            vec![ids[0], ids[1], ids[7], ids[2], ids[3], ids[4], ids[6]]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn snapshot_index_stays_none_while_enumerating() -> Result<(), SessionError> {
+        let first = item("a.jpg").map_err(|_| SessionError::OpenedItemMissing)?;
+        let session = ViewerSession::open_file(first, SourceCapabilityId::new());
+        assert_eq!(session.snapshot().index, None);
+        assert_eq!(session.snapshot().total, None);
         Ok(())
     }
 }

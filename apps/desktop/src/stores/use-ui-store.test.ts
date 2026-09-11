@@ -73,6 +73,21 @@ describe('UI store', () => {
     expect(parseUiPreferences(JSON.stringify({ gridTargetHeight: 200 })).gridTargetHeight).toBe(200);
   });
 
+  it('defaults Photo wrap and keep-zoom off, and shows the n/N counter', () => {
+    expect(parseUiPreferences(null)).toMatchObject({
+      keepView: false,
+      wrapFolder: false,
+      photoCounterVisible: true,
+    });
+    expect(
+      parseUiPreferences(JSON.stringify({ keepView: true, wrapFolder: true, photoCounterVisible: false })),
+    ).toMatchObject({
+      keepView: true,
+      wrapFolder: true,
+      photoCounterVisible: false,
+    });
+  });
+
   it('falls back to a safe font and clamps undersized persisted text', () => {
     const parsed = parseUiPreferences(JSON.stringify({ fontFamily: 'comic-sans', fontScale: -4 }));
 

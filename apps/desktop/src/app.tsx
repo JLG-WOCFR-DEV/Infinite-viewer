@@ -38,7 +38,8 @@ import { useLastLibraryRestore } from './hooks/use-last-library-restore';
 import { useLibraryWatchRefresh } from './hooks/use-library-watch-refresh';
 import { useMediaPreviewPipeline } from './hooks/use-media-preview-pipeline';
 import { useRenameSession, type RenameSession } from './hooks/use-rename-session';
-import { useViewerSession } from './hooks/use-viewer-session';
+import { applyViewerSessionPage, useViewerSession } from './hooks/use-viewer-session';
+import { setViewerWrap } from './services/viewer-service';
 import {
   chooseLibraryFolder,
   listRecentLibraries,
@@ -56,6 +57,7 @@ import {
   setViewportGridDensity,
   readViewportGridSnapshot,
   setViewportFocusInspect,
+  setViewportKeepView,
 } from './services/viewport-service';
 import {
   canvasPositionsMatchingCommitGeneration,
@@ -102,6 +104,8 @@ export function App() {
   const viewerActive = useViewerStore((state) => state.snapshot !== null);
   const viewerCanPrevious = useViewerStore((state) => state.snapshot?.canPrevious ?? false);
   const viewerCanNext = useViewerStore((state) => state.snapshot?.canNext ?? false);
+  const viewerIndex = useViewerStore((state) => state.snapshot?.index ?? null);
+  const viewerTotal = useViewerStore((state) => state.snapshot?.total ?? null);
   useLastLibraryRestore(openLastLibrary);
   useLibraryWatchRefresh();
   const [rendererState, setRendererState] = useState(EMPTY_RENDERER_STATE);
@@ -193,6 +197,7 @@ export function App() {
     filter: browse.filter,
     collectionId: collections.activeCollectionId,
     selectedLayoutIndex: selection.selectedAsset?.layoutIndex ?? null,
+    wrap: stores.wrapFolder,
   });
   const gridNavigation = useGridNavigation({
     rootId: stores.rootId,
@@ -212,6 +217,20 @@ export function App() {
       console.error('Grid density restore failed', error);
     });
   }, [gridTargetHeight]);
+  useEffect(() => {
+    void setViewportKeepView({ keepView: stores.keepView }).catch((error: unknown) => {
+      console.error('Keep view restore failed', error);
+    });
+  }, [stores.keepView]);
+  useEffect(() => {
+    void setViewerWrap(stores.wrapFolder)
+      .then((page) => {
+        if (page) applyViewerSessionPage(page);
+      })
+      .catch((error: unknown) => {
+        console.error('Wrap restore failed', error);
+      });
+  }, [stores.wrapFolder]);
   useEffect(() => {
     if (!catalogContext) {
       setOrderedLocationKeys([]);
@@ -255,23 +274,39 @@ export function App() {
     session: viewerActive ? { canPrevious: viewerCanPrevious, canNext: viewerCanNext } : null,
     activePosition,
     activeTotal,
+    wrap: !comparisonInspectionActive && stores.wrapFolder,
   });
   const navigatePreviousLabel = comparisonInspectionActive ? 'Image comparée précédente' : 'Image précédente';
   const navigateNextLabel = comparisonInspectionActive ? 'Image comparée suivante' : 'Image suivante';
+  const keepView = stores.keepView;
   const navigateActive = comparisonInspectionActive
     ? stores.moveActiveWithinSelection
-    : viewerActive
-      ? (delta: number) => {
+    : (delta: number) => {
+        if (!keepView) setFocusInspect('fit');
+        if (viewerActive) {
           void viewer.navigate(delta > 0 ? 'next' : 'previous');
+          return;
         }
-      : focusNavigation.navigate;
+        focusNavigation.navigate(delta);
+      };
   const navigateActiveBoundary = comparisonInspectionActive
     ? stores.moveActiveToSelectionBoundary
-    : viewerActive
-      ? (boundary: 'first' | 'last') => {
+    : (boundary: 'first' | 'last') => {
+        if (!keepView) setFocusInspect('fit');
+        if (viewerActive) {
           void viewer.navigate(boundary);
+          return;
         }
-      : focusNavigation.navigateBoundary;
+        focusNavigation.navigateBoundary(boundary);
+      };
+  const photoCounter =
+    stores.photoCounterVisible && stores.layoutMode === 'focus' && !comparisonInspectionActive
+      ? viewerActive && viewerIndex !== null && viewerTotal !== null && viewerTotal > 0
+        ? { index: viewerIndex, total: viewerTotal }
+        : activePosition !== null && activeTotal > 0
+          ? { index: activePosition + 1, total: activeTotal }
+          : null
+      : null;
   const rename = useRenameSession({
     rootId: stores.rootId,
     selectedAssets: selection.selectedAssets,
@@ -751,6 +786,7 @@ export function App() {
             navigatePreviousLabel={navigatePreviousLabel}
             navigateNextLabel={navigateNextLabel}
             onNavigateFocus={(delta) => navigateActive(delta)}
+            photoCounter={photoCounter}
             onCropPreviewChange={geometry.updateCropPreview}
             onCanvasPositionChange={handleCanvasPositionChange}
             onCanvasSelectionSet={stores.selectLocationSet}

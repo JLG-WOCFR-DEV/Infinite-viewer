@@ -11,7 +11,7 @@ pub use canvas_pack::{
 };
 pub use focus_inspect::{
     FOCUS_FIT_MARGIN_PX, FOCUS_TRANSITION_SECONDS, FocusInspectAction, FocusInspectKind, actual_size_zoom,
-    displayed_source_pixels, ease_out_cubic, focus_fit_display_lod, resolve_focus_inspect,
+    displayed_source_pixels, ease_out_cubic, focus_fit_display_lod, keep_view_camera, resolve_focus_inspect,
     zoom_camera_to_actual_size, zoom_camera_to_actual_size_with_dpi,
 };
 pub use grid::{GridAnchor, GridDirection, GridLayout, GridNavigation, GridOptions, GridRow};

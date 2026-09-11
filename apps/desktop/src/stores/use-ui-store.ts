@@ -49,6 +49,9 @@ export interface UiPreferences {
   readonly zoomControlsVisible: boolean;
   readonly zoomSensitivity: number;
   readonly gridTargetHeight: number;
+  readonly keepView: boolean;
+  readonly wrapFolder: boolean;
+  readonly photoCounterVisible: boolean;
   readonly shortcutBindings: ShortcutBindings;
 }
 
@@ -124,6 +127,9 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   ...CHROME_PRESETS.minimal,
   zoomSensitivity: 1,
   gridTargetHeight: DEFAULT_GRID_TARGET_HEIGHT,
+  keepView: false,
+  wrapFolder: false,
+  photoCounterVisible: true,
   shortcutBindings: DEFAULT_SHORTCUT_BINDINGS,
 };
 
@@ -225,6 +231,12 @@ export function parseUiPreferences(
     gridTargetHeight: Number.isFinite(gridTargetHeight)
       ? Math.min(Math.max(gridTargetHeight, MIN_GRID_TARGET_HEIGHT), MAX_GRID_TARGET_HEIGHT)
       : DEFAULT_UI_PREFERENCES.gridTargetHeight,
+    keepView: booleanPreference(Reflect.get(raw, 'keepView'), DEFAULT_UI_PREFERENCES.keepView),
+    wrapFolder: booleanPreference(Reflect.get(raw, 'wrapFolder'), DEFAULT_UI_PREFERENCES.wrapFolder),
+    photoCounterVisible: booleanPreference(
+      Reflect.get(raw, 'photoCounterVisible'),
+      DEFAULT_UI_PREFERENCES.photoCounterVisible,
+    ),
     shortcutBindings: parsedShortcutBindings(Reflect.get(raw, 'shortcutBindings')),
   };
 }
@@ -317,6 +329,9 @@ function preferencesFromState(state: UiPreferences): UiPreferences {
     zoomControlsVisible: state.zoomControlsVisible,
     zoomSensitivity: state.zoomSensitivity,
     gridTargetHeight: state.gridTargetHeight,
+    keepView: state.keepView,
+    wrapFolder: state.wrapFolder,
+    photoCounterVisible: state.photoCounterVisible,
     shortcutBindings: state.shortcutBindings,
   };
 }
