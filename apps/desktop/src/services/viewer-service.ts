@@ -1,7 +1,8 @@
 import type { ViewerSessionPage } from '@infinite-viewer/contracts';
-import { VIEWER_COMMANDS, ViewerSessionPageSchema } from '@infinite-viewer/contracts';
+import { VIEWER_COMMANDS, VIEWER_EVENTS, ViewerSessionPageSchema } from '@infinite-viewer/contracts';
 import { Schema } from 'effect';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 
 function hasTauriRuntime(): boolean {
   return typeof window !== 'undefined' && window.__TAURI_INTERNALS__ !== undefined;
@@ -45,4 +46,11 @@ export async function setViewerWrap(wrap: boolean): Promise<ViewerSessionPage | 
   const payload = await invoke<unknown>(VIEWER_COMMANDS.setWrap, { wrap });
   if (payload === null) return null;
   return decodePage(payload);
+}
+
+export async function subscribeViewerSession(onPage: (page: ViewerSessionPage) => void): Promise<() => void> {
+  if (!hasTauriRuntime()) return () => undefined;
+  return listen<ViewerSessionPage>(VIEWER_EVENTS.snapshot, (event) => {
+    onPage(event.payload);
+  });
 }

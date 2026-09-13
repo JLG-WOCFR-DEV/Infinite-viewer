@@ -1,0 +1,89 @@
+import { describe, expect, it } from 'vitest';
+
+import { DEFAULT_SHORTCUT_BINDINGS } from '../shortcut-bindings';
+import {
+  filterPaletteCommands,
+  groupPaletteItems,
+  isPaletteCommandAvailable,
+  paletteShortcutMeta,
+  PALETTE_ADVANCED_GROUP,
+  suggestPaletteCommandIds,
+  visiblePaletteCommands,
+  type PaletteCommand,
+} from './command-palette-model';
+
+function command(id: string, group = 'Interface'): PaletteCommand {
+  return { id, label: id, group, meta: '', icon: null, run: () => undefined };
+}
+
+const catalog: ReadonlyArray<PaletteCommand> = [
+  command('open-image', 'Bibliothèque'),
+  command('open-folder', 'Bibliothèque'),
+  command('open-samples', 'Bibliothèque'),
+  command('restart-media-worker', PALETTE_ADVANCED_GROUP),
+  command('grid', 'Disposition'),
+  command('canvas', 'Disposition'),
+  command('compare', 'Disposition'),
+  command('focus', 'Disposition'),
+  command('theme', 'Interface'),
+  command('diagnostic-console', PALETTE_ADVANCED_GROUP),
+  command('rotate-clockwise', 'Géométrie'),
+];
+
+describe('palette command catalog', () => {
+  it('suggests four home actions and hides diagnostics until a query exists', () => {
+    expect(suggestPaletteCommandIds({ rootAvailable: false, layoutMode: 'grid' })).toEqual([
+      'open-image',
+      'open-folder',
+      'open-samples',
+      'theme',
+    ]);
+    const idle = visiblePaletteCommands(catalog, '', { rootAvailable: false, layoutMode: 'grid' });
+    expect(idle).toHaveLength(4);
+    expect(idle.map((item) => item.id)).not.toContain('restart-media-worker');
+    expect(idle.map((item) => item.id)).not.toContain('diagnostic-console');
+  });
+
+  it('keeps every matching command, grouped, once the user searches', () => {
+    const found = filterPaletteCommands(catalog, 'worker');
+    expect(found.map((item) => item.id)).toEqual(['restart-media-worker']);
+    const groups = groupPaletteItems(
+      visiblePaletteCommands(catalog, 'diagnostic', { rootAvailable: true, layoutMode: 'grid' }).map(
+        (item) => ({
+          id: item.id,
+          label: item.label,
+          group: item.group,
+          disabled: false,
+          command: item,
+        }),
+      ),
+    );
+    expect(groups.map((group) => group.value)).toEqual([PALETTE_ADVANCED_GROUP]);
+  });
+
+  it('disables Photo, rotation and crop without a target', () => {
+    const empty = {
+      selectedCount: 0,
+      rootAvailable: true,
+      renameActive: false,
+      layoutMode: 'grid' as const,
+    };
+    expect(isPaletteCommandAvailable('focus', empty)).toBe(false);
+    expect(isPaletteCommandAvailable('rotate-clockwise', empty)).toBe(false);
+    expect(isPaletteCommandAvailable('crop-square', empty)).toBe(false);
+    expect(isPaletteCommandAvailable('compare', empty)).toBe(false);
+    expect(isPaletteCommandAvailable('rotate-clockwise', { ...empty, selectedCount: 1 })).toBe(true);
+    expect(isPaletteCommandAvailable('focus', { ...empty, selectedCount: 1 })).toBe(true);
+  });
+
+  it('uses the registered shortcut labels', () => {
+    expect(paletteShortcutMeta('focus', DEFAULT_SHORTCUT_BINDINGS, true)).toBe('↵');
+    expect(
+      paletteShortcutMeta(
+        'rotate-clockwise',
+        { ...DEFAULT_SHORTCUT_BINDINGS, rotateClockwise: 'primary+r' },
+        false,
+      ),
+    ).toBe('Ctrl+R');
+  });
+});

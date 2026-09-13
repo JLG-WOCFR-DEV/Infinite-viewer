@@ -43,7 +43,34 @@ describe('custom shortcut bindings', () => {
   });
 
   it('rejects a binding already assigned to another action', () => {
-    expect(shortcutConflict(DEFAULT_SHORTCUT_BINDINGS, 'zoomIn', 'f')).toBe('toggleFavorite');
+    expect(shortcutConflict(DEFAULT_SHORTCUT_BINDINGS, 'zoomIn', 'f')).toEqual({
+      kind: 'binding',
+      action: 'toggleFavorite',
+    });
     expect(shortcutConflict(DEFAULT_SHORTCUT_BINDINGS, 'toggleFavorite', 'f')).toBeNull();
+  });
+
+  it('rejects reserved shortcuts in overlapping scopes and allows canvas undo beside Photo rotation', () => {
+    expect(shortcutConflict(DEFAULT_SHORTCUT_BINDINGS, 'enterFocus', 'c')).toEqual({
+      kind: 'reserved',
+      label: 'Comparer',
+    });
+    expect(shortcutConflict(DEFAULT_SHORTCUT_BINDINGS, 'toggleFavorite', ' ')).toEqual({
+      kind: 'reserved',
+      label: 'Aperçu Photo',
+    });
+    expect(shortcutConflict(DEFAULT_SHORTCUT_BINDINGS, 'zoomIn', '5')).toEqual({
+      kind: 'reserved',
+      label: 'Classement',
+    });
+    expect(shortcutConflict(DEFAULT_SHORTCUT_BINDINGS, 'enterFocus', 'primary+a')).toEqual({
+      kind: 'reserved',
+      label: 'Sélectionner tout',
+    });
+    expect(shortcutConflict(DEFAULT_SHORTCUT_BINDINGS, 'rotateClockwise', 'primary+z')).toBeNull();
+    expect(shortcutConflict(DEFAULT_SHORTCUT_BINDINGS, 'zoomIn', 'primary+k')).toEqual({
+      kind: 'reserved',
+      label: 'Palette de commandes',
+    });
   });
 });

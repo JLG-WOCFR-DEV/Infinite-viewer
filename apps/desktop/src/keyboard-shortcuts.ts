@@ -1,4 +1,5 @@
 const INTERACTIVE_TAGS = new Set(['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA']);
+const EDITABLE_TAGS = new Set(['INPUT', 'SELECT', 'TEXTAREA']);
 const INTERACTIVE_ROLES = new Set([
   'button',
   'checkbox',
@@ -12,6 +13,7 @@ const INTERACTIVE_ROLES = new Set([
   'tab',
   'textbox',
 ]);
+const EDITABLE_ROLES = new Set(['combobox', 'slider', 'spinbutton', 'textbox']);
 
 export interface ShortcutTargetDescriptor {
   readonly tagName: string;
@@ -51,6 +53,34 @@ export function targetBlocksApplicationShortcut(target: EventTarget | null): boo
 export function eventBlocksApplicationShortcut(event: KeyboardEvent): boolean {
   const contexts = [event.target, document.activeElement, ...event.composedPath()];
   return contexts.some((context) => targetBlocksApplicationShortcut(context));
+}
+
+export function descriptorIsEditable({ tagName, role, contentEditable }: ShortcutTargetDescriptor): boolean {
+  return (
+    contentEditable || EDITABLE_TAGS.has(tagName.toUpperCase()) || (role !== null && EDITABLE_ROLES.has(role))
+  );
+}
+
+export function targetIsEditable(target: EventTarget | null): boolean {
+  let element = target instanceof HTMLElement ? target : null;
+  while (element) {
+    if (
+      descriptorIsEditable({
+        tagName: element.tagName,
+        role: element.getAttribute('role'),
+        contentEditable: element.isContentEditable,
+      })
+    ) {
+      return true;
+    }
+    element = element.parentElement;
+  }
+  return false;
+}
+
+export function eventBlocksEditableShortcut(event: KeyboardEvent): boolean {
+  const contexts = [event.target, document.activeElement, ...event.composedPath()];
+  return contexts.some((context) => targetIsEditable(context));
 }
 
 export function targetIsViewport(target: EventTarget | null): boolean {

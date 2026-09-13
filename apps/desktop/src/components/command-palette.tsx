@@ -5,14 +5,24 @@ import {
   viewerShadcnLightTheme,
   viewerTokens,
 } from '@infinite-viewer/ui/tokens.stylex';
+import { Autocomplete } from '@base-ui/react/autocomplete';
 import { Dialog } from '@base-ui/react/dialog';
 import * as stylex from '@stylexjs/stylex';
 import { Command, Image } from 'lucide-react';
-import { useEffect, useEffectEvent, useRef } from 'react';
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 
 import { MIN_LIBRARY_SEARCH_LENGTH, type LibrarySearchState } from '../hooks/use-library-search';
 import type { ThemeStyle } from '../stores/use-ui-store';
-import type { PaletteCommand } from './command-palette-model';
+import {
+  assetToListItem,
+  commandToListItem,
+  groupPaletteItems,
+  type PaletteCommand,
+  type PaletteGroup,
+  type PaletteListItem,
+} from './command-palette-model';
+
+const EMPTY_PALETTE_ASSETS: ReadonlyArray<BrowseAsset> = [];
 
 interface CommandPaletteProps {
   readonly open: boolean;
@@ -116,16 +126,16 @@ const styles = stylex.create({
     padding: '0 8px',
     border: 0,
     borderRadius: viewerTokens.radiusSmall,
-    backgroundColor: 'transparent',
     color: viewerTokens.text,
     textAlign: 'left',
     cursor: 'pointer',
-    ':hover': {
-      backgroundColor: viewerTokens.surfaceSelected,
+    backgroundColor: {
+      default: 'transparent',
+      ':hover': viewerTokens.surfaceSelected,
+      ':is([data-highlighted])': viewerTokens.surfaceSelected,
     },
     ':focus-visible': {
       outline: 0,
-      backgroundColor: viewerTokens.surfaceSelected,
     },
     ':disabled': {
       opacity: 0.4,
@@ -172,7 +182,30 @@ const styles = stylex.create({
     fontSize: viewerTokens.fontSizeBody,
     textAlign: 'center',
   },
+  announcement: {
+    minHeight: 20,
+    padding: '4px 12px 0',
+    color: viewerTokens.textMuted,
+    fontSize: viewerTokens.fontSizeCaption,
+  },
 });
+
+function paletteGroups(
+  commands: ReadonlyArray<PaletteCommand>,
+  query: string,
+  assets: ReadonlyArray<BrowseAsset>,
+): ReadonlyArray<PaletteGroup> {
+  const commandItems = commands.map(commandToListItem);
+  const groupedCommands =
+    query.trim().length > 0
+      ? groupPaletteItems(commandItems)
+      : commandItems.length > 0
+        ? [{ value: 'Suggestions', items: commandItems }]
+        : [];
+  return assets.length > 0
+    ? [...groupedCommands, { value: 'Images', items: assets.map(assetToListItem) }]
+    : groupedCommands;
+}
 
 export function CommandPalette({
   open,
@@ -188,8 +221,15 @@ export function CommandPalette({
   onOpenAsset,
 }: CommandPaletteProps) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const [highlighted, setHighlighted] = useState<PaletteListItem | null>(null);
   const searchActive = query.trim().length >= MIN_LIBRARY_SEARCH_LENGTH;
   const closeFromEscape = useEffectEvent(() => onOpenChange(false));
+  const assets =
+    searchActive && librarySearch.status === 'success'
+      ? (librarySearch.page?.assets ?? EMPTY_PALETTE_ASSETS)
+      : EMPTY_PALETTE_ASSETS;
+  const groups = useMemo(() => paletteGroups(commands, query, assets), [assets, commands, query]);
+  const items = useMemo(() => groups.flatMap((group) => [...group.items]), [groups]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -203,6 +243,12 @@ export function CommandPalette({
   }, [open]);
 
   if (!open) return null;
+
+  const runItem = (item: PaletteListItem) => {
+    if (item.disabled) return;
+    if (item.command) onRunCommand(item.command);
+    else if (item.asset) onOpenAsset(item.asset);
+  };
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -219,87 +265,125 @@ export function CommandPalette({
             themeStyle === 'shadcn' && theme === 'light' && viewerShadcnLightTheme,
           )}
         >
-          <div {...stylex.props(styles.header)}>
-            <Command size={16} strokeWidth={1.7} aria-hidden="true" />
-            <input
-              data-testid="command-palette-input"
-              ref={inputRef}
-              value={query}
-              onChange={(event) => onQueryChange(event.currentTarget.value)}
-              placeholder="Rechercher une image ou une commande…"
-              aria-label="Rechercher une image ou une commande"
-              {...stylex.props(styles.input)}
-            />
-            <Dialog.Close aria-label="Fermer la palette de commandes" {...stylex.props(styles.escape)}>
-              Esc
-            </Dialog.Close>
-          </div>
-          <div {...stylex.props(styles.list)}>
-            {commands.length > 0 ? (
-              <>
-                <p {...stylex.props(styles.groupLabel)}>Commandes</p>
-                {commands.map((command) => (
-                  <button
-                    key={command.id}
-                    type="button"
-                    data-testid={`command-${command.id}`}
-                    {...stylex.props(styles.command)}
-                    disabled={command.disabled}
-                    onClick={() => onRunCommand(command)}
-                  >
-                    <span {...stylex.props(styles.commandIcon)}>{command.icon}</span>
-                    <span>{command.label}</span>
-                    <span {...stylex.props(styles.commandMeta)}>{command.meta}</span>
-                  </button>
+          <Autocomplete.Root
+            inline
+            open
+            autoHighlight="always"
+            keepHighlight
+            mode="none"
+            items={items}
+            filteredItems={items}
+            value={query}
+            itemToStringValue={(item) => item.label}
+            onValueChange={(value, details) => {
+              if (details.reason === 'input-change' || details.reason === 'none') onQueryChange(value);
+            }}
+            onItemHighlighted={(item) => {
+              setHighlighted((current) => {
+                if ((current?.id ?? null) === (item?.id ?? null)) return current;
+                return item ?? null;
+              });
+            }}
+          >
+            <div {...stylex.props(styles.header)}>
+              <Command size={16} strokeWidth={1.7} aria-hidden="true" />
+              <Autocomplete.Input
+                data-testid="command-palette-input"
+                ref={inputRef}
+                placeholder="Rechercher une image ou une commande…"
+                aria-label="Rechercher une image ou une commande"
+                {...stylex.props(styles.input)}
+              />
+              <Dialog.Close aria-label="Fermer la palette de commandes" {...stylex.props(styles.escape)}>
+                Esc
+              </Dialog.Close>
+            </div>
+            <Autocomplete.Status {...stylex.props(styles.announcement)}>
+              {highlighted
+                ? highlighted.disabled
+                  ? `${highlighted.label} indisponible`
+                  : highlighted.label
+                : groups.length === 0
+                  ? query.trim()
+                    ? 'Aucune commande ni image.'
+                    : `Saisissez au moins ${MIN_LIBRARY_SEARCH_LENGTH} caractères pour rechercher une image.`
+                  : `${groups.reduce((count, group) => count + group.items.length, 0)} résultat(s)`}
+            </Autocomplete.Status>
+            <div {...stylex.props(styles.list)}>
+              <Autocomplete.Empty>
+                <div {...stylex.props(styles.empty)}>
+                  {query.trim()
+                    ? 'Aucune commande ni image.'
+                    : `Saisissez au moins ${MIN_LIBRARY_SEARCH_LENGTH} caractères pour rechercher une image.`}
+                </div>
+              </Autocomplete.Empty>
+              <Autocomplete.List>
+                {groups.map((group) => (
+                  <Autocomplete.Group key={group.value} items={[...group.items]}>
+                    <Autocomplete.GroupLabel {...stylex.props(styles.groupLabel)}>
+                      {group.value}
+                    </Autocomplete.GroupLabel>
+                    {group.items.map((item) => (
+                      <Autocomplete.Item
+                        key={item.id}
+                        value={item}
+                        disabled={item.disabled}
+                        data-testid={
+                          item.command
+                            ? `command-${item.command.id}`
+                            : item.asset
+                              ? 'library-search-result'
+                              : undefined
+                        }
+                        {...stylex.props(styles.command)}
+                        onClick={() => runItem(item)}
+                      >
+                        {item.command ? (
+                          <>
+                            <span {...stylex.props(styles.commandIcon)}>{item.command.icon}</span>
+                            <span>{item.command.label}</span>
+                            <span {...stylex.props(styles.commandMeta)}>{item.command.meta}</span>
+                          </>
+                        ) : item.asset ? (
+                          <>
+                            <Image size={15} aria-hidden="true" {...stylex.props(styles.commandIcon)} />
+                            <span {...stylex.props(styles.resultText)}>
+                              <span {...stylex.props(styles.resultName)}>{item.asset.fileName}</span>
+                              <span {...stylex.props(styles.resultPath)}>{item.asset.relativePath}</span>
+                            </span>
+                            <span {...stylex.props(styles.commandMeta)}>
+                              {item.asset.width && item.asset.height
+                                ? `${item.asset.width.toLocaleString('fr-FR')} × ${item.asset.height.toLocaleString('fr-FR')}`
+                                : item.asset.mediaType}
+                            </span>
+                          </>
+                        ) : null}
+                      </Autocomplete.Item>
+                    ))}
+                  </Autocomplete.Group>
                 ))}
-              </>
-            ) : null}
-            {searchActive ? (
-              <div data-testid="library-search-results" aria-live="polite">
-                <p {...stylex.props(styles.groupLabel)}>Images</p>
-                {!rootAvailable ? (
-                  <div {...stylex.props(styles.searchStatus)}>
-                    Ajoutez d’abord un dossier pour rechercher dans la bibliothèque.
-                  </div>
-                ) : librarySearch.status === 'error' ? (
-                  <div role="alert" {...stylex.props(styles.searchStatus)}>
-                    {librarySearch.error}
-                  </div>
-                ) : librarySearch.status === 'success' && librarySearch.page?.assets.length === 0 ? (
-                  <div {...stylex.props(styles.searchStatus)}>
-                    Aucune image trouvée. Essayez un nom de fichier ou un dossier.
-                  </div>
-                ) : librarySearch.status === 'success' && librarySearch.page ? (
-                  librarySearch.page.assets.map((asset) => (
-                    <button
-                      key={asset.locationKey}
-                      type="button"
-                      data-testid="library-search-result"
-                      {...stylex.props(styles.command)}
-                      onClick={() => onOpenAsset(asset)}
-                    >
-                      <Image size={15} aria-hidden="true" {...stylex.props(styles.commandIcon)} />
-                      <span {...stylex.props(styles.resultText)}>
-                        <span {...stylex.props(styles.resultName)}>{asset.fileName}</span>
-                        <span {...stylex.props(styles.resultPath)}>{asset.relativePath}</span>
-                      </span>
-                      <span {...stylex.props(styles.commandMeta)}>
-                        {asset.width && asset.height
-                          ? `${asset.width.toLocaleString('fr-FR')} × ${asset.height.toLocaleString('fr-FR')}`
-                          : asset.mediaType}
-                      </span>
-                    </button>
-                  ))
-                ) : (
-                  <div {...stylex.props(styles.searchStatus)}>Recherche…</div>
-                )}
-              </div>
-            ) : commands.length === 0 ? (
-              <div {...stylex.props(styles.empty)}>
-                Saisissez au moins {MIN_LIBRARY_SEARCH_LENGTH} caractères pour rechercher une image.
-              </div>
-            ) : null}
-          </div>
+              </Autocomplete.List>
+              {searchActive ? (
+                <div data-testid="library-search-results">
+                  {!rootAvailable ? (
+                    <div {...stylex.props(styles.searchStatus)}>
+                      Ajoutez d’abord un dossier pour rechercher dans la bibliothèque.
+                    </div>
+                  ) : librarySearch.status === 'error' ? (
+                    <div role="alert" {...stylex.props(styles.searchStatus)}>
+                      {librarySearch.error}
+                    </div>
+                  ) : librarySearch.status === 'success' && librarySearch.page?.assets.length === 0 ? (
+                    <div {...stylex.props(styles.searchStatus)}>
+                      Aucune image trouvée. Essayez un nom de fichier ou un dossier.
+                    </div>
+                  ) : librarySearch.status === 'loading' || librarySearch.status === 'idle' ? (
+                    <div {...stylex.props(styles.searchStatus)}>Recherche…</div>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          </Autocomplete.Root>
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>

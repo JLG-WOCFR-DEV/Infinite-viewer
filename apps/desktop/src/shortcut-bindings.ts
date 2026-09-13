@@ -89,13 +89,66 @@ export function shortcutDisplayLabel(shortcut: string, macPlatform = false): str
     .join(macPlatform ? '' : '+');
 }
 
+export type ShortcutScope = 'global' | 'viewport' | 'photo-compare' | 'canvas';
+
+export type ShortcutConflict =
+  | { readonly kind: 'binding'; readonly action: EditableShortcutAction }
+  | { readonly kind: 'reserved'; readonly label: string };
+
+export const EDITABLE_SHORTCUT_SCOPES: Readonly<Record<EditableShortcutAction, ShortcutScope>> = {
+  enterFocus: 'photo-compare',
+  nextImage: 'photo-compare',
+  previousImage: 'photo-compare',
+  rotateClockwise: 'photo-compare',
+  rotateCounterclockwise: 'photo-compare',
+  toggleFavorite: 'viewport',
+  zoomIn: 'viewport',
+  zoomOut: 'viewport',
+};
+
+export const RESERVED_SHORTCUTS: ReadonlyArray<{
+  readonly shortcut: string;
+  readonly scope: ShortcutScope;
+  readonly label: string;
+}> = [
+  { shortcut: 'primary+,', scope: 'global', label: 'Préférences' },
+  { shortcut: 'primary+k', scope: 'global', label: 'Palette de commandes' },
+  { shortcut: 'primary+alt+j', scope: 'global', label: 'Journal de diagnostic' },
+  { shortcut: 'escape', scope: 'global', label: 'Fermer' },
+  { shortcut: ' ', scope: 'photo-compare', label: 'Aperçu Photo' },
+  { shortcut: 'c', scope: 'photo-compare', label: 'Comparer' },
+  { shortcut: 'primary+a', scope: 'viewport', label: 'Sélectionner tout' },
+  { shortcut: 'primary+z', scope: 'canvas', label: 'Annuler le canvas' },
+  { shortcut: 'primary+shift+z', scope: 'canvas', label: 'Rétablir le canvas' },
+  ...['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'].map((shortcut) => ({
+    shortcut,
+    scope: 'viewport' as const,
+    label: 'Classement',
+  })),
+];
+
+function scopesOverlap(left: ShortcutScope, right: ShortcutScope): boolean {
+  if (left === 'global' || right === 'global' || left === right) return true;
+  return (
+    (left === 'viewport' && right === 'photo-compare') || (left === 'photo-compare' && right === 'viewport')
+  );
+}
+
 export function shortcutConflict(
   bindings: ShortcutBindings,
   action: EditableShortcutAction,
   shortcut: string,
-): EditableShortcutAction | null {
+): ShortcutConflict | null {
   for (const candidate of EDITABLE_SHORTCUT_ACTIONS) {
-    if (candidate !== action && bindings[candidate] === shortcut) return candidate;
+    if (candidate !== action && bindings[candidate] === shortcut) {
+      return { kind: 'binding', action: candidate };
+    }
+  }
+  const actionScope = EDITABLE_SHORTCUT_SCOPES[action];
+  for (const reserved of RESERVED_SHORTCUTS) {
+    if (reserved.shortcut === shortcut && scopesOverlap(actionScope, reserved.scope)) {
+      return { kind: 'reserved', label: reserved.label };
+    }
   }
   return null;
 }

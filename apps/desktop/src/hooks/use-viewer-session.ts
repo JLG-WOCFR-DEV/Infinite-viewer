@@ -1,12 +1,44 @@
 import type { ViewerSessionPage } from '@infinite-viewer/contracts';
-import { VIEWER_EVENTS } from '@infinite-viewer/contracts';
-import { listen } from '@tauri-apps/api/event';
 import { useCallback, useEffect } from 'react';
 
-import { chooseViewerImage, consumePendingViewerOpen, navigateViewer } from '../services/viewer-service';
+import {
+  chooseViewerImage,
+  consumePendingViewerOpen,
+  navigateViewer,
+  subscribeViewerSession,
+} from '../services/viewer-service';
 import { useLibraryStore } from '../stores/use-library-store';
 import { useUiStore } from '../stores/use-ui-store';
 import { useViewerStore } from '../stores/use-viewer-store';
+
+export interface ViewerSessionListenerAttempt {
+  readonly isCurrent: () => boolean;
+  readonly subscribe: (onPage: (page: ViewerSessionPage) => void) => Promise<() => void>;
+  readonly applyPage: (page: ViewerSessionPage | null) => void;
+  readonly onSubscribeError: (error: unknown) => void;
+}
+
+export async function attachViewerSessionListener(
+  attempt: ViewerSessionListenerAttempt,
+): Promise<() => void> {
+  let stop: (() => void) | undefined;
+  try {
+    const unlisten = await attempt.subscribe((page) => {
+      if (attempt.isCurrent()) attempt.applyPage(page);
+    });
+    if (!attempt.isCurrent()) {
+      unlisten();
+      return () => undefined;
+    }
+    stop = unlisten;
+  } catch (error: unknown) {
+    if (attempt.isCurrent()) attempt.onSubscribeError(error);
+  }
+  return () => {
+    stop?.();
+    stop = undefined;
+  };
+}
 
 export function applyViewerSessionPage(page: ViewerSessionPage): void {
   const requested = page.snapshot.requestedItemId;
@@ -45,17 +77,26 @@ export function useViewerSession(): {
 
   useEffect(() => {
     let disposed = false;
+    let stop: (() => void) | undefined;
     void consumePendingViewerOpen()
       .then((page) => {
         if (!disposed) applyPage(page);
       })
       .catch((error: unknown) => console.error('Pending viewer open failed', error));
-    const unlisten = listen<ViewerSessionPage>(VIEWER_EVENTS.snapshot, (event) => {
-      applyPage(event.payload);
+    void attachViewerSessionListener({
+      isCurrent: () => !disposed,
+      subscribe: subscribeViewerSession,
+      applyPage,
+      onSubscribeError: (error) => {
+        console.error('Viewer session listener failed', error);
+      },
+    }).then((unlisten) => {
+      if (disposed) unlisten();
+      else stop = unlisten;
     });
     return () => {
       disposed = true;
-      void unlisten.then((stop) => stop());
+      stop?.();
     };
   }, [applyPage]);
 

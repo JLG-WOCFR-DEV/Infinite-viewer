@@ -16,3 +16,11 @@ export async function expandBrowseFilters(): Promise<void> {
   if ((await trigger.getAttribute('aria-expanded')) !== 'true') await trigger.click();
   await expect(trigger).toHaveAttribute('aria-expanded', 'true');
 }
+
+export async function showBalancedChrome(): Promise<void> {
+  await $('[data-testid="preferences-trigger"]').click();
+  await $('[data-testid="preferences-reset"]').click();
+  await $('[data-testid="preferences-tab-interface"]').click();
+  await $('[data-testid="preferences-preset-balanced"]').click();
+  await $('[data-testid="preferences-done"]').click();
+}

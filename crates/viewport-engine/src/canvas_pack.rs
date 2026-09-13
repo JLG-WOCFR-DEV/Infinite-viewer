@@ -661,8 +661,13 @@ mod tests {
         assert!(edge_gap(resolved[2].bounds, resolved[1].bounds) >= CANVAS_GAP - 0.05);
     }
 
+    fn bounds_named(by_id: &HashMap<&str, WorldRect>, id: &'static str) -> Result<WorldRect, &'static str> {
+        by_id.get(id).copied().ok_or(id)
+    }
+
     #[test]
-    fn import_into_an_occupied_canvas_inserts_beside_neighbours_without_moving_a_distant_cluster() {
+    fn import_into_an_occupied_canvas_inserts_beside_neighbours_without_moving_a_distant_cluster()
+    -> Result<(), &'static str> {
         let laid_out = layout_canvas_items(
             &[
                 CanvasLayoutInput {
@@ -687,9 +692,9 @@ mod tests {
             .iter()
             .map(|item| (item.id.as_str(), item.bounds))
             .collect::<HashMap<_, _>>();
-        let existing = *by_id.get("existing").expect("existing");
-        let distant = *by_id.get("distant").expect("distant");
-        let incoming = *by_id.get("incoming").expect("incoming");
+        let existing = bounds_named(&by_id, "existing")?;
+        let distant = bounds_named(&by_id, "distant")?;
+        let incoming = bounds_named(&by_id, "incoming")?;
         assert_eq!(distant, WorldRect::from_xywh(5_000.0, 4_000.0, 140.0, 90.0));
         assert!(edge_gap(existing, incoming) >= CANVAS_GAP - 0.05);
         assert!(canvas_gaps_satisfied(
@@ -705,6 +710,7 @@ mod tests {
             ],
             CANVAS_GAP
         ));
+        Ok(())
     }
 
     #[test]
@@ -842,14 +848,15 @@ mod tests {
     }
 
     #[test]
-    fn extracting_from_a_cluster_compacts_the_origin_and_keeps_the_destination_margin() {
+    fn extracting_from_a_cluster_compacts_the_origin_and_keeps_the_destination_margin()
+    -> Result<(), &'static str> {
         let origin = vec![
             item("left", 0.0, 0.0, 120.0, 80.0),
             item("extracted", 144.0, 0.0, 120.0, 80.0),
             item("right", 288.0, 0.0, 120.0, 80.0),
         ];
         let origin_bounds = union(origin[0].bounds, origin[2].bounds);
-        let mut dropped = origin.clone();
+        let mut dropped = origin;
         dropped[1].bounds = WorldRect::from_xywh(900.0, 40.0, 120.0, 80.0);
         dropped.push(item("host", 880.0, 20.0, 140.0, 120.0));
         dropped.push(item("distant", 4_000.0, 3_000.0, 160.0, 90.0));
@@ -860,15 +867,16 @@ mod tests {
             .iter()
             .map(|item| (item.id.as_str(), item.bounds))
             .collect::<HashMap<_, _>>();
-        let left = *by_id.get("left").expect("left");
-        let right = *by_id.get("right").expect("right");
-        let extracted = *by_id.get("extracted").expect("extracted");
-        let host = *by_id.get("host").expect("host");
-        assert_eq!(*by_id.get("distant").expect("distant"), distant_before);
+        let left = bounds_named(&by_id, "left")?;
+        let right = bounds_named(&by_id, "right")?;
+        let extracted = bounds_named(&by_id, "extracted")?;
+        let host = bounds_named(&by_id, "host")?;
+        assert_eq!(bounds_named(&by_id, "distant")?, distant_before);
         assert_eq!(extracted, dropped[1].bounds);
         assert!(edge_gap(left, right) >= CANVAS_GAP - 0.05);
         assert!(edge_gap(left, right) < 120.0);
         assert!(edge_gap(extracted, host) >= CANVAS_GAP - 0.05);
+        Ok(())
     }
 
     #[test]

@@ -78,6 +78,7 @@ describe('UI store', () => {
       keepView: false,
       wrapFolder: false,
       photoCounterVisible: true,
+      previewCacheBudgetMib: 2048,
     });
     expect(
       parseUiPreferences(JSON.stringify({ keepView: true, wrapFolder: true, photoCounterVisible: false })),
@@ -86,6 +87,22 @@ describe('UI store', () => {
       wrapFolder: true,
       photoCounterVisible: false,
     });
+  });
+
+  it('accepts only the 512 MiB, 2 GiB and 8 GiB preview cache budgets', () => {
+    expect(parseUiPreferences(null).previewCacheBudgetMib).toBe(2048);
+    expect(parseUiPreferences(JSON.stringify({ previewCacheBudgetMib: 512 })).previewCacheBudgetMib).toBe(
+      512,
+    );
+    expect(parseUiPreferences(JSON.stringify({ previewCacheBudgetMib: 8192 })).previewCacheBudgetMib).toBe(
+      8192,
+    );
+    expect(parseUiPreferences(JSON.stringify({ previewCacheBudgetMib: 4096 })).previewCacheBudgetMib).toBe(
+      2048,
+    );
+    expect(parseUiPreferences(JSON.stringify({ previewCacheBudgetMib: '2gb' })).previewCacheBudgetMib).toBe(
+      2048,
+    );
   });
 
   it('falls back to a safe font and clamps undersized persisted text', () => {

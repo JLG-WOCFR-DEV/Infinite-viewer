@@ -938,6 +938,15 @@ impl MediaWorkerState {
         }
     }
 
+    pub fn source_path(&self, asset_id: Uuid, location_key: Uuid) -> Result<PathBuf, String> {
+        self.preview_lookup()
+            .resolve(asset_id, location_key)?
+            .source
+            .native_path()
+            .to_path_buf()
+            .map_err(|_| "media source path is invalid".to_owned())
+    }
+
     pub fn drain_worker_into_diagnostics(
         &self,
         max_events: usize,

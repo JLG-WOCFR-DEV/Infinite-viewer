@@ -15,11 +15,32 @@ export interface LibrarySearchState {
   readonly error: string | null;
 }
 
-const IDLE_SEARCH_STATE: LibrarySearchState = {
+export const IDLE_SEARCH_STATE: LibrarySearchState = {
   status: 'idle',
   page: null,
   error: null,
 };
+
+export function librarySearchRequestKey(
+  enabled: boolean,
+  rootId: string | null,
+  query: string,
+  catalogRevision: number,
+): string | null {
+  const normalizedQuery = query.trim();
+  if (!enabled || !rootId || normalizedQuery.length < MIN_LIBRARY_SEARCH_LENGTH) {
+    return null;
+  }
+  return JSON.stringify([rootId, normalizedQuery, catalogRevision]);
+}
+
+export function displayedLibrarySearch(
+  requestKey: string | null,
+  response: { readonly key: string; readonly state: LibrarySearchState } | null,
+): LibrarySearchState {
+  if (requestKey === null) return IDLE_SEARCH_STATE;
+  return response?.state ?? IDLE_SEARCH_STATE;
+}
 
 export function useLibrarySearch(
   enabled: boolean,
@@ -27,30 +48,40 @@ export function useLibrarySearch(
   query: string,
   catalogRevision = 0,
 ): LibrarySearchState {
-  const [state, setState] = useState<LibrarySearchState>(IDLE_SEARCH_STATE);
+  const requestKey = librarySearchRequestKey(enabled, rootId, query, catalogRevision);
+  const normalizedQuery = query.trim();
+  const [response, setResponse] = useState<{
+    readonly key: string;
+    readonly state: LibrarySearchState;
+  } | null>(null);
+  if (requestKey === null && response !== null) {
+    setResponse(null);
+  }
 
   useEffect(() => {
-    const normalizedQuery = query.trim();
-    if (!enabled || !rootId || normalizedQuery.length < MIN_LIBRARY_SEARCH_LENGTH) {
-      setState(IDLE_SEARCH_STATE);
-      return undefined;
-    }
+    if (requestKey === null || rootId === null) return undefined;
 
     let interruptSearch = () => undefined;
     const timeoutId = window.setTimeout(() => {
-      setState({ status: 'loading', page: null, error: null });
+      setResponse({
+        key: requestKey,
+        state: { status: 'loading', page: null, error: null },
+      });
       const fiber = Effect.runFork(
         searchLibraryAssets(rootId, normalizedQuery).pipe(
           Effect.match({
             onFailure: (error) => {
-              setState({
-                status: 'error',
-                page: null,
-                error: error instanceof Error ? error.message : String(error),
+              setResponse({
+                key: requestKey,
+                state: {
+                  status: 'error',
+                  page: null,
+                  error: error instanceof Error ? error.message : String(error),
+                },
               });
             },
             onSuccess: (page) => {
-              setState({ status: 'success', page, error: null });
+              setResponse({ key: requestKey, state: { status: 'success', page, error: null } });
             },
           }),
         ),
@@ -64,7 +95,7 @@ export function useLibrarySearch(
       window.clearTimeout(timeoutId);
       interruptSearch();
     };
-  }, [catalogRevision, enabled, query, rootId]);
+  }, [normalizedQuery, requestKey, rootId]);
 
-  return state;
+  return displayedLibrarySearch(requestKey, response);
 }

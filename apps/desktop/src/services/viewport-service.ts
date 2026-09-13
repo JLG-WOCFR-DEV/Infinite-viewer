@@ -20,7 +20,7 @@ import type {
   ViewportFocusInspectPayload,
   ViewportKeepViewPayload,
 } from '@infinite-viewer/contracts';
-import { VIEWPORT_COMMANDS } from '@infinite-viewer/contracts';
+import { VIEWPORT_COMMANDS, PREVIEW_CACHE_COMMANDS } from '@infinite-viewer/contracts';
 import { invoke } from '@tauri-apps/api/core';
 
 const browserFallback: ViewportSyncResult = {
@@ -220,4 +220,11 @@ export async function setViewportKeepView(payload: ViewportKeepViewPayload): Pro
     return { ...browserFallback, instanceCount: browserFallback.instanceCount };
   }
   return invoke<ViewportSyncResult>(VIEWPORT_COMMANDS.setKeepView, { payload });
+}
+
+export async function setPreviewCacheBudget(budgetBytes: number): Promise<number> {
+  if (!hasTauriRuntime()) {
+    return budgetBytes;
+  }
+  return invoke<number>(PREVIEW_CACHE_COMMANDS.setBudget, { payload: { budgetBytes } });
 }

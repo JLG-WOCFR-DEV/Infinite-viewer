@@ -1,7 +1,7 @@
 import { AxeBuilder } from '@axe-core/webdriverio';
 import { expect } from '@wdio/globals';
 
-import { chooseViewerOption, expandBrowseFilters } from '../../viewer-ui-support';
+import { chooseViewerOption, expandBrowseFilters, showBalancedChrome } from '../../viewer-ui-support';
 
 async function waitForLibraryRefreshStart(): Promise<void> {
   await browser.waitUntil(
@@ -71,6 +71,12 @@ describe('Infinite Viewer browser shell', () => {
   beforeEach(async () => {
     await browser.url('/');
     await $('[data-testid="atlas-app"]').waitForDisplayed();
+    await browser.execute(() => {
+      localStorage.removeItem('infinite-viewer.ui-preferences.v1');
+      localStorage.removeItem('infinite-viewer.interface-mode');
+    });
+    await browser.url('/');
+    await $('[data-testid="atlas-app"]').waitForDisplayed();
   });
 
   it('renders the stable application landmarks', async () => {
@@ -100,6 +106,7 @@ describe('Infinite Viewer browser shell', () => {
   });
 
   it('lists recent folders on an empty home without restoring a library', async () => {
+    await showBalancedChrome();
     const rootId = '12000000-0000-4000-8000-000000000001';
     const recentLibrary = {
       rootId,
@@ -130,7 +137,52 @@ describe('Infinite Viewer browser shell', () => {
     await expect($('[data-testid="inspector-name"]')).toHaveText('image-11.png');
   });
 
+  it('exposes the preview cache budget and restores the 2 GiB default', async () => {
+    await $('[data-testid="preferences-trigger"]').click();
+    await $('[data-testid="preferences-tab-storage"]').click();
+    await expect($('[data-testid="pref-cache-budget-2048"]')).toHaveAttribute('aria-pressed', 'true');
+    await $('[data-testid="pref-cache-budget-512"]').click();
+    await expect($('[data-testid="pref-cache-budget-512"]')).toHaveAttribute('aria-pressed', 'true');
+    await expect($('[data-testid="pref-cache-budget-2048"]')).toHaveAttribute('aria-pressed', 'false');
+    await $('[data-testid="preferences-reset"]').click();
+    await expect($('[data-testid="pref-cache-budget-2048"]')).toHaveAttribute('aria-pressed', 'true');
+    await $('[data-testid="preferences-done"]').click();
+  });
+
+  it('keeps a scan summary visible in the Minimal profile without the status bar', async () => {
+    await expect($('[data-testid="atlas-status"]')).not.toBeDisplayed();
+    const rootId = '00000000-0000-4000-8000-000000000041';
+    await browser.waitUntil(() => browser.execute(() => Boolean(Reflect.get(window, 'infiniteViewerE2E'))));
+    await browser.execute(
+      (payload) => {
+        const bridge = Reflect.get(window, 'infiniteViewerE2E');
+        if (!bridge || typeof bridge !== 'object') throw new TypeError('Missing Infinite Viewer E2E bridge');
+        const hydrateLibrary = Reflect.get(bridge, 'hydrateLibrary');
+        if (typeof hydrateLibrary !== 'function') throw new TypeError('Missing hydrateLibrary bridge');
+        Reflect.apply(hydrateLibrary, bridge, [payload]);
+      },
+      {
+        rootId,
+        rootPath: '/synthetic/minimal-scan',
+        total: 1,
+        offset: 0,
+        assets: [makeLibraryAsset(rootId, '41')],
+        scanSummary: {
+          discoveredCount: 2,
+          skippedCount: 0,
+          removedLocationCount: 0,
+          recoveredFromScanId: null,
+        },
+      },
+    );
+    await expect($('[data-testid="atlas-status"]')).not.toBeDisplayed();
+    await expect($('[data-testid="atlas-context-status"]')).toBeDisplayed();
+    await expect($('[data-testid="library-scan-summary"]')).toBeDisplayed();
+    await expect($('[data-testid="library-scan-summary"]')).toHaveText('2 indexées');
+  });
+
   it('shows a compact scan summary after a completed library hydrate', async () => {
+    await showBalancedChrome();
     const rootId = '00000000-0000-4000-8000-000000000001';
     const assetId = '00000000-0000-4000-8000-000000000002';
     const locationKey = '00000000-0000-4000-8000-000000000003';
@@ -184,6 +236,7 @@ describe('Infinite Viewer browser shell', () => {
   });
 
   it('switches between recent libraries from the quiet source rail', async () => {
+    await showBalancedChrome();
     const firstRootId = '10000000-0000-4000-8000-000000000001';
     const secondRootId = '10000000-0000-4000-8000-000000000002';
     const firstLibrary = {
@@ -227,6 +280,7 @@ describe('Infinite Viewer browser shell', () => {
   });
 
   it('creates, browses, updates and deletes a persistent manual collection', async () => {
+    await showBalancedChrome();
     const rootId = '21000000-0000-4000-8000-000000000001';
     const assets = ['31', '32', '33'].map((suffix, layoutIndex) => ({
       ...makeLibraryAsset(rootId, suffix),
@@ -306,6 +360,7 @@ describe('Infinite Viewer browser shell', () => {
   });
 
   it('shows an empty inspector note until an image is selected', async () => {
+    await showBalancedChrome();
     await expect($('[data-testid="inspector-note-empty"]')).toBeDisplayed();
     await expect($('[data-testid="inspector-note-empty"]')).toHaveText(
       'Sélectionnez une image pour écrire une note.',
@@ -313,6 +368,7 @@ describe('Infinite Viewer browser shell', () => {
   });
 
   it('edits an inspector note from the keyboard and keeps it after blur', async () => {
+    await showBalancedChrome();
     const rootId = '00000000-0000-4000-8000-000000000001';
     const assetId = '00000000-0000-4000-8000-000000000002';
     const locationKey = '00000000-0000-4000-8000-000000000003';
@@ -365,6 +421,7 @@ describe('Infinite Viewer browser shell', () => {
   });
 
   it('classifies the focused viewport selection from the keyboard', async () => {
+    await showBalancedChrome();
     const rootId = '00000000-0000-4000-8000-000000000001';
     const assetId = '00000000-0000-4000-8000-000000000002';
     const locationKey = '00000000-0000-4000-8000-000000000003';
@@ -448,6 +505,7 @@ describe('Infinite Viewer browser shell', () => {
   });
 
   it('opens and cancels a free crop from the extracted geometry controls', async () => {
+    await showBalancedChrome();
     const rootId = '00000000-0000-4000-8000-000000000021';
     await browser.waitUntil(() => browser.execute(() => Boolean(Reflect.get(window, 'infiniteViewerE2E'))));
     await browser.execute(
@@ -510,6 +568,7 @@ describe('Infinite Viewer browser shell', () => {
   });
 
   it('keeps rotation and editing controls independently customizable', async () => {
+    await showBalancedChrome();
     const rootId = '00000000-0000-4000-8000-000000000031';
     await browser.waitUntil(() => browser.execute(() => Boolean(Reflect.get(window, 'infiniteViewerE2E'))));
     await browser.execute(
@@ -577,6 +636,7 @@ describe('Infinite Viewer browser shell', () => {
   });
 
   it('combines rating, favorite and label filters over the catalog', async () => {
+    await showBalancedChrome();
     const rootId = '00000000-0000-4000-8000-000000000011';
     const classifications = [
       { name: 'a-red-favorite.png', rating: 5, favorite: true, label: 'red' },
@@ -642,7 +702,44 @@ describe('Infinite Viewer browser shell', () => {
     await expect($('[data-testid="filter-clear"]')).not.toExist();
   });
 
+  it('explains a filtered-out catalog and clears filters without reimporting', async () => {
+    await showBalancedChrome();
+    const rootId = '00000000-0000-4000-8000-000000000071';
+    await browser.waitUntil(() => browser.execute(() => Boolean(Reflect.get(window, 'infiniteViewerE2E'))));
+    await browser.execute(
+      (payload) => {
+        const bridge = Reflect.get(window, 'infiniteViewerE2E');
+        if (!bridge || typeof bridge !== 'object') throw new TypeError('Missing Infinite Viewer E2E bridge');
+        const hydrateLibrary = Reflect.get(bridge, 'hydrateLibrary');
+        if (typeof hydrateLibrary !== 'function') throw new TypeError('Missing hydrateLibrary bridge');
+        Reflect.apply(hydrateLibrary, bridge, [payload]);
+      },
+      {
+        rootId,
+        rootPath: '/synthetic/empty-filter',
+        total: 1,
+        offset: 0,
+        assets: [
+          {
+            ...makeLibraryAsset(rootId, '71'),
+            rating: 0,
+            favorite: false,
+            label: null,
+          },
+        ],
+      },
+    );
+    await expandBrowseFilters();
+    await $('[data-testid="filter-rating-4"]').click();
+    await expect($('[data-testid="atlas-viewport"]')).toHaveAttribute('data-empty-kind', 'no-results');
+    await expect($('[data-testid="atlas-empty-open-samples"]')).not.toExist();
+    await expect($('[data-testid="atlas-empty-clear-filters"]')).toBeDisplayed();
+    await $('[data-testid="atlas-empty-clear-filters"]').click();
+    await expect($('[data-testid="inspector-name"]')).toHaveText('image-71.png');
+  });
+
   it('toggles the diagnostic journal from the status bar', async () => {
+    await showBalancedChrome();
     await expect($('[data-testid="atlas-diagnostic-console"]')).not.toExist();
     await $('[data-testid="diagnostic-console-toggle"]').click();
     await expect($('[data-testid="atlas-diagnostic-console"]')).toBeDisplayed();
@@ -682,6 +779,7 @@ describe('Infinite Viewer browser shell', () => {
   });
 
   it('walks the grid result from the keyboard and selects the whole filtered set', async () => {
+    await showBalancedChrome();
     const rootId = '41000000-0000-4000-8000-000000000001';
     const locationKeys = Array.from(
       { length: 6 },
@@ -761,6 +859,7 @@ describe('Infinite Viewer browser shell', () => {
   });
 
   it('opens a Space preview, persistent Focus and 100% inspection without deselecting on Escape', async () => {
+    await showBalancedChrome();
     const rootId = '51000000-0000-4000-8000-000000000001';
     const locationKeys = Array.from(
       { length: 2 },
@@ -875,6 +974,7 @@ describe('Infinite Viewer browser shell', () => {
   });
 
   it('compares two to six selected images and returns to the browsing layout', async () => {
+    await showBalancedChrome();
     const rootId = '40000000-0000-4000-8000-000000000001';
     const locationKeys = Array.from(
       { length: 4 },
@@ -1022,6 +1122,7 @@ describe('Infinite Viewer browser shell', () => {
   });
 
   it('persists a highly customizable interface and keeps settings recoverable in image-only mode', async () => {
+    await showBalancedChrome();
     const app = $('[data-testid="atlas-app"]');
     await $('[data-testid="preferences-trigger"]').click();
     await expect($('[data-testid="preferences-panel"]')).toBeDisplayed();
@@ -1160,6 +1261,7 @@ describe('Infinite Viewer browser shell', () => {
   });
 
   it('keeps resting chrome flat and reserves fill for active state', async () => {
+    await showBalancedChrome();
     const restingChrome = await browser.execute(() => {
       const panelSelectors = [
         '[data-testid="atlas-toolbar"]',
@@ -1266,7 +1368,7 @@ describe('Infinite Viewer browser shell', () => {
     await expect($('[data-testid="command-palette"]')).toBeDisplayed();
     const input = $('[data-testid="command-palette-input"]');
     await input.setValue('Canvas');
-    await expect($('button*=Passer en canvas')).toBeDisplayed();
+    await expect($('[data-testid="command-canvas"]')).toBeDisplayed();
   });
 
   it('explains how to enable library search when no folder is indexed', async () => {
@@ -1282,8 +1384,40 @@ describe('Infinite Viewer browser shell', () => {
     const palette = $('[data-testid="command-palette"]');
     await expect(palette).toBeDisplayed();
     await expect(palette).toHaveAttribute('role', 'dialog');
+    await expect($('[data-testid="command-restart-media-worker"]')).not.toExist();
     await browser.keys('Escape');
     await expect(palette).not.toBeDisplayed();
+  });
+
+  it('runs a palette command from the keyboard and keeps rotation inert without a target', async () => {
+    await browser.keys(['Control', 'k']);
+    await expect($('[data-testid="command-palette"]')).toBeDisplayed();
+    await $('[data-testid="command-palette-input"]').setValue('Canvas');
+    await expect($('[data-testid="command-canvas"]')).toBeDisplayed();
+    await browser.keys('Enter');
+    await expect($('[data-testid="command-palette"]')).not.toBeDisplayed();
+    await expect($('[data-testid="atlas-app"]')).toHaveAttribute('data-layout-mode', 'canvas');
+    await browser.keys(['Control', 'k']);
+    await $('[data-testid="command-palette-input"]').setValue('tourner');
+    await expect($('[data-testid="command-rotate-clockwise"]')).toHaveAttribute('aria-disabled', 'true');
+    await browser.keys('Enter');
+    await expect($('[data-testid="command-palette"]')).toBeDisplayed();
+    await browser.keys('Escape');
+  });
+
+  it('shows a newly recorded shortcut in the palette', async () => {
+    await $('[data-testid="preferences-trigger"]').click();
+    await $('[data-testid="preferences-tab-shortcuts"]').click();
+    const record = $('[data-testid="shortcut-enterFocus"]');
+    await record.click();
+    await expect(record).toHaveAttribute('aria-pressed', 'true');
+    await browser.keys('v');
+    await expect(record).toHaveText('V');
+    await $('[data-testid="preferences-done"]').click();
+    await browser.keys(['Control', 'k']);
+    await $('[data-testid="command-palette-input"]').setValue('Photo');
+    await expect($('[data-testid="command-focus"]')).toHaveText(expect.stringContaining('V'));
+    await browser.keys('Escape');
   });
 
   it('has no automated WCAG A/AA violations in the React chrome', async () => {
@@ -1307,6 +1441,7 @@ describe('Infinite Viewer browser shell', () => {
   });
 
   it('previews and confirms a flat, location-scoped batch rename', async () => {
+    await showBalancedChrome();
     const rootId = '00000000-0000-4000-8000-000000000001';
     const assetId = '00000000-0000-4000-8000-000000000002';
     const firstLocation = '00000000-0000-4000-8000-000000000003';
@@ -1554,6 +1689,7 @@ describe('Infinite Viewer browser shell', () => {
   });
 
   it('synthetically rehydrates a persisted Undo without a previous React preview', async () => {
+    await showBalancedChrome();
     const rootId = '00000000-0000-4000-8000-000000000011';
     const assetId = '00000000-0000-4000-8000-000000000012';
     const locationKey = '00000000-0000-4000-8000-000000000013';
@@ -1698,6 +1834,7 @@ describe('Infinite Viewer browser shell', () => {
   });
 
   it('confirms a flat persistent Resume once and fences navigation and root changes', async () => {
+    await showBalancedChrome();
     const rootId = '10000000-0000-4000-8000-000000000001';
     const nextRootId = '10000000-0000-4000-8000-000000000002';
     const finalRootId = '10000000-0000-4000-8000-000000000008';
@@ -2020,6 +2157,7 @@ describe('Infinite Viewer browser shell', () => {
   });
 
   it('shows an exhaustive redacted report for a rename that needs attention', async () => {
+    await showBalancedChrome();
     const rootId = '20000000-0000-4000-8000-000000000101';
     const operationId = '20000000-0000-4000-8000-000000000102';
     const firstAssetId = '20000000-0000-4000-8000-000000000103';

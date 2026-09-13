@@ -326,3 +326,7 @@ export const VIEWPORT_COMMANDS = {
   setFocusInspect: 'viewport_set_focus_inspect',
   setKeepView: 'viewport_set_keep_view',
 } as const;
+
+export const PREVIEW_CACHE_COMMANDS = {
+  setBudget: 'preview_cache_set_budget',
+} as const;

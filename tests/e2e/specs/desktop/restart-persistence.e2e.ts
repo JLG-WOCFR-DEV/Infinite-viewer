@@ -2,6 +2,7 @@ import { expect } from '@wdio/globals';
 import { readFile, writeFile } from 'node:fs/promises';
 
 import { activateDesktopE2EApp } from '../../desktop-e2e-support';
+import { showBalancedChrome } from '../../viewer-ui-support';
 
 interface RestartState {
   readonly processId: number;
@@ -204,9 +205,16 @@ describe(`Infinite Viewer native restart persistence (${phase})`, () => {
       const parsedState: unknown = JSON.parse(await readFile(statePath, 'utf8'));
       const state = decodeRestartState(parsedState);
       await $('[data-testid="atlas-app"]').waitForDisplayed({ timeout: 15_000 });
+      await activateDesktopE2EApp();
       const verifyProcessId = await processId();
       expect(Number.isInteger(verifyProcessId)).toBe(true);
       expect(verifyProcessId).not.toBe(state.processId);
+      await expect($('[data-testid="atlas-empty-open-folder"]')).toBeDisplayed();
+      await expect($('[data-testid="inspector-name"]')).not.toExist();
+      await showBalancedChrome();
+      const recent = $(`[data-testid="library-source-${state.rootId}"]`);
+      await recent.waitForDisplayed({ timeout: 15_000 });
+      await recent.click();
       await expect($('[data-testid="inspector-name"]')).toHaveText('restart.png');
       await expect($('[data-testid="inspector-rating-5"]')).toHaveAttribute('aria-pressed', 'true');
       await expect($('[data-testid="inspector-favorite"]')).toHaveAttribute('aria-pressed', 'true');
@@ -221,6 +229,9 @@ describe(`Infinite Viewer native restart persistence (${phase})`, () => {
       }
       expect(Reflect.get(restored ?? {}, 'rootId')).toBe(state.rootId);
       expect(restartAssetSnapshot(restoredAssets[0])).toEqual(state.asset);
+      const locationKey = Reflect.get(state.asset, 'locationKey');
+      if (typeof locationKey !== 'string') throw new TypeError('Restart fixture has no location key');
+      await waitForNativeSceneLocation(locationKey);
       await waitForNativeInstance();
       await writeFile(statePath, JSON.stringify({ ...state, processId: verifyProcessId }));
     });

@@ -32,11 +32,21 @@ const assets = [
 ];
 const focus = scheduling.buildPreviewCandidates(
   assets,
-  { visibleItemIds: [], overscanItemIds: [], sceneRevision: 12, viewportCssWidth: 0, viewportCssHeight: 0, dpiScale: 1 },
+  {
+    visibleItemIds: [],
+    overscanItemIds: [],
+    sceneRevision: 12,
+    viewportCssWidth: 0,
+    viewportCssHeight: 0,
+    dpiScale: 1,
+  },
   'focus',
   locationKey(1),
 );
-assert(focus.length === 5, 'Focus without a viewport must keep 160 on the active image and both neighbour pairs');
+assert(
+  focus.length === 5,
+  'Focus without a viewport must keep 160 on the active image and both neighbour pairs',
+);
 assertDeepEqual(
   focus.map(({ asset, priority, lod }) => [asset.locationKey, asset.assetId, priority, lod]),
   [
@@ -49,8 +59,22 @@ assertDeepEqual(
   'Focus scheduling order is incorrect',
 );
 const retina = scheduling.buildPreviewCandidates(
-  assets.map((asset, index) => ({ ...asset, width: 4000, height: 3000, mediaType: 'image/jpeg', quarterTurns: 0, crop: null })),
-  { visibleItemIds: [], overscanItemIds: [], sceneRevision: 12, viewportCssWidth: 1800, viewportCssHeight: 1200, dpiScale: 2 },
+  assets.map((asset) => ({
+    ...asset,
+    width: 4000,
+    height: 3000,
+    mediaType: 'image/jpeg',
+    quarterTurns: 0,
+    crop: null,
+  })),
+  {
+    visibleItemIds: [],
+    overscanItemIds: [],
+    sceneRevision: 12,
+    viewportCssWidth: 1800,
+    viewportCssHeight: 1200,
+    dpiScale: 2,
+  },
   'focus',
   locationKey(1),
   [],

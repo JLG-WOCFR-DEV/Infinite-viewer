@@ -1,5 +1,7 @@
 use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use atlas_media_protocol::ImageBufferDescriptor;
@@ -9,15 +11,23 @@ use cache_store::{
     RgbaPreview, decode_rgba_preview, encode_rgba_preview,
 };
 use catalog_store::{CacheEntryRecord, CatalogStore, CatalogStoreConfig};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
-use crate::app_paths::app_cache_directory;
+use crate::app_paths::{app_cache_directory, app_data_directory};
 use crate::library_commands::catalog_database_path;
+use crate::volume_locality::{VolumeLocality, classify_volume_path, should_persist_preview_cache};
 
 const DECODER_REVISION: u32 = 1;
-const DEFAULT_PREVIEW_CACHE_BUDGET_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// 512 MiB cache palier.
+pub const PREVIEW_CACHE_BUDGET_512_MIB_BYTES: u64 = 512 * 1024 * 1024;
+/// Default 2 GiB cache palier.
+pub const PREVIEW_CACHE_BUDGET_2_GIB_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// 8 GiB cache palier.
+pub const PREVIEW_CACHE_BUDGET_8_GIB_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+const DEFAULT_PREVIEW_CACHE_BUDGET_BYTES: u64 = PREVIEW_CACHE_BUDGET_2_GIB_BYTES;
 const ORPHAN_GRACE_PERIOD: Duration = Duration::from_hours(1);
+const PREVIEW_CACHE_BUDGET_FILE: &str = "preview-cache-budget-bytes";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CacheMaintenanceReport {
@@ -51,12 +61,61 @@ pub struct PreviewSourceFingerprint {
     pub modified_at_ms: i64,
 }
 
+/// Process-wide preview-cache budget, persisted next to the catalog (not inside the cache tree).
+pub struct PreviewCacheBudgetState {
+    budget_bytes: AtomicU64,
+}
+
+impl PreviewCacheBudgetState {
+    pub fn load(app: &AppHandle) -> Self {
+        Self {
+            budget_bytes: AtomicU64::new(read_persisted_budget(app)),
+        }
+    }
+
+    #[must_use]
+    pub fn get(&self) -> u64 {
+        normalize_preview_cache_budget_bytes(self.budget_bytes.load(Ordering::Relaxed))
+    }
+
+    pub fn set(&self, app: &AppHandle, budget_bytes: u64) -> Result<u64, String> {
+        let budget = normalize_preview_cache_budget_bytes(budget_bytes);
+        persist_budget(app, budget)?;
+        self.budget_bytes.store(budget, Ordering::Relaxed);
+        Ok(budget)
+    }
+}
+
+/// Snaps an arbitrary byte count onto the 512 MiB / 2 GiB / 8 GiB paliers.
+#[must_use]
+pub const fn normalize_preview_cache_budget_bytes(budget_bytes: u64) -> u64 {
+    if budget_bytes == PREVIEW_CACHE_BUDGET_512_MIB_BYTES {
+        PREVIEW_CACHE_BUDGET_512_MIB_BYTES
+    } else if budget_bytes == PREVIEW_CACHE_BUDGET_8_GIB_BYTES {
+        PREVIEW_CACHE_BUDGET_8_GIB_BYTES
+    } else {
+        PREVIEW_CACHE_BUDGET_2_GIB_BYTES
+    }
+}
+
+/// Writes a preview only when the source volume is local. Network paths return `Ok(None)`.
+pub fn persist_preview_with_policy<T>(
+    locality: VolumeLocality,
+    persist: impl FnOnce() -> Result<T, String>,
+) -> Result<Option<T>, String> {
+    if should_persist_preview_cache(locality) {
+        persist().map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
 pub fn schedule_preview_cache_maintenance(app: AppHandle) {
+    let budget_bytes = app
+        .try_state::<PreviewCacheBudgetState>()
+        .map_or(DEFAULT_PREVIEW_CACHE_BUDGET_BYTES, |state| state.get());
     let _maintenance_task = tauri::async_runtime::spawn(async move {
-        let result = tokio::task::spawn_blocking(move || {
-            maintain_preview_cache(&app, DEFAULT_PREVIEW_CACHE_BUDGET_BYTES)
-        })
-        .await;
+        let result = tokio::task::spawn_blocking(move || maintain_preview_cache(&app, budget_bytes)).await;
         match result {
             Ok(Ok(report)) => {
                 if report.stale_records_removed > 0
@@ -218,7 +277,27 @@ fn maintain_cache_store(
     })
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "preview persist needs identity, optional source path for volume locality, and pixel payload together"
+)]
 pub fn persist_preview(
+    app: &AppHandle,
+    asset_id: Uuid,
+    geometry_revision: u64,
+    lod: u16,
+    source: &PreviewSourceFingerprint,
+    source_path: Option<&Path>,
+    descriptor: &ImageBufferDescriptor,
+    pixels: &[u8],
+) -> Result<Option<PersistedPreview>, String> {
+    persist_preview_with_policy(
+        source_path.map_or(VolumeLocality::Local, classify_volume_path),
+        || persist_preview_blob(app, asset_id, geometry_revision, lod, source, descriptor, pixels),
+    )
+}
+
+fn persist_preview_blob(
     app: &AppHandle,
     asset_id: Uuid,
     geometry_revision: u64,
@@ -349,6 +428,37 @@ fn preview_cache_root(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|error| format!("failed to resolve Infinite Viewer cache directory: {error}"))
 }
 
+fn preview_cache_budget_path(app: &AppHandle) -> Result<PathBuf, String> {
+    app_data_directory(app)
+        .map(|directory| directory.join(PREVIEW_CACHE_BUDGET_FILE))
+        .map_err(|error| format!("failed to resolve Infinite Viewer app data directory: {error}"))
+}
+
+fn read_persisted_budget(app: &AppHandle) -> u64 {
+    let Ok(path) = preview_cache_budget_path(app) else {
+        return DEFAULT_PREVIEW_CACHE_BUDGET_BYTES;
+    };
+    let Ok(contents) = fs::read_to_string(path) else {
+        return DEFAULT_PREVIEW_CACHE_BUDGET_BYTES;
+    };
+    contents.trim().parse::<u64>().map_or(
+        DEFAULT_PREVIEW_CACHE_BUDGET_BYTES,
+        normalize_preview_cache_budget_bytes,
+    )
+}
+
+fn persist_budget(app: &AppHandle, budget_bytes: u64) -> Result<(), String> {
+    let path = preview_cache_budget_path(app)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("failed to create preview cache budget directory: {error}"))?;
+    }
+    let temporary = path.with_extension("tmp");
+    fs::write(&temporary, budget_bytes.to_string())
+        .map_err(|error| format!("failed to write preview cache budget: {error}"))?;
+    fs::rename(&temporary, path).map_err(|error| format!("failed to persist preview cache budget: {error}"))
+}
+
 fn epoch_ms() -> Result<i64, String> {
     let duration = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -365,7 +475,12 @@ mod tests {
     use catalog_store::{AssetRecord, CacheEntryRecord, CatalogStore};
     use uuid::Uuid;
 
-    use super::maintain_cache_store;
+    use super::{
+        PREVIEW_CACHE_BUDGET_2_GIB_BYTES, PREVIEW_CACHE_BUDGET_8_GIB_BYTES,
+        PREVIEW_CACHE_BUDGET_512_MIB_BYTES, PersistedPreview, maintain_cache_store,
+        normalize_preview_cache_budget_bytes, persist_preview_with_policy,
+    };
+    use crate::volume_locality::VolumeLocality;
 
     fn test_asset(asset_id: Uuid) -> AssetRecord {
         AssetRecord {
@@ -497,6 +612,110 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["shared-a".to_owned(), "shared-b".to_owned()],
         );
+        Ok(())
+    }
+
+    fn sized_cache_entry(
+        asset_id: Uuid,
+        cache_key: &str,
+        relative_path: &str,
+        byte_size: u64,
+        last_accessed_at: i64,
+    ) -> CacheEntryRecord {
+        CacheEntryRecord {
+            cache_key: cache_key.to_owned(),
+            asset_id,
+            representation: "preview".to_owned(),
+            lod: 160,
+            geometry_revision: 0,
+            color_space: "srgb".to_owned(),
+            relative_path: PathBuf::from(relative_path),
+            byte_size,
+            source_location_key: None,
+            source_file_id_key: None,
+            source_byte_size: None,
+            source_modified_at_ms: None,
+            last_accessed_at,
+            created_at: last_accessed_at,
+        }
+    }
+
+    #[test]
+    fn maintenance_evicts_oldest_blobs_until_the_injected_budget() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let cache = CacheStore::open(directory.path().join("cache"))?;
+        std::fs::write(cache.root().join("old.rgba"), vec![1_u8; 40])?;
+        std::fs::write(cache.root().join("fresh.rgba"), vec![2_u8; 40])?;
+
+        let store = CatalogStore::open_in_memory(false)?;
+        let asset_id = Uuid::new_v4();
+        store.upsert_asset(&test_asset(asset_id))?;
+        store.upsert_cache_entry(&sized_cache_entry(asset_id, "old", "old.rgba", 40, 1))?;
+        store.upsert_cache_entry(&sized_cache_entry(asset_id, "fresh", "fresh.rgba", 40, 2))?;
+
+        let report = maintain_cache_store(&cache, &store, 50, SystemTime::now(), Duration::from_mins(1))
+            .map_err(std::io::Error::other)?;
+        assert_eq!(report.budget_bytes, 50);
+        assert_eq!(report.evicted_entries, 1);
+        assert_eq!(report.disk_bytes_after, 40);
+        assert_eq!(
+            store
+                .list_cache_entries_lru("preview")?
+                .into_iter()
+                .map(|entry| entry.cache_key)
+                .collect::<Vec<_>>(),
+            vec!["fresh".to_owned()],
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn budget_paliers_are_the_only_accepted_values() {
+        assert_eq!(
+            normalize_preview_cache_budget_bytes(PREVIEW_CACHE_BUDGET_512_MIB_BYTES),
+            PREVIEW_CACHE_BUDGET_512_MIB_BYTES,
+        );
+        assert_eq!(
+            normalize_preview_cache_budget_bytes(PREVIEW_CACHE_BUDGET_8_GIB_BYTES),
+            PREVIEW_CACHE_BUDGET_8_GIB_BYTES,
+        );
+        assert_eq!(
+            normalize_preview_cache_budget_bytes(PREVIEW_CACHE_BUDGET_2_GIB_BYTES),
+            PREVIEW_CACHE_BUDGET_2_GIB_BYTES,
+        );
+        assert_eq!(
+            normalize_preview_cache_budget_bytes(0),
+            PREVIEW_CACHE_BUDGET_2_GIB_BYTES,
+        );
+        assert_eq!(
+            normalize_preview_cache_budget_bytes(u64::MAX),
+            PREVIEW_CACHE_BUDGET_2_GIB_BYTES,
+        );
+    }
+
+    #[test]
+    fn network_volume_policy_does_not_write_a_preview_blob() -> Result<(), String> {
+        let mut writes = 0_u32;
+        let skipped = persist_preview_with_policy(VolumeLocality::Network, || {
+            writes += 1;
+            Ok(PersistedPreview {
+                relative_path: "must-not-exist.rgba".to_owned(),
+            })
+        })?;
+        assert!(skipped.is_none());
+        assert_eq!(writes, 0);
+
+        let written = persist_preview_with_policy(VolumeLocality::Local, || {
+            writes += 1;
+            Ok(PersistedPreview {
+                relative_path: "local.rgba".to_owned(),
+            })
+        })?;
+        assert_eq!(
+            written.map(|preview| preview.relative_path),
+            Some("local.rgba".to_owned()),
+        );
+        assert_eq!(writes, 1);
         Ok(())
     }
 }

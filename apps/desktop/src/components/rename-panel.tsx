@@ -414,9 +414,15 @@ export function RenamePanel({
   const [undoResult, setUndoResult] = useState<RenameExecutionResult | null>(null);
   const [resumeToken, setResumeToken] = useState<string | null>(null);
   const [resumeResult, setResumeResult] = useState<RenameResumeResult | null>(null);
-  const [operationReport, setOperationReport] = useState<RenameOperationReport | null>(null);
-  const [reportLoading, setReportLoading] = useState(false);
-  const [reportError, setReportError] = useState<string | null>(null);
+  const reportKey = historyOperation ? `${rootId}:${historyOperation.operationId}` : null;
+  const [reportState, setReportState] = useState<{
+    readonly key: string;
+    readonly report: RenameOperationReport | null;
+    readonly error: string | null;
+  } | null>(null);
+  const operationReport = reportKey && reportState?.key === reportKey ? reportState.report : null;
+  const reportError = reportKey && reportState?.key === reportKey ? reportState.error : null;
+  const reportLoading = reportKey !== null && reportState?.key !== reportKey;
   const [busy, setBusy] = useState<RenameBusyState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshWarning, setRefreshWarning] = useState<string | null>(null);
@@ -445,32 +451,29 @@ export function RenamePanel({
   }, [historyOperation]);
 
   useEffect(() => {
+    if (!reportKey || !historyOperation) return undefined;
     let current = true;
-    setOperationReport(null);
-    setReportError(null);
-    if (!historyOperation) {
-      setReportLoading(false);
-      return () => {
-        current = false;
-      };
-    }
-    setReportLoading(true);
     void Effect.runPromise(getRenameOperationReport({ rootId, operationId: historyOperation.operationId }))
       .then((report) => {
         if (!current) return;
-        setOperationReport(report);
-        if (!report) setReportError('Le rapport détaillé de cette opération n’est plus disponible.');
+        setReportState({
+          key: reportKey,
+          report,
+          error: report ? null : 'Le rapport détaillé de cette opération n’est plus disponible.',
+        });
       })
       .catch((cause: unknown) => {
-        if (current) setReportError(displayError(cause, 'Le rapport détaillé ne peut pas être chargé.'));
-      })
-      .finally(() => {
-        if (current) setReportLoading(false);
+        if (!current) return;
+        setReportState({
+          key: reportKey,
+          report: null,
+          error: displayError(cause, 'Le rapport détaillé ne peut pas être chargé.'),
+        });
       });
     return () => {
       current = false;
     };
-  }, [historyOperation, rootId]);
+  }, [historyOperation, reportKey, rootId]);
 
   const handleTemplateChange = (value: string) => {
     requestGenerationRef.current += 1;

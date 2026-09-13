@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { classificationShortcutFromKey, descriptorBlocksApplicationShortcut } from './keyboard-shortcuts';
+import {
+  classificationShortcutFromKey,
+  descriptorBlocksApplicationShortcut,
+  descriptorIsEditable,
+} from './keyboard-shortcuts';
 
 describe('application keyboard shortcut targeting', () => {
   it.each(['button', 'input', 'select', 'textarea'])('does not steal keys from a %s', (tagName) => {
@@ -29,6 +33,13 @@ describe('application keyboard shortcut targeting', () => {
     expect(
       descriptorBlocksApplicationShortcut({ tagName: 'main', role: 'listbox', contentEditable: false }),
     ).toBe(false);
+  });
+
+  it('treats fields as editable without treating chrome buttons as editors', () => {
+    expect(descriptorIsEditable({ tagName: 'button', role: null, contentEditable: false })).toBe(false);
+    expect(descriptorIsEditable({ tagName: 'input', role: null, contentEditable: false })).toBe(true);
+    expect(descriptorIsEditable({ tagName: 'div', role: 'textbox', contentEditable: false })).toBe(true);
+    expect(descriptorIsEditable({ tagName: 'div', role: null, contentEditable: true })).toBe(true);
   });
 });
 

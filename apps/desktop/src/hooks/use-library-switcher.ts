@@ -109,6 +109,7 @@ export function useLibrarySwitcher({
       active = false;
       window.removeEventListener(RECENT_LIBRARIES_REFRESH_EVENT, loadList);
     };
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- rootId reloads recents after a library switch; the list call does not read it.
   }, [list, rootId, status]);
 
   const switchTo = useCallback(

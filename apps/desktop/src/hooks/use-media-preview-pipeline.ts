@@ -89,12 +89,19 @@ export function useMediaPreviewPipeline({
   const visibilityKeyRef = useRef('');
   const workerGenerationRef = useRef(0);
   const lastEventSequenceRef = useRef<number | null>(null);
-  const [visibility, setVisibility] = useState<ViewportVisibilitySnapshot>(EMPTY_VISIBILITY);
+  const [polledVisibility, setVisibility] = useState<{
+    readonly identity: string;
+    readonly snapshot: ViewportVisibilitySnapshot;
+  }>({ identity: '', snapshot: EMPTY_VISIBILITY });
   const [lodEpoch, setLodEpoch] = useState(0);
   const assetIdentity = useMemo(
     () => assets.map((asset) => `${asset.locationKey}:${asset.assetId}`).join('|'),
     [assets],
   );
+  const visibility =
+    assets.length === 0 || polledVisibility.identity !== assetIdentity
+      ? EMPTY_VISIBILITY
+      : polledVisibility.snapshot;
   const candidates = useMemo(
     () =>
       buildPreviewCandidates(
@@ -132,7 +139,7 @@ export function useMediaPreviewPipeline({
         ].join('|');
         if (!disposed && key !== visibilityKeyRef.current) {
           visibilityKeyRef.current = key;
-          setVisibility(snapshot);
+          setVisibility({ identity: assetIdentity, snapshot });
           recordDiagnostic(
             'info',
             'visibility',
@@ -148,7 +155,6 @@ export function useMediaPreviewPipeline({
 
     if (assets.length === 0) {
       visibilityKeyRef.current = '';
-      setVisibility(EMPTY_VISIBILITY);
       return () => {
         disposed = true;
       };
@@ -160,6 +166,7 @@ export function useMediaPreviewPipeline({
       disposed = true;
       window.clearInterval(interval);
     };
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- assetIdentity invalidates visibility polling when the loaded set changes without a length change.
   }, [assetIdentity, assets.length]);
 
   useEffect(() => {
@@ -246,6 +253,7 @@ export function useMediaPreviewPipeline({
       disposed = true;
       if (pollTimeout !== null) window.clearTimeout(pollTimeout);
     };
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- assets.length restarts worker polling when the scene population changes; the poll reads assets through a ref.
   }, [assets.length, observeEvent, setStatus]);
 
   useEffect(() => {
@@ -258,14 +266,17 @@ export function useMediaPreviewPipeline({
     failedKeysRef.current.clear();
     wantedKeysRef.current.clear();
     clearFailure();
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- assetIdentity cancels outstanding preview jobs when the loaded set is replaced.
   }, [assetIdentity, clearFailure]);
 
   useEffect(() => {
     releaseFailedPreviewKeys(submittedKeysRef.current, failedKeysRef.current);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- retryGeneration is the user-driven invalidation that re-enables failed preview keys.
   }, [retryGeneration]);
 
   useEffect(() => {
     rearmSubmittedPreviewKeys(submittedKeysRef.current, jobKeysRef.current);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- rendererGeneration rearms submitted keys after a renderer restart.
   }, [rendererGeneration]);
 
   useEffect(() => {
@@ -308,6 +319,7 @@ export function useMediaPreviewPipeline({
         `0 candidat pour ${assets.length} asset(s) (scène ${visibility.sceneRevision}, visibles ${visibility.visibleItemIds.length})`,
       );
     }
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- lodEpoch refreshes diagnostic origins stored in a ref after decode/cache events.
   }, [activeItemId, assets, candidates, lodEpoch, setProbe, visibility]);
 
   useEffect(() => {
@@ -393,6 +405,7 @@ export function useMediaPreviewPipeline({
     return () => {
       disposed = true;
     };
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- rendererGeneration/retryGeneration re-submit the visible window after renderer or decode recovery.
   }, [candidates, markPreviewCached, onViewportSync, rendererGeneration, retryGeneration, workerStatus]);
 
   useEffect(

@@ -163,6 +163,7 @@ export {
   ViewportInputResultSchema,
   ViewportReplayResultSchema,
   VIEWPORT_COMMANDS,
+  PREVIEW_CACHE_COMMANDS,
   ViewportRectSchema,
   ViewportSceneAssetSchema,
   ViewportScenePayloadSchema,

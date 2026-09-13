@@ -2214,8 +2214,8 @@ mod tests {
             None
         );
         assert_eq!(
-            scene_rect_for_asset(LayoutMode::Grid, &justified, 0, 0, &HashMap::new()),
-            [16.0, 900.0, 240.0, 180.0]
+            scene_rect_for_asset(LayoutMode::Grid, &justified, 0, 0, &HashMap::new()).map(f32::to_bits),
+            [16.0_f32, 900.0, 240.0, 180.0].map(f32::to_bits)
         );
         assert_eq!(
             scene_asset_rect(LayoutMode::Canvas, &[justified], 10),
@@ -2238,7 +2238,7 @@ mod tests {
     }
 
     #[test]
-    fn unpositioned_canvas_assets_use_a_gapped_flow_instead_of_a_spiral() {
+    fn unpositioned_canvas_assets_use_a_gapped_flow_instead_of_a_spiral() -> Result<(), &'static str> {
         let assets = vec![
             SceneAsset {
                 grid_rect: None,
@@ -2271,8 +2271,8 @@ mod tests {
                 active: false,
             },
         ];
-        let first = scene_asset_rect(LayoutMode::Canvas, &assets, 10).expect("first");
-        let second = scene_asset_rect(LayoutMode::Canvas, &assets, 20).expect("second");
+        let first = scene_asset_rect(LayoutMode::Canvas, &assets, 10).ok_or("missing first rectangle")?;
+        let second = scene_asset_rect(LayoutMode::Canvas, &assets, 20).ok_or("missing second rectangle")?;
         let left = WorldRect::from_xywh(first[0], first[1], first[2], first[3]);
         let right = WorldRect::from_xywh(second[0], second[1], second[2], second[3]);
         assert!(!left.intersects(right.expanded(viewport_engine::CANVAS_GAP / 2.0 - 0.5)));
@@ -2280,10 +2280,11 @@ mod tests {
             (left.width() / left.height() - 3.0 / 4.0).abs() < 0.02,
             "portrait ratio must be preserved"
         );
+        Ok(())
     }
 
     #[test]
-    fn overlapping_stamped_canvas_rects_stay_overlapping_during_interaction() {
+    fn overlapping_stamped_canvas_rects_stay_overlapping_during_interaction() -> Result<(), &'static str> {
         let assets = [
             SceneAsset {
                 grid_rect: None,
@@ -2316,13 +2317,20 @@ mod tests {
                 active: false,
             },
         ];
-        let first = scene_asset_rect(LayoutMode::Canvas, &assets, 10).expect("first");
-        let second = scene_asset_rect(LayoutMode::Canvas, &assets, 20).expect("second");
-        assert_eq!(first, [0.0, 0.0, 120.0, 80.0]);
-        assert_eq!(second, [10.0, 10.0, 120.0, 80.0]);
+        let first = scene_asset_rect(LayoutMode::Canvas, &assets, 10).ok_or("missing first rectangle")?;
+        let second = scene_asset_rect(LayoutMode::Canvas, &assets, 20).ok_or("missing second rectangle")?;
+        assert_eq!(
+            first.map(f64::to_bits),
+            [0.0_f64, 0.0, 120.0, 80.0].map(f64::to_bits)
+        );
+        assert_eq!(
+            second.map(f64::to_bits),
+            [10.0_f64, 10.0, 120.0, 80.0].map(f64::to_bits)
+        );
         let left = WorldRect::from_xywh(first[0], first[1], first[2], first[3]);
         let right = WorldRect::from_xywh(second[0], second[1], second[2], second[3]);
         assert!(left.intersects(right));
+        Ok(())
     }
 
     #[test]

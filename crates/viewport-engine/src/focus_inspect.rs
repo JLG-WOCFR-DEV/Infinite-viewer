@@ -205,6 +205,10 @@ mod tests {
     use crate::{Camera, WorldRect};
 
     #[test]
+    #[allow(
+        clippy::float_cmp,
+        reason = "uncropped extents copy integer pixel dimensions into f64; equality is the contract, not an approximation"
+    )]
     fn displayed_source_pixels_honor_orientation_and_crop() {
         assert_eq!(
             displayed_source_pixels(4_000, 3_000, 0, [0.0, 0.0, 1.0, 1.0], false),

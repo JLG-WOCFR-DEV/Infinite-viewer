@@ -52,6 +52,7 @@ export interface UiPreferences {
   readonly keepView: boolean;
   readonly wrapFolder: boolean;
   readonly photoCounterVisible: boolean;
+  readonly previewCacheBudgetMib: PreviewCacheBudgetMib;
   readonly shortcutBindings: ShortcutBindings;
 }
 
@@ -118,6 +119,15 @@ export const MIN_GRID_TARGET_HEIGHT = 64;
 export const MAX_GRID_TARGET_HEIGHT = 512;
 export const DEFAULT_GRID_TARGET_HEIGHT = 164;
 
+export const PREVIEW_CACHE_BUDGET_MIB = [512, 2048, 8192] as const;
+export type PreviewCacheBudgetMib = (typeof PREVIEW_CACHE_BUDGET_MIB)[number];
+export const DEFAULT_PREVIEW_CACHE_BUDGET_MIB: PreviewCacheBudgetMib = 2048;
+export const MIB_IN_BYTES = 1024 * 1024;
+
+export function previewCacheBudgetBytes(budgetMib: PreviewCacheBudgetMib): number {
+  return budgetMib * MIB_IN_BYTES;
+}
+
 export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   interfaceMode: 'gallery',
   theme: 'dark',
@@ -130,11 +140,16 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   keepView: false,
   wrapFolder: false,
   photoCounterVisible: true,
+  previewCacheBudgetMib: DEFAULT_PREVIEW_CACHE_BUDGET_MIB,
   shortcutBindings: DEFAULT_SHORTCUT_BINDINGS,
 };
 
 export function parseInterfaceMode(value: string | null): InterfaceMode {
   return value === 'spatial' ? 'spatial' : 'gallery';
+}
+
+function previewCacheBudgetPreference(value: unknown): PreviewCacheBudgetMib {
+  return PREVIEW_CACHE_BUDGET_MIB.find((budget) => budget === value) ?? DEFAULT_PREVIEW_CACHE_BUDGET_MIB;
 }
 
 function booleanPreference(value: unknown, fallback: boolean): boolean {
@@ -237,6 +252,7 @@ export function parseUiPreferences(
       Reflect.get(raw, 'photoCounterVisible'),
       DEFAULT_UI_PREFERENCES.photoCounterVisible,
     ),
+    previewCacheBudgetMib: previewCacheBudgetPreference(Reflect.get(raw, 'previewCacheBudgetMib')),
     shortcutBindings: parsedShortcutBindings(Reflect.get(raw, 'shortcutBindings')),
   };
 }
@@ -332,6 +348,7 @@ function preferencesFromState(state: UiPreferences): UiPreferences {
     keepView: state.keepView,
     wrapFolder: state.wrapFolder,
     photoCounterVisible: state.photoCounterVisible,
+    previewCacheBudgetMib: state.previewCacheBudgetMib,
     shortcutBindings: state.shortcutBindings,
   };
 }

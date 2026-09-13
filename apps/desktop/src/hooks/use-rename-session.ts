@@ -36,6 +36,20 @@ function sameIdentifier(left: string, right: string): boolean {
   return left.toLowerCase() === right.toLowerCase();
 }
 
+export function visibleRenameSession(
+  session: RenameSession | null,
+  rootId: string | null,
+): RenameSession | null {
+  return session && rootId && sameIdentifier(session.rootId, rootId) ? session : null;
+}
+
+export function visibleRenameOperation(
+  operation: RenameOperationSummary | null,
+  rootId: string | null,
+): RenameOperationSummary | null {
+  return operation && rootId && sameIdentifier(operation.rootId, rootId) ? operation : null;
+}
+
 export function createRenameSelectionSession(
   rootId: string | null,
   assets: ReadonlyArray<BrowseAsset>,
@@ -135,7 +149,6 @@ export function useRenameSession({
     historyGenerationRef.current = generation;
     historyRootRef.current = requestedRootId;
     if (!requestedRootId) {
-      setLatestOperation(null);
       return;
     }
     try {
@@ -322,18 +335,14 @@ export function useRenameSession({
     [refreshHistory, sessionRef],
   );
 
-  const activeSession =
-    session && sessionRef.current === session && rootId && sameIdentifier(session.rootId, rootId)
-      ? session
-      : null;
-  const activeLatestOperation =
-    latestOperation &&
-    rootId &&
-    historyRootRef.current &&
-    sameIdentifier(latestOperation.rootId, rootId) &&
-    sameIdentifier(historyRootRef.current, rootId)
-      ? latestOperation
-      : null;
+  const activeSession = visibleRenameSession(session, rootId);
+  if (session !== null && activeSession === null) {
+    setSession(null);
+  }
+  const activeLatestOperation = visibleRenameOperation(latestOperation, rootId);
+  if (latestOperation !== null && activeLatestOperation === null) {
+    setLatestOperation(null);
+  }
 
   useEffect(() => {
     if (activeSession !== null || session !== null || !restoreHistoryFocusRef.current) return;
@@ -351,6 +360,7 @@ export function useRenameSession({
     sessionRef.current = null;
     invalidatedResumeRef.current = null;
     restoreHistoryFocusRef.current = false;
+    // oxlint-disable-next-line react/set-state-in-effect -- refreshHistory loads the latest rename operation for the active library; state updates only after the native query resolves or is ignored.
     void refreshHistory(rootId);
   }, [refreshHistory, rootId, sessionRef]);
 

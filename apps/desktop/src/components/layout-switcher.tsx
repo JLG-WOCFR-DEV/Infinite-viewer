@@ -124,7 +124,7 @@ export function LayoutSwitcher({
       />
       <IconButton
         data-testid="layout-focus"
-        label={layoutMode === 'focus' ? 'Quitter Focus' : 'Focus'}
+        label={layoutMode === 'focus' ? 'Quitter Photo' : 'Photo'}
         icon={
           layoutMode === 'focus' ? (
             <Minimize2 size={16} strokeWidth={1.7} />

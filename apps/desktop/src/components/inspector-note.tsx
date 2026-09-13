@@ -55,38 +55,49 @@ interface InspectorNoteProps {
   readonly assetId: string | null;
 }
 
+interface InspectorNoteState {
+  readonly assetId: string | null;
+  readonly draft: string;
+  readonly ready: boolean;
+  readonly error: string | null;
+}
+
 export function InspectorNote({ assetId }: InspectorNoteProps) {
   const fieldId = useId();
   const savedNote = useRef('');
-  const [draft, setDraft] = useState('');
-  const [ready, setReady] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [noteState, setNoteState] = useState<InspectorNoteState>({
+    assetId: null,
+    draft: '',
+    ready: false,
+    error: null,
+  });
+  const matches = noteState.assetId === assetId;
+  const draft = matches ? noteState.draft : '';
+  const ready = matches ? noteState.ready : false;
+  const error = matches ? noteState.error : null;
 
   useEffect(() => {
     if (!assetId) {
       savedNote.current = '';
-      setDraft('');
-      setReady(false);
-      setError(null);
       return undefined;
     }
     let cancelled = false;
     savedNote.current = '';
-    setDraft('');
-    setReady(false);
-    setError(null);
     void Effect.runPromise(readAssetNote(assetId)).then(
       (result) => {
         if (cancelled) return;
         const note = result.note ?? '';
         savedNote.current = note;
-        setDraft(note);
-        setReady(true);
+        setNoteState({ assetId, draft: note, ready: true, error: null });
       },
       (cause: unknown) => {
         if (cancelled) return;
-        setError(cause instanceof Error ? cause.message : String(cause));
-        setReady(true);
+        setNoteState({
+          assetId,
+          draft: '',
+          ready: true,
+          error: cause instanceof Error ? cause.message : String(cause),
+        });
       },
     );
     return () => {
@@ -103,10 +114,14 @@ export function InspectorNote({ assetId }: InspectorNoteProps) {
       const result = await Effect.runPromise(setAssetNote({ assetId, note }));
       const persisted = result.note ?? '';
       savedNote.current = persisted;
-      setDraft(persisted);
-      setError(null);
+      setNoteState({ assetId, draft: persisted, ready: true, error: null });
     } catch (cause: unknown) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setNoteState((current) => ({
+        assetId,
+        draft: current.assetId === assetId ? current.draft : '',
+        ready: true,
+        error: cause instanceof Error ? cause.message : String(cause),
+      }));
     }
   };
 
@@ -135,7 +150,15 @@ export function InspectorNote({ assetId }: InspectorNoteProps) {
         placeholder="Ajouter une note"
         spellCheck
         disabled={!ready}
-        onChange={(event) => setDraft(event.target.value)}
+        onChange={(event) => {
+          const nextDraft = event.target.value;
+          setNoteState((current) => ({
+            assetId,
+            draft: nextDraft,
+            ready: current.assetId === assetId ? current.ready : false,
+            error: current.assetId === assetId ? current.error : null,
+          }));
+        }}
         onBlur={() => {
           void persist();
         }}

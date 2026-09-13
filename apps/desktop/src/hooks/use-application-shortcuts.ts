@@ -4,6 +4,7 @@ import { useEffect, useEffectEvent } from 'react';
 import {
   classificationShortcutFromKey,
   eventBlocksApplicationShortcut,
+  eventBlocksEditableShortcut,
   targetIsViewport,
 } from '../keyboard-shortcuts';
 import { shortcutMatches, type ShortcutBindings } from '../shortcut-bindings';
@@ -105,13 +106,13 @@ export function useApplicationShortcuts({
       onToggleDiagnosticConsole();
       return;
     }
+    if (commandPaletteOpen) return;
+    // Editors own Escape. Chrome buttons do not: Focus/Compare still dismiss.
     if (event.key === 'Escape') {
+      if (eventBlocksEditableShortcut(event)) return;
       if (cropDraftActive) {
         event.preventDefault();
         onDiscardCrop();
-        return;
-      }
-      if (commandPaletteOpen) {
         return;
       }
       if (layoutMode === 'focus' && focusInspect === 'actual') {
@@ -170,7 +171,9 @@ export function useApplicationShortcuts({
       return;
     }
     if (cropDraftActive && event.key === 'Enter') {
+      if (!shortcutMatches(event, 'enter') || !targetIsViewport(event.target)) return;
       event.preventDefault();
+      if (!event.repeat) void onApplyCrop();
       return;
     }
     if (
@@ -186,22 +189,7 @@ export function useApplicationShortcuts({
 
     if (
       !event.defaultPrevented &&
-      event.key === 'Enter' &&
-      cropDraftActive &&
       !commandPaletteOpen &&
-      targetIsViewport(event.target)
-    ) {
-      event.preventDefault();
-      void onApplyCrop();
-      return;
-    }
-
-    if (
-      !event.defaultPrevented &&
-      !commandPaletteOpen &&
-      !event.metaKey &&
-      !event.ctrlKey &&
-      !event.altKey &&
       targetIsViewport(event.target) &&
       (shortcutMatches(event, shortcutBindings.rotateClockwise) ||
         shortcutMatches(event, shortcutBindings.rotateCounterclockwise)) &&
@@ -273,74 +261,42 @@ export function useApplicationShortcuts({
       onRevealSelection();
       return;
     }
+    // Configured commands include their modifier contract. Only the fixed navigation below
+    // rejects modifiers; doing so before matching made saved primary/alt bindings inert.
+    if (layoutMode === 'focus' || layoutMode === 'compare') {
+      if (shortcutMatches(event, shortcutBindings.previousImage)) {
+        event.preventDefault();
+        onNavigateFocus(-1);
+        return;
+      }
+      if (shortcutMatches(event, shortcutBindings.nextImage)) {
+        event.preventDefault();
+        onNavigateFocus(1);
+        return;
+      }
+      if (modifier || event.altKey) return;
+      switch (event.key) {
+        case 'ArrowUp':
+          event.preventDefault();
+          onNavigateFocus(-1);
+          return;
+        case 'ArrowDown':
+          event.preventDefault();
+          onNavigateFocus(1);
+          return;
+        case 'Home':
+          event.preventDefault();
+          onNavigateFocusBoundary('first');
+          return;
+        case 'End':
+          event.preventDefault();
+          onNavigateFocusBoundary('last');
+          return;
+        default:
+          return;
+      }
+    }
     if (modifier || event.altKey) return;
-
-    if (layoutMode === 'focus') {
-      if (shortcutMatches(event, shortcutBindings.previousImage)) {
-        event.preventDefault();
-        onNavigateFocus(-1);
-        return;
-      }
-      if (shortcutMatches(event, shortcutBindings.nextImage)) {
-        event.preventDefault();
-        onNavigateFocus(1);
-        return;
-      }
-      switch (event.key) {
-        case 'ArrowUp':
-          event.preventDefault();
-          onNavigateFocus(-1);
-          return;
-        case 'ArrowDown':
-          event.preventDefault();
-          onNavigateFocus(1);
-          return;
-        case 'Home':
-          event.preventDefault();
-          onNavigateFocusBoundary('first');
-          return;
-        case 'End':
-          event.preventDefault();
-          onNavigateFocusBoundary('last');
-          return;
-        default:
-          return;
-      }
-    }
-    if (layoutMode === 'compare') {
-      if (shortcutMatches(event, shortcutBindings.previousImage)) {
-        event.preventDefault();
-        onNavigateFocus(-1);
-        return;
-      }
-      if (shortcutMatches(event, shortcutBindings.nextImage)) {
-        event.preventDefault();
-        onNavigateFocus(1);
-        return;
-      }
-      switch (event.key) {
-        case 'ArrowLeft':
-        case 'ArrowUp':
-          event.preventDefault();
-          onNavigateFocus(-1);
-          return;
-        case 'ArrowRight':
-        case 'ArrowDown':
-          event.preventDefault();
-          onNavigateFocus(1);
-          return;
-        case 'Home':
-          event.preventDefault();
-          onNavigateFocusBoundary('first');
-          return;
-        case 'End':
-          event.preventDefault();
-          onNavigateFocusBoundary('last');
-          return;
-        default:
-          return;
-      }
-    }
 
     const extend = event.shiftKey;
     if (layoutMode === 'grid') {

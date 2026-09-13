@@ -3,7 +3,7 @@ import {
   type BrowseClassificationFilter,
   type BrowsePage,
 } from '@infinite-viewer/contracts';
-import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from 'react';
 
 import { useLibraryStore, type LibraryStatus } from '../stores/use-library-store';
 
@@ -74,9 +74,7 @@ export function useBrowseClassificationFilter({
   const [filter, setFilter] = useState<BrowseClassificationFilter>(EMPTY_BROWSE_CLASSIFICATION_FILTER);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const controllerRef = useRef<BrowseFilterLoadController | null>(null);
-  if (controllerRef.current === null) controllerRef.current = new BrowseFilterLoadController();
-  const controller = controllerRef.current;
+  const [controller] = useState(() => new BrowseFilterLoadController());
 
   useEffect(() => {
     void controller.load({

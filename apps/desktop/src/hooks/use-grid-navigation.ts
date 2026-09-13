@@ -1,5 +1,5 @@
 import type { BrowseClassificationFilter, GridDirection } from '@infinite-viewer/contracts';
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 import { navigateViewportGrid, revealViewportItem } from '../services/viewport-service';
 import { readBrowsePage } from '../services/library-service';
@@ -26,21 +26,20 @@ export function useGridNavigation({
 } {
   const selectLocation = useLibraryStore((state) => state.selectLocation);
   const setFocusWindow = useLibraryStore((state) => state.setFocusWindow);
-  const controllerRef = useRef<FocusNavigationController | null>(null);
-  if (controllerRef.current === null) controllerRef.current = new FocusNavigationController();
-  const controller = controllerRef.current;
-  const queueRef = useRef(createGridNavigationQueue());
-  const queue = queueRef.current;
+  const [controller] = useState(() => new FocusNavigationController());
+  const [queue] = useState(() => createGridNavigationQueue());
 
   useEffect(() => {
     controller.syncTarget(selectedLayoutIndex);
   }, [controller, selectedLayoutIndex]);
   useEffect(
     () => controller.invalidate(selectedLayoutIndex),
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- collectionId/rootId invalidate in-flight grid navigation; invalidate() reads the current index, not those identities.
     [collectionId, controller, rootId, selectedLayoutIndex],
   );
   useEffect(() => {
     queue.reset(useLibraryStore.getState().selectedLocationKey);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- collectionId/filter/rootId reset the queued grid walk when the browse identity changes.
   }, [collectionId, filter, queue, rootId]);
 
   const loadAndSelect = useCallback(

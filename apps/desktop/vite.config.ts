@@ -33,7 +33,12 @@ export default defineConfig(({ mode }) => ({
   },
   optimizeDeps: {
     exclude: ['@infinite-viewer/contracts', '@infinite-viewer/ui'],
-    include: ['@base-ui/react/dialog', '@base-ui/react/switch', '@base-ui/react/tabs'],
+    include: [
+      '@base-ui/react/dialog',
+      '@base-ui/react/switch',
+      '@base-ui/react/tabs',
+      '@base-ui/react/autocomplete',
+    ],
   },
   server: {
     port: 1420,

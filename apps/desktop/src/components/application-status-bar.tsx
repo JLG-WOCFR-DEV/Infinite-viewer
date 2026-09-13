@@ -1,16 +1,10 @@
-import type {
-  MediaWorkerStatus,
-  ScanProgress,
-  ViewportSyncResult,
-  WorkerFailureCode,
-} from '@infinite-viewer/contracts';
+import type { MediaWorkerStatus, ViewportSyncResult } from '@infinite-viewer/contracts';
 import { IconButton } from '@infinite-viewer/ui';
 import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
 import {
   AlertTriangle,
   Info,
-  LoaderCircle,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightClose,
@@ -19,10 +13,6 @@ import {
   Terminal,
 } from 'lucide-react';
 
-import { formatScanSummary, type LibraryScanSummary } from '../scan-summary';
-import type { LibraryStatus } from '../stores/use-library-store';
-import type { MediaWorkerFailure } from '../stores/use-media-worker-store';
-
 interface ApplicationStatusBarProps {
   readonly visible: boolean;
   readonly diagnosticConsoleOpen: boolean;
@@ -30,21 +20,13 @@ interface ApplicationStatusBarProps {
   readonly diagnosticErrorCount: number;
   readonly sidebarVisible: boolean;
   readonly inspectorVisible: boolean;
-  readonly libraryStatus: LibraryStatus;
-  readonly scanProgress: ScanProgress | null;
-  readonly scanSummary: LibraryScanSummary | null;
-  readonly libraryError: string | null;
-  readonly focusNavigationError: string | null;
   readonly scanIssueCount: number;
-  readonly mediaWorkerFailure: MediaWorkerFailure | null;
   readonly mediaWorkerStatus: MediaWorkerStatus;
   readonly libraryTotal: number;
   readonly rendererState: ViewportSyncResult;
   readonly onToggleDiagnosticConsole: () => void;
   readonly onToggleSidebar: () => void;
   readonly onToggleInspector: () => void;
-  readonly onCancelLibraryScan: () => void;
-  readonly onRetryFailedPreviews: () => void;
   readonly onRestartMediaWorker: () => void;
   readonly onOpenPreferences: () => void;
 }
@@ -89,53 +71,10 @@ const styles = stylex.create({
       outlineOffset: 1,
     },
   },
-  error: {
-    color: viewerTokens.danger,
-  },
   warning: {
     color: viewerTokens.warning,
   },
-  spinning: {
-    animationName: stylex.keyframes({
-      to: { transform: 'rotate(360deg)' },
-    }),
-    animationDuration: '900ms',
-    animationIterationCount: 'infinite',
-    animationTimingFunction: 'linear',
-    '@media (prefers-reduced-motion: reduce)': {
-      animationDuration: '1ms',
-      animationIterationCount: 1,
-    },
-  },
 });
-
-function mediaFailureLabel(code: WorkerFailureCode): string {
-  switch (code) {
-    case 'queueFull':
-      return 'File média saturée.';
-    case 'sourceMissing':
-      return 'Fichier introuvable. Réindexez le dossier.';
-    case 'sourceDenied':
-      return 'Accès au fichier refusé.';
-    case 'sourceChanged':
-      return 'Fichier modifié. Réindexez le dossier.';
-    case 'sourceIdentityUnavailable':
-      return 'Identité native indisponible. Réindexez le dossier.';
-    case 'sourceNotRegular':
-      return 'Source non prise en charge.';
-    case 'sourceLimitExceeded':
-      return 'Image trop volumineuse.';
-    case 'unsupportedFormat':
-      return 'Format non pris en charge.';
-    case 'decodeFailed':
-      return 'Décodage de la preview impossible.';
-    case 'io':
-      return 'Lecture du fichier impossible.';
-    case 'invalidRequest':
-      return 'Demande de preview invalide.';
-  }
-  return 'Erreur de preview.';
-}
 
 export function ApplicationStatusBar({
   visible,
@@ -144,21 +83,13 @@ export function ApplicationStatusBar({
   diagnosticErrorCount,
   sidebarVisible,
   inspectorVisible,
-  libraryStatus,
-  scanProgress,
-  scanSummary,
-  libraryError,
-  focusNavigationError,
   scanIssueCount,
-  mediaWorkerFailure,
   mediaWorkerStatus,
   libraryTotal,
   rendererState,
   onToggleDiagnosticConsole,
   onToggleSidebar,
   onToggleInspector,
-  onCancelLibraryScan,
-  onRetryFailedPreviews,
   onRestartMediaWorker,
   onOpenPreferences,
 }: ApplicationStatusBarProps) {
@@ -200,58 +131,10 @@ export function ApplicationStatusBar({
         aria-expanded={preferencesOpen}
         onClick={onOpenPreferences}
       />
-      {libraryStatus === 'scanning' ? (
-        <>
-          <output aria-live="polite" data-testid="library-scan-progress">
-            <LoaderCircle size={12} {...stylex.props(styles.spinning)} />{' '}
-            {scanProgress
-              ? `Indexation ${scanProgress.processedCount.toLocaleString('fr-FR')}/${scanProgress.totalCount.toLocaleString('fr-FR')} · ${scanProgress.committedCount.toLocaleString('fr-FR')} au catalogue`
-              : 'Préparation de l’indexation…'}
-          </output>
-          <button
-            type="button"
-            data-testid="library-scan-cancel"
-            {...stylex.props(styles.action)}
-            onClick={onCancelLibraryScan}
-          >
-            Annuler
-          </button>
-        </>
-      ) : null}
-      {libraryStatus === 'ready' && scanSummary ? (
-        <output aria-live="polite" data-testid="library-scan-summary">
-          {formatScanSummary(scanSummary)}
-        </output>
-      ) : null}
-      {libraryStatus === 'error' && libraryError ? (
-        <span {...stylex.props(styles.error)}>
-          <AlertTriangle size={12} /> {libraryError}
-        </span>
-      ) : null}
-      {focusNavigationError ? (
-        <span {...stylex.props(styles.error)}>
-          <AlertTriangle size={12} /> {focusNavigationError}
-        </span>
-      ) : null}
       {scanIssueCount > 0 ? (
         <span {...stylex.props(styles.warning)}>
           <AlertTriangle size={12} /> {scanIssueCount.toLocaleString('fr-FR')} avertissement(s)
         </span>
-      ) : null}
-      {mediaWorkerFailure ? (
-        <output aria-live="polite" {...stylex.props(styles.warning)}>
-          <AlertTriangle size={12} /> {mediaFailureLabel(mediaWorkerFailure.code)}
-          {mediaWorkerFailure.retryable ? (
-            <button
-              type="button"
-              data-testid="media-preview-retry"
-              {...stylex.props(styles.action)}
-              onClick={onRetryFailedPreviews}
-            >
-              Réessayer
-            </button>
-          ) : null}
-        </output>
       ) : null}
       <span>
         Média{' '}

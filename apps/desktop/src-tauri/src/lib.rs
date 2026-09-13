@@ -16,6 +16,7 @@ mod rename_recovery;
 mod viewer_commands;
 mod viewport_catalog;
 mod viewport_host;
+mod volume_locality;
 #[cfg(windows)]
 mod windows_power_resume;
 #[cfg(windows)]
@@ -68,7 +69,10 @@ use media_worker_host::{
 };
 #[cfg(feature = "e2e")]
 use media_worker_host::{media_worker_e2e_job_outcome, media_worker_e2e_reject_stale_preview};
-use preview_cache::{find_preview_path, load_preview, persist_preview, schedule_preview_cache_maintenance};
+use preview_cache::{
+    PreviewCacheBudgetState, find_preview_path, load_preview, persist_preview,
+    schedule_preview_cache_maintenance,
+};
 use rename_commands::{
     RenameCommandState, rename_execute, rename_operation_report, rename_operation_status,
     rename_operations_list, rename_preview, rename_resume_execute, rename_resume_prepare,
@@ -130,6 +134,7 @@ macro_rules! desktop_invoke_handler {
             viewport_grid_snapshot,
             viewport_set_focus_inspect,
             viewport_set_keep_view,
+            preview_cache_set_budget,
             library_scan_folder,
             library_choose_folder,
             library_list_recent_libraries,
@@ -939,6 +944,22 @@ async fn viewport_set_keep_view(
     Ok(result)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PreviewCacheBudgetPayload {
+    budget_bytes: u64,
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects AppHandle by value and deserializes the budget payload"
+)]
+fn preview_cache_set_budget(app: AppHandle, payload: PreviewCacheBudgetPayload) -> Result<u64, String> {
+    app.state::<PreviewCacheBudgetState>()
+        .set(&app, payload.budget_bytes)
+}
+
 #[tauri::command]
 async fn viewport_visibility_snapshot(
     state: State<'_, ViewportState>,
@@ -1118,6 +1139,7 @@ async fn ingest_dispatched_preview(
 
     let cache_app = app.clone();
     let cache_descriptor = image.clone();
+    let cache_source_path = media_state.source_path(asset_id, location_key).ok();
     let cache_result = tokio::task::spawn_blocking(move || {
         persist_preview(
             &cache_app,
@@ -1125,13 +1147,15 @@ async fn ingest_dispatched_preview(
             geometry_revision,
             lod,
             &verified.source,
+            cache_source_path.as_deref(),
             &cache_descriptor,
             &bytes,
         )
     })
     .await;
     let (cache_path, cache_warning) = match cache_result {
-        Ok(Ok(persisted)) => (Some(persisted.relative_path), None),
+        Ok(Ok(Some(persisted))) => (Some(persisted.relative_path), None),
+        Ok(Ok(None)) => (None, None),
         Ok(Err(error)) => (None, Some(error)),
         Err(error) => (None, Some(format!("preview cache task failed: {error}"))),
     };
@@ -1410,6 +1434,7 @@ pub fn run() -> Result<(), tauri::Error> {
                 );
             }
             app.manage(recovery);
+            app.manage(PreviewCacheBudgetState::load(app.handle()));
             schedule_preview_cache_maintenance(app.handle().clone());
             app.manage(MediaWorkerState::start(app.handle()));
             app.manage(FileTypeHostState::start(app.handle()));

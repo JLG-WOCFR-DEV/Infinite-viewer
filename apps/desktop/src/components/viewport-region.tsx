@@ -1,6 +1,7 @@
 import { VIEWPORT_EVENTS } from '@infinite-viewer/contracts';
 import type {
   BrowseAsset,
+  BrowseClassificationFilter,
   CanvasPositionBatchUpdate,
   CanvasRect,
   LayoutMode,
@@ -18,7 +19,6 @@ import {
   useEffect,
   useRef,
   useState,
-  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type RefObject,
 } from 'react';
@@ -33,6 +33,11 @@ import {
 } from '../services/viewport-service';
 import type { AssetSelectionMode } from '../stores/use-library-store';
 import { FocusNavigateControls } from './focus-navigate-controls';
+import {
+  describeActiveBrowseFilter,
+  resolveEmptyViewportKind,
+  type EmptyViewportKind,
+} from './viewport-empty-state';
 
 const SYNTHETIC_INSTANCES = 50_000;
 
@@ -58,6 +63,12 @@ interface ViewportRegionProps {
   readonly onOpenFolder: () => void;
   readonly onOpenImage?: (() => void) | undefined;
   readonly onOpenSamples: () => void;
+  readonly catalogTotal: number;
+  readonly collectionId: string | null;
+  readonly collectionName: string | null;
+  readonly filter: BrowseClassificationFilter;
+  readonly onClearFilters: () => void;
+  readonly onShowAllImages: () => void;
   readonly dropHover: boolean;
   readonly canPrevious: boolean;
   readonly canNext: boolean;
@@ -284,15 +295,61 @@ function accessibilityNodeId(itemId: string): string {
 interface EmptyViewportProps {
   readonly rootRef: RefObject<HTMLDivElement | null>;
   readonly dropHover: boolean;
+  readonly kind: EmptyViewportKind;
+  readonly collectionName: string | null;
+  readonly filterSummary: string;
   readonly onOpenFolder: () => void;
   readonly onOpenImage?: (() => void) | undefined;
   readonly onOpenSamples: () => void;
+  readonly onClearFilters: () => void;
+  readonly onShowAllImages: () => void;
 }
 
-function EmptyViewport({ rootRef, dropHover, onOpenFolder, onOpenImage, onOpenSamples }: EmptyViewportProps) {
+function emptyViewportCopy(kind: EmptyViewportKind, collectionName: string | null, filterSummary: string) {
+  switch (kind) {
+    case 'empty-folder':
+      return {
+        title: 'Ce dossier est vide',
+        description:
+          'Aucune image reconnue ici. Les originaux n’ont pas été déplacés. Ouvrez un autre dossier ou un récent.',
+      };
+    case 'empty-collection':
+      return {
+        title: collectionName ? `« ${collectionName} » est vide` : 'Cette collection est vide',
+        description: 'Ajoutez des images depuis le catalogue, ou revenez à toutes les images.',
+      };
+    case 'no-results':
+      return {
+        title: 'Aucun résultat',
+        description: filterSummary
+          ? `Filtre actif : ${filterSummary}. Effacez les filtres pour revoir le dossier.`
+          : 'Aucun fichier ne correspond au filtre actif.',
+      };
+    default:
+      return {
+        title: 'Un espace pour vos images',
+        description: 'Déposez un dossier d’images, ou ouvrez une image. Vos originaux restent à leur place.',
+      };
+  }
+}
+
+function EmptyViewport({
+  rootRef,
+  dropHover,
+  kind,
+  collectionName,
+  filterSummary,
+  onOpenFolder,
+  onOpenImage,
+  onOpenSamples,
+  onClearFilters,
+  onShowAllImages,
+}: EmptyViewportProps) {
+  const copy = emptyViewportCopy(kind, collectionName, filterSummary);
   return (
     <main
       data-testid="atlas-viewport"
+      data-empty-kind={kind}
       data-drop-hover={dropHover ? 'true' : 'false'}
       ref={rootRef}
       {...stylex.props(styles.root)}
@@ -307,12 +364,10 @@ function EmptyViewport({ rootRef, dropHover, onOpenFolder, onOpenImage, onOpenSa
           <span {...stylex.props(styles.emptyMark)} aria-hidden="true">
             ∞
           </span>
-          <h1 {...stylex.props(styles.emptyTitle)}>Un espace pour vos images</h1>
-          <p {...stylex.props(styles.emptyDescription)}>
-            Déposez un dossier d’images, ou ouvrez une image. Vos originaux restent à leur place.
-          </p>
+          <h1 {...stylex.props(styles.emptyTitle)}>{copy.title}</h1>
+          <p {...stylex.props(styles.emptyDescription)}>{copy.description}</p>
           <div {...stylex.props(styles.emptyActions)}>
-            {onOpenImage ? (
+            {kind === 'home' && onOpenImage ? (
               <button
                 type="button"
                 data-testid="atlas-empty-open-image"
@@ -322,22 +377,49 @@ function EmptyViewport({ rootRef, dropHover, onOpenFolder, onOpenImage, onOpenSa
                 Ouvrir une image
               </button>
             ) : null}
-            <button
-              type="button"
-              data-testid="atlas-empty-open-folder"
-              {...stylex.props(styles.emptyAction, !onOpenImage && styles.emptyActionAccent)}
-              onClick={onOpenFolder}
-            >
-              Ajouter un dossier
-            </button>
-            <button
-              type="button"
-              data-testid="atlas-empty-open-samples"
-              {...stylex.props(styles.emptyAction)}
-              onClick={onOpenSamples}
-            >
-              Ouvrir les exemples
-            </button>
+            {kind === 'home' || kind === 'empty-folder' ? (
+              <button
+                type="button"
+                data-testid="atlas-empty-open-folder"
+                {...stylex.props(
+                  styles.emptyAction,
+                  kind === 'home' && !onOpenImage && styles.emptyActionAccent,
+                )}
+                onClick={onOpenFolder}
+              >
+                Ajouter un dossier
+              </button>
+            ) : null}
+            {kind === 'home' ? (
+              <button
+                type="button"
+                data-testid="atlas-empty-open-samples"
+                {...stylex.props(styles.emptyAction)}
+                onClick={onOpenSamples}
+              >
+                Ouvrir les exemples
+              </button>
+            ) : null}
+            {kind === 'no-results' ? (
+              <button
+                type="button"
+                data-testid="atlas-empty-clear-filters"
+                {...stylex.props(styles.emptyAction, styles.emptyActionAccent)}
+                onClick={onClearFilters}
+              >
+                Effacer les filtres
+              </button>
+            ) : null}
+            {kind === 'empty-collection' ? (
+              <button
+                type="button"
+                data-testid="atlas-empty-all-images"
+                {...stylex.props(styles.emptyAction, styles.emptyActionAccent)}
+                onClick={onShowAllImages}
+              >
+                Toutes les images
+              </button>
+            ) : null}
           </div>
         </div>
       </div>
@@ -362,6 +444,12 @@ export function ViewportRegion({
   onOpenFolder,
   onOpenImage,
   onOpenSamples,
+  catalogTotal,
+  collectionId,
+  collectionName,
+  filter,
+  onClearFilters,
+  onShowAllImages,
   dropHover,
   canPrevious,
   canNext,
@@ -377,9 +465,11 @@ export function ViewportRegion({
   const rootRef = useRef<HTMLDivElement>(null);
   const [nativeReady, setNativeReady] = useState(false);
   const [canvasMarquee, setCanvasMarquee] = useState<readonly [number, number, number, number] | null>(null);
-  const [accessibility, setAccessibility] = useState<ViewportAccessibilitySnapshot>(
+  const [polledAccessibility, setAccessibility] = useState<ViewportAccessibilitySnapshot>(
     EMPTY_ACCESSIBILITY_SNAPSHOT,
   );
+  const accessibility =
+    !nativeReady || assets.length === 0 ? EMPTY_ACCESSIBILITY_SNAPSHOT : polledAccessibility;
   const { consumeSuppressedClick } = useViewportInput({
     targetRef: rootRef,
     enabled: nativeReady && totalAssets > 0,
@@ -576,7 +666,6 @@ export function ViewportRegion({
 
   useEffect(() => {
     if (!nativeReady || assets.length === 0) {
-      setAccessibility(EMPTY_ACCESSIBILITY_SNAPSHOT);
       return undefined;
     }
     let disposed = false;
@@ -603,24 +692,26 @@ export function ViewportRegion({
 
   const focusedAccessibilityNode = accessibility.nodes.find((node) => node.focused);
 
-  const handleKeyDown = useCallback(
-    (event: ReactKeyboardEvent<HTMLElement>) => {
-      if (event.key !== 'Enter' || !activeItemId) return;
-      event.preventDefault();
-      event.stopPropagation();
-      onItemActivate(activeItemId);
-    },
-    [activeItemId, onItemActivate],
-  );
-
-  if (totalAssets === 0) {
+  const emptyKind = resolveEmptyViewportKind({
+    rootId: catalogContext?.rootId ?? null,
+    catalogTotal,
+    filteredTotal: totalAssets,
+    collectionId,
+    filter,
+  });
+  if (emptyKind) {
     return (
       <EmptyViewport
         rootRef={rootRef}
         dropHover={dropHover}
+        kind={emptyKind}
+        collectionName={collectionName}
+        filterSummary={describeActiveBrowseFilter(filter)}
         onOpenFolder={onOpenFolder}
         onOpenImage={onOpenImage}
         onOpenSamples={onOpenSamples}
+        onClearFilters={onClearFilters}
+        onShowAllImages={onShowAllImages}
       />
     );
   }
@@ -632,6 +723,7 @@ export function ViewportRegion({
       {...stylex.props(styles.root)}
       aria-label="Viewport Infinite Viewer"
     >
+      {/* oxlint-disable-next-line jsx-a11y/click-events-have-key-events -- useApplicationShortcuts owns keyboard input; browser and native keyboard-ownership E2E cover this listbox. */}
       <div
         ref={rootRef}
         {...stylex.props(styles.interactionSurface)}
@@ -643,7 +735,6 @@ export function ViewportRegion({
         }
         onClick={handleClick}
         onDoubleClick={handleDoubleClick}
-        onKeyDown={handleKeyDown}
         tabIndex={0}
       >
         <div {...stylex.props(styles.accessibilityTree)}>

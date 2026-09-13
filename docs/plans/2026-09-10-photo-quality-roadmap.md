@@ -20,7 +20,7 @@ Exécuter **un lot à la fois**, portes vertes, puis le suivant.
 
 | Lot | Thème                        | Pourquoi maintenant                                               | Effort  |
 | --- | ---------------------------- | ----------------------------------------------------------------- | ------- |
-| Q0  | File d’upload GPU            | Livré : `d2423d5`                                                | heures  |
+| Q0  | File d’upload GPU            | Livré : `d2423d5`                                                 | heures  |
 | Q1  | LOD écran (F5.4)             | Le flou vient du saut 160→4096                                    | 1–2 j   |
 | Q2  | Première peinture EXIF/RAW   | Première frame sans attendre un decode 160                        | 1–2 j   |
 | Q3  | Navigation Photo             | keep zoom, wrap optionnel, compteur n/N                           | 1 j     |

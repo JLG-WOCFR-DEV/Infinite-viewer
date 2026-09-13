@@ -131,16 +131,18 @@ export function useFocusNavigation({
   const setFocusWindow = useLibraryStore((state) => state.setFocusWindow);
   const selectLocation = useLibraryStore((state) => state.selectLocation);
   const [failure, setFailure] = useState<FocusNavigationError | null>(null);
-  const controllerRef = useRef<FocusNavigationController | null>(null);
+  const [controller] = useState(() => new FocusNavigationController());
   const selectedIndexRef = useRef(selectedLayoutIndex);
-  if (controllerRef.current === null) controllerRef.current = new FocusNavigationController();
-  const controller = controllerRef.current;
 
   useEffect(() => {
     selectedIndexRef.current = selectedLayoutIndex;
     controller.syncTarget(selectedLayoutIndex);
   }, [controller, selectedLayoutIndex]);
-  useEffect(() => controller.invalidate(selectedIndexRef.current), [collectionId, controller, rootId]);
+  useEffect(
+    () => controller.invalidate(selectedIndexRef.current),
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- collectionId/rootId invalidate in-flight Photo navigation; the controller reads the latest selected index from the ref.
+    [collectionId, controller, rootId],
+  );
 
   const navigateTo = useCallback(
     (requestedIndex: number) =>

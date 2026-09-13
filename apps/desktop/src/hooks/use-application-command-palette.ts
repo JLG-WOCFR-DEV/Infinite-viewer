@@ -80,6 +80,7 @@ export function useApplicationCommandPalette({
   const toggleSidebar = useUiStore((state) => state.toggleSidebar);
   const toggleInspector = useUiStore((state) => state.toggleInspector);
   const toggleDiagnosticConsole = useUiStore((state) => state.toggleDiagnosticConsole);
+  const shortcutBindings = useUiStore((state) => state.shortcutBindings);
   const rootId = useLibraryStore((state) => state.rootId);
   const total = useLibraryStore((state) => state.total);
   const catalogRevision = useLibraryStore((state) => state.catalogRevision);
@@ -111,6 +112,7 @@ export function useApplicationCommandPalette({
     renameActive,
     rootAvailable: rootId !== null,
     selectedCount,
+    shortcutBindings,
     onOpenFolder,
     onOpenImage,
     onOpenSamples,

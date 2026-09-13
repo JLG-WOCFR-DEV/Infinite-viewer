@@ -159,6 +159,7 @@ export function DiagnosticConsole({ snapshot, onClose }: DiagnosticConsoleProps)
     const list = listRef.current;
     if (!list) return;
     list.scrollTop = list.scrollHeight;
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- entries is the invalidation signal that new log lines must scroll into view.
   }, [entries]);
 
   const handleExport = useCallback(async () => {

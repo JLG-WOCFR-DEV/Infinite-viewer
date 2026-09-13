@@ -7,6 +7,7 @@ import {
 import { Effect } from 'effect';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { ApplicationContextStatus } from './components/application-context-status';
 import { ApplicationDeferredSurfaces } from './components/application-deferred-surfaces';
 import { ApplicationFrame } from './components/application-frame';
 import { ApplicationInspector } from './components/application-inspector';
@@ -57,6 +58,7 @@ import {
   readViewportGridSnapshot,
   setViewportFocusInspect,
   setViewportKeepView,
+  setPreviewCacheBudget,
 } from './services/viewport-service';
 import {
   canvasPositionsMatchingCommitGeneration,
@@ -70,6 +72,7 @@ import {
   DEFAULT_GRID_TARGET_HEIGHT,
   MAX_GRID_TARGET_HEIGHT,
   MIN_GRID_TARGET_HEIGHT,
+  previewCacheBudgetBytes,
   type ChromePreset,
   type UiPreferences,
 } from './stores/use-ui-store';
@@ -109,8 +112,10 @@ export function App() {
   useLibraryWatchRefresh();
   const [rendererState, setRendererState] = useState(EMPTY_RENDERER_STATE);
   const renameSessionRef = useRef<RenameSession | null>(null);
-  const canvasPositionGenerationsRef = useRef(new Map<string, number>());
-  const canvasHistoryRef = useRef(createCanvasHistory());
+  const [canvasPositionGenerationsRef] = useState(() => ({
+    current: new Map<string, number>(),
+  }));
+  const [canvasHistoryRef] = useState(() => ({ current: createCanvasHistory() }));
   const canvasHistoryPlaybackRef = useRef(false);
   const isLibraryScanBlocked = useCallback(() => renameSessionRef.current !== null, []);
   const isLibrarySwitchBlocked = useCallback(() => {
@@ -146,7 +151,8 @@ export function App() {
   }, [favoriteOnly, setBrowseFilter, stores.favoritesVisible]);
   useEffect(() => {
     canvasHistoryRef.current.clear();
-  }, [stores.rootId]);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- rootId clears canvas undo when the library identity changes.
+  }, [canvasHistoryRef, stores.rootId]);
   const prepareLibraryChange = useCallback(() => {
     resetBrowse();
     selectCollection(null);
@@ -221,6 +227,13 @@ export function App() {
       console.error('Keep view restore failed', error);
     });
   }, [stores.keepView]);
+  useEffect(() => {
+    void setPreviewCacheBudget(previewCacheBudgetBytes(stores.previewCacheBudgetMib)).catch(
+      (error: unknown) => {
+        console.error('Preview cache budget restore failed', error);
+      },
+    );
+  }, [stores.previewCacheBudgetMib]);
   useEffect(() => {
     void setViewerWrap(stores.wrapFolder)
       .then((page) => {
@@ -498,7 +511,7 @@ export function App() {
           console.error('Canvas position persistence failed', error);
         });
     },
-    [],
+    [canvasHistoryRef, canvasPositionGenerationsRef],
   );
 
   const playCanvasHistory = useCallback(
@@ -526,7 +539,7 @@ export function App() {
       return;
     }
     playCanvasHistory(rootId, historyPositionsForUndo(entry));
-  }, [playCanvasHistory]);
+  }, [canvasHistoryRef, playCanvasHistory]);
 
   const handleRedoCanvas = useCallback(() => {
     const rootId = useLibraryStore.getState().rootId;
@@ -537,7 +550,7 @@ export function App() {
       return;
     }
     playCanvasHistory(rootId, historyPositionsForRedo(entry));
-  }, [playCanvasHistory]);
+  }, [canvasHistoryRef, playCanvasHistory]);
   useEffect(() => {
     const bridge = window.infiniteViewerE2E;
     if (!bridge) return undefined;
@@ -657,6 +670,10 @@ export function App() {
     zoomControlsVisible: stores.zoomControlsVisible,
     zoomSensitivity: stores.zoomSensitivity,
     gridTargetHeight: stores.gridTargetHeight,
+    keepView: stores.keepView,
+    wrapFolder: stores.wrapFolder,
+    photoCounterVisible: stores.photoCounterVisible,
+    previewCacheBudgetMib: stores.previewCacheBudgetMib,
     shortcutBindings: stores.shortcutBindings,
   };
 
@@ -779,6 +796,12 @@ export function App() {
             onOpenFolder={() => void intake.openFolder()}
             onOpenImage={() => void viewer.openImage()}
             onOpenSamples={() => void intake.openSamples()}
+            catalogTotal={stores.catalogTotal}
+            collectionId={collections.activeCollectionId}
+            collectionName={collections.activeCollection?.name ?? null}
+            filter={browse.filter}
+            onClearFilters={browse.reset}
+            onShowAllImages={() => collections.select(null)}
             dropHover={intake.dropHover}
             canPrevious={navigateAvailability.canPrevious}
             canNext={navigateAvailability.canNext}
@@ -886,6 +909,17 @@ export function App() {
         onResetPreferences={stores.resetPreferences}
       />
 
+      <ApplicationContextStatus
+        statusBarVisible={stores.statusBarVisible && !stores.inspectImmersive}
+        libraryStatus={stores.libraryStatus}
+        scanProgress={stores.scanProgress}
+        scanSummary={stores.scanSummary}
+        libraryError={stores.libraryError}
+        focusNavigationError={focusNavigation.error}
+        mediaWorkerFailure={stores.mediaWorkerFailure}
+        onCancelLibraryScan={scan.cancelLibraryScan}
+        onRetryFailedPreviews={stores.retryFailedPreviews}
+      />
       <ApplicationStatusBar
         visible={stores.statusBarVisible}
         preferencesOpen={stores.preferencesOpen}
@@ -893,13 +927,7 @@ export function App() {
         diagnosticErrorCount={diagnostics.errorCount}
         sidebarVisible={stores.sidebarVisible}
         inspectorVisible={stores.inspectorVisible}
-        libraryStatus={stores.libraryStatus}
-        scanProgress={stores.scanProgress}
-        scanSummary={stores.scanSummary}
-        libraryError={stores.libraryError}
-        focusNavigationError={focusNavigation.error}
         scanIssueCount={stores.scanIssues.length}
-        mediaWorkerFailure={stores.mediaWorkerFailure}
         mediaWorkerStatus={stores.mediaWorkerStatus}
         libraryTotal={stores.libraryTotal}
         rendererState={rendererState}
@@ -907,8 +935,6 @@ export function App() {
         onToggleSidebar={stores.toggleSidebar}
         onToggleInspector={stores.toggleInspector}
         onOpenPreferences={() => handlePreferencesOpenChange(true)}
-        onCancelLibraryScan={scan.cancelLibraryScan}
-        onRetryFailedPreviews={stores.retryFailedPreviews}
         onRestartMediaWorker={() => void palette.restartWorker()}
       />
     </ApplicationFrame>

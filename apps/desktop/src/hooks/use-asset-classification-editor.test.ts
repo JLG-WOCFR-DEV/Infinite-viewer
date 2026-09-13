@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   classificationChangesForIntent,
   createAssetClassificationUpdates,
+  errorForSelection,
 } from './use-asset-classification-editor';
 
 function asset(overrides: Partial<BrowseAsset> = {}): BrowseAsset {
@@ -71,5 +72,12 @@ describe('classificationChangesForIntent', () => {
         toggleLabel: 'yellow',
       }),
     ).toEqual({ label: 'yellow' });
+  });
+});
+
+describe('errorForSelection', () => {
+  it('hides a classification error after the selection key changes', () => {
+    expect(errorForSelection({ selectionKey: 'location-a', message: 'échec' }, 'location-b')).toBeNull();
+    expect(errorForSelection({ selectionKey: 'location-a', message: 'échec' }, 'location-a')).toBe('échec');
   });
 });

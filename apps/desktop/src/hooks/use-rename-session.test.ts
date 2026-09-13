@@ -5,6 +5,8 @@ import {
   createRenameHistorySession,
   createRenameSelectionSession,
   isInvalidatedRenameResume,
+  visibleRenameOperation,
+  visibleRenameSession,
 } from './use-rename-session';
 
 const ROOT_ID = '00000000-0000-4000-8000-000000000001';
@@ -78,5 +80,13 @@ describe('rename session projection', () => {
     expect(isInvalidatedRenameResume(operation(), invalidated)).toBe(true);
     expect(isInvalidatedRenameResume(operation({ revision: 'revision-2' }), invalidated)).toBe(false);
     expect(isInvalidatedRenameResume(operation({ availableAction: 'reviewRoot' }), invalidated)).toBe(false);
+  });
+
+  it('hides a session or history operation that belongs to another library', () => {
+    const session = createRenameSelectionSession(ROOT_ID, [asset('asset-1', 'location-1')]);
+    expect(visibleRenameSession(session, ROOT_ID)).toEqual(session);
+    expect(visibleRenameSession(session, OTHER_ROOT_ID)).toBeNull();
+    expect(visibleRenameOperation(operation(), ROOT_ID.toUpperCase())).toEqual(operation());
+    expect(visibleRenameOperation(operation(), OTHER_ROOT_ID)).toBeNull();
   });
 });

@@ -97,6 +97,27 @@ describe('macOS gallery theme', () => {
     await expect($('[data-testid="thumbnail-size-value"]')).toHaveText('×1.0');
   });
 
+  it('keeps keyboard focus inside preferences and restores the trigger', async () => {
+    const trigger = $('[data-testid="preferences-trigger"]');
+    await trigger.click();
+    const panel = $('[data-testid="preferences-panel"]');
+    await expect(panel).toBeDisplayed();
+    await expect($('[data-testid="preferences-tab-appearance"]')).toBeFocused();
+    await browser.keys('Tab');
+    await browser.keys('Enter');
+    await expect($('[data-testid="viewer-options-menu"]')).not.toExist();
+    await expect(panel).toBeDisplayed();
+    await browser.keys(['Shift', 'Tab']);
+    await browser.keys('Escape');
+    await expect(panel).not.toBeDisplayed();
+    await expect(trigger).toBeFocused();
+    await trigger.click();
+    await expect(panel).toBeDisplayed();
+    await $('[data-testid="preferences-done"]').click();
+    await expect(panel).not.toBeDisplayed();
+    await expect(trigger).toBeFocused();
+  });
+
   it('keeps the light and dark chrome accessible at minimum size with enlarged text', async () => {
     await browser.execute(() => {
       localStorage.setItem('infinite-viewer.ui-preferences.v1', JSON.stringify({ fontScale: 1.3 }));
@@ -106,6 +127,11 @@ describe('macOS gallery theme', () => {
     await mkdir('./artifacts/browser/screenshots', { recursive: true });
 
     await inspectTheme('dark');
+    await $('[data-testid="preferences-trigger"]').click();
+    await expect($('[data-testid="preferences-panel"]')).toBeDisplayed();
+    await expect($('[data-testid="preferences-tab-appearance"]')).toBeFocused();
+    await browser.keys('Escape');
+    await expect($('[data-testid="preferences-panel"]')).not.toBeDisplayed();
     await chooseViewerOption('theme-toggle');
     await inspectTheme('light');
   });

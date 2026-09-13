@@ -1,6 +1,6 @@
 import type { AssetClassification, AssetLabel, BrowseAsset } from '@infinite-viewer/contracts';
 import { Effect } from 'effect';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 
 import { readBrowseLocations, updateAssetClassifications } from '../services/library-service';
 import { useLibraryStore } from '../stores/use-library-store';
@@ -42,6 +42,13 @@ export function createAssetClassificationUpdates(
   }));
 }
 
+export function errorForSelection(
+  error: { readonly selectionKey: string | null; readonly message: string | null },
+  selectedLocationKey: string | null,
+): string | null {
+  return error.selectionKey === selectedLocationKey ? error.message : null;
+}
+
 export interface UseAssetClassificationEditorOptions {
   readonly rootId: string | null;
   readonly selectedLocationKey: string | null;
@@ -69,15 +76,17 @@ export function useAssetClassificationEditor({
 }: UseAssetClassificationEditorOptions): AssetClassificationEditor {
   const updateClassifications = useLibraryStore((state) => state.updateClassifications);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => setError(null), [selectedLocationKey]);
+  const [errorState, setErrorState] = useState<{
+    readonly selectionKey: string | null;
+    readonly message: string | null;
+  }>({ selectionKey: selectedLocationKey, message: null });
+  const error = errorForSelection(errorState, selectedLocationKey);
 
   const change = useCallback(
     async (intent: ClassificationIntent) => {
       if (selectedLocationKeys.length === 0 || saving) return;
       setSaving(true);
-      setError(null);
+      setErrorState({ selectionKey: selectedLocationKey, message: null });
       try {
         const targets = await resolveClassificationTargets(
           { rootId, selectedLocationKeys, residentAssets },
@@ -91,12 +100,23 @@ export function useAssetClassificationEditor({
         const persisted = await updateAssetClassifications({ assets: payloads });
         updateClassifications(persisted.assets);
       } catch (cause: unknown) {
-        setError(cause instanceof Error ? cause.message : String(cause));
+        setErrorState({
+          selectionKey: selectedLocationKey,
+          message: cause instanceof Error ? cause.message : String(cause),
+        });
       } finally {
         setSaving(false);
       }
     },
-    [readLocations, residentAssets, rootId, saving, selectedLocationKeys, updateClassifications],
+    [
+      readLocations,
+      residentAssets,
+      rootId,
+      saving,
+      selectedLocationKey,
+      selectedLocationKeys,
+      updateClassifications,
+    ],
   );
 
   return { saving, error, change };

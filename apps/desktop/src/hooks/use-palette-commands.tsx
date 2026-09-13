@@ -22,7 +22,13 @@ import {
 } from 'lucide-react';
 import { useMemo } from 'react';
 
-import type { PaletteCommand } from '../components/command-palette-model';
+import {
+  isPaletteCommandAvailable,
+  paletteShortcutMeta,
+  visiblePaletteCommands,
+  type PaletteCommand,
+} from '../components/command-palette-model';
+import type { ShortcutBindings } from '../shortcut-bindings';
 import type { InterfaceMode } from '../stores/use-ui-store';
 
 type BrowseLayoutMode = Extract<LayoutMode, 'grid' | 'canvas'>;
@@ -39,6 +45,7 @@ export interface UsePaletteCommandsOptions {
   readonly renameActive: boolean;
   readonly rootAvailable: boolean;
   readonly selectedCount: number;
+  readonly shortcutBindings: ShortcutBindings;
   readonly onOpenFolder: () => PaletteActionResult;
   readonly onOpenImage: () => PaletteActionResult;
   readonly onOpenSamples: () => PaletteActionResult;
@@ -71,6 +78,7 @@ export function usePaletteCommands({
   renameActive,
   rootAvailable,
   selectedCount,
+  shortcutBindings,
   onOpenFolder,
   onOpenImage,
   onOpenSamples,
@@ -91,15 +99,17 @@ export function usePaletteCommands({
   onSetTheme,
   onToggleDiagnosticConsole,
 }: UsePaletteCommandsOptions): ReadonlyArray<PaletteCommand> {
-  const commands = useMemo<ReadonlyArray<PaletteCommand>>(
-    () => [
+  const commands = useMemo<ReadonlyArray<PaletteCommand>>(() => {
+    const macPlatform = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform);
+    const availability = { selectedCount, rootAvailable, renameActive, layoutMode };
+    return [
       {
         id: 'open-image',
         label: 'Ouvrir une image',
         group: 'Bibliothèque',
         meta: '',
         icon: <Image size={15} />,
-        disabled: renameActive,
+        disabled: !isPaletteCommandAvailable('open-image', availability),
         run: () => void onOpenImage(),
       },
       {
@@ -108,7 +118,7 @@ export function usePaletteCommands({
         group: 'Bibliothèque',
         meta: '',
         icon: <FolderOpen size={15} />,
-        disabled: renameActive,
+        disabled: !isPaletteCommandAvailable('open-folder', availability),
         run: () => void onOpenFolder(),
       },
       {
@@ -117,13 +127,13 @@ export function usePaletteCommands({
         group: 'Bibliothèque',
         meta: '',
         icon: <Image size={15} />,
-        disabled: renameActive,
+        disabled: !isPaletteCommandAvailable('open-samples', availability),
         run: () => void onOpenSamples(),
       },
       {
         id: 'restart-media-worker',
-        label: 'Relancer le worker média',
-        group: 'Maintenance',
+        label: 'Relancer le décodage des aperçus',
+        group: 'Avancé',
         meta: '',
         icon: <RefreshCcw size={15} />,
         run: () => void onRestartMediaWorker(),
@@ -138,7 +148,7 @@ export function usePaletteCommands({
       },
       {
         id: 'canvas',
-        label: 'Passer en canvas',
+        label: 'Passer en Canvas',
         group: 'Disposition',
         meta: '',
         icon: <Columns3 size={15} />,
@@ -155,17 +165,29 @@ export function usePaletteCommands({
                 ? `Comparer — maximum 6 images (${selectedCount.toLocaleString('fr-FR')} sélectionnées)`
                 : `Comparer ${selectedCount.toLocaleString('fr-FR')} images`,
         group: 'Disposition',
-        meta: 'C',
+        meta: paletteShortcutMeta(
+          layoutMode === 'compare' ? 'leave-compare' : 'compare',
+          shortcutBindings,
+          macPlatform,
+        ),
         icon: <Columns2 size={15} />,
-        disabled: layoutMode !== 'compare' && (selectedCount < 2 || selectedCount > 6),
+        disabled: !isPaletteCommandAvailable(
+          layoutMode === 'compare' ? 'leave-compare' : 'compare',
+          availability,
+        ),
         run: layoutMode === 'compare' ? onExitCompare : onEnterCompare,
       },
       {
         id: layoutMode === 'focus' ? 'leave-focus' : 'focus',
-        label: layoutMode === 'focus' ? 'Quitter le mode Focus' : 'Ouvrir la sélection en Focus',
+        label: layoutMode === 'focus' ? 'Quitter Photo' : 'Ouvrir la sélection en Photo',
         group: 'Disposition',
-        meta: layoutMode === 'focus' ? 'Esc' : 'Entrée',
+        meta: paletteShortcutMeta(
+          layoutMode === 'focus' ? 'leave-focus' : 'focus',
+          shortcutBindings,
+          macPlatform,
+        ),
         icon: layoutMode === 'focus' ? <Minimize2 size={15} /> : <Maximize2 size={15} />,
+        disabled: !isPaletteCommandAvailable(layoutMode === 'focus' ? 'leave-focus' : 'focus', availability),
         run: layoutMode === 'focus' ? onExitFocus : onEnterFocus,
       },
       {
@@ -175,9 +197,9 @@ export function usePaletteCommands({
             ? 'Sélectionner tout — quittez la comparaison'
             : 'Sélectionner toutes les images chargées',
         group: 'Sélection',
-        meta: '⌘/Ctrl A',
+        meta: paletteShortcutMeta('select-all', shortcutBindings, macPlatform),
         icon: <Grid3X3 size={15} />,
-        disabled: layoutMode === 'compare',
+        disabled: !isPaletteCommandAvailable('select-all', availability),
         run: onSelectAll,
       },
       {
@@ -186,7 +208,7 @@ export function usePaletteCommands({
         group: 'Sélection',
         meta: '',
         icon: <FilePenLine size={15} />,
-        disabled: !rootAvailable || selectedCount === 0,
+        disabled: !isPaletteCommandAvailable('rename-selection', availability),
         run: onOpenRename,
       },
       {
@@ -201,16 +223,18 @@ export function usePaletteCommands({
         id: 'rotate-clockwise',
         label: 'Tourner l’image à droite',
         group: 'Géométrie',
-        meta: 'R',
+        meta: paletteShortcutMeta('rotate-clockwise', shortcutBindings, macPlatform),
         icon: <RotateCw size={15} />,
+        disabled: !isPaletteCommandAvailable('rotate-clockwise', availability),
         run: () => void onRotate('clockwise'),
       },
       {
         id: 'rotate-counterclockwise',
         label: 'Tourner l’image à gauche',
         group: 'Géométrie',
-        meta: '⇧ R',
+        meta: paletteShortcutMeta('rotate-counterclockwise', shortcutBindings, macPlatform),
         icon: <RotateCcw size={15} />,
+        disabled: !isPaletteCommandAvailable('rotate-counterclockwise', availability),
         run: () => void onRotate('counterclockwise'),
       },
       {
@@ -219,6 +243,7 @@ export function usePaletteCommands({
         group: 'Géométrie',
         meta: '',
         icon: <Grid3X3 size={15} />,
+        disabled: !isPaletteCommandAvailable('crop-original', availability),
         run: () => onSetCrop(null),
       },
       {
@@ -227,6 +252,7 @@ export function usePaletteCommands({
         group: 'Géométrie',
         meta: '',
         icon: <Grid3X3 size={15} />,
+        disabled: !isPaletteCommandAvailable('crop-square', availability),
         run: () => onSetCrop(1),
       },
       {
@@ -266,50 +292,46 @@ export function usePaletteCommands({
         label: diagnosticConsoleOpen
           ? 'Masquer le journal de diagnostic'
           : 'Afficher le journal de diagnostic',
-        group: 'Interface',
-        meta: 'Ctrl+Alt+J',
+        group: 'Avancé',
+        meta: paletteShortcutMeta('diagnostic-console', shortcutBindings, macPlatform),
         icon: <Terminal size={15} />,
         run: onToggleDiagnosticConsole,
       },
-    ],
-    [
-      diagnosticConsoleOpen,
-      inspectorVisible,
-      interfaceMode,
-      layoutMode,
-      onEnterCompare,
-      onEnterFocus,
-      onExitCompare,
-      onExitFocus,
-      onOpenFolder,
-      onOpenImage,
-      onOpenRename,
-      onOpenSamples,
-      onResetCamera,
-      onRestartMediaWorker,
-      onRotate,
-      onSelectAll,
-      onSetCrop,
-      onSetLayoutMode,
-      onSetInterfaceMode,
-      onSetTheme,
-      onToggleDiagnosticConsole,
-      onToggleInspector,
-      onToggleSidebar,
-      renameActive,
-      rootAvailable,
-      selectedCount,
-      sidebarVisible,
-      theme,
-    ],
-  );
+    ];
+  }, [
+    diagnosticConsoleOpen,
+    inspectorVisible,
+    interfaceMode,
+    layoutMode,
+    onEnterCompare,
+    onEnterFocus,
+    onExitCompare,
+    onExitFocus,
+    onOpenFolder,
+    onOpenImage,
+    onOpenRename,
+    onOpenSamples,
+    onResetCamera,
+    onRestartMediaWorker,
+    onRotate,
+    onSelectAll,
+    onSetCrop,
+    onSetLayoutMode,
+    onSetInterfaceMode,
+    onSetTheme,
+    onToggleDiagnosticConsole,
+    onToggleInspector,
+    onToggleSidebar,
+    renameActive,
+    rootAvailable,
+    selectedCount,
+    shortcutBindings,
+    sidebarVisible,
+    theme,
+  ]);
 
-  const normalizedQuery = query.trim().toLocaleLowerCase('fr');
   return useMemo(
-    () =>
-      commands.filter((command) =>
-        `${command.label} ${command.group}`.toLocaleLowerCase('fr').includes(normalizedQuery),
-      ),
-    [commands, normalizedQuery],
+    () => visiblePaletteCommands(commands, query, { rootAvailable, layoutMode }),
+    [commands, layoutMode, query, rootAvailable],
   );
 }

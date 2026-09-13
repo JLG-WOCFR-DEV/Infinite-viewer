@@ -1,5 +1,5 @@
 import type { BrowseAsset, NormalizedCrop, RotationDirection } from '@infinite-viewer/contracts';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 
 import {
   effectiveCropAspect,
@@ -69,6 +69,13 @@ export function createStraightenCropDraft(
   };
 }
 
+export function draftForLocation<T>(
+  draft: { readonly key: string | null; readonly value: T | null },
+  selectedLocationKey: string | null,
+): T | null {
+  return draft.key === selectedLocationKey ? draft.value : null;
+}
+
 export function createFreeCropDraft(asset: BrowseAsset, currentDraft: CropDraft | null): CropDraft {
   const draft = currentDraftFor(asset, currentDraft);
   return {
@@ -123,13 +130,29 @@ export function useAssetGeometryEditor({
   const updateGeometry = useLibraryStore((state) => state.updateGeometry);
   const updateGeometries = useLibraryStore((state) => state.updateGeometries);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [draft, setDraft] = useState<CropDraft | null>(null);
-
-  useEffect(() => {
-    setError(null);
-    setDraft(null);
-  }, [selectedLocationKey]);
+  const [errorState, setErrorState] = useState<{
+    readonly key: string | null;
+    readonly value: string | null;
+  }>({ key: selectedLocationKey, value: null });
+  const [draftState, setDraftState] = useState<{
+    readonly key: string | null;
+    readonly value: CropDraft | null;
+  }>({ key: selectedLocationKey, value: null });
+  const error = draftForLocation(errorState, selectedLocationKey);
+  const draft = draftForLocation(draftState, selectedLocationKey);
+  const setError = useCallback(
+    (value: string | null) => setErrorState({ key: selectedLocationKey, value }),
+    [selectedLocationKey],
+  );
+  const setDraft = useCallback(
+    (value: CropDraft | null | ((current: CropDraft | null) => CropDraft | null)) => {
+      setDraftState((current) => ({
+        key: selectedLocationKey,
+        value: typeof value === 'function' ? value(draftForLocation(current, selectedLocationKey)) : value,
+      }));
+    },
+    [selectedLocationKey],
+  );
 
   const displayAsset = useMemo(() => {
     if (!selectedAsset || draft?.assetId !== selectedAsset.assetId) return selectedAsset;
@@ -170,7 +193,7 @@ export function useAssetGeometryEditor({
         setSaving(false);
       }
     },
-    [draft, saving, selectedContentAssets, updateGeometries],
+    [draft, saving, selectedContentAssets, setError, updateGeometries],
   );
 
   const setCrop = useCallback(
@@ -183,7 +206,7 @@ export function useAssetGeometryEditor({
         setError(cause instanceof Error ? cause.message : String(cause));
       }
     },
-    [draft, saving, selectedAsset],
+    [draft, saving, selectedAsset, setDraft, setError],
   );
 
   const setStraighten = useCallback(
@@ -196,18 +219,21 @@ export function useAssetGeometryEditor({
         setError(cause instanceof Error ? cause.message : String(cause));
       }
     },
-    [draft, saving, selectedAsset],
+    [draft, saving, selectedAsset, setDraft, setError],
   );
 
   const setFreeCrop = useCallback(() => {
     if (!selectedAsset || saving) return;
     setDraft(createFreeCropDraft(selectedAsset, draft));
     setError(null);
-  }, [draft, saving, selectedAsset]);
+  }, [draft, saving, selectedAsset, setDraft, setError]);
 
-  const updateCropPreview = useCallback((assetId: string, crop: NormalizedCrop) => {
-    setDraft((current) => (current?.assetId === assetId ? { ...current, crop } : current));
-  }, []);
+  const updateCropPreview = useCallback(
+    (assetId: string, crop: NormalizedCrop) => {
+      setDraft((current) => (current?.assetId === assetId ? { ...current, crop } : current));
+    },
+    [setDraft],
+  );
 
   const applyCrop = useCallback(async () => {
     if (!selectedAsset || !draft || draft.assetId !== selectedAsset.assetId) return;
@@ -229,13 +255,13 @@ export function useAssetGeometryEditor({
     } finally {
       setSaving(false);
     }
-  }, [draft, selectedAsset, updateGeometry]);
+  }, [draft, selectedAsset, setDraft, setError, updateGeometry]);
 
   const cancelCrop = useCallback(() => {
     setDraft(null);
     setError(null);
-  }, []);
-  const discardCrop = useCallback(() => setDraft(null), []);
+  }, [setDraft, setError]);
+  const discardCrop = useCallback(() => setDraft(null), [setDraft]);
 
   return {
     saving,

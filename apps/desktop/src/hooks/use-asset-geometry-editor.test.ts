@@ -5,6 +5,7 @@ import {
   createCropPresetDraft,
   createFreeCropDraft,
   createStraightenCropDraft,
+  draftForLocation,
 } from './use-asset-geometry-editor';
 
 function asset(overrides: Partial<BrowseAsset> = {}): BrowseAsset {
@@ -75,5 +76,13 @@ describe('asset geometry draft model', () => {
     expect(() => createStraightenCropDraft(asset({ width: null }), null, 5)).toThrow(
       'Les dimensions de l’image sont nécessaires pour le redressement.',
     );
+  });
+});
+
+describe('draftForLocation', () => {
+  it('discards a crop draft when the selection location changes', () => {
+    const draft = createFreeCropDraft(asset(), null);
+    expect(draftForLocation({ key: 'location-a', value: draft }, 'location-b')).toBeNull();
+    expect(draftForLocation({ key: 'location-a', value: draft }, 'location-a')).toEqual(draft);
   });
 });

@@ -8,7 +8,7 @@ import {
   viewerTokens,
 } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
-import { Command, Eye, Keyboard, Palette, SlidersHorizontal, X } from 'lucide-react';
+import { Command, Eye, HardDrive, Keyboard, Palette, SlidersHorizontal, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 import {
@@ -24,8 +24,17 @@ import {
   type ChromePreset,
   chromePresetIsActive,
   type FontFamilyPreset,
+  type PreviewCacheBudgetMib,
   type UiPreferences,
 } from '../stores/use-ui-store';
+
+const PREFERENCE_TABS = [
+  ['appearance', 'Apparence', <Palette key="palette" size={15} />],
+  ['interface', 'Interface', <Eye key="eye" size={15} />],
+  ['controls', 'Contrôles', <SlidersHorizontal key="controls" size={15} />],
+  ['storage', 'Stockage', <HardDrive key="storage" size={15} />],
+  ['shortcuts', 'Raccourcis', <Keyboard key="keyboard" size={15} />],
+] as const;
 
 interface PreferencesPanelProps {
   readonly open: boolean;
@@ -38,7 +47,7 @@ interface PreferencesPanelProps {
 }
 
 const shortcutLabels: ReadonlyArray<readonly [EditableShortcutAction, string, string]> = [
-  ['enterFocus', 'Ouvrir l’image en Focus', 'Le double-clic reste toujours disponible.'],
+  ['enterFocus', 'Ouvrir l’image en Photo', 'Le double-clic reste toujours disponible.'],
   ['previousImage', 'Image précédente', 'Actif en Focus et en comparaison.'],
   ['nextImage', 'Image suivante', 'Actif en Focus et en comparaison.'],
   ['toggleFavorite', 'Ajouter ou retirer des favoris', 'S’applique à la sélection active.'],
@@ -46,6 +55,12 @@ const shortcutLabels: ReadonlyArray<readonly [EditableShortcutAction, string, st
   ['rotateCounterclockwise', 'Rotation à gauche', 'Rotation non destructive.'],
   ['zoomIn', 'Agrandir ou zoomer', 'Taille des vignettes en Grid ; zoom de la vue en Canvas et Focus.'],
   ['zoomOut', 'Réduire ou dézoomer', 'Taille des vignettes en Grid ; zoom de la vue en Canvas et Focus.'],
+];
+
+const cacheBudgetLabels: ReadonlyArray<readonly [PreviewCacheBudgetMib, string]> = [
+  [512, '512 MiB'],
+  [2048, '2 GiB'],
+  [8192, '8 GiB'],
 ];
 
 const fontFamilyLabels: ReadonlyArray<readonly [FontFamilyPreset, string]> = [
@@ -375,13 +390,12 @@ export function PreferencesPanel({
       }
       const shortcut = shortcutFromKeyboardEvent(event);
       if (!shortcut) return;
-      if (['primary+,', 'primary+k', 'primary+alt+j'].includes(shortcut)) {
-        setShortcutError('Ce raccourci est réservé à une commande essentielle.');
-        return;
-      }
       const conflict = shortcutConflict(preferences.shortcutBindings, recording, shortcut);
       if (conflict) {
-        const label = shortcutLabels.find(([action]) => action === conflict)?.[1] ?? conflict;
+        const label =
+          conflict.kind === 'reserved'
+            ? conflict.label
+            : (shortcutLabels.find(([action]) => action === conflict.action)?.[1] ?? conflict.action);
         setShortcutError(`Déjà utilisé pour « ${label} ».`);
         return;
       }
@@ -392,13 +406,6 @@ export function PreferencesPanel({
     window.addEventListener('keydown', capture, true);
     return () => window.removeEventListener('keydown', capture, true);
   }, [onSetShortcut, preferences.shortcutBindings, recording]);
-
-  const tabs = [
-    ['appearance', 'Apparence', <Palette key="palette" size={15} />],
-    ['interface', 'Interface', <Eye key="eye" size={15} />],
-    ['controls', 'Contrôles', <SlidersHorizontal key="controls" size={15} />],
-    ['shortcuts', 'Raccourcis', <Keyboard key="keyboard" size={15} />],
-  ] as const;
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -412,7 +419,10 @@ export function PreferencesPanel({
             preferences.themeStyle === 'shadcn' && preferences.theme === 'dark' && viewerShadcnDarkTheme,
             preferences.themeStyle === 'shadcn' && preferences.theme === 'light' && viewerShadcnLightTheme,
           )}
-          initialFocus={false}
+          initialFocus={() => {
+            const appearanceTab = document.querySelector('[data-testid="preferences-tab-appearance"]');
+            return appearanceTab instanceof HTMLElement ? appearanceTab : true;
+          }}
         >
           <div {...stylex.props(styles.root)}>
             <header {...stylex.props(styles.header)}>
@@ -438,7 +448,7 @@ export function PreferencesPanel({
               onValueChange={(value) => setTab(String(value))}
             >
               <Tabs.List aria-label="Sections des préférences" {...stylex.props(styles.tabList)}>
-                {tabs.map(([value, label, icon]) => (
+                {PREFERENCE_TABS.map(([value, label, icon]) => (
                   <Tabs.Tab
                     key={value}
                     value={value}
@@ -454,8 +464,8 @@ export function PreferencesPanel({
               <Tabs.Panel value="appearance" {...stylex.props(styles.panel)}>
                 <h2 {...stylex.props(styles.panelTitle)}>Apparence</h2>
                 <p {...stylex.props(styles.panelIntro)}>
-                  Choisissez une présence très macOS ou une lecture plus nette inspirée de shadcn, sans
-                  détourner l’attention des images.
+                  Choisissez une présence très macOS ou une lecture plus nette, sans détourner l’attention des
+                  images.
                 </p>
                 <section {...stylex.props(styles.group)} aria-labelledby="theme-style-heading">
                   <h3 id="theme-style-heading" {...stylex.props(styles.groupTitle)}>
@@ -474,7 +484,7 @@ export function PreferencesPanel({
                       testId="theme-style-shadcn"
                       onClick={() => onUpdate({ themeStyle: 'shadcn' })}
                     >
-                      Shadcn
+                      Lecture nette
                     </Segment>
                   </div>
                 </section>
@@ -571,8 +581,9 @@ export function PreferencesPanel({
               <Tabs.Panel value="interface" {...stylex.props(styles.panel)}>
                 <h2 {...stylex.props(styles.panelTitle)}>Interface</h2>
                 <p {...stylex.props(styles.panelIntro)}>
-                  Gardez uniquement le chrome utile à votre façon de travailler. Le raccourci{' '}
-                  {macPlatform ? '⌘,' : 'Ctrl+,'} rouvre toujours ce panneau.
+                  Gardez uniquement les commandes utiles à votre façon de travailler. La barre et l’inspecteur
+                  restent ancrés ; le dock spatial est flottant. Le raccourci {macPlatform ? '⌘,' : 'Ctrl+,'}{' '}
+                  rouvre toujours ce panneau.
                 </p>
                 <section aria-labelledby="preset-heading">
                   <h3 id="preset-heading" {...stylex.props(styles.groupTitle)}>
@@ -733,6 +744,34 @@ export function PreferencesPanel({
                 </div>
               </Tabs.Panel>
 
+              <Tabs.Panel value="storage" {...stylex.props(styles.panel)}>
+                <h2 {...stylex.props(styles.panelTitle)}>Stockage</h2>
+                <p {...stylex.props(styles.panelIntro)}>
+                  Les aperçus décodés restent sur cet ordinateur jusqu’à la limite choisie. Un dossier sur un
+                  volume réseau n’est jamais écrit dans ce cache.
+                </p>
+                <section {...stylex.props(styles.group)} aria-labelledby="cache-budget-heading">
+                  <h3 id="cache-budget-heading" {...stylex.props(styles.groupTitle)}>
+                    Cache des aperçus
+                  </h3>
+                  <p {...stylex.props(styles.groupHint)}>
+                    Défaut 2 GiB. Les paliers sont 512 MiB, 2 GiB et 8 GiB.
+                  </p>
+                  <div aria-label="Budget du cache des aperçus" {...stylex.props(styles.segmented)}>
+                    {cacheBudgetLabels.map(([budgetMib, label]) => (
+                      <Segment
+                        key={budgetMib}
+                        active={preferences.previewCacheBudgetMib === budgetMib}
+                        testId={`pref-cache-budget-${budgetMib}`}
+                        onClick={() => onUpdate({ previewCacheBudgetMib: budgetMib })}
+                      >
+                        {label}
+                      </Segment>
+                    ))}
+                  </div>
+                </section>
+              </Tabs.Panel>
+
               <Tabs.Panel value="shortcuts" {...stylex.props(styles.panel)}>
                 <h2 {...stylex.props(styles.panelTitle)}>Raccourcis</h2>
                 <p {...stylex.props(styles.panelIntro)}>
@@ -780,7 +819,12 @@ export function PreferencesPanel({
             </Tabs.Root>
 
             <footer {...stylex.props(styles.footer)}>
-              <button type="button" {...stylex.props(styles.textAction)} onClick={onReset}>
+              <button
+                type="button"
+                data-testid="preferences-reset"
+                {...stylex.props(styles.textAction)}
+                onClick={onReset}
+              >
                 Rétablir tous les réglages
               </button>
               <span {...stylex.props(styles.headerSpacer)} />
