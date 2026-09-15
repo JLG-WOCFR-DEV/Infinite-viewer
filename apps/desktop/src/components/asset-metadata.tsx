@@ -1,8 +1,15 @@
-import type { BrowseAsset, LayoutMode } from '@infinite-viewer/contracts';
+import type { BrowseAsset, LayoutMode, PhotoInspectInfo } from '@infinite-viewer/contracts';
 import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
 
 import { CROP_PRESETS, isCropPresetActive } from '../geometry-model';
+import {
+  formatFileSize,
+  formatModifiedAt,
+  formatTakenAt,
+  inspectField,
+  layoutModeLabel,
+} from './asset-metadata-model';
 import { InspectorNote } from './inspector-note';
 
 interface AssetMetadataProps {
@@ -10,6 +17,7 @@ interface AssetMetadataProps {
   readonly displayAsset: BrowseAsset | null;
   readonly selectionCount: number;
   readonly layoutMode: LayoutMode;
+  readonly inspectInfo?: PhotoInspectInfo | null;
 }
 
 const styles = stylex.create({
@@ -73,7 +81,13 @@ function formatCrop(asset: BrowseAsset | null): string {
   return preset?.label ?? 'Personnalisé';
 }
 
-export function AssetMetadata({ asset, displayAsset, selectionCount, layoutMode }: AssetMetadataProps) {
+export function AssetMetadata({
+  asset,
+  displayAsset,
+  selectionCount,
+  layoutMode,
+  inspectInfo = null,
+}: AssetMetadataProps) {
   return (
     <>
       {asset ? (
@@ -103,7 +117,7 @@ export function AssetMetadata({ asset, displayAsset, selectionCount, layoutMode 
         <dt {...stylex.props(styles.term)}>Format</dt>
         <dd {...stylex.props(styles.value)}>{asset?.mediaType.toUpperCase() ?? '—'}</dd>
         <dt {...stylex.props(styles.term)}>Disposition</dt>
-        <dd {...stylex.props(styles.value)}>{layoutMode}</dd>
+        <dd {...stylex.props(styles.value)}>{layoutModeLabel(layoutMode)}</dd>
         <dt {...stylex.props(styles.term)}>Rotation</dt>
         <dd data-testid="inspector-rotation-value" {...stylex.props(styles.value)}>
           {asset ? `${asset.quarterTurns * 90}°` : '—'}
@@ -114,6 +128,32 @@ export function AssetMetadata({ asset, displayAsset, selectionCount, layoutMode 
         </dd>
         <dt {...stylex.props(styles.term)}>Recadrage</dt>
         <dd {...stylex.props(styles.value)}>{formatCrop(displayAsset)}</dd>
+        <dt {...stylex.props(styles.term)}>Prise de vue</dt>
+        <dd data-testid="inspector-taken-at" {...stylex.props(styles.value)}>
+          {formatTakenAt(inspectInfo?.takenAt ?? null)}
+        </dd>
+        <dt {...stylex.props(styles.term)}>Appareil</dt>
+        <dd data-testid="inspector-camera" {...stylex.props(styles.value)}>
+          {inspectField(inspectInfo?.camera)}
+        </dd>
+        <dt {...stylex.props(styles.term)}>Objectif</dt>
+        <dd {...stylex.props(styles.value)}>{inspectField(inspectInfo?.lens)}</dd>
+        <dt {...stylex.props(styles.term)}>Focale</dt>
+        <dd {...stylex.props(styles.value)}>{inspectField(inspectInfo?.focalLength)}</dd>
+        <dt {...stylex.props(styles.term)}>Ouverture</dt>
+        <dd {...stylex.props(styles.value)}>{inspectField(inspectInfo?.aperture)}</dd>
+        <dt {...stylex.props(styles.term)}>Vitesse</dt>
+        <dd {...stylex.props(styles.value)}>{inspectField(inspectInfo?.shutter)}</dd>
+        <dt {...stylex.props(styles.term)}>ISO</dt>
+        <dd {...stylex.props(styles.value)}>{inspectField(inspectInfo?.iso)}</dd>
+        <dt {...stylex.props(styles.term)}>Profil</dt>
+        <dd {...stylex.props(styles.value)}>{inspectField(inspectInfo?.colorProfile)}</dd>
+        <dt {...stylex.props(styles.term)}>Fichier</dt>
+        <dd data-testid="inspector-file-size" {...stylex.props(styles.value)}>
+          {formatFileSize(inspectInfo?.fileSizeBytes ?? 0)}
+        </dd>
+        <dt {...stylex.props(styles.term)}>Modifié</dt>
+        <dd {...stylex.props(styles.value)}>{formatModifiedAt(inspectInfo?.modifiedAtMs ?? null)}</dd>
       </dl>
     </>
   );

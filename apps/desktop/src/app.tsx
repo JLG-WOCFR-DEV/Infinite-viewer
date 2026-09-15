@@ -39,6 +39,7 @@ import { useLibraryWatchRefresh } from './hooks/use-library-watch-refresh';
 import { useManualCollections } from './hooks/use-manual-collections';
 import { useMediaPreviewPipeline } from './hooks/use-media-preview-pipeline';
 import { usePhotoFileActions } from './hooks/use-photo-file-actions';
+import { usePhotoInspectInfo } from './hooks/use-photo-inspect-info';
 import { useRenameSession, type RenameSession } from './hooks/use-rename-session';
 import { applyViewerSessionPage, useViewerSession } from './hooks/use-viewer-session';
 import { setViewerWrap } from './services/viewer-service';
@@ -200,6 +201,7 @@ export function App() {
     stores.selectedLocationKeys,
   );
   const photoFiles = usePhotoFileActions(selection.selectedAsset, { onEmptyPhoto: stores.exitFocus });
+  const inspectInfo = usePhotoInspectInfo(selection.selectedAsset, stores.inspectorVisible);
   const focusNavigation = useFocusNavigation({
     rootId: stores.rootId,
     total: stores.libraryTotal,
@@ -650,6 +652,7 @@ export function App() {
     onCopySelectionPath: photoFiles.onCopySelectionPath,
     onMoveToTrash: photoFiles.onMoveToTrash,
     onUndoTrash: photoFiles.onUndoTrash,
+    onToggleInspector: stores.toggleInspector,
   });
 
   useMediaPreviewPipeline({
@@ -893,6 +896,7 @@ export function App() {
             layoutMode={stores.layoutMode}
             renameSession={rename.session}
             latestRenameOperation={rename.latestOperation}
+            inspectInfo={inspectInfo}
             selectedAsset={selection.selectedAsset}
             selectedAssetCount={selection.selectedAssets.length}
             selectedLocationCount={stores.selectedLocationKeys.length}

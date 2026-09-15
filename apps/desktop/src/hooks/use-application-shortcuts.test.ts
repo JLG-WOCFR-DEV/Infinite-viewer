@@ -73,6 +73,7 @@ function options(overrides: Partial<Options> = {}): Options {
     onCopySelectionPath: vi.fn<Options['onCopySelectionPath']>(),
     onMoveToTrash: vi.fn<Options['onMoveToTrash']>(),
     onUndoTrash: vi.fn<Options['onUndoTrash']>(),
+    onToggleInspector: vi.fn<Options['onToggleInspector']>(),
     ...overrides,
   };
 }
@@ -309,6 +310,9 @@ describe('application shortcut ownership', () => {
     const undo = keyEvent({ key: 'z', code: 'KeyZ', metaKey: true });
     window.dispatchEvent(undo);
     expect(state.onUndoTrash).toHaveBeenCalledOnce();
+    const info = keyEvent({ key: 'i', code: 'KeyI' }, button, [button]);
+    window.dispatchEvent(info);
+    expect(state.onToggleInspector).toHaveBeenCalledOnce();
   });
 
   it('uses the configured Focus key and releases the old Enter binding', () => {

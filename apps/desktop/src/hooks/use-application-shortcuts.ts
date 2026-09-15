@@ -54,6 +54,7 @@ interface UseApplicationShortcutsOptions {
   readonly onCopySelectionPath: () => ShortcutActionResult;
   readonly onMoveToTrash: () => ShortcutActionResult;
   readonly onUndoTrash: () => ShortcutActionResult;
+  readonly onToggleInspector: () => void;
 }
 
 export function useApplicationShortcuts({
@@ -96,6 +97,7 @@ export function useApplicationShortcuts({
   onCopySelectionPath,
   onMoveToTrash,
   onUndoTrash,
+  onToggleInspector,
 }: UseApplicationShortcutsOptions) {
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing) return;
@@ -187,6 +189,11 @@ export function useApplicationShortcuts({
       if (layoutMode === 'focus' && !event.repeat && shortcutMatches(event, 'z')) {
         event.preventDefault();
         onSetFocusInspect(focusInspect === 'actual' ? 'fit' : 'actual');
+        return;
+      }
+      if (!event.repeat && shortcutMatches(event, 'i')) {
+        event.preventDefault();
+        onToggleInspector();
         return;
       }
     }

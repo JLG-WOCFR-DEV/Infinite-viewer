@@ -120,6 +120,7 @@ export const RESERVED_SHORTCUTS: ReadonlyArray<{
   { shortcut: 'primary+alt+c', scope: 'global', label: 'Copier le chemin' },
   { shortcut: 'primary+backspace', scope: 'global', label: 'Mettre à la corbeille' },
   { shortcut: 'primary+z', scope: 'photo-compare', label: 'Annuler la corbeille' },
+  { shortcut: 'i', scope: 'viewport', label: 'Informations' },
   { shortcut: 'escape', scope: 'global', label: 'Fermer' },
   { shortcut: ' ', scope: 'photo-compare', label: 'Aperçu Photo' },
   { shortcut: 'c', scope: 'photo-compare', label: 'Comparer' },

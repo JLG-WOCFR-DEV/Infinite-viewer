@@ -348,7 +348,7 @@ export function usePaletteCommands({
         id: 'inspector',
         label: inspectorVisible ? 'Masquer l’inspecteur' : 'Afficher l’inspecteur',
         group: 'Interface',
-        meta: '',
+        meta: paletteShortcutMeta('inspector', shortcutBindings, macPlatform),
         icon: inspectorVisible ? <PanelRightClose size={15} /> : <PanelRightOpen size={15} />,
         run: onToggleInspector,
       },

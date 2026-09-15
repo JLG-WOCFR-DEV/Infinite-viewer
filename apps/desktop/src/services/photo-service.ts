@@ -1,6 +1,7 @@
 import type {
   BrowseAsset,
   PhotoFullscreenState,
+  PhotoInspectInfo,
   PhotoSelectionPayload,
   PhotoTrashResult,
   PhotoUndoTrashResult,
@@ -42,4 +43,22 @@ export async function moveSelectionToTrash(payload: PhotoSelectionPayload): Prom
 export async function undoLastTrash(): Promise<PhotoUndoTrashResult> {
   if (!hasTauriRuntime()) return { restored: false };
   return invoke<PhotoUndoTrashResult>(PHOTO_COMMANDS.undoTrash);
+}
+
+export const EMPTY_PHOTO_INSPECT_INFO: PhotoInspectInfo = {
+  fileSizeBytes: 0,
+  modifiedAtMs: null,
+  takenAt: null,
+  camera: null,
+  lens: null,
+  focalLength: null,
+  aperture: null,
+  shutter: null,
+  iso: null,
+  colorProfile: null,
+};
+
+export async function inspectSelection(payload: PhotoSelectionPayload): Promise<PhotoInspectInfo> {
+  if (!hasTauriRuntime()) return EMPTY_PHOTO_INSPECT_INFO;
+  return invoke<PhotoInspectInfo>(PHOTO_COMMANDS.inspectInfo, { payload });
 }

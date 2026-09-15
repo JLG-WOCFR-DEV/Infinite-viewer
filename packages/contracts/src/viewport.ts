@@ -356,6 +356,7 @@ export const PHOTO_COMMANDS = {
   copyPath: 'photo_copy_path',
   moveToTrash: 'photo_move_to_trash',
   undoTrash: 'photo_undo_trash',
+  inspectInfo: 'photo_inspect_info',
 } as const;
 
 export const PhotoSelectionPayloadSchema = Schema.Struct({
@@ -379,3 +380,17 @@ export const PhotoUndoTrashResultSchema = Schema.Struct({
   restored: Schema.Boolean,
 });
 export type PhotoUndoTrashResult = typeof PhotoUndoTrashResultSchema.Type;
+
+export const PhotoInspectInfoSchema = Schema.Struct({
+  fileSizeBytes: Schema.Number,
+  modifiedAtMs: Schema.NullOr(Schema.Number),
+  takenAt: Schema.NullOr(Schema.String),
+  camera: Schema.NullOr(Schema.String),
+  lens: Schema.NullOr(Schema.String),
+  focalLength: Schema.NullOr(Schema.String),
+  aperture: Schema.NullOr(Schema.String),
+  shutter: Schema.NullOr(Schema.String),
+  iso: Schema.NullOr(Schema.String),
+  colorProfile: Schema.NullOr(Schema.String),
+});
+export type PhotoInspectInfo = typeof PhotoInspectInfoSchema.Type;

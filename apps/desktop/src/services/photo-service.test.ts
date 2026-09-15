@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  EMPTY_PHOTO_INSPECT_INFO,
   copySelectionPath,
+  inspectSelection,
   moveSelectionToTrash,
   photoSelectionPayload,
   revealInFileManager,
@@ -36,5 +38,6 @@ describe('photo file actions stay on the native side', () => {
     await expect(copySelectionPath(payload)).resolves.toBeUndefined();
     await expect(moveSelectionToTrash(payload)).resolves.toEqual({ trashed: false, canUndo: false });
     await expect(undoLastTrash()).resolves.toEqual({ restored: false });
+    await expect(inspectSelection(payload)).resolves.toEqual(EMPTY_PHOTO_INSPECT_INFO);
   });
 });

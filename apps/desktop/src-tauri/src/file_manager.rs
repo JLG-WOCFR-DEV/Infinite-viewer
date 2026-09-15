@@ -1,5 +1,6 @@
 use std::ffi::OsString;
-use std::io::Write;
+use std::fs::File;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
@@ -10,8 +11,11 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State, WebviewWindow};
 use uuid::Uuid;
 
+use crate::exif_info::capture_info_from_bytes;
 use crate::library_commands::catalog_database_path;
 use crate::media_worker_host::MediaWorkerState;
+
+const MAX_CAPTURE_SCAN_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostFamily {
@@ -51,6 +55,21 @@ pub struct PhotoTrashResult {
 #[serde(rename_all = "camelCase")]
 pub struct PhotoUndoTrashResult {
     pub restored: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhotoInspectInfo {
+    pub file_size_bytes: u64,
+    pub modified_at_ms: Option<i64>,
+    pub taken_at: Option<String>,
+    pub camera: Option<String>,
+    pub lens: Option<String>,
+    pub focal_length: Option<String>,
+    pub aperture: Option<String>,
+    pub shutter: Option<String>,
+    pub iso: Option<String>,
+    pub color_profile: Option<String>,
 }
 
 #[derive(Clone)]
@@ -240,6 +259,46 @@ pub fn photo_move_to_trash(
 }
 
 #[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects State and the command payload by value"
+)]
+pub fn photo_inspect_info(
+    media_state: State<'_, MediaWorkerState>,
+    payload: PhotoSelectionPayload,
+) -> Result<PhotoInspectInfo, String> {
+    let path = media_state.source_path(payload.asset_id, payload.location_key)?;
+    let metadata = std::fs::metadata(&path).map_err(|_| "media file metadata is unavailable".to_owned())?;
+    let capture = capture_info_from_bytes(&read_capture_prefix(&path)?);
+    Ok(PhotoInspectInfo {
+        file_size_bytes: metadata.len(),
+        modified_at_ms: system_time_to_millis(metadata.modified().ok()),
+        taken_at: capture.taken_at,
+        camera: capture.camera,
+        lens: capture.lens,
+        focal_length: capture.focal_length,
+        aperture: capture.aperture,
+        shutter: capture.shutter,
+        iso: capture.iso,
+        color_profile: capture.color_profile,
+    })
+}
+
+fn read_capture_prefix(path: &Path) -> Result<Vec<u8>, String> {
+    let file = File::open(path).map_err(|_| "media file could not be read".to_owned())?;
+    let mut bytes = Vec::new();
+    file.take(MAX_CAPTURE_SCAN_BYTES)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "media file could not be read".to_owned())?;
+    Ok(bytes)
+}
+
+fn system_time_to_millis(time: Option<SystemTime>) -> Option<i64> {
+    time.and_then(|instant| instant.duration_since(UNIX_EPOCH).ok())
+        .and_then(|duration| i64::try_from(duration.as_millis()).ok())
+}
+
+#[tauri::command]
 #[allow(clippy::needless_pass_by_value, reason = "Tauri injects AppHandle by value")]
 pub fn photo_undo_trash(app: AppHandle) -> Result<PhotoUndoTrashResult, String> {
     let Some(item) = pop_trashed_photo()? else {
@@ -350,8 +409,8 @@ fn run_external_command(spec: &ExternalCommand) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        HostFamily, copy_path_command, escape_applescript, restore_trashed_command, reveal_selection_command,
-        trash_selection_command,
+        HostFamily, PhotoInspectInfo, copy_path_command, escape_applescript, restore_trashed_command,
+        reveal_selection_command, trash_selection_command,
     };
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
@@ -446,6 +505,34 @@ mod tests {
             ]
         );
         assert!(restore_trashed_command(HostFamily::Windows, original, trash).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn inspect_info_serializes_capture_fields_without_a_path() -> Result<(), String> {
+        let json = serde_json::to_value(PhotoInspectInfo {
+            file_size_bytes: 2048,
+            modified_at_ms: Some(1_700_000_000_000),
+            taken_at: Some("2024-09-15T20:30:01".to_owned()),
+            camera: Some("Apple iPhone 15 Pro".to_owned()),
+            lens: None,
+            focal_length: Some("24 mm".to_owned()),
+            aperture: Some("f/1.8".to_owned()),
+            shutter: Some("1/120".to_owned()),
+            iso: Some("ISO 64".to_owned()),
+            color_profile: Some("sRGB".to_owned()),
+        })
+        .map_err(|error| error.to_string())?;
+        assert!(json.get("path").is_none());
+        assert!(json.get("originalPath").is_none());
+        assert_eq!(
+            json.get("fileSizeBytes").and_then(serde_json::Value::as_u64),
+            Some(2048)
+        );
+        assert_eq!(
+            json.get("takenAt").and_then(serde_json::Value::as_str),
+            Some("2024-09-15T20:30:01")
+        );
         Ok(())
     }
 }

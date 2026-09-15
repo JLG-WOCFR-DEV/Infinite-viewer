@@ -137,6 +137,8 @@ export function paletteShortcutMeta(id: string, bindings: ShortcutBindings, macP
       return shortcutDisplayLabel('primary+backspace', macPlatform);
     case 'undo-trash':
       return shortcutDisplayLabel('primary+z', macPlatform);
+    case 'inspector':
+      return shortcutDisplayLabel('i', macPlatform);
     default:
       return '';
   }

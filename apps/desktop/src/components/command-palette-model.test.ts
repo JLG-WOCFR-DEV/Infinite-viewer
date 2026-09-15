@@ -88,6 +88,7 @@ describe('palette command catalog', () => {
     expect(paletteShortcutMeta('reveal-in-file-manager', DEFAULT_SHORTCUT_BINDINGS, false)).toBe(
       'Ctrl+Alt+R',
     );
+    expect(paletteShortcutMeta('inspector', DEFAULT_SHORTCUT_BINDINGS, true)).toBe('I');
   });
 
   it('uses the registered shortcut labels', () => {

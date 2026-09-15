@@ -2,6 +2,7 @@ import type {
   AssetClassification,
   BrowseAsset,
   LayoutMode,
+  PhotoInspectInfo,
   RenameExecutionResult,
   RenameOperationSummary,
   RenamePreviewResult,
@@ -63,6 +64,7 @@ export interface ApplicationInspectorProps {
   readonly onClassificationChange: (
     changes: Partial<Omit<AssetClassification, 'assetId'>>,
   ) => Promise<void> | void;
+  readonly inspectInfo?: PhotoInspectInfo | null;
 }
 
 const styles = stylex.create({
@@ -115,6 +117,7 @@ export function ApplicationInspector({
   onCancelCrop,
   onApplyCrop,
   onClassificationChange,
+  inspectInfo = null,
 }: ApplicationInspectorProps) {
   const geometryControls = assetGeometryControlsPresentation(editingControlsVisible, rotationControlsVisible);
 
@@ -157,6 +160,7 @@ export function ApplicationInspector({
             displayAsset={cropDisplayAsset}
             selectionCount={selectedLocationCount}
             layoutMode={layoutMode}
+            inspectInfo={inspectInfo}
           />
           {selectedAsset && geometryControls.visible ? (
             <AssetGeometryControls
