@@ -7,6 +7,7 @@ import {
   moveActiveLocationWithinSelection,
   moveLocationSelection,
   moveLocationSelectionToBoundary,
+  removeResidentLocation,
   selectAllAssets,
 } from './library-selection';
 
@@ -157,6 +158,29 @@ describe('library selection', () => {
       selectedLocationKey: locationKey(1),
       selectedLocationKeys: [locationKey(1)],
       selectionAnchorLocationKey: locationKey(1),
+    });
+  });
+
+  it('advances Photo to the next resident image after a trash removal', () => {
+    const resident = {
+      assets,
+      total: 5,
+      catalogTotal: 5,
+      selectedLocationKey: locationKey(2),
+      selectedLocationKeys: [locationKey(2)],
+      selectionAnchorLocationKey: locationKey(2),
+      catalogRevision: 3,
+    };
+    expect(removeResidentLocation(resident, locationKey(2))?.selectedLocationKey).toBe(locationKey(3));
+    expect(removeResidentLocation(resident, locationKey(4))?.selectedLocationKey).toBe(locationKey(3));
+    expect(removeResidentLocation({ ...resident, assets: [asset(0)], total: 1 }, locationKey(0))).toEqual({
+      assets: [],
+      total: 0,
+      catalogTotal: 4,
+      selectedLocationKey: null,
+      selectedLocationKeys: [],
+      selectionAnchorLocationKey: null,
+      catalogRevision: 4,
     });
   });
 });

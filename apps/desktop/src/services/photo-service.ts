@@ -1,4 +1,10 @@
-import type { BrowseAsset, PhotoFullscreenState, PhotoSelectionPayload } from '@infinite-viewer/contracts';
+import type {
+  BrowseAsset,
+  PhotoFullscreenState,
+  PhotoSelectionPayload,
+  PhotoTrashResult,
+  PhotoUndoTrashResult,
+} from '@infinite-viewer/contracts';
 import { PHOTO_COMMANDS } from '@infinite-viewer/contracts';
 import { invoke } from '@tauri-apps/api/core';
 
@@ -26,4 +32,14 @@ export async function revealInFileManager(payload: PhotoSelectionPayload): Promi
 export async function copySelectionPath(payload: PhotoSelectionPayload): Promise<void> {
   if (!hasTauriRuntime()) return;
   await invoke(PHOTO_COMMANDS.copyPath, { payload });
+}
+
+export async function moveSelectionToTrash(payload: PhotoSelectionPayload): Promise<PhotoTrashResult> {
+  if (!hasTauriRuntime()) return { trashed: false, canUndo: false };
+  return invoke<PhotoTrashResult>(PHOTO_COMMANDS.moveToTrash, { payload });
+}
+
+export async function undoLastTrash(): Promise<PhotoUndoTrashResult> {
+  if (!hasTauriRuntime()) return { restored: false };
+  return invoke<PhotoUndoTrashResult>(PHOTO_COMMANDS.undoTrash);
 }

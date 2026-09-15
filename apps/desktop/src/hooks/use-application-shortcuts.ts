@@ -52,6 +52,8 @@ interface UseApplicationShortcutsOptions {
   readonly onToggleNativeFullscreen: () => ShortcutActionResult;
   readonly onRevealInFileManager: () => ShortcutActionResult;
   readonly onCopySelectionPath: () => ShortcutActionResult;
+  readonly onMoveToTrash: () => ShortcutActionResult;
+  readonly onUndoTrash: () => ShortcutActionResult;
 }
 
 export function useApplicationShortcuts({
@@ -92,6 +94,8 @@ export function useApplicationShortcuts({
   onToggleNativeFullscreen,
   onRevealInFileManager,
   onCopySelectionPath,
+  onMoveToTrash,
+  onUndoTrash,
 }: UseApplicationShortcutsOptions) {
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing) return;
@@ -158,6 +162,16 @@ export function useApplicationShortcuts({
       if (shortcutMatches(event, 'primary+alt+c') && selectedLocationKey) {
         event.preventDefault();
         void onCopySelectionPath();
+        return;
+      }
+      if (shortcutMatches(event, 'primary+backspace') && selectedLocationKey) {
+        event.preventDefault();
+        void onMoveToTrash();
+        return;
+      }
+      if (layoutMode === 'focus' && shortcutMatches(event, 'primary+z')) {
+        event.preventDefault();
+        void onUndoTrash();
         return;
       }
       if (shortcutMatches(event, 'primary+0')) {

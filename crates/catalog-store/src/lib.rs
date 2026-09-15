@@ -1110,6 +1110,27 @@ impl CatalogStore {
         Ok(updated > 0)
     }
 
+    /// Marks an asset missing or present again after a reversible file-manager action.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the `SQLite` write fails.
+    pub fn set_asset_missing(
+        &self,
+        asset_id: Uuid,
+        missing: bool,
+        updated_at: i64,
+    ) -> Result<bool, CatalogError> {
+        let updated = self.connection.execute(
+            "UPDATE assets
+             SET missing = ?2,
+                 updated_at = ?3
+             WHERE id = ?1",
+            params![asset_id, bool_as_integer(missing), updated_at],
+        )?;
+        Ok(updated > 0)
+    }
+
     /// Writes a Unicode user note and indexes it in `FTS5` in one transaction.
     ///
     /// # Errors
@@ -2096,6 +2117,7 @@ impl CatalogStore {
              LEFT JOIN board_nodes node ON node.board_id = board.id
                AND node.location_id = locations.location_id AND node.node_kind = 'asset'
              WHERE locations.root_id = ?1 AND locations.path_key_verified = 1
+               AND assets.missing = 0
                AND (?2 IS NULL OR assets.rating >= ?2)
                AND (?3 = 0 OR assets.favorite = 1)
                AND (?4 IS NULL OR assets.label = ?4)
@@ -2172,6 +2194,7 @@ impl CatalogStore {
              JOIN assets ON assets.id = locations.asset_id
              WHERE locations.root_id = ?1
                AND locations.path_key_verified = 1
+               AND assets.missing = 0
                AND (?2 IS NULL OR assets.rating >= ?2)
                AND (?3 = 0 OR assets.favorite = 1)
                AND (?4 IS NULL OR assets.label = ?4)
@@ -2243,6 +2266,7 @@ impl CatalogStore {
               AND canvas_node.node_kind = 'asset'
              WHERE locations.root_id = ?1
                AND locations.path_key_verified = 1
+               AND assets.missing = 0
                AND (?2 IS NULL OR assets.rating >= ?2)
                AND (?3 = 0 OR assets.favorite = 1)
                AND (?4 IS NULL OR assets.label = ?4)
@@ -8142,6 +8166,17 @@ mod tests {
             .find(|asset| asset.asset_id == asset_id)
             .map(|asset| asset.location_key)
             .ok_or(CatalogError::AssetNotFound(asset_id))
+    }
+
+    #[test]
+    fn set_asset_missing_updates_only_an_existing_row() -> Result<(), CatalogError> {
+        let store = CatalogStore::open_in_memory(false)?;
+        let asset_id = Uuid::new_v4();
+        store.upsert_asset(&test_asset(asset_id))?;
+        assert!(store.set_asset_missing(asset_id, true, 10)?);
+        assert!(store.set_asset_missing(asset_id, false, 11)?);
+        assert!(!store.set_asset_missing(Uuid::new_v4(), true, 12)?);
+        Ok(())
     }
 
     #[test]

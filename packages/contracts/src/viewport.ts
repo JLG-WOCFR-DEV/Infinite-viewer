@@ -354,6 +354,8 @@ export const PHOTO_COMMANDS = {
   toggleFullscreen: 'photo_toggle_fullscreen',
   revealInFileManager: 'photo_reveal_in_file_manager',
   copyPath: 'photo_copy_path',
+  moveToTrash: 'photo_move_to_trash',
+  undoTrash: 'photo_undo_trash',
 } as const;
 
 export const PhotoSelectionPayloadSchema = Schema.Struct({
@@ -366,3 +368,14 @@ export const PhotoFullscreenStateSchema = Schema.Struct({
   fullscreen: Schema.Boolean,
 });
 export type PhotoFullscreenState = typeof PhotoFullscreenStateSchema.Type;
+
+export const PhotoTrashResultSchema = Schema.Struct({
+  trashed: Schema.Boolean,
+  canUndo: Schema.Boolean,
+});
+export type PhotoTrashResult = typeof PhotoTrashResultSchema.Type;
+
+export const PhotoUndoTrashResultSchema = Schema.Struct({
+  restored: Schema.Boolean,
+});
+export type PhotoUndoTrashResult = typeof PhotoUndoTrashResultSchema.Type;

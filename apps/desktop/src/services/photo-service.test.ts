@@ -2,9 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   copySelectionPath,
+  moveSelectionToTrash,
   photoSelectionPayload,
   revealInFileManager,
   toggleNativeFullscreen,
+  undoLastTrash,
 } from './photo-service';
 
 const payload = {
@@ -32,5 +34,7 @@ describe('photo file actions stay on the native side', () => {
     await expect(toggleNativeFullscreen()).resolves.toEqual({ fullscreen: false });
     await expect(revealInFileManager(payload)).resolves.toBeUndefined();
     await expect(copySelectionPath(payload)).resolves.toBeUndefined();
+    await expect(moveSelectionToTrash(payload)).resolves.toEqual({ trashed: false, canUndo: false });
+    await expect(undoLastTrash()).resolves.toEqual({ restored: false });
   });
 });

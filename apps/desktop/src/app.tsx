@@ -199,7 +199,7 @@ export function App() {
     stores.selectedLocationKey,
     stores.selectedLocationKeys,
   );
-  const photoFiles = usePhotoFileActions(selection.selectedAsset);
+  const photoFiles = usePhotoFileActions(selection.selectedAsset, { onEmptyPhoto: stores.exitFocus });
   const focusNavigation = useFocusNavigation({
     rootId: stores.rootId,
     total: stores.libraryTotal,
@@ -398,6 +398,8 @@ export function App() {
     onToggleNativeFullscreen: photoFiles.onToggleNativeFullscreen,
     onRevealInFileManager: photoFiles.onRevealInFileManager,
     onCopySelectionPath: photoFiles.onCopySelectionPath,
+    onMoveToTrash: photoFiles.onMoveToTrash,
+    onUndoTrash: photoFiles.onUndoTrash,
   });
   const setPaletteOpen = palette.setOpen;
   const setPreferencesOpen = stores.setPreferencesOpen;
@@ -646,6 +648,8 @@ export function App() {
     onToggleNativeFullscreen: photoFiles.onToggleNativeFullscreen,
     onRevealInFileManager: photoFiles.onRevealInFileManager,
     onCopySelectionPath: photoFiles.onCopySelectionPath,
+    onMoveToTrash: photoFiles.onMoveToTrash,
+    onUndoTrash: photoFiles.onUndoTrash,
   });
 
   useMediaPreviewPipeline({

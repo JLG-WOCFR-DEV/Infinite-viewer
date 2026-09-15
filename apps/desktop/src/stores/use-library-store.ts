@@ -15,6 +15,7 @@ import {
   applyLocationSelection,
   applyLocationSet,
   moveActiveLocationToSelectionBoundary,
+  removeResidentLocation as dropResidentLocation,
   moveActiveLocationWithinSelection,
   moveLocationSelection,
   moveLocationSelectionToBoundary,
@@ -63,6 +64,7 @@ interface LibraryState {
   readonly reconcileRenameRefresh: (page: BrowsePage, renamed: BrowseLocationsPage) => void;
   readonly reconcileWatchRescan: (rootId: string, catalogTotal: number) => void;
   readonly invalidateBrowse: () => void;
+  readonly removeResidentLocation: (locationKey: string) => void;
   readonly setError: (error: string) => void;
   readonly selectLocation: (locationKey: string | null, mode?: AssetSelectionMode) => void;
   readonly selectLocationSet: (locationKeys: ReadonlyArray<string>, mode?: 'replace' | 'add') => void;
@@ -216,6 +218,7 @@ export const useLibraryStore = create<LibraryState>((set) => ({
       };
     }),
   invalidateBrowse: () => set((state) => ({ catalogRevision: state.catalogRevision + 1 })),
+  removeResidentLocation: (locationKey) => set((state) => dropResidentLocation(state, locationKey) ?? state),
   setError: (error) => set({ status: 'error', error, scanProgress: null, scanSummary: null }),
   selectLocation: (locationKey, mode = 'replace') =>
     set((state) => applyLocationSelection(state, locationKey, mode)),

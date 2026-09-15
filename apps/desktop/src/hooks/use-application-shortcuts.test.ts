@@ -71,6 +71,8 @@ function options(overrides: Partial<Options> = {}): Options {
     onToggleNativeFullscreen: vi.fn<Options['onToggleNativeFullscreen']>(),
     onRevealInFileManager: vi.fn<Options['onRevealInFileManager']>(),
     onCopySelectionPath: vi.fn<Options['onCopySelectionPath']>(),
+    onMoveToTrash: vi.fn<Options['onMoveToTrash']>(),
+    onUndoTrash: vi.fn<Options['onUndoTrash']>(),
     ...overrides,
   };
 }
@@ -301,6 +303,12 @@ describe('application shortcut ownership', () => {
     const copy = keyEvent({ key: 'c', code: 'KeyC', metaKey: true, altKey: true });
     window.dispatchEvent(copy);
     expect(state.onCopySelectionPath).toHaveBeenCalledOnce();
+    const trash = keyEvent({ key: 'Backspace', code: 'Backspace', metaKey: true });
+    window.dispatchEvent(trash);
+    expect(state.onMoveToTrash).toHaveBeenCalledOnce();
+    const undo = keyEvent({ key: 'z', code: 'KeyZ', metaKey: true });
+    window.dispatchEvent(undo);
+    expect(state.onUndoTrash).toHaveBeenCalledOnce();
   });
 
   it('uses the configured Focus key and releases the old Enter binding', () => {

@@ -44,6 +44,8 @@ function options(overrides: Partial<UsePaletteCommandsOptions> = {}): UsePalette
     onToggleNativeFullscreen: vi.fn<() => void>(),
     onRevealInFileManager: vi.fn<() => void>(),
     onCopySelectionPath: vi.fn<() => void>(),
+    onMoveToTrash: vi.fn<() => void>(),
+    onUndoTrash: vi.fn<() => void>(),
     ...overrides,
   };
 }
@@ -94,5 +96,7 @@ describe('usePaletteCommands', () => {
     expect(fullscreen.find((command) => command.id === 'toggle-fullscreen')?.label).toBe(
       'Quitter le plein écran',
     );
+    const trash = usePaletteCommands(options({ query: 'corbeille', rootAvailable: true, selectedCount: 1 }));
+    expect(trash.find((command) => command.id === 'move-to-trash')?.disabled).toBe(false);
   });
 });

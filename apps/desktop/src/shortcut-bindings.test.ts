@@ -67,7 +67,11 @@ describe('custom shortcut bindings', () => {
       kind: 'reserved',
       label: 'Sélectionner tout',
     });
-    expect(shortcutConflict(DEFAULT_SHORTCUT_BINDINGS, 'rotateClockwise', 'primary+z')).toBeNull();
+    expect(shortcutConflict(DEFAULT_SHORTCUT_BINDINGS, 'rotateClockwise', 'primary+z')).toEqual({
+      kind: 'reserved',
+      label: 'Annuler la corbeille',
+    });
+    expect(shortcutConflict(DEFAULT_SHORTCUT_BINDINGS, 'rotateClockwise', 'primary+shift+z')).toBeNull();
     expect(shortcutConflict(DEFAULT_SHORTCUT_BINDINGS, 'zoomIn', 'primary+k')).toEqual({
       kind: 'reserved',
       label: 'Palette de commandes',

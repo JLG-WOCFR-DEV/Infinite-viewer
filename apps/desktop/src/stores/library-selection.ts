@@ -26,6 +26,44 @@ function locationIsKnown(state: AssetSelectionState, locationKey: string): boole
   return state.assets.some((asset) => asset.locationKey === locationKey);
 }
 
+export interface ResidentLocationRemoval {
+  readonly assets: ReadonlyArray<BrowseAsset>;
+  readonly total: number;
+  readonly catalogTotal: number;
+  readonly selectedLocationKey: string | null;
+  readonly selectedLocationKeys: ReadonlyArray<string>;
+  readonly selectionAnchorLocationKey: string | null;
+  readonly catalogRevision: number;
+}
+
+export function removeResidentLocation(
+  state: {
+    readonly assets: ReadonlyArray<BrowseAsset>;
+    readonly total: number;
+    readonly catalogTotal: number;
+    readonly selectedLocationKey: string | null;
+    readonly selectedLocationKeys: ReadonlyArray<string>;
+    readonly selectionAnchorLocationKey: string | null;
+    readonly catalogRevision: number;
+  },
+  locationKey: string,
+): ResidentLocationRemoval | null {
+  const removedIndex = state.assets.findIndex((asset) => asset.locationKey === locationKey);
+  if (removedIndex < 0) return null;
+  const remaining = state.assets.filter((asset) => asset.locationKey !== locationKey);
+  const nextAsset = remaining[removedIndex] ?? remaining[removedIndex - 1] ?? null;
+  const selectedLocationKey = nextAsset?.locationKey ?? null;
+  return {
+    assets: remaining,
+    total: Math.max(state.total - 1, remaining.length),
+    catalogTotal: Math.max(state.catalogTotal - 1, 0),
+    selectedLocationKey,
+    selectedLocationKeys: selectedLocationKey ? [selectedLocationKey] : [],
+    selectionAnchorLocationKey: selectedLocationKey,
+    catalogRevision: state.catalogRevision + 1,
+  };
+}
+
 export function applyLocationSet(
   state: AssetSelectionState,
   locationKeys: ReadonlyArray<string>,

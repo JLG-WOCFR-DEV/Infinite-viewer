@@ -42,7 +42,10 @@ use atlas_app::{
     ViewportSyncResult, ViewportVisibilitySnapshot,
 };
 use atlas_media_protocol::{BufferLease, ColorSpace, ImageBufferDescriptor, PixelFormat};
-use file_manager::{photo_copy_path, photo_reveal_in_file_manager, photo_toggle_fullscreen};
+use file_manager::{
+    photo_copy_path, photo_move_to_trash, photo_reveal_in_file_manager, photo_toggle_fullscreen,
+    photo_undo_trash,
+};
 use file_type_host::FileTypeHostState;
 use library_commands::{
     LIBRARY_DROP_HOVER_EVENT, LIBRARY_FOLDER_GRANTED_EVENT, LIBRARY_FOLDER_REJECTED_EVENT, LibraryScanState,
@@ -176,6 +179,8 @@ macro_rules! desktop_invoke_handler {
             photo_toggle_fullscreen,
             photo_reveal_in_file_manager,
             photo_copy_path,
+            photo_move_to_trash,
+            photo_undo_trash,
             viewer_choose_image,
             viewer_snapshot,
             viewer_navigate,

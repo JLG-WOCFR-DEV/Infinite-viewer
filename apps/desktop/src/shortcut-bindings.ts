@@ -84,6 +84,7 @@ export function shortcutDisplayLabel(shortcut: string, macPlatform = false): str
       if (part === 'arrowdown') return '↓';
       if (part === 'enter') return '↵';
       if (part === 'escape') return '⎋';
+      if (part === 'backspace') return '⌫';
       return part.length === 1 ? part.toUpperCase() : part;
     })
     .join(macPlatform ? '' : '+');
@@ -117,6 +118,8 @@ export const RESERVED_SHORTCUTS: ReadonlyArray<{
   { shortcut: 'F11', scope: 'global', label: 'Plein écran' },
   { shortcut: 'primary+alt+r', scope: 'global', label: 'Révéler dans le dossier' },
   { shortcut: 'primary+alt+c', scope: 'global', label: 'Copier le chemin' },
+  { shortcut: 'primary+backspace', scope: 'global', label: 'Mettre à la corbeille' },
+  { shortcut: 'primary+z', scope: 'photo-compare', label: 'Annuler la corbeille' },
   { shortcut: 'escape', scope: 'global', label: 'Fermer' },
   { shortcut: ' ', scope: 'photo-compare', label: 'Aperçu Photo' },
   { shortcut: 'c', scope: 'photo-compare', label: 'Comparer' },

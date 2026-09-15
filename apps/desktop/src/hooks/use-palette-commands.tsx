@@ -24,6 +24,8 @@ import {
   Scan,
   Sun,
   Terminal,
+  Trash2,
+  Undo2,
 } from 'lucide-react';
 import { useMemo } from 'react';
 
@@ -75,6 +77,8 @@ export interface UsePaletteCommandsOptions {
   readonly onToggleNativeFullscreen: () => PaletteActionResult;
   readonly onRevealInFileManager: () => PaletteActionResult;
   readonly onCopySelectionPath: () => PaletteActionResult;
+  readonly onMoveToTrash: () => PaletteActionResult;
+  readonly onUndoTrash: () => PaletteActionResult;
 }
 
 export function usePaletteCommands({
@@ -113,6 +117,8 @@ export function usePaletteCommands({
   onToggleNativeFullscreen,
   onRevealInFileManager,
   onCopySelectionPath,
+  onMoveToTrash,
+  onUndoTrash,
 }: UsePaletteCommandsOptions): ReadonlyArray<PaletteCommand> {
   const commands = useMemo<ReadonlyArray<PaletteCommand>>(() => {
     const macPlatform = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform);
@@ -243,6 +249,23 @@ export function usePaletteCommands({
         icon: <ClipboardCopy size={15} />,
         disabled: !isPaletteCommandAvailable('copy-selection-path', availability),
         run: () => void onCopySelectionPath(),
+      },
+      {
+        id: 'move-to-trash',
+        label: 'Mettre à la corbeille',
+        group: 'Sélection',
+        meta: paletteShortcutMeta('move-to-trash', shortcutBindings, macPlatform),
+        icon: <Trash2 size={15} />,
+        disabled: !isPaletteCommandAvailable('move-to-trash', availability),
+        run: () => void onMoveToTrash(),
+      },
+      {
+        id: 'undo-trash',
+        label: 'Annuler la mise à la corbeille',
+        group: 'Sélection',
+        meta: paletteShortcutMeta('undo-trash', shortcutBindings, macPlatform),
+        icon: <Undo2 size={15} />,
+        run: () => void onUndoTrash(),
       },
       {
         id: 'toggle-fullscreen',
@@ -376,6 +399,8 @@ export function usePaletteCommands({
     onToggleNativeFullscreen,
     onRevealInFileManager,
     onCopySelectionPath,
+    onMoveToTrash,
+    onUndoTrash,
     onToggleSidebar,
     renameActive,
     rootAvailable,

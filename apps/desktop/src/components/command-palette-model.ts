@@ -79,7 +79,9 @@ export function isPaletteCommandAvailable(
   if (id === 'compare') return context.selectedCount >= 2 && context.selectedCount <= 6;
   if (id === 'select-all') return context.layoutMode !== 'compare';
   if (id === 'focus-actual-size') return context.layoutMode === 'focus';
-  if (id === 'reveal-in-file-manager' || id === 'copy-selection-path') return context.selectedCount > 0;
+  if (id === 'reveal-in-file-manager' || id === 'copy-selection-path' || id === 'move-to-trash') {
+    return context.selectedCount > 0;
+  }
   return true;
 }
 
@@ -131,6 +133,10 @@ export function paletteShortcutMeta(id: string, bindings: ShortcutBindings, macP
       return shortcutDisplayLabel('primary+alt+r', macPlatform);
     case 'copy-selection-path':
       return shortcutDisplayLabel('primary+alt+c', macPlatform);
+    case 'move-to-trash':
+      return shortcutDisplayLabel('primary+backspace', macPlatform);
+    case 'undo-trash':
+      return shortcutDisplayLabel('primary+z', macPlatform);
     default:
       return '';
   }

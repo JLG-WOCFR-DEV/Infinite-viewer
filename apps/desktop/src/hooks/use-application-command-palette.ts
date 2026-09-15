@@ -25,6 +25,8 @@ export interface UseApplicationCommandPaletteOptions {
   readonly onToggleNativeFullscreen: () => PaletteActionResult;
   readonly onRevealInFileManager: () => PaletteActionResult;
   readonly onCopySelectionPath: () => PaletteActionResult;
+  readonly onMoveToTrash: () => PaletteActionResult;
+  readonly onUndoTrash: () => PaletteActionResult;
 }
 
 export interface ApplicationCommandPaletteState {
@@ -70,6 +72,8 @@ export function useApplicationCommandPalette({
   onToggleNativeFullscreen,
   onRevealInFileManager,
   onCopySelectionPath,
+  onMoveToTrash,
+  onUndoTrash,
 }: UseApplicationCommandPaletteOptions): ApplicationCommandPaletteState {
   const open = useUiStore((state) => state.commandPaletteOpen);
   const layoutMode = useUiStore((state) => state.layoutMode);
@@ -147,6 +151,8 @@ export function useApplicationCommandPalette({
     onToggleNativeFullscreen,
     onRevealInFileManager,
     onCopySelectionPath,
+    onMoveToTrash,
+    onUndoTrash,
   });
 
   const close = useCallback(() => {

@@ -1,12 +1,16 @@
 use std::ffi::OsString;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use catalog_store::{CatalogStore, CatalogStoreConfig};
 use serde::{Deserialize, Serialize};
-use tauri::{State, WebviewWindow};
+use tauri::{AppHandle, State, WebviewWindow};
 use uuid::Uuid;
 
+use crate::library_commands::catalog_database_path;
 use crate::media_worker_host::MediaWorkerState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +38,25 @@ pub struct PhotoSelectionPayload {
 #[serde(rename_all = "camelCase")]
 pub struct PhotoFullscreenState {
     pub fullscreen: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhotoTrashResult {
+    pub trashed: bool,
+    pub can_undo: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhotoUndoTrashResult {
+    pub restored: bool,
+}
+
+#[derive(Clone)]
+struct TrashedPhoto {
+    asset_id: Uuid,
+    original_path: PathBuf,
 }
 
 #[must_use]
@@ -96,6 +119,66 @@ pub fn copy_path_command(family: HostFamily, path: &Path) -> Result<ExternalComm
     }
 }
 
+pub fn trash_selection_command(family: HostFamily, path: &Path) -> Result<ExternalCommand, String> {
+    let path = require_path(path)?;
+    match family {
+        HostFamily::Macos => Ok(ExternalCommand {
+            program: "osascript".to_owned(),
+            args: vec![
+                OsString::from("-e"),
+                OsString::from(format!(
+                    "tell application \"Finder\" to delete POSIX file \"{}\"",
+                    escape_applescript(&path.display().to_string())
+                )),
+            ],
+            stdin: None,
+        }),
+        HostFamily::Linux => Ok(ExternalCommand {
+            program: "gio".to_owned(),
+            args: vec![
+                OsString::from("trash"),
+                OsString::from("--"),
+                path.as_os_str().to_os_string(),
+            ],
+            stdin: None,
+        }),
+        HostFamily::Windows => Ok(ExternalCommand {
+            program: "powershell".to_owned(),
+            args: vec![
+                OsString::from("-NoProfile"),
+                OsString::from("-Command"),
+                OsString::from(format!(
+                    "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile('{}', 'OnlyErrorDialogs', 'SendToRecycleBin')",
+                    path.display().to_string().replace('\'', "''")
+                )),
+            ],
+            stdin: None,
+        }),
+    }
+}
+
+pub fn restore_trashed_command(
+    family: HostFamily,
+    original_path: &Path,
+    trash_directory: &Path,
+) -> Result<ExternalCommand, String> {
+    let original_path = require_path(original_path)?;
+    let file_name = original_path
+        .file_name()
+        .ok_or_else(|| "media source path has no file name".to_owned())?;
+    match family {
+        HostFamily::Windows => Err("restore from Recycle Bin is not available".to_owned()),
+        HostFamily::Macos | HostFamily::Linux => Ok(ExternalCommand {
+            program: "mv".to_owned(),
+            args: vec![
+                trash_directory.join(file_name).into_os_string(),
+                original_path.as_os_str().to_os_string(),
+            ],
+            stdin: None,
+        }),
+    }
+}
+
 #[tauri::command]
 #[allow(
     clippy::needless_pass_by_value,
@@ -131,6 +214,101 @@ pub fn photo_copy_path(
 ) -> Result<(), String> {
     let path = media_state.source_path(payload.asset_id, payload.location_key)?;
     run_external_command(&copy_path_command(current_host_family(), &path)?)
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects AppHandle, State and the command payload by value"
+)]
+pub fn photo_move_to_trash(
+    app: AppHandle,
+    media_state: State<'_, MediaWorkerState>,
+    payload: PhotoSelectionPayload,
+) -> Result<PhotoTrashResult, String> {
+    let path = media_state.source_path(payload.asset_id, payload.location_key)?;
+    run_external_command(&trash_selection_command(current_host_family(), &path)?)?;
+    set_catalog_missing(&app, payload.asset_id, true)?;
+    push_trashed_photo(TrashedPhoto {
+        asset_id: payload.asset_id,
+        original_path: path,
+    })?;
+    Ok(PhotoTrashResult {
+        trashed: true,
+        can_undo: true,
+    })
+}
+
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value, reason = "Tauri injects AppHandle by value")]
+pub fn photo_undo_trash(app: AppHandle) -> Result<PhotoUndoTrashResult, String> {
+    let Some(item) = pop_trashed_photo()? else {
+        return Ok(PhotoUndoTrashResult { restored: false });
+    };
+    let family = current_host_family();
+    let trash_directory =
+        default_trash_directory(family).ok_or_else(|| "system trash directory is unavailable".to_owned())?;
+    run_external_command(&restore_trashed_command(
+        family,
+        &item.original_path,
+        &trash_directory,
+    )?)?;
+    set_catalog_missing(&app, item.asset_id, false)?;
+    Ok(PhotoUndoTrashResult { restored: true })
+}
+
+fn trash_undo_stack() -> &'static Mutex<Vec<TrashedPhoto>> {
+    static STACK: OnceLock<Mutex<Vec<TrashedPhoto>>> = OnceLock::new();
+    STACK.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn push_trashed_photo(item: TrashedPhoto) -> Result<(), String> {
+    trash_undo_stack()
+        .lock()
+        .map_err(|_| "trash undo lock is poisoned".to_owned())?
+        .push(item);
+    Ok(())
+}
+
+fn pop_trashed_photo() -> Result<Option<TrashedPhoto>, String> {
+    Ok(trash_undo_stack()
+        .lock()
+        .map_err(|_| "trash undo lock is poisoned".to_owned())?
+        .pop())
+}
+
+fn default_trash_directory(family: HostFamily) -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+    match family {
+        HostFamily::Macos => Some(PathBuf::from(home).join(".Trash")),
+        HostFamily::Linux => Some(PathBuf::from(home).join(".local/share/Trash/files")),
+        HostFamily::Windows => None,
+    }
+}
+
+fn escape_applescript(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn set_catalog_missing(app: &AppHandle, asset_id: Uuid, missing: bool) -> Result<(), String> {
+    let database_path = catalog_database_path(app)?;
+    let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+        .map_err(|error| error.to_string())?;
+    let updated_at = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_millis(),
+    )
+    .map_err(|_| "system clock is out of range".to_owned())?;
+    if store
+        .set_asset_missing(asset_id, missing, updated_at)
+        .map_err(|error| error.to_string())?
+    {
+        Ok(())
+    } else {
+        Err("trashed asset is not in the catalogue".to_owned())
+    }
 }
 
 fn require_path(path: &Path) -> Result<&Path, String> {
@@ -171,7 +349,11 @@ fn run_external_command(spec: &ExternalCommand) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{HostFamily, copy_path_command, reveal_selection_command};
+    use super::{
+        HostFamily, copy_path_command, escape_applescript, restore_trashed_command, reveal_selection_command,
+        trash_selection_command,
+    };
+    use std::ffi::OsString;
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -226,5 +408,44 @@ mod tests {
         let empty = Path::new("");
         assert!(reveal_selection_command(HostFamily::Macos, empty).is_err());
         assert!(copy_path_command(HostFamily::Linux, empty).is_err());
+        assert!(trash_selection_command(HostFamily::Macos, empty).is_err());
+    }
+
+    #[test]
+    fn macos_trash_asks_finder_without_returning_the_path() -> Result<(), String> {
+        let path = Path::new("/Pictures/été/photo.jpg");
+        let command = trash_selection_command(HostFamily::Macos, path)?;
+        assert_eq!(command.program, "osascript");
+        assert!(
+            command
+                .args
+                .iter()
+                .any(|arg| arg.to_string_lossy().contains("delete POSIX file"))
+        );
+        assert!(
+            command
+                .args
+                .iter()
+                .any(|arg| arg.to_string_lossy().contains("été"))
+        );
+        assert_eq!(escape_applescript(r#"a"b\c"#), r#"a\"b\\c"#);
+        Ok(())
+    }
+
+    #[test]
+    fn restore_moves_the_trashed_name_back_to_the_original_path() -> Result<(), String> {
+        let original = Path::new("/Pictures/été/photo.jpg");
+        let trash = Path::new("/Users/me/.Trash");
+        let command = restore_trashed_command(HostFamily::Macos, original, trash)?;
+        assert_eq!(command.program, "mv");
+        assert_eq!(
+            command.args,
+            vec![
+                OsString::from("/Users/me/.Trash/photo.jpg"),
+                original.as_os_str().to_os_string()
+            ]
+        );
+        assert!(restore_trashed_command(HostFamily::Windows, original, trash).is_err());
+        Ok(())
     }
 }

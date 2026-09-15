@@ -3,14 +3,22 @@ import { useCallback } from 'react';
 
 import {
   copySelectionPath,
+  moveSelectionToTrash,
   photoSelectionPayload,
   revealInFileManager,
   toggleNativeFullscreen,
+  undoLastTrash,
 } from '../services/photo-service';
+import { useLibraryStore } from '../stores/use-library-store';
 import { useUiStore } from '../stores/use-ui-store';
 
-export function usePhotoFileActions(selectedAsset: BrowseAsset | null) {
+export function usePhotoFileActions(
+  selectedAsset: BrowseAsset | null,
+  { onEmptyPhoto }: { readonly onEmptyPhoto?: () => void } = {},
+) {
   const setNativeFullscreen = useUiStore((state) => state.setNativeFullscreen);
+  const removeResidentLocation = useLibraryStore((state) => state.removeResidentLocation);
+  const invalidateBrowse = useLibraryStore((state) => state.invalidateBrowse);
 
   const onToggleNativeFullscreen = useCallback(async () => {
     try {
@@ -41,9 +49,33 @@ export function usePhotoFileActions(selectedAsset: BrowseAsset | null) {
     }
   }, [selectedAsset]);
 
+  const onMoveToTrash = useCallback(async () => {
+    const payload = photoSelectionPayload(selectedAsset);
+    if (!payload || !selectedAsset) return;
+    try {
+      const result = await moveSelectionToTrash(payload);
+      if (!result.trashed) return;
+      removeResidentLocation(selectedAsset.locationKey);
+      if (useLibraryStore.getState().selectedLocationKey === null) onEmptyPhoto?.();
+    } catch (error: unknown) {
+      console.error('Move to trash failed', error);
+    }
+  }, [onEmptyPhoto, removeResidentLocation, selectedAsset]);
+
+  const onUndoTrash = useCallback(async () => {
+    try {
+      const result = await undoLastTrash();
+      if (result.restored) invalidateBrowse();
+    } catch (error: unknown) {
+      console.error('Undo trash failed', error);
+    }
+  }, [invalidateBrowse]);
+
   return {
     onToggleNativeFullscreen,
     onRevealInFileManager,
     onCopySelectionPath,
+    onMoveToTrash,
+    onUndoTrash,
   };
 }
