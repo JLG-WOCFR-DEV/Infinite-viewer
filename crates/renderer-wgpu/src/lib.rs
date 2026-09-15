@@ -32,6 +32,7 @@ const VERTICES_PER_INSTANCE: u32 = 6;
 const ATLAS_PAGE_SIZE: [u32; 2] = [2_048, 2_048];
 const ATLAS_PADDING: u32 = 2;
 const ATLAS_MAX_PAGES: u32 = 8;
+const ATLAS_MIP_LEVELS: u32 = 2;
 const MAX_UPLOAD_BYTES_PER_FRAME: u64 = 8 * 1_024 * 1_024;
 const MAX_UPLOADS_PER_FRAME: u32 = 2;
 pub const BROWSE_PREVIEW_LOD: u16 = 160;
@@ -320,6 +321,8 @@ pub struct SyntheticRenderer {
     visible_indices: Vec<usize>,
     overscan_indices: Vec<usize>,
     focus_neighbor_opacity: f32,
+    placeholder_colors: HashMap<u128, [f32; 4]>,
+    placeholders_dirty: bool,
     frame_latency: FrameLatencyWindow,
     stats: RenderStats,
 }
@@ -383,7 +386,7 @@ impl SyntheticRenderer {
                 height: ATLAS_PAGE_SIZE[1],
                 depth_or_array_layers: ATLAS_MAX_PAGES,
             },
-            mip_level_count: 1,
+            mip_level_count: ATLAS_MIP_LEVELS,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
@@ -403,7 +406,7 @@ impl SyntheticRenderer {
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
         let detail_extent = u32::from(PHOTO_DETAIL_MAX_EDGE);
@@ -414,7 +417,7 @@ impl SyntheticRenderer {
                 height: detail_extent,
                 depth_or_array_layers: 1,
             },
-            mip_level_count: 1,
+            mip_level_count: ATLAS_MIP_LEVELS,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
@@ -536,6 +539,8 @@ impl SyntheticRenderer {
             visible_indices: Vec::with_capacity(512),
             overscan_indices: Vec::with_capacity(1_024),
             focus_neighbor_opacity: 0.0,
+            placeholder_colors: HashMap::new(),
+            placeholders_dirty: false,
             frame_latency: FrameLatencyWindow::default(),
             stats: RenderStats {
                 instance_count: capacity,
@@ -746,6 +751,10 @@ impl SyntheticRenderer {
                 rgba.len()
             ));
         }
+        if let Some(color) = dominant_color_from_rgba(&rgba, width, height) {
+            self.placeholder_colors.insert(asset_key, color);
+            self.placeholders_dirty = true;
+        }
         let key = PreviewKey { asset_key, lod };
         let upload = PreviewUpload {
             key,
@@ -777,7 +786,8 @@ impl SyntheticRenderer {
 
     pub fn process_preview_uploads(&mut self, queue: &wgpu::Queue) {
         self.upload_budget.begin_frame();
-        let mut scene_changed = false;
+        let mut scene_changed = self.placeholders_dirty;
+        self.placeholders_dirty = false;
         while let Some(front) = self.pending_uploads.front() {
             let remaining_rows = front.height.saturating_sub(front.uploaded_rows);
             if remaining_rows == 0 {
@@ -841,6 +851,17 @@ impl SyntheticRenderer {
             if let Some(pending) = self.pending_uploads.front_mut() {
                 pending.uploaded_rows = pending.uploaded_rows.saturating_add(rows);
                 if pending.uploaded_rows >= pending.height {
+                    write_completed_preview_mip(
+                        queue,
+                        pending.storage,
+                        pending.key,
+                        pending.width,
+                        pending.height,
+                        &pending.rgba,
+                        &self.atlas_texture,
+                        &self.detail_texture,
+                        &self.atlas_allocations,
+                    );
                     if pending.storage == PreviewStorage::PhotoDetail {
                         self.photo_detail = Some(PhotoDetailSlot {
                             asset_key: pending.key.asset_key,
@@ -912,6 +933,7 @@ impl SyntheticRenderer {
                     &upload.rgba[row_offset..rows_bytes_end],
                     width,
                     rows,
+                    0,
                 );
             }
             PreviewStorage::PhotoDetail => {
@@ -927,6 +949,7 @@ impl SyntheticRenderer {
                     &upload.rgba[row_offset..rows_bytes_end],
                     width,
                     rows,
+                    0,
                 );
             }
         }
@@ -1104,6 +1127,7 @@ impl SyntheticRenderer {
                 &self.atlas_allocations,
                 self.focus_neighbor_opacity,
                 self.photo_detail.as_ref(),
+                &self.placeholder_colors,
             )
         };
         queue.write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(&instances));
@@ -1208,6 +1232,7 @@ fn generate_scene_instances(
     allocations: &HashMap<PreviewKey, AtlasAllocation>,
     neighbor_opacity: f32,
     photo_detail: Option<&PhotoDetailSlot>,
+    placeholders: &HashMap<u128, [f32; 4]>,
 ) -> Vec<RenderInstance> {
     let compare_count = assets
         .iter()
@@ -1234,7 +1259,10 @@ fn generate_scene_instances(
             let mut color = if asset.selected {
                 [0.91, 0.85, 0.47, 1.0]
             } else {
-                seeded_color(asset.color_seed)
+                placeholders
+                    .get(&asset.asset_key)
+                    .copied()
+                    .unwrap_or_else(|| seeded_color(asset.color_seed))
             };
             if layout_mode == LayoutMode::Focus && !asset.active {
                 color[3] *= neighbor_opacity;
@@ -1619,11 +1647,12 @@ fn write_rgba_strip(
     bytes: &[u8],
     width: u32,
     rows: u32,
+    mip_level: u32,
 ) {
     queue.write_texture(
         wgpu::TexelCopyTextureInfo {
             texture,
-            mip_level: 0,
+            mip_level,
             origin,
             aspect: wgpu::TextureAspect::All,
         },
@@ -1639,6 +1668,149 @@ fn write_rgba_strip(
             depth_or_array_layers: 1,
         },
     );
+}
+
+/// Average RGB of a loosely sampled preview, used as the untextured placeholder.
+#[must_use]
+pub fn dominant_color_from_rgba(rgba: &[u8], width: u32, height: u32) -> Option<[f32; 4]> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let stride = usize::try_from(width.saturating_mul(4)).ok()?;
+    let step_x = width.div_ceil(16).max(1);
+    let step_y = height.div_ceil(16).max(1);
+    let mut red = 0_u64;
+    let mut green = 0_u64;
+    let mut blue = 0_u64;
+    let mut count = 0_u64;
+    let mut y = 0_u32;
+    while y < height {
+        let mut x = 0_u32;
+        while x < width {
+            let index = usize::try_from(y)
+                .ok()
+                .and_then(|row| row.checked_mul(stride))
+                .and_then(|row| {
+                    usize::try_from(x.saturating_mul(4))
+                        .ok()
+                        .and_then(|col| row.checked_add(col))
+                })?;
+            if let Some(pixel) = rgba.get(index..index.saturating_add(4)) {
+                red = red.saturating_add(u64::from(pixel[0]));
+                green = green.saturating_add(u64::from(pixel[1]));
+                blue = blue.saturating_add(u64::from(pixel[2]));
+                count = count.saturating_add(1);
+            }
+            x = x.saturating_add(step_x);
+        }
+        y = y.saturating_add(step_y);
+    }
+    if count == 0 {
+        return None;
+    }
+    let scale = 255.0 * count as f32;
+    Some([red as f32 / scale, green as f32 / scale, blue as f32 / scale, 1.0])
+}
+
+/// One 2×2 box downsample used to fill atlas / detail mip 1.
+#[must_use]
+#[allow(
+    clippy::similar_names,
+    reason = "source texel corners share a prefix by design"
+)]
+pub fn box_downsample_rgba(rgba: &[u8], width: u32, height: u32) -> (Vec<u8>, u32, u32) {
+    let dst_width = width.div_ceil(2).max(1);
+    let dst_height = height.div_ceil(2).max(1);
+    let src_stride = width.saturating_mul(4) as usize;
+    let mut out = vec![0_u8; dst_width as usize * dst_height as usize * 4];
+    for dst_y in 0..dst_height {
+        for dst_x in 0..dst_width {
+            let src_x0 = dst_x.saturating_mul(2).min(width.saturating_sub(1));
+            let src_y0 = dst_y.saturating_mul(2).min(height.saturating_sub(1));
+            let src_x1 = src_x0.saturating_add(1).min(width.saturating_sub(1));
+            let src_y1 = src_y0.saturating_add(1).min(height.saturating_sub(1));
+            let mut acc = [0_u32; 4];
+            let mut samples = 0_u32;
+            for (sx, sy) in [
+                (src_x0, src_y0),
+                (src_x1, src_y0),
+                (src_x0, src_y1),
+                (src_x1, src_y1),
+            ] {
+                let index = sy as usize * src_stride + sx as usize * 4;
+                if let Some(pixel) = rgba.get(index..index + 4) {
+                    acc[0] += u32::from(pixel[0]);
+                    acc[1] += u32::from(pixel[1]);
+                    acc[2] += u32::from(pixel[2]);
+                    acc[3] += u32::from(pixel[3]);
+                    samples = samples.saturating_add(1);
+                }
+            }
+            if samples == 0 {
+                continue;
+            }
+            let dest = (dst_y as usize * dst_width as usize + dst_x as usize) * 4;
+            if let Some(slot) = out.get_mut(dest..dest + 4) {
+                slot[0] = u8::try_from(acc[0] / samples).unwrap_or(u8::MAX);
+                slot[1] = u8::try_from(acc[1] / samples).unwrap_or(u8::MAX);
+                slot[2] = u8::try_from(acc[2] / samples).unwrap_or(u8::MAX);
+                slot[3] = u8::try_from(acc[3] / samples).unwrap_or(u8::MAX);
+            }
+        }
+    }
+    (out, dst_width, dst_height)
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mip upload needs both textures, the allocation map, and the completed bitmap"
+)]
+fn write_completed_preview_mip(
+    queue: &wgpu::Queue,
+    storage: PreviewStorage,
+    key: PreviewKey,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    atlas_texture: &wgpu::Texture,
+    detail_texture: &wgpu::Texture,
+    allocations: &HashMap<PreviewKey, AtlasAllocation>,
+) {
+    if ATLAS_MIP_LEVELS < 2 || width < 2 || height < 2 {
+        return;
+    }
+    let (mip, mip_width, mip_height) = box_downsample_rgba(rgba, width, height);
+    match storage {
+        PreviewStorage::Atlas => {
+            let Some(allocation) = allocations.get(&key) else {
+                return;
+            };
+            write_rgba_strip(
+                queue,
+                atlas_texture,
+                wgpu::Origin3d {
+                    x: allocation.x / 2,
+                    y: allocation.y / 2,
+                    z: allocation.page,
+                },
+                &mip,
+                mip_width,
+                mip_height,
+                1,
+            );
+        }
+        PreviewStorage::PhotoDetail => {
+            write_rgba_strip(
+                queue,
+                detail_texture,
+                wgpu::Origin3d::ZERO,
+                &mip,
+                mip_width,
+                mip_height,
+                1,
+            );
+        }
+    }
 }
 
 fn point_in_rect(point: [f64; 2], rect: [f32; 4]) -> bool {
@@ -1838,9 +2010,10 @@ mod tests {
         AtlasAllocation, BROWSE_PREVIEW_LOD, CameraUniform, FRAME_LATENCY_WINDOW_SIZE, FrameLatencyWindow,
         INSPECT_PREVIEW_LOD, LayoutMode, PHOTO_DETAIL_FLAG, PHOTO_DETAIL_MAX_EDGE, PhotoDetailSlot,
         PreviewKey, PreviewStorage, ResidentPreview, SceneAsset, SyntheticRenderer, atlas_usable_edge,
-        build_scene_nodes, canvas_page_window, generate_instances, generate_scene_instances,
-        grid_page_window, hit_test_scene, is_resident_preview_target, preview_storage_for_size,
-        query_scene_visibility, scene_asset_rect, scene_rect, scene_rect_for_asset,
+        box_downsample_rgba, build_scene_nodes, canvas_page_window, dominant_color_from_rgba,
+        generate_instances, generate_scene_instances, grid_page_window, hit_test_scene,
+        is_resident_preview_target, preview_storage_for_size, query_scene_visibility, scene_asset_rect,
+        scene_rect, scene_rect_for_asset, seeded_color,
     };
 
     #[test]
@@ -1969,7 +2142,8 @@ mod tests {
             },
         );
         for layout in [LayoutMode::Grid, LayoutMode::Canvas] {
-            let instances = generate_scene_instances(layout, &assets, &allocations, 0.0, None);
+            let instances =
+                generate_scene_instances(layout, &assets, &allocations, 0.0, None, &HashMap::new());
             assert_eq!(instances.len(), assets.len());
             assert!(
                 instances
@@ -2059,8 +2233,14 @@ mod tests {
             selected: false,
             active: true,
         };
-        let instances =
-            generate_scene_instances(LayoutMode::Focus, &[asset], &allocations, 0.0, Some(&detail));
+        let instances = generate_scene_instances(
+            LayoutMode::Focus,
+            &[asset],
+            &allocations,
+            0.0,
+            Some(&detail),
+            &HashMap::new(),
+        );
         assert_eq!(instances.len(), 1);
         assert_eq!(
             instances[0].texture_info[1] & PHOTO_DETAIL_FLAG,
@@ -2390,12 +2570,24 @@ mod tests {
             grid_rect: Some([300.0, 40.0, 160.0, 90.0]),
             ..asset
         };
-        let faded =
-            generate_scene_instances(LayoutMode::Focus, &[asset, neighbor], &HashMap::new(), 0.4, None);
+        let faded = generate_scene_instances(
+            LayoutMode::Focus,
+            &[asset, neighbor],
+            &HashMap::new(),
+            0.4,
+            None,
+            &HashMap::new(),
+        );
         assert_eq!(faded.len(), 2);
         assert!((faded[1].color[3] - 0.4).abs() < 1.0e-5);
-        let hidden =
-            generate_scene_instances(LayoutMode::Focus, &[asset, neighbor], &HashMap::new(), 0.0, None);
+        let hidden = generate_scene_instances(
+            LayoutMode::Focus,
+            &[asset, neighbor],
+            &HashMap::new(),
+            0.0,
+            None,
+            &HashMap::new(),
+        );
         assert_eq!(hidden.len(), 1);
     }
 
@@ -2486,7 +2678,14 @@ mod tests {
                 active: true,
             },
         ];
-        let instances = generate_scene_instances(LayoutMode::Focus, &assets, &HashMap::new(), 0.0, None);
+        let instances = generate_scene_instances(
+            LayoutMode::Focus,
+            &assets,
+            &HashMap::new(),
+            0.0,
+            None,
+            &HashMap::new(),
+        );
         let (nodes, asset_indices) = build_scene_nodes(LayoutMode::Focus, &assets);
 
         assert_eq!(instances.len(), 1);
@@ -2514,7 +2713,14 @@ mod tests {
                 active: index == 0,
             })
             .collect::<Vec<_>>();
-        let instances = generate_scene_instances(LayoutMode::Compare, &assets, &HashMap::new(), 0.0, None);
+        let instances = generate_scene_instances(
+            LayoutMode::Compare,
+            &assets,
+            &HashMap::new(),
+            0.0,
+            None,
+            &HashMap::new(),
+        );
         let (nodes, asset_indices) = build_scene_nodes(LayoutMode::Compare, &assets);
 
         assert_eq!(instances.len(), 6);
@@ -3152,5 +3358,74 @@ mod tests {
             classified_justified_tile(past_row).is_none(),
             "pixels past the justified row must stay clear, got {past_row:?}"
         );
+    }
+
+    #[test]
+    fn dominant_color_averages_a_solid_preview() {
+        let rgba = vec![40_u8, 80, 160, 255, 40, 80, 160, 255];
+        let color = dominant_color_from_rgba(&rgba, 2, 1);
+        assert!(color.is_some());
+        let Some(color) = color else {
+            return;
+        };
+        assert!((color[0] - 40.0 / 255.0).abs() < 1.0e-5);
+        assert!((color[1] - 80.0 / 255.0).abs() < 1.0e-5);
+        assert!((color[2] - 160.0 / 255.0).abs() < 1.0e-5);
+        assert!((color[3] - 1.0).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn box_downsample_averages_each_2x2_block() {
+        let rgba = [
+            255_u8, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+        ];
+        let (mip, width, height) = box_downsample_rgba(&rgba, 2, 2);
+        assert_eq!((width, height), (1, 1));
+        assert_eq!(mip, vec![127, 127, 127, 255]);
+    }
+
+    #[test]
+    fn scene_placeholder_uses_decoded_color_instead_of_the_seed() {
+        let asset = SceneAsset {
+            grid_rect: Some([0.0, 0.0, 80.0, 60.0]),
+            asset_key: 7,
+            layout_index: 0,
+            resident: true,
+            aspect_ratio: 4.0 / 3.0,
+            color_seed: 1,
+            quarter_turns: 0,
+            straighten_degrees: 0.0,
+            crop_rect: [0.0, 0.0, 1.0, 1.0],
+            crop_editing: false,
+            canvas_rect: None,
+            selected: false,
+            active: true,
+        };
+        let seed = seeded_color(1);
+        let placeholder = [0.2, 0.4, 0.8, 1.0];
+        let mut colors = HashMap::new();
+        colors.insert(7, placeholder);
+        let seeded = generate_scene_instances(
+            LayoutMode::Grid,
+            &[asset],
+            &HashMap::new(),
+            0.0,
+            None,
+            &HashMap::new(),
+        );
+        let painted =
+            generate_scene_instances(LayoutMode::Grid, &[asset], &HashMap::new(), 0.0, None, &colors);
+        for (channel, (got, want)) in seeded[0].color.iter().zip(seed).enumerate() {
+            assert!(
+                (got - want).abs() < 1.0e-6,
+                "seeded channel {channel} {got} != {want}"
+            );
+        }
+        for (channel, (got, want)) in painted[0].color.iter().zip(placeholder).enumerate() {
+            assert!(
+                (got - want).abs() < 1.0e-6,
+                "placeholder channel {channel} {got} != {want}"
+            );
+        }
     }
 }

@@ -2859,6 +2859,17 @@ impl CatalogStore {
         Ok(())
     }
 
+    /// Counts persisted cache-entry rows.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the query fails.
+    pub fn cache_entry_count(&self) -> Result<i64, CatalogError> {
+        self.connection
+            .query_row("SELECT COUNT(*) FROM cache_entries", [], |row| row.get(0))
+            .map_err(CatalogError::from)
+    }
+
     /// Finds the most recently accessed path for an exact cache representation.
     ///
     /// # Errors
@@ -12679,6 +12690,30 @@ mod tests {
             store.list_browse_assets(report.root_id, 0, 10)?.assets[0]
                 .preview_cache_path
                 .is_none()
+        );
+
+        let resolved = store.resolve_native_location(asset.asset_id, location_key)?;
+        store.upsert_cache_entry(&CacheEntryRecord {
+            cache_key: "fingerprinted-preview-retagged".to_owned(),
+            asset_id: asset.asset_id,
+            representation: "preview".to_owned(),
+            lod: 160,
+            geometry_revision: 0,
+            color_space: "srgb".to_owned(),
+            relative_path: preview_path,
+            byte_size: 64,
+            source_location_key: Some(resolved.location_key),
+            source_file_id_key: resolved.expected_file_id_key,
+            source_byte_size: Some(resolved.expected_byte_size),
+            source_modified_at_ms: Some(resolved.expected_modified_at_ms),
+            last_accessed_at: 3,
+            created_at: 3,
+        })?;
+        assert_eq!(
+            store.list_browse_assets(report.root_id, 0, 10)?.assets[0]
+                .preview_cache_path
+                .as_deref(),
+            Some("previews/fingerprinted.rgba")
         );
         Ok(())
     }

@@ -12,6 +12,49 @@ async function focusViewport(): Promise<void> {
   });
 }
 
+/** Dispatch on `window` so Photo inspect keys do not depend on WebDriver's active element. */
+async function dispatchWindowKey(
+  key: 'z' | '0' | '1',
+  primary = false,
+): Promise<{
+  readonly defaultPrevented: boolean;
+  readonly layout: string | null;
+  readonly inspect: string | null;
+  readonly menu: string | null;
+  readonly active: string | null;
+}> {
+  return browser.execute(
+    (keyName: 'z' | '0' | '1', usePrimary: boolean) => {
+      const surface = document.querySelector('[data-testid="atlas-viewport"] [role="listbox"]');
+      if (surface instanceof HTMLElement) surface.focus();
+      const event = new KeyboardEvent('keydown', {
+        key: keyName,
+        code: keyName === 'z' ? 'KeyZ' : keyName === '1' ? 'Digit1' : 'Digit0',
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        ctrlKey: usePrimary,
+      });
+      window.dispatchEvent(event);
+      const app = document.querySelector('[data-testid="atlas-app"]');
+      const menu = document.querySelector('[role="menu"][data-open]');
+      const active = document.activeElement;
+      return {
+        defaultPrevented: event.defaultPrevented,
+        layout: app?.getAttribute('data-layout-mode') ?? null,
+        inspect: app?.getAttribute('data-focus-inspect') ?? null,
+        menu: menu instanceof HTMLElement ? (menu.getAttribute('data-testid') ?? menu.tagName) : null,
+        active:
+          active instanceof HTMLElement
+            ? `${active.tagName}:${active.getAttribute('data-testid') ?? ''}:${active.getAttribute('role') ?? ''}`
+            : null,
+      };
+    },
+    key,
+    primary,
+  );
+}
+
 export function registerKeyboardOwnershipTests(prepareLibrary: () => Promise<void>): void {
   describe('viewport keyboard ownership', () => {
     beforeEach(prepareLibrary);
@@ -63,6 +106,40 @@ export function registerKeyboardOwnershipTests(prepareLibrary: () => Promise<voi
       await focusViewport();
       await browser.keys('Enter');
       await expect($('[data-testid="atlas-app"]')).toHaveAttribute('data-layout-mode', 'focus');
+    });
+
+    it('toggles Photo between fit and 100 % with Z, primary+1/0 and double-click', async () => {
+      const app = $('[data-testid="atlas-app"]');
+      await $('[data-testid="layout-grid"]').click();
+      await focusViewport();
+      await browser.keys('Enter');
+      await expect(app).toHaveAttribute('data-layout-mode', 'focus');
+      await expect(app).toHaveAttribute('data-focus-inspect', 'fit');
+      await expect($('[data-testid="focus-fit"]')).toHaveAttribute(
+        'aria-label',
+        expect.stringContaining('Z'),
+      );
+
+      const toggled = await dispatchWindowKey('z');
+      if (!toggled.defaultPrevented) {
+        throw new Error(`Z was not claimed by Photo inspect shortcuts: ${JSON.stringify(toggled)}`);
+      }
+      await expect(app).toHaveAttribute('data-focus-inspect', 'actual');
+      await expect(app).toHaveAttribute('data-inspect-immersive', 'true');
+      await dispatchWindowKey('z');
+      await expect(app).toHaveAttribute('data-focus-inspect', 'fit');
+
+      await dispatchWindowKey('1', true);
+      await expect(app).toHaveAttribute('data-focus-inspect', 'actual');
+      await dispatchWindowKey('0', true);
+      await expect(app).toHaveAttribute('data-focus-inspect', 'fit');
+
+      const surface = $('[data-testid="atlas-viewport"] [role="listbox"]');
+      await surface.doubleClick();
+      await expect(app).toHaveAttribute('data-focus-inspect', 'actual');
+      await surface.doubleClick();
+      await expect(app).toHaveAttribute('data-focus-inspect', 'fit');
+      await expect(app).toHaveAttribute('data-layout-mode', 'focus');
     });
 
     it('executes a recorded primary-modified rotation exactly once', async () => {

@@ -74,6 +74,20 @@ describe('palette command catalog', () => {
     expect(isPaletteCommandAvailable('compare', empty)).toBe(false);
     expect(isPaletteCommandAvailable('rotate-clockwise', { ...empty, selectedCount: 1 })).toBe(true);
     expect(isPaletteCommandAvailable('focus', { ...empty, selectedCount: 1 })).toBe(true);
+    expect(isPaletteCommandAvailable('reveal-in-file-manager', empty)).toBe(false);
+    expect(isPaletteCommandAvailable('copy-selection-path', { ...empty, selectedCount: 1 })).toBe(true);
+  });
+
+  it('offers 100 % only in Photo and labels the fixed inspect shortcuts', () => {
+    const grid = { selectedCount: 1, rootAvailable: true, renameActive: false, layoutMode: 'grid' as const };
+    expect(isPaletteCommandAvailable('focus-actual-size', grid)).toBe(false);
+    expect(isPaletteCommandAvailable('focus-actual-size', { ...grid, layoutMode: 'focus' })).toBe(true);
+    expect(paletteShortcutMeta('reset-camera', DEFAULT_SHORTCUT_BINDINGS, true)).toBe('⌘0');
+    expect(paletteShortcutMeta('focus-actual-size', DEFAULT_SHORTCUT_BINDINGS, false)).toBe('Ctrl+1');
+    expect(paletteShortcutMeta('toggle-fullscreen', DEFAULT_SHORTCUT_BINDINGS, true)).toBe('⌃⌘F');
+    expect(paletteShortcutMeta('reveal-in-file-manager', DEFAULT_SHORTCUT_BINDINGS, false)).toBe(
+      'Ctrl+Alt+R',
+    );
   });
 
   it('uses the registered shortcut labels', () => {

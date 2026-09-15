@@ -79,10 +79,10 @@ const retina = scheduling.buildPreviewCandidates(
   locationKey(1),
   [],
   false,
-  { cssWidth: 1800, cssHeight: 1200, dpiScale: 2 },
+  { cssWidth: 1800, cssHeight: 1200, dpiScale: 2, fitMarginCss: 16 },
 );
 assert(
-  retina[0].lod === 160 && retina[1].lod === 2944 && retina[1].lod !== 4096,
+  retina[0].lod === 160 && retina[1].lod === 3115 && retina[1].lod !== 4096,
   'Retina Fit must request a screen-sized decode instead of 4096',
 );
 assert(

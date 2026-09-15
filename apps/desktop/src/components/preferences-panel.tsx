@@ -680,6 +680,13 @@ export function PreferencesPanel({
                   onCheckedChange={(keepView) => onUpdate({ keepView })}
                 />
                 <ToggleRow
+                  id="pref-fit-upscale-small"
+                  label="Agrandir les petites images"
+                  hint="Ajuster étire une image plus petite que la fenêtre. Sinon elle reste à 100 %."
+                  checked={preferences.fitUpscaleSmall}
+                  onCheckedChange={(fitUpscaleSmall) => onUpdate({ fitUpscaleSmall })}
+                />
+                <ToggleRow
                   id="pref-wrap-folder"
                   label="Boucler le dossier"
                   hint="Passe de la dernière image à la première, et inversement."

@@ -9,6 +9,8 @@ interface FocusNavigateControlsProps {
   readonly nextLabel: string;
   readonly onNavigate: (delta: -1 | 1) => void;
   readonly counter: { readonly index: number; readonly total: number } | null;
+  /** Displayed scale label, e.g. « 100 % »; empty hides the zoom part of the chip. */
+  readonly zoomLabel?: string;
 }
 
 const styles = stylex.create({
@@ -95,7 +97,9 @@ export function FocusNavigateControls({
   nextLabel,
   onNavigate,
   counter,
+  zoomLabel = '',
 }: FocusNavigateControlsProps) {
+  const showChip = counter !== null || zoomLabel !== '';
   return (
     <nav {...stylex.props(styles.root)} aria-label="Navigation des images">
       <div {...stylex.props(styles.previous)}>
@@ -112,9 +116,19 @@ export function FocusNavigateControls({
           <ChevronLeft size={18} strokeWidth={1.7} aria-hidden="true" />
         </button>
       </div>
-      {counter ? (
+      {showChip ? (
         <div data-testid="focus-photo-counter" {...stylex.props(styles.counter)} aria-live="polite">
-          {counter.index} / {counter.total}
+          {counter ? (
+            <span data-testid="focus-photo-position">
+              {counter.index} / {counter.total}
+            </span>
+          ) : null}
+          {counter && zoomLabel !== '' ? <span aria-hidden="true"> · </span> : null}
+          {zoomLabel !== '' ? (
+            <span data-testid="focus-zoom-percent" aria-label={`Zoom ${zoomLabel}`}>
+              {zoomLabel}
+            </span>
+          ) : null}
         </div>
       ) : null}
       <div {...stylex.props(styles.next)}>

@@ -1,6 +1,12 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import { DEFAULT_UI_PREFERENCES, parseInterfaceMode, parseUiPreferences, useUiStore } from './use-ui-store';
+import {
+  DEFAULT_UI_PREFERENCES,
+  focusFitMarginCss,
+  parseInterfaceMode,
+  parseUiPreferences,
+  useUiStore,
+} from './use-ui-store';
 
 describe('UI store', () => {
   beforeEach(() => {
@@ -87,6 +93,19 @@ describe('UI store', () => {
       wrapFolder: true,
       photoCounterVisible: false,
     });
+  });
+
+  it('keeps Ajuster at 100 % for small photos unless the user opts into upscaling', () => {
+    expect(parseUiPreferences(null).fitUpscaleSmall).toBe(false);
+    expect(parseUiPreferences(JSON.stringify({ fitUpscaleSmall: true })).fitUpscaleSmall).toBe(true);
+    expect(parseUiPreferences(JSON.stringify({ fitUpscaleSmall: 'yes' })).fitUpscaleSmall).toBe(false);
+  });
+
+  it('drops the Ajuster margin only when no horizontal chrome bar frames the photo', () => {
+    expect(focusFitMarginCss({ toolbarVisible: true, statusBarVisible: false })).toBe(16);
+    expect(focusFitMarginCss({ toolbarVisible: false, statusBarVisible: true })).toBe(16);
+    expect(focusFitMarginCss({ toolbarVisible: false, statusBarVisible: false })).toBe(0);
+    expect(focusFitMarginCss(DEFAULT_UI_PREFERENCES)).toBe(16);
   });
 
   it('accepts only the 512 MiB, 2 GiB and 8 GiB preview cache budgets', () => {

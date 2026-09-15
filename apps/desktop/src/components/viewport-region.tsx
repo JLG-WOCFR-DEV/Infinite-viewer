@@ -24,7 +24,9 @@ import {
 } from 'react';
 
 import { isVectorMediaType } from '../hooks/preview-scheduling';
+import { formatZoomPercent, useFocusZoomPercent } from '../hooks/use-focus-zoom-percent';
 import { useViewportInput } from '../hooks/use-viewport-input';
+import { resolveDoubleClickInspect } from '../keyboard-shortcuts';
 import {
   pickViewportAsset,
   readViewportAccessibility,
@@ -60,6 +62,11 @@ interface ViewportRegionProps {
   readonly zoomSensitivity: number;
   readonly onItemSelect: (itemId: string | null, mode?: AssetSelectionMode) => void;
   readonly onItemActivate: (itemId: string) => void;
+  /** Photo only: double-click toggles Ajuster ↔ 100 % anchored on the cursor. */
+  readonly focusInspect?: 'fit' | 'actual';
+  readonly onFocusInspect?:
+    | ((mode: 'fit' | 'actual', anchor?: readonly [number, number]) => void)
+    | undefined;
   readonly onOpenFolder: () => void;
   readonly onOpenImage?: (() => void) | undefined;
   readonly onOpenSamples: () => void;
@@ -441,6 +448,8 @@ export function ViewportRegion({
   zoomSensitivity,
   onItemSelect,
   onItemActivate,
+  focusInspect = 'fit',
+  onFocusInspect,
   onOpenFolder,
   onOpenImage,
   onOpenSamples,
@@ -521,10 +530,21 @@ export function ViewportRegion({
     [consumeSuppressedClick, layoutMode, onItemSelect],
   );
 
+  const zoomPercent = useFocusZoomPercent(layoutMode === 'focus');
+
   const handleDoubleClick = useCallback(
     (event: ReactMouseEvent<HTMLElement>) => {
       if (consumeSuppressedClick()) return;
       const rect = event.currentTarget.getBoundingClientRect();
+      if (layoutMode === 'focus' && onFocusInspect) {
+        // Photo already shows one image: double-click inspects the pointed detail at 100 %
+        // and a second double-click fits again, like Preview and Lightroom's loupe.
+        onFocusInspect(resolveDoubleClickInspect(focusInspect), [
+          Math.max(event.clientX - rect.left, 0),
+          Math.max(event.clientY - rect.top, 0),
+        ]);
+        return;
+      }
       void pickViewportAsset({
         x: Math.max(event.clientX - rect.left, 0),
         y: Math.max(event.clientY - rect.top, 0),
@@ -536,7 +556,7 @@ export function ViewportRegion({
         })
         .catch((error: unknown) => console.error('Viewport activation failed', error));
     },
-    [consumeSuppressedClick, layoutMode, onItemActivate, onItemSelect],
+    [consumeSuppressedClick, focusInspect, layoutMode, onFocusInspect, onItemActivate, onItemSelect],
   );
 
   useEffect(() => {
@@ -785,6 +805,7 @@ export function ViewportRegion({
           nextLabel={navigateNextLabel}
           onNavigate={onNavigateFocus}
           counter={photoCounter}
+          zoomLabel={zoomPercent === null ? '' : formatZoomPercent(zoomPercent)}
         />
       ) : null}
     </main>

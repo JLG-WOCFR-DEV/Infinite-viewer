@@ -925,13 +925,13 @@ describe('Infinite Viewer browser shell', () => {
     await expect($('[data-testid="focus-navigate-previous"]')).toBeDisplayed();
     await expect($('[data-testid="focus-navigate-previous"]')).toBeDisabled();
     await expect($('[data-testid="focus-navigate-next"]')).toBeEnabled();
-    await expect($('[data-testid="focus-photo-counter"]')).toHaveText('1 / 2');
+    await expect($('[data-testid="focus-photo-position"]')).toHaveText('1 / 2');
     await $('[data-testid="focus-navigate-next"]').click();
     expect((await readLibrarySelection()).selectedLocationKey).toBe(locationKeys[1]);
-    await expect($('[data-testid="focus-photo-counter"]')).toHaveText('2 / 2');
+    await expect($('[data-testid="focus-photo-position"]')).toHaveText('2 / 2');
     await $('[data-testid="focus-navigate-previous"]').click();
     expect((await readLibrarySelection()).selectedLocationKey).toBe(locationKeys[0]);
-    await expect($('[data-testid="focus-photo-counter"]')).toHaveText('1 / 2');
+    await expect($('[data-testid="focus-photo-position"]')).toHaveText('1 / 2');
     await expect($('[data-testid="focus-actual-size"]')).toBeDisplayed();
     await $('[data-testid="focus-actual-size"]').click();
     await expect(app).toHaveAttribute('data-focus-inspect', 'actual');
@@ -952,7 +952,7 @@ describe('Infinite Viewer browser shell', () => {
     await expect(app).toHaveAttribute('data-focus-inspect', 'fit');
     await expect(app).toHaveAttribute('data-inspect-immersive', 'false');
     await expect(app).toHaveAttribute('data-layout-mode', 'focus');
-    await expect($('[data-testid="focus-photo-counter"]')).toHaveText('2 / 2');
+    await expect($('[data-testid="focus-photo-position"]')).toHaveText('2 / 2');
     await browser.keys('Escape');
     await expect(app).toHaveAttribute('data-layout-mode', 'grid');
     await expect(app).toHaveAttribute('data-focus-session', 'none');

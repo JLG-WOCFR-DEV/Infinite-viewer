@@ -2,6 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufReader, BufWriter, Write};
 use std::path::PathBuf;
 use std::process;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -13,7 +15,9 @@ use atlas_media_protocol::{
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::codec::{CodecError, DecodedPreview, decode_preview, extract_embedded_preview, inspect_source};
+use crate::codec::{
+    CodecError, DecodedPreview, decode_preview_with_cancel, extract_embedded_preview, inspect_source,
+};
 use crate::lease::{LeaseError, LeaseManager};
 use crate::{MediaScheduler, hello_event};
 
@@ -66,6 +70,7 @@ pub struct WorkerRuntime {
     lease_manager: LeaseManager,
     scheduler: MediaScheduler,
     active: HashMap<Uuid, MediaJob>,
+    active_cancels: HashMap<Uuid, Arc<AtomicBool>>,
     cancelled_active: HashSet<Uuid>,
     cancellation_notified: HashSet<Uuid>,
     health: WorkerHealth,
@@ -87,6 +92,7 @@ impl WorkerRuntime {
             lease_manager: LeaseManager::new(lease_directory)?,
             scheduler: MediaScheduler::default(),
             active: HashMap::new(),
+            active_cancels: HashMap::new(),
             cancelled_active: HashSet::new(),
             cancellation_notified: HashSet::new(),
             health: WorkerHealth::Starting,
@@ -176,7 +182,8 @@ impl WorkerRuntime {
             }
             WorkerCommand::Cancel { job_id } => {
                 self.scheduler.cancel(job_id);
-                if self.active.contains_key(&job_id) {
+                if let Some(cancel) = self.active_cancels.get(&job_id) {
+                    cancel.store(true, Ordering::Relaxed);
                     self.cancelled_active.insert(job_id);
                 }
                 self.notify_cancelled(job_id, writer)?;
@@ -204,11 +211,13 @@ impl WorkerRuntime {
             };
             let job_id = job.id;
             let asset_id = job.asset_id;
+            let cancel = Arc::new(AtomicBool::new(false));
             self.active.insert(job_id, job.clone());
+            self.active_cancels.insert(job_id, cancel.clone());
             Self::emit(writer, &WorkerEvent::JobStarted { job_id, asset_id })?;
             let thread_tx = result_tx.clone();
             thread::spawn(move || {
-                let result = execute_job(&job);
+                let result = execute_job(&job, &cancel);
                 let _send_result = thread_tx.send(ExecutionOutcome { job, result });
             });
         }
@@ -224,8 +233,9 @@ impl WorkerRuntime {
             let job_id = outcome.job.id;
             let asset_id = outcome.job.asset_id;
             self.active.remove(&job_id);
+            self.active_cancels.remove(&job_id);
 
-            if self.cancelled_active.remove(&job_id) {
+            if self.cancelled_active.remove(&job_id) || matches!(outcome.result, Err(CodecError::Cancelled)) {
                 self.notify_cancelled(job_id, writer)?;
                 continue;
             }
@@ -367,16 +377,21 @@ fn spawn_stdin_reader(sender: Sender<Inbound>) {
     });
 }
 
-fn execute_job(job: &MediaJob) -> Result<ExecutionPayload, CodecError> {
+fn execute_job(job: &MediaJob, cancel: &AtomicBool) -> Result<ExecutionPayload, CodecError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(CodecError::Cancelled);
+    }
     match job.kind {
         MediaJobKind::ScanMetadata => inspect_source(&job.source).map(ExecutionPayload::Metadata),
         MediaJobKind::DecodePreview { max_edge } => {
-            decode_preview(&job.source, max_edge).map(ExecutionPayload::Preview)
+            decode_preview_with_cancel(&job.source, max_edge, cancel).map(ExecutionPayload::Preview)
         }
         MediaJobKind::ExtractEmbeddedPreview { max_edge } => {
             extract_embedded_preview(&job.source, max_edge).map(ExecutionPayload::Preview)
         }
-        MediaJobKind::BuildLod { edge } => decode_preview(&job.source, edge).map(ExecutionPayload::Preview),
+        MediaJobKind::BuildLod { edge } => {
+            decode_preview_with_cancel(&job.source, edge, cancel).map(ExecutionPayload::Preview)
+        }
     }
 }
 
@@ -477,6 +492,7 @@ fn failure_code(error: &CodecError) -> WorkerFailureCode {
         | CodecError::SourceChangedDuringDecode => WorkerFailureCode::SourceChanged,
         CodecError::SourceIdentityUnavailable => WorkerFailureCode::SourceIdentityUnavailable,
         CodecError::SourceNotRegularFile => WorkerFailureCode::SourceNotRegular,
+        CodecError::Cancelled => WorkerFailureCode::InvalidRequest,
     }
 }
 
@@ -579,6 +595,10 @@ mod tests {
                 atlas_psd_codec::PsdCodecError::UnsupportedPrediction,
             )),
             WorkerFailureCode::UnsupportedFormat
+        );
+        assert_eq!(
+            failure_code(&CodecError::Cancelled),
+            WorkerFailureCode::InvalidRequest
         );
     }
 }

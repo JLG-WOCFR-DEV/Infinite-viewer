@@ -157,16 +157,27 @@ pub enum ViewportFocusInspectMode {
     Actual,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewportFocusInspectPayload {
     pub mode: ViewportFocusInspectMode,
+    /// Viewport CSS pixel to keep fixed when switching to 100 % (double-click inspect).
+    #[serde(default)]
+    pub anchor: Option<[f32; 2]>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewportKeepViewPayload {
     pub keep_view: bool,
+}
+
+/// Ajuster policy: CSS margin kept around the photo and whether small photos may be enlarged.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportFocusFitPolicyPayload {
+    pub margin_css: f32,
+    pub upscale_small: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -228,6 +239,10 @@ pub struct ViewportDisplayedPreviewSnapshot {
     pub screen_css_width: Option<f32>,
     pub screen_css_height: Option<f32>,
     pub dpi_scale: f32,
+    /// Displayed scale of the Focus photo: 100 = one source pixel per physical pixel
+    /// (per CSS pixel for vector sources). `None` outside Focus or before the source is known.
+    #[serde(default)]
+    pub zoom_percent: Option<f32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

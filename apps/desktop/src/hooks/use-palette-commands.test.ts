@@ -16,6 +16,7 @@ function options(overrides: Partial<UsePaletteCommandsOptions> = {}): UsePalette
     sidebarVisible: true,
     inspectorVisible: false,
     diagnosticConsoleOpen: false,
+    nativeFullscreen: false,
     renameActive: false,
     rootAvailable: false,
     selectedCount: 0,
@@ -33,12 +34,16 @@ function options(overrides: Partial<UsePaletteCommandsOptions> = {}): UsePalette
     onSelectAll: vi.fn<() => void>(),
     onOpenRename: vi.fn<() => void>(),
     onResetCamera: vi.fn<() => void>(),
+    onFocusActualSize: vi.fn<() => void>(),
     onRotate: vi.fn<() => void>(),
     onSetCrop: vi.fn<() => void>(),
     onToggleSidebar: vi.fn<() => void>(),
     onToggleInspector: vi.fn<() => void>(),
     onSetTheme: vi.fn<() => void>(),
     onToggleDiagnosticConsole: vi.fn<() => void>(),
+    onToggleNativeFullscreen: vi.fn<() => void>(),
+    onRevealInFileManager: vi.fn<() => void>(),
+    onCopySelectionPath: vi.fn<() => void>(),
     ...overrides,
   };
 }
@@ -53,6 +58,20 @@ describe('usePaletteCommands', () => {
     expect(searched[0]?.group).toBe('Avancé');
   });
 
+  it('offers 100 % in Photo with its shortcut and greys it out elsewhere', () => {
+    const grid = usePaletteCommands(options({ query: '100 %', rootAvailable: true, selectedCount: 1 }));
+    expect(grid.find((command) => command.id === 'focus-actual-size')?.disabled).toBe(true);
+    const state = options({ query: '100 %', rootAvailable: true, selectedCount: 1, layoutMode: 'focus' });
+    const photo = usePaletteCommands(state);
+    const actual = photo.find((command) => command.id === 'focus-actual-size');
+    expect(actual?.disabled).toBe(false);
+    expect(actual?.meta).toMatch(/0|1/u);
+    actual?.run();
+    expect(state.onFocusActualSize).toHaveBeenCalledOnce();
+    const fit = usePaletteCommands(options({ query: 'Ajuster', rootAvailable: true, layoutMode: 'focus' }));
+    expect(fit.find((command) => command.id === 'reset-camera')?.label).toBe('Ajuster l’image à la fenêtre');
+  });
+
   it('does not offer rotation or Focus without a selected image', () => {
     const searched = usePaletteCommands(options({ query: 'tourner', rootAvailable: true }));
     expect(searched.find((command) => command.id === 'rotate-clockwise')?.disabled).toBe(true);
@@ -60,5 +79,20 @@ describe('usePaletteCommands', () => {
     expect(focus.find((command) => command.id === 'focus')?.disabled).toBe(true);
     const ready = usePaletteCommands(options({ query: 'tourner', rootAvailable: true, selectedCount: 1 }));
     expect(ready.find((command) => command.id === 'rotate-clockwise')?.disabled).toBe(false);
+  });
+
+  it('offers Finder reveal and fullscreen once a file is selected', () => {
+    const empty = usePaletteCommands(options({ query: 'Révéler', rootAvailable: true }));
+    expect(empty.find((command) => command.id === 'reveal-in-file-manager')?.disabled).toBe(true);
+    const state = options({ query: 'Révéler', rootAvailable: true, selectedCount: 1 });
+    const ready = usePaletteCommands(state);
+    const reveal = ready.find((command) => command.id === 'reveal-in-file-manager');
+    expect(reveal?.disabled).toBe(false);
+    reveal?.run();
+    expect(state.onRevealInFileManager).toHaveBeenCalledOnce();
+    const fullscreen = usePaletteCommands(options({ query: 'Plein écran', nativeFullscreen: true }));
+    expect(fullscreen.find((command) => command.id === 'toggle-fullscreen')?.label).toBe(
+      'Quitter le plein écran',
+    );
   });
 });

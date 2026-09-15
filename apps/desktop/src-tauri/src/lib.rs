@@ -1,5 +1,6 @@
 mod app_paths;
 mod catalog_migration;
+mod file_manager;
 mod file_type_host;
 mod library_commands;
 mod library_watcher;
@@ -33,13 +34,15 @@ use std::time::{Duration, Instant};
 use app_paths::app_data_directory;
 use atlas_app::{
     PreviewIngestResult, ViewportAccessibilitySnapshot, ViewportBenchmarkSnapshot,
-    ViewportDisplayedPreviewSnapshot, ViewportFocusInspectPayload, ViewportGridDensityPayload,
-    ViewportGridLayoutItem, ViewportGridNavigatePayload, ViewportGridNavigateResult, ViewportGridSnapshot,
-    ViewportInputBatch, ViewportInputResult, ViewportKeepViewPayload, ViewportPageWindow,
-    ViewportPickPayload, ViewportPickResult, ViewportReplayResult, ViewportRevealPayload,
-    ViewportScenePayload, ViewportSyncPayload, ViewportSyncResult, ViewportVisibilitySnapshot,
+    ViewportDisplayedPreviewSnapshot, ViewportFocusFitPolicyPayload, ViewportFocusInspectPayload,
+    ViewportGridDensityPayload, ViewportGridLayoutItem, ViewportGridNavigatePayload,
+    ViewportGridNavigateResult, ViewportGridSnapshot, ViewportInputBatch, ViewportInputResult,
+    ViewportKeepViewPayload, ViewportPageWindow, ViewportPickPayload, ViewportPickResult,
+    ViewportReplayResult, ViewportRevealPayload, ViewportScenePayload, ViewportSyncPayload,
+    ViewportSyncResult, ViewportVisibilitySnapshot,
 };
 use atlas_media_protocol::{BufferLease, ColorSpace, ImageBufferDescriptor, PixelFormat};
+use file_manager::{photo_copy_path, photo_reveal_in_file_manager, photo_toggle_fullscreen};
 use file_type_host::FileTypeHostState;
 use library_commands::{
     LIBRARY_DROP_HOVER_EVENT, LIBRARY_FOLDER_GRANTED_EVENT, LIBRARY_FOLDER_REJECTED_EVENT, LibraryScanState,
@@ -71,7 +74,7 @@ use media_worker_host::{
 use media_worker_host::{media_worker_e2e_job_outcome, media_worker_e2e_reject_stale_preview};
 use preview_cache::{
     PreviewCacheBudgetState, find_preview_path, load_preview, persist_preview,
-    schedule_preview_cache_maintenance,
+    schedule_preview_cache_maintenance, should_persist_preview_lod,
 };
 use rename_commands::{
     RenameCommandState, rename_execute, rename_operation_report, rename_operation_status,
@@ -134,6 +137,7 @@ macro_rules! desktop_invoke_handler {
             viewport_grid_snapshot,
             viewport_set_focus_inspect,
             viewport_set_keep_view,
+            viewport_set_focus_fit_policy,
             preview_cache_set_budget,
             library_scan_folder,
             library_choose_folder,
@@ -169,6 +173,9 @@ macro_rules! desktop_invoke_handler {
             media_worker_cancel,
             media_worker_release_lease,
             media_worker_restart,
+            photo_toggle_fullscreen,
+            photo_reveal_in_file_manager,
+            photo_copy_path,
             viewer_choose_image,
             viewer_snapshot,
             viewer_navigate,
@@ -923,7 +930,10 @@ async fn viewport_set_focus_inspect(
     let host = host_guard
         .as_mut()
         .ok_or_else(|| "viewport host must be initialized before focus inspect".to_owned())?;
-    let result = host.set_focus_inspect(payload.mode)?;
+    let anchor = payload
+        .anchor
+        .filter(|anchor| anchor.iter().all(|value| value.is_finite() && *value >= 0.0));
+    let result = host.set_focus_inspect(payload.mode, anchor)?;
     notify_viewport_animation(state.inner(), host);
     drop(host_guard);
     Ok(result)
@@ -942,6 +952,35 @@ async fn viewport_set_keep_view(
     notify_viewport_animation(state.inner(), host);
     drop(host_guard);
     Ok(result)
+}
+
+#[tauri::command]
+async fn viewport_set_focus_fit_policy(
+    state: State<'_, ViewportState>,
+    payload: ViewportFocusFitPolicyPayload,
+) -> Result<ViewportSyncResult, String> {
+    if !payload.margin_css.is_finite() || payload.margin_css < 0.0 || payload.margin_css > 512.0 {
+        return Err("focus fit margin must be a finite CSS size between 0 and 512".to_owned());
+    }
+    let mut host_guard = state.host.lock().await;
+    let host = host_guard
+        .as_mut()
+        .ok_or_else(|| "viewport host must be initialized before focus fit policy".to_owned())?;
+    let result = host.set_focus_fit_policy(viewport_engine::FocusFitPolicy {
+        margin_px: payload.margin_css,
+        upscale_small: payload.upscale_small,
+    })?;
+    notify_viewport_animation(state.inner(), host);
+    drop(host_guard);
+    Ok(result)
+}
+
+/// E2E-only probe: last persistence outcome and catalogue cache entry count.
+#[cfg(feature = "e2e")]
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value, reason = "Tauri injects AppHandle by value")]
+fn preview_cache_e2e_snapshot(app: AppHandle) -> Result<preview_cache::PreviewCacheE2eSnapshot, String> {
+    preview_cache::preview_cache_e2e_snapshot(&app)
 }
 
 #[derive(Deserialize)]
@@ -1001,6 +1040,7 @@ async fn viewport_displayed_preview(
             screen_css_width: None,
             screen_css_height: None,
             dpi_scale: 1.0,
+            zoom_percent: None,
         },
         ViewportHost::displayed_preview_snapshot,
     ))
@@ -1137,27 +1177,34 @@ async fn ingest_dispatched_preview(
         Err(error) => return release_with_error(error),
     };
 
-    let cache_app = app.clone();
-    let cache_descriptor = image.clone();
-    let cache_source_path = media_state.source_path(asset_id, location_key).ok();
-    let cache_result = tokio::task::spawn_blocking(move || {
-        persist_preview(
-            &cache_app,
-            asset_id,
-            geometry_revision,
-            lod,
-            &verified.source,
-            cache_source_path.as_deref(),
-            &cache_descriptor,
-            &bytes,
-        )
-    })
-    .await;
-    let (cache_path, cache_warning) = match cache_result {
-        Ok(Ok(Some(persisted))) => (Some(persisted.relative_path), None),
-        Ok(Ok(None)) => (None, None),
-        Ok(Err(error)) => (None, Some(error)),
-        Err(error) => (None, Some(format!("preview cache task failed: {error}"))),
+    let (cache_path, cache_warning) = if should_persist_preview_lod(lod) {
+        let cache_app = app.clone();
+        let cache_descriptor = image.clone();
+        let cache_source_path = media_state.source_path(asset_id, location_key).ok();
+        let cache_result = tokio::task::spawn_blocking(move || {
+            persist_preview(
+                &cache_app,
+                asset_id,
+                geometry_revision,
+                lod,
+                &verified.source,
+                cache_source_path.as_deref(),
+                &cache_descriptor,
+                &bytes,
+            )
+        })
+        .await;
+        match cache_result {
+            Ok(Ok(Some(persisted))) => (Some(persisted.relative_path), None),
+            Ok(Ok(None)) => (
+                None,
+                Some("preview cache skipped: source volume is not local".to_owned()),
+            ),
+            Ok(Err(error)) => (None, Some(error)),
+            Err(error) => (None, Some(format!("preview cache task failed: {error}"))),
+        }
+    } else {
+        (None, None)
     };
 
     let release_result = media_state.release_lease(lease.lease_id);
@@ -1482,6 +1529,7 @@ pub fn run() -> Result<(), tauri::Error> {
         library_e2e_release_scan_pause,
         library_e2e_set_drop_hover,
         library_e2e_watch_snapshot,
+        preview_cache_e2e_snapshot,
         media_worker_e2e_job_outcome,
         media_worker_e2e_reject_stale_preview,
         viewer_e2e_open_path,

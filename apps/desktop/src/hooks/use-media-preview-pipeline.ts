@@ -37,6 +37,10 @@ interface MediaPreviewPipelineOptions {
   readonly assets: ReadonlyArray<BrowseAsset>;
   readonly layoutMode: LayoutMode;
   readonly inspectActual?: boolean;
+  /** CSS margin the camera keeps around a fitted photo; drives the screen-sized decode edge. */
+  readonly fitMarginCss?: number;
+  /** Last Photo navigation sign; drives neighbour prefetch and job cancellation. */
+  readonly prefetchDirection?: -1 | 0 | 1;
   readonly activeItemId: string | null;
   readonly selectedItemIds: ReadonlyArray<string>;
   readonly rendererGeneration: number;
@@ -67,6 +71,8 @@ export function useMediaPreviewPipeline({
   assets,
   layoutMode,
   inspectActual = false,
+  fitMarginCss,
+  prefetchDirection = 0,
   activeItemId,
   selectedItemIds,
   rendererGeneration,
@@ -111,9 +117,19 @@ export function useMediaPreviewPipeline({
         activeItemId,
         selectedItemIds,
         inspectActual,
-        visibilityDisplayTarget(visibility),
+        visibilityDisplayTarget(visibility, fitMarginCss),
+        prefetchDirection,
       ),
-    [activeItemId, assets, inspectActual, layoutMode, selectedItemIds, visibility],
+    [
+      activeItemId,
+      assets,
+      fitMarginCss,
+      inspectActual,
+      layoutMode,
+      prefetchDirection,
+      selectedItemIds,
+      visibility,
+    ],
   );
 
   useEffect(() => {

@@ -87,6 +87,14 @@ export function targetIsViewport(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest('[data-testid="atlas-viewport"]') !== null;
 }
 
+/** Native window fullscreen: F11 everywhere, Control+Command+F on macOS (Preview / Finder). */
+export function isNativeFullscreenShortcut(
+  event: Pick<KeyboardEvent, 'ctrlKey' | 'key' | 'metaKey'>,
+): boolean {
+  if (event.key === 'F11') return true;
+  return event.ctrlKey && event.metaKey && event.key.toLowerCase() === 'f';
+}
+
 export type ClassificationShortcut =
   | { readonly kind: 'rating'; readonly rating: 0 | 1 | 2 | 3 | 4 | 5 }
   | { readonly kind: 'label'; readonly label: 'yellow' | 'red' | 'blue' | 'green' };
@@ -104,4 +112,12 @@ export function classificationShortcutFromKey(key: string, code?: string): Class
   if (digit === '8') return { kind: 'label', label: 'green' };
   if (digit === '9') return { kind: 'label', label: 'blue' };
   return null;
+}
+
+/**
+ * Photo double-click: inspect the pointed detail at 100 %, or fit again when already at 100 %.
+ * Any zoom the user reached by wheel counts as "not fitted", so the first double-click goes to 100 %.
+ */
+export function resolveDoubleClickInspect(current: 'fit' | 'actual'): 'fit' | 'actual' {
+  return current === 'actual' ? 'fit' : 'actual';
 }

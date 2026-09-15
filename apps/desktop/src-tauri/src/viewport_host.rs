@@ -36,8 +36,9 @@ use renderer_wgpu::{
 };
 use tauri::WebviewWindow;
 use viewport_engine::{
-    COMPARE_MAX_ITEMS, Camera, FOCUS_FIT_MARGIN_PX, FOCUS_TRANSITION_SECONDS, FocusInspectAction,
-    FocusInspectKind, LayoutMode, ViewportController, ViewportInputEvent, keep_view_camera,
+    COMPARE_MAX_ITEMS, Camera, FOCUS_TRANSITION_SECONDS, FocusFitPolicy, FocusInspectAction,
+    FocusInspectKind, LayoutMode, ViewportController, ViewportInputEvent, camera_follows_inspect,
+    displayed_source_pixels, inspect_action_log2_zoom, keep_view_camera, keep_view_source_scale,
     resolve_focus_inspect,
 };
 
@@ -97,6 +98,36 @@ fn focus_source_from_scene(assets: &[ViewportSceneAsset]) -> (Option<FocusSource
         })
     });
     (source, active.vector)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SourcePixelUpdate {
+    /// The active photo's dimensions were unknown until now.
+    FirstKnown,
+    /// A later LOD of the same photo confirmed already-known dimensions.
+    Refresh,
+}
+
+/// Decides whether decoded pixels belong to the Focus photo and whether they are news.
+///
+/// `fitted_focus_asset` is the photo Focus currently frames; when Focus has not framed anything
+/// yet, the recorded `focus_source` key is the only identity available.
+fn source_pixel_update(
+    fitted_focus_asset: Option<u128>,
+    focus_source_key: Option<u128>,
+    asset_key: u128,
+    width: u32,
+    height: u32,
+) -> Option<SourcePixelUpdate> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let active = fitted_focus_asset.or(focus_source_key);
+    match active {
+        Some(active) if active != asset_key => None,
+        _ if focus_source_key == Some(asset_key) => Some(SourcePixelUpdate::Refresh),
+        _ => Some(SourcePixelUpdate::FirstKnown),
+    }
 }
 
 const CANVAS_DRAG_THRESHOLD_PX: f32 = 4.0;
@@ -177,6 +208,8 @@ pub struct ViewportHost {
     camera_bookmarks: HashMap<LayoutMode, Camera>,
     fitted_compare_selection: Vec<u128>,
     focus_inspect: FocusInspectKind,
+    focus_inspect_anchor: Option<Vec2>,
+    focus_fit: FocusFitPolicy,
     keep_view: bool,
     focus_origin: LayoutMode,
     focus_source: Option<FocusSource>,
@@ -445,6 +478,8 @@ impl ViewportHost {
             camera_bookmarks: HashMap::new(),
             fitted_compare_selection: Vec::new(),
             focus_inspect: FocusInspectKind::Fit,
+            focus_inspect_anchor: None,
+            focus_fit: FocusFitPolicy::default(),
             keep_view: false,
             focus_origin: LayoutMode::Grid,
             focus_source: None,
@@ -863,6 +898,8 @@ impl ViewportHost {
                     .collect::<HashMap<_, _>>()
             });
         let catalog_canvas = self.canvas_layout_rect_map();
+        let previous_focus_source = self.focus_source;
+        let previous_vector = self.focus_vector;
         let (next_focus_source, focus_vector) = focus_source_from_scene(&payload.assets);
         self.focus_vector = focus_vector;
         let assets = payload
@@ -934,7 +971,12 @@ impl ViewportHost {
         });
         let previous_focus_rect = self.current_focus_world_rect();
         self.renderer.set_scene(&self.queue, &assets);
-        self.update_fitted_focus(active_item_key, previous_focus_rect);
+        self.update_fitted_focus(
+            active_item_key,
+            previous_focus_rect,
+            previous_focus_source,
+            previous_vector,
+        );
         if self.last_payload.layout_mode == LayoutMode::Compare
             && compare_item_keys != self.fitted_compare_selection
         {
@@ -971,20 +1013,38 @@ impl ViewportHost {
         }
     }
 
+    /// `anchor` is a viewport CSS pixel kept fixed while zooming to 100 %; it is consumed by this
+    /// call only, later refits (source pixels arriving, scene refresh) recentre as usual.
     pub fn set_focus_inspect(
         &mut self,
         mode: ViewportFocusInspectMode,
+        anchor: Option<[f32; 2]>,
     ) -> Result<ViewportSyncResult, String> {
         self.focus_inspect = match mode {
             ViewportFocusInspectMode::Fit => FocusInspectKind::Fit,
             ViewportFocusInspectMode::Actual => FocusInspectKind::ActualSize,
         };
+        self.focus_inspect_anchor = anchor
+            .filter(|_| self.focus_inspect == FocusInspectKind::ActualSize)
+            .map(|anchor| Vec2::new(anchor[0], anchor[1]));
         self.apply_focus_inspect(true);
+        self.focus_inspect_anchor = None;
         self.render_current()
     }
 
     pub fn set_keep_view(&mut self, keep_view: bool) -> Result<ViewportSyncResult, String> {
         self.keep_view = keep_view;
+        self.render_current()
+    }
+
+    /// Updates the Ajuster margin / upscale policy and refits the current photo when it is
+    /// displayed with Ajuster, so toggling the preference or hiding the chrome is visible at once.
+    pub fn set_focus_fit_policy(&mut self, policy: FocusFitPolicy) -> Result<ViewportSyncResult, String> {
+        let changed = self.focus_fit != policy;
+        self.focus_fit = policy;
+        if changed && self.focus_inspect == FocusInspectKind::Fit {
+            self.apply_focus_inspect(true);
+        }
         self.render_current()
     }
 
@@ -1001,6 +1061,8 @@ impl ViewportHost {
         &mut self,
         active_item_key: Option<u128>,
         previous_focus_rect: Option<(u128, viewport_engine::WorldRect)>,
+        previous_source: Option<FocusSource>,
+        previous_vector: bool,
     ) {
         if self.last_payload.layout_mode != LayoutMode::Focus {
             self.fitted_focus_asset = None;
@@ -1012,7 +1074,7 @@ impl ViewportHost {
         if self.fitted_focus_asset == Some(asset_key) {
             return;
         }
-        self.apply_focus_item_transition(asset_key, previous_focus_rect);
+        self.apply_focus_item_transition(asset_key, previous_focus_rect, previous_source, previous_vector);
         self.fitted_focus_asset = Some(asset_key);
     }
 
@@ -1020,6 +1082,8 @@ impl ViewportHost {
         &mut self,
         asset_key: u128,
         previous_focus_rect: Option<(u128, viewport_engine::WorldRect)>,
+        previous_source: Option<FocusSource>,
+        previous_vector: bool,
     ) {
         if self.keep_view {
             if let Some((_, previous_world)) = previous_focus_rect.filter(|(key, _)| *key != asset_key)
@@ -1031,7 +1095,60 @@ impl ViewportHost {
                     next_rect[2],
                     next_rect[3],
                 );
-                let target = keep_view_camera(previous_world, next_world, self.controller.camera);
+                let previous_action = resolve_focus_inspect(
+                    self.focus_inspect,
+                    previous_source.map(|source| source.source_width),
+                    previous_source.map(|source| source.source_height),
+                    previous_source.map_or(0, |source| source.quarter_turns),
+                    previous_source.map_or([0.0, 0.0, 1.0, 1.0], |source| source.crop_rect),
+                    previous_source.is_some_and(|source| source.crop_editing),
+                    previous_vector,
+                    self.focus_fit.upscale_small,
+                );
+                if let Some(target_log2) = inspect_action_log2_zoom(
+                    previous_action,
+                    self.controller.camera,
+                    previous_world,
+                    self.focus_fit.margin_px,
+                ) && camera_follows_inspect(&self.controller.camera, target_log2)
+                {
+                    // Fit stays Fit, 100 % stays 100 % — do not copy a raw log2 onto a
+                    // differently sized neighbour.
+                    self.apply_focus_inspect(true);
+                    return;
+                }
+                let previous_width = previous_source.map(|source| {
+                    displayed_source_pixels(
+                        source.source_width,
+                        source.source_height,
+                        source.quarter_turns,
+                        source.crop_rect,
+                        source.crop_editing,
+                    )[0]
+                });
+                let next_width = self.focus_source.map(|source| {
+                    displayed_source_pixels(
+                        source.source_width,
+                        source.source_height,
+                        source.quarter_turns,
+                        source.crop_rect,
+                        source.crop_editing,
+                    )[0]
+                });
+                let target = match (previous_width, next_width) {
+                    (Some(previous_source_width), Some(next_source_width))
+                        if previous_source_width > 0.0 && next_source_width > 0.0 =>
+                    {
+                        keep_view_source_scale(
+                            previous_world,
+                            next_world,
+                            self.controller.camera,
+                            previous_source_width,
+                            next_source_width,
+                        )
+                    }
+                    _ => keep_view_camera(previous_world, next_world, self.controller.camera),
+                };
                 let duration = Self::focus_transition_duration(self.last_payload.reduced_motion);
                 self.controller.animate_to_camera(target, duration);
                 self.sync_focus_neighbor_opacity();
@@ -1085,32 +1202,68 @@ impl ViewportHost {
                 .map_or([0.0, 0.0, 1.0, 1.0], |source| source.crop_rect),
             self.focus_source.is_some_and(|source| source.crop_editing),
             self.focus_vector,
+            self.focus_fit.upscale_small,
         ) {
-            FocusInspectAction::Fit => {
+            FocusInspectAction::Fit { cap } => {
                 self.controller
-                    .animate_fit_world_rect(world, FOCUS_FIT_MARGIN_PX, duration);
+                    .animate_fit_world_rect_capped(world, self.focus_fit.margin_px, cap, duration);
             }
             FocusInspectAction::ActualSize {
                 displayed_source_width,
             } => {
-                self.controller
-                    .animate_actual_size(world, displayed_source_width, duration);
+                if let Some(anchor) = self.focus_inspect_anchor {
+                    let dpi = self.controller.camera.dpi_scale;
+                    self.controller.animate_actual_size_at(
+                        world,
+                        displayed_source_width,
+                        dpi,
+                        anchor,
+                        duration,
+                    );
+                } else {
+                    self.controller
+                        .animate_actual_size(world, displayed_source_width, duration);
+                }
             }
             FocusInspectAction::CssActualSize {
                 displayed_source_width,
             } => {
-                self.controller
-                    .animate_actual_size_with_dpi(world, displayed_source_width, 1.0, duration);
+                if let Some(anchor) = self.focus_inspect_anchor {
+                    self.controller.animate_actual_size_at(
+                        world,
+                        displayed_source_width,
+                        1.0,
+                        anchor,
+                        duration,
+                    );
+                } else {
+                    self.controller.animate_actual_size_with_dpi(
+                        world,
+                        displayed_source_width,
+                        1.0,
+                        duration,
+                    );
+                }
             }
             FocusInspectAction::Keep => {}
         }
         self.sync_focus_neighbor_opacity();
     }
 
+    /// Records decoded source pixels for the Focus photo.
+    ///
+    /// Previews for neighbours also flow through here; they must never replace the active
+    /// photo's source, otherwise 100 % would recentre on an off-screen neighbour rectangle.
     pub fn note_source_pixels(&mut self, asset_key: u128, width: u32, height: u32) {
-        if width == 0 || height == 0 {
+        let Some(update) = source_pixel_update(
+            self.fitted_focus_asset,
+            self.focus_source.map(|source| source.asset_key),
+            asset_key,
+            width,
+            height,
+        ) else {
             return;
-        }
+        };
         let (quarter_turns, crop_rect, crop_editing) = self
             .focus_source
             .filter(|source| source.asset_key == asset_key)
@@ -1125,8 +1278,16 @@ impl ViewportHost {
             crop_rect,
             crop_editing,
         });
-        if self.focus_inspect == FocusInspectKind::ActualSize {
-            self.apply_focus_inspect(true);
+        match self.focus_inspect {
+            FocusInspectKind::ActualSize => self.apply_focus_inspect(true),
+            // A capped Ajuster only depends on the source once; refitting on every later LOD
+            // would undo a wheel zoom the user made in the meantime.
+            FocusInspectKind::Fit
+                if update == SourcePixelUpdate::FirstKnown && !self.focus_fit.upscale_small =>
+            {
+                self.apply_focus_inspect(true);
+            }
+            FocusInspectKind::Fit => {}
         }
     }
 
@@ -1468,6 +1629,7 @@ impl ViewportHost {
             screen_css_width: None,
             screen_css_height: None,
             dpi_scale,
+            zoom_percent: None,
         };
         let Some(asset_key) = self.renderer.active_asset_key() else {
             return empty;
@@ -1491,6 +1653,23 @@ impl ViewportHost {
             .renderer
             .asset_rect(asset_key)
             .map(|rect| preview_screen_extent(rect, self.controller.camera.zoom()));
+        let zoom_percent = if self.last_payload.layout_mode == LayoutMode::Focus {
+            self.focus_source
+                .filter(|source| source.asset_key == asset_key)
+                .zip(screen)
+                .and_then(|(source, screen)| {
+                    let displayed = viewport_engine::displayed_source_pixels(
+                        source.source_width,
+                        source.source_height,
+                        source.quarter_turns,
+                        source.crop_rect,
+                        source.crop_editing,
+                    );
+                    displayed_zoom_percent(screen[0], dpi_scale, displayed[0], self.focus_vector)
+                })
+        } else {
+            None
+        };
         ViewportDisplayedPreviewSnapshot {
             item_id: identity.map(|identity| identity.item_id.clone()),
             asset_id: identity.map(|identity| identity.asset_id.clone()),
@@ -1511,6 +1690,7 @@ impl ViewportHost {
             deferred_uploads,
             screen_css_width: screen.map(|extent| extent[0]),
             screen_css_height: screen.map(|extent| extent[1]),
+            zoom_percent,
             ..empty
         }
     }
@@ -1853,6 +2033,31 @@ const fn preview_screen_extent(rect: [f64; 4], zoom: f64) -> [f32; 2] {
     [(rect[2] * zoom).max(0.0) as f32, (rect[3] * zoom).max(0.0) as f32]
 }
 
+/// Displayed scale of a photo: 100 % is one displayed source pixel per physical pixel, or per
+/// CSS pixel for vector sources whose design size is the reference.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "a percentage fits comfortably in f32"
+)]
+fn displayed_zoom_percent(
+    screen_css_width: f32,
+    dpi_scale: f32,
+    displayed_source_width: f64,
+    vector: bool,
+) -> Option<f32> {
+    // NaN inputs fall through to the final `is_finite` guard.
+    if screen_css_width <= 0.0 || displayed_source_width <= 0.0 {
+        return None;
+    }
+    let device = if vector {
+        1.0
+    } else {
+        f64::from(dpi_scale.max(0.25))
+    };
+    let percent = f64::from(screen_css_width) * device / displayed_source_width * 100.0;
+    percent.is_finite().then_some(percent as f32)
+}
+
 fn stable_asset_key(value: &str) -> u128 {
     uuid::Uuid::parse_str(value).map_or_else(
         |_| u128::from(stable_color_seed(value)),
@@ -1952,15 +2157,48 @@ mod tests {
     use std::collections::HashMap;
 
     use super::{
-        CanvasDraggedAsset, CanvasInteraction, ViewportHost, clear_color, crop_interaction_metrics,
-        crop_space_pointer, oriented_source_aspect, preview_screen_extent, revealed_camera_center,
-        viewport_overlay_rect,
+        CanvasDraggedAsset, CanvasInteraction, SourcePixelUpdate, ViewportHost, clear_color,
+        crop_interaction_metrics, crop_space_pointer, displayed_zoom_percent, oriented_source_aspect,
+        preview_screen_extent, revealed_camera_center, source_pixel_update, viewport_overlay_rect,
     };
 
     fn assert_rect_close(actual: [f64; 4], expected: [f64; 4]) {
         for (actual_value, expected_value) in actual.into_iter().zip(expected) {
             assert!((actual_value - expected_value).abs() < 1.0e-9);
         }
+    }
+
+    #[test]
+    fn neighbour_previews_never_replace_the_focus_source() {
+        let active = 7_u128;
+        let neighbour = 8_u128;
+        assert_eq!(source_pixel_update(Some(active), None, neighbour, 640, 480), None);
+        assert_eq!(
+            source_pixel_update(Some(active), Some(active), neighbour, 640, 480),
+            None
+        );
+        assert_eq!(
+            source_pixel_update(Some(active), None, active, 640, 480),
+            Some(SourcePixelUpdate::FirstKnown)
+        );
+        assert_eq!(
+            source_pixel_update(Some(active), Some(active), active, 2_944, 1_960),
+            Some(SourcePixelUpdate::Refresh)
+        );
+    }
+
+    #[test]
+    fn source_pixels_before_focus_frames_anything_are_first_known_once() {
+        assert_eq!(
+            source_pixel_update(None, None, 3, 160, 120),
+            Some(SourcePixelUpdate::FirstKnown)
+        );
+        assert_eq!(
+            source_pixel_update(None, Some(3), 3, 640, 480),
+            Some(SourcePixelUpdate::Refresh)
+        );
+        assert_eq!(source_pixel_update(None, Some(3), 4, 640, 480), None);
+        assert_eq!(source_pixel_update(None, None, 3, 0, 480), None);
     }
 
     #[test]
@@ -2119,6 +2357,20 @@ mod tests {
         assert_eq!(rect.y, 72);
         assert_eq!(rect.width, 1_440);
         assert_eq!(rect.height, 1_080);
+    }
+
+    #[test]
+    fn zoom_percent_is_one_source_pixel_per_physical_pixel_at_one_hundred() {
+        let close =
+            |value: Option<f32>, expected: f32| value.is_some_and(|value| (value - expected).abs() < 1.0e-4);
+        // 4000 px photo shown 2000 CSS px wide on a 2× display: 4000 physical px → 100 %.
+        assert!(close(displayed_zoom_percent(2_000.0, 2.0, 4_000.0, false), 100.0));
+        // Fitted to 1000 CSS px on the same display → 50 %.
+        assert!(close(displayed_zoom_percent(1_000.0, 2.0, 4_000.0, false), 50.0));
+        // A 24 px vector icon shown 24 CSS px wide is 100 % regardless of the display scale.
+        assert!(close(displayed_zoom_percent(24.0, 2.0, 24.0, true), 100.0));
+        assert_eq!(displayed_zoom_percent(0.0, 2.0, 4_000.0, false), None);
+        assert_eq!(displayed_zoom_percent(100.0, 2.0, 0.0, false), None);
     }
 
     #[test]

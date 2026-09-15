@@ -1,4 +1,5 @@
 import type { LayoutMode, ThemeMode } from '@infinite-viewer/contracts';
+import { FOCUS_FIT_MARGIN_CSS, FOCUS_FIT_MARGIN_IMMERSIVE_CSS } from '@infinite-viewer/contracts';
 import { create } from 'zustand';
 
 import {
@@ -52,6 +53,8 @@ export interface UiPreferences {
   readonly keepView: boolean;
   readonly wrapFolder: boolean;
   readonly photoCounterVisible: boolean;
+  /** Let Ajuster enlarge a photo smaller than the viewport beyond 100 %. Off keeps it at 100 %. */
+  readonly fitUpscaleSmall: boolean;
   readonly previewCacheBudgetMib: PreviewCacheBudgetMib;
   readonly shortcutBindings: ShortcutBindings;
 }
@@ -140,9 +143,22 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   keepView: false,
   wrapFolder: false,
   photoCounterVisible: true,
+  fitUpscaleSmall: false,
   previewCacheBudgetMib: DEFAULT_PREVIEW_CACHE_BUDGET_MIB,
   shortcutBindings: DEFAULT_SHORTCUT_BINDINGS,
 };
+
+/**
+ * CSS margin Ajuster keeps around the photo. The photo touches the viewport edges only when no
+ * horizontal chrome bar frames it, so a bare window shows the largest possible image.
+ */
+export function focusFitMarginCss(
+  chrome: Pick<UiPreferences, 'toolbarVisible' | 'statusBarVisible'>,
+): number {
+  return chrome.toolbarVisible || chrome.statusBarVisible
+    ? FOCUS_FIT_MARGIN_CSS
+    : FOCUS_FIT_MARGIN_IMMERSIVE_CSS;
+}
 
 export function parseInterfaceMode(value: string | null): InterfaceMode {
   return value === 'spatial' ? 'spatial' : 'gallery';
@@ -252,6 +268,10 @@ export function parseUiPreferences(
       Reflect.get(raw, 'photoCounterVisible'),
       DEFAULT_UI_PREFERENCES.photoCounterVisible,
     ),
+    fitUpscaleSmall: booleanPreference(
+      Reflect.get(raw, 'fitUpscaleSmall'),
+      DEFAULT_UI_PREFERENCES.fitUpscaleSmall,
+    ),
     previewCacheBudgetMib: previewCacheBudgetPreference(Reflect.get(raw, 'previewCacheBudgetMib')),
     shortcutBindings: parsedShortcutBindings(Reflect.get(raw, 'shortcutBindings')),
   };
@@ -304,6 +324,7 @@ interface UiState extends UiPreferences {
   readonly commandPaletteOpen: boolean;
   readonly diagnosticConsoleOpen: boolean;
   readonly preferencesOpen: boolean;
+  readonly nativeFullscreen: boolean;
   readonly setLayoutMode: (layoutMode: BrowseLayoutMode) => void;
   readonly setInterfaceMode: (interfaceMode: InterfaceMode) => void;
   readonly toggleInterfaceMode: () => void;
@@ -324,6 +345,7 @@ interface UiState extends UiPreferences {
   readonly setDiagnosticConsoleOpen: (diagnosticConsoleOpen: boolean) => void;
   readonly toggleDiagnosticConsole: () => void;
   readonly setPreferencesOpen: (preferencesOpen: boolean) => void;
+  readonly setNativeFullscreen: (nativeFullscreen: boolean) => void;
 }
 
 function preferencesFromState(state: UiPreferences): UiPreferences {
@@ -348,6 +370,7 @@ function preferencesFromState(state: UiPreferences): UiPreferences {
     keepView: state.keepView,
     wrapFolder: state.wrapFolder,
     photoCounterVisible: state.photoCounterVisible,
+    fitUpscaleSmall: state.fitUpscaleSmall,
     previewCacheBudgetMib: state.previewCacheBudgetMib,
     shortcutBindings: state.shortcutBindings,
   };
@@ -364,6 +387,7 @@ export const useUiStore = create<UiState>((set) => ({
   commandPaletteOpen: false,
   diagnosticConsoleOpen: false,
   preferencesOpen: false,
+  nativeFullscreen: false,
   setLayoutMode: (layoutMode) =>
     set({ layoutMode, browseLayoutMode: layoutMode, focusReturnMode: layoutMode, ...CLOSED_FOCUS_STATE }),
   setInterfaceMode: (interfaceMode) =>
@@ -455,4 +479,5 @@ export const useUiStore = create<UiState>((set) => ({
   setDiagnosticConsoleOpen: (diagnosticConsoleOpen) => set({ diagnosticConsoleOpen }),
   toggleDiagnosticConsole: () => set((state) => ({ diagnosticConsoleOpen: !state.diagnosticConsoleOpen })),
   setPreferencesOpen: (preferencesOpen) => set({ preferencesOpen }),
+  setNativeFullscreen: (nativeFullscreen) => set({ nativeFullscreen }),
 }));

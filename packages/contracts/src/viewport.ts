@@ -118,6 +118,8 @@ export type ViewportFocusInspectMode = typeof ViewportFocusInspectModeSchema.Typ
 
 export const ViewportFocusInspectPayloadSchema = Schema.Struct({
   mode: ViewportFocusInspectModeSchema,
+  /** Viewport CSS pixel kept fixed while zooming to 100 % (double-click inspect). */
+  anchor: Schema.optional(Schema.Tuple(Schema.Number, Schema.Number)),
 });
 export type ViewportFocusInspectPayload = typeof ViewportFocusInspectPayloadSchema.Type;
 
@@ -125,6 +127,18 @@ export const ViewportKeepViewPayloadSchema = Schema.Struct({
   keepView: Schema.Boolean,
 });
 export type ViewportKeepViewPayload = typeof ViewportKeepViewPayloadSchema.Type;
+
+/** Ajuster policy: CSS margin around the fitted photo and whether small photos may be enlarged. */
+export const ViewportFocusFitPolicyPayloadSchema = Schema.Struct({
+  marginCss: Schema.Number.pipe(Schema.finite(), Schema.between(0, 512)),
+  upscaleSmall: Schema.Boolean,
+});
+export type ViewportFocusFitPolicyPayload = typeof ViewportFocusFitPolicyPayloadSchema.Type;
+
+/** CSS margin kept on each side of a fitted photo while the chrome is visible. */
+export const FOCUS_FIT_MARGIN_CSS = 16;
+/** CSS margin used when the photo is inspected without chrome. */
+export const FOCUS_FIT_MARGIN_IMMERSIVE_CSS = 0;
 
 /** Coordinates are logical viewport pixels, independent of the display scale factor. */
 export const ViewportPickPayloadSchema = Schema.Struct({
@@ -179,6 +193,10 @@ export const ViewportDisplayedPreviewSnapshotSchema = Schema.Struct({
   screenCssWidth: Schema.NullOr(Schema.Number.pipe(Schema.nonNegative())),
   screenCssHeight: Schema.NullOr(Schema.Number.pipe(Schema.nonNegative())),
   dpiScale: Schema.Number.pipe(Schema.positive()),
+  /** Focus photo scale, 100 = one source pixel per physical pixel. Null outside Focus. */
+  zoomPercent: Schema.optionalWith(Schema.NullOr(Schema.Number.pipe(Schema.positive())), {
+    default: () => null,
+  }),
 });
 export type ViewportDisplayedPreviewSnapshot = typeof ViewportDisplayedPreviewSnapshotSchema.Type;
 
@@ -325,8 +343,26 @@ export const VIEWPORT_COMMANDS = {
   gridSnapshot: 'viewport_grid_snapshot',
   setFocusInspect: 'viewport_set_focus_inspect',
   setKeepView: 'viewport_set_keep_view',
+  setFocusFitPolicy: 'viewport_set_focus_fit_policy',
 } as const;
 
 export const PREVIEW_CACHE_COMMANDS = {
   setBudget: 'preview_cache_set_budget',
 } as const;
+
+export const PHOTO_COMMANDS = {
+  toggleFullscreen: 'photo_toggle_fullscreen',
+  revealInFileManager: 'photo_reveal_in_file_manager',
+  copyPath: 'photo_copy_path',
+} as const;
+
+export const PhotoSelectionPayloadSchema = Schema.Struct({
+  assetId: Schema.String,
+  locationKey: Schema.UUID,
+});
+export type PhotoSelectionPayload = typeof PhotoSelectionPayloadSchema.Type;
+
+export const PhotoFullscreenStateSchema = Schema.Struct({
+  fullscreen: Schema.Boolean,
+});
+export type PhotoFullscreenState = typeof PhotoFullscreenStateSchema.Type;

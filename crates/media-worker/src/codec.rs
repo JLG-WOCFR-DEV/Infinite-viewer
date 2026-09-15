@@ -1,6 +1,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use atlas_jpeg2000_codec::MAX_JPEG2000_SOURCE_BYTES;
@@ -68,6 +69,8 @@ pub enum CodecError {
     InvalidDecodedBuffer,
     #[error("no usable embedded preview")]
     EmbeddedPreviewMissing,
+    #[error("preview job was cancelled")]
+    Cancelled,
 }
 
 #[derive(Debug)]
@@ -138,7 +141,29 @@ pub fn inspect_source(source: &MediaSource) -> Result<ImageMetadata, CodecError>
 /// Returns an error when the edge is zero, the source changed, file access or decoding fails, the
 /// format is unsupported, or derived metadata exceeds protocol limits.
 pub fn decode_preview(source: &MediaSource, max_edge: u16) -> Result<DecodedPreview, CodecError> {
-    decode_preview_with_hook(source, max_edge, || {})
+    decode_preview_with_cancel(source, max_edge, &AtomicBool::new(false))
+}
+
+/// Same as [`decode_preview`], aborting between phases when `cancel` is set.
+///
+/// # Errors
+///
+/// Returns [`CodecError::Cancelled`] when the job is abandoned after open, decode or resize,
+/// before hashing and lease publication. Other errors match [`decode_preview`].
+pub fn decode_preview_with_cancel(
+    source: &MediaSource,
+    max_edge: u16,
+    cancel: &AtomicBool,
+) -> Result<DecodedPreview, CodecError> {
+    decode_preview_with_hooks(source, max_edge, || {}, cancel)
+}
+
+fn throw_if_cancelled(cancel: &AtomicBool) -> Result<(), CodecError> {
+    if cancel.load(Ordering::Relaxed) {
+        Err(CodecError::Cancelled)
+    } else {
+        Ok(())
+    }
 }
 
 /// Decodes a usable embedded JPEG/RAW thumbnail without falling back to a full source decode.
@@ -209,10 +234,20 @@ fn extract_embedded_preview_with_hook(
     })
 }
 
+#[cfg(test)]
 fn decode_preview_with_hook(
     source: &MediaSource,
     max_edge: u16,
     before_revalidation: impl FnOnce(),
+) -> Result<DecodedPreview, CodecError> {
+    decode_preview_with_hooks(source, max_edge, before_revalidation, &AtomicBool::new(false))
+}
+
+fn decode_preview_with_hooks(
+    source: &MediaSource,
+    max_edge: u16,
+    before_revalidation: impl FnOnce(),
+    cancel: &AtomicBool,
 ) -> Result<DecodedPreview, CodecError> {
     if max_edge == 0 {
         return Err(CodecError::InvalidPreviewEdge);
@@ -220,8 +255,10 @@ fn decode_preview_with_hook(
     if max_edge > MAX_PREVIEW_EDGE {
         return Err(CodecError::PreviewEdgeTooLarge);
     }
+    throw_if_cancelled(cancel)?;
 
     let (file, file_metadata, initial_fingerprint) = open_validated_source(source)?;
+    throw_if_cancelled(cancel)?;
     let validation_file = file.try_clone()?;
     let path = source
         .native_path()
@@ -229,16 +266,19 @@ fn decode_preview_with_hook(
         .map_err(|_| CodecError::SourceIdentityUnavailable)?;
     let (reader, format) = prepare_reader(file, &path)?;
     let (mut image, source_width, source_height, orientation) = decode_image(reader, format, max_edge)?;
+    throw_if_cancelled(cancel)?;
     let (display_width, display_height) = oriented_dimensions(source_width, source_height, orientation);
     image.apply_orientation(orientation);
 
     let preview = image
         .thumbnail(u32::from(max_edge), u32::from(max_edge))
         .to_rgba8();
+    throw_if_cancelled(cancel)?;
     let (width, height) = preview.dimensions();
     let stride_bytes = width.checked_mul(4).ok_or(CodecError::StrideOverflow)?;
     let rgba = preview.into_raw();
     let content_hash = format!("blake3:{}", blake3::hash(&rgba).to_hex());
+    throw_if_cancelled(cancel)?;
     before_revalidation();
     validate_source_unchanged(source, &validation_file, &initial_fingerprint)?;
 
@@ -997,7 +1037,10 @@ mod tests {
 
     #[cfg(any(unix, windows))]
     use super::decode_preview_with_hook;
-    use super::{CodecError, decode_preview, extract_embedded_preview, inspect_source};
+    use super::{
+        CodecError, decode_preview, decode_preview_with_cancel, extract_embedded_preview, inspect_source,
+    };
+    use std::sync::atomic::AtomicBool;
 
     const JPEG_XL_FIXTURE: &[u8] = &[
         0xff, 0x0a, 0x30, 0x54, 0x10, 0x09, 0x08, 0x06, 0x01, 0x00, 0x78, 0x00, 0x4b, 0x38, 0x41, 0x3c, 0xb6,
@@ -1728,6 +1771,21 @@ mod tests {
 
         rewrite_result?;
         assert!(matches!(decoded, Err(CodecError::SourceChangedDuringDecode)));
+        Ok(())
+    }
+
+    #[test]
+    fn cancelled_preview_stops_before_decode() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let selected = directory.path().join("selected.png");
+        ImageBuffer::from_pixel(64, 64, Rgba([1_u8, 2, 3, 255]))
+            .save_with_format(&selected, ImageFormat::Png)?;
+        let source = MediaSource::from_absolute_path(&selected, None, None, None)?;
+        let cancel = AtomicBool::new(true);
+        assert!(matches!(
+            decode_preview_with_cancel(&source, 32, &cancel),
+            Err(CodecError::Cancelled)
+        ));
         Ok(())
     }
 }

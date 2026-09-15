@@ -3,7 +3,6 @@ import { useCallback, useState } from 'react';
 
 import type { PaletteCommand } from '../components/command-palette-model';
 import { restartMediaWorker } from '../services/media-worker-service';
-import { resetViewportCamera } from '../services/viewport-service';
 import { useLibraryStore } from '../stores/use-library-store';
 import { useMediaWorkerStore } from '../stores/use-media-worker-store';
 import { useUiStore } from '../stores/use-ui-store';
@@ -21,6 +20,11 @@ export interface UseApplicationCommandPaletteOptions {
   readonly onOpenRename: () => void;
   readonly onRotate: (direction: RotationDirection) => PaletteActionResult;
   readonly onSetCrop: (aspectRatio: number | null) => void;
+  readonly onResetCamera: () => PaletteActionResult;
+  readonly onFocusInspect: (mode: 'fit' | 'actual') => void;
+  readonly onToggleNativeFullscreen: () => PaletteActionResult;
+  readonly onRevealInFileManager: () => PaletteActionResult;
+  readonly onCopySelectionPath: () => PaletteActionResult;
 }
 
 export interface ApplicationCommandPaletteState {
@@ -61,6 +65,11 @@ export function useApplicationCommandPalette({
   onOpenRename,
   onRotate,
   onSetCrop,
+  onResetCamera,
+  onFocusInspect,
+  onToggleNativeFullscreen,
+  onRevealInFileManager,
+  onCopySelectionPath,
 }: UseApplicationCommandPaletteOptions): ApplicationCommandPaletteState {
   const open = useUiStore((state) => state.commandPaletteOpen);
   const layoutMode = useUiStore((state) => state.layoutMode);
@@ -80,6 +89,7 @@ export function useApplicationCommandPalette({
   const toggleSidebar = useUiStore((state) => state.toggleSidebar);
   const toggleInspector = useUiStore((state) => state.toggleInspector);
   const toggleDiagnosticConsole = useUiStore((state) => state.toggleDiagnosticConsole);
+  const nativeFullscreen = useUiStore((state) => state.nativeFullscreen);
   const shortcutBindings = useUiStore((state) => state.shortcutBindings);
   const rootId = useLibraryStore((state) => state.rootId);
   const total = useLibraryStore((state) => state.total);
@@ -109,6 +119,7 @@ export function useApplicationCommandPalette({
     sidebarVisible,
     inspectorVisible,
     diagnosticConsoleOpen,
+    nativeFullscreen,
     renameActive,
     rootAvailable: rootId !== null,
     selectedCount,
@@ -125,13 +136,17 @@ export function useApplicationCommandPalette({
     onExitFocus: exitFocus,
     onSelectAll: selectAll,
     onOpenRename,
-    onResetCamera: resetViewportCamera,
+    onResetCamera,
+    onFocusActualSize: () => onFocusInspect('actual'),
     onRotate,
     onSetCrop,
     onToggleSidebar: toggleSidebar,
     onToggleInspector: toggleInspector,
     onSetTheme: setTheme,
     onToggleDiagnosticConsole: toggleDiagnosticConsole,
+    onToggleNativeFullscreen,
+    onRevealInFileManager,
+    onCopySelectionPath,
   });
 
   const close = useCallback(() => {

@@ -5,6 +5,7 @@ import {
   classificationShortcutFromKey,
   eventBlocksApplicationShortcut,
   eventBlocksEditableShortcut,
+  isNativeFullscreenShortcut,
   targetIsViewport,
 } from '../keyboard-shortcuts';
 import { shortcutMatches, type ShortcutBindings } from '../shortcut-bindings';
@@ -44,8 +45,13 @@ interface UseApplicationShortcutsOptions {
   readonly onNavigateGrid: (direction: GridDirection, extend: boolean) => void;
   readonly onRevealSelection: () => void;
   readonly onZoom: (direction: -1 | 1) => void;
+  /** ⌘0: Ajuster in Photo, default density in Grid, home view elsewhere. */
+  readonly onResetCamera: () => void;
   readonly onUndoCanvas: () => void;
   readonly onRedoCanvas: () => void;
+  readonly onToggleNativeFullscreen: () => ShortcutActionResult;
+  readonly onRevealInFileManager: () => ShortcutActionResult;
+  readonly onCopySelectionPath: () => ShortcutActionResult;
 }
 
 export function useApplicationShortcuts({
@@ -80,8 +86,12 @@ export function useApplicationShortcuts({
   onNavigateGrid,
   onRevealSelection,
   onZoom,
+  onResetCamera,
   onUndoCanvas,
   onRedoCanvas,
+  onToggleNativeFullscreen,
+  onRevealInFileManager,
+  onCopySelectionPath,
 }: UseApplicationShortcutsOptions) {
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing) return;
@@ -128,6 +138,41 @@ export function useApplicationShortcuts({
       if (layoutMode === 'compare') {
         event.preventDefault();
         onExitCompare();
+        return;
+      }
+    }
+    // Inspect shortcuts are chrome-wide in Photo: Z / ⌘0 / ⌘1 must work after a
+    // toolbar button took focus, the same way Escape leaves Photo from those controls.
+    // Editable fields keep the letters so rename and search are not stolen.
+    if (!eventBlocksEditableShortcut(event)) {
+      if (isNativeFullscreenShortcut(event)) {
+        event.preventDefault();
+        void onToggleNativeFullscreen();
+        return;
+      }
+      if (shortcutMatches(event, 'primary+alt+r') && selectedLocationKey) {
+        event.preventDefault();
+        void onRevealInFileManager();
+        return;
+      }
+      if (shortcutMatches(event, 'primary+alt+c') && selectedLocationKey) {
+        event.preventDefault();
+        void onCopySelectionPath();
+        return;
+      }
+      if (shortcutMatches(event, 'primary+0')) {
+        event.preventDefault();
+        onResetCamera();
+        return;
+      }
+      if (layoutMode === 'focus' && shortcutMatches(event, 'primary+1')) {
+        event.preventDefault();
+        onSetFocusInspect('actual');
+        return;
+      }
+      if (layoutMode === 'focus' && !event.repeat && shortcutMatches(event, 'z')) {
+        event.preventDefault();
+        onSetFocusInspect(focusInspect === 'actual' ? 'fit' : 'actual');
         return;
       }
     }

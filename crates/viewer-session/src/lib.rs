@@ -18,5 +18,6 @@ pub use ids::{
 };
 pub use order::{NATURAL_ORDER_POLICY_VERSION, cmp_natural_file_names};
 pub use session::{
-    DeliveryDecision, LoadingState, NavigateCommand, SessionError, SessionItem, ViewerSession, ViewerSnapshot,
+    DeliveryDecision, LoadingState, NavigateCommand, SessionError, SessionItem, ViewerSession,
+    ViewerSnapshot, preload_offsets,
 };

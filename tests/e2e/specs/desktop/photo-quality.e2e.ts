@@ -87,7 +87,7 @@ describe('native Photo quality', () => {
 
     await enterPhoto();
     await waitForNativePhotoFrame();
-    await expect($('[data-testid="focus-photo-counter"]')).toHaveText('1 / 3');
+    await expect($('[data-testid="focus-photo-position"]')).toHaveText('1 / 3');
     await expect($('[data-testid="focus-navigate-previous"]')).toBeDisabled();
     await expect($('[data-testid="focus-navigate-next"]')).toBeEnabled();
     await $('[data-testid="diagnostic-console-toggle"]').click();
@@ -97,9 +97,9 @@ describe('native Photo quality', () => {
     await expect(preview).not.toHaveText(expect.stringContaining('LOD 4096'));
     await $('[data-testid="diagnostic-console-close"]').click();
     await $('[data-testid="focus-navigate-next"]').click();
-    await expect($('[data-testid="focus-photo-counter"]')).toHaveText('2 / 3');
+    await expect($('[data-testid="focus-photo-position"]')).toHaveText('2 / 3');
     await $('[data-testid="focus-navigate-previous"]').click();
-    await expect($('[data-testid="focus-photo-counter"]')).toHaveText('1 / 3');
+    await expect($('[data-testid="focus-photo-position"]')).toHaveText('1 / 3');
     await expectUncoveredNativeViewport();
     await browser.saveScreenshot(join(desktopArtifactRoot, 'screenshots', 'g7-photo-dark.png'));
     await chooseViewerOption('theme-toggle');
@@ -115,9 +115,9 @@ describe('native Photo quality', () => {
     await expect(wrap).toHaveAttribute('aria-checked', 'true');
     await $('[data-testid="preferences-done"]').click();
     await enterPhoto();
-    await expect($('[data-testid="focus-photo-counter"]')).toHaveText('1 / 3');
+    await expect($('[data-testid="focus-photo-position"]')).toHaveText('1 / 3');
     await expect($('[data-testid="focus-navigate-previous"]')).toBeEnabled();
     await $('[data-testid="focus-navigate-previous"]').click();
-    await expect($('[data-testid="focus-photo-counter"]')).toHaveText('3 / 3');
+    await expect($('[data-testid="focus-photo-position"]')).toHaveText('3 / 3');
   });
 });

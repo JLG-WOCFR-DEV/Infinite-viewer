@@ -6,7 +6,10 @@ mod runtime;
 mod scheduler;
 
 pub use cli::run_cli;
-pub use codec::{CodecError, DecodedPreview, decode_preview, extract_embedded_preview, inspect_source};
+pub use codec::{
+    CodecError, DecodedPreview, decode_preview, decode_preview_with_cancel, extract_embedded_preview,
+    inspect_source,
+};
 pub use lease::{LeaseError, LeaseManager};
 pub use runtime::{RuntimeError, WorkerRuntime, default_lease_directory};
 pub use scheduler::{MediaScheduler, SchedulerError, SchedulerSnapshot};

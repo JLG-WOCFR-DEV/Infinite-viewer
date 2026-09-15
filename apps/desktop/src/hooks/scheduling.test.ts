@@ -10,6 +10,7 @@ import {
   availablePreviewSlots,
   buildPreviewCandidates,
   focusFitDisplayLod,
+  focusNeighborSteps,
   inspectPreviewEdge,
   isVectorMediaType,
   holdFailedPreviewKey,
@@ -21,8 +22,9 @@ import {
 
 const assets = Array.from({ length: 120 }, (_, index) => asset(index));
 
-const RETINA_FIT: FocusDisplayTarget = { cssWidth: 1_800, cssHeight: 1_200, dpiScale: 2 };
-const SMALL_FIT: FocusDisplayTarget = { cssWidth: 800, cssHeight: 600, dpiScale: 1 };
+const RETINA_FIT: FocusDisplayTarget = { cssWidth: 1_800, cssHeight: 1_200, dpiScale: 2, fitMarginCss: 48 };
+const SMALL_FIT: FocusDisplayTarget = { cssWidth: 800, cssHeight: 600, dpiScale: 1, fitMarginCss: 48 };
+const IMMERSIVE_FIT: FocusDisplayTarget = { cssWidth: 1_800, cssHeight: 1_200, dpiScale: 2, fitMarginCss: 0 };
 
 function visibility(
   sceneRevision: number,
@@ -120,12 +122,63 @@ describe('browse and preview scheduling', () => {
     expect(candidates.every(({ priority }) => priority === 'focus')).toBe(true);
   });
 
+  it('prefetches farther ahead in the last Photo navigation direction', () => {
+    expect(focusNeighborSteps(1).map(({ delta, warmth }) => [delta, warmth])).toEqual([
+      [1, 'screen'],
+      [2, 'browse'],
+      [3, 'browse'],
+      [-1, 'browse'],
+    ]);
+    const candidates = buildPreviewCandidates(
+      assets.slice(0, 6),
+      visibility(2),
+      'focus',
+      locationKey(2),
+      [],
+      false,
+      SMALL_FIT,
+      1,
+    );
+    expect(candidates.map(({ asset: item, priority, lod }) => [item.assetId, priority, lod])).toEqual([
+      ['asset-2', 'focus', BROWSE_PREVIEW_EDGE],
+      ['asset-2', 'focus', 672],
+      ['asset-3', 'predicted', BROWSE_PREVIEW_EDGE],
+      ['asset-3', 'predicted', 672],
+      ['asset-4', 'predicted', BROWSE_PREVIEW_EDGE],
+      ['asset-5', 'predicted', BROWSE_PREVIEW_EDGE],
+      ['asset-1', 'predicted', BROWSE_PREVIEW_EDGE],
+    ]);
+  });
+
+  it('requests a screen-sized decode only for the next photo in the travel direction', () => {
+    const candidates = buildPreviewCandidates(
+      assets.slice(0, 4),
+      visibility(2),
+      'focus',
+      locationKey(1),
+      [],
+      false,
+      RETINA_FIT,
+      1,
+    );
+    expect(candidates.map(({ asset: item, priority, lod }) => [item.assetId, priority, lod])).toEqual([
+      ['asset-1', 'focus', BROWSE_PREVIEW_EDGE],
+      ['asset-1', 'focus', 2_944],
+      ['asset-2', 'predicted', BROWSE_PREVIEW_EDGE],
+      ['asset-2', 'predicted', 2_944],
+      ['asset-3', 'predicted', BROWSE_PREVIEW_EDGE],
+      ['asset-0', 'predicted', BROWSE_PREVIEW_EDGE],
+    ]);
+  });
+
   it('requests a screen-sized decode on Retina Fit instead of 4096', () => {
     const first = assets[0];
     expect(first).toBeDefined();
     if (!first) throw new TypeError('The first scheduling fixture is missing');
     expect(focusFitDisplayLod(first, RETINA_FIT)).toBe(2_944);
     expect(focusFitDisplayLod(first, SMALL_FIT)).toBe(672);
+    expect(focusFitDisplayLod(first, IMMERSIVE_FIT)).toBe(3_200);
+    expect(focusFitDisplayLod({ ...first, width: 400, height: 300 }, IMMERSIVE_FIT)).toBe(400);
     const candidates = buildPreviewCandidates(
       [first],
       visibility(1),

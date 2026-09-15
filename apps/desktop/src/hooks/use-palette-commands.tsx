@@ -1,9 +1,12 @@
 import type { LayoutMode, RotationDirection, ThemeMode } from '@infinite-viewer/contracts';
 import {
+  ClipboardCopy,
   Columns2,
   Columns3,
+  Expand,
   FilePenLine,
   FolderOpen,
+  FolderSearch,
   Grid3X3,
   Image,
   Maximize2,
@@ -17,6 +20,8 @@ import {
   RefreshCcw,
   RotateCcw,
   RotateCw,
+  Scaling,
+  Scan,
   Sun,
   Terminal,
 } from 'lucide-react';
@@ -42,6 +47,7 @@ export interface UsePaletteCommandsOptions {
   readonly sidebarVisible: boolean;
   readonly inspectorVisible: boolean;
   readonly diagnosticConsoleOpen: boolean;
+  readonly nativeFullscreen: boolean;
   readonly renameActive: boolean;
   readonly rootAvailable: boolean;
   readonly selectedCount: number;
@@ -59,12 +65,16 @@ export interface UsePaletteCommandsOptions {
   readonly onSelectAll: () => void;
   readonly onOpenRename: () => void;
   readonly onResetCamera: () => PaletteActionResult;
+  readonly onFocusActualSize: () => void;
   readonly onRotate: (direction: RotationDirection) => PaletteActionResult;
   readonly onSetCrop: (aspectRatio: number | null) => void;
   readonly onToggleSidebar: () => void;
   readonly onToggleInspector: () => void;
   readonly onSetTheme: (theme: ThemeMode) => void;
   readonly onToggleDiagnosticConsole: () => void;
+  readonly onToggleNativeFullscreen: () => PaletteActionResult;
+  readonly onRevealInFileManager: () => PaletteActionResult;
+  readonly onCopySelectionPath: () => PaletteActionResult;
 }
 
 export function usePaletteCommands({
@@ -75,6 +85,7 @@ export function usePaletteCommands({
   sidebarVisible,
   inspectorVisible,
   diagnosticConsoleOpen,
+  nativeFullscreen,
   renameActive,
   rootAvailable,
   selectedCount,
@@ -92,12 +103,16 @@ export function usePaletteCommands({
   onSelectAll,
   onOpenRename,
   onResetCamera,
+  onFocusActualSize,
   onRotate,
   onSetCrop,
   onToggleSidebar,
   onToggleInspector,
   onSetTheme,
   onToggleDiagnosticConsole,
+  onToggleNativeFullscreen,
+  onRevealInFileManager,
+  onCopySelectionPath,
 }: UsePaletteCommandsOptions): ReadonlyArray<PaletteCommand> {
   const commands = useMemo<ReadonlyArray<PaletteCommand>>(() => {
     const macPlatform = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform);
@@ -212,12 +227,47 @@ export function usePaletteCommands({
         run: onOpenRename,
       },
       {
+        id: 'reveal-in-file-manager',
+        label: macPlatform ? 'Révéler dans le Finder' : 'Révéler dans l’explorateur de fichiers',
+        group: 'Sélection',
+        meta: paletteShortcutMeta('reveal-in-file-manager', shortcutBindings, macPlatform),
+        icon: <FolderSearch size={15} />,
+        disabled: !isPaletteCommandAvailable('reveal-in-file-manager', availability),
+        run: () => void onRevealInFileManager(),
+      },
+      {
+        id: 'copy-selection-path',
+        label: 'Copier le chemin du fichier',
+        group: 'Sélection',
+        meta: paletteShortcutMeta('copy-selection-path', shortcutBindings, macPlatform),
+        icon: <ClipboardCopy size={15} />,
+        disabled: !isPaletteCommandAvailable('copy-selection-path', availability),
+        run: () => void onCopySelectionPath(),
+      },
+      {
+        id: 'toggle-fullscreen',
+        label: nativeFullscreen ? 'Quitter le plein écran' : 'Plein écran',
+        group: 'Interface',
+        meta: paletteShortcutMeta('toggle-fullscreen', shortcutBindings, macPlatform),
+        icon: <Expand size={15} />,
+        run: () => void onToggleNativeFullscreen(),
+      },
+      {
         id: 'reset-camera',
-        label: 'Réinitialiser la caméra',
+        label: layoutMode === 'focus' ? 'Ajuster l’image à la fenêtre' : 'Réinitialiser la caméra',
         group: 'Viewport',
-        meta: '',
-        icon: <RotateCw size={15} />,
+        meta: paletteShortcutMeta('reset-camera', shortcutBindings, macPlatform),
+        icon: <Scan size={15} />,
         run: () => void onResetCamera(),
+      },
+      {
+        id: 'focus-actual-size',
+        label: 'Afficher l’image à 100 %',
+        group: 'Viewport',
+        meta: paletteShortcutMeta('focus-actual-size', shortcutBindings, macPlatform),
+        icon: <Scaling size={15} />,
+        disabled: !isPaletteCommandAvailable('focus-actual-size', availability),
+        run: onFocusActualSize,
       },
       {
         id: 'rotate-clockwise',
@@ -301,12 +351,14 @@ export function usePaletteCommands({
   }, [
     diagnosticConsoleOpen,
     inspectorVisible,
+    nativeFullscreen,
     interfaceMode,
     layoutMode,
     onEnterCompare,
     onEnterFocus,
     onExitCompare,
     onExitFocus,
+    onFocusActualSize,
     onOpenFolder,
     onOpenImage,
     onOpenRename,
@@ -321,6 +373,9 @@ export function usePaletteCommands({
     onSetTheme,
     onToggleDiagnosticConsole,
     onToggleInspector,
+    onToggleNativeFullscreen,
+    onRevealInFileManager,
+    onCopySelectionPath,
     onToggleSidebar,
     renameActive,
     rootAvailable,

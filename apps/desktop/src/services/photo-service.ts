@@ -1,0 +1,29 @@
+import type { BrowseAsset, PhotoFullscreenState, PhotoSelectionPayload } from '@infinite-viewer/contracts';
+import { PHOTO_COMMANDS } from '@infinite-viewer/contracts';
+import { invoke } from '@tauri-apps/api/core';
+
+export function photoSelectionPayload(
+  asset: Pick<BrowseAsset, 'assetId' | 'locationKey'> | null | undefined,
+): PhotoSelectionPayload | null {
+  if (!asset) return null;
+  return { assetId: asset.assetId, locationKey: asset.locationKey };
+}
+
+function hasTauriRuntime(): boolean {
+  return typeof window !== 'undefined' && window.__TAURI_INTERNALS__ !== undefined;
+}
+
+export async function toggleNativeFullscreen(): Promise<PhotoFullscreenState> {
+  if (!hasTauriRuntime()) return { fullscreen: false };
+  return invoke<PhotoFullscreenState>(PHOTO_COMMANDS.toggleFullscreen);
+}
+
+export async function revealInFileManager(payload: PhotoSelectionPayload): Promise<void> {
+  if (!hasTauriRuntime()) return;
+  await invoke(PHOTO_COMMANDS.revealInFileManager, { payload });
+}
+
+export async function copySelectionPath(payload: PhotoSelectionPayload): Promise<void> {
+  if (!hasTauriRuntime()) return;
+  await invoke(PHOTO_COMMANDS.copyPath, { payload });
+}

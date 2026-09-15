@@ -10,9 +10,11 @@ pub use canvas_pack::{
     resolve_canvas_neighborhood,
 };
 pub use focus_inspect::{
-    FOCUS_FIT_MARGIN_PX, FOCUS_TRANSITION_SECONDS, FocusInspectAction, FocusInspectKind, actual_size_zoom,
-    displayed_source_pixels, ease_out_cubic, focus_fit_display_lod, keep_view_camera, resolve_focus_inspect,
-    zoom_camera_to_actual_size, zoom_camera_to_actual_size_with_dpi,
+    ActualSizeCap, FOCUS_FIT_MARGIN_PX, FOCUS_TRANSITION_SECONDS, FocusFitPolicy, FocusInspectAction,
+    FocusInspectKind, actual_size_zoom, camera_follows_inspect, displayed_source_pixels, ease_out_cubic,
+    fit_camera_to_world_rect, focus_fit_display_lod, inspect_action_log2_zoom, keep_view_camera,
+    keep_view_source_scale, resolve_focus_inspect, zoom_camera_to_actual_size, zoom_camera_to_actual_size_at,
+    zoom_camera_to_actual_size_with_dpi,
 };
 pub use grid::{GridAnchor, GridDirection, GridLayout, GridNavigation, GridOptions, GridRow};
 pub use grid_view::{GridIdentityAnchor, GridView};
@@ -384,8 +386,19 @@ impl ViewportController {
     }
 
     pub fn animate_fit_world_rect(&mut self, rect: WorldRect, margin_px: f32, duration_seconds: f32) {
+        self.animate_fit_world_rect_capped(rect, margin_px, None, duration_seconds);
+    }
+
+    /// Animated fit that stops at 100 % when `cap` describes the source pixels.
+    pub fn animate_fit_world_rect_capped(
+        &mut self,
+        rect: WorldRect,
+        margin_px: f32,
+        cap: Option<focus_inspect::ActualSizeCap>,
+        duration_seconds: f32,
+    ) {
         let mut target = self.camera;
-        target.fit_world_rect(rect, margin_px);
+        focus_inspect::fit_camera_to_world_rect(&mut target, rect, margin_px, cap);
         self.animate_to_camera(target, duration_seconds);
     }
 
@@ -416,6 +429,26 @@ impl ViewportController {
             rect,
             displayed_source_width,
             dpi_scale,
+        );
+        self.animate_to_camera(target, duration_seconds);
+    }
+
+    /// Animated 100 % that keeps the detail under `anchor_px` in place (double-click inspect).
+    pub fn animate_actual_size_at(
+        &mut self,
+        rect: WorldRect,
+        displayed_source_width: f64,
+        dpi_scale: f32,
+        anchor_px: Vec2,
+        duration_seconds: f32,
+    ) {
+        let mut target = self.camera;
+        focus_inspect::zoom_camera_to_actual_size_at(
+            &mut target,
+            rect,
+            displayed_source_width,
+            dpi_scale,
+            anchor_px,
         );
         self.animate_to_camera(target, duration_seconds);
     }

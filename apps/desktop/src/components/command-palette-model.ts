@@ -78,6 +78,8 @@ export function isPaletteCommandAvailable(
   if (id === 'rename-selection') return context.rootAvailable && context.selectedCount > 0;
   if (id === 'compare') return context.selectedCount >= 2 && context.selectedCount <= 6;
   if (id === 'select-all') return context.layoutMode !== 'compare';
+  if (id === 'focus-actual-size') return context.layoutMode === 'focus';
+  if (id === 'reveal-in-file-manager' || id === 'copy-selection-path') return context.selectedCount > 0;
   return true;
 }
 
@@ -117,8 +119,18 @@ export function paletteShortcutMeta(id: string, bindings: ShortcutBindings, macP
       return shortcutDisplayLabel(bindings.rotateCounterclockwise, macPlatform);
     case 'select-all':
       return shortcutDisplayLabel('primary+a', macPlatform);
+    case 'reset-camera':
+      return shortcutDisplayLabel('primary+0', macPlatform);
+    case 'focus-actual-size':
+      return shortcutDisplayLabel('primary+1', macPlatform);
     case 'diagnostic-console':
       return shortcutDisplayLabel('primary+alt+j', macPlatform);
+    case 'toggle-fullscreen':
+      return macPlatform ? '⌃⌘F' : 'F11';
+    case 'reveal-in-file-manager':
+      return shortcutDisplayLabel('primary+alt+r', macPlatform);
+    case 'copy-selection-path':
+      return shortcutDisplayLabel('primary+alt+c', macPlatform);
     default:
       return '';
   }

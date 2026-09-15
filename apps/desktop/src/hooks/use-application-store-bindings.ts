@@ -29,6 +29,7 @@ export function useApplicationStoreBindings() {
     keepView: useUiStore((state) => state.keepView),
     wrapFolder: useUiStore((state) => state.wrapFolder),
     photoCounterVisible: useUiStore((state) => state.photoCounterVisible),
+    fitUpscaleSmall: useUiStore((state) => state.fitUpscaleSmall),
     previewCacheBudgetMib: useUiStore((state) => state.previewCacheBudgetMib),
     shortcutBindings: useUiStore((state) => state.shortcutBindings),
     preferencesOpen: useUiStore((state) => state.preferencesOpen),

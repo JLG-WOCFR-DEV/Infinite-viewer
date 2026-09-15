@@ -93,6 +93,8 @@ pub struct ViewerSession {
     closed: bool,
     wrap_navigation: bool,
     capability_id: SourceCapabilityId,
+    /// Last Photo navigation sign: +1 forward, −1 backward, 0 after open / jump to an end.
+    preload_direction: i8,
 }
 
 impl ViewerSession {
@@ -117,6 +119,7 @@ impl ViewerSession {
             closed: false,
             wrap_navigation: false,
             capability_id,
+            preload_direction: 0,
         }
     }
 
@@ -159,28 +162,35 @@ impl ViewerSession {
         self.requested
     }
 
-    /// Preload window: current, ±1, then up to two behind and four ahead.
+    /// Preload window: current first, then more items in the last navigation direction.
+    ///
+    /// Neutral (open / Home / End): current, ±1, then +2…+4 and −2. After Next: four ahead
+    /// then one behind. After Previous: four behind then one ahead. Off-direction jobs
+    /// drop out so the worker can cancel them.
     #[must_use]
     pub fn preload_item_ids(&self) -> Vec<ContentItemId> {
         let Some(index) = self.requested_index() else {
             return Vec::new();
         };
-        let mut ordered = Vec::new();
-        let mut push = |candidate: Option<usize>| {
-            if let Some(item) = candidate.and_then(|value| self.items.get(value))
-                && !ordered.contains(&item.item_id)
-            {
-                ordered.push(item.item_id);
-            }
-        };
-        push(Some(index));
-        push(self.offset_index(index, 1));
-        push(self.offset_index(index, -1));
-        for ahead in 2..=4 {
-            push(self.offset_index(index, ahead));
-        }
-        push(self.offset_index(index, -2));
-        ordered
+        preload_offsets(self.preload_direction)
+            .iter()
+            .copied()
+            .filter_map(|delta| {
+                let candidate = if delta == 0 {
+                    Some(index)
+                } else {
+                    self.offset_index(index, delta)
+                };
+                candidate
+                    .and_then(|value| self.items.get(value))
+                    .map(|item| item.item_id)
+            })
+            .fold(Vec::new(), |mut ordered, item_id| {
+                if !ordered.contains(&item_id) {
+                    ordered.push(item_id);
+                }
+                ordered
+            })
     }
 
     /// Current request generation. Worker results must match this to become presented.
@@ -262,6 +272,7 @@ impl ViewerSession {
         if expected != self.content_revision {
             return Err(SessionError::RevisionMismatch);
         }
+        self.preload_direction = navigation_direction(command);
         if !self.order_ready {
             self.pending_steps = match command {
                 NavigateCommand::Previous => self.pending_steps.saturating_sub(1),
@@ -408,6 +419,23 @@ fn one_based_index(index: usize) -> Option<u64> {
     u64::try_from(index.saturating_add(1)).ok()
 }
 
+const fn navigation_direction(command: NavigateCommand) -> i8 {
+    match command {
+        NavigateCommand::Next | NavigateCommand::Last => 1,
+        NavigateCommand::Previous | NavigateCommand::First => -1,
+    }
+}
+
+/// Offsets relative to the requested index. 0 is the current photo and is always first.
+#[must_use]
+pub const fn preload_offsets(direction: i8) -> &'static [isize] {
+    match direction {
+        1..=i8::MAX => &[0, 1, 2, 3, 4, -1],
+        i8::MIN..=-1 => &[0, -1, -2, -3, -4, 1],
+        0 => &[0, 1, -1, 2, 3, 4, -2],
+    }
+}
+
 fn offset_index(index: usize, delta: isize, len: usize, wrap: bool) -> Option<usize> {
     if len == 0 {
         return None;
@@ -448,7 +476,10 @@ mod tests {
     use atlas_native_path_key::NativePathKey;
     use std::path::Path;
 
-    use super::{DeliveryDecision, LoadingState, NavigateCommand, SessionError, SessionItem, ViewerSession};
+    use super::{
+        DeliveryDecision, LoadingState, NavigateCommand, SessionError, SessionItem, ViewerSession,
+        preload_offsets,
+    };
     use crate::enumerate::{EnumerationCancellation, enumerate_direct_siblings};
     use crate::ids::{ContentItemId, SourceCapabilityId, SourceRef};
 
@@ -593,6 +624,13 @@ mod tests {
     }
 
     #[test]
+    fn preload_offsets_bias_the_window_toward_the_last_move() {
+        assert_eq!(preload_offsets(0), &[0, 1, -1, 2, 3, 4, -2]);
+        assert_eq!(preload_offsets(1), &[0, 1, 2, 3, 4, -1]);
+        assert_eq!(preload_offsets(-1), &[0, -1, -2, -3, -4, 1]);
+    }
+
+    #[test]
     fn preload_window_is_current_then_neighbors_then_lookahead() -> Result<(), SessionError> {
         let names: Vec<String> = (0..8).map(|index| format!("{index}.jpg")).collect();
         let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -604,6 +642,15 @@ mod tests {
             session.preload_item_ids(),
             vec![ids[3], ids[4], ids[2], ids[5], ids[6], ids[7], ids[1]]
         );
+        let revision = session.content_revision();
+        session.navigate(revision, NavigateCommand::Next)?;
+        assert_eq!(
+            session.preload_item_ids(),
+            vec![ids[4], ids[5], ids[6], ids[7], ids[3]]
+        );
+        session.navigate(revision, NavigateCommand::Previous)?;
+        session.navigate(revision, NavigateCommand::Previous)?;
+        assert_eq!(session.preload_item_ids(), vec![ids[2], ids[1], ids[0], ids[3]]);
         Ok(())
     }
 

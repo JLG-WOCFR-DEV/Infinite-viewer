@@ -2,6 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(feature = "e2e")]
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use atlas_media_protocol::ImageBufferDescriptor;
@@ -98,6 +100,15 @@ pub const fn normalize_preview_cache_budget_bytes(budget_bytes: u64) -> u64 {
     }
 }
 
+/// Longest preview edge written to disk. Screen-sized Fit and 100 % stay in RAM only so
+/// they do not evict the 160 px grid thumbs from a 2 GiB budget.
+pub const PERSISTED_PREVIEW_MAX_LOD: u16 = 640;
+
+#[must_use]
+pub const fn should_persist_preview_lod(lod: u16) -> bool {
+    lod > 0 && lod <= PERSISTED_PREVIEW_MAX_LOD
+}
+
 /// Writes a preview only when the source volume is local. Network paths return `Ok(None)`.
 pub fn persist_preview_with_policy<T>(
     locality: VolumeLocality,
@@ -108,6 +119,41 @@ pub fn persist_preview_with_policy<T>(
     } else {
         Ok(None)
     }
+}
+
+#[cfg(feature = "e2e")]
+fn last_persist_outcome() -> &'static Mutex<String> {
+    static LAST_PERSIST_OUTCOME: OnceLock<Mutex<String>> = OnceLock::new();
+    LAST_PERSIST_OUTCOME.get_or_init(|| Mutex::new(String::from("never")))
+}
+
+#[cfg(feature = "e2e")]
+fn record_persist_outcome(outcome: impl Into<String>) {
+    if let Ok(mut last) = last_persist_outcome().lock() {
+        *last = outcome.into();
+    }
+}
+
+#[cfg(feature = "e2e")]
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewCacheE2eSnapshot {
+    pub last_outcome: String,
+    pub entry_count: i64,
+}
+
+#[cfg(feature = "e2e")]
+pub fn preview_cache_e2e_snapshot(app: &AppHandle) -> Result<PreviewCacheE2eSnapshot, String> {
+    let catalog = CatalogStore::open(&CatalogStoreConfig::local_default(catalog_database_path(app)?))
+        .map_err(|error| error.to_string())?;
+    let entry_count = catalog.cache_entry_count().map_err(|error| error.to_string())?;
+    let last_outcome = last_persist_outcome()
+        .lock()
+        .map_or_else(|_| "lock-poisoned".to_owned(), |guard| guard.as_str().to_owned());
+    Ok(PreviewCacheE2eSnapshot {
+        last_outcome,
+        entry_count,
+    })
 }
 
 pub fn schedule_preview_cache_maintenance(app: AppHandle) {
@@ -291,10 +337,30 @@ pub fn persist_preview(
     descriptor: &ImageBufferDescriptor,
     pixels: &[u8],
 ) -> Result<Option<PersistedPreview>, String> {
-    persist_preview_with_policy(
-        source_path.map_or(VolumeLocality::Local, classify_volume_path),
-        || persist_preview_blob(app, asset_id, geometry_revision, lod, source, descriptor, pixels),
-    )
+    if !should_persist_preview_lod(lod) {
+        #[cfg(feature = "e2e")]
+        record_persist_outcome(format!(
+            "skipped:ephemeral-lod:{lod}:{:?}",
+            source_path.map(Path::display)
+        ));
+        return Ok(None);
+    }
+    let locality = source_path.map_or(VolumeLocality::Local, classify_volume_path);
+    let result = persist_preview_with_policy(locality, || {
+        persist_preview_blob(app, asset_id, geometry_revision, lod, source, descriptor, pixels)
+    });
+    #[cfg(feature = "e2e")]
+    record_persist_outcome(match &result {
+        Ok(Some(persisted)) => format!(
+            "wrote:{}:{}:{:?}",
+            persisted.relative_path,
+            lod,
+            source_path.map(Path::display)
+        ),
+        Ok(None) => format!("skipped:{locality:?}:{:?}", source_path.map(Path::display)),
+        Err(error) => format!("error:{error}:{:?}", source_path.map(Path::display)),
+    });
+    result
 }
 
 fn persist_preview_blob(
@@ -340,6 +406,9 @@ fn persist_preview_blob(
     let now = epoch_ms()?;
     let catalog = CatalogStore::open(&CatalogStoreConfig::local_default(catalog_database_path(app)?))
         .map_err(|error| error.to_string())?;
+    let identity = catalog
+        .resolve_native_location(asset_id, source.location_key)
+        .ok();
     catalog
         .upsert_cache_entry(&CacheEntryRecord {
             cache_key: format!(
@@ -353,10 +422,25 @@ fn persist_preview_blob(
             color_space: "srgb".to_owned(),
             relative_path: relative_path.clone(),
             byte_size: outcome.entry.byte_size,
-            source_location_key: Some(source.location_key),
-            source_file_id_key: Some(source.file_id_key.clone()),
-            source_byte_size: Some(source.byte_size),
-            source_modified_at_ms: Some(source.modified_at_ms),
+            source_location_key: Some(
+                identity
+                    .as_ref()
+                    .map_or(source.location_key, |resolved| resolved.location_key),
+            ),
+            source_file_id_key: identity.as_ref().map_or_else(
+                || Some(source.file_id_key.clone()),
+                |resolved| resolved.expected_file_id_key.clone(),
+            ),
+            source_byte_size: Some(
+                identity
+                    .as_ref()
+                    .map_or(source.byte_size, |resolved| resolved.expected_byte_size),
+            ),
+            source_modified_at_ms: Some(
+                identity
+                    .as_ref()
+                    .map_or(source.modified_at_ms, |resolved| resolved.expected_modified_at_ms),
+            ),
             last_accessed_at: now,
             created_at: now,
         })
@@ -478,9 +562,9 @@ mod tests {
     use super::{
         PREVIEW_CACHE_BUDGET_2_GIB_BYTES, PREVIEW_CACHE_BUDGET_8_GIB_BYTES,
         PREVIEW_CACHE_BUDGET_512_MIB_BYTES, PersistedPreview, maintain_cache_store,
-        normalize_preview_cache_budget_bytes, persist_preview_with_policy,
+        normalize_preview_cache_budget_bytes, persist_preview_with_policy, should_persist_preview_lod,
     };
-    use crate::volume_locality::VolumeLocality;
+    use crate::volume_locality::{VolumeLocality, classify_volume_path};
 
     fn test_asset(asset_id: Uuid) -> AssetRecord {
         AssetRecord {
@@ -670,6 +754,16 @@ mod tests {
     }
 
     #[test]
+    fn screen_sized_previews_are_not_written_to_disk() {
+        assert!(should_persist_preview_lod(160));
+        assert!(should_persist_preview_lod(640));
+        assert!(!should_persist_preview_lod(0));
+        assert!(!should_persist_preview_lod(641));
+        assert!(!should_persist_preview_lod(2_944));
+        assert!(!should_persist_preview_lod(4_096));
+    }
+
+    #[test]
     fn budget_paliers_are_the_only_accepted_values() {
         assert_eq!(
             normalize_preview_cache_budget_bytes(PREVIEW_CACHE_BUDGET_512_MIB_BYTES),
@@ -716,6 +810,22 @@ mod tests {
             Some("local.rgba".to_owned()),
         );
         assert_eq!(writes, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn local_temporary_files_are_classified_for_preview_persist() -> Result<(), String> {
+        let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let path = directory.path().join("01-horizon.png");
+        std::fs::write(&path, [0_u8; 16]).map_err(|error| error.to_string())?;
+        assert_eq!(classify_volume_path(&path), VolumeLocality::Local);
+        let mut writes = 0_u32;
+        let written = persist_preview_with_policy(classify_volume_path(&path), || {
+            writes += 1;
+            Ok(())
+        })?;
+        assert_eq!(writes, 1);
+        assert!(written.is_some());
         Ok(())
     }
 }

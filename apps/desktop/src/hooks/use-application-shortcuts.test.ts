@@ -65,8 +65,12 @@ function options(overrides: Partial<Options> = {}): Options {
     onNavigateGrid: vi.fn<Options['onNavigateGrid']>(),
     onRevealSelection: vi.fn<Options['onRevealSelection']>(),
     onZoom: vi.fn<Options['onZoom']>(),
+    onResetCamera: vi.fn<Options['onResetCamera']>(),
     onUndoCanvas: vi.fn<Options['onUndoCanvas']>(),
     onRedoCanvas: vi.fn<Options['onRedoCanvas']>(),
+    onToggleNativeFullscreen: vi.fn<Options['onToggleNativeFullscreen']>(),
+    onRevealInFileManager: vi.fn<Options['onRevealInFileManager']>(),
+    onCopySelectionPath: vi.fn<Options['onCopySelectionPath']>(),
     ...overrides,
   };
 }
@@ -216,6 +220,87 @@ describe('application shortcut ownership', () => {
     window.dispatchEvent(event);
     expect(state.onExitFocus).toHaveBeenCalledOnce();
     expect(event.defaultPrevented).toBe(true);
+  });
+
+  it.each(['ctrlKey', 'metaKey'] as const)('resets the camera with primary+0 and never rates', (modifier) => {
+    const state = options({ layoutMode: 'grid' });
+    useApplicationShortcuts(state);
+    const event = keyEvent({ key: '0', code: 'Digit0', [modifier]: true });
+    window.dispatchEvent(event);
+    expect(state.onResetCamera).toHaveBeenCalledOnce();
+    expect(state.onClassificationChange).not.toHaveBeenCalled();
+    expect(event.defaultPrevented).toBe(true);
+  });
+
+  it('keeps bare digits as ratings in Photo', () => {
+    const state = options();
+    useApplicationShortcuts(state);
+    window.dispatchEvent(keyEvent({ key: '1', code: 'Digit1' }));
+    expect(state.onClassificationChange).toHaveBeenCalledExactlyOnceWith({ rating: 1 });
+    expect(state.onSetFocusInspect).not.toHaveBeenCalled();
+  });
+
+  it('switches Photo to 100 % with primary+1 and toggles with Z', () => {
+    const state = options({ focusInspect: 'fit' });
+    useApplicationShortcuts(state);
+    window.dispatchEvent(keyEvent({ key: '1', code: 'Digit1', metaKey: true }));
+    expect(state.onSetFocusInspect).toHaveBeenNthCalledWith(1, 'actual');
+    window.dispatchEvent(keyEvent({ key: 'z', code: 'KeyZ' }));
+    expect(state.onSetFocusInspect).toHaveBeenNthCalledWith(2, 'actual');
+    window.dispatchEvent(keyEvent({ key: 'z', code: 'KeyZ', repeat: true }));
+    expect(state.onSetFocusInspect).toHaveBeenCalledTimes(2);
+  });
+
+  it('toggles Photo with Z from a chrome button, not only the listbox', () => {
+    const button = new ShortcutElement();
+    button.tagName = 'BUTTON';
+    const state = options({ focusInspect: 'fit' });
+    useApplicationShortcuts(state);
+    const event = keyEvent({ key: 'z', code: 'KeyZ' }, button, [button]);
+    window.dispatchEvent(event);
+    expect(state.onSetFocusInspect).toHaveBeenCalledExactlyOnceWith('actual');
+    expect(event.defaultPrevented).toBe(true);
+  });
+
+  it('does not steal Z from an editable field in Photo', () => {
+    const input = new ShortcutElement();
+    input.tagName = 'INPUT';
+    const state = options({ focusInspect: 'fit' });
+    useApplicationShortcuts(state);
+    const event = keyEvent({ key: 'z', code: 'KeyZ' }, input, [input]);
+    window.dispatchEvent(event);
+    expect(state.onSetFocusInspect).not.toHaveBeenCalled();
+    expect(event.defaultPrevented).toBe(false);
+  });
+
+  it('toggles back to Ajuster with Z from 100 % and ignores Z outside Photo', () => {
+    const actual = options({ focusInspect: 'actual' });
+    useApplicationShortcuts(actual);
+    window.dispatchEvent(keyEvent({ key: 'z', code: 'KeyZ' }));
+    expect(actual.onSetFocusInspect).toHaveBeenCalledExactlyOnceWith('fit');
+    vi.stubGlobal('window', new EventTarget());
+    const grid = options({ layoutMode: 'grid' });
+    useApplicationShortcuts(grid);
+    window.dispatchEvent(keyEvent({ key: 'z', code: 'KeyZ' }));
+    window.dispatchEvent(keyEvent({ key: '1', code: 'Digit1', metaKey: true }));
+    expect(grid.onSetFocusInspect).not.toHaveBeenCalled();
+  });
+
+  it('toggles native fullscreen with F11 from chrome and reveals the file with ⌥⌘R', () => {
+    const button = new ShortcutElement();
+    button.tagName = 'BUTTON';
+    const state = options();
+    useApplicationShortcuts(state);
+    const fullscreen = keyEvent({ key: 'F11', code: 'F11' }, button, [button]);
+    window.dispatchEvent(fullscreen);
+    expect(state.onToggleNativeFullscreen).toHaveBeenCalledOnce();
+    expect(fullscreen.defaultPrevented).toBe(true);
+    const reveal = keyEvent({ key: 'r', code: 'KeyR', metaKey: true, altKey: true }, button, [button]);
+    window.dispatchEvent(reveal);
+    expect(state.onRevealInFileManager).toHaveBeenCalledOnce();
+    const copy = keyEvent({ key: 'c', code: 'KeyC', metaKey: true, altKey: true });
+    window.dispatchEvent(copy);
+    expect(state.onCopySelectionPath).toHaveBeenCalledOnce();
   });
 
   it('uses the configured Focus key and releases the old Enter binding', () => {

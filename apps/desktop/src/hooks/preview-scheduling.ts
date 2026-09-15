@@ -5,11 +5,13 @@ import type {
   ViewportVisibilitySnapshot,
 } from '@infinite-viewer/contracts';
 
+/** Must match `FOCUS_FIT_MARGIN_CSS` in `@infinite-viewer/contracts`. */
+const DEFAULT_FIT_MARGIN_CSS = 16;
+
 export const BROWSE_PREVIEW_EDGE = 160;
 export const FOCUS_PREVIEW_EDGE = 640;
 export const INSPECT_PREVIEW_EDGE = 1_280;
 export const PHOTO_DETAIL_EDGE = 4_096;
-export const FOCUS_FIT_MARGIN_CSS = 48;
 export const FALLBACK_PREVIEW_WINDOW = 96;
 export const FALLBACK_VISIBLE_WINDOW = 32;
 export const MAX_ACTIVE_PREVIEW_JOBS = 24;
@@ -24,6 +26,8 @@ export interface FocusDisplayTarget {
   readonly cssWidth: number;
   readonly cssHeight: number;
   readonly dpiScale: number;
+  /** CSS margin Ajuster keeps on each side; must match the camera fit policy. */
+  readonly fitMarginCss: number;
 }
 
 export function previewKey(asset: BrowseAsset, lod = BROWSE_PREVIEW_EDGE): string {
@@ -41,19 +45,23 @@ export function inspectPreviewEdge(asset: BrowseAsset, inspectActual = false): n
   return Math.min(Math.max(longEdge, FOCUS_PREVIEW_EDGE), INSPECT_PREVIEW_EDGE);
 }
 
-export function visibilityDisplayTarget(visibility: ViewportVisibilitySnapshot): FocusDisplayTarget | null {
+export function visibilityDisplayTarget(
+  visibility: ViewportVisibilitySnapshot,
+  fitMarginCss: number = DEFAULT_FIT_MARGIN_CSS,
+): FocusDisplayTarget | null {
   if (visibility.viewportCssWidth <= 0 || visibility.viewportCssHeight <= 0) return null;
   return {
     cssWidth: visibility.viewportCssWidth,
     cssHeight: visibility.viewportCssHeight,
     dpiScale: visibility.dpiScale,
+    fitMarginCss,
   };
 }
 
 export function focusFitDisplayLod(asset: BrowseAsset, target: FocusDisplayTarget | null): number | null {
   if (target === null || target.cssWidth <= 0 || target.cssHeight <= 0) return null;
   const dpi = Math.max(target.dpiScale, 0.25);
-  const margin = FOCUS_FIT_MARGIN_CSS * 2;
+  const margin = Math.max(target.fitMarginCss ?? DEFAULT_FIT_MARGIN_CSS, 0) * 2;
   const availableWidth = Math.max(target.cssWidth - margin, 1);
   const availableHeight = Math.max(target.cssHeight - margin, 1);
   const displayed = displayedSourceSize(asset);
@@ -79,6 +87,56 @@ export function focusActiveLods(
   return [BROWSE_PREVIEW_EDGE, detail];
 }
 
+/** Last Photo navigation: +1 next, −1 previous, 0 after open or a jump to an end. */
+export type PrefetchDirection = -1 | 0 | 1;
+
+/**
+ * Neighbours to warm in Photo. Travel direction gets three cheap 160 px jobs plus a 640 px
+ * job on the immediate next photo; the opposite side keeps one 160 px backtrack only.
+ */
+export type NeighborWarmth = 'screen' | 'preview' | 'browse';
+
+export function focusNeighborSteps(direction: PrefetchDirection): ReadonlyArray<{
+  readonly delta: number;
+  readonly warmth: NeighborWarmth;
+}> {
+  if (direction > 0) {
+    return [
+      { delta: 1, warmth: 'screen' },
+      { delta: 2, warmth: 'browse' },
+      { delta: 3, warmth: 'browse' },
+      { delta: -1, warmth: 'browse' },
+    ];
+  }
+  if (direction < 0) {
+    return [
+      { delta: -1, warmth: 'screen' },
+      { delta: -2, warmth: 'browse' },
+      { delta: -3, warmth: 'browse' },
+      { delta: 1, warmth: 'browse' },
+    ];
+  }
+  return [
+    { delta: -1, warmth: 'preview' },
+    { delta: 1, warmth: 'preview' },
+  ];
+}
+
+/** Travel direction: one screen-sized buffer. Idle Photo: cheap 640. Farther neighbours: 160 only. */
+export function focusNeighborLods(
+  warmth: NeighborWarmth,
+  neighbor: BrowseAsset,
+  display: FocusDisplayTarget | null,
+): ReadonlyArray<number> {
+  if (warmth === 'browse') return [BROWSE_PREVIEW_EDGE];
+  if (warmth === 'preview') return [BROWSE_PREVIEW_EDGE, FOCUS_PREVIEW_EDGE];
+  const screen = focusFitDisplayLod(neighbor, display);
+  if (screen !== null && screen > BROWSE_PREVIEW_EDGE) {
+    return [BROWSE_PREVIEW_EDGE, screen];
+  }
+  return [BROWSE_PREVIEW_EDGE, FOCUS_PREVIEW_EDGE];
+}
+
 export function buildPreviewCandidates(
   assets: ReadonlyArray<BrowseAsset>,
   visibility: ViewportVisibilitySnapshot,
@@ -87,6 +145,7 @@ export function buildPreviewCandidates(
   selectedItemIds: ReadonlyArray<string> = [],
   inspectActual = false,
   display: FocusDisplayTarget | null = null,
+  prefetchDirection: PrefetchDirection = 0,
 ): ReadonlyArray<PreviewCandidate> {
   if (assets.length === 0) return [];
   if (layoutMode === 'focus') {
@@ -100,13 +159,12 @@ export function buildPreviewCandidates(
       lod,
     }));
     const assetsByLayoutIndex = new Map(assets.map((asset) => [asset.layoutIndex, asset]));
-    for (const layoutIndex of [active.layoutIndex - 1, active.layoutIndex + 1]) {
-      const neighbor = assetsByLayoutIndex.get(layoutIndex);
+    for (const { delta, warmth } of focusNeighborSteps(prefetchDirection)) {
+      const neighbor = assetsByLayoutIndex.get(active.layoutIndex + delta);
       if (!neighbor) continue;
-      result.push(
-        { asset: neighbor, priority: 'predicted', lod: BROWSE_PREVIEW_EDGE },
-        { asset: neighbor, priority: 'predicted', lod: FOCUS_PREVIEW_EDGE },
-      );
+      for (const lod of focusNeighborLods(warmth, neighbor, display)) {
+        result.push({ asset: neighbor, priority: 'predicted', lod });
+      }
     }
     return result;
   }

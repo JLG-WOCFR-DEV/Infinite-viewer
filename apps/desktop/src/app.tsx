@@ -38,6 +38,7 @@ import { useLibrarySwitcher } from './hooks/use-library-switcher';
 import { useLibraryWatchRefresh } from './hooks/use-library-watch-refresh';
 import { useManualCollections } from './hooks/use-manual-collections';
 import { useMediaPreviewPipeline } from './hooks/use-media-preview-pipeline';
+import { usePhotoFileActions } from './hooks/use-photo-file-actions';
 import { useRenameSession, type RenameSession } from './hooks/use-rename-session';
 import { applyViewerSessionPage, useViewerSession } from './hooks/use-viewer-session';
 import { setViewerWrap } from './services/viewer-service';
@@ -57,6 +58,7 @@ import {
   setViewportGridDensity,
   readViewportGridSnapshot,
   setViewportFocusInspect,
+  setViewportFocusFitPolicy,
   setViewportKeepView,
   setPreviewCacheBudget,
 } from './services/viewport-service';
@@ -72,6 +74,7 @@ import {
   DEFAULT_GRID_TARGET_HEIGHT,
   MAX_GRID_TARGET_HEIGHT,
   MIN_GRID_TARGET_HEIGHT,
+  focusFitMarginCss,
   previewCacheBudgetBytes,
   type ChromePreset,
   type UiPreferences,
@@ -196,6 +199,7 @@ export function App() {
     stores.selectedLocationKey,
     stores.selectedLocationKeys,
   );
+  const photoFiles = usePhotoFileActions(selection.selectedAsset);
   const focusNavigation = useFocusNavigation({
     rootId: stores.rootId,
     total: stores.libraryTotal,
@@ -227,6 +231,18 @@ export function App() {
       console.error('Keep view restore failed', error);
     });
   }, [stores.keepView]);
+  const fitMarginCss = focusFitMarginCss({
+    toolbarVisible: stores.toolbarVisible,
+    statusBarVisible: stores.statusBarVisible,
+  });
+  const fitUpscaleSmall = stores.fitUpscaleSmall;
+  useEffect(() => {
+    void setViewportFocusFitPolicy({ marginCss: fitMarginCss, upscaleSmall: fitUpscaleSmall })
+      .then(setRendererState)
+      .catch((error: unknown) => {
+        console.error('Focus fit policy restore failed', error);
+      });
+  }, [fitMarginCss, fitUpscaleSmall]);
   useEffect(() => {
     void setPreviewCacheBudget(previewCacheBudgetBytes(stores.previewCacheBudgetMib)).catch(
       (error: unknown) => {
@@ -291,9 +307,12 @@ export function App() {
   const navigatePreviousLabel = comparisonInspectionActive ? 'Image comparée précédente' : 'Image précédente';
   const navigateNextLabel = comparisonInspectionActive ? 'Image comparée suivante' : 'Image suivante';
   const keepView = stores.keepView;
+  const [focusPrefetchDirection, setFocusPrefetchDirection] = useState<-1 | 0 | 1>(0);
+  const photoPrefetchDirection = stores.layoutMode === 'focus' ? focusPrefetchDirection : 0;
   const navigateActive = comparisonInspectionActive
     ? stores.moveActiveWithinSelection
     : (delta: number) => {
+        setFocusPrefetchDirection(delta > 0 ? 1 : -1);
         if (!keepView) setFocusInspect('fit');
         if (viewerActive) {
           void viewer.navigate(delta > 0 ? 'next' : 'previous');
@@ -304,6 +323,7 @@ export function App() {
   const navigateActiveBoundary = comparisonInspectionActive
     ? stores.moveActiveToSelectionBoundary
     : (boundary: 'first' | 'last') => {
+        setFocusPrefetchDirection(boundary === 'last' ? 1 : -1);
         if (!keepView) setFocusInspect('fit');
         if (viewerActive) {
           void viewer.navigate(boundary);
@@ -342,6 +362,28 @@ export function App() {
     selectedAsset: selection.selectedAsset,
     selectedContentAssets: selection.selectedContentAssets,
   });
+  const handleResetCamera = useCallback(() => {
+    if (layoutMode === 'grid') {
+      updatePreferences({ gridTargetHeight: DEFAULT_GRID_TARGET_HEIGHT });
+    }
+    if (layoutMode === 'focus') {
+      setFocusInspect('fit');
+    }
+    void resetViewportCamera()
+      .then(setRendererState)
+      .catch((error: unknown) => console.error('Viewport camera reset failed', error));
+  }, [layoutMode, setFocusInspect, updatePreferences]);
+
+  const handleFocusInspect = useCallback(
+    (mode: 'fit' | 'actual', anchor?: readonly [number, number]) => {
+      setFocusInspect(mode);
+      void setViewportFocusInspect(anchor ? { mode, anchor } : { mode })
+        .then(setRendererState)
+        .catch((error: unknown) => console.error('Focus inspect change failed', error));
+    },
+    [setFocusInspect],
+  );
+
   const palette = useApplicationCommandPalette({
     renameActive: rename.session !== null,
     selectedCount: selection.selectedAssets.length,
@@ -351,6 +393,11 @@ export function App() {
     onOpenRename: rename.open,
     onRotate: geometry.rotate,
     onSetCrop: geometry.setCrop,
+    onResetCamera: handleResetCamera,
+    onFocusInspect: handleFocusInspect,
+    onToggleNativeFullscreen: photoFiles.onToggleNativeFullscreen,
+    onRevealInFileManager: photoFiles.onRevealInFileManager,
+    onCopySelectionPath: photoFiles.onCopySelectionPath,
   });
   const setPaletteOpen = palette.setOpen;
   const setPreferencesOpen = stores.setPreferencesOpen;
@@ -395,28 +442,6 @@ export function App() {
         .catch((error: unknown) => console.error('Viewport zoom failed', error));
     },
     [gridTargetHeight, layoutMode, updatePreferences, zoomSensitivity],
-  );
-
-  const handleResetCamera = useCallback(() => {
-    if (layoutMode === 'grid') {
-      updatePreferences({ gridTargetHeight: DEFAULT_GRID_TARGET_HEIGHT });
-    }
-    if (layoutMode === 'focus') {
-      setFocusInspect('fit');
-    }
-    void resetViewportCamera()
-      .then(setRendererState)
-      .catch((error: unknown) => console.error('Viewport camera reset failed', error));
-  }, [layoutMode, setFocusInspect, updatePreferences]);
-
-  const handleFocusInspect = useCallback(
-    (mode: 'fit' | 'actual') => {
-      setFocusInspect(mode);
-      void setViewportFocusInspect({ mode })
-        .then(setRendererState)
-        .catch((error: unknown) => console.error('Focus inspect change failed', error));
-    },
-    [setFocusInspect],
   );
 
   const handlePreferencesOpenChange = useCallback(
@@ -615,14 +640,20 @@ export function App() {
     onNavigateGrid: gridNavigation.navigate,
     onRevealSelection: handleRevealSelectionFromShortcut,
     onZoom: handleZoom,
+    onResetCamera: handleResetCamera,
     onUndoCanvas: handleUndoCanvas,
     onRedoCanvas: handleRedoCanvas,
+    onToggleNativeFullscreen: photoFiles.onToggleNativeFullscreen,
+    onRevealInFileManager: photoFiles.onRevealInFileManager,
+    onCopySelectionPath: photoFiles.onCopySelectionPath,
   });
 
   useMediaPreviewPipeline({
     assets: stores.assets,
     layoutMode: stores.layoutMode,
     inspectActual: stores.focusInspect === 'actual',
+    fitMarginCss,
+    prefetchDirection: photoPrefetchDirection,
     activeItemId: stores.selectedLocationKey,
     selectedItemIds: stores.selectedLocationKeys,
     rendererGeneration: rendererState.rendererGeneration,
@@ -673,6 +704,7 @@ export function App() {
     keepView: stores.keepView,
     wrapFolder: stores.wrapFolder,
     photoCounterVisible: stores.photoCounterVisible,
+    fitUpscaleSmall: stores.fitUpscaleSmall,
     previewCacheBudgetMib: stores.previewCacheBudgetMib,
     shortcutBindings: stores.shortcutBindings,
   };
@@ -793,6 +825,8 @@ export function App() {
             zoomSensitivity={stores.zoomSensitivity}
             onItemSelect={stores.selectLocation}
             onItemActivate={activateFocus}
+            focusInspect={stores.focusInspect}
+            onFocusInspect={handleFocusInspect}
             onOpenFolder={() => void intake.openFolder()}
             onOpenImage={() => void viewer.openImage()}
             onOpenSamples={() => void intake.openSamples()}

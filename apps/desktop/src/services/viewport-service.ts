@@ -18,6 +18,7 @@ import type {
   ViewportGridNavigateResult,
   ViewportGridSnapshot,
   ViewportFocusInspectPayload,
+  ViewportFocusFitPolicyPayload,
   ViewportKeepViewPayload,
 } from '@infinite-viewer/contracts';
 import { VIEWPORT_COMMANDS, PREVIEW_CACHE_COMMANDS } from '@infinite-viewer/contracts';
@@ -115,6 +116,7 @@ const EMPTY_DISPLAYED_PREVIEW: ViewportDisplayedPreviewSnapshot = {
   pendingUploads: 0,
   deferredUploads: 0,
   screenCssWidth: null,
+  zoomPercent: null,
   screenCssHeight: null,
   dpiScale: 1,
 };
@@ -220,6 +222,15 @@ export async function setViewportKeepView(payload: ViewportKeepViewPayload): Pro
     return { ...browserFallback, instanceCount: browserFallback.instanceCount };
   }
   return invoke<ViewportSyncResult>(VIEWPORT_COMMANDS.setKeepView, { payload });
+}
+
+export async function setViewportFocusFitPolicy(
+  payload: ViewportFocusFitPolicyPayload,
+): Promise<ViewportSyncResult> {
+  if (!hasTauriRuntime()) {
+    return { ...browserFallback, instanceCount: browserFallback.instanceCount };
+  }
+  return invoke<ViewportSyncResult>(VIEWPORT_COMMANDS.setFocusFitPolicy, { payload });
 }
 
 export async function setPreviewCacheBudget(budgetBytes: number): Promise<number> {

@@ -4,6 +4,8 @@ import {
   classificationShortcutFromKey,
   descriptorBlocksApplicationShortcut,
   descriptorIsEditable,
+  isNativeFullscreenShortcut,
+  resolveDoubleClickInspect,
 } from './keyboard-shortcuts';
 
 describe('application keyboard shortcut targeting', () => {
@@ -54,6 +56,18 @@ describe('classificationShortcutFromKey', () => {
     expect(classificationShortcutFromKey('f')).toBeNull();
     expect(classificationShortcutFromKey('r')).toBeNull();
     expect(classificationShortcutFromKey('R')).toBeNull();
+  });
+
+  it('toggles Photo double-click between 100 % and Ajuster', () => {
+    expect(resolveDoubleClickInspect('fit')).toBe('actual');
+    expect(resolveDoubleClickInspect('actual')).toBe('fit');
+  });
+
+  it('recognizes F11 and Control+Command+F as native fullscreen', () => {
+    expect(isNativeFullscreenShortcut({ key: 'F11', ctrlKey: false, metaKey: false })).toBe(true);
+    expect(isNativeFullscreenShortcut({ key: 'f', ctrlKey: true, metaKey: true })).toBe(true);
+    expect(isNativeFullscreenShortcut({ key: 'f', ctrlKey: false, metaKey: true })).toBe(false);
+    expect(isNativeFullscreenShortcut({ key: 'f', ctrlKey: false, metaKey: false })).toBe(false);
   });
 
   it('maps physical digit keys independently of the active keyboard layout', () => {
