@@ -18,6 +18,7 @@ import {
   shortcutFromKeyboardEvent,
   type EditableShortcutAction,
 } from '../shortcut-bindings';
+import { SLIDESHOW_INTERVALS_MS, slideshowIntervalLabel, type SlideshowIntervalMs } from '../slideshow-model';
 import {
   MAX_FONT_SCALE,
   MIN_FONT_SCALE,
@@ -689,10 +690,43 @@ export function PreferencesPanel({
                 <ToggleRow
                   id="pref-wrap-folder"
                   label="Boucler le dossier"
-                  hint="Passe de la dernière image à la première, et inversement."
+                  hint="Passe de la dernière image à la première, y compris pendant le diaporama."
                   checked={preferences.wrapFolder}
                   onCheckedChange={(wrapFolder) => onUpdate({ wrapFolder })}
                 />
+                <ToggleRow
+                  id="pref-slideshow-shuffle"
+                  label="Diaporama aléatoire"
+                  hint="Chaque image suivante est tirée au sort dans le dossier."
+                  checked={preferences.slideshowShuffle}
+                  onCheckedChange={(slideshowShuffle) => onUpdate({ slideshowShuffle })}
+                />
+                <div {...stylex.props(styles.row)}>
+                  <div {...stylex.props(styles.rowText)}>
+                    <p id="slideshow-interval-label" {...stylex.props(styles.rowLabel)}>
+                      Intervalle du diaporama
+                    </p>
+                    <p id="slideshow-interval-hint" {...stylex.props(styles.rowHint)}>
+                      Durée d’affichage de chaque image. Raccourci S.
+                    </p>
+                  </div>
+                </div>
+                <div
+                  aria-labelledby="slideshow-interval-label"
+                  aria-describedby="slideshow-interval-hint"
+                  {...stylex.props(styles.segmented)}
+                >
+                  {SLIDESHOW_INTERVALS_MS.map((intervalMs: SlideshowIntervalMs) => (
+                    <Segment
+                      key={intervalMs}
+                      active={preferences.slideshowIntervalMs === intervalMs}
+                      testId={`pref-slideshow-interval-${intervalMs}`}
+                      onClick={() => onUpdate({ slideshowIntervalMs: intervalMs })}
+                    >
+                      {slideshowIntervalLabel(intervalMs)}
+                    </Segment>
+                  ))}
+                </div>
                 <ToggleRow
                   id="pref-photo-counter"
                   label="Compteur n / N"

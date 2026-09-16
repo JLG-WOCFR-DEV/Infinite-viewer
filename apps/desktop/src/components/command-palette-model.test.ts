@@ -76,6 +76,11 @@ describe('palette command catalog', () => {
     expect(isPaletteCommandAvailable('focus', { ...empty, selectedCount: 1 })).toBe(true);
     expect(isPaletteCommandAvailable('reveal-in-file-manager', empty)).toBe(false);
     expect(isPaletteCommandAvailable('copy-selection-path', { ...empty, selectedCount: 1 })).toBe(true);
+    expect(isPaletteCommandAvailable('slideshow', empty)).toBe(false);
+    expect(isPaletteCommandAvailable('slideshow', { ...empty, selectedCount: 1 })).toBe(true);
+    expect(
+      isPaletteCommandAvailable('slideshow', { ...empty, selectedCount: 1, layoutMode: 'compare' }),
+    ).toBe(false);
   });
 
   it('offers 100 % only in Photo and labels the fixed inspect shortcuts', () => {
@@ -89,6 +94,7 @@ describe('palette command catalog', () => {
       'Ctrl+Alt+R',
     );
     expect(paletteShortcutMeta('inspector', DEFAULT_SHORTCUT_BINDINGS, true)).toBe('I');
+    expect(paletteShortcutMeta('slideshow', DEFAULT_SHORTCUT_BINDINGS, true)).toBe('S');
   });
 
   it('uses the registered shortcut labels', () => {

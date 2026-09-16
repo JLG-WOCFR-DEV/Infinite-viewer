@@ -2,7 +2,19 @@ import type { LayoutMode } from '@infinite-viewer/contracts';
 import { IconButton } from '@infinite-viewer/ui';
 import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
-import { ChevronLeft, ChevronRight, Columns2, Columns3, Grid3X3, Maximize2, Minimize2 } from 'lucide-react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Columns2,
+  Columns3,
+  Grid3X3,
+  Maximize2,
+  Minimize2,
+  Pause,
+  Play,
+} from 'lucide-react';
+
+import { useUiStore } from '../stores/use-ui-store';
 
 type BrowseLayoutMode = Extract<LayoutMode, 'grid' | 'canvas'>;
 
@@ -71,6 +83,8 @@ export function LayoutSwitcher({
   onEnterFocus,
   onExitFocus,
 }: LayoutSwitcherProps) {
+  const slideshowPlaying = useUiStore((state) => state.slideshowPlaying);
+  const toggleSlideshow = useUiStore((state) => state.toggleSlideshow);
   const compareEligible = selectedLocationCount >= 2 && selectedLocationCount <= 6;
   const navigationVisible = layoutMode === 'compare' || layoutMode === 'focus';
   const previousLabel = navigationScope === 'selection' ? 'Image comparée précédente' : 'Image précédente';
@@ -153,6 +167,22 @@ export function LayoutSwitcher({
             disabled={!canNext}
             onClick={() => onNavigateFocus(1)}
           />
+          {layoutMode === 'focus' ? (
+            <IconButton
+              data-testid="slideshow-toggle"
+              label={slideshowPlaying ? 'Arrêter le diaporama' : 'Lancer le diaporama'}
+              icon={
+                slideshowPlaying ? (
+                  <Pause size={16} strokeWidth={1.7} />
+                ) : (
+                  <Play size={16} strokeWidth={1.7} />
+                )
+              }
+              active={slideshowPlaying}
+              disabled={!selectedLocationKey}
+              onClick={toggleSlideshow}
+            />
+          ) : null}
         </>
       ) : null}
     </fieldset>

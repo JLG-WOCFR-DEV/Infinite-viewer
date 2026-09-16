@@ -121,6 +121,7 @@ export const RESERVED_SHORTCUTS: ReadonlyArray<{
   { shortcut: 'primary+backspace', scope: 'global', label: 'Mettre à la corbeille' },
   { shortcut: 'primary+z', scope: 'photo-compare', label: 'Annuler la corbeille' },
   { shortcut: 'i', scope: 'viewport', label: 'Informations' },
+  { shortcut: 's', scope: 'photo-compare', label: 'Diaporama' },
   { shortcut: 'escape', scope: 'global', label: 'Fermer' },
   { shortcut: ' ', scope: 'photo-compare', label: 'Aperçu Photo' },
   { shortcut: 'c', scope: 'photo-compare', label: 'Comparer' },

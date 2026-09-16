@@ -55,6 +55,8 @@ interface UseApplicationShortcutsOptions {
   readonly onMoveToTrash: () => ShortcutActionResult;
   readonly onUndoTrash: () => ShortcutActionResult;
   readonly onToggleInspector: () => void;
+  readonly slideshowPlaying: boolean;
+  readonly onToggleSlideshow: () => void;
 }
 
 export function useApplicationShortcuts({
@@ -98,6 +100,8 @@ export function useApplicationShortcuts({
   onMoveToTrash,
   onUndoTrash,
   onToggleInspector,
+  slideshowPlaying,
+  onToggleSlideshow,
 }: UseApplicationShortcutsOptions) {
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing) return;
@@ -129,6 +133,11 @@ export function useApplicationShortcuts({
       if (cropDraftActive) {
         event.preventDefault();
         onDiscardCrop();
+        return;
+      }
+      if (slideshowPlaying) {
+        event.preventDefault();
+        onToggleSlideshow();
         return;
       }
       if (layoutMode === 'focus' && focusInspect === 'actual') {
@@ -194,6 +203,11 @@ export function useApplicationShortcuts({
       if (!event.repeat && shortcutMatches(event, 'i')) {
         event.preventDefault();
         onToggleInspector();
+        return;
+      }
+      if (!event.repeat && shortcutMatches(event, 's') && selectedLocationKey) {
+        event.preventDefault();
+        onToggleSlideshow();
         return;
       }
     }

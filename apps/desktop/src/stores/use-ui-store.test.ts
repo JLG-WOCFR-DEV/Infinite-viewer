@@ -19,6 +19,7 @@ describe('UI store', () => {
       focusSession: 'none',
       focusInspect: 'fit',
       inspectImmersive: false,
+      slideshowPlaying: false,
       sidebarVisible: true,
       inspectorVisible: true,
       diagnosticConsoleOpen: false,
@@ -83,15 +84,44 @@ describe('UI store', () => {
     expect(parseUiPreferences(null)).toMatchObject({
       keepView: false,
       wrapFolder: false,
+      slideshowIntervalMs: 3000,
+      slideshowShuffle: false,
       photoCounterVisible: true,
       previewCacheBudgetMib: 2048,
     });
     expect(
-      parseUiPreferences(JSON.stringify({ keepView: true, wrapFolder: true, photoCounterVisible: false })),
+      parseUiPreferences(
+        JSON.stringify({
+          keepView: true,
+          wrapFolder: true,
+          slideshowIntervalMs: 5000,
+          slideshowShuffle: true,
+          photoCounterVisible: false,
+        }),
+      ),
     ).toMatchObject({
       keepView: true,
       wrapFolder: true,
+      slideshowIntervalMs: 5000,
+      slideshowShuffle: true,
       photoCounterVisible: false,
+    });
+  });
+
+  it('starts a Photo slideshow from the grid and stops it when leaving Photo', () => {
+    useUiStore.getState().startSlideshow();
+    expect(useUiStore.getState()).toMatchObject({
+      layoutMode: 'focus',
+      focusSession: 'persistent',
+      slideshowPlaying: true,
+    });
+    useUiStore.getState().toggleSlideshow();
+    expect(useUiStore.getState().slideshowPlaying).toBe(false);
+    useUiStore.getState().startSlideshow();
+    useUiStore.getState().exitFocus();
+    expect(useUiStore.getState()).toMatchObject({
+      layoutMode: 'grid',
+      slideshowPlaying: false,
     });
   });
 

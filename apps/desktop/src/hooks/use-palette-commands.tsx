@@ -12,6 +12,8 @@ import {
   Maximize2,
   Minimize2,
   Moon,
+  Pause,
+  Play,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightClose,
@@ -48,6 +50,7 @@ export interface UsePaletteCommandsOptions {
   readonly theme: ThemeMode;
   readonly sidebarVisible: boolean;
   readonly inspectorVisible: boolean;
+  readonly slideshowPlaying: boolean;
   readonly diagnosticConsoleOpen: boolean;
   readonly nativeFullscreen: boolean;
   readonly renameActive: boolean;
@@ -79,6 +82,7 @@ export interface UsePaletteCommandsOptions {
   readonly onCopySelectionPath: () => PaletteActionResult;
   readonly onMoveToTrash: () => PaletteActionResult;
   readonly onUndoTrash: () => PaletteActionResult;
+  readonly onToggleSlideshow: () => void;
 }
 
 export function usePaletteCommands({
@@ -88,6 +92,7 @@ export function usePaletteCommands({
   theme,
   sidebarVisible,
   inspectorVisible,
+  slideshowPlaying,
   diagnosticConsoleOpen,
   nativeFullscreen,
   renameActive,
@@ -119,6 +124,7 @@ export function usePaletteCommands({
   onCopySelectionPath,
   onMoveToTrash,
   onUndoTrash,
+  onToggleSlideshow,
 }: UsePaletteCommandsOptions): ReadonlyArray<PaletteCommand> {
   const commands = useMemo<ReadonlyArray<PaletteCommand>>(() => {
     const macPlatform = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform);
@@ -293,6 +299,15 @@ export function usePaletteCommands({
         run: onFocusActualSize,
       },
       {
+        id: 'slideshow',
+        label: slideshowPlaying ? 'Arrêter le diaporama' : 'Lancer le diaporama',
+        group: 'Viewport',
+        meta: paletteShortcutMeta('slideshow', shortcutBindings, macPlatform),
+        icon: slideshowPlaying ? <Pause size={15} /> : <Play size={15} />,
+        disabled: !isPaletteCommandAvailable('slideshow', availability),
+        run: onToggleSlideshow,
+      },
+      {
         id: 'rotate-clockwise',
         label: 'Tourner l’image à droite',
         group: 'Géométrie',
@@ -401,7 +416,9 @@ export function usePaletteCommands({
     onCopySelectionPath,
     onMoveToTrash,
     onUndoTrash,
+    onToggleSlideshow,
     onToggleSidebar,
+    slideshowPlaying,
     renameActive,
     rootAvailable,
     selectedCount,

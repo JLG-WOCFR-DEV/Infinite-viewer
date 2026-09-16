@@ -40,6 +40,7 @@ import { useManualCollections } from './hooks/use-manual-collections';
 import { useMediaPreviewPipeline } from './hooks/use-media-preview-pipeline';
 import { usePhotoFileActions } from './hooks/use-photo-file-actions';
 import { usePhotoInspectInfo } from './hooks/use-photo-inspect-info';
+import { usePhotoSlideshow } from './hooks/use-photo-slideshow';
 import { useRenameSession, type RenameSession } from './hooks/use-rename-session';
 import { applyViewerSessionPage, useViewerSession } from './hooks/use-viewer-session';
 import { setViewerWrap } from './services/viewer-service';
@@ -333,6 +334,29 @@ export function App() {
         }
         focusNavigation.navigateBoundary(boundary);
       };
+  usePhotoSlideshow({
+    playing: stores.slideshowPlaying,
+    layoutMode: stores.layoutMode,
+    currentIndex: activePosition,
+    total: activeTotal,
+    wrap: stores.wrapFolder,
+    shuffle: stores.slideshowShuffle && !viewerActive && !comparisonInspectionActive,
+    intervalMs: stores.slideshowIntervalMs,
+    onAdvanceTo: (index) => {
+      setFocusPrefetchDirection(1);
+      if (!keepView) setFocusInspect('fit');
+      if (viewerActive) {
+        void viewer.navigate('next');
+        return;
+      }
+      if (comparisonInspectionActive) {
+        stores.moveActiveWithinSelection(1);
+        return;
+      }
+      focusNavigation.navigateTo(index);
+    },
+    onStop: stores.stopSlideshow,
+  });
   const photoCounter =
     stores.photoCounterVisible && stores.layoutMode === 'focus' && !comparisonInspectionActive
       ? viewerActive && viewerIndex !== null && viewerTotal !== null && viewerTotal > 0
@@ -653,6 +677,8 @@ export function App() {
     onMoveToTrash: photoFiles.onMoveToTrash,
     onUndoTrash: photoFiles.onUndoTrash,
     onToggleInspector: stores.toggleInspector,
+    slideshowPlaying: stores.slideshowPlaying,
+    onToggleSlideshow: stores.toggleSlideshow,
   });
 
   useMediaPreviewPipeline({
@@ -710,6 +736,8 @@ export function App() {
     gridTargetHeight: stores.gridTargetHeight,
     keepView: stores.keepView,
     wrapFolder: stores.wrapFolder,
+    slideshowIntervalMs: stores.slideshowIntervalMs,
+    slideshowShuffle: stores.slideshowShuffle,
     photoCounterVisible: stores.photoCounterVisible,
     fitUpscaleSmall: stores.fitUpscaleSmall,
     previewCacheBudgetMib: stores.previewCacheBudgetMib,

@@ -117,6 +117,7 @@ export interface UseFocusNavigationOptions {
 export interface FocusNavigationState {
   readonly error: string | null;
   readonly navigate: (delta: number) => void;
+  readonly navigateTo: (index: number) => void;
   readonly navigateBoundary: (boundary: 'first' | 'last') => void;
 }
 
@@ -198,6 +199,9 @@ export function useFocusNavigation({
     error:
       failure && rootId && failure.rootId.toLowerCase() === rootId.toLowerCase() ? failure.message : null,
     navigate,
+    navigateTo: (index) => {
+      void navigateTo(index);
+    },
     navigateBoundary,
   };
 }

@@ -74,6 +74,8 @@ function options(overrides: Partial<Options> = {}): Options {
     onMoveToTrash: vi.fn<Options['onMoveToTrash']>(),
     onUndoTrash: vi.fn<Options['onUndoTrash']>(),
     onToggleInspector: vi.fn<Options['onToggleInspector']>(),
+    slideshowPlaying: false,
+    onToggleSlideshow: vi.fn<Options['onToggleSlideshow']>(),
     ...overrides,
   };
 }
@@ -313,6 +315,19 @@ describe('application shortcut ownership', () => {
     const info = keyEvent({ key: 'i', code: 'KeyI' }, button, [button]);
     window.dispatchEvent(info);
     expect(state.onToggleInspector).toHaveBeenCalledOnce();
+    const slideshow = keyEvent({ key: 's', code: 'KeyS' }, button, [button]);
+    window.dispatchEvent(slideshow);
+    expect(state.onToggleSlideshow).toHaveBeenCalledOnce();
+  });
+
+  it('stops the slideshow with Escape before leaving Photo', () => {
+    const state = options({ slideshowPlaying: true });
+    useApplicationShortcuts(state);
+    const escape = keyEvent({ key: 'Escape', code: 'Escape' });
+    window.dispatchEvent(escape);
+    expect(state.onToggleSlideshow).toHaveBeenCalledOnce();
+    expect(state.onExitFocus).not.toHaveBeenCalled();
+    expect(escape.defaultPrevented).toBe(true);
   });
 
   it('uses the configured Focus key and releases the old Enter binding', () => {

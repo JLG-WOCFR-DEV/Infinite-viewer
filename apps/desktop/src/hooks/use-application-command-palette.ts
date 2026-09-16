@@ -92,6 +92,8 @@ export function useApplicationCommandPalette({
   const setTheme = useUiStore((state) => state.setTheme);
   const toggleSidebar = useUiStore((state) => state.toggleSidebar);
   const toggleInspector = useUiStore((state) => state.toggleInspector);
+  const slideshowPlaying = useUiStore((state) => state.slideshowPlaying);
+  const toggleSlideshow = useUiStore((state) => state.toggleSlideshow);
   const toggleDiagnosticConsole = useUiStore((state) => state.toggleDiagnosticConsole);
   const nativeFullscreen = useUiStore((state) => state.nativeFullscreen);
   const shortcutBindings = useUiStore((state) => state.shortcutBindings);
@@ -122,6 +124,7 @@ export function useApplicationCommandPalette({
     theme,
     sidebarVisible,
     inspectorVisible,
+    slideshowPlaying,
     diagnosticConsoleOpen,
     nativeFullscreen,
     renameActive,
@@ -153,6 +156,7 @@ export function useApplicationCommandPalette({
     onCopySelectionPath,
     onMoveToTrash,
     onUndoTrash,
+    onToggleSlideshow: toggleSlideshow,
   });
 
   const close = useCallback(() => {

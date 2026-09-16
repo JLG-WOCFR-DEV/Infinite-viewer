@@ -82,6 +82,7 @@ export function isPaletteCommandAvailable(
   if (id === 'reveal-in-file-manager' || id === 'copy-selection-path' || id === 'move-to-trash') {
     return context.selectedCount > 0;
   }
+  if (id === 'slideshow') return context.selectedCount > 0 && context.layoutMode !== 'compare';
   return true;
 }
 
@@ -139,6 +140,8 @@ export function paletteShortcutMeta(id: string, bindings: ShortcutBindings, macP
       return shortcutDisplayLabel('primary+z', macPlatform);
     case 'inspector':
       return shortcutDisplayLabel('i', macPlatform);
+    case 'slideshow':
+      return shortcutDisplayLabel('s', macPlatform);
     default:
       return '';
   }

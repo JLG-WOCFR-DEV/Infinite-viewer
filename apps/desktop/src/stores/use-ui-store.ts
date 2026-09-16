@@ -3,6 +3,11 @@ import { FOCUS_FIT_MARGIN_CSS, FOCUS_FIT_MARGIN_IMMERSIVE_CSS } from '@infinite-
 import { create } from 'zustand';
 
 import {
+  DEFAULT_SLIDESHOW_INTERVAL_MS,
+  parseSlideshowInterval,
+  type SlideshowIntervalMs,
+} from '../slideshow-model';
+import {
   DEFAULT_SHORTCUT_BINDINGS,
   EDITABLE_SHORTCUT_ACTIONS,
   type EditableShortcutAction,
@@ -52,6 +57,8 @@ export interface UiPreferences {
   readonly gridTargetHeight: number;
   readonly keepView: boolean;
   readonly wrapFolder: boolean;
+  readonly slideshowIntervalMs: SlideshowIntervalMs;
+  readonly slideshowShuffle: boolean;
   readonly photoCounterVisible: boolean;
   /** Let Ajuster enlarge a photo smaller than the viewport beyond 100 %. Off keeps it at 100 %. */
   readonly fitUpscaleSmall: boolean;
@@ -142,6 +149,8 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   gridTargetHeight: DEFAULT_GRID_TARGET_HEIGHT,
   keepView: false,
   wrapFolder: false,
+  slideshowIntervalMs: DEFAULT_SLIDESHOW_INTERVAL_MS,
+  slideshowShuffle: false,
   photoCounterVisible: true,
   fitUpscaleSmall: false,
   previewCacheBudgetMib: DEFAULT_PREVIEW_CACHE_BUDGET_MIB,
@@ -264,6 +273,11 @@ export function parseUiPreferences(
       : DEFAULT_UI_PREFERENCES.gridTargetHeight,
     keepView: booleanPreference(Reflect.get(raw, 'keepView'), DEFAULT_UI_PREFERENCES.keepView),
     wrapFolder: booleanPreference(Reflect.get(raw, 'wrapFolder'), DEFAULT_UI_PREFERENCES.wrapFolder),
+    slideshowIntervalMs: parseSlideshowInterval(Reflect.get(raw, 'slideshowIntervalMs')),
+    slideshowShuffle: booleanPreference(
+      Reflect.get(raw, 'slideshowShuffle'),
+      DEFAULT_UI_PREFERENCES.slideshowShuffle,
+    ),
     photoCounterVisible: booleanPreference(
       Reflect.get(raw, 'photoCounterVisible'),
       DEFAULT_UI_PREFERENCES.photoCounterVisible,
@@ -293,6 +307,7 @@ const CLOSED_FOCUS_STATE = {
   focusSession: 'none' as const,
   focusInspect: 'fit' as const,
   inspectImmersive: false,
+  slideshowPlaying: false,
 };
 
 function browseLayoutFrom(state: {
@@ -321,6 +336,7 @@ interface UiState extends UiPreferences {
   readonly focusSession: FocusSession;
   readonly focusInspect: FocusInspect;
   readonly inspectImmersive: boolean;
+  readonly slideshowPlaying: boolean;
   readonly commandPaletteOpen: boolean;
   readonly diagnosticConsoleOpen: boolean;
   readonly preferencesOpen: boolean;
@@ -346,6 +362,9 @@ interface UiState extends UiPreferences {
   readonly toggleDiagnosticConsole: () => void;
   readonly setPreferencesOpen: (preferencesOpen: boolean) => void;
   readonly setNativeFullscreen: (nativeFullscreen: boolean) => void;
+  readonly startSlideshow: () => void;
+  readonly stopSlideshow: () => void;
+  readonly toggleSlideshow: () => void;
 }
 
 function preferencesFromState(state: UiPreferences): UiPreferences {
@@ -369,6 +388,8 @@ function preferencesFromState(state: UiPreferences): UiPreferences {
     gridTargetHeight: state.gridTargetHeight,
     keepView: state.keepView,
     wrapFolder: state.wrapFolder,
+    slideshowIntervalMs: state.slideshowIntervalMs,
+    slideshowShuffle: state.slideshowShuffle,
     photoCounterVisible: state.photoCounterVisible,
     fitUpscaleSmall: state.fitUpscaleSmall,
     previewCacheBudgetMib: state.previewCacheBudgetMib,
@@ -378,7 +399,7 @@ function preferencesFromState(state: UiPreferences): UiPreferences {
 
 const initialPreferences = readUiPreferences();
 
-export const useUiStore = create<UiState>((set) => ({
+export const useUiStore = create<UiState>((set, get) => ({
   ...initialPreferences,
   layoutMode: 'grid',
   browseLayoutMode: 'grid',
@@ -414,6 +435,7 @@ export const useUiStore = create<UiState>((set) => ({
       focusSession: 'preview',
       focusInspect: 'fit',
       inspectImmersive: false,
+      slideshowPlaying: false,
       focusReturnMode: state.layoutMode === 'compare' ? 'compare' : state.browseLayoutMode,
       browseLayoutMode: browseLayoutFrom(state),
     })),
@@ -480,4 +502,26 @@ export const useUiStore = create<UiState>((set) => ({
   toggleDiagnosticConsole: () => set((state) => ({ diagnosticConsoleOpen: !state.diagnosticConsoleOpen })),
   setPreferencesOpen: (preferencesOpen) => set({ preferencesOpen }),
   setNativeFullscreen: (nativeFullscreen) => set({ nativeFullscreen }),
+  startSlideshow: () =>
+    set((state) => {
+      if (state.layoutMode === 'compare') return {};
+      if (state.layoutMode === 'focus') return { slideshowPlaying: true };
+      return {
+        slideshowPlaying: true,
+        layoutMode: 'focus',
+        focusSession: 'persistent',
+        focusInspect: 'fit',
+        inspectImmersive: false,
+        focusReturnMode: state.browseLayoutMode,
+        browseLayoutMode: browseLayoutFrom(state),
+      };
+    }),
+  stopSlideshow: () => set({ slideshowPlaying: false }),
+  toggleSlideshow: () => {
+    if (get().slideshowPlaying) {
+      set({ slideshowPlaying: false });
+      return;
+    }
+    get().startSlideshow();
+  },
 }));

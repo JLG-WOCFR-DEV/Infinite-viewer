@@ -15,6 +15,7 @@ function options(overrides: Partial<UsePaletteCommandsOptions> = {}): UsePalette
     theme: 'dark',
     sidebarVisible: true,
     inspectorVisible: false,
+    slideshowPlaying: false,
     diagnosticConsoleOpen: false,
     nativeFullscreen: false,
     renameActive: false,
@@ -46,6 +47,7 @@ function options(overrides: Partial<UsePaletteCommandsOptions> = {}): UsePalette
     onCopySelectionPath: vi.fn<() => void>(),
     onMoveToTrash: vi.fn<() => void>(),
     onUndoTrash: vi.fn<() => void>(),
+    onToggleSlideshow: vi.fn<() => void>(),
     ...overrides,
   };
 }
