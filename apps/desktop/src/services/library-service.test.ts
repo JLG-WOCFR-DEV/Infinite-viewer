@@ -7,6 +7,7 @@ import {
   addLocationsToManualCollection,
   createManualCollection,
   deleteManualCollection,
+  listBrowseFolders,
   listRecentLibraries,
   listManualCollections,
   openLibrary,
@@ -313,6 +314,37 @@ describe('classification-filtered browse IPC boundary', () => {
     await expect(readBrowsePage(ROOT_ID, 0, 32, filter, COLLECTION_ID)).resolves.toMatchObject({
       total: 1,
     });
+  });
+
+  it('uses the filtered command when only a folder prefix is set', async () => {
+    mockIPC((command, args) => {
+      expect(command).toBe('library_browse_filtered_page');
+      expect(args).toEqual({
+        rootId: ROOT_ID,
+        offset: 0,
+        limit: 32,
+        filter: { minimumRating: null, favoriteOnly: false, label: null },
+        sort: { field: 'name', direction: 'asc' },
+        folderPrefix: 'travel/italy',
+      });
+      return { rootId: ROOT_ID, offset: 0, total: 1, assets: [browseLocation()] };
+    });
+
+    await expect(
+      readBrowsePage(ROOT_ID, 0, 32, undefined, null, undefined, 'travel/italy'),
+    ).resolves.toMatchObject({ total: 1 });
+  });
+
+  it('decodes the folder tree without sending pixels or absolute paths', async () => {
+    mockIPC((command, args) => {
+      expect(command).toBe('library_list_browse_folders');
+      expect(args).toEqual({ rootId: ROOT_ID, collectionId: COLLECTION_ID });
+      return [{ prefix: 'travel/italy', name: 'italy', depth: 1, assetCount: 2 }];
+    });
+
+    await expect(listBrowseFolders(ROOT_ID, COLLECTION_ID)).resolves.toEqual([
+      { prefix: 'travel/italy', name: 'italy', depth: 1, assetCount: 2 },
+    ]);
   });
 });
 

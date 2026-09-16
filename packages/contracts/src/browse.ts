@@ -117,6 +117,16 @@ export function browseSortIsDefault(sort: BrowseSort): boolean {
   return sort.field === DEFAULT_BROWSE_SORT.field && sort.direction === DEFAULT_BROWSE_SORT.direction;
 }
 
+export const BrowseFolderSchema = Schema.Struct({
+  prefix: Schema.String.pipe(Schema.minLength(1), Schema.maxLength(240)),
+  name: Schema.String.pipe(Schema.minLength(1), Schema.maxLength(240)),
+  depth: Schema.Number.pipe(Schema.int(), Schema.between(0, 5)),
+  assetCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+});
+export type BrowseFolder = typeof BrowseFolderSchema.Type;
+
+export const BrowseFoldersSchema = Schema.Array(BrowseFolderSchema);
+
 export const BrowseLocationsPageSchema = Schema.Struct({
   rootId: Schema.String,
   total: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
@@ -253,6 +263,7 @@ export const LIBRARY_COMMANDS = {
   browsePage: 'library_browse_page',
   browseFilteredPage: 'library_browse_filtered_page',
   browseCollectionPage: 'library_browse_collection_page',
+  listBrowseFolders: 'library_list_browse_folders',
   browseLocations: 'library_browse_locations',
   listCollections: 'library_list_collections',
   createCollection: 'library_create_collection',

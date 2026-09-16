@@ -14,6 +14,9 @@ export type LayoutMode = typeof LayoutModeSchema.Type;
 export const ThemeModeSchema = Schema.Literal('dark', 'light');
 export type ThemeMode = typeof ThemeModeSchema.Type;
 
+export const PhotoBackgroundSchema = Schema.Literal('theme', 'black', 'checker');
+export type PhotoBackground = typeof PhotoBackgroundSchema.Type;
+
 export const VIEWPORT_EVENTS = {
   resume: 'viewport://resume',
 } as const;
@@ -33,6 +36,7 @@ export const ViewportSyncPayloadSchema = Schema.Struct({
   dpiScale: Schema.Number.pipe(Schema.positive()),
   layoutMode: LayoutModeSchema,
   theme: ThemeModeSchema,
+  photoBackground: Schema.optionalWith(PhotoBackgroundSchema, { default: () => 'theme' }),
   instanceCount: Schema.Number.pipe(Schema.int(), Schema.positive()),
   reducedMotion: Schema.optionalWith(Schema.Boolean, { default: () => false }),
 });
@@ -63,6 +67,7 @@ export const ViewportCatalogContextSchema = Schema.Struct({
   collectionId: Schema.NullOr(Schema.UUID),
   filter: BrowseClassificationFilterSchema,
   sort: Schema.optionalWith(BrowseSortSchema, { default: () => DEFAULT_BROWSE_SORT }),
+  folderPrefix: Schema.optionalWith(Schema.NullOr(Schema.String), { default: () => null }),
   revision: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
 });
 export type ViewportCatalogContext = typeof ViewportCatalogContextSchema.Type;

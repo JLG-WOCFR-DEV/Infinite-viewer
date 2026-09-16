@@ -31,6 +31,7 @@ pub async fn load(
                     label: context.filter.label.clone(),
                 },
                 browse_sort_from_payload(context.sort),
+                context.folder_prefix.as_deref(),
             )
             .map_err(|error| error.to_string())?;
         Ok((context, assets))

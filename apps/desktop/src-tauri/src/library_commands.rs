@@ -19,7 +19,7 @@ use atlas_app::{
     SearchBrowsePagePayload,
 };
 use catalog_store::{
-    AssetClassificationUpdate, BrowseAssetRecord, BrowseClassificationFilter, BrowseSort,
+    AssetClassificationUpdate, BrowseAssetRecord, BrowseClassificationFilter, BrowseFolder, BrowseSort,
     BrowseSortDirection, BrowseSortField, CanvasRect, CatalogStore, CatalogStoreConfig, LibraryRootSummary,
 };
 use library_scanner::{ScanCancellationToken, ScanOptions, ScanProgress, ScanSession};
@@ -1237,6 +1237,7 @@ pub async fn library_browse_filtered_page(
     root_id: String,
     filter: BrowseClassificationFilterPayload,
     sort: Option<BrowseSortPayload>,
+    folder_prefix: Option<String>,
     offset: usize,
     limit: usize,
 ) -> Result<BrowsePagePayload, String> {
@@ -1261,6 +1262,7 @@ pub async fn library_browse_filtered_page(
                     label: filter.label,
                 },
                 browse_sort_from_payload(sort.unwrap_or_default()),
+                folder_prefix.as_deref(),
                 offset,
                 limit.clamp(1, MAX_BROWSE_PAGE_SIZE),
             )
@@ -1289,6 +1291,7 @@ pub async fn library_browse_collection_page(
     collection_id: String,
     filter: BrowseClassificationFilterPayload,
     sort: Option<BrowseSortPayload>,
+    folder_prefix: Option<String>,
     offset: usize,
     limit: usize,
 ) -> Result<BrowsePagePayload, String> {
@@ -1316,6 +1319,7 @@ pub async fn library_browse_collection_page(
                     label: filter.label,
                 },
                 browse_sort_from_payload(sort.unwrap_or_default()),
+                folder_prefix.as_deref(),
                 offset,
                 limit.clamp(1, MAX_BROWSE_PAGE_SIZE),
             )
@@ -1335,6 +1339,31 @@ pub async fn library_browse_collection_page(
     })
     .await
     .map_err(|error| format!("collection browse page task failed: {error}"))?
+}
+
+#[tauri::command]
+pub async fn library_list_browse_folders(
+    app: AppHandle,
+    root_id: String,
+    collection_id: Option<String>,
+) -> Result<Vec<BrowseFolder>, String> {
+    let database_path = catalog_database_path(&app)?;
+    tokio::task::spawn_blocking(move || {
+        let root_id =
+            Uuid::parse_str(&root_id).map_err(|error| format!("invalid root identifier: {error}"))?;
+        let collection_id = collection_id
+            .as_deref()
+            .map(Uuid::parse_str)
+            .transpose()
+            .map_err(|error| format!("invalid collection identifier: {error}"))?;
+        let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+            .map_err(|error| error.to_string())?;
+        store
+            .list_browse_folders(root_id, collection_id)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| format!("browse folders task failed: {error}"))?
 }
 
 #[tauri::command]

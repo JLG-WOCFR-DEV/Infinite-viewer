@@ -25,8 +25,10 @@ import {
   RefreshCcw,
   RotateCcw,
   RotateCw,
+  Rows3,
   Scaling,
   Scan,
+  Square,
   Sun,
   Terminal,
   Trash2,
@@ -41,6 +43,7 @@ import {
   type PaletteCommand,
 } from '../components/command-palette-model';
 import type { ShortcutBindings } from '../shortcut-bindings';
+import { PHOTO_BACKGROUND_LABELS, type PhotoBackground } from '../photo-background-model';
 import type { InterfaceMode } from '../stores/use-ui-store';
 
 type BrowseLayoutMode = Extract<LayoutMode, 'grid' | 'canvas'>;
@@ -54,6 +57,8 @@ export interface UsePaletteCommandsOptions {
   readonly sidebarVisible: boolean;
   readonly inspectorVisible: boolean;
   readonly slideshowPlaying: boolean;
+  readonly photoFilmstripVisible: boolean;
+  readonly photoBackground: PhotoBackground;
   readonly diagnosticConsoleOpen: boolean;
   readonly nativeFullscreen: boolean;
   readonly renameActive: boolean;
@@ -89,6 +94,8 @@ export interface UsePaletteCommandsOptions {
   readonly onUndoTrash: () => PaletteActionResult;
   readonly onToggleSlideshow: () => void;
   readonly onToggleShortcutHelp: () => void;
+  readonly onTogglePhotoFilmstrip: () => void;
+  readonly onCyclePhotoBackground: () => void;
 }
 
 export function usePaletteCommands({
@@ -99,6 +106,8 @@ export function usePaletteCommands({
   sidebarVisible,
   inspectorVisible,
   slideshowPlaying,
+  photoFilmstripVisible,
+  photoBackground,
   diagnosticConsoleOpen,
   nativeFullscreen,
   renameActive,
@@ -134,6 +143,8 @@ export function usePaletteCommands({
   onUndoTrash,
   onToggleSlideshow,
   onToggleShortcutHelp,
+  onTogglePhotoFilmstrip,
+  onCyclePhotoBackground,
 }: UsePaletteCommandsOptions): ReadonlyArray<PaletteCommand> {
   const commands = useMemo<ReadonlyArray<PaletteCommand>>(() => {
     const macPlatform = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform);
@@ -411,6 +422,22 @@ export function usePaletteCommands({
         run: onToggleShortcutHelp,
       },
       {
+        id: 'photo-filmstrip',
+        label: photoFilmstripVisible ? 'Masquer le filmstrip' : 'Afficher le filmstrip',
+        group: 'Interface',
+        meta: '',
+        icon: <Rows3 size={15} />,
+        run: onTogglePhotoFilmstrip,
+      },
+      {
+        id: 'photo-background',
+        label: `Fond Photo : ${PHOTO_BACKGROUND_LABELS[photoBackground]}`,
+        group: 'Interface',
+        meta: '',
+        icon: <Square size={15} />,
+        run: onCyclePhotoBackground,
+      },
+      {
         id: 'diagnostic-console',
         label: diagnosticConsoleOpen
           ? 'Masquer le journal de diagnostic'
@@ -455,7 +482,11 @@ export function usePaletteCommands({
     onUndoTrash,
     onToggleSlideshow,
     onToggleShortcutHelp,
+    onTogglePhotoFilmstrip,
+    onCyclePhotoBackground,
     onToggleSidebar,
+    photoBackground,
+    photoFilmstripVisible,
     slideshowPlaying,
     renameActive,
     rootAvailable,

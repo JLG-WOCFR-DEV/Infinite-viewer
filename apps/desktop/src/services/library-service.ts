@@ -9,6 +9,7 @@ import type {
   AssetRotationBatch,
   BrowseAsset,
   BrowseClassificationFilter,
+  BrowseFolder,
   BrowseLocationsPage,
   BrowsePage,
   BrowseSort,
@@ -31,6 +32,7 @@ import {
   EMPTY_BROWSE_CLASSIFICATION_FILTER,
   browseSortIsDefault,
   BrowseLocationsPageSchema,
+  BrowseFoldersSchema,
   BrowsePageSchema,
   ManualCollectionSummariesSchema,
   ManualCollectionSummarySchema,
@@ -59,7 +61,9 @@ interface LibraryServiceE2EAdapter {
     filter: BrowseClassificationFilter,
     collectionId: string | null,
     sort: BrowseSort,
+    folderPrefix?: string | null,
   ) => Promise<unknown>;
+  readonly listBrowseFolders: (rootId: string, collectionId: string | null) => Promise<unknown>;
   readonly browseLocations: (rootId: string, locationKeys: ReadonlyArray<string>) => Promise<unknown>;
   readonly updateClassifications: (payload: AssetClassificationBatch) => Promise<AssetClassificationBatch>;
   readonly listCollections: (rootId: string) => Promise<unknown>;
@@ -251,11 +255,12 @@ export async function readBrowsePage(
   filter: BrowseClassificationFilter = EMPTY_BROWSE_CLASSIFICATION_FILTER,
   collectionId: string | null = null,
   sort: BrowseSort = DEFAULT_BROWSE_SORT,
+  folderPrefix: string | null = null,
 ): Promise<BrowsePage> {
   if (hasTauriRuntime()) {
     const command = collectionId
       ? LIBRARY_COMMANDS.browseCollectionPage
-      : browseClassificationFilterIsActive(filter) || !browseSortIsDefault(sort)
+      : browseClassificationFilterIsActive(filter) || !browseSortIsDefault(sort) || folderPrefix !== null
         ? LIBRARY_COMMANDS.browseFilteredPage
         : LIBRARY_COMMANDS.browsePage;
     return invoke<BrowsePage>(command, {
@@ -263,17 +268,31 @@ export async function readBrowsePage(
       offset,
       limit,
       ...(command === LIBRARY_COMMANDS.browseFilteredPage || command === LIBRARY_COMMANDS.browseCollectionPage
-        ? { filter, sort }
+        ? { filter, sort, ...(folderPrefix ? { folderPrefix } : {}) }
         : {}),
       ...(collectionId ? { collectionId } : {}),
     });
   }
   if (e2eAdapter) {
     return Schema.decodeUnknownPromise(BrowsePageSchema)(
-      await e2eAdapter.browsePage(rootId, offset, limit, filter, collectionId, sort),
+      await e2eAdapter.browsePage(rootId, offset, limit, filter, collectionId, sort, folderPrefix),
     );
   }
   return { rootId, offset, total: 0, assets: [] };
+}
+
+const decodeBrowseFolders = Schema.decodeUnknownPromise(BrowseFoldersSchema);
+
+export async function listBrowseFolders(
+  rootId: string,
+  collectionId: string | null = null,
+): Promise<ReadonlyArray<BrowseFolder>> {
+  const payload = hasTauriRuntime()
+    ? await invoke<unknown>(LIBRARY_COMMANDS.listBrowseFolders, { rootId, collectionId })
+    : e2eAdapter
+      ? await e2eAdapter.listBrowseFolders(rootId, collectionId)
+      : [];
+  return decodeBrowseFolders(payload);
 }
 
 const decodeCollections = Schema.decodeUnknownPromise(ManualCollectionSummariesSchema);

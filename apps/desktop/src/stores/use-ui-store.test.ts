@@ -99,6 +99,8 @@ describe('UI store', () => {
       slideshowIntervalMs: 3000,
       slideshowShuffle: false,
       photoCounterVisible: true,
+      photoFilmstripVisible: true,
+      photoBackground: 'theme',
       previewCacheBudgetMib: 2048,
     });
     expect(
@@ -109,6 +111,8 @@ describe('UI store', () => {
           slideshowIntervalMs: 5000,
           slideshowShuffle: true,
           photoCounterVisible: false,
+          photoFilmstripVisible: false,
+          photoBackground: 'checker',
         }),
       ),
     ).toMatchObject({
@@ -117,6 +121,8 @@ describe('UI store', () => {
       slideshowIntervalMs: 5000,
       slideshowShuffle: true,
       photoCounterVisible: false,
+      photoFilmstripVisible: false,
+      photoBackground: 'checker',
     });
   });
 

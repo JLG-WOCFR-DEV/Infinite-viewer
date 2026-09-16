@@ -28,6 +28,7 @@ import { useApplicationStoreBindings } from './hooks/use-application-store-bindi
 import { useAssetClassificationEditor } from './hooks/use-asset-classification-editor';
 import { useAssetGeometryEditor } from './hooks/use-asset-geometry-editor';
 import { useBrowseClassificationFilter } from './hooks/use-browse-classification-filter';
+import { useBrowseFolders } from './hooks/use-browse-folders';
 import { useBrowsePageWindow } from './hooks/use-browse-page-window';
 import { useDisplayedPreviewDiagnostics } from './hooks/use-displayed-preview-diagnostics';
 import { useFocusNavigation } from './hooks/use-focus-navigation';
@@ -137,6 +138,13 @@ export function App() {
     isBlocked: isLibrarySwitchBlocked,
   });
   const browseSort = browseSortForRoot(stores.browseSortByRoot, stores.rootId);
+  const browseFolders = useBrowseFolders({
+    rootId: stores.rootId,
+    libraryStatus: stores.libraryStatus,
+    catalogRevision: stores.catalogRevision,
+    collectionId: collections.activeCollectionId,
+  });
+  const folderPrefix = browseFolders.folderPrefix;
   const setBrowseSort = useCallback(
     (sort: BrowseSort) => {
       if (!stores.rootId) return;
@@ -148,8 +156,16 @@ export function App() {
   );
   const readScopedBrowsePage = useCallback(
     (rootId: string, filter: BrowseClassificationFilter) =>
-      readBrowsePage(rootId, 0, BROWSE_WINDOW_PAGE_SIZE, filter, collections.activeCollectionId, browseSort),
-    [browseSort, collections.activeCollectionId],
+      readBrowsePage(
+        rootId,
+        0,
+        BROWSE_WINDOW_PAGE_SIZE,
+        filter,
+        collections.activeCollectionId,
+        browseSort,
+        folderPrefix,
+      ),
+    [browseSort, collections.activeCollectionId, folderPrefix],
   );
   const browse = useBrowseClassificationFilter({
     rootId: stores.rootId,
@@ -204,10 +220,18 @@ export function App() {
             collectionId: collections.activeCollectionId,
             filter: browse.filter,
             sort: browseSort,
+            folderPrefix,
             revision: stores.catalogRevision,
           }
         : null,
-    [browse.filter, browseSort, collections.activeCollectionId, stores.catalogRevision, stores.rootId],
+    [
+      browse.filter,
+      browseSort,
+      collections.activeCollectionId,
+      folderPrefix,
+      stores.catalogRevision,
+      stores.rootId,
+    ],
   );
   const selection = useLibrarySelectionView(
     stores.assets,
@@ -222,6 +246,7 @@ export function App() {
     filter: browse.filter,
     collectionId: collections.activeCollectionId,
     sort: browseSort,
+    folderPrefix,
     selectedLayoutIndex: selection.selectedAsset?.layoutIndex ?? null,
     wrap: stores.wrapFolder,
   });
@@ -231,6 +256,7 @@ export function App() {
     filter: browse.filter,
     collectionId: collections.activeCollectionId,
     sort: browseSort,
+    folderPrefix,
     selectedLayoutIndex: selection.selectedAsset?.layoutIndex ?? null,
   });
   const setOrderedLocationKeys = stores.setOrderedLocationKeys;
@@ -387,6 +413,7 @@ export function App() {
     browseFilter: browse.filter,
     browseCollectionId: collections.activeCollectionId,
     browseSort,
+    browseFolderPrefix: folderPrefix,
     sessionRef: renameSessionRef,
     invalidateLibraryScan: scan.invalidateLibraryScan,
     setLibraryStatus: stores.setLibraryStatus,
@@ -725,6 +752,7 @@ export function App() {
     filter: browse.filter,
     collectionId: collections.activeCollectionId,
     sort: browseSort,
+    folderPrefix,
     onPage: stores.setBrowseWindow,
   });
 
@@ -761,6 +789,8 @@ export function App() {
     slideshowIntervalMs: stores.slideshowIntervalMs,
     slideshowShuffle: stores.slideshowShuffle,
     photoCounterVisible: stores.photoCounterVisible,
+    photoFilmstripVisible: stores.photoFilmstripVisible,
+    photoBackground: stores.photoBackground,
     fitUpscaleSmall: stores.fitUpscaleSmall,
     previewCacheBudgetMib: stores.previewCacheBudgetMib,
     shortcutBindings: stores.shortcutBindings,
@@ -781,6 +811,7 @@ export function App() {
       focusSession={stores.focusSession}
       focusInspect={stores.focusInspect}
       inspectImmersive={stores.inspectImmersive}
+      photoBackground={stores.photoBackground}
     >
       <ApplicationToolbar
         visible={stores.toolbarVisible && !stores.inspectImmersive}
@@ -861,6 +892,9 @@ export function App() {
             setFilter={browse.setFilter}
             sort={browseSort}
             setSort={setBrowseSort}
+            folders={browseFolders.folders}
+            folderPrefix={folderPrefix}
+            onSelectFolder={browseFolders.select}
             onSelectCollection={collections.select}
             onCreateCollection={collections.create}
             onAddSelectionToCollection={collections.addSelection}
@@ -875,6 +909,7 @@ export function App() {
             catalogContext={catalogContext}
             layoutMode={stores.layoutMode}
             theme={stores.theme}
+            photoBackground={stores.photoBackground}
             assets={stores.assets}
             totalAssets={stores.libraryTotal}
             windowOffset={stores.browseWindowOffset}
@@ -903,6 +938,7 @@ export function App() {
             navigateNextLabel={navigateNextLabel}
             onNavigateFocus={(delta) => navigateActive(delta)}
             photoCounter={photoCounter}
+            photoFilmstripVisible={stores.photoFilmstripVisible}
             onCropPreviewChange={geometry.updateCropPreview}
             onCanvasPositionChange={handleCanvasPositionChange}
             onCanvasSelectionSet={stores.selectLocationSet}

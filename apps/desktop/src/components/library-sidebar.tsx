@@ -1,5 +1,6 @@
 import type {
   BrowseClassificationFilter,
+  BrowseFolder,
   BrowseSort,
   ManualCollectionSummary,
   RecentLibrarySummary,
@@ -10,6 +11,7 @@ import { useEffect, useRef, useState, type Dispatch, type FormEvent, type SetSta
 
 import type { InterfaceMode } from '../stores/use-ui-store';
 import { BrowseFilters } from './browse-filters';
+import { LibraryFolders } from './library-folders';
 import { LibrarySources } from './library-sources';
 import { librarySidebarStyles as styles } from './library-sidebar.stylex';
 
@@ -40,6 +42,9 @@ interface LibrarySidebarProps {
   readonly setFilter: Dispatch<SetStateAction<BrowseClassificationFilter>>;
   readonly sort: BrowseSort;
   readonly setSort: (sort: BrowseSort) => void;
+  readonly folders: ReadonlyArray<BrowseFolder>;
+  readonly folderPrefix: string | null;
+  readonly onSelectFolder: (prefix: string | null) => void;
   readonly onSelectCollection: (collectionId: string | null) => void;
   readonly onCreateCollection: (name: string) => Promise<boolean>;
   readonly onAddSelectionToCollection: (collectionId: string) => Promise<boolean>;
@@ -76,6 +81,9 @@ export function LibrarySidebar({
   setFilter,
   sort,
   setSort,
+  folders,
+  folderPrefix,
+  onSelectFolder,
   onSelectCollection,
   onCreateCollection,
   onAddSelectionToCollection,
@@ -136,6 +144,13 @@ export function LibrarySidebar({
         openDisabled={openDisabled}
         onOpenFolder={onOpenFolder}
         onSwitchLibrary={onSwitchLibrary}
+      />
+      <LibraryFolders
+        folders={folders}
+        folderPrefix={folderPrefix}
+        catalogTotal={catalogTotal}
+        disabled={filterDisabled}
+        onSelectFolder={onSelectFolder}
       />
       {collectionsVisible ? (
         <section {...stylex.props(styles.section, interfaceMode === 'spatial' && styles.spatialSection)}>

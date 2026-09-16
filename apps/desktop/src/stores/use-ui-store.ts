@@ -3,6 +3,11 @@ import { FOCUS_FIT_MARGIN_CSS, FOCUS_FIT_MARGIN_IMMERSIVE_CSS } from '@infinite-
 import { create } from 'zustand';
 
 import {
+  DEFAULT_PHOTO_BACKGROUND,
+  parsePhotoBackground,
+  type PhotoBackground,
+} from '../photo-background-model';
+import {
   DEFAULT_SLIDESHOW_INTERVAL_MS,
   parseSlideshowInterval,
   type SlideshowIntervalMs,
@@ -61,6 +66,8 @@ export interface UiPreferences {
   readonly slideshowIntervalMs: SlideshowIntervalMs;
   readonly slideshowShuffle: boolean;
   readonly photoCounterVisible: boolean;
+  readonly photoFilmstripVisible: boolean;
+  readonly photoBackground: PhotoBackground;
   /** Let Ajuster enlarge a photo smaller than the viewport beyond 100 %. Off keeps it at 100 %. */
   readonly fitUpscaleSmall: boolean;
   readonly previewCacheBudgetMib: PreviewCacheBudgetMib;
@@ -154,6 +161,8 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   slideshowIntervalMs: DEFAULT_SLIDESHOW_INTERVAL_MS,
   slideshowShuffle: false,
   photoCounterVisible: true,
+  photoFilmstripVisible: true,
+  photoBackground: DEFAULT_PHOTO_BACKGROUND,
   fitUpscaleSmall: false,
   previewCacheBudgetMib: DEFAULT_PREVIEW_CACHE_BUDGET_MIB,
   shortcutBindings: DEFAULT_SHORTCUT_BINDINGS,
@@ -285,6 +294,11 @@ export function parseUiPreferences(
       Reflect.get(raw, 'photoCounterVisible'),
       DEFAULT_UI_PREFERENCES.photoCounterVisible,
     ),
+    photoFilmstripVisible: booleanPreference(
+      Reflect.get(raw, 'photoFilmstripVisible'),
+      DEFAULT_UI_PREFERENCES.photoFilmstripVisible,
+    ),
+    photoBackground: parsePhotoBackground(Reflect.get(raw, 'photoBackground')),
     fitUpscaleSmall: booleanPreference(
       Reflect.get(raw, 'fitUpscaleSmall'),
       DEFAULT_UI_PREFERENCES.fitUpscaleSmall,
@@ -398,6 +412,8 @@ function preferencesFromState(state: UiPreferences): UiPreferences {
     slideshowIntervalMs: state.slideshowIntervalMs,
     slideshowShuffle: state.slideshowShuffle,
     photoCounterVisible: state.photoCounterVisible,
+    photoFilmstripVisible: state.photoFilmstripVisible,
+    photoBackground: state.photoBackground,
     fitUpscaleSmall: state.fitUpscaleSmall,
     previewCacheBudgetMib: state.previewCacheBudgetMib,
     shortcutBindings: state.shortcutBindings,

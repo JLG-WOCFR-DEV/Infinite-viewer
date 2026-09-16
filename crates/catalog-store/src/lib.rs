@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -564,6 +564,65 @@ const fn browse_order_sql(sort: BrowseSort) -> &'static str {
     }
 }
 
+const MAX_BROWSE_FOLDER_DEPTH: usize = 6;
+const MAX_BROWSE_FOLDERS: usize = 256;
+const MAX_BROWSE_FOLDER_PREFIX_CHARS: usize = 240;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowseFolder {
+    pub prefix: String,
+    pub name: String,
+    pub depth: u8,
+    pub asset_count: usize,
+}
+
+fn normalize_browse_folder_prefix(value: &str) -> Option<String> {
+    if value.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for part in value.replace('\\', "/").split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." || part.contains("..") {
+            return None;
+        }
+        parts.push(part.to_owned());
+    }
+    if parts.is_empty() || parts.len() > MAX_BROWSE_FOLDER_DEPTH {
+        return None;
+    }
+    let prefix = parts.join("/");
+    if prefix.chars().count() > MAX_BROWSE_FOLDER_PREFIX_CHARS {
+        return None;
+    }
+    Some(prefix)
+}
+
+fn browse_folder_like_pattern(prefix: &str) -> String {
+    format!(
+        "{}/{}",
+        prefix
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_"),
+        "%"
+    )
+}
+
+fn browse_folder_like_param(prefix: Option<&str>) -> Result<Option<String>, CatalogError> {
+    match prefix {
+        None | Some("") => Ok(None),
+        Some(value) => {
+            let normalized =
+                normalize_browse_folder_prefix(value).ok_or(CatalogError::InvalidBrowseFolderPrefix)?;
+            Ok(Some(browse_folder_like_pattern(&normalized)))
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchBrowseAssetRecord {
@@ -894,6 +953,8 @@ pub enum CatalogError {
     InvalidRating(u8),
     #[error("minimum browse rating must be between 1 and 5, received {0}")]
     InvalidMinimumBrowseRating(u8),
+    #[error("browse folder prefix is empty, too long, or contains path traversal")]
+    InvalidBrowseFolderPrefix,
     #[error("asset notes must contain at most {MAX_ASSET_NOTE_CHARS} characters")]
     AssetNoteTooLong,
     #[error("collection names must contain between 1 and {MAX_COLLECTION_NAME_CHARS} visible characters")]
@@ -1968,6 +2029,7 @@ impl CatalogStore {
             collection_id,
             filter,
             BrowseSort::default(),
+            None,
             offset,
             limit,
         )
@@ -1984,11 +2046,20 @@ impl CatalogStore {
         collection_id: Uuid,
         filter: &BrowseClassificationFilter,
         sort: BrowseSort,
+        folder_prefix: Option<&str>,
         offset: usize,
         limit: usize,
     ) -> Result<BrowsePage, CatalogError> {
         require_manual_collection_on_connection(&self.connection, collection_id)?;
-        self.list_scoped_browse_assets(root_id, Some(collection_id), filter, sort, offset, limit)
+        self.list_scoped_browse_assets(
+            root_id,
+            Some(collection_id),
+            filter,
+            sort,
+            folder_prefix,
+            offset,
+            limit,
+        )
     }
 
     fn prepare_collection_location_request(&self, location_keys: &[Uuid]) -> Result<usize, CatalogError> {
@@ -2172,7 +2243,7 @@ impl CatalogStore {
         offset: usize,
         limit: usize,
     ) -> Result<BrowsePage, CatalogError> {
-        self.list_sorted_browse_assets(root_id, filter, BrowseSort::default(), offset, limit)
+        self.list_sorted_browse_assets(root_id, filter, BrowseSort::default(), None, offset, limit)
     }
 
     /// Loads one classification-filtered page using the caller-selected browse order.
@@ -2185,10 +2256,11 @@ impl CatalogStore {
         root_id: Uuid,
         filter: &BrowseClassificationFilter,
         sort: BrowseSort,
+        folder_prefix: Option<&str>,
         offset: usize,
         limit: usize,
     ) -> Result<BrowsePage, CatalogError> {
-        self.list_scoped_browse_assets(root_id, None, filter, sort, offset, limit)
+        self.list_scoped_browse_assets(root_id, None, filter, sort, folder_prefix, offset, limit)
     }
 
     /// Reads the complete ordered layout metadata in one `SQLite` statement. Uses the same scope and
@@ -2202,7 +2274,7 @@ impl CatalogStore {
         collection_id: Option<Uuid>,
         filter: &BrowseClassificationFilter,
     ) -> Result<Vec<BrowseLayoutAsset>, CatalogError> {
-        self.list_sorted_browse_layout(root_id, collection_id, filter, BrowseSort::default())
+        self.list_sorted_browse_layout(root_id, collection_id, filter, BrowseSort::default(), None)
     }
 
     /// Reads the complete ordered layout metadata using the caller-selected browse order.
@@ -2215,12 +2287,14 @@ impl CatalogStore {
         collection_id: Option<Uuid>,
         filter: &BrowseClassificationFilter,
         sort: BrowseSort,
+        folder_prefix: Option<&str>,
     ) -> Result<Vec<BrowseLayoutAsset>, CatalogError> {
         if let Some(rating) = filter.minimum_rating
             && !(1..=5).contains(&rating)
         {
             return Err(CatalogError::InvalidMinimumBrowseRating(rating));
         }
+        let folder_like = browse_folder_like_param(folder_prefix)?;
         let layout_sql = format!(
             "SELECT assets.id, locations.location_id, assets.width, assets.height,
                     COALESCE(geometry.quarter_turns, 0),
@@ -2241,6 +2315,7 @@ impl CatalogStore {
                  SELECT 1 FROM collection_items items
                  WHERE items.collection_id = ?5 AND items.asset_id = assets.id
                ))
+               AND (?6 IS NULL OR replace(locations.relative_path, char(92), '/') LIKE ?6 ESCAPE '\\')
              ORDER BY
                CASE WHEN ?5 IS NULL THEN 0 ELSE (
                  SELECT items.position FROM collection_items items
@@ -2256,7 +2331,8 @@ impl CatalogStore {
                 filter.minimum_rating,
                 filter.favorite_only,
                 filter.label.as_deref(),
-                collection_id
+                collection_id,
+                folder_like,
             ],
             |row| {
                 let canvas_rect = row
@@ -2293,12 +2369,73 @@ impl CatalogStore {
         Ok(assets)
     }
 
+    /// Lists distinct parent folders for the current root or collection, with recursive asset counts.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `SQLite` error when the catalogue cannot be read.
+    pub fn list_browse_folders(
+        &self,
+        root_id: Uuid,
+        collection_id: Option<Uuid>,
+    ) -> Result<Vec<BrowseFolder>, CatalogError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT locations.relative_path
+             FROM asset_locations locations
+             JOIN assets ON assets.id = locations.asset_id
+             WHERE locations.root_id = ?1
+               AND locations.path_key_verified = 1
+               AND assets.missing = 0
+               AND (?2 IS NULL OR EXISTS (
+                 SELECT 1 FROM collection_items items
+                 WHERE items.collection_id = ?2 AND items.asset_id = assets.id
+               ))",
+        )?;
+        let rows = statement.query_map(params![root_id, collection_id], |row| row.get::<_, String>(0))?;
+        let mut counts = BTreeMap::<String, usize>::new();
+        for row in rows {
+            let relative_path = row?;
+            let normalized = relative_path.replace('\\', "/");
+            let mut parts = normalized
+                .split('/')
+                .filter(|part| !part.is_empty() && *part != ".")
+                .collect::<Vec<_>>();
+            if parts.len() <= 1 {
+                continue;
+            }
+            parts.pop();
+            let depth_limit = parts.len().min(MAX_BROWSE_FOLDER_DEPTH);
+            for end in 1..=depth_limit {
+                let prefix = parts[..end].join("/");
+                *counts.entry(prefix).or_insert(0) += 1;
+            }
+        }
+        Ok(counts
+            .into_iter()
+            .take(MAX_BROWSE_FOLDERS)
+            .map(|(prefix, asset_count)| {
+                let name = prefix
+                    .rsplit_once('/')
+                    .map_or(prefix.as_str(), |(_, leaf)| leaf)
+                    .to_owned();
+                let depth = u8::try_from(prefix.split('/').count().saturating_sub(1)).unwrap_or(0);
+                BrowseFolder {
+                    prefix,
+                    name,
+                    depth,
+                    asset_count,
+                }
+            })
+            .collect())
+    }
+
     fn list_scoped_browse_assets(
         &self,
         root_id: Uuid,
         collection_id: Option<Uuid>,
         filter: &BrowseClassificationFilter,
         sort: BrowseSort,
+        folder_prefix: Option<&str>,
         offset: usize,
         limit: usize,
     ) -> Result<BrowsePage, CatalogError> {
@@ -2307,6 +2444,7 @@ impl CatalogStore {
         {
             return Err(CatalogError::InvalidMinimumBrowseRating(rating));
         }
+        let folder_like = browse_folder_like_param(folder_prefix)?;
         let total_i64 = self.connection.query_row(
             "SELECT COUNT(*)
              FROM asset_locations locations
@@ -2320,13 +2458,15 @@ impl CatalogStore {
                AND (?5 IS NULL OR EXISTS (
                  SELECT 1 FROM collection_items AS items
                  WHERE items.collection_id = ?5 AND items.asset_id = assets.id
-               ))",
+               ))
+               AND (?6 IS NULL OR replace(locations.relative_path, char(92), '/') LIKE ?6 ESCAPE '\\')",
             params![
                 root_id,
                 filter.minimum_rating,
                 filter.favorite_only,
                 filter.label.as_deref(),
                 collection_id,
+                folder_like,
             ],
             |row| row.get::<_, i64>(0),
         )?;
@@ -2393,13 +2533,14 @@ impl CatalogStore {
                  SELECT 1 FROM collection_items AS items
                  WHERE items.collection_id = ?5 AND items.asset_id = assets.id
                ))
+               AND (?6 IS NULL OR replace(locations.relative_path, char(92), '/') LIKE ?6 ESCAPE '\\')
              ORDER BY
                CASE WHEN ?5 IS NULL THEN 0 ELSE (
                  SELECT items.position FROM collection_items AS items
                  WHERE items.collection_id = ?5 AND items.asset_id = assets.id
                ) END,
                {}
-             LIMIT ?6 OFFSET ?7",
+             LIMIT ?7 OFFSET ?8",
             browse_order_sql(sort)
         );
         let mut statement = self.connection.prepare_cached(&browse_sql)?;
@@ -2410,6 +2551,7 @@ impl CatalogStore {
                 filter.favorite_only,
                 filter.label.as_deref(),
                 collection_id,
+                folder_like,
                 query_limit,
                 query_offset
             ],
@@ -12651,6 +12793,7 @@ mod tests {
                 field: BrowseSortField::Name,
                 direction: BrowseSortDirection::Desc,
             },
+            None,
             0,
             10,
         )?;
@@ -12666,6 +12809,7 @@ mod tests {
                 field: BrowseSortField::Rating,
                 direction: BrowseSortDirection::Desc,
             },
+            None,
             0,
             10,
         )?;
@@ -12678,9 +12822,67 @@ mod tests {
                 field: BrowseSortField::Rating,
                 direction: BrowseSortDirection::Desc,
             },
+            None,
         )?;
         assert_eq!(layout.len(), rating_desc.total);
         assert_eq!(layout[1].location_key, rating_desc.assets[1].location_key);
+        Ok(())
+    }
+
+    #[test]
+    fn browse_folder_prefix_scopes_pages_and_lists_parent_dirs() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        std::fs::create_dir_all(directory.path().join("travel/italy"))?;
+        std::fs::create_dir_all(directory.path().join("home"))?;
+        for (name, channel) in [
+            ("root.png", 10_u8),
+            ("travel/a.png", 20_u8),
+            ("travel/b.png", 30_u8),
+            ("travel/italy/c.png", 40_u8),
+            ("home/desk.png", 50_u8),
+        ] {
+            image::ImageBuffer::from_pixel(4, 4, image::Rgba([channel, 0, 0, 255]))
+                .save_with_format(directory.path().join(name), image::ImageFormat::Png)?;
+        }
+        let report = atlas_library_scanner::scan_root(
+            directory.path(),
+            atlas_library_scanner::ScanOptions::default(),
+        )?;
+        let mut store = CatalogStore::open_in_memory(true)?;
+        store.apply_scan_report(&report)?;
+        let folders = store.list_browse_folders(report.root_id, None)?;
+        assert_eq!(
+            folders
+                .iter()
+                .map(|folder| (folder.prefix.as_str(), folder.asset_count))
+                .collect::<Vec<_>>(),
+            [("home", 1), ("travel", 3), ("travel/italy", 1)]
+        );
+        let travel = store.list_sorted_browse_assets(
+            report.root_id,
+            &BrowseClassificationFilter::default(),
+            BrowseSort::default(),
+            Some("travel"),
+            0,
+            10,
+        )?;
+        assert_eq!(
+            travel
+                .assets
+                .iter()
+                .map(|asset| asset.file_name.as_str())
+                .collect::<Vec<_>>(),
+            ["a.png", "b.png", "c.png"]
+        );
+        assert_eq!(travel.total, 3);
+        let italy = store.list_sorted_browse_layout(
+            report.root_id,
+            None,
+            &BrowseClassificationFilter::default(),
+            BrowseSort::default(),
+            Some("travel/italy"),
+        )?;
+        assert_eq!(italy.len(), 1);
         Ok(())
     }
 

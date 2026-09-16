@@ -33,6 +33,8 @@ export function useApplicationStoreBindings() {
     slideshowPlaying: useUiStore((state) => state.slideshowPlaying),
     shortcutHelpOpen: useUiStore((state) => state.shortcutHelpOpen),
     photoCounterVisible: useUiStore((state) => state.photoCounterVisible),
+    photoFilmstripVisible: useUiStore((state) => state.photoFilmstripVisible),
+    photoBackground: useUiStore((state) => state.photoBackground),
     fitUpscaleSmall: useUiStore((state) => state.fitUpscaleSmall),
     previewCacheBudgetMib: useUiStore((state) => state.previewCacheBudgetMib),
     shortcutBindings: useUiStore((state) => state.shortcutBindings),

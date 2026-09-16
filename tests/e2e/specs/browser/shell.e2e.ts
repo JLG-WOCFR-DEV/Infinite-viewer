@@ -756,6 +756,7 @@ describe('Infinite Viewer browser shell', () => {
       );
     };
     await hydrate();
+    await expect($('[data-testid="browse-folder-all"]')).not.toExist();
     await expandBrowseFilters();
     await expect($('[data-testid="browse-sort-name"]')).toHaveAttribute('aria-pressed', 'true');
     await browser.waitUntil(async () => (await readBrowseWindow())[0]?.fileName === 'a-low.png', {
@@ -794,6 +795,82 @@ describe('Infinite Viewer browser shell', () => {
       Reflect.apply(selectLocation, bridge, [locationKey]);
     }, first.locationKey);
     await expect($('[data-testid="inspector-name"]')).toHaveText('b-high.png');
+  });
+
+  it('scopes the catalog to a sidebar folder without clearing that scope with filters', async () => {
+    await showBalancedChrome();
+    const rootId = '00000000-0000-4000-8000-000000000082';
+    const files = [
+      { name: 'root.png', path: 'root.png' },
+      { name: 'a.png', path: 'travel/a.png' },
+      { name: 'b.png', path: 'travel/b.png' },
+      { name: 'c.png', path: 'travel/italy/c.png' },
+      { name: 'desk.png', path: 'home/desk.png' },
+    ] as const;
+    await browser.waitUntil(() => browser.execute(() => Boolean(Reflect.get(window, 'infiniteViewerE2E'))));
+    await browser.execute(
+      (payload) => {
+        const bridge = Reflect.get(window, 'infiniteViewerE2E');
+        if (!bridge || typeof bridge !== 'object') throw new TypeError('Missing Infinite Viewer E2E bridge');
+        const hydrateLibrary = Reflect.get(bridge, 'hydrateLibrary');
+        if (typeof hydrateLibrary !== 'function') throw new TypeError('Missing hydrateLibrary bridge');
+        Reflect.apply(hydrateLibrary, bridge, [payload]);
+      },
+      {
+        rootId,
+        rootPath: '/synthetic/folder-library',
+        total: files.length,
+        offset: 0,
+        assets: files.map((file, index) => ({
+          ...makeLibraryAsset(rootId, String(90 + index)),
+          relativePath: file.path,
+          fileName: file.name,
+        })),
+      },
+    );
+    await expect($('[data-testid="browse-folder-all"]')).toHaveAttribute('aria-current', 'page');
+    await expect($('[data-testid="browse-folder-item"][data-folder-prefix="travel"]')).toBeDisplayed();
+    await expect($('[data-testid="browse-folder-item"][data-folder-prefix="travel/italy"]')).toBeDisplayed();
+    await expect($('[data-testid="browse-folder-item"][data-folder-prefix="home"]')).toBeDisplayed();
+    await browser.waitUntil(async () => (await readBrowseWindow()).length === 5, {
+      timeoutMsg: 'Folder library did not load the unscoped catalog',
+    });
+    await $('[data-testid="browse-folder-item"][data-folder-prefix="travel"]').click();
+    await expect($('[data-testid="browse-folder-item"][data-folder-prefix="travel"]')).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    await browser.waitUntil(
+      async () => {
+        const names = (await readBrowseWindow()).map((asset) => asset.fileName);
+        return names.length === 3 && names.includes('a.png') && names.includes('c.png');
+      },
+      { timeoutMsg: 'Travel folder did not keep descendant photos' },
+    );
+    await $('[data-testid="browse-folder-item"][data-folder-prefix="travel/italy"]').click();
+    await browser.waitUntil(
+      async () => (await readBrowseWindow()).map((asset) => asset.fileName).join() === 'c.png',
+      {
+        timeoutMsg: 'Italy folder did not isolate its single photo',
+      },
+    );
+    await expandBrowseFilters();
+    await $('[data-testid="filter-favorite"]').click();
+    await $('[data-testid="filter-clear"]').click();
+    await expect($('[data-testid="browse-folder-item"][data-folder-prefix="travel/italy"]')).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    await browser.waitUntil(
+      async () => (await readBrowseWindow()).map((asset) => asset.fileName).join() === 'c.png',
+      {
+        timeoutMsg: 'Clearing classification filters reset the folder scope',
+      },
+    );
+    await $('[data-testid="browse-folder-all"]').click();
+    await browser.waitUntil(async () => (await readBrowseWindow()).length === 5, {
+      timeoutMsg: 'All folders did not restore the unscoped catalog',
+    });
   });
 
   it('explains a filtered-out catalog and clears filters without reimporting', async () => {
@@ -1065,6 +1142,72 @@ describe('Infinite Viewer browser shell', () => {
     await expect(app).toHaveAttribute('data-focus-session', 'persistent');
     await browser.keys('Escape');
     await expect(app).toHaveAttribute('data-layout-mode', 'grid');
+  });
+
+  it('walks neighbouring photos from the optional filmstrip', async () => {
+    await showBalancedChrome();
+    const rootId = '00000000-0000-4000-8000-000000000082';
+    const files = ['strip-a.png', 'strip-b.png', 'strip-c.png'] as const;
+    await browser.waitUntil(() => browser.execute(() => Boolean(Reflect.get(window, 'infiniteViewerE2E'))));
+    await browser.execute(
+      (payload) => {
+        const bridge = Reflect.get(window, 'infiniteViewerE2E');
+        if (!bridge || typeof bridge !== 'object') throw new TypeError('Missing Infinite Viewer E2E bridge');
+        const hydrateLibrary = Reflect.get(bridge, 'hydrateLibrary');
+        if (typeof hydrateLibrary !== 'function') throw new TypeError('Missing hydrateLibrary bridge');
+        Reflect.apply(hydrateLibrary, bridge, [payload]);
+      },
+      {
+        rootId,
+        rootPath: '/synthetic/filmstrip-library',
+        total: files.length,
+        offset: 0,
+        assets: files.map((fileName, index) => ({
+          ...makeLibraryAsset(rootId, String(82 + index)),
+          relativePath: fileName,
+          fileName,
+          layoutIndex: index,
+        })),
+      },
+    );
+    await $('[data-testid="layout-focus"]').click();
+    await expect($('[data-testid="atlas-app"]')).toHaveAttribute('data-layout-mode', 'focus');
+    await expect($('[data-testid="photo-filmstrip"]')).toBeDisplayed();
+    await expect($('[data-testid="photo-filmstrip-item"][data-selected="true"]')).toHaveAttribute(
+      'aria-label',
+      'strip-a.png',
+    );
+    await $('[data-testid="photo-filmstrip-item"][data-layout-index="1"]').click();
+    await expect($('[data-testid="inspector-name"]')).toHaveText('strip-b.png');
+    await expect($('[data-testid="photo-filmstrip-item"][data-selected="true"]')).toHaveAttribute(
+      'aria-label',
+      'strip-b.png',
+    );
+    await $('[data-testid="preferences-trigger"]').click();
+    await $('[data-testid="preferences-tab-controls"]').click();
+    await $('[aria-labelledby="pref-photo-filmstrip-label"]').click();
+    await $('[data-testid="preferences-done"]').click();
+    await expect($('[data-testid="photo-filmstrip"]')).not.toExist();
+    await expect($('[data-testid="focus-navigate-next"]')).toBeDisplayed();
+  });
+
+  it('remembers the Photo background without sending pixels through the chrome', async () => {
+    await showBalancedChrome();
+    await expect($('[data-testid="atlas-app"]')).toHaveAttribute('data-photo-background', 'theme');
+    await $('[data-testid="preferences-trigger"]').click();
+    await $('[data-testid="preferences-tab-controls"]').click();
+    await $('[data-testid="pref-photo-background-black"]').click();
+    await expect($('[data-testid="pref-photo-background-black"]')).toHaveAttribute('aria-pressed', 'true');
+    await $('[data-testid="preferences-done"]').click();
+    await expect($('[data-testid="atlas-app"]')).toHaveAttribute('data-photo-background', 'black');
+    await browser.url('/');
+    await $('[data-testid="atlas-app"]').waitForDisplayed();
+    await expect($('[data-testid="atlas-app"]')).toHaveAttribute('data-photo-background', 'black');
+    await $('[data-testid="preferences-trigger"]').click();
+    await $('[data-testid="preferences-tab-controls"]').click();
+    await $('[data-testid="pref-photo-background-checker"]').click();
+    await $('[data-testid="preferences-done"]').click();
+    await expect($('[data-testid="atlas-app"]')).toHaveAttribute('data-photo-background', 'checker');
   });
 
   it('compares two to six selected images and returns to the browsing layout', async () => {

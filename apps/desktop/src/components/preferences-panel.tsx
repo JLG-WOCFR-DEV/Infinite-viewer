@@ -18,6 +18,7 @@ import {
   shortcutFromKeyboardEvent,
   type EditableShortcutAction,
 } from '../shortcut-bindings';
+import { PHOTO_BACKGROUND_LABELS, PHOTO_BACKGROUNDS, type PhotoBackground } from '../photo-background-model';
 import { SLIDESHOW_INTERVALS_MS, slideshowIntervalLabel, type SlideshowIntervalMs } from '../slideshow-model';
 import {
   MAX_FONT_SCALE,
@@ -734,6 +735,39 @@ export function PreferencesPanel({
                   checked={preferences.photoCounterVisible}
                   onCheckedChange={(photoCounterVisible) => onUpdate({ photoCounterVisible })}
                 />
+                <ToggleRow
+                  id="pref-photo-filmstrip"
+                  label="Filmstrip"
+                  hint="Rail des images voisines en Photo. Les cellules affichent le nom, pas un aperçu."
+                  checked={preferences.photoFilmstripVisible}
+                  onCheckedChange={(photoFilmstripVisible) => onUpdate({ photoFilmstripVisible })}
+                />
+                <div {...stylex.props(styles.row)}>
+                  <div {...stylex.props(styles.rowText)}>
+                    <p id="photo-background-label" {...stylex.props(styles.rowLabel)}>
+                      Fond Photo
+                    </p>
+                    <p id="photo-background-hint" {...stylex.props(styles.rowHint)}>
+                      Derrière l’image en Photo et en comparaison. Le damier révèle la transparence.
+                    </p>
+                  </div>
+                </div>
+                <div
+                  aria-labelledby="photo-background-label"
+                  aria-describedby="photo-background-hint"
+                  {...stylex.props(styles.segmented)}
+                >
+                  {PHOTO_BACKGROUNDS.map((background: PhotoBackground) => (
+                    <Segment
+                      key={background}
+                      active={preferences.photoBackground === background}
+                      testId={`pref-photo-background-${background}`}
+                      onClick={() => onUpdate({ photoBackground: background })}
+                    >
+                      {PHOTO_BACKGROUND_LABELS[background]}
+                    </Segment>
+                  ))}
+                </div>
                 <ToggleRow
                   id="pref-editing"
                   label="Options de retouche"

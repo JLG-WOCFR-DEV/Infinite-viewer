@@ -10,6 +10,7 @@ import * as stylex from '@stylexjs/stylex';
 import { isTauri } from '@tauri-apps/api/core';
 import { useEffect, type CSSProperties, type ReactNode } from 'react';
 
+import type { PhotoBackground } from '../photo-background-model';
 import {
   FONT_FAMILY_STACKS,
   type FontFamilyPreset,
@@ -34,6 +35,7 @@ interface ApplicationFrameProps {
   readonly focusSession: FocusSession;
   readonly focusInspect: FocusInspect;
   readonly inspectImmersive: boolean;
+  readonly photoBackground: PhotoBackground;
   readonly children: ReactNode;
 }
 
@@ -111,6 +113,7 @@ export function ApplicationFrame({
   focusSession,
   focusInspect,
   inspectImmersive,
+  photoBackground,
   children,
 }: ApplicationFrameProps) {
   useEffect(() => {
@@ -147,6 +150,7 @@ export function ApplicationFrame({
         data-focus-session={focusSession}
         data-focus-inspect={focusInspect}
         data-inspect-immersive={inspectImmersive ? 'true' : 'false'}
+        data-photo-background={photoBackground}
         data-webview-ready-ms={WEBVIEW_READY_MS}
         {...stylex.props(
           styles.root,

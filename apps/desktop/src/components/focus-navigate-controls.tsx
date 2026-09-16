@@ -11,6 +11,7 @@ interface FocusNavigateControlsProps {
   readonly counter: { readonly index: number; readonly total: number } | null;
   /** Displayed scale label, e.g. « 100 % »; empty hides the zoom part of the chip. */
   readonly zoomLabel?: string;
+  readonly bottomInset?: number;
 }
 
 const styles = stylex.create({
@@ -35,7 +36,6 @@ const styles = stylex.create({
   counter: {
     position: 'absolute',
     left: '50%',
-    bottom: 16,
     transform: 'translateX(-50%)',
     pointerEvents: 'none',
     paddingBlock: 4,
@@ -98,6 +98,7 @@ export function FocusNavigateControls({
   onNavigate,
   counter,
   zoomLabel = '',
+  bottomInset = 16,
 }: FocusNavigateControlsProps) {
   const showChip = counter !== null || zoomLabel !== '';
   return (
@@ -117,7 +118,12 @@ export function FocusNavigateControls({
         </button>
       </div>
       {showChip ? (
-        <div data-testid="focus-photo-counter" {...stylex.props(styles.counter)} aria-live="polite">
+        <div
+          data-testid="focus-photo-counter"
+          {...stylex.props(styles.counter)}
+          style={{ bottom: bottomInset }}
+          aria-live="polite"
+        >
           {counter ? (
             <span data-testid="focus-photo-position">
               {counter.index} / {counter.total}

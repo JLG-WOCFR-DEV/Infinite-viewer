@@ -24,6 +24,7 @@ describe('ViewportSyncPayloadSchema', () => {
 
     expect(value.viewport.width).toBe(928);
     expect(value.instanceCount).toBe(50_000);
+    expect(value.photoBackground).toBe('theme');
   });
 
   it('rejects an empty viewport', () => {
@@ -84,6 +85,7 @@ describe('ViewportSyncPayloadSchema', () => {
       ],
     });
     expect(scene.catalogContext?.revision).toBe(3);
+    expect(scene.catalogContext?.folderPrefix).toBeNull();
     expect(scene.assets[0]?.itemId).toBe(firstItem);
     expect(scene.assets[0]?.assetId).toBe('shared-content-id');
     expect(scene.assets[0]?.vector).toBe(false);

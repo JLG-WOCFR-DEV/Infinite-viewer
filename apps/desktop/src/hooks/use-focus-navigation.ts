@@ -33,6 +33,7 @@ export interface FocusNavigationAttempt {
   readonly filter: BrowseClassificationFilter;
   readonly collectionId?: string | null;
   readonly sort?: BrowseSort;
+  readonly folderPrefix?: string | null;
   readonly selectedIndex: number | null;
   readonly wrap?: boolean;
   readonly getCatalogRevision: () => number;
@@ -44,6 +45,7 @@ export interface FocusNavigationAttempt {
     filter: BrowseClassificationFilter,
     collectionId?: string | null,
     sort?: BrowseSort,
+    folderPrefix?: string | null,
   ) => Promise<BrowsePage>;
   readonly onStart: () => void;
   readonly onPage: (page: BrowsePage, expectedCatalogRevision: number) => void;
@@ -93,6 +95,7 @@ export class FocusNavigationController {
         attempt.filter,
         attempt.collectionId,
         attempt.sort ?? DEFAULT_BROWSE_SORT,
+        attempt.folderPrefix ?? null,
       );
       if (this.generation !== generation || attempt.getCatalogRevision() !== expectedCatalogRevision) return;
       attempt.onPage(page, expectedCatalogRevision);
@@ -120,6 +123,7 @@ export interface UseFocusNavigationOptions {
   readonly filter: BrowseClassificationFilter;
   readonly collectionId: string | null;
   readonly sort: BrowseSort;
+  readonly folderPrefix: string | null;
   readonly selectedLayoutIndex: number | null;
   readonly wrap?: boolean;
 }
@@ -137,6 +141,7 @@ export function useFocusNavigation({
   filter,
   collectionId,
   sort,
+  folderPrefix,
   selectedLayoutIndex,
   wrap = false,
 }: UseFocusNavigationOptions): FocusNavigationState {
@@ -153,7 +158,7 @@ export function useFocusNavigation({
   useEffect(
     () => controller.invalidate(selectedIndexRef.current),
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- collectionId/rootId invalidate in-flight Photo navigation; the controller reads the latest selected index from the ref.
-    [collectionId, controller, rootId, sort],
+    [collectionId, controller, folderPrefix, rootId, sort],
   );
 
   const navigateTo = useCallback(
@@ -164,6 +169,7 @@ export function useFocusNavigation({
         filter,
         collectionId,
         sort,
+        folderPrefix,
         selectedIndex: selectedLayoutIndex,
         wrap,
         getCatalogRevision: () => useLibraryStore.getState().catalogRevision,
@@ -181,6 +187,7 @@ export function useFocusNavigation({
       collectionId,
       controller,
       filter,
+      folderPrefix,
       rootId,
       sort,
       selectLocation,

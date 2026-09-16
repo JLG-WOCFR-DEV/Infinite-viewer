@@ -17,6 +17,39 @@ pub enum ThemeMode {
     Light,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PhotoBackground {
+    #[default]
+    Theme,
+    Black,
+    Checker,
+}
+
+impl PhotoBackground {
+    #[must_use]
+    pub const fn draws_checker(self, layout_mode: LayoutMode) -> bool {
+        matches!(self, Self::Checker) && matches!(layout_mode, LayoutMode::Focus | LayoutMode::Compare)
+    }
+}
+
+#[must_use]
+pub const fn photo_background_clear_srgb(
+    theme: ThemeMode,
+    photo_background: PhotoBackground,
+    layout_mode: LayoutMode,
+) -> [u8; 3] {
+    if matches!(photo_background, PhotoBackground::Black)
+        && matches!(layout_mode, LayoutMode::Focus | LayoutMode::Compare)
+    {
+        return [0, 0, 0];
+    }
+    match theme {
+        ThemeMode::Dark => [17, 17, 16],
+        ThemeMode::Light => [237, 237, 232],
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewportSyncPayload {
@@ -26,6 +59,8 @@ pub struct ViewportSyncPayload {
     pub dpi_scale: f32,
     pub layout_mode: LayoutMode,
     pub theme: ThemeMode,
+    #[serde(default)]
+    pub photo_background: PhotoBackground,
     pub instance_count: u32,
     #[serde(default)]
     pub reduced_motion: bool,
@@ -112,6 +147,8 @@ pub struct ViewportCatalogContext {
     pub filter: BrowseClassificationFilterPayload,
     #[serde(default)]
     pub sort: BrowseSortPayload,
+    #[serde(default)]
+    pub folder_prefix: Option<String>,
     pub revision: u64,
 }
 
@@ -575,4 +612,29 @@ pub struct ViewportInputResult {
     pub canvas_selection_commit: Option<ViewportCanvasSelectionCommit>,
     pub canvas_marquee: Option<[f32; 4]>,
     pub viewport: ViewportSyncResult,
+}
+
+#[cfg(test)]
+mod tests {
+    use viewport_engine::LayoutMode;
+
+    use super::{PhotoBackground, ThemeMode, photo_background_clear_srgb};
+
+    #[test]
+    fn photo_black_clear_stays_off_the_grid() {
+        assert_eq!(
+            photo_background_clear_srgb(ThemeMode::Dark, PhotoBackground::Black, LayoutMode::Focus),
+            [0, 0, 0]
+        );
+        assert_eq!(
+            photo_background_clear_srgb(ThemeMode::Light, PhotoBackground::Black, LayoutMode::Compare),
+            [0, 0, 0]
+        );
+        assert_eq!(
+            photo_background_clear_srgb(ThemeMode::Dark, PhotoBackground::Black, LayoutMode::Grid),
+            [17, 17, 16]
+        );
+        assert!(PhotoBackground::Checker.draws_checker(LayoutMode::Focus));
+        assert!(!PhotoBackground::Checker.draws_checker(LayoutMode::Grid));
+    }
 }

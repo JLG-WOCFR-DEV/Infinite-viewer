@@ -299,6 +299,7 @@ impl FrameLatencyWindow {
 
 pub struct SyntheticRenderer {
     pipeline: wgpu::RenderPipeline,
+    checker_pipeline: wgpu::RenderPipeline,
     camera_buffer: wgpu::Buffer,
     camera_bind_group: wgpu::BindGroup,
     atlas_texture: wgpu::Texture,
@@ -514,9 +515,40 @@ impl SyntheticRenderer {
             multiview_mask: None,
             cache: None,
         });
+        let checker_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Atlas checker pipeline layout"),
+            bind_group_layouts: &[],
+            immediate_size: 0,
+        });
+        let checker_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Atlas checker pipeline"),
+            layout: Some(&checker_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_checker"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_checker"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: surface_format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
 
         Self {
             pipeline,
+            checker_pipeline,
             camera_buffer,
             camera_bind_group,
             atlas_texture,
@@ -966,6 +998,7 @@ impl SyntheticRenderer {
         target: &wgpu::TextureView,
         clear_color: wgpu::Color,
         scissor: [u32; 4],
+        draw_checkerboard: bool,
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Atlas viewport pass"),
@@ -986,6 +1019,10 @@ impl SyntheticRenderer {
 
         if scissor[2] > 0 && scissor[3] > 0 {
             pass.set_scissor_rect(scissor[0], scissor[1], scissor[2], scissor[3]);
+            if draw_checkerboard {
+                pass.set_pipeline(&self.checker_pipeline);
+                pass.draw(0..3, 0..1);
+            }
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.camera_bind_group, &[]);
             pass.set_bind_group(1, &self.atlas_bind_group, &[]);
@@ -3003,6 +3040,7 @@ mod tests {
                 a: 1.0,
             },
             [0, 0, physical, physical],
+            false,
         );
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
@@ -3251,6 +3289,7 @@ mod tests {
                 a: 1.0,
             },
             [0, 0, physical_width, physical_height],
+            false,
         );
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {

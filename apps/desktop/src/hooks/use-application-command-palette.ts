@@ -2,6 +2,7 @@ import type { BrowseAsset, BrowsePage, RotationDirection } from '@infinite-viewe
 import { useCallback, useState } from 'react';
 
 import type { PaletteCommand } from '../components/command-palette-model';
+import { nextPhotoBackground } from '../photo-background-model';
 import { restartMediaWorker } from '../services/media-worker-service';
 import { useLibraryStore } from '../stores/use-library-store';
 import { useMediaWorkerStore } from '../stores/use-media-worker-store';
@@ -100,6 +101,9 @@ export function useApplicationCommandPalette({
   const toggleInspector = useUiStore((state) => state.toggleInspector);
   const slideshowPlaying = useUiStore((state) => state.slideshowPlaying);
   const toggleSlideshow = useUiStore((state) => state.toggleSlideshow);
+  const photoFilmstripVisible = useUiStore((state) => state.photoFilmstripVisible);
+  const photoBackground = useUiStore((state) => state.photoBackground);
+  const updatePreferences = useUiStore((state) => state.updatePreferences);
   const toggleDiagnosticConsole = useUiStore((state) => state.toggleDiagnosticConsole);
   const nativeFullscreen = useUiStore((state) => state.nativeFullscreen);
   const shortcutBindings = useUiStore((state) => state.shortcutBindings);
@@ -131,6 +135,8 @@ export function useApplicationCommandPalette({
     sidebarVisible,
     inspectorVisible,
     slideshowPlaying,
+    photoFilmstripVisible,
+    photoBackground,
     diagnosticConsoleOpen,
     nativeFullscreen,
     renameActive,
@@ -166,6 +172,9 @@ export function useApplicationCommandPalette({
     onUndoTrash,
     onToggleSlideshow: toggleSlideshow,
     onToggleShortcutHelp,
+    onTogglePhotoFilmstrip: () => updatePreferences({ photoFilmstripVisible: !photoFilmstripVisible }),
+    onCyclePhotoBackground: () =>
+      updatePreferences({ photoBackground: nextPhotoBackground(photoBackground) }),
   });
 
   const close = useCallback(() => {

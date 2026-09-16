@@ -21,12 +21,12 @@ use std::time::{Duration, Instant};
 
 use atlas_accessibility_bridge::{VirtualAccessibilityNode, VirtualAccessibilityTree};
 use atlas_app::{
-    NormalizedCropPayload, ThemeMode, ViewportAccessibilityNode, ViewportAccessibilitySnapshot,
-    ViewportBenchmarkSnapshot, ViewportCanvasPositionCommit, ViewportCanvasSelectionCommit,
-    ViewportCropUpdate, ViewportDisplayedPreviewSnapshot, ViewportFocusInspectMode, ViewportInputBatch,
-    ViewportInputResult, ViewportPageWindow, ViewportPickPayload, ViewportPickResult, ViewportReplayResult,
-    ViewportSceneAsset, ViewportScenePayload, ViewportSyncPayload, ViewportSyncResult,
-    ViewportVisibilitySnapshot,
+    NormalizedCropPayload, PhotoBackground, ThemeMode, ViewportAccessibilityNode,
+    ViewportAccessibilitySnapshot, ViewportBenchmarkSnapshot, ViewportCanvasPositionCommit,
+    ViewportCanvasSelectionCommit, ViewportCropUpdate, ViewportDisplayedPreviewSnapshot,
+    ViewportFocusInspectMode, ViewportInputBatch, ViewportInputResult, ViewportPageWindow,
+    ViewportPickPayload, ViewportPickResult, ViewportReplayResult, ViewportSceneAsset, ViewportScenePayload,
+    ViewportSyncPayload, ViewportSyncResult, ViewportVisibilitySnapshot, photo_background_clear_srgb,
 };
 use atlas_geometry_core::{CropDrag, CropDragConstraints, NormalizedRect, hit_test_crop_handle};
 use glam::{DVec2, Vec2};
@@ -803,8 +803,14 @@ impl ViewportHost {
         self.renderer.encode(
             &mut encoder,
             &target,
-            clear_color(payload.theme, self.config.format),
+            clear_color(
+                payload.theme,
+                payload.photo_background,
+                payload.layout_mode,
+                self.config.format,
+            ),
             viewport,
+            payload.photo_background.draws_checker(payload.layout_mode),
         );
         self.queue.submit(Some(encoder.finish()));
         self.renderer
@@ -844,8 +850,14 @@ impl ViewportHost {
         self.renderer.encode(
             &mut encoder,
             &target,
-            clear_color(payload.theme, self.config.format),
+            clear_color(
+                payload.theme,
+                payload.photo_background,
+                payload.layout_mode,
+                self.config.format,
+            ),
             viewport,
+            payload.photo_background.draws_checker(payload.layout_mode),
         );
         self.queue.submit(Some(encoder.finish()));
         self.renderer.record_frame_time(frame_started.elapsed());
@@ -2126,11 +2138,13 @@ fn physical_viewport(payload: &ViewportSyncPayload, surface_width: u32, surface_
     [clamped_x, clamped_y, clamped_width, clamped_height]
 }
 
-fn clear_color(theme: ThemeMode, format: wgpu::TextureFormat) -> wgpu::Color {
-    let srgb = match theme {
-        ThemeMode::Dark => [17_u8, 17, 16],
-        ThemeMode::Light => [237, 237, 232],
-    };
+fn clear_color(
+    theme: ThemeMode,
+    photo_background: PhotoBackground,
+    layout_mode: LayoutMode,
+    format: wgpu::TextureFormat,
+) -> wgpu::Color {
+    let srgb = photo_background_clear_srgb(theme, photo_background, layout_mode);
     // The macOS Metal sRGB attachment encodes a linear clear value. Decode the CSS
     // palette there; the Windows/Linux overlay color path retains its existing behavior.
     let [r, g, b] = srgb.map(|channel| {
@@ -2151,7 +2165,7 @@ mod tests {
     use glam::{DVec2, Vec2};
     use viewport_engine::Camera;
 
-    use atlas_app::{ThemeMode, ViewportRect, ViewportSyncPayload};
+    use atlas_app::{PhotoBackground, ThemeMode, ViewportRect, ViewportSyncPayload};
     use viewport_engine::LayoutMode;
 
     use std::collections::HashMap;
@@ -2204,7 +2218,12 @@ mod tests {
     #[test]
     #[cfg(target_os = "macos")]
     fn srgb_surface_clear_matches_the_css_canvas_color() {
-        let dark = clear_color(ThemeMode::Dark, wgpu::TextureFormat::Bgra8UnormSrgb);
+        let dark = clear_color(
+            ThemeMode::Dark,
+            PhotoBackground::Theme,
+            LayoutMode::Grid,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+        );
         assert_rect_close(
             [dark.r, dark.g, dark.b, dark.a],
             [
@@ -2214,7 +2233,12 @@ mod tests {
                 1.0,
             ],
         );
-        let light = clear_color(ThemeMode::Light, wgpu::TextureFormat::Bgra8UnormSrgb);
+        let light = clear_color(
+            ThemeMode::Light,
+            PhotoBackground::Theme,
+            LayoutMode::Focus,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+        );
         assert_rect_close(
             [light.r, light.g, light.b, light.a],
             [
@@ -2228,11 +2252,25 @@ mod tests {
 
     #[test]
     fn unorm_surface_clear_keeps_encoded_canvas_values() {
-        let color = clear_color(ThemeMode::Dark, wgpu::TextureFormat::Bgra8Unorm);
+        let color = clear_color(
+            ThemeMode::Dark,
+            PhotoBackground::Black,
+            LayoutMode::Grid,
+            wgpu::TextureFormat::Bgra8Unorm,
+        );
         assert_rect_close(
             [color.r, color.g, color.b, color.a],
             [17.0 / 255.0, 17.0 / 255.0, 16.0 / 255.0, 1.0],
         );
+        let photo = clear_color(
+            ThemeMode::Dark,
+            PhotoBackground::Black,
+            LayoutMode::Focus,
+            wgpu::TextureFormat::Bgra8Unorm,
+        );
+        assert_rect_close([photo.r, photo.g, photo.b, photo.a], [0.0, 0.0, 0.0, 1.0]);
+        assert!(PhotoBackground::Checker.draws_checker(LayoutMode::Focus));
+        assert!(!PhotoBackground::Checker.draws_checker(LayoutMode::Grid));
     }
 
     #[test]
@@ -2350,6 +2388,7 @@ mod tests {
             dpi_scale: 1.5,
             layout_mode: LayoutMode::Grid,
             theme: ThemeMode::Dark,
+            photo_background: PhotoBackground::Theme,
             instance_count: 3,
             reduced_motion: false,
         });

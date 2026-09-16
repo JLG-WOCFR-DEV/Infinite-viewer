@@ -13,6 +13,7 @@ interface UseGridNavigationOptions {
   readonly filter: BrowseClassificationFilter;
   readonly collectionId: string | null;
   readonly sort: BrowseSort;
+  readonly folderPrefix: string | null;
   readonly selectedLayoutIndex: number | null;
 }
 
@@ -22,6 +23,7 @@ export function useGridNavigation({
   filter,
   collectionId,
   sort,
+  folderPrefix,
   selectedLayoutIndex,
 }: UseGridNavigationOptions): {
   readonly navigate: (direction: GridDirection, extend: boolean) => void;
@@ -36,13 +38,13 @@ export function useGridNavigation({
   }, [controller, selectedLayoutIndex]);
   useEffect(
     () => controller.invalidate(selectedLayoutIndex),
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- collectionId/rootId invalidate in-flight grid navigation; invalidate() reads the current index, not those identities.
-    [collectionId, controller, rootId, selectedLayoutIndex, sort],
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- collectionId/folderPrefix/rootId invalidate in-flight grid navigation; invalidate() reads the current index, not those identities.
+    [collectionId, controller, folderPrefix, rootId, selectedLayoutIndex, sort],
   );
   useEffect(() => {
     queue.reset(useLibraryStore.getState().selectedLocationKey);
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- collectionId/filter/rootId/sort reset the queued grid walk when the browse identity changes.
-  }, [collectionId, filter, queue, rootId, sort]);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- collectionId/filter/folderPrefix/rootId/sort reset the queued grid walk when the browse identity changes.
+  }, [collectionId, filter, folderPrefix, queue, rootId, sort]);
 
   const loadAndSelect = useCallback(
     (index: number, locationKey: string, extend: boolean) => {
@@ -56,6 +58,7 @@ export function useGridNavigation({
         filter,
         collectionId,
         sort,
+        folderPrefix,
         selectedIndex: selectedLayoutIndex,
         getCatalogRevision: () => useLibraryStore.getState().catalogRevision,
         findLoadedAsset: (layoutIndex) =>
@@ -71,6 +74,7 @@ export function useGridNavigation({
       collectionId,
       controller,
       filter,
+      folderPrefix,
       rootId,
       selectLocation,
       selectedLayoutIndex,

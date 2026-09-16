@@ -15,6 +15,7 @@ import {
 } from '@infinite-viewer/contracts';
 import { Schema } from 'effect';
 
+import { browseAssetInFolder, buildBrowseFolderTree } from './browse-folder-model';
 import { RECENT_LIBRARIES_REFRESH_EVENT } from './hooks/use-library-switcher';
 import {
   browseClassificationFilterIsActive,
@@ -168,6 +169,7 @@ export function installE2EBridge(): void {
   const sortedCatalogAssets = (
     filter: BrowseClassificationFilter,
     sort: BrowseSort = DEFAULT_BROWSE_SORT,
+    folderPrefix: string | null = null,
   ) => {
     const filteredAssets: Array<BrowseAsset> = [];
     const sortedAssets = catalogAssets.toSorted((left, right) => compareCatalogAssets(left, right, sort));
@@ -175,7 +177,8 @@ export function installE2EBridge(): void {
       if (
         (filter.minimumRating === null || asset.rating >= filter.minimumRating) &&
         (!filter.favoriteOnly || asset.favorite) &&
-        (filter.label === null || asset.label === filter.label)
+        (filter.label === null || asset.label === filter.label) &&
+        browseAssetInFolder(asset.relativePath, folderPrefix)
       ) {
         filteredAssets.push({ ...asset, layoutIndex: filteredAssets.length });
       }
@@ -204,9 +207,9 @@ export function installE2EBridge(): void {
         assets: library.assets.slice(0, limit).map((asset) => ({ ...asset })),
       };
     },
-    browsePage: async (rootId, offset, limit, filter, collectionId, sort) => {
+    browsePage: async (rootId, offset, limit, filter, collectionId, sort, folderPrefix = null) => {
       await waitForLibraryRead();
-      const scopedAssets = rootId === catalogRootId ? sortedCatalogAssets(filter, sort) : [];
+      const scopedAssets = rootId === catalogRootId ? sortedCatalogAssets(filter, sort, folderPrefix) : [];
       const collection = collectionId ? manualCollections.get(collectionId.toLowerCase()) : null;
       const assets = collection
         ? scopedAssets.reduce<Array<BrowseAsset>>((matches, asset) => {
@@ -216,8 +219,20 @@ export function installE2EBridge(): void {
             return matches;
           }, [])
         : scopedAssets;
-      const total = collectionId || browseClassificationFilterIsActive(filter) ? assets.length : catalogTotal;
+      const total =
+        collectionId || browseClassificationFilterIsActive(filter) || folderPrefix
+          ? assets.length
+          : catalogTotal;
       return { rootId, offset, total, assets: assets.slice(offset, offset + limit) };
+    },
+    listBrowseFolders: async (rootId, collectionId) => {
+      const scopedAssets =
+        rootId === catalogRootId ? sortedCatalogAssets(EMPTY_BROWSE_CLASSIFICATION_FILTER) : [];
+      const collection = collectionId ? manualCollections.get(collectionId.toLowerCase()) : null;
+      const assets = collection
+        ? scopedAssets.filter((asset) => collection.assetIds.has(asset.assetId.toLowerCase()))
+        : scopedAssets;
+      return buildBrowseFolderTree(assets.map((asset) => asset.relativePath));
     },
     browseLocations: async (rootId, locationKeys) => {
       await waitForLibraryRead();

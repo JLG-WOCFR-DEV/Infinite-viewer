@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   AssetNoteSchema,
   BrowseClassificationFilterSchema,
+  BrowseFoldersSchema,
   BrowseSortSchema,
   CanvasPositionBatchUpdateSchema,
   CollectionMembershipMutationSchema,
@@ -94,6 +95,33 @@ describe('BrowseClassificationFilterSchema', () => {
         label: null,
       }),
     ).toThrow(/minimumRating|between/);
+  });
+});
+
+describe('BrowseFoldersSchema', () => {
+  it('accepts nested prefixes with recursive asset counts', () => {
+    expect(
+      Schema.decodeUnknownSync(BrowseFoldersSchema)([
+        { prefix: 'travel', name: 'travel', depth: 0, assetCount: 3 },
+        { prefix: 'travel/italy', name: 'italy', depth: 1, assetCount: 1 },
+      ]),
+    ).toEqual([
+      { prefix: 'travel', name: 'travel', depth: 0, assetCount: 3 },
+      { prefix: 'travel/italy', name: 'italy', depth: 1, assetCount: 1 },
+    ]);
+  });
+
+  it('rejects empty prefixes and depths outside the tree bound', () => {
+    expect(() =>
+      Schema.decodeUnknownSync(BrowseFoldersSchema)([
+        { prefix: '', name: 'travel', depth: 0, assetCount: 1 },
+      ]),
+    ).toThrow(/prefix|minLength/);
+    expect(() =>
+      Schema.decodeUnknownSync(BrowseFoldersSchema)([
+        { prefix: 'travel', name: 'travel', depth: 6, assetCount: 1 },
+      ]),
+    ).toThrow(/depth|between/);
   });
 });
 

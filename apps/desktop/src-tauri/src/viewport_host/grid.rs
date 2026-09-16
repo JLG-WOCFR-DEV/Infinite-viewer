@@ -27,6 +27,7 @@ impl ViewportHost {
                 && catalog.context.collection_id == context.collection_id
                 && catalog.context.filter == context.filter
                 && catalog.context.sort == context.sort
+                && catalog.context.folder_prefix == context.folder_prefix
         })
     }
 

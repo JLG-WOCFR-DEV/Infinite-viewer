@@ -16,6 +16,8 @@ function options(overrides: Partial<UsePaletteCommandsOptions> = {}): UsePalette
     sidebarVisible: true,
     inspectorVisible: false,
     slideshowPlaying: false,
+    photoFilmstripVisible: true,
+    photoBackground: 'theme',
     diagnosticConsoleOpen: false,
     nativeFullscreen: false,
     renameActive: false,
@@ -51,6 +53,8 @@ function options(overrides: Partial<UsePaletteCommandsOptions> = {}): UsePalette
     onUndoTrash: vi.fn<() => void>(),
     onToggleSlideshow: vi.fn<() => void>(),
     onToggleShortcutHelp: vi.fn<() => void>(),
+    onTogglePhotoFilmstrip: vi.fn<() => void>(),
+    onCyclePhotoBackground: vi.fn<() => void>(),
     ...overrides,
   };
 }
@@ -130,5 +134,25 @@ describe('usePaletteCommands', () => {
     expect(help?.meta).toBe('?');
     help?.run();
     expect(state.onToggleShortcutHelp).toHaveBeenCalledOnce();
+  });
+
+  it('toggles the Photo filmstrip from the palette', () => {
+    const visible = usePaletteCommands(options({ query: 'filmstrip' }));
+    expect(visible.find((command) => command.id === 'photo-filmstrip')?.label).toBe('Masquer le filmstrip');
+    const hidden = options({ query: 'filmstrip', photoFilmstripVisible: false });
+    const command = usePaletteCommands(hidden).find((entry) => entry.id === 'photo-filmstrip');
+    expect(command?.label).toBe('Afficher le filmstrip');
+    command?.run();
+    expect(hidden.onTogglePhotoFilmstrip).toHaveBeenCalledOnce();
+  });
+
+  it('cycles the Photo background from the palette', () => {
+    const theme = usePaletteCommands(options({ query: 'fond' }));
+    expect(theme.find((command) => command.id === 'photo-background')?.label).toBe('Fond Photo : Thème');
+    const black = options({ query: 'fond', photoBackground: 'black' });
+    const command = usePaletteCommands(black).find((entry) => entry.id === 'photo-background');
+    expect(command?.label).toBe('Fond Photo : Noir');
+    command?.run();
+    expect(black.onCyclePhotoBackground).toHaveBeenCalledOnce();
   });
 });

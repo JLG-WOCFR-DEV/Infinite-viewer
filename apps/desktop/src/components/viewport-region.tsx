@@ -17,6 +17,7 @@ import * as stylex from '@stylexjs/stylex';
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -27,6 +28,8 @@ import { isVectorMediaType } from '../hooks/preview-scheduling';
 import { formatZoomPercent, useFocusZoomPercent } from '../hooks/use-focus-zoom-percent';
 import { useViewportInput } from '../hooks/use-viewport-input';
 import { resolveDoubleClickInspect } from '../keyboard-shortcuts';
+import type { PhotoBackground } from '../photo-background-model';
+import { buildPhotoFilmstrip, PHOTO_FILMSTRIP_HEIGHT_PX } from '../photo-filmstrip-model';
 import {
   pickViewportAsset,
   readViewportAccessibility,
@@ -35,6 +38,7 @@ import {
 } from '../services/viewport-service';
 import type { AssetSelectionMode } from '../stores/use-library-store';
 import { FocusNavigateControls } from './focus-navigate-controls';
+import { PhotoFilmstrip } from './photo-filmstrip';
 import {
   describeActiveBrowseFilter,
   resolveEmptyViewportKind,
@@ -47,6 +51,7 @@ interface ViewportRegionProps {
   readonly catalogContext: ViewportCatalogContext | null;
   readonly layoutMode: LayoutMode;
   readonly theme: ThemeMode;
+  readonly photoBackground: PhotoBackground;
   readonly assets: ReadonlyArray<BrowseAsset>;
   readonly totalAssets: number;
   readonly windowOffset: number;
@@ -83,6 +88,7 @@ interface ViewportRegionProps {
   readonly navigateNextLabel: string;
   readonly onNavigateFocus: (delta: -1 | 1) => void;
   readonly photoCounter: { readonly index: number; readonly total: number } | null;
+  readonly photoFilmstripVisible: boolean;
   readonly onCropPreviewChange: (assetId: string, crop: NormalizedCrop) => void;
   readonly onCanvasPositionChange: (
     update: CanvasPositionBatchUpdate,
@@ -222,7 +228,13 @@ const styles = stylex.create({
   },
 });
 
-function buildPayload(element: HTMLElement, layoutMode: LayoutMode, theme: ThemeMode, instanceCount: number) {
+function buildPayload(
+  element: HTMLElement,
+  layoutMode: LayoutMode,
+  theme: ThemeMode,
+  photoBackground: PhotoBackground,
+  instanceCount: number,
+) {
   const rect = element.getBoundingClientRect();
 
   return {
@@ -237,6 +249,7 @@ function buildPayload(element: HTMLElement, layoutMode: LayoutMode, theme: Theme
     dpiScale: Math.max(window.devicePixelRatio, 0.25),
     layoutMode,
     theme,
+    photoBackground,
     instanceCount: Math.max(instanceCount, 1),
     reducedMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
   } as const;
@@ -438,6 +451,7 @@ export function ViewportRegion({
   catalogContext,
   layoutMode,
   theme,
+  photoBackground,
   assets,
   totalAssets,
   windowOffset,
@@ -466,6 +480,7 @@ export function ViewportRegion({
   navigateNextLabel,
   onNavigateFocus,
   photoCounter,
+  photoFilmstripVisible,
   onCropPreviewChange,
   onCanvasPositionChange,
   onCanvasSelectionSet,
@@ -531,6 +546,12 @@ export function ViewportRegion({
   );
 
   const zoomPercent = useFocusZoomPercent(layoutMode === 'focus');
+  const selectedLayoutIndex = assets.find((asset) => asset.locationKey === activeItemId)?.layoutIndex ?? null;
+  const filmstripItems = useMemo(
+    () =>
+      layoutMode === 'focus' && photoFilmstripVisible ? buildPhotoFilmstrip(assets, selectedLayoutIndex) : [],
+    [assets, layoutMode, photoFilmstripVisible, selectedLayoutIndex],
+  );
 
   const handleDoubleClick = useCallback(
     (event: ReactMouseEvent<HTMLElement>) => {
@@ -577,6 +598,7 @@ export function ViewportRegion({
         element,
         layoutMode,
         theme,
+        photoBackground,
         totalAssets > 0 ? totalAssets : SYNTHETIC_INSTANCES,
       );
       void syncViewport(payload)
@@ -677,6 +699,7 @@ export function ViewportRegion({
     cropPreview,
     layoutMode,
     onRendererStateChange,
+    photoBackground,
     selectedItemIds,
     theme,
     totalAssets,
@@ -806,7 +829,11 @@ export function ViewportRegion({
           onNavigate={onNavigateFocus}
           counter={photoCounter}
           zoomLabel={zoomPercent === null ? '' : formatZoomPercent(zoomPercent)}
+          bottomInset={filmstripItems.length > 0 ? 16 + PHOTO_FILMSTRIP_HEIGHT_PX : 16}
         />
+      ) : null}
+      {layoutMode === 'focus' ? (
+        <PhotoFilmstrip items={filmstripItems} onSelect={(locationKey) => onItemSelect(locationKey)} />
       ) : null}
     </main>
   );
