@@ -26,6 +26,7 @@ impl ViewportHost {
             catalog.context.root_id == context.root_id
                 && catalog.context.collection_id == context.collection_id
                 && catalog.context.filter == context.filter
+                && catalog.context.sort == context.sort
         })
     }
 

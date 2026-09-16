@@ -44,6 +44,26 @@ async function readLibrarySelection(): Promise<{
   });
 }
 
+async function readBrowseWindow(): Promise<Array<{ fileName: string; locationKey: string }>> {
+  return browser.execute(() => {
+    const bridge = Reflect.get(window, 'infiniteViewerE2E');
+    const getBrowseAssets =
+      bridge && typeof bridge === 'object' ? Reflect.get(bridge, 'getBrowseAssets') : null;
+    if (typeof getBrowseAssets !== 'function') throw new TypeError('Missing browse asset bridge');
+    const assets = Reflect.apply(getBrowseAssets, bridge, []);
+    if (!Array.isArray(assets)) throw new TypeError('Browse asset bridge returned no array');
+    return assets.map((asset) => {
+      if (!asset || typeof asset !== 'object') throw new TypeError('Browse asset is not an object');
+      const fileName = Reflect.get(asset, 'fileName');
+      const locationKey = Reflect.get(asset, 'locationKey');
+      return {
+        fileName: typeof fileName === 'string' ? fileName : '',
+        locationKey: typeof locationKey === 'string' ? locationKey : '',
+      };
+    });
+  });
+}
+
 function makeLibraryAsset(rootId: string, suffix: string) {
   return {
     assetId: `10000000-0000-4000-8000-0000000001${suffix}`,
@@ -700,6 +720,80 @@ describe('Infinite Viewer browser shell', () => {
     await expect($('[data-testid="library-total"]')).toHaveText('4');
     await expect($('[data-testid="filter-result"]')).toHaveText('4/4');
     await expect($('[data-testid="filter-clear"]')).not.toExist();
+  });
+
+  it('sorts the catalog by rating without resetting when filters are cleared', async () => {
+    await showBalancedChrome();
+    const rootId = '00000000-0000-4000-8000-000000000081';
+    const files = [
+      { name: 'a-low.png', rating: 1 },
+      { name: 'b-high.png', rating: 5 },
+      { name: 'c-mid.png', rating: 3 },
+    ] as const;
+    await browser.waitUntil(() => browser.execute(() => Boolean(Reflect.get(window, 'infiniteViewerE2E'))));
+    const hydrate = async () => {
+      await browser.execute(
+        (payload) => {
+          const bridge = Reflect.get(window, 'infiniteViewerE2E');
+          if (!bridge || typeof bridge !== 'object')
+            throw new TypeError('Missing Infinite Viewer E2E bridge');
+          const hydrateLibrary = Reflect.get(bridge, 'hydrateLibrary');
+          if (typeof hydrateLibrary !== 'function') throw new TypeError('Missing hydrateLibrary bridge');
+          Reflect.apply(hydrateLibrary, bridge, [payload]);
+        },
+        {
+          rootId,
+          rootPath: '/synthetic/sorted-library',
+          total: files.length,
+          offset: 0,
+          assets: files.map((file, index) => ({
+            ...makeLibraryAsset(rootId, String(80 + index)),
+            relativePath: file.name,
+            fileName: file.name,
+            rating: file.rating,
+          })),
+        },
+      );
+    };
+    await hydrate();
+    await expandBrowseFilters();
+    await expect($('[data-testid="browse-sort-name"]')).toHaveAttribute('aria-pressed', 'true');
+    await browser.waitUntil(async () => (await readBrowseWindow())[0]?.fileName === 'a-low.png', {
+      timeoutMsg: 'Default name sort did not put a-low.png first',
+    });
+    await $('[data-testid="browse-sort-rating"]').click();
+    await expect($('[data-testid="browse-sort-rating"]')).toHaveAttribute('aria-pressed', 'true');
+    await expect($('[data-testid="browse-sort-rating"]')).toHaveAttribute(
+      'aria-label',
+      expect.stringContaining('décroissant'),
+    );
+    await browser.waitUntil(async () => (await readBrowseWindow())[0]?.fileName === 'b-high.png', {
+      timeoutMsg: 'Rating sort did not put b-high.png first',
+    });
+    await $('[data-testid="filter-favorite"]').click();
+    await $('[data-testid="filter-clear"]').click();
+    await expect($('[data-testid="browse-sort-rating"]')).toHaveAttribute('aria-pressed', 'true');
+    await browser.waitUntil(async () => (await readBrowseWindow())[0]?.fileName === 'b-high.png', {
+      timeoutMsg: 'Clearing filters reset the remembered rating sort',
+    });
+    await browser.url('/');
+    await $('[data-testid="atlas-app"]').waitForDisplayed();
+    await hydrate();
+    await expandBrowseFilters();
+    await expect($('[data-testid="browse-sort-rating"]')).toHaveAttribute('aria-pressed', 'true');
+    await browser.waitUntil(async () => (await readBrowseWindow())[0]?.fileName === 'b-high.png', {
+      timeoutMsg: 'Persisted per-source sort did not restore rating order',
+    });
+    const first = (await readBrowseWindow())[0];
+    if (!first?.locationKey) throw new Error('Sorted browse window has no first asset');
+    await browser.execute((locationKey) => {
+      const bridge = Reflect.get(window, 'infiniteViewerE2E');
+      const selectLocation =
+        bridge && typeof bridge === 'object' ? Reflect.get(bridge, 'selectLocation') : null;
+      if (typeof selectLocation !== 'function') throw new TypeError('Missing selection bridge');
+      Reflect.apply(selectLocation, bridge, [locationKey]);
+    }, first.locationKey);
+    await expect($('[data-testid="inspector-name"]')).toHaveText('b-high.png');
   });
 
   it('explains a filtered-out catalog and clears filters without reimporting', async () => {

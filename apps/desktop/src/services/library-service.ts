@@ -11,6 +11,7 @@ import type {
   BrowseClassificationFilter,
   BrowseLocationsPage,
   BrowsePage,
+  BrowseSort,
   CanvasPositionBatchUpdate,
   CanvasPositionUpdate,
   CollectionMembershipMutation,
@@ -26,7 +27,9 @@ import {
   LIBRARY_COMMANDS,
   AssetNoteSchema,
   CollectionMembershipMutationSchema,
+  DEFAULT_BROWSE_SORT,
   EMPTY_BROWSE_CLASSIFICATION_FILTER,
+  browseSortIsDefault,
   BrowseLocationsPageSchema,
   BrowsePageSchema,
   ManualCollectionSummariesSchema,
@@ -55,6 +58,7 @@ interface LibraryServiceE2EAdapter {
     limit: number,
     filter: BrowseClassificationFilter,
     collectionId: string | null,
+    sort: BrowseSort,
   ) => Promise<unknown>;
   readonly browseLocations: (rootId: string, locationKeys: ReadonlyArray<string>) => Promise<unknown>;
   readonly updateClassifications: (payload: AssetClassificationBatch) => Promise<AssetClassificationBatch>;
@@ -246,11 +250,12 @@ export async function readBrowsePage(
   limit = 2_000,
   filter: BrowseClassificationFilter = EMPTY_BROWSE_CLASSIFICATION_FILTER,
   collectionId: string | null = null,
+  sort: BrowseSort = DEFAULT_BROWSE_SORT,
 ): Promise<BrowsePage> {
   if (hasTauriRuntime()) {
     const command = collectionId
       ? LIBRARY_COMMANDS.browseCollectionPage
-      : browseClassificationFilterIsActive(filter)
+      : browseClassificationFilterIsActive(filter) || !browseSortIsDefault(sort)
         ? LIBRARY_COMMANDS.browseFilteredPage
         : LIBRARY_COMMANDS.browsePage;
     return invoke<BrowsePage>(command, {
@@ -258,14 +263,14 @@ export async function readBrowsePage(
       offset,
       limit,
       ...(command === LIBRARY_COMMANDS.browseFilteredPage || command === LIBRARY_COMMANDS.browseCollectionPage
-        ? { filter }
+        ? { filter, sort }
         : {}),
       ...(collectionId ? { collectionId } : {}),
     });
   }
   if (e2eAdapter) {
     return Schema.decodeUnknownPromise(BrowsePageSchema)(
-      await e2eAdapter.browsePage(rootId, offset, limit, filter, collectionId),
+      await e2eAdapter.browsePage(rootId, offset, limit, filter, collectionId, sort),
     );
   }
   return { rootId, offset, total: 0, assets: [] };

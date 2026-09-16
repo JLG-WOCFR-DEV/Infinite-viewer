@@ -36,6 +36,7 @@ export function useApplicationStoreBindings() {
     fitUpscaleSmall: useUiStore((state) => state.fitUpscaleSmall),
     previewCacheBudgetMib: useUiStore((state) => state.previewCacheBudgetMib),
     shortcutBindings: useUiStore((state) => state.shortcutBindings),
+    browseSortByRoot: useUiStore((state) => state.browseSortByRoot),
     preferencesOpen: useUiStore((state) => state.preferencesOpen),
     diagnosticConsoleOpen: useUiStore((state) => state.diagnosticConsoleOpen),
     setLayoutMode: useUiStore((state) => state.setLayoutMode),

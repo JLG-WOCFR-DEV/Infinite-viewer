@@ -1,8 +1,10 @@
 import {
+  DEFAULT_BROWSE_SORT,
   EMPTY_BROWSE_CLASSIFICATION_FILTER,
   BrowseAssetSchema,
   ScanIssueSchema,
   type BrowseClassificationFilter,
+  type BrowseSort,
   type BrowseAsset,
   type CanvasRect,
   type RenameExecutionResult,
@@ -95,6 +97,7 @@ interface InfiniteViewerE2EBridge {
   readonly navigateBrowseWindow: (offset: number, limit: number) => void;
   readonly clearSelection: () => void;
   readonly getCatalogAssets: () => ReadonlyArray<BrowseAsset>;
+  readonly getBrowseAssets: () => ReadonlyArray<BrowseAsset>;
   readonly getResumeExecuteCount: () => number;
   readonly selectLocation: (locationKey: string, mode?: AssetSelectionMode) => void;
   readonly selectLocationSet: (locationKeys: ReadonlyArray<string>) => void;
@@ -119,6 +122,17 @@ function decodeRenameCursor(cursor: string | undefined): number {
 
 function sameUuid(left: string, right: string): boolean {
   return left.toLowerCase() === right.toLowerCase();
+}
+
+function compareCatalogAssets(left: BrowseAsset, right: BrowseAsset, sort: BrowseSort): number {
+  const direction = sort.direction === 'asc' ? 1 : -1;
+  let comparison = 0;
+  if (sort.field === 'rating') comparison = left.rating - right.rating;
+  else if (left.relativePath !== right.relativePath) {
+    comparison = left.relativePath < right.relativePath ? -1 : 1;
+  }
+  if (comparison !== 0) return comparison * direction;
+  return left.locationKey.localeCompare(right.locationKey);
 }
 
 declare global {
@@ -151,12 +165,12 @@ export function installE2EBridge(): void {
       activeLibraryReadCount -= 1;
     }
   };
-  const sortedCatalogAssets = (filter: BrowseClassificationFilter) => {
+  const sortedCatalogAssets = (
+    filter: BrowseClassificationFilter,
+    sort: BrowseSort = DEFAULT_BROWSE_SORT,
+  ) => {
     const filteredAssets: Array<BrowseAsset> = [];
-    const sortedAssets = catalogAssets.toSorted((left, right) => {
-      if (left.relativePath !== right.relativePath) return left.relativePath < right.relativePath ? -1 : 1;
-      return left.locationKey.localeCompare(right.locationKey);
-    });
+    const sortedAssets = catalogAssets.toSorted((left, right) => compareCatalogAssets(left, right, sort));
     for (const asset of sortedAssets) {
       if (
         (filter.minimumRating === null || asset.rating >= filter.minimumRating) &&
@@ -190,9 +204,9 @@ export function installE2EBridge(): void {
         assets: library.assets.slice(0, limit).map((asset) => ({ ...asset })),
       };
     },
-    browsePage: async (rootId, offset, limit, filter, collectionId) => {
+    browsePage: async (rootId, offset, limit, filter, collectionId, sort) => {
       await waitForLibraryRead();
-      const scopedAssets = rootId === catalogRootId ? sortedCatalogAssets(filter) : [];
+      const scopedAssets = rootId === catalogRootId ? sortedCatalogAssets(filter, sort) : [];
       const collection = collectionId ? manualCollections.get(collectionId.toLowerCase()) : null;
       const assets = collection
         ? scopedAssets.reduce<Array<BrowseAsset>>((matches, asset) => {
@@ -508,6 +522,7 @@ export function installE2EBridge(): void {
     clearSelection: () => useLibraryStore.getState().selectLocation(null),
     getResumeExecuteCount: () => resumeExecuteCount,
     getCatalogAssets: () => sortedCatalogAssets(EMPTY_BROWSE_CLASSIFICATION_FILTER),
+    getBrowseAssets: () => [...useLibraryStore.getState().assets],
     selectLocation: (locationKey, mode = 'replace') =>
       useLibraryStore.getState().selectLocation(locationKey, mode),
     selectLocationSet: (locationKeys: ReadonlyArray<string>) =>

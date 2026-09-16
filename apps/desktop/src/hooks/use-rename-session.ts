@@ -3,6 +3,7 @@ import type {
   BrowseClassificationFilter,
   BrowseLocationsPage,
   BrowsePage,
+  BrowseSort,
   RenameExecutionResult,
   RenameOperationSummary,
   RenamePreviewResult,
@@ -100,6 +101,7 @@ export interface UseRenameSessionOptions {
   readonly inspectorVisible: boolean;
   readonly browseFilter: BrowseClassificationFilter;
   readonly browseCollectionId: string | null;
+  readonly browseSort: BrowseSort;
   readonly sessionRef: RefObject<RenameSession | null>;
   readonly invalidateLibraryScan: () => void;
   readonly setLibraryStatus: (status: LibraryStatus) => void;
@@ -128,6 +130,7 @@ export function useRenameSession({
   inspectorVisible,
   browseFilter,
   browseCollectionId,
+  browseSort,
   sessionRef,
   invalidateLibraryScan,
   setLibraryStatus,
@@ -246,6 +249,7 @@ export function useRenameSession({
           Math.max(expectedWindowLimit, BROWSE_WINDOW_PAGE_SIZE),
           browseFilter,
           browseCollectionId,
+          browseSort,
         ),
         refreshHistory(session.rootId),
       ]);
@@ -262,7 +266,7 @@ export function useRenameSession({
       }
       reconcileRenameRefresh(page, renamed);
     },
-    [browseCollectionId, browseFilter, reconcileRenameRefresh, refreshHistory, session],
+    [browseCollectionId, browseFilter, browseSort, reconcileRenameRefresh, refreshHistory, session],
   );
 
   const resumeCompleted = useCallback(
@@ -289,6 +293,7 @@ export function useRenameSession({
           Math.max(expectedWindowLimit, BROWSE_WINDOW_PAGE_SIZE),
           browseFilter,
           browseCollectionId,
+          browseSort,
         ),
         refreshHistory(session.rootId),
       ]);
@@ -305,7 +310,7 @@ export function useRenameSession({
       }
       reconcileRenameRefresh(page, resumed);
     },
-    [browseCollectionId, browseFilter, reconcileRenameRefresh, refreshHistory, session],
+    [browseCollectionId, browseFilter, browseSort, reconcileRenameRefresh, refreshHistory, session],
   );
 
   const resumeInvalidated = useCallback(

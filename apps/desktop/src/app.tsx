@@ -1,5 +1,6 @@
 import {
   type BrowseClassificationFilter,
+  type BrowseSort,
   type CanvasPositionBatchUpdate,
   type CanvasRect,
   type ViewportSyncResult,
@@ -7,6 +8,7 @@ import {
 import { Effect } from 'effect';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { browseSortForRoot } from './browse-sort-model';
 import { ApplicationContextStatus } from './components/application-context-status';
 import { ApplicationDeferredSurfaces } from './components/application-deferred-surfaces';
 import { ApplicationFrame } from './components/application-frame';
@@ -134,10 +136,20 @@ export function App() {
     selectedLocationKeys: stores.selectedLocationKeys,
     isBlocked: isLibrarySwitchBlocked,
   });
+  const browseSort = browseSortForRoot(stores.browseSortByRoot, stores.rootId);
+  const setBrowseSort = useCallback(
+    (sort: BrowseSort) => {
+      if (!stores.rootId) return;
+      stores.updatePreferences({
+        browseSortByRoot: { ...stores.browseSortByRoot, [stores.rootId]: sort },
+      });
+    },
+    [stores],
+  );
   const readScopedBrowsePage = useCallback(
     (rootId: string, filter: BrowseClassificationFilter) =>
-      readBrowsePage(rootId, 0, BROWSE_WINDOW_PAGE_SIZE, filter, collections.activeCollectionId),
-    [collections.activeCollectionId],
+      readBrowsePage(rootId, 0, BROWSE_WINDOW_PAGE_SIZE, filter, collections.activeCollectionId, browseSort),
+    [browseSort, collections.activeCollectionId],
   );
   const browse = useBrowseClassificationFilter({
     rootId: stores.rootId,
@@ -191,10 +203,11 @@ export function App() {
             rootId: stores.rootId,
             collectionId: collections.activeCollectionId,
             filter: browse.filter,
+            sort: browseSort,
             revision: stores.catalogRevision,
           }
         : null,
-    [browse.filter, collections.activeCollectionId, stores.catalogRevision, stores.rootId],
+    [browse.filter, browseSort, collections.activeCollectionId, stores.catalogRevision, stores.rootId],
   );
   const selection = useLibrarySelectionView(
     stores.assets,
@@ -208,6 +221,7 @@ export function App() {
     total: stores.libraryTotal,
     filter: browse.filter,
     collectionId: collections.activeCollectionId,
+    sort: browseSort,
     selectedLayoutIndex: selection.selectedAsset?.layoutIndex ?? null,
     wrap: stores.wrapFolder,
   });
@@ -216,6 +230,7 @@ export function App() {
     total: stores.libraryTotal,
     filter: browse.filter,
     collectionId: collections.activeCollectionId,
+    sort: browseSort,
     selectedLayoutIndex: selection.selectedAsset?.layoutIndex ?? null,
   });
   const setOrderedLocationKeys = stores.setOrderedLocationKeys;
@@ -371,6 +386,7 @@ export function App() {
     inspectorVisible: stores.inspectorVisible,
     browseFilter: browse.filter,
     browseCollectionId: collections.activeCollectionId,
+    browseSort,
     sessionRef: renameSessionRef,
     invalidateLibraryScan: scan.invalidateLibraryScan,
     setLibraryStatus: stores.setLibraryStatus,
@@ -708,6 +724,7 @@ export function App() {
     catalogRevision: stores.catalogRevision,
     filter: browse.filter,
     collectionId: collections.activeCollectionId,
+    sort: browseSort,
     onPage: stores.setBrowseWindow,
   });
 
@@ -747,6 +764,7 @@ export function App() {
     fitUpscaleSmall: stores.fitUpscaleSmall,
     previewCacheBudgetMib: stores.previewCacheBudgetMib,
     shortcutBindings: stores.shortcutBindings,
+    browseSortByRoot: stores.browseSortByRoot,
   };
 
   return (
@@ -841,6 +859,8 @@ export function App() {
               stores.libraryStatus === 'scanning'
             }
             setFilter={browse.setFilter}
+            sort={browseSort}
+            setSort={setBrowseSort}
             onSelectCollection={collections.select}
             onCreateCollection={collections.create}
             onAddSelectionToCollection={collections.addSelection}

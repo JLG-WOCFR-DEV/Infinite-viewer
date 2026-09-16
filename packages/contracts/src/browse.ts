@@ -96,6 +96,27 @@ export const EMPTY_BROWSE_CLASSIFICATION_FILTER: BrowseClassificationFilter = {
   label: null,
 };
 
+export const BrowseSortFieldSchema = Schema.Literal('name', 'modified', 'captured', 'size', 'rating');
+export type BrowseSortField = typeof BrowseSortFieldSchema.Type;
+
+export const BrowseSortDirectionSchema = Schema.Literal('asc', 'desc');
+export type BrowseSortDirection = typeof BrowseSortDirectionSchema.Type;
+
+export const BrowseSortSchema = Schema.Struct({
+  field: BrowseSortFieldSchema,
+  direction: BrowseSortDirectionSchema,
+});
+export type BrowseSort = typeof BrowseSortSchema.Type;
+
+export const DEFAULT_BROWSE_SORT: BrowseSort = {
+  field: 'name',
+  direction: 'asc',
+};
+
+export function browseSortIsDefault(sort: BrowseSort): boolean {
+  return sort.field === DEFAULT_BROWSE_SORT.field && sort.direction === DEFAULT_BROWSE_SORT.direction;
+}
+
 export const BrowseLocationsPageSchema = Schema.Struct({
   rootId: Schema.String,
   total: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),

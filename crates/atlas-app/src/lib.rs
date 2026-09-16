@@ -110,6 +110,8 @@ pub struct ViewportCatalogContext {
     pub root_id: String,
     pub collection_id: Option<String>,
     pub filter: BrowseClassificationFilterPayload,
+    #[serde(default)]
+    pub sort: BrowseSortPayload,
     pub revision: u64,
 }
 
@@ -381,6 +383,32 @@ pub struct BrowseClassificationFilterPayload {
     pub minimum_rating: Option<u8>,
     pub favorite_only: bool,
     pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum BrowseSortFieldPayload {
+    #[default]
+    Name,
+    Modified,
+    Captured,
+    Size,
+    Rating,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum BrowseSortDirectionPayload {
+    #[default]
+    Asc,
+    Desc,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowseSortPayload {
+    pub field: BrowseSortFieldPayload,
+    pub direction: BrowseSortDirectionPayload,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

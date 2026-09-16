@@ -1,6 +1,12 @@
 import { Schema } from 'effect';
 
-import { BrowseClassificationFilterSchema, CanvasRectSchema, NormalizedCropSchema } from './browse';
+import {
+  BrowseClassificationFilterSchema,
+  BrowseSortSchema,
+  CanvasRectSchema,
+  DEFAULT_BROWSE_SORT,
+  NormalizedCropSchema,
+} from './browse';
 
 export const LayoutModeSchema = Schema.Literal('grid', 'canvas', 'compare', 'focus');
 export type LayoutMode = typeof LayoutModeSchema.Type;
@@ -56,6 +62,7 @@ export const ViewportCatalogContextSchema = Schema.Struct({
   rootId: Schema.UUID,
   collectionId: Schema.NullOr(Schema.UUID),
   filter: BrowseClassificationFilterSchema,
+  sort: Schema.optionalWith(BrowseSortSchema, { default: () => DEFAULT_BROWSE_SORT }),
   revision: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
 });
 export type ViewportCatalogContext = typeof ViewportCatalogContextSchema.Type;

@@ -1,4 +1,4 @@
-import type { BrowseClassificationFilter, GridDirection } from '@infinite-viewer/contracts';
+import type { BrowseClassificationFilter, BrowseSort, GridDirection } from '@infinite-viewer/contracts';
 import { useCallback, useEffect, useState } from 'react';
 
 import { navigateViewportGrid, revealViewportItem } from '../services/viewport-service';
@@ -12,6 +12,7 @@ interface UseGridNavigationOptions {
   readonly total: number;
   readonly filter: BrowseClassificationFilter;
   readonly collectionId: string | null;
+  readonly sort: BrowseSort;
   readonly selectedLayoutIndex: number | null;
 }
 
@@ -20,6 +21,7 @@ export function useGridNavigation({
   total,
   filter,
   collectionId,
+  sort,
   selectedLayoutIndex,
 }: UseGridNavigationOptions): {
   readonly navigate: (direction: GridDirection, extend: boolean) => void;
@@ -35,12 +37,12 @@ export function useGridNavigation({
   useEffect(
     () => controller.invalidate(selectedLayoutIndex),
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- collectionId/rootId invalidate in-flight grid navigation; invalidate() reads the current index, not those identities.
-    [collectionId, controller, rootId, selectedLayoutIndex],
+    [collectionId, controller, rootId, selectedLayoutIndex, sort],
   );
   useEffect(() => {
     queue.reset(useLibraryStore.getState().selectedLocationKey);
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- collectionId/filter/rootId reset the queued grid walk when the browse identity changes.
-  }, [collectionId, filter, queue, rootId]);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- collectionId/filter/rootId/sort reset the queued grid walk when the browse identity changes.
+  }, [collectionId, filter, queue, rootId, sort]);
 
   const loadAndSelect = useCallback(
     (index: number, locationKey: string, extend: boolean) => {
@@ -53,6 +55,7 @@ export function useGridNavigation({
         total,
         filter,
         collectionId,
+        sort,
         selectedIndex: selectedLayoutIndex,
         getCatalogRevision: () => useLibraryStore.getState().catalogRevision,
         findLoadedAsset: (layoutIndex) =>
@@ -64,7 +67,17 @@ export function useGridNavigation({
         onError: (message) => console.error(message),
       });
     },
-    [collectionId, controller, filter, rootId, selectLocation, selectedLayoutIndex, setFocusWindow, total],
+    [
+      collectionId,
+      controller,
+      filter,
+      rootId,
+      selectLocation,
+      selectedLayoutIndex,
+      setFocusWindow,
+      sort,
+      total,
+    ],
   );
 
   const navigate = useCallback(

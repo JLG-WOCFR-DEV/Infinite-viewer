@@ -2,12 +2,14 @@ import { Collapsible } from '@base-ui/react/collapsible';
 import {
   EMPTY_BROWSE_CLASSIFICATION_FILTER,
   type BrowseClassificationFilter,
+  type BrowseSort,
 } from '@infinite-viewer/contracts';
 import { chromeMetrics, viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
 import { ChevronRight, Heart } from 'lucide-react';
 import { useState, type Dispatch, type SetStateAction } from 'react';
 
+import { BROWSE_SORT_FIELD_LABELS, BROWSE_SORT_FIELDS, nextBrowseSort } from '../browse-sort-model';
 import { ASSET_LABELS } from '../classification-options';
 
 interface BrowseFiltersProps {
@@ -19,6 +21,8 @@ interface BrowseFiltersProps {
   readonly error: string | null;
   readonly disabled: boolean;
   readonly setFilter: Dispatch<SetStateAction<BrowseClassificationFilter>>;
+  readonly sort: BrowseSort;
+  readonly setSort: (sort: BrowseSort) => void;
 }
 
 const styles = stylex.create({
@@ -135,6 +139,8 @@ export function BrowseFilters({
   error,
   disabled,
   setFilter,
+  sort,
+  setSort,
 }: BrowseFiltersProps) {
   const active = filter.minimumRating !== null || filter.favoriteOnly || filter.label !== null;
   const [open, setOpen] = useState(active);
@@ -196,6 +202,26 @@ export function BrowseFilters({
               <Heart size={13} aria-hidden="true" /> Favoris uniquement
             </button>
           ) : null}
+          <div {...stylex.props(styles.row)} aria-label="Tri">
+            {BROWSE_SORT_FIELDS.map((field) => {
+              const isPressed = sort.field === field;
+              return (
+                <button
+                  key={field}
+                  type="button"
+                  data-testid={`browse-sort-${field}`}
+                  aria-label={`${BROWSE_SORT_FIELD_LABELS[field]}${isPressed ? `, ${sort.direction === 'asc' ? 'croissant' : 'décroissant'}` : ''}`}
+                  aria-pressed={isPressed}
+                  {...stylex.props(styles.button, isPressed && styles.activeButton)}
+                  disabled={disabled}
+                  onClick={() => setSort(nextBrowseSort(sort, field))}
+                >
+                  {BROWSE_SORT_FIELD_LABELS[field]}
+                  {isPressed ? (sort.direction === 'asc' ? ' ↑' : ' ↓') : ''}
+                </button>
+              );
+            })}
+          </div>
           <div {...stylex.props(styles.row)} aria-label="Libellé">
             {ASSET_LABELS.map((entry) => {
               const isPressed = filter.label === entry.value;

@@ -1,5 +1,6 @@
 import type {
   BrowseClassificationFilter,
+  BrowseSort,
   ManualCollectionSummary,
   RecentLibrarySummary,
 } from '@infinite-viewer/contracts';
@@ -37,6 +38,8 @@ interface LibrarySidebarProps {
   readonly filterDisabled: boolean;
   readonly openDisabled: boolean;
   readonly setFilter: Dispatch<SetStateAction<BrowseClassificationFilter>>;
+  readonly sort: BrowseSort;
+  readonly setSort: (sort: BrowseSort) => void;
   readonly onSelectCollection: (collectionId: string | null) => void;
   readonly onCreateCollection: (name: string) => Promise<boolean>;
   readonly onAddSelectionToCollection: (collectionId: string) => Promise<boolean>;
@@ -71,6 +74,8 @@ export function LibrarySidebar({
   filterDisabled,
   openDisabled,
   setFilter,
+  sort,
+  setSort,
   onSelectCollection,
   onCreateCollection,
   onAddSelectionToCollection,
@@ -292,6 +297,8 @@ export function LibrarySidebar({
         error={filterError}
         disabled={filterDisabled}
         setFilter={setFilter}
+        sort={sort}
+        setSort={setSort}
       />
     </aside>
   );

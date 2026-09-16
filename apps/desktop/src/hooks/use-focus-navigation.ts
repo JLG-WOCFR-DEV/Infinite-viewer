@@ -1,4 +1,10 @@
-import type { BrowseAsset, BrowseClassificationFilter, BrowsePage } from '@infinite-viewer/contracts';
+import type {
+  BrowseAsset,
+  BrowseClassificationFilter,
+  BrowsePage,
+  BrowseSort,
+} from '@infinite-viewer/contracts';
+import { DEFAULT_BROWSE_SORT } from '@infinite-viewer/contracts';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { readBrowsePage } from '../services/library-service';
@@ -26,6 +32,7 @@ export interface FocusNavigationAttempt {
   readonly total: number;
   readonly filter: BrowseClassificationFilter;
   readonly collectionId?: string | null;
+  readonly sort?: BrowseSort;
   readonly selectedIndex: number | null;
   readonly wrap?: boolean;
   readonly getCatalogRevision: () => number;
@@ -36,6 +43,7 @@ export interface FocusNavigationAttempt {
     limit: number,
     filter: BrowseClassificationFilter,
     collectionId?: string | null,
+    sort?: BrowseSort,
   ) => Promise<BrowsePage>;
   readonly onStart: () => void;
   readonly onPage: (page: BrowsePage, expectedCatalogRevision: number) => void;
@@ -84,6 +92,7 @@ export class FocusNavigationController {
         request.limit,
         attempt.filter,
         attempt.collectionId,
+        attempt.sort ?? DEFAULT_BROWSE_SORT,
       );
       if (this.generation !== generation || attempt.getCatalogRevision() !== expectedCatalogRevision) return;
       attempt.onPage(page, expectedCatalogRevision);
@@ -110,6 +119,7 @@ export interface UseFocusNavigationOptions {
   readonly total: number;
   readonly filter: BrowseClassificationFilter;
   readonly collectionId: string | null;
+  readonly sort: BrowseSort;
   readonly selectedLayoutIndex: number | null;
   readonly wrap?: boolean;
 }
@@ -126,6 +136,7 @@ export function useFocusNavigation({
   total,
   filter,
   collectionId,
+  sort,
   selectedLayoutIndex,
   wrap = false,
 }: UseFocusNavigationOptions): FocusNavigationState {
@@ -142,7 +153,7 @@ export function useFocusNavigation({
   useEffect(
     () => controller.invalidate(selectedIndexRef.current),
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- collectionId/rootId invalidate in-flight Photo navigation; the controller reads the latest selected index from the ref.
-    [collectionId, controller, rootId],
+    [collectionId, controller, rootId, sort],
   );
 
   const navigateTo = useCallback(
@@ -152,6 +163,7 @@ export function useFocusNavigation({
         total,
         filter,
         collectionId,
+        sort,
         selectedIndex: selectedLayoutIndex,
         wrap,
         getCatalogRevision: () => useLibraryStore.getState().catalogRevision,
@@ -170,6 +182,7 @@ export function useFocusNavigation({
       controller,
       filter,
       rootId,
+      sort,
       selectLocation,
       selectedLayoutIndex,
       setFocusWindow,

@@ -73,6 +73,17 @@ describe('UI store', () => {
       gridTargetHeight: 164,
     });
     expect(parsed.shortcutBindings).toEqual(DEFAULT_UI_PREFERENCES.shortcutBindings);
+    expect(
+      parseUiPreferences(
+        JSON.stringify({
+          browseSortByRoot: {
+            '00000000-0000-4000-8000-000000000001': { field: 'captured', direction: 'desc' },
+          },
+        }),
+      ).browseSortByRoot,
+    ).toEqual({
+      '00000000-0000-4000-8000-000000000001': { field: 'captured', direction: 'desc' },
+    });
   });
 
   it('clamps persisted grid thumbnail density without touching canvas zoom', () => {

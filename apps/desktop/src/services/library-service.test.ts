@@ -260,11 +260,35 @@ describe('classification-filtered browse IPC boundary', () => {
     await expect(readBrowsePage(ROOT_ID, 0, 32)).resolves.toMatchObject({ total: 0 });
   });
 
+  it('uses the filtered command when only the browse order changes', async () => {
+    mockIPC((command, args) => {
+      expect(command).toBe('library_browse_filtered_page');
+      expect(args).toEqual({
+        rootId: ROOT_ID,
+        offset: 0,
+        limit: 32,
+        filter: { minimumRating: null, favoriteOnly: false, label: null },
+        sort: { field: 'rating', direction: 'desc' },
+      });
+      return { rootId: ROOT_ID, offset: 0, total: 0, assets: [] };
+    });
+
+    await expect(
+      readBrowsePage(ROOT_ID, 0, 32, undefined, null, { field: 'rating', direction: 'desc' }),
+    ).resolves.toMatchObject({ total: 0 });
+  });
+
   it('sends combined classification filters through the dedicated command', async () => {
     const filter = { minimumRating: 4, favoriteOnly: true, label: 'red' as const };
     mockIPC((command, args) => {
       expect(command).toBe('library_browse_filtered_page');
-      expect(args).toEqual({ rootId: ROOT_ID, offset: 8, limit: 16, filter });
+      expect(args).toEqual({
+        rootId: ROOT_ID,
+        offset: 8,
+        limit: 16,
+        filter,
+        sort: { field: 'name', direction: 'asc' },
+      });
       return { rootId: ROOT_ID, offset: 8, total: 1, assets: [browseLocation()] };
     });
 
@@ -281,6 +305,7 @@ describe('classification-filtered browse IPC boundary', () => {
         offset: 0,
         limit: 32,
         filter,
+        sort: { field: 'name', direction: 'asc' },
       });
       return { rootId: ROOT_ID, offset: 0, total: 1, assets: [browseLocation()] };
     });

@@ -503,6 +503,67 @@ pub struct BrowseClassificationFilter {
     pub label: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum BrowseSortField {
+    #[default]
+    Name,
+    Modified,
+    Captured,
+    Size,
+    Rating,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum BrowseSortDirection {
+    #[default]
+    Asc,
+    Desc,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowseSort {
+    pub field: BrowseSortField,
+    pub direction: BrowseSortDirection,
+}
+
+const fn browse_order_sql(sort: BrowseSort) -> &'static str {
+    match (sort.field, sort.direction) {
+        (BrowseSortField::Name, BrowseSortDirection::Asc) => {
+            "locations.relative_path COLLATE NOCASE ASC, assets.id ASC"
+        }
+        (BrowseSortField::Name, BrowseSortDirection::Desc) => {
+            "locations.relative_path COLLATE NOCASE DESC, assets.id DESC"
+        }
+        (BrowseSortField::Modified, BrowseSortDirection::Asc) => {
+            "locations.modified_at_seconds ASC, locations.modified_at_nanoseconds ASC, locations.relative_path COLLATE NOCASE ASC, assets.id ASC"
+        }
+        (BrowseSortField::Modified, BrowseSortDirection::Desc) => {
+            "locations.modified_at_seconds DESC, locations.modified_at_nanoseconds DESC, locations.relative_path COLLATE NOCASE ASC, assets.id ASC"
+        }
+        (BrowseSortField::Captured, BrowseSortDirection::Asc) => {
+            "assets.captured_at IS NULL ASC, assets.captured_at ASC, locations.relative_path COLLATE NOCASE ASC, assets.id ASC"
+        }
+        (BrowseSortField::Captured, BrowseSortDirection::Desc) => {
+            "assets.captured_at IS NULL ASC, assets.captured_at DESC, locations.relative_path COLLATE NOCASE ASC, assets.id ASC"
+        }
+        (BrowseSortField::Size, BrowseSortDirection::Asc) => {
+            "locations.byte_size ASC, locations.relative_path COLLATE NOCASE ASC, assets.id ASC"
+        }
+        (BrowseSortField::Size, BrowseSortDirection::Desc) => {
+            "locations.byte_size DESC, locations.relative_path COLLATE NOCASE ASC, assets.id ASC"
+        }
+        (BrowseSortField::Rating, BrowseSortDirection::Asc) => {
+            "assets.rating ASC, locations.relative_path COLLATE NOCASE ASC, assets.id ASC"
+        }
+        (BrowseSortField::Rating, BrowseSortDirection::Desc) => {
+            "assets.rating DESC, locations.relative_path COLLATE NOCASE ASC, assets.id ASC"
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchBrowseAssetRecord {
@@ -1902,7 +1963,32 @@ impl CatalogStore {
         limit: usize,
     ) -> Result<BrowsePage, CatalogError> {
         require_manual_collection_on_connection(&self.connection, collection_id)?;
-        self.list_scoped_browse_assets(root_id, Some(collection_id), filter, offset, limit)
+        self.list_sorted_manual_collection_assets(
+            root_id,
+            collection_id,
+            filter,
+            BrowseSort::default(),
+            offset,
+            limit,
+        )
+    }
+
+    /// Loads one collection page using the caller-selected browse order as a tie-breaker.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the collection is unavailable or browse validation fails.
+    pub fn list_sorted_manual_collection_assets(
+        &self,
+        root_id: Uuid,
+        collection_id: Uuid,
+        filter: &BrowseClassificationFilter,
+        sort: BrowseSort,
+        offset: usize,
+        limit: usize,
+    ) -> Result<BrowsePage, CatalogError> {
+        require_manual_collection_on_connection(&self.connection, collection_id)?;
+        self.list_scoped_browse_assets(root_id, Some(collection_id), filter, sort, offset, limit)
     }
 
     fn prepare_collection_location_request(&self, location_keys: &[Uuid]) -> Result<usize, CatalogError> {
@@ -2086,7 +2172,23 @@ impl CatalogStore {
         offset: usize,
         limit: usize,
     ) -> Result<BrowsePage, CatalogError> {
-        self.list_scoped_browse_assets(root_id, None, filter, offset, limit)
+        self.list_sorted_browse_assets(root_id, filter, BrowseSort::default(), offset, limit)
+    }
+
+    /// Loads one classification-filtered page using the caller-selected browse order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the minimum rating is invalid or a stored browse row is malformed.
+    pub fn list_sorted_browse_assets(
+        &self,
+        root_id: Uuid,
+        filter: &BrowseClassificationFilter,
+        sort: BrowseSort,
+        offset: usize,
+        limit: usize,
+    ) -> Result<BrowsePage, CatalogError> {
+        self.list_scoped_browse_assets(root_id, None, filter, sort, offset, limit)
     }
 
     /// Reads the complete ordered layout metadata in one `SQLite` statement. Uses the same scope and
@@ -2100,12 +2202,26 @@ impl CatalogStore {
         collection_id: Option<Uuid>,
         filter: &BrowseClassificationFilter,
     ) -> Result<Vec<BrowseLayoutAsset>, CatalogError> {
+        self.list_sorted_browse_layout(root_id, collection_id, filter, BrowseSort::default())
+    }
+
+    /// Reads the complete ordered layout metadata using the caller-selected browse order.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid rating, malformed stored geometry or a `SQLite` failure.
+    pub fn list_sorted_browse_layout(
+        &self,
+        root_id: Uuid,
+        collection_id: Option<Uuid>,
+        filter: &BrowseClassificationFilter,
+        sort: BrowseSort,
+    ) -> Result<Vec<BrowseLayoutAsset>, CatalogError> {
         if let Some(rating) = filter.minimum_rating
             && !(1..=5).contains(&rating)
         {
             return Err(CatalogError::InvalidMinimumBrowseRating(rating));
         }
-        let mut statement = self.connection.prepare_cached(
+        let layout_sql = format!(
             "SELECT assets.id, locations.location_id, assets.width, assets.height,
                     COALESCE(geometry.quarter_turns, 0),
                     COALESCE(geometry.crop_width, 1.0), COALESCE(geometry.crop_height, 1.0),
@@ -2130,8 +2246,10 @@ impl CatalogStore {
                  SELECT items.position FROM collection_items items
                  WHERE items.collection_id = ?5 AND items.asset_id = assets.id
                ) END,
-               locations.relative_path COLLATE NOCASE, assets.id",
-        )?;
+               {}",
+            browse_order_sql(sort)
+        );
+        let mut statement = self.connection.prepare_cached(&layout_sql)?;
         let rows = statement.query_map(
             params![
                 root_id,
@@ -2180,6 +2298,7 @@ impl CatalogStore {
         root_id: Uuid,
         collection_id: Option<Uuid>,
         filter: &BrowseClassificationFilter,
+        sort: BrowseSort,
         offset: usize,
         limit: usize,
     ) -> Result<BrowsePage, CatalogError> {
@@ -2216,7 +2335,7 @@ impl CatalogStore {
         })?;
         let query_limit = sqlite_usize(limit.max(1), "browse limit")?;
         let query_offset = sqlite_usize(offset, "browse offset")?;
-        let mut statement = self.connection.prepare_cached(
+        let browse_sql = format!(
             "SELECT
                assets.id,
                locations.root_id,
@@ -2279,10 +2398,11 @@ impl CatalogStore {
                  SELECT items.position FROM collection_items AS items
                  WHERE items.collection_id = ?5 AND items.asset_id = assets.id
                ) END,
-               locations.relative_path COLLATE NOCASE,
-               assets.id
+               {}
              LIMIT ?6 OFFSET ?7",
-        )?;
+            browse_order_sql(sort)
+        );
+        let mut statement = self.connection.prepare_cached(&browse_sql)?;
         let rows = statement.query_map(
             params![
                 root_id,
@@ -8099,18 +8219,18 @@ fn native_root_storage_key(root_id: Uuid) -> String {
 mod tests {
     use super::{
         AssetClassificationUpdate, AssetLocationRecord, AssetRecord, BROWSE_MIGRATION_VERSION,
-        BrowseAssetRecord, BrowseClassificationFilter, BrowsePage,
-        CACHE_SOURCE_FINGERPRINT_MIGRATION_VERSION, CANVAS_BOARDS_MIGRATION_VERSION, CORE_MIGRATION_VERSION,
-        CURRENT_SCHEMA_VERSION, CacheEntryRecord, CanvasRect, CatalogError, CatalogStore, CatalogStoreConfig,
-        FILE_TYPE_DETECTION_CACHE_MIGRATION_VERSION, FTS5_MIGRATION_VERSION, FileTypeDetectionPublishStatus,
-        LOCATION_OWNER_INDEX_MIGRATION_VERSION, MAX_ASSET_NOTE_CHARS, NativePathMigrationStep, OpenOptions,
-        RENAME_JOURNAL_MIGRATION_VERSION, RENAME_LINEAGE_MIGRATION_VERSION, RootRecord,
-        SCAN_LEASE_MIGRATION_VERSION, SCAN_SCOPE_MIGRATION_VERSION,
-        SCAN_SOURCE_FINGERPRINT_MIGRATION_VERSION, SNAPSHOT_STAGING_MIGRATION_VERSION, SearchDocument,
-        UserRenameOperation, UserRenameOperationAction, UserRenameOperationCursor, acquire_catalog_open_lock,
-        apply_migration, apply_migrations_with_hook, apply_native_path_migration,
-        apply_snapshot_staging_migration, catalog_open_lock_path, claimed_extension_for_relative_path,
-        configure_connection,
+        BrowseAssetRecord, BrowseClassificationFilter, BrowsePage, BrowseSort, BrowseSortDirection,
+        BrowseSortField, CACHE_SOURCE_FINGERPRINT_MIGRATION_VERSION, CANVAS_BOARDS_MIGRATION_VERSION,
+        CORE_MIGRATION_VERSION, CURRENT_SCHEMA_VERSION, CacheEntryRecord, CanvasRect, CatalogError,
+        CatalogStore, CatalogStoreConfig, FILE_TYPE_DETECTION_CACHE_MIGRATION_VERSION,
+        FTS5_MIGRATION_VERSION, FileTypeDetectionPublishStatus, LOCATION_OWNER_INDEX_MIGRATION_VERSION,
+        MAX_ASSET_NOTE_CHARS, NativePathMigrationStep, OpenOptions, RENAME_JOURNAL_MIGRATION_VERSION,
+        RENAME_LINEAGE_MIGRATION_VERSION, RootRecord, SCAN_LEASE_MIGRATION_VERSION,
+        SCAN_SCOPE_MIGRATION_VERSION, SCAN_SOURCE_FINGERPRINT_MIGRATION_VERSION,
+        SNAPSHOT_STAGING_MIGRATION_VERSION, SearchDocument, UserRenameOperation, UserRenameOperationAction,
+        UserRenameOperationCursor, acquire_catalog_open_lock, apply_migration, apply_migrations_with_hook,
+        apply_native_path_migration, apply_snapshot_staging_migration, catalog_open_lock_path,
+        claimed_extension_for_relative_path, configure_connection,
     };
     #[cfg(unix)]
     use super::{ReconciliationError, RenameCatalogCommitBoundary, commit_published_rename_with_hook};
@@ -12500,6 +12620,67 @@ mod tests {
                 Err(CatalogError::InvalidMinimumBrowseRating(value)) if value == invalid
             ));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn browse_sort_reorders_pages_and_layout_together() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        for (name, channel) in [("a.png", 11_u8), ("b.png", 22_u8), ("c.png", 33_u8)] {
+            image::ImageBuffer::from_pixel(4, 4, image::Rgba([channel, 0, 0, 255]))
+                .save_with_format(directory.path().join(name), image::ImageFormat::Png)?;
+        }
+        let report = atlas_library_scanner::scan_root(
+            directory.path(),
+            atlas_library_scanner::ScanOptions::default(),
+        )?;
+        let mut store = CatalogStore::open_in_memory(true)?;
+        store.apply_scan_report(&report)?;
+        let names = |page: &BrowsePage| {
+            page.assets
+                .iter()
+                .map(|asset| asset.file_name.clone())
+                .collect::<Vec<_>>()
+        };
+        let default_page = store.list_browse_assets(report.root_id, 0, 10)?;
+        assert_eq!(names(&default_page), ["a.png", "b.png", "c.png"]);
+        let name_desc = store.list_sorted_browse_assets(
+            report.root_id,
+            &BrowseClassificationFilter::default(),
+            BrowseSort {
+                field: BrowseSortField::Name,
+                direction: BrowseSortDirection::Desc,
+            },
+            0,
+            10,
+        )?;
+        assert_eq!(names(&name_desc), ["c.png", "b.png", "a.png"]);
+        let ratings = [5_u8, 1, 3];
+        for (asset, rating) in default_page.assets.iter().zip(ratings) {
+            assert!(store.update_asset_classification(asset.asset_id, rating, false, None, 100)?);
+        }
+        let rating_desc = store.list_sorted_browse_assets(
+            report.root_id,
+            &BrowseClassificationFilter::default(),
+            BrowseSort {
+                field: BrowseSortField::Rating,
+                direction: BrowseSortDirection::Desc,
+            },
+            0,
+            10,
+        )?;
+        assert_eq!(names(&rating_desc), ["a.png", "c.png", "b.png"]);
+        let layout = store.list_sorted_browse_layout(
+            report.root_id,
+            None,
+            &BrowseClassificationFilter::default(),
+            BrowseSort {
+                field: BrowseSortField::Rating,
+                direction: BrowseSortDirection::Desc,
+            },
+        )?;
+        assert_eq!(layout.len(), rating_desc.total);
+        assert_eq!(layout[1].location_key, rating_desc.assets[1].location_key);
         Ok(())
     }
 

@@ -1,4 +1,9 @@
-import type { BrowseClassificationFilter, BrowsePage, LayoutMode } from '@infinite-viewer/contracts';
+import type {
+  BrowseClassificationFilter,
+  BrowsePage,
+  BrowseSort,
+  LayoutMode,
+} from '@infinite-viewer/contracts';
 import { useEffect, useRef } from 'react';
 
 import { readBrowsePage } from '../services/library-service';
@@ -20,6 +25,7 @@ interface BrowsePageWindowOptions {
   readonly catalogRevision: number;
   readonly filter: BrowseClassificationFilter;
   readonly collectionId: string | null;
+  readonly sort: BrowseSort;
   readonly onPage: (page: BrowsePage, expectedCatalogRevision: number) => void;
 }
 
@@ -32,6 +38,7 @@ export function useBrowsePageWindow({
   catalogRevision,
   filter,
   collectionId,
+  sort,
   onPage,
 }: BrowsePageWindowOptions): void {
   const loadedRef = useRef({ offset: loadedOffset, limit: loadedLimit });
@@ -62,7 +69,7 @@ export function useBrowsePageWindow({
         requestedKey = requestKey;
         const generation = ++pageGeneration;
         const expectedCatalogRevision = catalogRevision;
-        void readBrowsePage(rootId, target.offset, target.limit, filter, collectionId)
+        void readBrowsePage(rootId, target.offset, target.limit, filter, collectionId, sort)
           .then((page) => {
             if (cancelled || generation !== pageGeneration) return;
             onPageRef.current(page, expectedCatalogRevision);
@@ -85,5 +92,5 @@ export function useBrowsePageWindow({
       pageGeneration += 1;
       window.clearInterval(interval);
     };
-  }, [catalogRevision, collectionId, filter, layoutMode, rootId, total]);
+  }, [catalogRevision, collectionId, filter, layoutMode, rootId, sort, total]);
 }

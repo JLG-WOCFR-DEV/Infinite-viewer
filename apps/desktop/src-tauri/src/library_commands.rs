@@ -12,14 +12,15 @@ use atlas_app::{
     AssetClassificationBatchPayload, AssetClassificationPayload, AssetCropPayload, AssetGeometryPayload,
     AssetGeometryUpdatePayload, AssetNotePayload, AssetRotationBatchPayload, AssetRotationPayload,
     BrowseAssetPayload, BrowseClassificationFilterPayload, BrowseLocationsPagePayload, BrowsePagePayload,
-    CanvasPositionBatchUpdatePayload, CanvasPositionEntryPayload, CanvasPositionUpdatePayload,
-    CollectionMembershipMutationPayload, ManualCollectionSummaryPayload, NormalizedCropPayload,
-    RecentLibrarySummaryPayload, ReopenedLibraryPayload, RotationDirection, ScanFolderResult,
-    ScanIssuePayload, ScanProgressPayload, SearchBrowsePagePayload,
+    BrowseSortDirectionPayload, BrowseSortFieldPayload, BrowseSortPayload, CanvasPositionBatchUpdatePayload,
+    CanvasPositionEntryPayload, CanvasPositionUpdatePayload, CollectionMembershipMutationPayload,
+    ManualCollectionSummaryPayload, NormalizedCropPayload, RecentLibrarySummaryPayload,
+    ReopenedLibraryPayload, RotationDirection, ScanFolderResult, ScanIssuePayload, ScanProgressPayload,
+    SearchBrowsePagePayload,
 };
 use catalog_store::{
-    AssetClassificationUpdate, BrowseAssetRecord, BrowseClassificationFilter, CanvasRect, CatalogStore,
-    CatalogStoreConfig, LibraryRootSummary,
+    AssetClassificationUpdate, BrowseAssetRecord, BrowseClassificationFilter, BrowseSort,
+    BrowseSortDirection, BrowseSortField, CanvasRect, CatalogStore, CatalogStoreConfig, LibraryRootSummary,
 };
 use library_scanner::{ScanCancellationToken, ScanOptions, ScanProgress, ScanSession};
 use tauri::{AppHandle, Manager, State, ipc::Channel};
@@ -1235,6 +1236,7 @@ pub async fn library_browse_filtered_page(
     app: AppHandle,
     root_id: String,
     filter: BrowseClassificationFilterPayload,
+    sort: Option<BrowseSortPayload>,
     offset: usize,
     limit: usize,
 ) -> Result<BrowsePagePayload, String> {
@@ -1251,13 +1253,14 @@ pub async fn library_browse_filtered_page(
         let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
             .map_err(|error| error.to_string())?;
         let page = store
-            .list_filtered_browse_assets(
+            .list_sorted_browse_assets(
                 root_id,
                 &BrowseClassificationFilter {
                     minimum_rating: filter.minimum_rating,
                     favorite_only: filter.favorite_only,
                     label: filter.label,
                 },
+                browse_sort_from_payload(sort.unwrap_or_default()),
                 offset,
                 limit.clamp(1, MAX_BROWSE_PAGE_SIZE),
             )
@@ -1285,6 +1288,7 @@ pub async fn library_browse_collection_page(
     root_id: String,
     collection_id: String,
     filter: BrowseClassificationFilterPayload,
+    sort: Option<BrowseSortPayload>,
     offset: usize,
     limit: usize,
 ) -> Result<BrowsePagePayload, String> {
@@ -1303,7 +1307,7 @@ pub async fn library_browse_collection_page(
         let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
             .map_err(|error| error.to_string())?;
         let page = store
-            .list_manual_collection_assets(
+            .list_sorted_manual_collection_assets(
                 root_id,
                 collection_id,
                 &BrowseClassificationFilter {
@@ -1311,6 +1315,7 @@ pub async fn library_browse_collection_page(
                     favorite_only: filter.favorite_only,
                     label: filter.label,
                 },
+                browse_sort_from_payload(sort.unwrap_or_default()),
                 offset,
                 limit.clamp(1, MAX_BROWSE_PAGE_SIZE),
             )
@@ -1755,6 +1760,22 @@ fn try_map_crop_payload(crop: NormalizedCropPayload) -> Result<atlas_geometry_co
         f64::from(crop.height),
     )
     .map_err(|error| error.to_string())
+}
+
+pub const fn browse_sort_from_payload(sort: BrowseSortPayload) -> BrowseSort {
+    BrowseSort {
+        field: match sort.field {
+            BrowseSortFieldPayload::Name => BrowseSortField::Name,
+            BrowseSortFieldPayload::Modified => BrowseSortField::Modified,
+            BrowseSortFieldPayload::Captured => BrowseSortField::Captured,
+            BrowseSortFieldPayload::Size => BrowseSortField::Size,
+            BrowseSortFieldPayload::Rating => BrowseSortField::Rating,
+        },
+        direction: match sort.direction {
+            BrowseSortDirectionPayload::Asc => BrowseSortDirection::Asc,
+            BrowseSortDirectionPayload::Desc => BrowseSortDirection::Desc,
+        },
+    }
 }
 
 fn validate_label(label: Option<&str>) -> Result<(), String> {

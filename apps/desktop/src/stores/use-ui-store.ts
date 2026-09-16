@@ -1,4 +1,4 @@
-import type { LayoutMode, ThemeMode } from '@infinite-viewer/contracts';
+import type { BrowseSort, LayoutMode, ThemeMode } from '@infinite-viewer/contracts';
 import { FOCUS_FIT_MARGIN_CSS, FOCUS_FIT_MARGIN_IMMERSIVE_CSS } from '@infinite-viewer/contracts';
 import { create } from 'zustand';
 
@@ -7,6 +7,7 @@ import {
   parseSlideshowInterval,
   type SlideshowIntervalMs,
 } from '../slideshow-model';
+import { parseBrowseSortByRoot } from '../browse-sort-model';
 import {
   DEFAULT_SHORTCUT_BINDINGS,
   EDITABLE_SHORTCUT_ACTIONS,
@@ -64,6 +65,7 @@ export interface UiPreferences {
   readonly fitUpscaleSmall: boolean;
   readonly previewCacheBudgetMib: PreviewCacheBudgetMib;
   readonly shortcutBindings: ShortcutBindings;
+  readonly browseSortByRoot: Readonly<Record<string, BrowseSort>>;
 }
 
 type ChromePreferences = Pick<
@@ -155,6 +157,7 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   fitUpscaleSmall: false,
   previewCacheBudgetMib: DEFAULT_PREVIEW_CACHE_BUDGET_MIB,
   shortcutBindings: DEFAULT_SHORTCUT_BINDINGS,
+  browseSortByRoot: {},
 };
 
 /**
@@ -288,6 +291,7 @@ export function parseUiPreferences(
     ),
     previewCacheBudgetMib: previewCacheBudgetPreference(Reflect.get(raw, 'previewCacheBudgetMib')),
     shortcutBindings: parsedShortcutBindings(Reflect.get(raw, 'shortcutBindings')),
+    browseSortByRoot: parseBrowseSortByRoot(Reflect.get(raw, 'browseSortByRoot')),
   };
 }
 
@@ -397,6 +401,7 @@ function preferencesFromState(state: UiPreferences): UiPreferences {
     fitUpscaleSmall: state.fitUpscaleSmall,
     previewCacheBudgetMib: state.previewCacheBudgetMib,
     shortcutBindings: state.shortcutBindings,
+    browseSortByRoot: state.browseSortByRoot,
   };
 }
 

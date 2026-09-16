@@ -3,6 +3,8 @@ use catalog_store::{BrowseClassificationFilter, BrowseLayoutAsset, CatalogStore,
 use tauri::AppHandle;
 use uuid::Uuid;
 
+use crate::library_commands::browse_sort_from_payload;
+
 /// Layout metadata stays in the native process. Texture residency remains independently paged.
 pub async fn load(
     app: &AppHandle,
@@ -20,7 +22,7 @@ pub async fn load(
         let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
             .map_err(|error| error.to_string())?;
         let assets = store
-            .list_browse_layout(
+            .list_sorted_browse_layout(
                 root_id,
                 collection_id,
                 &BrowseClassificationFilter {
@@ -28,6 +30,7 @@ pub async fn load(
                     favorite_only: context.filter.favorite_only,
                     label: context.filter.label.clone(),
                 },
+                browse_sort_from_payload(context.sort),
             )
             .map_err(|error| error.to_string())?;
         Ok((context, assets))

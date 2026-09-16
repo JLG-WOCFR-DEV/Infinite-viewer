@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   AssetNoteSchema,
   BrowseClassificationFilterSchema,
+  BrowseSortSchema,
   CanvasPositionBatchUpdateSchema,
   CollectionMembershipMutationSchema,
   ManualCollectionSummariesSchema,
@@ -76,6 +77,13 @@ describe('BrowseClassificationFilterSchema', () => {
         label: 'yellow',
       }),
     ).toEqual({ minimumRating: 4, favoriteOnly: true, label: 'yellow' });
+  });
+
+  it('accepts a captured-date sort without treating it as a classification filter', () => {
+    expect(Schema.decodeUnknownSync(BrowseSortSchema)({ field: 'captured', direction: 'desc' })).toEqual({
+      field: 'captured',
+      direction: 'desc',
+    });
   });
 
   it.each([0, 6])('rejects minimum rating %s outside the filter range', (minimumRating) => {
