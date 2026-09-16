@@ -424,6 +424,8 @@ export function App() {
     onToggleNativeFullscreen: photoFiles.onToggleNativeFullscreen,
     onRevealInFileManager: photoFiles.onRevealInFileManager,
     onCopySelectionPath: photoFiles.onCopySelectionPath,
+    onOpenDefault: photoFiles.onOpenDefault,
+    onOpenWith: photoFiles.onOpenWith,
     onMoveToTrash: photoFiles.onMoveToTrash,
     onUndoTrash: photoFiles.onUndoTrash,
   });

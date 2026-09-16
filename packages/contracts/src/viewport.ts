@@ -357,6 +357,8 @@ export const PHOTO_COMMANDS = {
   moveToTrash: 'photo_move_to_trash',
   undoTrash: 'photo_undo_trash',
   inspectInfo: 'photo_inspect_info',
+  openDefault: 'photo_open_default',
+  openWith: 'photo_open_with',
 } as const;
 
 export const PhotoSelectionPayloadSchema = Schema.Struct({

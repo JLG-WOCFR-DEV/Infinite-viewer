@@ -5,6 +5,8 @@ import {
   copySelectionPath,
   inspectSelection,
   moveSelectionToTrash,
+  openSelectionDefault,
+  openSelectionWith,
   photoSelectionPayload,
   revealInFileManager,
   toggleNativeFullscreen,
@@ -36,6 +38,8 @@ describe('photo file actions stay on the native side', () => {
     await expect(toggleNativeFullscreen()).resolves.toEqual({ fullscreen: false });
     await expect(revealInFileManager(payload)).resolves.toBeUndefined();
     await expect(copySelectionPath(payload)).resolves.toBeUndefined();
+    await expect(openSelectionDefault(payload)).resolves.toBeUndefined();
+    await expect(openSelectionWith(payload)).resolves.toBeUndefined();
     await expect(moveSelectionToTrash(payload)).resolves.toEqual({ trashed: false, canUndo: false });
     await expect(undoLastTrash()).resolves.toEqual({ restored: false });
     await expect(inspectSelection(payload)).resolves.toEqual(EMPTY_PHOTO_INSPECT_INFO);

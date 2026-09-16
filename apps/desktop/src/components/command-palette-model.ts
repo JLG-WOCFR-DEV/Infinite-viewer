@@ -79,7 +79,13 @@ export function isPaletteCommandAvailable(
   if (id === 'compare') return context.selectedCount >= 2 && context.selectedCount <= 6;
   if (id === 'select-all') return context.layoutMode !== 'compare';
   if (id === 'focus-actual-size') return context.layoutMode === 'focus';
-  if (id === 'reveal-in-file-manager' || id === 'copy-selection-path' || id === 'move-to-trash') {
+  if (
+    id === 'reveal-in-file-manager' ||
+    id === 'copy-selection-path' ||
+    id === 'open-default' ||
+    id === 'open-with' ||
+    id === 'move-to-trash'
+  ) {
     return context.selectedCount > 0;
   }
   if (id === 'slideshow') return context.selectedCount > 0 && context.layoutMode !== 'compare';

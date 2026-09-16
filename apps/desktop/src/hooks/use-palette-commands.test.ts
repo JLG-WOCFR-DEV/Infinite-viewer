@@ -45,6 +45,8 @@ function options(overrides: Partial<UsePaletteCommandsOptions> = {}): UsePalette
     onToggleNativeFullscreen: vi.fn<() => void>(),
     onRevealInFileManager: vi.fn<() => void>(),
     onCopySelectionPath: vi.fn<() => void>(),
+    onOpenDefault: vi.fn<() => void>(),
+    onOpenWith: vi.fn<() => void>(),
     onMoveToTrash: vi.fn<() => void>(),
     onUndoTrash: vi.fn<() => void>(),
     onToggleSlideshow: vi.fn<() => void>(),
@@ -100,5 +102,22 @@ describe('usePaletteCommands', () => {
     );
     const trash = usePaletteCommands(options({ query: 'corbeille', rootAvailable: true, selectedCount: 1 }));
     expect(trash.find((command) => command.id === 'move-to-trash')?.disabled).toBe(false);
+  });
+
+  it('offers Open and Open with once a file is selected', () => {
+    const empty = usePaletteCommands(options({ query: 'Ouvrir', rootAvailable: true }));
+    expect(empty.find((command) => command.id === 'open-default')?.disabled).toBe(true);
+    expect(empty.find((command) => command.id === 'open-with')?.disabled).toBe(true);
+    const state = options({ query: 'Ouvrir', rootAvailable: true, selectedCount: 1 });
+    const ready = usePaletteCommands(state);
+    const openDefault = ready.find((command) => command.id === 'open-default');
+    const openWith = ready.find((command) => command.id === 'open-with');
+    expect(openDefault?.disabled).toBe(false);
+    expect(openWith?.disabled).toBe(false);
+    expect(openWith?.label).toBe('Ouvrir avec…');
+    openDefault?.run();
+    openWith?.run();
+    expect(state.onOpenDefault).toHaveBeenCalledOnce();
+    expect(state.onOpenWith).toHaveBeenCalledOnce();
   });
 });

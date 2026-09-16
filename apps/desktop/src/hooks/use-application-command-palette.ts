@@ -25,6 +25,8 @@ export interface UseApplicationCommandPaletteOptions {
   readonly onToggleNativeFullscreen: () => PaletteActionResult;
   readonly onRevealInFileManager: () => PaletteActionResult;
   readonly onCopySelectionPath: () => PaletteActionResult;
+  readonly onOpenDefault: () => PaletteActionResult;
+  readonly onOpenWith: () => PaletteActionResult;
   readonly onMoveToTrash: () => PaletteActionResult;
   readonly onUndoTrash: () => PaletteActionResult;
 }
@@ -72,6 +74,8 @@ export function useApplicationCommandPalette({
   onToggleNativeFullscreen,
   onRevealInFileManager,
   onCopySelectionPath,
+  onOpenDefault,
+  onOpenWith,
   onMoveToTrash,
   onUndoTrash,
 }: UseApplicationCommandPaletteOptions): ApplicationCommandPaletteState {
@@ -154,6 +158,8 @@ export function useApplicationCommandPalette({
     onToggleNativeFullscreen,
     onRevealInFileManager,
     onCopySelectionPath,
+    onOpenDefault,
+    onOpenWith,
     onMoveToTrash,
     onUndoTrash,
     onToggleSlideshow: toggleSlideshow,

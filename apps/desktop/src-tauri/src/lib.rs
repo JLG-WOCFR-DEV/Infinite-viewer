@@ -44,8 +44,8 @@ use atlas_app::{
 };
 use atlas_media_protocol::{BufferLease, ColorSpace, ImageBufferDescriptor, PixelFormat};
 use file_manager::{
-    photo_copy_path, photo_inspect_info, photo_move_to_trash, photo_reveal_in_file_manager,
-    photo_toggle_fullscreen, photo_undo_trash,
+    photo_copy_path, photo_inspect_info, photo_move_to_trash, photo_open_default, photo_open_with,
+    photo_reveal_in_file_manager, photo_toggle_fullscreen, photo_undo_trash,
 };
 use file_type_host::FileTypeHostState;
 use library_commands::{
@@ -183,6 +183,8 @@ macro_rules! desktop_invoke_handler {
             photo_move_to_trash,
             photo_undo_trash,
             photo_inspect_info,
+            photo_open_default,
+            photo_open_with,
             viewer_choose_image,
             viewer_snapshot,
             viewer_navigate,

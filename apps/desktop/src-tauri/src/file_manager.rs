@@ -116,6 +116,58 @@ pub fn reveal_selection_command(family: HostFamily, path: &Path) -> Result<Exter
     }
 }
 
+pub fn open_selection_command(family: HostFamily, path: &Path) -> Result<ExternalCommand, String> {
+    let path = require_path(path)?;
+    match family {
+        HostFamily::Macos => Ok(ExternalCommand {
+            program: "open".to_owned(),
+            args: vec![path.as_os_str().to_os_string()],
+            stdin: None,
+        }),
+        HostFamily::Windows => Ok(ExternalCommand {
+            program: "cmd".to_owned(),
+            args: vec![
+                OsString::from("/C"),
+                OsString::from("start"),
+                OsString::from(""),
+                path.as_os_str().to_os_string(),
+            ],
+            stdin: None,
+        }),
+        HostFamily::Linux => Ok(ExternalCommand {
+            program: "xdg-open".to_owned(),
+            args: vec![path.as_os_str().to_os_string()],
+            stdin: None,
+        }),
+    }
+}
+
+pub fn open_with_picker_command(family: HostFamily, path: &Path) -> Result<ExternalCommand, String> {
+    let path = require_path(path)?;
+    match family {
+        HostFamily::Macos => Ok(ExternalCommand {
+            program: "osascript".to_owned(),
+            args: vec![
+                OsString::from("-e"),
+                OsString::from(format!(
+                    "tell application \"Finder\" to open POSIX file \"{}\" using (choose application)",
+                    escape_applescript(&path.display().to_string())
+                )),
+            ],
+            stdin: None,
+        }),
+        HostFamily::Windows => Ok(ExternalCommand {
+            program: "rundll32".to_owned(),
+            args: vec![
+                OsString::from("shell32.dll,OpenAs_RunDLL"),
+                path.as_os_str().to_os_string(),
+            ],
+            stdin: None,
+        }),
+        HostFamily::Linux => open_selection_command(family, path),
+    }
+}
+
 pub fn copy_path_command(family: HostFamily, path: &Path) -> Result<ExternalCommand, String> {
     let path = require_path(path)?;
     let stdin = Some(path.as_os_str().as_encoded_bytes().to_vec());
@@ -233,6 +285,32 @@ pub fn photo_copy_path(
 ) -> Result<(), String> {
     let path = media_state.source_path(payload.asset_id, payload.location_key)?;
     run_external_command(&copy_path_command(current_host_family(), &path)?)
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects State and the command payload by value"
+)]
+pub fn photo_open_default(
+    media_state: State<'_, MediaWorkerState>,
+    payload: PhotoSelectionPayload,
+) -> Result<(), String> {
+    let path = media_state.source_path(payload.asset_id, payload.location_key)?;
+    run_external_command(&open_selection_command(current_host_family(), &path)?)
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects State and the command payload by value"
+)]
+pub fn photo_open_with(
+    media_state: State<'_, MediaWorkerState>,
+    payload: PhotoSelectionPayload,
+) -> Result<(), String> {
+    let path = media_state.source_path(payload.asset_id, payload.location_key)?;
+    run_external_command(&open_with_picker_command(current_host_family(), &path)?)
 }
 
 #[tauri::command]
@@ -409,8 +487,8 @@ fn run_external_command(spec: &ExternalCommand) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        HostFamily, PhotoInspectInfo, copy_path_command, escape_applescript, restore_trashed_command,
-        reveal_selection_command, trash_selection_command,
+        HostFamily, PhotoInspectInfo, copy_path_command, escape_applescript, open_selection_command,
+        open_with_picker_command, restore_trashed_command, reveal_selection_command, trash_selection_command,
     };
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
@@ -468,6 +546,57 @@ mod tests {
         assert!(reveal_selection_command(HostFamily::Macos, empty).is_err());
         assert!(copy_path_command(HostFamily::Linux, empty).is_err());
         assert!(trash_selection_command(HostFamily::Macos, empty).is_err());
+        assert!(open_selection_command(HostFamily::Macos, empty).is_err());
+        assert!(open_with_picker_command(HostFamily::Linux, empty).is_err());
+    }
+
+    #[test]
+    fn macos_open_uses_the_default_app_without_revealing() -> Result<(), String> {
+        let path = Path::new("/Pictures/été/photo.jpg");
+        let command = open_selection_command(HostFamily::Macos, path)?;
+        assert_eq!(command.program, "open");
+        assert_eq!(command.args, vec![path.as_os_str().to_os_string()]);
+        assert!(!command.args.iter().any(|arg| arg == "-R"));
+        Ok(())
+    }
+
+    #[test]
+    fn macos_open_with_asks_finder_to_choose_an_application() -> Result<(), String> {
+        let path = Path::new("/Pictures/été/photo.jpg");
+        let command = open_with_picker_command(HostFamily::Macos, path)?;
+        assert_eq!(command.program, "osascript");
+        let script = command
+            .args
+            .iter()
+            .find_map(|arg| arg.to_str().filter(|value| value.contains("choose application")))
+            .ok_or_else(|| "missing choose application script".to_owned())?;
+        assert!(script.contains("POSIX file"));
+        assert!(script.contains("été"));
+        Ok(())
+    }
+
+    #[test]
+    fn windows_open_with_uses_the_system_picker() -> Result<(), String> {
+        let path = PathBuf::from(r"C:\Photos\raw\shot.dng");
+        let command = open_with_picker_command(HostFamily::Windows, &path)?;
+        assert_eq!(command.program, "rundll32");
+        assert_eq!(
+            command.args,
+            vec![
+                OsString::from("shell32.dll,OpenAs_RunDLL"),
+                path.as_os_str().to_os_string()
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn linux_open_opens_the_file_not_the_parent_folder() -> Result<(), String> {
+        let path = Path::new("/home/me/Photos/shot.png");
+        let command = open_selection_command(HostFamily::Linux, path)?;
+        assert_eq!(command.program, "xdg-open");
+        assert_eq!(command.args, vec![path.as_os_str().to_os_string()]);
+        Ok(())
     }
 
     #[test]

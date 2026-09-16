@@ -4,6 +4,8 @@ import { useCallback } from 'react';
 import {
   copySelectionPath,
   moveSelectionToTrash,
+  openSelectionDefault,
+  openSelectionWith,
   photoSelectionPayload,
   revealInFileManager,
   toggleNativeFullscreen,
@@ -49,6 +51,26 @@ export function usePhotoFileActions(
     }
   }, [selectedAsset]);
 
+  const onOpenDefault = useCallback(async () => {
+    const payload = photoSelectionPayload(selectedAsset);
+    if (!payload) return;
+    try {
+      await openSelectionDefault(payload);
+    } catch (error: unknown) {
+      console.error('Open with default app failed', error);
+    }
+  }, [selectedAsset]);
+
+  const onOpenWith = useCallback(async () => {
+    const payload = photoSelectionPayload(selectedAsset);
+    if (!payload) return;
+    try {
+      await openSelectionWith(payload);
+    } catch (error: unknown) {
+      console.error('Open with picker failed', error);
+    }
+  }, [selectedAsset]);
+
   const onMoveToTrash = useCallback(async () => {
     const payload = photoSelectionPayload(selectedAsset);
     if (!payload || !selectedAsset) return;
@@ -75,6 +97,8 @@ export function usePhotoFileActions(
     onToggleNativeFullscreen,
     onRevealInFileManager,
     onCopySelectionPath,
+    onOpenDefault,
+    onOpenWith,
     onMoveToTrash,
     onUndoTrash,
   };

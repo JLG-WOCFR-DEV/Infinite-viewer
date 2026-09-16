@@ -1,9 +1,11 @@
 import type { LayoutMode, RotationDirection, ThemeMode } from '@infinite-viewer/contracts';
 import {
+  AppWindow,
   ClipboardCopy,
   Columns2,
   Columns3,
   Expand,
+  ExternalLink,
   FilePenLine,
   FolderOpen,
   FolderSearch,
@@ -80,6 +82,8 @@ export interface UsePaletteCommandsOptions {
   readonly onToggleNativeFullscreen: () => PaletteActionResult;
   readonly onRevealInFileManager: () => PaletteActionResult;
   readonly onCopySelectionPath: () => PaletteActionResult;
+  readonly onOpenDefault: () => PaletteActionResult;
+  readonly onOpenWith: () => PaletteActionResult;
   readonly onMoveToTrash: () => PaletteActionResult;
   readonly onUndoTrash: () => PaletteActionResult;
   readonly onToggleSlideshow: () => void;
@@ -122,6 +126,8 @@ export function usePaletteCommands({
   onToggleNativeFullscreen,
   onRevealInFileManager,
   onCopySelectionPath,
+  onOpenDefault,
+  onOpenWith,
   onMoveToTrash,
   onUndoTrash,
   onToggleSlideshow,
@@ -246,6 +252,24 @@ export function usePaletteCommands({
         icon: <FolderSearch size={15} />,
         disabled: !isPaletteCommandAvailable('reveal-in-file-manager', availability),
         run: () => void onRevealInFileManager(),
+      },
+      {
+        id: 'open-default',
+        label: 'Ouvrir',
+        group: 'Sélection',
+        meta: '',
+        icon: <ExternalLink size={15} />,
+        disabled: !isPaletteCommandAvailable('open-default', availability),
+        run: () => void onOpenDefault(),
+      },
+      {
+        id: 'open-with',
+        label: 'Ouvrir avec…',
+        group: 'Sélection',
+        meta: '',
+        icon: <AppWindow size={15} />,
+        disabled: !isPaletteCommandAvailable('open-with', availability),
+        run: () => void onOpenWith(),
       },
       {
         id: 'copy-selection-path',
@@ -414,6 +438,8 @@ export function usePaletteCommands({
     onToggleNativeFullscreen,
     onRevealInFileManager,
     onCopySelectionPath,
+    onOpenDefault,
+    onOpenWith,
     onMoveToTrash,
     onUndoTrash,
     onToggleSlideshow,

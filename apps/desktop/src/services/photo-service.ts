@@ -35,6 +35,16 @@ export async function copySelectionPath(payload: PhotoSelectionPayload): Promise
   await invoke(PHOTO_COMMANDS.copyPath, { payload });
 }
 
+export async function openSelectionDefault(payload: PhotoSelectionPayload): Promise<void> {
+  if (!hasTauriRuntime()) return;
+  await invoke(PHOTO_COMMANDS.openDefault, { payload });
+}
+
+export async function openSelectionWith(payload: PhotoSelectionPayload): Promise<void> {
+  if (!hasTauriRuntime()) return;
+  await invoke(PHOTO_COMMANDS.openWith, { payload });
+}
+
 export async function moveSelectionToTrash(payload: PhotoSelectionPayload): Promise<PhotoTrashResult> {
   if (!hasTauriRuntime()) return { trashed: false, canUndo: false };
   return invoke<PhotoTrashResult>(PHOTO_COMMANDS.moveToTrash, { payload });

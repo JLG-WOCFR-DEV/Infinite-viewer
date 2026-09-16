@@ -75,7 +75,11 @@ describe('palette command catalog', () => {
     expect(isPaletteCommandAvailable('rotate-clockwise', { ...empty, selectedCount: 1 })).toBe(true);
     expect(isPaletteCommandAvailable('focus', { ...empty, selectedCount: 1 })).toBe(true);
     expect(isPaletteCommandAvailable('reveal-in-file-manager', empty)).toBe(false);
+    expect(isPaletteCommandAvailable('open-default', empty)).toBe(false);
+    expect(isPaletteCommandAvailable('open-with', empty)).toBe(false);
     expect(isPaletteCommandAvailable('copy-selection-path', { ...empty, selectedCount: 1 })).toBe(true);
+    expect(isPaletteCommandAvailable('open-default', { ...empty, selectedCount: 1 })).toBe(true);
+    expect(isPaletteCommandAvailable('open-with', { ...empty, selectedCount: 1 })).toBe(true);
     expect(isPaletteCommandAvailable('slideshow', empty)).toBe(false);
     expect(isPaletteCommandAvailable('slideshow', { ...empty, selectedCount: 1 })).toBe(true);
     expect(
