@@ -8,6 +8,7 @@ import {
   isNativeFullscreenShortcut,
   targetIsViewport,
 } from '../keyboard-shortcuts';
+import { isShortcutHelpEvent } from '../components/shortcut-help-model';
 import { shortcutMatches, type ShortcutBindings } from '../shortcut-bindings';
 import type { ClassificationIntent } from './use-asset-classification-editor';
 
@@ -57,6 +58,8 @@ interface UseApplicationShortcutsOptions {
   readonly onToggleInspector: () => void;
   readonly slideshowPlaying: boolean;
   readonly onToggleSlideshow: () => void;
+  readonly shortcutHelpOpen: boolean;
+  readonly onToggleShortcutHelp: () => void;
 }
 
 export function useApplicationShortcuts({
@@ -102,6 +105,8 @@ export function useApplicationShortcuts({
   onToggleInspector,
   slideshowPlaying,
   onToggleSlideshow,
+  shortcutHelpOpen,
+  onToggleShortcutHelp,
 }: UseApplicationShortcutsOptions) {
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing) return;
@@ -135,6 +140,11 @@ export function useApplicationShortcuts({
         onDiscardCrop();
         return;
       }
+      if (shortcutHelpOpen) {
+        event.preventDefault();
+        onToggleShortcutHelp();
+        return;
+      }
       if (slideshowPlaying) {
         event.preventDefault();
         onToggleSlideshow();
@@ -160,6 +170,12 @@ export function useApplicationShortcuts({
     // toolbar button took focus, the same way Escape leaves Photo from those controls.
     // Editable fields keep the letters so rename and search are not stolen.
     if (!eventBlocksEditableShortcut(event)) {
+      if (!event.repeat && isShortcutHelpEvent(event)) {
+        event.preventDefault();
+        onToggleShortcutHelp();
+        return;
+      }
+      if (shortcutHelpOpen) return;
       if (isNativeFullscreenShortcut(event)) {
         event.preventDefault();
         void onToggleNativeFullscreen();

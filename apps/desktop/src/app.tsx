@@ -428,6 +428,7 @@ export function App() {
     onOpenWith: photoFiles.onOpenWith,
     onMoveToTrash: photoFiles.onMoveToTrash,
     onUndoTrash: photoFiles.onUndoTrash,
+    onToggleShortcutHelp: stores.toggleShortcutHelp,
   });
   const setPaletteOpen = palette.setOpen;
   const setPreferencesOpen = stores.setPreferencesOpen;
@@ -681,6 +682,8 @@ export function App() {
     onToggleInspector: stores.toggleInspector,
     slideshowPlaying: stores.slideshowPlaying,
     onToggleSlideshow: stores.toggleSlideshow,
+    shortcutHelpOpen: stores.shortcutHelpOpen,
+    onToggleShortcutHelp: stores.toggleShortcutHelp,
   });
 
   useMediaPreviewPipeline({
@@ -962,6 +965,8 @@ export function App() {
         diagnosticSnapshot={diagnostics.snapshot}
         commandPaletteOpen={palette.open}
         preferencesOpen={stores.preferencesOpen}
+        shortcutHelpOpen={stores.shortcutHelpOpen}
+        shortcutBindings={stores.shortcutBindings}
         preferences={preferences}
         theme={stores.theme}
         themeStyle={stores.themeStyle}
@@ -975,6 +980,7 @@ export function App() {
         onRunCommand={palette.runCommand}
         onOpenAsset={palette.openAsset}
         onPreferencesOpenChange={handlePreferencesOpenChange}
+        onShortcutHelpOpenChange={stores.setShortcutHelpOpen}
         onUpdatePreferences={stores.updatePreferences}
         onSetShortcut={stores.setShortcutBinding}
         onApplyChromePreset={handleChromePreset}

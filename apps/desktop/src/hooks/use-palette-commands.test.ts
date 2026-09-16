@@ -50,6 +50,7 @@ function options(overrides: Partial<UsePaletteCommandsOptions> = {}): UsePalette
     onMoveToTrash: vi.fn<() => void>(),
     onUndoTrash: vi.fn<() => void>(),
     onToggleSlideshow: vi.fn<() => void>(),
+    onToggleShortcutHelp: vi.fn<() => void>(),
     ...overrides,
   };
 }
@@ -119,5 +120,15 @@ describe('usePaletteCommands', () => {
     openWith?.run();
     expect(state.onOpenDefault).toHaveBeenCalledOnce();
     expect(state.onOpenWith).toHaveBeenCalledOnce();
+  });
+
+  it('offers shortcut help from the palette', () => {
+    const state = options({ query: 'Aide' });
+    const ready = usePaletteCommands(state);
+    const help = ready.find((command) => command.id === 'shortcut-help');
+    expect(help?.disabled).toBeFalsy();
+    expect(help?.meta).toBe('?');
+    help?.run();
+    expect(state.onToggleShortcutHelp).toHaveBeenCalledOnce();
   });
 });

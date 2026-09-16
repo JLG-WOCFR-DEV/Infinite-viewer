@@ -76,6 +76,8 @@ function options(overrides: Partial<Options> = {}): Options {
     onToggleInspector: vi.fn<Options['onToggleInspector']>(),
     slideshowPlaying: false,
     onToggleSlideshow: vi.fn<Options['onToggleSlideshow']>(),
+    shortcutHelpOpen: false,
+    onToggleShortcutHelp: vi.fn<Options['onToggleShortcutHelp']>(),
     ...overrides,
   };
 }
@@ -318,6 +320,25 @@ describe('application shortcut ownership', () => {
     const slideshow = keyEvent({ key: 's', code: 'KeyS' }, button, [button]);
     window.dispatchEvent(slideshow);
     expect(state.onToggleSlideshow).toHaveBeenCalledOnce();
+  });
+
+  it('toggles shortcut help with ?', () => {
+    const state = options({ shortcutHelpOpen: false });
+    useApplicationShortcuts(state);
+    const help = keyEvent({ key: '?', code: 'Slash', shiftKey: true });
+    window.dispatchEvent(help);
+    expect(state.onToggleShortcutHelp).toHaveBeenCalledOnce();
+    expect(help.defaultPrevented).toBe(true);
+  });
+
+  it('closes shortcut help with Escape before stopping the slideshow', () => {
+    const state = options({ shortcutHelpOpen: true, slideshowPlaying: true });
+    useApplicationShortcuts(state);
+    const escape = keyEvent({ key: 'Escape', code: 'Escape' });
+    window.dispatchEvent(escape);
+    expect(state.onToggleShortcutHelp).toHaveBeenCalledOnce();
+    expect(state.onToggleSlideshow).not.toHaveBeenCalled();
+    expect(state.onExitFocus).not.toHaveBeenCalled();
   });
 
   it('stops the slideshow with Escape before leaving Photo', () => {

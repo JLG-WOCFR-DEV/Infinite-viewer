@@ -20,6 +20,7 @@ describe('UI store', () => {
       focusInspect: 'fit',
       inspectImmersive: false,
       slideshowPlaying: false,
+      shortcutHelpOpen: false,
       sidebarVisible: true,
       inspectorVisible: true,
       diagnosticConsoleOpen: false,
@@ -122,6 +123,16 @@ describe('UI store', () => {
     expect(useUiStore.getState()).toMatchObject({
       layoutMode: 'grid',
       slideshowPlaying: false,
+    });
+  });
+
+  it('keeps shortcut help in the session and out of persisted preferences', () => {
+    useUiStore.getState().toggleShortcutHelp();
+    expect(useUiStore.getState().shortcutHelpOpen).toBe(true);
+    useUiStore.getState().setShortcutHelpOpen(false);
+    expect(useUiStore.getState().shortcutHelpOpen).toBe(false);
+    expect(parseUiPreferences(JSON.stringify({ shortcutHelpOpen: true }))).not.toMatchObject({
+      shortcutHelpOpen: true,
     });
   });
 

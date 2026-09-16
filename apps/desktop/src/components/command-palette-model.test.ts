@@ -99,6 +99,7 @@ describe('palette command catalog', () => {
     );
     expect(paletteShortcutMeta('inspector', DEFAULT_SHORTCUT_BINDINGS, true)).toBe('I');
     expect(paletteShortcutMeta('slideshow', DEFAULT_SHORTCUT_BINDINGS, true)).toBe('S');
+    expect(paletteShortcutMeta('shortcut-help', DEFAULT_SHORTCUT_BINDINGS, true)).toBe('?');
   });
 
   it('uses the registered shortcut labels', () => {

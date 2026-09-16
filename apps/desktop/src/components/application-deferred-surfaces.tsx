@@ -5,7 +5,7 @@ import type { DiagnosticRuntimeSnapshot } from '../diagnostics/diagnostic-report
 import type { LibrarySearchState } from '../hooks/use-library-search';
 import type { PaletteCommand } from './command-palette-model';
 import { DeferredSurfaceFallback } from './deferred-surface-fallback';
-import type { EditableShortcutAction } from '../shortcut-bindings';
+import type { EditableShortcutAction, ShortcutBindings } from '../shortcut-bindings';
 import type { ChromePreset, ThemeStyle, UiPreferences } from '../stores/use-ui-store';
 
 const LazyCommandPalette = lazy(() =>
@@ -17,12 +17,17 @@ const LazyDiagnosticConsole = lazy(() =>
 const LazyPreferencesPanel = lazy(() =>
   import('./preferences-panel').then(({ PreferencesPanel }) => ({ default: PreferencesPanel })),
 );
+const LazyShortcutHelpDialog = lazy(() =>
+  import('./shortcut-help-dialog').then(({ ShortcutHelpDialog }) => ({ default: ShortcutHelpDialog })),
+);
 
 interface ApplicationDeferredSurfacesProps {
   readonly diagnosticConsoleOpen: boolean;
   readonly diagnosticSnapshot: DiagnosticRuntimeSnapshot;
   readonly commandPaletteOpen: boolean;
   readonly preferencesOpen: boolean;
+  readonly shortcutHelpOpen: boolean;
+  readonly shortcutBindings: ShortcutBindings;
   readonly preferences: UiPreferences;
   readonly theme: ThemeMode;
   readonly themeStyle: ThemeStyle;
@@ -36,6 +41,7 @@ interface ApplicationDeferredSurfacesProps {
   readonly onRunCommand: (command: PaletteCommand) => void;
   readonly onOpenAsset: (asset: BrowseAsset) => void;
   readonly onPreferencesOpenChange: (open: boolean) => void;
+  readonly onShortcutHelpOpenChange: (open: boolean) => void;
   readonly onUpdatePreferences: (preferences: Partial<UiPreferences>) => void;
   readonly onSetShortcut: (action: EditableShortcutAction, shortcut: string) => void;
   readonly onApplyChromePreset: (preset: ChromePreset) => void;
@@ -47,6 +53,8 @@ export function ApplicationDeferredSurfaces({
   diagnosticSnapshot,
   commandPaletteOpen,
   preferencesOpen,
+  shortcutHelpOpen,
+  shortcutBindings,
   preferences,
   theme,
   themeStyle,
@@ -60,6 +68,7 @@ export function ApplicationDeferredSurfaces({
   onRunCommand,
   onOpenAsset,
   onPreferencesOpenChange,
+  onShortcutHelpOpenChange,
   onUpdatePreferences,
   onSetShortcut,
   onApplyChromePreset,
@@ -117,6 +126,26 @@ export function ApplicationDeferredSurfaces({
             onSetShortcut={onSetShortcut}
             onApplyChromePreset={onApplyChromePreset}
             onReset={onResetPreferences}
+          />
+        </Suspense>
+      ) : null}
+
+      {shortcutHelpOpen ? (
+        <Suspense
+          fallback={
+            <DeferredSurfaceFallback
+              overlay
+              label="Chargement de l’aide…"
+              onCancel={() => onShortcutHelpOpenChange(false)}
+            />
+          }
+        >
+          <LazyShortcutHelpDialog
+            open
+            theme={theme}
+            themeStyle={themeStyle}
+            shortcutBindings={shortcutBindings}
+            onOpenChange={onShortcutHelpOpenChange}
           />
         </Suspense>
       ) : null}

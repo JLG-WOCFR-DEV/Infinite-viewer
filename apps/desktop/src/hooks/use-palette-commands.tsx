@@ -1,6 +1,7 @@
 import type { LayoutMode, RotationDirection, ThemeMode } from '@infinite-viewer/contracts';
 import {
   AppWindow,
+  CircleHelp,
   ClipboardCopy,
   Columns2,
   Columns3,
@@ -87,6 +88,7 @@ export interface UsePaletteCommandsOptions {
   readonly onMoveToTrash: () => PaletteActionResult;
   readonly onUndoTrash: () => PaletteActionResult;
   readonly onToggleSlideshow: () => void;
+  readonly onToggleShortcutHelp: () => void;
 }
 
 export function usePaletteCommands({
@@ -131,6 +133,7 @@ export function usePaletteCommands({
   onMoveToTrash,
   onUndoTrash,
   onToggleSlideshow,
+  onToggleShortcutHelp,
 }: UsePaletteCommandsOptions): ReadonlyArray<PaletteCommand> {
   const commands = useMemo<ReadonlyArray<PaletteCommand>>(() => {
     const macPlatform = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform);
@@ -400,6 +403,14 @@ export function usePaletteCommands({
         run: () => onSetTheme(theme === 'dark' ? 'light' : 'dark'),
       },
       {
+        id: 'shortcut-help',
+        label: 'Aide des raccourcis',
+        group: 'Interface',
+        meta: paletteShortcutMeta('shortcut-help', shortcutBindings, macPlatform),
+        icon: <CircleHelp size={15} />,
+        run: onToggleShortcutHelp,
+      },
+      {
         id: 'diagnostic-console',
         label: diagnosticConsoleOpen
           ? 'Masquer le journal de diagnostic'
@@ -443,6 +454,7 @@ export function usePaletteCommands({
     onMoveToTrash,
     onUndoTrash,
     onToggleSlideshow,
+    onToggleShortcutHelp,
     onToggleSidebar,
     slideshowPlaying,
     renameActive,

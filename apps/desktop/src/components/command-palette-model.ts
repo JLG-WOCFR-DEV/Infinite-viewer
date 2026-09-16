@@ -148,6 +148,8 @@ export function paletteShortcutMeta(id: string, bindings: ShortcutBindings, macP
       return shortcutDisplayLabel('i', macPlatform);
     case 'slideshow':
       return shortcutDisplayLabel('s', macPlatform);
+    case 'shortcut-help':
+      return '?';
     default:
       return '';
   }

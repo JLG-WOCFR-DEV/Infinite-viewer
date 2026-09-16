@@ -112,6 +112,7 @@ export const RESERVED_SHORTCUTS: ReadonlyArray<{
   readonly scope: ShortcutScope;
   readonly label: string;
 }> = [
+  { shortcut: '?', scope: 'global', label: 'Aide des raccourcis' },
   { shortcut: 'primary+,', scope: 'global', label: 'Préférences' },
   { shortcut: 'primary+k', scope: 'global', label: 'Palette de commandes' },
   { shortcut: 'primary+alt+j', scope: 'global', label: 'Journal de diagnostic' },

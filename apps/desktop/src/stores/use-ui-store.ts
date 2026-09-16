@@ -337,6 +337,7 @@ interface UiState extends UiPreferences {
   readonly focusInspect: FocusInspect;
   readonly inspectImmersive: boolean;
   readonly slideshowPlaying: boolean;
+  readonly shortcutHelpOpen: boolean;
   readonly commandPaletteOpen: boolean;
   readonly diagnosticConsoleOpen: boolean;
   readonly preferencesOpen: boolean;
@@ -361,6 +362,8 @@ interface UiState extends UiPreferences {
   readonly setDiagnosticConsoleOpen: (diagnosticConsoleOpen: boolean) => void;
   readonly toggleDiagnosticConsole: () => void;
   readonly setPreferencesOpen: (preferencesOpen: boolean) => void;
+  readonly setShortcutHelpOpen: (shortcutHelpOpen: boolean) => void;
+  readonly toggleShortcutHelp: () => void;
   readonly setNativeFullscreen: (nativeFullscreen: boolean) => void;
   readonly startSlideshow: () => void;
   readonly stopSlideshow: () => void;
@@ -408,6 +411,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   commandPaletteOpen: false,
   diagnosticConsoleOpen: false,
   preferencesOpen: false,
+  shortcutHelpOpen: false,
   nativeFullscreen: false,
   setLayoutMode: (layoutMode) =>
     set({ layoutMode, browseLayoutMode: layoutMode, focusReturnMode: layoutMode, ...CLOSED_FOCUS_STATE }),
@@ -501,6 +505,8 @@ export const useUiStore = create<UiState>((set, get) => ({
   setDiagnosticConsoleOpen: (diagnosticConsoleOpen) => set({ diagnosticConsoleOpen }),
   toggleDiagnosticConsole: () => set((state) => ({ diagnosticConsoleOpen: !state.diagnosticConsoleOpen })),
   setPreferencesOpen: (preferencesOpen) => set({ preferencesOpen }),
+  setShortcutHelpOpen: (shortcutHelpOpen) => set({ shortcutHelpOpen }),
+  toggleShortcutHelp: () => set((state) => ({ shortcutHelpOpen: !state.shortcutHelpOpen })),
   setNativeFullscreen: (nativeFullscreen) => set({ nativeFullscreen }),
   startSlideshow: () =>
     set((state) => {

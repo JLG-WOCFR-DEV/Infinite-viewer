@@ -29,6 +29,7 @@ export interface UseApplicationCommandPaletteOptions {
   readonly onOpenWith: () => PaletteActionResult;
   readonly onMoveToTrash: () => PaletteActionResult;
   readonly onUndoTrash: () => PaletteActionResult;
+  readonly onToggleShortcutHelp: () => void;
 }
 
 export interface ApplicationCommandPaletteState {
@@ -78,6 +79,7 @@ export function useApplicationCommandPalette({
   onOpenWith,
   onMoveToTrash,
   onUndoTrash,
+  onToggleShortcutHelp,
 }: UseApplicationCommandPaletteOptions): ApplicationCommandPaletteState {
   const open = useUiStore((state) => state.commandPaletteOpen);
   const layoutMode = useUiStore((state) => state.layoutMode);
@@ -163,6 +165,7 @@ export function useApplicationCommandPalette({
     onMoveToTrash,
     onUndoTrash,
     onToggleSlideshow: toggleSlideshow,
+    onToggleShortcutHelp,
   });
 
   const close = useCallback(() => {

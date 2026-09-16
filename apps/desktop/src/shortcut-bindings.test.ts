@@ -76,5 +76,9 @@ describe('custom shortcut bindings', () => {
       kind: 'reserved',
       label: 'Palette de commandes',
     });
+    expect(shortcutConflict(DEFAULT_SHORTCUT_BINDINGS, 'zoomIn', '?')).toEqual({
+      kind: 'reserved',
+      label: 'Aide des raccourcis',
+    });
   });
 });
