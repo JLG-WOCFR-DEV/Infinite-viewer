@@ -2,6 +2,7 @@ import { Schema } from 'effect';
 import { describe, expect, it } from 'vitest';
 
 import {
+  PhotoInspectInfoSchema,
   ViewportDisplayedPreviewSnapshotSchema,
   ViewportInputResultSchema,
   ViewportScenePayloadSchema,
@@ -204,5 +205,40 @@ describe('ViewportVisibilitySnapshotSchema', () => {
     });
     expect(value.viewportCssWidth).toBe(1_800);
     expect(value.dpiScale).toBe(2);
+  });
+});
+
+describe('PhotoInspectInfoSchema', () => {
+  it('accepts histogram bins and defaults a missing histogram to null', () => {
+    const bins = Array.from({ length: 64 }, (_, index) => (index === 8 ? 12 : 0));
+    const value = Schema.decodeUnknownSync(PhotoInspectInfoSchema)({
+      fileSizeBytes: 2048,
+      modifiedAtMs: 1_700_000_000_000,
+      takenAt: null,
+      camera: null,
+      lens: null,
+      focalLength: null,
+      aperture: null,
+      shutter: null,
+      iso: null,
+      colorProfile: null,
+      histogram: { luma: bins, red: bins, green: bins, blue: bins },
+    });
+    expect(value.histogram?.luma).toHaveLength(64);
+    expect(value.histogram?.luma[8]).toBe(12);
+    expect(Object.keys(value)).not.toContain('path');
+    const empty = Schema.decodeUnknownSync(PhotoInspectInfoSchema)({
+      fileSizeBytes: 0,
+      modifiedAtMs: null,
+      takenAt: null,
+      camera: null,
+      lens: null,
+      focalLength: null,
+      aperture: null,
+      shutter: null,
+      iso: null,
+      colorProfile: null,
+    });
+    expect(empty.histogram).toBeNull();
   });
 });

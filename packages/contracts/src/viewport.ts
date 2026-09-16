@@ -395,6 +395,19 @@ export const PhotoUndoTrashResultSchema = Schema.Struct({
 });
 export type PhotoUndoTrashResult = typeof PhotoUndoTrashResultSchema.Type;
 
+const HistogramChannelSchema = Schema.Array(Schema.Number.pipe(Schema.int(), Schema.nonNegative())).pipe(
+  Schema.minItems(1),
+  Schema.maxItems(256),
+);
+
+export const PhotoHistogramSchema = Schema.Struct({
+  luma: HistogramChannelSchema,
+  red: HistogramChannelSchema,
+  green: HistogramChannelSchema,
+  blue: HistogramChannelSchema,
+});
+export type PhotoHistogram = typeof PhotoHistogramSchema.Type;
+
 export const PhotoInspectInfoSchema = Schema.Struct({
   fileSizeBytes: Schema.Number,
   modifiedAtMs: Schema.NullOr(Schema.Number),
@@ -406,5 +419,6 @@ export const PhotoInspectInfoSchema = Schema.Struct({
   shutter: Schema.NullOr(Schema.String),
   iso: Schema.NullOr(Schema.String),
   colorProfile: Schema.NullOr(Schema.String),
+  histogram: Schema.optionalWith(Schema.NullOr(PhotoHistogramSchema), { default: () => null }),
 });
 export type PhotoInspectInfo = typeof PhotoInspectInfoSchema.Type;

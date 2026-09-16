@@ -10,7 +10,7 @@ use atlas_media_protocol::ImageBufferDescriptor;
 use atlas_native_file_id::NativeFileIdKey;
 use cache_store::{
     CacheError, CacheFormat, CacheKey, CacheRepresentation, CacheStore, ColorTarget, ContentHash,
-    RgbaPreview, decode_rgba_preview, encode_rgba_preview,
+    RgbaHistogram, RgbaPreview, decode_rgba_preview, encode_rgba_preview, photo_histogram_from_rgba,
 };
 use catalog_store::{CacheEntryRecord, CatalogStore, CatalogStoreConfig};
 use tauri::{AppHandle, Manager};
@@ -504,6 +504,20 @@ pub fn load_preview(
             Err(format!("cached preview was discarded: {error}"))
         }
     }
+}
+
+/// Histogram bins from the current persisted preview (640 preferred, 160 fallback).
+#[must_use]
+pub fn load_inspect_histogram(app: &AppHandle, asset_id: Uuid, location_key: Uuid) -> Option<RgbaHistogram> {
+    let catalog = CatalogStore::open(&CatalogStoreConfig::local_default(
+        catalog_database_path(app).ok()?,
+    ))
+    .ok()?;
+    let relative_path = catalog
+        .current_preview_relative_path(asset_id, location_key, u32::from(PERSISTED_PREVIEW_MAX_LOD))
+        .ok()??;
+    let preview = load_preview(app, asset_id, location_key, &relative_path).ok()?;
+    photo_histogram_from_rgba(&preview)
 }
 
 fn preview_cache_root(app: &AppHandle) -> Result<PathBuf, String> {

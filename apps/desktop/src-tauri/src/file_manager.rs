@@ -6,6 +6,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use cache_store::RgbaHistogram;
 use catalog_store::{CatalogStore, CatalogStoreConfig};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State, WebviewWindow};
@@ -14,6 +15,7 @@ use uuid::Uuid;
 use crate::exif_info::capture_info_from_bytes;
 use crate::library_commands::catalog_database_path;
 use crate::media_worker_host::MediaWorkerState;
+use crate::preview_cache;
 
 const MAX_CAPTURE_SCAN_BYTES: u64 = 1024 * 1024;
 
@@ -59,6 +61,26 @@ pub struct PhotoUndoTrashResult {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PhotoHistogram {
+    pub luma: Vec<u32>,
+    pub red: Vec<u32>,
+    pub green: Vec<u32>,
+    pub blue: Vec<u32>,
+}
+
+impl PhotoHistogram {
+    fn from_rgba_histogram(histogram: &RgbaHistogram) -> Self {
+        Self {
+            luma: histogram.luma.to_vec(),
+            red: histogram.red.to_vec(),
+            green: histogram.green.to_vec(),
+            blue: histogram.blue.to_vec(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PhotoInspectInfo {
     pub file_size_bytes: u64,
     pub modified_at_ms: Option<i64>,
@@ -70,6 +92,7 @@ pub struct PhotoInspectInfo {
     pub shutter: Option<String>,
     pub iso: Option<String>,
     pub color_profile: Option<String>,
+    pub histogram: Option<PhotoHistogram>,
 }
 
 #[derive(Clone)]
@@ -339,9 +362,10 @@ pub fn photo_move_to_trash(
 #[tauri::command]
 #[allow(
     clippy::needless_pass_by_value,
-    reason = "Tauri injects State and the command payload by value"
+    reason = "Tauri injects AppHandle, State and the command payload by value"
 )]
 pub fn photo_inspect_info(
+    app: AppHandle,
     media_state: State<'_, MediaWorkerState>,
     payload: PhotoSelectionPayload,
 ) -> Result<PhotoInspectInfo, String> {
@@ -359,6 +383,9 @@ pub fn photo_inspect_info(
         shutter: capture.shutter,
         iso: capture.iso,
         color_profile: capture.color_profile,
+        histogram: preview_cache::load_inspect_histogram(&app, payload.asset_id, payload.location_key)
+            .as_ref()
+            .map(PhotoHistogram::from_rgba_histogram),
     })
 }
 
@@ -487,8 +514,9 @@ fn run_external_command(spec: &ExternalCommand) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        HostFamily, PhotoInspectInfo, copy_path_command, escape_applescript, open_selection_command,
-        open_with_picker_command, restore_trashed_command, reveal_selection_command, trash_selection_command,
+        HostFamily, PhotoHistogram, PhotoInspectInfo, copy_path_command, escape_applescript,
+        open_selection_command, open_with_picker_command, restore_trashed_command, reveal_selection_command,
+        trash_selection_command,
     };
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
@@ -650,10 +678,17 @@ mod tests {
             shutter: Some("1/120".to_owned()),
             iso: Some("ISO 64".to_owned()),
             color_profile: Some("sRGB".to_owned()),
+            histogram: Some(PhotoHistogram {
+                luma: vec![4, 0],
+                red: vec![0, 4],
+                green: vec![1, 3],
+                blue: vec![2, 2],
+            }),
         })
         .map_err(|error| error.to_string())?;
         assert!(json.get("path").is_none());
         assert!(json.get("originalPath").is_none());
+        assert!(json.get("pixels").is_none());
         assert_eq!(
             json.get("fileSizeBytes").and_then(serde_json::Value::as_u64),
             Some(2048)
@@ -661,6 +696,12 @@ mod tests {
         assert_eq!(
             json.get("takenAt").and_then(serde_json::Value::as_str),
             Some("2024-09-15T20:30:01")
+        );
+        assert_eq!(
+            json.pointer("/histogram/luma")
+                .and_then(serde_json::Value::as_array)
+                .map(Vec::len),
+            Some(2)
         );
         Ok(())
     }

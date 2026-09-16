@@ -186,6 +186,29 @@ pub struct RgbaPreview {
     pub pixels: Vec<u8>,
 }
 
+/// Channel counts sent to the chrome. The `WebView` never receives pixels.
+pub const PHOTO_HISTOGRAM_BINS: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RgbaHistogram {
+    pub luma: [u32; PHOTO_HISTOGRAM_BINS],
+    pub red: [u32; PHOTO_HISTOGRAM_BINS],
+    pub green: [u32; PHOTO_HISTOGRAM_BINS],
+    pub blue: [u32; PHOTO_HISTOGRAM_BINS],
+}
+
+impl RgbaHistogram {
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self {
+            luma: [0; PHOTO_HISTOGRAM_BINS],
+            red: [0; PHOTO_HISTOGRAM_BINS],
+            green: [0; PHOTO_HISTOGRAM_BINS],
+            blue: [0; PHOTO_HISTOGRAM_BINS],
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WriteDisposition {
     Created,
@@ -532,6 +555,55 @@ pub fn decode_rgba_preview(payload: &[u8]) -> Result<RgbaPreview, CacheError> {
     })
 }
 
+/// Builds 64-bin luma and RGB counts from a tightly packed RGBA8 preview.
+#[must_use]
+pub fn photo_histogram_from_rgba(preview: &RgbaPreview) -> Option<RgbaHistogram> {
+    if preview.width == 0 || preview.height == 0 {
+        return None;
+    }
+    let stride = usize::try_from(preview.stride_bytes).ok()?;
+    let width = usize::try_from(preview.width).ok()?;
+    let height = usize::try_from(preview.height).ok()?;
+    let row_bytes = width.checked_mul(4)?;
+    if stride < row_bytes {
+        return None;
+    }
+    let mut histogram = RgbaHistogram::empty();
+    for row in 0..height {
+        let start = row.checked_mul(stride)?;
+        let end = start.checked_add(row_bytes)?;
+        let pixels = preview.pixels.get(start..end)?;
+        for pixel in pixels.chunks_exact(4) {
+            let red = pixel[0];
+            let green = pixel[1];
+            let blue = pixel[2];
+            increment_histogram_bin(&mut histogram.red, red);
+            increment_histogram_bin(&mut histogram.green, green);
+            increment_histogram_bin(&mut histogram.blue, blue);
+            increment_histogram_bin(&mut histogram.luma, rec709_luma(red, green, blue));
+        }
+    }
+    Some(histogram)
+}
+
+fn rec709_luma(red: u8, green: u8, blue: u8) -> u8 {
+    let weighted = (u32::from(red) * 77 + u32::from(green) * 150 + u32::from(blue) * 29) >> 8;
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "Rec.709 weights sum to 256 so the shifted luma stays in 0..=255"
+    )]
+    {
+        weighted as u8
+    }
+}
+
+fn increment_histogram_bin(bins: &mut [u32; PHOTO_HISTOGRAM_BINS], channel: u8) {
+    let Some(count) = bins.get_mut(usize::from(channel >> 2)) else {
+        return;
+    };
+    *count = count.saturating_add(1);
+}
+
 fn validate_rgba_layout(
     width: u32,
     height: u32,
@@ -668,7 +740,8 @@ mod tests {
 
     use super::{
         CacheError, CacheFormat, CacheKey, CacheRepresentation, CacheStore, ColorTarget, ContentHash,
-        WriteDisposition, decode_rgba_preview, encode_rgba_preview,
+        PHOTO_HISTOGRAM_BINS, RgbaPreview, WriteDisposition, decode_rgba_preview, encode_rgba_preview,
+        photo_histogram_from_rgba,
     };
 
     fn test_key() -> Result<CacheKey, CacheError> {
@@ -744,6 +817,41 @@ mod tests {
         assert_eq!(decoded.stride_bytes, 12);
         assert_eq!(decoded.pixels, pixels);
         Ok(())
+    }
+
+    #[test]
+    fn histogram_from_a_red_preview_peaks_in_red_and_luma() -> Result<(), &'static str> {
+        let pixels = [220_u8, 8, 8, 255, 220, 8, 8, 255];
+        let histogram = photo_histogram_from_rgba(&RgbaPreview {
+            width: 2,
+            height: 1,
+            stride_bytes: 8,
+            pixels: pixels.to_vec(),
+        })
+        .ok_or("red preview should produce bins")?;
+        let red_bin = usize::from(220_u8 >> 2);
+        let luma = u8::try_from((u32::from(220_u8) * 77 + u32::from(8_u8) * 150 + u32::from(8_u8) * 29) >> 8)
+            .map_err(|_| "luma fits u8")?;
+        assert_eq!(histogram.red[red_bin], 2);
+        assert_eq!(histogram.green[usize::from(8_u8 >> 2)], 2);
+        assert_eq!(histogram.blue[usize::from(8_u8 >> 2)], 2);
+        assert_eq!(histogram.luma[usize::from(luma >> 2)], 2);
+        assert_eq!(histogram.red.iter().sum::<u32>(), 2);
+        assert_eq!(histogram.luma.len(), PHOTO_HISTOGRAM_BINS);
+        Ok(())
+    }
+
+    #[test]
+    fn histogram_rejects_an_empty_preview() {
+        assert!(
+            photo_histogram_from_rgba(&RgbaPreview {
+                width: 0,
+                height: 1,
+                stride_bytes: 4,
+                pixels: Vec::new(),
+            })
+            .is_none()
+        );
     }
 
     #[test]

@@ -1210,6 +1210,39 @@ describe('Infinite Viewer browser shell', () => {
     await expect($('[data-testid="atlas-app"]')).toHaveAttribute('data-photo-background', 'checker');
   });
 
+  it('shows a Photo histogram from inspect bins without sending pixels', async () => {
+    await showBalancedChrome();
+    const rootId = '00000000-0000-4000-8000-000000000083';
+    await browser.waitUntil(() => browser.execute(() => Boolean(Reflect.get(window, 'infiniteViewerE2E'))));
+    await browser.execute(
+      (payload) => {
+        const bridge = Reflect.get(window, 'infiniteViewerE2E');
+        if (!bridge || typeof bridge !== 'object') throw new TypeError('Missing Infinite Viewer E2E bridge');
+        const hydrateLibrary = Reflect.get(bridge, 'hydrateLibrary');
+        if (typeof hydrateLibrary !== 'function') throw new TypeError('Missing hydrateLibrary bridge');
+        Reflect.apply(hydrateLibrary, bridge, [payload]);
+      },
+      {
+        rootId,
+        rootPath: '/synthetic/histogram-library',
+        total: 1,
+        offset: 0,
+        assets: [
+          {
+            ...makeLibraryAsset(rootId, '83'),
+            relativePath: 'histogram.png',
+            fileName: 'histogram.png',
+            layoutIndex: 0,
+          },
+        ],
+      },
+    );
+    await $('[data-testid="layout-focus"]').click();
+    await expect($('[data-testid="inspector-name"]')).toHaveText('histogram.png');
+    await expect($('[data-testid="inspector-histogram"]')).toBeDisplayed();
+    await expect($('[data-testid="inspector-histogram"]')).toHaveAttribute('aria-label', 'Histogramme');
+  });
+
   it('compares two to six selected images and returns to the browsing layout', async () => {
     await showBalancedChrome();
     const rootId = '40000000-0000-4000-8000-000000000001';

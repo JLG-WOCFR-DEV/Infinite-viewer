@@ -3200,6 +3200,43 @@ impl CatalogStore {
             .map_err(CatalogError::from)
     }
 
+    /// Highest current preview at or below `max_lod`, preferring 640 over 160.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `SQLite` access fails.
+    pub fn current_preview_relative_path(
+        &self,
+        asset_id: Uuid,
+        location_key: Uuid,
+        max_lod: u32,
+    ) -> Result<Option<PathBuf>, CatalogError> {
+        self.connection
+            .query_row(
+                "SELECT cache.relative_path
+                 FROM cache_entries cache
+                 JOIN assets ON assets.id = cache.asset_id
+                 JOIN asset_locations location ON location.location_id = cache.source_location_id
+                 WHERE cache.asset_id = ?1
+                   AND location.location_id = ?2
+                   AND location.asset_id = cache.asset_id
+                   AND cache.representation = 'preview'
+                   AND cache.lod > 0
+                   AND cache.lod <= ?3
+                   AND cache.geometry_revision = assets.geometry_revision
+                   AND cache.source_file_id_key IS location.file_id_key
+                   AND cache.source_byte_size = location.byte_size
+                   AND cache.source_modified_at = location.modified_at
+                 ORDER BY cache.lod DESC, cache.last_accessed_at DESC
+                 LIMIT 1",
+                params![asset_id, location_key, i64::from(max_lod)],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map(|path| path.map(PathBuf::from))
+            .map_err(CatalogError::from)
+    }
+
     /// Lists cache entries from least to most recently accessed.
     ///
     /// # Errors
@@ -13132,6 +13169,68 @@ mod tests {
                 .preview_cache_path
                 .as_deref(),
             Some("previews/fingerprinted.rgba")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn prefers_a_current_640_preview_for_inspect_bins() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let image_path = directory.path().join("source.png");
+        image::ImageBuffer::from_pixel(8, 6, image::Rgba([1_u8, 2, 3, 255]))
+            .save_with_format(&image_path, image::ImageFormat::Png)?;
+        let report = atlas_library_scanner::scan_root(
+            directory.path(),
+            atlas_library_scanner::ScanOptions::default(),
+        )?;
+        let mut store = CatalogStore::open_in_memory(true)?;
+        store.apply_scan_report(&report)?;
+        let asset = &report.assets[0];
+        let asset_id = asset.asset_id;
+        let file_id_key = asset.file_id_key.clone();
+        let byte_size = asset.byte_size;
+        let modified_at_ms = asset.modified_at_ms;
+        let page = store.list_browse_assets(report.root_id, 0, 10)?;
+        let location_key = page.assets[0].location_key;
+        store.upsert_cache_entry(&CacheEntryRecord {
+            cache_key: "inspect-160".to_owned(),
+            asset_id,
+            representation: "preview".to_owned(),
+            lod: 160,
+            geometry_revision: 0,
+            color_space: "srgb".to_owned(),
+            relative_path: PathBuf::from("previews/inspect-160.rgba"),
+            byte_size: 160,
+            source_location_key: Some(location_key),
+            source_file_id_key: file_id_key.clone(),
+            source_byte_size: Some(byte_size),
+            source_modified_at_ms: Some(modified_at_ms),
+            last_accessed_at: 8,
+            created_at: 1,
+        })?;
+        store.upsert_cache_entry(&CacheEntryRecord {
+            cache_key: "inspect-640".to_owned(),
+            asset_id,
+            representation: "preview".to_owned(),
+            lod: 640,
+            geometry_revision: 0,
+            color_space: "srgb".to_owned(),
+            relative_path: PathBuf::from("previews/inspect-640.rgba"),
+            byte_size: 640,
+            source_location_key: Some(location_key),
+            source_file_id_key: file_id_key,
+            source_byte_size: Some(byte_size),
+            source_modified_at_ms: Some(modified_at_ms),
+            last_accessed_at: 4,
+            created_at: 2,
+        })?;
+        assert_eq!(
+            store.current_preview_relative_path(asset_id, location_key, 640)?,
+            Some(PathBuf::from("previews/inspect-640.rgba"))
+        );
+        assert_eq!(
+            store.current_preview_relative_path(asset_id, location_key, 160)?,
+            Some(PathBuf::from("previews/inspect-160.rgba"))
         );
         Ok(())
     }

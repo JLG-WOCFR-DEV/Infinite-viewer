@@ -21,6 +21,7 @@ import {
   browseClassificationFilterIsActive,
   installLibraryServiceE2EAdapter,
 } from './services/library-service';
+import { EMPTY_PHOTO_INSPECT_INFO, installPhotoServiceE2EAdapter } from './services/photo-service';
 import { installRenameServiceE2EAdapter } from './services/rename-service';
 import type { AssetSelectionMode } from './stores/library-selection';
 import { useLibraryStore } from './stores/use-library-store';
@@ -307,6 +308,20 @@ export function installE2EBridge(): void {
       }
       return { collectionId: collection.collectionId, changedCount };
     },
+  });
+
+  const e2eHistogramChannel = Array.from({ length: 64 }, (_, index) => (index === 20 ? 40 : 2));
+  installPhotoServiceE2EAdapter({
+    inspectSelection: async () => ({
+      ...EMPTY_PHOTO_INSPECT_INFO,
+      fileSizeBytes: 2048,
+      histogram: {
+        luma: e2eHistogramChannel,
+        red: e2eHistogramChannel,
+        green: e2eHistogramChannel,
+        blue: e2eHistogramChannel,
+      },
+    }),
   });
 
   window.infiniteViewerE2E = {

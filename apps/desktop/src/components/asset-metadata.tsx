@@ -11,6 +11,7 @@ import {
   layoutModeLabel,
 } from './asset-metadata-model';
 import { InspectorNote } from './inspector-note';
+import { PhotoHistogramChart } from './photo-histogram';
 
 interface AssetMetadataProps {
   readonly asset: BrowseAsset | null;
@@ -105,6 +106,7 @@ export function AssetMetadata({
             </p>
           ) : null}
           <InspectorNote assetId={asset.assetId} />
+          <PhotoHistogramChart histogram={inspectInfo?.histogram} />
         </>
       ) : (
         <InspectorNote assetId={null} />

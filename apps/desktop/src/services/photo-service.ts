@@ -9,6 +9,8 @@ import type {
 import { PHOTO_COMMANDS } from '@infinite-viewer/contracts';
 import { invoke } from '@tauri-apps/api/core';
 
+import { isE2EMode } from '../e2e-mode';
+
 export function photoSelectionPayload(
   asset: Pick<BrowseAsset, 'assetId' | 'locationKey'> | null | undefined,
 ): PhotoSelectionPayload | null {
@@ -66,9 +68,30 @@ export const EMPTY_PHOTO_INSPECT_INFO: PhotoInspectInfo = {
   shutter: null,
   iso: null,
   colorProfile: null,
+  histogram: null,
 };
 
+interface PhotoServiceE2EAdapter {
+  readonly inspectSelection?: (payload: PhotoSelectionPayload) => Promise<PhotoInspectInfo>;
+}
+
+let e2eAdapter: PhotoServiceE2EAdapter | null = null;
+
+export function installPhotoServiceE2EAdapter(adapter: PhotoServiceE2EAdapter | null): void {
+  if (
+    !isE2EMode(
+      import.meta.env.MODE,
+      import.meta.env['VITE_INFINITE_VIEWER_E2E'],
+      import.meta.env['VITE_ATLAS_E2E'],
+    )
+  ) {
+    throw new Error('The photo test adapter is only available in an E2E build.');
+  }
+  e2eAdapter = adapter;
+}
+
 export async function inspectSelection(payload: PhotoSelectionPayload): Promise<PhotoInspectInfo> {
+  if (e2eAdapter?.inspectSelection) return e2eAdapter.inspectSelection(payload);
   if (!hasTauriRuntime()) return EMPTY_PHOTO_INSPECT_INFO;
   return invoke<PhotoInspectInfo>(PHOTO_COMMANDS.inspectInfo, { payload });
 }
