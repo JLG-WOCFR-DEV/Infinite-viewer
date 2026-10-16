@@ -1,5 +1,9 @@
 # Infinite Viewer — implementation status and handoff
 
+> Current V1 work and remaining requirements: [10 October 2026 roadmap](plans/2026-10-10-v1-finalisation-roadmap.md).
+> Previous working-tree assessment: [2 October 2026](bilan-finalisation-2026-10-02.md).
+> The snapshot below is historical; its green results do not qualify the current checkout.
+
 > Snapshot: Viewer macOS working-tree validation updated on 30 August 2026; clean cross-platform evidence remains
 > required.
 >
