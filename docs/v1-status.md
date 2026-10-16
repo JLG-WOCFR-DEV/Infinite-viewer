@@ -76,12 +76,19 @@ Les quatre phases Photo, le renommage et la recherche passent. La préparation d
 sur le focus clavier avant les écritures, dans une session déverrouillée ; sa vérification n’est donc
 pas lancée. Le Mac se verrouille plus tard avant la vérification de la corbeille. La campagne reste rouge.
 
+La suite générale suivante couvre **86 tests réussis dans 42 fichiers, répartis sur deux lots**.
+La limite globale Portly de 15 minutes, trop courte, interrompt le premier lot après 80 succès,
+pendant le test des thèmes ; celui-ci et les trois fichiers non démarrés passent ensuite leurs six cas.
+Cette couverture ne transforme pas le premier lancement incomplet en campagne réussie. Les deux phases
+corbeille passent séparément. Le diagnostic de focus ne produit aucune observation : son lanceur quitte
+avec le code 0 avant la disponibilité de WebDriver. Les échecs historiques restent ouverts.
+
 | Lot                     | État actuel                                                                                                                                                                                                                                                 | Prochaine action                                                                                               |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | P0 Sauvegarde           | `418bb93` et 69 rapports sauvegardés hors du volume de développement ; restauration et empreintes vérifiées.                                                                                                                                                | Conserver cette sauvegarde ; push après les gates requis.                                                      |
 | P1 Référence, F0        | Référence cœur : 862 succès, 3 timeouts, 25 ignorés. Desktop : 194 succès, 9 ignorés. JavaScript : 1 000 tests ; navigateur : 96/96. Catalogue courant : 253 succès, 19 ignorés, sans retry ; timeouts historiques ouverts. Audit npm : zéro vulnérabilité. | Expliquer les timeouts historiques restants et terminer la couverture Rust.                                    |
 | P2 Performance, F6      | Quatre comparaisons SQLite sur `15b161b`. À 50k, médianes améliorées avec 64 Mio, mais p95 requête dégradé à 3,67 s. Coût mémoire non isolé. Hachage des tests accéléré dans `c77469d` ; réglage de production et budget inchangés.                         | Vérifier le cache après réouverture, dans des processus neufs ; distinguer ce coût produit du hachage de test. |
-| P3 Fiabilité native, F1 | Référence générale : 83/86 cas et 9/10 phases de redémarrage ; 34/34 cas isolés. Photo corrigée et trace retirée : 4/4 phases sur `73cecdf`. Redémarrage courant : 9 succès, 1 échec de focus, 2 phases non exécutées ; 1 000 tests JS et 96/96 navigateur. | Diagnostiquer le focus, qualifier la campagne générale et la récupération de renommage.                        |
+| P3 Fiabilité native, F1 | 86 tests généraux réussis en deux lots sur `73cecdf` ; premier lancement interrompu par la limite globale. Photo : 4/4 phases ; corbeille ciblée : 2/2. Redémarrage standard toujours rouge : 9 succès, 1 échec de focus, 2 non exécutés.                   | Diagnostiquer le focus via le lanceur éprouvé et conserver une catégorie sûre des erreurs de récupération.     |
 | P4 Structure et qualité | React Doctor complet : 82/100, zéro erreur et 29 avertissements, dont deux faux positifs justifiés. Périmètre modifié : 82/100, zéro erreur et 18 avertissements.                                                                                           | Examiner les 27 autres diagnostics complets ; ne pas confondre les deux périmètres.                            |
 | P5 Parcours, F2–F5      | Historique 27, commande native et frontend d’ajout complet jusqu’à 50 000 identités implémentés. 1 000 tests JavaScript et 96 cas navigateur passent. Double ajout 50k réussi dans les 253 tests catalogue ; parcours Tauri encore non qualifié.            | Qualifier le parcours Tauri et traiter le coût des écritures.                                                  |
 | P6 Production, F8       | Contrôles E2E exclus du bundle de production ; dépendances npm corrigées et bundles vérifiés. Bundle Tauri désactivé, CSP et intégration ONNX signée encore à faire.                                                                                        | Préparer worker, composants signés, CSP, notices et paquet autonome.                                           |
@@ -91,7 +98,7 @@ pas lancée. Le Mac se verrouille plus tard avant la vérification de la corbeil
 
 ## Défauts à traiter
 
-- **Reprise multi-source : concurrence corrigée, campagne générale restante**. L’échec historique
+- **Reprise multi-source : concurrence corrigée, qualification native encore partielle**. L’échec historique
   retrouve Grille après un seed Photo hors page.
   Le [diagnostic réduit](../artifacts/v1-finalisation/query-resume-2026-10-16/refresh-interleaving/summary.json)
   et les [régressions avant correction](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/tracked-regression-before.log)
@@ -107,15 +114,22 @@ pas lancée. Le Mac se verrouille plus tard avant la vérification de la corbeil
   donc pas à lui seul le lien causal. La nouvelle comparaison établit le défaut de concurrence contrôlé,
   sans attribuer tous les incidents antérieurs à cette cause. `73cecdf` retire la trace
   `[DEBUG-iv-source-resume]` et conserve la barrière E2E pour la régression permanente. Les quatre phases
-  Photo passent à nouveau dans la suite standard ; la campagne générale reste à rejouer.
+  Photo passent à nouveau dans la suite standard. La couverture générale atteint ensuite 86 cas réussis
+  en deux lots ; le premier lancement reste incomplet.
 - **Focus natif** : la préparation de persistance échoue avant les écritures sur `73cecdf`.
   L’application est inactive, la fenêtre n’est ni key ni main et le document est caché, alors que le
   Mac est encore déverrouillé. L’[analyse](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/focus-analysis.json)
   distingue cet échec du verrouillage ultérieur. Il faut observer l’instance visée par LaunchServices
-  et la séquence d’activation ; la cause n’est pas encore établie. Aucun délai ni retry n’est ajouté.
+  et la séquence d’activation ; la cause n’est pas encore établie. Le
+  [diagnostic ciblé](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/focus-launch-analysis.json)
+  s’arrête avant le démarrage de WebDriver, sans cas exécuté ni état de focus recueilli. Le code 0
+  concerne le lanceur Node/open et ne démontre pas un crash natif. Aucun retry d’activation n’est ajouté.
 - **Smoke partagé** : le dépôt de dossiers voit quatre images au lieu d'une, puis la reprise de renommage
   et la note ne trouvent pas leur sélection. Avec des profils neufs, dépôt et note passent ; la reprise
-  atteint la récupération native puis échoue avec `rename startup recovery failed`. Les trois cas sont
+  atteint la récupération native puis échoue avec `rename startup recovery failed`.
+  Ce même scénario passe dans la nouvelle campagne générale, sans correctif de récupération : l’ancien
+  échec reste inexpliqué. Le [prochain diagnostic préparé](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/rename-recovery-next-probe.json)
+  doit conserver une catégorie d’erreur sûre à cette frontière, sans exposer les chemins. Les trois cas sont
   séparés en fichiers indépendants, avec leurs assertions et délais conservés : les 34 cas concernés passent.
   L'échec isolé de récupération reste inexpliqué et ouvert malgré ce passage réussi.
 - **Rust et performance** : le coût du hachage de test est réduit ; le double ajout 50k passe désormais
@@ -125,6 +139,20 @@ pas lancée. Le Mac se verrouille plus tard avant la vérification de la corbeil
   des échecs intermittents historiques inexpliqués. Un passage réussi ne les ferme pas.
 
 ## Preuves principales
+
+- [Campagne native après déverrouillage](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/native-followup-checkpoint.json) :
+  435 entrées dynamiques et les deux binaires inchangés, checkout `abc82c2` limité à la documentation
+  depuis le build `73cecdf`. [Premier lot](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/native-general/summary.json) :
+  80 tests réussis, 38 fichiers complets, timeout global à 15 minutes pendant les thèmes, code 124.
+  [Complément](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/native-general-tail/summary.json) :
+  six tests réussis dans les quatre fichiers restants ; seuls les thèmes interrompus sont répétés.
+  Au total : **86 tests réussis, 42 fichiers couverts**, sans clôture de la campagne interrompue.
+  [Corbeille](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/native-trash-available/summary.json) :
+  deux phases réussies en 18,45 s, avec restauration exacte après redémarrage.
+  [Focus](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/focus-diagnostic/summary.json) :
+  échec de lancement avant WebDriver, zéro test et zéro observation ; la préparation statique passait.
+  Le smoke de 31 cas, le renommage de 5 001 fichiers avec annulation et la récupération de renommage
+  passent cette fois. Les anciens échecs et la qualification du paquet installé restent ouverts.
 
 - [`73cecdf` : régression Photo permanente sans trace temporaire](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/checkpoint.json) :
   435 entrées frontend et harnais vérifiées. [Qualité](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/quality-accepted/summary.json) :
@@ -137,7 +165,7 @@ pas lancée. Le Mac se verrouille plus tard avant la vérification de la corbeil
   La [campagne native de redémarrage](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/native-restart/summary.json)
   reste rouge : [9 phases réussies, une échouée, deux non exécutées](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/restart-analysis.json).
   Les quatre phases Photo passent ; le défaut de focus et le verrouillage ont des preuves distinctes.
-  La suite native générale n’est pas relancée pendant le verrouillage.
+  La suite native générale est ensuite lancée après confirmation de disponibilité du Mac, avec les limites détaillées ci-dessus.
 
 - [`c77469d` : empreinte d’état réservée aux tests](../artifacts/v1-finalisation/append-timeout-2026-10-17/checkpoint.json) :
   timeout original reproduit à 60 secondes, avant la fin de la première empreinte ; trois nouvelles

@@ -775,3 +775,38 @@ distingue ces deux incidents ; elle ne conclut pas à un défaut de persistance.
 doit observer l’instance visée et la séquence d’activation. Le [checkpoint](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/checkpoint.json)
 vérifie les 435 entrées dynamiques et les empreintes des deux binaires sans déclarer la campagne réussie.
 La suite native générale reste à lancer lorsque le Mac est disponible. La V1 n’est pas distribuable.
+
+## 17 octobre — Couverture native générale, lancement du diagnostic et corbeille
+
+Après confirmation de disponibilité du Mac, le checkout propre `abc82c2` conserve toutes les sources
+et les deux binaires qualifiés sur `73cecdf` ; seuls les documents ont changé depuis la compilation.
+La suite générale prévoit 42 fichiers, chacun avec son profil isolé. Le
+[premier lancement](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/native-general/summary.json)
+termine **80 tests dans 38 fichiers**, sans échec d’assertion, puis Portly atteint la limite globale de
+15 minutes pendant les thèmes. Ce délai d’orchestration choisi pour la campagne était trop court ;
+les délais de chaque test n’ont pas changé. Le code 124 et l’état initial du rapport sont conservés.
+
+Le [complément ciblé](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/native-general-tail/summary.json)
+exécute les trois fichiers non démarrés et répète une seule fois les thèmes, interrompus sans résultat
+complet. Ses **six tests passent en 53,35 s**. La couverture cumulée est donc de **86 tests réussis dans
+42 fichiers sur deux lots**, avec une première campagne toujours incomplète. Aucun des 38 fichiers
+terminés n’est relancé. Les 31 cas du smoke passent, ainsi que la publication et l’annulation exacte
+de 5 001 renommages, et la récupération au démarrage. Cette dernière réussit sans correctif : son
+ancien échec `rename startup recovery failed` reste inexpliqué et nécessite un diagnostic de catégorie.
+
+Le [diagnostic de focus](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/focus-diagnostic/summary.json)
+utilise des observations bornées avant/après une seule activation et conserve la limite de cinq secondes.
+Sa préparation passe format, types, syntaxe et une sonde macOS en lecture seule. L’exécution s’arrête
+cependant dans `onPrepare` : le lanceur sort avec le code 0 avant que WebDriver soit prêt. Zéro test et
+zéro point d’observation sont recueillis ; il n’est pas relancé. L’[analyse](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/focus-launch-analysis.json)
+précise que le processus configuré est Node, puis `open -W -n -F` : ce code ne prouve pas un crash de
+l’application native. Le défaut de focus antérieur reste ouvert ; la prochaine sonde doit emprunter
+le lanceur éprouvé et le helper réel de persistance.
+
+Les [deux phases de corbeille](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/native-trash-available/summary.json)
+passent ensuite en **18,45 s**, sur un nouveau profil isolé, avec restauration exacte du fichier et de
+ses références par la commande Annuler dans un autre processus. Cela complète la vérification empêchée
+par le verrouillage précédent, sans réécrire le résultat rouge de cette ancienne campagne.
+Le [checkpoint](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/native-followup-checkpoint.json)
+vérifie les 435 entrées dynamiques et les empreintes des deux binaires pour tous les lots.
+La recette sur paquet installé, les défauts intermittents et la distribution restent à terminer.
