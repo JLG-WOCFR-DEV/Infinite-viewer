@@ -748,3 +748,30 @@ rapport aux **996 tests JavaScript et 96/96 cas navigateur** de `cd47355`. Le d�
 contrôlé est maintenant reproduit puis corrigé en natif. Cela ne prouve pas que tous les incidents
 historiques avaient la même cause : retirer la trace temporaire, rejouer la campagne native générale
 et traiter la récupération de renommage restent nécessaires. La V1 n’est pas qualifiée pour distribution.
+
+## 17 octobre — Régression Photo permanente et campagne de redémarrage
+
+`73cecdf` retire la trace temporaire de reprise Photo. La suite de redémarrage inclut désormais le
+parcours normal et celui interrompu par un rescan. La barrière attend une nouvelle page acceptée,
+sans chargement ni erreur, avant de libérer la reprise. Les assertions et délais restent inchangés ;
+les rapports des deux variantes sont séparés. Les nouveaux tests vérifient cette attente, l’absence
+d’enregistrement en production et la restauration de la méthode originale au nettoyage.
+
+La [qualité frontend](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/quality-accepted/summary.json)
+passe le format, le lint, les types et **1 000 tests JavaScript**. React Doctor reste à 82/100,
+zéro erreur et 29 avertissements sur le périmètre complet. Le premier refus de lint et la première
+hypothèse erronée du nouveau test restent conservés. Le [navigateur](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/browser/summary.json)
+passe **96/96**, sur commit propre, sans réoptimisation ni erreur Vite.
+
+La [campagne native](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/native-restart/summary.json)
+reste **rouge : 9 succès, 1 échec et 2 phases non exécutées sur 12**. Les quatre phases Photo,
+le renommage et la recherche passent. La préparation de persistance échoue avant les écritures :
+l’application est inactive, sa fenêtre ni key ni main et son document caché, bien que la session
+soit déverrouillée. La vérification de persistance n’est donc pas lancée. Le seed corbeille passe,
+puis le Mac se verrouille avant sa vérification. Aucun retry ne transforme cet échec en succès.
+
+L’[analyse du focus](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/focus-analysis.json)
+distingue ces deux incidents ; elle ne conclut pas à un défaut de persistance. Le prochain diagnostic
+doit observer l’instance visée et la séquence d’activation. Le [checkpoint](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/checkpoint.json)
+vérifie les 435 entrées dynamiques et les empreintes des deux binaires sans déclarer la campagne réussie.
+La suite native générale reste à lancer lorsque le Mac est disponible. La V1 n’est pas distribuable.

@@ -69,18 +69,25 @@ témoin/rescan, avec Photo à l’index 599, les 600 identités sélectionnées 
 Ce défaut de concurrence est reproduit puis corrigé ; la campagne native générale et les autres
 défauts historiques restent à qualifier.
 
-| Lot                     | État actuel                                                                                                                                                                                                                                               | Prochaine action                                                                                               |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| P0 Sauvegarde           | `418bb93` et 69 rapports sauvegardés hors du volume de développement ; restauration et empreintes vérifiées.                                                                                                                                              | Conserver cette sauvegarde ; push après les gates requis.                                                      |
-| P1 Référence, F0        | Référence cœur : 862 succès, 3 timeouts, 25 ignorés. Desktop : 194 succès, 9 ignorés. JavaScript : 996 tests ; navigateur : 96/96. Catalogue courant : 253 succès, 19 ignorés, sans retry ; timeouts historiques ouverts. Audit npm : zéro vulnérabilité. | Expliquer les timeouts historiques restants et terminer la couverture Rust.                                    |
-| P2 Performance, F6      | Quatre comparaisons SQLite sur `15b161b`. À 50k, médianes améliorées avec 64 Mio, mais p95 requête dégradé à 3,67 s. Coût mémoire non isolé. Hachage des tests accéléré dans `c77469d` ; réglage de production et budget inchangés.                       | Vérifier le cache après réouverture, dans des processus neufs ; distinguer ce coût produit du hachage de test. |
-| P3 Fiabilité native, F1 | Référence générale : 83/86 cas et 9/10 phases de redémarrage ; 34/34 cas isolés. Concurrence Photo reproduite sur `f6a3937`, corrigée par `cd47355` et qualifiée : 4/4 phases natives sur `c77469d`, 996 tests JS et 96/96 navigateur.                    | Retirer la trace temporaire, rejouer la campagne générale et diagnostiquer la récupération de renommage.       |
-| P4 Structure et qualité | React Doctor complet : 82/100, zéro erreur et 29 avertissements, dont deux faux positifs justifiés. Périmètre modifié : 82/100, zéro erreur et 18 avertissements.                                                                                         | Examiner les 27 autres diagnostics complets ; ne pas confondre les deux périmètres.                            |
-| P5 Parcours, F2–F5      | Historique 27, commande native et frontend d’ajout complet jusqu’à 50 000 identités implémentés. 996 tests JavaScript et 96 cas navigateur passent. Double ajout 50k réussi dans les 253 tests catalogue ; parcours Tauri encore non qualifié.            | Qualifier le parcours Tauri et traiter le coût des écritures.                                                  |
-| P6 Production, F8       | Contrôles E2E exclus du bundle de production ; dépendances npm corrigées et bundles vérifiés. Bundle Tauri désactivé, CSP et intégration ONNX signée encore à faire.                                                                                      | Préparer worker, composants signés, CSP, notices et paquet autonome.                                           |
-| P7 Recette macOS, F6–F7 | Pas de candidat installé qualifié sur corpus réel.                                                                                                                                                                                                        | Performance produit, couleurs, accessibilité, installation, migration et récupération.                         |
-| P8 DMG, F8              | Compte et certificat annoncés disponibles ; la recherche depuis l'hôte après déverrouillage ne trouve toujours aucune identité de signature valide dans les trousseaux par défaut.                                                                        | Résoudre l'accès à l'identité après préparation du paquet, puis signer, notariser et contrôler Gatekeeper.     |
-| P9 Windows              | Différé après macOS, sans qualification native actuelle.                                                                                                                                                                                                  | Rejouer les gates sur une machine Windows avant distribution.                                                  |
+`73cecdf` retire ensuite la trace temporaire et intègre le rescan Photo à la suite de redémarrage
+standard, avec attente de la page acceptée. **1 000 tests JavaScript et 96/96 cas navigateur** passent.
+La campagne native compte **9 phases réussies, une échouée et deux non exécutées sur les 12 prévues**.
+Les quatre phases Photo, le renommage et la recherche passent. La préparation de persistance échoue
+sur le focus clavier avant les écritures, dans une session déverrouillée ; sa vérification n’est donc
+pas lancée. Le Mac se verrouille plus tard avant la vérification de la corbeille. La campagne reste rouge.
+
+| Lot                     | État actuel                                                                                                                                                                                                                                                 | Prochaine action                                                                                               |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| P0 Sauvegarde           | `418bb93` et 69 rapports sauvegardés hors du volume de développement ; restauration et empreintes vérifiées.                                                                                                                                                | Conserver cette sauvegarde ; push après les gates requis.                                                      |
+| P1 Référence, F0        | Référence cœur : 862 succès, 3 timeouts, 25 ignorés. Desktop : 194 succès, 9 ignorés. JavaScript : 1 000 tests ; navigateur : 96/96. Catalogue courant : 253 succès, 19 ignorés, sans retry ; timeouts historiques ouverts. Audit npm : zéro vulnérabilité. | Expliquer les timeouts historiques restants et terminer la couverture Rust.                                    |
+| P2 Performance, F6      | Quatre comparaisons SQLite sur `15b161b`. À 50k, médianes améliorées avec 64 Mio, mais p95 requête dégradé à 3,67 s. Coût mémoire non isolé. Hachage des tests accéléré dans `c77469d` ; réglage de production et budget inchangés.                         | Vérifier le cache après réouverture, dans des processus neufs ; distinguer ce coût produit du hachage de test. |
+| P3 Fiabilité native, F1 | Référence générale : 83/86 cas et 9/10 phases de redémarrage ; 34/34 cas isolés. Photo corrigée et trace retirée : 4/4 phases sur `73cecdf`. Redémarrage courant : 9 succès, 1 échec de focus, 2 phases non exécutées ; 1 000 tests JS et 96/96 navigateur. | Diagnostiquer le focus, qualifier la campagne générale et la récupération de renommage.                        |
+| P4 Structure et qualité | React Doctor complet : 82/100, zéro erreur et 29 avertissements, dont deux faux positifs justifiés. Périmètre modifié : 82/100, zéro erreur et 18 avertissements.                                                                                           | Examiner les 27 autres diagnostics complets ; ne pas confondre les deux périmètres.                            |
+| P5 Parcours, F2–F5      | Historique 27, commande native et frontend d’ajout complet jusqu’à 50 000 identités implémentés. 1 000 tests JavaScript et 96 cas navigateur passent. Double ajout 50k réussi dans les 253 tests catalogue ; parcours Tauri encore non qualifié.            | Qualifier le parcours Tauri et traiter le coût des écritures.                                                  |
+| P6 Production, F8       | Contrôles E2E exclus du bundle de production ; dépendances npm corrigées et bundles vérifiés. Bundle Tauri désactivé, CSP et intégration ONNX signée encore à faire.                                                                                        | Préparer worker, composants signés, CSP, notices et paquet autonome.                                           |
+| P7 Recette macOS, F6–F7 | Pas de candidat installé qualifié sur corpus réel.                                                                                                                                                                                                          | Performance produit, couleurs, accessibilité, installation, migration et récupération.                         |
+| P8 DMG, F8              | Compte et certificat annoncés disponibles ; la recherche depuis l'hôte après déverrouillage ne trouve toujours aucune identité de signature valide dans les trousseaux par défaut.                                                                          | Résoudre l'accès à l'identité après préparation du paquet, puis signer, notariser et contrôler Gatekeeper.     |
+| P9 Windows              | Différé après macOS, sans qualification native actuelle.                                                                                                                                                                                                    | Rejouer les gates sur une machine Windows avant distribution.                                                  |
 
 ## Défauts à traiter
 
@@ -98,8 +105,14 @@ défauts historiques restent à qualifier.
   ni modification des assertions. Les 226 entrées dynamiques et les binaires sont vérifiés pour chaque parcours.
   Le diagnostic antérieur `f86dede` passait ses deux phases avant les rafraîchissements ; il ne prouve
   donc pas à lui seul le lien causal. La nouvelle comparaison établit le défaut de concurrence contrôlé,
-  sans attribuer tous les incidents antérieurs à cette cause. L’instrumentation `[DEBUG-iv-source-resume]`
-  reste à retirer après diagnostic, puis la campagne générale doit être rejouée.
+  sans attribuer tous les incidents antérieurs à cette cause. `73cecdf` retire la trace
+  `[DEBUG-iv-source-resume]` et conserve la barrière E2E pour la régression permanente. Les quatre phases
+  Photo passent à nouveau dans la suite standard ; la campagne générale reste à rejouer.
+- **Focus natif** : la préparation de persistance échoue avant les écritures sur `73cecdf`.
+  L’application est inactive, la fenêtre n’est ni key ni main et le document est caché, alors que le
+  Mac est encore déverrouillé. L’[analyse](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/focus-analysis.json)
+  distingue cet échec du verrouillage ultérieur. Il faut observer l’instance visée par LaunchServices
+  et la séquence d’activation ; la cause n’est pas encore établie. Aucun délai ni retry n’est ajouté.
 - **Smoke partagé** : le dépôt de dossiers voit quatre images au lieu d'une, puis la reprise de renommage
   et la note ne trouvent pas leur sélection. Avec des profils neufs, dépôt et note passent ; la reprise
   atteint la récupération native puis échoue avec `rename startup recovery failed`. Les trois cas sont
@@ -112,6 +125,19 @@ défauts historiques restent à qualifier.
   des échecs intermittents historiques inexpliqués. Un passage réussi ne les ferme pas.
 
 ## Preuves principales
+
+- [`73cecdf` : régression Photo permanente sans trace temporaire](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/checkpoint.json) :
+  435 entrées frontend et harnais vérifiées. [Qualité](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/quality-accepted/summary.json) :
+  format, lint, types, **1 000 tests JavaScript**, React Doctor inchangé et contrôles E2E absents de production.
+  [Navigateur : 96/96](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/browser/summary.json),
+  sans erreur Vite ni réoptimisation, sur commit propre. Les premiers refus
+  [de lint](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/quality-first/summary.json)
+  et [d’une hypothèse de publication dans le nouveau test](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/quality-final/summary.json)
+  sont conservés et corrigés.
+  La [campagne native de redémarrage](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/native-restart/summary.json)
+  reste rouge : [9 phases réussies, une échouée, deux non exécutées](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/restart-analysis.json).
+  Les quatre phases Photo passent ; le défaut de focus et le verrouillage ont des preuves distinctes.
+  La suite native générale n’est pas relancée pendant le verrouillage.
 
 - [`c77469d` : empreinte d’état réservée aux tests](../artifacts/v1-finalisation/append-timeout-2026-10-17/checkpoint.json) :
   timeout original reproduit à 60 secondes, avant la fin de la première empreinte ; trois nouvelles
