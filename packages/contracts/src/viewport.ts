@@ -17,9 +17,31 @@ export type ThemeMode = typeof ThemeModeSchema.Type;
 export const PhotoBackgroundSchema = Schema.Literal('theme', 'black', 'checker');
 export type PhotoBackground = typeof PhotoBackgroundSchema.Type;
 
+export const ViewportColorReadoutSchema = Schema.Struct({
+  itemId: Schema.String,
+  hex: Schema.String.pipe(Schema.pattern(/^#[0-9A-F]{6}$/u)),
+  rgb: Schema.String,
+  opacityPercent: Schema.Number.pipe(Schema.int(), Schema.between(0, 100)),
+  x: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  y: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  sampleWidth: Schema.Number.pipe(Schema.int(), Schema.positive()),
+  sampleHeight: Schema.Number.pipe(Schema.int(), Schema.positive()),
+  sourceComplete: Schema.Boolean,
+});
+export type ViewportColorReadout = typeof ViewportColorReadoutSchema.Type;
+
 export const VIEWPORT_EVENTS = {
   resume: 'viewport://resume',
+  previewCached: 'viewport://preview-cached',
 } as const;
+
+export const PreviewCacheNotificationSchema = Schema.Struct({
+  assetId: Schema.String,
+  locationKey: Schema.String,
+  geometryRevision: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  cachePath: Schema.String,
+});
+export type PreviewCacheNotification = typeof PreviewCacheNotificationSchema.Type;
 
 export const ViewportRectSchema = Schema.Struct({
   x: Schema.Number,
@@ -45,6 +67,7 @@ export type ViewportSyncPayload = typeof ViewportSyncPayloadSchema.Type;
 export const ViewportSceneAssetSchema = Schema.Struct({
   itemId: Schema.UUID,
   assetId: Schema.String,
+  resource: Schema.optional(Schema.NullOr(Schema.Struct({ rootId: Schema.UUID, locationKey: Schema.UUID }))),
   layoutIndex: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
   aspectRatio: Schema.Number.pipe(Schema.positive()),
   quarterTurns: Schema.Number.pipe(Schema.int(), Schema.between(0, 3)),
@@ -53,6 +76,7 @@ export const ViewportSceneAssetSchema = Schema.Struct({
   cropEditing: Schema.Boolean,
   cropAspectRatio: Schema.NullOr(Schema.Number.pipe(Schema.positive())),
   canvasRect: Schema.NullOr(CanvasRectSchema),
+  canvasRotationDegrees: Schema.optional(Schema.Number.pipe(Schema.between(-360_000, 360_000))),
   selected: Schema.Boolean,
   active: Schema.Boolean,
   accessibilityLabel: Schema.String,
@@ -72,13 +96,110 @@ export const ViewportCatalogContextSchema = Schema.Struct({
 });
 export type ViewportCatalogContext = typeof ViewportCatalogContextSchema.Type;
 
+export const ViewportSourceQueryContextSchema = Schema.Struct({
+  queryId: Schema.UUID,
+  revision: Schema.Number.pipe(
+    Schema.int(),
+    Schema.nonNegative(),
+    Schema.lessThanOrEqualTo(Number.MAX_SAFE_INTEGER),
+  ),
+  filter: BrowseClassificationFilterSchema,
+  sort: Schema.optionalWith(BrowseSortSchema, { default: () => DEFAULT_BROWSE_SORT }),
+});
+export type ViewportSourceQueryContext = typeof ViewportSourceQueryContextSchema.Type;
+
+export const ViewportBoardContextSchema = Schema.Struct({
+  boardId: Schema.UUID,
+  revision: Schema.Number.pipe(
+    Schema.int(),
+    Schema.nonNegative(),
+    Schema.lessThanOrEqualTo(Number.MAX_SAFE_INTEGER),
+  ),
+});
+export type ViewportBoardContext = typeof ViewportBoardContextSchema.Type;
+
+const BoardFitIdsSchema = Schema.Array(Schema.UUID).pipe(
+  Schema.maxItems(1024),
+  Schema.filter((ids) => new Set(ids).size === ids.length, {
+    message: () => 'Fit identities must be unique',
+  }),
+);
+export const ViewportBoardFitTargetSchema = Schema.Union(
+  Schema.Struct({ type: Schema.Literal('all') }),
+  Schema.Struct({ type: Schema.Literal('selected') }),
+  Schema.Struct({ type: Schema.Literal('nodes'), nodeIds: BoardFitIdsSchema }),
+  Schema.Struct({ type: Schema.Literal('allExcept'), nodeIds: BoardFitIdsSchema }),
+);
+export const ViewportBoardSelectionPayloadSchema = Schema.Struct({
+  boardContext: ViewportBoardContextSchema,
+  action: Schema.Union(
+    Schema.Struct({ type: Schema.Literal('read', 'all', 'clear') }),
+    Schema.Struct({
+      type: Schema.Literal('point'),
+      x: Schema.Number.pipe(Schema.finite(), Schema.nonNegative()),
+      y: Schema.Number.pipe(Schema.finite(), Schema.nonNegative()),
+      toggle: Schema.Boolean,
+    }),
+  ),
+});
+export const ViewportBoardSelectionResultSchema = Schema.Struct({
+  boardId: Schema.UUID,
+  revision: Schema.Number.pipe(Schema.int(), Schema.between(0, Number.MAX_SAFE_INTEGER)),
+  selectedCount: Schema.Number.pipe(Schema.int(), Schema.between(0, 100_000)),
+  activeNodeId: Schema.NullOr(Schema.UUID),
+});
+export type ViewportBoardSelectionPayload = typeof ViewportBoardSelectionPayloadSchema.Type;
+export type ViewportBoardSelectionResult = typeof ViewportBoardSelectionResultSchema.Type;
+export const ViewportBoardFitPayloadSchema = Schema.Struct({
+  boardContext: ViewportBoardContextSchema,
+  target: ViewportBoardFitTargetSchema,
+});
+export type ViewportBoardFitPayload = typeof ViewportBoardFitPayloadSchema.Type;
+export const ViewportBoardFitResultSchema = Schema.Struct({ fitted: Schema.Boolean });
+export type ViewportBoardFitResult = typeof ViewportBoardFitResultSchema.Type;
+export const ViewportBoardOverviewRevealPayloadSchema = Schema.Struct({
+  boardContext: ViewportBoardContextSchema,
+  x: Schema.Number.pipe(Schema.finite(), Schema.nonNegative()),
+  y: Schema.Number.pipe(Schema.finite(), Schema.nonNegative()),
+});
+export type ViewportBoardOverviewRevealPayload = typeof ViewportBoardOverviewRevealPayloadSchema.Type;
+export const ViewportBoardOverviewRevealResultSchema = Schema.Struct({
+  revealed: Schema.Boolean,
+  count: Schema.Number.pipe(Schema.int(), Schema.between(0, 100_000)),
+});
+export type ViewportBoardOverviewRevealResult = typeof ViewportBoardOverviewRevealResultSchema.Type;
+
 export const ViewportScenePayloadSchema = Schema.Struct({
   catalogContext: Schema.optional(Schema.NullOr(ViewportCatalogContextSchema)),
+  sourceQueryContext: Schema.optional(Schema.NullOr(ViewportSourceQueryContextSchema)),
+  boardContext: Schema.optional(Schema.NullOr(ViewportBoardContextSchema)),
   totalAssets: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
   windowOffset: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
   windowLimit: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
   assets: Schema.Array(ViewportSceneAssetSchema),
-});
+}).pipe(
+  Schema.filter(
+    (scene) =>
+      [scene.catalogContext, scene.sourceQueryContext, scene.boardContext].filter(Boolean).length <= 1,
+    {
+      message: () => 'A viewport scene must have one content context',
+    },
+  ),
+  Schema.filter((scene) => !scene.boardContext || scene.assets.length === 0, {
+    message: () => 'Document geometry is loaded by the native spatial runtime',
+  }),
+  Schema.filter(
+    (scene) =>
+      !scene.sourceQueryContext ||
+      scene.assets.every(
+        (asset) =>
+          Boolean(asset.resource) &&
+          Schema.is(Schema.UUID)(asset.itemId) &&
+          Schema.is(Schema.UUID)(asset.assetId),
+      ),
+    { message: () => 'Source-query display items require real catalogue resource identities' },
+  ),
+);
 export type ViewportScenePayload = typeof ViewportScenePayloadSchema.Type;
 
 export const GridDirectionSchema = Schema.Literal(
@@ -125,7 +246,7 @@ export const ViewportGridSnapshotSchema = Schema.Struct({
 });
 export type ViewportGridSnapshot = typeof ViewportGridSnapshotSchema.Type;
 
-export const ViewportFocusInspectModeSchema = Schema.Literal('fit', 'actual');
+export const ViewportFocusInspectModeSchema = Schema.Literal('fit', 'fill', 'actual');
 export type ViewportFocusInspectMode = typeof ViewportFocusInspectModeSchema.Type;
 
 export const ViewportFocusInspectPayloadSchema = Schema.Struct({
@@ -139,6 +260,11 @@ export const ViewportKeepViewPayloadSchema = Schema.Struct({
   keepView: Schema.Boolean,
 });
 export type ViewportKeepViewPayload = typeof ViewportKeepViewPayloadSchema.Type;
+
+export const ViewportCompareLinkPayloadSchema = Schema.Struct({
+  linked: Schema.Boolean,
+});
+export type ViewportCompareLinkPayload = typeof ViewportCompareLinkPayloadSchema.Type;
 
 /** Ajuster policy: CSS margin around the fitted photo and whether small photos may be enlarged. */
 export const ViewportFocusFitPolicyPayloadSchema = Schema.Struct({
@@ -209,6 +335,8 @@ export const ViewportDisplayedPreviewSnapshotSchema = Schema.Struct({
   zoomPercent: Schema.optionalWith(Schema.NullOr(Schema.Number.pipe(Schema.positive())), {
     default: () => null,
   }),
+  /** True when the Focus texture is stretched and still smaller than the displayed source. */
+  previewLimited: Schema.optionalWith(Schema.Boolean, { default: () => false }),
 });
 export type ViewportDisplayedPreviewSnapshot = typeof ViewportDisplayedPreviewSnapshotSchema.Type;
 
@@ -342,6 +470,9 @@ export const VIEWPORT_COMMANDS = {
   applyInput: 'viewport_apply_input',
   benchmarkSnapshot: 'viewport_benchmark_snapshot',
   setScene: 'viewport_set_scene',
+  fitBoard: 'viewport_board_fit',
+  revealBoardOverview: 'viewport_board_reveal_overview',
+  selectBoard: 'viewport_board_select',
   pick: 'viewport_pick',
   revealItem: 'viewport_reveal_item',
   visibilitySnapshot: 'viewport_visibility_snapshot',
@@ -354,7 +485,10 @@ export const VIEWPORT_COMMANDS = {
   navigateGrid: 'viewport_navigate_grid',
   gridSnapshot: 'viewport_grid_snapshot',
   setFocusInspect: 'viewport_set_focus_inspect',
+  setPixelGrid: 'viewport_set_pixel_grid',
+  readColor: 'viewport_read_color',
   setKeepView: 'viewport_set_keep_view',
+  setCompareLink: 'viewport_set_compare_link',
   setFocusFitPolicy: 'viewport_set_focus_fit_policy',
 } as const;
 
@@ -365,6 +499,9 @@ export const PREVIEW_CACHE_COMMANDS = {
 export const PHOTO_COMMANDS = {
   toggleFullscreen: 'photo_toggle_fullscreen',
   revealInFileManager: 'photo_reveal_in_file_manager',
+  copyImage: 'photo_copy_image',
+  copyName: 'photo_copy_name',
+  copyFile: 'photo_copy_file',
   copyPath: 'photo_copy_path',
   moveToTrash: 'photo_move_to_trash',
   undoTrash: 'photo_undo_trash',

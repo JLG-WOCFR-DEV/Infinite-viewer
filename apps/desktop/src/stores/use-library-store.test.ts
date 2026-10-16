@@ -1,6 +1,8 @@
 import type { BrowseAsset } from '@infinite-viewer/contracts';
+import { DEFAULT_BROWSE_SORT, EMPTY_BROWSE_CLASSIFICATION_FILTER } from '@infinite-viewer/contracts';
 import { beforeEach, describe, expect, it } from 'vitest';
 
+import type { TemporaryLibraryPhotoSession } from '../temporary-library-photo';
 import { useLibraryStore } from './use-library-store';
 
 const ROOT_ID = '00000000-0000-4000-8000-000000000001';
@@ -336,6 +338,83 @@ describe('library rename refresh', () => {
   });
 });
 
+function temporaryPhotoSession(total = 2): TemporaryLibraryPhotoSession {
+  const state = useLibraryStore.getState();
+  return {
+    catalogRevision: state.catalogRevision,
+    windowOffset: state.windowOffset,
+    windowLimit: state.windowLimit,
+    total,
+    assets: state.assets,
+    selectedLocationKey: state.selectedLocationKey,
+    selectedLocationKeys: state.selectedLocationKeys,
+    selectionAnchorLocationKey: state.selectionAnchorLocationKey,
+    orderedLocationKeys: state.orderedLocationKeys,
+    filter: { minimumRating: null, favoriteOnly: true, label: null },
+    collectionId: null,
+    folderPrefix: null,
+    sort: DEFAULT_BROWSE_SORT,
+  };
+}
+
+describe('temporary whole-library Photo', () => {
+  it('shows the navigable total in Photo and restores the filtered grid afterwards', () => {
+    const first = asset(0, 'a.jpg');
+    const second = asset(1, 'b.jpg');
+    const globalHit = asset(42, 'global.jpg');
+    useLibraryStore.getState().setLibrary({
+      rootId: ROOT_ID,
+      rootPath: '/library',
+      total: 100,
+      offset: 0,
+      assets: [first, second],
+      issues: [],
+    });
+    useLibraryStore
+      .getState()
+      .setBrowseView({ rootId: ROOT_ID, offset: 0, total: 2, assets: [first, second] }, 0);
+    useLibraryStore.getState().selectLocation(second.locationKey);
+    useLibraryStore.getState().beginTemporaryLibraryPhoto(temporaryPhotoSession());
+    useLibraryStore
+      .getState()
+      .setFocusWindow({ rootId: ROOT_ID, offset: 42, total: 100, assets: [globalHit] }, 0);
+    useLibraryStore.getState().selectLocation(globalHit.locationKey);
+
+    expect(useLibraryStore.getState().total).toBe(100);
+    expect(useLibraryStore.getState().assets.some((item) => item.layoutIndex === 42)).toBe(true);
+    useLibraryStore.getState().setBrowseView({ rootId: ROOT_ID, offset: 0, total: 1, assets: [first] }, 0);
+    expect(useLibraryStore.getState().total).toBe(100);
+
+    useLibraryStore.getState().finishTemporaryLibraryPhoto(null);
+    const restored = useLibraryStore.getState();
+    expect(restored.temporaryLibraryPhoto).toBeNull();
+    expect(restored.total).toBe(2);
+    expect(restored.assets.map((item) => item.fileName)).toEqual(['a.jpg', 'b.jpg']);
+    expect(restored.selectedLocationKey).toBe(second.locationKey);
+  });
+
+  it('does not replace the captured grid when a second whole-library open arrives', () => {
+    const first = asset(0, 'a.jpg');
+    useLibraryStore.getState().setLibrary({
+      rootId: ROOT_ID,
+      rootPath: '/library',
+      total: 2,
+      offset: 0,
+      assets: [first],
+      issues: [],
+    });
+    const captured = temporaryPhotoSession(2);
+    useLibraryStore.getState().beginTemporaryLibraryPhoto(captured);
+    useLibraryStore.getState().beginTemporaryLibraryPhoto({
+      ...captured,
+      total: 999,
+      filter: EMPTY_BROWSE_CLASSIFICATION_FILTER,
+    });
+    useLibraryStore.getState().finishTemporaryLibraryPhoto(null);
+    expect(useLibraryStore.getState().total).toBe(2);
+  });
+});
+
 describe('library watcher refresh', () => {
   it('advances only the active root revision and fences an older browse page', () => {
     const first = asset(0, 'a.jpg');
@@ -357,5 +436,36 @@ describe('library watcher refresh', () => {
     expect(useLibraryStore.getState().catalogRevision).toBe(1);
     expect(useLibraryStore.getState().catalogTotal).toBe(2);
     expect(useLibraryStore.getState().assets).toEqual([first]);
+  });
+});
+
+describe('explicit source removal', () => {
+  it('clears only the expected open root and retires all of its resident and selection state', () => {
+    const store = useLibraryStore.getState();
+    store.setLibrary({
+      rootId: ROOT_ID,
+      rootPath: 'fixture',
+      total: 1,
+      offset: 0,
+      assets: [asset(0, 'first.jpg')],
+      issues: [],
+    });
+    useLibraryStore.getState().selectLocation(asset(0, 'first.jpg').locationKey);
+    useLibraryStore.getState().clearLibrary('00000000-0000-4000-8000-000000000099');
+    expect(useLibraryStore.getState().rootId).toBe(ROOT_ID);
+    const revision = useLibraryStore.getState().catalogRevision;
+    useLibraryStore.getState().clearLibrary(ROOT_ID);
+    expect(useLibraryStore.getState()).toMatchObject({
+      rootId: null,
+      status: 'idle',
+      assets: [],
+      total: 0,
+      catalogTotal: 0,
+      selectedLocationKeys: [],
+      selectedLocationKey: null,
+      orderedLocationKeys: [],
+      temporaryLibraryPhoto: null,
+      catalogRevision: revision + 1,
+    });
   });
 });

@@ -44,6 +44,7 @@ import {
 } from '../components/command-palette-model';
 import type { ShortcutBindings } from '../shortcut-bindings';
 import { PHOTO_BACKGROUND_LABELS, type PhotoBackground } from '../photo-background-model';
+import { photoNeighbourToggleLabel } from '../photo-filmstrip-model';
 import type { InterfaceMode } from '../stores/use-ui-store';
 
 type BrowseLayoutMode = Extract<LayoutMode, 'grid' | 'canvas'>;
@@ -57,6 +58,7 @@ export interface UsePaletteCommandsOptions {
   readonly sidebarVisible: boolean;
   readonly inspectorVisible: boolean;
   readonly slideshowPlaying: boolean;
+  readonly photoZen: boolean;
   readonly photoFilmstripVisible: boolean;
   readonly photoBackground: PhotoBackground;
   readonly diagnosticConsoleOpen: boolean;
@@ -79,6 +81,9 @@ export interface UsePaletteCommandsOptions {
   readonly onOpenRename: () => void;
   readonly onResetCamera: () => PaletteActionResult;
   readonly onFocusActualSize: () => void;
+  readonly onFocusFill: () => void;
+  readonly onStartCrop: () => void;
+  readonly onTogglePhotoZen: () => void;
   readonly onRotate: (direction: RotationDirection) => PaletteActionResult;
   readonly onSetCrop: (aspectRatio: number | null) => void;
   readonly onToggleSidebar: () => void;
@@ -92,6 +97,7 @@ export interface UsePaletteCommandsOptions {
   readonly onOpenWith: () => PaletteActionResult;
   readonly onMoveToTrash: () => PaletteActionResult;
   readonly onUndoTrash: () => PaletteActionResult;
+  readonly onOpenTrashHistory?: (() => void) | undefined;
   readonly onToggleSlideshow: () => void;
   readonly onToggleShortcutHelp: () => void;
   readonly onTogglePhotoFilmstrip: () => void;
@@ -106,6 +112,7 @@ export function usePaletteCommands({
   sidebarVisible,
   inspectorVisible,
   slideshowPlaying,
+  photoZen,
   photoFilmstripVisible,
   photoBackground,
   diagnosticConsoleOpen,
@@ -128,6 +135,9 @@ export function usePaletteCommands({
   onOpenRename,
   onResetCamera,
   onFocusActualSize,
+  onFocusFill,
+  onStartCrop,
+  onTogglePhotoZen,
   onRotate,
   onSetCrop,
   onToggleSidebar,
@@ -141,6 +151,7 @@ export function usePaletteCommands({
   onOpenWith,
   onMoveToTrash,
   onUndoTrash,
+  onOpenTrashHistory,
   onToggleSlideshow,
   onToggleShortcutHelp,
   onTogglePhotoFilmstrip,
@@ -154,7 +165,7 @@ export function usePaletteCommands({
         id: 'open-image',
         label: 'Ouvrir une image',
         group: 'Bibliothèque',
-        meta: '',
+        meta: paletteShortcutMeta('open-image', shortcutBindings, macPlatform),
         icon: <Image size={15} />,
         disabled: !isPaletteCommandAvailable('open-image', availability),
         run: () => void onOpenImage(),
@@ -163,7 +174,7 @@ export function usePaletteCommands({
         id: 'open-folder',
         label: 'Ajouter un dossier',
         group: 'Bibliothèque',
-        meta: '',
+        meta: paletteShortcutMeta('open-folder', shortcutBindings, macPlatform),
         icon: <FolderOpen size={15} />,
         disabled: !isPaletteCommandAvailable('open-folder', availability),
         run: () => void onOpenFolder(),
@@ -253,7 +264,7 @@ export function usePaletteCommands({
         id: 'rename-selection',
         label: 'Renommer la sélection',
         group: 'Sélection',
-        meta: '',
+        meta: paletteShortcutMeta('rename-selection', shortcutBindings, macPlatform),
         icon: <FilePenLine size={15} />,
         disabled: !isPaletteCommandAvailable('rename-selection', availability),
         run: onOpenRename,
@@ -312,6 +323,15 @@ export function usePaletteCommands({
         run: () => void onUndoTrash(),
       },
       {
+        id: 'trash-history',
+        label: 'Historique de corbeille',
+        group: 'Bibliothèque',
+        meta: '',
+        icon: <Trash2 size={15} />,
+        disabled: !onOpenTrashHistory,
+        run: () => onOpenTrashHistory?.(),
+      },
+      {
         id: 'toggle-fullscreen',
         label: nativeFullscreen ? 'Quitter le plein écran' : 'Plein écran',
         group: 'Interface',
@@ -335,6 +355,24 @@ export function usePaletteCommands({
         icon: <Scaling size={15} />,
         disabled: !isPaletteCommandAvailable('focus-actual-size', availability),
         run: onFocusActualSize,
+      },
+      {
+        id: 'focus-fill',
+        label: 'Remplir la fenêtre avec l’image',
+        group: 'Viewport',
+        meta: paletteShortcutMeta('focus-fill', shortcutBindings, macPlatform),
+        icon: <Expand size={15} />,
+        disabled: layoutMode !== 'focus',
+        run: onFocusFill,
+      },
+      {
+        id: 'photo-zen',
+        label: photoZen ? 'Restaurer l’interface Photo' : 'Afficher la photo seule',
+        group: 'Interface',
+        meta: paletteShortcutMeta('photo-zen', shortcutBindings, macPlatform),
+        icon: <Square size={15} />,
+        disabled: layoutMode !== 'focus',
+        run: onTogglePhotoZen,
       },
       {
         id: 'slideshow',
@@ -362,6 +400,15 @@ export function usePaletteCommands({
         icon: <RotateCcw size={15} />,
         disabled: !isPaletteCommandAvailable('rotate-counterclockwise', availability),
         run: () => void onRotate('counterclockwise'),
+      },
+      {
+        id: 'crop-free',
+        label: 'Recadrer l’image librement',
+        group: 'Géométrie',
+        meta: paletteShortcutMeta('crop-free', shortcutBindings, macPlatform),
+        icon: <Grid3X3 size={15} />,
+        disabled: selectedCount <= 0,
+        run: onStartCrop,
       },
       {
         id: 'crop-original',
@@ -423,9 +470,9 @@ export function usePaletteCommands({
       },
       {
         id: 'photo-filmstrip',
-        label: photoFilmstripVisible ? 'Masquer le filmstrip' : 'Afficher le filmstrip',
+        label: photoNeighbourToggleLabel(photoFilmstripVisible),
         group: 'Interface',
-        meta: '',
+        meta: paletteShortcutMeta('photo-filmstrip', shortcutBindings, macPlatform),
         icon: <Rows3 size={15} />,
         run: onTogglePhotoFilmstrip,
       },
@@ -433,7 +480,7 @@ export function usePaletteCommands({
         id: 'photo-background',
         label: `Fond Photo : ${PHOTO_BACKGROUND_LABELS[photoBackground]}`,
         group: 'Interface',
-        meta: '',
+        meta: paletteShortcutMeta('photo-background', shortcutBindings, macPlatform),
         icon: <Square size={15} />,
         run: onCyclePhotoBackground,
       },
@@ -459,6 +506,10 @@ export function usePaletteCommands({
     onExitCompare,
     onExitFocus,
     onFocusActualSize,
+    onFocusFill,
+    onStartCrop,
+    onTogglePhotoZen,
+    photoZen,
     onOpenFolder,
     onOpenImage,
     onOpenRename,
@@ -480,6 +531,7 @@ export function usePaletteCommands({
     onOpenWith,
     onMoveToTrash,
     onUndoTrash,
+    onOpenTrashHistory,
     onToggleSlideshow,
     onToggleShortcutHelp,
     onTogglePhotoFilmstrip,

@@ -139,6 +139,7 @@ export const SearchBrowsePageSchema = Schema.Struct({
   query: Schema.String,
   offset: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
   total: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
+  contextTotal: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
   assets: Schema.Array(BrowseAssetSchema),
 });
 export type SearchBrowsePage = typeof SearchBrowsePageSchema.Type;
@@ -253,11 +254,31 @@ export type CanvasPositionBatchUpdate = typeof CanvasPositionBatchUpdateSchema.T
 
 export const LIBRARY_COMMANDS = {
   chooseFolder: 'library_choose_folder',
+  chooseFolders: 'library_choose_folders',
+  consumeSourceIntake: 'library_consume_source_intake',
+  captureSourceIntent: 'library_capture_source_intent',
+  prepareSourceFolders: 'library_prepare_source_folders',
+  discardFolderGrant: 'library_discard_folder_grant',
   listRecentLibraries: 'library_list_recent_libraries',
   openLibrary: 'library_open_library',
   openLastLibrary: 'library_open_last_library',
   openSampleLibrary: 'library_open_sample_library',
   scanFolder: 'library_scan_folder',
+  scanSource: 'library_scan_source',
+  sourceScanSnapshot: 'library_source_scan_snapshot',
+  cancelSourceScan: 'library_cancel_source_scan',
+  readSourceScanSettings: 'library_read_source_scan_settings',
+  setSourceScanDepth: 'library_set_source_scan_depth',
+  listChosenSources: 'library_list_chosen_sources',
+  removeChosenSource: 'library_remove_chosen_source',
+  chooseCatalogSources: 'library_choose_catalog_sources',
+  createSourceQuery: 'library_create_source_query',
+  readSourceQuery: 'library_read_source_query',
+  setSourceQueryMembers: 'library_set_source_query_members',
+  browseSourceQuery: 'library_browse_source_query',
+  searchSourceQuery: 'library_search_source_query',
+  reconcileSourceQuerySelection: 'library_reconcile_source_query_selection',
+  readSourceQueryItems: 'library_read_source_query_items',
   cancelScan: 'library_cancel_scan',
   waitScanIdle: 'library_wait_scan_idle',
   browsePage: 'library_browse_page',
@@ -286,6 +307,7 @@ export const LIBRARY_COMMANDS = {
 export const LIBRARY_EVENTS = {
   folderGranted: 'library://folder-granted',
   folderRejected: 'library://folder-rejected',
+  sourceIntakeAvailable: 'library://source-intake-available',
   dropHover: 'library://drop-hover',
   watchRescanned: 'library://watch-rescanned',
 } as const;
@@ -297,6 +319,7 @@ export const LibraryWatchRescanSchema = Schema.Struct({
   changedPathCount: Schema.Number.pipe(Schema.int(), Schema.nonNegative()),
   overflowRescan: Schema.Boolean,
   discoveredCount: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.nonNegative())),
+  catalogTotal: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.nonNegative())),
   removedLocationCount: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.nonNegative())),
   error: Schema.NullOr(Schema.String),
 });

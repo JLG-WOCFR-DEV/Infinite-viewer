@@ -33,6 +33,7 @@ interface ApplicationStatusBarProps {
 
 const styles = stylex.create({
   status: {
+    gridRow: '-2 / -1',
     display: 'flex',
     alignItems: 'center',
     gap: 12,

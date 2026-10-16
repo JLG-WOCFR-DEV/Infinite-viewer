@@ -16,6 +16,7 @@ import {
   type DiagnosticRuntimeSnapshot,
 } from '../diagnostics/diagnostic-report';
 import { formatDisplayedPreviewLine } from '../diagnostics/displayed-preview';
+import { fixedShortcutDisplayLabel, isMacShortcutPlatform } from '../shortcut-bindings';
 import { useDiagnosticLogStore } from '../stores/use-diagnostic-log-store';
 
 interface DiagnosticConsoleProps {
@@ -154,6 +155,7 @@ export function DiagnosticConsole({ snapshot, onClose }: DiagnosticConsoleProps)
     () => formatDisplayedPreviewLine(snapshot.probe?.displayed),
     [snapshot.probe?.displayed],
   );
+  const shortcutHint = fixedShortcutDisplayLabel('diagnostics', isMacShortcutPlatform());
 
   useEffect(() => {
     const list = listRef.current;
@@ -211,7 +213,9 @@ export function DiagnosticConsole({ snapshot, onClose }: DiagnosticConsoleProps)
             Presse-papiers refusé — sélectionnez le rapport ci-dessous
           </span>
         ) : null}
-        <span {...stylex.props(styles.hint)}>Ctrl+Alt+J</span>
+        <span data-testid="diagnostic-console-shortcut" {...stylex.props(styles.hint)}>
+          {shortcutHint}
+        </span>
         <button
           type="button"
           data-testid="diagnostic-console-copy"

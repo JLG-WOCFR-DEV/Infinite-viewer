@@ -37,11 +37,11 @@ const styles = stylex.create({
     },
   },
   active: {
-    backgroundColor: viewerTokens.accent,
-    color: viewerTokens.accentText,
+    backgroundColor: viewerTokens.surfaceSelected,
+    color: viewerTokens.accentInk,
     ':hover': {
-      backgroundColor: viewerTokens.accent,
-      color: viewerTokens.accentText,
+      backgroundColor: viewerTokens.surfaceSelected,
+      color: viewerTokens.accentInk,
     },
   },
   positioner: {
@@ -74,7 +74,7 @@ export function IconButton({ label, icon, active, className, disabled, ...button
   const mergedClassName = className ? `${generatedClassName ?? ''} ${className}`.trim() : generatedClassName;
 
   return (
-    <Tooltip.Root>
+    <Tooltip.Root disabled={disabled}>
       <Tooltip.Trigger
         {...buttonProps}
         disabled={disabled}
@@ -87,7 +87,9 @@ export function IconButton({ label, icon, active, className, disabled, ...button
       </Tooltip.Trigger>
       <Tooltip.Portal>
         <Tooltip.Positioner sideOffset={8} className={stylex.props(styles.positioner).className}>
-          <Tooltip.Popup className={stylex.props(styles.popup).className}>{label}</Tooltip.Popup>
+          <Tooltip.Popup data-testid="icon-button-tooltip" className={stylex.props(styles.popup).className}>
+            {label}
+          </Tooltip.Popup>
         </Tooltip.Positioner>
       </Tooltip.Portal>
     </Tooltip.Root>

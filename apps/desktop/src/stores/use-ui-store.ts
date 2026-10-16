@@ -13,9 +13,11 @@ import {
   type SlideshowIntervalMs,
 } from '../slideshow-model';
 import { parseBrowseSortByRoot } from '../browse-sort-model';
+import { wheelActionPreference, type WheelAction } from '../wheel-action-model';
 import {
   DEFAULT_SHORTCUT_BINDINGS,
   EDITABLE_SHORTCUT_ACTIONS,
+  normalizeStoredShortcut,
   type EditableShortcutAction,
   type ShortcutBindings,
 } from '../shortcut-bindings';
@@ -23,7 +25,7 @@ import {
 type BrowseLayoutMode = Extract<LayoutMode, 'grid' | 'canvas'>;
 type FocusReturnMode = BrowseLayoutMode | 'compare';
 export type FocusSession = 'none' | 'preview' | 'persistent';
-export type FocusInspect = 'fit' | 'actual';
+export type FocusInspect = 'fit' | 'fill' | 'actual';
 export type InterfaceMode = 'gallery' | 'spatial';
 export type ThemeStyle = 'macos' | 'shadcn';
 export type ChromePreset = 'minimal' | 'imageOnly' | 'balanced';
@@ -60,6 +62,8 @@ export interface UiPreferences {
   readonly rotationControlsVisible: boolean;
   readonly zoomControlsVisible: boolean;
   readonly zoomSensitivity: number;
+  /** Plain mouse wheel in Photo, Compare and Canvas. Grid scrolling stays independent. */
+  readonly wheelAction: WheelAction;
   readonly gridTargetHeight: number;
   readonly keepView: boolean;
   readonly wrapFolder: boolean;
@@ -67,6 +71,7 @@ export interface UiPreferences {
   readonly slideshowShuffle: boolean;
   readonly photoCounterVisible: boolean;
   readonly photoFilmstripVisible: boolean;
+  readonly autoHidePhotoControls: boolean;
   readonly photoBackground: PhotoBackground;
   /** Let Ajuster enlarge a photo smaller than the viewport beyond 100 %. Off keeps it at 100 %. */
   readonly fitUpscaleSmall: boolean;
@@ -155,6 +160,7 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   fontScale: 1,
   ...CHROME_PRESETS.minimal,
   zoomSensitivity: 1,
+  wheelAction: 'zoom',
   gridTargetHeight: DEFAULT_GRID_TARGET_HEIGHT,
   keepView: false,
   wrapFolder: false,
@@ -162,6 +168,7 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   slideshowShuffle: false,
   photoCounterVisible: true,
   photoFilmstripVisible: true,
+  autoHidePhotoControls: false,
   photoBackground: DEFAULT_PHOTO_BACKGROUND,
   fitUpscaleSmall: false,
   previewCacheBudgetMib: DEFAULT_PREVIEW_CACHE_BUDGET_MIB,
@@ -205,12 +212,11 @@ function parsedShortcutBindings(value: unknown): ShortcutBindings {
   for (const action of EDITABLE_SHORTCUT_ACTIONS) {
     const candidate = Reflect.get(value, action);
     if (typeof candidate === 'string' && candidate.length > 0 && candidate.length <= 40) {
-      parsed[action] = candidate;
+      parsed[action] = normalizeStoredShortcut(candidate) ?? DEFAULT_SHORTCUT_BINDINGS[action];
     }
   }
-  return new Set(Object.values(parsed)).size === Object.values(parsed).length
-    ? parsed
-    : DEFAULT_SHORTCUT_BINDINGS;
+  // Keep conflicting user choices visible for repair; execution rejects them without erasing other bindings.
+  return parsed;
 }
 
 export function parseUiPreferences(
@@ -280,6 +286,7 @@ export function parseUiPreferences(
     zoomSensitivity: Number.isFinite(zoomSensitivity)
       ? Math.min(Math.max(zoomSensitivity, 0.5), 2)
       : DEFAULT_UI_PREFERENCES.zoomSensitivity,
+    wheelAction: wheelActionPreference(Reflect.get(raw, 'wheelAction')),
     gridTargetHeight: Number.isFinite(gridTargetHeight)
       ? Math.min(Math.max(gridTargetHeight, MIN_GRID_TARGET_HEIGHT), MAX_GRID_TARGET_HEIGHT)
       : DEFAULT_UI_PREFERENCES.gridTargetHeight,
@@ -299,6 +306,7 @@ export function parseUiPreferences(
       DEFAULT_UI_PREFERENCES.photoFilmstripVisible,
     ),
     photoBackground: parsePhotoBackground(Reflect.get(raw, 'photoBackground')),
+    autoHidePhotoControls: booleanPreference(Reflect.get(raw, 'autoHidePhotoControls'), false),
     fitUpscaleSmall: booleanPreference(
       Reflect.get(raw, 'fitUpscaleSmall'),
       DEFAULT_UI_PREFERENCES.fitUpscaleSmall,
@@ -326,6 +334,9 @@ const CLOSED_FOCUS_STATE = {
   focusInspect: 'fit' as const,
   inspectImmersive: false,
   slideshowPlaying: false,
+  photoZen: false,
+  pixelGrid: false,
+  colorPicker: false,
 };
 
 function browseLayoutFrom(state: {
@@ -340,7 +351,10 @@ function browseLayoutFrom(state: {
 function writeUiPreferences(preferences: UiPreferences): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(UI_PREFERENCES_STORAGE_KEY, JSON.stringify(preferences));
+    window.localStorage.setItem(
+      UI_PREFERENCES_STORAGE_KEY,
+      JSON.stringify({ ...preferences, shortcutBindingsVersion: 2 }),
+    );
     window.localStorage.setItem(INTERFACE_MODE_STORAGE_KEY, preferences.interfaceMode);
   } catch {
     // The visual preference remains valid for this session when storage is unavailable.
@@ -354,21 +368,29 @@ interface UiState extends UiPreferences {
   readonly focusSession: FocusSession;
   readonly focusInspect: FocusInspect;
   readonly inspectImmersive: boolean;
+  readonly photoZen: boolean;
+  readonly pixelGrid: boolean;
+  readonly colorPicker: boolean;
   readonly slideshowPlaying: boolean;
   readonly shortcutHelpOpen: boolean;
   readonly commandPaletteOpen: boolean;
   readonly diagnosticConsoleOpen: boolean;
   readonly preferencesOpen: boolean;
   readonly nativeFullscreen: boolean;
+  readonly compareLinked: boolean;
   readonly setLayoutMode: (layoutMode: BrowseLayoutMode) => void;
   readonly setInterfaceMode: (interfaceMode: InterfaceMode) => void;
   readonly toggleInterfaceMode: () => void;
   readonly enterCompare: () => void;
   readonly exitCompare: () => void;
+  readonly toggleCompareLinked: () => void;
   readonly enterPreview: () => void;
   readonly enterFocus: () => void;
   readonly exitFocus: () => void;
   readonly setFocusInspect: (inspect: FocusInspect) => void;
+  readonly togglePhotoZen: () => void;
+  readonly togglePixelGrid: () => void;
+  readonly toggleColorPicker: () => void;
   readonly setTheme: (theme: ThemeMode) => void;
   readonly updatePreferences: (preferences: Partial<UiPreferences>) => void;
   readonly setShortcutBinding: (action: EditableShortcutAction, shortcut: string) => void;
@@ -406,6 +428,7 @@ function preferencesFromState(state: UiPreferences): UiPreferences {
     rotationControlsVisible: state.rotationControlsVisible,
     zoomControlsVisible: state.zoomControlsVisible,
     zoomSensitivity: state.zoomSensitivity,
+    wheelAction: state.wheelAction,
     gridTargetHeight: state.gridTargetHeight,
     keepView: state.keepView,
     wrapFolder: state.wrapFolder,
@@ -413,6 +436,7 @@ function preferencesFromState(state: UiPreferences): UiPreferences {
     slideshowShuffle: state.slideshowShuffle,
     photoCounterVisible: state.photoCounterVisible,
     photoFilmstripVisible: state.photoFilmstripVisible,
+    autoHidePhotoControls: state.autoHidePhotoControls,
     photoBackground: state.photoBackground,
     fitUpscaleSmall: state.fitUpscaleSmall,
     previewCacheBudgetMib: state.previewCacheBudgetMib,
@@ -434,6 +458,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   preferencesOpen: false,
   shortcutHelpOpen: false,
   nativeFullscreen: false,
+  compareLinked: true,
   setLayoutMode: (layoutMode) =>
     set({ layoutMode, browseLayoutMode: layoutMode, focusReturnMode: layoutMode, ...CLOSED_FOCUS_STATE }),
   setInterfaceMode: (interfaceMode) =>
@@ -454,6 +479,7 @@ export const useUiStore = create<UiState>((set, get) => ({
       ...CLOSED_FOCUS_STATE,
     })),
   exitCompare: () => set((state) => ({ layoutMode: state.browseLayoutMode, ...CLOSED_FOCUS_STATE })),
+  toggleCompareLinked: () => set((state) => ({ compareLinked: !state.compareLinked })),
   enterPreview: () =>
     set((state) => ({
       layoutMode: 'focus',
@@ -482,6 +508,15 @@ export const useUiStore = create<UiState>((set, get) => ({
     set({
       focusInspect,
       inspectImmersive: focusInspect === 'actual',
+    }),
+  togglePixelGrid: () => set((state) => ({ pixelGrid: !state.pixelGrid })),
+  toggleColorPicker: () => set((state) => ({ colorPicker: !state.colorPicker })),
+  togglePhotoZen: () =>
+    set((state) => {
+      if (state.layoutMode !== 'focus') return {};
+      return state.inspectImmersive
+        ? { inspectImmersive: false, photoZen: false }
+        : { photoZen: !state.photoZen };
     }),
   setTheme: (theme) =>
     set((state) => {

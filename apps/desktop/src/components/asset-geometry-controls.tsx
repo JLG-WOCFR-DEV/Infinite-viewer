@@ -265,6 +265,7 @@ export function AssetGeometryControls({
               return (
                 <button
                   key={preset.label}
+                  data-testid={`geometry-crop-${preset.label}`}
                   type="button"
                   {...stylex.props(styles.cropPresetButton, active && styles.activeCropPresetButton)}
                   aria-pressed={active}

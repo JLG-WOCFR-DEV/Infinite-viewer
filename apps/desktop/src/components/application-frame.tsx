@@ -49,16 +49,16 @@ const styles = stylex.create({
     width: '100%',
     height: '100%',
     display: 'grid',
-    gridTemplateRows: `${viewerTokens.toolbarHeight} minmax(0, 1fr) ${viewerTokens.statusHeight}`,
+    gridTemplateRows: `${viewerTokens.toolbarHeight} minmax(0, 1fr) auto ${viewerTokens.statusHeight}`,
     backgroundColor: viewerTokens.chrome,
     color: viewerTokens.text,
     fontFamily: viewerTokens.fontSans,
   },
   rootWithJournal: {
-    gridTemplateRows: `${viewerTokens.toolbarHeight} minmax(0, 1fr) 220px ${viewerTokens.statusHeight}`,
+    gridTemplateRows: `${viewerTokens.toolbarHeight} minmax(0, 1fr) 220px auto ${viewerTokens.statusHeight}`,
   },
   spatialRoot: {
-    gridTemplateRows: `${viewerTokens.spatialToolbarHeight} minmax(0, 1fr) ${viewerTokens.spatialStatusHeight}`,
+    gridTemplateRows: `${viewerTokens.spatialToolbarHeight} minmax(0, 1fr) auto ${viewerTokens.spatialStatusHeight}`,
     backgroundColor: viewerTokens.chrome,
   },
   nativeSurface: {
@@ -66,37 +66,37 @@ const styles = stylex.create({
     backgroundColor: 'transparent',
   },
   spatialRootWithJournal: {
-    gridTemplateRows: `${viewerTokens.spatialToolbarHeight} minmax(0, 1fr) 220px ${viewerTokens.spatialStatusHeight}`,
+    gridTemplateRows: `${viewerTokens.spatialToolbarHeight} minmax(0, 1fr) 220px auto ${viewerTokens.spatialStatusHeight}`,
   },
   noToolbar: {
-    gridTemplateRows: `0 minmax(0, 1fr) ${viewerTokens.statusHeight}`,
+    gridTemplateRows: `0 minmax(0, 1fr) auto ${viewerTokens.statusHeight}`,
   },
   noStatus: {
-    gridTemplateRows: `${viewerTokens.toolbarHeight} minmax(0, 1fr) 0`,
+    gridTemplateRows: `${viewerTokens.toolbarHeight} minmax(0, 1fr) auto 0`,
   },
   noChrome: {
-    gridTemplateRows: '0 minmax(0, 1fr) 0',
+    gridTemplateRows: '0 minmax(0, 1fr) auto 0',
   },
   noToolbarWithJournal: {
-    gridTemplateRows: `0 minmax(0, 1fr) 220px ${viewerTokens.statusHeight}`,
+    gridTemplateRows: `0 minmax(0, 1fr) 220px auto ${viewerTokens.statusHeight}`,
   },
   noStatusWithJournal: {
-    gridTemplateRows: `${viewerTokens.toolbarHeight} minmax(0, 1fr) 220px 0`,
+    gridTemplateRows: `${viewerTokens.toolbarHeight} minmax(0, 1fr) 220px auto 0`,
   },
   noChromeWithJournal: {
-    gridTemplateRows: '0 minmax(0, 1fr) 220px 0',
+    gridTemplateRows: '0 minmax(0, 1fr) 220px auto 0',
   },
   spatialNoToolbar: {
-    gridTemplateRows: `0 minmax(0, 1fr) ${viewerTokens.spatialStatusHeight}`,
+    gridTemplateRows: `0 minmax(0, 1fr) auto ${viewerTokens.spatialStatusHeight}`,
   },
   spatialNoStatus: {
-    gridTemplateRows: `${viewerTokens.spatialToolbarHeight} minmax(0, 1fr) 0`,
+    gridTemplateRows: `${viewerTokens.spatialToolbarHeight} minmax(0, 1fr) auto 0`,
   },
   spatialNoToolbarWithJournal: {
-    gridTemplateRows: `0 minmax(0, 1fr) 220px ${viewerTokens.spatialStatusHeight}`,
+    gridTemplateRows: `0 minmax(0, 1fr) 220px auto ${viewerTokens.spatialStatusHeight}`,
   },
   spatialNoStatusWithJournal: {
-    gridTemplateRows: `${viewerTokens.spatialToolbarHeight} minmax(0, 1fr) 220px 0`,
+    gridTemplateRows: `${viewerTokens.spatialToolbarHeight} minmax(0, 1fr) 220px auto 0`,
   },
 });
 

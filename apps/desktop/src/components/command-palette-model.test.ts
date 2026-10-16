@@ -31,6 +31,10 @@ const catalog: ReadonlyArray<PaletteCommand> = [
 ];
 
 describe('palette command catalog', () => {
+  it('shows the platform shortcuts for opening files and folders', () => {
+    expect(paletteShortcutMeta('open-image', DEFAULT_SHORTCUT_BINDINGS, true)).toBe('⌘O');
+    expect(paletteShortcutMeta('open-folder', DEFAULT_SHORTCUT_BINDINGS, false)).toBe('Ctrl+Maj+O');
+  });
   it('suggests four home actions and hides diagnostics until a query exists', () => {
     expect(suggestPaletteCommandIds({ rootAvailable: false, layoutMode: 'grid' })).toEqual([
       'open-image',
@@ -42,6 +46,29 @@ describe('palette command catalog', () => {
     expect(idle).toHaveLength(4);
     expect(idle.map((item) => item.id)).not.toContain('restart-media-worker');
     expect(idle.map((item) => item.id)).not.toContain('diagnostic-console');
+  });
+
+  it('keeps rename out of the idle suggestions until the query matches its label', () => {
+    const withRename = [
+      ...catalog,
+      { ...command('rename-selection', 'Sélection'), label: 'Renommer la sélection' },
+    ];
+    for (const rootAvailable of [false, true]) {
+      expect(
+        visiblePaletteCommands(withRename, '', { rootAvailable, layoutMode: 'grid' }).map((item) => item.id),
+      ).not.toContain('rename-selection');
+    }
+    expect(suggestPaletteCommandIds({ rootAvailable: true, layoutMode: 'grid' })).toEqual([
+      'focus',
+      'compare',
+      'open-folder',
+      'canvas',
+    ]);
+    expect(
+      visiblePaletteCommands(withRename, 'Renommer', { rootAvailable: true, layoutMode: 'grid' }).map(
+        (item) => item.id,
+      ),
+    ).toEqual(['rename-selection']);
   });
 
   it('keeps every matching command, grouped, once the user searches', () => {
@@ -80,6 +107,11 @@ describe('palette command catalog', () => {
     expect(isPaletteCommandAvailable('copy-selection-path', { ...empty, selectedCount: 1 })).toBe(true);
     expect(isPaletteCommandAvailable('open-default', { ...empty, selectedCount: 1 })).toBe(true);
     expect(isPaletteCommandAvailable('open-with', { ...empty, selectedCount: 1 })).toBe(true);
+    expect(isPaletteCommandAvailable('rename-selection', empty)).toBe(false);
+    expect(isPaletteCommandAvailable('rename-selection', { ...empty, selectedCount: 2 })).toBe(true);
+    expect(
+      isPaletteCommandAvailable('rename-selection', { ...empty, selectedCount: 2, rootAvailable: false }),
+    ).toBe(false);
     expect(isPaletteCommandAvailable('slideshow', empty)).toBe(false);
     expect(isPaletteCommandAvailable('slideshow', { ...empty, selectedCount: 1 })).toBe(true);
     expect(
@@ -111,5 +143,13 @@ describe('palette command catalog', () => {
         false,
       ),
     ).toBe('Ctrl+R');
+  });
+
+  it('keeps the diagnostic and preferences labels on the fixed registry binding', () => {
+    const customized = { ...DEFAULT_SHORTCUT_BINDINGS, toggleFavorite: 'j' };
+    expect(paletteShortcutMeta('diagnostic-console', customized, true)).toBe('⌥⌘J');
+    expect(paletteShortcutMeta('diagnostic-console', customized, false)).toBe('Ctrl+Alt+J');
+    expect(paletteShortcutMeta('preferences', customized, true)).toBe('⌘,');
+    expect(paletteShortcutMeta('preferences', customized, false)).toBe('Ctrl+,');
   });
 });

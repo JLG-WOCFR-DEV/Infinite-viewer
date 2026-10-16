@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { formatZoomPercent } from './use-focus-zoom-percent';
+import { formatPhotoQualityLabel, formatPhotoZoomAria, formatZoomPercent } from './use-focus-zoom-percent';
 
 describe('formatZoomPercent', () => {
   it('shows whole percents and keeps one decimal only for tiny scales', () => {
@@ -14,5 +14,15 @@ describe('formatZoomPercent', () => {
     expect(formatZoomPercent(0)).toBe('');
     expect(formatZoomPercent(Number.NaN)).toBe('');
     expect(formatZoomPercent(-4)).toBe('');
+  });
+});
+
+describe('formatPhotoQualityLabel', () => {
+  it('names a reduced texture without changing the scale word', () => {
+    expect(formatPhotoQualityLabel(true)).toBe('aperçu');
+    expect(formatPhotoQualityLabel(false)).toBe('');
+    expect(formatPhotoZoomAria('100 %', true)).toBe('Zoom 100 %, aperçu');
+    expect(formatPhotoZoomAria('100 %', false)).toBe('Zoom 100 %');
+    expect(formatPhotoZoomAria('', true)).toBe('');
   });
 });

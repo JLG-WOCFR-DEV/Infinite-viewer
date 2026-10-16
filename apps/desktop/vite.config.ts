@@ -38,6 +38,8 @@ export default defineConfig(({ mode }) => ({
       '@base-ui/react/switch',
       '@base-ui/react/tabs',
       '@base-ui/react/autocomplete',
+      '@base-ui/react/toggle',
+      '@base-ui/react/toggle-group',
     ],
   },
   server: {

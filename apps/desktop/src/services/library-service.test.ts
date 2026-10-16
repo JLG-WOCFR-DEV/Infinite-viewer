@@ -17,6 +17,7 @@ import {
   readBrowseLocations,
   removeLocationsFromManualCollection,
   scanLibraryFolder,
+  librarySearchInvokeArguments,
   searchLibraryAssets,
   setAssetNote,
   setLibraryCanvasPosition,
@@ -72,6 +73,7 @@ describe('library search IPC boundary', () => {
         query: 'bretagne',
         offset: 0,
         total: 0,
+        contextTotal: 0,
         assets: [],
       };
     });
@@ -79,6 +81,48 @@ describe('library search IPC boundary', () => {
     await expect(Effect.runPromise(searchLibraryAssets('root-1', 'bretagne'))).resolves.toMatchObject({
       rootId: 'root-1',
       total: 0,
+      contextTotal: 0,
+    });
+  });
+
+  it('attaches only the navigation fields that differ from the historical whole-library name order', () => {
+    expect(librarySearchInvokeArguments('root-1', 'bretagne', 0, 40)).toEqual({
+      rootId: 'root-1',
+      query: 'bretagne',
+      offset: 0,
+      limit: 40,
+    });
+    expect(
+      librarySearchInvokeArguments('root-1', 'bretagne', 0, 40, {
+        filter: { minimumRating: 4, favoriteOnly: true, label: 'red' },
+        sort: { field: 'name', direction: 'desc' },
+        collectionId: COLLECTION_ID,
+        folderPrefix: 'trip',
+      }),
+    ).toEqual({
+      rootId: 'root-1',
+      query: 'bretagne',
+      offset: 0,
+      limit: 40,
+      scope: {
+        filter: { minimumRating: 4, favoriteOnly: true, label: 'red' },
+        sort: { field: 'name', direction: 'desc' },
+        collectionId: COLLECTION_ID,
+        folderPrefix: 'trip',
+      },
+    });
+    expect(
+      librarySearchInvokeArguments('root-1', 'bretagne', 0, 40, {
+        filter: { minimumRating: null, favoriteOnly: false, label: null },
+        sort: { field: 'name', direction: 'asc' },
+        collectionId: null,
+        folderPrefix: null,
+      }),
+    ).toEqual({
+      rootId: 'root-1',
+      query: 'bretagne',
+      offset: 0,
+      limit: 40,
     });
   });
 

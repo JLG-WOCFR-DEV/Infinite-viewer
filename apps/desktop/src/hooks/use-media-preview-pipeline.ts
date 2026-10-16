@@ -1,5 +1,4 @@
 import type {
-  BrowseAsset,
   LayoutMode,
   MediaWorkerStatus,
   ViewportSyncResult,
@@ -7,6 +6,7 @@ import type {
 } from '@infinite-viewer/contracts';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
+import { browseItemId, type BrowseDisplayAsset } from '../browse-display-asset';
 import type { DiagnosticLodOrigin, DiagnosticPreviewLod } from '../diagnostics/displayed-preview';
 import {
   cancelMediaJob,
@@ -14,12 +14,14 @@ import {
   pollMediaWorkerEvents,
   readMediaWorkerStatus,
   submitPreviewJob,
+  subscribePreviewCache,
 } from '../services/media-worker-service';
 import { readViewportVisibility } from '../services/viewport-service';
 import { recordDiagnostic, useDiagnosticLogStore } from '../stores/use-diagnostic-log-store';
 import { useLibraryStore } from '../stores/use-library-store';
 import { useMediaWorkerStore } from '../stores/use-media-worker-store';
 import { ACTIVE_MEDIA_WORKER_POLL_MS, nextMediaWorkerPollDelay } from './media-worker-poll-scheduling';
+import { applyPreviewCacheNotification } from './preview-cache-notifications';
 import {
   BROWSE_PREVIEW_EDGE,
   availablePreviewSlots,
@@ -34,9 +36,10 @@ import {
 const VISIBILITY_POLL_INTERVAL_MS = 250;
 
 interface MediaPreviewPipelineOptions {
-  readonly assets: ReadonlyArray<BrowseAsset>;
+  readonly assets: ReadonlyArray<BrowseDisplayAsset>;
   readonly layoutMode: LayoutMode;
   readonly inspectActual?: boolean;
+  readonly photoFilmstripVisible?: boolean;
   /** CSS margin the camera keeps around a fitted photo; drives the screen-sized decode edge. */
   readonly fitMarginCss?: number;
   /** Last Photo navigation sign; drives neighbour prefetch and job cancellation. */
@@ -71,6 +74,7 @@ export function useMediaPreviewPipeline({
   assets,
   layoutMode,
   inspectActual = false,
+  photoFilmstripVisible = false,
   fitMarginCss,
   prefetchDirection = 0,
   activeItemId,
@@ -95,13 +99,14 @@ export function useMediaPreviewPipeline({
   const visibilityKeyRef = useRef('');
   const workerGenerationRef = useRef(0);
   const lastEventSequenceRef = useRef<number | null>(null);
+  const cacheListenerReadyRef = useRef<Promise<void> | null>(null);
   const [polledVisibility, setVisibility] = useState<{
     readonly identity: string;
     readonly snapshot: ViewportVisibilitySnapshot;
   }>({ identity: '', snapshot: EMPTY_VISIBILITY });
   const [lodEpoch, setLodEpoch] = useState(0);
   const assetIdentity = useMemo(
-    () => assets.map((asset) => `${asset.locationKey}:${asset.assetId}`).join('|'),
+    () => assets.map((asset) => `${browseItemId(asset)}:${asset.locationKey}:${asset.assetId}`).join('|'),
     [assets],
   );
   const visibility =
@@ -119,6 +124,7 @@ export function useMediaPreviewPipeline({
         inspectActual,
         visibilityDisplayTarget(visibility, fitMarginCss),
         prefetchDirection,
+        photoFilmstripVisible,
       ),
     [
       activeItemId,
@@ -127,6 +133,7 @@ export function useMediaPreviewPipeline({
       inspectActual,
       layoutMode,
       prefetchDirection,
+      photoFilmstripVisible,
       selectedItemIds,
       visibility,
     ],
@@ -135,6 +142,23 @@ export function useMediaPreviewPipeline({
   useEffect(() => {
     assetsRef.current = assets;
   }, [assets]);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    cacheListenerReadyRef.current = subscribePreviewCache((notification) => {
+      if (!disposed) applyPreviewCacheNotification(notification);
+    })
+      .then((stop) => {
+        if (disposed) stop();
+        else unlisten = stop;
+      })
+      .catch((error: unknown) => console.error('Preview cache listener failed', error));
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
 
   useEffect(() => {
     let disposed = false;
@@ -296,12 +320,12 @@ export function useMediaPreviewPipeline({
   }, [rendererGeneration]);
 
   useEffect(() => {
-    const active = assets.find((asset) => asset.locationKey === activeItemId) ?? null;
+    const active = assets.find((asset) => browseItemId(asset) === activeItemId) ?? null;
     const requestedLods: number[] = [];
     const lods: DiagnosticPreviewLod[] = [];
     if (active) {
       for (const candidate of candidates) {
-        if (candidate.asset.locationKey !== activeItemId) continue;
+        if (browseItemId(candidate.asset) !== activeItemId) continue;
         requestedLods.push(candidate.lod);
         lods.push({
           lod: candidate.lod,
@@ -318,7 +342,7 @@ export function useMediaPreviewPipeline({
       assetCount: assets.length,
       displayed: active
         ? {
-            itemId: active.locationKey,
+            itemId: browseItemId(active),
             fileName: active.fileName,
             sourceWidth: active.width,
             sourceHeight: active.height,
@@ -359,6 +383,9 @@ export function useMediaPreviewPipeline({
     }
 
     const submitVisibleWindow = async () => {
+      // Register before decoding: persistence may finish before the first worker poll.
+      await cacheListenerReadyRef.current;
+      if (disposed) return;
       let availableSlots = availablePreviewSlots(activeJobIdsRef.current.size);
       if (availableSlots === 0) return;
 

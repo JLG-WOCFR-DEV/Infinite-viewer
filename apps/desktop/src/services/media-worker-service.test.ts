@@ -69,6 +69,25 @@ describe('media worker IPC service', () => {
         },
       },
     ]);
+    await submitPreviewJob({
+      assetId: 'asset-1',
+      locationKey: '00000000-0000-4000-8000-000000000001',
+      geometryRevision: 7,
+      maxEdge: 160,
+      priority: 'cache',
+      destination: 'thumbnail',
+    });
+    expect(calls[1]).toEqual({
+      command: 'media_worker_submit_preview',
+      args: {
+        assetId: 'asset-1',
+        locationKey: '00000000-0000-4000-8000-000000000001',
+        geometryRevision: 7,
+        maxEdge: 160,
+        priority: 'cache',
+        destination: 'thumbnail',
+      },
+    });
   });
 
   it('decodes status and event polling commands without browser fallbacks', async () => {

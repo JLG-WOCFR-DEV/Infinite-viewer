@@ -1,7 +1,14 @@
+import {
+  EDITABLE_SHORTCUT_ACTIONS,
+  EDITABLE_SHORTCUT_REGISTRY,
+  FIXED_SHORTCUT_ACTIONS,
+  FIXED_SHORTCUT_REGISTRY,
+  fixedShortcutKeys,
+} from '../shortcut-registry';
 import type { BrowseAsset, LayoutMode } from '@infinite-viewer/contracts';
 import type { ReactNode } from 'react';
 
-import { shortcutDisplayLabel, type ShortcutBindings } from '../shortcut-bindings';
+import { shortcutConflict, shortcutDisplayLabel, type ShortcutBindings } from '../shortcut-bindings';
 
 export interface PaletteCommand {
   readonly id: string;
@@ -114,45 +121,21 @@ export function visiblePaletteCommands(
 }
 
 export function paletteShortcutMeta(id: string, bindings: ShortcutBindings, macPlatform: boolean): string {
-  switch (id) {
-    case 'focus':
-      return shortcutDisplayLabel(bindings.enterFocus, macPlatform);
-    case 'leave-focus':
-      return shortcutDisplayLabel('escape', macPlatform);
-    case 'compare':
-    case 'leave-compare':
-      return shortcutDisplayLabel('c', macPlatform);
-    case 'rotate-clockwise':
-      return shortcutDisplayLabel(bindings.rotateClockwise, macPlatform);
-    case 'rotate-counterclockwise':
-      return shortcutDisplayLabel(bindings.rotateCounterclockwise, macPlatform);
-    case 'select-all':
-      return shortcutDisplayLabel('primary+a', macPlatform);
-    case 'reset-camera':
-      return shortcutDisplayLabel('primary+0', macPlatform);
-    case 'focus-actual-size':
-      return shortcutDisplayLabel('primary+1', macPlatform);
-    case 'diagnostic-console':
-      return shortcutDisplayLabel('primary+alt+j', macPlatform);
-    case 'toggle-fullscreen':
-      return macPlatform ? '⌃⌘F' : 'F11';
-    case 'reveal-in-file-manager':
-      return shortcutDisplayLabel('primary+alt+r', macPlatform);
-    case 'copy-selection-path':
-      return shortcutDisplayLabel('primary+alt+c', macPlatform);
-    case 'move-to-trash':
-      return shortcutDisplayLabel('primary+backspace', macPlatform);
-    case 'undo-trash':
-      return shortcutDisplayLabel('primary+z', macPlatform);
-    case 'inspector':
-      return shortcutDisplayLabel('i', macPlatform);
-    case 'slideshow':
-      return shortcutDisplayLabel('s', macPlatform);
-    case 'shortcut-help':
-      return '?';
-    default:
-      return '';
+  for (const action of EDITABLE_SHORTCUT_ACTIONS) {
+    const definition = EDITABLE_SHORTCUT_REGISTRY[action];
+    if (definition.paletteIds.some((candidate) => candidate === id)) {
+      return shortcutConflict(bindings, action, bindings[action], macPlatform)
+        ? ''
+        : shortcutDisplayLabel(bindings[action], macPlatform);
+    }
   }
+  for (const action of FIXED_SHORTCUT_ACTIONS) {
+    if (FIXED_SHORTCUT_REGISTRY[action].paletteIds.some((candidate) => candidate === id)) {
+      const binding = fixedShortcutKeys(action, macPlatform)[0];
+      return binding ? shortcutDisplayLabel(binding, macPlatform) : '';
+    }
+  }
+  return '';
 }
 
 export function commandToListItem(command: PaletteCommand): PaletteListItem {

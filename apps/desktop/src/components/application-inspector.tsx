@@ -5,6 +5,7 @@ import type {
   PhotoInspectInfo,
   RenameExecutionResult,
   RenameOperationSummary,
+  SourceQueryRenameOperationSummary,
   RenamePreviewResult,
   RenameResumeResult,
   RotationDirection,
@@ -14,8 +15,10 @@ import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import { lazy, Suspense, type RefObject } from 'react';
 
 import type { CropDraft } from '../geometry-model';
+import type { SourceQueryRenameSession } from '../source-query-rename-session';
 import type { RenameSession } from '../hooks/use-rename-session';
 import { AssetClassificationControls } from './asset-classification-controls';
+import { PhotoEditControls } from './photo-edit-controls';
 import { AssetGeometryControls } from './asset-geometry-controls';
 import { assetGeometryControlsPresentation } from './asset-geometry-controls-model';
 import { AssetMetadata } from './asset-metadata';
@@ -27,12 +30,22 @@ const LazyRenamePanel = lazy(() =>
   import('./rename-panel').then(({ RenamePanel }) => ({ default: RenamePanel })),
 );
 
+const LazyRenamePanelView = lazy(() =>
+  import('./rename-panel-view').then(({ RenamePanelView }) => ({ default: RenamePanelView })),
+);
+
 export interface ApplicationInspectorProps {
+  readonly onNotePersist?: () => Promise<void>;
   readonly visible: boolean;
   readonly rootId: string | null;
   readonly layoutMode: LayoutMode;
   readonly renameSession: RenameSession | null;
-  readonly latestRenameOperation: RenameOperationSummary | null;
+  readonly latestRenameOperation: Pick<
+    RenameOperationSummary | SourceQueryRenameOperationSummary,
+    'availableAction'
+  > | null;
+  readonly sourceQueryRenameSession?: SourceQueryRenameSession | null;
+  readonly renameAvailable?: boolean;
   readonly selectedAsset: BrowseAsset | null;
   readonly selectedAssetCount: number;
   readonly selectedLocationCount: number;
@@ -71,7 +84,8 @@ const styles = stylex.create({
   root: {
     minWidth: 0,
     minHeight: 0,
-    overflow: 'hidden',
+    overflowX: 'hidden',
+    overflowY: 'auto',
     borderLeft: 0,
     backgroundColor: viewerTokens.chrome,
     transition: 'opacity 120ms ease',
@@ -87,9 +101,11 @@ export function ApplicationInspector({
   rootId,
   layoutMode,
   renameSession,
+  sourceQueryRenameSession = null,
   latestRenameOperation,
   selectedAsset,
   selectedAssetCount,
+  renameAvailable = Boolean(rootId && selectedAssetCount > 0),
   selectedLocationCount,
   cropDisplayAsset,
   cropDraft,
@@ -117,6 +133,7 @@ export function ApplicationInspector({
   onCancelCrop,
   onApplyCrop,
   onClassificationChange,
+  onNotePersist,
   inspectInfo = null,
 }: ApplicationInspectorProps) {
   const geometryControls = assetGeometryControlsPresentation(editingControlsVisible, rotationControlsVisible);
@@ -128,7 +145,20 @@ export function ApplicationInspector({
       aria-hidden={!visible}
       inert={!visible}
     >
-      {renameSession ? (
+      {sourceQueryRenameSession ? (
+        <Suspense
+          fallback={<DeferredSurfaceFallback label="Chargement du renommage…" onCancel={onCloseRename} />}
+        >
+          <LazyRenamePanelView
+            key={sourceQueryRenameSession.driver.contextKey}
+            driver={sourceQueryRenameSession.driver}
+            {...(sourceQueryRenameSession.historyOperation
+              ? { historyOperation: sourceQueryRenameSession.historyOperation }
+              : {})}
+            onClose={onCloseRename}
+          />
+        </Suspense>
+      ) : renameSession ? (
         <Suspense
           fallback={<DeferredSurfaceFallback label="Chargement du renommage…" onCancel={onCloseRename} />}
         >
@@ -150,12 +180,13 @@ export function ApplicationInspector({
             selectionLabelRef={selectionLabelRef}
             renameOpenTriggerRef={renameOpenTriggerRef}
             renameHistoryTriggerRef={renameHistoryTriggerRef}
-            renameAvailable={Boolean(rootId && selectedAssetCount > 0)}
+            renameAvailable={renameAvailable}
             historyAction={latestRenameOperation?.availableAction}
             onOpenRename={onOpenRename}
             onOpenRenameHistory={onOpenRenameHistory}
           />
           <AssetMetadata
+            onNotePersist={onNotePersist}
             asset={selectedAsset}
             displayAsset={cropDisplayAsset}
             selectionCount={selectedLocationCount}
@@ -178,6 +209,13 @@ export function ApplicationInspector({
               onSetCrop={onSetCrop}
               onCancelCrop={onCancelCrop}
               onApplyCrop={onApplyCrop}
+            />
+          ) : null}
+          {selectedAsset && layoutMode === 'focus' && selectedLocationCount === 1 ? (
+            <PhotoEditControls
+              key={selectedAsset.locationKey}
+              asset={selectedAsset}
+              cropEditing={cropDraft !== null}
             />
           ) : null}
           {selectedAsset ? (

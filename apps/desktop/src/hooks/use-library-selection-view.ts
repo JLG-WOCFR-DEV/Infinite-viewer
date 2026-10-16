@@ -1,4 +1,5 @@
 import type { BrowseAsset } from '@infinite-viewer/contracts';
+import { browseItemId, type BrowseDisplayAsset } from '../browse-display-asset';
 import { useMemo } from 'react';
 
 export interface LibrarySelectionView {
@@ -11,11 +12,11 @@ export interface LibrarySelectionView {
 }
 
 export function createLibrarySelectionView(
-  assets: ReadonlyArray<BrowseAsset>,
+  assets: ReadonlyArray<BrowseDisplayAsset>,
   selectedLocationKey: string | null,
   selectedLocationKeys: ReadonlyArray<string>,
 ): LibrarySelectionView {
-  const assetsByLocation = new Map(assets.map((asset) => [asset.locationKey, asset]));
+  const assetsByLocation = new Map(assets.map((asset) => [browseItemId(asset), asset]));
   const selectedAssets = selectedLocationKeys.flatMap((locationKey) => {
     const asset = assetsByLocation.get(locationKey);
     return asset ? [asset] : [];
@@ -32,7 +33,7 @@ export function createLibrarySelectionView(
 }
 
 export function useLibrarySelectionView(
-  assets: ReadonlyArray<BrowseAsset>,
+  assets: ReadonlyArray<BrowseDisplayAsset>,
   selectedLocationKey: string | null,
   selectedLocationKeys: ReadonlyArray<string>,
 ): LibrarySelectionView {

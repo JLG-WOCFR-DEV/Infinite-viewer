@@ -1,19 +1,15 @@
 import type { BrowseAsset, LayoutMode, PhotoInspectInfo } from '@infinite-viewer/contracts';
 import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
+import { Fragment } from 'react';
 
 import { CROP_PRESETS, isCropPresetActive } from '../geometry-model';
-import {
-  formatFileSize,
-  formatModifiedAt,
-  formatTakenAt,
-  inspectField,
-  layoutModeLabel,
-} from './asset-metadata-model';
+import { captureMetadataRows, layoutModeLabel } from './asset-metadata-model';
 import { InspectorNote } from './inspector-note';
 import { PhotoHistogramChart } from './photo-histogram';
 
 interface AssetMetadataProps {
+  readonly onNotePersist?: (() => Promise<void>) | undefined;
   readonly asset: BrowseAsset | null;
   readonly displayAsset: BrowseAsset | null;
   readonly selectionCount: number;
@@ -61,6 +57,9 @@ const styles = stylex.create({
     margin: 0,
     color: viewerTokens.text,
     fontFamily: viewerTokens.fontMono,
+    maxWidth: 150,
+    overflowWrap: 'anywhere',
+    textAlign: 'right',
   },
 });
 
@@ -83,6 +82,7 @@ function formatCrop(asset: BrowseAsset | null): string {
 }
 
 export function AssetMetadata({
+  onNotePersist,
   asset,
   displayAsset,
   selectionCount,
@@ -105,7 +105,7 @@ export function AssetMetadata({
               s’appliquent au lot ; le recadrage concerne l’image active.
             </p>
           ) : null}
-          <InspectorNote assetId={asset.assetId} />
+          <InspectorNote assetId={asset.assetId} onPersist={onNotePersist} />
           <PhotoHistogramChart histogram={inspectInfo?.histogram} />
         </>
       ) : (
@@ -130,32 +130,14 @@ export function AssetMetadata({
         </dd>
         <dt {...stylex.props(styles.term)}>Recadrage</dt>
         <dd {...stylex.props(styles.value)}>{formatCrop(displayAsset)}</dd>
-        <dt {...stylex.props(styles.term)}>Prise de vue</dt>
-        <dd data-testid="inspector-taken-at" {...stylex.props(styles.value)}>
-          {formatTakenAt(inspectInfo?.takenAt ?? null)}
-        </dd>
-        <dt {...stylex.props(styles.term)}>Appareil</dt>
-        <dd data-testid="inspector-camera" {...stylex.props(styles.value)}>
-          {inspectField(inspectInfo?.camera)}
-        </dd>
-        <dt {...stylex.props(styles.term)}>Objectif</dt>
-        <dd {...stylex.props(styles.value)}>{inspectField(inspectInfo?.lens)}</dd>
-        <dt {...stylex.props(styles.term)}>Focale</dt>
-        <dd {...stylex.props(styles.value)}>{inspectField(inspectInfo?.focalLength)}</dd>
-        <dt {...stylex.props(styles.term)}>Ouverture</dt>
-        <dd {...stylex.props(styles.value)}>{inspectField(inspectInfo?.aperture)}</dd>
-        <dt {...stylex.props(styles.term)}>Vitesse</dt>
-        <dd {...stylex.props(styles.value)}>{inspectField(inspectInfo?.shutter)}</dd>
-        <dt {...stylex.props(styles.term)}>ISO</dt>
-        <dd {...stylex.props(styles.value)}>{inspectField(inspectInfo?.iso)}</dd>
-        <dt {...stylex.props(styles.term)}>Profil</dt>
-        <dd {...stylex.props(styles.value)}>{inspectField(inspectInfo?.colorProfile)}</dd>
-        <dt {...stylex.props(styles.term)}>Fichier</dt>
-        <dd data-testid="inspector-file-size" {...stylex.props(styles.value)}>
-          {formatFileSize(inspectInfo?.fileSizeBytes ?? 0)}
-        </dd>
-        <dt {...stylex.props(styles.term)}>Modifié</dt>
-        <dd {...stylex.props(styles.value)}>{formatModifiedAt(inspectInfo?.modifiedAtMs ?? null)}</dd>
+        {captureMetadataRows(inspectInfo).map(({ label, value, testId }) => (
+          <Fragment key={label}>
+            <dt {...stylex.props(styles.term)}>{label}</dt>
+            <dd data-testid={testId} {...stylex.props(styles.value)}>
+              {value}
+            </dd>
+          </Fragment>
+        ))}
       </dl>
     </>
   );

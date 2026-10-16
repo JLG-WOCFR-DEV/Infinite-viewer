@@ -4,10 +4,14 @@ import type {
   ViewportCropUpdate,
   ViewportInputEvent,
   ViewportSyncResult,
+  ViewportBoardContext,
+  BoardGestureResult,
 } from '@infinite-viewer/contracts';
 import { useCallback, useEffect, useRef, type RefObject } from 'react';
 
+import { createBoardGestureRunner } from './board-gesture-runner';
 import { applyViewportInput } from '../services/viewport-service';
+import { type WheelAction } from '../wheel-action-model';
 import { appendCoalescedViewportInput } from './viewport-input-coalescing';
 
 const DRAG_THRESHOLD_CSS_PX = 4;
@@ -21,6 +25,8 @@ export function wheelZoomDeltaLog2(deltaY: number, sensitivity: number): number 
 }
 
 export type PointerWheelMode = 'auto' | 'mouse' | 'trackpad';
+
+export type { WheelAction } from '../wheel-action-model';
 
 export interface WheelGestureInput {
   readonly ctrlKey: boolean;
@@ -45,12 +51,37 @@ export function classifyWheelGesture(
   return 'pan';
 }
 
+/**
+ * Zoom mode keeps the current device reading: a notched wheel zooms, a two-finger
+ * trackpad pans. Scroll mode turns that wheel into a pan. Ctrl or a pinch still zooms.
+ * The grid always scrolls, because its zoom is the separate thumbnail-size control.
+ */
+export function resolveWheelGesture(
+  event: WheelGestureInput,
+  action: WheelAction,
+  layoutMode: 'grid' | 'canvas' | 'compare' | 'focus',
+  device: PointerWheelMode = 'auto',
+): 'zoom' | 'pan' {
+  if (event.ctrlKey) return 'zoom';
+  if (layoutMode === 'grid' || action === 'scroll') return 'pan';
+  return classifyWheelGesture(event, device);
+}
+
 interface ViewportInputOptions {
   readonly targetRef: RefObject<HTMLElement | null>;
+  readonly boardContext?: ViewportBoardContext | null;
+  readonly onBoardGestureCommit?: ((result: BoardGestureResult) => void) | undefined;
+  readonly onBoardGestureBusy?: (() => void) | undefined;
+  readonly onBoardGestureError?:
+    | ((retry: (() => Promise<void>) | null, cancel: () => Promise<void>) => void)
+    | undefined;
   readonly enabled?: boolean;
   readonly cropEditing?: boolean;
+  readonly colorPicking?: boolean;
   readonly zoomSensitivity?: number;
   readonly pointerWheelMode?: PointerWheelMode;
+  readonly wheelAction?: WheelAction;
+  readonly layoutMode?: 'grid' | 'canvas' | 'compare' | 'focus';
   readonly onCropChange?: (update: ViewportCropUpdate) => void;
   readonly onCanvasPositionChange?: (commit: ViewportCanvasPositionCommit) => void;
   readonly onCanvasSelectionChange?: (commit: ViewportCanvasSelectionCommit) => void;
@@ -87,10 +118,17 @@ function wheelDeltaPixels(event: WheelEvent, viewportHeight: number): [number, n
 
 export function useViewportInput({
   targetRef,
+  boardContext = null,
+  onBoardGestureCommit,
+  onBoardGestureBusy,
+  onBoardGestureError,
   enabled = true,
   cropEditing = false,
+  colorPicking = false,
   zoomSensitivity = 1,
   pointerWheelMode = 'auto',
+  wheelAction = 'zoom',
+  layoutMode = 'focus',
   onCropChange,
   onCanvasPositionChange,
   onCanvasSelectionChange,
@@ -122,6 +160,14 @@ export function useViewportInput({
     const element = targetRef.current;
     if (!element || !enabled) return undefined;
 
+    const boardRunner = boardContext
+      ? createBoardGestureRunner({
+          context: boardContext,
+          onCommit: (result) => onBoardGestureCommit?.(result),
+          onBusy: () => onBoardGestureBusy?.(),
+          onError: (retry, cancel) => onBoardGestureError?.(retry, cancel),
+        })
+      : null;
     let cancelled = false;
     let animationFrame: number | null = null;
     let inFlight = false;
@@ -177,6 +223,10 @@ export function useViewportInput({
 
     const handlePointerDown = (event: PointerEvent) => {
       if (event.button !== 0 && event.button !== 1) return;
+      if (colorPicking && event.button === 0) {
+        element.focus({ preventScroll: true });
+        return;
+      }
       event.preventDefault();
       element.focus({ preventScroll: true });
       activePointerId = event.pointerId;
@@ -190,7 +240,8 @@ export function useViewportInput({
         // Pointer capture is an optimization; the window-level listeners still finish the gesture.
       }
       const point = relativeViewportPoint(element, event.clientX, event.clientY);
-      enqueue({ type: 'pointerDown', ...point });
+      if (boardRunner) boardRunner.enqueue({ type: 'begin', ...point, pan: event.button === 1 });
+      else enqueue({ type: 'pointerDown', ...point });
     };
 
     const handlePointerMove = (event: PointerEvent) => {
@@ -199,7 +250,15 @@ export function useViewportInput({
       const dtMs = Math.min(Math.max(now - lastPointerTimestamp, 0), MAX_POINTER_DT_MS);
       lastPointerTimestamp = now;
       const point = relativeViewportPoint(element, event.clientX, event.clientY);
-      enqueue({ type: 'pointerMove', ...point, dtMs });
+      if (boardRunner) {
+        const rect = element.getBoundingClientRect();
+        boardRunner.enqueue({
+          type: 'update',
+          x: event.clientX - rect.left,
+          y: event.clientY - rect.top,
+          dtMs,
+        });
+      } else enqueue({ type: 'pointerMove', ...point, dtMs });
 
       if (pointerStartedAt) {
         const distance = Math.hypot(event.clientX - pointerStartedAt.x, event.clientY - pointerStartedAt.y);
@@ -211,13 +270,24 @@ export function useViewportInput({
       if (activePointerId !== event.pointerId) return;
       activePointerId = null;
       pointerStartedAt = null;
-      element.style.cursor = cropEditing ? 'crosshair' : 'grab';
+      element.style.cursor = cropEditing || colorPicking ? 'crosshair' : 'grab';
       try {
         element.releasePointerCapture(event.pointerId);
       } catch {
         // The pointer may already have been released by the platform.
       }
-      enqueue({ type: 'pointerUp' });
+      if (boardRunner) {
+        if (!cancelledGesture) {
+          const rect = element.getBoundingClientRect();
+          boardRunner.enqueue({
+            type: 'update',
+            x: event.clientX - rect.left,
+            y: event.clientY - rect.top,
+            dtMs: 0,
+          });
+        }
+        boardRunner.enqueue({ type: cancelledGesture ? 'cancel' : 'end' });
+      } else enqueue({ type: 'pointerUp' });
       if (cancelledGesture) suppressClickRef.current = false;
     };
 
@@ -227,7 +297,7 @@ export function useViewportInput({
     const handleWheel = (event: WheelEvent) => {
       event.preventDefault();
       const [deltaX, deltaY] = wheelDeltaPixels(event, element.clientHeight);
-      if (classifyWheelGesture(event, pointerWheelMode) === 'zoom') {
+      if (resolveWheelGesture(event, wheelAction, layoutMode, pointerWheelMode) === 'zoom') {
         if (gestureActive && event.ctrlKey) return;
         const point = relativeViewportPoint(element, event.clientX, event.clientY);
         enqueue({
@@ -273,7 +343,7 @@ export function useViewportInput({
       gestureActive = false;
     };
 
-    element.style.cursor = cropEditing ? 'crosshair' : 'grab';
+    element.style.cursor = cropEditing || colorPicking ? 'crosshair' : 'grab';
     element.addEventListener('pointerdown', handlePointerDown);
     element.addEventListener('pointermove', handlePointerMove);
     element.addEventListener('pointerup', handlePointerUp);
@@ -287,6 +357,7 @@ export function useViewportInput({
 
     return () => {
       cancelled = true;
+      boardRunner?.dispose();
       element.style.cursor = '';
       element.removeEventListener('pointerdown', handlePointerDown);
       element.removeEventListener('pointermove', handlePointerMove);
@@ -300,7 +371,20 @@ export function useViewportInput({
       element.removeEventListener('gesturecancel', handleGestureEnd);
       if (animationFrame !== null) cancelAnimationFrame(animationFrame);
     };
-  }, [cropEditing, enabled, pointerWheelMode, targetRef, zoomSensitivity]);
+  }, [
+    boardContext,
+    onBoardGestureCommit,
+    onBoardGestureBusy,
+    onBoardGestureError,
+    colorPicking,
+    cropEditing,
+    enabled,
+    layoutMode,
+    pointerWheelMode,
+    targetRef,
+    wheelAction,
+    zoomSensitivity,
+  ]);
 
   const consumeSuppressedClick = useCallback(() => {
     if (!suppressClickRef.current) return false;

@@ -7,8 +7,15 @@ import type {
   BrowsePage,
   ScanIssue,
   ScanProgress,
+  ScanFolderResult,
 } from '@infinite-viewer/contracts';
 import { create } from 'zustand';
+
+import {
+  browseViewFromSession,
+  type BrowseViewSnapshot,
+  type TemporaryLibraryPhotoSession,
+} from '../temporary-library-photo';
 
 import type { LibraryScanSummary } from '../scan-summary';
 import {
@@ -47,7 +54,9 @@ interface LibraryState {
   readonly selectedLocationKeys: ReadonlyArray<string>;
   readonly selectionAnchorLocationKey: string | null;
   readonly orderedLocationKeys: ReadonlyArray<string>;
+  readonly temporaryLibraryPhoto: TemporaryLibraryPhotoSession | null;
   readonly setStatus: (status: LibraryStatus) => void;
+  readonly clearLibrary: (expectedRootId: string) => void;
   readonly setScanProgress: (progress: ScanProgress | null) => void;
   readonly setLibrary: (payload: {
     rootId: string;
@@ -61,8 +70,11 @@ interface LibraryState {
   readonly setBrowseWindow: (page: BrowsePage, expectedCatalogRevision: number) => void;
   readonly setBrowseView: (page: BrowsePage, expectedCatalogRevision: number) => void;
   readonly setFocusWindow: (page: BrowsePage, expectedCatalogRevision: number) => void;
+  readonly beginTemporaryLibraryPhoto: (session: TemporaryLibraryPhotoSession) => void;
+  readonly finishTemporaryLibraryPhoto: (restored: BrowseViewSnapshot | null) => void;
   readonly reconcileRenameRefresh: (page: BrowsePage, renamed: BrowseLocationsPage) => void;
   readonly reconcileWatchRescan: (rootId: string, catalogTotal: number) => void;
+  readonly completeSourceScan: (scan: ScanFolderResult, catalogTotal: number) => void;
   readonly invalidateBrowse: () => void;
   readonly removeResidentLocation: (locationKey: string) => void;
   readonly setError: (error: string) => void;
@@ -103,6 +115,32 @@ export const useLibraryStore = create<LibraryState>((set) => ({
   selectedLocationKeys: [],
   selectionAnchorLocationKey: null,
   orderedLocationKeys: [],
+  temporaryLibraryPhoto: null,
+  clearLibrary: (expectedRootId) =>
+    set((state) =>
+      state.rootId?.toLowerCase() === expectedRootId.toLowerCase()
+        ? {
+            status: 'idle',
+            rootId: null,
+            rootPath: null,
+            catalogTotal: 0,
+            total: 0,
+            windowOffset: 0,
+            windowLimit: 0,
+            assets: [],
+            issues: [],
+            scanProgress: null,
+            scanSummary: null,
+            error: null,
+            selectedLocationKey: null,
+            selectedLocationKeys: [],
+            selectionAnchorLocationKey: null,
+            orderedLocationKeys: [],
+            temporaryLibraryPhoto: null,
+            catalogRevision: state.catalogRevision + 1,
+          }
+        : {},
+    ),
   setStatus: (status) =>
     set({
       status,
@@ -130,9 +168,11 @@ export const useLibraryStore = create<LibraryState>((set) => ({
       selectedLocationKeys: assets[0] ? [assets[0].locationKey] : [],
       selectionAnchorLocationKey: assets[0]?.locationKey ?? null,
       orderedLocationKeys: assets.map((asset) => asset.locationKey),
+      temporaryLibraryPhoto: null,
     }),
   setBrowseWindow: (page, expectedCatalogRevision) =>
     set((state) => {
+      if (state.temporaryLibraryPhoto) return {};
       if (state.rootId !== page.rootId || state.catalogRevision !== expectedCatalogRevision) return {};
       return {
         total: page.total,
@@ -144,6 +184,7 @@ export const useLibraryStore = create<LibraryState>((set) => ({
     }),
   setBrowseView: (page, expectedCatalogRevision) =>
     set((state) => {
+      if (state.temporaryLibraryPhoto) return {};
       if (state.rootId !== page.rootId || state.catalogRevision !== expectedCatalogRevision) return {};
       const pageKeys = page.assets.map((asset) => asset.locationKey);
       const knownOrdered = new Set(state.orderedLocationKeys);
@@ -186,6 +227,25 @@ export const useLibraryStore = create<LibraryState>((set) => ({
         orderedLocationKeys: extendOrderedLocationKeys(state.orderedLocationKeys, page.assets),
       };
     }),
+  beginTemporaryLibraryPhoto: (session) =>
+    set((state) => (state.temporaryLibraryPhoto ? {} : { temporaryLibraryPhoto: session })),
+  finishTemporaryLibraryPhoto: (restored) =>
+    set((state) => {
+      const session = state.temporaryLibraryPhoto;
+      if (!session) return {};
+      const view = restored ?? browseViewFromSession(session);
+      return {
+        temporaryLibraryPhoto: null,
+        total: view.total,
+        windowOffset: view.windowOffset,
+        windowLimit: view.windowLimit,
+        assets: view.assets,
+        selectedLocationKey: view.selectedLocationKey,
+        selectedLocationKeys: view.selectedLocationKeys,
+        selectionAnchorLocationKey: view.selectionAnchorLocationKey,
+        orderedLocationKeys: view.orderedLocationKeys,
+      };
+    }),
   reconcileRenameRefresh: (page, renamed) =>
     set((state) => {
       if (state.rootId !== page.rootId || state.rootId !== renamed.rootId) return {};
@@ -215,6 +275,24 @@ export const useLibraryStore = create<LibraryState>((set) => ({
       return {
         catalogTotal,
         catalogRevision: state.catalogRevision + 1,
+      };
+    }),
+  completeSourceScan: (scan, catalogTotal) =>
+    set((state) => {
+      if (state.rootId !== scan.rootId) return {};
+      return {
+        status: 'ready',
+        catalogTotal,
+        catalogRevision: state.catalogRevision + 1,
+        issues: scan.issues,
+        scanProgress: null,
+        scanSummary: {
+          discoveredCount: scan.discoveredCount,
+          skippedCount: scan.skippedCount,
+          removedLocationCount: scan.removedLocationCount,
+          recoveredFromScanId: scan.recoveredFromScanId,
+        },
+        error: null,
       };
     }),
   invalidateBrowse: () => set((state) => ({ catalogRevision: state.catalogRevision + 1 })),

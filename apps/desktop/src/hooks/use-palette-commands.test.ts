@@ -16,6 +16,7 @@ function options(overrides: Partial<UsePaletteCommandsOptions> = {}): UsePalette
     sidebarVisible: true,
     inspectorVisible: false,
     slideshowPlaying: false,
+    photoZen: false,
     photoFilmstripVisible: true,
     photoBackground: 'theme',
     diagnosticConsoleOpen: false,
@@ -38,6 +39,9 @@ function options(overrides: Partial<UsePaletteCommandsOptions> = {}): UsePalette
     onOpenRename: vi.fn<() => void>(),
     onResetCamera: vi.fn<() => void>(),
     onFocusActualSize: vi.fn<() => void>(),
+    onFocusFill: vi.fn<() => void>(),
+    onStartCrop: vi.fn<() => void>(),
+    onTogglePhotoZen: vi.fn<() => void>(),
     onRotate: vi.fn<() => void>(),
     onSetCrop: vi.fn<() => void>(),
     onToggleSidebar: vi.fn<() => void>(),
@@ -92,6 +96,29 @@ describe('usePaletteCommands', () => {
     expect(ready.find((command) => command.id === 'rotate-clockwise')?.disabled).toBe(false);
   });
 
+  it('offers Fill and image-only in Photo with the configured shortcuts', () => {
+    const state = options({
+      query: 'Remplir',
+      layoutMode: 'focus',
+      rootAvailable: true,
+      selectedCount: 1,
+      shortcutBindings: { ...DEFAULT_SHORTCUT_BINDINGS, fill: 'shift+m' },
+    });
+    const fill = usePaletteCommands(state).find((command) => command.id === 'focus-fill');
+    expect(fill?.disabled).toBe(false);
+    expect(fill?.meta).toMatch(/^(?:Shift\+|⇧)M$/u);
+    fill?.run();
+    expect(state.onFocusFill).toHaveBeenCalledOnce();
+    expect(usePaletteCommands(options({ query: 'Remplir' }))[0]?.disabled).toBe(true);
+    const zenState = options({ query: 'Restaurer', layoutMode: 'focus', photoZen: true });
+    const zen = usePaletteCommands(zenState).find((command) => command.id === 'photo-zen');
+    expect(zen?.meta).toBe('H');
+    zen?.run();
+    expect(zenState.onTogglePhotoZen).toHaveBeenCalledOnce();
+    const rename = usePaletteCommands(options({ query: 'Renommer', rootAvailable: true, selectedCount: 1 }));
+    expect(rename[0]?.meta).toBe('F2');
+  });
+
   it('offers Finder reveal and fullscreen once a file is selected', () => {
     const empty = usePaletteCommands(options({ query: 'Révéler', rootAvailable: true }));
     expect(empty.find((command) => command.id === 'reveal-in-file-manager')?.disabled).toBe(true);
@@ -137,11 +164,13 @@ describe('usePaletteCommands', () => {
   });
 
   it('toggles the Photo filmstrip from the palette', () => {
-    const visible = usePaletteCommands(options({ query: 'filmstrip' }));
-    expect(visible.find((command) => command.id === 'photo-filmstrip')?.label).toBe('Masquer le filmstrip');
-    const hidden = options({ query: 'filmstrip', photoFilmstripVisible: false });
+    const visible = usePaletteCommands(options({ query: 'voisines' }));
+    expect(visible.find((command) => command.id === 'photo-filmstrip')?.label).toBe(
+      'Masquer les images voisines',
+    );
+    const hidden = options({ query: 'voisines', photoFilmstripVisible: false });
     const command = usePaletteCommands(hidden).find((entry) => entry.id === 'photo-filmstrip');
-    expect(command?.label).toBe('Afficher le filmstrip');
+    expect(command?.label).toBe('Afficher les images voisines');
     command?.run();
     expect(hidden.onTogglePhotoFilmstrip).toHaveBeenCalledOnce();
   });

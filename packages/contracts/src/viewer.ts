@@ -37,6 +37,7 @@ export type ViewerSessionPage = typeof ViewerSessionPageSchema.Type;
 export const VIEWER_COMMANDS = {
   chooseImage: 'viewer_choose_image',
   snapshot: 'viewer_snapshot',
+  retire: 'viewer_retire',
   navigate: 'viewer_navigate',
   consumePending: 'viewer_consume_pending',
   setWrap: 'viewer_set_wrap',

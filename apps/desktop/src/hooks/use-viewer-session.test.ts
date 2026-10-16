@@ -1,7 +1,15 @@
 import type { ViewerSessionPage } from '@infinite-viewer/contracts';
 import { describe, expect, it, vi } from 'vitest';
 
-import { attachViewerSessionListener, type ViewerSessionListenerAttempt } from './use-viewer-session';
+import {
+  applyViewerSessionPage,
+  retireActiveViewerSession,
+  attachViewerSessionListener,
+  type ViewerSessionListenerAttempt,
+} from './use-viewer-session';
+import { useViewerStore } from '../stores/use-viewer-store';
+import { useLibraryStore } from '../stores/use-library-store';
+import * as viewerService from '../services/viewer-service';
 
 function sessionPage(sessionId: string): ViewerSessionPage {
   return {
@@ -23,6 +31,50 @@ function sessionPage(sessionId: string): ViewerSessionPage {
     items: [],
   };
 }
+
+it('ignores a queued page from a retired file session after a source takes ownership', async () => {
+  const previous = sessionPage('retired-file-session');
+  applyViewerSessionPage(previous);
+  expect(useViewerStore.getState().snapshot?.sessionId).toBe('retired-file-session');
+  await retireActiveViewerSession();
+  expect(useLibraryStore.getState().rootId).toBeNull();
+  useLibraryStore.getState().setLibrary({
+    rootId: 'current-real-root',
+    rootPath: 'Current',
+    total: 0,
+    offset: 0,
+    assets: [],
+    issues: [],
+    scanSummary: null,
+  });
+  applyViewerSessionPage(previous);
+  expect(useViewerStore.getState().snapshot).toBeNull();
+  expect(useLibraryStore.getState().rootId).toBe('current-real-root');
+  applyViewerSessionPage(sessionPage('new-file-session'));
+  expect(useViewerStore.getState().snapshot?.sessionId).toBe('new-file-session');
+  useViewerStore.getState().setSnapshot(null);
+});
+
+it('preserves a new file session delivered before retirement acknowledgement', async () => {
+  const previous = sessionPage('previous-retirement-race');
+  const next = sessionPage('next-retirement-race');
+  const acknowledgement = deferred<string | null>();
+  const retire = vi.spyOn(viewerService, 'retireViewerSession').mockReturnValueOnce(acknowledgement.promise);
+  try {
+    applyViewerSessionPage(previous);
+    const closing = retireActiveViewerSession();
+    applyViewerSessionPage(next);
+    acknowledgement.resolve(previous.snapshot.sessionId);
+    await closing;
+    expect(useViewerStore.getState().snapshot?.sessionId).toBe(next.snapshot.sessionId);
+    expect(useLibraryStore.getState().rootId).toBe(next.snapshot.sessionId);
+    applyViewerSessionPage(previous);
+    expect(useViewerStore.getState().snapshot?.sessionId).toBe(next.snapshot.sessionId);
+  } finally {
+    retire.mockRestore();
+    useViewerStore.getState().setSnapshot(null);
+  }
+});
 
 function deferred<T>(): {
   readonly promise: Promise<T>;

@@ -43,13 +43,13 @@ export function useBrowsePageWindow({
   folderPrefix,
   onPage,
 }: BrowsePageWindowOptions): void {
-  const loadedRef = useRef({ offset: loadedOffset, limit: loadedLimit });
+  const loadedRef = useRef({ offset: loadedOffset, limit: loadedLimit, total });
   const onPageRef = useRef(onPage);
 
   useEffect(() => {
-    loadedRef.current = { offset: loadedOffset, limit: loadedLimit };
+    loadedRef.current = { offset: loadedOffset, limit: loadedLimit, total };
     onPageRef.current = onPage;
-  }, [loadedLimit, loadedOffset, onPage]);
+  }, [loadedLimit, loadedOffset, onPage, total]);
 
   useEffect(() => {
     if (!rootId || total === 0 || layoutMode === 'focus') return undefined;

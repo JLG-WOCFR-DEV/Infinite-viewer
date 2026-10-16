@@ -1,6 +1,9 @@
+import { IconButton } from '@infinite-viewer/ui';
 import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ArrowLeft, ChevronLeft, ChevronRight, Pause, Play } from 'lucide-react';
+
+import { useUiStore } from '../stores/use-ui-store';
 
 interface FocusNavigateControlsProps {
   readonly canPrevious: boolean;
@@ -11,83 +14,39 @@ interface FocusNavigateControlsProps {
   readonly counter: { readonly index: number; readonly total: number } | null;
   /** Displayed scale label, e.g. « 100 % »; empty hides the zoom part of the chip. */
   readonly zoomLabel?: string;
-  readonly bottomInset?: number;
+  /** Quiet quality word, e.g. « aperçu », when the scale does not mean source pixels. */
+  readonly zoomQualityLabel?: string;
+  readonly zoomAriaLabel?: string;
+  readonly zoomQualityHint?: string;
+  readonly navigationScope: 'library' | 'selection';
 }
 
 const styles = stylex.create({
   root: {
-    position: 'absolute',
-    inset: 0,
-    zIndex: 12,
-    pointerEvents: 'none',
-  },
-  previous: {
-    position: 'absolute',
-    left: 12,
-    top: '50%',
-    transform: 'translateY(-50%)',
-  },
-  next: {
-    position: 'absolute',
-    right: 12,
-    top: '50%',
-    transform: 'translateY(-50%)',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    width: 'fit-content',
+    maxWidth: '100%',
+    marginInline: 'auto',
+    padding: 4,
+    borderRadius: viewerTokens.radiusMedium,
+    backgroundColor: viewerTokens.surfaceRaised,
+    pointerEvents: 'auto',
   },
   counter: {
-    position: 'absolute',
-    left: '50%',
-    transform: 'translateX(-50%)',
-    pointerEvents: 'none',
-    paddingBlock: 4,
-    paddingInline: 10,
-    borderWidth: 1,
-    borderStyle: 'solid',
-    borderColor: viewerTokens.border,
-    borderRadius: viewerTokens.radiusSmall,
-    backgroundColor: viewerTokens.surfaceRaised,
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
+    minWidth: 0,
+    paddingInline: 8,
     color: viewerTokens.textMuted,
     fontSize: viewerTokens.fontSizeLabel,
     fontVariantNumeric: 'tabular-nums',
-    letterSpacing: '0.02em',
-    userSelect: 'none',
+    whiteSpace: 'nowrap',
   },
-  button: {
-    width: 40,
-    height: 40,
-    display: 'inline-flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    pointerEvents: 'auto',
-    borderWidth: 1,
-    borderStyle: 'solid',
-    borderColor: viewerTokens.border,
-    borderRadius: viewerTokens.radiusMedium,
-    backgroundColor: viewerTokens.surfaceRaised,
-    color: viewerTokens.text,
-    boxShadow: `0 8px 20px ${viewerTokens.shadow}`,
-    cursor: 'pointer',
-    userSelect: 'none',
-    transition: 'background-color 120ms ease, color 120ms ease, border-color 120ms ease',
-    ':hover': {
-      backgroundColor: viewerTokens.surfaceSelected,
-      color: viewerTokens.text,
-    },
-    ':focus-visible': {
-      outline: `2px solid ${viewerTokens.focus}`,
-      outlineOffset: 2,
-    },
-    ':disabled': {
-      opacity: 0.4,
-      cursor: 'default',
-    },
-    ':disabled:hover': {
-      backgroundColor: viewerTokens.surfaceRaised,
-      color: viewerTokens.text,
-    },
-    '@media (prefers-reduced-motion: reduce)': {
-      transitionDuration: '1ms',
-    },
-  },
+  navigationTarget: { display: 'inline-flex' },
 });
 
 export function FocusNavigateControls({
@@ -98,59 +57,82 @@ export function FocusNavigateControls({
   onNavigate,
   counter,
   zoomLabel = '',
-  bottomInset = 16,
+  zoomQualityLabel = '',
+  zoomAriaLabel = '',
+  zoomQualityHint = '',
+  navigationScope,
 }: FocusNavigateControlsProps) {
+  const slideshowPlaying = useUiStore((state) => state.slideshowPlaying);
+  const toggleSlideshow = useUiStore((state) => state.toggleSlideshow);
+  const exitFocus = useUiStore((state) => state.exitFocus);
+  const returnMode = useUiStore((state) => state.focusReturnMode);
   const showChip = counter !== null || zoomLabel !== '';
   return (
-    <nav {...stylex.props(styles.root)} aria-label="Navigation des images">
-      <div {...stylex.props(styles.previous)}>
-        <button
-          type="button"
+    <nav data-testid="photo-navigation" {...stylex.props(styles.root)} aria-label="Navigation des images">
+      <IconButton
+        data-testid="photo-return"
+        label={
+          returnMode === 'compare'
+            ? 'Revenir à la comparaison'
+            : returnMode === 'canvas'
+              ? 'Revenir au canvas'
+              : 'Revenir à la grille'
+        }
+        icon={<ArrowLeft size={16} strokeWidth={1.7} />}
+        onClick={exitFocus}
+      />
+      <span data-testid="active-image-previous" {...stylex.props(styles.navigationTarget)}>
+        <IconButton
           data-testid="focus-navigate-previous"
-          {...stylex.props(styles.button)}
-          aria-label={previousLabel}
+          label={previousLabel}
+          icon={<ChevronLeft size={18} strokeWidth={1.7} />}
           disabled={!canPrevious}
-          tabIndex={-1}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => onNavigate(-1)}
-        >
-          <ChevronLeft size={18} strokeWidth={1.7} aria-hidden="true" />
-        </button>
-      </div>
+        />
+      </span>
+      <IconButton
+        data-testid="slideshow-toggle"
+        label={slideshowPlaying ? 'Arrêter le diaporama' : 'Lancer le diaporama'}
+        icon={slideshowPlaying ? <Pause size={16} strokeWidth={1.7} /> : <Play size={16} strokeWidth={1.7} />}
+        active={slideshowPlaying}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={toggleSlideshow}
+      />
+      <span data-testid="active-image-next" {...stylex.props(styles.navigationTarget)}>
+        <IconButton
+          data-testid="focus-navigate-next"
+          label={nextLabel}
+          icon={<ChevronRight size={18} strokeWidth={1.7} />}
+          disabled={!canNext}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => onNavigate(1)}
+        />
+      </span>
       {showChip ? (
-        <div
-          data-testid="focus-photo-counter"
-          {...stylex.props(styles.counter)}
-          style={{ bottom: bottomInset }}
-          aria-live="polite"
-        >
+        <div data-testid="focus-photo-counter" {...stylex.props(styles.counter)} aria-live="polite">
           {counter ? (
-            <span data-testid="focus-photo-position">
-              {counter.index} / {counter.total}
+            <span data-testid="active-image-position" data-navigation-scope={navigationScope}>
+              <span data-testid="focus-photo-position">
+                {counter.index} / {counter.total}
+              </span>
             </span>
           ) : null}
-          {counter && zoomLabel !== '' ? <span aria-hidden="true"> · </span> : null}
           {zoomLabel !== '' ? (
-            <span data-testid="focus-zoom-percent" aria-label={`Zoom ${zoomLabel}`}>
+            <span data-testid="focus-zoom-percent" aria-label={zoomAriaLabel || `Zoom ${zoomLabel}`}>
               {zoomLabel}
+              {zoomQualityLabel !== '' ? (
+                <>
+                  <span aria-hidden="true"> · </span>
+                  <span data-testid="focus-zoom-quality" title={zoomQualityHint}>
+                    {zoomQualityLabel}
+                  </span>
+                </>
+              ) : null}
             </span>
           ) : null}
         </div>
       ) : null}
-      <div {...stylex.props(styles.next)}>
-        <button
-          type="button"
-          data-testid="focus-navigate-next"
-          {...stylex.props(styles.button)}
-          aria-label={nextLabel}
-          disabled={!canNext}
-          tabIndex={-1}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => onNavigate(1)}
-        >
-          <ChevronRight size={18} strokeWidth={1.7} aria-hidden="true" />
-        </button>
-      </div>
     </nav>
   );
 }

@@ -1,9 +1,10 @@
 import type { BrowseAsset } from '@infinite-viewer/contracts';
+import { browseItemId, type BrowseDisplayAsset } from '../browse-display-asset';
 
 export type AssetSelectionMode = 'replace' | 'toggle' | 'range' | 'activate';
 
 export interface AssetSelectionState {
-  readonly assets: ReadonlyArray<BrowseAsset>;
+  readonly assets: ReadonlyArray<BrowseDisplayAsset>;
   readonly orderedLocationKeys?: ReadonlyArray<string>;
   readonly selectedLocationKey: string | null;
   readonly selectedLocationKeys: ReadonlyArray<string>;
@@ -18,12 +19,12 @@ export type AssetSelectionResult = Pick<
 export function orderedSelectionKeys(state: AssetSelectionState): ReadonlyArray<string> {
   return state.orderedLocationKeys && state.orderedLocationKeys.length > 0
     ? state.orderedLocationKeys
-    : state.assets.map((asset) => asset.locationKey);
+    : state.assets.map(browseItemId);
 }
 
 function locationIsKnown(state: AssetSelectionState, locationKey: string): boolean {
   if (orderedSelectionKeys(state).includes(locationKey)) return true;
-  return state.assets.some((asset) => asset.locationKey === locationKey);
+  return state.assets.some((asset) => browseItemId(asset) === locationKey);
 }
 
 export interface ResidentLocationRemoval {
@@ -73,7 +74,8 @@ export function applyLocationSet(
   const known = new Set(ordered);
   const extras = locationKeys.filter((key) => !known.has(key));
   const nextOrdered = extras.length > 0 ? [...ordered, ...extras] : ordered;
-  const selected = locationKeys.filter((key) => nextOrdered.includes(key));
+  // Every requested key is already known or appended above; another membership scan is quadratic.
+  const selected = locationKeys;
   if (selected.length === 0) {
     return mode === 'replace' ? emptySelection() : currentSelection(state);
   }
@@ -194,6 +196,14 @@ function rangeSelection(state: AssetSelectionState, locationKey: string): AssetS
   const anchorKey = state.selectionAnchorLocationKey ?? state.selectedLocationKey ?? locationKey;
   const anchorIndex = keys.findIndex((key) => key === anchorKey);
   const targetIndex = keys.findIndex((key) => key === locationKey);
+  // A stale ordered catalogue can omit a resident asset. Slicing from -1 would clear the selection.
+  if (targetIndex < 0) {
+    return {
+      selectedLocationKey: locationKey,
+      selectedLocationKeys: [locationKey],
+      selectionAnchorLocationKey: locationKey,
+    };
+  }
   const resolvedAnchor = anchorIndex < 0 ? targetIndex : anchorIndex;
   const start = Math.min(resolvedAnchor, targetIndex);
   const end = Math.max(resolvedAnchor, targetIndex);

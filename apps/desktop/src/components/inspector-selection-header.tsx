@@ -3,7 +3,7 @@ import * as stylex from '@stylexjs/stylex';
 import { FilePenLine } from 'lucide-react';
 import type { Ref } from 'react';
 
-type RenameHistoryAction = 'resume' | 'undo' | 'reviewRoot';
+type RenameHistoryAction = 'resume' | 'undo' | 'reviewRoot' | 'reviewSourceQuery';
 
 interface InspectorSelectionHeaderProps {
   readonly selectionLabelRef: Ref<HTMLParagraphElement>;
@@ -88,6 +88,10 @@ const HISTORY_ACTION_CONTENT: Readonly<
   undo: {
     testId: 'rename-history-undo',
     label: 'Rétablir le dernier renommage',
+  },
+  reviewSourceQuery: {
+    testId: 'rename-history-attention',
+    label: 'Renommage à vérifier',
   },
   reviewRoot: {
     testId: 'rename-history-attention',

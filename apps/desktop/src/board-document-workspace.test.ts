@@ -1,0 +1,198 @@
+import { BoardRevisionConflict } from './services/board-document-service';
+import type {
+  listBoardDocuments,
+  readBoardDocument,
+  leaveBoardDocument,
+  applyBoardDocument,
+} from './services/board-document-service';
+import { describe, expect, it, vi } from 'vitest';
+import { BoardDocumentWorkspace } from './board-document-workspace';
+import type {
+  resizeBoardSelection,
+  readBoardSizeContext,
+  cancelBoardSize,
+} from './services/board-size-service';
+import type { BoardOperationPayload, BoardDocumentStatus } from '@infinite-viewer/contracts';
+const id = 'd0000000-0000-4000-8000-000000000001';
+const doc: BoardDocumentStatus = {
+  boardId: id,
+  name: 'Voyage',
+  revision: 2,
+  deleted: false,
+  undoCount: 1,
+  redoCount: 0,
+  nodeCount: 3,
+};
+function fixture() {
+  const io = {
+    list: vi.fn<typeof listBoardDocuments>(async () => ({ documents: [doc], nextAfterId: null })),
+    read: vi.fn<typeof readBoardDocument>(async () => doc),
+    uuid: () => id,
+    leave: vi.fn<typeof leaveBoardDocument>(async () => {}),
+    apply: vi.fn<typeof applyBoardDocument>(async (payload: BoardOperationPayload) => ({
+      ...doc,
+      revision: 3,
+      operationId: payload.operationId,
+      committedRevision: 3,
+      replayed: false,
+    })),
+  };
+  return { workspace: new BoardDocumentWorkspace(io), io };
+}
+describe('document chrome lifecycle', () => {
+  it('retires chrome scene ownership before departure I/O while blocking new writes', async () => {
+    const { workspace, io } = fixture();
+    await workspace.open(id);
+    let release: (() => void) | undefined;
+    io.leave.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const closing = workspace.close();
+    expect(workspace.getSnapshot().active).toBeNull();
+    expect(workspace.getSnapshot().busy).toBe(true);
+    expect(await workspace.command('Undo', id)).toBe(false);
+    release?.();
+    await closing;
+    expect(workspace.getSnapshot().busy).toBe(false);
+    await workspace.open(id);
+    io.leave.mockRejectedValueOnce(new Error('Camera unavailable'));
+    await workspace.close();
+    expect(workspace.getSnapshot().active?.boardId).toBe(id);
+    expect(workspace.getSnapshot().error).toBe('Camera unavailable');
+  });
+  it('reads current revision before a write and awaits native camera save before close', async () => {
+    const { workspace, io } = fixture();
+    await workspace.refresh();
+    await workspace.open(id);
+    await workspace.command({ Rename: { name: 'Été' } });
+    expect(io.apply.mock.calls[0]![0].expectedRevision).toBe(2);
+    await workspace.close();
+    expect(io.leave).toHaveBeenCalledWith(id);
+    expect(workspace.getSnapshot().active).toBeNull();
+  });
+  it('keeps the identical envelope after a lost reply, blocks duplicate writes and retries it', async () => {
+    const { workspace, io } = fixture();
+    io.apply.mockRejectedValueOnce(new Error('Lost response'));
+    await workspace.open(id);
+    expect(await workspace.command('Undo')).toBe(false);
+    const first = io.apply.mock.calls[0]![0];
+    expect(workspace.getSnapshot().retryable).toBe(true);
+    expect(await workspace.command('Redo')).toBe(false);
+    await workspace.close();
+    expect(workspace.getSnapshot().active).not.toBeNull();
+    await workspace.refresh();
+    await workspace.retry();
+    expect(io.apply.mock.calls[1]![0]).toBe(first);
+    expect(workspace.getSnapshot().retryable).toBe(false);
+  });
+  it('preserves the current document when saving or opening fails and serializes requests', async () => {
+    const { workspace, io } = fixture();
+    await workspace.open(id);
+    io.leave.mockRejectedValueOnce(new Error('Camera unavailable'));
+    await workspace.open('d0000000-0000-4000-8000-000000000002');
+    expect(workspace.getSnapshot().active?.boardId).toBe(id);
+    expect(workspace.getSnapshot().error).toBe('Camera unavailable');
+    let resolve!: (value: BoardDocumentStatus) => void;
+    io.read.mockImplementationOnce(
+      () =>
+        new Promise((yes) => {
+          resolve = yes;
+        }),
+    );
+    const pending = workspace.open(id);
+    await workspace.command('Undo');
+    expect(io.apply).not.toHaveBeenCalled();
+    resolve(doc);
+    await pending;
+  });
+});
+
+it('permits a fresh action after a known revision rejection', async () => {
+  const { workspace, io } = fixture();
+  await workspace.open(id);
+  io.apply.mockRejectedValueOnce(new BoardRevisionConflict());
+  await workspace.command('Undo');
+  expect(workspace.getSnapshot().retryable).toBe(false);
+  expect(await workspace.command('Undo')).toBe(true);
+});
+
+it('accepts native selection metadata only for the active document revision', async () => {
+  const { workspace } = fixture();
+  await workspace.open(id);
+  workspace.acceptSelection({ boardId: id, revision: 2, selectedCount: 50_000, activeNodeId: null });
+  expect(workspace.getSnapshot().selection?.selectedCount).toBe(50_000);
+  workspace.acceptSelection({ boardId: id, revision: 1, selectedCount: 1, activeNodeId: null });
+  expect(workspace.getSnapshot().selection?.selectedCount).toBe(50_000);
+  await workspace.close();
+  workspace.acceptSelection({ boardId: id, revision: 2, selectedCount: 1, activeNodeId: null });
+  expect(workspace.getSnapshot().selection).toBeNull();
+});
+
+it('accepts semantic gesture receipts and refreshes after abandoning an uncertain gesture reply', async () => {
+  const { workspace, io } = fixture();
+  await workspace.open(id);
+  const retry = vi.fn<() => Promise<void>>(async () => {});
+  const cancel = vi.fn<() => Promise<void>>(async () => {});
+  workspace.gestureBusy();
+  expect(await workspace.command('Undo')).toBe(false);
+  workspace.gestureError(retry, cancel);
+  expect(workspace.getSnapshot().retryable).toBe(true);
+  await workspace.close();
+  expect(workspace.getSnapshot().active?.boardId).toBe(id);
+  await workspace.retry();
+  expect(retry).toHaveBeenCalledOnce();
+  await workspace.refresh();
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(workspace.getSnapshot().retryable).toBe(false);
+  workspace.gestureResult({
+    active: false,
+    document: { ...doc, revision: 3, undoCount: 2, operationId: id, committedRevision: 3, replayed: false },
+  });
+  expect(workspace.getSnapshot().active?.revision).toBe(3);
+  expect(workspace.getSnapshot().selection).toBeNull();
+  expect(io.apply).not.toHaveBeenCalled();
+});
+
+it('serializes semantic size steps and retries the same identity after a lost native reply', async () => {
+  const { io } = fixture();
+  const resize = vi.fn<typeof resizeBoardSelection>();
+  const scope = vi.fn<typeof readBoardSizeContext>(async () => ({
+    boardId: id,
+    revision: 2,
+    scopeGeneration: 7,
+  }));
+  const cancel = vi.fn<typeof cancelBoardSize>(async () => {});
+  const workspace = new BoardDocumentWorkspace({ ...io, sizeContext: scope, resize, cancelSize: cancel });
+  await workspace.open(id);
+  await workspace.resizeSelection('grow');
+  expect(resize).not.toHaveBeenCalled();
+  workspace.acceptSelection({ boardId: id, revision: 2, selectedCount: 50000, activeNodeId: null });
+  resize.mockRejectedValueOnce(new Error('lost response'));
+  await workspace.resizeSelection('grow');
+  const request = resize.mock.calls[0]![0];
+  expect(request.direction).toBe('grow');
+  expect(workspace.getSnapshot().retryable).toBe(true);
+  await workspace.resizeSelection('shrink');
+  await workspace.close();
+  expect(resize).toHaveBeenCalledOnce();
+  expect(workspace.getSnapshot().active?.boardId).toBe(id);
+  resize.mockResolvedValueOnce({
+    active: false,
+    selection: { boardId: id, revision: 3, selectedCount: 50000, activeNodeId: null },
+    document: { ...doc, revision: 3, undoCount: 2, operationId: id, committedRevision: 3, replayed: true },
+  });
+  await workspace.retry();
+  expect(resize.mock.calls[1]![0]).toBe(request);
+  expect(workspace.getSnapshot().active?.revision).toBe(3);
+  expect(workspace.getSnapshot().selection?.selectedCount).toBe(50000);
+  expect(workspace.getSnapshot().retryable).toBe(false);
+  workspace.acceptSelection({ boardId: id, revision: 3, selectedCount: 50000, activeNodeId: null });
+  resize.mockRejectedValueOnce(new Error('lost again'));
+  await workspace.resizeSelection('shrink');
+  await workspace.refresh();
+  expect(cancel).toHaveBeenCalledWith(resize.mock.calls[2]![0]);
+  expect(workspace.getSnapshot().retryable).toBe(false);
+});

@@ -19,16 +19,88 @@ describe('UI store', () => {
       focusSession: 'none',
       focusInspect: 'fit',
       inspectImmersive: false,
+      photoZen: false,
       slideshowPlaying: false,
       shortcutHelpOpen: false,
       sidebarVisible: true,
       inspectorVisible: true,
       diagnosticConsoleOpen: false,
+      compareLinked: true,
     });
+  });
+
+  it('toggles Photo image-only without overwriting preferences or the inspect scale', () => {
+    useUiStore.getState().enterFocus();
+    useUiStore.getState().setFocusInspect('fill');
+    const chrome = useUiStore.getState().toolbarVisible;
+    useUiStore.getState().togglePhotoZen();
+    expect(useUiStore.getState()).toMatchObject({
+      photoZen: true,
+      focusInspect: 'fill',
+      toolbarVisible: chrome,
+    });
+    useUiStore.getState().togglePhotoZen();
+    expect(useUiStore.getState()).toMatchObject({
+      photoZen: false,
+      focusInspect: 'fill',
+      toolbarVisible: chrome,
+    });
+    useUiStore.getState().togglePhotoZen();
+    useUiStore.getState().exitFocus();
+    expect(useUiStore.getState().photoZen).toBe(false);
+    useUiStore.getState().togglePhotoZen();
+    expect(useUiStore.getState().photoZen).toBe(false);
+  });
+
+  it('restores chrome from 100 % without changing the zoom mode', () => {
+    useUiStore.getState().enterFocus();
+    useUiStore.getState().setFocusInspect('actual');
+    useUiStore.getState().togglePhotoZen();
+    expect(useUiStore.getState()).toMatchObject({
+      photoZen: false,
+      inspectImmersive: false,
+      focusInspect: 'actual',
+    });
+  });
+
+  it('starts compare with one shared detail and toggles the link without writing preferences', () => {
+    expect(useUiStore.getState().compareLinked).toBe(true);
+    useUiStore.getState().toggleCompareLinked();
+    expect(useUiStore.getState().compareLinked).toBe(false);
+    expect(useUiStore.getState().keepView).toBe(DEFAULT_UI_PREFERENCES.keepView);
   });
 
   it('keeps the technical journal closed on first use', () => {
     expect(useUiStore.getState().diagnosticConsoleOpen).toBe(false);
+  });
+
+  it('preserves unrelated custom shortcuts when a persisted binding conflicts', () => {
+    const parsed = parseUiPreferences(
+      JSON.stringify({
+        shortcutBindings: { ...DEFAULT_UI_PREFERENCES.shortcutBindings, zoomIn: 'f', enterFocus: 'v' },
+      }),
+    );
+    expect(parsed.shortcutBindings.enterFocus).toBe('v');
+    expect(parsed.shortcutBindings.zoomIn).toBe('f');
+  });
+
+  it('migrates legacy chords independently and is idempotent on version 2', () => {
+    const legacy = JSON.stringify({
+      shortcutBindings: {
+        enterFocus: 'V',
+        rotateClockwise: 'SHIFT+PRIMARY+R',
+        zoomIn: 'primary+shift++',
+        nextImage: 'malformed+key',
+      },
+    });
+    const parsed = parseUiPreferences(legacy);
+    expect(parsed.shortcutBindings).toMatchObject({
+      enterFocus: 'v',
+      rotateClockwise: 'primary+shift+r',
+      zoomIn: 'primary++',
+      nextImage: 'arrowright',
+    });
+    expect(parseUiPreferences(JSON.stringify({ ...parsed, shortcutBindingsVersion: 2 }))).toEqual(parsed);
   });
 
   it('starts with the practical minimal chrome preset', () => {
@@ -72,7 +144,7 @@ describe('UI store', () => {
       zoomSensitivity: 2,
       gridTargetHeight: 164,
     });
-    expect(parsed.shortcutBindings).toEqual(DEFAULT_UI_PREFERENCES.shortcutBindings);
+    expect(parsed.shortcutBindings).toEqual({ ...DEFAULT_UI_PREFERENCES.shortcutBindings, zoomIn: 'f' });
     expect(
       parseUiPreferences(
         JSON.stringify({
@@ -154,6 +226,9 @@ describe('UI store', () => {
   });
 
   it('keeps Ajuster at 100 % for small photos unless the user opts into upscaling', () => {
+    expect(parseUiPreferences(null).wheelAction).toBe('zoom');
+    expect(parseUiPreferences(JSON.stringify({ wheelAction: 'scroll' })).wheelAction).toBe('scroll');
+    expect(parseUiPreferences(JSON.stringify({ wheelAction: 'next' })).wheelAction).toBe('zoom');
     expect(parseUiPreferences(null).fitUpscaleSmall).toBe(false);
     expect(parseUiPreferences(JSON.stringify({ fitUpscaleSmall: true })).fitUpscaleSmall).toBe(true);
     expect(parseUiPreferences(JSON.stringify({ fitUpscaleSmall: 'yes' })).fitUpscaleSmall).toBe(false);

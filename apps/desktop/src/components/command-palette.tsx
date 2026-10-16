@@ -7,11 +7,24 @@ import {
 } from '@infinite-viewer/ui/tokens.stylex';
 import { Autocomplete } from '@base-ui/react/autocomplete';
 import { Dialog } from '@base-ui/react/dialog';
+import { Toggle } from '@base-ui/react/toggle';
+import { ToggleGroup } from '@base-ui/react/toggle-group';
 import * as stylex from '@stylexjs/stylex';
 import { Command, Image } from 'lucide-react';
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 
-import { MIN_LIBRARY_SEARCH_LENGTH, type LibrarySearchState } from '../hooks/use-library-search';
+import {
+  MIN_LIBRARY_SEARCH_LENGTH,
+  type LibrarySearchScopeKind,
+  type LibrarySearchState,
+} from '../hooks/use-library-search';
+import { useSearchThumbnails } from '../hooks/use-search-thumbnails';
+import {
+  currentThumbnailPlatform,
+  neighbourThumbnailUrl,
+  type ThumbnailPlatform,
+} from '../photo-filmstrip-model';
+import { librarySearchCapLabel } from '../search-thumbnails';
 import type { ThemeStyle } from '../stores/use-ui-store';
 import {
   assetToListItem,
@@ -24,14 +37,21 @@ import {
 
 const EMPTY_PALETTE_ASSETS: ReadonlyArray<BrowseAsset> = [];
 
+const EMPTY_SEARCH_SOURCES: ReadonlyArray<{ readonly rootId: string; readonly name: string }> = [];
+
 interface CommandPaletteProps {
   readonly open: boolean;
+  readonly searchOnly: boolean;
   readonly theme: ThemeMode;
   readonly themeStyle: ThemeStyle;
   readonly query: string;
   readonly commands: ReadonlyArray<PaletteCommand>;
   readonly rootAvailable: boolean;
+  readonly sourceSearch?: boolean;
+  readonly searchSourceNames?: ReadonlyArray<{ readonly rootId: string; readonly name: string }>;
   readonly librarySearch: LibrarySearchState;
+  readonly searchScope: LibrarySearchScopeKind;
+  readonly onSearchScopeChange: (scope: LibrarySearchScopeKind) => void;
   readonly onOpenChange: (open: boolean) => void;
   readonly onQueryChange: (query: string) => void;
   readonly onRunCommand: (command: PaletteCommand) => void;
@@ -188,6 +208,65 @@ const styles = stylex.create({
     color: viewerTokens.textMuted,
     fontSize: viewerTokens.fontSizeCaption,
   },
+  scopeRow: {
+    display: 'flex',
+    gap: 4,
+    padding: '8px 10px 0',
+  },
+  scopeButton: {
+    minHeight: 26,
+    padding: '0 8px',
+    border: 0,
+    borderRadius: viewerTokens.radiusSmall,
+    backgroundColor: {
+      default: 'transparent',
+      ':hover': viewerTokens.surfaceSelected,
+      ':is([data-pressed])': viewerTokens.focus,
+    },
+    color: {
+      default: viewerTokens.textMuted,
+      ':is([data-pressed])': viewerTokens.text,
+    },
+    fontSize: viewerTokens.fontSizeCaption,
+    cursor: 'pointer',
+    ':focus-visible': {
+      outline: `2px solid ${viewerTokens.focus}`,
+      outlineOffset: 1,
+    },
+  },
+  resultRow: {
+    gridTemplateColumns: '32px minmax(0, 1fr) auto',
+    minHeight: 40,
+  },
+  thumbnail: {
+    width: 32,
+    height: 32,
+    display: 'grid',
+    placeItems: 'center',
+    overflow: 'hidden',
+    borderRadius: viewerTokens.radiusSmall,
+    backgroundColor: viewerTokens.surface,
+    color: viewerTokens.textMuted,
+  },
+  thumbnailImage: {
+    width: '100%',
+    height: '100%',
+    objectFit: 'contain',
+  },
+  scopeOffer: {
+    marginTop: 8,
+    border: 0,
+    borderRadius: viewerTokens.radiusSmall,
+    backgroundColor: 'transparent',
+    color: viewerTokens.text,
+    fontSize: viewerTokens.fontSizeLabel,
+    textDecoration: 'underline',
+    cursor: 'pointer',
+    ':focus-visible': {
+      outline: `2px solid ${viewerTokens.focus}`,
+      outlineOffset: 2,
+    },
+  },
 });
 
 function paletteGroups(
@@ -207,20 +286,45 @@ function paletteGroups(
     : groupedCommands;
 }
 
+function SearchResultThumbnail({
+  asset,
+  platform,
+}: {
+  readonly asset: BrowseAsset;
+  readonly platform: ThumbnailPlatform;
+}) {
+  const src = neighbourThumbnailUrl(asset.previewCachePath, platform);
+  return (
+    <span data-search-location={asset.locationKey} {...stylex.props(styles.thumbnail)}>
+      {src ? (
+        <img alt="" src={src} {...stylex.props(styles.thumbnailImage)} />
+      ) : (
+        <Image size={15} aria-hidden="true" />
+      )}
+    </span>
+  );
+}
+
 export function CommandPalette({
   open,
+  searchOnly,
   theme,
   themeStyle,
   query,
   commands,
   rootAvailable,
+  sourceSearch = false,
+  searchSourceNames = EMPTY_SEARCH_SOURCES,
   librarySearch,
+  searchScope,
+  onSearchScopeChange,
   onOpenChange,
   onQueryChange,
   onRunCommand,
   onOpenAsset,
 }: CommandPaletteProps) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const [highlighted, setHighlighted] = useState<PaletteListItem | null>(null);
   const searchActive = query.trim().length >= MIN_LIBRARY_SEARCH_LENGTH;
   const closeFromEscape = useEffectEvent(() => onOpenChange(false));
@@ -230,6 +334,16 @@ export function CommandPalette({
       : EMPTY_PALETTE_ASSETS;
   const groups = useMemo(() => paletteGroups(commands, query, assets), [assets, commands, query]);
   const items = useMemo(() => groups.flatMap((group) => [...group.items]), [groups]);
+  const thumbnailPlatform = currentThumbnailPlatform(
+    typeof window !== 'undefined' && window.__TAURI_INTERNALS__ !== undefined,
+    typeof navigator === 'undefined' ? '' : navigator.platform,
+  );
+  const capLabel = librarySearchCapLabel(assets.length, librarySearch.page?.total ?? 0);
+  useSearchThumbnails(assets, listRef, open && searchActive);
+  const selectScope = (groupValue: ReadonlyArray<string>) => {
+    const next = groupValue[0];
+    if (next === 'active' || next === 'library') onSearchScopeChange(next);
+  };
 
   useEffect(() => {
     if (!open) return undefined;
@@ -256,7 +370,7 @@ export function CommandPalette({
         <Dialog.Backdrop {...stylex.props(styles.backdrop)} />
         <Dialog.Popup
           data-testid="command-palette"
-          aria-label="Palette de commandes"
+          aria-label={searchOnly ? 'Rechercher des images' : 'Palette de commandes'}
           initialFocus={inputRef}
           {...stylex.props(
             styles.palette,
@@ -286,34 +400,65 @@ export function CommandPalette({
             }}
           >
             <div {...stylex.props(styles.header)}>
-              <Command size={16} strokeWidth={1.7} aria-hidden="true" />
+              {searchOnly ? (
+                <Image size={16} strokeWidth={1.7} aria-hidden="true" />
+              ) : (
+                <Command size={16} strokeWidth={1.7} aria-hidden="true" />
+              )}
               <Autocomplete.Input
                 data-testid="command-palette-input"
+                maxLength={512}
                 ref={inputRef}
-                placeholder="Rechercher une image ou une commande…"
-                aria-label="Rechercher une image ou une commande"
+                placeholder={searchOnly ? 'Rechercher une image…' : 'Rechercher une image ou une commande…'}
+                aria-label={searchOnly ? 'Rechercher une image' : 'Rechercher une image ou une commande'}
                 {...stylex.props(styles.input)}
               />
-              <Dialog.Close aria-label="Fermer la palette de commandes" {...stylex.props(styles.escape)}>
+              <Dialog.Close
+                aria-label={searchOnly ? 'Fermer la recherche' : 'Fermer la palette de commandes'}
+                {...stylex.props(styles.escape)}
+              >
                 Esc
               </Dialog.Close>
             </div>
+            <ToggleGroup
+              value={[searchScope]}
+              onValueChange={selectScope}
+              aria-label="Périmètre de recherche"
+              {...stylex.props(styles.scopeRow)}
+            >
+              <Toggle value="active" data-testid="search-scope-active" {...stylex.props(styles.scopeButton)}>
+                Vue active
+              </Toggle>
+              <Toggle
+                value="library"
+                data-testid="search-scope-library"
+                {...stylex.props(styles.scopeButton)}
+              >
+                {sourceSearch ? 'Toutes les sources' : 'Toute la bibliothèque'}
+              </Toggle>
+            </ToggleGroup>
             <Autocomplete.Status {...stylex.props(styles.announcement)}>
-              {highlighted
-                ? highlighted.disabled
-                  ? `${highlighted.label} indisponible`
-                  : highlighted.label
-                : groups.length === 0
-                  ? query.trim()
-                    ? 'Aucune commande ni image.'
-                    : `Saisissez au moins ${MIN_LIBRARY_SEARCH_LENGTH} caractères pour rechercher une image.`
-                  : `${groups.reduce((count, group) => count + group.items.length, 0)} résultat(s)`}
+              {`${capLabel ? `${capLabel}. ` : ''}${
+                highlighted
+                  ? highlighted.disabled
+                    ? `${highlighted.label} indisponible`
+                    : highlighted.label
+                  : groups.length === 0
+                    ? query.trim()
+                      ? searchOnly
+                        ? 'Aucune image.'
+                        : 'Aucune commande ni image.'
+                      : `Saisissez au moins ${MIN_LIBRARY_SEARCH_LENGTH} caractères pour rechercher une image.`
+                    : `${groups.reduce((count, group) => count + group.items.length, 0)} résultat(s)`
+              }`}
             </Autocomplete.Status>
-            <div {...stylex.props(styles.list)}>
+            <div ref={listRef} {...stylex.props(styles.list)}>
               <Autocomplete.Empty>
                 <div {...stylex.props(styles.empty)}>
                   {query.trim()
-                    ? 'Aucune commande ni image.'
+                    ? searchOnly
+                      ? 'Aucune image.'
+                      : 'Aucune commande ni image.'
                     : `Saisissez au moins ${MIN_LIBRARY_SEARCH_LENGTH} caractères pour rechercher une image.`}
                 </div>
               </Autocomplete.Empty>
@@ -335,7 +480,7 @@ export function CommandPalette({
                               ? 'library-search-result'
                               : undefined
                         }
-                        {...stylex.props(styles.command)}
+                        {...stylex.props(styles.command, item.asset && styles.resultRow)}
                         onClick={() => runItem(item)}
                       >
                         {item.command ? (
@@ -346,10 +491,15 @@ export function CommandPalette({
                           </>
                         ) : item.asset ? (
                           <>
-                            <Image size={15} aria-hidden="true" {...stylex.props(styles.commandIcon)} />
+                            <SearchResultThumbnail asset={item.asset} platform={thumbnailPlatform} />
                             <span {...stylex.props(styles.resultText)}>
                               <span {...stylex.props(styles.resultName)}>{item.asset.fileName}</span>
-                              <span {...stylex.props(styles.resultPath)}>{item.asset.relativePath}</span>
+                              <span {...stylex.props(styles.resultPath)}>
+                                {sourceSearch
+                                  ? `${searchSourceNames.find((source) => source.rootId === item.asset?.rootId)?.name ?? 'Dossier'} · `
+                                  : ''}
+                                {item.asset.relativePath}
+                              </span>
                             </span>
                             <span {...stylex.props(styles.commandMeta)}>
                               {item.asset.width && item.asset.height
@@ -375,7 +525,29 @@ export function CommandPalette({
                     </div>
                   ) : librarySearch.status === 'success' && librarySearch.page?.assets.length === 0 ? (
                     <div {...stylex.props(styles.searchStatus)}>
-                      Aucune image trouvée. Essayez un nom de fichier ou un dossier.
+                      {searchScope === 'active' ? (
+                        <>
+                          Aucune image dans la vue active.
+                          <button
+                            type="button"
+                            data-testid="search-scope-offer-library"
+                            {...stylex.props(styles.scopeOffer)}
+                            onClick={() => onSearchScopeChange('library')}
+                          >
+                            {sourceSearch
+                              ? 'Chercher dans toutes les sources'
+                              : 'Chercher dans toute la bibliothèque'}
+                          </button>
+                        </>
+                      ) : sourceSearch ? (
+                        'Aucune image dans ces sources.'
+                      ) : (
+                        'Aucune image dans la bibliothèque.'
+                      )}
+                    </div>
+                  ) : capLabel ? (
+                    <div data-testid="library-search-cap" {...stylex.props(styles.searchStatus)}>
+                      {capLabel}
                     </div>
                   ) : librarySearch.status === 'loading' || librarySearch.status === 'idle' ? (
                     <div {...stylex.props(styles.searchStatus)}>Recherche…</div>

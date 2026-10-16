@@ -1,11 +1,28 @@
 import type { ViewerSessionPage } from '@infinite-viewer/contracts';
 import { VIEWER_COMMANDS, VIEWER_EVENTS, ViewerSessionPageSchema } from '@infinite-viewer/contracts';
-import { Schema } from 'effect';
+import { Effect, Schema } from 'effect';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
 function hasTauriRuntime(): boolean {
   return typeof window !== 'undefined' && window.__TAURI_INTERNALS__ !== undefined;
+}
+
+export async function retireViewerSession(expectedOpenRevision?: number): Promise<string | null> {
+  if (!hasTauriRuntime()) return null;
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      if (expectedOpenRevision !== undefined)
+        yield* Schema.decodeUnknown(
+          Schema.Number.pipe(Schema.int(), Schema.between(0, Number.MAX_SAFE_INTEGER)),
+        )(expectedOpenRevision);
+      const payload = yield* Effect.tryPromise({
+        try: () => invoke<unknown>(VIEWER_COMMANDS.retire, { expectedOpenRevision }),
+        catch: (cause) => new Error(String(cause)),
+      });
+      return yield* Schema.decodeUnknown(Schema.NullOr(Schema.UUID))(payload);
+    }),
+  );
 }
 
 function decodePage(payload: unknown): ViewerSessionPage {

@@ -1,4 +1,5 @@
 import { Dialog } from '@base-ui/react/dialog';
+import { Input } from '@base-ui/react/input';
 import { Switch } from '@base-ui/react/switch';
 import { Tabs } from '@base-ui/react/tabs';
 import {
@@ -10,15 +11,23 @@ import {
 import * as stylex from '@stylexjs/stylex';
 import { Command, Eye, HardDrive, Keyboard, Palette, SlidersHorizontal, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import {
+  EDITABLE_SHORTCUT_ACTIONS,
+  EDITABLE_SHORTCUT_REGISTRY,
+  ZEIGER_SHORTCUT_BINDINGS,
+} from '../shortcut-registry';
 
 import {
   DEFAULT_SHORTCUT_BINDINGS,
+  fixedShortcutDisplayLabel,
   shortcutConflict,
   shortcutDisplayLabel,
   shortcutFromKeyboardEvent,
   type EditableShortcutAction,
 } from '../shortcut-bindings';
 import { PHOTO_BACKGROUND_LABELS, PHOTO_BACKGROUNDS, type PhotoBackground } from '../photo-background-model';
+import { searchShortcutActions } from '../shortcut-search';
+import { WHEEL_ACTION_LABELS, WHEEL_ACTIONS } from '../wheel-action-model';
 import { SLIDESHOW_INTERVALS_MS, slideshowIntervalLabel, type SlideshowIntervalMs } from '../slideshow-model';
 import {
   MAX_FONT_SCALE,
@@ -48,16 +57,12 @@ interface PreferencesPanelProps {
   readonly onReset: () => void;
 }
 
-const shortcutLabels: ReadonlyArray<readonly [EditableShortcutAction, string, string]> = [
-  ['enterFocus', 'Ouvrir l’image en Photo', 'Le double-clic reste toujours disponible.'],
-  ['previousImage', 'Image précédente', 'Actif en Focus et en comparaison.'],
-  ['nextImage', 'Image suivante', 'Actif en Focus et en comparaison.'],
-  ['toggleFavorite', 'Ajouter ou retirer des favoris', 'S’applique à la sélection active.'],
-  ['rotateClockwise', 'Rotation à droite', 'Rotation non destructive.'],
-  ['rotateCounterclockwise', 'Rotation à gauche', 'Rotation non destructive.'],
-  ['zoomIn', 'Agrandir ou zoomer', 'Taille des vignettes en Grid ; zoom de la vue en Canvas et Focus.'],
-  ['zoomOut', 'Réduire ou dézoomer', 'Taille des vignettes en Grid ; zoom de la vue en Canvas et Focus.'],
-];
+const shortcutLabels: ReadonlyArray<readonly [EditableShortcutAction, string, string]> =
+  EDITABLE_SHORTCUT_ACTIONS.map((action) => [
+    action,
+    EDITABLE_SHORTCUT_REGISTRY[action].label,
+    EDITABLE_SHORTCUT_REGISTRY[action].hint,
+  ]);
 
 const cacheBudgetLabels: ReadonlyArray<readonly [PreviewCacheBudgetMib, string]> = [
   [512, '512 MiB'],
@@ -172,6 +177,22 @@ const styles = stylex.create({
     color: viewerTokens.textMuted,
     fontSize: viewerTokens.fontSizeBody,
     lineHeight: 1.5,
+  },
+  search: {
+    boxSizing: 'border-box',
+    width: '100%',
+    minHeight: 34,
+    margin: '6px 0 12px',
+    padding: '6px 10px',
+    borderWidth: 1,
+    borderStyle: 'solid',
+    borderColor: viewerTokens.border,
+    borderRadius: viewerTokens.radiusSmall,
+    backgroundColor: viewerTokens.surface,
+    color: viewerTokens.text,
+    fontFamily: viewerTokens.fontSans,
+    fontSize: viewerTokens.fontSizeBody,
+    ':focus-visible': { outline: `2px solid ${viewerTokens.focus}`, outlineOffset: 1 },
   },
   group: { marginTop: 22 },
   groupTitle: { margin: '0 0 7px', fontSize: viewerTokens.fontSizeBody, fontWeight: 650 },
@@ -378,11 +399,31 @@ export function PreferencesPanel({
   const [tab, setTab] = useState('appearance');
   const [recording, setRecording] = useState<EditableShortcutAction | null>(null);
   const [shortcutError, setShortcutError] = useState<string | null>(null);
+  const [shortcutQuery, setShortcutQuery] = useState('');
   const macPlatform = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform);
+  const visibleShortcutActions = searchShortcutActions(
+    shortcutQuery,
+    preferences.shortcutBindings,
+    macPlatform,
+  );
+  const shortcutIssues = EDITABLE_SHORTCUT_ACTIONS.flatMap((action) => {
+    const conflict = shortcutConflict(
+      preferences.shortcutBindings,
+      action,
+      preferences.shortcutBindings[action],
+      macPlatform,
+    );
+    if (!conflict) return [];
+    const reason =
+      conflict.kind === 'reserved' ? conflict.label : EDITABLE_SHORTCUT_REGISTRY[conflict.action].label;
+    return [{ action, label: EDITABLE_SHORTCUT_REGISTRY[action].label, reason }];
+  });
 
   useEffect(() => {
     if (!recording) return undefined;
     const capture = (event: KeyboardEvent) => {
+      const shortcut = shortcutFromKeyboardEvent(event);
+      if (!shortcut) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       if (event.key === 'Escape') {
@@ -390,8 +431,6 @@ export function PreferencesPanel({
         setShortcutError(null);
         return;
       }
-      const shortcut = shortcutFromKeyboardEvent(event);
-      if (!shortcut) return;
       const conflict = shortcutConflict(preferences.shortcutBindings, recording, shortcut);
       if (conflict) {
         const label =
@@ -584,7 +623,10 @@ export function PreferencesPanel({
                 <h2 {...stylex.props(styles.panelTitle)}>Interface</h2>
                 <p {...stylex.props(styles.panelIntro)}>
                   Gardez uniquement les commandes utiles à votre façon de travailler. La barre et l’inspecteur
-                  restent ancrés ; le dock spatial est flottant. Le raccourci {macPlatform ? '⌘,' : 'Ctrl+,'}{' '}
+                  restent ancrés ; le dock spatial est flottant. Le raccourci{' '}
+                  <span data-testid="preferences-open-shortcut">
+                    {fixedShortcutDisplayLabel('preferences', macPlatform)}
+                  </span>{' '}
                   rouvre toujours ce panneau.
                 </p>
                 <section aria-labelledby="preset-heading">
@@ -675,9 +717,16 @@ export function PreferencesPanel({
                   quand ils sont masqués.
                 </p>
                 <ToggleRow
+                  id="pref-auto-hide-photo-controls"
+                  label="Commandes Photo discrètes"
+                  hint="La navigation, la pellicule et le dock s’effacent hors survol. Le clavier les révèle toujours."
+                  checked={preferences.autoHidePhotoControls}
+                  onCheckedChange={(autoHidePhotoControls) => onUpdate({ autoHidePhotoControls })}
+                />
+                <ToggleRow
                   id="pref-keep-view"
                   label="Conserver le zoom"
-                  hint="Garde l’échelle et le centre d’une photo à l’autre. Sinon chaque image s’ajuste."
+                  hint="Garde l’échelle et le centre d’une photo à l’autre. Sinon chaque image reprend Ajuster ou Remplir."
                   checked={preferences.keepView}
                   onCheckedChange={(keepView) => onUpdate({ keepView })}
                 />
@@ -737,8 +786,8 @@ export function PreferencesPanel({
                 />
                 <ToggleRow
                   id="pref-photo-filmstrip"
-                  label="Filmstrip"
-                  hint="Rail des images voisines en Photo. Les cellules affichent le nom, pas un aperçu."
+                  label="Images voisines"
+                  hint="Rail des photos autour de l’image en cours. La vignette apparaît quand l’aperçu est en cache ; sinon, le nom."
                   checked={preferences.photoFilmstripVisible}
                   onCheckedChange={(photoFilmstripVisible) => onUpdate({ photoFilmstripVisible })}
                 />
@@ -789,6 +838,33 @@ export function PreferencesPanel({
                   checked={preferences.zoomControlsVisible}
                   onCheckedChange={(zoomControlsVisible) => onUpdate({ zoomControlsVisible })}
                 />
+                <div {...stylex.props(styles.row)}>
+                  <div {...stylex.props(styles.rowText)}>
+                    <p id="wheel-action-label" {...stylex.props(styles.rowLabel)}>
+                      Molette
+                    </p>
+                    <p id="wheel-action-hint" {...stylex.props(styles.rowHint)}>
+                      En Photo, en comparaison et sur le Canvas. Ctrl+molette et le pincement zooment
+                      toujours. La grille continue de défiler.
+                    </p>
+                  </div>
+                </div>
+                <div
+                  aria-labelledby="wheel-action-label"
+                  aria-describedby="wheel-action-hint"
+                  {...stylex.props(styles.segmented)}
+                >
+                  {WHEEL_ACTIONS.map((action) => (
+                    <Segment
+                      key={action}
+                      active={preferences.wheelAction === action}
+                      testId={`pref-wheel-${action}`}
+                      onClick={() => onUpdate({ wheelAction: action })}
+                    >
+                      {WHEEL_ACTION_LABELS[action]}
+                    </Segment>
+                  ))}
+                </div>
                 <div {...stylex.props(styles.row)}>
                   <div {...stylex.props(styles.rowText)}>
                     <p id="zoom-sensitivity-label" {...stylex.props(styles.rowLabel)}>
@@ -853,31 +929,83 @@ export function PreferencesPanel({
                   Cliquez sur une touche puis saisissez la nouvelle combinaison. Échap annule
                   l’enregistrement.
                 </p>
+                <button
+                  type="button"
+                  data-testid="shortcut-preset-zeiger"
+                  {...stylex.props(styles.textAction)}
+                  onClick={() =>
+                    onUpdate({ shortcutBindings: ZEIGER_SHORTCUT_BINDINGS, autoHidePhotoControls: true })
+                  }
+                >
+                  Navigation Zeiger · WASD, Q/E, virgule/point
+                </button>
+                <p {...stylex.props(styles.groupHint)}>
+                  Ce profil remplace les raccourcis personnalisés et active les commandes Photo discrètes. Les
+                  chiffres restent réservés au classement ; Ajuster / 100 % / Remplir utilisent{' '}
+                  {macPlatform ? '⌘' : 'Ctrl'}0 / 1 / 2. Comparer passe à Maj+C, le diaporama à Maj+S.
+                </p>
                 <section aria-label="Raccourcis personnalisables">
-                  {shortcutLabels.map(([action, label, hint]) => (
-                    <div key={action} {...stylex.props(styles.row)}>
-                      <div {...stylex.props(styles.rowText)}>
-                        <p {...stylex.props(styles.rowLabel)}>{label}</p>
-                        <p {...stylex.props(styles.rowHint)}>{hint}</p>
+                  <Input
+                    type="search"
+                    aria-label="Rechercher un raccourci"
+                    placeholder="Rechercher une action ou une touche…"
+                    data-testid="shortcut-search"
+                    value={shortcutQuery}
+                    {...stylex.props(styles.search)}
+                    onFocus={() => setRecording(null)}
+                    onValueChange={setShortcutQuery}
+                  />
+                  <output {...stylex.props(styles.groupHint)}>
+                    {visibleShortcutActions.length === 0
+                      ? 'Aucun raccourci ne correspond à cette recherche.'
+                      : `${visibleShortcutActions.length} ${visibleShortcutActions.length === 1 ? 'action' : 'actions'}`}
+                  </output>
+                  {visibleShortcutActions.map((action) => {
+                    const { label, hint } = EDITABLE_SHORTCUT_REGISTRY[action];
+                    return (
+                      <div key={action} {...stylex.props(styles.row)}>
+                        <div {...stylex.props(styles.rowText)}>
+                          <p {...stylex.props(styles.rowLabel)}>{label}</p>
+                          <p id={`shortcut-hint-${action}`} {...stylex.props(styles.rowHint)}>
+                            {hint}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          data-testid={`shortcut-${action}`}
+                          aria-label={`Modifier le raccourci ${label}`}
+                          aria-describedby={`shortcut-hint-${action}${shortcutIssues.some((issue) => issue.action === action) ? ` shortcut-issue-${action}` : ''}`}
+                          aria-pressed={recording === action}
+                          {...stylex.props(styles.shortcut, recording === action && styles.recording)}
+                          onClick={() => {
+                            setRecording(action);
+                            setShortcutError(null);
+                          }}
+                        >
+                          {recording === action
+                            ? 'Saisissez…'
+                            : shortcutDisplayLabel(preferences.shortcutBindings[action], macPlatform)}
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        data-testid={`shortcut-${action}`}
-                        aria-label={`Modifier le raccourci ${label}`}
-                        aria-pressed={recording === action}
-                        {...stylex.props(styles.shortcut, recording === action && styles.recording)}
-                        onClick={() => {
-                          setRecording(action);
-                          setShortcutError(null);
-                        }}
-                      >
-                        {recording === action
-                          ? 'Saisissez…'
-                          : shortcutDisplayLabel(preferences.shortcutBindings[action], macPlatform)}
-                      </button>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </section>
+                {shortcutIssues.length > 0 ? (
+                  <section
+                    aria-label="Raccourcis à corriger"
+                    data-testid="shortcut-binding-issues"
+                    {...stylex.props(styles.inlineError)}
+                  >
+                    <p>Ces raccourcis sont conservés mais désactivés. Choisissez une autre combinaison :</p>
+                    <ul>
+                      {shortcutIssues.map((issue) => (
+                        <li key={issue.action} id={`shortcut-issue-${issue.action}`}>
+                          {issue.label} : déjà utilisé pour « {issue.reason} ».
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                ) : null}
                 {shortcutError ? (
                   <p role="alert" {...stylex.props(styles.inlineError)}>
                     {shortcutError}

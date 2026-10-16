@@ -11,6 +11,7 @@ interface ViewerOptionsMenuProps {
   readonly interfaceMode: InterfaceMode;
   readonly theme: ThemeMode;
   readonly onResetCamera: () => void;
+  readonly onOpenTrashHistory?: (() => void) | undefined;
   readonly onSetTheme: (theme: ThemeMode) => void;
   readonly onToggleInterfaceMode: () => void;
 }
@@ -32,10 +33,12 @@ const styles = stylex.create({
     ':focus-visible': { outline: `2px solid ${viewerTokens.focus}`, outlineOffset: 1 },
     ':is([data-popup-open])': { backgroundColor: viewerTokens.surfaceSelected, color: viewerTokens.text },
   },
-  positioner: { zIndex: 80 },
+  positioner: { zIndex: 80, transition: 'none', animation: 'none' },
   popup: {
     width: chromeMetrics.menuWidth,
     padding: 4,
+    transition: 'none',
+    animation: 'none',
     border: `1px solid ${viewerTokens.border}`,
     borderRadius: viewerTokens.radiusMedium,
     backgroundColor: viewerTokens.chrome,
@@ -60,6 +63,8 @@ const styles = stylex.create({
     textAlign: 'left',
     cursor: 'default',
     outline: 'none',
+    transition: 'none',
+    animation: 'none',
     ':is([data-highlighted])': {
       backgroundColor: viewerTokens.surfaceSelected,
       boxShadow: `inset 0 0 0 2px ${viewerTokens.focus}`,
@@ -71,6 +76,7 @@ export function ViewerOptionsMenu({
   interfaceMode,
   theme,
   onResetCamera,
+  onOpenTrashHistory,
   onSetTheme,
   onToggleInterfaceMode,
 }: ViewerOptionsMenuProps) {
@@ -134,6 +140,15 @@ export function ViewerOptionsMenu({
                 )}
                 {theme === 'dark' ? 'Passer en mode clair' : 'Passer en mode sombre'}
               </Menu.Item>
+              {onOpenTrashHistory ? (
+                <Menu.Item
+                  data-testid="trash-history-open"
+                  onClick={onOpenTrashHistory}
+                  {...stylex.props(styles.item)}
+                >
+                  Historique de corbeille
+                </Menu.Item>
+              ) : null}
             </Menu.Popup>
           </Menu.Positioner>
         </Menu.Portal>

@@ -44,6 +44,7 @@ export const librarySidebarStyles = stylex.create({
     gridTemplateColumns: 'minmax(0, 1fr) 28px',
     gap: 2,
   },
+  sourceRow: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)' },
   collectionAction: {
     width: 28,
     height: chromeMetrics.controlSize,

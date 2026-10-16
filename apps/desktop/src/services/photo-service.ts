@@ -8,6 +8,12 @@ import type {
 } from '@infinite-viewer/contracts';
 import { PHOTO_COMMANDS } from '@infinite-viewer/contracts';
 import { invoke } from '@tauri-apps/api/core';
+import { Effect, Schema } from 'effect';
+import {
+  PhotoSelectionPayloadSchema,
+  PhotoTrashResultSchema,
+  PhotoUndoTrashResultSchema,
+} from '@infinite-viewer/contracts';
 
 import { isE2EMode } from '../e2e-mode';
 
@@ -48,13 +54,34 @@ export async function openSelectionWith(payload: PhotoSelectionPayload): Promise
 }
 
 export async function moveSelectionToTrash(payload: PhotoSelectionPayload): Promise<PhotoTrashResult> {
-  if (!hasTauriRuntime()) return { trashed: false, canUndo: false };
-  return invoke<PhotoTrashResult>(PHOTO_COMMANDS.moveToTrash, { payload });
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      const selection = yield* Schema.decodeUnknown(PhotoSelectionPayloadSchema)(payload);
+      const raw = yield* Effect.tryPromise({
+        try: () =>
+          hasTauriRuntime()
+            ? invoke<unknown>(PHOTO_COMMANDS.moveToTrash, { payload: selection })
+            : (e2eAdapter?.moveToTrash?.(selection) ?? Promise.resolve({ trashed: false, canUndo: false })),
+        catch: (cause) => new Error('La mise à la corbeille a échoué.', { cause }),
+      });
+      return yield* Schema.decodeUnknown(PhotoTrashResultSchema)(raw);
+    }),
+  );
 }
 
 export async function undoLastTrash(): Promise<PhotoUndoTrashResult> {
-  if (!hasTauriRuntime()) return { restored: false };
-  return invoke<PhotoUndoTrashResult>(PHOTO_COMMANDS.undoTrash);
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      const raw = yield* Effect.tryPromise({
+        try: () =>
+          hasTauriRuntime()
+            ? invoke<unknown>(PHOTO_COMMANDS.undoTrash)
+            : (e2eAdapter?.undoTrash?.() ?? Promise.resolve({ restored: false })),
+        catch: (cause) => new Error('La restauration a échoué.', { cause }),
+      });
+      return yield* Schema.decodeUnknown(PhotoUndoTrashResultSchema)(raw);
+    }),
+  );
 }
 
 export const EMPTY_PHOTO_INSPECT_INFO: PhotoInspectInfo = {
@@ -71,7 +98,42 @@ export const EMPTY_PHOTO_INSPECT_INFO: PhotoInspectInfo = {
   histogram: null,
 };
 
+export type PhotoFileAction =
+  | 'copyImage'
+  | 'copyName'
+  | 'copyFile'
+  | 'copyPath'
+  | 'revealInFileManager'
+  | 'openDefault'
+  | 'openWith';
+
+export async function runPhotoFileAction(
+  action: PhotoFileAction,
+  payload: PhotoSelectionPayload,
+): Promise<void> {
+  await Effect.runPromise(
+    Schema.decodeUnknown(PhotoSelectionPayloadSchema)(payload).pipe(
+      Effect.flatMap((selection) =>
+        Effect.tryPromise({
+          try: async () => {
+            if (hasTauriRuntime()) {
+              await invoke(PHOTO_COMMANDS[action], { payload: selection });
+              return;
+            }
+            if (e2eAdapter?.fileAction) return e2eAdapter.fileAction(action, selection);
+            throw new Error('File actions require the desktop application');
+          },
+          catch: (cause) => (cause instanceof Error ? cause : new Error('L’action fichier a échoué')),
+        }),
+      ),
+    ),
+  );
+}
+
 interface PhotoServiceE2EAdapter {
+  readonly moveToTrash?: (payload: PhotoSelectionPayload) => Promise<unknown>;
+  readonly undoTrash?: () => Promise<unknown>;
+  readonly fileAction?: (action: PhotoFileAction, payload: PhotoSelectionPayload) => Promise<void>;
   readonly inspectSelection?: (payload: PhotoSelectionPayload) => Promise<PhotoInspectInfo>;
 }
 

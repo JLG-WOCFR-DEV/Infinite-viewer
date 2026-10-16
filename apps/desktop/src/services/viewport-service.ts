@@ -20,9 +20,42 @@ import type {
   ViewportFocusInspectPayload,
   ViewportFocusFitPolicyPayload,
   ViewportKeepViewPayload,
+  ViewportCompareLinkPayload,
+  ViewportBoardFitPayload,
+  ViewportBoardFitResult,
+  ViewportBoardOverviewRevealPayload,
+  ViewportBoardOverviewRevealResult,
+  ViewportBoardSelectionPayload,
+  ViewportBoardSelectionResult,
 } from '@infinite-viewer/contracts';
-import { VIEWPORT_COMMANDS, PREVIEW_CACHE_COMMANDS } from '@infinite-viewer/contracts';
+import {
+  VIEWPORT_COMMANDS,
+  PREVIEW_CACHE_COMMANDS,
+  ViewportBoardFitPayloadSchema,
+  ViewportBoardFitResultSchema,
+  ViewportBoardOverviewRevealPayloadSchema,
+  ViewportBoardOverviewRevealResultSchema,
+  ViewportBoardSelectionPayloadSchema,
+  ViewportBoardSelectionResultSchema,
+} from '@infinite-viewer/contracts';
 import { invoke } from '@tauri-apps/api/core';
+import { Effect, Schema } from 'effect';
+import { isE2EMode } from '../e2e-mode';
+import { ViewportColorReadoutSchema, type ViewportColorReadout } from '@infinite-viewer/contracts';
+
+export async function setViewportPixelGrid(enabled: boolean): Promise<void> {
+  if (!hasTauriRuntime()) return;
+  await Effect.runPromise(Effect.tryPromise(() => invoke(VIEWPORT_COMMANDS.setPixelGrid, { enabled })));
+}
+
+export async function readViewportColor(payload: ViewportPickPayload): Promise<ViewportColorReadout> {
+  if (!hasTauriRuntime()) throw new Error('La pipette est disponible dans l’application desktop.');
+  return Effect.runPromise(
+    Effect.tryPromise(() => invoke<unknown>(VIEWPORT_COMMANDS.readColor, { payload })).pipe(
+      Effect.flatMap(Schema.decodeUnknown(ViewportColorReadoutSchema)),
+    ),
+  );
+}
 
 const browserFallback: ViewportSyncResult = {
   ready: false,
@@ -36,6 +69,47 @@ const browserFallback: ViewportSyncResult = {
 
 function hasTauriRuntime(): boolean {
   return typeof window !== 'undefined' && window.__TAURI_INTERNALS__ !== undefined;
+}
+let boardSelectionAdapter: ((payload: ViewportBoardSelectionPayload) => Promise<unknown>) | null = null;
+export function installBoardSelectionE2EAdapter(
+  adapter: (payload: ViewportBoardSelectionPayload) => Promise<unknown>,
+) {
+  if (
+    !isE2EMode(
+      import.meta.env.MODE,
+      import.meta.env['VITE_INFINITE_VIEWER_E2E'],
+      import.meta.env['VITE_ATLAS_E2E'],
+    )
+  )
+    throw new Error('Selection fixtures require an E2E build.');
+  boardSelectionAdapter = adapter;
+}
+export async function selectViewportBoard(
+  payload: ViewportBoardSelectionPayload,
+): Promise<ViewportBoardSelectionResult> {
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      const request = yield* Schema.decodeUnknown(ViewportBoardSelectionPayloadSchema)(payload);
+      const raw = yield* Effect.tryPromise({
+        try: () =>
+          hasTauriRuntime()
+            ? invoke<unknown>(VIEWPORT_COMMANDS.selectBoard, { payload: request })
+            : boardSelectionAdapter
+              ? boardSelectionAdapter(request)
+              : Promise.reject(new Error('La sélection des moodboards nécessite l’application native.')),
+        catch: (cause) => new Error('La sélection du moodboard n’a pas pu être actualisée.', { cause }),
+      });
+      const result = yield* Schema.decodeUnknown(ViewportBoardSelectionResultSchema)(raw);
+      if (
+        result.boardId.toLowerCase() !== request.boardContext.boardId.toLowerCase() ||
+        result.revision !== request.boardContext.revision
+      )
+        return yield* Effect.fail(
+          new Error('La sélection concerne un autre document ou une autre révision.'),
+        );
+      return result;
+    }),
+  );
 }
 
 export async function syncViewport(payload: ViewportSyncPayload): Promise<ViewportSyncResult> {
@@ -52,6 +126,33 @@ export async function setViewportScene(payload: ViewportScenePayload): Promise<V
   }
 
   return invoke<ViewportSyncResult>(VIEWPORT_COMMANDS.setScene, { payload });
+}
+
+/** A semantic action; canonical fit geometry and animated camera never leave Rust. */
+export async function fitViewportBoard(payload: ViewportBoardFitPayload): Promise<ViewportBoardFitResult> {
+  if (!hasTauriRuntime())
+    throw new Error('Le cadrage du document est disponible dans l’application desktop.');
+  return Effect.runPromise(
+    Schema.decodeUnknown(ViewportBoardFitPayloadSchema)(payload).pipe(
+      Effect.flatMap((decoded) =>
+        Effect.tryPromise(() => invoke(VIEWPORT_COMMANDS.fitBoard, { payload: decoded })),
+      ),
+      Effect.flatMap(Schema.decodeUnknown(ViewportBoardFitResultSchema)),
+    ),
+  );
+}
+export async function revealViewportBoardOverview(
+  payload: ViewportBoardOverviewRevealPayload,
+): Promise<ViewportBoardOverviewRevealResult> {
+  if (!hasTauriRuntime()) throw new Error('L’aperçu spatial est disponible dans l’application desktop.');
+  return Effect.runPromise(
+    Schema.decodeUnknown(ViewportBoardOverviewRevealPayloadSchema)(payload).pipe(
+      Effect.flatMap((decoded) =>
+        Effect.tryPromise(() => invoke(VIEWPORT_COMMANDS.revealBoardOverview, { payload: decoded })),
+      ),
+      Effect.flatMap(Schema.decodeUnknown(ViewportBoardOverviewRevealResultSchema)),
+    ),
+  );
 }
 
 export async function pickViewportAsset(payload: ViewportPickPayload): Promise<ViewportPickResult> {
@@ -117,6 +218,7 @@ const EMPTY_DISPLAYED_PREVIEW: ViewportDisplayedPreviewSnapshot = {
   deferredUploads: 0,
   screenCssWidth: null,
   zoomPercent: null,
+  previewLimited: false,
   screenCssHeight: null,
   dpiScale: 1,
 };
@@ -215,6 +317,15 @@ export async function setViewportFocusInspect(
     return { ...browserFallback, instanceCount: browserFallback.instanceCount };
   }
   return invoke<ViewportSyncResult>(VIEWPORT_COMMANDS.setFocusInspect, { payload });
+}
+
+export async function setViewportCompareLink(
+  payload: ViewportCompareLinkPayload,
+): Promise<ViewportSyncResult> {
+  if (!hasTauriRuntime()) {
+    return { ...browserFallback, instanceCount: browserFallback.instanceCount };
+  }
+  return invoke<ViewportSyncResult>(VIEWPORT_COMMANDS.setCompareLink, { payload });
 }
 
 export async function setViewportKeepView(payload: ViewportKeepViewPayload): Promise<ViewportSyncResult> {

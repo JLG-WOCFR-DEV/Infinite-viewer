@@ -122,6 +122,28 @@ describe('browse and preview scheduling', () => {
     expect(candidates.every(({ priority }) => priority === 'focus')).toBe(true);
   });
 
+  it('requests cheap thumbnails for the visible rail on a cold Photo entry', () => {
+    const candidates = buildPreviewCandidates(
+      assets,
+      visibility(1),
+      'focus',
+      locationKey(0),
+      [],
+      false,
+      null,
+      0,
+      true,
+    );
+    expect(
+      candidates.filter(({ lod }) => lod === BROWSE_PREVIEW_EDGE).map(({ asset: item }) => item.layoutIndex),
+    ).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(
+      candidates
+        .filter(({ asset: item }) => item.layoutIndex > 1)
+        .every(({ lod, priority }) => lod === BROWSE_PREVIEW_EDGE && priority === 'cache'),
+    ).toBe(true);
+  });
+
   it('prefetches farther ahead in the last Photo navigation direction', () => {
     expect(focusNeighborSteps(1).map(({ delta, warmth }) => [delta, warmth])).toEqual([
       [1, 'screen'],
@@ -266,8 +288,33 @@ describe('browse and preview scheduling', () => {
       virtualized: true,
     };
     expect(browseWindowKey(target)).toBe('512:512:50000');
-    expect(shouldLoadBrowseWindow(target, { offset: 0, limit: 512 })).toBe(true);
-    expect(shouldLoadBrowseWindow(target, { offset: 512, limit: 512 })).toBe(false);
+    expect(shouldLoadBrowseWindow(target, { offset: 0, limit: 512, total: 50_000 })).toBe(true);
+    expect(shouldLoadBrowseWindow(target, { offset: 512, limit: 512, total: 50_000 })).toBe(false);
+  });
+
+  it('ignores an old native page window while a smaller library is being synchronized', () => {
+    const previousWindow: ViewportPageWindow = {
+      offset: 4_096,
+      limit: 1_024,
+      total: 10_000,
+      sceneRevision: 9,
+      virtualized: true,
+    };
+    expect(shouldLoadBrowseWindow(previousWindow, { offset: 0, limit: 3, total: 3 })).toBe(false);
+  });
+
+  it('ignores an old native page window while the current result is growing', () => {
+    const previousWindow: ViewportPageWindow = {
+      offset: 512,
+      limit: 512,
+      total: 2_000,
+      sceneRevision: 12,
+      virtualized: true,
+    };
+    expect(shouldLoadBrowseWindow(previousWindow, { offset: 0, limit: 512, total: 10_000 })).toBe(false);
+    expect(
+      shouldLoadBrowseWindow({ ...previousWindow, total: 10_000 }, { offset: 0, limit: 512, total: 10_000 }),
+    ).toBe(true);
   });
 
   it('holds failed previews until recovery is explicitly requested', () => {

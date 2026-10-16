@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { classifyWheelGesture, wheelZoomDeltaLog2 } from './use-viewport-input';
+import { classifyWheelGesture, resolveWheelGesture, wheelZoomDeltaLog2 } from './use-viewport-input';
 
 describe('viewport zoom preference', () => {
   it('scales wheel zoom while preserving the renderer safety clamp', () => {
@@ -30,5 +30,21 @@ describe('classifyWheelGesture', () => {
     expect(classifyWheelGesture({ ctrlKey: false, deltaX: 4, deltaY: -6, deltaMode: 0 }, 'mouse')).toBe(
       'zoom',
     );
+  });
+});
+
+describe('resolveWheelGesture', () => {
+  const notch = { ctrlKey: false, deltaX: 0, deltaY: 120, deltaMode: 0 };
+  const trackpad = { ctrlKey: false, deltaX: 12, deltaY: -18, deltaMode: 0 };
+
+  it('offers zoom or scroll for a mouse wheel, and keeps pinch and the grid stable', () => {
+    expect(resolveWheelGesture(notch, 'zoom', 'focus')).toBe('zoom');
+    expect(resolveWheelGesture(notch, 'scroll', 'focus')).toBe('pan');
+    expect(resolveWheelGesture(notch, 'scroll', 'compare')).toBe('pan');
+    expect(resolveWheelGesture(notch, 'scroll', 'canvas')).toBe('pan');
+    expect(resolveWheelGesture(trackpad, 'zoom', 'focus')).toBe('pan');
+    expect(resolveWheelGesture({ ...notch, ctrlKey: true }, 'scroll', 'focus')).toBe('zoom');
+    expect(resolveWheelGesture(notch, 'zoom', 'grid')).toBe('pan');
+    expect(resolveWheelGesture({ ...notch, ctrlKey: true }, 'zoom', 'grid')).toBe('zoom');
   });
 });
