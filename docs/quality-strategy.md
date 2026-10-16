@@ -67,6 +67,11 @@ Runs the compiled application with the WebdriverIO Tauri service on macOS and Wi
 - command palette and layout controls;
 - graceful shutdown without a crash report.
 
+Le scénario natif de renommage de 5 001 fichiers conserve l'erreur du parcours et celles du nettoyage
+dans le même diagnostic. Le nettoyage des sources est séquentiel ; un échec n'empêche pas de tenter la
+source suivante. Le dossier privé de fixture n'est supprimé qu'après réussite du nettoyage natif de
+toutes les sources, afin de conserver les entrées d'une opération éventuellement encore active.
+
 ### L5 — performance and soak
 
 - Chaque changement sensible au viewport : contrat de benchmark et profil court `smoke` sur l’hôte concerné.

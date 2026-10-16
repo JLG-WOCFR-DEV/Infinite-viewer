@@ -37,6 +37,9 @@ La sauvegarde privée autorisée porte toujours sur `418bb93`.
 - [Contrôles auxiliaires Rust sur `c14023e`](../artifacts/v1-finalisation/core-quality-2026-10-16/auxiliary/summary.json) : livraison locale et HDR synthétique réussis ; politique de dépendances en échec faute de cache complet. L'[analyse Machete est invalide malgré son code zéro](../artifacts/v1-finalisation/core-quality-2026-10-16/machete-assessment.json).
 - [Gate Machete strict : régressions et contrôles réussis](../artifacts/v1-finalisation/core-quality-2026-10-16/machete-followup/summary.json), après [deux échecs reproduits](../artifacts/v1-finalisation/core-quality-2026-10-16/machete-contract-red.log). Son [rejeu hors ligne](../artifacts/v1-finalisation/core-quality-2026-10-16/machete-offline/summary.json) refuse correctement les métadonnées incomplètes du pilote vendorié ; l'audit de licences révèle deux dépendances Windows BSL-1.0 encore à examiner.
 - [Analyse complète Machete et politique de dépendances réussies](../artifacts/v1-finalisation/core-quality-2026-10-16/machete-policy/summary.json), après [relevé des usages indirects du pilote](../artifacts/v1-finalisation/core-quality-2026-10-16/machete-complete/summary.json). Les exceptions exactes et les textes de licence examinés sont documentés dans la [stratégie qualité](quality-strategy.md#dependency-policy).
+- [Doc-tests Rust sur `38ff36e`](../artifacts/v1-finalisation/core-quality-2026-10-16/doctests/summary.json) : commande réussie pour 41 crates, sans exemple exécutable. La [documentation privée](../artifacts/v1-finalisation/core-quality-2026-10-16/documentation/summary.json) passe avec `-D warnings`.
+- [Audits de vulnérabilités du 16 octobre](../artifacts/v1-finalisation/core-quality-2026-10-16/dependency-advisories/summary.json) : politique Rust réussie, zéro vulnérabilité RustSec et huit avis informatifs conservés ; npm rouge pour `source-map-js` et `smol-toml`.
+- [Conservation des erreurs de nettoyage : trois régressions reproduites](../artifacts/v1-finalisation/rename-cleanup-2026-10-16/red.json), puis [75 tests du harnais, types, oxlint et oxfmt réussis](../artifacts/v1-finalisation/rename-cleanup-2026-10-16/followup/summary.json).
 - [Régression E2E en production reproduite](../artifacts/v1-finalisation/production-boundary-2026-10-16/red/summary.json) et [contrôle des deux bundles corrigés](../artifacts/v1-finalisation/production-boundary-2026-10-16/green/production-frontend.json).
 - [Navigateur `497f8e0` : 94 cas réussis](../artifacts/v1-finalisation/production-boundary-2026-10-16/browser/summary.json) et [construction native fraîche, avec empreintes](../artifacts/v1-finalisation/production-boundary-2026-10-16/native-build/summary.json).
 - [Redémarrages sur `497f8e0` : quatre scénarios complets, un seed en échec](../artifacts/v1-finalisation/production-boundary-2026-10-16/native-restart/summary.json).
@@ -105,8 +108,9 @@ durci dans `df764ac` : une erreur d'analyse ne peut plus passer grâce au seul c
 explicite des caches principal et vendorié, les deux lockfiles restent identiques. L'analyse complète,
 les bans, licences et sources passent hors ligne avec des exceptions limitées et justifiées : deux usages
 indirects dans le seul pilote vendorié et BSL-1.0 pour `clipboard-win 5.4.1`/`error-code 3.4.0` seulement.
-Les avertissements de versions multiples restent visibles. Cette preuve n'inclut ni les avis de vulnérabilité
-à jour ni les notices du paquet final ; ces vérifications restent ouvertes.
+Les avertissements de versions multiples restent visibles. Les audits de vulnérabilités séparés passent
+ensuite pour Rust ; npm reste rouge pour deux dépendances transitives de développement : `source-map-js 1.2.1`
+(élevée) et `smol-toml 1.8.0` (modérée). Les notices du paquet final restent à vérifier.
 
 Le contrôle de production reproduit d'abord quatre échecs unitaires et la présence du bridge, des fixtures,
 du registre et de WDIO dans le bundle contaminé par les variables E2E. Après correction, ces cinq modules
@@ -140,6 +144,13 @@ sans succès le témoin `rename-complete` pendant 120 secondes. Le nettoyage éc
 `database is locked`, masquant l'erreur initiale dans le JUnit. Le renommage, le nettoyage et la conservation
 des erreurs demandent un diagnostic distinct. Dans le smoke, les erreurs de total, de panneau de renommage
 et de note peuvent dépendre de l'état des cas précédents ; elles ne sont pas attribuées au verrouillage.
+
+La régression de masquage est maintenant reproduite en invoquant le scénario réel avec ses frontières
+natives simulées. Le harnais conserve l'erreur initiale et les erreurs de nettoyage dans un diagnostic
+commun, nettoie les sources successivement et poursuit sur l'autre source en cas d'échec. Une fixture dont
+le nettoyage natif échoue reste sur place. Les six nouveaux cas passent, ainsi que les 75 tests du harnais,
+les types, oxlint et oxfmt. Le délai de publication de 120 s et la recette native restent ouverts ; ce correctif
+ne prouve ni la fin du renommage de 5 001 fichiers ni la disparition de sa contention.
 
 Les trois tests catalogue échouent également en série, sans retry (60 s chacun), sur le même commit.
 Un échantillon de pile pendant la translation 50k observe encore l’insertion de la fixture, avant le geste.

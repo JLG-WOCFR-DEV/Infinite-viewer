@@ -1,11 +1,12 @@
 import { expect } from '@wdio/globals';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Schema } from 'effect';
 import { SourceQueryPageSchema } from '@infinite-viewer/contracts';
 import { decodeSourceQueryView } from '../../source-query-view-support';
 import { showBalancedChrome } from '../../viewer-ui-support';
+import { cleanupRenameFixture, withRenameFixtureCleanup } from '../../rename-fixture-cleanup';
 
 const count = 5_001;
 const originalName = (index: number) => `before-${String(index).padStart(4, '0')}.png`;
@@ -87,149 +88,139 @@ describe('native large aggregate rename panel', function () {
       }
       return actual.reduce((sum, names) => sum + names.length, 0);
     };
-    try {
-      await Promise.all(paths.map((path) => mkdir(path)));
-      for (let start = 0; start < count; start += 128) {
-        // oxlint-disable-next-line eslint/no-await-in-loop -- Fixture writes are bounded and finish before native admission starts.
-        await Promise.all(
-          Array.from({ length: Math.min(128, count - start) }, (_value, offset) => {
-            const index = start + offset;
-            return writeFile(join(paths[index % 2]!, originalName(index)), bytes);
-          }),
+    await withRenameFixtureCleanup(
+      async () => {
+        await Promise.all(paths.map((path) => mkdir(path)));
+        for (let start = 0; start < count; start += 128) {
+          // oxlint-disable-next-line eslint/no-await-in-loop -- Fixture writes are bounded and finish before native admission starts.
+          await Promise.all(
+            Array.from({ length: Math.min(128, count - start) }, (_value, offset) => {
+              const index = start + offset;
+              return writeFile(join(paths[index % 2]!, originalName(index)), bytes);
+            }),
+          );
+        }
+        await $('[data-testid="atlas-app"]').waitForDisplayed();
+        await showBalancedChrome();
+        await browser.tauri.execute(async ({ core }, folders) => {
+          const grant = await core.invoke('library_e2e_grant_folders', { paths: folders });
+          const bridge = Reflect.get(window, 'infiniteViewerE2E');
+          const choose = Reflect.get(bridge ?? {}, 'setSourceFolderGrantSelection');
+          if (typeof choose !== 'function') throw new Error('Missing native picker bridge');
+          Reflect.apply(choose, bridge, [grant]);
+        }, paths);
+        await $('[data-testid="library-add-folder"]').click();
+        await browser.waitUntil(
+          async () => {
+            const resident = (await view()).assets.length;
+            return resident > 0 && resident <= 1024;
+          },
+          { timeout: 120_000 },
         );
-      }
-      await $('[data-testid="atlas-app"]').waitForDisplayed();
-      await showBalancedChrome();
-      await browser.tauri.execute(async ({ core }, folders) => {
-        const grant = await core.invoke('library_e2e_grant_folders', { paths: folders });
-        const bridge = Reflect.get(window, 'infiniteViewerE2E');
-        const choose = Reflect.get(bridge ?? {}, 'setSourceFolderGrantSelection');
-        if (typeof choose !== 'function') throw new Error('Missing native picker bridge');
-        Reflect.apply(choose, bridge, [grant]);
-      }, paths);
-      await $('[data-testid="library-add-folder"]').click();
-      await browser.waitUntil(
-        async () => {
-          const resident = (await view()).assets.length;
-          return resident > 0 && resident <= 1024;
-        },
-        { timeout: 120_000 },
-      );
-      await browser.waitUntil(
-        () =>
-          browser.execute((total) => {
-            const bridge = Reflect.get(window, 'infiniteViewerE2E');
-            const read = Reflect.get(bridge ?? {}, 'getSourceQueryOrderLength');
-            return typeof read === 'function' && Reflect.apply(read, bridge, []) === total;
-          }, count),
-        { timeout: 120_000 },
-      );
-      const initial = await view();
-      sourceIds = initial.query.sourceIds;
-      expect(sourceIds).toHaveLength(2);
-      await browser.tauri.execute(
-        ({ core }, ids) =>
-          Promise.all(ids.map((rootId) => core.invoke('library_e2e_stop_source_watch', { rootId }))),
-        sourceIds,
-      );
-      const pages = await browser.tauri.execute(
-        async ({ core }, request) => {
-          const read = (offset: number, limit: number) =>
-            core.invoke('library_browse_source_query', { payload: { ...request, offset, limit } });
-          return Promise.all([read(0, 5000), read(5000, 1)]);
-        },
-        {
-          queryId: initial.query.queryId,
-          expectedRevision: initial.query.revision,
-          filter: { minimumRating: null, favoriteOnly: false, label: null },
-          sort: { field: 'name', direction: 'asc' },
-        },
-      );
-      const items = pages.flatMap((page) => Schema.decodeUnknownSync(SourceQueryPageSchema)(page).items);
-      expect(items).toHaveLength(count);
-      const selected = items.map((item) => item.itemId);
-      await browser.execute((ids) => {
-        const bridge = Reflect.get(window, 'infiniteViewerE2E');
-        const select = Reflect.get(bridge ?? {}, 'selectLocationSet');
-        if (typeof select !== 'function') throw new Error('Missing complete selection');
-        Reflect.apply(select, bridge, [ids]);
-      }, selected);
-      const residentCount = (await view()).assets.length;
-      expect(residentCount).toBeGreaterThan(0);
-      expect(residentCount).toBeLessThan(count);
-      await mkdir('./artifacts/desktop', { recursive: true });
-      await writeFile(
-        './artifacts/desktop/large-query-rename-panel-proof.json',
-        JSON.stringify({
-          stage: 'admitted',
-          selectedCount: selected.length,
-          residentCount,
-          sourceCount: sourceIds.length,
-        }),
-      );
-      await $('[data-testid="command-palette-trigger"]').click();
-      await $('[data-testid="command-palette-input"]').setValue('Renommer');
-      await $('[data-testid="command-rename-selection"]').click();
-      await $('[data-testid="rename-panel"]').waitForDisplayed();
-      await $('[data-testid="rename-template"]').setValue('after-{seq:0000}.{ext}');
-      await $('[data-testid="rename-preview"]').click();
-      await expect($('[data-testid="rename-preview-count"]')).toHaveText(count.toLocaleString('fr-FR'));
-      await scrollList('preview');
-      await checkFiles(false);
-      await $('[data-testid="rename-confirm"]').click();
-      await expect($('[data-testid="rename-complete"]')).toHaveText(
-        `${count.toLocaleString('fr-FR')} fichiers renommés`,
-        { wait: 120_000 },
-      );
-      const publishedCount = await checkFiles(true);
-      await $('[data-testid="rename-close"]').click();
-      await $('[data-testid="rename-history-undo"]').click();
-      await expect($('[data-testid="rename-report-count"]')).toHaveText(count.toLocaleString('fr-FR'));
-      await scrollList('report');
-      await $('[data-testid="rename-undo-preview"]').click();
-      await expect($('[data-testid="rename-preview-row"][aria-posinset="1"]')).toBeDisplayed();
-      await $('[data-testid="rename-undo-confirm"]').click();
-      await expect($('[data-testid="rename-undo-complete"]')).toHaveText(
-        `${count.toLocaleString('fr-FR')} noms d’origine rétablis`,
-        { wait: 120_000 },
-      );
-      const restoredCount = await checkFiles(false);
-      await $('[data-testid="rename-close"]').click();
-      const after = await browser.execute(() => {
-        const bridge = Reflect.get(window, 'infiniteViewerE2E');
-        const read = Reflect.get(bridge ?? {}, 'getSelection');
-        if (typeof read !== 'function') throw new Error('Missing restored selection');
-        return Reflect.apply(read, bridge, []);
-      });
-      expect(Reflect.get(after ?? {}, 'selectedLocationKeys')).toEqual(selected);
-      await writeFile(
-        './artifacts/desktop/large-query-rename-panel-proof.json',
-        JSON.stringify(
+        await browser.waitUntil(
+          () =>
+            browser.execute((total) => {
+              const bridge = Reflect.get(window, 'infiniteViewerE2E');
+              const read = Reflect.get(bridge ?? {}, 'getSourceQueryOrderLength');
+              return typeof read === 'function' && Reflect.apply(read, bridge, []) === total;
+            }, count),
+          { timeout: 120_000 },
+        );
+        const initial = await view();
+        sourceIds = initial.query.sourceIds;
+        expect(sourceIds).toHaveLength(2);
+        await browser.tauri.execute(
+          ({ core }, ids) =>
+            Promise.all(ids.map((rootId) => core.invoke('library_e2e_stop_source_watch', { rootId }))),
+          sourceIds,
+        );
+        const pages = await browser.tauri.execute(
+          async ({ core }, request) => {
+            const read = (offset: number, limit: number) =>
+              core.invoke('library_browse_source_query', { payload: { ...request, offset, limit } });
+            return Promise.all([read(0, 5000), read(5000, 1)]);
+          },
           {
-            stage: 'completed-and-undone',
+            queryId: initial.query.queryId,
+            expectedRevision: initial.query.revision,
+            filter: { minimumRating: null, favoriteOnly: false, label: null },
+            sort: { field: 'name', direction: 'asc' },
+          },
+        );
+        const items = pages.flatMap((page) => Schema.decodeUnknownSync(SourceQueryPageSchema)(page).items);
+        expect(items).toHaveLength(count);
+        const selected = items.map((item) => item.itemId);
+        await browser.execute((ids) => {
+          const bridge = Reflect.get(window, 'infiniteViewerE2E');
+          const select = Reflect.get(bridge ?? {}, 'selectLocationSet');
+          if (typeof select !== 'function') throw new Error('Missing complete selection');
+          Reflect.apply(select, bridge, [ids]);
+        }, selected);
+        const residentCount = (await view()).assets.length;
+        expect(residentCount).toBeGreaterThan(0);
+        expect(residentCount).toBeLessThan(count);
+        await mkdir('./artifacts/desktop', { recursive: true });
+        await writeFile(
+          './artifacts/desktop/large-query-rename-panel-proof.json',
+          JSON.stringify({
+            stage: 'admitted',
             selectedCount: selected.length,
             residentCount,
             sourceCount: sourceIds.length,
-            publishedCount,
-            restoredCount,
-          },
-          null,
-          2,
-        ),
-      );
-    } finally {
-      if (sourceIds.length)
-        await browser.tauri.execute(
-          ({ core }, ids) =>
-            Promise.all(
-              ids.map(async (rootId) => {
-                await core.invoke('library_e2e_stop_source_watch', { rootId });
-                await core.invoke('library_remove_chosen_source', { rootId });
-              }),
-            ),
-          sourceIds,
+          }),
         );
-      await rm(directory, { recursive: true, force: true });
-    }
+        await $('[data-testid="command-palette-trigger"]').click();
+        await $('[data-testid="command-palette-input"]').setValue('Renommer');
+        await $('[data-testid="command-rename-selection"]').click();
+        await $('[data-testid="rename-panel"]').waitForDisplayed();
+        await $('[data-testid="rename-template"]').setValue('after-{seq:0000}.{ext}');
+        await $('[data-testid="rename-preview"]').click();
+        await expect($('[data-testid="rename-preview-count"]')).toHaveText(count.toLocaleString('fr-FR'));
+        await scrollList('preview');
+        await checkFiles(false);
+        await $('[data-testid="rename-confirm"]').click();
+        await expect($('[data-testid="rename-complete"]')).toHaveText(
+          `${count.toLocaleString('fr-FR')} fichiers renommés`,
+          { wait: 120_000 },
+        );
+        const publishedCount = await checkFiles(true);
+        await $('[data-testid="rename-close"]').click();
+        await $('[data-testid="rename-history-undo"]').click();
+        await expect($('[data-testid="rename-report-count"]')).toHaveText(count.toLocaleString('fr-FR'));
+        await scrollList('report');
+        await $('[data-testid="rename-undo-preview"]').click();
+        await expect($('[data-testid="rename-preview-row"][aria-posinset="1"]')).toBeDisplayed();
+        await $('[data-testid="rename-undo-confirm"]').click();
+        await expect($('[data-testid="rename-undo-complete"]')).toHaveText(
+          `${count.toLocaleString('fr-FR')} noms d’origine rétablis`,
+          { wait: 120_000 },
+        );
+        const restoredCount = await checkFiles(false);
+        await $('[data-testid="rename-close"]').click();
+        const after = await browser.execute(() => {
+          const bridge = Reflect.get(window, 'infiniteViewerE2E');
+          const read = Reflect.get(bridge ?? {}, 'getSelection');
+          if (typeof read !== 'function') throw new Error('Missing restored selection');
+          return Reflect.apply(read, bridge, []);
+        });
+        expect(Reflect.get(after ?? {}, 'selectedLocationKeys')).toEqual(selected);
+        await writeFile(
+          './artifacts/desktop/large-query-rename-panel-proof.json',
+          JSON.stringify(
+            {
+              stage: 'completed-and-undone',
+              selectedCount: selected.length,
+              residentCount,
+              sourceCount: sourceIds.length,
+              publishedCount,
+              restoredCount,
+            },
+            null,
+            2,
+          ),
+        );
+      },
+      () => cleanupRenameFixture(sourceIds, directory),
+    );
   });
 });
