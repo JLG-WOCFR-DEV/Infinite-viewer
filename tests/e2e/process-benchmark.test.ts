@@ -51,9 +51,7 @@ describe('native process benchmark contract', () => {
     expect(rootPackage.scripts['test:e2e:process-benchmark']).toContain('@infinite-viewer/e2e');
     expect(e2ePackage.scripts['test:desktop:process-benchmark']).toContain('wdio.process-benchmark.conf.ts');
     expect(rootPackage.scripts['test:e2e:production-idle']).toContain('@infinite-viewer/e2e');
-    expect(rootPackage.scripts['build:production:desktop']).toBe(
-      'cargo build --release --locked -p infinite-viewer-media-worker --bin infinite-viewer-media-worker --bin atlas-media-worker && tauri build',
-    );
+    expect(rootPackage.scripts['build:production:desktop']).toBe('node scripts/build-production-desktop.mjs');
     expect(e2ePackage.scripts['test:desktop:production-idle']).toContain('run-production-idle-benchmark.mjs');
     expect(configSource).toContain('embeddedPort: desktopDriverPort()');
     expect(e2ePackage.scripts['test:desktop:process-benchmark']).toContain(
