@@ -236,6 +236,10 @@ describe('native Photo commands inspired by Zeiger', () => {
       );
       await expect($('[data-testid="atlas-app"]')).toHaveAttribute('data-layout-mode', 'focus');
       await $('[data-testid="photo-playback"]').waitForDisplayed({ timeout: 60_000 });
+      const automaticallyStarted = await browser.tauri.execute(({ core }) =>
+        core.invoke('photo_playback_action', { action: 'snapshot', value: null }),
+      );
+      expect(Reflect.get(automaticallyStarted ?? {}, 'frames')).toBe(2);
       await $('[data-testid="photo-playback-toggle"]').click({ x: 0, y: 0 });
       await expect($('[data-testid="photo-playback-toggle"]')).toHaveText('Lire');
       await changeRange('photo-playback-frame', 1);

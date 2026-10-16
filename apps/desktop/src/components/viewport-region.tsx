@@ -555,6 +555,20 @@ export function ViewportRegion({
   const photoAsset = assets.find((entry) => browseItemId(entry) === activeItemId);
   const photoAssetId = photoAsset?.assetId;
   const photoLocationKey = photoAsset?.locationKey;
+  // Host readiness can belong to the previous image. Playback also requires the
+  // scene containing this selection and its dimensions to have been accepted.
+  const photoSceneToken = useMemo(
+    () => ({
+      layoutMode,
+      activeItemId,
+      assetId: photoAssetId,
+      locationKey: photoLocationKey,
+      width: photoAsset?.width,
+      height: photoAsset?.height,
+    }),
+    [layoutMode, activeItemId, photoAssetId, photoLocationKey, photoAsset?.width, photoAsset?.height],
+  );
+  const [acceptedPhotoSceneToken, setAcceptedPhotoSceneToken] = useState<typeof photoSceneToken | null>(null);
   useEffect(() => {
     if (sourceQueryContext || !nativeReady || layoutMode !== 'focus' || !photoAssetId || !photoLocationKey)
       return;
@@ -765,6 +779,7 @@ export function ViewportRegion({
       onResult: (rendered) => {
         retryDelayMs = 100;
         setNativeReady(rendered.ready);
+        setAcceptedPhotoSceneToken(rendered.ready ? photoSceneToken : null);
         onRendererStateChange(rendered);
         if (sourceQueryContext && rendered.ready) onSourceQueryReady?.(sourceQueryContext);
         if (boardContext && rendered.ready) void onBoardSceneReady?.(boardContext);
@@ -863,6 +878,7 @@ export function ViewportRegion({
     onSourceQueryReady,
     photoAssetId,
     photoLocationKey,
+    photoSceneToken,
     cropPreview,
     layoutMode,
     onRendererStateChange,
@@ -939,7 +955,12 @@ export function ViewportRegion({
           <PhotoPlaybackControls
             key={activeItemId}
             asset={photoAsset}
-            ready={nativeReady && photoAsset.width !== null && photoAsset.height !== null}
+            ready={
+              nativeReady &&
+              acceptedPhotoSceneToken === photoSceneToken &&
+              photoAsset.width !== null &&
+              photoAsset.height !== null
+            }
             pausedForInspection={colorPicker || cropPreview !== null}
             visible={!photoZen}
           />
