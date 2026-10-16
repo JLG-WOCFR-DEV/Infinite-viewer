@@ -116,6 +116,7 @@ interface InfiniteViewerE2EBridge {
   readonly getSourceQueryRenameCounts: () => { readonly preview: number; readonly execute: number };
   readonly getSourceQueryContext: () => SourceQuery | null;
   readonly getSourceQueryOrderLength: () => number;
+  readonly selectAllFixtureQueryItems: () => number;
   readonly getSourceQueryResumeTrace: typeof sourceQueryResumeTraceForE2E;
   readonly setSourceFolderSelection: (payloads: unknown) => void;
   readonly setSourceAvailability: (rootId: string, available: boolean) => void;
@@ -1093,6 +1094,16 @@ export function installE2EBridge(): void {
     ],
     getSourceQueryContext: () => sourceQueryForE2E()?.getSnapshot().session.query ?? null,
     getSourceQueryOrderLength: () => sourceQueryForE2E()?.getSnapshot().orderedItemIds.length ?? 0,
+    selectAllFixtureQueryItems: () => {
+      // Browser fixtures have no native renderer to supply the complete layout order.
+      // Resolve synthetic display IDs without hydrating off-page assets into application state.
+      const workspace = sourceQueryForE2E();
+      const context = workspace?.getSnapshot().context;
+      if (!workspace || !context) throw new Error('Missing accepted query fixture context');
+      const { items } = sourceQueryRows(context.queryId, context.filter, context.sort);
+      workspace.selectSet(items.map((item) => item.itemId));
+      return items.length;
+    },
     getSourceQueryResumeTrace: sourceQueryResumeTraceForE2E,
     navigateSourceQueryTo: async (index) => {
       const query = sourceQueryForE2E();

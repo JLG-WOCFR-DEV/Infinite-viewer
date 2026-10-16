@@ -59,12 +59,9 @@ async function seedSources(kind: 'library' | 'query', total: number) {
     browser.execute(
       (mode, count) => {
         const bridge = Reflect.get(window, 'infiniteViewerE2E');
-        const get = Reflect.get(
-          bridge ?? {},
-          mode === 'query' ? 'getSourceQueryOrderLength' : 'getCatalogAssets',
-        );
+        const get = Reflect.get(bridge ?? {}, mode === 'query' ? 'getBrowseAssets' : 'getCatalogAssets');
         const result: unknown = typeof get === 'function' ? Reflect.apply(get, bridge, []) : null;
-        return mode === 'query' ? result === count : Array.isArray(result) && result.length === count;
+        return Array.isArray(result) && (mode === 'query' ? result.length > 0 : result.length === count);
       },
       kind,
       total,
@@ -84,22 +81,13 @@ async function seedSources(kind: 'library' | 'query', total: number) {
       Reflect.apply(select, bridge, [rows.map((row) => Reflect.get(row, 'locationKey'))]);
     });
   } else {
-    await browser.execute(() => {
-      const surface = document.querySelector('[data-testid="atlas-viewport"] [role="listbox"]');
-      if (!(surface instanceof HTMLElement)) throw new Error('Missing viewport');
-      surface.focus();
-      const mac = /Mac/u.test(navigator.platform);
-      surface.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: 'a',
-          code: 'KeyA',
-          metaKey: mac,
-          ctrlKey: !mac,
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
+    const selectedCount = await browser.execute(() => {
+      const bridge = Reflect.get(window, 'infiniteViewerE2E');
+      const select = Reflect.get(bridge ?? {}, 'selectAllFixtureQueryItems');
+      if (typeof select !== 'function') throw new Error('Missing complete query fixture selection');
+      return Reflect.apply(select, bridge, []);
     });
+    expect(selectedCount).toBe(total);
   }
 }
 
