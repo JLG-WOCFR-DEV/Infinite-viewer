@@ -271,3 +271,11 @@ pendant chaque campagne. La commande `AppendSourceSelection`, sa résolution nat
 et son raccordement frontend restent à réaliser. Le diagnostic natif Photo attend toujours la confirmation
 de disponibilité demandée après la campagne précédente. Aucun ancien échec intermittent n’est fermé
 par ces succès catalogue.
+
+Le socle est enregistré dans `2a7b7f4`. Sur ce commit propre, la
+[suite navigateur complète](../artifacts/v1-finalisation/board-source-append-2026-10-16/presence-browser/summary.json)
+passe ses **94 cas dans 11 fichiers**, sans erreur Vite ni rechargement de dépendances. La
+[consolidation des preuves](../artifacts/v1-finalisation/board-source-append-2026-10-16/presence-checkpoint.json)
+vérifie que les empreintes catalogue correspondent exactement aux sources testées avant commit.
+Le frontend, les contrats et les tests E2E sont inchangés depuis `f241da1` ; les diagnostics React Doctor
+existants restent ouverts. Format, lint et assainissement des rapports passent également.

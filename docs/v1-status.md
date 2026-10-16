@@ -17,6 +17,8 @@ Sur `f241da1`, une instrumentation temporaire limitée aux E2E conserve ce résu
 et reste absente du bundle de production. Le binaire de diagnostic est prêt ; son parcours natif attend
 la confirmation de disponibilité du Mac. Les contrôles Rust desktop passent : check, Clippy strict,
 **193 tests réussis et 9 volontairement ignorés**, documentation stricte.
+Le socle d’historique Moodboards est maintenant enregistré dans `2a7b7f4` : **236 tests catalogue réussis**,
+17 ignorés, et **94/94 cas navigateur** sur ce commit propre. L’ajout complet depuis une sélection reste à raccorder.
 
 | Lot                     | État actuel                                                                                                                                                                                                                                                     | Prochaine action                                                                                           |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
@@ -75,6 +77,9 @@ la confirmation de disponibilité du Mac. Les contrôles Rust desktop passent : 
   [75 tests du harnais, types, lint et format](../artifacts/v1-finalisation/smoke-isolation-2026-10-16/quality/summary.json)
   et [34 cas natifs ciblés réussis](../artifacts/v1-finalisation/smoke-isolation-2026-10-16/native/summary.json).
 - [5 001 fichiers renommés puis restaurés](../artifacts/v1-finalisation/session-unlocked-2026-10-16/native-general/large-query-rename-panel-proof.json).
+- [`2a7b7f4` : preuves consolidées du socle d’historique](../artifacts/v1-finalisation/board-source-append-2026-10-16/presence-checkpoint.json)
+  et [94 cas navigateur réussis](../artifacts/v1-finalisation/board-source-append-2026-10-16/presence-browser/summary.json),
+  avec sources inchangées, sans erreur Vite ni rechargement de dépendances.
 - [Historique de présence : format, Clippy strict et 236 tests catalogue réussis](../artifacts/v1-finalisation/board-source-append-2026-10-16/presence-quality-first/summary.json),
   dont 11 régressions nouvelles ; 17 tests volontairement ignorés. Ces preuves portent sur les sources modifiées
   depuis `f86dede`, avec empreintes stables. Le replay 300 / 5 001 / 50 000 utilise un montage de catalogue

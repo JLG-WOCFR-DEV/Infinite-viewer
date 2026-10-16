@@ -1,6 +1,8 @@
 # Ajout complet d'une sélection source à un moodboard
 
-Statut : contrat revu en lecture seule par Astra xhigh le 16 octobre 2026 ; décisions intégrées, implémentation à faire.
+Statut : contrat revu en lecture seule par Astra xhigh le 16 octobre 2026 ; implémentation en cours.
+Le [socle d’historique et la migration 27](../../artifacts/v1-finalisation/board-source-append-2026-10-16/presence-checkpoint.json)
+sont enregistrés dans `2a7b7f4`. Résolution complète, commande d’ajout et interface restent à réaliser.
 Référence revue : `2c4f39003bc8a20ebba15fc6f21d47ae9cc1e439`.
 La [revue et ses contre-exemples](../../artifacts/v1-finalisation/board-append-review-2026-10-16/astra-review.json)
 retiennent un historique JSON de présence, avec les limites de compatibilité et de reçu précisées ci-dessous.
