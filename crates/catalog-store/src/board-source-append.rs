@@ -1,6 +1,6 @@
 //! Complete identity-only append, resolved and committed under the operation's writer transaction.
 #[cfg(test)]
-use crate::board_source_append_bench::{Phase, WritePhase, mark, mark_write};
+use crate::board_source_append_bench::{Phase, WritePhase, mark, mark_write, record_sql_work};
 use crate::{BrowseClassificationFilter, BrowseSort, CatalogError};
 use rusqlite::{Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -207,5 +207,7 @@ pub fn append(
         mark_write(WritePhase::CollectIds);
         ids.push(id);
     }
+    #[cfg(test)]
+    record_sql_work(&insert, &evidence);
     Ok(ids)
 }

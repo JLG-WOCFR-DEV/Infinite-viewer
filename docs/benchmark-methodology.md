@@ -196,3 +196,22 @@ scope before drawing timing conclusions. Observer-disabled samples still run the
 with inactive test-only checks and no phase clock reads. Production compiles out every observer call.
 The small-fixture test checks exact nested call counts, parent/child duration partition, absent capture
 in observer-disabled samples, source order and exact Undo/Redo replay for both storage/source variants.
+
+Schema 4 uses profile `catalogue-append-sql-cache-diagnostic`. `INFINITE_VIEWER_APPEND_CACHE` accepts
+`default` (unchanged connection settings), `64mib` (`cache_size=-65536`) or `compare` (both policies).
+The override is test-only, after catalogue opening/migration and before seeding. Compare mode reverses
+cache-policy order each iteration and also alternates observer order. Scenarios carry the policy prefix;
+paired runs have twelve scenarios and forty fresh catalogues with the usual four warmups/six samples.
+Each fixture records effective cache size, page size, spill threshold, journal mode, synchronous and temp
+store settings. No foreign-key, spatial-trigger, durability or history setting is disabled.
+
+Observed appends include safe SQLite prepared-statement counters for node insertion and source evidence:
+runs, VM steps, full-scan steps, sorts, automatic indexes, reprepares and statement memory. Negative counts
+indicate overflow and cannot support work comparisons. Statement memory is distinct from the connection
+page cache; virtual-table internals are not separately timed by these counters. Observer-disabled samples
+do not collect them. Raw old reports stay available with their original schemas and profiles.
+
+RSS is sampled outside operation timing, immediately before/after append on macOS/Linux; unavailable
+values remain null. These process snapshots include other allocations and do not prove a peak or a
+sustained plateau. Allocator retention across the paired fixtures limits memory attribution. Confirm
+memory in fresh processes before adopting a production cache policy; the experiment does not change it.

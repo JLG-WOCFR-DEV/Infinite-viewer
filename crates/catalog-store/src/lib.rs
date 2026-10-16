@@ -1,4 +1,7 @@
 #[cfg(test)]
+#[path = "board-append-sql-probe.rs"]
+mod board_append_sql_probe;
+#[cfg(test)]
 #[path = "board-source-append-bench.rs"]
 mod board_source_append_bench;
 #[cfg(test)]

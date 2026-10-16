@@ -7,6 +7,9 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use crate::board_append_sql_probe::{
+    AppendSqlWork, CacheMode, CachePolicy, SqliteSettings, StatementWork, resident_bytes,
+};
 use cpu_time::ThreadTime;
 use rusqlite::params;
 use serde::Serialize;
@@ -68,6 +71,7 @@ struct Recording {
     entries: [usize; 9],
     write_milliseconds: [f64; 5],
     write_entries: [usize; 5],
+    sql_work: Option<AppendSqlWork>,
 }
 impl Recording {
     fn accumulate(&mut self, now: Instant) {
@@ -109,6 +113,17 @@ pub fn mark_write(phase: WritePhase) {
     });
 }
 
+pub fn record_sql_work(node: &rusqlite::Statement<'_>, evidence: &rusqlite::Statement<'_>) {
+    RECORDING.with_borrow_mut(|recording| {
+        if let Some(recording) = recording {
+            recording.sql_work = Some(AppendSqlWork {
+                node_insert: StatementWork::read(node),
+                source_evidence: StatementWork::read(evidence),
+            });
+        }
+    });
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PhaseSample {
@@ -119,6 +134,7 @@ type Trace = BTreeMap<&'static str, PhaseSample>;
 struct Captured {
     phases: Trace,
     write_phases: Trace,
+    sql_work: Option<AppendSqlWork>,
 }
 fn phase_trace<const N: usize>(
     names: [&'static str; N],
@@ -158,6 +174,7 @@ impl Capture {
                 entries,
                 write_milliseconds: [0.0; 5],
                 write_entries: [0; 5],
+                sql_work: None,
             });
             Ok(Self { active: true })
         })
@@ -173,6 +190,7 @@ impl Capture {
                     recording.write_milliseconds,
                     recording.write_entries,
                 ),
+                sql_work: recording.sql_work,
             })
         });
         self.active = false;
@@ -194,6 +212,7 @@ struct Sample {
     thread_cpu_ms: f64,
     phases: Option<Trace>,
     write_phases: Option<Trace>,
+    sql_work: Option<AppendSqlWork>,
 }
 fn measure<T>(operation: impl FnOnce() -> BenchResult<T>) -> BenchResult<(T, Sample)> {
     let tick = Instant::now();
@@ -207,6 +226,7 @@ fn measure<T>(operation: impl FnOnce() -> BenchResult<T>) -> BenchResult<(T, Sam
             thread_cpu_ms,
             phases: None,
             write_phases: None,
+            sql_work: None,
         },
     ))
 }
@@ -219,6 +239,7 @@ struct Settings {
     warmup: usize,
     source: String,
     storage: String,
+    cache_mode: CacheMode,
 }
 fn parameter(name: &str, default: &str) -> BenchResult<String> {
     match std::env::var(name) {
@@ -235,6 +256,7 @@ impl Settings {
             warmup: parameter("INFINITE_VIEWER_APPEND_WARMUP", "4")?.parse()?,
             source: parameter("INFINITE_VIEWER_APPEND_SOURCE", "library")?,
             storage: parameter("INFINITE_VIEWER_APPEND_STORAGE", "temporary-file")?,
+            cache_mode: parameter("INFINITE_VIEWER_APPEND_CACHE", "default")?.parse()?,
         };
         if ![300, 5001, 50_000].contains(&settings.count)
             || !(1..=256).contains(&settings.samples)
@@ -339,6 +361,7 @@ fn apply(
     if let Some(trace) = trace {
         sample.phases = Some(trace.phases);
         sample.write_phases = Some(trace.write_phases);
+        sample.sql_work = trace.sql_work;
     }
     Ok(sample)
 }
@@ -378,9 +401,10 @@ struct Fixture {
     expected: Vec<Uuid>,
     open: Sample,
     seed: Sample,
+    sqlite: SqliteSettings,
 }
 impl Fixture {
-    fn new(parent: &Path, settings: &Settings) -> BenchResult<Self> {
+    fn new(parent: &Path, settings: &Settings, policy: CachePolicy) -> BenchResult<Self> {
         let directory = tempfile::tempdir_in(parent)?;
         let (mut store, open) = measure(|| {
             Ok(if settings.storage == "memory" {
@@ -391,6 +415,8 @@ impl Fixture {
                 ))?
             })
         })?;
+        policy.configure(&store.connection)?;
+        let sqlite = SqliteSettings::read(&store.connection)?;
         let ((command, expected), seed) = measure(|| seed(&mut store, directory.path(), settings))?;
         assert_eq!(
             store
@@ -405,6 +431,7 @@ impl Fixture {
             expected,
             open,
             seed,
+            sqlite,
         })
     }
     fn finish(self) -> BenchResult<Value> {
@@ -413,6 +440,7 @@ impl Fixture {
             directory,
             open,
             seed,
+            sqlite,
             ..
         } = self;
         let ((), cleanup) = measure(|| {
@@ -420,20 +448,20 @@ impl Fixture {
             directory.close()?;
             Ok(())
         })?;
-        Ok(json!({"open": open, "seed": seed, "cleanup": cleanup}))
+        Ok(json!({"open": open, "seed": seed, "cleanup": cleanup, "sqlite": sqlite}))
     }
 }
 
 fn collect(
     settings: &Settings,
-    mut create_fixture: impl FnMut() -> BenchResult<Fixture>,
+    mut create_fixture: impl FnMut(CachePolicy) -> BenchResult<Fixture>,
 ) -> BenchResult<(Vec<Value>, Vec<Value>)> {
     let mut groups: BTreeMap<String, Vec<Sample>> = BTreeMap::new();
     let mut fixtures = Vec::new();
     for iteration in 0..settings.warmup + settings.samples {
         // Alternate capture order to reduce systematic warming bias. No automatic retries.
-        for observe in [iteration % 2 == 0, iteration % 2 != 0] {
-            let mut fixture = create_fixture()?;
+        for (policy, observe) in settings.cache_mode.cases(iteration) {
+            let mut fixture = create_fixture(policy)?;
             let store = &mut fixture.store;
             let board = Uuid::new_v4();
             store.apply_board_operation(
@@ -445,7 +473,9 @@ fn collect(
                 },
                 1,
             )?;
+            let rss_before_append = resident_bytes();
             let append = apply(store, board, 0, &fixture.command, observe)?;
+            let rss_after_append = resident_bytes();
             let original = nodes(store, board)?;
             assert_eq!(
                 original.iter().map(|node| node.1).collect::<Vec<_>>(),
@@ -461,7 +491,8 @@ fn collect(
                 for (operation, sample) in [("append", append), ("undo", undo), ("redo", redo)] {
                     groups
                         .entry(format!(
-                            "{}-{operation}",
+                            "{}-{}-{operation}",
+                            policy.label(),
                             if observe {
                                 "instrumented"
                             } else {
@@ -477,6 +508,10 @@ fn collect(
             let mut setup = fixture.finish()?;
             setup["warmup"] = json!(iteration < settings.warmup);
             setup["observerEnabled"] = json!(observe);
+            setup["cachePolicy"] = json!(policy.label());
+            setup["iteration"] = json!(iteration);
+            setup["rssBeforeAppendBytes"] = json!(rss_before_append);
+            setup["rssAfterAppendBytes"] = json!(rss_after_append);
             fixtures.push(setup);
         }
     }
@@ -580,11 +615,13 @@ fn optimized_complete_append_phase_report() -> BenchResult<()> {
     }
     let started = Instant::now();
     let directory = tempfile::tempdir()?;
-    let (scenarios, fixtures) = collect(&settings, || Fixture::new(directory.path(), &settings))?;
+    let (scenarios, fixtures) = collect(&settings, |policy| {
+        Fixture::new(directory.path(), &settings, policy)
+    })?;
     if clean_source(&root)? != sha {
         return Err("source changed during probe".into());
     }
-    let report = json!({"schemaVersion": 3, "benchmark": "complete-source-append-phases", "profile": "catalogue-append-write-breakdown-diagnostic",
+    let report = json!({"schemaVersion": 4, "benchmark": "complete-source-append-phases", "profile": "catalogue-append-sql-cache-diagnostic",
         "releaseBuild": true, "gitSha": sha, "gitDirty": false, "machine": machine,
         "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "settings": settings,
         "generatedAtUnixMs": SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
@@ -592,6 +629,9 @@ fn optimized_complete_append_phase_report() -> BenchResult<()> {
         "diagnosticOnly": true, "hostWorkloadsControlled": false, "existingBudgetChanged": false, "budgetStatus": "not-evaluated",
         "scope": "Actual catalogue API including validation, immediate transaction, resolution, placement, source evidence, spatial triggers, presence history, receipt and commit. Fresh seeded catalogue and empty document per observer mode and iteration; opening, seeding, correctness assertions, database close and directory removal excluded from operation timings. Setup and cleanup samples are separate. Warmup heats process and OS caches; every SQLite connection is new. Query fixture spans two roots. No source images are created or decoded. Excludes IPC, GPU, installed application and end-to-end latency.",
         "measurementOverhead": "Instrumented phases partition clock-to-clock intervals on the calling thread; each placement, write and nested-write transition reads Instant. The five nested write counters partition the parent write duration using the same clock intervals; they are not additional work or additive to the parent. Additional transitions change observer overhead compared with schema 2. Small phases include observer overhead. Observer-disabled samples retain test-only inactive TLS checks but no per-phase clock reads. Both modes execute the same application functions; production excludes all observer calls. Order alternates; raw observations are retained. Do not subtract percentile values to estimate overhead.",
+        "sqlWorkScope": "Safe prepared-statement counters on observed appends only. VM steps include SQLite statement execution; virtual-table internals are not a wall-time attribution. Negative counters indicate overflow and invalidate counter analysis. Statement memory is not connection page-cache memory.",
+        "cacheExperimentScope": "Only cache_size changes after catalogue opening/migration and before synthetic seeding; default mode leaves it unchanged. Compare mode alternates cache-policy and observer order per iteration, preserving all transaction, integrity, spatial, history and receipt logic. Effective PRAGMAs are recorded per fixture.",
+        "memoryScope": "Current process RSS snapshots before and after append, outside operation timing, on macOS/Linux; null elsewhere/unavailable. Not a peak, sustained plateau or SQLite-only allocation. Allocator retention across fixtures limits attribution; fresh-process checks are needed before adopting a production memory policy.",
         "writePhaseScope": {"setup": "Prepared SQL and result allocation", "identity": "UUID generation and ordinal calculation", "node-insert": "Node insertion including synchronous bounds, spatial indexes and RTree triggers; does not isolate the RTree", "source-evidence": "Source metadata lookup and recovery-evidence insertion", "collect-ids": "Collect returned occurrence identities and loop/destructor overhead until the next phase"},
         "phaseScope": {"preflight": "Validation, JSON request hash, transaction acquisition, receipt lookup and revision fence", "capacity": "Retained node capacity and order checks", "resolution": "Complete ordered source resolution including temporary request tables", "placement": "Initial spatial extent and per-item rectangle calculation", "write": "Prepared SQL, UUID generation, insertion, spatial triggers and source evidence", "history": "Presence serialization, history write/pruning; Undo/Redo includes presence replay and spatial triggers", "receipt": "Revision, receipt and receipt pruning", "commit": "SQLite commit", "return": "Post-commit hook and API return"}});
     let mut file = OpenOptions::new().write(true).create_new(true).open(output)?;
@@ -639,10 +679,11 @@ fn probe_keeps_raw_samples_and_exact_replay_for_both_source_kinds() -> BenchResu
             warmup: 1,
             source: source.into(),
             storage: storage.into(),
+            cache_mode: CacheMode::Default,
         };
         let mut fixture_paths = Vec::new();
-        let (scenarios, fixtures) = collect(&settings, || {
-            let fixture = Fixture::new(directory.path(), &settings)?;
+        let (scenarios, fixtures) = collect(&settings, |policy| {
+            let fixture = Fixture::new(directory.path(), &settings, policy)?;
             // A regression to per-row cascade cleanup must fail even on a three-node fixture.
             fixture.store.connection.execute_batch("CREATE TEMP TRIGGER reject_bench_row_cleanup BEFORE DELETE ON boards BEGIN SELECT RAISE(ABORT, 'fixture cleanup must close the database'); END")?;
             fixture_paths.push(fixture.directory.path().to_path_buf());
@@ -666,12 +707,27 @@ fn probe_keeps_raw_samples_and_exact_replay_for_both_source_kinds() -> BenchResu
             assert_eq!(samples.len(), 2);
             if scenario["name"]
                 .as_str()
-                .is_some_and(|name| name.starts_with("observer-disabled"))
+                .is_some_and(|name| name.contains("observer-disabled"))
             {
-                assert!(samples.iter().all(|sample| sample["writePhases"].is_null()));
+                assert!(
+                    samples
+                        .iter()
+                        .all(|sample| sample["writePhases"].is_null() && sample["sqlWork"].is_null())
+                );
             }
-            if scenario["name"] == "instrumented-append" {
+            if scenario["name"] == "default-instrumented-append" {
                 for sample in samples {
+                    assert_eq!(sample["sqlWork"]["sourceEvidence"]["runs"], 3);
+                    assert!(
+                        sample["sqlWork"]["nodeInsert"]["runs"]
+                            .as_i64()
+                            .is_some_and(|value| value >= 3)
+                    );
+                    assert!(
+                        sample["sqlWork"]["nodeInsert"]["vmSteps"]
+                            .as_i64()
+                            .is_some_and(|value| value > 0)
+                    );
                     assert_eq!(sample["phases"]["placement"]["entries"], 4);
                     assert_eq!(sample["phases"]["write"]["entries"], 4);
                     assert_eq!(sample["writePhases"]["setup"]["entries"], 1);
@@ -717,5 +773,55 @@ fn probe_keeps_raw_samples_and_exact_replay_for_both_source_kinds() -> BenchResu
     assert!(statistics(&[]).is_err());
     assert!(statistics(&[f64::NAN]).is_err());
     assert!(statistics(&[-1.0]).is_err());
+    Ok(())
+}
+
+#[test]
+fn cache_comparison_runs_both_policies_with_exact_replay() -> BenchResult<()> {
+    let directory = tempfile::tempdir()?;
+    for source in ["library", "query"] {
+        let settings = Settings {
+            count: 3,
+            samples: 2,
+            warmup: 1,
+            source: source.into(),
+            storage: "temporary-file".into(),
+            cache_mode: CacheMode::Compare,
+        };
+        let (scenarios, fixtures) = collect(&settings, |policy| {
+            Fixture::new(directory.path(), &settings, policy)
+        })?;
+        assert_eq!(scenarios.len(), 12);
+        assert_eq!(fixtures.len(), 12);
+        let policies = fixtures
+            .iter()
+            .map(|fixture| fixture["cachePolicy"].as_str().ok_or("missing policy"))
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(
+            policies,
+            [
+                "default", "default", "64mib", "64mib", "64mib", "64mib", "default", "default", "default",
+                "default", "64mib", "64mib"
+            ]
+        );
+        let baseline = &fixtures[0]["sqlite"];
+        for fixture in &fixtures {
+            assert_eq!(fixture["sqlite"]["journalMode"], "wal");
+            assert_eq!(fixture["sqlite"]["synchronous"], baseline["synchronous"]);
+            assert_eq!(fixture["sqlite"]["tempStore"], baseline["tempStore"]);
+            assert_eq!(fixture["sqlite"]["pageSizeBytes"], baseline["pageSizeBytes"]);
+            if fixture["cachePolicy"] == "64mib" {
+                assert_eq!(fixture["sqlite"]["cacheSizePragma"], -65_536);
+            } else {
+                assert_eq!(fixture["sqlite"], *baseline);
+            }
+            assert_eq!(fixture["warmup"], fixture["iteration"] == 0);
+        }
+        for scenario in scenarios {
+            assert_eq!(scenario["sampleCount"], 2);
+            assert_eq!(scenario["totalInvocationCount"], 3);
+            assert_eq!(scenario["samples"].as_array().ok_or("missing samples")?.len(), 2);
+        }
+    }
     Ok(())
 }
