@@ -1,4 +1,7 @@
 #[cfg(test)]
+#[path = "board-source-append-bench.rs"]
+mod board_source_append_bench;
+#[cfg(test)]
 #[path = "board-transform-phase-bench.rs"]
 mod board_transform_phase_bench;
 #[cfg(test)]

@@ -145,3 +145,34 @@ fewer than four warmups run. Even otherwise, `budgetStatus` remains `not-evaluat
 changed or closed. The historical 16-sample reports used different random fixture IDs and source states;
 this probe starts a new comparison series rather than proving the cause of their observed difference.
 Run identical binaries and settings repeatedly before making a controlled before/after comparison.
+
+## Complete source-selection append phases
+
+`board_source_append_bench::optimized_complete_append_phase_report` calls the production catalogue
+AppendSourceSelection, Undo and Redo APIs. An opt-in observer exists only under `cfg(test)`; no observer
+or timing calls are compiled into the application. It partitions validation and transaction acquisition,
+capacity checks, source resolution, placement, writes (including spatial triggers and source evidence),
+presence history, receipt/revision and commit. Undo/Redo spatial replay belongs to their history phase.
+
+Each sample uses a fresh empty document. The query fixture spans two roots; library and query inputs
+use complete reversed selections. Opening, catalogue seeding, correctness checks and fixture deletion
+are outside operation timings. The producer checks exact source order, occurrence identity and geometry
+after Undo/Redo. It creates no source image files. This does not measure app IPC, GPU work, a large existing
+composition, scanning, image decoding or installation.
+
+For each iteration the producer alternates observer-enabled and observer-disabled order and retains both
+raw wall and calling-thread CPU observations. Detailed placement timings include per-node clock overhead;
+the disabled observer still has inactive test-only TLS checks. Use the disabled totals for catalogue cost
+and the instrumented partition to identify expensive phases. Do not subtract percentiles to infer overhead.
+
+Run only after compilation and native campaigns have finished, from a clean committed tree through Portly:
+
+```sh
+job_id="$(portly temp 'INFINITE_VIEWER_BENCH_MACHINE=local-darwin-27-0-0-arm64-apple-m4-24gb INFINITE_VIEWER_APPEND_SOURCE=query INFINITE_VIEWER_APPEND_COUNT=50000 INFINITE_VIEWER_APPEND_SAMPLES=6 INFINITE_VIEWER_APPEND_WARMUP=4 INFINITE_VIEWER_APPEND_STORAGE=temporary-file INFINITE_VIEWER_APPEND_OUTPUT="$PWD/artifacts/benchmarks/complete-query-50000.json" cargo test --release --locked -p infinite-viewer-catalog-store --lib board_source_append_bench::optimized_complete_append_phase_report -- --exact --ignored --nocapture --test-threads=1' --path "$PWD" --timeout 30m)"
+portly wait "$job_id"
+```
+
+Use the actual host alias and a new artifact path. Counts 300, 5,001 and 50,000 and both source kinds are
+supported, with memory or a temporary-file catalogue. Every report has nearest-rank p50/p95/p99/max,
+sample count, warmup count, duration, source SHA and machine identity. These reports remain diagnostic:
+the producer does not claim controlled host workloads or pass a product budget. Existing budgets are unchanged.

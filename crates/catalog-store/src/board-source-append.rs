@@ -1,4 +1,6 @@
 //! Complete identity-only append, resolved and committed under the operation's writer transaction.
+#[cfg(test)]
+use crate::board_source_append_bench::{Phase, mark};
 use crate::{BrowseClassificationFilter, BrowseSort, CatalogError};
 use rusqlite::{Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -126,6 +128,8 @@ pub fn append(
     source: &BoardSourceSelection,
     now: i64,
 ) -> Result<Vec<Uuid>, CatalogError> {
+    #[cfg(test)]
+    mark(Phase::Capacity);
     // Count retained records, including tombstones. Read order once, never once per occurrence.
     let (retained, last_order): (i64, i64) = tx.query_row(
         "SELECT COUNT(*),COALESCE(MAX(CASE WHEN present=1 THEN z_order END),-1)
@@ -143,6 +147,8 @@ pub fn append(
     last_order
         .checked_add(count)
         .ok_or(CatalogError::BoardOperationLimit)?;
+    #[cfg(test)]
+    mark(Phase::Resolution);
     let assets = match source {
         BoardSourceSelection::Library {
             root_id,
@@ -156,7 +162,11 @@ pub fn append(
             ..
         } => crate::source_query::board_append_assets(tx, *query_id, *expected_revision, filter, item_ids)?,
     };
+    #[cfg(test)]
+    mark(Phase::Placement);
     let mut placement = crate::board_append::Placement::new(tx, board)?;
+    #[cfg(test)]
+    mark(Phase::Write);
     let mut insert = tx.prepare(
         "INSERT INTO board_nodes(id,board_id,asset_id,location_id,node_kind,x,y,width,height,z_order,updated_at)
          VALUES (?1,?2,?3,?4,'asset',?5,?6,?7,?8,?9,?10)",
@@ -164,7 +174,11 @@ pub fn append(
     let mut evidence = tx.prepare(crate::BOARD_NODE_SOURCE_SQL)?;
     let mut ids = Vec::with_capacity(assets.len());
     for (index, asset) in assets.into_iter().enumerate() {
+        #[cfg(test)]
+        mark(Phase::Placement);
         let rect = placement.next(asset.width, asset.height)?;
+        #[cfg(test)]
+        mark(Phase::Write);
         let id = Uuid::new_v4();
         let order = last_order + i64::try_from(index).map_err(|_| CatalogError::BoardOperationLimit)? + 1;
         if insert.execute(params![

@@ -2,6 +2,8 @@
 use super::board_documents::{check_revision, increment_revision, name, time};
 use super::board_node_operations::{self as nodes, NodeSnapshot};
 use super::{BoardCamera, BoardNodeMutation, CatalogError, CatalogStore};
+#[cfg(test)]
+use crate::board_source_append_bench::{Phase, mark};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -277,8 +279,16 @@ fn apply(
                 params![board, camera.x, camera.y, camera.log2_zoom],
             )?;
         }
-        BoardCommand::Undo => move_cursor(tx, board, false, now)?,
-        BoardCommand::Redo => move_cursor(tx, board, true, now)?,
+        BoardCommand::Undo => {
+            #[cfg(test)]
+            mark(Phase::History);
+            move_cursor(tx, board, false, now)?;
+        }
+        BoardCommand::Redo => {
+            #[cfg(test)]
+            mark(Phase::History);
+            move_cursor(tx, board, true, now)?;
+        }
         BoardCommand::Rename { .. } | BoardCommand::SetDeleted { .. } => {
             let before = Snapshot {
                 header: Some(header(tx, board)?),
@@ -367,6 +377,8 @@ fn apply(
         }
         BoardCommand::AppendSourceSelection { source } => {
             let ids = super::board_source_append::append(tx, board, source, now)?;
+            #[cfg(test)]
+            mark(Phase::History);
             presence::record_append(tx, board, operation, ids)?;
         }
     }
@@ -496,6 +508,8 @@ impl CatalogStore {
         // A matching durable receipt is a read; only a new mutation needs the current external scope.
         hook(OperationStep::BeforeMutation)?;
         apply(&tx, board, operation, command, now)?;
+        #[cfg(test)]
+        mark(Phase::Receipt);
         hook(OperationStep::MutationAndHistory)?;
         if !create {
             increment_revision(&tx, board, now)?;
@@ -504,7 +518,11 @@ impl CatalogStore {
         tx.execute("INSERT INTO board_operation_receipts(operation_id,board_id,request_hash,committed_revision) VALUES (?1,?2,?3,?4)",params![operation,board,hash,i64::try_from(revision).map_err(|_|CatalogError::InvalidBoardOperation)?])?;
         tx.execute("DELETE FROM board_operation_receipts WHERE board_id=?1 AND operation_id NOT IN (SELECT operation_id FROM board_operation_receipts WHERE board_id=?1 ORDER BY committed_revision DESC LIMIT ?2)",params![board,i64::try_from(MAX_BOARD_OPERATION_RECEIPTS).map_err(|_|CatalogError::BoardOperationLimit)?])?;
         hook(OperationStep::ReceiptAndRevision)?;
+        #[cfg(test)]
+        mark(Phase::Commit);
         tx.commit()?;
+        #[cfg(test)]
+        mark(Phase::Return);
         hook(OperationStep::Committed)?;
         Ok(BoardOperationReceipt {
             board_id: board,
