@@ -88,6 +88,7 @@
     "validate:benchmark-contract": "node scripts/validate-benchmark-contract.mjs",
     "coverage:frontend": "npm run test:coverage --workspace @infinite-viewer/desktop && npm run sanitize:artifacts",
     "validate:quality-gates": "node scripts/validate-quality-gates.mjs",
+    "validate:production-frontend": "node scripts/validate-production-frontend.mjs",
     "bench:compare": "node scripts/compare-benchmarks.mjs",
     "generate:corpus": "python3 scripts/generate-media-corpus.py",
     "doctor:full": "node scripts/doctor.mjs --full",

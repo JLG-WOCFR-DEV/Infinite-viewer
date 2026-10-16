@@ -12,17 +12,20 @@ async function bootstrap(): Promise<void> {
     Reflect.set(globalThis, 'BASE_UI_ANIMATIONS_DISABLED', true);
   }
   installDiagnosticConsoleBridge();
-  const e2eMode = isE2EMode(
-    import.meta.env.MODE,
-    import.meta.env['VITE_INFINITE_VIEWER_E2E'],
-    import.meta.env['VITE_ATLAS_E2E'],
-  );
-  if (e2eMode && window.__TAURI_INTERNALS__ !== undefined) {
-    await import('@wdio/tauri-plugin');
-  }
-  if (e2eMode) {
-    const { installE2EBridge } = await import('./e2e-bridge');
-    installE2EBridge();
+  // Keep this build-time condition at the import site so production omits the test chunks.
+  if (import.meta.env.MODE === 'e2e' || import.meta.env.DEV) {
+    const e2eMode = isE2EMode(
+      import.meta.env.MODE,
+      import.meta.env['VITE_INFINITE_VIEWER_E2E'],
+      import.meta.env['VITE_ATLAS_E2E'],
+    );
+    if (e2eMode && window.__TAURI_INTERNALS__ !== undefined) {
+      await import('@wdio/tauri-plugin');
+    }
+    if (e2eMode) {
+      const { installE2EBridge } = await import('./e2e-bridge');
+      installE2EBridge();
+    }
   }
 
   const rootElement = document.querySelector('#root');

@@ -944,6 +944,7 @@ export function App() {
     playCanvasHistory(rootId, historyPositionsForRedo(entry));
   }, [canvasHistoryRef, playCanvasHistory]);
   useEffect(() => {
+    if (import.meta.env.MODE !== 'e2e' && !import.meta.env.DEV) return undefined;
     const bridge = window.infiniteViewerE2E;
     if (!bridge) return undefined;
     bridge.registerCanvasHistory({

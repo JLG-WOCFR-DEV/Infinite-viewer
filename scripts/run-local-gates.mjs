@@ -156,6 +156,11 @@ const qualitySteps = Object.freeze([
   npmStep('desktop-web-build', 'Desktop WebView build', 'build', {
     args: ['run', 'build', '--workspace', '@infinite-viewer/desktop'],
   }),
+  npmStep(
+    'production-frontend-boundary',
+    'Production frontend excludes E2E controls',
+    'validate:production-frontend',
+  ),
   cargoStep('desktop-check', 'Native desktop check', [
     'check',
     '--locked',

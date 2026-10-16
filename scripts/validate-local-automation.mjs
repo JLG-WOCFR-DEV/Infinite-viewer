@@ -68,6 +68,14 @@ for (const platform of ['darwin', 'linux', 'win32']) {
     architecture: 'test-arch',
     benchmarkMachine: `local-${platform}-test-machine`,
   });
+  for (const profile of ['quality', 'full']) {
+    const plan = createLocalGatePlan({ profile, platform });
+    const boundary = plan.steps.find(({ id }) => id === 'production-frontend-boundary');
+    assert(
+      boundary?.command === 'npm' && boundary.args.join(' ') === 'run validate:production-frontend',
+      `${profile} must check generated production and E2E frontend bundles on ${platform}`,
+    );
+  }
   const buildIndex = nativePlan.steps.findIndex(({ id }) => id === 'native-e2e-build');
   const e2eIndex = nativePlan.steps.findIndex(({ id }) => id === 'native-e2e');
   assert(buildIndex >= 0 && e2eIndex > buildIndex, `native ${platform} must build before E2E`);

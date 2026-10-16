@@ -16,7 +16,15 @@ It does not prove native IPC, window composition, wgpu surface creation, worker 
 
 ## Native desktop suite
 
-The native suite builds the canonical `infinite-viewer-desktop` Cargo package and its `infinite-viewer` binary through the Tauri CLI with Cargo feature `e2e` and `tests/e2e/tauri.e2e.conf.json`. The compatibility binary `atlas-desktop` remains available without becoming the test default. The feature registers both `tauri-plugin-wdio` and `tauri-plugin-wdio-webdriver`; the dedicated configuration grants their permissions, enables the global Tauri API and builds the frontend in Vite `e2e` mode. `VITE_INFINITE_VIEWER_E2E=1` is the canonical override and `VITE_ATLAS_E2E=1` remains accepted for compatibility. Production builds select only the default capability and do not register either test plugin.
+The native suite builds the canonical `infinite-viewer-desktop` Cargo package and its `infinite-viewer` binary through the Tauri CLI with Cargo feature `e2e` and `tests/e2e/tauri.e2e.conf.json`. The compatibility binary `atlas-desktop` remains available without becoming the test default. The feature registers both `tauri-plugin-wdio` and `tauri-plugin-wdio-webdriver`; the dedicated configuration grants their permissions, enables the global Tauri API and builds the frontend in Vite `e2e` mode. In development and unit-test modes, `VITE_INFINITE_VIEWER_E2E=1` is the canonical override and `VITE_ATLAS_E2E=1` remains accepted for compatibility. Production and unknown modes reject both overrides. Production builds select only the default capability and do not register either test plugin.
+
+The `validate:production-frontend` local gate builds the actual frontend twice without replacing `dist`:
+production with both overrides enabled, then explicit `e2e` mode with both overrides disabled. It checks
+the emitted JavaScript and module inventory: production must omit the bridge, fixture adapters, query
+registry, WDIO plugin and global control object; the explicit E2E build must retain its controls.
+Both `quality` and `full` profiles include this gate. Its report is written to
+`artifacts/validation/production-frontend.json`. This frontend check does not replace verification of
+Cargo features, native commands and capabilities in the final application package.
 
 WebdriverIO launches the real binary through the embedded provider and drives WKWebView on macOS or WebView2 on Windows. The test suite uses the Tauri bridge for at least one real IPC assertion, not merely DOM clicks.
 

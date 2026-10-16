@@ -59,7 +59,10 @@ export function useSourceQueryWorkspace(options: {
       }),
   );
   const snapshot = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot, workspace.getSnapshot);
-  useEffect(() => registerSourceQueryForE2E(workspace), [workspace]);
+  useEffect(() => {
+    if (import.meta.env.MODE !== 'e2e' && !import.meta.env.DEV) return undefined;
+    return registerSourceQueryForE2E(workspace);
+  }, [workspace]);
   const active = snapshot.requested;
   useEffect(() => () => workspace.dispose(), [workspace]);
   useEffect(() => {
