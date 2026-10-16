@@ -312,16 +312,71 @@ fn statistics(values: &[f64]) -> BenchResult<Value> {
     )
 }
 
+struct Fixture {
+    // Close SQLite before removing its directory, including when an assertion unwinds.
+    store: CatalogStore,
+    directory: tempfile::TempDir,
+    command: BoardCommand,
+    expected: Vec<Uuid>,
+    open: Sample,
+    seed: Sample,
+}
+impl Fixture {
+    fn new(parent: &Path, settings: &Settings) -> BenchResult<Self> {
+        let directory = tempfile::tempdir_in(parent)?;
+        let (mut store, open) = measure(|| {
+            Ok(if settings.storage == "memory" {
+                CatalogStore::open_in_memory(false)?
+            } else {
+                CatalogStore::open(&CatalogStoreConfig::local_default(
+                    directory.path().join("catalog.sqlite"),
+                ))?
+            })
+        })?;
+        let ((command, expected), seed) = measure(|| seed(&mut store, directory.path(), settings))?;
+        assert_eq!(
+            store
+                .connection
+                .query_row("SELECT COUNT(*) FROM board_nodes", [], |row| row.get::<_, i64>(0))?,
+            0
+        );
+        Ok(Self {
+            store,
+            directory,
+            command,
+            expected,
+            open,
+            seed,
+        })
+    }
+    fn finish(self) -> BenchResult<Value> {
+        let Self {
+            store,
+            directory,
+            open,
+            seed,
+            ..
+        } = self;
+        let ((), cleanup) = measure(|| {
+            drop(store);
+            directory.close()?;
+            Ok(())
+        })?;
+        Ok(json!({"open": open, "seed": seed, "cleanup": cleanup}))
+    }
+}
+
 fn collect(
-    store: &mut CatalogStore,
-    command: &BoardCommand,
-    expected: &[Uuid],
     settings: &Settings,
-) -> BenchResult<Vec<Value>> {
+    mut create_fixture: impl FnMut() -> BenchResult<Fixture>,
+) -> BenchResult<(Vec<Value>, Vec<Value>)> {
     let mut groups: BTreeMap<String, Vec<Sample>> = BTreeMap::new();
+    let mut fixtures = Vec::new();
     for iteration in 0..settings.warmup + settings.samples {
         // Alternate capture order to reduce systematic warming bias. No automatic retries.
         for observe in [iteration % 2 == 0, iteration % 2 != 0] {
+            let mut fixture = create_fixture()?;
+            let store = &mut fixture.store;
             let board = Uuid::new_v4();
             store.apply_board_operation(
                 board,
@@ -332,9 +387,12 @@ fn collect(
                 },
                 1,
             )?;
-            let append = apply(store, board, 0, command, observe)?;
+            let append = apply(store, board, 0, &fixture.command, observe)?;
             let original = nodes(store, board)?;
-            assert_eq!(original.iter().map(|node| node.1).collect::<Vec<_>>(), expected);
+            assert_eq!(
+                original.iter().map(|node| node.1).collect::<Vec<_>>(),
+                fixture.expected
+            );
             let undo = apply(store, board, 1, &BoardCommand::Undo, observe)?;
             assert!(nodes(store, board)?.is_empty());
             let redo = apply(store, board, 2, &BoardCommand::Redo, observe)?;
@@ -356,13 +414,12 @@ fn collect(
                         .push(sample);
                 }
             }
-            // Test fixture reset only, after correctness checks and outside every timed operation.
-            assert_eq!(
-                store
-                    .connection
-                    .execute("DELETE FROM boards WHERE id=?1", [board])?,
-                1
-            );
+            store.quick_check()?;
+            // Drop the whole synthetic catalogue. SQL cascades are not part of this benchmark.
+            let mut setup = fixture.finish()?;
+            setup["warmup"] = json!(iteration < settings.warmup);
+            setup["observerEnabled"] = json!(observe);
+            fixtures.push(setup);
         }
     }
     let mut scenarios = Vec::new();
@@ -392,8 +449,7 @@ fn collect(
         scenario["samples"] = json!(samples);
         scenarios.push(scenario);
     }
-    store.quick_check()?;
-    Ok(scenarios)
+    Ok((scenarios, fixtures))
 }
 
 fn git(root: &Path, arguments: &[&str]) -> BenchResult<String> {
@@ -455,27 +511,17 @@ fn optimized_complete_append_phase_report() -> BenchResult<()> {
     }
     let started = Instant::now();
     let directory = tempfile::tempdir()?;
-    let (mut store, open) = measure(|| {
-        Ok(if settings.storage == "memory" {
-            CatalogStore::open_in_memory(false)?
-        } else {
-            CatalogStore::open(&CatalogStoreConfig::local_default(
-                directory.path().join("catalog.sqlite"),
-            ))?
-        })
-    })?;
-    let ((command, expected), fixture) = measure(|| seed(&mut store, directory.path(), &settings))?;
-    let scenarios = collect(&mut store, &command, &expected, &settings)?;
+    let (scenarios, fixtures) = collect(&settings, || Fixture::new(directory.path(), &settings))?;
     if clean_source(&root)? != sha {
         return Err("source changed during probe".into());
     }
-    let report = json!({"schemaVersion": 1, "benchmark": "complete-source-append-phases", "profile": "catalogue-append-diagnostic",
+    let report = json!({"schemaVersion": 2, "benchmark": "complete-source-append-phases", "profile": "catalogue-append-fresh-fixture-diagnostic",
         "releaseBuild": true, "gitSha": sha, "gitDirty": false, "machine": machine,
         "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "settings": settings,
         "generatedAtUnixMs": SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
-        "durationMs": started.elapsed().as_secs_f64() * 1000.0, "open": open, "fixture": fixture, "scenarios": scenarios,
+        "durationMs": started.elapsed().as_secs_f64() * 1000.0, "fixtures": fixtures, "scenarios": scenarios,
         "diagnosticOnly": true, "hostWorkloadsControlled": false, "existingBudgetChanged": false, "budgetStatus": "not-evaluated",
-        "scope": "Actual catalogue API including validation, immediate transaction, resolution, placement, source evidence, spatial triggers, presence history, receipt and commit. Fresh empty document per append; fixture, correctness assertions and deletion excluded. Query fixture spans two roots. No source images are created or decoded. Excludes IPC, GPU, installed application and end-to-end latency.",
+        "scope": "Actual catalogue API including validation, immediate transaction, resolution, placement, source evidence, spatial triggers, presence history, receipt and commit. Fresh seeded catalogue and empty document per observer mode and iteration; opening, seeding, correctness assertions, database close and directory removal excluded from operation timings. Setup and cleanup samples are separate. Warmup heats process and OS caches; every SQLite connection is new. Query fixture spans two roots. No source images are created or decoded. Excludes IPC, GPU, installed application and end-to-end latency.",
         "measurementOverhead": "Instrumented phases partition clock-to-clock intervals on the calling thread; each placement and write transition reads Instant. Small phases include observer overhead. Observer-disabled samples retain test-only inactive TLS checks but no per-phase clock reads. Both modes execute the same application functions; production excludes all observer calls. Order alternates; raw observations are retained. Do not subtract percentile values to estimate overhead.",
         "phaseScope": {"preflight": "Validation, JSON request hash, transaction acquisition, receipt lookup and revision fence", "capacity": "Retained node capacity and order checks", "resolution": "Complete ordered source resolution including temporary request tables", "placement": "Initial spatial extent and per-item rectangle calculation", "write": "Prepared SQL, UUID generation, insertion, spatial triggers and source evidence", "history": "Presence serialization, history write/pruning; Undo/Redo includes presence replay and spatial triggers", "receipt": "Revision, receipt and receipt pruning", "commit": "SQLite commit", "return": "Post-commit hook and API return"}});
     let mut file = OpenOptions::new().write(true).create_new(true).open(output)?;
@@ -511,17 +557,37 @@ fn phase_capture_cleans_up_on_failure_and_rejects_nesting() -> BenchResult<()> {
 #[test]
 fn probe_keeps_raw_samples_and_exact_replay_for_both_source_kinds() -> BenchResult<()> {
     let directory = tempfile::tempdir()?;
-    for source in ["library", "query"] {
+    for (source, storage) in [
+        ("library", "memory"),
+        ("query", "memory"),
+        ("library", "temporary-file"),
+        ("query", "temporary-file"),
+    ] {
         let settings = Settings {
             count: 3,
             samples: 2,
             warmup: 1,
             source: source.into(),
-            storage: "memory".into(),
+            storage: storage.into(),
         };
-        let mut store = CatalogStore::open_in_memory(false)?;
-        let (command, expected) = seed(&mut store, directory.path(), &settings)?;
-        let scenarios = collect(&mut store, &command, &expected, &settings)?;
+        let mut fixture_paths = Vec::new();
+        let (scenarios, fixtures) = collect(&settings, || {
+            let fixture = Fixture::new(directory.path(), &settings)?;
+            // A regression to per-row cascade cleanup must fail even on a three-node fixture.
+            fixture.store.connection.execute_batch("CREATE TEMP TRIGGER reject_bench_row_cleanup BEFORE DELETE ON boards BEGIN SELECT RAISE(ABORT, 'fixture cleanup must close the database'); END")?;
+            fixture_paths.push(fixture.directory.path().to_path_buf());
+            Ok(fixture)
+        })?;
+        assert_eq!(fixtures.len(), 6);
+        assert_eq!(fixture_paths.len(), 6);
+        assert!(fixture_paths.iter().all(|path| !path.exists()));
+        assert_eq!(
+            fixtures
+                .iter()
+                .filter(|fixture| fixture["warmup"] == true)
+                .count(),
+            2
+        );
         assert_eq!(scenarios.len(), 6);
         for scenario in scenarios {
             assert_eq!(scenario["sampleCount"], 2);
@@ -549,12 +615,6 @@ fn probe_keeps_raw_samples_and_exact_replay_for_both_source_kinds() -> BenchResu
                 }
             }
         }
-        assert_eq!(
-            store
-                .connection
-                .query_row("SELECT COUNT(*) FROM board_nodes", [], |row| row.get::<_, i64>(0))?,
-            0
-        );
     }
     let summary = statistics(&[1.0, 3.0, 2.0, 100.0])?;
     assert_eq!(summary["p50Ms"], 2.0);

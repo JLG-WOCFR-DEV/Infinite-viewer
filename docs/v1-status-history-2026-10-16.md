@@ -438,3 +438,19 @@ Scale 50k et Translate 50k dépassent le délai existant de 60 secondes, sans re
 passé en 37,686 secondes dans une campagne antérieure. La charge du Mac est observée autour de 40 pendant
 ce nouveau timeout ; cela ne prouve pas sa cause. Ces échecs restent ouverts. Le banc optimisé peut servir
 au diagnostic malgré cette suite rouge : son exécution ne constitue pas un gate de livraison réussi.
+
+Le [premier lancement optimisé](../artifacts/v1-finalisation/board-append-phases-2026-10-16/diagnostics/summary.json)
+produit les deux rapports de 300 éléments, puis reste longtemps sur le cas bibliothèque de 5 001 éléments.
+Le [prélèvement de pile](../artifacts/v1-finalisation/board-append-phases-2026-10-16/profile-observation.json)
+observe les 166 échantillons du thread actif dans `collect → Connection::execute → SQLite`, au site de
+suppression SQL du document utilisé par le montage. Ce prélèvement perturbe le cas courant ; celui-ci
+n’est pas une référence de performance. La campagne est arrêtée explicitement après 216 secondes, avec
+code 143 et les deux premiers rapports conservés ; aucun rapport 50k n’a été produit par ce lancement.
+
+Le montage utilise désormais un catalogue temporaire neuf pour chaque mode d’observation et chaque
+itération. Les opérations mesurées restent les vraies APIs catalogue ; l’ouverture, la préparation,
+la fermeture SQLite et la suppression du dossier ont leurs temps séparés. Le profil et le schéma du
+rapport changent pour éviter une comparaison directe avec le premier montage. La
+[contre-épreuve](../artifacts/v1-finalisation/board-append-phases-2026-10-16/fixture-mutation/summary.json)
+réintroduit la cascade SQL et vérifie que le test la refuse, même sur trois nœuds. Les trois timeouts
+de la suite catalogue restent ouverts ; cette correction concerne le banc de mesure.

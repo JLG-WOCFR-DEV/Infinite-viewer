@@ -154,9 +154,11 @@ or timing calls are compiled into the application. It partitions validation and 
 capacity checks, source resolution, placement, writes (including spatial triggers and source evidence),
 presence history, receipt/revision and commit. Undo/Redo spatial replay belongs to their history phase.
 
-Each sample uses a fresh empty document. The query fixture spans two roots; library and query inputs
-use complete reversed selections. Opening, catalogue seeding, correctness checks and fixture deletion
-are outside operation timings. The producer checks exact source order, occurrence identity and geometry
+Each observer mode and iteration uses a freshly seeded catalogue and a fresh empty document.
+The query fixture spans two roots; library and query inputs
+use complete reversed selections. Opening, catalogue seeding, correctness checks, database closing and directory removal
+are outside operation timings, with separate setup/cleanup samples. Every SQLite connection is new;
+warmup heats process and OS caches. The probe never resets fixtures with SQL document cascades. The producer checks exact source order, occurrence identity and geometry
 after Undo/Redo. It creates no source image files. This does not measure app IPC, GPU work, a large existing
 composition, scanning, image decoding or installation.
 
@@ -176,3 +178,8 @@ Use the actual host alias and a new artifact path. Counts 300, 5,001 and 50,000 
 supported, with memory or a temporary-file catalogue. Every report has nearest-rank p50/p95/p99/max,
 sample count, warmup count, duration, source SHA and machine identity. These reports remain diagnostic:
 the producer does not claim controlled host workloads or pass a product budget. Existing budgets are unchanged.
+
+The fresh-catalogue lifecycle uses report schema 2 and profile `catalogue-append-fresh-fixture-diagnostic`.
+The initial schema-1 reports reused a catalogue and removed each board through SQL cascades. A stack
+sample identified that test-only cleanup as the long-running operation at 5,001 nodes. Preserve those
+reports as diagnostic history; the changed fixture lifecycle prevents a direct before/after latency claim.
