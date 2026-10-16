@@ -7,8 +7,9 @@ Le [plan d'exécution Sol 6.1 et Astra](plans/2026-10-16-v1-execution-sol-6-1.md
 critères de fin. La [roadmap du 10 octobre](plans/2026-10-10-v1-finalisation-roadmap.md) conserve les exigences
 F0–F8 et le journal historique. L'application reste **non qualifiée pour distribution**.
 
-Dernier correctif enregistré : `78bba84`, démarrage Vite à froid et contrôle des erreurs du serveur E2E,
-après l'écriture groupée SQLite de `5547c73`. La sauvegarde privée autorisée porte toujours sur `418bb93`.
+Dernier correctif enregistré : `3c793fc`, refus des catalogues utilisant un schéma futur avant toute écriture,
+après le démarrage Vite à froid (`78bba84`) et l'écriture groupée SQLite (`5547c73`). La sauvegarde privée
+autorisée porte toujours sur `418bb93`.
 
 | Lot                       | État et preuve actuelle                                                                                                                                                                                                                                                   | Prochaine action                                                                                                                                                                |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -46,6 +47,7 @@ après l'écriture groupée SQLite de `5547c73`. La sauvegarde privée autorisé
 - [Démarrage Vite à froid : cause, correction et limites](../artifacts/v1-finalisation/vite-cold-start-2026-10-16/summary.json), [12 cas ciblés](../artifacts/v1-finalisation/vite-cold-start-2026-10-16/dependencies-green/summary.json) et [qualité corrigée](../artifacts/v1-finalisation/vite-cold-start-2026-10-16/quality-followup/summary.json).
 - [Campagne navigateur `78bba84` interrompue : 19 succès, qualification ouverte](../artifacts/v1-finalisation/vite-cold-start-2026-10-16/full-cold-candidate/summary.json), avec [état machine et processus du job](../artifacts/v1-finalisation/vite-cold-start-2026-10-16/full-cold-candidate/host-interruption.json).
 - [Diagnostic du focus natif : tests, types et lint](../artifacts/v1-finalisation/native-focus-2026-10-16/quality-followup/summary.json) ; la cause native reste ouverte.
+- [Refus des schémas futurs : régressions, migrations, Clippy et rustfmt](../artifacts/v1-finalisation/catalog-version-2026-10-16/quality/summary.json), après [reproduction des trois défauts](../artifacts/v1-finalisation/catalog-version-2026-10-16/red.json).
 - [Observation instrumentée du redémarrage : seed et verify passent](../artifacts/v1-finalisation/native-focus-2026-10-16/restart-observation/summary.json), sur le binaire antérieur `8599b0d` ; ce passage ne ferme pas l'échec intermittent.
 - [Outils verrouillés vérifiés](../artifacts/v1-finalisation/baseline-2026-10-16/targeted-quality-tools.json).
 - [Résultat navigateur de la baseline](../artifacts/v1-finalisation/baseline-2026-10-16/browser-summary.json).
@@ -55,6 +57,17 @@ après l'écriture groupée SQLite de `5547c73`. La sauvegarde privée autorisé
 La sauvegarde privée du disque interne se trouve sous `~/Backups/Infinite-viewer/2026-10-16-fa1aad7/`.
 Elle contient un bundle Git autonome, une restauration contrôlée et les rapports textuels. Les données locales
 et les images des rapports ne sont pas incluses dans cette archive de preuves.
+
+Le [contrat d'ajout complet d'une sélection source](plans/2026-10-16-board-selection-append-review.md) est
+préparé pour P5 : transaction unique, reçu idempotent, résolution hors page et historique de présence.
+La revue Astra attend l'autorisation de délégation demandée dans cette conversation. L'ajout reste limité
+à 256 images résidentes dans l'application actuelle ; la proposition n'est pas une fonctionnalité livrée.
+
+Son audit a révélé que l'ouverture du catalogue acceptait les versions de schéma inconnues. `3c793fc` les
+refuse avant configuration ou migration, y compris si une migration connue manque. Les trois nouvelles
+régressions passent ; la sélection « migration » passe 15 tests (dont deux nouvelles régressions), avec
+un enfant de test de crash volontairement ignoré et appelé par son scénario parent. L'ouverture concurrente
+et les contrôles Rust passent. Le format du catalogue courant n'a pas changé.
 
 ## Conditions d'exécution
 
