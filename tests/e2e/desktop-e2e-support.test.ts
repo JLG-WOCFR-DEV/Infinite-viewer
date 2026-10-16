@@ -8,6 +8,7 @@ import {
   prepareDesktopArtifactDirectories,
   resolveDesktopBinaryPath,
   cleanupDesktopE2EAfterSession,
+  waitForDesktopE2EKeyboardFocus,
 } from './desktop-e2e-support';
 import { stopMacosE2eAppProcesses } from './scripts/macos-e2e-app.mjs';
 
@@ -19,12 +20,60 @@ const temporaryDirectories: Array<string> = [];
 
 afterEach(async () => {
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
   await Promise.all(
     temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })),
   );
 });
 
 describe('desktop E2E support', () => {
+  it('keeps native and document state with the original keyboard-focus failure', async () => {
+    const failure = new Error('The native E2E WebView did not acquire keyboard focus');
+    const nativeState = { applicationActive: true, windowKey: true, windowMain: true };
+    const documentState = {
+      focused: false,
+      visibility: 'visible',
+      readyState: 'complete',
+      activeTag: 'BODY',
+    };
+    vi.stubGlobal('browser', {
+      waitUntil: vi.fn<() => Promise<void>>().mockRejectedValue(failure),
+      execute: vi.fn<() => Promise<typeof documentState>>().mockResolvedValue(documentState),
+      tauri: { execute: vi.fn<() => Promise<typeof nativeState>>().mockResolvedValue(nativeState) },
+    });
+
+    await expect(waitForDesktopE2EKeyboardFocus()).rejects.toMatchObject({
+      cause: failure,
+      message: expect.stringContaining(JSON.stringify({ native: nativeState, document: documentState })),
+    });
+  });
+
+  it('preserves the focus failure when a diagnostic probe is unavailable', async () => {
+    const failure = new Error('The native E2E WebView did not acquire keyboard focus');
+    const documentState = { focused: false, visibility: 'hidden', readyState: 'complete', activeTag: null };
+    vi.stubGlobal('browser', {
+      waitUntil: vi.fn<() => Promise<void>>().mockRejectedValue(failure),
+      execute: vi.fn<() => Promise<typeof documentState>>().mockResolvedValue(documentState),
+      tauri: { execute: vi.fn<() => Promise<never>>().mockRejectedValue(new Error('IPC unavailable')) },
+    });
+
+    await expect(waitForDesktopE2EKeyboardFocus()).rejects.toMatchObject({
+      cause: failure,
+      message: expect.stringContaining(JSON.stringify({ native: 'unavailable', document: documentState })),
+    });
+  });
+
+  it('does not issue native diagnostic commands after focus succeeds', async () => {
+    const nativeProbe = vi.fn<() => Promise<unknown>>();
+    vi.stubGlobal('browser', {
+      waitUntil: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+      tauri: { execute: nativeProbe },
+    });
+
+    await expect(waitForDesktopE2EKeyboardFocus()).resolves.toBeUndefined();
+    expect(nativeProbe).not.toHaveBeenCalled();
+  });
+
   it('cleans up the exact macOS E2E application after the session has ended', async () => {
     await cleanupDesktopE2EAfterSession('darwin');
     expect(stopMacosE2eAppProcesses).toHaveBeenCalledExactlyOnceWith(resolve(import.meta.dirname, '../..'));

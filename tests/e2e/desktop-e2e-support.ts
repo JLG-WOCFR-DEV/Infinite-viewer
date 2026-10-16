@@ -66,9 +66,33 @@ export async function activateDesktopE2EApp(): Promise<void> {
   // LaunchServices returns before AppKit/WKWebView have acquired keyboard focus.
   // A DOM focus() call can succeed while native key events still go to another app.
   await browser.tauri.execute(async ({ core }) => core.invoke('viewport_e2e_present'));
-  await browser.waitUntil(() => browser.execute(() => document.hasFocus()), {
-    timeout: 5_000,
-    interval: 50,
-    timeoutMsg: 'The native E2E WebView did not acquire keyboard focus',
-  });
+  await waitForDesktopE2EKeyboardFocus();
+}
+
+export async function waitForDesktopE2EKeyboardFocus(): Promise<void> {
+  try {
+    await browser.waitUntil(() => browser.execute(() => document.hasFocus()), {
+      timeout: 5_000,
+      interval: 50,
+      timeoutMsg: 'The native E2E WebView did not acquire keyboard focus',
+    });
+  } catch (error: unknown) {
+    // Observe the failed state without activating the app again and erasing the evidence.
+    const [nativeState, documentState] = await Promise.allSettled([
+      browser.tauri.execute(async ({ core }) => core.invoke('viewport_e2e_window_state')),
+      browser.execute(() => ({
+        focused: document.hasFocus(),
+        visibility: document.visibilityState,
+        readyState: document.readyState,
+        activeTag: document.activeElement?.tagName ?? null,
+      })),
+    ]);
+    const state = {
+      native: nativeState.status === 'fulfilled' ? nativeState.value : 'unavailable',
+      document: documentState.status === 'fulfilled' ? documentState.value : 'unavailable',
+    };
+    throw new Error(`The native E2E WebView did not acquire keyboard focus; state=${JSON.stringify(state)}`, {
+      cause: error,
+    });
+  }
 }
