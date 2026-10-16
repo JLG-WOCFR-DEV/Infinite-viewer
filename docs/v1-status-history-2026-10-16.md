@@ -563,3 +563,60 @@ Le contrôle corrigé fixe d’abord `.gitattributes`, puis compare les octets d
 [226 entrées et les deux binaires correspondent](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/native-readiness.json).
 Cela valide la provenance, pas le comportement natif. Prochaine étape : témoin puis rescan sur `f6a3937`,
 puis compilation et mêmes parcours sur le correctif. Les défauts natifs historiques et la distribution V1 restent ouverts.
+
+## Attribution des coûts d’écriture des ajouts complets
+
+Le diagnostic `e77d11f` conserve les neuf phases et ajoute cinq sous-phases de `write` : préparation SQL,
+identifiants/ordinaux, insertion des nœuds, métadonnées de source et collecte des identités retournées.
+Un même intervalle d’horloge alimente le parent et son enfant ; leur somme n’est jamais ajoutée une seconde
+fois au temps de l’opération. Les observations détaillées ont un surcoût supplémentaire : le rapport passe
+au schéma 3 et au profil `catalogue-append-write-breakdown-diagnostic`. Les séries précédentes sont conservées.
+
+La [qualification](../artifacts/v1-finalisation/board-append-writes-2026-10-16/quality-final/summary.json)
+passe rustfmt, les tests ciblés, Clippy strict et la compilation optimisée. Le test réel à trois nœuds vérifie
+les comptes, la partition des durées et l’absence de capture dans le mode sans observation, pour les deux
+sources et les deux stockages. La [contre-épreuve](../artifacts/v1-finalisation/board-append-writes-2026-10-16/attribution-counterproof/summary.json)
+attribue volontairement les métadonnées à l’insertion des nœuds : le test échoue sur six passages au lieu
+de trois, puis réussit après restauration exacte. Les compteurs sont exclus du code de production.
+La logique SQL, la durabilité, la géométrie et l’historique ne changent pas.
+
+La [suite catalogue complète](../artifacts/v1-finalisation/board-append-writes-2026-10-16/quality-first/summary.json)
+compte **246 succès, un timeout à 60 secondes et 18 tests ignorés**, sans retry. Le double ajout 50k reste
+rouge. Scale et Translate passent cette fois ; leurs timeouts historiques restent inexpliqués. Ce rapport
+contient aussi le refus Clippy initial demandant `Eq` avec `PartialEq`. La qualification finale ajoute ce
+seul derive au module du banc ; le lien aux sources de la suite complète est vérifié explicitement.
+
+Les [six diagnostics optimisés](../artifacts/v1-finalisation/board-append-writes-2026-10-16/diagnostics/summary.json)
+terminent en 5 min 39 s sur commit propre. Chaque cas conserve six observations après quatre chauffes,
+pour chacun des deux modes, sur vingt catalogues temporaires neufs. Annuler/Rétablir vérifie exactement
+les identités, l’ordre et la géométrie. Le Mac reste sous charge non contrôlée.
+
+Durées de l’ajout sans observation détaillée, en millisecondes. Les deux dernières colonnes sont les parts
+des sommes de durées instrumentées conservées dans le parent `write` ; ce ne sont pas des rapports de percentiles.
+
+| Source       | Éléments |      p50 | p95 / p99 / maximum | CPU du thread, p50 | Insertion des nœuds | Métadonnées source |
+| ------------ | -------: | -------: | ------------------: | -----------------: | ------------------: | -----------------: |
+| Bibliothèque |      300 |     6,11 |                6,35 |               6,11 |             77,13 % |            15,98 % |
+| Requête      |      300 |     7,29 |                7,38 |               7,29 |             77,05 % |            16,09 % |
+| Bibliothèque |    5 001 |   129,85 |              145,06 |             127,97 |             76,70 % |            19,20 % |
+| Requête      |    5 001 |   151,28 |              154,36 |             147,79 |             76,69 % |            19,25 % |
+| Bibliothèque |   50 000 | 2 793,23 |            2 989,71 |           2 630,17 |             69,16 % |            28,73 % |
+| Requête      |   50 000 | 2 724,65 |            2 930,07 |           2 633,87 |             70,14 % |            27,84 % |
+
+À 50k, l’insertion des nœuds concentre 69–70 % du temps d’écriture et les métadonnées 28–29 %. Le reste
+est surtout la génération des identifiants ; sa contribution est proche de 2 %. L’agrégat d’insertion
+comprend les contraintes, les index, les triggers spatiaux et le calcul des bornes : il ne permet pas encore
+d’attribuer un coût au seul RTree. Le prochain diagnostic doit distinguer le travail SQLite et la pression
+sur ses pages, puis tester les optimisations avec un même protocole. Les délais du test de double ajout
+peuvent aussi inclure le montage et ses assertions ; leur origine doit être mesurée séparément.
+
+La différence avec les p95 antérieurs de 19,13 s et 24,85 s ne constitue pas un gain produit établi :
+la charge et le profil d’observation ont changé, avec une logique applicative identique. Le budget de
+100 ms reste inchangé et non atteint. Six valeurs conservées donnent le même rang au p95, au p99 et au
+maximum ; cette série ne caractérise pas finement les queues de distribution.
+
+La [consolidation](../artifacts/v1-finalisation/board-append-writes-2026-10-16/checkpoint.json)
+recalcule tous les quantiles, vérifie chaque compte et partition, puis relie les 79 fichiers catalogue
+et 398 fichiers frontend aux preuves. La qualification frontend reste celle de `cd47355` : 996 tests
+JavaScript et 96/96 cas navigateur. Les deux binaires natifs de référence `f6a3937` sont toujours intacts ;
+la comparaison native Photo et la recette native de l’ajout complet restent à exécuter.
