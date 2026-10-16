@@ -7,11 +7,14 @@ Le [plan d'exécution Sol 6.1 et Astra](plans/2026-10-16-v1-execution-sol-6-1.md
 critères de fin. La [roadmap du 10 octobre](plans/2026-10-10-v1-finalisation-roadmap.md) conserve les exigences
 F0–F8 et le journal historique. L'application reste **non qualifiée pour distribution**.
 
+Dernier correctif enregistré : `5547c73`, écriture groupée du redimensionnement dans SQLite. La sauvegarde
+privée autorisée porte toujours sur `418bb93` ; les deux checkouts de travail contiennent le nouveau correctif.
+
 | Lot                       | État et preuve actuelle                                                                                                                                                                                                         | Prochaine action                                                                                                                                                                |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | P0 Sauvegarde             | Référence `fa1aad7` restaurée avec 1 015 empreintes identiques et historique reconstitué. Le candidat `418bb93` et 69 rapports supplémentaires sont sauvegardés sur le disque interne, avec vérification après copie autorisée. | Vérifier les étapes intermédiaires ; push après les gates requis.                                                                                                               |
-| P1 Référence et suivi, F0 | Candidat `418bb93` : 94 tests navigateur passent ; 53 tests unitaires E2E passent avant la correction de préparation des captures. Baseline Rust : 674 succès, 3 rouges, 182 non exécutés après 30 min.                         | Terminer les gates Rust et la recette native dans des conditions exploitables. Les six contrôles suivants, arrêtés pendant leur attente, n'ont pas commencé.                    |
-| P2 Performances, F6       | Mesure optimisée 50k sur `6a5fe29` : médiane Scale 2 087 ms murales et 1 664 ms CPU ; seulement trois échantillons, machine non contrôlée. Les rouges Rust restent ouverts.                                                     | Répéter le même binaire puis attribuer les coûts aux phases internes ; aucune qualification ni modification de budget.                                                          |
+| P1 Référence et suivi, F0 | Sur `5547c73`, 90 cas navigateur passent ; le hook initial Moodboards échoue pendant la réoptimisation Vite. Les 94 cas avaient passé sur `418bb93`. Baseline Rust : 674 succès, 3 rouges, 182 non exécutés.                    | Isoler le chargement à froid et les caches Vite, puis terminer les gates Rust et la recette native.                                                                             |
+| P2 Performances, F6       | Écriture groupée sur `5547c73` : 37 tests Rust optimisés passent, ainsi que Clippy et rustfmt. Le test debug Scale 50k passe en 32,056 s. Médiane CPU observée : 3 501 → 2 123 ms, six échantillons non contrôlés.              | Confirmer le gain sur machine au repos ; mesurer les coûts restants d'historique et d'index spatial. Objectif 100 ms non atteint, budgets inchangés.                            |
 | P3 Fiabilité native, F1   | Corrections ciblées des fixtures, profils et APNG validées. Dernière matrice : quatre redémarrages passent, un échoue au focus initial. Suite générale interrompue sous forte charge après un scénario Moodboards réussi.       | Diagnostiquer le focus initial et rejouer les 39 fichiers généraux ; 38 restent non terminés dans cette campagne. Les variantes de crash et rouges historiques restent ouverts. |
 | P4 Structure et qualité   | React Doctor : 79/100, 1 erreur dans un test et 35 avertissements.                                                                                                                                                              | Trier les causes ; extraire les responsabilités sans modification fonctionnelle mélangée.                                                                                       |
 | P5 Parcours, F2–F5        | Sources, catalogue de boards et gestes existent ; qualification et fonctions restantes ouvertes.                                                                                                                                | Composition hors page, sélection rectangle, notes/groupes, aperçu agrégé, inspection Photo et fermeture/reprise.                                                                |
@@ -37,6 +40,9 @@ F0–F8 et le journal historique. L'application reste **non qualifiée pour dist
 - [Signature ONNX sur copie et minimum macOS](../artifacts/v1-finalisation/packaging-2026-10-16/runtime-signing-diagnostic/summary.json).
 - [Régressions de préparation, routage et isolation des tests natifs](../artifacts/v1-finalisation/native-fixture-2026-10-16/summary.json).
 - [Première mesure optimisée des phases 50k](../artifacts/v1-finalisation/board-phase-2026-10-16/scale-50000-initial.json), diagnostique seulement.
+- [Écriture groupée : comparaison, tests et limites](../artifacts/v1-finalisation/board-phase-2026-10-16/batch-summary.json), avec les rapports bruts [avant](../artifacts/v1-finalisation/board-phase-2026-10-16/batch-before/report.json) et [après](../artifacts/v1-finalisation/board-phase-2026-10-16/batch-after/report.json).
+- [37 régressions Rust optimisées et Clippy](../artifacts/v1-finalisation/board-phase-2026-10-16/batch-checks/manifest.json) et [passage du scénario debug 50k](../artifacts/v1-finalisation/board-phase-2026-10-16/batch-final-checks/manifest.json).
+- [Navigateur `5547c73` : 90 succès et échec de préparation Moodboards](../artifacts/v1-finalisation/board-phase-2026-10-16/batch-browser/summary.json).
 - [Outils verrouillés vérifiés](../artifacts/v1-finalisation/baseline-2026-10-16/targeted-quality-tools.json).
 - [Résultat navigateur de la baseline](../artifacts/v1-finalisation/baseline-2026-10-16/browser-summary.json).
 - [Inventaire initial des licences](../artifacts/v1-finalisation/baseline-2026-10-16/license-inventory.json), à rapprocher du paquet final.
@@ -58,6 +64,8 @@ Les échecs initiaux restent conservés. Un test ciblé réussi ne ferme pas un 
 La campagne initiale conserve deux timeouts à 60 s (translation/redimensionnement 50k) et un timeout
 intermittent de rétention d’historique. Les essais isolés servent au diagnostic ; ils ne ferment pas ces rouges.
 Le rapport initial est incomplet : les 182 tests non exécutés et les gates suivants restent à exécuter.
+Le redimensionnement dispose désormais d'un correctif et d'un passage debug ciblé en 32,056 s, sans override
+SQLite ni retry. Ce résultat reste à confirmer dans la campagne complète ; les deux autres rouges debug restent ouverts.
 
 Les trois tests catalogue échouent également en série, sans retry (60 s chacun), sur le même commit.
 Un échantillon de pile pendant la translation 50k observe encore l’insertion de la fixture, avant le geste.
@@ -75,10 +83,15 @@ construit sur `fa1aad7` ; aucun correctif applicatif n’était nécessaire pour
 Le navigateur a depuis été rejoué sur `418bb93` : 94 cas passent après correction du répertoire de captures
 qui manquait dans le checkout neuf. La suite générale complète reste ouverte.
 
-Le premier rapport optimisé sépare ouverture, création de la fixture, Scale, Undo et Redo ainsi que
-le temps CPU du thread. Sur trois échantillons retenus après quatre échauffements, Scale consomme environ
-1,7 s de CPU ; l’attente machine n’explique donc pas tout le coût. Les p95/p99 d’une si petite série sont
-uniquement descriptifs. Ce rapport ne ferme ni l’écart historique ni les budgets de performance.
+Le profil CPU séparé observe surtout l'exécution des UPDATE SQLite pendant sa fenêtre d'échantillonnage.
+Le correctif réutilise les positions et dimensions exactes de l'historique dans un seul UPDATE, en conservant
+les triggers spatiaux et le format persistant. Le test ajouté provoque une erreur après la deuxième écriture,
+vérifie le rollback de neuf tables, puis la relance du même identifiant d'opération et Annuler/Rétablir.
+
+La comparaison optimisée utilise les mêmes 50 000 nœuds synthétiques, deux échauffements et six mesures.
+La médiane CPU Scale passe de 3 501 à 2 123 ms ; son p95 mural passe de 22 732 à 6 170 ms. La charge machine
+diffère fortement et Undo/Redo, inchangés, varient aussi. Ces observations ne qualifient donc pas le gain,
+les p95/p99 ni l'objectif de 100 ms. L'écart historique initial reste inexpliqué.
 
 Le correctif `8599b0d` lie la lecture à l’acceptation de la scène correspondant à l’image et à ses dimensions,
 au lieu de réutiliser le seul état « moteur prêt » de la scène précédente. Neuf tests ciblés et les trois
@@ -94,8 +107,13 @@ application E2E est fermée par son chemin exact ; les autres projets ne sont pa
 
 L'expérience qui compile seulement `libsqlite3-sys` avec `opt-level=2` conserve les mêmes trois tests et leurs
 délais de 60 secondes, sans retry. L'historique passe en 51,120 s ; Scale et Translate 50k dépassent encore
-le délai. Ce réglage n'est pas adopté et le succès de l'historique ne ferme pas son intermittence. Les deux
-séries optimisées du même binaire et le profil CPU séparé sont préparés, mais restent à exécuter.
+le délai. Ce réglage n'est pas adopté et le succès de l'historique ne ferme pas son intermittence. Le profil CPU
+séparé et la comparaison avant/après de l'écriture groupée sont maintenant conservés ; la campagne contrôlée reste ouverte.
+
+Sur `5547c73`, le navigateur produit 92 entrées JUnit : 90 succès, un échec de hook et un cas marqué ignoré.
+Les quatre cas Moodboards ne sont pas validés. Le hook échoue pendant le chargement initial, avec des
+réoptimisations Vite et des modules précompilés introuvables dans le journal. Le frontend et les tests E2E
+sont identiques à ceux de `418bb93` ; cette piste de chargement à froid reste à reproduire et corriger.
 
 Pour P6, la copie ONNX signée ad hoc passe `codesign --verify --strict` mais son SHA-256 diffère du fichier
 amont vérifié. Le chargeur actuel refuserait cette empreinte. L'original reste intact et aucun certificat
