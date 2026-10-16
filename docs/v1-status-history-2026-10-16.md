@@ -314,3 +314,55 @@ l’intention avant toute attente, reconnaître les refus certains et conserver 
 incertaine quand un reçu expiré produit un conflit. Les parcours navigateur/Tauri d’ajout hors page et les
 rapports optimisés des phases restent nécessaires. Le dernier navigateur 94/94 porte sur `2a7b7f4` ; il ne
 qualifie pas cette nouvelle commande native. Aucun échec natif historique n’est fermé par ces succès Rust.
+
+## Raccordement frontend de la sélection complète
+
+Le catalogue de `0a109db` correspond aux empreintes testées des 245 tests réussis, 17 ignorés
+([checkpoint](../artifacts/v1-finalisation/board-source-append-2026-10-16/append-checkpoint.json)).
+`974b6cf` raccorde Photo/Grille à `AppendSourceSelection`, en conservant le contexte bibliothèque ou
+requête, les identités ordonnées, les filtres et le tri. La capacité contractuelle est de 50 000 identités ;
+le chrome ne résout ni les dimensions ni le placement et ne dépend plus de la page d’images résidente.
+La visionneuse autonome ne reprend pas une sélection de bibliothèque masquée pour effectuer cet ajout.
+
+Les [contre-exemples frontend initiaux](../artifacts/v1-finalisation/board-source-append-2026-10-16/frontend-red/summary.json)
+reproduisent la mutation d’une commande pendant la lecture de révision, la suppression d’une enveloppe
+incertaine lors d’un conflit de relance, et l’absence du nouveau contrat d’entrée. La commande possède
+maintenant sa copie avant le premier await. Une réponse perdue conserve les mêmes identifiants, révision
+et contenu. Actualiser permet d’inspecter le moodboard visé sans remplacer la demande ; un refus lors
+d’une relance n’est pas présenté comme la preuve que la tentative initiale a échoué.
+
+Les refus natifs sont structurés et liés au document et à l’opération. Seuls les refus connus de la phase
+`apply_board_operation` sont certains ; une erreur de statut ou de viewport après le reçu reste incertaine.
+Effect valide requêtes, réponses et identités. Une réponse malformée garde la demande en attente sans
+exposer son détail de décodage dans le message utilisateur. Le message de capacité précise les 100 000
+enregistrements conservés, y compris ceux masqués par l’historique.
+
+La [qualification frontend courante](../artifacts/v1-finalisation/board-source-append-2026-10-16/frontend-quality-browser-fixture/summary.json)
+passe format, lint, types et **954 tests** : 760 desktop, 112 contrats, 7 UI et 75 tests du harnais.
+React Doctor, périmètre modifié, indique **82/100, 1 erreur et 18 avertissements** ; l’erreur préexistante
+`use-library-switcher.test.ts` reste ouverte. Ce périmètre ne remplace pas le bilan complet 79/100, 1 erreur
+et 35 avertissements. Les [contrôles de production](../artifacts/v1-finalisation/board-source-append-2026-10-16/frontend-production-browser-fixture/production-frontend.json)
+vérifient que les adaptateurs et nouvelles observations E2E sont exclus du bundle de production.
+
+La [première qualification Rust](../artifacts/v1-finalisation/board-source-append-2026-10-16/desktop-boundary-first/summary.json)
+passe les 194 tests desktop, mais Clippy demande un constructeur const et la suppression de deux unwrap
+dans le nouveau test. Ces diagnostics sont corrigés sans allowance : la
+[qualification finale](../artifacts/v1-finalisation/board-source-append-2026-10-16/desktop-boundary-final/summary.json)
+passe format, Clippy strict toutes cibles/fonctionnalités et **194 tests desktop**, 9 ignorés.
+
+Le [premier navigateur sur `974b6cf`](../artifacts/v1-finalisation/board-source-append-2026-10-16/append-browser-first/summary.json)
+passe **95 cas sur 96** : l’ajout bibliothèque de 300 images passe, mais le montage agrégé attend avant
+l’ajout un ordre complet normalement fourni par le renderer natif. Le navigateur n’en dispose pas pour
+cette requête de 5 001 images hors page. `f13b5ad` prépare donc les identités d’affichage depuis le catalogue
+synthétique et les fournit à la sélection, sans hydrater les images hors page dans l’application.
+Cette correction conserve les assertions de contenu, d’ordre, de nombre résident, d’Annuler/Rétablir,
+de retour à la sélection et de réouverture, ainsi que tous les délais.
+
+La [campagne complète sur `f13b5ad`](../artifacts/v1-finalisation/board-source-append-2026-10-16/append-browser-final/summary.json)
+passe **96/96 cas**, sur 12 fichiers, sans erreur Vite ni rechargement de dépendances, avec sources
+inchangées. Le [checkpoint consolidé](../artifacts/v1-finalisation/board-source-append-2026-10-16/frontend-checkpoint.json)
+relie ce commit propre aux empreintes des contrôles catalogue, desktop, frontend et production.
+Ces E2E navigateur utilisent des adaptateurs synthétiques : ils ne qualifient pas le renderer, l’IPC Tauri
+ni l’historique SQLite du paquet installé. Les E2E natifs du nouveau parcours, ses mesures optimisées
+par phase et les anomalies natives historiques restent ouverts. La disponibilité du Mac pour le diagnostic
+Photo demandé précédemment attend toujours une réponse ; aucune nouvelle campagne native n’a été lancée.

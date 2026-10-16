@@ -4,7 +4,11 @@ Statut : contrat revu en lecture seule par Astra xhigh le 16 octobre 2026 ; impl
 Le [socle d’historique et la migration 27](../../artifacts/v1-finalisation/board-source-append-2026-10-16/presence-checkpoint.json)
 sont enregistrés dans `2a7b7f4`. La résolution complète et la commande native passent maintenant
 [leurs régressions catalogue](../../artifacts/v1-finalisation/board-source-append-2026-10-16/append-quality-final/summary.json).
-Le raccordement frontend, les E2E du parcours et ses mesures optimisées restent à réaliser.
+La commande native est enregistrée dans `0a109db` ; le frontend dans `974b6cf`, avec montage navigateur
+corrigé dans `f13b5ad`. Les [96 cas navigateur](../../artifacts/v1-finalisation/board-source-append-2026-10-16/append-browser-final/summary.json)
+passent, ainsi que les [contrôles frontend](../../artifacts/v1-finalisation/board-source-append-2026-10-16/frontend-quality-browser-fixture/summary.json)
+et la [frontière native](../../artifacts/v1-finalisation/board-source-append-2026-10-16/desktop-boundary-final/summary.json).
+Les E2E Tauri de ce parcours et ses mesures optimisées restent à réaliser.
 Référence revue : `2c4f39003bc8a20ebba15fc6f21d47ae9cc1e439`.
 La [revue et ses contre-exemples](../../artifacts/v1-finalisation/board-append-review-2026-10-16/astra-review.json)
 retiennent un historique JSON de présence, avec les limites de compatibilité et de reçu précisées ci-dessous.
