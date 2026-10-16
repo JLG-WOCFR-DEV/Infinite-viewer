@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashSet};
 use uuid::Uuid;
 
 pub const MAX_BOARD_MUTATION_NODES: usize = 256;
-const MAX_BOARD_NODE_RECORDS: i64 = 100_000;
+pub const MAX_BOARD_NODE_RECORDS: i64 = 100_000;
 const MAX_PARENT_DEPTH: usize = 64;
 const MAX_NOTE_BYTES: usize = 8_192;
 

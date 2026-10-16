@@ -2,6 +2,8 @@ use super::*;
 use crate::{BoardNodeId, BoardNodeMutation, BoardTransform, CanvasRect, CatalogStoreConfig};
 #[path = "board-presence-history-tests.rs"]
 mod presence;
+#[path = "board-source-append-tests.rs"]
+mod source_append;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 fn transform(x: f64) -> Result<BoardTransform, CatalogError> {
     Ok(BoardTransform {

@@ -16,6 +16,9 @@ use std::time::Duration;
 
 #[path = "board-append.rs"]
 mod board_append;
+#[path = "board-source-append.rs"]
+mod board_source_append;
+pub use board_source_append::{BoardSourceSelection, MAX_BOARD_SOURCE_SELECTION};
 #[path = "board-documents.rs"]
 mod board_documents;
 #[path = "board-node-operations.rs"]
@@ -1093,6 +1096,8 @@ pub enum CatalogError {
     InvalidBoardOperation,
     #[error("board operation exceeds its bounded command, history or hierarchy limit")]
     BoardOperationLimit,
+    #[error("board document capacity of 100000 retained nodes exceeded (including hidden history records)")]
+    BoardCapacityExceeded,
     #[error("no board history entry is available in that direction")]
     BoardHistoryUnavailable,
     #[error("board document revision has changed")]
@@ -8333,14 +8338,7 @@ enum NativePathMigrationStep {
     SnapshotReplacement,
 }
 
-// The migrated and newly written Canvas nodes share the same private recovery evidence.
-fn record_board_node_source(
-    transaction: &Transaction<'_>,
-    node_id: Uuid,
-    location_id: Uuid,
-) -> Result<(), CatalogError> {
-    let changed = transaction.execute(
-        "INSERT INTO board_node_sources
+const BOARD_NODE_SOURCE_SQL: &str = "INSERT INTO board_node_sources
          SELECT ?1, l.asset_id, l.location_id, l.root_id, r.path_key, l.relative_path_key,
                 l.file_id_key, l.byte_size, l.modified_at_seconds, l.modified_at_nanoseconds,
                 l.relative_path_display, a.media_type, a.width, a.height
@@ -8359,9 +8357,15 @@ fn record_board_node_source(
            relative_path_display = excluded.relative_path_display,
            media_type = excluded.media_type,
            image_width = excluded.image_width,
-           image_height = excluded.image_height",
-        params![node_id, location_id],
-    )?;
+           image_height = excluded.image_height";
+
+// The migrated and newly written Canvas nodes share the same private recovery evidence.
+fn record_board_node_source(
+    transaction: &Transaction<'_>,
+    node_id: Uuid,
+    location_id: Uuid,
+) -> Result<(), CatalogError> {
+    let changed = transaction.execute(BOARD_NODE_SOURCE_SQL, params![node_id, location_id])?;
     if changed != 1 {
         return Err(CatalogError::AssetLocationNotFound);
     }

@@ -12,7 +12,7 @@ fn presence(ids: &[Uuid], present: bool) -> Value {
 
 // Include hidden composition, source evidence, spatial rows, receipts and the cursor.
 // Hash the rows so assertion failures cannot expose private catalogue source fields.
-fn persistent_state(store: &CatalogStore) -> Result<[u8; 32], Box<dyn std::error::Error>> {
+pub(super) fn persistent_state(store: &CatalogStore) -> Result<[u8; 32], Box<dyn std::error::Error>> {
     let mut hash = Sha256::new();
     for query in [
         "SELECT * FROM boards ORDER BY id",

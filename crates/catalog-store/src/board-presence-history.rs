@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use uuid::Uuid;
 
-const MAX_PRESENCE_IDS: usize = 50_000;
+use crate::MAX_BOARD_SOURCE_SELECTION;
 
 #[derive(Serialize, Deserialize)]
 enum Kind {
@@ -21,6 +21,26 @@ pub(super) struct Snapshot {
     ids: Vec<Uuid>,
 }
 
+pub(super) fn record_append(
+    tx: &Transaction<'_>,
+    board: Uuid,
+    operation: Uuid,
+    ids: Vec<Uuid>,
+) -> Result<(), CatalogError> {
+    let before = Snapshot {
+        kind: Kind::V1,
+        present: false,
+        ids: ids.clone(),
+    };
+    let after = Snapshot {
+        kind: Kind::V1,
+        present: true,
+        ids,
+    };
+    super::record_history(tx, board, operation, &before, &after)?;
+    Ok(())
+}
+
 pub(super) fn replay(
     tx: &Transaction<'_>,
     board: Uuid,
@@ -33,7 +53,7 @@ pub(super) fn replay(
         || !after.present
         || before.ids != after.ids
         || before.ids.is_empty()
-        || before.ids.len() > MAX_PRESENCE_IDS
+        || before.ids.len() > MAX_BOARD_SOURCE_SELECTION
     {
         return Err(CatalogError::InvalidBoardOperation);
     }

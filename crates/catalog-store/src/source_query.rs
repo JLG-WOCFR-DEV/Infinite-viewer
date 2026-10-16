@@ -17,6 +17,10 @@ use super::{
 pub const MAX_CHOSEN_SOURCES: usize = 24;
 const MAX_QUERY_PAGE_SIZE: usize = 5_000;
 
+#[path = "source_query/board-append.rs"]
+mod board_append;
+pub use board_append::resolve as board_append_assets;
+pub use selection::MAX_SOURCE_SELECTION_ITEMS;
 mod search;
 mod selection;
 pub use selection::{SourceQuerySelection, SourceQuerySelectionRequest};
@@ -570,28 +574,13 @@ impl CatalogStore {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         check_revision(&tx, query_id, expected_revision)?;
-        tx.execute_batch("CREATE TEMP TABLE IF NOT EXISTS source_query_item_requests(position INTEGER PRIMARY KEY, item_id BLOB NOT NULL UNIQUE); DELETE FROM source_query_item_requests;")?;
-        {
-            let mut insert =
-                tx.prepare("INSERT INTO source_query_item_requests(position,item_id) VALUES (?1,?2)")?;
-            for (position, item_id) in item_ids.iter().enumerate() {
-                insert.execute(params![sqlite_usize(position, "source item position")?, item_id])?;
-            }
-        }
+        prepare_item_requests(&tx, item_ids)?;
         // Location binding wins over path binding, matching resolve_item_id during rename cycles.
         let sql = format!("{QUERY_SCOPED}, ordered_scope AS (
           SELECT locations.location_id,
             ROW_NUMBER() OVER (ORDER BY {}, representative.source_order, locations.location_id) - 1 AS layout_index,
             COALESCE(direct.item_id, by_path.item_id) AS item_id
-          FROM representative
-          JOIN asset_locations locations ON locations.location_id = representative.location_id
-          JOIN assets ON assets.id = representative.asset_id
-          LEFT JOIN source_query_items direct ON direct.query_id = ?1 AND direct.location_id = locations.location_id
-          LEFT JOIN source_query_items by_path ON by_path.query_id = ?1 AND by_path.absolute_path_key = representative.absolute_key
-            AND (by_path.location_id IS NULL OR EXISTS (
-              SELECT 1 FROM asset_locations previous JOIN roots previous_root ON previous_root.id = previous.root_id
-              WHERE previous.location_id = by_path.location_id AND previous_root.path_key_verified = 1 AND previous.path_key_verified = 1
-                AND atlas_query_absolute_path(previous_root.path_key, previous.relative_path_key) = representative.absolute_key))
+          {QUERY_ITEM_BINDINGS}
           WHERE {QUERY_FILTER}
         ) SELECT {QUERY_ASSET_COLUMNS}, ordered_scope.layout_index, requests.item_id
         {QUERY_ASSET_JOINS}
@@ -652,6 +641,18 @@ impl CatalogStore {
     }
 }
 
+fn prepare_item_requests(tx: &Connection, item_ids: &[Uuid]) -> Result<(), CatalogError> {
+    tx.execute_batch("CREATE TEMP TABLE IF NOT EXISTS source_query_item_requests(position INTEGER PRIMARY KEY, item_id BLOB NOT NULL UNIQUE); DELETE FROM source_query_item_requests;")?;
+    {
+        let mut insert =
+            tx.prepare("INSERT INTO source_query_item_requests(position,item_id) VALUES (?1,?2)")?;
+        for (position, item_id) in item_ids.iter().enumerate() {
+            insert.execute(params![sqlite_usize(position, "source item position")?, item_id])?;
+        }
+    }
+    Ok(())
+}
+
 const QUERY_BASE: &str = "WITH catalogue AS (
  SELECT locations.location_id, locations.asset_id, members.position AS source_order,
         roots.preferred_scan_depth, locations.relative_path_key,
@@ -679,6 +680,17 @@ const QUERY_SCOPED: &str = "WITH catalogue AS (
  SELECT *, ROW_NUMBER() OVER (PARTITION BY absolute_key ORDER BY source_order, location_id) AS occurrence
  FROM catalogue WHERE preferred_scan_depth = 'recursive' OR atlas_query_relative_depth(relative_path_key) = 1
 ), representative AS (SELECT * FROM ranked WHERE occurrence = 1)";
+// Shared by global view lookup and identity-only board append: location binding wins.
+const QUERY_ITEM_BINDINGS: &str = "FROM representative
+          JOIN asset_locations locations ON locations.location_id = representative.location_id
+          JOIN assets ON assets.id = representative.asset_id
+          LEFT JOIN source_query_items direct ON direct.query_id = ?1 AND direct.location_id = locations.location_id
+          LEFT JOIN source_query_items by_path ON by_path.query_id = ?1 AND by_path.absolute_path_key = representative.absolute_key
+            AND (by_path.location_id IS NULL OR EXISTS (
+              SELECT 1 FROM asset_locations previous JOIN roots previous_root ON previous_root.id = previous.root_id
+              WHERE previous.location_id = by_path.location_id AND previous_root.path_key_verified = 1 AND previous.path_key_verified = 1
+                AND atlas_query_absolute_path(previous_root.path_key, previous.relative_path_key) = representative.absolute_key))";
+
 const QUERY_FILTER: &str = "(?2 IS NULL OR assets.rating >= ?2) AND (?3 = 0 OR assets.favorite = 1) AND (?4 IS NULL OR assets.label = ?4)";
 const QUERY_ASSET_COLUMNS: &str = "assets.id, locations.root_id, COALESCE(roots.path_display, roots.path),
         locations.relative_path, assets.media_type, assets.width, assets.height,

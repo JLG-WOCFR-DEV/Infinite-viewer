@@ -279,3 +279,38 @@ passe ses **94 cas dans 11 fichiers**, sans erreur Vite ni rechargement de dépe
 vérifie que les empreintes catalogue correspondent exactement aux sources testées avant commit.
 Le frontend, les contrats et les tests E2E sont inchangés depuis `f241da1` ; les diagnostics React Doctor
 existants restent ouverts. Format, lint et assainissement des rapports passent également.
+
+## Commande native d’ajout de sélection complète
+
+`AppendSourceSelection` reçoit uniquement le contexte de source et les identités ordonnées. Le chemin
+bibliothèque vérifie propriétaire et disponibilité ; le chemin agrégé vérifie aussi révision, profondeur,
+filtres et représentation canonique. Il partage la priorité localisation/chemin avec `source_query_items`,
+sans reconstruire le rang global de la vue. Les reçus sont consultés avant cette résolution. Une seule
+transaction immédiate insère occurrences, preuves de source, historique de présence, révision et reçu.
+Le placement est commun au petit ajout existant et au nouveau chemin ; capacité et ordre Z sont lus une
+seule fois. La capacité de 100 000 compte toujours les occurrences masquées, sans collecte implicite.
+
+La [contre-épreuve initiale](../artifacts/v1-finalisation/board-source-append-2026-10-16/append-red/summary.json)
+refuse le nouveau variant de commande. Après implémentation, le
+[premier scénario de 300 identités](../artifacts/v1-finalisation/board-source-append-2026-10-16/append-green-first/summary.json)
+passe. La première campagne étendue passe sept cas sur huit ; le cas restant échoue pendant la préparation
+d’un état non vérifié qui violait une contrainte SQLite. Ce montage est corrigé en retirant puis restaurant
+les clés natives avec leur indicateur de vérification. Les gros montages synthétiques utilisent des requêtes
+préparées ; leurs durées ne constituent pas une mesure du scanner ni du parcours produit.
+
+La [campagne finale](../artifacts/v1-finalisation/board-source-append-2026-10-16/append-quality-final/summary.json)
+passe rustfmt, Clippy strict sur toutes les cibles et fonctionnalités du catalogue, le check desktop complet
+et **245 tests catalogue, 17 ignorés**. Les neuf nouveaux scénarios vérifient : ajout de 300 localisations,
+5 001 identités multi-source avec réouverture et disparition d’une source, deux ajouts de 50 000 via les deux
+résolveurs, conservation des occurrences masquées et refus à 100 000, rejet d’entrées invalides, filtres et
+révisions, changement de représentant canonique, échange de chemins avant rafraîchissement, erreur injectée
+après deux insertions, réponse perdue après commit et expiration du reçu. Le scénario double 50 000 passe
+en 37,686 secondes dans cette suite debug, sous le délai Nextest inchangé de 60 secondes. Ce temps comprend
+le montage et les contrôles ; il ne qualifie aucun budget de performance du produit.
+
+Les sources restent inchangées pendant les campagnes et sont identifiées par leurs empreintes. Le frontend
+n’a pas encore changé : l’action reste limitée à 256 images résidentes. Le prochain lot doit capturer
+l’intention avant toute attente, reconnaître les refus certains et conserver une tentative antérieure
+incertaine quand un reçu expiré produit un conflit. Les parcours navigateur/Tauri d’ajout hors page et les
+rapports optimisés des phases restent nécessaires. Le dernier navigateur 94/94 porte sur `2a7b7f4` ; il ne
+qualifie pas cette nouvelle commande native. Aucun échec natif historique n’est fermé par ces succès Rust.

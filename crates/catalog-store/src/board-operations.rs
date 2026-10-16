@@ -35,6 +35,9 @@ pub enum BoardCommand {
     AppendAssets {
         assets: Vec<super::BoardAppendAsset>,
     },
+    AppendSourceSelection {
+        source: super::BoardSourceSelection,
+    },
     TranslateSelection {
         selection: super::BoardSelectionToken,
         delta: [f64; 2],
@@ -68,6 +71,7 @@ impl BoardCommand {
                 Ok(())
             }
             Self::AppendAssets { assets } => super::board_append::validate(assets),
+            Self::AppendSourceSelection { source } => source.validate(),
             Self::TranslateSelection { selection, delta } => {
                 super::board_translation::validate(*delta, selection)
             }
@@ -360,6 +364,10 @@ fn apply(
                     nodes: after,
                 },
             )?;
+        }
+        BoardCommand::AppendSourceSelection { source } => {
+            let ids = super::board_source_append::append(tx, board, source, now)?;
+            presence::record_append(tx, board, operation, ids)?;
         }
     }
     Ok(())
