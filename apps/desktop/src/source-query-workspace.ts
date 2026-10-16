@@ -65,6 +65,10 @@ export class SourceQueryWorkspace {
   readonly session: SourceQuerySession;
   private generation = 0;
   private navigationGeneration = 0;
+  private navigationIntent = 0;
+  private refreshGeneration = 0;
+  private refreshWork: Promise<void> | null = null;
+  private resumeFailure: { readonly intent: string; readonly message: string } | null = null;
   private selectionIntent = 0;
   private viewIntent = 0;
   private navigationTarget: number | null = null;
@@ -127,7 +131,8 @@ export class SourceQueryWorkspace {
   };
   private reset(requested: boolean): number {
     const generation = ++this.generation;
-    this.navigationGeneration += 1;
+    this.invalidateNavigation();
+    this.refreshWork = null;
     this.navigationTarget = null;
     this.pendingNavigation = null;
     this.resetting = true;
@@ -173,20 +178,61 @@ export class SourceQueryWorkspace {
         });
     }
   }
+  private invalidateNavigation(): number {
+    this.navigationIntent += 1;
+    return ++this.navigationGeneration;
+  }
+  private resumeIntentKey(): string {
+    return `${this.generation}:${this.navigationIntent}:${this.selectionIntent}:${this.viewIntent}`;
+  }
   async resume(bookmark: SourceQueryResume): Promise<boolean> {
     const generation = this.reset(true);
-    const navigation = this.navigationGeneration;
-    await this.session.open(bookmark.queryId, { filter: bookmark.filter, sort: bookmark.sort });
-    if (generation !== this.generation) return false;
-    const { query, page, view, error } = this.session.getSnapshot();
-    if (!query || !page || error) {
-      if (this.session.getMissingQueryId()?.toLowerCase() === bookmark.queryId.toLowerCase()) {
-        // A saved reference to a deleted/different catalogue must not reserve the active source context.
-        this.reset(false);
-      } else this.publish({ ...this.snapshot, opening: false });
-      return false;
-    }
+    const intent = this.resumeIntentKey();
     try {
+      // Watch events may supersede an I/O response, but cannot change the user's saved intent.
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- At most three sequential reconciliations, each under a fresh catalogue revision.
+        const outcome = await this.reconcileResume(bookmark, intent);
+        if (intent !== this.resumeIntentKey()) return false;
+        if (outcome !== 'retry') return outcome === 'restored';
+      }
+      throw new Error('La sélection a changé pendant la reprise.');
+    } catch (cause: unknown) {
+      if (intent === this.resumeIntentKey()) {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        // Keep the saved bookmark recoverable until an explicit user choice replaces it.
+        this.resumeFailure = { intent, message };
+        this.publish({ ...this.snapshot, error: message });
+      }
+      return false;
+    } finally {
+      if (generation === this.generation && this.snapshot.opening)
+        this.publish({ ...this.snapshot, opening: false });
+    }
+  }
+  private async reconcileResume(
+    bookmark: SourceQueryResume,
+    intent: string,
+  ): Promise<'restored' | 'retry' | 'cancelled'> {
+    const current = () => intent === this.resumeIntentKey();
+    if (!current()) return 'cancelled';
+    if (this.refreshWork) await this.refreshWork;
+    if (!current()) return 'cancelled';
+    if (this.refreshWork) return 'retry';
+    const refresh = this.refreshGeneration;
+    try {
+      await this.session.open(bookmark.queryId, { filter: bookmark.filter, sort: bookmark.sort });
+      if (!current()) return 'cancelled';
+      if (refresh !== this.refreshGeneration) return 'retry';
+      const { query, page, view, error } = this.session.getSnapshot();
+      if (!query || !page || error) {
+        if (this.session.getMissingQueryId()?.toLowerCase() === bookmark.queryId.toLowerCase()) {
+          // A saved reference to a deleted/different catalogue must not reserve the active source context.
+          this.reset(false);
+          return 'cancelled';
+        }
+        throw new Error(error ?? 'La vue ne peut pas être restaurée.');
+      }
       const restored = await this.ports.selection({
         queryId: query.queryId,
         expectedRevision: page.revision,
@@ -196,47 +242,18 @@ export class SourceQueryWorkspace {
         selectionAnchorItemId: bookmark.selectionAnchorItemId ?? bookmark.activeItemId,
         fallbackIndex: bookmark.activeIndex,
       });
-      if (generation !== this.generation) return false;
-      if (navigation !== this.navigationGeneration) {
-        this.publish({ ...this.snapshot, opening: false });
-        return false;
-      }
-      if (bookmark.layout === 'focus' && restored.activeIndex !== null) {
-        const window = createFocusPageRequest(restored.total, restored.activeIndex);
-        this.pendingNavigation = navigation;
-        await this.load(window);
-        if (this.pendingNavigation === navigation) this.pendingNavigation = null;
-      } else {
-        const limit = bookmark.windowLimit ?? 512;
-        let offset = Math.min(bookmark.pageOffset, Math.max(restored.total - limit, 0));
-        if (
-          restored.activeIndex !== null &&
-          (restored.activeIndex < offset || restored.activeIndex >= offset + limit)
-        )
-          offset = Math.min(
-            Math.max(restored.activeIndex - Math.floor(limit / 2), 0),
-            Math.max(restored.total - limit, 0),
-          );
-        if (offset !== page.offset || limit !== page.items.length) {
-          this.pendingNavigation = navigation;
-          await this.load({ offset, limit });
-          if (this.pendingNavigation === navigation) this.pendingNavigation = null;
-        }
-      }
-      if (generation !== this.generation) return false;
-      if (navigation !== this.navigationGeneration) {
-        this.publish({ ...this.snapshot, opening: false });
-        return false;
-      }
-      if (this.snapshot.session.error) {
-        this.publish({ ...this.snapshot, opening: false });
-        return false;
-      }
-      if (this.snapshot.session.page?.revision !== restored.revision)
-        throw new Error('La sélection a changé pendant la reprise.');
+      if (!current()) return 'cancelled';
+      if (refresh !== this.refreshGeneration) return 'retry';
+      await this.loadResumeWindow(bookmark, restored, page);
+      if (!current()) return 'cancelled';
+      if (refresh !== this.refreshGeneration) return 'retry';
+      if (this.snapshot.session.error) throw new Error(this.snapshot.session.error);
+      if (this.snapshot.session.page?.revision !== restored.revision) return 'retry';
+      this.resumeFailure = null;
       this.publish({
         ...this.snapshot,
         opening: false,
+        error: null,
         returnView: bookmark.returnView ?? null,
         selection: {
           selectedLocationKeys: restored.selectedItemIds,
@@ -244,16 +261,42 @@ export class SourceQueryWorkspace {
           selectionAnchorLocationKey: restored.selectionAnchorItemId,
         },
       });
+      return 'restored';
     } catch (cause: unknown) {
-      if (generation === this.generation)
-        this.publish({
-          ...this.snapshot,
-          opening: false,
-          error: cause instanceof Error ? cause.message : String(cause),
-        });
-      return false;
+      if (!current()) return 'cancelled';
+      if (refresh !== this.refreshGeneration) return 'retry';
+      throw cause;
     }
-    return this.snapshot.error === null;
+  }
+  private async loadResumeWindow(
+    bookmark: SourceQueryResume,
+    restored: SourceQuerySelection,
+    page: SourceQueryPage,
+  ): Promise<void> {
+    let window: Pick<SourceQueryPageRequest, 'offset' | 'limit'>;
+    if (bookmark.layout === 'focus' && restored.activeIndex !== null) {
+      window = createFocusPageRequest(restored.total, restored.activeIndex);
+    } else {
+      const limit = bookmark.windowLimit ?? 512;
+      let offset = Math.min(bookmark.pageOffset, Math.max(restored.total - limit, 0));
+      if (
+        restored.activeIndex !== null &&
+        (restored.activeIndex < offset || restored.activeIndex >= offset + limit)
+      )
+        offset = Math.min(
+          Math.max(restored.activeIndex - Math.floor(limit / 2), 0),
+          Math.max(restored.total - limit, 0),
+        );
+      if (offset === page.offset && limit === page.items.length) return;
+      window = { offset, limit };
+    }
+    const navigation = this.navigationGeneration;
+    this.pendingNavigation = navigation;
+    try {
+      await this.load(window);
+    } finally {
+      if (this.pendingNavigation === navigation) this.pendingNavigation = null;
+    }
   }
   async refreshSources(sourceIds: ReadonlyArray<string>): Promise<void> {
     const queryId = this.snapshot.session.queryId;
@@ -292,7 +335,7 @@ export class SourceQueryWorkspace {
         ordinal >= 0
           ? ordinal
           : (this.snapshot.assets.find((asset) => asset.displayItemId === active)?.layoutIndex ?? null);
-      const navigation = ++this.navigationGeneration;
+      const navigation = this.invalidateNavigation();
       this.pendingNavigation = navigation;
       const current = () =>
         isCurrent() && scope === this.getFileActionScopeKey() && navigation === this.navigationGeneration;
@@ -342,23 +385,33 @@ export class SourceQueryWorkspace {
   }
   async refresh(): Promise<void> {
     this.navigationGeneration += 1;
+    this.refreshGeneration += 1;
     this.pendingNavigation = null;
-    await this.session.refresh();
+    const work = this.session.refresh();
+    this.refreshWork = work;
+    try {
+      await work;
+    } finally {
+      if (this.refreshWork === work) this.refreshWork = null;
+    }
   }
   async setView(view: SourceQueryView): Promise<void> {
     if (JSON.stringify(view) !== JSON.stringify(this.snapshot.session.view)) this.viewIntent += 1;
-    this.navigationGeneration += 1;
+    this.invalidateNavigation();
     this.navigationTarget = null;
     this.pendingNavigation = null;
     this.publish({ ...this.snapshot, orderedItemIds: [], returnView: null });
     await this.session.setView(view);
   }
-  readonly select = (itemId: string | null, mode: AssetSelectionMode = 'replace'): void => {
-    this.navigationGeneration += 1;
+  private beginSelection(): void {
+    this.invalidateNavigation();
     if (this.pendingNavigation !== null) {
       this.pendingNavigation = null;
       this.session.cancelLoad();
     }
+  }
+  readonly select = (itemId: string | null, mode: AssetSelectionMode = 'replace'): void => {
+    this.beginSelection();
     this.publishUserSelection({
       ...this.snapshot,
       selection: applyLocationSelection(this.selectionState(), itemId, mode),
@@ -366,41 +419,42 @@ export class SourceQueryWorkspace {
     if (mode !== 'activate') this.navigationTarget = null;
   };
   readonly selectSet = (ids: ReadonlyArray<string>, mode: 'replace' | 'add' = 'replace'): void => {
-    this.navigationGeneration += 1;
-    if (this.pendingNavigation !== null) {
-      this.pendingNavigation = null;
-      this.session.cancelLoad();
-    }
+    this.beginSelection();
     this.publishUserSelection({
       ...this.snapshot,
       selection: applyLocationSet(this.selectionState(), ids, mode),
     });
   };
   readonly moveSelection = (delta: number, extend = false): void => {
+    this.beginSelection();
     this.publishUserSelection({
       ...this.snapshot,
       selection: moveLocationSelection(this.selectionState(), delta, extend),
     });
   };
   readonly moveBoundary = (boundary: 'first' | 'last', extend = false): void => {
+    this.beginSelection();
     this.publishUserSelection({
       ...this.snapshot,
       selection: moveLocationSelectionToBoundary(this.selectionState(), boundary, extend),
     });
   };
   readonly moveActive = (delta: number): void => {
+    this.beginSelection();
     this.publishUserSelection({
       ...this.snapshot,
       selection: moveActiveLocationWithinSelection(this.selectionState(), delta),
     });
   };
   readonly moveActiveBoundary = (boundary: 'first' | 'last'): void => {
+    this.beginSelection();
     this.publishUserSelection({
       ...this.snapshot,
       selection: moveActiveLocationToSelectionBoundary(this.selectionState(), boundary),
     });
   };
   readonly selectAll = (): void => {
+    this.beginSelection();
     this.publishUserSelection({ ...this.snapshot, selection: selectAllAssets(this.selectionState()) });
   };
   acceptOrder(native: ViewportGridSnapshot): boolean {
@@ -484,7 +538,7 @@ export class SourceQueryWorkspace {
       return false;
     this.viewIntent += 1;
     const generation = this.generation;
-    const navigation = ++this.navigationGeneration;
+    const navigation = this.invalidateNavigation();
     const current = () =>
       generation === this.generation &&
       navigation === this.navigationGeneration &&
@@ -522,7 +576,7 @@ export class SourceQueryWorkspace {
     const before = this.snapshot;
     if (!reference || !before.session.queryId) return false;
     const generation = this.generation;
-    const navigation = ++this.navigationGeneration;
+    const navigation = this.invalidateNavigation();
     const current = () =>
       generation === this.generation &&
       navigation === this.navigationGeneration &&
@@ -614,7 +668,7 @@ export class SourceQueryWorkspace {
       ? ((index % page.total) + page.total) % page.total
       : Math.min(Math.max(index, 0), page.total - 1);
     const generation = this.generation;
-    const navigation = ++this.navigationGeneration;
+    const navigation = this.invalidateNavigation();
     this.navigationTarget = target;
     const loaded =
       this.snapshot.session.page === this.snapshot.page
@@ -698,6 +752,14 @@ export class SourceQueryWorkspace {
     this.publish(snapshot);
   }
   private publish(snapshot: SourceQueryWorkspaceSnapshot): void {
+    const failure = this.resumeFailure;
+    if (failure) {
+      if (failure.intent === this.resumeIntentKey()) snapshot = { ...snapshot, error: failure.message };
+      else {
+        this.resumeFailure = null;
+        if (snapshot.error === failure.message) snapshot = { ...snapshot, error: snapshot.session.error };
+      }
+    }
     this.snapshot = snapshot;
     for (const listener of this.listeners) listener();
   }
