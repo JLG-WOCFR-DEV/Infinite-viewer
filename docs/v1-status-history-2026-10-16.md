@@ -516,3 +516,50 @@ décrit une barrière E2E unique devant la réponse native de réconciliation, s
 observé avant libération. Il distingue révision inchangée, révision modifiée et navigation volontaire.
 Ce document est une préparation, pas un harnais livré ni une preuve supplémentaire. Le diagnostic natif
 déjà terminé reste à **deux phases réussies**, sans explication causale de l’échec historique.
+
+## Reprise Photo : barrière E2E et correction de la concurrence
+
+Le commit `f6a3937` introduit une barrière unique, réservée aux E2E, autour du retour réel de sélection.
+Elle consomme un marqueur distinct du signet produit, retient la première réponse jusqu’à libération,
+expire explicitement après 15 secondes et s’annule au nettoyage. Les appels suivants ne sont pas bloqués.
+Le scénario natif peut injecter un overflow de surveillance puis attendre la fin du rafraîchissement
+avant libération ; les assertions Photo, les 600 sélections, l’ancre et le retour Grille sont conservés.
+La [qualification](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/quality-final/summary.json)
+passe 965 tests JavaScript, les contrôles frontend et 96/96 cas navigateur. La
+[contre-épreuve](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/counterproof/summary.json)
+retire temporairement l’attente et fait échouer le test, puis restaure exactement la source. Les contrôles
+restent absents du bundle de production. Le [binaire natif de référence](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/native-baseline-build/summary.json)
+est construit depuis le commit propre et conservé ; aucune campagne native supplémentaire n’est encore exécutée.
+
+La matrice utilisant les vraies classes workspace, contrôleur et sauvegarde donne initialement
+[10 échecs et 3 succès sur 13 cas](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/tracked-regression-before.log).
+Un rafraîchissement est confondu avec une nouvelle navigation ; après échec, il peut aussi effacer l’erreur
+et permettre la sauvegarde d’une Grille vide. Les déplacements au clavier n’invalident pas tous la reprise.
+Ces défauts sont reproduits à la couche domaine ; leur présence ne prouve pas encore la cause de l’ancien échec natif.
+
+`cd47355` distingue l’intention utilisateur du rafraîchissement. La reprise attend le rafraîchissement en
+cours et réconcilie de nouveau la sélection sous une révision cohérente, avec trois tentatives au maximum.
+Elle conserve les identités hors page et retrouve l’image active à son nouvel ordinal. Un choix explicite
+annule la reprise, y compris pendant le chargement de la fenêtre Photo et à la publication finale.
+Cette dernière frontière avait encore un [contre-exemple rouge](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/boundary-regression-before.log)
+avant l’ajout du contrôle d’intention après l’attente. Une erreur de reprise reste visible et empêche de
+remplacer le signet tant qu’aucune intention explicite ne le remplace. Aucun format de signet ne change.
+
+La [qualification finale](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/fix-quality-boundary/summary.json)
+passe format, lint, typage, 74 tests ciblés et **996 tests JavaScript** : 802 desktop, 112 contrats,
+7 UI et 75 harnais. Les **31 nouveaux cas** couvrent les rafraîchissements aux trois étapes I/O, neuf
+commandes utilisateur pendant la sélection ou la fenêtre Photo, une lecture native en cours, la révision
+avancée, l’écho de scène, l’erreur tardive, la conservation du signet et la borne de réconciliation.
+React Doctor reste à 82/100, zéro erreur, 29 avertissements complets et 18 sur le périmètre modifié.
+La [suite navigateur](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/browser-fix/summary.json)
+passe **96/96 cas** sur le commit propre, sans retry de campagne, erreur Vite ni réoptimisation.
+Deux avertissements WebDriver d’élément périmé sont conservés dans le journal du shell.
+La [consolidation](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/fix-checkpoint.json)
+vérifie les 398 fichiers qualifiés et les empreintes du binaire de référence.
+
+Le premier contrôle des entrées natives avait comparé les octets Git LF à un script PowerShell CRLF,
+conformément aux attributs du dépôt : [échec conservé](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/native-readiness-initial-failure.json).
+Le contrôle corrigé fixe d’abord `.gitattributes`, puis compare les octets de checkout ;
+[226 entrées et les deux binaires correspondent](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/native-readiness.json).
+Cela valide la provenance, pas le comportement natif. Prochaine étape : témoin puis rescan sur `f6a3937`,
+puis compilation et mêmes parcours sur le correctif. Les défauts natifs historiques et la distribution V1 restent ouverts.

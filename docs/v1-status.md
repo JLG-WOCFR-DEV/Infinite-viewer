@@ -38,29 +38,39 @@ Sur le commit propre `83cf53b`, les six diagnostics d’ajout sur catalogue temp
 Les écritures dominent les phases instrumentées. Six échantillons conservés après quatre chauffes et une
 charge machine non maîtrisée ne qualifient pas le budget produit de 100 ms, qui reste inchangé.
 
-| Lot                     | État actuel                                                                                                                                                                                                                                                                     | Prochaine action                                                                                           |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| P0 Sauvegarde           | `418bb93` et 69 rapports sauvegardés hors du volume de développement ; restauration et empreintes vérifiées.                                                                                                                                                                    | Conserver cette sauvegarde ; push après les gates requis.                                                  |
-| P1 Référence, F0        | Référence cœur : 862 succès, 3 timeouts, 25 ignorés. Desktop courant : Clippy strict, 194 tests réussis, 9 ignorés. JavaScript : 956 tests ; navigateur : 96/96. Catalogue récent : 244 succès, 3 timeouts, 18 ignorés. Audit npm : zéro vulnérabilité.                         | Diagnostiquer les trois timeouts, puis terminer la couverture Rust.                                        |
-| P2 Performance, F6      | Six diagnostics d’ajout complets sur `83cf53b`. À 50k, p95 de 19,13 s en bibliothèque et 24,85 s en requête ; écritures dominantes, charge non maîtrisée. Objectif de 100 ms non atteint.                                                                                       | Séparer insertion, métadonnées de source et index spatial ; confirmer les coûts sur machine disponible.    |
-| P3 Fiabilité native, F1 | `2c4f390` : 83/86 cas généraux et 9/10 phases de redémarrage. Après isolation sur `65815a2` : 34/34 cas ciblés réussis. Diagnostic Photo sur le binaire `f241da1` : 2/2 phases réussies, sans reproduction de la concurrence suspectée ; défauts historiques ouverts.           | Reproduire la concurrence reprise/rafraîchissement ; diagnostiquer aussi la récupération de renommage.     |
-| P4 Structure et qualité | React Doctor complet : 82/100, zéro erreur et 29 avertissements, dont deux faux positifs justifiés. Périmètre modifié : 82/100, zéro erreur et 18 avertissements.                                                                                                               | Examiner les 27 autres diagnostics complets ; ne pas confondre les deux périmètres.                        |
-| P5 Parcours, F2–F5      | Historique 27, commande native et frontend d’ajout complet jusqu’à 50 000 identités implémentés. 956 tests JavaScript et 96 cas navigateur passent. Diagnostic d’ajout/Annuler/Rétablir terminé aux trois tailles ; double ajout 50k encore en timeout dans la suite catalogue. | Qualifier le parcours Tauri et traiter le coût des écritures.                                              |
-| P6 Production, F8       | Contrôles E2E exclus du bundle de production ; dépendances npm corrigées et bundles vérifiés. Bundle Tauri désactivé, CSP et intégration ONNX signée encore à faire.                                                                                                            | Préparer worker, composants signés, CSP, notices et paquet autonome.                                       |
-| P7 Recette macOS, F6–F7 | Pas de candidat installé qualifié sur corpus réel.                                                                                                                                                                                                                              | Performance produit, couleurs, accessibilité, installation, migration et récupération.                     |
-| P8 DMG, F8              | Compte et certificat annoncés disponibles ; la recherche depuis l'hôte après déverrouillage ne trouve toujours aucune identité de signature valide dans les trousseaux par défaut.                                                                                              | Résoudre l'accès à l'identité après préparation du paquet, puis signer, notariser et contrôler Gatekeeper. |
-| P9 Windows              | Différé après macOS, sans qualification native actuelle.                                                                                                                                                                                                                        | Rejouer les gates sur une machine Windows avant distribution.                                              |
+Le harnais `f6a3937` permet maintenant de retenir une vraie réponse de sélection E2E pendant un rescan ;
+il est absent de production. Le correctif applicatif `cd47355` distingue ce rafraîchissement d’un choix
+utilisateur, réconcilie la reprise au plus trois fois et protège le signet après un échec.
+**996 tests JavaScript, dont 31 nouveaux cas de concurrence, et 96/96 cas navigateur** passent.
+La comparaison native contrôlée n’a pas encore été exécutée ; le binaire `f6a3937` reste conservé pour
+la référence avant correction. Le défaut natif historique reste ouvert.
+
+| Lot                     | État actuel                                                                                                                                                                                                                                                                     | Prochaine action                                                                                                    |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| P0 Sauvegarde           | `418bb93` et 69 rapports sauvegardés hors du volume de développement ; restauration et empreintes vérifiées.                                                                                                                                                                    | Conserver cette sauvegarde ; push après les gates requis.                                                           |
+| P1 Référence, F0        | Référence cœur : 862 succès, 3 timeouts, 25 ignorés. Desktop courant : Clippy strict, 194 tests réussis, 9 ignorés. JavaScript : 996 tests ; navigateur : 96/96. Catalogue récent : 244 succès, 3 timeouts, 18 ignorés. Audit npm : zéro vulnérabilité.                         | Diagnostiquer les trois timeouts, puis terminer la couverture Rust.                                                 |
+| P2 Performance, F6      | Six diagnostics d’ajout complets sur `83cf53b`. À 50k, p95 de 19,13 s en bibliothèque et 24,85 s en requête ; écritures dominantes, charge non maîtrisée. Objectif de 100 ms non atteint.                                                                                       | Séparer insertion, métadonnées de source et index spatial ; confirmer les coûts sur machine disponible.             |
+| P3 Fiabilité native, F1 | Référence native : 83/86 cas généraux, 9/10 phases de redémarrage ; 34/34 cas isolés. Correctif Photo `cd47355` : 31 régressions, 996 tests JS et 96/96 cas navigateur réussis. Comparaison native reprise/rescan encore à faire ; défauts historiques ouverts.                 | Comparer le binaire natif avant/après correction avec rescan contrôlé ; diagnostiquer la récupération de renommage. |
+| P4 Structure et qualité | React Doctor complet : 82/100, zéro erreur et 29 avertissements, dont deux faux positifs justifiés. Périmètre modifié : 82/100, zéro erreur et 18 avertissements.                                                                                                               | Examiner les 27 autres diagnostics complets ; ne pas confondre les deux périmètres.                                 |
+| P5 Parcours, F2–F5      | Historique 27, commande native et frontend d’ajout complet jusqu’à 50 000 identités implémentés. 996 tests JavaScript et 96 cas navigateur passent. Diagnostic d’ajout/Annuler/Rétablir terminé aux trois tailles ; double ajout 50k encore en timeout dans la suite catalogue. | Qualifier le parcours Tauri et traiter le coût des écritures.                                                       |
+| P6 Production, F8       | Contrôles E2E exclus du bundle de production ; dépendances npm corrigées et bundles vérifiés. Bundle Tauri désactivé, CSP et intégration ONNX signée encore à faire.                                                                                                            | Préparer worker, composants signés, CSP, notices et paquet autonome.                                                |
+| P7 Recette macOS, F6–F7 | Pas de candidat installé qualifié sur corpus réel.                                                                                                                                                                                                                              | Performance produit, couleurs, accessibilité, installation, migration et récupération.                              |
+| P8 DMG, F8              | Compte et certificat annoncés disponibles ; la recherche depuis l'hôte après déverrouillage ne trouve toujours aucune identité de signature valide dans les trousseaux par défaut.                                                                                              | Résoudre l'accès à l'identité après préparation du paquet, puis signer, notariser et contrôler Gatekeeper.          |
+| P9 Windows              | Différé après macOS, sans qualification native actuelle.                                                                                                                                                                                                                        | Rejouer les gates sur une machine Windows avant distribution.                                                       |
 
 ## Défauts à traiter
 
-- **Reprise multi-source** : le seed persiste Photo hors page, mais la vérification native retrouve Grille.
-  Un [contre-exemple réduit](../artifacts/v1-finalisation/query-resume-2026-10-16/refresh-interleaving/summary.json)
-  reproduit l'abandon de la reprise lorsqu'un rafraîchissement arrive pendant la réconciliation de sélection.
-  Une trace E2E bornée relève maintenant l'ordre des appels, révisions, compteurs et transitions de mode,
-  sans chemins ni identités du catalogue. Le lien causal avec l'échec natif reste à mesurer ; aucun correctif
-  applicatif n'est encore livré. Le diagnostic natif ciblé du checkout `f86dede` passe les deux phases :
-  Photo à l’index 599 et 600 éléments sélectionnés sont restaurés avant les rafraîchissements observés.
-  Ce succès n’explique pas l’échec antérieur. L'instrumentation marquée `[DEBUG-iv-source-resume]` doit être retirée après diagnostic.
+- **Reprise multi-source** : l’échec historique retrouve Grille après un seed Photo hors page.
+  Le [diagnostic réduit](../artifacts/v1-finalisation/query-resume-2026-10-16/refresh-interleaving/summary.json)
+  et les [régressions avant correction](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/tracked-regression-before.log)
+  reproduisent l’abandon lors d’un rafraîchissement et l’écrasement ultérieur du signet sauvegardé.
+  Le correctif `cd47355` passe les [31 nouveaux cas et les contrôles frontend complets](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/fix-checkpoint.json) :
+  les choix utilisateur gagnent, la reprise suit les identités stables et l’échec conserve le signet.
+  Le [harnais natif avec barrière](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/native-baseline-build/summary.json)
+  est construit, avec [226 entrées et empreintes binaires vérifiées](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/native-readiness.json).
+  Sa comparaison témoin/rescan reste à exécuter, puis à rejouer sur un candidat corrigé.
+  Le diagnostic antérieur `f86dede` passait ses deux phases avant les rafraîchissements ; il ne prouve
+  donc pas le lien causal avec l’échec historique. L’instrumentation `[DEBUG-iv-source-resume]` reste à retirer après diagnostic.
 - **Smoke partagé** : le dépôt de dossiers voit quatre images au lieu d'une, puis la reprise de renommage
   et la note ne trouvent pas leur sélection. Avec des profils neufs, dépôt et note passent ; la reprise
   atteint la récupération native puis échoue avec `rename startup recovery failed`. Les trois cas sont
@@ -72,6 +82,19 @@ charge machine non maîtrisée ne qualifient pas le budget produit de 100 ms, qu
   des échecs intermittents historiques inexpliqués. Un passage réussi ne les ferme pas.
 
 ## Preuves principales
+
+- [`cd47355` : consolidation du correctif Photo](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/fix-checkpoint.json) :
+  398 empreintes de fichiers vérifiées ; [format, lint, types, 996 tests JavaScript, React Doctor et frontière de production](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/fix-quality-boundary/summary.json)
+  réussis. React Doctor conserve 82/100, zéro erreur et 29 avertissements complets, 18 sur le périmètre modifié.
+  [Navigateur : 96/96 cas sur commit propre](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/browser-fix/summary.json),
+  sans erreur Vite ni réoptimisation. Les 31 nouveaux cas couvrent les trois étapes I/O, les choix au clavier,
+  la révision avancée, les réponses tardives, la borne de reprise et la conservation du signet après erreur.
+  La qualification Tauri et les échecs intermittents historiques restent ouverts.
+- [`f6a3937` : barrière E2E qualifiée](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/quality-final/summary.json),
+  [contre-épreuve de sa mise en attente](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/counterproof/summary.json)
+  et [96/96 cas navigateur avant correction applicative](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/browser-baseline/summary.json).
+  La réponse native reste inchangée ; seul son retour est retenu une fois, avec expiration explicite.
+  Le binaire compilé est conservé comme référence, sans nouvelle ouverture native à ce stade.
 
 - [`83cf53b` : consolidation des six diagnostics optimisés](../artifacts/v1-finalisation/board-append-phases-2026-10-16/fresh-checkpoint.json)
   et [campagne complète](../artifacts/v1-finalisation/board-append-phases-2026-10-16/diagnostics-fresh/summary.json) :
@@ -93,7 +116,7 @@ charge machine non maîtrisée ne qualifient pas le budget produit de 100 ms, qu
   sources du checkout figé et empreintes binaires inchangées, profil isolé, aucun retry. Reprise terminée à
   285 ms depuis l’enregistrement de la trace ; premier rafraîchissement à 3 764 ms. Ces temps sont diagnostiques.
   Le [scénario d’entrelacement suivant](../artifacts/v1-finalisation/query-resume-2026-10-16/next-interleaving-diagnostic.json)
-  est décrit, mais son harnais n’est pas encore implémenté ni exécuté.
+  a désormais un harnais implémenté et compilé dans `f6a3937` ; sa comparaison native reste à exécuter.
 
 - [Deux faux positifs React Doctor vérifiés](../artifacts/v1-finalisation/library-switcher-client-2026-10-16/loading-warning-triage.json) :
   `setLoading(false)` et `setPending(false)` dans `use-trash-history.ts` sont dans le `finally` de leur propre
