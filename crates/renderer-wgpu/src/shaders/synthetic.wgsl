@@ -5,7 +5,9 @@ struct CameraUniform {
   window_size: vec2<f32>,
   zoom: f32,
   dpi_scale: f32,
-  _padding: vec2<f32>,
+  inspection: vec2<f32>,
+  photo_color: vec4<f32>,
+  selection_color: vec4<f32>,
 };
 
 struct VertexInput {
@@ -26,6 +28,9 @@ struct VertexOutput {
   @location(4) crop_rect: vec4<f32>,
   @location(5) @interpolate(flat) texture_layer: u32,
   @location(6) @interpolate(flat) flags: u32,
+  @location(7) @interpolate(flat) uv_rect: vec4<f32>,
+  @location(8) @interpolate(flat) image_rect: vec4<f32>,
+  @location(9) @interpolate(flat) world_rotation: vec2<f32>,
 };
 
 @group(0) @binding(0)
@@ -77,8 +82,37 @@ fn vs_main(input: VertexInput, @builtin(vertex_index) vertex_index: u32) -> Vert
     vec2<f32>(1.0, 1.0),
   );
 
-  let corner = corners[vertex_index];
-  let world_position = input.rect.xy + corner * input.rect.zw;
+  if (input.texture_info.y & 128u) != 0u {
+    let corner = corners[vertex_index];
+    let physical_size = camera.viewport_size * camera.dpi_scale;
+    let center = camera.viewport_origin + physical_size * 0.5
+      + (input.rect.xy - camera.world_center) * camera.zoom * camera.dpi_scale;
+    let point = center + (corner * 2.0 - vec2<f32>(1.0)) * input.rect.z * camera.dpi_scale;
+    var output: VertexOutput;
+    output.position = vec4<f32>(point.x / camera.window_size.x * 2.0 - 1.0, 1.0 - point.y / camera.window_size.y * 2.0, 0.0, 1.0);
+    output.local_uv = corner;
+    output.flags = input.texture_info.y;
+    output.uv_rect = vec4<f32>(input.rect.z * camera.dpi_scale, 0.0, 0.0, 0.0);
+    output.color = input.color;
+    // Singletons that are already legible as detailed images need no overview dot.
+    if input.texture_info.x == 1u && (input.texture_info.y & 256u) == 0u && input.geometry_info.x * camera.zoom >= 8.0 {
+      output.color.a = 0.0;
+    }
+    return output;
+  }
+
+  let crop_editing = (input.texture_info.y & 16u) != 0u;
+  let selected = (input.texture_info.y & 2u) != 0u;
+  // Reserve screen space outside the image for a 2 CSS px ring and active marker.
+  // Texture coordinates still describe the original, unmodified image rectangle.
+  let outset = select(0.0, 5.0, selected && !crop_editing);
+  let corner = corners[vertex_index]
+    + (corners[vertex_index] * 2.0 - vec2<f32>(1.0))
+      * outset / max(input.rect.zw * camera.zoom, vec2<f32>(0.000001));
+  let centered = (corner - vec2<f32>(0.5)) * input.rect.zw;
+  let world_position = input.rect.xy + input.rect.zw * 0.5 + vec2<f32>(
+    centered.x * input.geometry_info.z - centered.y * input.geometry_info.w,
+    centered.x * input.geometry_info.w + centered.y * input.geometry_info.z);
   let physical_viewport_size = camera.viewport_size * camera.dpi_scale;
   let local_position =
     (world_position - camera.world_center) * camera.zoom * camera.dpi_scale
@@ -90,7 +124,6 @@ fn vs_main(input: VertexInput, @builtin(vertex_index) vertex_index: u32) -> Vert
     1.0 - (screen_position.y / camera.window_size.y) * 2.0,
   );
 
-  let crop_editing = (input.texture_info.y & 16u) != 0u;
   let display_corner = select(
     input.crop_rect.xy + corner * input.crop_rect.zw,
     corner,
@@ -113,6 +146,13 @@ fn vs_main(input: VertexInput, @builtin(vertex_index) vertex_index: u32) -> Vert
   output.crop_rect = input.crop_rect;
   output.texture_layer = input.texture_info.x;
   output.flags = input.texture_info.y;
+  output.uv_rect = input.uv_rect;
+  output.world_rotation = input.geometry_info.zw;
+  output.image_rect = vec4<f32>(
+    camera.viewport_origin + (input.rect.xy - camera.world_center) * camera.zoom * camera.dpi_scale
+      + physical_viewport_size * 0.5,
+    input.rect.zw * camera.zoom * camera.dpi_scale,
+  );
   return output;
 }
 
@@ -138,12 +178,49 @@ fn crop_handle_distance(
 
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
+  if (input.flags & 128u) != 0u {
+    if (input.flags & 512u) != 0u {
+      let edge = min(input.local_uv, vec2<f32>(1.0) - input.local_uv) * 2.0 * input.uv_rect.x;
+      let border = min(edge.x, edge.y) < camera.dpi_scale;
+      return select(camera.selection_color, vec4<f32>(0.055, 0.055, 0.055, 1.0), border);
+    }
+    let distance = length(input.local_uv * 2.0 - vec2<f32>(1.0));
+    let opacity = 1.0 - smoothstep(1.0 - 1.0 / max(input.uv_rect.x, 1.0), 1.0, distance);
+    return vec4<f32>(input.color.rgb, input.color.a * opacity);
+  }
   let has_texture = (input.flags & 1u) != 0u;
   let has_detail = (input.flags & 64u) != 0u;
   let selected = (input.flags & 2u) != 0u;
   let is_active = (input.flags & 32u) != 0u;
   let crop_editing = (input.flags & 16u) != 0u;
+  var image_position = input.position.xy;
+  if input.world_rotation.x != 1.0 || input.world_rotation.y != 0.0 {
+    let center = input.image_rect.xy + input.image_rect.zw * 0.5;
+    let delta = input.position.xy - center;
+    image_position = center + vec2<f32>(
+      delta.x * input.world_rotation.x + delta.y * input.world_rotation.y,
+      -delta.x * input.world_rotation.y + delta.y * input.world_rotation.x);
+  }
+  let edge_css = min(image_position - input.image_rect.xy,
+    input.image_rect.xy + input.image_rect.zw - image_position) / camera.dpi_scale;
+  if selected && !crop_editing && min(edge_css.x, edge_css.y) < 0.0 {
+    let outside_css = -min(edge_css.x, edge_css.y);
+    let ring = outside_css >= 1.0 && outside_css < 3.0;
+    let marker_half_width = min(10.0, input.image_rect.z * 0.25 / camera.dpi_scale);
+    let active_marker = is_active && input.local_uv.y > 1.0
+      && -edge_css.y >= 3.0 && -edge_css.y < 5.0
+      && abs(image_position.x - input.image_rect.x - input.image_rect.z * 0.5) / camera.dpi_scale < marker_half_width;
+    if ring || active_marker {
+      return camera.selection_color;
+    }
+    discard;
+  }
   let valid_source = source_uv_is_valid(input.source_uv);
+  let texture_extent = select(vec2<f32>(textureDimensions(atlas_texture)), vec2<f32>(textureDimensions(detail_texture)), has_detail);
+  let pixel_position = input.source_uv * input.uv_rect.zw * texture_extent;
+  let pixel_derivative = max(fwidth(pixel_position), vec2<f32>(0.000001));
+  let grid_visible = camera.inspection.x > 0.5 && is_active && !crop_editing
+    && valid_source && (has_texture || has_detail) && max(pixel_derivative.x, pixel_derivative.y) <= 0.125;
 
   var color = input.color;
   if has_detail && valid_source {
@@ -161,6 +238,26 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     );
   } else if !valid_source {
     color = vec4<f32>(0.025, 0.025, 0.023, 1.0);
+  }
+
+  if grid_visible {
+    // Sample the pixel center so magnification and its grid describe the same texel.
+    let sample_uv = input.uv_rect.xy + (floor(pixel_position) + vec2<f32>(0.5)) / texture_extent;
+    if has_detail {
+      color = textureSampleLevel(detail_texture, atlas_sampler, sample_uv, 0.0);
+    } else {
+      color = textureSampleLevel(atlas_texture, atlas_sampler, sample_uv, i32(input.texture_layer), 0.0);
+    }
+    let cell_edge = min(fract(pixel_position), vec2<f32>(1.0) - fract(pixel_position)) / pixel_derivative;
+    if min(cell_edge.x, cell_edge.y) < 0.6 {
+      color = vec4<f32>(mix(color.rgb, vec3<f32>(0.06), 0.45), color.a);
+    }
+  }
+
+  if is_active && valid_source && camera.photo_color.w > 0.5 {
+    let exposed = max((color.rgb * camera.photo_color.x - vec3<f32>(0.18)) * camera.photo_color.y + vec3<f32>(0.18), vec3<f32>(0.0));
+    let luma = dot(exposed, vec3<f32>(0.2126, 0.7152, 0.0722));
+    color = vec4<f32>(clamp(vec3<f32>(luma) + (exposed - vec3<f32>(luma)) * camera.photo_color.z, vec3<f32>(0.0), vec3<f32>(1.0)), color.a);
   }
 
   if crop_editing {
@@ -204,7 +301,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         && min(abs(input.local_uv.x - left), abs(input.local_uv.x - right)) <= line_width);
 
     if nearest_handle <= 5.0 {
-      return vec4<f32>(0.91, 0.85, 0.47, 1.0);
+      return camera.selection_color;
     }
     if crop_border {
       return vec4<f32>(0.96, 0.96, 0.93, 1.0);
@@ -225,16 +322,10 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     } else {
       color = vec4<f32>(color.rgb * 0.28, color.a);
     }
-  } else if selected {
-    let edge = min(
-      min(input.local_uv.x, 1.0 - input.local_uv.x),
-      min(input.local_uv.y, 1.0 - input.local_uv.y),
-    );
-    let pixel_edge = max(fwidth(input.local_uv.x), fwidth(input.local_uv.y));
-    let border_width = select(pixel_edge * 1.5, pixel_edge * 3.5, is_active);
-    if edge < border_width {
-      return vec4<f32>(0.91, 0.85, 0.47, 1.0);
-    }
+  }
+  // A resident texture replaces the placeholder color above, but still uses its presentation opacity.
+  if has_texture || has_detail {
+    color.a *= input.color.a;
   }
   return color;
 }

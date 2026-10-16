@@ -4,11 +4,26 @@ import type {
   JobPriority,
   MediaWorkerStatus,
   PreviewIngestResult,
+  PreviewCacheNotification,
   SequencedWorkerEvent,
   ViewportSyncResult,
 } from '@infinite-viewer/contracts';
 import { MEDIA_WORKER_COMMANDS, VIEWPORT_COMMANDS } from '@infinite-viewer/contracts';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { PreviewCacheNotificationSchema, VIEWPORT_EVENTS } from '@infinite-viewer/contracts';
+import { Schema } from 'effect';
+
+const decodeCacheNotification = Schema.decodeUnknownSync(PreviewCacheNotificationSchema);
+
+export async function subscribePreviewCache(
+  onCached: (notification: PreviewCacheNotification) => void,
+): Promise<() => void> {
+  if (!hasTauriRuntime()) return () => undefined;
+  return listen<unknown>(VIEWPORT_EVENTS.previewCached, ({ payload }) => {
+    onCached(decodeCacheNotification(payload));
+  });
+}
 
 const BROWSER_FALLBACK_STATUS: MediaWorkerStatus = {
   available: false,
@@ -55,11 +70,23 @@ export async function submitPreviewJob(input: {
   geometryRevision: number;
   maxEdge: number;
   priority: JobPriority;
+  /** Omitted means the historical viewport delivery. */
+  destination?: 'viewport' | 'thumbnail';
 }): Promise<string> {
   if (!hasTauriRuntime()) {
     throw new Error('Le décodage de previews nécessite l’application Tauri.');
   }
-  return invoke<string>(MEDIA_WORKER_COMMANDS.submitPreview, input);
+  const args =
+    input.destination === undefined || input.destination === 'viewport'
+      ? {
+          assetId: input.assetId,
+          locationKey: input.locationKey,
+          geometryRevision: input.geometryRevision,
+          maxEdge: input.maxEdge,
+          priority: input.priority,
+        }
+      : input;
+  return invoke<string>(MEDIA_WORKER_COMMANDS.submitPreview, args);
 }
 
 export async function cancelMediaJob(jobId: string): Promise<void> {

@@ -1,5 +1,6 @@
 import { expect } from '@wdio/globals';
 
+import { activateDesktopE2EApp } from '../../desktop-e2e-support';
 import { chooseViewerOption, expandBrowseFilters } from '../../viewer-ui-support';
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -383,6 +384,21 @@ async function enableBalancedChrome(): Promise<void> {
   await $('[data-testid="zoom-in"]').waitForDisplayed({ timeout: 5_000 });
 }
 
+/** Same UTF-16 code-unit order as the default `toSorted` used by the idle-command assertion. */
+function compareCommandTestIds(left: string | null, right: string | null): number {
+  const leftText = String(left);
+  const rightText = String(right);
+  if (leftText < rightText) return -1;
+  if (leftText > rightText) return 1;
+  return 0;
+}
+
+async function returnToIdleHome(): Promise<void> {
+  await browser.refresh();
+  await $('[data-testid="atlas-app"]').waitForDisplayed({ timeout: 15_000 });
+  await expect($('[data-testid="library-total"]')).toHaveText('0');
+}
+
 interface NativeGridDensityProbe {
   readonly targetHeight: number;
   readonly viewportWidth: number;
@@ -437,9 +453,12 @@ async function openNativeRenameFromSelection(locationKeys: ReadonlyArray<string>
     Reflect.apply(selectLocationSet, bridge, [keys]);
   }, locationKeys);
   await $('[data-testid="command-palette-trigger"]').click();
+  await expect($('[data-testid="command-palette"]')).toBeDisplayed();
+  // Rename stays out of the idle four, with or without a library. The query is the product path.
+  await $('[data-testid="command-palette-input"]').setValue('Renommer');
   const renameCommand = $('[data-testid="command-rename-selection"]');
   await renameCommand.waitForDisplayed({ timeout: 5_000 });
-  await expect(renameCommand).toBeEnabled();
+  await expect(renameCommand).not.toHaveAttribute('aria-disabled', 'true');
   await renameCommand.click();
   await expect($('[data-testid="rename-panel"]')).toBeDisplayed();
 }
@@ -582,7 +601,7 @@ describe('Infinite Viewer native desktop smoke', () => {
     await $('[data-testid="preferences-done"]').click();
   });
 
-  it('restores the most recently completed library after a cold WebView reload', async () => {
+  it('keeps the home idle after a cold WebView reload and reopens the last folder on click', async () => {
     const scanRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-reopen-'));
     try {
       await writeTinyPngCorpus(scanRoot, 1);
@@ -605,6 +624,12 @@ describe('Infinite Viewer native desktop smoke', () => {
 
       await browser.refresh();
       await $('[data-testid="atlas-app"]').waitForDisplayed({ timeout: 15_000 });
+      await expect($('[data-testid="library-total"]')).toHaveText('0');
+      const reopenedSource = $(`[data-testid="library-source-${rootId}"]`);
+      await expect(reopenedSource).toBeDisplayed();
+      await expect(reopenedSource).not.toHaveAttribute('aria-current');
+      await reopenedSource.click();
+      await expect(reopenedSource).toHaveAttribute('aria-current', 'page');
       await expect($('[data-testid="library-total"]')).toHaveText('1');
       await expect($('[data-testid="inspector-name"]')).toHaveText('image-00000.png');
       const restored = await browser.tauri.execute(async ({ core }) =>
@@ -665,8 +690,13 @@ describe('Infinite Viewer native desktop smoke', () => {
       await $('[data-testid="atlas-app"]').waitForDisplayed({ timeout: 15_000 });
       const firstSource = $(`[data-testid="library-source-${roots.first}"]`);
       const secondSource = $(`[data-testid="library-source-${roots.second}"]`);
-      await expect(secondSource).toHaveAttribute('aria-current', 'page');
+      await expect(secondSource).toBeDisplayed();
+      await expect(secondSource).not.toHaveAttribute('aria-current');
       await expect(firstSource).toBeDisplayed();
+      await expect(firstSource).not.toHaveAttribute('aria-current');
+      await secondSource.click();
+      await expect(secondSource).toHaveAttribute('aria-current', 'page');
+      await expect($('[data-testid="inspector-name"]')).toHaveText('seconde.png');
       await firstSource.click();
       await expect(firstSource).toHaveAttribute('aria-current', 'page');
       await expect(secondSource).not.toHaveAttribute('aria-current');
@@ -700,25 +730,36 @@ describe('Infinite Viewer native desktop smoke', () => {
   });
 
   it('keeps high-frequency UI actions responsive', async () => {
+    // The previous test leaves a library current. Idle suggestions are the home four.
+    await returnToIdleHome();
     const app = $('[data-testid="atlas-app"]');
     await $('[data-testid="layout-canvas"]').click();
     await expect(app).toHaveAttribute('data-layout-mode', 'canvas');
     await chooseViewerOption('theme-toggle');
     await $('[data-testid="command-palette-trigger"]').click();
     await expect($('[data-testid="command-palette"]')).toBeDisplayed();
-    const restingPaletteButtons = await browser.execute(() => {
-      const buttons = document.querySelectorAll('[data-testid="command-palette"] button');
-      return [...buttons].map((button) => {
-        const style = getComputedStyle(button);
-        return { backgroundColor: style.backgroundColor, borderWidth: style.borderWidth };
+    const restingCommands = await browser.execute(() => {
+      const rows = document.querySelectorAll<HTMLElement>(
+        '[data-testid="command-palette"] [data-testid^="command-"]:not([data-testid="command-palette-input"])',
+      );
+      return [...rows].map((row) => {
+        const style = getComputedStyle(row);
+        return {
+          id: row.getAttribute('data-testid'),
+          highlighted: row.hasAttribute('data-highlighted'),
+          backgroundColor: style.backgroundColor,
+          borderWidth: style.borderWidth,
+        };
       });
     });
-    expect(restingPaletteButtons.length).toBeGreaterThan(5);
-    expect(restingPaletteButtons.every(({ borderWidth }) => borderWidth === '0px')).toBe(true);
     expect(
-      restingPaletteButtons.every(
-        ({ backgroundColor }) => backgroundColor === 'rgba(0, 0, 0, 0)' || backgroundColor === 'transparent',
-      ),
+      restingCommands.map((row) => row.id).toSorted((left, right) => compareCommandTestIds(left, right)),
+    ).toEqual(['command-open-folder', 'command-open-image', 'command-open-samples', 'command-theme']);
+    expect(restingCommands.every((row) => row.borderWidth === '0px')).toBe(true);
+    expect(
+      restingCommands
+        .filter((row) => !row.highlighted)
+        .every((row) => row.backgroundColor === 'rgba(0, 0, 0, 0)' || row.backgroundColor === 'transparent'),
     ).toBe(true);
     await browser.keys('Escape');
     await expect($('[data-testid="command-palette"]')).not.toBeDisplayed();
@@ -2327,8 +2368,12 @@ describe('Infinite Viewer native desktop smoke', () => {
       await $('[data-testid="layout-focus"]').click();
       await expect(app).toHaveAttribute('data-layout-mode', 'focus');
       await waitForNativeInstanceCount(1);
-      await expect($('[data-testid="active-image-next"]')).toBeEnabled();
-      await $('[data-testid="active-image-next"]').click();
+      // The public navigation target wraps the actual tooltip button in Photo.
+      // The embedded WebDriver uses element.click(), so click the interactive child.
+      const focusNext = $('[data-testid="active-image-next"] button');
+      await expect(focusNext).toBeEnabled();
+      await activateDesktopE2EApp();
+      await focusNext.click();
       await expect($('[data-testid="inspector-name"]')).toHaveText('image-00512.png');
       const focus = await waitForNativeInstanceCount(1);
       const benchmark = await waitForFocusIdleBenchmark(3);
@@ -3608,6 +3653,7 @@ describe('Infinite Viewer native desktop smoke', () => {
         await $('[data-testid="layout-grid"]').click();
       }
       await expect(app).toHaveAttribute('data-layout-mode', 'grid');
+      await chooseViewerOption('camera-reset');
       await browser.tauri.execute(async ({ core }) => {
         await core.invoke('viewport_reset_camera');
       });
@@ -3887,8 +3933,13 @@ describe('Infinite Viewer native desktop smoke', () => {
           );
           const items = Reflect.get(snapshot ?? {}, 'items');
           if (!Array.isArray(items) || Number(Reflect.get(snapshot ?? {}, 'total')) !== total) return false;
-          const key = Reflect.get(items.at(-1) ?? {}, 'locationKey');
-          if (typeof key !== 'string' || key.length === 0) return false;
+          const keys = items.flatMap((item) => {
+            const key = Reflect.get(item ?? {}, 'locationKey');
+            return typeof key === 'string' ? [key] : [];
+          });
+          if (!keys.includes(firstKey)) return false;
+          const key = keys.at(-1);
+          if (!key) return false;
           lastKey = key;
           return true;
         },
@@ -4119,7 +4170,7 @@ describe('Infinite Viewer native desktop smoke', () => {
     }
   });
 
-  it('routes one dropped folder through the native grant and rejects every other path set', async () => {
+  it('routes dropped folder batches through source admission and reports unsupported files', async () => {
     const scanRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-drop-'));
     try {
       await writeTinyPngCorpus(scanRoot, 1);
@@ -4155,9 +4206,8 @@ describe('Infinite Viewer native desktop smoke', () => {
         async ({ core }, paths) => core.invoke('library_e2e_drop_paths', { paths }),
         [scanRoot, nestedFolder],
       );
-      await expect($('[data-testid="diagnostic-console-log"]')).toHaveText(
-        expect.stringContaining('Déposez un seul dossier à la fois.'),
-      );
+      await expect($('[data-testid="library-all-sources"]')).toHaveAttribute('aria-current', 'page');
+      await expect($('[data-testid="library-total"]')).toHaveText('1');
       await $('[data-testid="diagnostic-console-close"]').click();
       await expect($('[data-testid="atlas-diagnostic-console"]')).not.toExist();
 

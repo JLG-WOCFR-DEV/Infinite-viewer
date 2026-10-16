@@ -26,17 +26,21 @@ const styles = stylex.create({
   field: {
     display: 'block',
     width: '100%',
-    minHeight: 64,
+    minHeight: 32,
     margin: 0,
-    padding: '6px 0',
+    padding: '6px 8px',
     resize: 'vertical',
     border: 0,
-    borderRadius: 0,
-    backgroundColor: 'transparent',
+    borderRadius: viewerTokens.radiusSmall,
+    backgroundColor: viewerTokens.surface,
+    outline: 'none',
     color: viewerTokens.text,
     font: 'inherit',
     fontSize: viewerTokens.fontSizeLabel,
     lineHeight: 1.45,
+    ':focus': {
+      minHeight: 80,
+    },
     ':focus-visible': {
       outline: `2px solid ${viewerTokens.focus}`,
       outlineOffset: 2,
@@ -52,6 +56,7 @@ const styles = stylex.create({
 });
 
 interface InspectorNoteProps {
+  readonly onPersist?: (() => Promise<void>) | undefined;
   readonly assetId: string | null;
 }
 
@@ -62,7 +67,7 @@ interface InspectorNoteState {
   readonly error: string | null;
 }
 
-export function InspectorNote({ assetId }: InspectorNoteProps) {
+export function InspectorNote({ assetId, onPersist }: InspectorNoteProps) {
   const fieldId = useId();
   const savedNote = useRef('');
   const [noteState, setNoteState] = useState<InspectorNoteState>({
@@ -115,6 +120,7 @@ export function InspectorNote({ assetId }: InspectorNoteProps) {
       const persisted = result.note ?? '';
       savedNote.current = persisted;
       setNoteState({ assetId, draft: persisted, ready: true, error: null });
+      await onPersist?.();
     } catch (cause: unknown) {
       setNoteState((current) => ({
         assetId,
@@ -146,6 +152,7 @@ export function InspectorNote({ assetId }: InspectorNoteProps) {
         data-testid="inspector-note"
         {...stylex.props(styles.field)}
         value={draft}
+        rows={draft.length > 0 ? 3 : 1}
         maxLength={8_192}
         placeholder="Ajouter une note"
         spellCheck

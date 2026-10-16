@@ -1,5 +1,5 @@
-use atlas_app::{ViewportCatalogContext, ViewportPageWindow, ViewportScenePayload, ViewportSyncResult};
-use catalog_store::BrowseLayoutAsset;
+use crate::viewport_catalog::CatalogLayoutAsset;
+use atlas_app::{ViewportContentContext, ViewportPageWindow, ViewportScenePayload, ViewportSyncResult};
 use glam::DVec2;
 use viewport_engine::{
     GridDirection, GridIdentityAnchor, GridNavigation, GridOptions, GridView, LayoutMode, ViewportInputEvent,
@@ -8,30 +8,55 @@ use viewport_engine::{
 use super::ViewportHost;
 
 pub(super) struct GridCatalog {
-    pub context: ViewportCatalogContext,
-    pub assets: Vec<BrowseLayoutAsset>,
+    pub context: ViewportContentContext,
+    pub assets: Vec<CatalogLayoutAsset>,
     pub view: GridView,
     pub displayable: bool,
 }
 
 impl ViewportHost {
-    pub fn catalog_matches(&self, context: &ViewportCatalogContext) -> bool {
+    pub(super) fn validate_catalog_scene(&self, payload: &ViewportScenePayload) -> Result<(), String> {
+        if let Some(catalog) = self.grid_catalog.as_ref().filter(|catalog| catalog.displayable)
+            && matches!(catalog.context, ViewportContentContext::SourceQuery(_))
+        {
+            for asset in &payload.assets {
+                let expected = catalog
+                    .view
+                    .index_of(&asset.item_id)
+                    .and_then(|index| catalog.assets.get(index));
+                crate::viewport_catalog::validate_query_resource(asset, expected)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn catalog_matches(&self, context: &ViewportContentContext) -> bool {
         self.grid_catalog
             .as_ref()
             .is_some_and(|catalog| catalog.displayable && &catalog.context == context)
     }
 
-    pub fn same_grid_result(&self, context: &ViewportCatalogContext) -> bool {
-        self.grid_catalog.as_ref().is_some_and(|catalog| {
-            catalog.context.root_id == context.root_id
-                && catalog.context.collection_id == context.collection_id
-                && catalog.context.filter == context.filter
-                && catalog.context.sort == context.sort
-                && catalog.context.folder_prefix == context.folder_prefix
-        })
+    pub fn same_grid_result(&self, context: &ViewportContentContext) -> bool {
+        self.grid_catalog
+            .as_ref()
+            .is_some_and(|catalog| match (&catalog.context, context) {
+                (ViewportContentContext::Catalog(current), ViewportContentContext::Catalog(next)) => {
+                    current.root_id == next.root_id
+                        && current.collection_id == next.collection_id
+                        && current.filter == next.filter
+                        && current.sort == next.sort
+                        && current.folder_prefix == next.folder_prefix
+                }
+                (ViewportContentContext::SourceQuery(current), ViewportContentContext::SourceQuery(next)) => {
+                    current.query_id == next.query_id
+                        && current.filter == next.filter
+                        && current.sort == next.sort
+                }
+                _ => false,
+            })
     }
 
-    pub fn set_layout_catalog(&mut self, context: ViewportCatalogContext, assets: Vec<BrowseLayoutAsset>) {
+    pub fn set_layout_catalog(&mut self, context: ViewportContentContext, assets: Vec<CatalogLayoutAsset>) {
         let preserve_scroll_identity = self.same_grid_result(&context);
         let height = self.grid_viewport_height();
         let scroll = self.grid_scroll();
@@ -42,9 +67,9 @@ impl ViewportHost {
             .and_then(|catalog| catalog.view.capture_anchor(active.as_deref(), scroll, height));
         let identities = assets
             .iter()
-            .map(|asset| asset.location_key.to_string())
+            .map(|asset| asset.item_id.to_string())
             .collect::<Vec<_>>();
-        let aspects = assets.iter().map(BrowseLayoutAsset::display_aspect).collect();
+        let aspects = assets.iter().map(CatalogLayoutAsset::display_aspect).collect();
         let view = GridView::new(identities, aspects, self.grid_options());
         let next_scroll = if preserve_scroll_identity {
             restored_scroll(&view, captured.as_ref(), scroll, height)
@@ -73,7 +98,8 @@ impl ViewportHost {
 
     pub(super) fn align_catalog_scene(&self, payload: &mut ViewportScenePayload) {
         let Some(catalog) = &self.grid_catalog else { return };
-        if !catalog.displayable || payload.catalog_context.as_ref() != Some(&catalog.context) {
+        if !catalog.displayable || payload.content_context().ok().flatten().as_ref() != Some(&catalog.context)
+        {
             return;
         }
         payload.total_assets = catalog.assets.len();
@@ -96,7 +122,7 @@ impl ViewportHost {
         let mut next_aspects: Vec<f64> = catalog
             .assets
             .iter()
-            .map(BrowseLayoutAsset::display_aspect)
+            .map(CatalogLayoutAsset::display_aspect)
             .collect();
         let mut changed = false;
         for asset in &payload.assets {
@@ -159,6 +185,10 @@ impl ViewportHost {
     }
 
     pub(super) fn refresh_grid_layout(&mut self, force: bool) {
+        // A live density gesture scales the existing rows; reflow happens after input settles.
+        if self.grid_density_pending.is_some() {
+            return;
+        }
         let width = f64::from(self.last_payload.viewport.width);
         let height = self.grid_viewport_height();
         let target_height = self.grid_target_height;
@@ -245,14 +275,21 @@ impl ViewportHost {
             return false;
         }
         match event {
-            ViewportInputEvent::Zoom { delta_log2, .. } => {
-                self.grid_target_height = (self.grid_target_height * delta_log2.exp2()).clamp(64.0, 512.0);
-                self.refresh_grid_layout(true);
+            ViewportInputEvent::Zoom { x, y, delta_log2 } => {
+                self.change_grid_density(
+                    self.grid_target_height * delta_log2.exp2(),
+                    [
+                        f64::from(x + self.last_payload.viewport.x),
+                        f64::from(y + self.last_payload.viewport.y),
+                    ],
+                );
             }
             ViewportInputEvent::ScrollPan { delta_y, .. } => {
                 self.controller.cancel_motion();
+                let previous_y = self.controller.camera.world_center.y;
                 self.controller.camera.world_center.y -= f64::from(delta_y);
                 self.constrain_grid_camera();
+                self.scroll_gallery(previous_y - self.controller.camera.world_center.y);
                 if let Some(catalog) = &mut self.grid_catalog {
                     catalog.view.clear_intended_x();
                 }
@@ -276,8 +313,23 @@ impl ViewportHost {
     }
 
     pub fn set_grid_density(&mut self, target_height: f64) -> Result<ViewportSyncResult, String> {
-        self.grid_target_height = target_height.clamp(64.0, 512.0);
-        self.refresh_grid_layout(true);
+        self.change_grid_density(
+            target_height,
+            [
+                f64::from(
+                    self.last_payload
+                        .viewport
+                        .width
+                        .mul_add(0.5, self.last_payload.viewport.x),
+                ),
+                f64::from(
+                    self.last_payload
+                        .viewport
+                        .height
+                        .mul_add(0.5, self.last_payload.viewport.y),
+                ),
+            ],
+        );
         let payload = self.last_payload.clone();
         self.sync(&payload)
     }
@@ -360,7 +412,13 @@ impl ViewportHost {
                 .assets
                 .iter()
                 .enumerate()
-                .map(|(index, asset)| (asset.location_key.to_string(), asset.asset_id.to_string(), index))
+                .map(|(index, asset)| {
+                    (
+                        asset.item_id.to_string(),
+                        asset.metadata.asset_id.to_string(),
+                        index,
+                    )
+                })
                 .collect(),
         )
     }
@@ -409,6 +467,7 @@ impl ViewportHost {
         camera.world_center = DVec2::new(width * 0.5, height.mul_add(0.5, scroll));
         camera.resize(glam::Vec2::new(viewport.width, viewport.height), dpi_scale);
         if layout_mode == LayoutMode::Grid {
+            self.scroll_gallery(self.controller.camera.world_center.y - camera.world_center.y);
             self.controller.set_camera(camera);
         } else {
             self.camera_bookmarks.insert(LayoutMode::Grid, camera);

@@ -6,15 +6,24 @@ const require = createRequire(import.meta.url);
 const ts = require('typescript-compiler-api');
 const sourcePath = resolve('apps/desktop/src/stores/library-selection.ts');
 const source = await readFile(sourcePath, 'utf8');
-const output = ts.transpileModule(source, {
-  fileName: sourcePath,
-  compilerOptions: {
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.ESNext,
-    isolatedModules: true,
-    verbatimModuleSyntax: true,
-  },
+const compilerOptions = {
+  target: ts.ScriptTarget.ES2022,
+  module: ts.ModuleKind.ESNext,
+  isolatedModules: true,
+  verbatimModuleSyntax: true,
+};
+const identityPath = resolve('apps/desktop/src/browse-display-asset.ts');
+const identityOutput = ts.transpileModule(await readFile(identityPath, 'utf8'), {
+  fileName: identityPath,
+  compilerOptions,
 }).outputText;
+const identityUrl = `data:text/javascript;base64,${Buffer.from(identityOutput).toString('base64')}`;
+const output = ts
+  .transpileModule(source, {
+    fileName: sourcePath,
+    compilerOptions,
+  })
+  .outputText.replace("'../browse-display-asset'", JSON.stringify(identityUrl));
 const moduleUrl = `data:text/javascript;base64,${Buffer.from(output).toString('base64')}`;
 const selection = await import(moduleUrl);
 
@@ -29,6 +38,22 @@ const initial = {
   selectedLocationKeys: [locationKey(1)],
   selectionAnchorLocationKey: locationKey(1),
 };
+
+const displayAssets = assets.map((asset, index) => ({ ...asset, displayItemId: locationKey(index + 20) }));
+const displaySelection = selection.applyLocationSelection(
+  {
+    ...initial,
+    assets: displayAssets,
+    selectedLocationKey: null,
+    selectedLocationKeys: [],
+    selectionAnchorLocationKey: null,
+  },
+  locationKey(22),
+  'replace',
+);
+assertSelection(displaySelection, locationKey(22), [locationKey(22)], locationKey(22));
+if (displayAssets[2].locationKey !== locationKey(2))
+  throw new Error('Display selection changed the real location identity.');
 
 const moved = selection.moveLocationSelection(initial, 1, false);
 assertSelection(moved, locationKey(2), [locationKey(2)], locationKey(2));

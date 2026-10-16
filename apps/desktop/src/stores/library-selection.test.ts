@@ -2,6 +2,7 @@ import type { BrowseAsset } from '@infinite-viewer/contracts';
 import { describe, expect, it } from 'vitest';
 
 import {
+  applyLocationSet,
   applyLocationSelection,
   moveActiveLocationToSelectionBoundary,
   moveActiveLocationWithinSelection,
@@ -52,6 +53,23 @@ function state(overrides: Partial<Parameters<typeof applyLocationSelection>[0]> 
 }
 
 describe('library selection', () => {
+  it('selects 50k identities outside a resident page without losing order, extras or the active item', () => {
+    const order = Array.from({ length: 50_000 }, (_, index) => locationKey(index));
+    const extra = locationKey(60_000);
+    const requested = [extra, ...order.toReversed()];
+    const original = [...requested];
+    const selected = applyLocationSet(state({ orderedLocationKeys: order }), requested);
+    expect(selected.selectedLocationKeys).toEqual([...order, extra]);
+    expect(selected.selectedLocationKey).toBe(extra);
+    expect(selected.selectionAnchorLocationKey).toBe(extra);
+    expect(requested).toEqual(original);
+    expect(applyLocationSet(state({ orderedLocationKeys: order }), [], 'add')).toEqual({
+      selectedLocationKey: locationKey(1),
+      selectedLocationKeys: [locationKey(1)],
+      selectionAnchorLocationKey: locationKey(1),
+    });
+  });
+
   it('builds an ordered range from the stable anchor', () => {
     expect(applyLocationSelection(state(), locationKey(4), 'range')).toEqual({
       selectedLocationKey: locationKey(4),
@@ -112,6 +130,22 @@ describe('library selection', () => {
       selectedLocationKey: locationKey(1),
       selectedLocationKeys: [locationKey(1)],
       selectionAnchorLocationKey: locationKey(1),
+    });
+  });
+
+  it('keeps a resident range target when the ordered catalogue belongs to another library', () => {
+    const loaded = asset(8);
+    const stale = state({
+      assets: [asset(0), asset(1), loaded],
+      orderedLocationKeys: ['foreign-0', 'foreign-1'],
+      selectedLocationKey: locationKey(0),
+      selectedLocationKeys: [locationKey(0)],
+      selectionAnchorLocationKey: locationKey(0),
+    });
+    expect(applyLocationSelection(stale, loaded.locationKey, 'range')).toEqual({
+      selectedLocationKey: loaded.locationKey,
+      selectedLocationKeys: [loaded.locationKey],
+      selectionAnchorLocationKey: loaded.locationKey,
     });
   });
 

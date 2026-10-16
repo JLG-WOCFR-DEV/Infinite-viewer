@@ -1,4 +1,4 @@
-import type { ThemeMode } from '@infinite-viewer/contracts';
+import type { LayoutMode, ThemeMode } from '@infinite-viewer/contracts';
 import { Dialog } from '@base-ui/react/dialog';
 import {
   viewerLightTheme,
@@ -17,6 +17,7 @@ interface ShortcutHelpDialogProps {
   readonly open: boolean;
   readonly theme: ThemeMode;
   readonly themeStyle: ThemeStyle;
+  readonly layoutMode: LayoutMode;
   readonly shortcutBindings: ShortcutBindings;
   readonly onOpenChange: (open: boolean) => void;
 }
@@ -132,11 +133,12 @@ export function ShortcutHelpDialog({
   open,
   theme,
   themeStyle,
+  layoutMode,
   shortcutBindings,
   onOpenChange,
 }: ShortcutHelpDialogProps) {
   const macPlatform = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform);
-  const groups = shortcutHelpGroups(shortcutBindings, macPlatform);
+  const groups = shortcutHelpGroups(shortcutBindings, macPlatform, layoutMode);
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
@@ -156,7 +158,16 @@ export function ShortcutHelpDialog({
                 <CircleHelp size={16} />
               </span>
               <div {...stylex.props(styles.headingGroup)}>
-                <Dialog.Title {...stylex.props(styles.title)}>Raccourcis</Dialog.Title>
+                <Dialog.Title {...stylex.props(styles.title)}>
+                  Raccourcis ·{' '}
+                  {layoutMode === 'focus'
+                    ? 'Photo'
+                    : layoutMode === 'compare'
+                      ? 'Comparaison'
+                      : layoutMode === 'canvas'
+                        ? 'Canvas'
+                        : 'Grille'}
+                </Dialog.Title>
                 <Dialog.Description {...stylex.props(styles.description)}>
                   Les touches personnalisées suivent Préférences › Raccourcis.
                 </Dialog.Description>

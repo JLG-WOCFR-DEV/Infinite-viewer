@@ -1,6 +1,12 @@
+import { BoardDocuments, BoardToolbar } from './components/board-documents';
+import { useBoardDocuments } from './hooks/use-board-documents';
+import { browseItemId } from './browse-display-asset';
+import { TrashHistoryPanel } from './components/trash-history-panel';
+import { useTrashHistory } from './hooks/use-trash-history';
 import {
   type BrowseClassificationFilter,
   type BrowseSort,
+  EMPTY_BROWSE_CLASSIFICATION_FILTER,
   type CanvasPositionBatchUpdate,
   type CanvasRect,
   type ViewportSyncResult,
@@ -8,7 +14,9 @@ import {
 import { Effect } from 'effect';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { nextPhotoBackground } from './photo-background-model';
 import { browseSortForRoot } from './browse-sort-model';
+import { gridSnapshotMatchesOpenLibrary } from './grid-catalog-snapshot';
 import { ApplicationContextStatus } from './components/application-context-status';
 import { ApplicationDeferredSurfaces } from './components/application-deferred-surfaces';
 import { ApplicationFrame } from './components/application-frame';
@@ -22,6 +30,7 @@ import { ViewportRegion } from './components/viewport-region';
 import { BROWSE_WINDOW_PAGE_SIZE } from './hooks/browse-window-scheduling';
 import { resolveFocusNavigateAvailability } from './hooks/focus-navigate-availability';
 import { useApplicationShortcuts } from './hooks/use-application-shortcuts';
+import { useNativeApplicationMenu } from './hooks/use-native-application-menu';
 import { useApplicationCommandPalette } from './hooks/use-application-command-palette';
 import { useApplicationDiagnostics } from './hooks/use-application-diagnostics';
 import { useApplicationStoreBindings } from './hooks/use-application-store-bindings';
@@ -34,18 +43,32 @@ import { useDisplayedPreviewDiagnostics } from './hooks/use-displayed-preview-di
 import { useFocusNavigation } from './hooks/use-focus-navigation';
 import { useGridNavigation } from './hooks/use-grid-navigation';
 import { useLastLibraryRestore } from './hooks/use-last-library-restore';
+import { useSourceQueryResume } from './hooks/use-source-query-resume';
+import { useSourceSearchViewRestore } from './hooks/use-source-search-view-restore';
 import { useLibraryFolderIntake } from './hooks/use-library-folder-intake';
 import { useLibraryScanController } from './hooks/use-library-scan-controller';
 import { useLibrarySelectionView } from './hooks/use-library-selection-view';
 import { useLibrarySwitcher } from './hooks/use-library-switcher';
+import { useSourceManagement, type SourceBatchOpening } from './hooks/use-source-management';
+import { useSourceQueryWorkspace, useSourceQueryMembers } from './hooks/use-source-query-workspace';
+import { useSourceQueryNavigation } from './hooks/use-source-query-navigation';
+import { sourceQueryApplicationBindings } from './source-query-application-bindings';
+import { useSourceScanScope } from './hooks/use-source-scan-scope';
 import { useLibraryWatchRefresh } from './hooks/use-library-watch-refresh';
 import { useManualCollections } from './hooks/use-manual-collections';
 import { useMediaPreviewPipeline } from './hooks/use-media-preview-pipeline';
 import { usePhotoFileActions } from './hooks/use-photo-file-actions';
 import { usePhotoInspectInfo } from './hooks/use-photo-inspect-info';
 import { usePhotoSlideshow } from './hooks/use-photo-slideshow';
+import { useTemporaryLibraryPhotoRestore } from './hooks/use-temporary-library-photo';
+import { useSourceQueryRenameSession } from './hooks/use-source-query-rename-session';
+import type { SourceQueryRenameSession } from './source-query-rename-session';
 import { useRenameSession, type RenameSession } from './hooks/use-rename-session';
-import { applyViewerSessionPage, useViewerSession } from './hooks/use-viewer-session';
+import {
+  applyViewerSessionPage,
+  retireActiveViewerSession,
+  useViewerSession,
+} from './hooks/use-viewer-session';
 import { setViewerWrap } from './services/viewer-service';
 import {
   chooseLibraryFolder,
@@ -65,6 +88,7 @@ import {
   setViewportFocusInspect,
   setViewportFocusFitPolicy,
   setViewportKeepView,
+  setViewportCompareLink,
   setPreviewCacheBudget,
 } from './services/viewport-service';
 import {
@@ -83,6 +107,7 @@ import {
   previewCacheBudgetBytes,
   type ChromePreset,
   type UiPreferences,
+  useUiStore,
 } from './stores/use-ui-store';
 
 const EMPTY_RENDERER_STATE: ViewportSyncResult = {
@@ -94,6 +119,7 @@ const EMPTY_RENDERER_STATE: ViewportSyncResult = {
   frameIndex: 0,
   lastFrameCpuMs: 0,
 };
+const EMPTY_BOARD_ITEMS = [] as const;
 
 function runLibraryScan(
   folderGrantId: string,
@@ -108,27 +134,103 @@ function readInitialScanPage(scanRootId: string) {
 }
 
 export function App() {
-  const stores = useApplicationStoreBindings();
-  const { enterFocus, enterPreview, setFocusInspect, selectLocation } = stores;
-  const viewer = useViewerSession();
+  const baseStores = useApplicationStoreBindings();
+  const boards = useBoardDocuments();
+  const boardDocument = boards.snapshot.active;
+  const boardActive = boardDocument !== null;
+  const boardContext = useMemo(
+    () => (boardDocument ? { boardId: boardDocument.boardId, revision: boardDocument.revision } : null),
+    [boardDocument],
+  );
+  const [rendererState, setRendererState] = useState(EMPTY_RENDERER_STATE);
+  const query = useSourceQueryWorkspace({
+    layoutMode: baseStores.layoutMode,
+    rendererReady: rendererState.ready,
+  });
   const viewerActive = useViewerStore((state) => state.snapshot !== null);
+  const queryActive = query.active && !viewerActive;
+  const acceptQueryScene = useCallback(
+    (context: Parameters<typeof query.workspace.acceptScene>[0]) => query.workspace.acceptScene(context),
+    [query.workspace],
+  );
+  const queryNavigation = useSourceQueryNavigation(
+    query.workspace,
+    JSON.stringify(query.snapshot.context),
+    baseStores.wrapFolder,
+  );
+  const stores = queryActive
+    ? sourceQueryApplicationBindings(
+        baseStores,
+        query.snapshot,
+        query.workspace,
+        queryNavigation.select,
+        queryNavigation.selectSet,
+      )
+    : baseStores;
+  const scopeIntentRef = useRef(0);
+  const { enterFocus, enterPreview, setFocusInspect, selectLocation } = stores;
+  const photoImmersive =
+    !boardActive && (stores.inspectImmersive || stores.photoZen || stores.slideshowPlaying);
+  const boardSelection = useMemo(() => {
+    const selected = new Set(stores.selectedLocationKeys);
+    return stores.assets.filter((asset) => selected.has(browseItemId(asset)));
+  }, [stores.assets, stores.selectedLocationKeys]);
+  const canAddToBoard =
+    boardSelection.length > 0 &&
+    boardSelection.length <= 256 &&
+    boardSelection.length === stores.selectedLocationKeys.length;
+  const addToBoard = (boardId: string) => {
+    if (!canAddToBoard) return;
+    void boards.workspace.command(
+      {
+        AppendAssets: {
+          assets: boardSelection.map((asset) => ({
+            id: crypto.randomUUID(),
+            asset_id: asset.assetId,
+            location_key: asset.locationKey,
+          })),
+        },
+      },
+      boardId,
+    );
+  };
+  const viewer = useViewerSession();
+  const canRestoreQuery = useCallback(() => {
+    const root = useLibraryStore.getState();
+    return (
+      scopeIntentRef.current === 0 &&
+      root.rootId === null &&
+      root.status === 'idle' &&
+      useViewerStore.getState().snapshot === null
+    );
+  }, []);
+  useSourceQueryResume(query.workspace, canRestoreQuery);
+  useSourceSearchViewRestore(query.workspace, query.snapshot, baseStores.layoutMode);
   const viewerCanPrevious = useViewerStore((state) => state.snapshot?.canPrevious ?? false);
   const viewerCanNext = useViewerStore((state) => state.snapshot?.canNext ?? false);
   const viewerIndex = useViewerStore((state) => state.snapshot?.index ?? null);
   const viewerTotal = useViewerStore((state) => state.snapshot?.total ?? null);
   useLastLibraryRestore();
   useLibraryWatchRefresh();
-  const [rendererState, setRendererState] = useState(EMPTY_RENDERER_STATE);
   const renameSessionRef = useRef<RenameSession | null>(null);
+  const queryRenameSessionRef = useRef<SourceQueryRenameSession | null>(null);
   const [canvasPositionGenerationsRef] = useState(() => ({
     current: new Map<string, number>(),
   }));
   const [canvasHistoryRef] = useState(() => ({ current: createCanvasHistory() }));
   const canvasHistoryPlaybackRef = useRef(false);
-  const isLibraryScanBlocked = useCallback(() => renameSessionRef.current !== null, []);
+  const isLibraryScanBlocked = useCallback(
+    () => renameSessionRef.current !== null || queryRenameSessionRef.current !== null,
+    [],
+  );
   const isLibrarySwitchBlocked = useCallback(() => {
     const status = useLibraryStore.getState().status;
-    return renameSessionRef.current !== null || status === 'selecting' || status === 'scanning';
+    return (
+      renameSessionRef.current !== null ||
+      queryRenameSessionRef.current !== null ||
+      status === 'selecting' ||
+      status === 'scanning'
+    );
   }, []);
   const collections = useManualCollections({
     rootId: viewerActive ? null : stores.rootId,
@@ -137,7 +239,9 @@ export function App() {
     selectedLocationKeys: stores.selectedLocationKeys,
     isBlocked: isLibrarySwitchBlocked,
   });
-  const browseSort = browseSortForRoot(stores.browseSortByRoot, stores.rootId);
+  const browseSort = queryActive
+    ? query.snapshot.session.view.sort
+    : browseSortForRoot(stores.browseSortByRoot, stores.rootId);
   const browseFolders = useBrowseFolders({
     rootId: stores.rootId,
     libraryStatus: stores.libraryStatus,
@@ -147,12 +251,16 @@ export function App() {
   const folderPrefix = browseFolders.folderPrefix;
   const setBrowseSort = useCallback(
     (sort: BrowseSort) => {
+      if (queryActive) {
+        void query.workspace.setView({ ...query.snapshot.session.view, sort });
+        return;
+      }
       if (!stores.rootId) return;
       stores.updatePreferences({
         browseSortByRoot: { ...stores.browseSortByRoot, [stores.rootId]: sort },
       });
     },
-    [stores],
+    [queryActive, query.snapshot.session.view, query.workspace, stores],
   );
   const readScopedBrowsePage = useCallback(
     (rootId: string, filter: BrowseClassificationFilter) =>
@@ -167,12 +275,35 @@ export function App() {
       ),
     [browseSort, collections.activeCollectionId, folderPrefix],
   );
-  const browse = useBrowseClassificationFilter({
+  const rootBrowse = useBrowseClassificationFilter({
     rootId: stores.rootId,
     libraryStatus: stores.libraryStatus,
     catalogRevision: stores.catalogRevision,
     readPage: readScopedBrowsePage,
   });
+  const setQueryFilter = useCallback<typeof rootBrowse.setFilter>(
+    (value) => {
+      const current = query.workspace.getSnapshot().session.view;
+      const filter = typeof value === 'function' ? value(current.filter) : value;
+      void query.workspace.setView({ ...current, filter });
+    },
+    [query.workspace],
+  );
+  const resetQueryFilter = useCallback(() => {
+    void query.workspace.setView({
+      ...query.workspace.getSnapshot().session.view,
+      filter: EMPTY_BROWSE_CLASSIFICATION_FILTER,
+    });
+  }, [query.workspace]);
+  const browse = queryActive
+    ? {
+        filter: query.snapshot.session.view.filter,
+        setFilter: setQueryFilter,
+        reset: resetQueryFilter,
+        loading: query.snapshot.session.loading,
+        error: query.snapshot.error,
+      }
+    : rootBrowse;
   const favoriteOnly = browse.filter.favoriteOnly;
   const setBrowseFilter = browse.setFilter;
   const resetBrowse = browse.reset;
@@ -187,9 +318,11 @@ export function App() {
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- rootId clears canvas undo when the library identity changes.
   }, [canvasHistoryRef, stores.rootId]);
   const prepareLibraryChange = useCallback(() => {
+    scopeIntentRef.current += 1;
+    query.workspace.close();
     resetBrowse();
     selectCollection(null);
-  }, [resetBrowse, selectCollection]);
+  }, [query.workspace, resetBrowse, selectCollection]);
   const librarySwitcher = useLibrarySwitcher({
     rootId: stores.rootId,
     status: stores.libraryStatus,
@@ -212,9 +345,97 @@ export function App() {
     openSamples: openSampleLibrary,
     ingestFolderGrant: scan.ingestFolderGrant,
   });
+  const switchSourceLibrary = librarySwitcher.switchTo;
+  const beginOpenSources = useCallback(() => {
+    const intent = ++scopeIntentRef.current;
+    const previousViewer = useViewerStore.getState().snapshot?.sessionId ?? null;
+    return async (batch: SourceBatchOpening) => {
+      if (
+        batch.completedIds.length === 0 ||
+        intent !== scopeIntentRef.current ||
+        (useViewerStore.getState().snapshot?.sessionId ?? null) !== previousViewer
+      )
+        return;
+      await retireActiveViewerSession(batch.intake.viewerOpenRevision);
+      if (intent !== scopeIntentRef.current || useViewerStore.getState().snapshot !== null) return;
+      useUiStore.getState().setLayoutMode('grid');
+      if (batch.sourceIds.length > 1) {
+        resetBrowse();
+        selectCollection(null);
+        await query.workspace.open(batch.chosenSourceIds);
+      } else {
+        await switchSourceLibrary(batch.completedIds[0]!);
+      }
+    };
+  }, [switchSourceLibrary, query.workspace, resetBrowse, selectCollection]);
+  const refreshScannedQuery = useCallback(async () => {
+    if (query.workspace.getSnapshot().requested) await query.workspace.refresh();
+  }, [query.workspace]);
+  const sourceManagement = useSourceManagement({
+    preserveContext: queryActive,
+    rootId: stores.rootId,
+    libraryStatus: stores.libraryStatus,
+    isBlocked: isLibrarySwitchBlocked,
+    beforeOpen: prepareLibraryChange,
+    rendererReady: rendererState.ready && !queryActive,
+    beginOpenSources,
+    onSourceScanned: refreshScannedQuery,
+    isRemovalBlocked: () =>
+      renameSessionRef.current !== null ||
+      queryRenameSessionRef.current !== null ||
+      useLibraryStore.getState().status === 'selecting',
+    beforeRemove: (id) => {
+      const current = useLibraryStore.getState();
+      if (current.rootId === id && current.status === 'scanning') {
+        scan.invalidateLibraryScan();
+        current.setStatus('ready');
+      }
+    },
+  });
+  useSourceQueryMembers(query.workspace, query.snapshot, {
+    sources: sourceManagement.sources,
+    sourcesLoading: sourceManagement.loading,
+    sourceStage: sourceManagement.stage,
+  });
+  const openAllSources = useCallback(async () => {
+    if (queryActive && query.snapshot.error === null) return;
+    if (
+      isLibrarySwitchBlocked() ||
+      sourceManagement.stage !== 'idle' ||
+      sourceManagement.sources.length === 0
+    )
+      return;
+    const intent = ++scopeIntentRef.current;
+    await retireActiveViewerSession();
+    if (intent !== scopeIntentRef.current || useViewerStore.getState().snapshot !== null) return;
+    useUiStore.getState().setLayoutMode('grid');
+    await query.workspace.open(sourceManagement.sources.map((source) => source.rootId));
+  }, [
+    isLibrarySwitchBlocked,
+    query.workspace,
+    queryActive,
+    query.snapshot.error,
+    sourceManagement.sources,
+    sourceManagement.stage,
+  ]);
+  const switchSource = useCallback(
+    async (id: string) => {
+      if (isLibrarySwitchBlocked()) return;
+      const intent = ++scopeIntentRef.current;
+      await retireActiveViewerSession();
+      if (intent === scopeIntentRef.current && useViewerStore.getState().snapshot === null)
+        await librarySwitcher.switchTo(id);
+    },
+    [isLibrarySwitchBlocked, librarySwitcher],
+  );
+  useEffect(() => {
+    if (viewerActive) query.workspace.close();
+  }, [query.workspace, viewerActive]);
+  const openSourceFolders = sourceManagement.available ? sourceManagement.add : intake.openFolder;
+  const sourceScanScope = useSourceScanScope(stores.rootId, scan.rescanFolderGrant, isLibrarySwitchBlocked);
   const catalogContext = useMemo(
     () =>
-      stores.rootId
+      !viewerActive && stores.rootId
         ? {
             rootId: stores.rootId,
             collectionId: collections.activeCollectionId,
@@ -231,6 +452,7 @@ export function App() {
       folderPrefix,
       stores.catalogRevision,
       stores.rootId,
+      viewerActive,
     ],
   );
   const selection = useLibrarySelectionView(
@@ -238,19 +460,26 @@ export function App() {
     stores.selectedLocationKey,
     stores.selectedLocationKeys,
   );
-  const photoFiles = usePhotoFileActions(selection.selectedAsset, { onEmptyPhoto: stores.exitFocus });
+  const photoFiles = usePhotoFileActions(selection.selectedAsset, {
+    onEmptyPhoto: stores.exitFocus,
+    sourceQuery: queryActive ? query.workspace : null,
+  });
+  const trashHistory = useTrashHistory(photoFiles.pending, queryActive ? query.workspace : null);
+  const openTrashHistory = trashHistory.openPanel;
   const inspectInfo = usePhotoInspectInfo(selection.selectedAsset, stores.inspectorVisible);
-  const focusNavigation = useFocusNavigation({
+  const temporaryLibraryPhoto = useLibraryStore((state) => state.temporaryLibraryPhoto);
+  const rootFocusNavigation = useFocusNavigation({
     rootId: stores.rootId,
     total: stores.libraryTotal,
-    filter: browse.filter,
-    collectionId: collections.activeCollectionId,
-    sort: browseSort,
-    folderPrefix,
+    filter: temporaryLibraryPhoto ? EMPTY_BROWSE_CLASSIFICATION_FILTER : browse.filter,
+    collectionId: temporaryLibraryPhoto ? null : collections.activeCollectionId,
+    sort: temporaryLibraryPhoto ? temporaryLibraryPhoto.sort : browseSort,
+    folderPrefix: temporaryLibraryPhoto ? null : folderPrefix,
     selectedLayoutIndex: selection.selectedAsset?.layoutIndex ?? null,
     wrap: stores.wrapFolder,
   });
-  const gridNavigation = useGridNavigation({
+  const focusNavigation = queryActive ? queryNavigation.focus : rootFocusNavigation;
+  const rootGridNavigation = useGridNavigation({
     rootId: stores.rootId,
     total: stores.libraryTotal,
     filter: browse.filter,
@@ -259,6 +488,7 @@ export function App() {
     folderPrefix,
     selectedLayoutIndex: selection.selectedAsset?.layoutIndex ?? null,
   });
+  const gridNavigation = queryActive ? queryNavigation.grid : rootGridNavigation;
   const setOrderedLocationKeys = stores.setOrderedLocationKeys;
   const libraryTotal = stores.libraryTotal;
   const layoutMode = stores.layoutMode;
@@ -276,8 +506,8 @@ export function App() {
     });
   }, [stores.keepView]);
   const fitMarginCss = focusFitMarginCss({
-    toolbarVisible: stores.toolbarVisible,
-    statusBarVisible: stores.statusBarVisible,
+    toolbarVisible: stores.toolbarVisible && !photoImmersive,
+    statusBarVisible: stores.statusBarVisible && !photoImmersive,
   });
   const fitUpscaleSmall = stores.fitUpscaleSmall;
   useEffect(() => {
@@ -310,18 +540,24 @@ export function App() {
     }
     let cancelled = false;
     const loadSnapshot = async () => {
-      for (let attempt = 0; attempt < 8; attempt += 1) {
+      for (let attempt = 0; attempt < 200; attempt += 1) {
         if (cancelled) return;
         // oxlint-disable-next-line eslint/no-await-in-loop -- Native catalog identity list can arrive after the first scene.
         const snapshot = await readViewportGridSnapshot();
         if (cancelled) return;
-        if (snapshot.total === libraryTotal) {
+        const library = useLibraryStore.getState();
+        const residentLocationKeys = library.assets.map((asset) => asset.locationKey);
+        if (
+          library.rootId === catalogContext.rootId &&
+          library.total === libraryTotal &&
+          gridSnapshotMatchesOpenLibrary(snapshot, library.total, residentLocationKeys)
+        ) {
           setOrderedLocationKeys(snapshot.items.map((item) => item.locationKey));
           return;
         }
-        // oxlint-disable-next-line eslint/no-await-in-loop -- Backoff until the native identity catalog is displayable.
+        // oxlint-disable-next-line eslint/no-await-in-loop -- A same-sized previous catalogue must not end the wait.
         await new Promise((resolve) => {
-          window.setTimeout(resolve, 40 * (attempt + 1));
+          window.setTimeout(resolve, 40);
         });
       }
     };
@@ -351,13 +587,19 @@ export function App() {
   const navigatePreviousLabel = comparisonInspectionActive ? 'Image comparée précédente' : 'Image précédente';
   const navigateNextLabel = comparisonInspectionActive ? 'Image comparée suivante' : 'Image suivante';
   const keepView = stores.keepView;
+  useEffect(() => {
+    if (layoutMode !== 'compare') return;
+    void setViewportCompareLink({ linked: stores.compareLinked }).catch((error: unknown) => {
+      console.error('Compare link sync failed', error);
+    });
+  }, [layoutMode, stores.compareLinked]);
   const [focusPrefetchDirection, setFocusPrefetchDirection] = useState<-1 | 0 | 1>(0);
   const photoPrefetchDirection = stores.layoutMode === 'focus' ? focusPrefetchDirection : 0;
   const navigateActive = comparisonInspectionActive
     ? stores.moveActiveWithinSelection
     : (delta: number) => {
         setFocusPrefetchDirection(delta > 0 ? 1 : -1);
-        if (!keepView) setFocusInspect('fit');
+        if (!keepView && stores.focusInspect !== 'fill') setFocusInspect('fit');
         if (viewerActive) {
           void viewer.navigate(delta > 0 ? 'next' : 'previous');
           return;
@@ -368,7 +610,7 @@ export function App() {
     ? stores.moveActiveToSelectionBoundary
     : (boundary: 'first' | 'last') => {
         setFocusPrefetchDirection(boundary === 'last' ? 1 : -1);
-        if (!keepView) setFocusInspect('fit');
+        if (!keepView && stores.focusInspect !== 'fill') setFocusInspect('fit');
         if (viewerActive) {
           void viewer.navigate(boundary);
           return;
@@ -376,7 +618,7 @@ export function App() {
         focusNavigation.navigateBoundary(boundary);
       };
   usePhotoSlideshow({
-    playing: stores.slideshowPlaying,
+    playing: !boardActive && stores.slideshowPlaying,
     layoutMode: stores.layoutMode,
     currentIndex: activePosition,
     total: activeTotal,
@@ -385,7 +627,7 @@ export function App() {
     intervalMs: stores.slideshowIntervalMs,
     onAdvanceTo: (index) => {
       setFocusPrefetchDirection(1);
-      if (!keepView) setFocusInspect('fit');
+      if (!keepView && stores.focusInspect !== 'fill') setFocusInspect('fit');
       if (viewerActive) {
         void viewer.navigate('next');
         return;
@@ -399,7 +641,7 @@ export function App() {
     onStop: stores.stopSlideshow,
   });
   const photoCounter =
-    stores.photoCounterVisible && stores.layoutMode === 'focus' && !comparisonInspectionActive
+    stores.photoCounterVisible && stores.layoutMode === 'focus'
       ? viewerActive && viewerIndex !== null && viewerTotal !== null && viewerTotal > 0
         ? { index: viewerIndex, total: viewerTotal }
         : activePosition !== null && activeTotal > 0
@@ -420,13 +662,33 @@ export function App() {
     toggleInspector: stores.toggleInspector,
     reconcileRenameRefresh: stores.reconcileRenameRefresh,
   });
+  const queryRename = useSourceQueryRenameSession({
+    sourceNames: sourceManagement.sources,
+    workspace: query.workspace,
+    active: queryActive,
+    revision: query.snapshot.page?.revision ?? null,
+    focus: stores.layoutMode === 'focus',
+    inspectorVisible: stores.inspectorVisible,
+    toggleInspector: stores.toggleInspector,
+    invalidateLibraryScan: scan.invalidateLibraryScan,
+    sessionRef: queryRenameSessionRef,
+  });
+  const renameActive = rename.session !== null || queryRename.session !== null;
+  const activeRename = queryActive ? queryRename : rename;
   const classification = useAssetClassificationEditor({
+    ...(queryActive
+      ? {
+          resolveTargets: () => query.workspace.resolveSelection(stores.selectedLocationKeys),
+          onPersist: () => query.workspace.refresh(),
+        }
+      : {}),
     rootId: stores.rootId,
     selectedLocationKey: stores.selectedLocationKey,
     selectedLocationKeys: stores.selectedLocationKeys,
     residentAssets: stores.assets,
   });
   const geometry = useAssetGeometryEditor({
+    ...(queryActive ? { onPersist: () => query.workspace.refresh() } : {}),
     selectedLocationKey: stores.selectedLocationKey,
     selectedAsset: selection.selectedAsset,
     selectedContentAssets: selection.selectedContentAssets,
@@ -444,7 +706,7 @@ export function App() {
   }, [layoutMode, setFocusInspect, updatePreferences]);
 
   const handleFocusInspect = useCallback(
-    (mode: 'fit' | 'actual', anchor?: readonly [number, number]) => {
+    (mode: 'fit' | 'fill' | 'actual', anchor?: readonly [number, number]) => {
       setFocusInspect(mode);
       void setViewportFocusInspect(anchor ? { mode, anchor } : { mode })
         .then(setRendererState)
@@ -453,15 +715,39 @@ export function App() {
     [setFocusInspect],
   );
 
+  const handleStartCrop = () => {
+    if (stores.colorPicker) stores.toggleColorPicker();
+    if (stores.photoZen || stores.inspectImmersive) stores.togglePhotoZen();
+    stores.updatePreferences({ inspectorVisible: true, editingControlsVisible: true });
+    setFocusInspect('fit');
+    geometry.setFreeCrop();
+  };
+  const handleOpenRename = () => {
+    if (stores.photoZen || stores.inspectImmersive) stores.togglePhotoZen();
+    activeRename.open();
+  };
+
   const palette = useApplicationCommandPalette({
-    renameActive: rename.session !== null,
-    selectedCount: selection.selectedAssets.length,
-    onOpenFolder: intake.openFolder,
+    ...(queryActive
+      ? {
+          scope: {
+            rootId: null,
+            available: true,
+            revision: stores.catalogRevision,
+            selectAll: stores.selectAllAssets,
+            sourceQuery: query.workspace,
+          },
+        }
+      : {}),
+    renameActive,
+    selectedCount: queryActive ? stores.selectedLocationKeys.length : selection.selectedAssets.length,
+    onOpenFolder: openSourceFolders,
     onOpenImage: viewer.openImage,
     onOpenSamples: intake.openSamples,
-    onOpenRename: rename.open,
+    onOpenRename: handleOpenRename,
     onRotate: geometry.rotate,
     onSetCrop: geometry.setCrop,
+    onStartCrop: handleStartCrop,
     onResetCamera: handleResetCamera,
     onFocusInspect: handleFocusInspect,
     onToggleNativeFullscreen: photoFiles.onToggleNativeFullscreen,
@@ -471,7 +757,12 @@ export function App() {
     onOpenWith: photoFiles.onOpenWith,
     onMoveToTrash: photoFiles.onMoveToTrash,
     onUndoTrash: photoFiles.onUndoTrash,
+    onOpenTrashHistory: openTrashHistory,
     onToggleShortcutHelp: stores.toggleShortcutHelp,
+    browseFilter: browse.filter,
+    collectionId: collections.activeCollectionId,
+    folderPrefix,
+    browseSort,
   });
   const setPaletteOpen = palette.setOpen;
   const setPreferencesOpen = stores.setPreferencesOpen;
@@ -479,12 +770,14 @@ export function App() {
   const applyChromePreset = stores.applyChromePreset;
 
   const handleRevealSelectionFromShortcut = useCallback(() => {
-    const itemId = useLibraryStore.getState().selectedLocationKey;
+    const itemId = queryActive
+      ? query.workspace.getSnapshot().selection.selectedLocationKey
+      : useLibraryStore.getState().selectedLocationKey;
     if (!itemId) return;
     void revealViewportItem({ itemId })
       .then(setRendererState)
       .catch((error: unknown) => console.error('Viewport reveal failed', error));
-  }, []);
+  }, [queryActive, query.workspace]);
 
   const handleZoom = useCallback(
     (direction: -1 | 1) => {
@@ -683,17 +976,22 @@ export function App() {
   }, [handleCanvasPositionChange, handleRedoCanvas, handleUndoCanvas]);
 
   useApplicationShortcuts({
+    enabled: !boardActive,
     commandPaletteOpen: palette.open,
-    preferencesOpen: stores.preferencesOpen,
+    preferencesOpen: stores.preferencesOpen || trashHistory.open,
     cropDraftActive: geometry.draft !== null,
     layoutMode: stores.layoutMode,
     focusSession: stores.focusSession,
     focusInspect: stores.focusInspect,
-    renameActive: rename.session !== null,
+    photoZen: stores.photoZen,
+    renameActive,
     selectedLocationKey: stores.selectedLocationKey,
     selectedAssetCount: selection.selectedAssets.length,
     shortcutBindings: stores.shortcutBindings,
     onSetCommandPaletteOpen: palette.setOpen,
+    onOpenImage: viewer.openImage,
+    onOpenFolder: openSourceFolders,
+    onFind: palette.openSearch,
     onSetPreferencesOpen: handlePreferencesOpenChange,
     onToggleDiagnosticConsole: stores.toggleDiagnosticConsole,
     onDiscardCrop: geometry.discardCrop,
@@ -703,6 +1001,30 @@ export function App() {
     onEnterPreview: enterPreview,
     onExitFocus: stores.exitFocus,
     onSetFocusInspect: handleFocusInspect,
+    onPan: (direction) => {
+      const step = 80;
+      void applyViewportInput({
+        events: [
+          {
+            type: 'scrollPan',
+            deltaX: direction === 'left' ? -step : direction === 'right' ? step : 0,
+            deltaY: direction === 'up' ? -step : direction === 'down' ? step : 0,
+          },
+        ],
+      })
+        .then((result) => setRendererState(result.viewport))
+        .catch((error: unknown) => console.error('Keyboard pan failed', error));
+    },
+    onOpenRename: handleOpenRename,
+    onStartCrop: handleStartCrop,
+    onTogglePhotoZen: stores.togglePhotoZen,
+    onTogglePixelGrid: stores.togglePixelGrid,
+    onToggleColorPicker: stores.toggleColorPicker,
+    colorPicker: stores.colorPicker,
+    onToggleFilmstrip: () =>
+      stores.updatePreferences({ photoFilmstripVisible: !stores.photoFilmstripVisible }),
+    onCyclePhotoBackground: () =>
+      stores.updatePreferences({ photoBackground: nextPhotoBackground(stores.photoBackground) }),
     onApplyCrop: geometry.applyCrop,
     onRotate: geometry.rotate,
     onClassificationChange: classification.change,
@@ -728,20 +1050,55 @@ export function App() {
     shortcutHelpOpen: stores.shortcutHelpOpen,
     onToggleShortcutHelp: stores.toggleShortcutHelp,
   });
+  useNativeApplicationMenu(
+    {
+      rootAvailable: stores.rootId !== null,
+      selectedCount: queryActive ? stores.selectedLocationKeys.length : selection.selectedAssets.length,
+      layoutMode: stores.layoutMode,
+      modalOpen: boardActive || stores.preferencesOpen || renameActive || trashHistory.open,
+      commandPaletteOpen: palette.open,
+      shortcutHelpOpen: stores.shortcutHelpOpen,
+    },
+    stores.shortcutBindings,
+    {
+      onOpenImage: viewer.openImage,
+      onOpenFolder: openSourceFolders,
+      onFind: palette.openSearch,
+      onSetPreferencesOpen: handlePreferencesOpenChange,
+      preferencesOpen: stores.preferencesOpen || trashHistory.open,
+      onToggleDiagnosticConsole: stores.toggleDiagnosticConsole,
+      onRevealInFileManager: photoFiles.onRevealInFileManager,
+      onCopySelectionPath: photoFiles.onCopySelectionPath,
+      onMoveToTrash: photoFiles.onMoveToTrash,
+      onUndoTrash: photoFiles.onUndoTrash,
+      onResetCamera: handleResetCamera,
+      onSetFocusInspect: handleFocusInspect,
+      onToggleInspector: stores.toggleInspector,
+      onToggleShortcutHelp: stores.toggleShortcutHelp,
+      onEnterFocus: stores.enterFocus,
+      onNavigateFocus: navigateActive,
+      onClassificationChange: classification.change,
+      onRotate: geometry.rotate,
+      onZoom: handleZoom,
+      onToggleSlideshow: stores.toggleSlideshow,
+    },
+  );
 
   useMediaPreviewPipeline({
-    assets: stores.assets,
+    photoFilmstripVisible: stores.photoFilmstripVisible,
+    assets: boardActive ? EMPTY_BOARD_ITEMS : stores.assets,
     layoutMode: stores.layoutMode,
-    inspectActual: stores.focusInspect === 'actual',
+    inspectActual: stores.focusInspect !== 'fit',
     fitMarginCss,
     prefetchDirection: photoPrefetchDirection,
-    activeItemId: stores.selectedLocationKey,
-    selectedItemIds: stores.selectedLocationKeys,
+    activeItemId: boardActive ? null : stores.selectedLocationKey,
+    selectedItemIds: boardActive ? EMPTY_BOARD_ITEMS : stores.selectedLocationKeys,
     rendererGeneration: rendererState.rendererGeneration,
     onViewportSync: handleRendererStateChange,
   });
   useDisplayedPreviewDiagnostics(stores.diagnosticConsoleOpen);
 
+  useTemporaryLibraryPhotoRestore(stores.layoutMode);
   useBrowsePageWindow({
     rootId: viewerActive ? null : stores.rootId,
     total: stores.libraryTotal,
@@ -783,6 +1140,7 @@ export function App() {
     rotationControlsVisible: stores.rotationControlsVisible,
     zoomControlsVisible: stores.zoomControlsVisible,
     zoomSensitivity: stores.zoomSensitivity,
+    wheelAction: stores.wheelAction,
     gridTargetHeight: stores.gridTargetHeight,
     keepView: stores.keepView,
     wrapFolder: stores.wrapFolder,
@@ -790,6 +1148,7 @@ export function App() {
     slideshowShuffle: stores.slideshowShuffle,
     photoCounterVisible: stores.photoCounterVisible,
     photoFilmstripVisible: stores.photoFilmstripVisible,
+    autoHidePhotoControls: stores.autoHidePhotoControls,
     photoBackground: stores.photoBackground,
     fitUpscaleSmall: stores.fitUpscaleSmall,
     previewCacheBudgetMib: stores.previewCacheBudgetMib,
@@ -799,70 +1158,89 @@ export function App() {
 
   return (
     <ApplicationFrame
-      layoutMode={stores.layoutMode}
+      layoutMode={boardActive ? 'canvas' : stores.layoutMode}
       interfaceMode={stores.interfaceMode}
       theme={stores.theme}
       themeStyle={stores.themeStyle}
       fontFamily={stores.fontFamily}
       fontScale={stores.fontScale}
-      toolbarVisible={stores.toolbarVisible && !stores.inspectImmersive}
-      statusBarVisible={stores.statusBarVisible && !stores.inspectImmersive}
+      toolbarVisible={boardActive || (stores.toolbarVisible && !photoImmersive)}
+      statusBarVisible={stores.statusBarVisible && !photoImmersive && !boardActive}
       diagnosticConsoleOpen={stores.diagnosticConsoleOpen}
       focusSession={stores.focusSession}
       focusInspect={stores.focusInspect}
-      inspectImmersive={stores.inspectImmersive}
+      inspectImmersive={photoImmersive}
       photoBackground={stores.photoBackground}
     >
-      <ApplicationToolbar
-        visible={stores.toolbarVisible && !stores.inspectImmersive}
-        layoutMode={stores.layoutMode}
-        interfaceMode={stores.interfaceMode}
-        theme={stores.theme}
-        selectedLocationKey={stores.selectedLocationKey}
-        selectedLocationCount={stores.selectedLocationKeys.length}
-        activePosition={activePosition}
-        activeTotal={activeTotal}
-        canPrevious={navigateAvailability.canPrevious}
-        canNext={navigateAvailability.canNext}
-        navigationScope={comparisonInspectionActive ? 'selection' : 'library'}
-        libraryStatus={stores.libraryStatus}
-        renameActive={rename.session !== null}
-        commandPaletteOpen={palette.open}
-        preferencesOpen={stores.preferencesOpen}
-        sidebarVisible={stores.sidebarVisible}
-        inspectorVisible={stores.inspectorVisible}
-        zoomControlsVisible={stores.zoomControlsVisible}
-        gridTargetHeight={stores.gridTargetHeight}
-        onNavigateFocus={navigateActive}
-        onSelectLayout={stores.setLayoutMode}
-        onEnterCompare={stores.enterCompare}
-        onExitCompare={stores.exitCompare}
-        onEnterFocus={stores.enterFocus}
-        onExitFocus={stores.exitFocus}
-        onOpenFolder={() => void intake.openFolder()}
-        onOpenImage={() => void viewer.openImage()}
-        onOpenCommandPalette={() => palette.setOpen(true)}
-        onOpenPreferences={() => handlePreferencesOpenChange(true)}
-        onResetCamera={handleResetCamera}
-        onSetTheme={stores.setTheme}
-        onToggleSidebar={stores.toggleSidebar}
-        onToggleInspector={stores.toggleInspector}
-        onToggleInterfaceMode={stores.toggleInterfaceMode}
-        onZoom={handleZoom}
-        focusInspect={stores.focusInspect}
-        onFocusFit={() => handleFocusInspect('fit')}
-        onFocusActualSize={() => handleFocusInspect('actual')}
-      />
+      {boardActive ? (
+        <BoardToolbar workspace={boards.workspace} snapshot={boards.snapshot} />
+      ) : (
+        <ApplicationToolbar
+          onOpenTrashHistory={openTrashHistory}
+          visible={stores.toolbarVisible && !photoImmersive}
+          layoutMode={stores.layoutMode}
+          interfaceMode={stores.interfaceMode}
+          theme={stores.theme}
+          selectedLocationKey={stores.selectedLocationKey}
+          selectedLocationCount={stores.selectedLocationKeys.length}
+          activePosition={activePosition}
+          activeTotal={activeTotal}
+          canPrevious={navigateAvailability.canPrevious}
+          canNext={navigateAvailability.canNext}
+          navigationScope={comparisonInspectionActive ? 'selection' : 'library'}
+          libraryStatus={stores.libraryStatus}
+          renameActive={renameActive}
+          commandPaletteOpen={palette.open}
+          preferencesOpen={stores.preferencesOpen}
+          sidebarVisible={stores.sidebarVisible}
+          inspectorVisible={stores.inspectorVisible}
+          zoomControlsVisible={stores.zoomControlsVisible}
+          gridTargetHeight={stores.gridTargetHeight}
+          onNavigateFocus={navigateActive}
+          onSelectLayout={stores.setLayoutMode}
+          onEnterCompare={stores.enterCompare}
+          onExitCompare={stores.exitCompare}
+          onEnterFocus={stores.enterFocus}
+          onExitFocus={stores.exitFocus}
+          onOpenFolder={() => void openSourceFolders()}
+          onOpenImage={() => void viewer.openImage()}
+          onOpenCommandPalette={() => palette.setOpen(true)}
+          onOpenPreferences={() => handlePreferencesOpenChange(true)}
+          onResetCamera={handleResetCamera}
+          onSetTheme={stores.setTheme}
+          onToggleSidebar={stores.toggleSidebar}
+          onToggleInspector={stores.toggleInspector}
+          onToggleInterfaceMode={stores.toggleInterfaceMode}
+          onZoom={handleZoom}
+          focusInspect={stores.focusInspect}
+          onFocusFit={() => handleFocusInspect('fit')}
+          onFocusActualSize={() => handleFocusInspect('actual')}
+          onFocusFill={() => handleFocusInspect('fill')}
+        />
+      )}
 
       <ApplicationWorkspace
         interfaceMode={stores.interfaceMode}
-        sidebarVisible={stores.sidebarVisible && !stores.inspectImmersive}
-        inspectorVisible={stores.inspectorVisible && !stores.inspectImmersive}
-        spatialDockVisible={stores.spatialDockVisible || stores.inspectImmersive}
-        inspectImmersive={stores.inspectImmersive}
+        sidebarVisible={stores.sidebarVisible && !photoImmersive}
+        inspectorVisible={stores.inspectorVisible && !photoImmersive && !boardActive}
+        spatialDockVisible={
+          !boardActive && (stores.spatialDockVisible || photoImmersive) && !stores.slideshowPlaying
+        }
+        inspectImmersive={photoImmersive && !stores.slideshowPlaying}
         sidebar={
           <LibrarySidebar
-            visible={stores.sidebarVisible && !stores.inspectImmersive}
+            boardDocuments={
+              <BoardDocuments
+                workspace={boards.workspace}
+                snapshot={boards.snapshot}
+                available={boards.available}
+                selectionCount={stores.selectedLocationKeys.length}
+                canAdd={canAddToBoard}
+                onAdd={addToBoard}
+                disabled={renameActive || stores.preferencesOpen || stores.libraryStatus === 'scanning'}
+              />
+            }
+            visible={stores.sidebarVisible && !photoImmersive}
             interfaceMode={stores.interfaceMode}
             collectionsVisible={stores.collectionsVisible}
             favoritesVisible={stores.favoritesVisible}
@@ -872,8 +1250,8 @@ export function App() {
             collectionsError={collections.error}
             busyCollectionId={collections.busyCollectionId}
             selectedLocationCount={stores.selectedLocationKeys.length}
-            rootId={stores.rootId}
-            rootPath={stores.rootPath}
+            rootId={boardActive ? null : stores.rootId}
+            rootPath={boardActive ? null : stores.rootPath}
             recentLibraries={librarySwitcher.libraries}
             recentLibrariesLoading={librarySwitcher.loading}
             recentLibrariesError={librarySwitcher.error}
@@ -883,9 +1261,15 @@ export function App() {
             catalogTotal={stores.catalogTotal}
             filterLoading={browse.loading}
             filterError={browse.error}
-            filterDisabled={!stores.rootId || stores.libraryStatus !== 'ready' || rename.session !== null}
+            filterDisabled={
+              boardActive ||
+              (!stores.rootId && !queryActive) ||
+              stores.libraryStatus !== 'ready' ||
+              renameActive
+            }
             openDisabled={
-              rename.session !== null ||
+              boardActive ||
+              renameActive ||
               stores.libraryStatus === 'selecting' ||
               stores.libraryStatus === 'scanning'
             }
@@ -900,29 +1284,44 @@ export function App() {
             onAddSelectionToCollection={collections.addSelection}
             onRemoveSelectionFromCollection={collections.removeSelection}
             onDeleteCollection={collections.deleteCollection}
-            onOpenFolder={() => void intake.openFolder()}
-            onSwitchLibrary={(rootId) => void librarySwitcher.switchTo(rootId)}
+            onOpenFolder={() => void openSourceFolders()}
+            onSwitchLibrary={(rootId) => void switchSource(rootId)}
+            scanScope={sourceScanScope}
+            sourceManagement={sourceManagement}
+            aggregateActive={!boardActive && queryActive}
+            onOpenAllSources={() => void openAllSources()}
           />
         }
         viewport={
           <ViewportRegion
-            catalogContext={catalogContext}
-            layoutMode={stores.layoutMode}
+            boardContext={boardContext}
+            boardNodeCount={boardDocument?.nodeCount ?? 0}
+            onBoardSceneError={boards.workspace.reportSceneError}
+            onBoardSceneReady={boards.workspace.readSelection}
+            onBoardSelect={boards.workspace.select}
+            onBoardGestureCommit={boards.workspace.gestureResult}
+            onBoardGestureBusy={boards.workspace.gestureBusy}
+            onBoardGestureError={boards.workspace.gestureError}
+            catalogContext={boardActive ? null : catalogContext}
+            sourceQueryContext={!boardActive && queryActive ? query.snapshot.context : null}
+            onSourceQueryReady={acceptQueryScene}
+            layoutMode={boardActive ? 'canvas' : stores.layoutMode}
             theme={stores.theme}
             photoBackground={stores.photoBackground}
-            assets={stores.assets}
-            totalAssets={stores.libraryTotal}
+            assets={boardActive ? EMPTY_BOARD_ITEMS : stores.assets}
+            totalAssets={boardActive ? boardDocument.nodeCount : stores.libraryTotal}
             windowOffset={stores.browseWindowOffset}
             windowLimit={stores.browseWindowLimit}
-            selectedItemIds={stores.selectedLocationKeys}
-            activeItemId={stores.selectedLocationKey}
+            selectedItemIds={boardActive ? EMPTY_BOARD_ITEMS : stores.selectedLocationKeys}
+            activeItemId={boardActive ? null : stores.selectedLocationKey}
             cropPreview={geometry.cropPreview}
             zoomSensitivity={stores.zoomSensitivity}
+            wheelAction={stores.wheelAction}
             onItemSelect={stores.selectLocation}
             onItemActivate={activateFocus}
             focusInspect={stores.focusInspect}
             onFocusInspect={handleFocusInspect}
-            onOpenFolder={() => void intake.openFolder()}
+            onOpenFolder={() => void openSourceFolders()}
             onOpenImage={() => void viewer.openImage()}
             onOpenSamples={() => void intake.openSamples()}
             catalogTotal={stores.catalogTotal}
@@ -938,7 +1337,9 @@ export function App() {
             navigateNextLabel={navigateNextLabel}
             onNavigateFocus={(delta) => navigateActive(delta)}
             photoCounter={photoCounter}
-            photoFilmstripVisible={stores.photoFilmstripVisible}
+            photoFilmstripVisible={stores.photoFilmstripVisible && !photoImmersive}
+            navigationScope={comparisonInspectionActive ? 'selection' : 'library'}
+            autoHidePhotoControls={stores.autoHidePhotoControls}
             onCropPreviewChange={geometry.updateCropPreview}
             onCanvasPositionChange={handleCanvasPositionChange}
             onCanvasSelectionSet={stores.selectLocationSet}
@@ -973,18 +1374,28 @@ export function App() {
             focusInspect={stores.focusInspect}
             onFocusFit={() => handleFocusInspect('fit')}
             onFocusActualSize={() => handleFocusInspect('actual')}
+            onFocusFill={() => handleFocusInspect('fill')}
           />
         }
         inspector={
           <ApplicationInspector
-            visible={stores.inspectorVisible && !stores.inspectImmersive}
+            onNotePersist={refreshScannedQuery}
+            visible={stores.inspectorVisible && !photoImmersive}
             editingControlsVisible={stores.editingControlsVisible}
             rotationControlsVisible={stores.rotationControlsVisible}
             favoritesVisible={stores.favoritesVisible}
             rootId={stores.rootId}
             layoutMode={stores.layoutMode}
             renameSession={rename.session}
-            latestRenameOperation={rename.latestOperation}
+            sourceQueryRenameSession={queryRename.session}
+            renameAvailable={
+              queryActive
+                ? stores.selectedLocationKeys.length > 0 &&
+                  !query.snapshot.session.loading &&
+                  !query.snapshot.error
+                : Boolean(stores.rootId && selection.selectedAssets.length > 0)
+            }
+            latestRenameOperation={activeRename.latestOperation}
             inspectInfo={inspectInfo}
             selectedAsset={selection.selectedAsset}
             selectedAssetCount={selection.selectedAssets.length}
@@ -995,12 +1406,12 @@ export function App() {
             geometryError={geometry.error}
             classificationSaving={classification.saving}
             classificationError={classification.error}
-            selectionLabelRef={rename.selectionLabelRef}
-            renameOpenTriggerRef={rename.renameOpenTriggerRef}
-            renameHistoryTriggerRef={rename.renameHistoryTriggerRef}
-            onOpenRename={rename.open}
-            onOpenRenameHistory={rename.openHistory}
-            onCloseRename={rename.close}
+            selectionLabelRef={activeRename.selectionLabelRef}
+            renameOpenTriggerRef={activeRename.renameOpenTriggerRef}
+            renameHistoryTriggerRef={activeRename.renameHistoryTriggerRef}
+            onOpenRename={handleOpenRename}
+            onOpenRenameHistory={activeRename.openHistory}
+            onCloseRename={activeRename.close}
             onRenameCompleted={rename.completed}
             onRenameResumeCompleted={rename.resumeCompleted}
             onRenameResumeInvalidated={rename.resumeInvalidated}
@@ -1017,6 +1428,8 @@ export function App() {
       />
 
       <ApplicationDeferredSurfaces
+        layoutMode={layoutMode}
+        searchOnly={palette.searchOnly}
         diagnosticConsoleOpen={stores.diagnosticConsoleOpen}
         diagnosticSnapshot={diagnostics.snapshot}
         commandPaletteOpen={palette.open}
@@ -1028,8 +1441,12 @@ export function App() {
         themeStyle={stores.themeStyle}
         query={palette.query}
         commands={palette.commands}
-        rootAvailable={stores.rootId !== null}
+        rootAvailable={stores.rootId !== null || queryActive}
+        sourceSearch={queryActive}
+        searchSourceNames={sourceManagement.sources}
         librarySearch={palette.search}
+        searchScope={palette.searchScope}
+        onSearchScopeChange={palette.setSearchScope}
         onCloseDiagnosticConsole={() => stores.setDiagnosticConsoleOpen(false)}
         onPaletteOpenChange={palette.changeOpen}
         onQueryChange={palette.setQuery}
@@ -1043,8 +1460,18 @@ export function App() {
         onResetPreferences={stores.resetPreferences}
       />
 
+      <TrashHistoryPanel
+        history={trashHistory}
+        theme={stores.theme}
+        themeStyle={stores.themeStyle}
+        filePending={photoFiles.pending}
+      />
       <ApplicationContextStatus
-        statusBarVisible={stores.statusBarVisible && !stores.inspectImmersive}
+        trashRecoveryPending={trashHistory.page?.pending ?? 0}
+        onOpenTrashHistory={openTrashHistory}
+        fileActionError={photoFiles.error}
+        fileActionPending={photoFiles.pending || trashHistory.pending}
+        presentation={photoImmersive}
         libraryStatus={stores.libraryStatus}
         scanProgress={stores.scanProgress}
         scanSummary={stores.scanSummary}
@@ -1055,7 +1482,7 @@ export function App() {
         onRetryFailedPreviews={stores.retryFailedPreviews}
       />
       <ApplicationStatusBar
-        visible={stores.statusBarVisible}
+        visible={stores.statusBarVisible && !photoImmersive && !boardActive}
         preferencesOpen={stores.preferencesOpen}
         diagnosticConsoleOpen={stores.diagnosticConsoleOpen}
         diagnosticErrorCount={diagnostics.errorCount}

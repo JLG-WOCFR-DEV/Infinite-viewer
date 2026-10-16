@@ -1,23 +1,41 @@
 import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   desktopDriverPort,
   prepareDesktopArtifactDirectories,
   resolveDesktopBinaryPath,
+  cleanupDesktopE2EAfterSession,
 } from './desktop-e2e-support';
+import { stopMacosE2eAppProcesses } from './scripts/macos-e2e-app.mjs';
+
+vi.mock('./scripts/macos-e2e-app.mjs', () => ({
+  stopMacosE2eAppProcesses: vi.fn<typeof stopMacosE2eAppProcesses>().mockResolvedValue([]),
+}));
 
 const temporaryDirectories: Array<string> = [];
 
 afterEach(async () => {
+  vi.clearAllMocks();
   await Promise.all(
     temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })),
   );
 });
 
 describe('desktop E2E support', () => {
+  it('cleans up the exact macOS E2E application after the session has ended', async () => {
+    await cleanupDesktopE2EAfterSession('darwin');
+    expect(stopMacosE2eAppProcesses).toHaveBeenCalledExactlyOnceWith(resolve(import.meta.dirname, '../..'));
+  });
+
+  it('leaves other platforms to their native driver cleanup', async () => {
+    await cleanupDesktopE2EAfterSession('win32');
+    await cleanupDesktopE2EAfterSession('linux');
+    expect(stopMacosE2eAppProcesses).not.toHaveBeenCalled();
+  });
+
   it('resolves workflow binary paths from the repository root', () => {
     expect(resolveDesktopBinaryPath('target/debug/infinite-viewer')).toBe(
       resolve(import.meta.dirname, '../..', 'target/debug/infinite-viewer'),

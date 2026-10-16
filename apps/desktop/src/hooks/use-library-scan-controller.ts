@@ -78,6 +78,7 @@ export interface UseLibraryScanControllerOptions {
 
 export interface LibraryScanActions {
   readonly ingestFolderGrant: (folderGrantId: string) => Promise<void>;
+  readonly rescanFolderGrant: (folderGrantId: string) => Promise<void>;
   readonly cancelLibraryScan: () => void;
   readonly invalidateLibraryScan: () => void;
 }
@@ -148,8 +149,36 @@ export function useLibraryScanController({
       setScanProgress,
     ],
   );
+  const rescanFolderGrant = useCallback(
+    (folderGrantId: string) => {
+      const expectedRootId = useLibraryStore.getState().rootId;
+      return controller.ingest(folderGrantId, {
+        isBlocked,
+        runScan,
+        readInitialPage,
+        onPrepare: () => setLibraryStatus('scanning'),
+        onProgress: setScanProgress,
+        onComplete: (result, page) => {
+          if (result.rootId !== expectedRootId) throw new Error('La réanalyse concerne un autre dossier.');
+          useLibraryStore.getState().completeSourceScan(result, page.total);
+        },
+        onCancelled: handleLibraryScanCancelled,
+        onError: setLibraryError,
+      });
+    },
+    [
+      controller,
+      handleLibraryScanCancelled,
+      isBlocked,
+      readInitialPage,
+      runScan,
+      setLibraryError,
+      setLibraryStatus,
+      setScanProgress,
+    ],
+  );
   const cancelLibraryScan = useCallback(() => controller.cancel(), [controller]);
   const invalidateLibraryScan = useCallback(() => controller.invalidate(), [controller]);
 
-  return { ingestFolderGrant, cancelLibraryScan, invalidateLibraryScan };
+  return { ingestFolderGrant, rescanFolderGrant, cancelLibraryScan, invalidateLibraryScan };
 }

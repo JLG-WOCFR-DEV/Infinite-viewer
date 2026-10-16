@@ -12,6 +12,17 @@ const idle = {
 };
 
 describe('resolveEmptyViewportKind', () => {
+  it('keeps an empty aggregate scope distinct from first launch without passing a query ID as a root', () => {
+    expect(resolveEmptyViewportKind({ ...idle, sourceQueryId: 'query' })).toBe('empty-sources');
+    expect(
+      resolveEmptyViewportKind({
+        ...idle,
+        sourceQueryId: 'query',
+        catalogTotal: 12,
+        filter: { ...idle.filter, favoriteOnly: true },
+      }),
+    ).toBe('no-results');
+  });
   it('keeps first launch, empty folder, empty collection and filtered-out results distinct', () => {
     expect(resolveEmptyViewportKind(idle)).toBe('home');
     expect(resolveEmptyViewportKind({ ...idle, rootId: 'root', catalogTotal: 0, filteredTotal: 0 })).toBe(

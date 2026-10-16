@@ -28,7 +28,14 @@ const MAX_SCAN_BATCH_SIZE: usize = 4_096;
 const MAX_PENDING_ENUMERATION_ISSUES: usize = 256;
 const MAX_SOURCE_PIXELS: u64 = 250_000_000;
 
+mod scan_admission;
 mod watch;
+mod watch_lifecycle;
+pub use scan_admission::{
+    MAX_SCAN_REQUESTS, MAX_SOURCE_SCAN_REQUESTS, ScanAdmissionError, ScanAdmissionRegistry,
+    ScanAdmissionSnapshot, ScanAdmissionStage, ScanAdmissionToken,
+};
+pub use watch_lifecycle::{MAX_WATCHED_ROOTS, WatchLease, WatchRegistry, WatchScanGuard};
 
 pub use watch::{
     RootWatchCoalescer, RootWatcher, WatchEventKind, WatchRecordOutcome, WatchSnapshot, WatchStartError,

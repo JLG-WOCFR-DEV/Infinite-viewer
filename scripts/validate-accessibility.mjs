@@ -55,8 +55,9 @@ await requireSnippets('apps/desktop/src/components/viewport-region.tsx', [
   'aria-posinset={node.positionInSet}',
   'aria-setsize={node.setSize}',
   'readViewportAccessibility()',
-  'accessibilityLabel: asset.fileName',
+  'buildViewportScene({',
 ]);
+await requireSnippets('apps/desktop/src/viewport-scene-model.ts', ['accessibilityLabel: asset.fileName']);
 
 const nodes = Array.from({ length: 400 }, (_, index) => ({
   assetId: `asset-${index}`,

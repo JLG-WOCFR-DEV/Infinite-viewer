@@ -63,6 +63,7 @@ for (const script of [
 
 const e2ePackageJson = JSON.parse(await readFile('tests/e2e/package.json', 'utf8'));
 const browserRunner = await readFile('tests/e2e/scripts/run-browser-e2e.mjs', 'utf8');
+const browserServer = await readFile('tests/e2e/browser-e2e-server.mjs', 'utf8');
 assert(
   e2ePackageJson.scripts.test === 'npm run test:unit',
   'the workspace unit gate must not duplicate browser E2E',
@@ -72,13 +73,15 @@ assert(
   'browser E2E must remain an explicit dedicated gate',
 );
 assert(
-  browserRunner.includes(
-    "const viteCli = fileURLToPath(new URL('../../../node_modules/vite/bin/vite.js', import.meta.url));",
-  ) &&
-    /const server = spawn\(\s*process\.execPath,\s*\[viteCli,/.test(browserRunner) &&
-    browserRunner.includes("'--host', '127.0.0.1'") &&
-    browserRunner.includes('cwd: desktopRoot,'),
-  'browser E2E must launch the hoisted Vite CLI directly with Node',
+  browserRunner.includes('await startBrowserE2EServer(desktopRoot, requestedPort)') &&
+    browserRunner.includes('INFINITE_VIEWER_E2E_PORT: String(server.port)') &&
+    browserRunner.includes('server.close()') &&
+    browserServer.includes("import { createServer } from 'vite'") &&
+    browserServer.includes("server: { host: '127.0.0.1', port, strictPort: true }") &&
+    browserServer.includes('await server.listen()') &&
+    browserServer.includes('server.httpServer?.address()') &&
+    browserServer.includes('await server.close()'),
+  'browser E2E must own its Vite server, await its bound port and close it after success or failure',
 );
 assert(
   browserRunner.includes(
@@ -86,7 +89,10 @@ assert(
   ) && /spawn\(\s*process\.execPath,\s*\[wdioCli,/.test(browserRunner),
   'browser E2E must launch the hoisted WDIO CLI directly with Node',
 );
-assert(!browserRunner.includes('shell:'), 'browser E2E spawns must not delegate to a platform shell');
+assert(
+  !browserRunner.includes('shell:') && !browserServer.includes('shell:'),
+  'browser E2E spawns must not delegate to a platform shell',
+);
 
 const oxlint = JSON.parse(await readFile('.oxlintrc.json', 'utf8'));
 assert(oxlint.options.typeAware === true, 'Oxlint type-aware mode must remain enabled');

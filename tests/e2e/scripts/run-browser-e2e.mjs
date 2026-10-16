@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { startWebDriver } from '@wdio/utils/node';
+import { startBrowserE2EServer } from '../browser-e2e-server.mjs';
 
 import {
   browserE2EPort,
@@ -16,10 +17,8 @@ import {
 const desktopRoot = fileURLToPath(new URL('../../../apps/desktop/', import.meta.url));
 const browserArtifactRoot = fileURLToPath(new URL('../artifacts/browser', import.meta.url));
 const chromedriverCachePath = fileURLToPath(new URL('../.cache/wdio/chromedriver', import.meta.url));
-const viteCli = fileURLToPath(new URL('../../../node_modules/vite/bin/vite.js', import.meta.url));
 const wdioCli = fileURLToPath(new URL('../../../node_modules/@wdio/cli/bin/wdio.js', import.meta.url));
-const port = browserE2EPort();
-const baseUrl = `http://127.0.0.1:${port}`;
+const requestedPort = process.env.INFINITE_VIEWER_E2E_PORT ? browserE2EPort() : 0;
 
 async function stopOwnedProcess(process, phase) {
   if (process.exitCode !== null || process.signalCode !== null) return;
@@ -109,45 +108,28 @@ await Promise.all([
   removeJunitReports(browserArtifactRoot),
   pruneIncompleteChromedriverCache(chromedriverCachePath),
 ]);
-const { chromeBinary, driver, driverPort } = await startBrowserDriver();
-const runnerEnv = {
-  ...process.env,
-  CI: '1',
-  INFINITE_VIEWER_E2E_CHROME_BINARY: chromeBinary,
-  INFINITE_VIEWER_E2E_DRIVER_PORT: String(driverPort),
-  INFINITE_VIEWER_E2E_PORT: String(port),
-};
-const server = spawn(
-  process.execPath,
-  [viteCli, '--host', '127.0.0.1', '--port', String(port), '--mode', 'e2e'],
-  {
-    cwd: desktopRoot,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    env: runnerEnv,
-  },
-);
-server.stdout.pipe(process.stdout);
-server.stderr.pipe(process.stderr);
-
+const server = await startBrowserE2EServer(desktopRoot, requestedPort);
+let driver;
 let exitCode = 1;
 try {
-  for (let attempt = 0; attempt < 80; attempt += 1) {
-    try {
-      // oxlint-disable-next-line eslint/no-await-in-loop -- This bounded loop polls a server that starts asynchronously.
-      const response = await fetch(baseUrl, { signal: AbortSignal.timeout(1_000) });
-      if (response.ok) break;
-    } catch {}
-    if (server.exitCode !== null) throw new Error(`Vite exited with code ${server.exitCode}`);
-    // oxlint-disable-next-line eslint/no-await-in-loop -- Backoff prevents a busy readiness loop.
-    await delay(250);
-    if (attempt === 79) throw new Error('Vite did not become ready within 20 seconds');
-  }
-  const runner = spawn(process.execPath, [wdioCli, 'run', 'wdio.browser.conf.ts'], {
+  const started = await startBrowserDriver();
+  driver = started.driver;
+  const runnerEnv = {
+    ...process.env,
+    CI: '1',
+    INFINITE_VIEWER_E2E_CHROME_BINARY: started.chromeBinary,
+    INFINITE_VIEWER_E2E_DRIVER_PORT: String(started.driverPort),
+    INFINITE_VIEWER_E2E_PORT: String(server.port),
+  };
+  const runner = spawn(process.execPath, [wdioCli, 'run', 'wdio.browser.conf.ts', ...process.argv.slice(2)], {
     cwd: fileURLToPath(new URL('../', import.meta.url)),
     stdio: 'inherit',
     env: runnerEnv,
   });
-  exitCode = await new Promise((resolve) => runner.once('exit', (code) => resolve(code ?? 1)));
+  exitCode = await new Promise((resolve, reject) => {
+    runner.once('exit', (code) => resolve(code ?? 1));
+    runner.once('error', reject);
+  });
   if (exitCode === 0) {
     const { files, reports } = await collectJunitReports(browserArtifactRoot);
     if (files.length < 2 || sumBrowserTestCounts(reports) === 0) {
@@ -158,9 +140,6 @@ try {
     }
   }
 } finally {
-  await Promise.all([
-    stopOwnedProcess(server, 'Vite browser E2E server'),
-    stopOwnedProcess(driver, 'ChromeDriver'),
-  ]);
+  await Promise.all([server.close(), driver ? stopOwnedProcess(driver, 'ChromeDriver') : Promise.resolve()]);
 }
 process.exitCode = exitCode;

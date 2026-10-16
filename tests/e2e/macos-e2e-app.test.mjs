@@ -11,7 +11,7 @@ const repositoryRoot = '/Volumes/Dev/Code/Image-viewer';
 const e2eExecutable = join(macosE2eBundlePath(repositoryRoot), 'Contents/MacOS/infinite-viewer');
 
 describe('macOS E2E application lifecycle', () => {
-  it('selects only the exact E2E bundle executable', () => {
+  it('selects the exact E2E bundle executable including startup arguments', () => {
     const processTable = [
       `  42 ${e2eExecutable}`,
       `  43 ${e2eExecutable}-media-worker --parallel 4`,
@@ -19,7 +19,7 @@ describe('macOS E2E application lifecycle', () => {
       `  45 ${e2eExecutable} --unexpected-argument`,
     ].join('\n');
 
-    expect(macosE2eProcessIds(processTable, repositoryRoot)).toEqual([42]);
+    expect(macosE2eProcessIds(processTable, repositoryRoot)).toEqual([42, 45]);
   });
 
   it('terminates and waits for every exact orphan before relaunch', async () => {

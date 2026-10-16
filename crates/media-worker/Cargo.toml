@@ -25,6 +25,7 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
+viewport-engine = { package = "infinite-viewer-viewport-engine", path = "../viewport-engine" }
 anyhow.workspace = true
 atlas-avif-codec.workspace = true
 atlas-jpeg2000-codec.workspace = true
@@ -36,6 +37,7 @@ atlas-svg-codec = { package = "infinite-viewer-svg-codec", path = "../svg-codec"
 blake3.workspace = true
 image.workspace = true
 jxl-oxide.workspace = true
+moxcms = "0.8.1"
 serde_json.workspace = true
 thiserror.workspace = true
 uuid.workspace = true

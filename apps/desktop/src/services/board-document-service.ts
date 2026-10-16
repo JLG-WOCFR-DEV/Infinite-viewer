@@ -1,0 +1,104 @@
+import {
+  BOARD_COMMANDS,
+  BoardDocumentsPageSchema,
+  BoardDocumentStatusSchema,
+  BoardOperationPayloadSchema,
+  BoardOperationResultSchema,
+  type BoardOperationPayload,
+} from '@infinite-viewer/contracts';
+import { invoke } from '@tauri-apps/api/core';
+import { Effect, Either, Schema } from 'effect';
+import { isE2EMode } from '../e2e-mode';
+
+export interface BoardDocumentAdapter {
+  invoke: (command: string, args: Record<string, unknown>) => Promise<unknown>;
+}
+export class BoardRevisionConflict extends Error {
+  constructor() {
+    super('Le moodboard a changé. Actualisez avant de réessayer cette action.');
+  }
+}
+let adapter: BoardDocumentAdapter | null = null;
+export function boardDocumentsAvailable(): boolean {
+  return (typeof window !== 'undefined' && window.__TAURI_INTERNALS__ !== undefined) || adapter !== null;
+}
+export function installBoardDocumentE2EAdapter(value: BoardDocumentAdapter) {
+  if (
+    !isE2EMode(
+      import.meta.env.MODE,
+      import.meta.env['VITE_INFINITE_VIEWER_E2E'],
+      import.meta.env['VITE_ATLAS_E2E'],
+    )
+  )
+    throw new Error('Document fixtures require an E2E build.');
+  adapter = value;
+}
+function call<A, I>(command: string, args: Record<string, unknown>, schema: Schema.Schema<A, I>) {
+  return Effect.tryPromise({
+    try: () => {
+      if (typeof window !== 'undefined' && window.__TAURI_INTERNALS__ !== undefined)
+        return invoke<unknown>(command, args);
+      if (adapter) return adapter.invoke(command, args);
+      return Promise.reject(new Error('Les moodboards nécessitent l’application native.'));
+    },
+    catch: (cause) =>
+      typeof cause === 'string' && cause === 'board document revision has changed'
+        ? new BoardRevisionConflict()
+        : new Error('Le document n’a pas pu être chargé ou enregistré. Réessayez l’enregistrement.', {
+            cause,
+          }),
+  }).pipe(Effect.flatMap(Schema.decodeUnknown(schema)));
+}
+async function run<A, E>(effect: Effect.Effect<A, E>): Promise<A> {
+  const result = await Effect.runPromise(Effect.either(effect));
+  if (Either.isLeft(result)) throw result.left;
+  return result.right;
+}
+export function listBoardDocuments(after: string | null = null) {
+  return run(
+    Schema.decodeUnknown(Schema.NullOr(Schema.UUID))(after).pipe(
+      Effect.flatMap((id) =>
+        call(BOARD_COMMANDS.list, { after: id, includeDeleted: false, limit: 100 }, BoardDocumentsPageSchema),
+      ),
+    ),
+  );
+}
+export function readBoardDocument(boardId: string) {
+  return run(
+    Effect.gen(function* () {
+      const id = yield* Schema.decodeUnknown(Schema.UUID)(boardId);
+      const doc = yield* call(BOARD_COMMANDS.read, { boardId: id }, BoardDocumentStatusSchema);
+      if (doc.boardId.toLowerCase() !== id.toLowerCase())
+        return yield* Effect.fail(new Error('La réponse concerne un autre document.'));
+      return doc;
+    }),
+  );
+}
+export async function leaveBoardDocument(boardId: string): Promise<void> {
+  if (typeof window === 'undefined' || window.__TAURI_INTERNALS__ === undefined) return;
+  await run(
+    Schema.decodeUnknown(Schema.UUID)(boardId).pipe(
+      Effect.flatMap((id) =>
+        Effect.tryPromise({
+          try: () => invoke('viewport_board_leave', { boardId: id }),
+          catch: (cause) => new Error('La vue du moodboard n’a pas pu être enregistrée.', { cause }),
+        }),
+      ),
+    ),
+  );
+}
+export function applyBoardDocument(payload: BoardOperationPayload) {
+  return run(
+    Effect.gen(function* () {
+      const request = yield* Schema.decodeUnknown(BoardOperationPayloadSchema)(payload);
+      const result = yield* call(BOARD_COMMANDS.apply, { payload: request }, BoardOperationResultSchema);
+      if (
+        result.boardId.toLowerCase() !== request.boardId.toLowerCase() ||
+        result.operationId.toLowerCase() !== request.operationId.toLowerCase() ||
+        result.revision < result.committedRevision
+      )
+        return yield* Effect.fail(new Error('La réponse ne correspond pas à cette opération.'));
+      return result;
+    }),
+  );
+}

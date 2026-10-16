@@ -1,11 +1,15 @@
 import type { ReopenedLibrary } from '@infinite-viewer/contracts';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi, type Mock } from 'vitest';
 
 import {
   switchRecentLibrary,
   shouldListRecentLibraries,
+  useLibrarySwitcher,
   type SwitchRecentLibraryAttempt,
 } from './use-library-switcher';
+import { useLibraryStore } from '../stores/use-library-store';
 
 const FIRST_ROOT = '00000000-0000-4000-8000-000000000001';
 const SECOND_ROOT = '00000000-0000-4000-8000-000000000002';
@@ -80,5 +84,75 @@ describe('shouldListRecentLibraries', () => {
     expect(shouldListRecentLibraries('error')).toBe(true);
     expect(shouldListRecentLibraries('selecting')).toBe(false);
     expect(shouldListRecentLibraries('scanning')).toBe(false);
+  });
+});
+
+type OpenLibrary = (rootId: string) => Promise<ReopenedLibrary | null>;
+type CaptureSwitcher = (value: ReturnType<typeof useLibrarySwitcher>) => void;
+
+function SwitcherProbe({ open, capture }: { readonly open: OpenLibrary; readonly capture: CaptureSwitcher }) {
+  capture(
+    useLibrarySwitcher({
+      rootId: null,
+      status: 'ready',
+      isBlocked: () => false,
+      list: async () => [],
+      open,
+      beforeSwitch: () => undefined,
+    }),
+  );
+  return null;
+}
+
+function switcher(open: OpenLibrary) {
+  const capture = vi.fn<CaptureSwitcher>();
+  renderToStaticMarkup(createElement(SwitcherProbe, { open, capture }));
+  const captured = capture.mock.calls[0]?.[0];
+  if (!captured) throw new Error('Missing library switcher');
+  return captured;
+}
+
+describe('library switching from an aggregate view', () => {
+  it('accepts the requested root when the displayed aggregate has no root but the store retains one', async () => {
+    const previous = useLibraryStore.getState();
+    useLibraryStore.setState({ rootId: FIRST_ROOT, status: 'ready' });
+    const open = vi.fn<OpenLibrary>(async () => library());
+    try {
+      await switcher(open).switchTo(SECOND_ROOT);
+      expect(open).toHaveBeenCalledWith(SECOND_ROOT);
+      expect(useLibraryStore.getState().rootId).toBe(SECOND_ROOT);
+      expect(useLibraryStore.getState().status).toBe('ready');
+    } finally {
+      useLibraryStore.setState(previous, true);
+    }
+  });
+
+  it('reopens the retained root when returning to it from the aggregate', async () => {
+    const previous = useLibraryStore.getState();
+    useLibraryStore.setState({ rootId: FIRST_ROOT, status: 'ready' });
+    const open = vi.fn<OpenLibrary>(async () => ({ ...library(), rootId: FIRST_ROOT }));
+    try {
+      await switcher(open).switchTo(FIRST_ROOT);
+      expect(open).toHaveBeenCalledWith(FIRST_ROOT);
+      expect(useLibraryStore.getState().status).toBe('ready');
+    } finally {
+      useLibraryStore.setState(previous, true);
+    }
+  });
+
+  it('still rejects a result if another root takes ownership during the load', async () => {
+    const previous = useLibraryStore.getState();
+    useLibraryStore.setState({ rootId: FIRST_ROOT, status: 'ready' });
+    const replacement = '00000000-0000-4000-8000-000000000003';
+    try {
+      await switcher(async () => {
+        useLibraryStore.setState({ rootId: replacement, status: 'ready' });
+        return library();
+      }).switchTo(SECOND_ROOT);
+      expect(useLibraryStore.getState().rootId).toBe(replacement);
+      expect(useLibraryStore.getState().status).toBe('ready');
+    } finally {
+      useLibraryStore.setState(previous, true);
+    }
   });
 });

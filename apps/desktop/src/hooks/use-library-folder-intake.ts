@@ -42,6 +42,10 @@ export function folderDropRejectionMessage(code: string): string {
       return 'Déposez un seul dossier à la fois.';
     case 'mixedDropPartial':
       return 'Dépôt mixte : l’image a été ouverte, le dossier n’a pas été ajouté.';
+    case 'folderBatchRejected':
+      return 'Ces dossiers ne peuvent pas être ajoutés ensemble. Vérifiez leur accès, les doublons et la limite de 24 sources.';
+    case 'imageOpenFailed':
+      return 'Cette image ne peut pas être ouverte.';
     default:
       return 'Déposez un dossier, pas des fichiers isolés.';
   }

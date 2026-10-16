@@ -366,7 +366,61 @@ describe('Infinite Viewer native viewport surface', () => {
     await compare.click();
     await expect(app).toHaveAttribute('data-layout-mode', 'grid');
 
+    // Returning to Grid must preserve/reload every browse preview, including
+    // when a larger Compare decode finishes after the layout has changed.
+    for (let cycle = 0; cycle < 12; cycle += 1) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- Each real mode transition must complete before its inverse.
+      await compare.click();
+      // oxlint-disable-next-line eslint/no-await-in-loop -- Assert the actual UI transition before returning.
+      await expect(app).toHaveAttribute('data-layout-mode', 'compare');
+      // oxlint-disable-next-line eslint/no-await-in-loop -- Exercise the same native scene repeatedly without retries.
+      await compare.click();
+      // oxlint-disable-next-line eslint/no-await-in-loop -- Assert the actual Grid transition.
+      await expect(app).toHaveAttribute('data-layout-mode', 'grid');
+      try {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- A lost browse texture must fail this cycle.
+        await browser.waitUntil(
+          async () => {
+            const surface = await browser.tauri.execute(async ({ core }) =>
+              core.invoke('viewport_e2e_surface_snapshot'),
+            );
+            return Number(Reflect.get(surface ?? {}, 'texturedAssets')) === 3;
+          },
+          {
+            timeout: 5_000,
+            interval: 50,
+            timeoutMsg: `Grid lost a browse preview after Compare cycle ${cycle}`,
+          },
+        );
+      } catch (cause: unknown) {
+        // Observe residency only after the unchanged deadline fails; do not retry the assertion.
+        // oxlint-disable-next-line eslint/no-await-in-loop -- Capture the failed native boundary before throwing.
+        const failure = await browser.tauri.execute(async ({ core }) => {
+          return {
+            surface: await core.invoke('viewport_e2e_surface_snapshot'),
+            visibility: await core.invoke('viewport_visibility_snapshot'),
+            worker: await core.invoke('media_worker_status'),
+          };
+        });
+        throw new Error(`Native Grid failure cycle ${cycle}: ${JSON.stringify(failure)}`, { cause });
+      }
+    }
+
     const geometry = await readViewportGeometry();
+    // AppKit's full-size Metal host includes the titlebar safe area. Read the
+    // independent NSWindow frame rather than treating CSS innerHeight as its size.
+    const nativeWindow =
+      process.platform === 'darwin'
+        ? await browser.tauri.execute(async ({ core }) => core.invoke('viewport_e2e_window_state'))
+        : null;
+    const nativeWindowWidth = nativeWindow
+      ? Number(Reflect.get(nativeWindow, 'frameWidth'))
+      : geometry.windowWidth;
+    const nativeWindowHeight = nativeWindow
+      ? Number(Reflect.get(nativeWindow, 'frameHeight'))
+      : geometry.windowHeight;
+    expect(nativeWindowWidth).toBeGreaterThanOrEqual(geometry.windowWidth);
+    expect(nativeWindowHeight).toBeGreaterThanOrEqual(geometry.windowHeight);
     const beforeDpiTransition = await browser.tauri.execute(async ({ core }) =>
       core.invoke('viewport_benchmark_snapshot'),
     );
@@ -379,17 +433,33 @@ describe('Infinite Viewer native viewport surface', () => {
       const usesSiblingOverlay = process.platform === 'win32' || process.platform === 'linux';
       const expectedSurfaceWidth = usesSiblingOverlay
         ? expectedOverlayWidth
-        : expectedPhysicalDimension(geometry.windowWidth, dpiScale);
+        : expectedPhysicalDimension(nativeWindowWidth, dpiScale);
       const expectedSurfaceHeight = usesSiblingOverlay
         ? expectedOverlayHeight
-        : expectedPhysicalDimension(geometry.windowHeight, dpiScale);
+        : expectedPhysicalDimension(nativeWindowHeight, dpiScale);
       expect(Reflect.get(snapshot ?? {}, 'dpiScale')).toBe(dpiScale);
       expect(Reflect.get(snapshot ?? {}, 'surfaceWidth')).toBe(expectedSurfaceWidth);
       expect(Reflect.get(snapshot ?? {}, 'surfaceHeight')).toBe(expectedSurfaceHeight);
       expect(Reflect.get(snapshot ?? {}, 'overlayWidth')).toBe(expectedOverlayWidth);
       expect(Reflect.get(snapshot ?? {}, 'overlayHeight')).toBe(expectedOverlayHeight);
-      expect(Reflect.get(snapshot ?? {}, 'actualOverlayWidth')).toBe(expectedSurfaceWidth);
-      expect(Reflect.get(snapshot ?? {}, 'actualOverlayHeight')).toBe(expectedSurfaceHeight);
+      // Simulating drawable DPI does not change the physical NSView or monitor.
+      expect(Reflect.get(snapshot ?? {}, 'actualOverlayWidth')).toBe(
+        usesSiblingOverlay
+          ? expectedSurfaceWidth
+          : expectedPhysicalDimension(nativeWindowWidth, geometry.dpiScale),
+      );
+      expect(Reflect.get(snapshot ?? {}, 'actualOverlayHeight')).toBe(
+        usesSiblingOverlay
+          ? expectedSurfaceHeight
+          : expectedPhysicalDimension(nativeWindowHeight, geometry.dpiScale),
+      );
+      expect(Reflect.get(snapshot ?? {}, 'overlayX')).toBe(Math.round(geometry.viewport.x * dpiScale));
+      expect(Reflect.get(snapshot ?? {}, 'overlayY')).toBe(
+        Math.round(
+          (geometry.viewport.y + (usesSiblingOverlay ? 0 : nativeWindowHeight - geometry.windowHeight)) *
+            dpiScale,
+        ),
+      );
       const frameIndex = Number(Reflect.get(snapshot ?? {}, 'frameIndex'));
       expect(frameIndex).toBeGreaterThan(previousFrameIndex);
       previousFrameIndex = frameIndex;

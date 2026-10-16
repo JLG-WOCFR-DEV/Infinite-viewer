@@ -14,6 +14,7 @@
     "test:desktop:workstation": "node scripts/run-wdio-with-ephemeral-port.mjs wdio.workstation.conf.ts",
     "test:desktop:wpr-power": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/run-wpr-power-benchmark.ps1",
     "test:desktop:restart": "node scripts/run-desktop-restart-e2e.mjs",
+    "test:desktop:source-restart": "node scripts/run-desktop-source-restart-e2e.mjs",
     "typecheck": "tsc --noEmit --pretty false"
   },
   "devDependencies": {

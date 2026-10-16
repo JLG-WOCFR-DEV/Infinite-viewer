@@ -122,6 +122,8 @@ export function useLibrarySwitcher({
         return;
       }
       const revision = requestRevision.current + 1;
+      // The aggregate view has no displayed root; the backing store can retain the previous one.
+      const retainedRootId = useLibraryStore.getState().rootId;
       requestRevision.current = revision;
       switchingRootIdRef.current = requestedRootId;
       setSwitchingRootId(requestedRootId);
@@ -129,7 +131,8 @@ export function useLibrarySwitcher({
         currentRootId: rootId,
         requestedRootId,
         isBlocked,
-        isCurrent: () => requestRevision.current === revision && useLibraryStore.getState().rootId === rootId,
+        isCurrent: () =>
+          requestRevision.current === revision && useLibraryStore.getState().rootId === retainedRootId,
         load: open,
         prepare: beforeSwitch,
         setStatus: setLibraryStatus,

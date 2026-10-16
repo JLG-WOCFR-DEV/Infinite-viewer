@@ -4,7 +4,8 @@ import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
 import { Command, LocateFixed, RotateCw, Settings2, ZoomIn, ZoomOut } from 'lucide-react';
 
-import type { FocusInspect } from '../stores/use-ui-store';
+import { useUiStore, type FocusInspect } from '../stores/use-ui-store';
+import { photoChromeStyles } from './photo-chrome.stylex';
 import { FocusInspectControls } from './focus-inspect-controls';
 import { LayoutSwitcher } from './layout-switcher';
 
@@ -37,6 +38,7 @@ interface SpatialViewDockProps {
   readonly focusInspect: FocusInspect;
   readonly onFocusFit: () => void;
   readonly onFocusActualSize: () => void;
+  readonly onFocusFill: () => void;
 }
 
 const styles = stylex.create({
@@ -50,6 +52,14 @@ const styles = stylex.create({
     gap: 8,
     transform: 'translateX(-50%)',
     pointerEvents: 'auto',
+  },
+  photo: {
+    top: 16,
+    bottom: 'auto',
+    left: 'auto',
+    right: 16,
+    maxWidth: 'calc(100% - 32px)',
+    transform: 'none',
   },
   tools: {
     display: 'flex',
@@ -92,31 +102,39 @@ export function SpatialViewDock({
   focusInspect,
   onFocusFit,
   onFocusActualSize,
+  onFocusFill,
 }: SpatialViewDockProps) {
+  const autoHide = useUiStore((state) => state.autoHidePhotoControls);
   return (
     <div
       data-testid="spatial-view-dock"
-      {...stylex.props(styles.root)}
+      {...stylex.props(
+        styles.root,
+        layoutMode === 'focus' && styles.photo,
+        layoutMode === 'focus' && autoHide && photoChromeStyles.fade,
+      )}
       role="toolbar"
       aria-label="Vue spatiale"
     >
-      <LayoutSwitcher
-        floating
-        layoutMode={layoutMode}
-        selectedLocationKey={selectedLocationKey}
-        selectedLocationCount={selectedLocationCount}
-        activePosition={activePosition}
-        activeTotal={activeTotal}
-        canPrevious={canPrevious}
-        canNext={canNext}
-        navigationScope={navigationScope}
-        onNavigateFocus={onNavigateFocus}
-        onSelectLayout={onSelectLayout}
-        onEnterCompare={onEnterCompare}
-        onExitCompare={onExitCompare}
-        onEnterFocus={onEnterFocus}
-        onExitFocus={onExitFocus}
-      />
+      {layoutMode !== 'focus' ? (
+        <LayoutSwitcher
+          floating
+          layoutMode={layoutMode}
+          selectedLocationKey={selectedLocationKey}
+          selectedLocationCount={selectedLocationCount}
+          activePosition={activePosition}
+          activeTotal={activeTotal}
+          canPrevious={canPrevious}
+          canNext={canNext}
+          navigationScope={navigationScope}
+          onNavigateFocus={onNavigateFocus}
+          onSelectLayout={onSelectLayout}
+          onEnterCompare={onEnterCompare}
+          onExitCompare={onExitCompare}
+          onEnterFocus={onEnterFocus}
+          onExitFocus={onExitFocus}
+        />
+      ) : null}
       <div {...stylex.props(styles.tools)}>
         <IconButton
           data-testid="command-palette-trigger"
@@ -142,7 +160,12 @@ export function SpatialViewDock({
           />
         ) : null}
         {layoutMode === 'focus' ? (
-          <FocusInspectControls inspect={focusInspect} onFit={onFocusFit} onActualSize={onFocusActualSize} />
+          <FocusInspectControls
+            inspect={focusInspect}
+            onFit={onFocusFit}
+            onFill={onFocusFill}
+            onActualSize={onFocusActualSize}
+          />
         ) : null}
         {zoomControlsVisible ? (
           <>

@@ -17,15 +17,18 @@ function checkFormat() {
 try {
   const cacheDirectory = join(fixtureRoot, '.cache', 'quality-tools');
   const sourceDirectory = join(fixtureRoot, 'crates', 'fixture');
+  const nestedBuildDirectory = join(fixtureRoot, 'third_party', 'driver', 'target', 'debug', 'build');
   const manifestPath = join(sourceDirectory, 'Cargo.toml');
   await Promise.all([
     copyFile(new URL('../.taplo.toml', import.meta.url), join(fixtureRoot, '.taplo.toml')),
     mkdir(cacheDirectory, { recursive: true }),
     mkdir(sourceDirectory, { recursive: true }),
+    mkdir(nestedBuildDirectory, { recursive: true }),
   ]);
   await Promise.all([
     writeFile(join(cacheDirectory, '.crates.toml'), '[v1]\n"quality-tool" = ["quality-tool"]\n'),
     writeFile(manifestPath, '[package]\nname = "fixture"\nversion = "0.0.1"\n'),
+    writeFile(join(nestedBuildDirectory, 'generated.toml'), '[generated]\npermission="test"\n'),
   ]);
 
   const cachedMetadata = checkFormat();

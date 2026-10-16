@@ -6,7 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use atlas_jpeg2000_codec::MAX_JPEG2000_SOURCE_BYTES;
 use atlas_media_protocol::{
-    ColorSpace, ImageBufferDescriptor, ImageMetadata, MAX_PREVIEW_EDGE, MediaSource, PixelFormat,
+    AnimationBufferDescriptor, ColorSpace, ImageBufferDescriptor, ImageMetadata, MAX_PREVIEW_EDGE,
+    MediaSource, PixelFormat,
 };
 use atlas_native_file_id::{NativeFileIdKey, NativeFileIdProbe, probe_file};
 use atlas_psd_codec::MAX_PSD_SOURCE_BYTES;
@@ -39,6 +40,8 @@ pub enum CodecError {
     Svg(#[from] atlas_svg_codec::SvgDecodeError),
     #[error("unsupported image format")]
     UnsupportedFormat,
+    #[error("this format only provides a reduced preview; full-resolution copying is unavailable")]
+    FullResolutionUnavailable,
     #[error("preview edge must be greater than zero")]
     InvalidPreviewEdge,
     #[error("preview edge exceeds the worker limit")]
@@ -71,6 +74,8 @@ pub enum CodecError {
     EmbeddedPreviewMissing,
     #[error("preview job was cancelled")]
     Cancelled,
+    #[error("animation exceeds the bounded worker frame or memory limits")]
+    AnimationLimitExceeded,
 }
 
 #[derive(Debug)]
@@ -79,6 +84,26 @@ pub struct DecodedPreview {
     pub descriptor: ImageBufferDescriptor,
     pub rgba: Vec<u8>,
 }
+
+#[derive(Debug)]
+pub struct DecodedAnimation {
+    pub metadata: ImageMetadata,
+    pub descriptor: AnimationBufferDescriptor,
+    pub rgba: Vec<u8>,
+}
+
+struct PreparedAnimation {
+    frames: image::Frames<'static>,
+    width: u32,
+    height: u32,
+    orientation: Orientation,
+    profile: Option<Vec<u8>>,
+    play_count: Option<std::num::NonZeroU32>,
+}
+
+const MAX_ANIMATION_FRAMES: usize = 4_096;
+const MAX_ANIMATION_BYTES: usize = 128 * 1024 * 1024;
+const MAX_ANIMATION_SOURCE_PIXELS: u64 = 16_000_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SourceFingerprint {
@@ -156,6 +181,287 @@ pub fn decode_preview_with_cancel(
     cancel: &AtomicBool,
 ) -> Result<DecodedPreview, CodecError> {
     decode_preview_with_hooks(source, max_edge, || {}, cancel)
+}
+
+/// Decodes the complete, oriented sRGB image without applying the preview size limit.
+///
+/// # Errors
+///
+/// Source validation, cancellation and pixel limits match [`decode_preview`]. Formats
+/// that only expose an embedded or reduced preview return [`CodecError::FullResolutionUnavailable`].
+pub fn decode_image_with_cancel(
+    source: &MediaSource,
+    cancel: &AtomicBool,
+) -> Result<DecodedPreview, CodecError> {
+    decode_raster_with_hooks(source, None, || {}, cancel)
+}
+
+/// Decodes composited GIF, APNG and WebP frames within a bounded native buffer.
+///
+/// Static images return `None`. Long animations progressively reduce preview resolution
+/// to keep the complete frame sequence within the memory limit.
+///
+/// # Errors
+/// Source identity, cancellation and codec errors match [`decode_preview`]. Malformed,
+/// oversized or excessive frame sequences fail before lease publication.
+pub fn decode_animation_with_cancel(
+    source: &MediaSource,
+    max_edge: u16,
+    cancel: &AtomicBool,
+) -> Result<Option<DecodedAnimation>, CodecError> {
+    if max_edge == 0 {
+        return Err(CodecError::InvalidPreviewEdge);
+    }
+    if max_edge > MAX_PREVIEW_EDGE {
+        return Err(CodecError::PreviewEdgeTooLarge);
+    }
+    throw_if_cancelled(cancel)?;
+    let (file, file_metadata, fingerprint) = open_validated_source(source)?;
+    let validation_file = file.try_clone()?;
+    let path = source
+        .native_path()
+        .to_path_buf()
+        .map_err(|_| CodecError::SourceIdentityUnavailable)?;
+    let (reader, format) = prepare_reader(file, &path)?;
+    let Some(prepared) = prepare_animation(reader, format)? else {
+        validate_source_unchanged(source, &validation_file, &fingerprint)?;
+        return Ok(None);
+    };
+    let (display_width, display_height) =
+        oriented_dimensions(prepared.width, prepared.height, prepared.orientation);
+    let metadata = ImageMetadata {
+        media_type: format.media_type().to_owned(),
+        source_width: prepared.width,
+        source_height: prepared.height,
+        display_width,
+        display_height,
+        orientation: prepared.orientation.to_exif(),
+        byte_size: file_metadata.len(),
+        modified_at_ms: modified_at_ms(&file_metadata)?,
+    };
+    let decoded = collect_animation(prepared, metadata, max_edge, cancel)?;
+    validate_source_unchanged(source, &validation_file, &fingerprint)?;
+    Ok(decoded)
+}
+
+pub fn decode_selected_frame(
+    source: &MediaSource,
+    index: u16,
+    cancel: &AtomicBool,
+) -> Result<DecodedPreview, CodecError> {
+    let (file, file_metadata, fingerprint) = open_validated_source(source)?;
+    let validation = file.try_clone()?;
+    let path = source
+        .native_path()
+        .to_path_buf()
+        .map_err(|_| CodecError::SourceIdentityUnavailable)?;
+    let (reader, format) = prepare_reader(file, &path)?;
+    let Some(prepared) = prepare_animation(reader, format)? else {
+        return Err(CodecError::AnimationLimitExceeded);
+    };
+    let (display_width, display_height) =
+        oriented_dimensions(prepared.width, prepared.height, prepared.orientation);
+    for (frame_index, frame) in prepared.frames.enumerate() {
+        throw_if_cancelled(cancel)?;
+        let frame = frame?;
+        if frame_index != usize::from(index) {
+            continue;
+        }
+        let mut bitmap = DynamicImage::ImageRgba8(frame.into_buffer());
+        bitmap.apply_orientation(prepared.orientation);
+        if let Some(profile) = prepared.profile {
+            bitmap = crate::color_convert::convert_rgb_profile(bitmap, &profile).0;
+        }
+        let width = bitmap.width();
+        let height = bitmap.height();
+        let rgba = bitmap.to_rgba8().into_raw();
+        validate_source_unchanged(source, &validation, &fingerprint)?;
+        return Ok(DecodedPreview {
+            metadata: ImageMetadata {
+                media_type: format.media_type().to_owned(),
+                source_width: prepared.width,
+                source_height: prepared.height,
+                display_width,
+                display_height,
+                orientation: prepared.orientation.to_exif(),
+                byte_size: file_metadata.len(),
+                modified_at_ms: modified_at_ms(&file_metadata)?,
+            },
+            descriptor: ImageBufferDescriptor {
+                width,
+                height,
+                stride_bytes: width.checked_mul(4).ok_or(CodecError::StrideOverflow)?,
+                pixel_format: PixelFormat::Rgba8Unorm,
+                color_space: ColorSpace::Srgb,
+                content_hash: format!("blake3:{}", blake3::hash(&rgba).to_hex()),
+            },
+            rgba,
+        });
+    }
+    Err(CodecError::AnimationLimitExceeded)
+}
+
+fn prepared_animation(
+    decoder: impl image::AnimationDecoder<'static>,
+    width: u32,
+    height: u32,
+    orientation: Orientation,
+    profile: Option<Vec<u8>>,
+) -> Result<PreparedAnimation, CodecError> {
+    use image::metadata::LoopCount;
+    if width == 0 || height == 0 {
+        return Err(CodecError::InvalidDecodedBuffer);
+    }
+    if u64::from(width) * u64::from(height) > MAX_ANIMATION_SOURCE_PIXELS {
+        return Err(CodecError::AnimationLimitExceeded);
+    }
+    let play_count = match decoder.loop_count() {
+        LoopCount::Infinite => None,
+        LoopCount::Finite(count) => Some(count),
+    };
+    Ok(PreparedAnimation {
+        frames: decoder.into_frames(),
+        width,
+        height,
+        orientation,
+        profile,
+        play_count,
+    })
+}
+
+fn prepare_animation(
+    reader: SourceReader,
+    format: DetectedFormat,
+) -> Result<Option<PreparedAnimation>, CodecError> {
+    use image::codecs::{gif::GifDecoder, png::PngDecoder, webp::WebPDecoder};
+    let prepared = match format {
+        DetectedFormat::BuiltIn(ImageFormat::Gif) => {
+            let decoder = GifDecoder::new(reader.into_inner())?;
+            let (width, height) = decoder.dimensions();
+            prepared_animation(decoder, width, height, Orientation::NoTransforms, None)?
+        }
+        DetectedFormat::BuiltIn(ImageFormat::Png) => {
+            let mut decoder = PngDecoder::new(reader.into_inner())?;
+            if !decoder.is_apng()? {
+                return Ok(None);
+            }
+            let (width, height) = decoder.dimensions();
+            let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+            let profile = decoder.icc_profile().ok().flatten();
+            prepared_animation(decoder.apng()?, width, height, orientation, profile)?
+        }
+        DetectedFormat::BuiltIn(ImageFormat::WebP) => {
+            let mut decoder = WebPDecoder::new(reader.into_inner())?;
+            if !decoder.has_animation() {
+                return Ok(None);
+            }
+            let (width, height) = decoder.dimensions();
+            let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+            let profile = decoder.icc_profile().ok().flatten();
+            prepared_animation(decoder, width, height, orientation, profile)?
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(prepared))
+}
+
+fn collect_animation(
+    mut prepared: PreparedAnimation,
+    metadata: ImageMetadata,
+    mut edge: u16,
+    cancel: &AtomicBool,
+) -> Result<Option<DecodedAnimation>, CodecError> {
+    let mut buffers: Vec<image::RgbaImage> = Vec::new();
+    let mut durations = Vec::new();
+    for frame in prepared.frames.by_ref() {
+        throw_if_cancelled(cancel)?;
+        if buffers.len() >= MAX_ANIMATION_FRAMES {
+            return Err(CodecError::AnimationLimitExceeded);
+        }
+        let frame = frame?;
+        let (numerator, denominator) = frame.delay().numer_denom_ms();
+        let delay = if numerator == 0 {
+            100_000
+        } else {
+            (u64::from(numerator) * 1_000 / u64::from(denominator.max(1))).max(10_000)
+        };
+        let mut image = DynamicImage::ImageRgba8(frame.into_buffer());
+        if image.width() != prepared.width || image.height() != prepared.height {
+            return Err(CodecError::InvalidDecodedBuffer);
+        }
+        image.apply_orientation(prepared.orientation);
+        if let Some(profile) = &prepared.profile {
+            image = crate::color_convert::convert_rgb_profile(image, profile).0;
+        }
+        let mut buffer = buffers.first().map_or_else(
+            || {
+                let edge = u32::from(edge).min(image.width().max(image.height()));
+                image.thumbnail(edge, edge).into_rgba8()
+            },
+            |previous| {
+                image
+                    .resize_exact(
+                        previous.width(),
+                        previous.height(),
+                        image::imageops::FilterType::Triangle,
+                    )
+                    .into_rgba8()
+            },
+        );
+        while buffer
+            .as_raw()
+            .len()
+            .checked_mul(buffers.len() + 1)
+            .is_none_or(|bytes| bytes > MAX_ANIMATION_BYTES)
+        {
+            if edge <= 32 {
+                return Err(CodecError::AnimationLimitExceeded);
+            }
+            edge = (edge / 2).max(32);
+            buffer = DynamicImage::ImageRgba8(buffer)
+                .thumbnail(u32::from(edge), u32::from(edge))
+                .into_rgba8();
+            let (width, height) = buffer.dimensions();
+            for previous in &mut buffers {
+                throw_if_cancelled(cancel)?;
+                *previous = DynamicImage::ImageRgba8(std::mem::take(previous))
+                    .resize_exact(width, height, image::imageops::FilterType::Triangle)
+                    .into_rgba8();
+            }
+        }
+        buffers.push(buffer);
+        durations.push(delay);
+    }
+    if buffers.len() <= 1 {
+        return Ok(None);
+    }
+    let (width, height) = buffers[0].dimensions();
+    let byte_len = buffers[0]
+        .as_raw()
+        .len()
+        .checked_mul(buffers.len())
+        .ok_or(CodecError::AnimationLimitExceeded)?;
+    let mut rgba = Vec::with_capacity(byte_len);
+    for buffer in buffers {
+        throw_if_cancelled(cancel)?;
+        if buffer.dimensions() != (width, height) {
+            return Err(CodecError::InvalidDecodedBuffer);
+        }
+        rgba.extend_from_slice(buffer.as_raw());
+    }
+    let content_hash = format!("blake3:{}", blake3::hash(&rgba).to_hex());
+    Ok(Some(DecodedAnimation {
+        metadata,
+        descriptor: AnimationBufferDescriptor {
+            width,
+            height,
+            stride_bytes: width.checked_mul(4).ok_or(CodecError::StrideOverflow)?,
+            frame_durations_us: durations,
+            play_count: prepared.play_count,
+            content_hash,
+        },
+        rgba,
+    }))
 }
 
 fn throw_if_cancelled(cancel: &AtomicBool) -> Result<(), CodecError> {
@@ -255,6 +561,15 @@ fn decode_preview_with_hooks(
     if max_edge > MAX_PREVIEW_EDGE {
         return Err(CodecError::PreviewEdgeTooLarge);
     }
+    decode_raster_with_hooks(source, Some(max_edge), before_revalidation, cancel)
+}
+
+fn decode_raster_with_hooks(
+    source: &MediaSource,
+    max_edge: Option<u16>,
+    before_revalidation: impl FnOnce(),
+    cancel: &AtomicBool,
+) -> Result<DecodedPreview, CodecError> {
     throw_if_cancelled(cancel)?;
 
     let (file, file_metadata, initial_fingerprint) = open_validated_source(source)?;
@@ -265,14 +580,21 @@ fn decode_preview_with_hooks(
         .to_path_buf()
         .map_err(|_| CodecError::SourceIdentityUnavailable)?;
     let (reader, format) = prepare_reader(file, &path)?;
-    let (mut image, source_width, source_height, orientation) = decode_image(reader, format, max_edge)?;
+    let (mut image, source_width, source_height, orientation) =
+        decode_image(reader, format, max_edge.unwrap_or(u16::MAX))?;
     throw_if_cancelled(cancel)?;
     let (display_width, display_height) = oriented_dimensions(source_width, source_height, orientation);
     image.apply_orientation(orientation);
 
-    let preview = image
-        .thumbnail(u32::from(max_edge), u32::from(max_edge))
-        .to_rgba8();
+    let preview = if let Some(edge) = max_edge {
+        let edge = u32::from(edge).min(image.width().max(image.height()));
+        image.thumbnail(edge, edge).to_rgba8()
+    } else {
+        if image.width() != display_width || image.height() != display_height {
+            return Err(CodecError::FullResolutionUnavailable);
+        }
+        image.to_rgba8()
+    };
     throw_if_cancelled(cancel)?;
     let (width, height) = preview.dimensions();
     let stride_bytes = width.checked_mul(4).ok_or(CodecError::StrideOverflow)?;
@@ -565,9 +887,7 @@ fn decode_image(
         return Ok((DynamicImage::ImageRgba8(buffer), width, height, orientation));
     }
 
-    let reader = if format == DetectedFormat::BuiltIn(ImageFormat::Jpeg)
-        && max_edge <= crate::embedded_preview::FIRST_PAINT_MAX_EDGE
-    {
+    if format == DetectedFormat::BuiltIn(ImageFormat::Jpeg) {
         let mut buffered = reader.into_inner();
         buffered.seek(SeekFrom::Start(0))?;
         let mut prefix = Vec::new();
@@ -576,21 +896,32 @@ fn decode_image(
             .take(crate::embedded_preview::MAX_EXIF_SCAN_BYTES)
             .read_to_end(&mut prefix)?;
         buffered.seek(SeekFrom::Start(0))?;
-        if let Some(decoded) = crate::embedded_preview::decode_usable_jpeg_exif_thumbnail(&prefix) {
-            return Ok(decoded);
+        if max_edge <= crate::embedded_preview::FIRST_PAINT_MAX_EDGE
+            && let Some((image, width, height, orientation)) =
+                crate::embedded_preview::decode_usable_jpeg_exif_thumbnail(&prefix)
+        {
+            return Ok((image, width, height, orientation));
         }
         let mut rebuilt = ImageReader::new(buffered).with_guessed_format()?;
         rebuilt.set_format(ImageFormat::Jpeg);
-        rebuilt
-    } else {
-        reader
-    };
+        let mut decoder = rebuilt.into_decoder()?;
+        let (width, height) = decoder.dimensions();
+        ensure_source_pixels(width, height)?;
+        let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+        let image =
+            crate::color_convert::apply_jpeg_profile_to_srgb(DynamicImage::from_decoder(decoder)?, &prefix);
+        return Ok((image, width, height, orientation));
+    }
 
     let mut decoder = reader.into_decoder()?;
     let (width, height) = decoder.dimensions();
     ensure_source_pixels(width, height)?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    let image = DynamicImage::from_decoder(decoder)?;
+    let profile = decoder.icc_profile().ok().flatten();
+    let mut image = DynamicImage::from_decoder(decoder)?;
+    if let Some(profile) = profile {
+        image = crate::color_convert::convert_rgb_profile(image, &profile).0;
+    }
     Ok((image, width, height, orientation))
 }
 
@@ -1111,11 +1442,283 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn a_small_raster_preview_keeps_its_real_source_texels() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let path = directory.path().join("small-source.png");
+        let original = ImageBuffer::from_fn(3, 2, |x, y| {
+            Rgba([
+                u8::try_from(x * 80).unwrap_or(0),
+                u8::try_from(y * 90).unwrap_or(0),
+                123,
+                128,
+            ])
+        });
+        original.save_with_format(&path, ImageFormat::Png)?;
+        let source = MediaSource::from_absolute_path(&path, None, None, None)?;
+        let preview = decode_preview(&source, 320)?;
+        assert_eq!((preview.descriptor.width, preview.descriptor.height), (3, 2));
+        assert_eq!(preview.rgba, original.into_raw());
+        Ok(())
+    }
+
+    #[test]
+    fn full_image_copy_preserves_source_pixels_beyond_preview_edge() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let directory = tempdir()?;
+        let path = directory.path().join("full-source.png");
+        let original = ImageBuffer::from_fn(4_097, 2, |x, y| {
+            Rgba([
+                u8::try_from(x % 251).unwrap_or(0),
+                u8::try_from(y).unwrap_or(0),
+                128,
+                99,
+            ])
+        });
+        original.save_with_format(&path, ImageFormat::Png)?;
+        let source = MediaSource::from_absolute_path(&path, None, None, None)?;
+        let full = super::decode_image_with_cancel(&source, &AtomicBool::new(false))?;
+        assert_eq!((full.descriptor.width, full.descriptor.height), (4_097, 2));
+        assert_eq!(full.rgba, original.into_raw());
+        assert!(matches!(
+            super::decode_image_with_cancel(&source, &AtomicBool::new(true)),
+            Err(CodecError::Cancelled)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn full_image_copy_revalidates_source_after_decode() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let path = directory.path().join("changed-source.png");
+        ImageBuffer::from_pixel(3, 2, Rgba([10_u8, 20, 30, 255]))
+            .save_with_format(&path, ImageFormat::Png)?;
+        let source = MediaSource::from_absolute_path(&path, None, None, None)?;
+        let result = super::decode_raster_with_hooks(
+            &source,
+            None,
+            || {
+                let _replace = std::fs::write(&path, b"changed");
+            },
+            &AtomicBool::new(false),
+        );
+        assert!(matches!(result, Err(CodecError::SourceChangedDuringDecode)));
+        Ok(())
+    }
+
+    #[test]
+    fn png_progressive_alpha_stays_straight_through_the_preview() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let path = directory.path().join("alpha-ramp.png");
+        let image = ImageBuffer::from_fn(256, 1, |x, _y| {
+            Rgba([200_u8, 80, 20, u8::try_from(x).unwrap_or(0)])
+        });
+        image.save_with_format(&path, ImageFormat::Png)?;
+        let source = MediaSource::from_absolute_path(&path, None, None, None)?;
+
+        let metadata = inspect_source(&source)?;
+        assert_eq!(metadata.media_type, "image/png");
+        assert_eq!((metadata.source_width, metadata.source_height), (256, 1));
+        let preview = decode_preview(&source, 256)?;
+        assert_eq!((preview.descriptor.width, preview.descriptor.height), (256, 1));
+        assert_eq!(
+            preview.descriptor.color_space,
+            atlas_media_protocol::ColorSpace::Srgb
+        );
+        assert_eq!(preview.rgba.len(), 256 * 4);
+        for (x, pixel) in preview.rgba.chunks_exact(4).enumerate() {
+            let alpha = u8::try_from(x).unwrap_or(0);
+            assert_eq!(pixel, &[200, 80, 20, alpha], "alpha {alpha}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn png_one_pixel_checkerboard_survives_only_at_full_edge() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let path = directory.path().join("checker.png");
+        let image = ImageBuffer::from_fn(32, 32, |x, y| {
+            if (x + y) % 2 == 0 {
+                Rgba([255_u8, 255, 255, 255])
+            } else {
+                Rgba([0, 0, 0, 255])
+            }
+        });
+        image.save_with_format(&path, ImageFormat::Png)?;
+        let source = MediaSource::from_absolute_path(&path, None, None, None)?;
+
+        let metadata = inspect_source(&source)?;
+        assert_eq!(metadata.media_type, "image/png");
+        assert_eq!((metadata.source_width, metadata.source_height), (32, 32));
+        let sharp = decode_preview(&source, 32)?;
+        assert_eq!((sharp.descriptor.width, sharp.descriptor.height), (32, 32));
+        assert_eq!(
+            sharp.descriptor.color_space,
+            atlas_media_protocol::ColorSpace::Srgb
+        );
+        for (index, pixel) in sharp.rgba.chunks_exact(4).enumerate() {
+            let x = index % 32;
+            let y = index / 32;
+            let expected: &[u8] = if (x + y) % 2 == 0 {
+                &[255, 255, 255, 255]
+            } else {
+                &[0, 0, 0, 255]
+            };
+            assert_eq!(pixel, expected, "pixel ({x},{y})");
+        }
+
+        // Each output pixel averages one 2×2 block of the checkerboard.
+        let reduced = decode_preview(&source, 16)?;
+        assert_eq!((reduced.descriptor.width, reduced.descriptor.height), (16, 16));
+        assert!(
+            reduced
+                .rgba
+                .chunks_exact(4)
+                .all(|pixel| pixel == [128, 128, 128, 255]),
+            "half-edge preview must flatten the one-pixel grid"
+        );
+        Ok(())
+    }
+
     fn encode_solid_jpeg(width: u32, height: u32, color: Rgb<u8>) -> Result<Vec<u8>, image::ImageError> {
         let image = ImageBuffer::from_pixel(width, height, color);
         let mut bytes = Vec::new();
         JpegEncoder::new_with_quality(&mut bytes, 95).encode_image(&image)?;
         Ok(bytes)
+    }
+
+    fn encode_flat_jpeg(color: Rgb<u8>) -> Result<Vec<u8>, image::ImageError> {
+        let image = ImageBuffer::from_pixel(16, 16, color);
+        let mut bytes = Vec::new();
+        JpegEncoder::new_with_quality(&mut bytes, 100).encode_image(&image)?;
+        Ok(bytes)
+    }
+
+    fn truncate_jpeg_scan(jpeg: &[u8]) -> Vec<u8> {
+        let mut index = 0_usize;
+        while index.saturating_add(1) < jpeg.len() {
+            if jpeg[index] != 0xFF {
+                index = index.saturating_add(1);
+                continue;
+            }
+            let marker = jpeg[index.saturating_add(1)];
+            if marker == 0x00 || marker == 0xFF {
+                index = index.saturating_add(1);
+                continue;
+            }
+            if marker == 0xDA {
+                let cut = index.saturating_add(6).min(jpeg.len().saturating_sub(1));
+                return jpeg[..cut].to_vec();
+            }
+            if marker == 0xD8 || marker == 0xD9 || (0xD0..=0xD7).contains(&marker) {
+                index = index.saturating_add(2);
+                continue;
+            }
+            if index.saturating_add(3) >= jpeg.len() {
+                break;
+            }
+            let length = usize::from(u16::from_be_bytes([
+                jpeg[index.saturating_add(2)],
+                jpeg[index.saturating_add(3)],
+            ]));
+            if length < 2 {
+                break;
+            }
+            index = index.saturating_add(2).saturating_add(length);
+        }
+        jpeg[..jpeg.len() / 2].to_vec()
+    }
+
+    fn with_icc_profile(jpeg: &[u8], profile: &[u8]) -> Vec<u8> {
+        let mut marked = Vec::with_capacity(jpeg.len().saturating_add(profile.len()).saturating_add(32));
+        marked.extend_from_slice(&[0xFF, 0xD8, 0xFF, 0xE2]);
+        let mut payload = b"ICC_PROFILE\0".to_vec();
+        payload.extend_from_slice(&[1, 1]);
+        payload.extend_from_slice(profile);
+        let length = u16::try_from(payload.len().saturating_add(2)).unwrap_or(u16::MAX);
+        marked.extend_from_slice(&length.to_be_bytes());
+        marked.extend_from_slice(&payload);
+        if jpeg.len() >= 2 {
+            marked.extend_from_slice(&jpeg[2..]);
+        }
+        marked
+    }
+
+    fn encode_split_jpeg() -> Result<Vec<u8>, image::ImageError> {
+        let image = ImageBuffer::from_fn(16, 8, |x, _y| {
+            if x < 8 {
+                Rgb([200_u8, 0, 0])
+            } else {
+                Rgb([0_u8, 0, 200])
+            }
+        });
+        let mut bytes = Vec::new();
+        JpegEncoder::new_with_quality(&mut bytes, 100).encode_image(&image)?;
+        Ok(bytes)
+    }
+
+    fn with_exif_orientation(jpeg: &[u8], orientation: u16) -> Vec<u8> {
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"II*\0");
+        tiff.extend_from_slice(&8_u32.to_le_bytes());
+        tiff.extend_from_slice(&1_u16.to_le_bytes());
+        let mut entry = [0_u8; 12];
+        entry[0..2].copy_from_slice(&0x0112_u16.to_le_bytes());
+        entry[2..4].copy_from_slice(&3_u16.to_le_bytes());
+        entry[4..8].copy_from_slice(&1_u32.to_le_bytes());
+        entry[8..10].copy_from_slice(&orientation.to_le_bytes());
+        tiff.extend_from_slice(&entry);
+        tiff.extend_from_slice(&0_u32.to_le_bytes());
+        let mut payload = Vec::from(b"Exif\0\0".as_slice());
+        payload.extend_from_slice(&tiff);
+        let Ok(length) = u16::try_from(payload.len().saturating_add(2)) else {
+            return jpeg.to_vec();
+        };
+        let mut marked = Vec::with_capacity(jpeg.len().saturating_add(payload.len()).saturating_add(4));
+        marked.extend_from_slice(&[0xFF, 0xD8, 0xFF, 0xE1]);
+        marked.extend_from_slice(&length.to_be_bytes());
+        marked.extend_from_slice(&payload);
+        if jpeg.len() >= 2 {
+            marked.extend_from_slice(&jpeg[2..]);
+        }
+        marked
+    }
+
+    fn assert_red_then_blue(rgba: &[u8], width: u32, height: u32, rotated: bool) {
+        let width = usize::try_from(width).unwrap_or(0);
+        let height = usize::try_from(height).unwrap_or(0);
+        assert_eq!(rgba.len(), width.saturating_mul(height).saturating_mul(4));
+        let seam = if rotated { height / 2 } else { width / 2 };
+        for y in 0..height {
+            for x in 0..width {
+                let along = if rotated { y } else { x };
+                let offset = y.saturating_mul(width).saturating_add(x).saturating_mul(4);
+                let red = rgba[offset];
+                let blue = rgba[offset.saturating_add(2)];
+                let alpha = rgba[offset.saturating_add(3)];
+                assert_eq!(alpha, 255, "pixel ({x},{y})");
+                if along < seam {
+                    assert!(red > 150 && blue < 50, "red side ({x},{y}) = {red},{blue}");
+                } else {
+                    assert!(blue > 150 && red < 50, "blue side ({x},{y}) = {red},{blue}");
+                }
+            }
+        }
+    }
+
+    fn rotate90_clockwise(rgba: &[u8], width: usize, height: usize) -> Vec<u8> {
+        let mut out = vec![0_u8; width.saturating_mul(height).saturating_mul(4)];
+        for y in 0..height {
+            for x in 0..width {
+                let src = y.saturating_mul(width).saturating_add(x).saturating_mul(4);
+                let dest_x = height.saturating_sub(y).saturating_sub(1);
+                let dest = x.saturating_mul(height).saturating_add(dest_x).saturating_mul(4);
+                if src.saturating_add(4) <= rgba.len() && dest.saturating_add(4) <= out.len() {
+                    out[dest..dest.saturating_add(4)].copy_from_slice(&rgba[src..src.saturating_add(4)]);
+                }
+            }
+        }
+        out
     }
 
     fn synthetic_dng(previews: &[Vec<u8>]) -> Vec<u8> {
@@ -1253,6 +1856,130 @@ mod tests {
     }
 
     #[test]
+    fn rgb_jpeg_icc_profiles_convert_and_a_name_tag_does_not() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let orange = encode_flat_jpeg(Rgb([200, 80, 20]))?;
+        let untagged_path = directory.path().join("orange.jpg");
+        std::fs::write(&untagged_path, &orange)?;
+        let untagged = decode_preview(
+            &MediaSource::from_absolute_path(&untagged_path, None, None, None)?,
+            16,
+        )?;
+        assert_eq!((untagged.descriptor.width, untagged.descriptor.height), (16, 16));
+        assert_eq!(
+            untagged.descriptor.color_space,
+            atlas_media_protocol::ColorSpace::Srgb
+        );
+        let first = untagged.rgba.chunks_exact(4).next().unwrap_or(&[0, 0, 0, 0]);
+        assert!(
+            untagged
+                .rgba
+                .chunks_exact(4)
+                .all(|pixel| pixel == [200, 80, 20, 255]),
+            "untagged flat decoded as {first:?}"
+        );
+
+        for (index, profile) in [b"IEC61966-2.1 sRGB".as_slice(), b"desc Display P3"]
+            .into_iter()
+            .enumerate()
+        {
+            let path = directory.path().join(format!("name-{index}.jpg"));
+            std::fs::write(&path, with_icc_profile(&orange, profile))?;
+            let decoded = decode_preview(&MediaSource::from_absolute_path(&path, None, None, None)?, 16)?;
+            assert_eq!(decoded.rgba, untagged.rgba);
+        }
+
+        let display_p3 = moxcms::ColorProfile::new_display_p3().encode()?;
+        let adobe = moxcms::ColorProfile::new_adobe_rgb().encode()?;
+        let srgb = moxcms::ColorProfile::new_srgb().encode()?;
+        for (index, profile) in [display_p3, adobe, srgb].iter().enumerate() {
+            let path = directory.path().join(format!("profile-{index}.jpg"));
+            std::fs::write(&path, with_icc_profile(&orange, profile))?;
+            let decoded = decode_preview(&MediaSource::from_absolute_path(&path, None, None, None)?, 16)?;
+            assert_eq!(
+                decoded.descriptor.color_space,
+                atlas_media_protocol::ColorSpace::Srgb
+            );
+            let (expected, disposition) = crate::color_convert::convert_jpeg_rgb_profile(
+                image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+                    1,
+                    1,
+                    image::Rgba([200, 80, 20, 255]),
+                )),
+                &with_icc_profile(&orange, profile),
+            );
+            assert_eq!(
+                disposition,
+                crate::color_convert::JpegProfileDisposition::Converted
+            );
+            let expected = expected.to_rgba8().into_raw();
+            assert!(
+                decoded.rgba.chunks_exact(4).all(|pixel| {
+                    expected.chunks_exact(4).next().is_some_and(|sample| {
+                        pixel
+                            .iter()
+                            .zip(sample)
+                            .all(|(left, right)| left.abs_diff(*right) <= 2)
+                    })
+                }),
+                "decoded {:?} expected {:?}",
+                decoded.rgba.chunks_exact(4).next(),
+                expected.chunks_exact(4).next()
+            );
+            if index < 2 {
+                assert_ne!(decoded.rgba, untagged.rgba);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn jpeg_exif_orientation_six_turns_a_landscape_split_upright() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let stored = encode_split_jpeg()?;
+        let plain_path = directory.path().join("split.jpg");
+        std::fs::write(&plain_path, &stored)?;
+        let plain_source = MediaSource::from_absolute_path(&plain_path, None, None, None)?;
+        let plain_meta = inspect_source(&plain_source)?;
+        assert_eq!((plain_meta.source_width, plain_meta.source_height), (16, 8));
+        assert_eq!((plain_meta.display_width, plain_meta.display_height), (16, 8));
+        assert_eq!(plain_meta.orientation, 1);
+        let plain = decode_preview(&plain_source, 16)?;
+        assert_eq!((plain.descriptor.width, plain.descriptor.height), (16, 8));
+        assert_eq!(
+            plain.descriptor.color_space,
+            atlas_media_protocol::ColorSpace::Srgb
+        );
+        assert_red_then_blue(&plain.rgba, 16, 8, false);
+
+        let turned_path = directory.path().join("split-oriented.jpg");
+        std::fs::write(&turned_path, with_exif_orientation(&stored, 6))?;
+        let turned_source = MediaSource::from_absolute_path(&turned_path, None, None, None)?;
+        let turned_meta = inspect_source(&turned_source)?;
+        assert_eq!((turned_meta.source_width, turned_meta.source_height), (16, 8));
+        assert_eq!((turned_meta.display_width, turned_meta.display_height), (8, 16));
+        assert_eq!(turned_meta.orientation, 6);
+        let turned = decode_preview(&turned_source, 16)?;
+        assert_eq!(
+            (turned.metadata.source_width, turned.metadata.source_height),
+            (16, 8)
+        );
+        assert_eq!(
+            (turned.metadata.display_width, turned.metadata.display_height),
+            (8, 16)
+        );
+        assert_eq!(turned.metadata.orientation, 6);
+        assert_eq!((turned.descriptor.width, turned.descriptor.height), (8, 16));
+        assert_eq!(
+            turned.descriptor.color_space,
+            atlas_media_protocol::ColorSpace::Srgb
+        );
+        assert_red_then_blue(&turned.rgba, 8, 16, true);
+        assert_eq!(turned.rgba, rotate90_clockwise(&plain.rgba, 16, 8));
+        Ok(())
+    }
+
+    #[test]
     fn first_paint_raw_keeps_largest_metadata_and_extract_rejects_tiny_previews()
     -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempdir()?;
@@ -1381,7 +2108,7 @@ mod tests {
         assert_eq!(metadata.media_type, "image/avif");
         assert_eq!((metadata.source_width, metadata.source_height), (256, 512));
         let preview = decode_preview(&source, 640)?;
-        assert_eq!((preview.descriptor.width, preview.descriptor.height), (320, 640));
+        assert_eq!((preview.descriptor.width, preview.descriptor.height), (256, 512));
         assert!(preview.rgba.chunks_exact(4).any(|pixel| pixel[3] < u8::MAX));
         assert!(preview.rgba.chunks_exact(4).any(|pixel| pixel[3] == u8::MAX));
         Ok(())
@@ -1452,7 +2179,7 @@ mod tests {
                 DDS_DXT1_FIXTURE_BASE64,
                 "image/vnd-ms.dds",
                 (4, 4),
-                (10, 10),
+                (4, 4),
             ),
         ] {
             let path = directory.path().join(file_name);
@@ -1679,6 +2406,36 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn truncated_jpeg_is_rejected_without_aborting_the_worker() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let intact = encode_flat_jpeg(Rgb([200, 80, 20]))?;
+        let truncated = truncate_jpeg_scan(&intact);
+        assert!(truncated.len() < intact.len());
+        assert!(truncated.starts_with(&[0xFF, 0xD8]));
+        assert!(truncated.windows(2).all(|pair| pair != [0xFF, 0xD9]));
+        let truncated_path = directory.path().join("truncated.jpg");
+        std::fs::write(&truncated_path, &truncated)?;
+        let truncated_source = MediaSource::from_absolute_path(&truncated_path, None, None, None)?;
+        assert!(matches!(
+            decode_preview(&truncated_source, 16),
+            Err(CodecError::Image(_))
+        ));
+
+        let intact_path = directory.path().join("intact.jpg");
+        std::fs::write(&intact_path, &intact)?;
+        let intact_source = MediaSource::from_absolute_path(&intact_path, None, None, None)?;
+        let preview = decode_preview(&intact_source, 16)?;
+        assert_eq!((preview.descriptor.width, preview.descriptor.height), (16, 16));
+        assert!(
+            preview
+                .rgba
+                .chunks_exact(4)
+                .all(|pixel| pixel == [200, 80, 20, 255])
+        );
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn rejects_a_final_symlink_even_when_it_targets_the_expected_file()
@@ -1786,6 +2543,178 @@ mod tests {
             decode_preview_with_cancel(&source, 32, &cancel),
             Err(CodecError::Cancelled)
         ));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod animation_tests {
+    use super::{CodecError, decode_animation_with_cancel};
+    use atlas_media_protocol::MediaSource;
+    use image::{
+        Delay, DynamicImage, Frame, ImageBuffer, ImageFormat, Rgba,
+        codecs::gif::{GifEncoder, Repeat},
+    };
+    use std::io::Cursor;
+    use std::sync::atomic::AtomicBool;
+    use tempfile::tempdir;
+
+    type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
+
+    fn frame(color: [u8; 4], delay_ms: u32) -> Frame {
+        Frame::from_parts(
+            ImageBuffer::from_pixel(3, 2, Rgba(color)),
+            0,
+            0,
+            Delay::from_numer_denom_ms(delay_ms, 1),
+        )
+    }
+
+    fn encoded(color: [u8; 4], format: ImageFormat) -> TestResult<Vec<u8>> {
+        let mut bytes = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(ImageBuffer::from_pixel(3, 2, Rgba(color))).write_to(&mut bytes, format)?;
+        Ok(bytes.into_inner())
+    }
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = u32::MAX;
+        for byte in bytes {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb8_8320 & 0_u32.wrapping_sub(crc & 1));
+            }
+        }
+        !crc
+    }
+
+    fn png_chunk(output: &mut Vec<u8>, tag: [u8; 4], data: &[u8]) -> TestResult<()> {
+        output.extend_from_slice(&u32::try_from(data.len())?.to_be_bytes());
+        let start = output.len();
+        output.extend_from_slice(&tag);
+        output.extend_from_slice(data);
+        output.extend_from_slice(&crc32(&output[start..]).to_be_bytes());
+        Ok(())
+    }
+
+    fn png_image_data(bytes: &[u8]) -> TestResult<Vec<u8>> {
+        let mut cursor = 8;
+        let mut data = Vec::new();
+        while cursor + 12 <= bytes.len() {
+            let len = usize::try_from(u32::from_be_bytes(bytes[cursor..cursor + 4].try_into()?))?;
+            if &bytes[cursor + 4..cursor + 8] == b"IDAT" {
+                data.extend_from_slice(&bytes[cursor + 8..cursor + 8 + len]);
+            }
+            cursor += len + 12;
+        }
+        Ok(data)
+    }
+
+    fn apng() -> TestResult<Vec<u8>> {
+        let first = encoded([255, 0, 0, 255], ImageFormat::Png)?;
+        let second = encoded([0, 0, 255, 128], ImageFormat::Png)?;
+        let mut output = first[..33].to_vec(); // Signature + complete IHDR chunk.
+        png_chunk(&mut output, *b"acTL", &[0, 0, 0, 2, 0, 0, 0, 0])?;
+        let mut control = Vec::new();
+        for value in [0_u32, 3, 2, 0, 0] {
+            control.extend_from_slice(&value.to_be_bytes());
+        }
+        control.extend_from_slice(&20_u16.to_be_bytes());
+        control.extend_from_slice(&1_000_u16.to_be_bytes());
+        control.extend_from_slice(&[0, 0]);
+        png_chunk(&mut output, *b"fcTL", &control)?;
+        png_chunk(&mut output, *b"IDAT", &png_image_data(&first)?)?;
+        control[..4].copy_from_slice(&1_u32.to_be_bytes());
+        control[20..22].copy_from_slice(&60_u16.to_be_bytes());
+        png_chunk(&mut output, *b"fcTL", &control)?;
+        let mut frame_data = 2_u32.to_be_bytes().to_vec();
+        frame_data.extend_from_slice(&png_image_data(&second)?);
+        png_chunk(&mut output, *b"fdAT", &frame_data)?;
+        png_chunk(&mut output, *b"IEND", &[])?;
+        Ok(output)
+    }
+
+    fn riff_chunk(output: &mut Vec<u8>, tag: [u8; 4], data: &[u8]) -> TestResult<()> {
+        output.extend_from_slice(&tag);
+        output.extend_from_slice(&u32::try_from(data.len())?.to_le_bytes());
+        output.extend_from_slice(data);
+        if !data.len().is_multiple_of(2) {
+            output.push(0);
+        }
+        Ok(())
+    }
+
+    fn webp() -> TestResult<Vec<u8>> {
+        let mut body = b"WEBP".to_vec();
+        riff_chunk(&mut body, *b"VP8X", &[0x12, 0, 0, 0, 2, 0, 0, 1, 0, 0])?;
+        riff_chunk(&mut body, *b"ANIM", &[0, 0, 0, 0, 0, 0])?;
+        for (color, delay) in [([255, 0, 0, 255], 20_u8), ([0, 0, 255, 128], 60_u8)] {
+            let bytes = encoded(color, ImageFormat::WebP)?;
+            let mut data = vec![0, 0, 0, 0, 0, 0, 2, 0, 0, 1, 0, 0, delay, 0, 0, 2];
+            data.extend_from_slice(&bytes[12..]);
+            riff_chunk(&mut body, *b"ANMF", &data)?;
+        }
+        let mut output = b"RIFF".to_vec();
+        output.extend_from_slice(&u32::try_from(body.len())?.to_le_bytes());
+        output.extend_from_slice(&body);
+        Ok(output)
+    }
+
+    fn assert_animation(extension: &str, bytes: &[u8], alpha: u8) -> TestResult<()> {
+        let directory = tempdir()?;
+        let path = directory.path().join(format!("frames.{extension}"));
+        std::fs::write(&path, bytes)?;
+        let source = MediaSource::from_absolute_path(&path, None, None, None)?;
+        let decoded = decode_animation_with_cancel(&source, 320, &AtomicBool::new(false))?
+            .ok_or("animation missing")?;
+        assert_eq!((decoded.descriptor.width, decoded.descriptor.height), (3, 2));
+        assert_eq!(decoded.descriptor.frame_durations_us, [20_000, 60_000]);
+        assert_eq!(&decoded.rgba[..4], &[255, 0, 0, 255]);
+        assert_eq!(&decoded.rgba[24..28], &[0, 0, 255, alpha]);
+        assert_eq!(decoded.rgba.len(), 48);
+        assert_eq!(decoded.descriptor.play_count, None);
+        assert_eq!(
+            decoded.descriptor.content_hash,
+            format!("blake3:{}", blake3::hash(&decoded.rgba).to_hex())
+        );
+        let selected = super::decode_selected_frame(&source, 1, &AtomicBool::new(false))?;
+        assert_eq!((selected.descriptor.width, selected.descriptor.height), (3, 2));
+        assert_eq!(&selected.rgba[..4], &[0, 0, 255, alpha]);
+        assert!(matches!(
+            decode_animation_with_cancel(&source, 320, &AtomicBool::new(true)),
+            Err(CodecError::Cancelled)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn gif_frames_keep_durations_colors_and_full_composited_canvas() -> TestResult<()> {
+        let mut bytes = Vec::new();
+        let mut encoder = GifEncoder::new(&mut bytes);
+        encoder.set_repeat(Repeat::Infinite)?;
+        encoder.encode_frames([frame([255, 0, 0, 255], 20), frame([0, 0, 255, 255], 60)])?;
+        drop(encoder);
+        assert_animation("gif", &bytes, 255)
+    }
+
+    #[test]
+    fn apng_frames_keep_durations_and_straight_alpha() -> TestResult<()> {
+        assert_animation("png", &apng()?, 128)
+    }
+
+    #[test]
+    fn webp_frames_keep_durations_and_straight_alpha() -> TestResult<()> {
+        assert_animation("webp", &webp()?, 128)
+    }
+
+    #[test]
+    fn static_png_and_webp_do_not_create_playback_controls() -> TestResult<()> {
+        for (extension, format) in [("png", ImageFormat::Png), ("webp", ImageFormat::WebP)] {
+            let directory = tempdir()?;
+            let path = directory.path().join(format!("still.{extension}"));
+            std::fs::write(&path, encoded([10, 20, 30, 255], format)?)?;
+            let source = MediaSource::from_absolute_path(&path, None, None, None)?;
+            assert!(decode_animation_with_cancel(&source, 320, &AtomicBool::new(false))?.is_none());
+        }
         Ok(())
     }
 }

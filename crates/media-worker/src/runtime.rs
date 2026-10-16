@@ -16,7 +16,8 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::codec::{
-    CodecError, DecodedPreview, decode_preview_with_cancel, extract_embedded_preview, inspect_source,
+    CodecError, DecodedAnimation, DecodedPreview, decode_animation_with_cancel, decode_image_with_cancel,
+    decode_preview_with_cancel, extract_embedded_preview, inspect_source,
 };
 use crate::lease::{LeaseError, LeaseManager};
 use crate::{MediaScheduler, hello_event};
@@ -62,6 +63,7 @@ struct ExecutionOutcome {
 enum ExecutionPayload {
     Metadata(atlas_media_protocol::ImageMetadata),
     Preview(DecodedPreview),
+    Animation(DecodedAnimation),
 }
 
 pub struct WorkerRuntime {
@@ -251,6 +253,21 @@ impl WorkerRuntime {
                         },
                     )?;
                 }
+                Ok(ExecutionPayload::Animation(animation)) => {
+                    let lease = self.lease_manager.publish(&animation.rgba)?;
+                    Self::emit(
+                        writer,
+                        &WorkerEvent::JobFinished {
+                            job_id,
+                            asset_id,
+                            result: MediaJobResult::Animation {
+                                metadata: animation.metadata,
+                                animation: Box::new(animation.descriptor),
+                                lease,
+                            },
+                        },
+                    )?;
+                }
                 Ok(ExecutionPayload::Preview(preview)) => {
                     let lease = self.lease_manager.publish(&preview.rgba)?;
                     Self::emit(
@@ -383,6 +400,19 @@ fn execute_job(job: &MediaJob, cancel: &AtomicBool) -> Result<ExecutionPayload, 
     }
     match job.kind {
         MediaJobKind::ScanMetadata => inspect_source(&job.source).map(ExecutionPayload::Metadata),
+        MediaJobKind::DecodeEditedImage { ref recipe } => {
+            crate::photo_export::decode_edited_image(&job.source, recipe, cancel)
+                .map(ExecutionPayload::Preview)
+        }
+        MediaJobKind::DecodeAnimation { max_edge } => {
+            decode_animation_with_cancel(&job.source, max_edge, cancel)?.map_or_else(
+                || inspect_source(&job.source).map(ExecutionPayload::Metadata),
+                |animation| Ok(ExecutionPayload::Animation(animation)),
+            )
+        }
+        MediaJobKind::DecodeImage => {
+            decode_image_with_cancel(&job.source, cancel).map(ExecutionPayload::Preview)
+        }
         MediaJobKind::DecodePreview { max_edge } => {
             decode_preview_with_cancel(&job.source, max_edge, cancel).map(ExecutionPayload::Preview)
         }
@@ -477,12 +507,15 @@ fn failure_code(error: &CodecError) -> WorkerFailureCode {
         ) => WorkerFailureCode::SourceLimitExceeded,
         #[cfg(any(windows, target_os = "linux"))]
         CodecError::PlatformHeif(_) => WorkerFailureCode::DecodeFailed,
-        CodecError::UnsupportedFormat => WorkerFailureCode::UnsupportedFormat,
+        CodecError::UnsupportedFormat | CodecError::FullResolutionUnavailable => {
+            WorkerFailureCode::UnsupportedFormat
+        }
         CodecError::EmbeddedPreviewMissing => WorkerFailureCode::DecodeFailed,
         CodecError::InvalidPreviewEdge | CodecError::PreviewEdgeTooLarge | CodecError::TimestampOverflow => {
             WorkerFailureCode::InvalidRequest
         }
-        CodecError::DimensionOverflow
+        CodecError::AnimationLimitExceeded
+        | CodecError::DimensionOverflow
         | CodecError::SourceTooLarge
         | CodecError::SourcePixelsTooLarge
         | CodecError::StrideOverflow => WorkerFailureCode::SourceLimitExceeded,

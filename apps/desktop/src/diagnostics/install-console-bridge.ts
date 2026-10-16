@@ -1,9 +1,14 @@
-import { formatDiagnosticArguments } from './diagnostic-log';
+import { fixedShortcutDisplayLabel, isMacShortcutPlatform } from '../shortcut-bindings';
 import { recordDiagnostic } from '../stores/use-diagnostic-log-store';
+import { formatDiagnosticArguments } from './diagnostic-log';
 
 const INSTALLED_FLAG = '__atlasDiagnosticConsoleInstalled';
 
 type ConsoleMethod = 'error' | 'warn' | 'info';
+
+export function diagnosticConsoleReadyMessage(macPlatform = isMacShortcutPlatform()): string {
+  return `Journal de diagnostic prêt. ${fixedShortcutDisplayLabel('diagnostics', macPlatform)} pour ouvrir ou fermer.`;
+}
 
 function bindConsole(method: ConsoleMethod, source: string): void {
   const original = console[method].bind(console);
@@ -31,7 +36,7 @@ export function installDiagnosticConsoleBridge(): void {
     recordDiagnostic('error', 'promise', formatDiagnosticArguments([event.reason]));
   });
 
-  recordDiagnostic('info', 'app', 'Journal de diagnostic prêt. Ctrl+Alt+J pour ouvrir ou fermer.');
+  recordDiagnostic('info', 'app', diagnosticConsoleReadyMessage());
   if (window.__TAURI_INTERNALS__ === undefined) {
     recordDiagnostic(
       'error',

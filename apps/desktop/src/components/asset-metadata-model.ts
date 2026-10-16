@@ -42,6 +42,22 @@ export function inspectField(value: string | null | undefined): string {
   return value && value.length > 0 ? value : '—';
 }
 
+export function captureMetadataRows(info: PhotoInspectInfo | null) {
+  if (!info) return [];
+  return [
+    { label: 'Prise de vue', value: formatTakenAt(info.takenAt), testId: 'inspector-taken-at' },
+    { label: 'Appareil', value: inspectField(info.camera), testId: 'inspector-camera' },
+    { label: 'Objectif', value: inspectField(info.lens) },
+    { label: 'Focale', value: inspectField(info.focalLength) },
+    { label: 'Ouverture', value: inspectField(info.aperture) },
+    { label: 'Vitesse', value: inspectField(info.shutter) },
+    { label: 'ISO', value: inspectField(info.iso) },
+    { label: 'Profil', value: inspectField(info.colorProfile) },
+    { label: 'Fichier', value: formatFileSize(info.fileSizeBytes), testId: 'inspector-file-size' },
+    { label: 'Modifié', value: formatModifiedAt(info.modifiedAtMs) },
+  ].filter(({ value }) => value !== '—');
+}
+
 export function hasCaptureFields(info: PhotoInspectInfo | null): boolean {
   if (!info) return false;
   return Boolean(

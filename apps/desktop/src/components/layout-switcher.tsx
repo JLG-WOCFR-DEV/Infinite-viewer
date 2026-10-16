@@ -8,10 +8,10 @@ import {
   Columns2,
   Columns3,
   Grid3X3,
+  Link2,
+  Unlink,
   Maximize2,
   Minimize2,
-  Pause,
-  Play,
 } from 'lucide-react';
 
 import { useUiStore } from '../stores/use-ui-store';
@@ -83,10 +83,11 @@ export function LayoutSwitcher({
   onEnterFocus,
   onExitFocus,
 }: LayoutSwitcherProps) {
-  const slideshowPlaying = useUiStore((state) => state.slideshowPlaying);
-  const toggleSlideshow = useUiStore((state) => state.toggleSlideshow);
+  const compareLinked = useUiStore((state) => state.compareLinked);
+  const toggleCompareLinked = useUiStore((state) => state.toggleCompareLinked);
+  const compareLinkLabel = compareLinked ? 'Même détail' : 'Détail libre';
   const compareEligible = selectedLocationCount >= 2 && selectedLocationCount <= 6;
-  const navigationVisible = layoutMode === 'compare' || layoutMode === 'focus';
+  const navigationVisible = layoutMode === 'compare';
   const previousLabel = navigationScope === 'selection' ? 'Image comparée précédente' : 'Image précédente';
   const nextLabel = navigationScope === 'selection' ? 'Image comparée suivante' : 'Image suivante';
   const compareLabel =
@@ -136,6 +137,17 @@ export function LayoutSwitcher({
         disabled={layoutMode !== 'compare' && !compareEligible}
         onClick={layoutMode === 'compare' ? onExitCompare : onEnterCompare}
       />
+      {layoutMode === 'compare' ? (
+        <IconButton
+          data-testid="compare-link"
+          label={compareLinkLabel}
+          icon={
+            compareLinked ? <Link2 size={16} strokeWidth={1.7} /> : <Unlink size={16} strokeWidth={1.7} />
+          }
+          active={compareLinked}
+          onClick={toggleCompareLinked}
+        />
+      ) : null}
       <IconButton
         data-testid="layout-focus"
         label={layoutMode === 'focus' ? 'Quitter Photo' : 'Photo'}
@@ -167,22 +179,6 @@ export function LayoutSwitcher({
             disabled={!canNext}
             onClick={() => onNavigateFocus(1)}
           />
-          {layoutMode === 'focus' ? (
-            <IconButton
-              data-testid="slideshow-toggle"
-              label={slideshowPlaying ? 'Arrêter le diaporama' : 'Lancer le diaporama'}
-              icon={
-                slideshowPlaying ? (
-                  <Pause size={16} strokeWidth={1.7} />
-                ) : (
-                  <Play size={16} strokeWidth={1.7} />
-                )
-              }
-              active={slideshowPlaying}
-              disabled={!selectedLocationKey}
-              onClick={toggleSlideshow}
-            />
-          ) : null}
         </>
       ) : null}
     </fieldset>

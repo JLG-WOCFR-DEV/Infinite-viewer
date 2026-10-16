@@ -20,8 +20,8 @@ impl Default for GridOptions {
         Self {
             width: 1_024.0,
             target_height: 164.0,
-            gap: 12.0,
-            padding: 16.0,
+            gap: 16.0,
+            padding: 24.0,
         }
     }
 }
@@ -32,8 +32,8 @@ impl GridOptions {
         Self {
             width,
             target_height: finite_or(self.target_height, 164.0).clamp(32.0, 1_024.0),
-            gap: finite_or(self.gap, 12.0).clamp(1.0, width * 0.25 + 1.0),
-            padding: finite_or(self.padding, 16.0).clamp(0.0, width * 0.25),
+            gap: finite_or(self.gap, 16.0).clamp(1.0, width * 0.25 + 1.0),
+            padding: finite_or(self.padding, 24.0).clamp(0.0, width * 0.25),
         }
     }
 }
@@ -427,8 +427,8 @@ mod tests {
         let grid = GridLayout::new(&[0.5, 1.5], GridOptions::default());
         assert_eq!(grid.rows.len(), 1);
         near(grid.rows[0].height, 164.0);
-        near(grid.rects[0].min_x, 16.0);
-        assert!(grid.rects[1].max_x < 1_008.0);
+        near(grid.rects[0].min_x, 24.0);
+        assert!(grid.rects[1].max_x < 1_000.0);
     }
 
     #[test]

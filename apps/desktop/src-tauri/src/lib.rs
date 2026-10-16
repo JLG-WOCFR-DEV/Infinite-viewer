@@ -1,8 +1,20 @@
 mod app_paths;
+#[path = "board-commands.rs"]
+mod board_commands;
 mod catalog_migration;
 mod exif_info;
 mod file_manager;
+#[cfg(target_os = "macos")]
+mod macos_trash;
+mod photo_edit;
+#[path = "trash-history-commands.rs"]
+mod trash_history_commands;
+#[cfg(feature = "e2e")]
+use photo_edit::photo_e2e_export_copy;
+use photo_edit::{photo_edit_preview, photo_edit_read, photo_edit_save, photo_export_copy};
 mod file_type_host;
+mod filmstrip_thumbnail;
+mod folder_admission;
 mod library_commands;
 mod library_watcher;
 #[cfg(target_os = "linux")]
@@ -11,13 +23,36 @@ mod linux_viewport_overlay;
 mod linux_window;
 #[cfg(all(feature = "e2e", target_os = "macos"))]
 mod macos_e2e;
+#[cfg(target_os = "macos")]
+mod macos_viewport;
 mod media_worker_host;
+mod native_menu;
 mod preview_cache;
 mod rename_commands;
 mod rename_recovery;
+mod source_intake;
+mod source_query_commands;
+mod source_query_rename_commands;
+mod source_query_rename_mutation;
 mod viewer_commands;
+#[path = "viewport-board.rs"]
+mod viewport_board;
+#[path = "viewport-board-fit.rs"]
+mod viewport_board_fit;
+#[path = "viewport-board-gesture.rs"]
+mod viewport_board_gesture;
+#[path = "viewport-board-runtime.rs"]
+mod viewport_board_runtime;
+#[path = "viewport-board-scale.rs"]
+mod viewport_board_scale;
+#[path = "viewport-board-selection.rs"]
+mod viewport_board_selection;
 mod viewport_catalog;
 mod viewport_host;
+mod viewport_resources;
+#[cfg(feature = "e2e")]
+#[path = "viewport-scene-e2e.rs"]
+mod viewport_scene_e2e;
 mod volume_locality;
 #[cfg(windows)]
 mod windows_power_resume;
@@ -35,35 +70,40 @@ use std::time::{Duration, Instant};
 use app_paths::app_data_directory;
 use atlas_app::{
     PreviewIngestResult, ViewportAccessibilitySnapshot, ViewportBenchmarkSnapshot,
-    ViewportDisplayedPreviewSnapshot, ViewportFocusFitPolicyPayload, ViewportFocusInspectPayload,
-    ViewportGridDensityPayload, ViewportGridLayoutItem, ViewportGridNavigatePayload,
-    ViewportGridNavigateResult, ViewportGridSnapshot, ViewportInputBatch, ViewportInputResult,
-    ViewportKeepViewPayload, ViewportPageWindow, ViewportPickPayload, ViewportPickResult,
-    ViewportReplayResult, ViewportRevealPayload, ViewportScenePayload, ViewportSyncPayload,
-    ViewportSyncResult, ViewportVisibilitySnapshot,
+    ViewportCompareLinkPayload, ViewportDisplayedPreviewSnapshot, ViewportFocusFitPolicyPayload,
+    ViewportFocusInspectPayload, ViewportGridDensityPayload, ViewportGridLayoutItem,
+    ViewportGridNavigatePayload, ViewportGridNavigateResult, ViewportGridSnapshot, ViewportInputBatch,
+    ViewportInputResult, ViewportKeepViewPayload, ViewportPageWindow, ViewportPickPayload,
+    ViewportPickResult, ViewportReplayResult, ViewportRevealPayload, ViewportScenePayload,
+    ViewportSyncPayload, ViewportSyncResult, ViewportVisibilitySnapshot,
 };
 use atlas_media_protocol::{BufferLease, ColorSpace, ImageBufferDescriptor, PixelFormat};
+#[cfg(feature = "e2e")]
+use file_manager::photo_e2e_clipboard;
 use file_manager::{
-    photo_copy_path, photo_inspect_info, photo_move_to_trash, photo_open_default, photo_open_with,
-    photo_reveal_in_file_manager, photo_toggle_fullscreen, photo_undo_trash,
+    photo_copy_file, photo_copy_image, photo_copy_name, photo_copy_path, photo_inspect_info,
+    photo_move_to_trash, photo_open_default, photo_open_with, photo_reveal_in_file_manager,
+    photo_toggle_fullscreen, photo_undo_trash,
 };
 use file_type_host::FileTypeHostState;
 use library_commands::{
-    LIBRARY_DROP_HOVER_EVENT, LIBRARY_FOLDER_GRANTED_EVENT, LIBRARY_FOLDER_REJECTED_EVENT, LibraryScanState,
-    grant_dropped_folder, library_add_to_collection, library_browse_collection_page,
+    LIBRARY_DROP_HOVER_EVENT, LibraryScanState, library_add_to_collection, library_browse_collection_page,
     library_browse_filtered_page, library_browse_locations, library_browse_page, library_cancel_scan,
-    library_choose_folder, library_create_collection, library_delete_collection, library_list_browse_folders,
-    library_list_collections, library_list_recent_libraries, library_open_last_library, library_open_library,
-    library_open_sample_library, library_read_asset_note, library_remove_from_collection,
-    library_rotate_asset, library_rotate_assets, library_scan_folder, library_search_assets,
+    library_cancel_source_scan, library_choose_folder, library_create_collection, library_delete_collection,
+    library_list_browse_folders, library_list_collections, library_list_recent_libraries,
+    library_open_last_library, library_open_library, library_open_sample_library, library_read_asset_note,
+    library_read_source_scan_settings, library_remove_from_collection, library_rotate_asset,
+    library_rotate_assets, library_scan_folder, library_scan_source, library_search_assets,
     library_set_asset_note, library_set_canvas_position, library_set_canvas_positions, library_set_crop,
-    library_set_geometry, library_update_classification, library_update_classifications,
-    library_wait_scan_idle,
+    library_set_geometry, library_set_source_scan_depth, library_source_scan_snapshot,
+    library_update_classification, library_update_classifications, library_wait_scan_idle,
 };
 #[cfg(feature = "e2e")]
 use library_commands::{
-    library_e2e_arm_canvas_persist_fail, library_e2e_arm_scan_pause, library_e2e_grant_folder,
-    library_e2e_release_scan_pause,
+    library_e2e_arm_canvas_persist_fail, library_e2e_arm_scan_pause, library_e2e_arm_source_availability,
+    library_e2e_folder_preparation_snapshot, library_e2e_grant_folder, library_e2e_grant_suspended_folders,
+    library_e2e_release_scan_pause, library_e2e_release_source_availability,
+    library_e2e_source_availability_snapshot,
 };
 #[cfg(feature = "e2e")]
 use library_watcher::LibraryWatchRescanPayload;
@@ -71,8 +111,8 @@ use library_watcher::LibraryWatchState;
 #[cfg(target_os = "linux")]
 use linux_viewport_overlay::LinuxViewportInputSender as OverlayInputSender;
 use media_worker_host::{
-    MediaWorkerState, media_worker_cancel, media_worker_poll_events, media_worker_release_lease,
-    media_worker_restart, media_worker_status, media_worker_submit_preview,
+    MediaWorkerState, PreviewDestination, media_worker_cancel, media_worker_poll_events,
+    media_worker_release_lease, media_worker_restart, media_worker_status, media_worker_submit_preview,
 };
 #[cfg(feature = "e2e")]
 use media_worker_host::{media_worker_e2e_job_outcome, media_worker_e2e_reject_stale_preview};
@@ -88,7 +128,27 @@ use rename_commands::{
 #[cfg(feature = "e2e")]
 use rename_commands::{rename_e2e_arm_interrupt_after_prepare, rename_e2e_run_startup_recovery};
 use rename_recovery::recover_startup_renames;
+#[cfg(any(target_os = "macos", test))]
+#[path = "trash-journal-host.rs"]
+mod trash_journal_host;
 use serde::Deserialize;
+#[cfg(feature = "e2e")]
+use source_query_commands::library_e2e_grant_folders;
+use source_query_commands::{
+    library_browse_source_query, library_choose_catalog_sources, library_choose_folders,
+    library_create_source_query, library_discard_folder_grant, library_list_chosen_sources,
+    library_prepare_source_folders, library_read_source_query, library_read_source_query_items,
+    library_reconcile_source_query_selection, library_remove_chosen_source, library_search_source_query,
+    library_set_source_query_members,
+};
+use source_query_rename_commands::{
+    rename_source_query_operation_report, rename_source_query_operation_status,
+    rename_source_query_operations_list,
+};
+use source_query_rename_mutation::{
+    SourceQueryRenameCommandState, rename_source_query_execute, rename_source_query_preview,
+    rename_source_query_resume_execute, rename_source_query_resume_prepare, rename_source_query_undo_preview,
+};
 use tauri::{AppHandle, DragDropEvent, Emitter, Manager, State, WebviewWindow, WindowEvent};
 #[cfg(any(windows, target_os = "linux"))]
 use tokio::sync::mpsc::{Receiver, channel};
@@ -99,8 +159,8 @@ use tokio::time::{Instant as TokioInstant, MissedTickBehavior};
 #[cfg(feature = "e2e")]
 use viewer_commands::viewer_e2e_open_path;
 use viewer_commands::{
-    DropIntent, ViewerSessionState, classify_drop, enqueue_startup_paths, handle_run_event,
-    last_dropped_image, open_image_path, viewer_choose_image, viewer_consume_pending, viewer_navigate,
+    DropIntent, ViewerSessionState, classify_drop, last_dropped_image, open_image_path,
+    open_image_path_at_revision, viewer_choose_image, viewer_consume_pending, viewer_navigate, viewer_retire,
     viewer_set_wrap, viewer_snapshot,
 };
 #[cfg(any(windows, target_os = "linux"))]
@@ -128,6 +188,18 @@ macro_rules! desktop_invoke_handler {
             viewport_apply_input,
             viewport_benchmark_snapshot,
             viewport_set_scene,
+            viewport_board::viewport_board_snapshot,
+            viewport_board::viewport_board_save,
+            viewport_board::viewport_board_leave,
+            viewport_board_fit::viewport_board_fit,
+            viewport_board_fit::viewport_board_reveal_overview,
+            viewport_board_selection::viewport_board_select,
+            viewport_board_gesture::viewport_board_gesture_context,
+            viewport_board_gesture::viewport_board_gesture,
+            viewport_board_scale::viewport_board_scale_selected,
+            board_commands::library_board_apply,
+            board_commands::library_board_documents,
+            board_commands::library_board_read,
             viewport_pick,
             viewport_reveal_item,
             viewport_visibility_snapshot,
@@ -140,11 +212,24 @@ macro_rules! desktop_invoke_handler {
             viewport_navigate_grid,
             viewport_grid_snapshot,
             viewport_set_focus_inspect,
+            viewport_set_pixel_grid,
+            viewport_read_color,
+            photo_playback_start,
+            photo_playback_action,
             viewport_set_keep_view,
+            viewport_set_compare_link,
             viewport_set_focus_fit_policy,
             preview_cache_set_budget,
             library_scan_folder,
+            library_scan_source,
+            library_source_scan_snapshot,
+            library_cancel_source_scan,
             library_choose_folder,
+            library_choose_folders,
+            library_consume_source_intake,
+            library_capture_source_intent,
+            library_prepare_source_folders,
+            library_discard_folder_grant,
             library_list_recent_libraries,
             library_list_browse_folders,
             library_list_collections,
@@ -155,6 +240,17 @@ macro_rules! desktop_invoke_handler {
             library_open_library,
             library_open_last_library,
             library_open_sample_library,
+            library_read_source_scan_settings,
+            library_set_source_scan_depth,
+            library_list_chosen_sources,
+            library_remove_chosen_source,
+            library_choose_catalog_sources,
+            library_create_source_query,
+            library_read_source_query,
+            library_set_source_query_members,
+            library_browse_source_query,
+            library_search_source_query, library_reconcile_source_query_selection,
+            library_read_source_query_items,
             library_cancel_scan,
             library_wait_scan_idle,
             library_browse_page,
@@ -180,14 +276,24 @@ macro_rules! desktop_invoke_handler {
             media_worker_restart,
             photo_toggle_fullscreen,
             photo_reveal_in_file_manager,
+            photo_copy_file,
+            photo_copy_image,
+            photo_edit_read,
+            photo_edit_preview,
+            photo_edit_save,
+            photo_export_copy,
+            photo_copy_name,
             photo_copy_path,
             photo_move_to_trash,
+            trash_history_commands::photo_read_trash_history,
+            trash_history_commands::photo_apply_trash_history_action,
             photo_undo_trash,
             photo_inspect_info,
             photo_open_default,
             photo_open_with,
             viewer_choose_image,
             viewer_snapshot,
+            viewer_retire,
             viewer_navigate,
             viewer_set_wrap,
             viewer_consume_pending,
@@ -195,10 +301,20 @@ macro_rules! desktop_invoke_handler {
             rename_undo_preview,
             rename_execute,
             rename_operations_list,
+            rename_source_query_operations_list,
+            rename_source_query_operation_status,
+            rename_source_query_operation_report,
+            rename_source_query_preview,
+            rename_source_query_undo_preview,
+            rename_source_query_execute,
+            rename_source_query_resume_prepare,
+            rename_source_query_resume_execute,
             rename_operation_status,
             rename_operation_report,
             rename_resume_prepare,
             rename_resume_execute,
+            native_menu::native_menu_sync,
+            native_menu::native_menu_snapshot,
             $($extra,)*
         ]
     };
@@ -291,22 +407,53 @@ async fn viewport_e2e_window_state(window: WebviewWindow) -> Result<ViewportE2eW
 
 #[cfg(feature = "e2e")]
 #[tauri::command]
+async fn viewport_e2e_gallery_trace(
+    state: State<'_, ViewportState>,
+    action: String,
+) -> Result<serde_json::Value, String> {
+    state
+        .host
+        .lock()
+        .await
+        .as_mut()
+        .ok_or("viewport host not initialized")?
+        .e2e_gallery_trace(&action)
+}
+
+#[cfg(feature = "e2e")]
+#[tauri::command]
 async fn viewport_e2e_surface_snapshot(
+    window: WebviewWindow,
     state: State<'_, ViewportState>,
 ) -> Result<ViewportE2eSurfaceSnapshot, String> {
+    #[cfg(target_os = "macos")]
+    let geometry = macos_viewport::measure(&window).await?;
+    #[cfg(not(target_os = "macos"))]
+    drop(window);
     let host_guard = state.host.lock().await;
-    host_guard.as_ref().map_or_else(
+    let snapshot = host_guard.as_ref().map_or_else(
         || Err("viewport host must be initialized before reading its E2E surface snapshot".to_owned()),
         ViewportHost::e2e_surface_snapshot,
-    )
+    )?;
+    drop(host_guard);
+    #[cfg(target_os = "macos")]
+    let snapshot = geometry.with_actual_extent(snapshot);
+    Ok(snapshot)
 }
 
 #[cfg(feature = "e2e")]
 #[tauri::command]
 async fn viewport_e2e_sync_and_surface_snapshot(
+    window: WebviewWindow,
     state: State<'_, ViewportState>,
     payload: ViewportSyncPayload,
 ) -> Result<ViewportE2eSurfaceSnapshot, String> {
+    #[cfg(target_os = "macos")]
+    let geometry = macos_viewport::measure(&window).await?;
+    #[cfg(target_os = "macos")]
+    let payload = geometry.align(payload);
+    #[cfg(not(target_os = "macos"))]
+    drop(window);
     let (previous_frame_index, immediate_snapshot) = {
         let mut host_guard = state.host.lock().await;
         let host = host_guard
@@ -320,6 +467,8 @@ async fn viewport_e2e_sync_and_surface_snapshot(
         (previous_frame_index, immediate_snapshot)
     };
     if let Some(snapshot) = immediate_snapshot {
+        #[cfg(target_os = "macos")]
+        let snapshot = geometry.with_actual_extent(snapshot);
         return Ok(snapshot);
     }
 
@@ -338,6 +487,8 @@ async fn viewport_e2e_sync_and_surface_snapshot(
             snapshot
         };
         if snapshot.frame_index > previous_frame_index {
+            #[cfg(target_os = "macos")]
+            let snapshot = geometry.with_actual_extent(snapshot);
             return Ok(snapshot);
         }
     }
@@ -454,14 +605,24 @@ async fn viewport_e2e_occlusion_visible(
     Ok(visible)
 }
 
-struct ViewportState {
+pub(crate) struct ViewportState {
     scene_request_generation: AtomicU64,
+    scene_requested_board: Mutex<Option<(uuid::Uuid, u64)>>,
+    playback_request_generation: AtomicU64,
     host: Arc<Mutex<Option<ViewportHost>>>,
     initialization: PersistentInitialization<ViewportHost>,
     animation_loop_started: AtomicBool,
     animation_notify: Arc<Notify>,
     presentation_loop_started: AtomicBool,
     presentation_notify: Arc<Notify>,
+    board_loop_started: AtomicBool,
+    board_notify: Arc<Notify>,
+    board_selection_actions: Mutex<()>,
+    board_pending_gesture: Mutex<Option<viewport_board_gesture::PendingGesture>>,
+    #[cfg(feature = "e2e")]
+    board_e2e_commit_failure: Mutex<Option<viewport_board_gesture::CommitFailureStage>>,
+    #[cfg(feature = "e2e")]
+    scene_e2e_pause: viewport_scene_e2e::ScenePause,
     #[cfg(any(windows, target_os = "linux"))]
     overlay_input_sender: OverlayInputSender,
     #[cfg(any(windows, target_os = "linux"))]
@@ -471,6 +632,51 @@ struct ViewportState {
 }
 
 const VIEWPORT_INITIALIZATION_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn coalesces_board_scene(
+    requested: Option<(uuid::Uuid, u64)>,
+    next: Option<(uuid::Uuid, u64)>,
+    resident: Option<viewport_board_runtime::BoardContext>,
+    generation: u64,
+) -> bool {
+    let Some(next) = next else { return false };
+    if requested == Some(next) {
+        return true;
+    }
+    requested.is_some_and(|previous| previous.0 == next.0 && previous.1 < next.1)
+        && resident.is_some_and(|current| {
+            current.id == next.0 && current.revision == next.1 && current.scope_generation == generation
+        })
+}
+
+impl ViewportState {
+    async fn begin_scene_request(&self, board: Option<(uuid::Uuid, u64)>) -> u64 {
+        let mut requested = self.scene_requested_board.lock().await;
+        let current_generation = self.scene_request_generation.load(Ordering::Acquire);
+        let resident = if board.is_some() && *requested != board {
+            let guard = self.host.lock().await;
+            let context = guard.as_ref().and_then(ViewportHost::board_gesture_context);
+            drop(guard);
+            context
+        } else {
+            None
+        };
+        // A canonical mutation already advanced the resident revision. Its chrome
+        // acknowledgement keeps the scope of a fit/gesture started after that commit.
+        let generation = if coalesces_board_scene(*requested, board, resident, current_generation) {
+            *requested = board;
+            current_generation
+        } else {
+            *requested = board;
+            self.scene_request_generation
+                .fetch_add(1, Ordering::AcqRel)
+                .wrapping_add(1)
+        };
+        // The target and generation must be published under the same semantic lock.
+        drop(requested);
+        generation
+    }
+}
 
 struct PersistentInitialization<T> {
     task: Mutex<Option<tauri::async_runtime::JoinHandle<Result<T, String>>>>,
@@ -510,12 +716,22 @@ impl Default for ViewportState {
         let (overlay_input_sender, overlay_input_receiver) = channel(1_024);
         Self {
             scene_request_generation: AtomicU64::new(0),
+            scene_requested_board: Mutex::new(None),
+            playback_request_generation: AtomicU64::new(0),
             host: Arc::new(Mutex::new(None)),
             initialization: PersistentInitialization::default(),
             animation_loop_started: AtomicBool::new(false),
             animation_notify: Arc::new(Notify::new()),
             presentation_loop_started: AtomicBool::new(false),
             presentation_notify: Arc::new(Notify::new()),
+            board_loop_started: AtomicBool::new(false),
+            board_notify: Arc::new(Notify::new()),
+            board_selection_actions: Mutex::new(()),
+            board_pending_gesture: Mutex::new(None),
+            #[cfg(feature = "e2e")]
+            board_e2e_commit_failure: Mutex::new(None),
+            #[cfg(feature = "e2e")]
+            scene_e2e_pause: viewport_scene_e2e::ScenePause::default(),
             #[cfg(any(windows, target_os = "linux"))]
             overlay_input_sender,
             #[cfg(any(windows, target_os = "linux"))]
@@ -582,9 +798,7 @@ fn ensure_viewport_animation_loop(state: &ViewportState) {
             loop {
                 ticker.tick().await;
                 let now = Instant::now();
-                let elapsed = now
-                    .saturating_duration_since(last_tick)
-                    .min(Duration::from_millis(50));
+                let elapsed = now.saturating_duration_since(last_tick);
                 last_tick = now;
 
                 let should_continue = {
@@ -687,17 +901,62 @@ fn ensure_media_dispatch_loop(app: &AppHandle) {
             if pending.is_empty() {
                 continue;
             }
+            let events = std::mem::take(&mut pending);
+            let mut viewport_events = Vec::new();
+            for event in events {
+                match media.preview_destination(&event) {
+                    Some(PreviewDestination::Thumbnail) => {
+                        let Some((
+                            asset_id,
+                            location_key,
+                            lod,
+                            geometry_revision,
+                            image,
+                            lease,
+                            _display_width,
+                            _display_height,
+                            destination,
+                        )) = media.dispatched_preview_from_event(&event)
+                        else {
+                            continue;
+                        };
+                        if destination != PreviewDestination::Thumbnail {
+                            viewport_events.push(event);
+                            continue;
+                        }
+                        if let Err(error) = persist_thumbnail_preview(
+                            &app,
+                            asset_id,
+                            location_key,
+                            geometry_revision,
+                            lod,
+                            image,
+                            lease,
+                        )
+                        .await
+                        {
+                            eprintln!("thumbnail preview persist failed: {error}");
+                        }
+                    }
+                    Some(PreviewDestination::Viewport) => viewport_events.push(event),
+                    Some(PreviewDestination::NativeImage) | None => {}
+                }
+            }
+            if viewport_events.is_empty() {
+                continue;
+            }
             let viewport_ready = {
                 let Some(state) = app.try_state::<ViewportState>() else {
+                    pending.extend(viewport_events);
                     continue;
                 };
                 state.host.lock().await.is_some()
             };
             if !viewport_ready {
+                pending.extend(viewport_events);
                 continue;
             }
-            let events = std::mem::take(&mut pending);
-            for event in events {
+            for event in viewport_events {
                 let Some((
                     asset_id,
                     location_key,
@@ -707,10 +966,14 @@ fn ensure_media_dispatch_loop(app: &AppHandle) {
                     lease,
                     display_width,
                     display_height,
+                    destination,
                 )) = media.dispatched_preview_from_event(&event)
                 else {
                     continue;
                 };
+                if destination != PreviewDestination::Viewport {
+                    continue;
+                }
                 if let Err(error) = ingest_dispatched_preview(
                     &app,
                     ViewportIngestPreviewPayload {
@@ -739,6 +1002,8 @@ async fn viewport_sync(
     state: State<'_, ViewportState>,
     payload: ViewportSyncPayload,
 ) -> Result<ViewportSyncResult, String> {
+    #[cfg(target_os = "macos")]
+    let payload = macos_viewport::sync_payload(&window, payload).await?;
     let mut host_guard = state.host.lock().await;
     if let Some(lost_host) = host_guard.as_mut().filter(|host| host.is_device_lost()) {
         lost_host.recover_device().await?;
@@ -806,16 +1071,57 @@ async fn viewport_set_scene(
     state: State<'_, ViewportState>,
     payload: ViewportScenePayload,
 ) -> Result<ViewportSyncResult, String> {
-    let generation = state
-        .scene_request_generation
-        .fetch_add(1, Ordering::AcqRel)
-        .wrapping_add(1);
+    let content_context = payload.content_context()?;
+    if matches!(content_context, Some(atlas_app::ViewportContentContext::Board(_)))
+        && !payload.assets.is_empty()
+    {
+        return Err("document scene geometry is owned by the native spatial runtime".to_owned());
+    }
+    // Reserve the intent before bookmark I/O: an outgoing bookmark must never finish
+    // by obtaining a generation newer than a scene that was requested after it.
+    let requested_board = match &content_context {
+        Some(atlas_app::ViewportContentContext::Board(context)) => Some((
+            uuid::Uuid::parse_str(&context.board_id).map_err(|e| e.to_string())?,
+            context.revision,
+        )),
+        _ => None,
+    };
+    let generation = state.begin_scene_request(requested_board).await;
+    if let Some(atlas_app::ViewportContentContext::Board(context)) = &content_context {
+        let next_document = uuid::Uuid::parse_str(&context.board_id).map_err(|e| e.to_string())?;
+        let switching = {
+            let guard = state.host.lock().await;
+            if state.scene_request_generation.load(Ordering::Acquire) != generation {
+                return Err("viewport scene was superseded by a newer request".to_owned());
+            }
+            guard
+                .as_ref()
+                .map(viewport_host::ViewportHost::board_bookmark)
+                .transpose()?
+                .flatten()
+                .is_some_and(|(active, _)| active.id != next_document)
+        };
+        if switching {
+            viewport_board::save_scene_bookmark(&app, state.inner(), generation).await?;
+        }
+        let result = viewport_board::open(app, state.inner(), context.clone(), generation).await;
+        if result.is_err() {
+            viewport_board::recover_failed_open(state.inner(), generation).await;
+        }
+        return result;
+    }
+    viewport_board::save_scene_bookmark(&app, state.inner(), generation).await?;
+    #[cfg(feature = "e2e")]
+    let _scene_pause_completion = state.scene_e2e_pause.wait_after_bookmark().await;
     let load_context = {
         let mut host_guard = state.host.lock().await;
+        if state.scene_request_generation.load(Ordering::Acquire) != generation {
+            return Err("viewport scene was superseded by a newer request".to_owned());
+        }
         let host = host_guard
             .as_mut()
             .ok_or_else(|| "viewport host is not initialized".to_owned())?;
-        let context = match &payload.catalog_context {
+        let context = match &content_context {
             None => {
                 host.clear_layout_catalog();
                 None
@@ -834,20 +1140,54 @@ async fn viewport_set_scene(
     } else {
         None
     };
+    if let Some(atlas_app::ViewportContentContext::SourceQuery(query)) = content_context {
+        let install_app = app.clone();
+        return viewport_catalog::with_current_query(&app, query, move || {
+            let state = install_app.state::<ViewportState>();
+            let mut host_guard = state.host.blocking_lock();
+            install_viewport_scene(
+                state.inner(),
+                &mut host_guard,
+                generation,
+                payload,
+                layout_catalog,
+            )
+        })
+        .await?;
+    }
     let mut host_guard = state.host.lock().await;
+    install_viewport_scene(
+        state.inner(),
+        &mut host_guard,
+        generation,
+        payload,
+        layout_catalog,
+    )
+}
+
+fn install_viewport_scene(
+    state: &ViewportState,
+    host: &mut Option<ViewportHost>,
+    generation: u64,
+    payload: ViewportScenePayload,
+    layout_catalog: Option<(
+        atlas_app::ViewportContentContext,
+        Vec<viewport_catalog::CatalogLayoutAsset>,
+    )>,
+) -> Result<ViewportSyncResult, String> {
     if state.scene_request_generation.load(Ordering::Acquire) != generation {
         return Err("viewport scene was superseded by a newer request".to_owned());
     }
-    let host = host_guard
+    let host = host
         .as_mut()
         .ok_or_else(|| "viewport host must be initialized before setting the scene".to_owned())?;
     if let Some((context, catalog)) = layout_catalog {
+        viewport_catalog::validate_query_resources(&context, &catalog, &payload)?;
         host.set_layout_catalog(context, catalog);
     }
     let result = host.set_scene(payload);
-    notify_pending_viewport_presentation(state.inner(), host);
-    notify_viewport_animation(state.inner(), host);
-    drop(host_guard);
+    notify_pending_viewport_presentation(state, host);
+    notify_viewport_animation(state, host);
     result
 }
 
@@ -882,10 +1222,14 @@ async fn viewport_set_grid_density(
     payload: ViewportGridDensityPayload,
 ) -> Result<ViewportSyncResult, String> {
     let mut host_guard = state.host.lock().await;
-    host_guard.as_mut().map_or_else(
-        || Err("viewport host must be initialized before setting grid density".to_owned()),
-        |host| host.set_grid_density(payload.target_height),
-    )
+    let host = host_guard
+        .as_mut()
+        .ok_or("viewport host must be initialized before setting grid density")?;
+    let result = host.set_grid_density(payload.target_height);
+    notify_viewport_animation(state.inner(), host);
+    notify_pending_viewport_presentation(state.inner(), host);
+    drop(host_guard);
+    result
 }
 
 #[tauri::command]
@@ -950,6 +1294,100 @@ async fn viewport_set_focus_inspect(
 }
 
 #[tauri::command]
+async fn photo_playback_start(
+    state: State<'_, ViewportState>,
+    media: State<'_, MediaWorkerState>,
+    payload: file_manager::PhotoSelectionPayload,
+) -> Result<Option<viewport_host::PlaybackSnapshot>, String> {
+    let request_generation = state
+        .playback_request_generation
+        .fetch_add(1, Ordering::AcqRel)
+        .wrapping_add(1);
+    let decoded = media
+        .request_native_media(
+            payload.asset_id,
+            payload.location_key,
+            atlas_media_protocol::MediaJobKind::DecodeAnimation { max_edge: 1024 },
+        )
+        .await?;
+    let media_worker_host::NativeDecodedMedia::Animation {
+        asset_id,
+        animation,
+        lease,
+    } = decoded
+    else {
+        return Ok(None);
+    };
+    let expected_len = u64::from(animation.stride_bytes)
+        * u64::from(animation.height)
+        * animation.frame_durations_us.len() as u64;
+    let bytes = media.read_verified_lease(&lease, asset_id, expected_len);
+    let _release = media.release_lease(lease.lease_id);
+    let bytes = bytes?;
+    if state.playback_request_generation.load(Ordering::Acquire) != request_generation {
+        return Ok(None);
+    }
+    let mut guard = state.host.lock().await;
+    let host = guard.as_mut().ok_or("viewport is unavailable")?;
+    let Some(item_id) = host
+        .resource_item_id(payload.asset_id, payload.location_key)
+        .map(str::to_owned)
+    else {
+        return Ok(None);
+    };
+    let result = host.install_animation(&item_id, animation, bytes.bytes)?;
+    notify_viewport_animation(state.inner(), host);
+    drop(guard);
+    Ok(result)
+}
+
+#[tauri::command]
+async fn photo_playback_action(
+    state: State<'_, ViewportState>,
+    action: String,
+    value: Option<f64>,
+) -> Result<Option<viewport_host::PlaybackSnapshot>, String> {
+    if action == "stop" {
+        state.playback_request_generation.fetch_add(1, Ordering::AcqRel);
+    }
+    let mut guard = state.host.lock().await;
+    let host = guard.as_mut().ok_or("viewport is unavailable")?;
+    let result = host.playback_action(&action, value)?;
+    notify_viewport_animation(state.inner(), host);
+    drop(guard);
+    Ok(result)
+}
+
+#[tauri::command]
+async fn viewport_set_pixel_grid(
+    state: State<'_, ViewportState>,
+    enabled: bool,
+) -> Result<ViewportSyncResult, String> {
+    let mut host_guard = state.host.lock().await;
+    let host = host_guard
+        .as_mut()
+        .ok_or("viewport must be initialized before pixel inspection")?;
+    let result = host.set_pixel_grid(enabled)?;
+    drop(host_guard);
+    state.presentation_notify.notify_one();
+    Ok(result)
+}
+
+#[tauri::command]
+async fn viewport_read_color(
+    state: State<'_, ViewportState>,
+    payload: ViewportPickPayload,
+) -> Result<atlas_app::ViewportColorReadout, String> {
+    let mut host_guard = state.host.lock().await;
+    let host = host_guard
+        .as_mut()
+        .ok_or("viewport must be initialized before color inspection")?;
+    let result = host.read_color(payload);
+    drop(host_guard);
+    result
+}
+
+#[tauri::command]
 async fn viewport_set_keep_view(
     state: State<'_, ViewportState>,
     payload: ViewportKeepViewPayload,
@@ -959,6 +1397,21 @@ async fn viewport_set_keep_view(
         .as_mut()
         .ok_or_else(|| "viewport host must be initialized before keep view".to_owned())?;
     let result = host.set_keep_view(payload.keep_view)?;
+    notify_viewport_animation(state.inner(), host);
+    drop(host_guard);
+    Ok(result)
+}
+
+#[tauri::command]
+async fn viewport_set_compare_link(
+    state: State<'_, ViewportState>,
+    payload: ViewportCompareLinkPayload,
+) -> Result<ViewportSyncResult, String> {
+    let mut host_guard = state.host.lock().await;
+    let host = host_guard
+        .as_mut()
+        .ok_or_else(|| "viewport host must be initialized before compare link".to_owned())?;
+    let result = host.set_compare_linked(payload.linked)?;
     notify_viewport_animation(state.inner(), host);
     drop(host_guard);
     Ok(result)
@@ -1051,6 +1504,7 @@ async fn viewport_displayed_preview(
             screen_css_height: None,
             dpi_scale: 1.0,
             zoom_percent: None,
+            preview_limited: false,
         },
         ViewportHost::displayed_preview_snapshot,
     ))
@@ -1113,6 +1567,101 @@ async fn viewport_ingest_preview(
     ingest_dispatched_preview(&app, payload).await
 }
 
+/// Search thumbnails use the same lease check and cache write as viewport previews.
+/// They do not queue pixels, record dimensions, or present a Photo item.
+async fn persist_thumbnail_preview(
+    app: &AppHandle,
+    asset_id: uuid::Uuid,
+    location_key: uuid::Uuid,
+    geometry_revision: u64,
+    lod: u16,
+    image: ImageBufferDescriptor,
+    lease: BufferLease,
+) -> Result<(), String> {
+    let media_state = app.state::<MediaWorkerState>();
+    let release_with_error = |message: String| {
+        let _release_result = media_state.release_lease(lease.lease_id);
+        Err(message)
+    };
+    if image.pixel_format != PixelFormat::Rgba8Unorm || image.color_space != ColorSpace::Srgb {
+        return release_with_error("thumbnail preview only accepts sRGB RGBA8".to_owned());
+    }
+    let Some(expected_stride) = image.width.checked_mul(4) else {
+        return release_with_error("thumbnail preview stride overflow".to_owned());
+    };
+    if image.stride_bytes != expected_stride {
+        return release_with_error(format!(
+            "unsupported thumbnail preview stride: expected {expected_stride}, got {}",
+            image.stride_bytes
+        ));
+    }
+    let Some(expected_byte_len) = u64::from(image.stride_bytes).checked_mul(u64::from(image.height)) else {
+        return release_with_error("thumbnail preview byte length overflow".to_owned());
+    };
+    let verified = match media_state.read_verified_lease(&lease, asset_id, expected_byte_len) {
+        Ok(verified) => verified,
+        Err(error) => return release_with_error(error),
+    };
+    if verified.source.location_key != location_key {
+        return release_with_error("media lease capability does not match the requested location".to_owned());
+    }
+    let bytes = verified.bytes;
+    let actual_content_hash = format!("blake3:{}", blake3::hash(&bytes).to_hex());
+    if actual_content_hash != image.content_hash {
+        return release_with_error(
+            "thumbnail preview descriptor hash does not match the lease payload".to_owned(),
+        );
+    }
+    let (cache_path, _cache_warning) = if should_persist_preview_lod(lod) {
+        let cache_app = app.clone();
+        let cache_descriptor = image.clone();
+        let cache_source_path = media_state.source_path(asset_id, location_key).ok();
+        let cache_result = tokio::task::spawn_blocking(move || {
+            persist_preview(
+                &cache_app,
+                asset_id,
+                geometry_revision,
+                lod,
+                &verified.source,
+                cache_source_path.as_deref(),
+                &cache_descriptor,
+                &bytes,
+            )
+        })
+        .await;
+        match cache_result {
+            Ok(Ok(persisted)) => (persisted.map(|entry| entry.relative_path), None),
+            Ok(Err(error)) => (None, Some(error)),
+            Err(error) => (
+                None,
+                Some(format!("thumbnail preview cache task failed: {error}")),
+            ),
+        }
+    } else {
+        (None, None)
+    };
+    let release_result = media_state.release_lease(lease.lease_id);
+    match release_result {
+        Ok(()) => {
+            if let Some(cache_path) = &cache_path {
+                let _ = app.emit(
+                    "viewport://preview-cached",
+                    preview_cache::PreviewCacheNotification {
+                        asset_id,
+                        location_key,
+                        geometry_revision,
+                        cache_path,
+                    },
+                );
+            }
+            Ok(())
+        }
+        Err(error) => Err(format!(
+            "thumbnail preview cached but lease release failed: {error}"
+        )),
+    }
+}
+
 async fn ingest_dispatched_preview(
     app: &AppHandle,
     payload: ViewportIngestPreviewPayload,
@@ -1163,23 +1712,24 @@ async fn ingest_dispatched_preview(
 
     let render_result = {
         let mut host_guard = viewport_state.host.lock().await;
-        match host_guard.as_mut() {
-            Some(host) => {
-                let result = host.queue_preview(
-                    location_key.as_u128(),
+        host_guard.as_mut().map_or_else(
+            || Err("viewport host must be initialized before preview ingestion".to_owned()),
+            |host| {
+                let result = host.queue_resource_preview(
+                    asset_id,
+                    location_key,
                     lod,
                     image.width,
                     image.height,
                     bytes.clone(),
                 );
                 if let (Some(width), Some(height)) = (display_width, display_height) {
-                    host.note_source_pixels(location_key.as_u128(), width, height);
+                    host.note_resource_source_pixels(asset_id, location_key, width, height);
                 }
                 notify_pending_viewport_presentation(viewport_state.inner(), host);
                 result
-            }
-            None => Err("viewport host must be initialized before preview ingestion".to_owned()),
-        }
+            },
+        )
     };
     let viewport = match render_result {
         Ok(Some(viewport)) => viewport,
@@ -1229,6 +1779,17 @@ async fn ingest_dispatched_preview(
             if let Ok(Some(page)) = viewer.present_item(location_key) {
                 let _ = app.emit(viewer_commands::VIEWER_SNAPSHOT_EVENT, &page);
             }
+            if let Some(cache_path) = &cache_path {
+                let _ = app.emit(
+                    "viewport://preview-cached",
+                    preview_cache::PreviewCacheNotification {
+                        asset_id,
+                        location_key,
+                        geometry_revision,
+                        cache_path,
+                    },
+                );
+            }
             Ok(PreviewIngestResult {
                 viewport,
                 cache_path,
@@ -1272,8 +1833,9 @@ async fn viewport_load_cached_preview(
     let mut host_guard = state.host.lock().await;
     match host_guard.as_mut() {
         Some(host) => {
-            let result = host.queue_preview(
-                location_key.as_u128(),
+            let result = host.queue_resource_preview(
+                asset_id,
+                location_key,
                 lod,
                 preview.width,
                 preview.height,
@@ -1385,35 +1947,97 @@ fn install_viewport_presentation_events(app: &AppHandle) {
 }
 
 fn emit_library_drop_result(app: &AppHandle, paths: &[PathBuf]) {
+    dispatch_open_paths(app, paths, false);
+}
+
+fn queue_source_notice(app: &AppHandle, notice: Option<source_intake::SourceIntakeNotice>) {
+    if let Ok(Some(previous)) = app.state::<source_intake::SourceIntakeState>().replace(notice) {
+        let _ = app.state::<LibraryScanState>().discard_folder_grant(previous);
+    }
+    let _ = app.emit(source_intake::SOURCE_INTAKE_AVAILABLE_EVENT, ());
+}
+
+fn dispatch_open_paths(app: &AppHandle, paths: &[PathBuf], startup: bool) {
+    use source_intake::{SourceFolderIntake, SourceIntakeNotice};
+    let reject = |code: &str| {
+        queue_source_notice(
+            app,
+            Some(SourceIntakeNotice::Rejected {
+                code: code.to_owned(),
+            }),
+        );
+    };
     match classify_drop(paths) {
         DropIntent::Images => {
-            if let Some(path) = last_dropped_image(paths)
-                && let Err(error) = open_image_path(app, &path)
-            {
-                let _ = app.emit(LIBRARY_FOLDER_REJECTED_EVENT, error);
+            queue_source_notice(app, None);
+            if let Some(path) = last_dropped_image(paths) {
+                let result = if startup {
+                    let state = app.state::<ViewerSessionState>();
+                    state.enqueue_open_path(path).and_then(|()| {
+                        let (path, revision) = state.take_pending_path()?.ok_or("missing startup image")?;
+                        open_image_path_at_revision(app, &path, revision)
+                    })
+                } else {
+                    open_image_path(app, &path)
+                };
+                if result.is_err() {
+                    reject("imageOpenFailed");
+                }
             }
         }
         DropIntent::Mixed => {
+            queue_source_notice(app, None);
             if let Some(path) = last_dropped_image(paths) {
                 let _ = open_image_path(app, &path);
             }
-            let _ = app.emit(LIBRARY_FOLDER_REJECTED_EVENT, "mixedDropPartial");
+            reject("mixedDropPartial");
         }
         DropIntent::Rejected => {
-            let _ = app.emit(LIBRARY_FOLDER_REJECTED_EVENT, "folderRequired");
+            reject("folderRequired");
         }
         DropIntent::Folder => {
             let state = app.state::<LibraryScanState>();
-            match grant_dropped_folder(&state, paths) {
-                Ok(grant_id) => {
-                    let _ = app.emit(LIBRARY_FOLDER_GRANTED_EVENT, grant_id);
+            match state.grant_folder_batch(paths) {
+                Ok(batch_grant_id) => {
+                    if let Ok(viewer_open_revision) = app.state::<ViewerSessionState>().begin_open() {
+                        queue_source_notice(
+                            app,
+                            Some(SourceIntakeNotice::Folders {
+                                intake: SourceFolderIntake {
+                                    batch_grant_id,
+                                    viewer_open_revision,
+                                },
+                            }),
+                        );
+                    } else {
+                        let _ = state.discard_folder_grant(batch_grant_id);
+                        reject("folderBatchRejected");
+                    }
                 }
-                Err(code) => {
-                    let _ = app.emit(LIBRARY_FOLDER_REJECTED_EVENT, code);
-                }
+                Err(_) => reject("folderBatchRejected"),
             }
         }
     }
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects State by value for this command"
+)]
+fn library_consume_source_intake(
+    state: State<'_, source_intake::SourceIntakeState>,
+) -> Result<Option<source_intake::SourceIntakeNotice>, String> {
+    state.take()
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects State by value for this command"
+)]
+fn library_capture_source_intent(state: State<'_, ViewerSessionState>) -> Result<u64, String> {
+    state.begin_open()
 }
 
 #[cfg(feature = "e2e")]
@@ -1461,6 +2085,44 @@ fn library_e2e_watch_snapshot(
     state.e2e_last_rescan()
 }
 
+#[cfg(feature = "e2e")]
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects managed State by value for E2E"
+)]
+fn library_e2e_source_watch_snapshot(
+    state: State<'_, LibraryWatchState>,
+    root_id: uuid::Uuid,
+) -> Result<Option<LibraryWatchRescanPayload>, String> {
+    state.e2e_last_rescan_for_source(root_id)
+}
+
+#[cfg(feature = "e2e")]
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects managed State by value for E2E"
+)]
+fn library_e2e_watched_sources(
+    state: State<'_, LibraryWatchState>,
+) -> Result<Vec<(uuid::Uuid, uuid::Uuid)>, String> {
+    state.e2e_watched_sources()
+}
+
+#[cfg(feature = "e2e")]
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects managed State by value for E2E"
+)]
+fn library_e2e_stop_source_watch(
+    state: State<'_, LibraryWatchState>,
+    root_id: uuid::Uuid,
+) -> Result<bool, String> {
+    state.stop_root(root_id)
+}
+
 /// Starts the desktop application and installs its native commands and plugins.
 ///
 /// # Errors
@@ -1474,13 +2136,20 @@ pub fn run() -> Result<(), tauri::Error> {
     let builder = builder
         .plugin(tauri_plugin_wdio::init())
         .plugin(tauri_plugin_wdio_webdriver::init());
-    let builder = builder
-        .setup(|app| {
+    let builder = filmstrip_thumbnail::install(builder).setup(|app| {
             let app_data_directory = app_data_directory(app.handle()).map_err(std::io::Error::other)?;
             let database_path = catalog_migration::prepare_catalog_database(&app_data_directory)
                 .map_err(std::io::Error::other)?;
             let recovery = recover_startup_renames(&database_path)
                 .map_err(|error| std::io::Error::other(error.to_string()))?;
+            #[cfg(target_os = "macos")]
+            {
+                let pending = trash_journal_host::recover_startup(&database_path)
+                    .map_err(std::io::Error::other)?;
+                if pending != 0 {
+                    eprintln!("trash recovery: {pending} operations still require recovery");
+                }
+            }
             if recovery != atlas_rename_runtime::RenameStartupRecoveryReport::default() {
                 eprintln!(
                     "rename startup recovery: recovered={}, cancelled={}, rolled_back={}, attention_required={}",
@@ -1495,14 +2164,16 @@ pub fn run() -> Result<(), tauri::Error> {
             schedule_preview_cache_maintenance(app.handle().clone());
             app.manage(MediaWorkerState::start(app.handle()));
             app.manage(FileTypeHostState::start(app.handle()));
-            let viewer_state = app.state::<ViewerSessionState>();
-            enqueue_startup_paths(&viewer_state).map_err(std::io::Error::other)?;
-            if let Some(path) = viewer_state.take_pending_path().map_err(std::io::Error::other)? {
-                let _ = open_image_path(app.handle(), &path);
-            }
+            let startup_paths = std::env::args_os().skip(1).map(PathBuf::from)
+                .filter(|path| path.is_file() || path.is_dir()).collect::<Vec<_>>();
+            if !startup_paths.is_empty() { dispatch_open_paths(app.handle(), &startup_paths, true); }
             ensure_media_dispatch_loop(app.handle());
             install_library_drop_target(app.handle());
             install_viewport_presentation_events(app.handle());
+            let native_menu = native_menu::NativeMenuRegistry::default();
+            native_menu::install(app.handle(), &native_menu).map_err(std::io::Error::other)?;
+            native_menu::listen(app.handle());
+            app.manage(native_menu);
             #[cfg(target_os = "linux")]
             linux_window::install(app.handle());
             #[cfg(windows)]
@@ -1515,30 +2186,55 @@ pub fn run() -> Result<(), tauri::Error> {
         .manage(ViewportState::default())
         .manage(ViewerSessionState::default())
         .manage(LibraryScanState::default())
+        .manage(source_intake::SourceIntakeState::default())
         .manage(LibraryWatchState::default())
-        .manage(RenameCommandState::default());
+        .manage(RenameCommandState::default())
+        .manage(SourceQueryRenameCommandState::default());
     #[cfg(feature = "e2e")]
     let builder = builder.invoke_handler(desktop_invoke_handler![
         app_e2e_request_exit,
         app_e2e_process_id,
         viewport_e2e_arm_surface_fault,
+        viewport_board_gesture::viewport_e2e_arm_board_commit_failure,
+        viewport_board_gesture::viewport_e2e_board_resize_points,
+        viewport_scene_e2e::viewport_e2e_arm_scene_pause,
+        viewport_scene_e2e::viewport_e2e_scene_pause_reached,
+        viewport_scene_e2e::viewport_e2e_release_scene_pause,
+        viewport_scene_e2e::viewport_e2e_scene_pause_completed,
         viewport_e2e_destroy_device,
         viewport_e2e_mark_device_lost,
         viewport_e2e_emit_resume,
         viewport_e2e_occlusion_visible,
+        photo_e2e_clipboard,
+        photo_e2e_export_copy,
         viewport_e2e_present,
         viewport_e2e_reset_benchmark,
         viewport_e2e_surface_snapshot,
+        viewport_e2e_gallery_trace,
         viewport_e2e_sync_and_surface_snapshot,
         viewport_e2e_window_state,
         library_e2e_arm_canvas_persist_fail,
         library_e2e_arm_scan_pause,
         library_e2e_drop_paths,
         library_e2e_grant_folder,
+        library_e2e_grant_folders,
+        library_e2e_grant_suspended_folders,
+        library_e2e_folder_preparation_snapshot,
+        library_e2e_arm_source_availability,
+        library_e2e_release_source_availability,
+        library_e2e_source_availability_snapshot,
         library_e2e_inject_watch_overflow,
         library_e2e_release_scan_pause,
         library_e2e_set_drop_hover,
         library_e2e_watch_snapshot,
+        library_e2e_source_watch_snapshot,
+        file_manager::photo_e2e_restore_owned_trash_fixture,
+        file_manager::photo_e2e_trash_undo_available,
+        file_manager::photo_e2e_arm_trash_interrupt,
+        file_manager::photo_e2e_trash_interrupt_reached,
+        file_manager::photo_e2e_trash_recovery_probe,
+        library_e2e_watched_sources,
+        library_e2e_stop_source_watch,
         preview_cache_e2e_snapshot,
         media_worker_e2e_job_outcome,
         media_worker_e2e_reject_stale_preview,
@@ -1550,7 +2246,18 @@ pub fn run() -> Result<(), tauri::Error> {
     let builder = builder.invoke_handler(desktop_invoke_handler![]);
 
     builder.build(tauri::generate_context!())?.run(|app, event| {
-        handle_run_event(app, &event);
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
+        if let tauri::RunEvent::Opened { urls } = &event {
+            let paths = urls
+                .iter()
+                .filter_map(|url| url.to_file_path().ok())
+                .collect::<Vec<_>>();
+            if !paths.is_empty() {
+                emit_library_drop_result(app, &paths);
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
+        let _ = (app, event);
     });
     Ok(())
 }
@@ -1602,5 +2309,46 @@ mod viewport_initialization_tests {
         assert_eq!(value, 7);
         assert_eq!(starts.load(Ordering::SeqCst), 1);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod viewport_scene_request_tests {
+    use super::{Ordering, ViewportState, coalesces_board_scene, viewport_board_runtime::BoardContext};
+    #[test]
+    fn committed_revision_acknowledgement_keeps_only_the_current_resident_scope() {
+        let id = uuid::Uuid::new_v4();
+        let previous = Some((id, 7));
+        let next = Some((id, 8));
+        let resident = BoardContext {
+            id,
+            revision: 8,
+            scope_generation: 3,
+        };
+        assert!(coalesces_board_scene(previous, next, Some(resident), 3));
+        assert!(!coalesces_board_scene(previous, next, Some(resident), 4));
+        assert!(!coalesces_board_scene(None, next, Some(resident), 3));
+        assert!(!coalesces_board_scene(previous, None, Some(resident), 3));
+        assert!(!coalesces_board_scene(previous, Some((id, 9)), Some(resident), 3));
+        assert!(!coalesces_board_scene(
+            previous,
+            Some((uuid::Uuid::new_v4(), 8)),
+            Some(resident),
+            3
+        ));
+        assert!(!coalesces_board_scene(next, previous, Some(resident), 3));
+    }
+    #[tokio::test]
+    async fn same_board_coalesces_but_an_intervening_departure_requires_a_new_intent() {
+        let state = ViewportState::default();
+        let board = (uuid::Uuid::new_v4(), 7);
+        let first = state.begin_scene_request(Some(board)).await;
+        assert_eq!(first, state.begin_scene_request(Some(board)).await);
+        let outgoing = state.begin_scene_request(None).await;
+        let newer = state.begin_scene_request(Some(board)).await;
+        assert!(newer > outgoing && outgoing > first);
+        assert_eq!(state.scene_request_generation.load(Ordering::Acquire), newer);
+        assert_eq!(newer, state.begin_scene_request(Some(board)).await);
+        assert!(state.begin_scene_request(Some((board.0, board.1 + 1))).await > newer);
     }
 }

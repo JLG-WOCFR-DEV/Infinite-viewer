@@ -5,7 +5,10 @@ use atlas_native_path_key::{NativePathKey, NativePathKind, NativePathPlatform};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::{MAX_RENAME_BATCH_ENTRIES, RenameFingerprint, TransitionKind};
+use crate::{
+    MAX_RENAME_BATCH_ENTRIES, RenameEntryRoot, RenameFingerprint, RenameOwner, SourceQueryRenameContext,
+    TransitionKind,
+};
 
 /// Immutable provenance of one durable rename operation.
 ///
@@ -364,6 +367,8 @@ pub struct PreparedRenameOperation {
     analysis_hash: [u8; 32],
     created_at_ms: i64,
     entries: Box<[PreparedRenameEntry]>,
+    source_query: Option<SourceQueryRenameContext>,
+    entry_roots: Box<[RenameEntryRoot]>,
 }
 
 impl PreparedRenameOperation {
@@ -457,6 +462,8 @@ impl PreparedRenameOperation {
             analysis_hash,
             created_at_ms,
             entries: entries.into_boxed_slice(),
+            source_query: None,
+            entry_roots: Box::new([]),
         })
     }
 
@@ -466,10 +473,78 @@ impl PreparedRenameOperation {
         self.operation_id
     }
 
-    /// Returns the durable catalogue root identifier.
+    /// Returns the actual root anchor retained by the legacy journal body.
+    /// Aggregate consumers must use [`Self::owner`] for semantic ownership.
     #[must_use]
     pub const fn root_id(&self) -> Uuid {
         self.root_id
+    }
+
+    /// Returns the explicit semantic owner, without disguising a query as a root.
+    #[must_use]
+    pub const fn owner(&self) -> RenameOwner {
+        match self.source_query {
+            Some(context) => RenameOwner::SourceQuery(context),
+            None => RenameOwner::Root(self.root_id),
+        }
+    }
+
+    /// Binds the complete physical batch to an aggregate and every entry's actual root.
+    ///
+    /// # Errors
+    /// Rejects nil, duplicate, missing or extra bindings and a repeated owner assignment.
+    pub fn with_source_query(
+        mut self,
+        context: SourceQueryRenameContext,
+        roots: Vec<RenameEntryRoot>,
+    ) -> Result<Self, RenameJournalError> {
+        if context.query_id.is_nil()
+            || context.expected_revision > 9_223_372_036_854_775_807
+            || self.source_query.is_some()
+            || roots.len() != self.entries.len()
+            || roots
+                .iter()
+                .any(|root| root.location_id.is_nil() || root.root_id.is_nil())
+        {
+            return Err(RenameJournalError::InvalidPersistentIdentity);
+        }
+        let mut bindings = roots
+            .into_iter()
+            .map(|root| (root.location_id, root.root_id))
+            .collect::<std::collections::HashMap<_, _>>();
+        if bindings.len() != self.entries.len() {
+            return Err(RenameJournalError::DuplicateLocation);
+        }
+        let mut ordered = Vec::with_capacity(self.entries.len());
+        for entry in &self.entries {
+            let root_id = bindings
+                .remove(&entry.location_id)
+                .ok_or(RenameJournalError::InvalidPersistentIdentity)?;
+            ordered.push(RenameEntryRoot {
+                location_id: entry.location_id,
+                root_id,
+            });
+        }
+        self.root_id = ordered[0].root_id;
+        self.entry_roots = ordered.into_boxed_slice();
+        self.source_query = Some(context);
+        Ok(self)
+    }
+
+    /// Returns the actual root frozen for one selected location.
+    #[must_use]
+    pub fn entry_root(&self, location_id: Uuid) -> Option<Uuid> {
+        if self.source_query.is_none() {
+            return self
+                .entries
+                .iter()
+                .any(|entry| entry.location_id == location_id)
+                .then_some(self.root_id);
+        }
+        self.entry_roots
+            .iter()
+            .find(|root| root.location_id == location_id)
+            .map(|root| root.root_id)
     }
 
     /// Marks this newly prepared forward operation as the inverse of one completed forward parent.
@@ -663,6 +738,84 @@ mod tests {
             None,
             publish_order,
         ))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn source_owner_requires_complete_unique_real_root_bindings() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{RenameEntryRoot, RenameOwner, SourceQueryRenameContext};
+        use uuid::Uuid;
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        let operation = PreparedRenameOperation::new(
+            Uuid::new_v4(),
+            a,
+            [1; 32],
+            [2; 32],
+            1,
+            vec![
+                prepared_entry(first, "/tmp/a.png", "/tmp/.stage-a", 0)?,
+                prepared_entry(second, "/tmp/b.png", "/tmp/.stage-b", 1)?,
+            ],
+        )?;
+        let context = SourceQueryRenameContext {
+            query_id: Uuid::new_v4(),
+            expected_revision: 2,
+        };
+        let roots = vec![
+            RenameEntryRoot {
+                location_id: second,
+                root_id: b,
+            },
+            RenameEntryRoot {
+                location_id: first,
+                root_id: a,
+            },
+        ];
+        let scoped = operation.clone().with_source_query(context, roots.clone())?;
+        assert_eq!(scoped.owner(), RenameOwner::SourceQuery(context));
+        assert_eq!(scoped.root_id(), a);
+        assert_eq!(scoped.entry_root(second), Some(b));
+        assert_eq!(scoped.entry_root(Uuid::new_v4()), None);
+        assert!(scoped.with_source_query(context, roots.clone()).is_err());
+        assert!(
+            operation
+                .clone()
+                .with_source_query(context, roots[..1].to_vec())
+                .is_err()
+        );
+        assert!(
+            operation
+                .clone()
+                .with_source_query(context, vec![roots[0], roots[0]])
+                .is_err()
+        );
+        assert!(
+            operation
+                .clone()
+                .with_source_query(
+                    SourceQueryRenameContext {
+                        query_id: Uuid::nil(),
+                        ..context
+                    },
+                    roots.clone()
+                )
+                .is_err()
+        );
+        assert!(
+            operation
+                .with_source_query(
+                    SourceQueryRenameContext {
+                        expected_revision: u64::MAX,
+                        ..context
+                    },
+                    roots
+                )
+                .is_err()
+        );
+        Ok(())
     }
 
     #[test]

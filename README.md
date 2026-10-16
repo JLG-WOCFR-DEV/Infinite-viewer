@@ -1,5 +1,11 @@
 # Infinite Viewer
 
+> Exécution V1 en cours : [roadmap IA et effort du 10 octobre 2026](docs/plans/2026-10-10-v1-finalisation-roadmap.md).
+> Elle couvre Photo, Grille, Moodboards, qualification et distribution ; les bilans ci-dessous restent historiques.
+
+> Dernier bilan : [finalisation du 2 octobre 2026](docs/bilan-finalisation-2026-10-02.md).
+> Il décrit les corrections et vérifications locales actuelles, ainsi que les conditions restantes de distribution.
+
 Infinite Viewer est un projet d’application desktop locale pour macOS et Windows, centré sur trois usages qui doivent
 finir par former un même flux de travail :
 
@@ -10,6 +16,15 @@ finir par former un même flux de travail :
 Le cap produit combine l’échelle spatiale d’un viewer comme Atlas avec la rapidité d’outils tels que Shottr ou
 Flameshot. Le projet privilégie la fluidité et accepte des implémentations macOS et Windows différentes lorsqu’une
 abstraction commune dégraderait les performances ou l’intégration native.
+
+> **État au 2 octobre 2026 : deux défauts corrigés ; qualification complète encore ouverte.** Les 564 tests unitaires,
+> 55 tests navigateur, Rustdoc et les audits de dépendances passent. La recette native complète a d’abord réussi ses
+> 52 tests ; le dernier passage sous charge de compilation en réussit 51 et dépasse le budget Canvas de 5 secondes.
+> Le diagnostic des couleurs fournit les valeurs attendues, mais son blocage intermittent antérieur reste ouvert.
+> La distribution signée et la qualification Windows de ces sources restent à préparer ; le bundle est désactivé.
+> Les modifications restent non commitées.
+
+Historique Windows conservé :
 
 > **État au 29 août 2026 : prototype Viewer et renommage prouvés localement sur Windows, pas application
 > distribuable.** Au SHA `82b22e0`, le binaire canonique passe deux redémarrages Tauri puis le smoke WebView2 19/19,

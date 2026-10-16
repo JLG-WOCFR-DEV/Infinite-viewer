@@ -1,6 +1,4 @@
-#[cfg(feature = "e2e")]
-use std::collections::HashSet;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,13 +14,18 @@ use atlas_app::{
     CanvasPositionEntryPayload, CanvasPositionUpdatePayload, CollectionMembershipMutationPayload,
     ManualCollectionSummaryPayload, NormalizedCropPayload, RecentLibrarySummaryPayload,
     ReopenedLibraryPayload, RotationDirection, ScanFolderResult, ScanIssuePayload, ScanProgressPayload,
-    SearchBrowsePagePayload,
+    SearchBrowsePagePayload, SourceScanCancellationPayload, SourceScanDepthPayload, SourceScanGrantPayload,
+    SourceScanRequestPayload, SourceScanResultPayload, SourceScanSettingsPayload, SourceScanStatePayload,
 };
 use catalog_store::{
     AssetClassificationUpdate, BrowseAssetRecord, BrowseClassificationFilter, BrowseFolder, BrowseSort,
     BrowseSortDirection, BrowseSortField, CanvasRect, CatalogStore, CatalogStoreConfig, LibraryRootSummary,
 };
-use library_scanner::{ScanCancellationToken, ScanOptions, ScanProgress, ScanSession};
+use library_scanner::{
+    ScanAdmissionRegistry, ScanAdmissionSnapshot, ScanAdmissionToken, ScanCancellationToken, ScanOptions,
+    ScanProgress, ScanSession,
+};
+use serde::Deserialize;
 use tauri::{AppHandle, Manager, State, ipc::Channel};
 use tauri_plugin_dialog::DialogExt;
 use tokio::sync::Notify;
@@ -30,7 +33,14 @@ use uuid::Uuid;
 
 use crate::app_paths::app_data_directory;
 use crate::file_type_host::FileTypeHostState;
+use crate::folder_admission::{
+    BatchReservation, FolderGrants, FolderPreparation, GrantedFolder, probe_folder_identity,
+};
 use crate::library_watcher::LibraryWatchState;
+use crate::viewer_commands::SessionGeometryAction;
+
+#[cfg(test)]
+mod scan_admission_bench;
 
 const MAX_BROWSE_PAGE_SIZE: usize = 5_000;
 const MAX_BROWSE_LOCATION_KEYS: usize = 10_000;
@@ -41,11 +51,8 @@ const SCAN_LEASE_DURATION_MS: i64 = 30_000;
 const SCAN_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 const SCAN_HEARTBEAT_BUSY_RETRY: Duration = Duration::from_millis(250);
 const SCAN_IDLE_WAIT_TIMEOUT: Duration = Duration::from_secs(1);
-const MAX_PRE_CANCELLED_SCANS: usize = 1_024;
-const MAX_FOLDER_GRANTS: usize = 1_024;
+pub const SOURCE_SCAN_CANCELLED: &str = "sourceScanCancelled";
 const MAX_RECENT_LIBRARIES: usize = 24;
-pub const LIBRARY_FOLDER_GRANTED_EVENT: &str = "library://folder-granted";
-pub const LIBRARY_FOLDER_REJECTED_EVENT: &str = "library://folder-rejected";
 pub const LIBRARY_DROP_HOVER_EVENT: &str = "library://drop-hover";
 
 const SAMPLE_LIBRARY_FILES: &[(&str, &[u8])] = &[
@@ -62,33 +69,6 @@ const SAMPLE_LIBRARY_FILES: &[(&str, &[u8])] = &[
         include_bytes!("../resources/sample-library/03-grid.png"),
     ),
 ];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DroppedFolderError {
-    FolderRequired,
-    SingleFolderRequired,
-}
-
-impl DroppedFolderError {
-    #[must_use]
-    pub const fn as_code(self) -> &'static str {
-        match self {
-            Self::FolderRequired => "folderRequired",
-            Self::SingleFolderRequired => "singleFolderRequired",
-        }
-    }
-}
-
-pub fn select_dropped_folder(paths: &[PathBuf]) -> Result<PathBuf, DroppedFolderError> {
-    if paths.iter().any(|path| !path.is_dir()) {
-        return Err(DroppedFolderError::FolderRequired);
-    }
-    match paths {
-        [folder] => Ok(folder.clone()),
-        [] => Err(DroppedFolderError::FolderRequired),
-        _ => Err(DroppedFolderError::SingleFolderRequired),
-    }
-}
 
 pub fn write_sample_library(destination: &Path) -> Result<(), String> {
     fs::create_dir_all(destination)
@@ -110,9 +90,12 @@ type ScanHeartbeatStop = Arc<(Mutex<bool>, Condvar)>;
 #[derive(Debug, Clone, Default)]
 pub struct LibraryScanState {
     registry: Arc<Mutex<LibraryScanRegistry>>,
-    folder_grants: Arc<Mutex<HashMap<Uuid, PathBuf>>>,
+    folder_grants: Arc<Mutex<FolderGrants>>,
+    source_changes: Arc<tokio::sync::Mutex<()>>,
     #[cfg(feature = "e2e")]
     e2e_pause: E2eScanPause,
+    #[cfg(feature = "e2e")]
+    e2e_availability: Arc<Mutex<HashMap<Uuid, (Uuid, bool)>>>,
     e2e_canvas_persist_fail: Arc<AtomicBool>,
 }
 
@@ -160,15 +143,17 @@ impl E2eScanPause {
 
 #[derive(Debug, Default)]
 struct LibraryScanRegistry {
+    admission: ScanAdmissionRegistry,
     active: HashMap<Uuid, ActiveScanEntry>,
-    pre_cancelled: VecDeque<Uuid>,
+    removing_sources: HashSet<Uuid>,
 }
 
 #[derive(Debug, Clone)]
 struct ActiveScanEntry {
-    cancellation: ScanCancellationToken,
+    cancelled: Arc<Notify>,
     finished: Arc<ScanFinishedSignal>,
     heartbeat_stop: ScanHeartbeatStop,
+    folder_evidence: Option<catalog_store::SourceFolderIdentity>,
 }
 
 #[derive(Debug, Default)]
@@ -196,27 +181,143 @@ impl ScanFinishedSignal {
 
 impl LibraryScanState {
     fn grant_folder(&self, path: PathBuf) -> Result<Uuid, String> {
-        let mut grants = self
-            .folder_grants
-            .lock()
-            .map_err(|_| "library folder grant lock is poisoned".to_owned())?;
-        if grants.len() >= MAX_FOLDER_GRANTS
-            && let Some(expired) = grants.keys().next().copied()
-        {
-            grants.remove(&expired);
-        }
-        let grant_id = Uuid::new_v4();
-        grants.insert(grant_id, path);
-        drop(grants);
-        Ok(grant_id)
+        self.grant_source_folder(path, None)
     }
 
-    fn take_folder_grant(&self, grant_id: Uuid) -> Result<PathBuf, String> {
+    fn grant_source_folder(&self, path: PathBuf, source_id: Option<Uuid>) -> Result<Uuid, String> {
+        let preparation = self.begin_folder_preparation(1, source_id)?;
+        let evidence = probe_folder_identity(&path);
+        self.issue_prepared_folder(&preparation, path, evidence)
+    }
+
+    fn begin_folder_preparation(
+        &self,
+        folder_count: usize,
+        source_id: Option<Uuid>,
+    ) -> Result<FolderPreparationRegistration, String> {
+        let preparation = self
+            .folder_grants
+            .lock()
+            .map_err(|_| "library folder grant lock is poisoned".to_owned())?
+            .begin_preparation(folder_count, source_id)?;
+        Ok(FolderPreparationRegistration {
+            preparation,
+            folder_grants: Arc::clone(&self.folder_grants),
+        })
+    }
+
+    fn issue_prepared_folder(
+        &self,
+        registration: &FolderPreparationRegistration,
+        path: PathBuf,
+        evidence: catalog_store::SourceFolderIdentity,
+    ) -> Result<Uuid, String> {
         self.folder_grants
             .lock()
             .map_err(|_| "library folder grant lock is poisoned".to_owned())?
-            .remove(&grant_id)
-            .ok_or_else(|| "library folder grant is unavailable or already consumed".to_owned())
+            .issue_prepared_folder(&registration.preparation, path, evidence)
+    }
+
+    fn take_folder_grant(&self, grant_id: Uuid) -> Result<PathBuf, String> {
+        self.take_source_folder_grant(grant_id).map(|folder| folder.path)
+    }
+
+    fn take_source_folder_grant(&self, grant_id: Uuid) -> Result<GrantedFolder, String> {
+        self.folder_grants
+            .lock()
+            .map_err(|_| "library folder grant lock is poisoned".to_owned())?
+            .take_folder(grant_id)
+    }
+
+    pub(crate) fn grant_folder_batch(&self, paths: &[PathBuf]) -> Result<Uuid, String> {
+        let preparation = self.begin_folder_preparation(paths.len(), None)?;
+        self.finish_folder_batch_preparation(&preparation, paths)
+    }
+
+    fn finish_folder_batch_preparation(
+        &self,
+        preparation: &FolderPreparationRegistration,
+        paths: &[PathBuf],
+    ) -> Result<Uuid, String> {
+        let prepared = FolderGrants::prepare_batch(paths)?;
+        self.folder_grants
+            .lock()
+            .map_err(|_| "library folder grant lock is poisoned".to_owned())?
+            .grant_prepared_batch(&preparation.preparation, prepared)
+    }
+
+    #[cfg(feature = "e2e")]
+    pub(crate) fn e2e_wait_source_availability(&self, roots: &[Uuid]) -> Result<(), String> {
+        let pauses = {
+            let mut active = self
+                .e2e_availability
+                .lock()
+                .map_err(|_| "availability fixture lock poisoned".to_owned())?;
+            let pauses = roots
+                .iter()
+                .filter_map(|root| {
+                    active.get_mut(root).map(|(request, waiting)| {
+                        *waiting = true;
+                        *request
+                    })
+                })
+                .collect::<Vec<_>>();
+            drop(active);
+            pauses
+        };
+        for request in pauses {
+            self.e2e_pause.wait_if_armed(request)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn admit_folder_batch(
+        &self,
+        store: &mut CatalogStore,
+        grant_id: Uuid,
+        chosen_at_ms: i64,
+    ) -> Result<(catalog_store::ChosenSourceBatch, Vec<Uuid>), String> {
+        let registration = self.prepare_folder_batch(grant_id)?;
+        self.admit_validated_folder_batch(store, &registration, chosen_at_ms)
+    }
+
+    pub(crate) async fn acquire_source_change_permit(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        Arc::clone(&self.source_changes).lock_owned().await
+    }
+
+    pub(crate) fn prepare_folder_batch(&self, grant_id: Uuid) -> Result<FolderBatchRegistration, String> {
+        let reservation = self
+            .folder_grants
+            .lock()
+            .map_err(|_| "library folder grant lock is poisoned".to_owned())?
+            .begin_batch(grant_id)?;
+        let registration = FolderBatchRegistration {
+            reservation,
+            folder_grants: Arc::clone(&self.folder_grants),
+        };
+        registration.reservation.revalidate()?;
+        Ok(registration)
+    }
+
+    pub(crate) fn admit_validated_folder_batch(
+        &self,
+        store: &mut CatalogStore,
+        registration: &FolderBatchRegistration,
+        chosen_at_ms: i64,
+    ) -> Result<(catalog_store::ChosenSourceBatch, Vec<Uuid>), String> {
+        self.folder_grants
+            .lock()
+            .map_err(|_| "library folder grant lock is poisoned".to_owned())?
+            .admit_validated_batch(store, &registration.reservation, chosen_at_ms)
+    }
+
+    pub(crate) fn discard_folder_grant(&self, grant_id: Uuid) -> Result<bool, String> {
+        Ok(self
+            .folder_grants
+            .lock()
+            .map_err(|_| "library folder grant lock is poisoned".to_owned())?
+            .discard(grant_id))
     }
 
     #[cfg(any(test, feature = "e2e"))]
@@ -228,37 +329,54 @@ impl LibraryScanState {
         self.e2e_canvas_persist_fail.swap(false, Ordering::SeqCst)
     }
 
+    #[cfg(test)]
     fn register(&self, scan_id: Uuid) -> Result<ActiveScanRegistration, String> {
-        let cancellation = ScanCancellationToken::default();
+        self.register_source(scan_id, None)
+    }
+
+    fn register_source(
+        &self,
+        scan_id: Uuid,
+        source_id: Option<Uuid>,
+    ) -> Result<ActiveScanRegistration, String> {
         let mut registry = self
             .registry
             .lock()
             .map_err(|_| "library scan registry lock is poisoned".to_owned())?;
-        if let Some(index) = registry
-            .pre_cancelled
-            .iter()
-            .position(|candidate| *candidate == scan_id)
-        {
-            registry.pre_cancelled.remove(index);
-            return Err(format!("scan {scan_id} was cancelled before registration"));
+        self.register_locked(&mut registry, scan_id, source_id)
+    }
+
+    fn register_locked(
+        &self,
+        registry: &mut LibraryScanRegistry,
+        scan_id: Uuid,
+        source_id: Option<Uuid>,
+    ) -> Result<ActiveScanRegistration, String> {
+        if source_id.is_some_and(|source| registry.removing_sources.contains(&source)) {
+            return Err("sourceRemovalInProgress".to_owned());
         }
-        if registry.active.contains_key(&scan_id) {
-            return Err(format!("scan identifier is already active: {scan_id}"));
-        }
+        let admission = registry
+            .admission
+            .register(scan_id, source_id)
+            .map_err(|error| error.to_string())?;
         let finished = Arc::new(ScanFinishedSignal::default());
         let heartbeat_stop = Arc::new((Mutex::new(false), Condvar::new()));
+        let cancelled = Arc::new(Notify::new());
         registry.active.insert(
             scan_id,
             ActiveScanEntry {
-                cancellation: cancellation.clone(),
+                cancelled: Arc::clone(&cancelled),
                 finished: Arc::clone(&finished),
                 heartbeat_stop: Arc::clone(&heartbeat_stop),
+                folder_evidence: None,
             },
         );
-        drop(registry);
         Ok(ActiveScanRegistration {
             scan_id,
-            cancellation,
+            cancellation: admission.cancellation.clone(),
+            admission,
+            cancelled,
+            source_id,
             finished,
             heartbeat_stop,
             registry: Arc::clone(&self.registry),
@@ -267,29 +385,170 @@ impl LibraryScanState {
         })
     }
 
+    fn register_folder_scan(
+        &self,
+        scan_id: Uuid,
+        grant_id: Uuid,
+        expected_source: Option<Uuid>,
+    ) -> Result<(GrantedFolder, ActiveScanRegistration), String> {
+        // Cancellation and grant consumption use this same lock order, so a source
+        // cannot slip from a consumed grant into the queue after cancellation.
+        let mut registry = self
+            .registry
+            .lock()
+            .map_err(|_| "library scan registry lock is poisoned".to_owned())?;
+        let folder = self
+            .folder_grants
+            .lock()
+            .map_err(|_| "library folder grant lock is poisoned".to_owned())?
+            .take_folder(grant_id)?;
+        if expected_source.is_some() && folder.source_id != expected_source {
+            return Err("folder grant belongs to another source".to_owned());
+        }
+        let registration = self.register_locked(&mut registry, scan_id, folder.source_id)?;
+        if let Some(entry) = registry.active.get_mut(&scan_id) {
+            entry.folder_evidence = Some(folder.evidence.clone());
+        }
+        drop(registry);
+        Ok((folder, registration))
+    }
+
+    pub fn source_scan_snapshots(&self) -> Result<Vec<ScanAdmissionSnapshot>, String> {
+        self.registry
+            .lock()
+            .map(|registry| registry.admission.snapshots())
+            .map_err(|_| "library scan registry lock is poisoned".to_owned())
+    }
+
+    pub(crate) fn begin_source_removal(
+        &self,
+        source_id: Uuid,
+        identity: &catalog_store::SourceFolderIdentity,
+    ) -> Result<SourceRemovalRegistration, String> {
+        let mut registry = self
+            .registry
+            .lock()
+            .map_err(|_| "library scan registry lock is poisoned".to_owned())?;
+        if !registry.removing_sources.insert(source_id) {
+            return Err("sourceRemovalInProgress".to_owned());
+        }
+        let block_result = self.folder_grants.lock().map_or_else(
+            |_| Err("library folder grant lock is poisoned".to_owned()),
+            |mut grants| {
+                let result = grants.block_source(source_id, identity.clone());
+                drop(grants);
+                result
+            },
+        );
+        let discarded = match block_result {
+            Ok(count) => count,
+            Err(error) => {
+                registry.removing_sources.remove(&source_id);
+                return Err(error);
+            }
+        };
+        let requests = registry
+            .admission
+            .snapshots()
+            .into_iter()
+            .filter(|snapshot| {
+                snapshot.source_id.map_or_else(
+                    || {
+                        registry
+                            .active
+                            .get(&snapshot.scan_id)
+                            .and_then(|entry| entry.folder_evidence.as_ref())
+                            .is_some_and(|evidence| evidence.matches(identity))
+                    },
+                    |bound| bound == source_id,
+                )
+            })
+            .map(|snapshot| snapshot.scan_id)
+            .collect::<Vec<_>>();
+        let mut signals = Vec::new();
+        for scan in &requests {
+            let _ = registry.admission.cancel_scan(*scan);
+            if let Some(entry) = registry.active.get(scan) {
+                signals.push((
+                    Arc::clone(&entry.cancelled),
+                    Arc::clone(&entry.heartbeat_stop),
+                    *scan,
+                ));
+            }
+        }
+        let registration = SourceRemovalRegistration {
+            source_id,
+            cancelled_scan_count: requests.len(),
+            discarded_grant_count: discarded,
+            registry: Arc::clone(&self.registry),
+            folder_grants: Arc::clone(&self.folder_grants),
+        };
+        drop(registry);
+        for (cancelled, heartbeat_stop, scan_id) in signals {
+            cancelled.notify_waiters();
+            signal_heartbeat_stop(&heartbeat_stop)?;
+            #[cfg(feature = "e2e")]
+            let _ = self.e2e_pause.release(scan_id);
+            #[cfg(not(feature = "e2e"))]
+            let _ = scan_id;
+        }
+        Ok(registration)
+    }
+
+    pub fn cancel_source(&self, source_id: Uuid) -> Result<(Vec<ScanAdmissionSnapshot>, usize), String> {
+        let (snapshots, signals, discarded) = {
+            let registry = self
+                .registry
+                .lock()
+                .map_err(|_| "library scan registry lock is poisoned".to_owned())?;
+            let snapshots = registry.admission.cancel_source(source_id);
+            let signals = snapshots
+                .iter()
+                .filter_map(|snapshot| {
+                    registry.active.get(&snapshot.scan_id).map(|entry| {
+                        (
+                            Arc::clone(&entry.cancelled),
+                            Arc::clone(&entry.heartbeat_stop),
+                            snapshot.scan_id,
+                        )
+                    })
+                })
+                .collect::<Vec<_>>();
+            let discarded = self
+                .folder_grants
+                .lock()
+                .map_err(|_| "library folder grant lock is poisoned".to_owned())?
+                .discard_source(source_id);
+            drop(registry);
+            (snapshots, signals, discarded)
+        };
+        for (cancelled, heartbeat_stop, scan_id) in signals {
+            cancelled.notify_waiters();
+            signal_heartbeat_stop(&heartbeat_stop)?;
+            #[cfg(feature = "e2e")]
+            let _ = self.e2e_pause.release(scan_id);
+            #[cfg(not(feature = "e2e"))]
+            let _ = scan_id;
+        }
+        Ok((snapshots, discarded))
+    }
+
     fn cancel(&self, scan_id: Uuid) -> Result<bool, String> {
         let mut registry = self
             .registry
             .lock()
             .map_err(|_| "library scan registry lock is poisoned".to_owned())?;
-        if let Some((cancellation, heartbeat_stop)) = registry
+        let cancelled_scan = registry.admission.cancel_scan(scan_id);
+        if let Some((cancelled, heartbeat_stop)) = registry
             .active
             .get(&scan_id)
-            .map(|entry| (entry.cancellation.clone(), Arc::clone(&entry.heartbeat_stop)))
+            .map(|entry| (Arc::clone(&entry.cancelled), Arc::clone(&entry.heartbeat_stop)))
         {
             drop(registry);
-            let cancelled = cancellation.cancel();
+            cancelled.notify_waiters();
             signal_heartbeat_stop(&heartbeat_stop)?;
-            return Ok(cancelled);
         }
-        if !registry.pre_cancelled.contains(&scan_id) {
-            if registry.pre_cancelled.len() == MAX_PRE_CANCELLED_SCANS {
-                registry.pre_cancelled.pop_front();
-            }
-            registry.pre_cancelled.push_back(scan_id);
-        }
-        drop(registry);
-        Ok(true)
+        Ok(cancelled_scan)
     }
 
     fn finished_signal(&self, scan_id: Uuid) -> Result<Option<Arc<ScanFinishedSignal>>, String> {
@@ -351,31 +610,120 @@ pub async fn library_open_last_library(
     limit: usize,
     watch_state: State<'_, LibraryWatchState>,
 ) -> Result<Option<ReopenedLibraryPayload>, String> {
+    let scans = app.state::<LibraryScanState>().inner().clone();
+    let source_change = scans.acquire_source_change_permit().await;
     let database_path = catalog_database_path(&app)?;
-    let reopened = tokio::task::spawn_blocking(
-        move || -> Result<Option<(ReopenedLibraryPayload, Uuid, PathBuf)>, String> {
-            let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
-                .map_err(|error| error.to_string())?;
-            let Some(root) = select_reopenable_recent_library_root(
-                store
-                    .recent_library_roots(MAX_RECENT_LIBRARIES)
-                    .map_err(|error| error.to_string())?,
-            ) else {
-                return Ok(None);
-            };
-            let payload = reopened_library_payload(&store, root.id, &root.path, limit)?;
-            Ok(Some((payload, root.id, root.path)))
-        },
-    )
+    let snapshot_app = app.clone();
+    let snapshot_database = database_path.clone();
+    // Reserve identities while choice mutations are serialized; folder probes and
+    // native subscriptions happen after releasing that gate and remain revocable.
+    let (recent, reservations, explicit) = tokio::task::spawn_blocking(move || {
+        let store = CatalogStore::open(&CatalogStoreConfig::local_default(snapshot_database))
+            .map_err(|error| error.to_string())?;
+        let explicit = store
+            .source_selection_initialized()
+            .map_err(|error| error.to_string())?;
+        let chosen = chosen_watch_candidates(&store)?;
+        let mut recent = store
+            .recent_library_roots(MAX_RECENT_LIBRARIES)
+            .map_err(|error| error.to_string())?;
+        if explicit {
+            recent.retain(|root| chosen.iter().any(|(id, _)| *id == root.id));
+        }
+        let candidates = if explicit {
+            chosen
+        } else {
+            recent.iter().map(|root| (root.id, root.path.clone())).collect()
+        };
+        let watches = snapshot_app.state::<LibraryWatchState>();
+        let reservations = candidates
+            .into_iter()
+            .filter_map(|(id, path)| {
+                watches.reserve_start(id).map_or_else(
+                    |error| {
+                        eprintln!("library watcher restore reservation failed: {error}");
+                        None
+                    },
+                    |registration| Some((id, path, registration)),
+                )
+            })
+            .collect::<Vec<_>>();
+        Ok::<_, String>((recent, reservations, explicit))
+    })
     .await
-    .map_err(|error| format!("last library task failed: {error}"))??;
-    let Some((payload, root_id, root_path)) = reopened else {
-        return Ok(None);
-    };
-    if let Err(error) = watch_state.watch_root(app, root_id, &root_path) {
-        eprintln!("library watcher restore failed: {error}");
+    .map_err(|error| format!("last library snapshot task failed: {error}"))??;
+    drop(source_change);
+    let preparation_app = app.clone();
+    let (reopened, prepared) = tokio::task::spawn_blocking(move || {
+        let root = select_reopenable_recent_library_root(recent);
+        let reopened = root
+            .as_ref()
+            .map(|root| {
+                let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+                    .map_err(|error| error.to_string())?;
+                reopened_library_payload(&store, root.id, &root.path, limit)
+            })
+            .transpose()?;
+        let watches = preparation_app.state::<LibraryWatchState>();
+        let prepared = reservations
+            .into_iter()
+            .filter_map(|(id, path, registration)| {
+                if !explicit && root.as_ref().is_none_or(|root| root.id != id) {
+                    return None;
+                }
+                watches.prepare_reserved_watch(registration, &path).map_or_else(
+                    |error| {
+                        eprintln!("library watcher restore preparation failed: {error}");
+                        None
+                    },
+                    Some,
+                )
+            })
+            .collect::<Vec<_>>();
+        Ok::<_, String>((reopened, prepared))
+    })
+    .await
+    .map_err(|error| format!("last library preparation task failed: {error}"))??;
+    let mut cleanup = Vec::new();
+    let mut restored = Vec::new();
+    for mut prepared in prepared {
+        match watch_state.commit_watch(app.clone(), &mut prepared) {
+            Ok(retired) => {
+                restored.push(prepared.root_id().to_string());
+                cleanup.push((Some(retired), prepared));
+            }
+            Err(error) => {
+                eprintln!("library watcher restore failed: {error}");
+                cleanup.push((None, prepared));
+            }
+        }
     }
-    Ok(Some(payload))
+    tokio::task::spawn_blocking(move || drop(cleanup))
+        .await
+        .map_err(|error| format!("last library watcher cleanup failed: {error}"))?;
+    Ok(reopened.filter(|payload| restored.contains(&payload.root_id)))
+}
+
+fn chosen_watch_candidates(store: &CatalogStore) -> Result<Vec<(Uuid, PathBuf)>, String> {
+    let mut roots = Vec::new();
+    for source in store.chosen_sources().map_err(|error| error.to_string())? {
+        match store.source_scan_path(source.root_id) {
+            Ok(path) => {
+                roots.push((source.root_id, path));
+            }
+            Err(catalog_store::CatalogError::RootNotFound(_)) => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(roots)
+}
+
+#[cfg(test)]
+fn chosen_watch_roots(store: &CatalogStore) -> Result<Vec<(Uuid, PathBuf)>, String> {
+    Ok(chosen_watch_candidates(store)?
+        .into_iter()
+        .filter(|(_, path)| path.is_dir() && fs::read_dir(path).is_ok())
+        .collect())
 }
 
 fn library_display_name(path: &Path) -> String {
@@ -434,6 +782,110 @@ pub async fn library_list_recent_libraries(
     })
     .await
     .map_err(|error| format!("recent libraries task failed: {error}"))?
+}
+
+#[tauri::command]
+pub async fn library_read_source_scan_settings(
+    app: AppHandle,
+    root_id: Uuid,
+) -> Result<SourceScanSettingsPayload, String> {
+    let database_path = catalog_database_path(&app)?;
+    tokio::task::spawn_blocking(move || {
+        let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+            .map_err(|error| error.to_string())?;
+        let depth = match store
+            .preferred_scan_depth(root_id)
+            .map_err(|error| error.to_string())?
+        {
+            library_scanner::ScanDepth::Direct => SourceScanDepthPayload::Direct,
+            library_scanner::ScanDepth::Recursive => SourceScanDepthPayload::Recursive,
+        };
+        Ok(SourceScanSettingsPayload {
+            root_id: root_id.to_string(),
+            depth,
+        })
+    })
+    .await
+    .map_err(|error| format!("source scan settings task failed: {error}"))?
+}
+
+#[cfg(test)]
+fn prepare_source_scope_scan(
+    store: &CatalogStore,
+    state: &LibraryScanState,
+    root_id: Uuid,
+    depth: SourceScanDepthPayload,
+) -> Result<SourceScanGrantPayload, String> {
+    let preparation = state.begin_folder_preparation(1, Some(root_id))?;
+    let (path, evidence) = prepare_source_scope_folder(store, root_id)?;
+    commit_source_scope_scan(store, state, &preparation, root_id, depth, path, evidence)
+}
+
+fn prepare_source_scope_folder(
+    store: &CatalogStore,
+    root_id: Uuid,
+) -> Result<(PathBuf, catalog_store::SourceFolderIdentity), String> {
+    let path = store
+        .source_scan_path(root_id)
+        .map_err(|error| error.to_string())?;
+    if !path.is_dir() || fs::read_dir(&path).is_err() {
+        return Err("Ce dossier n’est plus accessible.".to_owned());
+    }
+    let evidence = probe_folder_identity(&path);
+    Ok((path, evidence))
+}
+
+fn commit_source_scope_scan(
+    store: &CatalogStore,
+    state: &LibraryScanState,
+    preparation: &FolderPreparationRegistration,
+    root_id: Uuid,
+    depth: SourceScanDepthPayload,
+    path: PathBuf,
+    evidence: catalog_store::SourceFolderIdentity,
+) -> Result<SourceScanGrantPayload, String> {
+    let grant_id = state.issue_prepared_folder(preparation, path, evidence)?;
+    let scan_depth = match depth {
+        SourceScanDepthPayload::Direct => library_scanner::ScanDepth::Direct,
+        SourceScanDepthPayload::Recursive => library_scanner::ScanDepth::Recursive,
+    };
+    if let Err(error) = store.set_preferred_scan_depth(root_id, scan_depth) {
+        let _discard = state.take_folder_grant(grant_id);
+        return Err(error.to_string());
+    }
+    Ok(SourceScanGrantPayload {
+        root_id: root_id.to_string(),
+        depth,
+        folder_grant_id: grant_id.to_string(),
+    })
+}
+
+#[tauri::command]
+pub async fn library_set_source_scan_depth(
+    app: AppHandle,
+    root_id: Uuid,
+    depth: SourceScanDepthPayload,
+    state: State<'_, LibraryScanState>,
+) -> Result<SourceScanGrantPayload, String> {
+    let database_path = catalog_database_path(&app)?;
+    let scan_state = state.inner().clone();
+    let preparation = scan_state.begin_folder_preparation(1, Some(root_id))?;
+    let prepare_database = database_path.clone();
+    let (path, evidence) = tokio::task::spawn_blocking(move || {
+        let store = CatalogStore::open(&CatalogStoreConfig::local_default(prepare_database))
+            .map_err(|error| error.to_string())?;
+        prepare_source_scope_folder(&store, root_id)
+    })
+    .await
+    .map_err(|error| format!("source scan folder task failed: {error}"))??;
+    let _source_change = scan_state.acquire_source_change_permit().await;
+    tokio::task::spawn_blocking(move || {
+        let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+            .map_err(|error| error.to_string())?;
+        commit_source_scope_scan(&store, &scan_state, &preparation, root_id, depth, path, evidence)
+    })
+    .await
+    .map_err(|error| format!("source scan preference task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -595,8 +1047,10 @@ pub async fn library_open_library(
 ) -> Result<ReopenedLibraryPayload, String> {
     let requested_root_id =
         Uuid::parse_str(&root_id).map_err(|error| format!("invalid root identifier: {error}"))?;
+    let watch_registration = watch_state.reserve_start(requested_root_id)?;
+    let preparation_app = app.clone();
     let database_path = catalog_database_path(&app)?;
-    let (payload, root_path) = tokio::task::spawn_blocking(move || {
+    let (payload, mut prepared) = tokio::task::spawn_blocking(move || {
         let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
             .map_err(|error| error.to_string())?;
         let root = select_recent_library_root(
@@ -606,22 +1060,72 @@ pub async fn library_open_library(
             requested_root_id,
         )?;
         let payload = reopened_library_payload(&store, root.id, &root.path, limit)?;
-        Ok::<_, String>((payload, root.path))
+        let prepared = preparation_app
+            .state::<LibraryWatchState>()
+            .prepare_reserved_watch(watch_registration, &root.path)?;
+        Ok::<_, String>((payload, prepared))
     })
     .await
     .map_err(|error| format!("open library task failed: {error}"))??;
-    watch_state.watch_root(app, requested_root_id, &root_path)?;
+    let result = watch_state.commit_watch(app, &mut prepared);
+    let (retired, result) = result.map_or_else(|error| (None, Err(error)), |retired| (Some(retired), Ok(())));
+    tokio::task::spawn_blocking(move || drop((retired, prepared)))
+        .await
+        .map_err(|error| format!("open library watcher cleanup failed: {error}"))?;
+    result?;
     Ok(payload)
 }
 
-pub fn grant_dropped_folder(state: &LibraryScanState, paths: &[PathBuf]) -> Result<String, String> {
-    let folder = select_dropped_folder(paths).map_err(|error| error.as_code().to_owned())?;
-    Ok(state.grant_folder(folder)?.to_string())
+pub struct FolderBatchRegistration {
+    reservation: BatchReservation,
+    folder_grants: Arc<Mutex<FolderGrants>>,
+}
+
+struct FolderPreparationRegistration {
+    preparation: FolderPreparation,
+    folder_grants: Arc<Mutex<FolderGrants>>,
+}
+impl Drop for FolderPreparationRegistration {
+    fn drop(&mut self) {
+        if let Ok(mut grants) = self.folder_grants.lock() {
+            grants.finish_preparation(&self.preparation);
+        }
+    }
+}
+
+pub struct SourceRemovalRegistration {
+    source_id: Uuid,
+    pub cancelled_scan_count: usize,
+    pub discarded_grant_count: usize,
+    registry: Arc<Mutex<LibraryScanRegistry>>,
+    folder_grants: Arc<Mutex<FolderGrants>>,
+}
+
+impl Drop for SourceRemovalRegistration {
+    fn drop(&mut self) {
+        if let Ok(mut registry) = self.registry.lock() {
+            registry.removing_sources.remove(&self.source_id);
+            if let Ok(mut grants) = self.folder_grants.lock() {
+                grants.unblock_source(self.source_id);
+            }
+        }
+    }
+}
+
+impl Drop for FolderBatchRegistration {
+    fn drop(&mut self) {
+        if let Ok(mut grants) = self.folder_grants.lock() {
+            grants.finish_batch(&self.reservation);
+        }
+    }
 }
 
 struct ActiveScanRegistration {
     scan_id: Uuid,
     cancellation: ScanCancellationToken,
+    admission: ScanAdmissionToken,
+    cancelled: Arc<Notify>,
+    source_id: Option<Uuid>,
     finished: Arc<ScanFinishedSignal>,
     heartbeat_stop: ScanHeartbeatStop,
     registry: Arc<Mutex<LibraryScanRegistry>>,
@@ -630,6 +1134,63 @@ struct ActiveScanRegistration {
 }
 
 impl ActiveScanRegistration {
+    fn checked_outcome<T>(&self, outcome: Result<T, String>) -> Result<T, String> {
+        if !self.admission.is_valid() {
+            return Err(SOURCE_SCAN_CANCELLED.to_owned());
+        }
+        outcome
+    }
+    async fn cancelled(&self) {
+        loop {
+            let notified = self.cancelled.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if !self.admission.is_valid() {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    async fn acquire_scan_permit(
+        &self,
+        state: &LibraryWatchState,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
+        let permit = tokio::select! {
+            biased;
+            () = self.cancelled() => return Err(SOURCE_SCAN_CANCELLED.to_owned()),
+            permit = state.acquire_scan_permit() => permit,
+        };
+        self.registry
+            .lock()
+            .map_err(|_| "library scan registry lock is poisoned".to_owned())?
+            .admission
+            .start(&self.admission)
+            .map_err(|_| SOURCE_SCAN_CANCELLED.to_owned())?;
+        Ok(permit)
+    }
+
+    fn bind_source(&self, source_id: Uuid) -> Result<(), String> {
+        self.registry
+            .lock()
+            .map_err(|_| "library scan registry lock is poisoned".to_owned())?
+            .admission
+            .bind_source(&self.admission, source_id)
+            .map_err(|error| error.to_string())
+    }
+
+    fn publish<T>(&self, operation: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let registry = self
+            .registry
+            .lock()
+            .map_err(|_| "library scan registry lock is poisoned".to_owned())?;
+        if !registry.admission.is_current(&self.admission) {
+            return Err(SOURCE_SCAN_CANCELLED.to_owned());
+        }
+        let result = operation();
+        drop(registry);
+        result
+    }
     #[cfg(feature = "e2e")]
     fn wait_after_batch_if_armed(&self) -> Result<(), String> {
         self.e2e_pause.wait_if_armed(self.scan_id)
@@ -638,7 +1199,9 @@ impl ActiveScanRegistration {
 
 impl Drop for ActiveScanRegistration {
     fn drop(&mut self) {
-        if let Ok(mut registry) = self.registry.lock() {
+        if let Ok(mut registry) = self.registry.lock()
+            && registry.admission.release(&self.admission)
+        {
             registry.active.remove(&self.scan_id);
         }
         self.finished.finish();
@@ -922,58 +1485,179 @@ pub async fn library_scan_folder(
     let scan_id = Uuid::parse_str(&scan_id).map_err(|error| format!("invalid scan identifier: {error}"))?;
     let folder_grant_id = Uuid::parse_str(&folder_grant_id)
         .map_err(|error| format!("invalid folder grant identifier: {error}"))?;
-    let path = state.take_folder_grant(folder_grant_id)?;
+    scan_granted_folder(
+        app,
+        folder_grant_id,
+        scan_id,
+        None,
+        on_progress,
+        ScanFolderHosts {
+            scans: &state,
+            file_types: &file_type_host,
+            watches: &watch_state,
+        },
+    )
+    .await
+    .map(|payload| payload.result)
+}
+
+#[tauri::command]
+pub async fn library_scan_source(
+    app: AppHandle,
+    payload: SourceScanRequestPayload,
+    on_progress: Channel<ScanProgressPayload>,
+    state: State<'_, LibraryScanState>,
+    file_type_host: State<'_, FileTypeHostState>,
+    watch_state: State<'_, LibraryWatchState>,
+) -> Result<SourceScanResultPayload, String> {
+    let source = Uuid::parse_str(&payload.root_id).map_err(|error| error.to_string())?;
+    let scan = Uuid::parse_str(&payload.scan_id).map_err(|error| error.to_string())?;
+    let grant = Uuid::parse_str(&payload.grant).map_err(|error| error.to_string())?;
+    scan_granted_folder(
+        app,
+        grant,
+        scan,
+        Some(source),
+        on_progress,
+        ScanFolderHosts {
+            scans: &state,
+            file_types: &file_type_host,
+            watches: &watch_state,
+        },
+    )
+    .await
+}
+
+struct ScanFolderHosts<'a> {
+    scans: &'a LibraryScanState,
+    file_types: &'a FileTypeHostState,
+    watches: &'a LibraryWatchState,
+}
+
+async fn scan_granted_folder(
+    app: AppHandle,
+    grant_id: Uuid,
+    scan_id: Uuid,
+    source_id: Option<Uuid>,
+    on_progress: Channel<ScanProgressPayload>,
+    hosts: ScanFolderHosts<'_>,
+) -> Result<SourceScanResultPayload, String> {
+    let (folder, registration) = hosts.scans.register_folder_scan(scan_id, grant_id, source_id)?;
+    let path = folder.path;
     let watch_path = path.clone();
-    let _scan_permit = watch_state.acquire_scan_permit().await;
-    let registration = state.register(scan_id)?;
+    let scan_permit = registration.acquire_scan_permit(hosts.watches).await?;
+    let generation_id = registration.admission.generation_id;
     let database_path = catalog_database_path(&app)?;
-    let result = tokio::task::spawn_blocking(move || {
-        run_scan_path(
+    let (outcome, registration) = tokio::task::spawn_blocking(move || {
+        let result = run_source_scan_path(
             &path,
             database_path,
             scan_id,
             &registration,
+            folder.source_id,
             |progress, committed, recovered, completed| {
-                send_scan_progress(&on_progress, progress, committed, recovered, completed);
+                if registration.admission.is_valid() {
+                    send_scan_progress(&on_progress, progress, committed, recovered, completed);
+                }
             },
-        )
+        );
+        (result, registration)
     })
     .await
-    .map_err(|error| format!("folder scan task failed: {error}"))??;
-    let (result, root_id, generation) = result;
-    let _ = file_type_host.notify_completed_generation(root_id, generation);
-    if let Err(error) = watch_state.watch_root(app, root_id, &watch_path) {
-        eprintln!("library watcher startup failed: {error}");
-    }
-    Ok(result)
+    .map_err(|error| format!("folder scan task failed: {error}"))?;
+    let (result, root_id, generation) = if source_id.is_some() {
+        registration.checked_outcome(outcome)?
+    } else {
+        outcome?
+    };
+    drop(scan_permit);
+    let prepare_app = app.clone();
+    let preparation = tokio::task::spawn_blocking(move || {
+        prepare_app
+            .state::<LibraryWatchState>()
+            .prepare_watch(root_id, &watch_path)
+    })
+    .await
+    .map_err(|error| format!("watcher preparation task failed: {error}"))?;
+    let mut prepared = match preparation {
+        Ok(watch) => Some(watch),
+        Err(error) => {
+            eprintln!("library watcher startup failed: {error}");
+            None
+        }
+    };
+    registration.checked_outcome(Ok(()))?;
+    let (payload, retired) = registration.publish(|| {
+        let retired = prepared
+            .as_mut()
+            .map(|watch| hosts.watches.commit_watch(app, watch))
+            .transpose()?;
+        let _ = hosts.file_types.notify_completed_generation(root_id, generation);
+        Ok((
+            SourceScanResultPayload {
+                result,
+                generation_id: generation_id.to_string(),
+            },
+            retired,
+        ))
+    })?;
+    tokio::task::spawn_blocking(move || drop((retired, prepared)))
+        .await
+        .map_err(|error| format!("watcher cleanup task failed: {error}"))?;
+    Ok(payload)
 }
 
+#[cfg(test)]
 fn run_scan_path(
     path: &Path,
     database_path: PathBuf,
     scan_id: Uuid,
     registration: &ActiveScanRegistration,
+    report_progress: impl FnMut(&ScanProgress, usize, Option<Uuid>, bool),
+) -> Result<(ScanFolderResult, Uuid, Uuid), String> {
+    run_source_scan_path(path, database_path, scan_id, registration, None, report_progress)
+}
+
+fn run_source_scan_path(
+    path: &Path,
+    database_path: PathBuf,
+    scan_id: Uuid,
+    registration: &ActiveScanRegistration,
+    expected_root_id: Option<Uuid>,
     mut report_progress: impl FnMut(&ScanProgress, usize, Option<Uuid>, bool),
 ) -> Result<(ScanFolderResult, Uuid, Uuid), String> {
     let cancellation = registration.cancellation.clone();
+    let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path.clone()))
+        .map_err(|error| error.to_string())?;
+    // ScanSession records canonical roots; resolve aliases identically before
+    // reading the preference so reopening through an OS alias keeps its scope.
+    let source_path = path
+        .canonicalize()
+        .map_err(|_| "selected folder could not be indexed".to_owned())?;
+    let depth = store
+        .preferred_scan_depth_for_path(&source_path)
+        .map_err(|error| error.to_string())?;
     let user_folder_options = ScanOptions {
-        recursive: false,
+        recursive: depth == library_scanner::ScanDepth::Recursive,
         include_hidden: false,
         max_entries: None,
     };
-    let mut session = ScanSession::start_cancellable(path, user_folder_options, scan_id, &cancellation)
-        .map_err(|_| "selected folder could not be indexed".to_owned())?;
-    let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path.clone()))
-        .map_err(|error| error.to_string())?;
-    let claim = store
-        .begin_scan_with_depth(
-            &session.progress(),
-            SCAN_LEASE_DURATION_MS,
-            library_scanner::ScanDepth::Direct,
-        )
-        .map_err(|error| error.to_string())?;
+    let mut session =
+        ScanSession::start_cancellable(&source_path, user_folder_options, scan_id, &cancellation)
+            .map_err(|_| "selected folder could not be indexed".to_owned())?;
+    let claim = match expected_root_id {
+        Some(root_id) => {
+            store.begin_source_scan_with_depth(&session.progress(), SCAN_LEASE_DURATION_MS, depth, root_id)
+        }
+        None => store.begin_scan_with_depth(&session.progress(), SCAN_LEASE_DURATION_MS, depth),
+    }
+    .map_err(|error| error.to_string())?;
     let recovered_from_scan_id = claim.recovered_scan_id;
     let root_id = claim.root_id;
+    if let Err(error) = registration.bind_source(root_id) {
+        let _ = store.cancel_scan(root_id, scan_id);
+        return Err(error);
+    }
     let mut heartbeat = match ScanLeaseHeartbeat::start(
         database_path,
         root_id,
@@ -1062,31 +1746,120 @@ pub async fn rescan_watched_root(
     app: AppHandle,
     expected_root_id: Uuid,
     path: PathBuf,
-) -> Result<ScanFolderResult, String> {
+    watch_task: &crate::library_watcher::WatchTask,
+) -> Result<(ScanFolderResult, usize), String> {
+    if expected_root_id != watch_task.lease.root_id || !watch_task.lease.is_active() {
+        return Err(SOURCE_SCAN_CANCELLED.to_owned());
+    }
     let watch_state = app.state::<LibraryWatchState>();
-    let _scan_permit = watch_state.acquire_scan_permit().await;
     let scan_id = Uuid::new_v4();
-    let registration = app.state::<LibraryScanState>().register(scan_id)?;
+    let registration = app
+        .state::<LibraryScanState>()
+        .register_source(scan_id, Some(expected_root_id))?;
+    let _watch_work = watch_task
+        .lease
+        .attach_scan(registration.admission.clone())
+        .map_err(|_| SOURCE_SCAN_CANCELLED.to_owned())?;
+    let _scan_permit = tokio::select! {
+        biased;
+        () = watch_task.cancelled() => return Err(SOURCE_SCAN_CANCELLED.to_owned()),
+        permit = registration.acquire_scan_permit(&watch_state) => permit?,
+    };
     let database_path = catalog_database_path(&app)?;
-    let (result, root_id, generation) = tokio::task::spawn_blocking(move || {
-        run_scan_path(&path, database_path, scan_id, &registration, |_, _, _, _| {})
+    let (outcome, registration) = tokio::task::spawn_blocking(move || {
+        let result = run_watched_scan_path(&path, database_path, scan_id, &registration);
+        (result, registration)
     })
     .await
-    .map_err(|error| format!("watched folder scan task failed: {error}"))??;
+    .map_err(|error| format!("watched folder scan task failed: {error}"))?;
+    let (result, root_id, generation, catalog_total) = registration.checked_outcome(outcome)?;
     if root_id != expected_root_id {
         return Err(format!(
             "watched root identity changed: expected {expected_root_id}, received {root_id}"
         ));
     }
-    let _ = app
-        .state::<FileTypeHostState>()
-        .notify_completed_generation(root_id, generation);
-    Ok(result)
+    registration.publish(|| {
+        watch_state.publish(watch_task, || {
+            let _ = app
+                .state::<FileTypeHostState>()
+                .notify_completed_generation(root_id, generation);
+            Ok((result, catalog_total))
+        })
+    })
+}
+
+fn run_watched_scan_path(
+    path: &Path,
+    database_path: PathBuf,
+    scan_id: Uuid,
+    registration: &ActiveScanRegistration,
+) -> Result<(ScanFolderResult, Uuid, Uuid, usize), String> {
+    let (result, root_id, generation) = run_source_scan_path(
+        path,
+        database_path.clone(),
+        scan_id,
+        registration,
+        registration.source_id,
+        |_, _, _, _| {},
+    )?;
+    // A direct scan only observes immediate children. Descendants indexed by a
+    // previous recursive scan still belong to the catalogue total.
+    let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+        .map_err(|error| error.to_string())?;
+    let catalog_total = store
+        .list_browse_assets(root_id, 0, 1)
+        .map_err(|error| error.to_string())?
+        .total;
+    Ok((result, root_id, generation, catalog_total))
 }
 
 const fn durable_scan_progress(mut progress: ScanProgress, root_id: Uuid) -> ScanProgress {
     progress.root_id = root_id;
     progress
+}
+
+fn source_scan_state_payload(snapshot: &ScanAdmissionSnapshot) -> SourceScanStatePayload {
+    SourceScanStatePayload {
+        root_id: snapshot.source_id.map(|id| id.to_string()),
+        scan_id: snapshot.scan_id.to_string(),
+        generation_id: snapshot.generation_id.to_string(),
+        state: match snapshot.stage {
+            library_scanner::ScanAdmissionStage::Queued => "queued",
+            library_scanner::ScanAdmissionStage::Running => "running",
+            library_scanner::ScanAdmissionStage::Cancelling => "cancelling",
+        }
+        .to_owned(),
+    }
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects owned State into command arguments"
+)]
+pub fn library_source_scan_snapshot(
+    state: State<'_, LibraryScanState>,
+) -> Result<Vec<SourceScanStatePayload>, String> {
+    state
+        .source_scan_snapshots()
+        .map(|snapshots| snapshots.iter().map(source_scan_state_payload).collect())
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects owned State into command arguments"
+)]
+pub fn library_cancel_source_scan(
+    state: State<'_, LibraryScanState>,
+    root_id: Uuid,
+) -> Result<SourceScanCancellationPayload, String> {
+    let (snapshots, discarded_grant_count) = state.cancel_source(root_id)?;
+    Ok(SourceScanCancellationPayload {
+        root_id: root_id.to_string(),
+        discarded_grant_count,
+        requests: snapshots.iter().map(source_scan_state_payload).collect(),
+    })
 }
 
 fn issue_display_name(path: &str) -> String {
@@ -1161,6 +1934,115 @@ pub fn library_e2e_grant_folder(state: State<'_, LibraryScanState>, path: String
     state
         .grant_folder(PathBuf::from(path))
         .map(|grant_id| grant_id.to_string())
+}
+
+#[cfg(feature = "e2e")]
+#[tauri::command]
+pub async fn library_e2e_grant_suspended_folders(
+    state: State<'_, LibraryScanState>,
+    paths: Vec<PathBuf>,
+    root_id: Option<Uuid>,
+    request_id: Uuid,
+) -> Result<String, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let preparation = state.begin_folder_preparation(paths.len(), root_id)?;
+        state.e2e_pause.wait_if_armed(request_id)?;
+        root_id
+            .map_or_else(
+                || state.finish_folder_batch_preparation(&preparation, &paths),
+                |_| {
+                    state.issue_prepared_folder(
+                        &preparation,
+                        paths[0].clone(),
+                        probe_folder_identity(&paths[0]),
+                    )
+                },
+            )
+            .map(|id| id.to_string())
+    })
+    .await
+    .map_err(|error| format!("suspended folder fixture failed: {error}"))?
+}
+
+#[cfg(feature = "e2e")]
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects feature-gated State by value"
+)]
+pub fn library_e2e_folder_preparation_snapshot(
+    state: State<'_, LibraryScanState>,
+) -> Result<Vec<(Uuid, Option<Uuid>, usize)>, String> {
+    Ok(state
+        .folder_grants
+        .lock()
+        .map_err(|_| "folder preparation lock poisoned".to_owned())?
+        .preparation_snapshot())
+}
+
+#[cfg(feature = "e2e")]
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects feature-gated State by value"
+)]
+pub fn library_e2e_arm_source_availability(
+    state: State<'_, LibraryScanState>,
+    root_id: Uuid,
+    request_id: Uuid,
+) -> Result<(), String> {
+    let mut active = state
+        .e2e_availability
+        .lock()
+        .map_err(|_| "availability fixture lock poisoned".to_owned())?;
+    if active.contains_key(&root_id) || active.len() >= 24 {
+        return Err("availability fixture already armed or full".to_owned());
+    }
+    state.e2e_pause.arm(request_id)?;
+    active.insert(root_id, (request_id, false));
+    drop(active);
+    Ok(())
+}
+
+#[cfg(feature = "e2e")]
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects feature-gated State by value"
+)]
+pub fn library_e2e_release_source_availability(
+    state: State<'_, LibraryScanState>,
+    root_id: Uuid,
+) -> Result<bool, String> {
+    let request = state
+        .e2e_availability
+        .lock()
+        .map_err(|_| "availability fixture lock poisoned".to_owned())?
+        .remove(&root_id);
+    request.map_or(Ok(false), |(id, _)| state.e2e_pause.release(id))
+}
+
+#[cfg(feature = "e2e")]
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects feature-gated State by value"
+)]
+pub fn library_e2e_source_availability_snapshot(
+    state: State<'_, LibraryScanState>,
+) -> Result<Vec<(Uuid, Uuid, bool)>, String> {
+    let active = state
+        .e2e_availability
+        .lock()
+        .map_err(|_| "availability fixture lock poisoned".to_owned())?;
+    let mut snapshot = active
+        .iter()
+        .map(|(root, (request, waiting))| (*root, *request, *waiting))
+        .collect::<Vec<_>>();
+    drop(active);
+    snapshot.sort_unstable();
+    Ok(snapshot)
 }
 
 #[cfg(feature = "e2e")]
@@ -1407,6 +2289,20 @@ pub async fn library_browse_locations(
     .map_err(|error| format!("browse locations task failed: {error}"))?
 }
 
+/// Optional navigation scope. Omitted arguments keep the historical whole-library name order.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibrarySearchScopeArgs {
+    #[serde(default)]
+    filter: Option<BrowseClassificationFilterPayload>,
+    #[serde(default)]
+    sort: Option<BrowseSortPayload>,
+    #[serde(default)]
+    collection_id: Option<String>,
+    #[serde(default)]
+    folder_prefix: Option<String>,
+}
+
 #[tauri::command]
 pub async fn library_search_assets(
     app: AppHandle,
@@ -1414,21 +2310,57 @@ pub async fn library_search_assets(
     query: String,
     offset: usize,
     limit: usize,
+    scope: Option<LibrarySearchScopeArgs>,
 ) -> Result<SearchBrowsePagePayload, String> {
+    let scope = scope.unwrap_or_default();
+    let filter = scope.filter.unwrap_or(BrowseClassificationFilterPayload {
+        minimum_rating: None,
+        favorite_only: false,
+        label: None,
+    });
+    if let Some(rating) = filter.minimum_rating
+        && !(1..=5).contains(&rating)
+    {
+        return Err("minimum rating must be between 1 and 5".to_owned());
+    }
+    validate_label(filter.label.as_deref())?;
     let database_path = catalog_database_path(&app)?;
     tokio::task::spawn_blocking(move || {
         let root_id =
             Uuid::parse_str(&root_id).map_err(|error| format!("invalid root identifier: {error}"))?;
+        let collection_id = scope
+            .collection_id
+            .as_deref()
+            .map(Uuid::parse_str)
+            .transpose()
+            .map_err(|error| format!("invalid collection identifier: {error}"))?;
         let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
             .map_err(|error| error.to_string())?;
+        let classification = catalog_store::BrowseClassificationFilter {
+            minimum_rating: filter.minimum_rating,
+            favorite_only: filter.favorite_only,
+            label: filter.label,
+        };
         let page = store
-            .search_browse_assets(root_id, &query, offset, limit.clamp(1, MAX_SEARCH_PAGE_SIZE))
+            .search_scoped_browse_assets(
+                root_id,
+                &query,
+                offset,
+                limit.clamp(1, MAX_SEARCH_PAGE_SIZE),
+                catalog_store::SearchBrowseScope {
+                    collection_id,
+                    filter: &classification,
+                    sort: browse_sort_from_payload(scope.sort.unwrap_or_default()),
+                    folder_prefix: scope.folder_prefix.as_deref(),
+                },
+            )
             .map_err(|error| error.to_string())?;
         Ok(SearchBrowsePagePayload {
             root_id: page.root_id.to_string(),
             query: page.query,
             offset: page.offset,
             total: page.total,
+            context_total: page.context_total,
             assets: page
                 .assets
                 .into_iter()
@@ -1553,6 +2485,19 @@ pub async fn library_rotate_asset(
     app: AppHandle,
     payload: AssetRotationPayload,
 ) -> Result<AssetGeometryPayload, String> {
+    let id =
+        Uuid::parse_str(&payload.asset_id).map_err(|error| format!("invalid asset identifier: {error}"))?;
+    if let Some(mut edits) = app
+        .state::<crate::viewer_commands::ViewerSessionState>()
+        .edit_geometry(
+            &[id],
+            SessionGeometryAction::Rotate(matches!(payload.direction, RotationDirection::Clockwise)),
+        )?
+    {
+        return edits
+            .pop()
+            .ok_or_else(|| "missing session geometry result".to_owned());
+    }
     let database_path = catalog_database_path(&app)?;
     tokio::task::spawn_blocking(move || {
         let asset_id = Uuid::parse_str(&payload.asset_id)
@@ -1580,6 +2525,20 @@ pub async fn library_rotate_assets(
     app: AppHandle,
     payload: AssetRotationBatchPayload,
 ) -> Result<Vec<AssetGeometryPayload>, String> {
+    let ids = payload
+        .asset_ids
+        .iter()
+        .map(|id| Uuid::parse_str(id).map_err(|error| format!("invalid asset identifier: {error}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    if let Some(edits) = app
+        .state::<crate::viewer_commands::ViewerSessionState>()
+        .edit_geometry(
+            &ids,
+            SessionGeometryAction::Rotate(matches!(payload.direction, RotationDirection::Clockwise)),
+        )?
+    {
+        return Ok(edits);
+    }
     let database_path = catalog_database_path(&app)?;
     tokio::task::spawn_blocking(move || {
         let asset_ids = payload
@@ -1615,6 +2574,16 @@ pub async fn library_set_crop(
     app: AppHandle,
     payload: AssetCropPayload,
 ) -> Result<AssetGeometryPayload, String> {
+    let id =
+        Uuid::parse_str(&payload.asset_id).map_err(|error| format!("invalid asset identifier: {error}"))?;
+    if let Some(mut edits) = app
+        .state::<crate::viewer_commands::ViewerSessionState>()
+        .edit_geometry(&[id], SessionGeometryAction::CropAspect(payload.aspect_ratio))?
+    {
+        return edits
+            .pop()
+            .ok_or_else(|| "missing session geometry result".to_owned());
+    }
     let database_path = catalog_database_path(&app)?;
     tokio::task::spawn_blocking(move || {
         let asset_id = Uuid::parse_str(&payload.asset_id)
@@ -1641,6 +2610,22 @@ pub async fn library_set_geometry(
     app: AppHandle,
     payload: AssetGeometryUpdatePayload,
 ) -> Result<AssetGeometryPayload, String> {
+    let id =
+        Uuid::parse_str(&payload.asset_id).map_err(|error| format!("invalid asset identifier: {error}"))?;
+    if let Some(mut edits) = app
+        .state::<crate::viewer_commands::ViewerSessionState>()
+        .edit_geometry(
+            &[id],
+            SessionGeometryAction::Set {
+                crop: payload.crop.map(try_map_crop_payload).transpose()?,
+                straighten: payload.straighten_degrees,
+            },
+        )?
+    {
+        return edits
+            .pop()
+            .ok_or_else(|| "missing session geometry result".to_owned());
+    }
     let database_path = catalog_database_path(&app)?;
     tokio::task::spawn_blocking(move || {
         let asset_id = Uuid::parse_str(&payload.asset_id)
@@ -1744,7 +2729,7 @@ pub fn catalog_database_path(app: &AppHandle) -> Result<PathBuf, String> {
     app_data_directory(app).map(|directory| crate::catalog_migration::canonical_catalog_path(&directory))
 }
 
-fn map_browse_asset(asset: BrowseAssetRecord, layout_index: usize) -> BrowseAssetPayload {
+pub fn map_browse_asset(asset: BrowseAssetRecord, layout_index: usize) -> BrowseAssetPayload {
     BrowseAssetPayload {
         asset_id: asset.asset_id.to_string(),
         location_key: asset.location_key.to_string(),
@@ -1807,7 +2792,7 @@ pub const fn browse_sort_from_payload(sort: BrowseSortPayload) -> BrowseSort {
     }
 }
 
-fn validate_label(label: Option<&str>) -> Result<(), String> {
+pub fn validate_label(label: Option<&str>) -> Result<(), String> {
     match label {
         None | Some("yellow" | "red" | "blue" | "green") => Ok(()),
         Some(value) => Err(format!("unsupported asset label: {value}")),
@@ -1825,20 +2810,358 @@ fn epoch_ms() -> Result<i64, String> {
 mod scan_state_tests {
     use std::fs;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     use catalog_store::{CatalogError, CatalogStore, CatalogStoreConfig, LibraryRootSummary};
     use library_scanner::{ScanCancellationToken, ScanOptions, ScanSession};
 
     use super::{
-        DroppedFolderError, LibraryScanState, SCAN_HEARTBEAT_INTERVAL, SCAN_LEASE_DURATION_MS,
-        ScanFinishedSignal, ScanLeaseHeartbeat, available_recent_library_roots, record_heartbeat_failure,
-        resolve_scan_shutdown, select_dropped_folder, select_recent_library_root,
-        select_reopenable_recent_library_root, wait_for_scan_idle, write_sample_library,
+        LibraryScanState, SCAN_HEARTBEAT_INTERVAL, SCAN_LEASE_DURATION_MS, ScanFinishedSignal,
+        ScanLeaseHeartbeat, available_recent_library_roots, chosen_watch_roots, record_heartbeat_failure,
+        resolve_scan_shutdown, select_recent_library_root, select_reopenable_recent_library_root,
+        wait_for_scan_idle, write_sample_library,
     };
     #[cfg(windows)]
     use super::{SAMPLE_LIBRARY_FILES, SCAN_IDLE_WAIT_TIMEOUT};
     use uuid::Uuid;
+
+    #[test]
+    fn source_removal_retires_known_and_unbound_work_and_prevents_old_batches_from_rechoosing_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let first = directory.path().join("first");
+        let other = directory.path().join("other");
+        fs::create_dir(&first)?;
+        fs::create_dir(&other)?;
+        let state = LibraryScanState::default();
+        let root = Uuid::new_v4();
+        let other_root = Uuid::new_v4();
+        let grant = state.grant_folder(first.clone())?;
+        let (_, legacy) = state.register_folder_scan(Uuid::new_v4(), grant, None)?;
+        let known = state.register_source(Uuid::new_v4(), Some(root))?;
+        let unaffected = state.register_source(Uuid::new_v4(), Some(other_root))?;
+        let pending = state.grant_folder_batch(&[first.clone(), other])?;
+        let prepared = state.prepare_folder_batch(pending)?;
+        let retirement =
+            state.begin_source_removal(root, &crate::folder_admission::probe_folder_identity(&first))?;
+        assert_eq!(retirement.cancelled_scan_count, 2);
+        assert_eq!(retirement.discarded_grant_count, 1);
+        assert!(legacy.checked_outcome(Ok(())).is_err());
+        assert!(known.checked_outcome(Ok(())).is_err());
+        assert!(unaffected.checked_outcome(Ok(())).is_ok());
+        assert!(state.register_source(Uuid::new_v4(), Some(root)).is_err());
+        assert!(state.grant_folder(first.clone()).is_err());
+        let mut store = CatalogStore::open_in_memory(false)?;
+        assert!(
+            state
+                .admit_validated_folder_batch(&mut store, &prepared, 1)
+                .is_err()
+        );
+        assert!(store.chosen_sources()?.is_empty());
+        drop(retirement);
+        drop(known);
+        drop(legacy);
+        assert!(state.grant_source_folder(first, Some(root)).is_ok());
+        drop(prepared);
+        drop(unaffected);
+        assert!(state.source_scan_snapshots()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn chosen_watch_restore_is_independent_of_recents_and_preserves_disconnected_choices()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let first = directory.path().join("first");
+        let second = directory.path().join("second");
+        fs::create_dir(&first)?;
+        fs::create_dir(&second)?;
+        let first = first.canonicalize()?;
+        let second = second.canonicalize()?;
+        let state = LibraryScanState::default();
+        let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(
+            directory.path().join("catalog.sqlite"),
+        ))?;
+        let grant = state.grant_folder_batch(&[second.clone(), first.clone()])?;
+        let (batch, _) = state.admit_folder_batch(&mut store, grant, 1)?;
+        assert!(store.recent_library_roots(10)?.is_empty());
+        assert_eq!(
+            chosen_watch_roots(&store)?,
+            vec![
+                (batch.source_ids[0], second.clone()),
+                (batch.source_ids[1], first.clone())
+            ]
+        );
+        fs::remove_dir(&first)?;
+        assert_eq!(chosen_watch_roots(&store)?, vec![(batch.source_ids[0], second)]);
+        assert_eq!(store.chosen_sources()?.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn retired_scope_preparation_cannot_issue_a_grant_or_change_the_saved_preference()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().canonicalize()?;
+        let state = LibraryScanState::default();
+        let mut store = CatalogStore::open_in_memory(false)?;
+        let batch = state.grant_folder_batch(std::slice::from_ref(&path))?;
+        let (selected, _) = state.admit_folder_batch(&mut store, batch, 1)?;
+        let root = selected.source_ids[0];
+        let preparation = state.begin_folder_preparation(1, Some(root))?;
+        let (prepared_path, evidence) = super::prepare_source_scope_folder(&store, root)?;
+        let retirement = state.begin_source_removal(root, &store.source_folder_identity(root)?)?;
+        drop(retirement);
+        assert!(
+            super::commit_source_scope_scan(
+                &store,
+                &state,
+                &preparation,
+                root,
+                atlas_app::SourceScanDepthPayload::Recursive,
+                prepared_path,
+                evidence
+            )
+            .is_err()
+        );
+        assert_eq!(
+            store.preferred_scan_depth(root)?,
+            library_scanner::ScanDepth::Direct
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_queued_source_finishes_before_the_catalogue_permit_is_released()
+    -> Result<(), String> {
+        let state = Arc::new(LibraryScanState::default());
+        let watches = Arc::new(crate::library_watcher::LibraryWatchState::default());
+        let permit = watches.acquire_scan_permit().await;
+        let first_root = Uuid::new_v4();
+        let second_root = Uuid::new_v4();
+        let first = state.register_source(Uuid::new_v4(), Some(first_root))?;
+        let second = state.register_source(Uuid::new_v4(), Some(second_root))?;
+        let first_watches = Arc::clone(&watches);
+        let first_task =
+            tokio::spawn(async move { first.acquire_scan_permit(&first_watches).await.map(|_| ()) });
+        let second_watches = Arc::clone(&watches);
+        let second_task = tokio::spawn(async move {
+            let _permit = second.acquire_scan_permit(&second_watches).await?;
+            second.publish(|| Ok(second.admission.generation_id))
+        });
+        tokio::task::yield_now().await;
+        let (cancelled, discarded) = state.cancel_source(first_root)?;
+        assert_eq!(cancelled.len(), 1);
+        assert_eq!(discarded, 0);
+        let outcome = tokio::time::timeout(Duration::from_millis(500), first_task)
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
+        assert_eq!(outcome, Err(super::SOURCE_SCAN_CANCELLED.to_owned()));
+        assert!(!second_task.is_finished());
+        let snapshots = state.source_scan_snapshots()?;
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(snapshots[0].source_id, Some(second_root));
+        let generation = snapshots[0].generation_id;
+        drop(permit);
+        assert_eq!(second_task.await.map_err(|error| error.to_string())??, generation);
+        assert!(state.source_scan_snapshots()?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancellation_before_wait_registration_and_after_scanner_completion_blocks_publication()
+    -> Result<(), String> {
+        let state = LibraryScanState::default();
+        let root = Uuid::new_v4();
+        let watches = crate::library_watcher::LibraryWatchState::default();
+        let permit = watches.acquire_scan_permit().await;
+        let queued = state.register_source(Uuid::new_v4(), Some(root))?;
+        state.cancel_source(root)?;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), queued.acquire_scan_permit(&watches))
+                .await
+                .map_err(|error| error.to_string())?
+                .is_err()
+        );
+        drop(queued);
+        drop(permit);
+        let completed = state.register_source(Uuid::new_v4(), Some(root))?;
+        assert!(completed.cancellation.try_begin_completion());
+        state.cancel_source(root)?;
+        let published = AtomicBool::new(false);
+        assert_eq!(
+            completed.checked_outcome::<()>(Err("scanner cancelled".to_owned())),
+            Err(super::SOURCE_SCAN_CANCELLED.to_owned())
+        );
+        assert!(
+            completed
+                .publish(|| {
+                    published.store(true, Ordering::Release);
+                    Ok(())
+                })
+                .is_err()
+        );
+        assert!(!published.load(Ordering::Acquire));
+        Ok(())
+    }
+
+    #[test]
+    fn source_cancellation_revokes_only_its_unused_bound_grants_and_preserves_other_admission()
+    -> Result<(), String> {
+        let state = LibraryScanState::default();
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let revoked = state.grant_source_folder(std::env::temp_dir(), Some(first))?;
+        let retained = state.grant_source_folder(std::env::temp_dir(), Some(second))?;
+        let (requests, discarded) = state.cancel_source(first)?;
+        assert!(requests.is_empty());
+        assert_eq!(discarded, 1);
+        assert!(
+            state
+                .register_folder_scan(Uuid::new_v4(), revoked, Some(first))
+                .is_err()
+        );
+        let (_, registration) = state.register_folder_scan(Uuid::new_v4(), retained, Some(second))?;
+        assert!(registration.admission.is_valid());
+        assert_eq!(state.source_scan_snapshots()?[0].source_id, Some(second));
+        drop(registration);
+        let wrong = state.grant_source_folder(std::env::temp_dir(), Some(first))?;
+        assert!(
+            state
+                .register_folder_scan(Uuid::new_v4(), wrong, Some(second))
+                .is_err()
+        );
+        assert!(state.source_scan_snapshots()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn source_scope_grants_are_private_single_use_and_do_not_scan_implicitly()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let root_id = Uuid::new_v4();
+        let store = CatalogStore::open_in_memory(false)?;
+        let state = LibraryScanState::default();
+        let source = catalog_store::RootRecord {
+            id: root_id,
+            path: directory.path().to_path_buf(),
+            volume_id: None,
+            created_at: 1,
+        };
+        store.upsert_root(&source)?;
+        let grant = super::prepare_source_scope_scan(
+            &store,
+            &state,
+            root_id,
+            atlas_app::SourceScanDepthPayload::Recursive,
+        )?;
+        let token = Uuid::parse_str(&grant.folder_grant_id)?;
+        assert_eq!(state.take_folder_grant(token)?, source.path);
+        assert!(state.take_folder_grant(token).is_err());
+        assert_eq!(
+            store.preferred_scan_depth(root_id)?,
+            library_scanner::ScanDepth::Recursive
+        );
+        assert!(store.recent_library_roots(24)?.is_empty());
+        assert!(
+            super::prepare_source_scope_scan(
+                &store,
+                &state,
+                Uuid::new_v4(),
+                atlas_app::SourceScanDepthPayload::Direct
+            )
+            .is_err()
+        );
+        fs::remove_dir(directory.path())?;
+        assert!(
+            super::prepare_source_scope_scan(
+                &store,
+                &state,
+                root_id,
+                atlas_app::SourceScanDepthPayload::Direct
+            )
+            .is_err()
+        );
+        assert_eq!(
+            store.preferred_scan_depth(root_id)?,
+            library_scanner::ScanDepth::Recursive
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn source_scan_uses_persisted_depth_and_preserves_out_of_scope_descendants()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("source");
+        let database = directory.path().join("catalog.sqlite3");
+        let config = CatalogStoreConfig::local_default(database.clone());
+        write_sample_library(&source)?;
+        write_sample_library(&source.join("nested"))?;
+        let state = LibraryScanState::default();
+        let scan = |state: &LibraryScanState| -> Result<_, String> {
+            let scan_id = Uuid::new_v4();
+            let registration = state.register(scan_id)?;
+            super::run_scan_path(&source, database.clone(), scan_id, &registration, |_, _, _, _| {})
+        };
+
+        let (initial, root_id, _) = scan(&state)?;
+        assert_eq!(initial.discovered_count, 3);
+        let store = CatalogStore::open(&config)?;
+        store.set_preferred_scan_depth(root_id, library_scanner::ScanDepth::Recursive)?;
+        // Selecting a scope is not itself a reconciliation or catalogue mutation.
+        assert_eq!(store.list_browse_assets(root_id, 0, 20)?.total, 3);
+        drop(store);
+        let (recursive, recursive_root, _) = scan(&state)?;
+        assert_eq!(recursive_root, root_id);
+        assert_eq!(recursive.discovered_count, 6);
+        let mut store = CatalogStore::open(&config)?;
+        let page = store.list_browse_assets(root_id, 0, 20)?;
+        let nested = page
+            .assets
+            .iter()
+            .find(|asset| asset.relative_path.starts_with("nested/"))
+            .ok_or("recursive source omitted nested images")?;
+        let nested_id = nested.asset_id;
+        store.set_asset_note(nested_id, "Keep across scope changes")?;
+        store.set_preferred_scan_depth(root_id, library_scanner::ScanDepth::Direct)?;
+        assert_eq!(store.list_browse_assets(root_id, 0, 20)?.total, 6);
+        drop(store);
+        fs::remove_file(source.join("03-grid.png"))?;
+        // An inaccessible/missing descendant is outside a direct scan's authority.
+        fs::remove_file(source.join("nested/03-grid.png"))?;
+        let watch_scan_id = Uuid::new_v4();
+        let watch_registration = state.register(watch_scan_id)?;
+        let (direct, direct_root, _, catalog_total) =
+            super::run_watched_scan_path(&source, database, watch_scan_id, &watch_registration)?;
+        assert_eq!(direct_root, root_id);
+        assert_eq!(direct.discovered_count, 2);
+        assert_eq!(catalog_total, 5);
+        let reopened = CatalogStore::open(&config)?;
+        let after = reopened.list_browse_assets(root_id, 0, 20)?;
+        assert_eq!(after.total, 5);
+        assert_eq!(
+            after
+                .assets
+                .iter()
+                .filter(|asset| asset.relative_path.starts_with("nested/") && !asset.missing)
+                .count(),
+            3
+        );
+        assert_eq!(
+            reopened.asset_note(nested_id)?.as_deref(),
+            Some("Keep across scope changes")
+        );
+        assert_eq!(
+            reopened.preferred_scan_depth(root_id)?,
+            library_scanner::ScanDepth::Direct
+        );
+        reopened.quick_check()?;
+        Ok(())
+    }
 
     #[test]
     fn active_scan_registration_is_cancellable_and_released_on_drop() -> Result<(), String> {
@@ -1878,34 +3201,6 @@ mod scan_state_tests {
         let grant_id = state.grant_folder(selected.clone())?;
         assert_eq!(state.take_folder_grant(grant_id)?, selected);
         assert!(state.take_folder_grant(grant_id).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn dropped_paths_accept_a_single_directory_and_reject_loose_files() -> Result<(), String> {
-        let root = tempfile::tempdir().map_err(|error| error.to_string())?;
-        let folder = root.path().join("album");
-        let nested = folder.join("nested");
-        let file = root.path().join("loose.png");
-        fs::create_dir_all(&nested).map_err(|error| error.to_string())?;
-        fs::write(&file, [1, 2, 3]).map_err(|error| error.to_string())?;
-
-        assert_eq!(
-            select_dropped_folder(std::slice::from_ref(&folder)),
-            Ok(folder.clone())
-        );
-        assert_eq!(
-            select_dropped_folder(std::slice::from_ref(&file)),
-            Err(DroppedFolderError::FolderRequired)
-        );
-        assert_eq!(
-            select_dropped_folder(&[folder.clone(), nested]),
-            Err(DroppedFolderError::SingleFolderRequired)
-        );
-        assert_eq!(
-            select_dropped_folder(&[folder, file]),
-            Err(DroppedFolderError::FolderRequired)
-        );
         Ok(())
     }
 

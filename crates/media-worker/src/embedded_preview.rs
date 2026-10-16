@@ -78,7 +78,13 @@ pub fn decode_usable_jpeg_exif_thumbnail(jpeg: &[u8]) -> Option<(DynamicImage, u
             source_width,
             source_height,
             orientation,
-        } => Some((image, source_width, source_height, orientation)),
+        } => {
+            let image = match jpeg_exif_thumbnail_bytes(jpeg) {
+                Some(thumbnail) => crate::color_convert::apply_jpeg_profile_to_srgb(image, thumbnail),
+                None => image,
+            };
+            Some((image, source_width, source_height, orientation))
+        }
         JpegExifThumbnail::Missing | JpegExifThumbnail::TooSmall | JpegExifThumbnail::DecodeFailed => None,
     }
 }

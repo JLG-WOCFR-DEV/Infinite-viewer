@@ -23,6 +23,10 @@ async function expectUncoveredNativeViewport(): Promise<void> {
 }
 
 async function focusViewport(): Promise<void> {
+  await browser.tauri.execute(async ({ core }) => core.invoke('viewport_e2e_present'));
+  await browser.waitUntil(() => browser.execute(() => document.hasFocus()), {
+    timeoutMsg: 'The native window must own keyboard focus before Photo shortcuts',
+  });
   await browser.execute(() => {
     const listbox = document.querySelector('[data-testid="atlas-viewport"] [role="listbox"]');
     if (!(listbox instanceof HTMLElement)) throw new TypeError('Missing viewport listbox');
@@ -53,6 +57,7 @@ async function waitForNativePhotoFrame(): Promise<void> {
         probe = await browser.tauri.execute(async ({ core }) => ({
           benchmark: await core.invoke('viewport_benchmark_snapshot'),
           surface: await core.invoke('viewport_e2e_surface_snapshot'),
+          displayed: await core.invoke('viewport_displayed_preview'),
           worker: await core.invoke('media_worker_status'),
         }));
         const instanceCount = Number(
@@ -61,14 +66,17 @@ async function waitForNativePhotoFrame(): Promise<void> {
         const frameIndex = Number(Reflect.get(Reflect.get(probe ?? {}, 'benchmark') ?? {}, 'frameIndex'));
         const frameTarget = Reflect.get(Reflect.get(probe ?? {}, 'surface') ?? {}, 'frameTarget');
         const health = Reflect.get(Reflect.get(probe ?? {}, 'worker') ?? {}, 'health');
+        const displayed = Reflect.get(probe ?? {}, 'displayed') ?? {};
         return (
           instanceCount === 1 &&
           frameIndex > 0 &&
+          Number(Reflect.get(displayed, 'residentWidth')) > 0 &&
+          Number(Reflect.get(displayed, 'residentHeight')) > 0 &&
           (frameTarget === 'surface' || frameTarget === 'offscreenE2e') &&
           (health === 'ready' || health === 'busy')
         );
       },
-      { timeout: 45_000, interval: 250, timeoutMsg: 'Native Photo frame did not present' },
+      { timeout: 45_000, interval: 250, timeoutMsg: 'Native Photo did not present a resident image preview' },
     );
   } catch (error: unknown) {
     throw new Error(`Native Photo probe: ${JSON.stringify(probe)}`, { cause: error });
@@ -87,6 +95,36 @@ describe('native Photo quality', () => {
 
     await enterPhoto();
     await waitForNativePhotoFrame();
+    await browser.waitUntil(
+      async () =>
+        browser.execute(() => {
+          const thumbs = document.querySelectorAll<HTMLImageElement>('[data-testid="photo-filmstrip-thumb"]');
+          return (
+            thumbs.length === 3 && [...thumbs].every((image) => image.complete && image.naturalWidth > 0)
+          );
+        }),
+      { timeout: 20_000, timeoutMsg: 'Photo rail did not load the three sample thumbnails' },
+    );
+    const railClipping = await browser.execute(() => {
+      const clipped: Array<string> = [];
+      for (const cell of document.querySelectorAll('[data-testid="photo-filmstrip-item"]')) {
+        const rect = cell.getBoundingClientRect();
+        let parent = cell.parentElement;
+        while (parent) {
+          if (getComputedStyle(parent).overflowY !== 'visible') {
+            const bounds = parent.getBoundingClientRect();
+            if (rect.bottom > bounds.bottom + 1 || rect.top < bounds.top - 1) {
+              clipped.push(
+                `${parent.getAttribute('data-testid') ?? parent.tagName}: cell ${rect.top}..${rect.bottom}, clip ${bounds.top}..${bounds.bottom}`,
+              );
+            }
+          }
+          parent = parent.parentElement;
+        }
+      }
+      return clipped;
+    });
+    expect(railClipping).toEqual([]);
     await expect($('[data-testid="focus-photo-position"]')).toHaveText('1 / 3');
     await expect($('[data-testid="focus-navigate-previous"]')).toBeDisabled();
     await expect($('[data-testid="focus-navigate-next"]')).toBeEnabled();
@@ -95,6 +133,9 @@ describe('native Photo quality', () => {
     await expect(preview).toBeDisplayed();
     await expect(preview).toHaveText(expect.stringContaining('Affichage'));
     await expect(preview).not.toHaveText(expect.stringContaining('LOD 4096'));
+    await expect($('[data-testid="diagnostic-console-report"]')).not.toHaveText(
+      expect.stringContaining('Viewport synchronization failed'),
+    );
     await $('[data-testid="diagnostic-console-close"]').click();
     await $('[data-testid="focus-navigate-next"]').click();
     await expect($('[data-testid="focus-photo-position"]')).toHaveText('2 / 3');

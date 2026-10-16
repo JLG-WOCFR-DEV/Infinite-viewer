@@ -109,6 +109,8 @@ pub struct ViewportBenchmarkSnapshot {
 pub struct ViewportSceneAsset {
     pub item_id: String,
     pub asset_id: String,
+    #[serde(default)]
+    pub resource: Option<ViewportSceneResource>,
     pub layout_index: usize,
     pub aspect_ratio: f32,
     pub quarter_turns: u8,
@@ -116,7 +118,9 @@ pub struct ViewportSceneAsset {
     pub crop_rect: [f32; 4],
     pub crop_editing: bool,
     pub crop_aspect_ratio: Option<f32>,
-    pub canvas_rect: Option<[f32; 4]>,
+    pub canvas_rect: Option<[f64; 4]>,
+    #[serde(default)]
+    pub canvas_rotation_degrees: f64,
     pub selected: bool,
     pub active: bool,
     pub accessibility_label: String,
@@ -128,15 +132,69 @@ pub struct ViewportSceneAsset {
     pub vector: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportSceneResource {
+    pub root_id: String,
+    pub location_key: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewportScenePayload {
     #[serde(default)]
     pub catalog_context: Option<ViewportCatalogContext>,
+    #[serde(default)]
+    pub source_query_context: Option<ViewportSourceQueryContext>,
+    #[serde(default)]
+    pub board_context: Option<ViewportBoardContext>,
     pub total_assets: usize,
     pub window_offset: usize,
     pub window_limit: usize,
     pub assets: Vec<ViewportSceneAsset>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportSourceQueryContext {
+    pub query_id: String,
+    pub revision: u64,
+    pub filter: BrowseClassificationFilterPayload,
+    #[serde(default)]
+    pub sort: BrowseSortPayload,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportBoardContext {
+    pub board_id: String,
+    pub revision: u64,
+}
+
+/// Native content scope; a query UUID never stands in for a catalogue root UUID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ViewportContentContext {
+    Catalog(ViewportCatalogContext),
+    SourceQuery(ViewportSourceQueryContext),
+    Board(ViewportBoardContext),
+}
+
+impl ViewportScenePayload {
+    /// # Errors
+    /// Rejects a scene claiming two incompatible content scopes.
+    pub fn content_context(&self) -> Result<Option<ViewportContentContext>, String> {
+        match (
+            &self.catalog_context,
+            &self.source_query_context,
+            &self.board_context,
+        ) {
+            (Some(root), None, None) => Ok(Some(ViewportContentContext::Catalog(root.clone()))),
+            (None, Some(query), None) => Ok(Some(ViewportContentContext::SourceQuery(query.clone()))),
+            (None, None, Some(board)) => Ok(Some(ViewportContentContext::Board(board.clone()))),
+            (None, None, None) => Ok(None),
+            _ => Err("viewport scene must have one content context".to_owned()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -193,6 +251,7 @@ pub struct ViewportGridSnapshot {
 #[serde(rename_all = "camelCase")]
 pub enum ViewportFocusInspectMode {
     Fit,
+    Fill,
     Actual,
 }
 
@@ -205,10 +264,30 @@ pub struct ViewportFocusInspectPayload {
     pub anchor: Option<[f32; 2]>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportColorReadout {
+    pub item_id: String,
+    pub hex: String,
+    pub rgb: String,
+    pub opacity_percent: u8,
+    pub x: u32,
+    pub y: u32,
+    pub sample_width: u32,
+    pub sample_height: u32,
+    pub source_complete: bool,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewportKeepViewPayload {
     pub keep_view: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewportCompareLinkPayload {
+    pub linked: bool,
 }
 
 /// Ajuster policy: CSS margin kept around the photo and whether small photos may be enlarged.
@@ -282,6 +361,10 @@ pub struct ViewportDisplayedPreviewSnapshot {
     /// (per CSS pixel for vector sources). `None` outside Focus or before the source is known.
     #[serde(default)]
     pub zoom_percent: Option<f32>,
+    /// The Focus photo is on screen larger than its texture, and that texture does not
+    /// cover the displayed source. Magnifying a complete texture stays false.
+    #[serde(default)]
+    pub preview_limited: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -399,6 +482,197 @@ pub struct RecentLibrarySummaryPayload {
     pub total: usize,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SourceScanDepthPayload {
+    Direct,
+    Recursive,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceScanSettingsPayload {
+    pub root_id: String,
+    pub depth: SourceScanDepthPayload,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceScanGrantPayload {
+    pub root_id: String,
+    pub depth: SourceScanDepthPayload,
+    pub folder_grant_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceScanRequestPayload {
+    pub root_id: String,
+    pub scan_id: String,
+    #[serde(rename = "folderGrantId")]
+    pub grant: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceScanResultPayload {
+    pub generation_id: String,
+    pub result: ScanFolderResult,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceScanStatePayload {
+    pub root_id: Option<String>,
+    pub scan_id: String,
+    pub generation_id: String,
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceScanCancellationPayload {
+    pub root_id: String,
+    pub requests: Vec<SourceScanStatePayload>,
+    pub discarded_grant_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChosenSourcePayload {
+    pub root_id: String,
+    pub name: String,
+    pub position: usize,
+    pub chosen_at_ms: i64,
+    pub depth: SourceScanDepthPayload,
+    pub available: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceFolderBatchPayload {
+    pub batch_grant_id: String,
+    pub source_ids: Vec<String>,
+    pub chosen_sources: Vec<ChosenSourcePayload>,
+    pub scan_grants: Vec<SourceScanGrantPayload>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceRemovalPayload {
+    pub root_id: String,
+    pub removed: bool,
+    pub watch_stopped: bool,
+    pub cancelled_scan_count: usize,
+    pub discarded_grant_count: usize,
+    pub chosen_sources: Vec<ChosenSourcePayload>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceQueryPayload {
+    pub query_id: String,
+    pub revision: u64,
+    pub source_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceQueryItemPayload {
+    pub item_id: String,
+    pub asset: BrowseAssetPayload,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceQueryPagePayload {
+    pub query_id: String,
+    pub revision: u64,
+    pub offset: usize,
+    pub total: usize,
+    pub catalog_total: usize,
+    pub items: Vec<SourceQueryItemPayload>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceQueryPageRequestPayload {
+    pub query_id: String,
+    pub expected_revision: u64,
+    pub filter: BrowseClassificationFilterPayload,
+    pub sort: BrowseSortPayload,
+    pub offset: usize,
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceQuerySearchRequestPayload {
+    pub query_id: String,
+    pub expected_revision: u64,
+    pub query: String,
+    pub filter: BrowseClassificationFilterPayload,
+    pub sort: BrowseSortPayload,
+    pub offset: usize,
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceQuerySelectionRequestPayload {
+    pub query_id: String,
+    pub expected_revision: u64,
+    pub filter: BrowseClassificationFilterPayload,
+    pub sort: BrowseSortPayload,
+    pub selected_item_ids: Vec<String>,
+    pub active_item_id: Option<String>,
+    pub selection_anchor_item_id: Option<String>,
+    pub fallback_index: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceQuerySelectionPayload {
+    pub query_id: String,
+    pub revision: u64,
+    pub total: usize,
+    pub selected_item_ids: Vec<String>,
+    pub active_item_id: Option<String>,
+    pub active_index: Option<usize>,
+    pub selection_anchor_item_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceQuerySearchPagePayload {
+    pub query_id: String,
+    pub revision: u64,
+    pub query: String,
+    pub offset: usize,
+    pub total: usize,
+    pub context_total: usize,
+    pub catalog_total: usize,
+    pub items: Vec<SourceQueryItemPayload>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceQueryItemsRequestPayload {
+    pub query_id: String,
+    pub expected_revision: u64,
+    pub filter: BrowseClassificationFilterPayload,
+    pub sort: BrowseSortPayload,
+    pub item_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceQueryItemsPayload {
+    pub query_id: String,
+    pub revision: u64,
+    pub items: Vec<SourceQueryItemPayload>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ManualCollectionSummaryPayload {
@@ -463,6 +737,7 @@ pub struct SearchBrowsePagePayload {
     pub query: String,
     pub offset: usize,
     pub total: usize,
+    pub context_total: usize,
     pub assets: Vec<BrowseAssetPayload>,
 }
 

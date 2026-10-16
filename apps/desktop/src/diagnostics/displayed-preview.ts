@@ -19,6 +19,8 @@ export interface DiagnosticGpuPreview {
   readonly screenCssWidth: number | null;
   readonly screenCssHeight: number | null;
   readonly dpiScale: number;
+  /** Rust `preview_is_limited`. Absent when this probe has no native snapshot. */
+  readonly previewLimited?: boolean;
 }
 
 export interface DiagnosticDisplayedPreview {
@@ -44,6 +46,8 @@ export interface DisplayedPreviewGpuSnapshot {
   readonly screenCssWidth: number | null;
   readonly screenCssHeight: number | null;
   readonly dpiScale: number;
+  /** Rust `preview_is_limited`. Absent when this probe has no native snapshot. */
+  readonly previewLimited?: boolean;
 }
 
 export interface DisplayedPreviewSnapshot extends DisplayedPreviewGpuSnapshot {
@@ -53,7 +57,7 @@ export interface DisplayedPreviewSnapshot extends DisplayedPreviewGpuSnapshot {
 }
 
 export function gpuPreviewFromSnapshot(snapshot: DisplayedPreviewGpuSnapshot): DiagnosticGpuPreview {
-  return {
+  const preview: DiagnosticGpuPreview = {
     itemId: snapshot.itemId,
     residentWidth: snapshot.residentWidth,
     residentHeight: snapshot.residentHeight,
@@ -67,6 +71,10 @@ export function gpuPreviewFromSnapshot(snapshot: DisplayedPreviewGpuSnapshot): D
     screenCssHeight: snapshot.screenCssHeight,
     dpiScale: snapshot.dpiScale,
   };
+  // exactOptionalPropertyTypes: an absent native flag must stay omitted.
+  // Assigning `undefined` would erase the distinction between false and unknown.
+  if (snapshot.previewLimited === undefined) return preview;
+  return { ...preview, previewLimited: snapshot.previewLimited };
 }
 
 function snapshotHasGpuSignal(snapshot: DisplayedPreviewGpuSnapshot): boolean {
@@ -148,10 +156,13 @@ export function displayedPreviewVerdict(displayed: DiagnosticDisplayedPreview): 
   }
   if (higherPending) return 'latence décodage (LOD progressive)';
   if (gpu?.deferredUploads && gpu.deferredUploads > 0) return 'upload GPU différé';
-  if (ratio !== null && ratio > 1.25 && cacheBound) {
+  // A false flag is magnification of a texture that already holds the source.
+  // An absent flag keeps the screen-to-texture ratio, which is all a browser probe has.
+  const textureHoldsSource = gpu?.previewLimited === false;
+  if (!textureHoldsSource && ratio !== null && ratio > 1.25 && cacheBound) {
     return `cache trop petit ×${ratio.toFixed(1)}`;
   }
-  if (ratio !== null && ratio > 1.25) return `sous-échantillonné ×${ratio.toFixed(1)}`;
+  if (!textureHoldsSource && ratio !== null && ratio > 1.25) return `sous-échantillonné ×${ratio.toFixed(1)}`;
   if (gpu?.storage === 'none' || gpu === null) return 'pas encore à l’écran';
   return 'nette';
 }

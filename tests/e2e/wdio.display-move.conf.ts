@@ -6,7 +6,7 @@ import {
   desktopArtifactRoot,
   desktopDriverPort,
   prepareDesktopArtifactDirectories,
-  requestDesktopE2EExit,
+  cleanupDesktopE2EAfterSession,
   resolveDesktopBinaryPath,
   sanitizeE2EArtifacts,
 } from './desktop-e2e-support';
@@ -56,7 +56,7 @@ export const config: WdioTauriConfig = {
   mochaOpts: { ui: 'bdd', timeout: 90_000 },
   onPrepare: async () => prepareDesktopArtifactDirectories(),
   onComplete: async () => sanitizeE2EArtifacts(),
-  after: requestDesktopE2EExit,
+  afterSession: async () => cleanupDesktopE2EAfterSession(),
   afterTest: async function (test, _context, { passed }) {
     if (passed) return;
     const fileName = test.title.replaceAll(/[^a-zA-Z0-9_-]+/g, '-').replaceAll(/^-|-$/g, '');

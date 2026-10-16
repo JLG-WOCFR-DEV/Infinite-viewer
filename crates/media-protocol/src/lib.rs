@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 6;
 pub const MAX_COMMAND_FRAME_BYTES: usize = 512 * 1024;
 pub const MAX_EVENT_FRAME_BYTES: usize = 128 * 1024;
 pub const MAX_STDERR_FRAME_BYTES: usize = 8 * 1024;
@@ -322,9 +322,23 @@ impl PartialOrd for JobPriority {
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum MediaJobKind {
     ScanMetadata,
-    DecodePreview { max_edge: u16 },
-    BuildLod { edge: u16 },
-    ExtractEmbeddedPreview { max_edge: u16 },
+    /// Complete oriented sRGB image for native clipboard and export operations.
+    DecodeImage,
+    DecodeEditedImage {
+        recipe: PhotoEditRecipe,
+    },
+    DecodeAnimation {
+        max_edge: u16,
+    },
+    DecodePreview {
+        max_edge: u16,
+    },
+    BuildLod {
+        edge: u16,
+    },
+    ExtractEmbeddedPreview {
+        max_edge: u16,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -451,9 +465,39 @@ pub struct ImageBufferDescriptor {
     pub content_hash: String,
 }
 
+/// Exact GPU geometry bits and fixed-point color settings. No source or output paths.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PhotoEditRecipe {
+    pub quarter_turns: u8,
+    pub straighten_bits: u32,
+    pub crop_bits: [u32; 4],
+    /// milli EV, contrast and saturation (1,000 is neutral).
+    pub color: [i16; 3],
+    pub frame: Option<u16>,
+}
+
+/// Contiguous, composited animation frames held in one native file lease.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AnimationBufferDescriptor {
+    pub width: u32,
+    pub height: u32,
+    pub stride_bytes: u32,
+    pub frame_durations_us: Vec<u64>,
+    /// None loops forever; a positive value is the total number of plays.
+    pub play_count: Option<std::num::NonZeroU32>,
+    pub content_hash: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum MediaJobResult {
+    Animation {
+        metadata: ImageMetadata,
+        animation: Box<AnimationBufferDescriptor>,
+        lease: BufferLease,
+    },
     Metadata {
         metadata: ImageMetadata,
     },

@@ -1,6 +1,5 @@
 import { VIEWPORT_EVENTS } from '@infinite-viewer/contracts';
 import type {
-  BrowseAsset,
   BrowseClassificationFilter,
   CanvasPositionBatchUpdate,
   CanvasRect,
@@ -9,8 +8,11 @@ import type {
   ThemeMode,
   ViewportAccessibilitySnapshot,
   ViewportCatalogContext,
-  ViewportScenePayload,
+  ViewportBoardContext,
+  ViewportBoardSelectionPayload,
+  ViewportSourceQueryContext,
   ViewportSyncResult,
+  ViewportColorReadout,
 } from '@infinite-viewer/contracts';
 import { viewerTokens } from '@infinite-viewer/ui/tokens.stylex';
 import * as stylex from '@stylexjs/stylex';
@@ -24,21 +26,43 @@ import {
   type RefObject,
 } from 'react';
 
-import { isVectorMediaType } from '../hooks/preview-scheduling';
-import { formatZoomPercent, useFocusZoomPercent } from '../hooks/use-focus-zoom-percent';
+import { browseItemId, type BrowseDisplayAsset } from '../browse-display-asset';
+import { buildViewportScene } from '../viewport-scene-model';
+import {
+  formatPhotoQualityLabel,
+  formatPhotoZoomAria,
+  formatZoomPercent,
+  PHOTO_PREVIEW_QUALITY_HINT,
+  useFocusZoomPercent,
+} from '../hooks/use-focus-zoom-percent';
 import { useViewportInput } from '../hooks/use-viewport-input';
+import { createViewportSyncRunner } from '../hooks/viewport-sync-runner';
 import { resolveDoubleClickInspect } from '../keyboard-shortcuts';
 import type { PhotoBackground } from '../photo-background-model';
-import { buildPhotoFilmstrip, PHOTO_FILMSTRIP_HEIGHT_PX } from '../photo-filmstrip-model';
+import type { WheelAction } from '../wheel-action-model';
+import {
+  buildPhotoFilmstrip,
+  currentThumbnailPlatform,
+  PHOTO_FILMSTRIP_RADIUS,
+} from '../photo-filmstrip-model';
 import {
   pickViewportAsset,
+  readViewportColor,
+  setViewportPixelGrid,
   readViewportAccessibility,
   setViewportScene,
+  revealViewportBoardOverview,
   syncViewport,
 } from '../services/viewport-service';
 import type { AssetSelectionMode } from '../stores/use-library-store';
+import { useUiStore } from '../stores/use-ui-store';
+import { readPhotoColor } from '../services/photo-edit-service';
+import { PhotoPlaybackControls } from './photo-playback-controls';
+import { PhotoContextMenu } from './photo-context-menu';
+import { PhotoColorReadout } from './photo-color-readout';
 import { FocusNavigateControls } from './focus-navigate-controls';
 import { PhotoFilmstrip } from './photo-filmstrip';
+import { photoChromeStyles } from './photo-chrome.stylex';
 import {
   describeActiveBrowseFilter,
   resolveEmptyViewportKind,
@@ -48,11 +72,21 @@ import {
 const SYNTHETIC_INSTANCES = 50_000;
 
 interface ViewportRegionProps {
+  readonly boardContext?: ViewportBoardContext | null;
+  readonly boardNodeCount?: number;
+  readonly onBoardSceneReady?: (context: ViewportBoardContext) => void | Promise<void>;
+  readonly onBoardSelect?: (action: ViewportBoardSelectionPayload['action']) => void | Promise<void>;
+  readonly onBoardSceneError?: () => void;
+  readonly onBoardGestureCommit?: (result: import('@infinite-viewer/contracts').BoardGestureResult) => void;
+  readonly onBoardGestureBusy?: () => void;
+  readonly onBoardGestureError?: (retry: (() => Promise<void>) | null, cancel: () => Promise<void>) => void;
   readonly catalogContext: ViewportCatalogContext | null;
+  readonly sourceQueryContext?: ViewportSourceQueryContext | null;
+  readonly onSourceQueryReady?: (context: ViewportSourceQueryContext) => void;
   readonly layoutMode: LayoutMode;
   readonly theme: ThemeMode;
   readonly photoBackground: PhotoBackground;
-  readonly assets: ReadonlyArray<BrowseAsset>;
+  readonly assets: ReadonlyArray<BrowseDisplayAsset>;
   readonly totalAssets: number;
   readonly windowOffset: number;
   readonly windowLimit: number;
@@ -65,12 +99,13 @@ interface ViewportRegionProps {
     readonly lockedAspectRatio: number | null;
   } | null;
   readonly zoomSensitivity: number;
+  readonly wheelAction: WheelAction;
   readonly onItemSelect: (itemId: string | null, mode?: AssetSelectionMode) => void;
   readonly onItemActivate: (itemId: string) => void;
   /** Photo only: double-click toggles Ajuster ↔ 100 % anchored on the cursor. */
-  readonly focusInspect?: 'fit' | 'actual';
+  readonly focusInspect?: 'fit' | 'fill' | 'actual';
   readonly onFocusInspect?:
-    | ((mode: 'fit' | 'actual', anchor?: readonly [number, number]) => void)
+    | ((mode: 'fit' | 'fill' | 'actual', anchor?: readonly [number, number]) => void)
     | undefined;
   readonly onOpenFolder: () => void;
   readonly onOpenImage?: (() => void) | undefined;
@@ -87,8 +122,10 @@ interface ViewportRegionProps {
   readonly navigatePreviousLabel: string;
   readonly navigateNextLabel: string;
   readonly onNavigateFocus: (delta: -1 | 1) => void;
+  readonly navigationScope: 'library' | 'selection';
   readonly photoCounter: { readonly index: number; readonly total: number } | null;
   readonly photoFilmstripVisible: boolean;
+  readonly autoHidePhotoControls: boolean;
   readonly onCropPreviewChange: (assetId: string, crop: NormalizedCrop) => void;
   readonly onCanvasPositionChange: (
     update: CanvasPositionBatchUpdate,
@@ -103,6 +140,43 @@ interface ViewportRegionProps {
 }
 
 const styles = stylex.create({
+  boardEmpty: {
+    position: 'absolute',
+    top: '50%',
+    left: '50%',
+    transform: 'translate(-50%, -50%)',
+    maxWidth: 380,
+    width: 'calc(100% - 48px)',
+    textAlign: 'center',
+    color: viewerTokens.textMuted,
+    fontSize: viewerTokens.fontSizeBody,
+    lineHeight: 1.6,
+  },
+  workspace: {
+    position: 'relative',
+    display: 'grid',
+    gridTemplateRows: 'minmax(0, 1fr) auto',
+    minWidth: 0,
+    minHeight: 0,
+    overflow: 'hidden',
+  },
+  photoFooter: {
+    display: 'grid',
+    gap: 8,
+    minWidth: 0,
+    padding: '8px 16px 12px',
+    backgroundColor: viewerTokens.chrome,
+    zIndex: 12,
+  },
+  immersiveFooter: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    bottom: 16,
+    padding: 0,
+    backgroundColor: 'transparent',
+    pointerEvents: 'none',
+  },
   root: {
     position: 'relative',
     minWidth: 0,
@@ -116,6 +190,7 @@ const styles = stylex.create({
     position: 'absolute',
     inset: 0,
   },
+  colorPicker: { cursor: 'crosshair' },
   notice: {
     position: 'absolute',
     left: 18,
@@ -255,53 +330,6 @@ function buildPayload(
   } as const;
 }
 
-function buildScenePayload(
-  catalogContext: ViewportCatalogContext | null,
-  assets: ReadonlyArray<BrowseAsset>,
-  selectedItemIds: ReadonlyArray<string>,
-  activeItemId: string | null,
-  cropPreview: {
-    readonly assetId: string;
-    readonly crop: NormalizedCrop | null;
-    readonly straightenDegrees: number;
-    readonly lockedAspectRatio: number | null;
-  } | null,
-  totalAssets: number,
-  windowOffset: number,
-  windowLimit: number,
-): ViewportScenePayload {
-  const selected = new Set(selectedItemIds);
-  return {
-    catalogContext,
-    totalAssets,
-    windowOffset,
-    windowLimit,
-    assets: assets.map((asset) => {
-      const cropEditing = cropPreview?.assetId === asset.assetId;
-      const crop = cropEditing ? cropPreview.crop : asset.crop;
-      const straightenDegrees = cropEditing ? cropPreview.straightenDegrees : asset.straightenDegrees;
-      return {
-        itemId: asset.locationKey,
-        assetId: asset.assetId,
-        layoutIndex: asset.layoutIndex,
-        aspectRatio: asset.width && asset.height ? asset.width / asset.height : 4 / 3,
-        quarterTurns: asset.quarterTurns,
-        straightenDegrees,
-        cropRect: crop ? ([crop.x, crop.y, crop.width, crop.height] as const) : ([0, 0, 1, 1] as const),
-        cropEditing,
-        cropAspectRatio: cropEditing ? cropPreview.lockedAspectRatio : null,
-        canvasRect: asset.canvasRect,
-        selected: selected.has(asset.locationKey),
-        active: asset.locationKey === activeItemId,
-        accessibilityLabel: asset.fileName,
-        sourceWidth: asset.width ?? undefined,
-        sourceHeight: asset.height ?? undefined,
-        vector: isVectorMediaType(asset.mediaType),
-      };
-    }),
-  };
-}
-
 const EMPTY_ACCESSIBILITY_SNAPSHOT: ViewportAccessibilitySnapshot = {
   nodes: [],
   sceneRevision: 0,
@@ -338,6 +366,11 @@ function emptyViewportCopy(kind: EmptyViewportKind, collectionName: string | nul
         title: collectionName ? `« ${collectionName} » est vide` : 'Cette collection est vide',
         description: 'Ajoutez des images depuis le catalogue, ou revenez à toutes les images.',
       };
+    case 'empty-sources':
+      return {
+        title: 'Aucune image dans ces dossiers',
+        description: 'Ajoutez un dossier contenant des images pour compléter ce regroupement.',
+      };
     case 'no-results':
       return {
         title: 'Aucun résultat',
@@ -348,7 +381,8 @@ function emptyViewportCopy(kind: EmptyViewportKind, collectionName: string | nul
     default:
       return {
         title: 'Un espace pour vos images',
-        description: 'Déposez un dossier d’images, ou ouvrez une image. Vos originaux restent à leur place.',
+        description:
+          'Déposez des dossiers d’images, ou ouvrez une image. Vos originaux restent à leur place.',
       };
   }
 }
@@ -397,7 +431,7 @@ function EmptyViewport({
                 Ouvrir une image
               </button>
             ) : null}
-            {kind === 'home' || kind === 'empty-folder' ? (
+            {kind === 'home' || kind === 'empty-folder' || kind === 'empty-sources' ? (
               <button
                 type="button"
                 data-testid="atlas-empty-open-folder"
@@ -448,7 +482,17 @@ function EmptyViewport({
 }
 
 export function ViewportRegion({
+  boardContext = null,
+  boardNodeCount = 0,
+  onBoardSceneReady,
+  onBoardSelect,
+  onBoardSceneError,
+  onBoardGestureCommit,
+  onBoardGestureBusy,
+  onBoardGestureError,
   catalogContext,
+  sourceQueryContext = null,
+  onSourceQueryReady,
   layoutMode,
   theme,
   photoBackground,
@@ -460,6 +504,7 @@ export function ViewportRegion({
   activeItemId,
   cropPreview,
   zoomSensitivity,
+  wheelAction,
   onItemSelect,
   onItemActivate,
   focusInspect = 'fit',
@@ -480,25 +525,63 @@ export function ViewportRegion({
   navigateNextLabel,
   onNavigateFocus,
   photoCounter,
+  navigationScope,
   photoFilmstripVisible,
+  autoHidePhotoControls,
   onCropPreviewChange,
   onCanvasPositionChange,
   onCanvasSelectionSet,
   onRendererStateChange,
 }: ViewportRegionProps) {
   const rootRef = useRef<HTMLDivElement>(null);
+  const managedSceneRef = useRef(false);
   const [nativeReady, setNativeReady] = useState(false);
+  const photoZen = useUiStore((state) => state.photoZen);
+  const photoImmersive = useUiStore(
+    (state) => state.photoZen || state.inspectImmersive || state.slideshowPlaying,
+  );
+  const slideshowPlaying = useUiStore((state) => state.slideshowPlaying);
+  const pixelGrid = useUiStore((state) => state.pixelGrid);
+  const colorPicker = useUiStore((state) => state.colorPicker);
+  const toggleColorPicker = useUiStore((state) => state.toggleColorPicker);
+  const [colorReadout, setColorReadout] = useState<ViewportColorReadout | null>(null);
+  const [colorStatus, setColorStatus] = useState<string | null>(null);
+  useEffect(() => {
+    if (!nativeReady) return;
+    void setViewportPixelGrid(layoutMode === 'focus' && pixelGrid).catch((error: unknown) =>
+      console.error('Pixel grid failed', error),
+    );
+  }, [layoutMode, nativeReady, pixelGrid]);
+  const photoAsset = assets.find((entry) => browseItemId(entry) === activeItemId);
+  const photoAssetId = photoAsset?.assetId;
+  const photoLocationKey = photoAsset?.locationKey;
+  useEffect(() => {
+    if (sourceQueryContext || !nativeReady || layoutMode !== 'focus' || !photoAssetId || !photoLocationKey)
+      return;
+    void readPhotoColor({ assetId: photoAssetId, locationKey: photoLocationKey }).catch((error: unknown) =>
+      console.error('Photo settings failed', error),
+    );
+  }, [photoAssetId, photoLocationKey, layoutMode, nativeReady, sourceQueryContext]);
   const [canvasMarquee, setCanvasMarquee] = useState<readonly [number, number, number, number] | null>(null);
   const [polledAccessibility, setAccessibility] = useState<ViewportAccessibilitySnapshot>(
     EMPTY_ACCESSIBILITY_SNAPSHOT,
   );
   const accessibility =
-    !nativeReady || assets.length === 0 ? EMPTY_ACCESSIBILITY_SNAPSHOT : polledAccessibility;
+    !nativeReady || (assets.length === 0 && !boardContext)
+      ? EMPTY_ACCESSIBILITY_SNAPSHOT
+      : polledAccessibility;
   const { consumeSuppressedClick } = useViewportInput({
     targetRef: rootRef,
+    boardContext,
+    onBoardGestureCommit,
+    onBoardGestureBusy,
+    onBoardGestureError,
     enabled: nativeReady && totalAssets > 0,
     cropEditing: cropPreview !== null,
+    colorPicking: layoutMode === 'focus' && colorPicker,
     zoomSensitivity,
+    wheelAction,
+    layoutMode,
     onCropChange: (update) => onCropPreviewChange(update.assetId, update.crop),
     onCanvasPositionChange: (commit) => {
       const assetsByLocation = new Map(assets.map((asset) => [asset.locationKey, asset] as const));
@@ -538,25 +621,67 @@ export function ViewportRegion({
         x: Math.max(event.clientX - rect.left, 0),
         y: Math.max(event.clientY - rect.top, 0),
       };
+      if (boardContext) {
+        void onBoardSelect?.({
+          type: 'point',
+          ...payload,
+          toggle: event.metaKey || event.ctrlKey || event.shiftKey,
+        });
+        return;
+      }
+      if (layoutMode === 'focus' && colorPicker) {
+        setColorStatus('Lecture de la couleur…');
+        void readViewportColor(payload)
+          .then((sample) => {
+            setColorReadout(sample);
+            setColorStatus(null);
+          })
+          .catch(() => {
+            setColorStatus(
+              nativeReady
+                ? 'Aucune couleur à cet endroit. Cliquez dans l’image chargée.'
+                : 'La pipette est disponible dans l’application desktop.',
+            );
+          });
+        return;
+      }
+      // Photo has one active image. Its letterbox is an inspection/pan surface, not
+      // an empty grid cell: clearing selection here also remounts the context-menu
+      // trigger between the two clicks of a zoom gesture.
+      if (layoutMode === 'focus') return;
       void pickViewportAsset(payload)
         .then((result) => onItemSelect(result.itemId, result.itemId ? selectionMode : 'replace'))
         .catch((error: unknown) => console.error('Viewport picking failed', error));
     },
-    [consumeSuppressedClick, layoutMode, onItemSelect],
+    [boardContext, onBoardSelect, colorPicker, nativeReady, consumeSuppressedClick, layoutMode, onItemSelect],
   );
 
-  const zoomPercent = useFocusZoomPercent(layoutMode === 'focus');
-  const selectedLayoutIndex = assets.find((asset) => asset.locationKey === activeItemId)?.layoutIndex ?? null;
-  const filmstripItems = useMemo(
-    () =>
-      layoutMode === 'focus' && photoFilmstripVisible ? buildPhotoFilmstrip(assets, selectedLayoutIndex) : [],
-    [assets, layoutMode, photoFilmstripVisible, selectedLayoutIndex],
-  );
+  const zoom = useFocusZoomPercent(layoutMode === 'focus');
+  const zoomLabel = zoom.percent === null ? '' : formatZoomPercent(zoom.percent);
+  const zoomQualityLabel = zoomLabel === '' ? '' : formatPhotoQualityLabel(zoom.previewLimited);
+  const selectedLayoutIndex =
+    assets.find((asset) => browseItemId(asset) === activeItemId)?.layoutIndex ?? null;
+  const filmstripItems = useMemo(() => {
+    if (layoutMode !== 'focus' || !photoFilmstripVisible) return [];
+    const platform = currentThumbnailPlatform(
+      typeof window !== 'undefined' && window.__TAURI_INTERNALS__ !== undefined,
+      typeof navigator === 'undefined' ? '' : navigator.platform,
+    );
+    return buildPhotoFilmstrip(assets, selectedLayoutIndex, PHOTO_FILMSTRIP_RADIUS, platform);
+  }, [assets, layoutMode, photoFilmstripVisible, selectedLayoutIndex]);
 
   const handleDoubleClick = useCallback(
     (event: ReactMouseEvent<HTMLElement>) => {
-      if (consumeSuppressedClick()) return;
+      if (consumeSuppressedClick() || (layoutMode === 'focus' && colorPicker)) return;
       const rect = event.currentTarget.getBoundingClientRect();
+      if (boardContext) {
+        void revealViewportBoardOverview({
+          boardContext,
+          x: Math.max(event.clientX - rect.left, 0),
+          y: Math.max(event.clientY - rect.top, 0),
+        }).catch(() => onBoardSceneError?.());
+        return;
+      }
       if (layoutMode === 'focus' && onFocusInspect) {
         // Photo already shows one image: double-click inspects the pointed detail at 100 %
         // and a second double-click fits again, like Preview and Lightroom's loupe.
@@ -577,7 +702,17 @@ export function ViewportRegion({
         })
         .catch((error: unknown) => console.error('Viewport activation failed', error));
     },
-    [consumeSuppressedClick, focusInspect, layoutMode, onFocusInspect, onItemActivate, onItemSelect],
+    [
+      boardContext,
+      onBoardSceneError,
+      colorPicker,
+      consumeSuppressedClick,
+      focusInspect,
+      layoutMode,
+      onFocusInspect,
+      onItemActivate,
+      onItemSelect,
+    ],
   );
 
   useEffect(() => {
@@ -592,50 +727,74 @@ export function ViewportRegion({
     let retryDelayMs = 100;
     let unlistenForResume: (() => void) | null = null;
 
+    const synchronization = createViewportSyncRunner({
+      sync: () =>
+        syncViewport(
+          buildPayload(
+            element,
+            layoutMode,
+            theme,
+            photoBackground,
+            totalAssets > 0 ? totalAssets : SYNTHETIC_INSTANCES,
+          ),
+        ),
+      setScene: async (result) => {
+        const ownsContent =
+          assets.length > 0 ||
+          catalogContext !== null ||
+          sourceQueryContext !== null ||
+          boardContext !== null;
+        if (!result.ready || (!ownsContent && !managedSceneRef.current)) return result;
+        // Retire this component's previous scope once; an untouched home view owns no native scene.
+        managedSceneRef.current = ownsContent;
+        return setViewportScene(
+          buildViewportScene({
+            catalogContext,
+            boardContext,
+            sourceQueryContext,
+            assets,
+            selectedItemIds,
+            activeItemId,
+            cropPreview,
+            totalAssets,
+            windowOffset,
+            windowLimit,
+          }),
+        );
+      },
+      onResult: (rendered) => {
+        retryDelayMs = 100;
+        setNativeReady(rendered.ready);
+        onRendererStateChange(rendered);
+        if (sourceQueryContext && rendered.ready) onSourceQueryReady?.(sourceQueryContext);
+        if (boardContext && rendered.ready) void onBoardSceneReady?.(boardContext);
+        // Query resources are addressable only after this current scene has been accepted.
+        if (
+          sourceQueryContext &&
+          rendered.ready &&
+          layoutMode === 'focus' &&
+          photoAssetId &&
+          photoLocationKey
+        ) {
+          void readPhotoColor({ assetId: photoAssetId, locationKey: photoLocationKey }).catch(
+            (error: unknown) => console.error('Photo settings failed', error),
+          );
+        }
+      },
+      onError: (error) => {
+        setNativeReady(false);
+        console.error('Viewport synchronization failed', error);
+        if (boardContext) onBoardSceneError?.();
+        retryTimeout = window.setTimeout(() => {
+          retryTimeout = null;
+          animationFrame = requestAnimationFrame(performSync);
+        }, retryDelayMs);
+        retryDelayMs = Math.min(retryDelayMs * 2, 5_000);
+      },
+    });
     const performSync = () => {
       animationFrame = null;
-      const payload = buildPayload(
-        element,
-        layoutMode,
-        theme,
-        photoBackground,
-        totalAssets > 0 ? totalAssets : SYNTHETIC_INSTANCES,
-      );
-      void syncViewport(payload)
-        .then(async (result) => {
-          if (cancelled) return;
-          const rendered =
-            result.ready && assets.length > 0
-              ? await setViewportScene(
-                  buildScenePayload(
-                    catalogContext,
-                    assets,
-                    selectedItemIds,
-                    activeItemId,
-                    cropPreview,
-                    totalAssets,
-                    windowOffset,
-                    windowLimit,
-                  ),
-                )
-              : result;
-          if (!cancelled) {
-            retryDelayMs = 100;
-            setNativeReady(rendered.ready);
-            onRendererStateChange(rendered);
-          }
-        })
-        .catch((error: unknown) => {
-          if (!cancelled) {
-            setNativeReady(false);
-            console.error('Viewport synchronization failed', error);
-            retryTimeout = window.setTimeout(() => {
-              retryTimeout = null;
-              animationFrame = requestAnimationFrame(performSync);
-            }, retryDelayMs);
-            retryDelayMs = Math.min(retryDelayMs * 2, 5_000);
-          }
-        });
+      void synchronization.run();
     };
 
     const scheduleSync = () => {
@@ -681,6 +840,7 @@ export function ViewportRegion({
 
     return () => {
       cancelled = true;
+      synchronization.dispose();
       observer.disconnect();
       window.removeEventListener('resize', scheduleSync);
       window.removeEventListener('focus', scheduleSync);
@@ -696,6 +856,13 @@ export function ViewportRegion({
     activeItemId,
     assets,
     catalogContext,
+    boardContext,
+    onBoardSceneError,
+    onBoardSceneReady,
+    sourceQueryContext,
+    onSourceQueryReady,
+    photoAssetId,
+    photoLocationKey,
     cropPreview,
     layoutMode,
     onRendererStateChange,
@@ -708,7 +875,7 @@ export function ViewportRegion({
   ]);
 
   useEffect(() => {
-    if (!nativeReady || assets.length === 0) {
+    if (!nativeReady || (assets.length === 0 && !boardContext)) {
       return undefined;
     }
     let disposed = false;
@@ -731,18 +898,19 @@ export function ViewportRegion({
       disposed = true;
       window.clearInterval(interval);
     };
-  }, [assets.length, nativeReady]);
+  }, [assets.length, boardContext, nativeReady]);
 
   const focusedAccessibilityNode = accessibility.nodes.find((node) => node.focused);
 
   const emptyKind = resolveEmptyViewportKind({
     rootId: catalogContext?.rootId ?? null,
+    sourceQueryId: sourceQueryContext?.queryId ?? null,
     catalogTotal,
     filteredTotal: totalAssets,
     collectionId,
     filter,
   });
-  if (emptyKind) {
+  if (emptyKind && !boardContext) {
     return (
       <EmptyViewport
         rootRef={rootRef}
@@ -760,81 +928,139 @@ export function ViewportRegion({
   }
 
   return (
-    <main
-      data-testid="atlas-viewport"
-      data-drop-hover={dropHover ? 'true' : 'false'}
-      {...stylex.props(styles.root)}
-      aria-label="Viewport Infinite Viewer"
-    >
-      {/* oxlint-disable-next-line jsx-a11y/click-events-have-key-events -- useApplicationShortcuts owns keyboard input; browser and native keyboard-ownership E2E cover this listbox. */}
-      <div
-        ref={rootRef}
-        {...stylex.props(styles.interactionSurface)}
-        role="listbox"
-        aria-label={layoutMode === 'compare' ? 'Images comparées' : 'Images de la bibliothèque'}
-        aria-multiselectable="true"
-        aria-activedescendant={
-          focusedAccessibilityNode ? accessibilityNodeId(focusedAccessibilityNode.itemId) : undefined
-        }
-        onClick={handleClick}
-        onDoubleClick={handleDoubleClick}
-        tabIndex={0}
+    <div data-testid="photo-workspace" {...stylex.props(styles.workspace)}>
+      <main
+        data-testid="atlas-viewport"
+        data-drop-hover={dropHover ? 'true' : 'false'}
+        {...stylex.props(styles.root)}
+        aria-label="Viewport Infinite Viewer"
       >
-        <div {...stylex.props(styles.accessibilityTree)}>
-          {accessibility.nodes.length === 0 ? (
-            <div role="option" aria-disabled="true" aria-selected="false">
-              Chargement des images
-            </div>
-          ) : (
-            accessibility.nodes.map((node) => (
-              <div
-                key={node.itemId}
-                id={accessibilityNodeId(node.itemId)}
-                role="option"
-                aria-selected={node.selected}
-                aria-posinset={node.positionInSet}
-                aria-setsize={node.setSize}
-                aria-label={`${node.label}, ${node.positionInSet.toLocaleString('fr-FR')} sur ${node.setSize.toLocaleString('fr-FR')}`}
-              >
-                {node.label}
-              </div>
-            ))
-          )}
-        </div>
-        {!nativeReady ? (
-          <div data-testid="viewport-native-status" {...stylex.props(styles.notice)}>
-            <span {...stylex.props(styles.dot)} />
-            Aperçu navigateur · la surface wgpu apparaît dans Tauri
-          </div>
-        ) : null}
-        {canvasMarquee && canvasMarquee[2] > 0 && canvasMarquee[3] > 0 ? (
-          <div
-            data-testid="canvas-marquee"
-            {...stylex.props(styles.canvasMarquee)}
-            style={{
-              left: canvasMarquee[0],
-              top: canvasMarquee[1],
-              width: canvasMarquee[2],
-              height: canvasMarquee[3],
-            }}
+        {layoutMode === 'focus' && photoAsset ? (
+          <PhotoPlaybackControls
+            key={activeItemId}
+            asset={photoAsset}
+            ready={nativeReady && photoAsset.width !== null && photoAsset.height !== null}
+            pausedForInspection={colorPicker || cropPreview !== null}
+            visible={!photoZen}
           />
         ) : null}
-      </div>
+        <PhotoContextMenu
+          asset={
+            layoutMode === 'focus'
+              ? (assets.find((asset) => browseItemId(asset) === activeItemId) ?? null)
+              : null
+          }
+        >
+          {/* oxlint-disable-next-line jsx-a11y/click-events-have-key-events -- useApplicationShortcuts owns keyboard input; browser and native keyboard-ownership E2E cover this listbox. */}
+          <div
+            ref={rootRef}
+            {...stylex.props(
+              styles.interactionSurface,
+              layoutMode === 'focus' && colorPicker && styles.colorPicker,
+            )}
+            role="listbox"
+            aria-label={
+              boardContext
+                ? 'Images du moodboard'
+                : layoutMode === 'compare'
+                  ? 'Images comparées'
+                  : 'Images de la bibliothèque'
+            }
+            aria-multiselectable="true"
+            aria-activedescendant={
+              focusedAccessibilityNode ? accessibilityNodeId(focusedAccessibilityNode.itemId) : undefined
+            }
+            onClick={handleClick}
+            onDoubleClick={handleDoubleClick}
+            tabIndex={0}
+          >
+            {boardContext && boardNodeCount === 0 ? (
+              <div role="status" {...stylex.props(styles.boardEmpty)}>
+                <h2>Moodboard vide</h2>
+                <p>Revenez à la bibliothèque et ajoutez des images avec le bouton + du moodboard.</p>
+              </div>
+            ) : null}
+            <div {...stylex.props(styles.accessibilityTree)}>
+              {accessibility.nodes.length === 0 ? (
+                <div role="option" aria-disabled="true" aria-selected="false">
+                  Chargement des images
+                </div>
+              ) : (
+                accessibility.nodes.map((node) => (
+                  <div
+                    key={node.itemId}
+                    id={accessibilityNodeId(node.itemId)}
+                    role="option"
+                    aria-selected={node.selected}
+                    aria-posinset={node.positionInSet}
+                    aria-setsize={node.setSize}
+                    aria-label={`${node.label}, ${node.positionInSet.toLocaleString('fr-FR')} sur ${node.setSize.toLocaleString('fr-FR')}`}
+                  >
+                    {node.label}
+                  </div>
+                ))
+              )}
+            </div>
+            {!nativeReady ? (
+              <div data-testid="viewport-native-status" {...stylex.props(styles.notice)}>
+                <span {...stylex.props(styles.dot)} />
+                Aperçu navigateur · la surface wgpu apparaît dans Tauri
+              </div>
+            ) : null}
+            {canvasMarquee && canvasMarquee[2] > 0 && canvasMarquee[3] > 0 ? (
+              <div
+                data-testid="canvas-marquee"
+                {...stylex.props(styles.canvasMarquee)}
+                style={{
+                  left: canvasMarquee[0],
+                  top: canvasMarquee[1],
+                  width: canvasMarquee[2],
+                  height: canvasMarquee[3],
+                }}
+              />
+            ) : null}
+          </div>
+        </PhotoContextMenu>
+        {layoutMode === 'focus' ? (
+          <PhotoColorReadout
+            active={colorPicker}
+            sample={colorReadout?.itemId === activeItemId ? colorReadout : null}
+            status={colorStatus}
+            pixelGrid={pixelGrid}
+            previewLimited={zoom.previewLimited}
+            onClose={toggleColorPicker}
+          />
+        ) : null}
+      </main>
       {layoutMode === 'focus' ? (
-        <FocusNavigateControls
-          canPrevious={canPrevious}
-          canNext={canNext}
-          previousLabel={navigatePreviousLabel}
-          nextLabel={navigateNextLabel}
-          onNavigate={onNavigateFocus}
-          counter={photoCounter}
-          zoomLabel={zoomPercent === null ? '' : formatZoomPercent(zoomPercent)}
-          bottomInset={filmstripItems.length > 0 ? 16 + PHOTO_FILMSTRIP_HEIGHT_PX : 16}
-        />
+        <div
+          data-testid="photo-controls"
+          {...stylex.props(
+            styles.photoFooter,
+            photoImmersive && styles.immersiveFooter,
+            (autoHidePhotoControls || slideshowPlaying) && photoChromeStyles.fade,
+          )}
+        >
+          <FocusNavigateControls
+            canPrevious={canPrevious}
+            canNext={canNext}
+            previousLabel={navigatePreviousLabel}
+            nextLabel={navigateNextLabel}
+            onNavigate={onNavigateFocus}
+            counter={photoCounter}
+            zoomLabel={zoomLabel}
+            zoomQualityLabel={zoomQualityLabel}
+            zoomAriaLabel={formatPhotoZoomAria(zoomLabel, zoom.previewLimited)}
+            zoomQualityHint={PHOTO_PREVIEW_QUALITY_HINT}
+            navigationScope={navigationScope}
+          />
+          <PhotoFilmstrip
+            items={filmstripItems}
+            onSelect={(locationKey) => onItemSelect(locationKey)}
+            onReturnToViewport={() => rootRef.current?.focus({ preventScroll: true })}
+          />
+        </div>
       ) : null}
-      {layoutMode === 'focus' ? (
-        <PhotoFilmstrip items={filmstripItems} onSelect={(locationKey) => onItemSelect(locationKey)} />
-      ) : null}
-    </main>
+    </div>
   );
 }

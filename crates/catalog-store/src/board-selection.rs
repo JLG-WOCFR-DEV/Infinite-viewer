@@ -1,0 +1,319 @@
+//! Native, compact selection predicates. No selection arrays cross the UI boundary.
+use crate::{BoardNodeId, BoardSpatialBounds, CatalogError, CatalogStore};
+use std::collections::BTreeSet;
+use uuid::Uuid;
+
+pub const MAX_BOARD_SELECTION_EXCEPTIONS: usize = 100_000;
+#[derive(Clone, Default, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BoardSelectionToken {
+    all: bool,
+    exceptions: BTreeSet<Uuid>,
+}
+impl BoardSelectionToken {
+    pub(crate) fn validate(&self) -> Result<(), CatalogError> {
+        if self.exceptions.len() > MAX_BOARD_SELECTION_EXCEPTIONS || self.exceptions.iter().any(Uuid::is_nil)
+        {
+            return Err(CatalogError::BoardOperationLimit);
+        }
+        Ok(())
+    }
+    pub(crate) fn exception_ids(&self) -> impl Iterator<Item = Uuid> + '_ {
+        self.exceptions.iter().copied()
+    }
+    #[must_use]
+    pub const fn all() -> Self {
+        Self {
+            all: true,
+            exceptions: BTreeSet::new(),
+        }
+    }
+    #[must_use]
+    pub fn contains(&self, id: BoardNodeId) -> bool {
+        self.all != self.exceptions.contains(&id.uuid())
+    }
+    /// Replaces or toggles one verified occurrence. Tombstone IDs survive undo/redo.
+    /// # Errors
+    /// Exceeds the document's maximum node count.
+    pub fn point(&mut self, id: Option<BoardNodeId>, toggle: bool) -> Result<(), CatalogError> {
+        if !toggle {
+            *self = Self::default();
+        }
+        if let Some(id) = id {
+            if toggle && self.exceptions.remove(&id.uuid()) {
+                return Ok(());
+            }
+            if self.exceptions.len() == MAX_BOARD_SELECTION_EXCEPTIONS {
+                return Err(CatalogError::BoardOperationLimit);
+            }
+            self.exceptions.insert(id.uuid());
+        }
+        Ok(())
+    }
+    #[must_use]
+    pub fn exception_count(&self) -> usize {
+        self.exceptions.len()
+    }
+    #[must_use]
+    pub fn all_without_exceptions(&self) -> bool {
+        self.all && self.exceptions.is_empty()
+    }
+}
+#[derive(Clone, Copy, Debug)]
+pub struct BoardSelectionSnapshot {
+    pub revision: u64,
+    pub count: usize,
+    pub bounds: Option<BoardSpatialBounds>,
+}
+impl CatalogStore {
+    /// Evaluates a document-wide selection against one revision, regardless of residency.
+    /// Only IDs, hierarchy flags and canonical bounds are projected; no payloads or media joins.
+    /// # Errors
+    /// Stale/deleted document, foreign IDs or malformed stored hierarchy/bounds.
+    pub fn board_selection_snapshot(
+        &mut self,
+        board: Uuid,
+        revision: u64,
+        token: &BoardSelectionToken,
+    ) -> Result<BoardSelectionSnapshot, CatalogError> {
+        let tx = self.connection.transaction()?;
+        crate::board_documents::check_revision(&tx, board, revision, false)?;
+        let mut visibility = crate::board_visible_extent::BoardVisibility::default();
+        if !token.all {
+            let mut count = 0;
+            let mut bounds = None;
+            {
+                let mut statement=tx.prepare("SELECT n.parent_id,n.present,e.min_x,e.max_x,e.min_y,e.max_y FROM board_nodes n LEFT JOIN board_spatial_entries e ON e.node_id=n.id WHERE n.id=?1 AND n.board_id=?2")?;
+                for id in &token.exceptions {
+                    let row = statement.query_row(rusqlite::params![id, board], |r| {
+                        Ok((
+                            r.get::<_, Option<Uuid>>(0)?,
+                            r.get::<_, bool>(1)?,
+                            r.get::<_, Option<f64>>(2)?,
+                            r.get::<_, Option<f64>>(3)?,
+                            r.get::<_, Option<f64>>(4)?,
+                            r.get::<_, Option<f64>>(5)?,
+                        ))
+                    })?;
+                    if !row.1 || visibility.hidden(&tx, board, row.0)? {
+                        continue;
+                    }
+                    let rect = BoardSpatialBounds {
+                        min_x: row.2.ok_or(CatalogError::InvalidBoardOperation)?,
+                        max_x: row.3.ok_or(CatalogError::InvalidBoardOperation)?,
+                        min_y: row.4.ok_or(CatalogError::InvalidBoardOperation)?,
+                        max_y: row.5.ok_or(CatalogError::InvalidBoardOperation)?,
+                    };
+                    rect.validate()?;
+                    count += 1;
+                    bounds = Some(union(bounds, rect));
+                }
+            }
+            tx.commit()?;
+            return Ok(BoardSelectionSnapshot {
+                revision,
+                count,
+                bounds,
+            });
+        }
+        let mut known = 0;
+        let mut count = 0;
+        let mut bounds: Option<BoardSpatialBounds> = None;
+        let mut statement = tx.prepare("SELECT n.id,n.parent_id,n.present,e.min_x,e.max_x,e.min_y,e.max_y FROM board_nodes n LEFT JOIN board_spatial_entries e ON e.node_id=n.id WHERE n.board_id=?1")?;
+        let mut rows = statement.query([board])?;
+        while let Some(row) = rows.next()? {
+            let id: Uuid = row.get(0)?;
+            if token.exceptions.contains(&id) {
+                known += 1;
+            }
+            if !row.get::<_, bool>(2)?
+                || !token.contains(BoardNodeId::new(id)?)
+                || visibility.hidden(&tx, board, row.get(1)?)?
+            {
+                continue;
+            }
+            let rect = BoardSpatialBounds {
+                min_x: row.get(3)?,
+                max_x: row.get(4)?,
+                min_y: row.get(5)?,
+                max_y: row.get(6)?,
+            };
+            rect.validate()?;
+            count += 1;
+            bounds = Some(union(bounds, rect));
+        }
+        if known != token.exceptions.len() {
+            return Err(CatalogError::InvalidBoardOperation);
+        }
+        drop(rows);
+        drop(statement);
+        tx.commit()?;
+        Ok(BoardSelectionSnapshot {
+            revision,
+            count,
+            bounds,
+        })
+    }
+}
+fn union(bounds: Option<BoardSpatialBounds>, rect: BoardSpatialBounds) -> BoardSpatialBounds {
+    bounds.map_or(rect, |old| BoardSpatialBounds {
+        min_x: old.min_x.min(rect.min_x),
+        max_x: old.max_x.max(rect.max_x),
+        min_y: old.min_y.min(rect.min_y),
+        max_y: old.max_y.max(rect.max_y),
+    })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{BoardCommand, BoardNodeMutation, BoardTransform, CanvasRect};
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+    fn create(store: &mut CatalogStore) -> Result<Uuid, CatalogError> {
+        let id = Uuid::new_v4();
+        store.apply_board_operation(
+            id,
+            0,
+            Uuid::new_v4(),
+            &BoardCommand::CreateDocument {
+                name: "Selection".into(),
+            },
+            1,
+        )?;
+        Ok(id)
+    }
+    fn note(
+        store: &mut CatalogStore,
+        board: Uuid,
+        parent: Option<BoardNodeId>,
+        group: bool,
+    ) -> Result<BoardNodeId, CatalogError> {
+        let id = BoardNodeId::new(Uuid::new_v4())?;
+        let transform = BoardTransform {
+            rect: CanvasRect::new(900_000_000.125, 20.0, 200.0, 100.0)?,
+            rotation_degrees: 45.0,
+            crop: None,
+        };
+        let mutation = if group {
+            BoardNodeMutation::AddGroup {
+                id,
+                parent,
+                transform,
+            }
+        } else {
+            BoardNodeMutation::AddNote {
+                id,
+                text: "Private note body".into(),
+                parent,
+                transform,
+            }
+        };
+        store.apply_board_operation(
+            board,
+            store.board_document(board)?.revision,
+            Uuid::new_v4(),
+            &BoardCommand::EditNodes {
+                mutations: vec![mutation],
+            },
+            1,
+        )?;
+        Ok(id)
+    }
+    #[test]
+    fn token_toggles_occurrences_all_and_none_without_expanding_all() -> TestResult {
+        let first = BoardNodeId::new(Uuid::new_v4())?;
+        let second = BoardNodeId::new(Uuid::new_v4())?;
+        let mut token = BoardSelectionToken::all();
+        assert_eq!(token.exception_count(), 0);
+        assert!(token.contains(first));
+        token.point(Some(first), true)?;
+        assert!(!token.contains(first));
+        assert!(token.contains(second));
+        token.point(Some(first), true)?;
+        assert!(token.contains(first));
+        assert_eq!(token.exception_count(), 0);
+        token.point(Some(second), false)?;
+        assert!(!token.contains(first));
+        assert!(token.contains(second));
+        token.point(None, false)?;
+        assert!(!token.contains(second));
+        Ok(())
+    }
+    #[test]
+    fn snapshot_fences_visibility_foreign_ids_and_retains_tombstones_for_undo() -> TestResult {
+        let mut store = CatalogStore::open_in_memory(false)?;
+        let board = create(&mut store)?;
+        let foreign = create(&mut store)?;
+        let group = note(&mut store, board, None, true)?;
+        let child = note(&mut store, board, Some(group), false)?;
+        let outside = note(&mut store, foreign, None, false)?;
+        let mut token = BoardSelectionToken::all();
+        let revision = store.board_document(board)?.revision;
+        let all = store.board_selection_snapshot(board, revision, &token)?;
+        assert_eq!(all.count, 2);
+        assert!(all.bounds.ok_or("missing selected bounds")?.min_x < 900_000_000.125);
+        store.apply_board_operation(
+            board,
+            revision,
+            Uuid::new_v4(),
+            &BoardCommand::EditNodes {
+                mutations: vec![BoardNodeMutation::SetFlags {
+                    id: group,
+                    locked: false,
+                    collapsed: true,
+                }],
+            },
+            1,
+        )?;
+        assert!(store.board_selection_snapshot(board, revision, &token).is_err());
+        let revision = store.board_document(board)?.revision;
+        assert_eq!(store.board_selection_snapshot(board, revision, &token)?.count, 1);
+        token.point(Some(child), false)?;
+        assert_eq!(store.board_selection_snapshot(board, revision, &token)?.count, 0);
+        store.apply_board_operation(board, revision, Uuid::new_v4(), &BoardCommand::Undo, 1)?;
+        let revision = store.board_document(board)?.revision;
+        assert_eq!(store.board_selection_snapshot(board, revision, &token)?.count, 1);
+        store.apply_board_operation(
+            board,
+            revision,
+            Uuid::new_v4(),
+            &BoardCommand::EditNodes {
+                mutations: vec![BoardNodeMutation::Remove { id: child }],
+            },
+            1,
+        )?;
+        let revision = store.board_document(board)?.revision;
+        assert_eq!(store.board_selection_snapshot(board, revision, &token)?.count, 0);
+        store.apply_board_operation(board, revision, Uuid::new_v4(), &BoardCommand::Undo, 1)?;
+        let revision = store.board_document(board)?.revision;
+        assert_eq!(store.board_selection_snapshot(board, revision, &token)?.count, 1);
+        token.point(Some(outside), true)?;
+        assert!(store.board_selection_snapshot(board, revision, &token).is_err());
+        Ok(())
+    }
+    #[test]
+    fn all_token_counts_50k_nodes_outside_any_resident_window() -> TestResult {
+        let mut store = CatalogStore::open_in_memory(false)?;
+        let board = create(&mut store)?;
+        let first = BoardNodeId::new(Uuid::new_v4())?;
+        let tx = store.connection.transaction()?;
+        {
+            let mut insert=tx.prepare("INSERT INTO board_nodes(id,board_id,node_kind,x,y,width,height,z_order,payload_json,updated_at) VALUES (?1,?2,'note',?3,0,32,32,?4,'{\"text\":\"Private fixture\"}',1)")?;
+            for index in 0..50_000_u32 {
+                insert.execute(rusqlite::params![
+                    if index == 0 { first.uuid() } else { Uuid::new_v4() },
+                    board,
+                    f64::from(index) * 64.0,
+                    index
+                ])?;
+            }
+        }
+        tx.commit()?;
+        let mut token = BoardSelectionToken::all();
+        let snapshot = store.board_selection_snapshot(board, 0, &token)?;
+        assert_eq!(snapshot.count, 50_000);
+        assert_eq!(token.exception_count(), 0);
+        token.point(Some(first), true)?;
+        assert_eq!(store.board_selection_snapshot(board, 0, &token)?.count, 49_999);
+        assert_eq!(token.exception_count(), 1);
+        Ok(())
+    }
+}

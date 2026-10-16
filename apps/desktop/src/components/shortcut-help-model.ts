@@ -1,4 +1,13 @@
-import { shortcutDisplayLabel, type ShortcutBindings } from '../shortcut-bindings';
+import {
+  EDITABLE_SHORTCUT_ACTIONS,
+  EDITABLE_SHORTCUT_REGISTRY,
+  FIXED_SHORTCUT_ACTIONS,
+  FIXED_SHORTCUT_REGISTRY,
+  fixedShortcutKeys,
+} from '../shortcut-registry';
+import { shortcutConflict, shortcutDisplayLabel, type ShortcutBindings } from '../shortcut-bindings';
+import type { LayoutMode } from '@infinite-viewer/contracts';
+import { shortcutAvailableInLayout } from '../shortcut-search';
 
 export interface ShortcutHelpRow {
   readonly id: string;
@@ -25,55 +34,45 @@ function row(id: string, label: string, keys: string): ShortcutHelpRow {
 export function shortcutHelpGroups(
   bindings: ShortcutBindings,
   macPlatform: boolean,
+  layoutMode?: LayoutMode,
 ): ReadonlyArray<ShortcutHelpGroup> {
-  const keys = (shortcut: string) => shortcutDisplayLabel(shortcut, macPlatform);
-  return [
-    {
-      id: 'navigation',
-      title: 'Navigation',
-      rows: [
-        row('photo', 'Ouvrir en Photo', keys(bindings.enterFocus)),
-        row('previous', 'Image précédente', keys(bindings.previousImage)),
-        row('next', 'Image suivante', keys(bindings.nextImage)),
-        row('compare', 'Comparer', keys('c')),
-        row('preview', 'Aperçu Photo', 'Espace'),
-        row('select-all', 'Sélectionner tout', keys('primary+a')),
-      ],
-    },
-    {
-      id: 'display',
-      title: 'Affichage',
-      rows: [
-        row('fit', 'Ajuster', keys('primary+0')),
-        row('actual', '100 %', keys('primary+1')),
-        row('toggle-inspect', 'Ajuster / 100 %', keys('z')),
-        row('zoom-in', 'Agrandir', keys(bindings.zoomIn)),
-        row('zoom-out', 'Réduire', keys(bindings.zoomOut)),
-        row('fullscreen', 'Plein écran', macPlatform ? '⌃⌘F' : 'F11'),
-        row('inspector', 'Informations', keys('i')),
-        row('slideshow', 'Diaporama', keys('s')),
-      ],
-    },
-    {
-      id: 'file',
-      title: 'Fichier',
-      rows: [
-        row('reveal', 'Révéler dans le dossier', keys('primary+alt+r')),
-        row('copy-path', 'Copier le chemin', keys('primary+alt+c')),
-        row('trash', 'Mettre à la corbeille', keys('primary+backspace')),
-        row('undo-trash', 'Annuler la corbeille', keys('primary+z')),
-      ],
-    },
-    {
-      id: 'interface',
-      title: 'Interface',
-      rows: [
-        row('palette', 'Palette de commandes', keys('primary+k')),
-        row('preferences', 'Préférences', keys('primary+,')),
-        row('help', 'Aide des raccourcis', '?'),
-        row('close', 'Fermer', keys('escape')),
-        row('rating', 'Classement', '0–9'),
-      ],
-    },
+  const result: ShortcutHelpGroup[] = [
+    { id: 'navigation', title: 'Navigation', rows: [] },
+    { id: 'display', title: 'Affichage', rows: [] },
+    { id: 'file', title: 'Fichier', rows: [] },
+    { id: 'interface', title: 'Interface', rows: [] },
   ];
+  const rowsBySection = new Map(result.map((group) => [group.id, [] as ShortcutHelpRow[]]));
+  for (const action of EDITABLE_SHORTCUT_ACTIONS) {
+    if (layoutMode && !shortcutAvailableInLayout(action, layoutMode)) continue;
+    const definition = EDITABLE_SHORTCUT_REGISTRY[action];
+    const binding = bindings[action];
+    const conflict = shortcutConflict(bindings, action, binding, macPlatform);
+    const keys = conflict
+      ? 'À corriger dans les préférences'
+      : [...new Set([binding, ...definition.aliases])]
+          .map((key) => shortcutDisplayLabel(key, macPlatform))
+          .join(' / ');
+    rowsBySection.get(definition.helpSection)?.push(row(definition.helpId, definition.label, keys));
+  }
+  for (const action of FIXED_SHORTCUT_ACTIONS) {
+    if (layoutMode && !shortcutAvailableInLayout(action, layoutMode)) continue;
+    const definition = FIXED_SHORTCUT_REGISTRY[action];
+    if (action === 'preview' && layoutMode === 'focus') {
+      rowsBySection.get('navigation')?.push(row('playback', 'Lecture / pause · image animée', 'Espace'));
+      continue;
+    }
+    const key = fixedShortcutKeys(action, macPlatform)[0];
+    if (key)
+      rowsBySection
+        .get(definition.helpSection)
+        ?.push(row(definition.helpId, definition.label, shortcutDisplayLabel(key, macPlatform)));
+  }
+  rowsBySection
+    .get('file')
+    ?.push(
+      row('rating', 'Note — 0 efface la note', '0–5'),
+      row('labels', 'Couleur — rouge, jaune, vert, bleu', '6 / 7 / 8 / 9'),
+    );
+  return result.map((group) => ({ ...group, rows: rowsBySection.get(group.id) ?? [] }));
 }

@@ -4,6 +4,8 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
+import { stopMacosE2eAppProcesses } from './scripts/macos-e2e-app.mjs';
+
 const e2eRoot = dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = resolve(e2eRoot, '../..');
 const execFileAsync = promisify(execFile);
@@ -34,9 +36,11 @@ export async function prepareDesktopArtifactDirectories(artifactRoot = desktopAr
 }
 
 export async function sanitizeE2EArtifacts(): Promise<void> {
-  await execFileAsync(process.execPath, [resolve(repositoryRoot, 'scripts/sanitize-text-artifacts.mjs')], {
-    cwd: repositoryRoot,
-  });
+  await execFileAsync(
+    process.execPath,
+    [resolve(repositoryRoot, 'scripts/sanitize-text-artifacts.mjs'), '--e2e-only'],
+    { cwd: repositoryRoot },
+  );
 }
 
 export async function requestDesktopE2EExit(): Promise<void> {
@@ -48,9 +52,23 @@ export async function requestDesktopE2EExit(): Promise<void> {
   }
 }
 
+/** Keep the embedded driver alive until WebDriver has deleted its session. */
+export async function cleanupDesktopE2EAfterSession(platform = process.platform): Promise<void> {
+  if (platform !== 'darwin') return;
+  await stopMacosE2eAppProcesses(repositoryRoot);
+}
+
 export async function activateDesktopE2EApp(): Promise<void> {
   if (process.platform !== 'darwin') return;
   const bundlePath = process.env['INFINITE_VIEWER_E2E_APP_BUNDLE'];
   if (!bundlePath) throw new Error('INFINITE_VIEWER_E2E_APP_BUNDLE is required for macOS surface tests.');
   await execFileAsync('/usr/bin/open', [bundlePath], { cwd: repositoryRoot });
+  // LaunchServices returns before AppKit/WKWebView have acquired keyboard focus.
+  // A DOM focus() call can succeed while native key events still go to another app.
+  await browser.tauri.execute(async ({ core }) => core.invoke('viewport_e2e_present'));
+  await browser.waitUntil(() => browser.execute(() => document.hasFocus()), {
+    timeout: 5_000,
+    interval: 50,
+    timeoutMsg: 'The native E2E WebView did not acquire keyboard focus',
+  });
 }

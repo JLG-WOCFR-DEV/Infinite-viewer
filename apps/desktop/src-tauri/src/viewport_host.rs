@@ -4,11 +4,20 @@
     clippy::cast_sign_loss
 )]
 
+#[path = "viewport_host/board-gesture.rs"]
+mod board_gesture;
 mod canvas;
+pub use board_gesture::{GestureCandidate, MoveGesture};
+mod compare;
+mod gallery;
 mod grid;
 
+pub use board::BoardSelectionAction;
 use canvas::CanvasMarquee;
+use compare::CompareDrag;
+use gallery::{PendingGalleryFocus, PendingGridDensity};
 use grid::GridCatalog;
+mod board;
 
 #[cfg(feature = "e2e")]
 use std::cell::Cell;
@@ -36,10 +45,10 @@ use renderer_wgpu::{
 };
 use tauri::WebviewWindow;
 use viewport_engine::{
-    COMPARE_MAX_ITEMS, Camera, FOCUS_TRANSITION_SECONDS, FocusFitPolicy, FocusInspectAction,
-    FocusInspectKind, LayoutMode, ViewportController, ViewportInputEvent, camera_follows_inspect,
-    displayed_source_pixels, inspect_action_log2_zoom, keep_view_camera, keep_view_source_scale,
-    resolve_focus_inspect,
+    AnimationTimeline, COMPARE_MAX_ITEMS, Camera, CompareDetail, FOCUS_TRANSITION_SECONDS, FocusFitPolicy,
+    FocusInspectAction, FocusInspectKind, LayoutMode, PlaybackSpeed, ViewportController, ViewportInputEvent,
+    camera_follows_inspect, displayed_source_pixels, focus_inspect_after_navigation,
+    inspect_action_log2_zoom, keep_view_camera, keep_view_source_scale, resolve_focus_inspect,
 };
 
 #[cfg(target_os = "linux")]
@@ -181,6 +190,12 @@ struct ScenePreviewIdentity {
     source_height: Option<u32>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PixelGridMode {
+    Hidden,
+    Visible,
+}
+
 pub struct ViewportHost {
     instance: wgpu::Instance,
     surface: wgpu::Surface<'static>,
@@ -197,6 +212,7 @@ pub struct ViewportHost {
     last_payload: ViewportSyncPayload,
     scene_item_ids: HashMap<u128, String>,
     scene_preview: HashMap<u128, ScenePreviewIdentity>,
+    resource_bindings: crate::viewport_resources::ResidentResourceBindings,
     scene_accessibility: HashMap<u128, VirtualAccessibilityNode>,
     accessibility_tree: VirtualAccessibilityTree,
     scene_revision: u64,
@@ -204,10 +220,28 @@ pub struct ViewportHost {
     scene_window_offset: usize,
     scene_window_limit: usize,
     grid_catalog: Option<GridCatalog>,
+    board_content: Option<crate::viewport_board_runtime::BoardWindow>,
+    board_selections: HashMap<uuid::Uuid, board::BoardSelectionMemory>,
+    board_gesture: Option<board_gesture::BoardGesture>,
+    board_step_bounds: Option<(
+        crate::viewport_board_runtime::BoardContext,
+        catalog_store::BoardSpatialBounds,
+    )>,
+    board_edit_status: board_gesture::EditStatus,
+    board_notify: Option<std::sync::Arc<tokio::sync::Notify>>,
     grid_target_height: f64,
+    grid_density_pending: Option<PendingGridDensity>,
+    gallery_focus_pending: Option<PendingGalleryFocus>,
+    #[cfg(feature = "e2e")]
+    gallery_trace: Option<Vec<serde_json::Value>>,
     camera_bookmarks: HashMap<LayoutMode, Camera>,
     fitted_compare_selection: Vec<u128>,
+    compare_detail: CompareDetail,
+    compare_drag: Option<CompareDrag>,
     focus_inspect: FocusInspectKind,
+    pixel_grid: PixelGridMode,
+    animation: Option<PhotoAnimation>,
+    photo_colors: HashMap<u128, [i16; 3]>,
     focus_inspect_anchor: Option<Vec2>,
     focus_fit: FocusFitPolicy,
     keep_view: bool,
@@ -228,6 +262,24 @@ pub struct ViewportHost {
     overlay: WindowsViewportOverlay,
     #[cfg(target_os = "linux")]
     overlay: LinuxViewportOverlay,
+}
+
+struct PhotoAnimation {
+    asset_key: u128,
+    descriptor: atlas_media_protocol::AnimationBufferDescriptor,
+    rgba: Vec<u8>,
+    timeline: AnimationTimeline,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackSnapshot {
+    pub frame: usize,
+    pub frames: usize,
+    pub playing: bool,
+    pub speed: f64,
+    pub width: u32,
+    pub height: u32,
 }
 
 #[cfg(feature = "e2e")]
@@ -446,7 +498,7 @@ impl ViewportHost {
             alpha_mode,
             view_formats: vec![],
         };
-        surface.configure(&device, &config);
+        configure_viewport_surface(&surface, &device, &config);
 
         let controller = ViewportController::with_initial_zoom(-3.0);
         let renderer = SyntheticRenderer::new(&device, format, SYNTHETIC_INSTANCE_COUNT);
@@ -467,6 +519,7 @@ impl ViewportHost {
             last_payload: payload.clone(),
             scene_item_ids: HashMap::new(),
             scene_preview: HashMap::new(),
+            resource_bindings: crate::viewport_resources::ResidentResourceBindings::default(),
             scene_accessibility: HashMap::new(),
             accessibility_tree: VirtualAccessibilityTree::default(),
             scene_revision: 0,
@@ -474,10 +527,25 @@ impl ViewportHost {
             scene_window_offset: 0,
             scene_window_limit: 0,
             grid_catalog: None,
+            board_content: None,
+            board_selections: HashMap::new(),
+            board_gesture: None,
+            board_step_bounds: None,
+            board_edit_status: board_gesture::EditStatus::Idle,
+            board_notify: None,
             grid_target_height: 164.0,
+            grid_density_pending: None,
+            gallery_focus_pending: None,
+            #[cfg(feature = "e2e")]
+            gallery_trace: None,
             camera_bookmarks: HashMap::new(),
             fitted_compare_selection: Vec::new(),
+            compare_detail: CompareDetail::default(),
+            compare_drag: None,
             focus_inspect: FocusInspectKind::Fit,
+            pixel_grid: PixelGridMode::Hidden,
+            animation: None,
+            photo_colors: HashMap::new(),
             focus_inspect_anchor: None,
             focus_fit: FocusFitPolicy::default(),
             keep_view: false,
@@ -539,12 +607,13 @@ impl ViewportHost {
             .ok_or_else(|| "replacement wgpu surface exposed no texture formats".to_owned())?;
         self.config.format = format;
         self.config.alpha_mode = preferred_alpha_mode(&capabilities.alpha_modes);
-        self.surface.configure(&device, &self.config);
+        configure_viewport_surface(&self.surface, &device, &self.config);
         let renderer = SyntheticRenderer::new(&device, format, SYNTHETIC_INSTANCE_COUNT);
 
         self.renderer = renderer;
         self.queue = queue;
         self.device = device;
+        self.publish_compare_detail();
         self.device_lost = device_lost;
         self.adapter_name = adapter_info.name;
         self.backend_name = format!("{:?}", adapter_info.backend);
@@ -560,12 +629,17 @@ impl ViewportHost {
 
     pub fn sync(&mut self, payload: &ViewportSyncPayload) -> Result<ViewportSyncResult, String> {
         let previous_layout = self.last_payload.layout_mode;
+        self.prepare_gallery_layout(payload);
         if previous_layout != payload.layout_mode {
             self.canvas_interaction = None;
             self.canvas_marquee = None;
             self.camera_bookmarks
                 .insert(previous_layout, self.controller.camera);
-            let duration = Self::focus_transition_duration(payload.reduced_motion);
+            let duration = if self.gallery_focus_pending.is_some() {
+                0.0
+            } else {
+                Self::focus_transition_duration(payload.reduced_motion)
+            };
             if payload.layout_mode == LayoutMode::Focus {
                 self.focus_origin = previous_layout;
                 self.fitted_focus_asset = None;
@@ -589,6 +663,9 @@ impl ViewportHost {
             }
             if payload.layout_mode == LayoutMode::Compare {
                 self.fitted_compare_selection.clear();
+                self.reset_compare_window();
+            } else {
+                self.compare_drag = None;
             }
         }
         self.last_payload.clone_from(payload);
@@ -599,7 +676,7 @@ impl ViewportHost {
         if self.config.width != target_width || self.config.height != target_height {
             self.config.width = target_width;
             self.config.height = target_height;
-            self.surface.configure(&self.device, &self.config);
+            configure_viewport_surface(&self.surface, &self.device, &self.config);
         }
 
         self.renderer.set_layout(
@@ -696,6 +773,17 @@ impl ViewportHost {
         let mut canvas_position_commit = None;
         let mut canvas_selection_commit = None;
         for event in batch.events {
+            if matches!(
+                event,
+                ViewportInputEvent::ScrollPan { .. } | ViewportInputEvent::Zoom { .. }
+            ) && self.board_gesture.is_some()
+            {
+                self.cancel_board_gesture();
+            }
+            if let Some(board) = &mut self.board_content {
+                board.note_fit_input(event, self.controller.is_dragging());
+            }
+            self.interrupt_gallery_input(event);
             let crop_outcome = self.apply_crop_input(event)?;
             if let Some(committed) = crop_outcome.committed {
                 crop_update = Some(committed);
@@ -711,7 +799,11 @@ impl ViewportHost {
             if let Some(selection) = canvas_outcome.selection {
                 canvas_selection_commit = Some(selection);
             }
-            if !crop_outcome.consumed && !canvas_outcome.consumed && !self.apply_grid_input(event) {
+            if !crop_outcome.consumed
+                && !canvas_outcome.consumed
+                && !self.apply_grid_input(event)
+                && !self.apply_compare_input(event)
+            {
                 self.controller.apply(event);
             }
             applied_events += 1;
@@ -721,7 +813,7 @@ impl ViewportHost {
             applied_events,
             world_center: self.controller.camera.world_center.to_array(),
             log2_zoom: self.controller.camera.log2_zoom,
-            animating: self.controller.is_animating(),
+            animating: self.is_animating(),
             crop_update,
             canvas_position_commit,
             canvas_selection_commit,
@@ -731,20 +823,227 @@ impl ViewportHost {
     }
 
     pub fn tick_animation(&mut self, elapsed: Duration) -> Result<bool, String> {
-        if !self.controller.is_animating() {
-            return Ok(false);
+        let gallery_changed = self.tick_gallery_motion(elapsed.as_secs_f32().min(0.05));
+        let camera_animating = self.controller.is_animating();
+        if camera_animating {
+            self.controller.apply(ViewportInputEvent::Tick {
+                dt_ms: elapsed.as_secs_f32().min(0.05) * 1_000.0,
+            });
+            self.sync_focus_neighbor_opacity();
         }
-        self.controller.apply(ViewportInputEvent::Tick {
-            dt_ms: elapsed.as_secs_f32() * 1_000.0,
-        });
-        self.sync_focus_neighbor_opacity();
-        self.render_current()?;
-        Ok(self.controller.is_animating())
+        let changed = self
+            .animation
+            .as_mut()
+            .is_some_and(|animation| animation.timeline.advance(elapsed));
+        if changed {
+            self.upload_animation_frame();
+        }
+        if camera_animating || changed || gallery_changed {
+            self.render_current()?;
+        }
+        Ok(self.is_animating())
     }
 
     #[must_use]
     pub fn is_animating(&self) -> bool {
         self.controller.is_animating()
+            || self.renderer.gallery_is_animating()
+            || self.grid_density_pending.is_some()
+            || self
+                .animation
+                .as_ref()
+                .is_some_and(|animation| animation.timeline.is_playing())
+    }
+
+    pub fn set_photo_color(&mut self, item_id: &str, color: [i16; 3]) -> Result<(), String> {
+        if !viewport_engine::valid_photo_color(color) {
+            return Err("invalid photo color settings".to_owned());
+        }
+        self.photo_colors.insert(stable_asset_key(item_id), color);
+        self.render_current()?;
+        Ok(())
+    }
+
+    pub fn set_resource_photo_color(
+        &mut self,
+        asset_id: uuid::Uuid,
+        location_key: uuid::Uuid,
+        color: [i16; 3],
+    ) -> Result<(), String> {
+        let item_id = match self.resource_item_id(asset_id, location_key) {
+            Some(item_id) => item_id.to_owned(),
+            // Legacy Photo can read saved settings before its scene is installed.
+            None if !self.grid_catalog.as_ref().is_some_and(|catalog| {
+                matches!(catalog.context, atlas_app::ViewportContentContext::SourceQuery(_))
+            }) =>
+            {
+                location_key.to_string()
+            }
+            None => return Err("photo resource is no longer displayed".to_owned()),
+        };
+        self.set_photo_color(&item_id, color)
+    }
+
+    pub fn photo_edit_recipe(&mut self, item_id: &str) -> Option<atlas_media_protocol::PhotoEditRecipe> {
+        let key = stable_asset_key(item_id);
+        if self.last_payload.layout_mode != LayoutMode::Focus
+            || self.focus_source.is_none_or(|source| source.asset_key != key)
+        {
+            return None;
+        }
+        if let Some(animation) = &mut self.animation {
+            animation.timeline.pause();
+        }
+        let asset = self.renderer.scene_asset(key)?;
+        Some(atlas_media_protocol::PhotoEditRecipe {
+            quarter_turns: asset.quarter_turns,
+            straighten_bits: asset.straighten_degrees.to_bits(),
+            crop_bits: asset.crop_rect.map(f32::to_bits),
+            color: self.photo_colors.get(&key).copied().unwrap_or([0, 1000, 1000]),
+            frame: self
+                .animation
+                .as_ref()
+                .and_then(|animation| u16::try_from(animation.timeline.frame_index()).ok()),
+        })
+    }
+
+    pub fn playback_snapshot(&self) -> Option<PlaybackSnapshot> {
+        self.animation.as_ref().map(|animation| PlaybackSnapshot {
+            frame: animation.timeline.frame_index(),
+            frames: animation.timeline.frame_count(),
+            playing: animation.timeline.is_playing(),
+            speed: animation.timeline.speed().multiplier(),
+            width: animation.descriptor.width,
+            height: animation.descriptor.height,
+        })
+    }
+
+    pub fn install_animation(
+        &mut self,
+        item_id: &str,
+        descriptor: atlas_media_protocol::AnimationBufferDescriptor,
+        rgba: Vec<u8>,
+    ) -> Result<Option<PlaybackSnapshot>, String> {
+        let asset_key = stable_asset_key(item_id);
+        if self.last_payload.layout_mode != LayoutMode::Focus
+            || self
+                .focus_source
+                .is_none_or(|source| source.asset_key != asset_key)
+        {
+            return Ok(None);
+        }
+        let durations: Vec<_> = descriptor
+            .frame_durations_us
+            .iter()
+            .map(|value| Duration::from_micros(*value))
+            .collect();
+        let mut timeline =
+            AnimationTimeline::new(&durations, descriptor.play_count).ok_or("invalid animation timing")?;
+        let frame_len = usize::try_from(u64::from(descriptor.stride_bytes) * u64::from(descriptor.height))
+            .map_err(|_| "invalid animation size")?;
+        if descriptor.stride_bytes != descriptor.width.saturating_mul(4)
+            || rgba.len()
+                != frame_len
+                    .checked_mul(durations.len())
+                    .ok_or("animation size overflow")?
+            || rgba.len() > 128 * 1024 * 1024
+        {
+            return Err("invalid animation buffer".to_owned());
+        }
+        self.animation = None;
+        self.renderer.prepare_animation_upload(asset_key);
+        self.queue_preview(
+            asset_key,
+            u16::MAX,
+            descriptor.width,
+            descriptor.height,
+            rgba[..frame_len].to_vec(),
+        )?;
+        timeline.play();
+        self.animation = Some(PhotoAnimation {
+            asset_key,
+            descriptor,
+            rgba,
+            timeline,
+        });
+        Ok(self.playback_snapshot())
+    }
+
+    fn restore_animation_residency(&mut self) -> Result<(), String> {
+        let missing = self
+            .animation
+            .as_ref()
+            .is_some_and(|animation| self.renderer.displayed_preview(animation.asset_key).is_none());
+        if !missing {
+            return Ok(());
+        }
+        let Some(animation) = self.animation.take() else {
+            return Ok(());
+        };
+        let len = animation.descriptor.stride_bytes as usize * animation.descriptor.height as usize;
+        let start = len * animation.timeline.frame_index();
+        let result = self.queue_preview(
+            animation.asset_key,
+            u16::MAX,
+            animation.descriptor.width,
+            animation.descriptor.height,
+            animation.rgba[start..start + len].to_vec(),
+        );
+        self.animation = Some(animation);
+        result.map(|_| ())
+    }
+
+    fn upload_animation_frame(&self) {
+        if let Some(animation) = &self.animation {
+            let len = animation.descriptor.stride_bytes as usize * animation.descriptor.height as usize;
+            let start = len * animation.timeline.frame_index();
+            let _uploaded = self.renderer.update_animation_frame(
+                &self.queue,
+                animation.asset_key,
+                animation.descriptor.width,
+                animation.descriptor.height,
+                &animation.rgba[start..start + len],
+            );
+        }
+    }
+
+    pub fn playback_action(
+        &mut self,
+        action: &str,
+        value: Option<f64>,
+    ) -> Result<Option<PlaybackSnapshot>, String> {
+        if action == "stop" {
+            self.animation = None;
+            return Ok(None);
+        }
+        if let Some(animation) = &mut self.animation {
+            match action {
+                "play" => animation.timeline.play(),
+                "pause" => animation.timeline.pause(),
+                "seek" => {
+                    if !animation.timeline.seek(
+                        value
+                            .filter(|value| value.is_finite() && *value >= 0.0 && value.fract() == 0.0)
+                            .ok_or("invalid frame")? as usize,
+                    ) {
+                        return Err("invalid frame".to_owned());
+                    }
+                }
+                "speed" => animation.timeline.set_speed(match value {
+                    Some(0.25) => PlaybackSpeed::Quarter,
+                    Some(0.5) => PlaybackSpeed::Half,
+                    Some(1.0) => PlaybackSpeed::Normal,
+                    Some(2.0) => PlaybackSpeed::Double,
+                    Some(4.0) => PlaybackSpeed::Quadruple,
+                    _ => return Err("invalid playback speed".to_owned()),
+                }),
+                "snapshot" => {}
+                _ => return Err("invalid playback action".to_owned()),
+            }
+            self.upload_animation_frame();
+            self.render_current()?;
+        }
+        Ok(self.playback_snapshot())
     }
 
     #[cfg(any(windows, target_os = "linux"))]
@@ -764,19 +1063,54 @@ impl ViewportHost {
 
     fn render_current(&mut self) -> Result<ViewportSyncResult, String> {
         let frame_started = Instant::now();
+        let overview_selected = self
+            .board_content
+            .as_ref()
+            .and_then(|b| self.board_selections.get(&b.context.id))
+            .is_some_and(|s| s.token.all_without_exceptions());
+        let overview_color = match (self.last_payload.theme, overview_selected) {
+            (ThemeMode::Dark, true) => [0.91, 0.85, 0.47, 0.95],
+            (ThemeMode::Light, true) => [0.435, 0.373, 0.0, 0.95],
+            (ThemeMode::Dark, false) => [0.65, 0.65, 0.67, 0.85],
+            (ThemeMode::Light, false) => [0.12, 0.12, 0.14, 0.90],
+        };
+        self.renderer.recolor_overview(&self.queue, overview_color);
+        if self.board_content.is_some()
+            && let Some(notify) = &self.board_notify
+        {
+            notify.notify_one();
+        }
         let payload = self.last_payload.clone();
         let viewport = self.render_scissor(&payload);
         self.controller.camera.resize(
             Vec2::new(payload.viewport.width, payload.viewport.height),
             payload.dpi_scale,
         );
+        self.update_board_resize_handles()?;
         self.constrain_grid_camera();
+        self.prepare_gallery_frame();
+        #[cfg(feature = "e2e")]
+        self.record_gallery_trace();
         let uniform = CameraUniform::from_camera(
             self.controller.camera,
             [viewport[0] as f32, viewport[1] as f32],
             [self.config.width as f32, self.config.height as f32],
-        );
-        self.renderer.update_camera(&self.queue, uniform);
+        )
+        .with_selection_color(match payload.theme {
+            ThemeMode::Dark => [232, 216, 121],
+            ThemeMode::Light => [215, 197, 95],
+        })
+        .with_pixel_grid(
+            self.pixel_grid == PixelGridMode::Visible && self.last_payload.layout_mode == LayoutMode::Focus,
+        )
+        .with_photo_color(if self.last_payload.layout_mode == LayoutMode::Focus {
+            self.focus_source
+                .and_then(|source| self.photo_colors.get(&source.asset_key).copied())
+        } else {
+            None
+        });
+        self.renderer
+            .update_camera_rebased(&self.queue, self.controller.camera, uniform);
         self.renderer.process_preview_uploads(&self.queue);
 
         let surface_wait_started = Instant::now();
@@ -864,11 +1198,67 @@ impl ViewportHost {
         self.e2e_last_frame_target = "offscreenE2e";
     }
 
-    pub fn set_scene(&mut self, mut payload: ViewportScenePayload) -> Result<ViewportSyncResult, String> {
-        if payload.catalog_context.is_none() {
+    fn synchronize_animation_target(&mut self, active_item_key: Option<u128>) {
+        if self.animation.as_ref().is_some_and(|animation| {
+            Some(animation.asset_key) != active_item_key || self.last_payload.layout_mode != LayoutMode::Focus
+        }) {
+            self.animation = None;
+        }
+        if self.crop_interaction.is_some()
+            && let Some(animation) = &mut self.animation
+        {
+            animation.timeline.pause();
+        }
+    }
+
+    fn register_scene_identity(
+        &mut self,
+        asset: &atlas_app::ViewportSceneAsset,
+        asset_key: u128,
+        total_assets: usize,
+    ) {
+        self.scene_item_ids.insert(asset_key, asset.item_id.clone());
+        self.scene_preview.insert(
+            asset_key,
+            ScenePreviewIdentity {
+                item_id: asset.item_id.clone(),
+                asset_id: asset.asset_id.clone(),
+                label: asset.accessibility_label.clone(),
+                source_width: asset.source_width,
+                source_height: asset.source_height,
+            },
+        );
+        self.scene_accessibility.insert(
+            asset_key,
+            VirtualAccessibilityNode {
+                asset_id: asset.item_id.clone(),
+                label: asset.accessibility_label.clone(),
+                selected: asset.selected,
+                focused: asset.active,
+                position_in_set: asset.layout_index.saturating_add(1),
+                set_size: total_assets,
+            },
+        );
+    }
+
+    pub fn set_scene(&mut self, payload: ViewportScenePayload) -> Result<ViewportSyncResult, String> {
+        self.set_scene_internal(payload, true)
+    }
+    fn set_scene_internal(
+        &mut self,
+        mut payload: ViewportScenePayload,
+        render: bool,
+    ) -> Result<ViewportSyncResult, String> {
+        if payload.board_context.is_none() {
+            self.retire_board_scene();
+        }
+        if payload.content_context()?.is_none() {
             self.clear_layout_catalog();
         }
+        self.validate_catalog_scene(&payload)?;
         self.align_catalog_scene(&mut payload);
+        self.resource_bindings =
+            crate::viewport_resources::ResidentResourceBindings::from_scene(&payload.assets);
         self.synchronize_crop_interaction(&payload);
         self.update_grid_metadata(&payload);
         self.scene_item_ids.clear();
@@ -880,6 +1270,10 @@ impl ViewportHost {
         self.scene_window_limit = payload
             .window_limit
             .min(payload.total_assets.saturating_sub(self.scene_window_offset));
+        let board_resources = self
+            .board_content
+            .as_ref()
+            .map(|_| self.board_resident_resources());
         let resident_start = self.scene_window_offset;
         let resident_end = resident_start.saturating_add(self.scene_window_limit);
         let active_item_key = payload
@@ -887,6 +1281,7 @@ impl ViewportHost {
             .iter()
             .find(|asset| asset.active)
             .map(|asset| stable_asset_key(&asset.item_id));
+        self.synchronize_animation_target(active_item_key);
         let compare_item_keys = payload
             .assets
             .iter()
@@ -906,10 +1301,14 @@ impl ViewportHost {
                 interaction
                     .assets
                     .iter()
-                    .map(|asset| (asset.asset_key, asset.rect.map(|value| value as f32)))
+                    .map(|asset| (asset.asset_key, asset.rect))
                     .collect::<HashMap<_, _>>()
             });
-        let catalog_canvas = self.canvas_layout_rect_map();
+        let catalog_canvas = if self.board_content.is_some() {
+            HashMap::new()
+        } else {
+            self.canvas_layout_rect_map()
+        };
         let previous_focus_source = self.focus_source;
         let previous_vector = self.focus_vector;
         let (next_focus_source, focus_vector) = focus_source_from_scene(&payload.assets);
@@ -919,32 +1318,20 @@ impl ViewportHost {
             .into_iter()
             .map(|asset| {
                 let asset_key = stable_asset_key(&asset.item_id);
-                self.scene_item_ids.insert(asset_key, asset.item_id.clone());
-                self.scene_preview.insert(
-                    asset_key,
-                    ScenePreviewIdentity {
-                        item_id: asset.item_id.clone(),
-                        asset_id: asset.asset_id.clone(),
-                        label: asset.accessibility_label.clone(),
-                        source_width: asset.source_width,
-                        source_height: asset.source_height,
-                    },
-                );
-                self.scene_accessibility.insert(
-                    asset_key,
-                    VirtualAccessibilityNode {
-                        asset_id: asset.item_id.clone(),
-                        label: asset.accessibility_label.clone(),
-                        selected: asset.selected,
-                        focused: asset.active,
-                        position_in_set: asset.layout_index.saturating_add(1),
-                        set_size: total_assets,
-                    },
-                );
-                let resident = (self.last_payload.layout_mode == LayoutMode::Focus && asset.active)
-                    || (self.last_payload.layout_mode == LayoutMode::Compare
-                        && compare_item_keys.contains(&asset_key))
-                    || (asset.layout_index >= resident_start && asset.layout_index < resident_end);
+                self.register_scene_identity(&asset, asset_key, total_assets);
+                let resident = if let Some(resources) = &board_resources {
+                    asset.resource.as_ref().is_some_and(|resource| {
+                        uuid::Uuid::parse_str(&asset.asset_id)
+                            .ok()
+                            .zip(uuid::Uuid::parse_str(&resource.location_key).ok())
+                            .is_some_and(|key| resources.contains(&key))
+                    })
+                } else {
+                    (self.last_payload.layout_mode == LayoutMode::Focus && asset.active)
+                        || (self.last_payload.layout_mode == LayoutMode::Compare
+                            && compare_item_keys.contains(&asset_key))
+                        || (asset.layout_index >= resident_start && asset.layout_index < resident_end)
+                };
                 let crop_rect = interactive_crop
                     .filter(|(active_key, _)| *active_key == asset_key)
                     .map_or(asset.crop_rect, |(_, crop)| crop);
@@ -963,6 +1350,7 @@ impl ViewportHost {
                 SceneAsset {
                     grid_rect: None,
                     asset_key,
+                    media_key: crate::viewport_resources::scene_media_key(&asset).unwrap_or(asset_key),
                     layout_index: asset.layout_index,
                     resident,
                     aspect_ratio: asset.aspect_ratio,
@@ -972,6 +1360,7 @@ impl ViewportHost {
                     crop_rect,
                     crop_editing: asset.crop_editing,
                     canvas_rect,
+                    canvas_rotation_degrees: asset.canvas_rotation_degrees,
                     selected: asset.selected,
                     active: asset.active,
                 }
@@ -997,9 +1386,17 @@ impl ViewportHost {
         } else if self.last_payload.layout_mode != LayoutMode::Compare {
             self.fitted_compare_selection.clear();
         }
+        self.finish_scene_frame(render)
+    }
+    fn finish_scene_frame(&mut self, render: bool) -> Result<ViewportSyncResult, String> {
         self.scene_revision = self.scene_revision.saturating_add(1);
+        self.restore_animation_residency()?;
         let payload = self.last_payload.clone();
-        self.sync(&payload)
+        if render {
+            self.sync(&payload)
+        } else {
+            Ok(self.sync_result())
+        }
     }
 
     fn fit_asset_keys(&mut self, asset_keys: &[u128], margin_px: f32) {
@@ -1034,6 +1431,7 @@ impl ViewportHost {
     ) -> Result<ViewportSyncResult, String> {
         self.focus_inspect = match mode {
             ViewportFocusInspectMode::Fit => FocusInspectKind::Fit,
+            ViewportFocusInspectMode::Fill => FocusInspectKind::Fill,
             ViewportFocusInspectMode::Actual => FocusInspectKind::ActualSize,
         };
         self.focus_inspect_anchor = anchor
@@ -1169,7 +1567,7 @@ impl ViewportHost {
             self.apply_focus_inspect(true);
             return;
         }
-        self.focus_inspect = FocusInspectKind::Fit;
+        self.focus_inspect = focus_inspect_after_navigation(self.focus_inspect, false);
         self.apply_focus_inspect(true);
     }
 
@@ -1177,6 +1575,12 @@ impl ViewportHost {
         if self.last_payload.layout_mode != LayoutMode::Focus {
             self.renderer.set_focus_neighbor_opacity(&self.queue, 0.0);
             return;
+        }
+        if self.gallery_focus_pending.is_none() && self.renderer.gallery_is_animating() {
+            self.gallery_focus_pending = Some(PendingGalleryFocus {
+                snapshot: self.renderer.gallery_snapshot(),
+                opening: true,
+            });
         }
         let Some(asset_key) = self
             .focus_source
@@ -1200,7 +1604,7 @@ impl ViewportHost {
             max_x: rect[0] + rect[2],
             max_y: rect[1] + rect[3],
         };
-        let duration = if animated {
+        let duration = if animated && self.gallery_focus_pending.is_none() {
             Self::focus_transition_duration(self.last_payload.reduced_motion)
         } else {
             0.0
@@ -1216,6 +1620,9 @@ impl ViewportHost {
             self.focus_vector,
             self.focus_fit.upscale_small,
         ) {
+            FocusInspectAction::Fill => {
+                self.controller.animate_fill_world_rect(world, duration);
+            }
             FocusInspectAction::Fit { cap } => {
                 self.controller
                     .animate_fit_world_rect_capped(world, self.focus_fit.margin_px, cap, duration);
@@ -1299,7 +1706,7 @@ impl ViewportHost {
             {
                 self.apply_focus_inspect(true);
             }
-            FocusInspectKind::Fit => {}
+            FocusInspectKind::Fit | FocusInspectKind::Fill => {}
         }
     }
 
@@ -1441,6 +1848,9 @@ impl ViewportHost {
     }
 
     fn apply_canvas_input(&mut self, event: ViewportInputEvent) -> Result<CanvasInputOutcome, String> {
+        if self.board_content.is_some() {
+            return Ok(CanvasInputOutcome::default());
+        }
         if self.last_payload.layout_mode != LayoutMode::Canvas || self.crop_interaction.is_some() {
             self.canvas_interaction = None;
             self.canvas_marquee = None;
@@ -1535,11 +1945,8 @@ impl ViewportHost {
                 };
                 if interaction.update(self.controller.camera, Vec2::new(x, y)) {
                     let all_updated = interaction.assets.iter().all(|asset| {
-                        self.renderer.update_asset_canvas_rect(
-                            &self.queue,
-                            asset.asset_key,
-                            asset.rect.map(|value| value as f32),
-                        )
+                        self.renderer
+                            .update_asset_canvas_rect(&self.queue, asset.asset_key, asset.rect)
                     });
                     if !all_updated {
                         self.canvas_interaction = None;
@@ -1584,6 +1991,67 @@ impl ViewportHost {
             .hit_test(world_point.to_array())
             .and_then(|asset_key| self.scene_item_ids.get(&asset_key).cloned());
         ViewportPickResult { item_id }
+    }
+
+    pub fn set_pixel_grid(&mut self, enabled: bool) -> Result<ViewportSyncResult, String> {
+        self.pixel_grid = if enabled {
+            PixelGridMode::Visible
+        } else {
+            PixelGridMode::Hidden
+        };
+        let payload = self.last_payload.clone();
+        self.sync(&payload)
+    }
+
+    pub fn read_color(
+        &mut self,
+        point: ViewportPickPayload,
+    ) -> Result<atlas_app::ViewportColorReadout, String> {
+        if self.last_payload.layout_mode != LayoutMode::Focus || self.focus_vector {
+            return Err("color inspection requires a raster photo".to_owned());
+        }
+        if let Some(animation) = &mut self.animation {
+            animation.timeline.pause();
+        }
+        let source = self.focus_source.ok_or("photo source is unavailable")?;
+        let asset = self
+            .renderer
+            .scene_asset(source.asset_key)
+            .ok_or("photo geometry is unavailable")?;
+        let rect = self
+            .renderer
+            .asset_rect(source.asset_key)
+            .ok_or("photo bounds are unavailable")?;
+        let local = crop_space_pointer(self.controller.camera, rect, [point.x, point.y]);
+        let aspect = oriented_source_aspect(f64::from(asset.aspect_ratio), asset.quarter_turns);
+        let uv = viewport_engine::photo_source_uv(
+            local,
+            asset.crop_rect,
+            asset.crop_editing,
+            asset.quarter_turns,
+            asset.straighten_degrees,
+            aspect,
+        )
+        .ok_or("color point is outside the photo")?;
+        let sample = self
+            .renderer
+            .read_preview_color(&self.device, &self.queue, source.asset_key, uv)?;
+        Ok(atlas_app::ViewportColorReadout {
+            item_id: self
+                .scene_item_ids
+                .get(&source.asset_key)
+                .cloned()
+                .ok_or("photo identity is unavailable")?,
+            hex: sample.hex,
+            rgb: sample.rgb,
+            opacity_percent: sample.opacity_percent,
+            x: sample.texel[0],
+            y: sample.texel[1],
+            sample_width: sample.dimensions[0],
+            sample_height: sample.dimensions[1],
+            source_complete: sample.dimensions[0] >= source.source_width
+                && sample.dimensions[1] >= source.source_height,
+        })
     }
 
     pub fn reveal_item(&mut self, item_id: &str) -> Result<ViewportSyncResult, String> {
@@ -1642,6 +2110,7 @@ impl ViewportHost {
             screen_css_height: None,
             dpi_scale,
             zoom_percent: None,
+            preview_limited: false,
         };
         let Some(asset_key) = self.renderer.active_asset_key() else {
             return empty;
@@ -1665,11 +2134,11 @@ impl ViewportHost {
             .renderer
             .asset_rect(asset_key)
             .map(|rect| preview_screen_extent(rect, self.controller.camera.zoom()));
-        let zoom_percent = if self.last_payload.layout_mode == LayoutMode::Focus {
+        let (zoom_percent, preview_limited) = if self.last_payload.layout_mode == LayoutMode::Focus {
             self.focus_source
                 .filter(|source| source.asset_key == asset_key)
                 .zip(screen)
-                .and_then(|(source, screen)| {
+                .map_or((None, false), |(source, screen)| {
                     let displayed = viewport_engine::displayed_source_pixels(
                         source.source_width,
                         source.source_height,
@@ -1677,10 +2146,23 @@ impl ViewportHost {
                         source.crop_rect,
                         source.crop_editing,
                     );
-                    displayed_zoom_percent(screen[0], dpi_scale, displayed[0], self.focus_vector)
+                    let zoom = displayed_zoom_percent(screen[0], dpi_scale, displayed[0], self.focus_vector);
+                    let limited = resident.is_some_and(|preview| {
+                        preview_is_limited(
+                            screen[0],
+                            screen[1],
+                            dpi_scale,
+                            displayed[0],
+                            displayed[1],
+                            self.focus_vector,
+                            preview.width,
+                            preview.height,
+                        )
+                    });
+                    (zoom, limited)
                 })
         } else {
-            None
+            (None, false)
         };
         ViewportDisplayedPreviewSnapshot {
             item_id: identity.map(|identity| identity.item_id.clone()),
@@ -1703,6 +2185,7 @@ impl ViewportHost {
             screen_css_width: screen.map(|extent| extent[0]),
             screen_css_height: screen.map(|extent| extent[1]),
             zoom_percent,
+            preview_limited,
             ..empty
         }
     }
@@ -1807,6 +2290,43 @@ impl ViewportHost {
         }
     }
 
+    pub fn resource_item_id(&self, asset_id: uuid::Uuid, location_key: uuid::Uuid) -> Option<&str> {
+        self.resource_bindings.unique_target(asset_id, location_key)
+    }
+
+    pub fn note_resource_source_pixels(
+        &mut self,
+        asset_id: uuid::Uuid,
+        location_key: uuid::Uuid,
+        width: u32,
+        height: u32,
+    ) {
+        let Some(key) = self.fitted_focus_asset else {
+            return;
+        };
+        if self.scene_item_ids.get(&key).is_some_and(|item| {
+            self.resource_bindings
+                .contains_target(asset_id, location_key, item)
+        }) {
+            self.note_source_pixels(key, width, height);
+        }
+    }
+
+    pub fn queue_resource_preview(
+        &mut self,
+        asset_id: uuid::Uuid,
+        location_key: uuid::Uuid,
+        lod: u16,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    ) -> Result<Option<ViewportSyncResult>, String> {
+        let Some(media_key) = self.resource_bindings.media_key(asset_id, location_key) else {
+            return Ok(None);
+        };
+        self.queue_media_preview(media_key, lod, width, height, rgba)
+    }
+
     pub fn queue_preview(
         &mut self,
         asset_key: u128,
@@ -1815,7 +2335,30 @@ impl ViewportHost {
         height: u32,
         rgba: Vec<u8>,
     ) -> Result<Option<ViewportSyncResult>, String> {
-        if !self.renderer.queue_preview(asset_key, lod, width, height, rgba)? {
+        let media_key = self
+            .renderer
+            .scene_asset(asset_key)
+            .map_or(asset_key, |asset| asset.media_key);
+        self.queue_media_preview(media_key, lod, width, height, rgba)
+    }
+
+    fn queue_media_preview(
+        &mut self,
+        media_key: u128,
+        lod: u16,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    ) -> Result<Option<ViewportSyncResult>, String> {
+        if self
+            .animation
+            .as_ref()
+            .and_then(|a| self.renderer.scene_asset(a.asset_key))
+            .is_some_and(|asset| asset.media_key == media_key)
+        {
+            return Ok(None);
+        }
+        if !self.renderer.queue_preview(media_key, lod, width, height, rgba)? {
             return Ok(None);
         }
         let payload = self.last_payload.clone();
@@ -1830,6 +2373,7 @@ impl ViewportHost {
             self.focus_inspect = FocusInspectKind::Fit;
             self.apply_focus_inspect(true);
         } else if self.last_payload.layout_mode == LayoutMode::Compare {
+            self.reset_compare_window();
             let asset_keys = self.fitted_compare_selection.clone();
             self.fit_asset_keys(&asset_keys, 32.0);
         } else {
@@ -1890,7 +2434,7 @@ impl ViewportHost {
                         .set(self.e2e_surface_recovery_count.get().saturating_add(1));
                 }
                 for _ in 0..8 {
-                    self.surface.configure(&self.device, &self.config);
+                    configure_viewport_surface(&self.surface, &self.device, &self.config);
                     match self.surface.get_current_texture() {
                         wgpu::CurrentSurfaceTexture::Success(texture)
                         | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => return Ok(Some(texture)),
@@ -1932,6 +2476,36 @@ impl ViewportHost {
             last_frame_cpu_ms: stats.last_frame_cpu_ms,
         }
     }
+}
+
+fn configure_viewport_surface(
+    surface: &wgpu::Surface<'_>,
+    device: &wgpu::Device,
+    config: &wgpu::SurfaceConfiguration,
+) {
+    surface.configure(device, config);
+    // wgpu disables the drawable timeout on every configure. A synchronous WebDriver script
+    // holds the WebView main thread, so nextDrawable can block forever once the pool is empty.
+    // The E2E binary restores the timeout; an exhausted acquire already falls back offscreen.
+    #[cfg(all(target_os = "macos", feature = "e2e"))]
+    allow_bounded_metal_drawable_wait(surface);
+}
+
+#[cfg(all(target_os = "macos", feature = "e2e"))]
+#[allow(
+    unsafe_code,
+    reason = "wgpu turns CAMetalLayer.allowsNextDrawableTimeout off, and only the HAL surface can turn it back on"
+)]
+fn allow_bounded_metal_drawable_wait(surface: &wgpu::Surface<'_>) {
+    // SAFETY: the guard only flips the timeout wgpu just disabled. The layer stays owned by
+    // wgpu, and the guard is dropped before the next texture acquire.
+    let Some(hal_surface) = (unsafe { surface.as_hal::<wgpu::hal::api::Metal>() }) else {
+        return;
+    };
+    hal_surface
+        .render_layer()
+        .lock()
+        .setAllowsNextDrawableTimeout(true);
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2043,6 +2617,45 @@ fn revealed_camera_center(camera: Camera, rect: [f64; 4], margin_px: f64) -> DVe
 
 const fn preview_screen_extent(rect: [f64; 4], zoom: f64) -> [f32; 2] {
     [(rect[2] * zoom).max(0.0) as f32, (rect[3] * zoom).max(0.0) as f32]
+}
+
+/// Screen pixels may exceed the texture by this factor before the photo counts as a reduced preview.
+const PREVIEW_SOFT_RATIO: f64 = 1.25;
+
+/// True when the texture is stretched on screen and still coarser than the displayed source.
+///
+/// A zoom past 100 % of a texture that already holds every source pixel is magnification,
+/// not a limited preview. Vector sources compare CSS pixels, matching their 100 % scale.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "screen, source and texture edges are independent inputs of one coverage check"
+)]
+fn preview_is_limited(
+    screen_css_width: f32,
+    screen_css_height: f32,
+    dpi_scale: f32,
+    displayed_source_width: f64,
+    displayed_source_height: f64,
+    vector: bool,
+    resident_width: u32,
+    resident_height: u32,
+) -> bool {
+    if resident_width == 0 || resident_height == 0 {
+        return false;
+    }
+    let device = if vector {
+        1.0
+    } else {
+        f64::from(dpi_scale.max(0.25))
+    };
+    let physical_long = f64::from(screen_css_width.max(screen_css_height)).max(0.0) * device;
+    let source_long = displayed_source_width.max(displayed_source_height);
+    let resident_long = f64::from(resident_width.max(resident_height));
+    if physical_long <= 0.0 || source_long <= 0.0 || !physical_long.is_finite() || !source_long.is_finite() {
+        return false;
+    }
+    let covered = resident_long * PREVIEW_SOFT_RATIO;
+    physical_long > covered && covered < source_long
 }
 
 /// Displayed scale of a photo: 100 % is one displayed source pixel per physical pixel, or per
@@ -2173,7 +2786,8 @@ mod tests {
     use super::{
         CanvasDraggedAsset, CanvasInteraction, SourcePixelUpdate, ViewportHost, clear_color,
         crop_interaction_metrics, crop_space_pointer, displayed_zoom_percent, oriented_source_aspect,
-        preview_screen_extent, revealed_camera_center, source_pixel_update, viewport_overlay_rect,
+        preview_is_limited, preview_screen_extent, revealed_camera_center, source_pixel_update,
+        viewport_overlay_rect,
     };
 
     fn assert_rect_close(actual: [f64; 4], expected: [f64; 4]) {
@@ -2360,8 +2974,8 @@ mod tests {
     #[test]
     fn canvas_stamp_prefers_restored_layout_over_a_persisted_overlap() {
         let mut layout = HashMap::new();
-        layout.insert("a".to_owned(), [200.0_f32, 0.0, 120.0, 80.0]);
-        let payload = Some([0.0_f32, 0.0, 120.0, 80.0]);
+        layout.insert("a".to_owned(), [200.0_f64, 0.0, 120.0, 80.0]);
+        let payload = Some([0.0_f64, 0.0, 120.0, 80.0]);
         let stamped = ViewportHost::stamp_canvas_layout_rect("a", payload, &layout);
         assert!(stamped.is_some());
         if let Some(rect) = stamped {
@@ -2410,6 +3024,41 @@ mod tests {
         assert!(close(displayed_zoom_percent(24.0, 2.0, 24.0, true), 100.0));
         assert_eq!(displayed_zoom_percent(0.0, 2.0, 4_000.0, false), None);
         assert_eq!(displayed_zoom_percent(100.0, 2.0, 0.0, false), None);
+    }
+
+    #[test]
+    fn capped_detail_at_actual_size_is_a_limited_preview() {
+        // 6000×4000 source shown at 100 % on a 2× display, texture stopped at 4096.
+        assert!(preview_is_limited(
+            3_000.0, 2_000.0, 2.0, 6_000.0, 4_000.0, false, 4_096, 2_731,
+        ));
+    }
+
+    #[test]
+    fn fitted_view_covered_by_its_texture_is_not_a_limited_preview() {
+        assert!(!preview_is_limited(
+            1_000.0, 667.0, 2.0, 6_000.0, 4_000.0, false, 4_096, 2_731,
+        ));
+    }
+
+    #[test]
+    fn magnifying_a_complete_texture_is_not_a_limited_preview() {
+        assert!(!preview_is_limited(
+            2_000.0, 1_500.0, 2.0, 2_000.0, 1_500.0, false, 2_000, 1_500,
+        ));
+    }
+
+    #[test]
+    fn coarse_retina_fit_is_a_limited_preview_until_a_sharper_texture_arrives() {
+        assert!(preview_is_limited(
+            1_420.0, 947.0, 2.0, 6_000.0, 4_000.0, false, 1_280, 853,
+        ));
+    }
+
+    #[test]
+    fn vector_actual_size_compares_css_pixels() {
+        assert!(!preview_is_limited(24.0, 24.0, 2.0, 24.0, 24.0, true, 512, 512));
+        assert!(!preview_is_limited(24.0, 24.0, 2.0, 24.0, 24.0, true, 0, 0));
     }
 
     #[test]

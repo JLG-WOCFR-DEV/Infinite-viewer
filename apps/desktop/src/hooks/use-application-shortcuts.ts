@@ -5,26 +5,38 @@ import {
   classificationShortcutFromKey,
   eventBlocksApplicationShortcut,
   eventBlocksEditableShortcut,
-  isNativeFullscreenShortcut,
   targetIsViewport,
 } from '../keyboard-shortcuts';
-import { isShortcutHelpEvent } from '../components/shortcut-help-model';
-import { shortcutMatches, type ShortcutBindings } from '../shortcut-bindings';
+import { beginExclusiveCommand } from '../native-menu-model';
+import {
+  editableShortcutMatches,
+  fixedShortcutMatches,
+  shortcutFromKeyboardEvent,
+  shortcutMatches,
+  systemShortcutLabel,
+  type ShortcutBindings,
+} from '../shortcut-bindings';
 import type { ClassificationIntent } from './use-asset-classification-editor';
 
 type ShortcutActionResult = void | Promise<unknown>;
 
 interface UseApplicationShortcutsOptions {
+  readonly enabled?: boolean;
   readonly commandPaletteOpen: boolean;
   readonly preferencesOpen: boolean;
   readonly cropDraftActive: boolean;
   readonly layoutMode: LayoutMode;
   readonly focusSession: 'none' | 'preview' | 'persistent';
-  readonly focusInspect: 'fit' | 'actual';
+  readonly focusInspect: 'fit' | 'fill' | 'actual';
+  readonly photoZen: boolean;
+  readonly colorPicker: boolean;
   readonly renameActive: boolean;
   readonly selectedLocationKey: string | null;
   readonly selectedAssetCount: number;
   readonly shortcutBindings: ShortcutBindings;
+  readonly onOpenImage: () => ShortcutActionResult;
+  readonly onOpenFolder: () => ShortcutActionResult;
+  readonly onFind: () => void;
   readonly onSetCommandPaletteOpen: (open: boolean) => void;
   readonly onSetPreferencesOpen: (open: boolean) => void;
   readonly onToggleDiagnosticConsole: () => void;
@@ -34,7 +46,15 @@ interface UseApplicationShortcutsOptions {
   readonly onEnterFocus: () => void;
   readonly onEnterPreview: () => void;
   readonly onExitFocus: () => void;
-  readonly onSetFocusInspect: (mode: 'fit' | 'actual') => void;
+  readonly onSetFocusInspect: (mode: 'fit' | 'fill' | 'actual') => void;
+  readonly onPan: (direction: 'up' | 'down' | 'left' | 'right') => void;
+  readonly onOpenRename: () => void;
+  readonly onStartCrop: () => void;
+  readonly onTogglePhotoZen: () => void;
+  readonly onTogglePixelGrid: () => void;
+  readonly onToggleColorPicker: () => void;
+  readonly onToggleFilmstrip: () => void;
+  readonly onCyclePhotoBackground: () => void;
   readonly onApplyCrop: () => ShortcutActionResult;
   readonly onRotate: (direction: RotationDirection) => ShortcutActionResult;
   readonly onClassificationChange: (intent: ClassificationIntent) => ShortcutActionResult;
@@ -63,16 +83,22 @@ interface UseApplicationShortcutsOptions {
 }
 
 export function useApplicationShortcuts({
+  enabled = true,
   commandPaletteOpen,
   preferencesOpen,
   cropDraftActive,
   layoutMode,
   focusSession,
   focusInspect,
+  photoZen,
+  colorPicker,
   renameActive,
   selectedLocationKey,
   selectedAssetCount,
   shortcutBindings,
+  onOpenImage,
+  onOpenFolder,
+  onFind,
   onSetCommandPaletteOpen,
   onSetPreferencesOpen,
   onToggleDiagnosticConsole,
@@ -83,6 +109,14 @@ export function useApplicationShortcuts({
   onEnterPreview,
   onExitFocus,
   onSetFocusInspect,
+  onPan,
+  onOpenRename,
+  onStartCrop,
+  onTogglePhotoZen,
+  onTogglePixelGrid,
+  onToggleColorPicker,
+  onToggleFilmstrip,
+  onCyclePhotoBackground,
   onApplyCrop,
   onRotate,
   onClassificationChange,
@@ -109,31 +143,51 @@ export function useApplicationShortcuts({
   onToggleShortcutHelp,
 }: UseApplicationShortcutsOptions) {
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    if (event.defaultPrevented || event.isComposing) return;
+    if (!enabled || event.defaultPrevented || event.isComposing) return;
+    const inputShortcut = shortcutFromKeyboardEvent(event);
+    if (!inputShortcut || systemShortcutLabel(inputShortcut)) return;
     // Base UI owns keyboard input while a menu is open, including its initial focus handoff.
     if (document.querySelector('[role="menu"][data-open]')) return;
 
-    if (shortcutMatches(event, 'primary+,')) {
+    if (fixedShortcutMatches(event, 'preferences')) {
       event.preventDefault();
-      onSetPreferencesOpen(!preferencesOpen);
+      if (beginExclusiveCommand('preferences')) onSetPreferencesOpen(!preferencesOpen);
       return;
     }
     if (preferencesOpen || renameActive) return;
 
+    if (!commandPaletteOpen && !shortcutHelpOpen) {
+      if (fixedShortcutMatches(event, 'openImage')) {
+        event.preventDefault();
+        if (beginExclusiveCommand('openImage')) void onOpenImage();
+        return;
+      }
+      if (fixedShortcutMatches(event, 'openFolder')) {
+        event.preventDefault();
+        if (beginExclusiveCommand('openFolder')) void onOpenFolder();
+        return;
+      }
+      if (fixedShortcutMatches(event, 'find')) {
+        event.preventDefault();
+        if (beginExclusiveCommand('find')) onFind();
+        return;
+      }
+    }
+
     const modifier = event.metaKey || event.ctrlKey;
-    if (modifier && event.key.toLowerCase() === 'k') {
+    if (fixedShortcutMatches(event, 'palette')) {
       event.preventDefault();
       onSetCommandPaletteOpen(!commandPaletteOpen);
       return;
     }
-    if (event.altKey && modifier && event.key.toLowerCase() === 'j') {
+    if (fixedShortcutMatches(event, 'diagnostics')) {
       event.preventDefault();
-      onToggleDiagnosticConsole();
+      if (beginExclusiveCommand('diagnostics')) onToggleDiagnosticConsole();
       return;
     }
     if (commandPaletteOpen) return;
     // Editors own Escape. Chrome buttons do not: Focus/Compare still dismiss.
-    if (event.key === 'Escape') {
+    if (fixedShortcutMatches(event, 'close')) {
       if (eventBlocksEditableShortcut(event)) return;
       if (cropDraftActive) {
         event.preventDefault();
@@ -148,6 +202,16 @@ export function useApplicationShortcuts({
       if (slideshowPlaying) {
         event.preventDefault();
         onToggleSlideshow();
+        return;
+      }
+      if (layoutMode === 'focus' && colorPicker) {
+        event.preventDefault();
+        onToggleColorPicker();
+        return;
+      }
+      if (layoutMode === 'focus' && photoZen) {
+        event.preventDefault();
+        onTogglePhotoZen();
         return;
       }
       if (layoutMode === 'focus' && focusInspect === 'actual') {
@@ -170,94 +234,140 @@ export function useApplicationShortcuts({
     // toolbar button took focus, the same way Escape leaves Photo from those controls.
     // Editable fields keep the letters so rename and search are not stolen.
     if (!eventBlocksEditableShortcut(event)) {
-      if (!event.repeat && isShortcutHelpEvent(event)) {
+      if (!event.repeat && fixedShortcutMatches(event, 'help')) {
         event.preventDefault();
-        onToggleShortcutHelp();
+        if (beginExclusiveCommand('help')) onToggleShortcutHelp();
         return;
       }
       if (shortcutHelpOpen) return;
-      if (isNativeFullscreenShortcut(event)) {
+      if (fixedShortcutMatches(event, 'fullscreen')) {
         event.preventDefault();
         void onToggleNativeFullscreen();
         return;
       }
-      if (shortcutMatches(event, 'primary+alt+r') && selectedLocationKey) {
+      if (fixedShortcutMatches(event, 'reveal') && selectedLocationKey) {
         event.preventDefault();
-        void onRevealInFileManager();
+        if (beginExclusiveCommand('reveal')) void onRevealInFileManager();
         return;
       }
-      if (shortcutMatches(event, 'primary+alt+c') && selectedLocationKey) {
+      if (fixedShortcutMatches(event, 'copyPath') && selectedLocationKey) {
         event.preventDefault();
-        void onCopySelectionPath();
+        if (beginExclusiveCommand('copyPath')) void onCopySelectionPath();
         return;
       }
-      if (shortcutMatches(event, 'primary+backspace') && selectedLocationKey) {
+      if (fixedShortcutMatches(event, 'trash') && selectedLocationKey) {
         event.preventDefault();
-        void onMoveToTrash();
+        if (beginExclusiveCommand('trash')) void onMoveToTrash();
         return;
       }
-      if (layoutMode === 'focus' && shortcutMatches(event, 'primary+z')) {
+      if (layoutMode === 'focus' && fixedShortcutMatches(event, 'undoTrash')) {
         event.preventDefault();
-        void onUndoTrash();
+        if (beginExclusiveCommand('undoTrash')) void onUndoTrash();
         return;
       }
-      if (shortcutMatches(event, 'primary+0')) {
+      if (editableShortcutMatches(event, shortcutBindings, 'fit')) {
         event.preventDefault();
-        onResetCamera();
+        if (beginExclusiveCommand('fit')) onResetCamera();
         return;
       }
-      if (layoutMode === 'focus' && shortcutMatches(event, 'primary+1')) {
+      if (layoutMode === 'focus' && editableShortcutMatches(event, shortcutBindings, 'actual')) {
         event.preventDefault();
-        onSetFocusInspect('actual');
+        if (beginExclusiveCommand('actual')) onSetFocusInspect('actual');
         return;
       }
-      if (layoutMode === 'focus' && !event.repeat && shortcutMatches(event, 'z')) {
+      if (layoutMode === 'focus') {
+        if (editableShortcutMatches(event, shortcutBindings, 'pixelGrid')) {
+          event.preventDefault();
+          onTogglePixelGrid();
+          return;
+        }
+        if (editableShortcutMatches(event, shortcutBindings, 'colorPicker')) {
+          event.preventDefault();
+          onToggleColorPicker();
+          return;
+        }
+        if (selectedAssetCount > 0 && editableShortcutMatches(event, shortcutBindings, 'rename')) {
+          event.preventDefault();
+          onOpenRename();
+          return;
+        }
+        if (editableShortcutMatches(event, shortcutBindings, 'fill')) {
+          event.preventDefault();
+          onSetFocusInspect('fill');
+          return;
+        }
+        if (editableShortcutMatches(event, shortcutBindings, 'photoZen')) {
+          event.preventDefault();
+          onTogglePhotoZen();
+          return;
+        }
+        if (editableShortcutMatches(event, shortcutBindings, 'filmstrip')) {
+          event.preventDefault();
+          onToggleFilmstrip();
+          return;
+        }
+        if (editableShortcutMatches(event, shortcutBindings, 'background')) {
+          event.preventDefault();
+          onCyclePhotoBackground();
+          return;
+        }
+      }
+      if (
+        layoutMode === 'focus' &&
+        !event.repeat &&
+        editableShortcutMatches(event, shortcutBindings, 'toggleInspect')
+      ) {
         event.preventDefault();
         onSetFocusInspect(focusInspect === 'actual' ? 'fit' : 'actual');
         return;
       }
-      if (!event.repeat && shortcutMatches(event, 'i')) {
+      if (!event.repeat && editableShortcutMatches(event, shortcutBindings, 'inspector')) {
         event.preventDefault();
-        onToggleInspector();
+        if (beginExclusiveCommand('inspector')) onToggleInspector();
         return;
       }
-      if (!event.repeat && shortcutMatches(event, 's') && selectedLocationKey) {
+      if (
+        !event.repeat &&
+        editableShortcutMatches(event, shortcutBindings, 'slideshow') &&
+        selectedLocationKey
+      ) {
         event.preventDefault();
-        onToggleSlideshow();
+        if (beginExclusiveCommand('slideshow')) onToggleSlideshow();
         return;
       }
     }
     if (eventBlocksApplicationShortcut(event)) return;
-    if (
-      event.key === ' ' &&
-      !event.repeat &&
-      !event.metaKey &&
-      !event.ctrlKey &&
-      !event.altKey &&
-      targetIsViewport(event.target) &&
-      selectedLocationKey
-    ) {
+    if (targetIsViewport(event.target) && selectedAssetCount > 0) {
+      if (editableShortcutMatches(event, shortcutBindings, 'rename')) {
+        event.preventDefault();
+        onOpenRename();
+        return;
+      }
+      if (editableShortcutMatches(event, shortcutBindings, 'crop')) {
+        event.preventDefault();
+        if (!cropDraftActive) onStartCrop();
+        return;
+      }
+    }
+    if (fixedShortcutMatches(event, 'preview') && targetIsViewport(event.target) && selectedLocationKey) {
       event.preventDefault();
       if (layoutMode === 'focus' && focusSession === 'preview') onExitFocus();
       else if (layoutMode !== 'focus') onEnterPreview();
       return;
     }
-    if (layoutMode === 'canvas' && shortcutMatches(event, 'primary+shift+z')) {
+    if (layoutMode === 'canvas' && fixedShortcutMatches(event, 'redoCanvas')) {
       event.preventDefault();
       onRedoCanvas();
       return;
     }
-    if (layoutMode === 'canvas' && shortcutMatches(event, 'primary+z')) {
+    if (layoutMode === 'canvas' && fixedShortcutMatches(event, 'undoCanvas')) {
       event.preventDefault();
       onUndoCanvas();
       return;
     }
     if (
       !commandPaletteOpen &&
-      !event.metaKey &&
-      !event.ctrlKey &&
-      !event.altKey &&
-      event.key.toLowerCase() === 'c' &&
+      editableShortcutMatches(event, shortcutBindings, 'compare') &&
       targetIsViewport(event.target) &&
       (layoutMode === 'compare' || (selectedAssetCount >= 2 && selectedAssetCount <= 6))
     ) {
@@ -273,13 +383,13 @@ export function useApplicationShortcuts({
       return;
     }
     if (
-      shortcutMatches(event, shortcutBindings.enterFocus) &&
+      editableShortcutMatches(event, shortcutBindings, 'enterFocus') &&
       !commandPaletteOpen &&
       selectedLocationKey &&
       targetIsViewport(event.target)
     ) {
       event.preventDefault();
-      onEnterFocus();
+      if (beginExclusiveCommand('enterFocus')) onEnterFocus();
       return;
     }
 
@@ -287,14 +397,15 @@ export function useApplicationShortcuts({
       !event.defaultPrevented &&
       !commandPaletteOpen &&
       targetIsViewport(event.target) &&
-      (shortcutMatches(event, shortcutBindings.rotateClockwise) ||
-        shortcutMatches(event, shortcutBindings.rotateCounterclockwise)) &&
+      (editableShortcutMatches(event, shortcutBindings, 'rotateClockwise') ||
+        editableShortcutMatches(event, shortcutBindings, 'rotateCounterclockwise')) &&
       selectedAssetCount > 0
     ) {
       event.preventDefault();
-      void onRotate(
-        shortcutMatches(event, shortcutBindings.rotateCounterclockwise) ? 'counterclockwise' : 'clockwise',
-      );
+      const counterclockwise = editableShortcutMatches(event, shortcutBindings, 'rotateCounterclockwise');
+      if (beginExclusiveCommand(counterclockwise ? 'rotateCounterclockwise' : 'rotateClockwise')) {
+        void onRotate(counterclockwise ? 'counterclockwise' : 'clockwise');
+      }
       return;
     }
 
@@ -303,10 +414,10 @@ export function useApplicationShortcuts({
       !commandPaletteOpen &&
       targetIsViewport(event.target) &&
       selectedLocationKey !== null &&
-      shortcutMatches(event, shortcutBindings.toggleFavorite)
+      editableShortcutMatches(event, shortcutBindings, 'toggleFavorite')
     ) {
       event.preventDefault();
-      void onClassificationChange({ toggleFavorite: true });
+      if (beginExclusiveCommand('toggleFavorite')) void onClassificationChange({ toggleFavorite: true });
       return;
     }
 
@@ -331,17 +442,17 @@ export function useApplicationShortcuts({
     }
 
     if (event.defaultPrevented || commandPaletteOpen || !targetIsViewport(event.target)) return;
-    if (shortcutMatches(event, shortcutBindings.zoomIn)) {
+    if (editableShortcutMatches(event, shortcutBindings, 'zoomIn')) {
       event.preventDefault();
       onZoom(1);
       return;
     }
-    if (shortcutMatches(event, shortcutBindings.zoomOut)) {
+    if (editableShortcutMatches(event, shortcutBindings, 'zoomOut')) {
       event.preventDefault();
       onZoom(-1);
       return;
     }
-    if (modifier && event.key.toLowerCase() === 'a') {
+    if (fixedShortcutMatches(event, 'selectAll')) {
       event.preventDefault();
       if (layoutMode !== 'compare') onSelectAll();
       return;
@@ -360,12 +471,36 @@ export function useApplicationShortcuts({
     // Configured commands include their modifier contract. Only the fixed navigation below
     // rejects modifiers; doing so before matching made saved primary/alt bindings inert.
     if (layoutMode === 'focus' || layoutMode === 'compare') {
-      if (shortcutMatches(event, shortcutBindings.previousImage)) {
+      if (editableShortcutMatches(event, shortcutBindings, 'firstImage')) {
+        event.preventDefault();
+        onNavigateFocusBoundary('first');
+        return;
+      }
+      if (editableShortcutMatches(event, shortcutBindings, 'lastImage')) {
+        event.preventDefault();
+        onNavigateFocusBoundary('last');
+        return;
+      }
+      if (layoutMode === 'focus') {
+        for (const [action, direction] of [
+          ['panUp', 'up'],
+          ['panDown', 'down'],
+          ['panLeft', 'left'],
+          ['panRight', 'right'],
+        ] as const) {
+          if (editableShortcutMatches(event, shortcutBindings, action)) {
+            event.preventDefault();
+            onPan(direction);
+            return;
+          }
+        }
+      }
+      if (editableShortcutMatches(event, shortcutBindings, 'previousImage')) {
         event.preventDefault();
         onNavigateFocus(-1);
         return;
       }
-      if (shortcutMatches(event, shortcutBindings.nextImage)) {
+      if (editableShortcutMatches(event, shortcutBindings, 'nextImage')) {
         event.preventDefault();
         onNavigateFocus(1);
         return;
@@ -379,14 +514,6 @@ export function useApplicationShortcuts({
         case 'ArrowDown':
           event.preventDefault();
           onNavigateFocus(1);
-          return;
-        case 'Home':
-          event.preventDefault();
-          onNavigateFocusBoundary('first');
-          return;
-        case 'End':
-          event.preventDefault();
-          onNavigateFocusBoundary('last');
           return;
         default:
           return;
@@ -450,7 +577,22 @@ export function useApplicationShortcuts({
   });
 
   useEffect(() => {
+    const handleTooltipEscape = (event: KeyboardEvent) => {
+      // Base UI tooltips stop and prevent Escape, even when propagation is
+      // explicitly allowed. A passive hint must not trap Photo/slideshow exit.
+      // Run the same editor, menu and modal ownership guards before dismissal.
+      if (
+        event.key === 'Escape' &&
+        document.querySelector('[data-base-ui-tooltip-trigger][data-popup-open]')
+      ) {
+        handleKeyDown(event);
+      }
+    };
+    window.addEventListener('keydown', handleTooltipEscape, true);
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleTooltipEscape, true);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, []);
 }

@@ -2,7 +2,12 @@ import type { BrowseAsset } from '@infinite-viewer/contracts';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { PaletteCommand } from '../components/command-palette-model';
-import { createPaletteAssetPage, runEnabledPaletteCommand } from './use-application-command-palette';
+import { IDLE_SEARCH_STATE, type LibrarySearchState } from './use-library-search';
+import {
+  createPaletteAssetPage,
+  planLibrarySearchActivation,
+  runEnabledPaletteCommand,
+} from './use-application-command-palette';
 
 function asset(): BrowseAsset {
   return {
@@ -40,6 +45,76 @@ describe('application command palette contracts', () => {
       total: 1_000,
       assets: [asset()],
     });
+  });
+
+  it('opens Photo on the navigable total so index 43 is not shown against a filtered total of 2', () => {
+    const hit = asset();
+    const requestKey = 'current';
+    const search: LibrarySearchState = {
+      status: 'success',
+      error: null,
+      responseKey: requestKey,
+      page: {
+        rootId: hit.rootId,
+        query: 'bretagne',
+        offset: 0,
+        total: 1,
+        contextTotal: 100,
+        assets: [hit],
+      },
+    };
+    expect(
+      planLibrarySearchActivation({
+        scope: 'active',
+        requestKey,
+        search,
+        asset: hit,
+        temporarySessionActive: false,
+      }),
+    ).toEqual({
+      page: { rootId: hit.rootId, offset: 42, total: 100, assets: [hit] },
+      beginTemporary: false,
+    });
+    expect(
+      planLibrarySearchActivation({
+        scope: 'library',
+        requestKey,
+        search,
+        asset: hit,
+        temporarySessionActive: false,
+      })?.beginTemporary,
+    ).toBe(true);
+    const filteredOut: LibrarySearchState = {
+      ...search,
+      page: search.page ? { ...search.page, contextTotal: 2 } : null,
+    };
+    expect(
+      planLibrarySearchActivation({
+        scope: 'active',
+        requestKey,
+        search: filteredOut,
+        asset: hit,
+        temporarySessionActive: false,
+      }),
+    ).toBeNull();
+    expect(
+      planLibrarySearchActivation({
+        scope: 'active',
+        requestKey: 'stale',
+        search,
+        asset: hit,
+        temporarySessionActive: false,
+      }),
+    ).toBeNull();
+    expect(
+      planLibrarySearchActivation({
+        scope: 'library',
+        requestKey,
+        search: IDLE_SEARCH_STATE,
+        asset: hit,
+        temporarySessionActive: false,
+      }),
+    ).toBeNull();
   });
 
   it('runs and closes an enabled command exactly once', () => {

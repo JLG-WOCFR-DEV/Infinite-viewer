@@ -5,16 +5,17 @@ import { AlertTriangle, LoaderCircle } from 'lucide-react';
 import { resolveContextStatus, type ContextStatusInput } from './application-context-status-model';
 
 interface ApplicationContextStatusProps extends ContextStatusInput {
-  readonly statusBarVisible: boolean;
+  readonly presentation?: boolean;
+  readonly trashRecoveryPending?: number;
+  readonly onOpenTrashHistory?: () => void;
   readonly onCancelLibraryScan: () => void;
   readonly onRetryFailedPreviews: () => void;
 }
 
 const styles = stylex.create({
   banner: {
-    position: 'fixed',
-    insetInline: 0,
-    zIndex: 24,
+    gridRow: '-3 / -2',
+    minWidth: 0,
     display: 'flex',
     alignItems: 'center',
     gap: 10,
@@ -23,12 +24,6 @@ const styles = stylex.create({
     backgroundColor: viewerTokens.chrome,
     color: viewerTokens.textMuted,
     fontSize: viewerTokens.fontSizeCaption,
-  },
-  aboveStatus: {
-    bottom: viewerTokens.statusHeight,
-  },
-  flush: {
-    bottom: 0,
   },
   message: {
     minWidth: 0,
@@ -75,40 +70,62 @@ const styles = stylex.create({
 });
 
 export function ApplicationContextStatus({
-  statusBarVisible,
+  presentation = false,
+  trashRecoveryPending = 0,
+  onOpenTrashHistory,
   libraryStatus,
   scanProgress,
   scanSummary,
   libraryError,
   focusNavigationError,
   mediaWorkerFailure,
+  fileActionError = null,
+  fileActionPending = false,
   onCancelLibraryScan,
   onRetryFailedPreviews,
 }: ApplicationContextStatusProps) {
-  const status = resolveContextStatus({
+  const resolved = resolveContextStatus({
     libraryStatus,
     scanProgress,
     scanSummary,
     libraryError,
     focusNavigationError,
     mediaWorkerFailure,
+    fileActionError,
+    fileActionPending,
   });
-  if (!status) return null;
+  const recoveryMessage = `${trashRecoveryPending} action${trashRecoveryPending === 1 ? '' : 's'} de corbeille à vérifier.`;
+  const status =
+    (resolved?.kind === 'scan-summary' && trashRecoveryPending > 0 ? null : resolved) ??
+    (trashRecoveryPending > 0
+      ? ({
+          kind: 'trash-recovery',
+          message: recoveryMessage,
+          announcement: recoveryMessage,
+          action: 'open-history',
+        } as const)
+      : null);
+  if (!status || (presentation && status.kind === 'scan-summary')) return null;
 
-  const tone = status.kind === 'library-error' || status.kind === 'navigation-error' ? styles.error : null;
+  const tone =
+    status.kind === 'library-error' ||
+    status.kind === 'navigation-error' ||
+    status.kind === 'file-action-error'
+      ? styles.error
+      : null;
   const warning = status.kind === 'preview-error' ? styles.warning : null;
 
   return (
-    <div
-      data-testid="atlas-context-status"
-      {...stylex.props(styles.banner, statusBarVisible ? styles.aboveStatus : styles.flush)}
-    >
+    <div data-testid="atlas-context-status" {...stylex.props(styles.banner)}>
       <output aria-live="polite" aria-atomic="true" {...stylex.props(styles.announcement)}>
         {status.announcement}
       </output>
-      {status.kind === 'scanning' ? <LoaderCircle size={12} {...stylex.props(styles.spinning)} /> : null}
+      {status.kind === 'scanning' || status.kind === 'file-action-pending' ? (
+        <LoaderCircle size={12} {...stylex.props(styles.spinning)} />
+      ) : null}
       {status.kind === 'library-error' ||
       status.kind === 'navigation-error' ||
+      status.kind === 'file-action-error' ||
       status.kind === 'preview-error' ? (
         <AlertTriangle size={12} />
       ) : null}
@@ -124,6 +141,16 @@ export function ApplicationContextStatus({
       >
         {status.message}
       </span>
+      {status.action === 'open-history' ? (
+        <button
+          type="button"
+          data-testid="trash-recovery-open"
+          onClick={onOpenTrashHistory}
+          {...stylex.props(styles.action)}
+        >
+          Vérifier
+        </button>
+      ) : null}
       {status.action === 'cancel-scan' ? (
         <button
           type="button"

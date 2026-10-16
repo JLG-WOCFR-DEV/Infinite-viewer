@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import sqlite3
+import math
 import uuid
 from pathlib import Path
 
@@ -12,6 +13,14 @@ MIGRATIONS = ROOT / "crates" / "catalog-store" / "migrations"
 
 
 def apply_migrations(connection: sqlite3.Connection) -> int:
+    def spatial_bound(x, y, width, height, rotation, axis):
+        if rotation % 360 == 0:
+            return (x, x + width, y, y + height)[axis]
+        sine, cosine = math.sin(math.radians(rotation)), math.cos(math.radians(rotation))
+        hx = abs(cosine)*width/2 + abs(sine)*height/2
+        hy = abs(sine)*width/2 + abs(cosine)*height/2
+        return (x+width/2-hx, x+width/2+hx, y+height/2-hy, y+height/2+hy)[axis]
+    connection.create_function("board_spatial_bound", 6, spatial_bound, deterministic=True)
     connection.executescript(
         """
         CREATE TABLE schema_migrations (
@@ -335,9 +344,60 @@ def assert_v15_structure(connection: sqlite3.Connection) -> None:
         row[2] == "asset_locations"
         and row[3] == "location_id"
         and row[4] == "location_id"
-        and row[6] == "CASCADE"
+        and row[6] == ("SET NULL" if "document_kind" in board_columns else "CASCADE")
         for row in connection.execute("PRAGMA foreign_key_list(board_nodes)")
     )
+
+
+def assert_v22_structure(connection: sqlite3.Connection) -> None:
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(boards)")}
+    assert {"document_kind", "revision", "deleted_at"} <= columns
+    indexes = {row[1]: row[2] for row in connection.execute("PRAGMA index_list(board_nodes)")}
+    assert indexes["board_nodes_location_idx"] == 0
+    assert connection.execute("SELECT COUNT(*) FROM pragma_foreign_key_check").fetchone() == (0,)
+    tables = {row[1] for row in connection.execute("PRAGMA table_list") if row[5] == 1}
+    assert {"board_legacy_locations", "board_node_sources"} <= tables
+    storage = {row[1]: (row[4], row[5]) for row in connection.execute("PRAGMA table_list")}
+    for table in ("board_nodes", "board_legacy_locations", "board_node_sources"):
+        assert storage[table] == (1, 1), (table, storage[table])
+
+
+def assert_v23_structure(connection: sqlite3.Connection) -> None:
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(board_nodes)")}
+    assert {"present", "instance_crop_json"} <= columns
+    storage = {row[1]: (row[4], row[5]) for row in connection.execute("PRAGMA table_list")}
+    for table in ("board_history_state", "board_history", "board_operation_receipts"):
+        assert storage[table] == (1, 1), (table, storage[table])
+    indexes = {row[1] for row in connection.execute("PRAGMA index_list(board_nodes)")}
+    assert {"board_nodes_present_page_idx", "board_nodes_present_z_idx", "board_nodes_parent_idx"} <= indexes
+
+
+def assert_v25_structure(connection: sqlite3.Connection) -> None:
+    history = {row[1]: row for row in connection.execute("PRAGMA table_info(board_history)")}
+    assert history["geometry_count"][3] == 1
+    assert history["geometry_count"][4] == "0"
+    geometry = {row[1] for row in connection.execute("PRAGMA table_info(board_geometry_history)")}
+    assert geometry == {"board_id", "sequence", "node_id", "before_x", "before_y", "after_x", "after_y"}
+    storage = {row[1]: (row[4], row[5]) for row in connection.execute("PRAGMA table_list")}
+    assert storage["board_geometry_history"] == (1, 1)
+    links = list(connection.execute("PRAGMA foreign_key_list(board_geometry_history)"))
+    assert {(row[2], row[3], row[4], row[6]) for row in links} == {
+        ("board_history", "board_id", "board_id", "CASCADE"),
+        ("board_history", "sequence", "sequence", "CASCADE"),
+    }
+
+
+def assert_v26_structure(connection: sqlite3.Connection) -> None:
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(board_size_history)")}
+    assert columns == {"board_id", "sequence", "node_id", "before_width", "before_height", "after_width", "after_height"}
+    storage = {row[1]: (row[4], row[5]) for row in connection.execute("PRAGMA table_list")}
+    assert storage["board_size_history"] == (1, 1)
+    links = list(connection.execute("PRAGMA foreign_key_list(board_size_history)"))
+    assert {(row[2], row[3], row[4], row[6]) for row in links} == {
+        ("board_geometry_history", "board_id", "board_id", "CASCADE"),
+        ("board_geometry_history", "sequence", "sequence", "CASCADE"),
+        ("board_geometry_history", "node_id", "node_id", "CASCADE"),
+    }
 
 
 def assert_v16_structure(connection: sqlite3.Connection) -> None:
@@ -352,6 +412,124 @@ def assert_v16_structure(connection: sqlite3.Connection) -> None:
     assert "direct" in (root_columns["preferred_scan_depth"][4] or "")
     assert "recursive" in (scan_columns["scan_depth"][4] or "")
     assert state_columns["last_scan_depth"][3] == 0
+
+
+def assert_v17_structure(connection: sqlite3.Connection) -> None:
+    expected = {"chosen_sources", "source_queries", "source_query_members", "source_query_items"}
+    strict = {row[1] for row in connection.execute("PRAGMA table_list") if row[5] == 1}
+    assert expected <= strict
+    for table in expected:
+        assert connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone() == (0,)
+    item_columns = {row[1]: row for row in connection.execute("PRAGMA table_info(source_query_items)")}
+    assert item_columns["absolute_path_key"][3] == 0
+    foreign_keys = list(connection.execute("PRAGMA foreign_key_list(source_query_items)"))
+    assert {(row[2], row[3], row[6]) for row in foreign_keys} == {
+        ("source_queries", "query_id", "CASCADE"),
+        ("asset_locations", "location_id", "SET NULL"),
+        ("roots", "root_id", "SET NULL"),
+    }
+    assert "WHERE location_id IS NOT NULL" in connection.execute(
+        "SELECT sql FROM sqlite_schema WHERE name = 'source_query_items_location_idx'"
+    ).fetchone()[0]
+
+
+def assert_v17_constraints(connection: sqlite3.Connection, root_id: bytes, location_id: bytes) -> None:
+    connection.execute("SAVEPOINT query_contract")
+    query_id = uuid.uuid4().bytes
+    item_id = uuid.uuid4().bytes
+    connection.execute("INSERT INTO chosen_sources VALUES (?, 'Chosen', 0, 1)", (root_id,))
+    connection.execute("INSERT INTO source_queries VALUES (?, 0, 1, 1)", (query_id,))
+    connection.execute("INSERT INTO source_query_members VALUES (?, ?, 0)", (query_id, root_id))
+    for position, member in [(24, root_id), (1, root_id), (1, uuid.uuid4().bytes)]:
+        try:
+            connection.execute("INSERT INTO source_query_members VALUES (?, ?, ?)", (query_id, member, position))
+        except sqlite3.IntegrityError:
+            pass
+        else:
+            raise AssertionError("v17 accepted invalid or duplicate membership")
+    connection.execute("INSERT INTO source_query_items VALUES (?, ?, ?, ?, ?)",
+                       (query_id, item_id, b"native-path-fixture", location_id, root_id))
+    connection.execute("DELETE FROM chosen_sources WHERE root_id = ?", (root_id,))
+    assert connection.execute("SELECT COUNT(*) FROM source_query_members").fetchone() == (0,)
+    assert connection.execute("SELECT COUNT(*) FROM roots WHERE id = ?", (root_id,)).fetchone() == (1,)
+    assert connection.execute("SELECT COUNT(*) FROM asset_locations WHERE location_id = ?", (location_id,)).fetchone() == (1,)
+    connection.execute("DELETE FROM asset_locations WHERE location_id = ?", (location_id,))
+    assert connection.execute("SELECT item_id, location_id FROM source_query_items").fetchone() == (item_id, None)
+    connection.execute("ROLLBACK TO query_contract")
+    connection.execute("RELEASE query_contract")
+
+
+def assert_v19_availability(connection: sqlite3.Connection, root_id: bytes, location_id: bytes) -> None:
+    columns = {row[1]: row for row in connection.execute("PRAGMA table_info(asset_locations)")}
+    assert columns["file_action_missing"][3:5] == (1, "0")
+    assert connection.execute(
+        "SELECT file_action_missing FROM asset_locations WHERE location_id = ?", (location_id,)
+    ).fetchone() == (0,)
+    connection.execute("SAVEPOINT availability_contract")
+    query_id, unrelated_id, item_id = [uuid.uuid4().bytes for _ in range(3)]
+    connection.execute("INSERT INTO chosen_sources VALUES (?, 'Chosen', 0, 1)", (root_id,))
+    connection.execute("INSERT INTO source_queries VALUES (?, 0, 1, 1)", (query_id,))
+    connection.execute("INSERT INTO source_queries VALUES (?, 0, 1, 1)", (unrelated_id,))
+    connection.execute("INSERT INTO source_query_members VALUES (?, ?, 0)", (query_id, root_id))
+    connection.execute("INSERT INTO source_query_items VALUES (?, ?, ?, ?, ?)",
+                       (query_id, item_id, b"availability-fixture", location_id, root_id))
+    revision = connection.execute("SELECT revision FROM source_queries WHERE id = ?", (query_id,)).fetchone()[0]
+    for value, expected_revision in [(1, revision + 1), (1, revision + 1), (0, revision + 2)]:
+        connection.execute("UPDATE asset_locations SET file_action_missing = ? WHERE location_id = ?",
+                           (value, location_id))
+        assert connection.execute("SELECT revision FROM source_queries WHERE id = ?", (query_id,)).fetchone() == (expected_revision,)
+        assert connection.execute("SELECT revision FROM source_queries WHERE id = ?", (unrelated_id,)).fetchone() == (0,)
+        assert connection.execute("SELECT item_id, location_id FROM source_query_items WHERE query_id = ?", (query_id,)).fetchone() == (item_id, location_id)
+    for invalid in [-1, 2, None]:
+        try:
+            connection.execute("UPDATE asset_locations SET file_action_missing = ? WHERE location_id = ?",
+                               (invalid, location_id))
+        except sqlite3.IntegrityError:
+            pass
+        else:
+            raise AssertionError("v19 accepted invalid availability")
+    assert connection.execute("SELECT file_action_missing FROM asset_locations WHERE location_id = ?", (location_id,)).fetchone() == (0,)
+    connection.execute("ROLLBACK TO availability_contract")
+    connection.execute("RELEASE availability_contract")
+
+
+def assert_v20_ownership(connection: sqlite3.Connection, root_id: bytes, location_id: bytes) -> None:
+    columns = {row[1]: row for row in connection.execute("PRAGMA table_info(rename_operations)")}
+    assert columns["owner_kind"][3:5] == (1, "'root'")
+    connection.execute("SAVEPOINT rename_owner_contract")
+    query_id, operation_id = uuid.uuid4().bytes, uuid.uuid4().bytes
+    asset_id = connection.execute("SELECT asset_id FROM asset_locations WHERE location_id = ?", (location_id,)).fetchone()[0]
+    connection.execute("INSERT INTO source_queries VALUES (?, 0, 1, 1)", (query_id,))
+    connection.execute("""INSERT INTO rename_operations(operation_id, root_id, operation_kind,
+      plan_hash, analysis_hash, state, entry_count, revision, created_at_ms, updated_at_ms, owner_kind)
+      VALUES (?, ?, 'forward', ?, ?, 'prepared', 1, 0, 10, 10, 'source_query')""",
+      (operation_id, root_id, bytes(32), bytes([1]) * 32))
+    connection.execute("INSERT INTO rename_query_owners VALUES (?, ?, 0)", (operation_id, query_id))
+    connection.execute("""INSERT INTO rename_entries(operation_id, entry_index, publish_order,
+      asset_id, location_id, source_path_key, target_path_key, staging_path_key, source_file_id_key,
+      source_byte_size, source_modified_at_seconds, source_modified_at_nanoseconds,
+      transition_kind, state, updated_at_ms) VALUES (?, 0, 0, ?, ?, ?, ?, ?, ?, 1, 1, 0, 'rename', 'planned', 10)""",
+      (operation_id, asset_id, location_id, b"source", b"target", b"stage", b"identity"))
+    assert connection.execute("SELECT root_id FROM rename_entry_roots WHERE operation_id = ?", (operation_id,)).fetchone() == (root_id,)
+    assert connection.execute("SELECT root_id FROM rename_operation_roots WHERE operation_id = ?", (operation_id,)).fetchone() == (root_id,)
+    for sql in [
+        "UPDATE rename_operations SET owner_kind = 'root' WHERE operation_id = ?",
+        "UPDATE rename_query_owners SET expected_revision = 1 WHERE operation_id = ?",
+        "DELETE FROM rename_query_owners WHERE operation_id = ?",
+        "UPDATE rename_entry_roots SET root_path_key = X'00' WHERE operation_id = ?",
+        "DELETE FROM rename_entry_roots WHERE operation_id = ?",
+        "DELETE FROM rename_operation_roots WHERE operation_id = ?",
+        "UPDATE rename_entries SET target_path_key = X'00' WHERE operation_id = ?",
+        "DELETE FROM rename_entries WHERE operation_id = ?",
+    ]:
+        try:
+            connection.execute(sql, (operation_id,))
+        except sqlite3.IntegrityError:
+            pass
+        else:
+            raise AssertionError("v20 accepted mutable rename provenance")
+    connection.execute("ROLLBACK TO rename_owner_contract")
+    connection.execute("RELEASE rename_owner_contract")
 
 
 def finalize_v8_sql_contract(connection: sqlite3.Connection) -> None:
@@ -445,7 +623,7 @@ def main() -> None:
     connection = sqlite3.connect(":memory:")
     connection.execute("PRAGMA foreign_keys = ON")
     latest_version = apply_migrations(connection)
-    assert latest_version == 16, latest_version
+    assert latest_version == 26, latest_version
     assert_v8_structure(connection)
     assert_v10_structure(connection)
     assert_v11_structure(connection)
@@ -454,6 +632,14 @@ def main() -> None:
     assert_v14_structure(connection)
     assert_v15_structure(connection)
     assert_v16_structure(connection)
+    assert_v17_structure(connection)
+    assert_v22_structure(connection)
+    assert_v23_structure(connection)
+    assert_v25_structure(connection)
+    assert_v26_structure(connection)
+    for name in ["board_spatial_documents", "board_spatial_entries", "board_spatial_index"]:
+        assert connection.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() == (1,)
+    assert connection.execute("SELECT rtreecheck('board_spatial_index')").fetchone() == ("ok",)
 
     root_id = uuid.uuid4().bytes
     asset_id = uuid.uuid4().bytes
@@ -694,7 +880,7 @@ def main() -> None:
         latest_version,
     )
     assert connection.execute("SELECT COUNT(*) FROM asset_locations").fetchone() == (1,)
-    assert latest_version == 16, latest_version
+    assert latest_version == 26, latest_version
     operation_id = uuid.uuid4().bytes
     connection.execute(
         """INSERT INTO rename_operations(
@@ -737,14 +923,17 @@ def main() -> None:
         "UPDATE rename_operations SET state = 'cancelled' WHERE operation_id = ?",
         (operation_id,),
     )
+    assert_v17_constraints(connection, root_id, location_id)
+    assert_v19_availability(connection, root_id, location_id)
+    assert_v20_ownership(connection, root_id, location_id)
     assert connection.execute("PRAGMA foreign_key_check").fetchone() is None
     assert connection.execute("PRAGMA quick_check").fetchone() == ("ok",)
 
     fts5 = connection.execute("SELECT sqlite_compileoption_used('ENABLE_FTS5')").fetchone()[0]
     print(
         f"SQLite catalogue validated: schema={latest_version}, SQLite {sqlite3.sqlite_version}, "
-        f"FTS5={'yes' if fts5 else 'runtime-available'}, browse-cache=ok, v16-structure=ok, "
-        "rotation=ok, crop=ok, foreign-key-check=ok, quick_check=ok."
+        f"FTS5={'yes' if fts5 else 'runtime-available'}, browse-cache=ok, v17-structure=ok, "
+        "v19-availability=ok, v20-ownership=ok, rotation=ok, crop=ok, foreign-key-check=ok, quick_check=ok."
     )
 
 

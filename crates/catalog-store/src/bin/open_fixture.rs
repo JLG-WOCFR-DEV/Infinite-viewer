@@ -9,7 +9,8 @@
 
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -42,14 +43,49 @@ fn main() {
         store.quick_check()?;
         store.schema_version()
     });
-    match outcome {
-        Ok(version) => {
-            fs::write(&result_path, format!("ok\n{version}\n"))
-                .unwrap_or_else(|error| panic!("write result: {error}"));
-        }
-        Err(error) => {
-            fs::write(&result_path, format!("err\n{error}\n"))
-                .unwrap_or_else(|write_error| panic!("write result: {write_error}"));
-        }
+    let record = match outcome {
+        Ok(version) => format!("ok\n{version}\n"),
+        Err(error) => format!("err\n{error}\n"),
+    };
+    publish_result(&result_path, |pending| fs::write(pending, record.as_bytes()))
+        .unwrap_or_else(|error| panic!("publish result: {error}"));
+}
+
+fn publish_result(result_path: &Path, write_record: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+    // The parent treats the final filename as readiness. File creation is visible
+    // before fs::write finishes, so publish only a closed, complete staging file.
+    let pending = result_path.with_extension("pending");
+    write_record(&pending)?;
+    fs::rename(pending, result_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fs, io, publish_result};
+
+    #[test]
+    fn result_marker_is_not_visible_during_an_incomplete_write() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let result = directory.path().join("result-0");
+        publish_result(&result, |pending| {
+            fs::write(pending, b"ok\n")?;
+            assert!(!result.exists(), "the parent must not observe a partial record");
+            fs::write(pending, b"ok\n17\n")
+        })?;
+        assert_eq!(fs::read_to_string(result)?, "ok\n17\n");
+        Ok(())
+    }
+
+    #[test]
+    fn failed_result_write_never_publishes_a_ready_marker() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let result = directory.path().join("result-0");
+        let outcome = publish_result(&result, |pending| {
+            fs::write(pending, b"ok\n")?;
+            Err(io::Error::other("injected incomplete write"))
+        });
+        assert!(outcome.is_err());
+        assert!(!result.exists());
+        Ok(())
     }
 }

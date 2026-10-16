@@ -12,3 +12,7 @@ name = "atlas_platform_integration"
 
 [lints]
 workspace = true
+
+[dependencies]
+arboard.workspace = true
+thiserror.workspace = true

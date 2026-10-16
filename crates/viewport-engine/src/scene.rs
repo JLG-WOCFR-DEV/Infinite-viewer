@@ -6,6 +6,9 @@
 
 use std::collections::HashMap;
 
+const MAX_CELLS_PER_NODE: u64 = 4_096;
+const MAX_BUCKET_ENTRIES: usize = 1_000_000;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WorldRect {
     pub min_x: f64,
@@ -112,6 +115,8 @@ pub struct SpatialHash {
     marks: Vec<u32>,
     generation: u32,
     max_cells_per_query: u64,
+    oversized: Vec<usize>,
+    bucket_entries: usize,
 }
 
 impl SpatialHash {
@@ -123,6 +128,8 @@ impl SpatialHash {
             marks: Vec::new(),
             generation: 0,
             max_cells_per_query: 65_536,
+            oversized: Vec::new(),
+            bucket_entries: 0,
         }
     }
 
@@ -131,9 +138,19 @@ impl SpatialHash {
         self.marks.clear();
         self.marks.resize(nodes.len(), 0);
         self.generation = 0;
+        self.oversized.clear();
+        self.bucket_entries = 0;
 
         for (index, node) in nodes.iter().enumerate() {
             let range = self.cell_range(node.bounds);
+            let cells = range.cell_count();
+            // Keep large objects and exhausted-budget objects in a linear fallback.
+            // Every object remains queryable without allocating its whole world area.
+            if cells > MAX_CELLS_PER_NODE || cells > (MAX_BUCKET_ENTRIES - self.bucket_entries) as u64 {
+                self.oversized.push(index);
+                continue;
+            }
+            self.bucket_entries += cells as usize;
             for y in range.min_y..=range.max_y {
                 for x in range.min_x..=range.max_x {
                     self.buckets.entry(CellKey { x, y }).or_default().push(index);
@@ -163,6 +180,12 @@ impl SpatialHash {
         }
 
         self.next_generation();
+        output.extend(
+            self.oversized
+                .iter()
+                .copied()
+                .filter(|&index| nodes[index].bounds.intersects(viewport)),
+        );
         for y in range.min_y..=range.max_y {
             for x in range.min_x..=range.max_x {
                 let Some(indices) = self.buckets.get(&CellKey { x, y }) else {
@@ -184,6 +207,16 @@ impl SpatialHash {
     #[must_use]
     pub fn bucket_count(&self) -> usize {
         self.buckets.len()
+    }
+
+    #[must_use]
+    pub const fn bucket_entry_count(&self) -> usize {
+        self.bucket_entries
+    }
+
+    #[must_use]
+    pub const fn oversized_node_count(&self) -> usize {
+        self.oversized.len()
     }
 
     fn next_generation(&mut self) {
@@ -224,7 +257,85 @@ impl CellRange {
 
 #[cfg(test)]
 mod tests {
-    use super::{SceneNode, SpatialHash, WorldRect};
+    use super::{MAX_BUCKET_ENTRIES, SceneNode, SpatialHash, WorldRect};
+
+    #[test]
+    fn world_sized_nodes_remain_queryable_without_world_sized_allocation() {
+        let nodes = [
+            SceneNode {
+                id: 1,
+                bounds: WorldRect::from_xywh(
+                    -1_000_000_000.0,
+                    -1_000_000_000.0,
+                    2_000_000_000.0,
+                    2_000_000_000.0,
+                ),
+                z_index: 0.0,
+            },
+            SceneNode {
+                id: 2,
+                bounds: WorldRect::from_xywh(-100.0, -100.0, 20.0, 20.0),
+                z_index: 1.0,
+            },
+        ];
+        let mut spatial = SpatialHash::new(64.0);
+        spatial.rebuild(&nodes);
+        assert_eq!(spatial.oversized_node_count(), 1);
+        assert!(spatial.bucket_entry_count() <= 4);
+        let mut output = Vec::new();
+        for viewport in [
+            WorldRect::from_xywh(-95.0, -95.0, 2.0, 2.0),
+            WorldRect::from_xywh(900_000_000.0, 900_000_000.0, 1.0, 1.0),
+            WorldRect::from_xywh(1_100_000_000.0, 0.0, 1.0, 1.0),
+            WorldRect::from_xywh(
+                -1_000_000_000.0,
+                -1_000_000_000.0,
+                2_000_000_000.0,
+                2_000_000_000.0,
+            ),
+        ] {
+            spatial.query_into(&nodes, viewport, &mut output);
+            output.sort_unstable();
+            let expected: Vec<_> = nodes
+                .iter()
+                .enumerate()
+                .filter_map(|(i, node)| node.bounds.intersects(viewport).then_some(i))
+                .collect();
+            assert_eq!(output, expected);
+        }
+        spatial.rebuild(&nodes[1..]);
+        assert_eq!(spatial.oversized_node_count(), 0);
+        spatial.query_into(&nodes[1..], nodes[1].bounds, &mut output);
+        assert_eq!(output, vec![0]);
+        spatial.rebuild(&[]);
+        assert_eq!(spatial.bucket_entry_count(), 0);
+        assert_eq!(spatial.bucket_count(), 0);
+    }
+
+    #[test]
+    fn aggregate_bucket_budget_preserves_every_overlapping_node() {
+        let nodes: Vec<_> = (0..300)
+            .map(|id| SceneNode {
+                id,
+                bounds: WorldRect::from_xywh(0.0, 0.0, 63.0, 63.0),
+                z_index: 0.0,
+            })
+            .collect();
+        let mut spatial = SpatialHash::new(1.0);
+        spatial.rebuild(&nodes);
+        assert!(spatial.bucket_entry_count() <= MAX_BUCKET_ENTRIES);
+        assert_eq!(spatial.bucket_count(), 4_096);
+        assert_eq!(spatial.oversized_node_count(), 56);
+        let mut output = Vec::new();
+        spatial.query_into(&nodes, WorldRect::from_xywh(31.0, 31.0, 1.0, 1.0), &mut output);
+        output.sort_unstable();
+        assert_eq!(output, (0..nodes.len()).collect::<Vec<_>>());
+        // Generation wrap must not suppress indexed nodes or duplicate fallback nodes.
+        spatial.generation = u32::MAX;
+        spatial.query_into(&nodes, WorldRect::from_xywh(31.0, 31.0, 1.0, 1.0), &mut output);
+        output.sort_unstable();
+        assert_eq!(output, (0..nodes.len()).collect::<Vec<_>>());
+    }
 
     #[test]
     fn query_returns_only_intersecting_nodes_without_duplicates() {

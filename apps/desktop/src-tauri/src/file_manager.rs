@@ -1,19 +1,25 @@
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(not(target_os = "macos"))]
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, OnceLock};
+#[cfg(any(not(target_os = "macos"), feature = "e2e"))]
+use std::sync::Mutex;
+#[cfg(not(target_os = "macos"))]
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cache_store::RgbaHistogram;
 use catalog_store::{CatalogStore, CatalogStoreConfig};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, State, WebviewWindow};
+use tauri::{AppHandle, Manager as _, State, WebviewWindow};
 use uuid::Uuid;
 
 use crate::exif_info::capture_info_from_bytes;
 use crate::library_commands::catalog_database_path;
+use crate::library_watcher::LibraryWatchState;
 use crate::media_worker_host::MediaWorkerState;
 use crate::preview_cache;
 
@@ -95,10 +101,15 @@ pub struct PhotoInspectInfo {
     pub histogram: Option<PhotoHistogram>,
 }
 
+#[cfg(not(target_os = "macos"))]
 #[derive(Clone)]
 struct TrashedPhoto {
     asset_id: Uuid,
+    location_key: Uuid,
     original_path: PathBuf,
+    source_restored: bool,
+    #[cfg(target_os = "macos")]
+    trashed_path: PathBuf,
 }
 
 #[must_use]
@@ -213,6 +224,7 @@ pub fn copy_path_command(family: HostFamily, path: &Path) -> Result<ExternalComm
     }
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 pub fn trash_selection_command(family: HostFamily, path: &Path) -> Result<ExternalCommand, String> {
     let path = require_path(path)?;
     match family {
@@ -251,6 +263,7 @@ pub fn trash_selection_command(family: HostFamily, path: &Path) -> Result<Extern
     }
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 pub fn restore_trashed_command(
     family: HostFamily,
     original_path: &Path,
@@ -315,6 +328,69 @@ pub fn photo_copy_path(
     clippy::needless_pass_by_value,
     reason = "Tauri injects State and the command payload by value"
 )]
+pub fn photo_copy_name(
+    media_state: State<'_, MediaWorkerState>,
+    payload: PhotoSelectionPayload,
+) -> Result<(), String> {
+    let path = media_state.source_path(payload.asset_id, payload.location_key)?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| "The selected file has no name".to_owned())?;
+    atlas_platform_integration::clipboard::copy_text(&name.to_string_lossy())
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects State and the command payload by value"
+)]
+pub fn photo_copy_file(
+    media_state: State<'_, MediaWorkerState>,
+    payload: PhotoSelectionPayload,
+) -> Result<(), String> {
+    let path = media_state.source_path(payload.asset_id, payload.location_key)?;
+    atlas_platform_integration::clipboard::copy_file(&path).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn photo_copy_image(app: AppHandle, payload: PhotoSelectionPayload) -> Result<(), String> {
+    let recipe = crate::photo_edit::current_recipe(&app, payload).await?;
+    let crate::media_worker_host::NativeDecodedMedia::Image(image) = app
+        .state::<MediaWorkerState>()
+        .request_native_media(
+            payload.asset_id,
+            payload.location_key,
+            atlas_media_protocol::MediaJobKind::DecodeEditedImage { recipe },
+        )
+        .await?
+    else {
+        return Err("The displayed image could not be copied".to_owned());
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<MediaWorkerState>();
+        let result = (|| {
+            let expected = u64::from(image.image.stride_bytes) * u64::from(image.image.height);
+            let payload = state.read_verified_lease(&image.lease, image.asset_id, expected)?;
+            atlas_platform_integration::clipboard::copy_image(
+                image.image.width,
+                image.image.height,
+                &payload.bytes,
+            )
+            .map_err(|error| error.to_string())
+        })();
+        let release = state.release_lease(image.lease.lease_id);
+        result.and(release)
+    })
+    .await
+    .map_err(|_| "The clipboard operation stopped unexpectedly".to_owned())?
+}
+
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects State and the command payload by value"
+)]
 pub fn photo_open_default(
     media_state: State<'_, MediaWorkerState>,
     payload: PhotoSelectionPayload,
@@ -341,22 +417,66 @@ pub fn photo_open_with(
     clippy::needless_pass_by_value,
     reason = "Tauri injects AppHandle, State and the command payload by value"
 )]
-pub fn photo_move_to_trash(
+pub async fn photo_move_to_trash(
     app: AppHandle,
     media_state: State<'_, MediaWorkerState>,
     payload: PhotoSelectionPayload,
 ) -> Result<PhotoTrashResult, String> {
+    let scan_permit = app.state::<LibraryWatchState>().acquire_scan_permit().await;
     let path = media_state.source_path(payload.asset_id, payload.location_key)?;
-    run_external_command(&trash_selection_command(current_host_family(), &path)?)?;
-    set_catalog_missing(&app, payload.asset_id, true)?;
-    push_trashed_photo(TrashedPhoto {
-        asset_id: payload.asset_id,
-        original_path: path,
-    })?;
-    Ok(PhotoTrashResult {
-        trashed: true,
-        can_undo: true,
+    tauri::async_runtime::spawn_blocking(move || {
+        let _permit = scan_permit;
+        trash_photo_file(&app, &path, payload)
     })
+    .await
+    .map_err(|_| "the file action stopped unexpectedly".to_owned())?
+}
+
+fn trash_photo_file(
+    app: &AppHandle,
+    path: &Path,
+    payload: PhotoSelectionPayload,
+) -> Result<PhotoTrashResult, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(catalog_database_path(app)?))
+            .map_err(|error| error.to_string())?;
+        crate::trash_journal_host::move_to_trash(
+            &mut store,
+            &crate::trash_journal_host::MacosTrashFilesystem,
+            path,
+            payload.asset_id,
+            payload.location_key,
+        )?;
+        Ok(PhotoTrashResult {
+            trashed: true,
+            can_undo: true,
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut history = trash_undo_stack()
+            .lock()
+            .map_err(|_| "trash undo lock is poisoned".to_owned())?;
+        #[cfg(target_os = "macos")]
+        let trashed_path = crate::macos_trash::move_to_trash(&path)?;
+        #[cfg(not(target_os = "macos"))]
+        run_external_command(&trash_selection_command(current_host_family(), &path)?)?;
+        history.push(TrashedPhoto {
+            asset_id: payload.asset_id,
+            location_key: payload.location_key,
+            original_path: path.to_path_buf(),
+            source_restored: false,
+            #[cfg(target_os = "macos")]
+            trashed_path,
+        });
+        drop(history);
+        set_catalog_file_missing(app, payload.asset_id, payload.location_key, true)?;
+        Ok(PhotoTrashResult {
+            trashed: true,
+            can_undo: !cfg!(target_os = "windows"),
+        })
+    }
 }
 
 #[tauri::command]
@@ -405,41 +525,183 @@ fn system_time_to_millis(time: Option<SystemTime>) -> Option<i64> {
 
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value, reason = "Tauri injects AppHandle by value")]
-pub fn photo_undo_trash(app: AppHandle) -> Result<PhotoUndoTrashResult, String> {
-    let Some(item) = pop_trashed_photo()? else {
-        return Ok(PhotoUndoTrashResult { restored: false });
-    };
-    let family = current_host_family();
-    let trash_directory =
-        default_trash_directory(family).ok_or_else(|| "system trash directory is unavailable".to_owned())?;
-    run_external_command(&restore_trashed_command(
-        family,
-        &item.original_path,
-        &trash_directory,
-    )?)?;
-    set_catalog_missing(&app, item.asset_id, false)?;
-    Ok(PhotoUndoTrashResult { restored: true })
+pub async fn photo_undo_trash(app: AppHandle) -> Result<PhotoUndoTrashResult, String> {
+    let scan_permit = app.state::<LibraryWatchState>().acquire_scan_permit().await;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _permit = scan_permit;
+        restore_last_trashed_photo(&app)
+    })
+    .await
+    .map_err(|_| "the restore action stopped unexpectedly".to_owned())?
 }
 
+fn restore_last_trashed_photo(app: &AppHandle) -> Result<PhotoUndoTrashResult, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(catalog_database_path(app)?))
+            .map_err(|error| error.to_string())?;
+        Ok(PhotoUndoTrashResult {
+            restored: crate::trash_journal_host::undo(
+                &mut store,
+                &crate::trash_journal_host::MacosTrashFilesystem,
+            )?,
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut history = trash_undo_stack()
+            .lock()
+            .map_err(|_| "trash undo lock is poisoned".to_owned())?;
+        let Some(item) = history.last_mut() else {
+            return Ok(PhotoUndoTrashResult { restored: false });
+        };
+        if !item.source_restored {
+            #[cfg(target_os = "macos")]
+            crate::macos_trash::restore(&item.trashed_path, &item.original_path)?;
+            #[cfg(not(target_os = "macos"))]
+            {
+                if item
+                    .original_path
+                    .try_exists()
+                    .map_err(|_| "restore destination is unavailable")?
+                {
+                    return Err("restore destination is already occupied".to_owned());
+                }
+                let family = current_host_family();
+                let directory =
+                    default_trash_directory(family).ok_or("system trash directory is unavailable")?;
+                run_external_command(&restore_trashed_command(family, &item.original_path, &directory)?)?;
+            }
+            item.source_restored = true;
+        }
+        set_catalog_file_missing(app, item.asset_id, item.location_key, false)?;
+        history.pop();
+        drop(history);
+        Ok(PhotoUndoTrashResult { restored: true })
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 fn trash_undo_stack() -> &'static Mutex<Vec<TrashedPhoto>> {
     static STACK: OnceLock<Mutex<Vec<TrashedPhoto>>> = OnceLock::new();
     STACK.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-fn push_trashed_photo(item: TrashedPhoto) -> Result<(), String> {
-    trash_undo_stack()
-        .lock()
-        .map_err(|_| "trash undo lock is poisoned".to_owned())?
-        .push(item);
-    Ok(())
+#[cfg(feature = "e2e")]
+#[tauri::command]
+pub fn photo_e2e_arm_trash_interrupt(stage: u8, hold: Option<bool>) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        crate::trash_journal_host::arm_e2e_interrupt(stage, hold.unwrap_or(false))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (stage, hold);
+        Err("durable trash interruption is macOS-only".to_owned())
+    }
 }
 
-fn pop_trashed_photo() -> Result<Option<TrashedPhoto>, String> {
-    Ok(trash_undo_stack()
-        .lock()
-        .map_err(|_| "trash undo lock is poisoned".to_owned())?
-        .pop())
+#[cfg(feature = "e2e")]
+#[tauri::command]
+pub fn photo_e2e_trash_interrupt_reached() -> u8 {
+    #[cfg(target_os = "macos")]
+    {
+        crate::trash_journal_host::e2e_reached()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        0
+    }
 }
+
+#[cfg(feature = "e2e")]
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri supplies owned E2E command arguments"
+)]
+pub fn photo_e2e_trash_recovery_probe(app: AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(catalog_database_path(&app)?))
+            .map_err(|error| error.to_string())?;
+        crate::trash_journal_host::e2e_recovery_probe(&mut store)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        Err("durable trash recovery probe is macOS-only".to_owned())
+    }
+}
+
+#[cfg(feature = "e2e")]
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri supplies owned E2E command arguments"
+)]
+pub fn photo_e2e_trash_undo_available(app: AppHandle) -> Result<bool, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let store = CatalogStore::open(&CatalogStoreConfig::local_default(catalog_database_path(&app)?))
+            .map_err(|error| error.to_string())?;
+        Ok(store.last_trash().map_err(|error| error.to_string())?.is_some())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        trash_undo_stack()
+            .lock()
+            .map(|history| !history.is_empty())
+            .map_err(|_| "trash fixture history lock is poisoned".to_owned())
+    }
+}
+
+#[cfg(feature = "e2e")]
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri supplies owned E2E command arguments"
+)]
+pub fn photo_e2e_restore_owned_trash_fixture(
+    app: AppHandle,
+    payload: PhotoSelectionPayload,
+) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        use atlas_native_file_id::{NativeFileIdProbe, probe_path};
+        let store = CatalogStore::open(&CatalogStoreConfig::local_default(catalog_database_path(&app)?))
+            .map_err(|error| error.to_string())?;
+        let source = store
+            .resolve_native_location(payload.asset_id, payload.location_key)
+            .map_err(|error| error.to_string())?;
+        let name = source
+            .path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("invalid fixture name")?;
+        let uuid = name
+            .strip_prefix("iv-owned-restart-trash-")
+            .and_then(|name| name.strip_suffix(".png"))
+            .ok_or("not an owned trash fixture")?;
+        Uuid::parse_str(uuid).map_err(|_| "invalid owned fixture UUID")?;
+        let receipt = crate::macos_trash::trash_directory_for(&source.path)?.join(name);
+        let expected = source
+            .expected_file_id_key
+            .ok_or("fixture lacks native identity")?;
+        if !matches!(probe_path(&receipt), Ok(NativeFileIdProbe::Supported(actual)) if actual == expected) {
+            return Err("owned fixture receipt identity changed".to_owned());
+        }
+        crate::macos_trash::restore(&receipt, &source.path)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, payload);
+        Err("owned fixture recovery is macOS-only".to_owned())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 
 fn default_trash_directory(family: HostFamily) -> Option<PathBuf> {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
@@ -454,9 +716,15 @@ fn escape_applescript(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-fn set_catalog_missing(app: &AppHandle, asset_id: Uuid, missing: bool) -> Result<(), String> {
+#[cfg(not(target_os = "macos"))]
+fn set_catalog_file_missing(
+    app: &AppHandle,
+    asset_id: Uuid,
+    location_key: Uuid,
+    missing: bool,
+) -> Result<(), String> {
     let database_path = catalog_database_path(app)?;
-    let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+    let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
         .map_err(|error| error.to_string())?;
     let updated_at = i64::try_from(
         SystemTime::now()
@@ -465,14 +733,9 @@ fn set_catalog_missing(app: &AppHandle, asset_id: Uuid, missing: bool) -> Result
             .as_millis(),
     )
     .map_err(|_| "system clock is out of range".to_owned())?;
-    if store
-        .set_asset_missing(asset_id, missing, updated_at)
-        .map_err(|error| error.to_string())?
-    {
-        Ok(())
-    } else {
-        Err("trashed asset is not in the catalogue".to_owned())
-    }
+    store
+        .set_file_location_missing(asset_id, location_key, missing, updated_at)
+        .map_err(|error| error.to_string())
 }
 
 fn require_path(path: &Path) -> Result<&Path, String> {
@@ -705,4 +968,70 @@ mod tests {
         );
         Ok(())
     }
+}
+
+#[cfg(feature = "e2e")]
+static E2E_CLIPBOARD_SNAPSHOT: Mutex<Option<atlas_platform_integration::clipboard::ClipboardSnapshot>> =
+    Mutex::new(None);
+
+#[cfg(feature = "e2e")]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardE2eObservation {
+    name_matches: bool,
+    file_matches: bool,
+    image_width: Option<usize>,
+    image_height: Option<usize>,
+}
+
+#[cfg(feature = "e2e")]
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects State and payload by value"
+)]
+pub fn photo_e2e_clipboard(
+    media_state: State<'_, MediaWorkerState>,
+    payload: PhotoSelectionPayload,
+    operation: String,
+) -> Result<ClipboardE2eObservation, String> {
+    use atlas_platform_integration::clipboard;
+    match operation.as_str() {
+        "save" => {
+            let mut saved = E2E_CLIPBOARD_SNAPSHOT
+                .lock()
+                .map_err(|_| "clipboard backup lock is poisoned".to_owned())?;
+            if saved.is_none() {
+                *saved = Some(clipboard::save_snapshot().map_err(|error| error.to_string())?);
+            }
+        }
+        "restore" => {
+            let saved = E2E_CLIPBOARD_SNAPSHOT
+                .lock()
+                .map_err(|_| "clipboard backup lock is poisoned".to_owned())?
+                .take();
+            if let Some(saved) = saved {
+                clipboard::restore_snapshot(saved).map_err(|error| error.to_string())?;
+            }
+        }
+        "observe" => {}
+        _ => return Err("Unknown clipboard test operation".to_owned()),
+    }
+    // Saving/restoring must never inspect or serialize the user's existing clipboard.
+    if operation != "observe" {
+        return Ok(ClipboardE2eObservation {
+            name_matches: false,
+            file_matches: false,
+            image_width: None,
+            image_height: None,
+        });
+    }
+    let path = media_state.source_path(payload.asset_id, payload.location_key)?;
+    let observation = clipboard::observe(&path).map_err(|error| error.to_string())?;
+    Ok(ClipboardE2eObservation {
+        name_matches: observation.name_matches,
+        file_matches: observation.file_matches,
+        image_width: observation.image_dimensions.map(|dimensions| dimensions.0),
+        image_height: observation.image_dimensions.map(|dimensions| dimensions.1),
+    })
 }

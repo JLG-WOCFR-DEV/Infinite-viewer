@@ -7,7 +7,14 @@ import type { MediaWorkerFailure } from '../stores/use-media-worker-store';
 export type ContextStatusAction = 'cancel-scan' | 'retry-preview';
 
 export interface ContextStatus {
-  readonly kind: 'scanning' | 'scan-summary' | 'library-error' | 'navigation-error' | 'preview-error';
+  readonly kind:
+    | 'scanning'
+    | 'scan-summary'
+    | 'library-error'
+    | 'navigation-error'
+    | 'file-action-pending'
+    | 'file-action-error'
+    | 'preview-error';
   readonly message: string;
   readonly action: ContextStatusAction | null;
   readonly announcement: string;
@@ -19,6 +26,8 @@ export interface ContextStatusInput {
   readonly scanSummary: LibraryScanSummary | null;
   readonly libraryError: string | null;
   readonly focusNavigationError: string | null;
+  readonly fileActionPending?: boolean;
+  readonly fileActionError?: string | null;
   readonly mediaWorkerFailure: MediaWorkerFailure | null;
 }
 
@@ -79,6 +88,20 @@ export function resolveContextStatus(input: ContextStatusInput): ContextStatus |
       announcement: input.focusNavigationError,
     };
   }
+  if (input.fileActionError)
+    return {
+      kind: 'file-action-error',
+      message: input.fileActionError,
+      action: null,
+      announcement: input.fileActionError,
+    };
+  if (input.fileActionPending)
+    return {
+      kind: 'file-action-pending',
+      message: 'Action sur le fichier en cours…',
+      action: null,
+      announcement: 'Action sur le fichier en cours',
+    };
   if (input.mediaWorkerFailure) {
     const message = previewFailureLabel(input.mediaWorkerFailure.code);
     return {

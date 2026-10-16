@@ -7,7 +7,17 @@ pub const FOCUS_TRANSITION_SECONDS: f32 = 0.28;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FocusInspectKind {
     Fit,
+    Fill,
     ActualSize,
+}
+
+#[must_use]
+pub const fn focus_inspect_after_navigation(kind: FocusInspectKind, keep_view: bool) -> FocusInspectKind {
+    if keep_view || matches!(kind, FocusInspectKind::Fill) {
+        kind
+    } else {
+        FocusInspectKind::Fit
+    }
 }
 
 /// How Ajuster treats the space around the photo and photos smaller than the viewport.
@@ -50,6 +60,8 @@ pub enum FocusInspectAction {
     Fit {
         cap: Option<ActualSizeCap>,
     },
+    /// Cover the viewport while preserving the image aspect ratio.
+    Fill,
     ActualSize {
         displayed_source_width: f64,
     },
@@ -81,6 +93,7 @@ pub fn resolve_focus_inspect(
     upscale_small: bool,
 ) -> FocusInspectAction {
     match kind {
+        FocusInspectKind::Fill => FocusInspectAction::Fill,
         FocusInspectKind::Fit => {
             if upscale_small {
                 return FocusInspectAction::Fit { cap: None };
@@ -230,6 +243,16 @@ pub fn fit_camera_to_world_rect(
     }
 }
 
+/// Covers the viewport, centred on the photo. Fill intentionally permits upscaling.
+pub fn fill_camera_to_world_rect(camera: &mut Camera, rect: WorldRect) {
+    let zoom = (f64::from(camera.viewport_px.x.max(1.0)) / rect.width().max(1.0))
+        .max(f64::from(camera.viewport_px.y.max(1.0)) / rect.height().max(1.0))
+        .clamp(2.0_f64.powi(-8), 2.0_f64.powi(8));
+    let center = rect.center();
+    camera.world_center = glam::DVec2::new(center[0], center[1]);
+    camera.log2_zoom = zoom.log2();
+}
+
 /// Same as [`zoom_camera_to_actual_size`], with an explicit DPI used for the mapping.
 pub fn zoom_camera_to_actual_size_with_dpi(
     camera: &mut Camera,
@@ -270,6 +293,10 @@ pub fn inspect_action_log2_zoom(
     margin_px: f32,
 ) -> Option<f64> {
     match action {
+        FocusInspectAction::Fill => {
+            fill_camera_to_world_rect(&mut camera, rect);
+            Some(camera.log2_zoom)
+        }
         FocusInspectAction::Fit { cap } => {
             fit_camera_to_world_rect(&mut camera, rect, margin_px, cap);
             Some(camera.log2_zoom)
@@ -382,13 +409,75 @@ mod tests {
     use super::{
         ActualSizeCap, FOCUS_FIT_MARGIN_PX, FocusFitPolicy, FocusInspectAction, FocusInspectKind,
         actual_size_zoom, camera_follows_inspect, displayed_source_pixels, ease_out_cubic,
-        fit_camera_to_world_rect, focus_fit_display_lod, inspect_action_log2_zoom, keep_view_camera,
-        keep_view_source_scale, resolve_focus_inspect, zoom_camera_to_actual_size,
-        zoom_camera_to_actual_size_at, zoom_camera_to_actual_size_with_dpi,
+        fill_camera_to_world_rect, fit_camera_to_world_rect, focus_fit_display_lod,
+        focus_inspect_after_navigation, inspect_action_log2_zoom, keep_view_camera, keep_view_source_scale,
+        resolve_focus_inspect, zoom_camera_to_actual_size, zoom_camera_to_actual_size_at,
+        zoom_camera_to_actual_size_with_dpi,
     };
     use crate::{Camera, WorldRect};
 
     const FULL_CROP: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+
+    #[test]
+    fn navigation_keeps_fill_but_resets_actual_size_without_keep_view() {
+        assert_eq!(
+            focus_inspect_after_navigation(FocusInspectKind::Fill, false),
+            FocusInspectKind::Fill
+        );
+        assert_eq!(
+            focus_inspect_after_navigation(FocusInspectKind::ActualSize, false),
+            FocusInspectKind::Fit
+        );
+        assert_eq!(
+            focus_inspect_after_navigation(FocusInspectKind::ActualSize, true),
+            FocusInspectKind::ActualSize
+        );
+    }
+
+    #[test]
+    fn fill_covers_landscape_portrait_and_square_viewports_at_both_dpi_scales() {
+        for dpi in [1.0, 2.0] {
+            for size in [[400.0, 200.0], [200.0, 400.0], [300.0, 300.0]] {
+                let rect = WorldRect::from_xywh(100.0, 50.0, size[0], size[1]);
+                let mut camera = Camera::default();
+                camera.resize(Vec2::new(1_200.0, 800.0), dpi);
+                fill_camera_to_world_rect(&mut camera, rect);
+                let displayed_width = rect.width() * camera.zoom();
+                let displayed_height = rect.height() * camera.zoom();
+                assert!(displayed_width >= 1_200.0 - 1.0e-8);
+                assert!(displayed_height >= 800.0 - 1.0e-8);
+                assert!(
+                    (displayed_width - 1_200.0).abs() < 1.0e-8 || (displayed_height - 800.0).abs() < 1.0e-8
+                );
+                let center = rect.center();
+                assert_eq!(camera.world_center, glam::DVec2::new(center[0], center[1]));
+                let target = inspect_action_log2_zoom(FocusInspectAction::Fill, camera, rect, 16.0);
+                assert_eq!(target, Some(camera.log2_zoom));
+            }
+        }
+    }
+
+    #[test]
+    fn fill_is_independent_of_source_metadata_and_small_image_fit_cap() {
+        assert_eq!(
+            resolve_focus_inspect(
+                FocusInspectKind::Fill,
+                None,
+                None,
+                1,
+                FULL_CROP,
+                false,
+                false,
+                false
+            ),
+            FocusInspectAction::Fill
+        );
+        let mut camera = Camera::default();
+        camera.resize(Vec2::new(1_200.0, 800.0), 2.0);
+        fill_camera_to_world_rect(&mut camera, WorldRect::from_xywh(0.0, 0.0, 0.0, 0.0));
+        assert!(camera.log2_zoom.is_finite());
+        assert!(camera.zoom() <= 256.0);
+    }
 
     #[test]
     fn default_fit_policy_keeps_a_small_margin_and_never_upscales() {

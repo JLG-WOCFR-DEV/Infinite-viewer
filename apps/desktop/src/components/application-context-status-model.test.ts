@@ -90,3 +90,23 @@ describe('resolveContextStatus', () => {
     ).toBeNull();
   });
 });
+
+describe('file action context feedback', () => {
+  it('announces a pending file action and its recoverable failure', () => {
+    const input = {
+      libraryStatus: 'ready',
+      scanProgress: null,
+      scanSummary: null,
+      libraryError: null,
+      focusNavigationError: null,
+      mediaWorkerFailure: null,
+    } as const;
+    expect(resolveContextStatus({ ...input, fileActionPending: true })?.kind).toBe('file-action-pending');
+    expect(resolveContextStatus({ ...input, fileActionError: 'Restauration impossible' })).toMatchObject({
+      kind: 'file-action-error',
+      message: 'Restauration impossible',
+      announcement: 'Restauration impossible',
+      action: null,
+    });
+  });
+});

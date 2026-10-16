@@ -55,6 +55,7 @@ interface ApplicationToolbarProps {
   readonly onOpenCommandPalette: () => void;
   readonly onOpenPreferences: () => void;
   readonly onResetCamera: () => void;
+  readonly onOpenTrashHistory?: (() => void) | undefined;
   readonly onSetTheme: (theme: ThemeMode) => void;
   readonly onToggleSidebar: () => void;
   readonly onToggleInspector: () => void;
@@ -63,6 +64,7 @@ interface ApplicationToolbarProps {
   readonly focusInspect: FocusInspect;
   readonly onFocusFit: () => void;
   readonly onFocusActualSize: () => void;
+  readonly onFocusFill: () => void;
 }
 
 const styles = stylex.create({
@@ -148,6 +150,7 @@ export function ApplicationToolbar({
   onOpenCommandPalette,
   onOpenPreferences,
   onResetCamera,
+  onOpenTrashHistory,
   onSetTheme,
   onToggleSidebar,
   onToggleInspector,
@@ -156,6 +159,7 @@ export function ApplicationToolbar({
   focusInspect,
   onFocusFit,
   onFocusActualSize,
+  onFocusFill,
 }: ApplicationToolbarProps) {
   const folderBusy = libraryStatus === 'selecting' || libraryStatus === 'scanning';
 
@@ -239,7 +243,12 @@ export function ApplicationToolbar({
           />
         ) : null}
         {layoutMode === 'focus' ? (
-          <FocusInspectControls inspect={focusInspect} onFit={onFocusFit} onActualSize={onFocusActualSize} />
+          <FocusInspectControls
+            inspect={focusInspect}
+            onFit={onFocusFit}
+            onFill={onFocusFill}
+            onActualSize={onFocusActualSize}
+          />
         ) : null}
         {zoomControlsVisible ? (
           <>
@@ -286,6 +295,7 @@ export function ApplicationToolbar({
           interfaceMode={interfaceMode}
           theme={theme}
           onResetCamera={onResetCamera}
+          onOpenTrashHistory={onOpenTrashHistory}
           onSetTheme={onSetTheme}
           onToggleInterfaceMode={onToggleInterfaceMode}
         />

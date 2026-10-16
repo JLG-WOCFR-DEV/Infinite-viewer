@@ -4,6 +4,8 @@ import type {
   LayoutMode,
   ViewportVisibilitySnapshot,
 } from '@infinite-viewer/contracts';
+import { browseItemId, type BrowseDisplayAsset } from '../browse-display-asset';
+import { PHOTO_FILMSTRIP_RADIUS } from '../photo-filmstrip-model';
 
 /** Must match `FOCUS_FIT_MARGIN_CSS` in `@infinite-viewer/contracts`. */
 const DEFAULT_FIT_MARGIN_CSS = 16;
@@ -138,7 +140,7 @@ export function focusNeighborLods(
 }
 
 export function buildPreviewCandidates(
-  assets: ReadonlyArray<BrowseAsset>,
+  assets: ReadonlyArray<BrowseDisplayAsset>,
   visibility: ViewportVisibilitySnapshot,
   layoutMode: LayoutMode = 'grid',
   activeItemId: string | null = null,
@@ -146,10 +148,11 @@ export function buildPreviewCandidates(
   inspectActual = false,
   display: FocusDisplayTarget | null = null,
   prefetchDirection: PrefetchDirection = 0,
+  photoFilmstripVisible = false,
 ): ReadonlyArray<PreviewCandidate> {
   if (assets.length === 0) return [];
   if (layoutMode === 'focus') {
-    const active = assets.find((asset) => asset.locationKey === activeItemId);
+    const active = assets.find((asset) => browseItemId(asset) === activeItemId);
     if (!active) return [];
     // Both active LODs are Focus. The worker pops older Focus jobs first, so 160
     // must be enqueued before the screen-sized decode. A 640 Focus job would starve it.
@@ -166,12 +169,28 @@ export function buildPreviewCandidates(
         result.push({ asset: neighbor, priority: 'predicted', lod });
       }
     }
+    if (photoFilmstripVisible) {
+      const requested = new Set(
+        result.filter(({ lod }) => lod === BROWSE_PREVIEW_EDGE).map(({ asset }) => asset.locationKey),
+      );
+      const neighbours = assets.filter(
+        (asset) => Math.abs(asset.layoutIndex - active.layoutIndex) <= PHOTO_FILMSTRIP_RADIUS,
+      );
+      neighbours.sort(
+        (left, right) =>
+          Math.abs(left.layoutIndex - active.layoutIndex) - Math.abs(right.layoutIndex - active.layoutIndex),
+      );
+      for (const asset of neighbours) {
+        if (!requested.has(asset.locationKey))
+          result.push({ asset, priority: 'cache', lod: BROWSE_PREVIEW_EDGE });
+      }
+    }
     return result;
   }
   if (layoutMode === 'compare') {
     const selected = new Set(selectedItemIds);
     return assets
-      .filter((asset) => selected.has(asset.locationKey))
+      .filter((asset) => selected.has(browseItemId(asset)))
       .slice(0, 6)
       .flatMap((asset) => [
         { asset, priority: 'visible' as const, lod: BROWSE_PREVIEW_EDGE },
@@ -187,7 +206,7 @@ export function buildPreviewCandidates(
     }));
   }
 
-  const assetsByItemId = new Map(assets.map((asset) => [asset.locationKey, asset]));
+  const assetsByItemId = new Map(assets.map((asset) => [browseItemId(asset), asset]));
   const seen = new Set<string>();
   const result: PreviewCandidate[] = [];
   appendCandidates(result, seen, assetsByItemId, visibility.visibleItemIds, 'visible');

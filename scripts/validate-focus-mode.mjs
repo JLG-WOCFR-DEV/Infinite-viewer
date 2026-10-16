@@ -1,9 +1,7 @@
 import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
+import { rolldown } from 'rolldown';
 
-const require = createRequire(import.meta.url);
-const ts = require('typescript-compiler-api');
 const scheduling = await loadTypeScriptModule('apps/desktop/src/hooks/preview-scheduling.ts');
 
 const locationKey = (index) => `00000000-0000-4000-8000-${index.toString().padStart(12, '0')}`;
@@ -147,18 +145,12 @@ console.log(
 );
 
 async function loadTypeScriptModule(path) {
-  const sourcePath = resolve(path);
-  const source = await readFile(sourcePath, 'utf8');
-  const output = ts.transpileModule(source, {
-    fileName: sourcePath,
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.ESNext,
-      isolatedModules: true,
-      verbatimModuleSyntax: true,
-    },
-  }).outputText;
-  return import(`data:text/javascript;base64,${Buffer.from(output).toString('base64')}`);
+  const bundle = await rolldown({ input: resolve(path) });
+  const { output } = await bundle.generate({ format: 'esm' });
+  await bundle.close();
+  const code = output.find((entry) => entry.type === 'chunk')?.code;
+  assert(typeof code === 'string', 'Focus scheduling bundle must contain JavaScript');
+  return import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
 }
 
 function assert(condition, message) {

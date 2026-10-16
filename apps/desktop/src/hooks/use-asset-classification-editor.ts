@@ -50,6 +50,8 @@ export function errorForSelection(
 }
 
 export interface UseAssetClassificationEditorOptions {
+  readonly resolveTargets?: () => Promise<ReadonlyArray<BrowseAsset>>;
+  readonly onPersist?: () => Promise<void>;
   readonly rootId: string | null;
   readonly selectedLocationKey: string | null;
   readonly selectedLocationKeys: ReadonlyArray<string>;
@@ -68,6 +70,8 @@ function defaultReadLocations(rootId: string, locationKeys: ReadonlyArray<string
 }
 
 export function useAssetClassificationEditor({
+  resolveTargets,
+  onPersist,
   rootId,
   selectedLocationKey,
   selectedLocationKeys,
@@ -88,17 +92,17 @@ export function useAssetClassificationEditor({
       setSaving(true);
       setErrorState({ selectionKey: selectedLocationKey, message: null });
       try {
-        const targets = await resolveClassificationTargets(
-          { rootId, selectedLocationKeys, residentAssets },
-          readLocations,
-        );
+        const targets = await (resolveTargets
+          ? resolveTargets()
+          : resolveClassificationTargets({ rootId, selectedLocationKeys, residentAssets }, readLocations));
         if (targets.length === 0) return;
         const payloads = createAssetClassificationUpdates(
           targets,
           classificationChangesForIntent(targets, intent),
         );
         const persisted = await updateAssetClassifications({ assets: payloads });
-        updateClassifications(persisted.assets);
+        if (onPersist) await onPersist();
+        else updateClassifications(persisted.assets);
       } catch (cause: unknown) {
         setErrorState({
           selectionKey: selectedLocationKey,
@@ -109,6 +113,8 @@ export function useAssetClassificationEditor({
       }
     },
     [
+      onPersist,
+      resolveTargets,
       readLocations,
       residentAssets,
       rootId,

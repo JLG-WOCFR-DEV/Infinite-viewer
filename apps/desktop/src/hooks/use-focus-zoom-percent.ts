@@ -15,9 +15,32 @@ export function formatZoomPercent(percent: number): string {
   return `${rounded.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} %`;
 }
 
-/** Current Photo scale in percent (100 = one source pixel per physical pixel), null when unknown. */
-export function useFocusZoomPercent(enabled: boolean): number | null {
-  const [percent, setPercent] = useState<number | null>(null);
+/** Visible word when the scale is exact but the texture is still a reduced preview. */
+export const PHOTO_PREVIEW_QUALITY_LABEL = 'aperçu';
+
+/** Hover explanation: the percentage stays the scale, this word is the texture. */
+export const PHOTO_PREVIEW_QUALITY_HINT =
+  'La texture affichée est plus petite que les pixels source. Le pourcentage reste l’échelle.';
+
+export function formatPhotoQualityLabel(previewLimited: boolean): string {
+  return previewLimited ? PHOTO_PREVIEW_QUALITY_LABEL : '';
+}
+
+export function formatPhotoZoomAria(zoomLabel: string, previewLimited: boolean): string {
+  if (zoomLabel === '') return '';
+  return previewLimited ? `Zoom ${zoomLabel}, ${PHOTO_PREVIEW_QUALITY_LABEL}` : `Zoom ${zoomLabel}`;
+}
+
+export interface FocusZoomReadout {
+  readonly percent: number | null;
+  readonly previewLimited: boolean;
+}
+
+const HIDDEN_ZOOM: FocusZoomReadout = { percent: null, previewLimited: false };
+
+/** Current Photo scale, plus whether that scale is still showing a reduced texture. */
+export function useFocusZoomPercent(enabled: boolean): FocusZoomReadout {
+  const [readout, setReadout] = useState<FocusZoomReadout>(HIDDEN_ZOOM);
 
   useEffect(() => {
     if (!enabled || typeof window === 'undefined' || window.__TAURI_INTERNALS__ === undefined) {
@@ -34,17 +57,24 @@ export function useFocusZoomPercent(enabled: boolean): number | null {
       try {
         const snapshot = await readDisplayedPreview();
         if (disposed) return;
-        const next = snapshot.zoomPercent ?? null;
+        const next: FocusZoomReadout = {
+          percent: snapshot.zoomPercent ?? null,
+          previewLimited: snapshot.previewLimited,
+        };
         const replaceAll = fresh;
         fresh = false;
-        setPercent((previous) =>
-          !replaceAll &&
-          previous !== null &&
-          next !== null &&
-          formatZoomPercent(previous) === formatZoomPercent(next)
-            ? previous
-            : next,
-        );
+        setReadout((previous) => {
+          if (
+            replaceAll ||
+            previous.previewLimited !== next.previewLimited ||
+            previous.percent === null ||
+            next.percent === null ||
+            formatZoomPercent(previous.percent) !== formatZoomPercent(next.percent)
+          ) {
+            return next;
+          }
+          return previous;
+        });
       } catch (error: unknown) {
         console.error('Focus zoom polling failed', error);
       } finally {
@@ -60,5 +90,5 @@ export function useFocusZoomPercent(enabled: boolean): number | null {
     };
   }, [enabled]);
 
-  return enabled ? percent : null;
+  return enabled ? readout : HIDDEN_ZOOM;
 }

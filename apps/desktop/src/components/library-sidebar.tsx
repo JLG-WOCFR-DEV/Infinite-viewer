@@ -7,15 +7,27 @@ import type {
 } from '@infinite-viewer/contracts';
 import * as stylex from '@stylexjs/stylex';
 import { Folder, Images, Minus, Plus, Trash2, X } from 'lucide-react';
-import { useEffect, useRef, useState, type Dispatch, type FormEvent, type SetStateAction } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type FormEvent,
+  type SetStateAction,
+  type ReactNode,
+} from 'react';
 
 import type { InterfaceMode } from '../stores/use-ui-store';
 import { BrowseFilters } from './browse-filters';
 import { LibraryFolders } from './library-folders';
-import { LibrarySources } from './library-sources';
+import { LibrarySources, type SourceManagementControl } from './library-sources';
+import type { SourceScanScopeControl } from './source-scan-options';
 import { librarySidebarStyles as styles } from './library-sidebar.stylex';
 
 interface LibrarySidebarProps {
+  readonly boardDocuments?: ReactNode;
+  readonly aggregateActive?: boolean;
+  readonly onOpenAllSources?: () => void;
   readonly visible: boolean;
   readonly interfaceMode: InterfaceMode;
   readonly collections: ReadonlyArray<ManualCollectionSummary>;
@@ -52,9 +64,14 @@ interface LibrarySidebarProps {
   readonly onDeleteCollection: (collectionId: string) => Promise<boolean>;
   readonly onOpenFolder: () => void;
   readonly onSwitchLibrary: (rootId: string) => void;
+  readonly scanScope: SourceScanScopeControl;
+  readonly sourceManagement: SourceManagementControl;
 }
 
 export function LibrarySidebar({
+  boardDocuments,
+  aggregateActive = false,
+  onOpenAllSources,
   visible,
   interfaceMode,
   collections,
@@ -91,6 +108,8 @@ export function LibrarySidebar({
   onDeleteCollection,
   onOpenFolder,
   onSwitchLibrary,
+  scanScope,
+  sourceManagement,
 }: LibrarySidebarProps) {
   const [creatingCollection, setCreatingCollection] = useState(false);
   const [collectionName, setCollectionName] = useState('');
@@ -133,6 +152,8 @@ export function LibrarySidebar({
       inert={!visible}
     >
       <LibrarySources
+        aggregateActive={aggregateActive}
+        {...(onOpenAllSources ? { onOpenAllSources } : {})}
         interfaceMode={interfaceMode}
         rootId={rootId}
         rootPath={rootPath}
@@ -144,7 +165,10 @@ export function LibrarySidebar({
         openDisabled={openDisabled}
         onOpenFolder={onOpenFolder}
         onSwitchLibrary={onSwitchLibrary}
+        scanScope={scanScope}
+        sourceManagement={sourceManagement}
       />
+      {boardDocuments}
       <LibraryFolders
         folders={folders}
         folderPrefix={folderPrefix}
@@ -167,7 +191,7 @@ export function LibrarySidebar({
               <Images size={14} strokeWidth={1.7} aria-hidden="true" />
               <span {...stylex.props(styles.sourcePath)}>Toutes les images</span>
               <span {...stylex.props(styles.count)}>
-                {rootId ? catalogTotal.toLocaleString('fr-FR') : '—'}
+                {rootId || aggregateActive ? catalogTotal.toLocaleString('fr-FR') : '—'}
               </span>
             </button>
             {collections.map((collection) => {

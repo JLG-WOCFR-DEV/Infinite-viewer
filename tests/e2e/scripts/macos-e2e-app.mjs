@@ -50,7 +50,7 @@ export function macosE2eProcessIds(processTable, repositoryRoot) {
   const processIds = [];
   for (const line of processTable.split('\n')) {
     const match = line.match(/^\s*(\d+)\s+(.+?)\s*$/u);
-    if (match?.[2] !== executable) continue;
+    if (match?.[2] !== executable && !match?.[2]?.startsWith(`${executable} `)) continue;
     const processId = Number(match[1]);
     if (Number.isInteger(processId) && processId > 0) processIds.push(processId);
   }

@@ -52,6 +52,11 @@ function hasTauriRuntime(): boolean {
 }
 
 interface LibraryServiceE2EAdapter {
+  readonly scanFolder?: (
+    folderGrantId: string,
+    scanId: string,
+    onProgress: (progress: unknown) => void,
+  ) => Promise<unknown>;
   readonly listRecentLibraries: () => Promise<unknown>;
   readonly openLibrary: (rootId: string, limit: number) => Promise<unknown>;
   readonly browsePage: (
@@ -172,14 +177,16 @@ function assertScanProgressTransition(previous: ScanProgress | null, current: Sc
 
 export function scanLibraryFolder(folderGrantId: string, onProgress: (progress: ScanProgress) => void) {
   return Effect.suspend(() => {
-    if (!hasTauriRuntime()) {
+    const nativeRuntime = hasTauriRuntime();
+    const adapter = e2eAdapter;
+    if (!nativeRuntime && !adapter?.scanFolder) {
       return Effect.fail(new Error('Le scan de dossiers nécessite l’application Tauri.'));
     }
     const scanId = globalThis.crypto.randomUUID();
     let lastProgress: ScanProgress | null = null;
     let progressFailure: Error | null = null;
     let acceptProgress = true;
-    const progressChannel = new Channel<unknown>((payload) => {
+    const receiveProgress = (payload: unknown) => {
       if (progressFailure || !acceptProgress) return;
       try {
         const progress = decodeScanProgress(payload);
@@ -189,14 +196,20 @@ export function scanLibraryFolder(folderGrantId: string, onProgress: (progress: 
       } catch (error: unknown) {
         progressFailure = error instanceof Error ? error : new Error(String(error));
       }
-    });
+    };
+    const progressChannel = nativeRuntime ? new Channel<unknown>(receiveProgress) : null;
     const nativeScan = Effect.async<unknown, Error>((resume) => {
       let settled = false;
-      void invoke<unknown>(LIBRARY_COMMANDS.scanFolder, {
-        folderGrantId,
-        scanId,
-        onProgress: progressChannel,
-      }).then(
+      const request = progressChannel
+        ? invoke<unknown>(LIBRARY_COMMANDS.scanFolder, {
+            folderGrantId,
+            scanId,
+            onProgress: progressChannel,
+          })
+        : adapter?.scanFolder
+          ? adapter.scanFolder(folderGrantId, scanId, receiveProgress)
+          : Promise.reject(new Error('The scan adapter is unavailable.'));
+      void request.then(
         (result) => {
           if (!acceptProgress) return;
           settled = true;
@@ -211,6 +224,7 @@ export function scanLibraryFolder(folderGrantId: string, onProgress: (progress: 
       return Effect.promise(async () => {
         acceptProgress = false;
         if (settled) return;
+        if (!nativeRuntime) return;
         try {
           await invoke(LIBRARY_COMMANDS.cancelScan, { scanId });
           const idle = await invoke<boolean>(LIBRARY_COMMANDS.waitScanIdle, { scanId });
@@ -412,13 +426,71 @@ export function readBrowseLocations(rootId: string, locationKeys: ReadonlyArray<
 const decodeSearchBrowsePage = Schema.decodeUnknown(SearchBrowsePageSchema);
 const decodeAssetNote = Schema.decodeUnknown(AssetNoteSchema);
 
-export function searchLibraryAssets(rootId: string, query: string, offset = 0, limit = 40) {
+export interface LibrarySearchScopeFields {
+  readonly filter?: BrowseClassificationFilter;
+  readonly sort?: BrowseSort;
+  readonly collectionId?: string | null;
+  readonly folderPrefix?: string | null;
+}
+
+/** Omits `scope` unless a field differs from the historical whole-library name order. */
+export function librarySearchInvokeArguments(
+  rootId: string,
+  query: string,
+  offset: number,
+  limit: number,
+  scope?: LibrarySearchScopeFields,
+): {
+  readonly rootId: string;
+  readonly query: string;
+  readonly offset: number;
+  readonly limit: number;
+  readonly scope?: {
+    readonly filter?: BrowseClassificationFilter;
+    readonly sort?: BrowseSort;
+    readonly collectionId?: string;
+    readonly folderPrefix?: string;
+  };
+} {
+  const activeScope = {
+    ...(scope?.filter && browseClassificationFilterIsActive(scope.filter) ? { filter: scope.filter } : {}),
+    ...(scope?.sort && !browseSortIsDefault(scope.sort) ? { sort: scope.sort } : {}),
+    ...(scope?.collectionId ? { collectionId: scope.collectionId } : {}),
+    ...(scope?.folderPrefix ? { folderPrefix: scope.folderPrefix } : {}),
+  };
+  return {
+    rootId,
+    query,
+    offset,
+    limit,
+    ...(Object.keys(activeScope).length > 0 ? { scope: activeScope } : {}),
+  };
+}
+
+export function searchLibraryAssets(
+  rootId: string,
+  query: string,
+  offset = 0,
+  limit = 40,
+  scope?: LibrarySearchScopeFields,
+) {
   const load = hasTauriRuntime()
     ? Effect.tryPromise({
-        try: () => invoke<unknown>(LIBRARY_COMMANDS.searchAssets, { rootId, query, offset, limit }),
+        try: () =>
+          invoke<unknown>(
+            LIBRARY_COMMANDS.searchAssets,
+            librarySearchInvokeArguments(rootId, query, offset, limit, scope),
+          ),
         catch: (cause) => new Error('La recherche dans la bibliothèque a échoué.', { cause }),
       })
-    : Effect.succeed<unknown>({ rootId, query: query.trim(), offset, total: 0, assets: [] });
+    : Effect.succeed<unknown>({
+        rootId,
+        query: query.trim(),
+        offset,
+        total: 0,
+        contextTotal: 0,
+        assets: [],
+      });
 
   return load.pipe(
     Effect.flatMap(decodeSearchBrowsePage),

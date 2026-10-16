@@ -101,6 +101,7 @@ export interface AssetGeometryCropPreview {
 }
 
 export interface UseAssetGeometryEditorOptions {
+  readonly onPersist?: () => Promise<void>;
   readonly selectedLocationKey: string | null;
   readonly selectedAsset: BrowseAsset | null;
   readonly selectedContentAssets: ReadonlyArray<BrowseAsset>;
@@ -123,6 +124,7 @@ export interface AssetGeometryEditor {
 }
 
 export function useAssetGeometryEditor({
+  onPersist,
   selectedLocationKey,
   selectedAsset,
   selectedContentAssets,
@@ -186,14 +188,15 @@ export function useAssetGeometryEditor({
           { assetIds: selectedContentAssets.map((asset) => asset.assetId), direction },
           selectedContentAssets,
         );
-        updateGeometries(persisted);
+        if (onPersist) await onPersist();
+        else updateGeometries(persisted);
       } catch (cause: unknown) {
         setError(cause instanceof Error ? cause.message : String(cause));
       } finally {
         setSaving(false);
       }
     },
-    [draft, saving, selectedContentAssets, setError, updateGeometries],
+    [draft, onPersist, saving, selectedContentAssets, setError, updateGeometries],
   );
 
   const setCrop = useCallback(
@@ -248,14 +251,15 @@ export function useAssetGeometryEditor({
         },
         selectedAsset,
       );
-      updateGeometry(persisted);
+      if (onPersist) await onPersist();
+      else updateGeometry(persisted);
       setDraft(null);
     } catch (cause: unknown) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setSaving(false);
     }
-  }, [draft, selectedAsset, setDraft, setError, updateGeometry]);
+  }, [draft, onPersist, selectedAsset, setDraft, setError, updateGeometry]);
 
   const cancelCrop = useCallback(() => {
     setDraft(null);

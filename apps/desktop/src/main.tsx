@@ -2,11 +2,15 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 
 import { App } from './app';
+import { baseUiAnimationsDisabled } from './base-ui-animations';
 import { installDiagnosticConsoleBridge } from './diagnostics/install-console-bridge';
 import { isE2EMode } from './e2e-mode';
 import './global.css';
 
 async function bootstrap(): Promise<void> {
+  if (baseUiAnimationsDisabled(navigator.userAgent)) {
+    Reflect.set(globalThis, 'BASE_UI_ANIMATIONS_DISABLED', true);
+  }
   installDiagnosticConsoleBridge();
   const e2eMode = isE2EMode(
     import.meta.env.MODE,

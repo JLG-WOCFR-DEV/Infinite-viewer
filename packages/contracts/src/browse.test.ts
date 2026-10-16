@@ -172,6 +172,7 @@ describe('SearchBrowsePageSchema', () => {
       query: 'bretagne',
       offset: 0,
       total: 1,
+      contextTotal: 100,
       assets: [SEARCH_ASSET],
     });
 
@@ -185,6 +186,7 @@ describe('SearchBrowsePageSchema', () => {
         query: 'bretagne',
         offset: 0,
         total: 1,
+        contextTotal: 1,
         assets: [{ ...SEARCH_ASSET, layoutIndex: -1 }],
       }),
     ).toThrow(/layoutIndex|nonNegative/);
@@ -198,6 +200,7 @@ describe('SearchBrowsePageSchema', () => {
         query: 'bretagne',
         offset: 0,
         total: 1,
+        contextTotal: 1,
         assets: [withoutLocationKey],
       }),
     ).toThrow(/locationKey/);
@@ -209,6 +212,7 @@ describe('SearchBrowsePageSchema', () => {
       query: 'bretagne',
       offset: 0,
       total: 1,
+      contextTotal: 1,
       assets: [{ ...SEARCH_ASSET, canvasRect: [-120.5, 87.25, 320, 180] }],
     });
     expect(page.assets[0]?.canvasRect).toEqual([-120.5, 87.25, 320, 180]);
@@ -218,6 +222,7 @@ describe('SearchBrowsePageSchema', () => {
         query: 'bretagne',
         offset: 0,
         total: 1,
+        contextTotal: 1,
         assets: [{ ...SEARCH_ASSET, canvasRect: [0, 0, 0, 180] }],
       }),
     ).toThrow(/canvasRect|positive/);

@@ -2,7 +2,8 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use atlas_app::BrowseAssetPayload;
+use atlas_app::{AssetGeometryPayload, BrowseAssetPayload, NormalizedCropPayload};
+use atlas_geometry_core::{GeometryEdit, NormalizedRect, PixelSize};
 use atlas_native_path_key::NativePathKey;
 use atlas_viewer_session::{
     ContentItemId, ContentRevision, DeliveryDecision, EnumerationCancellation, NavigateCommand, SessionItem,
@@ -14,7 +15,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 
-use crate::media_worker_host::MediaWorkerState;
+use crate::media_worker_host::{MediaWorkerState, PreviewDestination};
 
 pub const VIEWER_SNAPSHOT_EVENT: &str = "viewer://snapshot";
 pub const VIEWER_OPENED_EVENT: &str = "viewer://opened";
@@ -39,10 +40,12 @@ pub struct ViewerSessionState {
 
 #[derive(Debug, Default)]
 struct ViewerSessionInner {
+    open_revision: u64,
     session: Option<ViewerSession>,
     pending_paths: VecDeque<PathBuf>,
     dimensions: HashMap<Uuid, (u32, u32)>,
     wrap_navigation: bool,
+    geometry: HashMap<Uuid, GeometryEdit>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -53,6 +56,92 @@ pub struct ViewerSessionPage {
 }
 
 impl ViewerSessionState {
+    pub fn begin_open(&self) -> Result<u64, String> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| "viewer session lock is poisoned".to_owned())?;
+        inner.open_revision = inner
+            .open_revision
+            .checked_add(1)
+            .ok_or("viewer open revision exhausted")?;
+        Ok(inner.open_revision)
+    }
+
+    fn with_current_open<T>(
+        &self,
+        revision: u64,
+        operation: impl FnOnce(&mut ViewerSessionInner) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| "viewer session lock is poisoned".to_owned())?;
+        if inner.open_revision != revision {
+            return Err("viewer open was superseded by a context change".to_owned());
+        }
+        let result = operation(&mut inner);
+        drop(inner);
+        result
+    }
+
+    fn retire_at_revision(
+        &self,
+        expected: Option<u64>,
+        clear_sources: impl FnOnce() -> Result<(), String>,
+    ) -> Result<Option<String>, String> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| "viewer session lock is poisoned".to_owned())?;
+        if expected.is_some_and(|revision| revision != inner.open_revision) {
+            return Err("source intake was superseded by a newer open intent".to_owned());
+        }
+        inner.open_revision = inner
+            .open_revision
+            .checked_add(1)
+            .ok_or("viewer open revision exhausted")?;
+        clear_sources()?;
+        let retired = inner.session.take().map(|session| session.snapshot().session_id);
+        inner.pending_paths.clear();
+        inner.dimensions.clear();
+        inner.geometry.clear();
+        drop(inner);
+        Ok(retired)
+    }
+    #[cfg(test)]
+    fn retire(&self, clear_sources: impl FnOnce() -> Result<(), String>) -> Result<Option<String>, String> {
+        self.retire_at_revision(None, clear_sources)
+    }
+    pub fn color_recipe_key(&self, asset_id: Uuid) -> Result<Option<String>, String> {
+        let inner = self
+            .inner
+            .lock()
+            .map_err(|_| "viewer session lock is poisoned".to_owned())?;
+        Ok(inner
+            .session
+            .as_ref()
+            .and_then(|session| {
+                session
+                    .items()
+                    .iter()
+                    .find(|item| item.item_id.as_uuid() == asset_id)
+            })
+            .map(|item| format!("session:{}", blake3::hash(item.path_key.as_blob()).to_hex())))
+    }
+
+    pub fn edit_geometry(
+        &self,
+        asset_ids: &[Uuid],
+        action: SessionGeometryAction,
+    ) -> Result<Option<Vec<AssetGeometryPayload>>, String> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| "viewer session lock is poisoned".to_owned())?;
+        edit_session_geometry(&mut inner, asset_ids, action)
+    }
+
     pub fn enqueue_open_path(&self, path: PathBuf) -> Result<(), String> {
         let mut inner = self
             .inner
@@ -60,16 +149,23 @@ impl ViewerSessionState {
             .map_err(|_| "viewer session lock is poisoned".to_owned())?;
         inner.pending_paths.clear();
         inner.pending_paths.push_back(path);
+        inner.open_revision = inner
+            .open_revision
+            .checked_add(1)
+            .ok_or("viewer open revision exhausted")?;
         drop(inner);
         Ok(())
     }
 
-    pub fn take_pending_path(&self) -> Result<Option<PathBuf>, String> {
+    pub fn take_pending_path(&self) -> Result<Option<(PathBuf, u64)>, String> {
         let mut inner = self
             .inner
             .lock()
             .map_err(|_| "viewer session lock is poisoned".to_owned())?;
-        Ok(inner.pending_paths.pop_back())
+        Ok(inner
+            .pending_paths
+            .pop_back()
+            .map(|path| (path, inner.open_revision)))
     }
 
     pub fn wrap_navigation(&self) -> Result<bool, String> {
@@ -92,7 +188,7 @@ impl ViewerSessionState {
         Ok(inner
             .session
             .as_ref()
-            .map(|session| session_page(session, &inner.dimensions)))
+            .map(|session| session_page(session, &inner.dimensions, &inner.geometry)))
     }
 
     pub fn present_item(&self, item_id: Uuid) -> Result<Option<ViewerSessionPage>, String> {
@@ -112,7 +208,7 @@ impl ViewerSessionState {
         Ok(inner
             .session
             .as_ref()
-            .map(|session| session_page(session, &inner.dimensions)))
+            .map(|session| session_page(session, &inner.dimensions, &inner.geometry)))
     }
 
     pub fn record_item_dimensions(
@@ -128,12 +224,105 @@ impl ViewerSessionState {
             .inner
             .lock()
             .map_err(|_| "viewer session lock is poisoned".to_owned())?;
+        if !inner.session.as_ref().is_some_and(|session| {
+            session
+                .items()
+                .iter()
+                .any(|item| item.item_id.as_uuid() == item_id)
+        }) {
+            return Ok(None);
+        }
         inner.dimensions.insert(item_id, (width, height));
         let Some(session) = inner.session.as_ref() else {
             return Ok(None);
         };
-        Ok(Some(session_page(session, &inner.dimensions)))
+        Ok(Some(session_page(session, &inner.dimensions, &inner.geometry)))
     }
+}
+
+#[derive(Clone, Copy)]
+pub enum SessionGeometryAction {
+    Rotate(bool),
+    CropAspect(Option<f64>),
+    Set {
+        crop: Option<NormalizedRect>,
+        straighten: f64,
+    },
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "validated normalized crop coordinates are intentionally narrowed for the renderer payload"
+)]
+const fn session_crop_payload(rect: NormalizedRect) -> NormalizedCropPayload {
+    NormalizedCropPayload {
+        x: rect.x as f32,
+        y: rect.y as f32,
+        width: rect.width as f32,
+        height: rect.height as f32,
+    }
+}
+
+fn edit_session_geometry(
+    inner: &mut ViewerSessionInner,
+    ids: &[Uuid],
+    action: SessionGeometryAction,
+) -> Result<Option<Vec<AssetGeometryPayload>>, String> {
+    let Some(session) = &inner.session else {
+        return Ok(None);
+    };
+    let count = ids
+        .iter()
+        .filter(|id| session.items().iter().any(|item| item.item_id.as_uuid() == **id))
+        .count();
+    if count == 0 {
+        return Ok(None);
+    }
+    if count != ids.len() {
+        return Err("cannot mix viewer session and catalog geometry".to_owned());
+    }
+    let mut updates = Vec::with_capacity(ids.len());
+    for id in ids {
+        let mut edit = inner.geometry.get(id).cloned().unwrap_or_default();
+        let source_size = || {
+            inner
+                .dimensions
+                .get(id)
+                .ok_or_else(|| "photo dimensions are not ready".to_owned())
+                .and_then(|&(w, h)| PixelSize::new(w, h).map_err(|error| error.to_string()))
+        };
+        match action {
+            SessionGeometryAction::Rotate(clockwise) => {
+                edit = if clockwise {
+                    edit.rotate_clockwise()
+                } else {
+                    edit.rotate_counterclockwise()
+                }
+            }
+            SessionGeometryAction::CropAspect(Some(aspect)) => edit
+                .set_centered_crop_for_aspect(source_size()?, aspect)
+                .map_err(|error| error.to_string())?,
+            SessionGeometryAction::CropAspect(None) => {
+                edit.set_crop(None).map_err(|error| error.to_string())?;
+            }
+            SessionGeometryAction::Set { crop, straighten } => edit
+                .set_crop_and_straighten(source_size()?, crop, straighten)
+                .map_err(|error| error.to_string())?,
+        }
+        updates.push((*id, edit));
+    }
+    let result = updates
+        .iter()
+        .map(|(id, edit)| AssetGeometryPayload {
+            asset_id: id.to_string(),
+            quarter_turns: edit.quarter_turns,
+            straighten_degrees: edit.straighten_degrees,
+            geometry_revision: edit.revision,
+            crop: edit.crop.map(session_crop_payload),
+        })
+        .collect();
+    inner.geometry.extend(updates);
+    Ok(Some(result))
 }
 
 pub fn last_dropped_image(paths: &[PathBuf]) -> Option<PathBuf> {
@@ -164,40 +353,13 @@ pub fn classify_drop(paths: &[PathBuf]) -> DropIntent {
     }
 }
 
-pub fn handle_run_event(app: &AppHandle, event: &tauri::RunEvent) {
-    if let tauri::RunEvent::Opened { urls } = event {
-        let mut last_file = None;
-        for url in urls {
-            if let Ok(path) = url.to_file_path()
-                && path.is_file()
-                && path_is_image_candidate(&path)
-            {
-                last_file = Some(path);
-            }
-        }
-        if let Some(path) = last_file {
-            let _ = open_image_path(app, &path);
-        }
-    }
-}
-
-pub fn enqueue_startup_paths(state: &ViewerSessionState) -> Result<(), String> {
-    let last = std::env::args_os()
-        .skip(1)
-        .map(PathBuf::from)
-        .rfind(|path| path.is_file() && path_is_image_candidate(path));
-    if let Some(path) = last {
-        state.enqueue_open_path(path)?;
-    }
-    Ok(())
-}
-
 #[tauri::command]
 #[allow(
     clippy::needless_pass_by_value,
     reason = "Tauri injects managed State by value for the native command"
 )]
 pub async fn viewer_choose_image(app: AppHandle) -> Result<Option<ViewerSessionPage>, String> {
+    let revision = app.state::<ViewerSessionState>().begin_open()?;
     let selected = tokio::task::spawn_blocking({
         let app = app.clone();
         move || {
@@ -216,7 +378,7 @@ pub async fn viewer_choose_image(app: AppHandle) -> Result<Option<ViewerSessionP
     let path = selected
         .into_path()
         .map_err(|_| "selected image capability is invalid".to_owned())?;
-    Ok(Some(open_image_path(&app, &path)?))
+    Ok(Some(open_image_path_at_revision(&app, &path, revision)?))
 }
 
 #[tauri::command]
@@ -232,7 +394,7 @@ pub fn viewer_snapshot(state: State<'_, ViewerSessionState>) -> Result<Option<Vi
     Ok(inner
         .session
         .as_ref()
-        .map(|session| session_page(session, &inner.dimensions)))
+        .map(|session| session_page(session, &inner.dimensions, &inner.geometry)))
 }
 
 #[tauri::command]
@@ -286,7 +448,7 @@ pub fn viewer_navigate(
         inner
             .session
             .as_ref()
-            .map(|session| session_page(session, &inner.dimensions))
+            .map(|session| session_page(session, &inner.dimensions, &inner.geometry))
             .ok_or_else(|| "viewer session is not open".to_owned())?
     };
     let _ = app.emit(VIEWER_SNAPSHOT_EVENT, &page);
@@ -302,10 +464,10 @@ pub fn viewer_consume_pending(
     app: AppHandle,
     session: State<'_, ViewerSessionState>,
 ) -> Result<Option<ViewerSessionPage>, String> {
-    let Some(path) = session.take_pending_path()? else {
+    let Some((path, revision)) = session.take_pending_path()? else {
         return viewer_snapshot(session);
     };
-    Ok(Some(open_image_path(&app, &path)?))
+    Ok(Some(open_image_path_at_revision(&app, &path, revision)?))
 }
 
 #[cfg(feature = "e2e")]
@@ -319,6 +481,15 @@ pub fn viewer_e2e_open_path(app: AppHandle, path: String) -> Result<ViewerSessio
 }
 
 pub fn open_image_path(app: &AppHandle, path: &Path) -> Result<ViewerSessionPage, String> {
+    let revision = app.state::<ViewerSessionState>().begin_open()?;
+    open_image_path_at_revision(app, path, revision)
+}
+
+pub fn open_image_path_at_revision(
+    app: &AppHandle,
+    path: &Path,
+    revision: u64,
+) -> Result<ViewerSessionPage, String> {
     let canonical = path
         .canonicalize()
         .map_err(|_| "selected image could not be opened".to_owned())?;
@@ -347,36 +518,50 @@ pub fn open_image_path(app: &AppHandle, path: &Path) -> Result<ViewerSessionPage
         .apply_direct_listing(listing)
         .map_err(|error| error.to_string())?;
 
-    let media = app.state::<MediaWorkerState>();
-    media.clear_session_sources()?;
-    for item in session.items() {
-        let path = item
-            .path_key
-            .to_path_buf()
-            .map_err(|_| "session item path is invalid".to_owned())?;
-        media.register_session_source(item.item_id.as_uuid(), &path)?;
-    }
-
-    let page = session_page(&session, &HashMap::new());
-    submit_session_preloads(&media, &session)?;
-
     let viewer_state = app.state::<ViewerSessionState>();
-    let mut inner = viewer_state
-        .inner
-        .lock()
-        .map_err(|_| "viewer session lock is poisoned".to_owned())?;
-    inner.session = Some(session);
-    inner.pending_paths.clear();
-    inner.dimensions.clear();
-    drop(inner);
+    let page = viewer_state.with_current_open(revision, |inner| {
+        let media = app.state::<MediaWorkerState>();
+        media.clear_session_sources()?;
+        for item in session.items() {
+            let path = item
+                .path_key
+                .to_path_buf()
+                .map_err(|_| "session item path is invalid".to_owned())?;
+            media.register_session_source(item.item_id.as_uuid(), &path)?;
+        }
+
+        let page = session_page(&session, &HashMap::new(), &HashMap::new());
+        submit_session_preloads(&media, &session)?;
+
+        inner.session = Some(session);
+        inner.pending_paths.clear();
+        inner.dimensions.clear();
+        inner.geometry.clear();
+        Ok(page)
+    })?;
     let _ = app.emit(VIEWER_SNAPSHOT_EVENT, &page);
     let _ = app.emit(VIEWER_OPENED_EVENT, &page);
     Ok(page)
 }
 
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects AppHandle by value for the native command"
+)]
+pub fn viewer_retire(app: AppHandle, expected_open_revision: Option<u64>) -> Result<Option<String>, String> {
+    let state = app.state::<ViewerSessionState>();
+    let media = app.state::<MediaWorkerState>();
+    state.retire_at_revision(expected_open_revision, || media.clear_session_sources())
+}
+
 const SNAPSHOT_UI_ITEM_LIMIT: usize = 256;
 
-fn session_page(session: &ViewerSession, dimensions: &HashMap<Uuid, (u32, u32)>) -> ViewerSessionPage {
+fn session_page(
+    session: &ViewerSession,
+    dimensions: &HashMap<Uuid, (u32, u32)>,
+    geometry: &HashMap<Uuid, GeometryEdit>,
+) -> ViewerSessionPage {
     let snapshot = session.snapshot();
     let items = session.items();
     let requested_index = session
@@ -391,7 +576,9 @@ fn session_page(session: &ViewerSession, dimensions: &HashMap<Uuid, (u32, u32)>)
             .enumerate()
             .skip(window.start)
             .take(window.len)
-            .map(|(index, item)| session_item_payload(session.id().as_uuid(), index, item, dimensions))
+            .map(|(index, item)| {
+                session_item_payload(session.id().as_uuid(), index, item, dimensions, geometry)
+            })
             .collect(),
     }
 }
@@ -426,12 +613,14 @@ fn session_item_payload(
     layout_index: usize,
     item: &SessionItem,
     dimensions: &HashMap<Uuid, (u32, u32)>,
+    geometry: &HashMap<Uuid, GeometryEdit>,
 ) -> BrowseAssetPayload {
     let file_name = session_item_display_name(item);
     let (width, height) = dimensions
         .get(&item.item_id.as_uuid())
         .copied()
         .map_or((None, None), |(width, height)| (Some(width), Some(height)));
+    let edit = geometry.get(&item.item_id.as_uuid()).cloned().unwrap_or_default();
     BrowseAssetPayload {
         asset_id: item.item_id.to_string(),
         location_key: item.item_id.to_string(),
@@ -446,10 +635,10 @@ fn session_item_payload(
         favorite: false,
         label: None,
         missing: false,
-        geometry_revision: 0,
-        quarter_turns: 0,
-        straighten_degrees: 0.0,
-        crop: None,
+        geometry_revision: edit.revision,
+        quarter_turns: edit.quarter_turns,
+        straighten_degrees: edit.straighten_degrees,
+        crop: edit.crop.map(session_crop_payload),
         preview_cache_path: None,
         canvas_rect: None,
     }
@@ -496,13 +685,192 @@ fn submit_preview_now(
     max_edge: u16,
     priority: atlas_media_protocol::JobPriority,
 ) -> Result<(), String> {
-    media.submit_preview_job(asset_id, location_key, geometry_revision, max_edge, priority)?;
+    media.submit_preview_job(
+        asset_id,
+        location_key,
+        geometry_revision,
+        max_edge,
+        priority,
+        PreviewDestination::Viewport,
+    )?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::{DropIntent, classify_drop};
+
+    #[test]
+    fn retirement_and_new_open_intents_reject_late_session_installation() -> Result<(), String> {
+        let state = super::ViewerSessionState::default();
+        let previous = state.begin_open()?;
+        state.enqueue_open_path(std::path::PathBuf::from("queued.png"))?;
+        let (_, queued_revision) = state.take_pending_path()?.ok_or("missing pending path")?;
+        let cleanup = std::cell::Cell::new(0);
+        assert_eq!(
+            state.retire(|| {
+                cleanup.set(cleanup.get() + 1);
+                Ok(())
+            })?,
+            None
+        );
+        let admitted = std::cell::Cell::new(false);
+        for revision in [previous, queued_revision] {
+            assert!(
+                state
+                    .with_current_open(revision, |_| {
+                        admitted.set(true);
+                        Ok(())
+                    })
+                    .is_err()
+            );
+        }
+        assert!(!admitted.get());
+        assert_eq!(cleanup.get(), 1);
+        assert!(state.take_pending_path()?.is_none());
+        let current = state.begin_open()?;
+        state.with_current_open(current, |_| {
+            admitted.set(true);
+            Ok(())
+        })?;
+        assert!(admitted.get());
+        Ok(())
+    }
+
+    #[test]
+    fn older_source_intake_cannot_retire_a_newer_file_open() -> Result<(), String> {
+        let state = super::ViewerSessionState::default();
+        let intake_revision = state.begin_open()?;
+        let file_revision = state.begin_open()?;
+        let cleanup = std::cell::Cell::new(false);
+        assert!(
+            state
+                .retire_at_revision(Some(intake_revision), || {
+                    cleanup.set(true);
+                    Ok(())
+                })
+                .is_err()
+        );
+        assert!(!cleanup.get());
+        state.with_current_open(file_revision, |_| Ok(()))?;
+        assert_eq!(
+            state.retire_at_revision(Some(file_revision), || {
+                cleanup.set(true);
+                Ok(())
+            })?,
+            None
+        );
+        assert!(cleanup.get());
+        assert!(state.with_current_open(file_revision, |_| Ok(())).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn retired_or_foreign_preview_dimensions_do_not_republish_or_grow_session_state() -> Result<(), String> {
+        let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let item_id = atlas_viewer_session::ContentItemId::new();
+        let capability_id = atlas_viewer_session::SourceCapabilityId::new();
+        let item = atlas_viewer_session::SessionItem {
+            item_id,
+            source: atlas_viewer_session::SourceRef::SessionCapability { capability_id },
+            path_key: atlas_native_path_key::NativePathKey::from_absolute_path(
+                &directory.path().join("image.png"),
+            )
+            .map_err(|error| error.to_string())?,
+            file_name: b"image.png".to_vec(),
+        };
+        let state = super::ViewerSessionState::default();
+        let revision = state.begin_open()?;
+        state.with_current_open(revision, |inner| {
+            inner.session = Some(atlas_viewer_session::ViewerSession::open_file(
+                item,
+                capability_id,
+            ));
+            Ok(())
+        })?;
+        assert!(
+            state
+                .record_item_dimensions(uuid::Uuid::new_v4(), 4, 3)?
+                .is_none()
+        );
+        let before = state
+            .record_item_dimensions(item_id.as_uuid(), 4, 3)?
+            .ok_or("missing current page")?;
+        assert_eq!(state.retire(|| Ok(()))?, Some(before.snapshot.session_id));
+        assert!(state.record_item_dimensions(item_id.as_uuid(), 8, 6)?.is_none());
+        assert!(state.present_item(item_id.as_uuid())?.is_none());
+        assert!(state.set_wrap_navigation(true)?.is_none());
+        let inner = state.inner.lock().map_err(|error| error.to_string())?;
+        assert!(inner.dimensions.is_empty());
+        assert!(inner.geometry.is_empty());
+        drop(inner);
+        Ok(())
+    }
+
+    #[test]
+    fn direct_file_geometry_survives_dimension_and_presentation_snapshots() -> Result<(), String> {
+        let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let path = directory.path().join("source.png");
+        let original = b"unchanged source";
+        std::fs::write(&path, original).map_err(|error| error.to_string())?;
+        let id = atlas_viewer_session::ContentItemId::new();
+        let capability_id = atlas_viewer_session::SourceCapabilityId::new();
+        let item = atlas_viewer_session::SessionItem {
+            item_id: id,
+            source: atlas_viewer_session::SourceRef::SessionCapability { capability_id },
+            path_key: atlas_native_path_key::NativePathKey::from_absolute_path(&path)
+                .map_err(|error| error.to_string())?,
+            file_name: b"source.png".to_vec(),
+        };
+        let state = super::ViewerSessionState::default();
+        {
+            let mut inner = state.inner.lock().map_err(|error| error.to_string())?;
+            inner.session = Some(atlas_viewer_session::ViewerSession::open_file(
+                item,
+                capability_id,
+            ));
+        }
+        state.record_item_dimensions(id.as_uuid(), 3, 2)?;
+        state.edit_geometry(&[id.as_uuid()], super::SessionGeometryAction::Rotate(true))?;
+        let result = state
+            .edit_geometry(
+                &[id.as_uuid()],
+                super::SessionGeometryAction::CropAspect(Some(1.0)),
+            )?
+            .ok_or("missing geometry")?;
+        assert_eq!(result[0].quarter_turns, 1);
+        let before = result[0].clone();
+        assert!(
+            state
+                .edit_geometry(
+                    &[id.as_uuid()],
+                    super::SessionGeometryAction::CropAspect(Some(f64::NAN))
+                )
+                .is_err()
+        );
+        let page = state
+            .record_item_dimensions(id.as_uuid(), 3, 2)?
+            .ok_or("missing snapshot")?;
+        assert_eq!(page.items[0].geometry_revision, before.geometry_revision);
+        assert_eq!(page.items[0].quarter_turns, 1);
+        assert_eq!(page.items[0].crop, before.crop);
+        let page = state.present_item(id.as_uuid())?.ok_or("missing presentation")?;
+        assert_eq!(page.items[0].crop, before.crop);
+        let color_key = state.color_recipe_key(id.as_uuid())?.ok_or("missing color key")?;
+        let next_id = atlas_viewer_session::ContentItemId::new();
+        {
+            let mut inner = state.inner.lock().map_err(|error| error.to_string())?;
+            let mut item = inner.session.as_ref().ok_or("missing session")?.items()[0].clone();
+            item.item_id = next_id;
+            inner.session = Some(atlas_viewer_session::ViewerSession::open_file(
+                item,
+                capability_id,
+            ));
+        }
+        assert_eq!(state.color_recipe_key(next_id.as_uuid())?, Some(color_key));
+        assert_eq!(std::fs::read(path).map_err(|error| error.to_string())?, original);
+        Ok(())
+    }
 
     #[test]
     fn drop_intent_separates_folders_from_images() -> Result<(), String> {

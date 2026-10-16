@@ -1,8 +1,8 @@
-import type { BrowseAsset, ThemeMode } from '@infinite-viewer/contracts';
+import type { BrowseAsset, LayoutMode, ThemeMode } from '@infinite-viewer/contracts';
 import { lazy, Suspense } from 'react';
 
 import type { DiagnosticRuntimeSnapshot } from '../diagnostics/diagnostic-report';
-import type { LibrarySearchState } from '../hooks/use-library-search';
+import type { LibrarySearchScopeKind, LibrarySearchState } from '../hooks/use-library-search';
 import type { PaletteCommand } from './command-palette-model';
 import { DeferredSurfaceFallback } from './deferred-surface-fallback';
 import type { EditableShortcutAction, ShortcutBindings } from '../shortcut-bindings';
@@ -21,20 +21,28 @@ const LazyShortcutHelpDialog = lazy(() =>
   import('./shortcut-help-dialog').then(({ ShortcutHelpDialog }) => ({ default: ShortcutHelpDialog })),
 );
 
+const EMPTY_SEARCH_SOURCES: ReadonlyArray<{ readonly rootId: string; readonly name: string }> = [];
+
 interface ApplicationDeferredSurfacesProps {
   readonly diagnosticConsoleOpen: boolean;
   readonly diagnosticSnapshot: DiagnosticRuntimeSnapshot;
   readonly commandPaletteOpen: boolean;
+  readonly searchOnly: boolean;
   readonly preferencesOpen: boolean;
   readonly shortcutHelpOpen: boolean;
   readonly shortcutBindings: ShortcutBindings;
   readonly preferences: UiPreferences;
   readonly theme: ThemeMode;
   readonly themeStyle: ThemeStyle;
+  readonly layoutMode: LayoutMode;
   readonly query: string;
   readonly commands: ReadonlyArray<PaletteCommand>;
   readonly rootAvailable: boolean;
+  readonly sourceSearch?: boolean;
+  readonly searchSourceNames?: ReadonlyArray<{ readonly rootId: string; readonly name: string }>;
   readonly librarySearch: LibrarySearchState;
+  readonly searchScope: LibrarySearchScopeKind;
+  readonly onSearchScopeChange: (scope: LibrarySearchScopeKind) => void;
   readonly onCloseDiagnosticConsole: () => void;
   readonly onPaletteOpenChange: (open: boolean) => void;
   readonly onQueryChange: (query: string) => void;
@@ -52,16 +60,22 @@ export function ApplicationDeferredSurfaces({
   diagnosticConsoleOpen,
   diagnosticSnapshot,
   commandPaletteOpen,
+  searchOnly,
   preferencesOpen,
   shortcutHelpOpen,
   shortcutBindings,
   preferences,
   theme,
   themeStyle,
+  layoutMode,
   query,
   commands,
   rootAvailable,
+  sourceSearch = false,
+  searchSourceNames = EMPTY_SEARCH_SOURCES,
   librarySearch,
+  searchScope,
+  onSearchScopeChange,
   onCloseDiagnosticConsole,
   onPaletteOpenChange,
   onQueryChange,
@@ -94,12 +108,17 @@ export function ApplicationDeferredSurfaces({
         >
           <LazyCommandPalette
             open
+            searchOnly={searchOnly}
             theme={theme}
             themeStyle={themeStyle}
             query={query}
             commands={commands}
             rootAvailable={rootAvailable}
+            sourceSearch={sourceSearch}
+            searchSourceNames={searchSourceNames}
             librarySearch={librarySearch}
+            searchScope={searchScope}
+            onSearchScopeChange={onSearchScopeChange}
             onOpenChange={onPaletteOpenChange}
             onQueryChange={onQueryChange}
             onRunCommand={onRunCommand}
@@ -142,6 +161,7 @@ export function ApplicationDeferredSurfaces({
         >
           <LazyShortcutHelpDialog
             open
+            layoutMode={layoutMode}
             theme={theme}
             themeStyle={themeStyle}
             shortcutBindings={shortcutBindings}

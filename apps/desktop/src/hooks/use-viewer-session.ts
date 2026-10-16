@@ -6,10 +6,25 @@ import {
   consumePendingViewerOpen,
   navigateViewer,
   subscribeViewerSession,
+  retireViewerSession,
 } from '../services/viewer-service';
 import { useLibraryStore } from '../stores/use-library-store';
 import { useUiStore } from '../stores/use-ui-store';
 import { useViewerStore } from '../stores/use-viewer-store';
+
+const retiredViewerSessions = new Set<string>();
+export async function retireActiveViewerSession(expectedOpenRevision?: number): Promise<void> {
+  const previous = useViewerStore.getState().snapshot?.sessionId;
+  const retired = await retireViewerSession(expectedOpenRevision);
+  if (previous) retiredViewerSessions.add(previous);
+  if (retired) retiredViewerSessions.add(retired);
+  const library = useLibraryStore.getState();
+  if (library.rootId !== null && (library.rootId === previous || library.rootId === retired))
+    library.clearLibrary(library.rootId);
+  const viewer = useViewerStore.getState();
+  if (viewer.snapshot?.sessionId === previous || viewer.snapshot?.sessionId === retired)
+    viewer.setSnapshot(null);
+}
 
 export interface ViewerSessionListenerAttempt {
   readonly isCurrent: () => boolean;
@@ -41,6 +56,7 @@ export async function attachViewerSessionListener(
 }
 
 export function applyViewerSessionPage(page: ViewerSessionPage): void {
+  if (retiredViewerSessions.has(page.snapshot.sessionId)) return;
   const requested = page.snapshot.requestedItemId;
   const total = page.snapshot.total;
   const previousAssets = useLibraryStore.getState().assets;

@@ -19,5 +19,7 @@ viewport-engine = { package = "infinite-viewer-viewport-engine", path = "../view
 wgpu.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
+sha2.workspace = true
 glam.workspace = true
 pollster.workspace = true

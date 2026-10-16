@@ -118,6 +118,6 @@ export function classificationShortcutFromKey(key: string, code?: string): Class
  * Photo double-click: inspect the pointed detail at 100 %, or fit again when already at 100 %.
  * Any zoom the user reached by wheel counts as "not fitted", so the first double-click goes to 100 %.
  */
-export function resolveDoubleClickInspect(current: 'fit' | 'actual'): 'fit' | 'actual' {
+export function resolveDoubleClickInspect(current: 'fit' | 'fill' | 'actual'): 'fit' | 'fill' | 'actual' {
   return current === 'actual' ? 'fit' : 'actual';
 }
