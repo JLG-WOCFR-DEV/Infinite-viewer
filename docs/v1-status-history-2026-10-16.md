@@ -398,3 +398,43 @@ Le [checkpoint](../artifacts/v1-finalisation/library-switcher-client-2026-10-16/
 310 empreintes vérifiées aux sources de la qualification finale. Cette modification des tests et d’une
 dépendance de développement ne corrige pas les défauts natifs historiques ; aucune campagne native
 supplémentaire n’a été lancée. Le diagnostic Photo attend toujours la réponse à la disponibilité demandée.
+
+## Diagnostic natif de la reprise Photo après disponibilité confirmée
+
+Le [parcours ciblé](../artifacts/v1-finalisation/query-resume-2026-10-16/native-diagnostic/summary.json)
+passe ses **deux phases**, seed puis nouveau processus, en 14,5 secondes, sans retry. Il utilise le checkout
+propre `f86dede` dont seuls les documents diffèrent du commit instrumenté `f241da1`, et les binaires déjà
+construits dont les empreintes restent inchangées. Le frontend plus récent de la sélection Moodboards
+complète n’est donc pas qualifié par cette campagne.
+
+La [trace verify](../artifacts/v1-finalisation/query-resume-2026-10-16/native-diagnostic/source-query-resume-verify.json)
+montre la reprise commencée à 53 ms, le chargement de la page 595 terminé à 275 ms, les 600 sélections et
+l’index 599 restaurés, puis `resume:complete = true` à 285 ms et Photo à 286 ms. Le premier rafraîchissement
+arrive à 3 764 ms, après la reprise. Les compteurs d’intention restent `1:0:0`. Les assertions vérifient
+également sources surveillées, filtre, tri, sélection hors page, rendu Photo et retour Grille.
+
+Ce passage ne reproduit pas l’entrelacement du contre-exemple réduit. L’anomalie native historique reste
+ouverte ; aucune correction fonctionnelle n’est revendiquée. La prochaine preuve doit imposer un
+rafraîchissement pendant la reprise puis vérifier le maintien de l’intention utilisateur. La campagne
+est terminée et le Mac a été rendu disponible à l’utilisateur.
+
+## Banc de phases de l’ajout complet
+
+Le nouveau producteur de mesure et ses appels sont compilés uniquement sous `cfg(test)`. Il appelle les
+vraies APIs du catalogue et sépare résolution, placement, écritures, historique, reçu/révision et commit.
+Le mode avec observation détaillée alterne avec le mode sans lectures d’horloge par phase ; chaque mode
+conserve ses échantillons bruts. Les petits temps de placement comprennent le surcoût d’instrumentation.
+La méthode précise ces limites et ne qualifie ni l’IPC ni le renderer ni les délais du produit.
+
+Le [premier contrôle](../artifacts/v1-finalisation/board-append-phases-2026-10-16/quality-first/summary.json)
+révèle un oubli du montage synthétique : les sources n’étaient pas choisies avant la création de requête.
+Le montage utilise maintenant `choose_sources`. Les cinq diagnostics Clippy sont corrigés sans allowance.
+Les deux tests du banc passent : nettoyage de l’observation après erreur, refus d’imbrication, échantillons
+bruts et exactitude Annuler/Rétablir pour les deux résolveurs. Format, Clippy strict et check desktop passent.
+
+La [suite catalogue complète](../artifacts/v1-finalisation/board-append-phases-2026-10-16/quality-final/summary.json)
+termine avec **244 succès sur 247, trois timeouts et 18 tests ignorés**. Le double ajout de 50 000,
+Scale 50k et Translate 50k dépassent le délai existant de 60 secondes, sans retry. Le premier cas avait
+passé en 37,686 secondes dans une campagne antérieure. La charge du Mac est observée autour de 40 pendant
+ce nouveau timeout ; cela ne prouve pas sa cause. Ces échecs restent ouverts. Le banc optimisé peut servir
+au diagnostic malgré cette suite rouge : son exécution ne constitue pas un gate de livraison réussi.

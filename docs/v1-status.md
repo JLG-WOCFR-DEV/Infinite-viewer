@@ -14,8 +14,8 @@ Sur `65815a2`, les quatre fichiers natifs concernés par l'isolation passent **3
 binaire applicatif ; la suite navigateur complète passe **94 cas sur 94**, sans erreur Vite ni rechargement
 de dépendances. Ces résultats ciblés ne remplacent pas la campagne générale ni celle de redémarrage.
 Sur `f241da1`, une instrumentation temporaire limitée aux E2E conserve ce résultat navigateur de **94/94**
-et reste absente du bundle de production. Le binaire de diagnostic est prêt ; son parcours natif attend
-la confirmation de disponibilité du Mac. Les contrôles Rust desktop passent : check, Clippy strict,
+et reste absente du bundle de production. Le diagnostic natif ciblé passe ensuite ses deux phases sur le checkout propre `f86dede`, avec ce même
+binaire : la reprise précède les rafraîchissements dans cette trace, sans reproduire la concurrence suspectée. Les contrôles Rust desktop passent : check, Clippy strict,
 **193 tests réussis et 9 volontairement ignorés**, documentation stricte.
 Le socle d’historique Moodboards est maintenant enregistré dans `2a7b7f4` : **236 tests catalogue réussis**,
 17 ignorés, et **94/94 cas navigateur** sur ce commit propre. La commande native d’ajout complet est ensuite
@@ -28,19 +28,22 @@ Sur `fce36be`, les tests de changement de bibliothèque utilisent un client Reac
 nettoyage : **956 tests JavaScript et 96/96 cas navigateur** passent. React Doctor ne relève plus d’erreur :
 **82/100, 29 avertissements sur le périmètre complet**, et 18 sur le périmètre modifié. Le hook applicatif
 est inchangé ; le test prouve aussi le refus d’une réponse tardive après démontage.
+Le nouveau banc des phases d’ajout est réservé aux tests. Sa qualification ciblée et Clippy passent ;
+la campagne catalogue complète compte **244 succès, 3 timeouts et 18 tests ignorés**. Les timeouts de
+60 secondes touchent le double ajout 50k, Scale 50k et Translate 50k. Cette campagne reste rouge.
 
-| Lot                     | État actuel                                                                                                                                                                                                                            | Prochaine action                                                                                           |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| P0 Sauvegarde           | `418bb93` et 69 rapports sauvegardés hors du volume de développement ; restauration et empreintes vérifiées.                                                                                                                           | Conserver cette sauvegarde ; push après les gates requis.                                                  |
-| P1 Référence, F0        | Référence cœur : 862 succès, 3 timeouts, 25 ignorés. Desktop courant : Clippy strict, 194 tests réussis, 9 ignorés. JavaScript : 956 tests ; navigateur : 96/96. Audit npm courant : zéro vulnérabilité ; couverture frontend mesurée. | Diagnostiquer les trois timeouts, puis terminer la couverture Rust.                                        |
-| P2 Performance, F6      | 37 régressions Rust optimisées passent après écriture groupée. Les mesures 50k restent au-dessus de l'objectif de 100 ms au p95 et sont affectées par la charge machine.                                                               | Mesurer les phases sur machine disponible ; expliquer l'écart historique sans modifier les budgets.        |
-| P3 Fiabilité native, F1 | `2c4f390` : 83/86 cas généraux et 9/10 phases de redémarrage. Après isolation sur `65815a2` : 34/34 cas ciblés réussis. Trace de reprise Photo prête sur `f241da1` ; les deux défauts restent ouverts.                                 | Observer la reprise Photo instrumentée ; diagnostiquer aussi la récupération intermittente de renommage.   |
-| P4 Structure et qualité | React Doctor complet : 82/100, zéro erreur et 29 avertissements. Périmètre modifié : 82/100, zéro erreur et 18 avertissements.                                                                                                         | Corriger ou justifier les diagnostics ; ne pas confondre les deux périmètres.                              |
-| P5 Parcours, F2–F5      | Historique 27, commande native et frontend d’ajout complet jusqu’à 50 000 identités implémentés. 245 tests catalogue, 956 tests JavaScript et 96 cas navigateur passent ; captures immuables et relances incertaines couvertes.        | Qualifier le parcours Tauri, puis mesurer les phases optimisées de l’ajout.                                |
-| P6 Production, F8       | Contrôles E2E exclus du bundle de production ; dépendances npm corrigées et bundles vérifiés. Bundle Tauri désactivé, CSP et intégration ONNX signée encore à faire.                                                                   | Préparer worker, composants signés, CSP, notices et paquet autonome.                                       |
-| P7 Recette macOS, F6–F7 | Pas de candidat installé qualifié sur corpus réel.                                                                                                                                                                                     | Performance produit, couleurs, accessibilité, installation, migration et récupération.                     |
-| P8 DMG, F8              | Compte et certificat annoncés disponibles ; la recherche depuis l'hôte après déverrouillage ne trouve toujours aucune identité de signature valide dans les trousseaux par défaut.                                                     | Résoudre l'accès à l'identité après préparation du paquet, puis signer, notariser et contrôler Gatekeeper. |
-| P9 Windows              | Différé après macOS, sans qualification native actuelle.                                                                                                                                                                               | Rejouer les gates sur une machine Windows avant distribution.                                              |
+| Lot                     | État actuel                                                                                                                                                                                                                                                              | Prochaine action                                                                                           |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| P0 Sauvegarde           | `418bb93` et 69 rapports sauvegardés hors du volume de développement ; restauration et empreintes vérifiées.                                                                                                                                                             | Conserver cette sauvegarde ; push après les gates requis.                                                  |
+| P1 Référence, F0        | Référence cœur : 862 succès, 3 timeouts, 25 ignorés. Desktop courant : Clippy strict, 194 tests réussis, 9 ignorés. JavaScript : 956 tests ; navigateur : 96/96. Catalogue récent : 244 succès, 3 timeouts, 18 ignorés. Audit npm : zéro vulnérabilité.                  | Diagnostiquer les trois timeouts, puis terminer la couverture Rust.                                        |
+| P2 Performance, F6      | 37 régressions Rust optimisées passent après écriture groupée. Les mesures 50k restent au-dessus de l'objectif de 100 ms au p95 et sont affectées par la charge machine.                                                                                                 | Mesurer les phases sur machine disponible ; expliquer l'écart historique sans modifier les budgets.        |
+| P3 Fiabilité native, F1 | `2c4f390` : 83/86 cas généraux et 9/10 phases de redémarrage. Après isolation sur `65815a2` : 34/34 cas ciblés réussis. Diagnostic Photo sur le binaire `f241da1` : 2/2 phases réussies, sans reproduction de la concurrence suspectée ; défauts historiques ouverts.    | Reproduire la concurrence reprise/rafraîchissement ; diagnostiquer aussi la récupération de renommage.     |
+| P4 Structure et qualité | React Doctor complet : 82/100, zéro erreur et 29 avertissements. Périmètre modifié : 82/100, zéro erreur et 18 avertissements.                                                                                                                                           | Corriger ou justifier les diagnostics ; ne pas confondre les deux périmètres.                              |
+| P5 Parcours, F2–F5      | Historique 27, commande native et frontend d’ajout complet jusqu’à 50 000 identités implémentés. 956 tests JavaScript et 96 cas navigateur passent ; captures immuables et relances incertaines couvertes. Double ajout 50k en timeout dans la dernière suite catalogue. | Qualifier le parcours Tauri, puis mesurer les phases optimisées de l’ajout.                                |
+| P6 Production, F8       | Contrôles E2E exclus du bundle de production ; dépendances npm corrigées et bundles vérifiés. Bundle Tauri désactivé, CSP et intégration ONNX signée encore à faire.                                                                                                     | Préparer worker, composants signés, CSP, notices et paquet autonome.                                       |
+| P7 Recette macOS, F6–F7 | Pas de candidat installé qualifié sur corpus réel.                                                                                                                                                                                                                       | Performance produit, couleurs, accessibilité, installation, migration et récupération.                     |
+| P8 DMG, F8              | Compte et certificat annoncés disponibles ; la recherche depuis l'hôte après déverrouillage ne trouve toujours aucune identité de signature valide dans les trousseaux par défaut.                                                                                       | Résoudre l'accès à l'identité après préparation du paquet, puis signer, notariser et contrôler Gatekeeper. |
+| P9 Windows              | Différé après macOS, sans qualification native actuelle.                                                                                                                                                                                                                 | Rejouer les gates sur une machine Windows avant distribution.                                              |
 
 ## Défauts à traiter
 
@@ -49,17 +52,31 @@ est inchangé ; le test prouve aussi le refus d’une réponse tardive après d�
   reproduit l'abandon de la reprise lorsqu'un rafraîchissement arrive pendant la réconciliation de sélection.
   Une trace E2E bornée relève maintenant l'ordre des appels, révisions, compteurs et transitions de mode,
   sans chemins ni identités du catalogue. Le lien causal avec l'échec natif reste à mesurer ; aucun correctif
-  applicatif n'est encore livré. L'instrumentation marquée `[DEBUG-iv-source-resume]` doit être retirée après diagnostic.
+  applicatif n'est encore livré. Le diagnostic natif ciblé du checkout `f86dede` passe les deux phases :
+  Photo à l’index 599 et 600 éléments sélectionnés sont restaurés avant les rafraîchissements observés.
+  Ce succès n’explique pas l’échec antérieur. L'instrumentation marquée `[DEBUG-iv-source-resume]` doit être retirée après diagnostic.
 - **Smoke partagé** : le dépôt de dossiers voit quatre images au lieu d'une, puis la reprise de renommage
   et la note ne trouvent pas leur sélection. Avec des profils neufs, dépôt et note passent ; la reprise
   atteint la récupération native puis échoue avec `rename startup recovery failed`. Les trois cas sont
   séparés en fichiers indépendants, avec leurs assertions et délais conservés : les 34 cas concernés passent.
   L'échec isolé de récupération reste inexpliqué et ouvert malgré ce passage réussi.
-- **Rust et performance** : Scale 50k, Translate 50k et le cycle de renommage de 1 000 fichiers dépassent
+- **Rust et performance** : le double ajout 50k dépasse aussi le délai dans la dernière campagne catalogue,
+  après un passage antérieur en 37,686 s. Scale 50k, Translate 50k et le cycle de renommage de 1 000 fichiers dépassent
   60 secondes. La rétention d'historique, le focus natif et la création de session Chrome conservent aussi
   des échecs intermittents historiques inexpliqués. Un passage réussi ne les ferme pas.
 
 ## Preuves principales
+
+- [Qualification du banc de phases](../artifacts/v1-finalisation/board-append-phases-2026-10-16/quality-final/summary.json) :
+  tests ciblés, format, Clippy strict et check desktop passent. La suite catalogue reste rouge :
+  244 succès, trois timeouts à 60 secondes, 18 tests ignorés, sans retry.
+  [Observation de charge du Mac](../artifacts/v1-finalisation/board-append-phases-2026-10-16/host-observation.json) :
+  autour de 40 pendant un timeout ; corrélation observée, cause non établie.
+
+- [Diagnostic natif Photo, deux phases réussies](../artifacts/v1-finalisation/query-resume-2026-10-16/native-diagnostic/summary.json)
+  et [trace de reprise](../artifacts/v1-finalisation/query-resume-2026-10-16/native-diagnostic/source-query-resume-verify.json) :
+  sources du checkout figé et empreintes binaires inchangées, profil isolé, aucun retry. Reprise terminée à
+  285 ms depuis l’enregistrement de la trace ; premier rafraîchissement à 3 764 ms. Ces temps sont diagnostiques.
 
 - [`fce36be` : preuves consolidées du client React de test](../artifacts/v1-finalisation/library-switcher-client-2026-10-16/checkpoint.json),
   [956 tests JavaScript, format, lint, types et React Doctor](../artifacts/v1-finalisation/library-switcher-client-2026-10-16/quality-final/summary.json)
