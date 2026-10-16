@@ -39,6 +39,11 @@ categories = [
 license = "MIT"
 repository = "https://github.com/webdriverio/desktop-mobile"
 
+[package.metadata.cargo-machete]
+# cairo-rs enables PNG output used through gtk::cairo in src/platform/linux.rs.
+# tauri-plugin is called by build.rs; Machete 0.9.2 metadata analysis misses that build dependency.
+ignored = [ "cairo-rs", "tauri-plugin" ]
+
 [lib]
 name = "tauri_plugin_wdio_webdriver"
 path = "src/lib.rs"

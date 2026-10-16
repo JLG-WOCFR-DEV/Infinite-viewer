@@ -36,6 +36,7 @@ La sauvegarde privée autorisée porte toujours sur `418bb93`.
 - [Suite Rust cœur complète sur `56dfa0a` : 862 succès et 3 timeouts](../artifacts/v1-finalisation/core-quality-2026-10-16/nextest/summary.json).
 - [Contrôles auxiliaires Rust sur `c14023e`](../artifacts/v1-finalisation/core-quality-2026-10-16/auxiliary/summary.json) : livraison locale et HDR synthétique réussis ; politique de dépendances en échec faute de cache complet. L'[analyse Machete est invalide malgré son code zéro](../artifacts/v1-finalisation/core-quality-2026-10-16/machete-assessment.json).
 - [Gate Machete strict : régressions et contrôles réussis](../artifacts/v1-finalisation/core-quality-2026-10-16/machete-followup/summary.json), après [deux échecs reproduits](../artifacts/v1-finalisation/core-quality-2026-10-16/machete-contract-red.log). Son [rejeu hors ligne](../artifacts/v1-finalisation/core-quality-2026-10-16/machete-offline/summary.json) refuse correctement les métadonnées incomplètes du pilote vendorié ; l'audit de licences révèle deux dépendances Windows BSL-1.0 encore à examiner.
+- [Analyse complète Machete et politique de dépendances réussies](../artifacts/v1-finalisation/core-quality-2026-10-16/machete-policy/summary.json), après [relevé des usages indirects du pilote](../artifacts/v1-finalisation/core-quality-2026-10-16/machete-complete/summary.json). Les exceptions exactes et les textes de licence examinés sont documentés dans la [stratégie qualité](quality-strategy.md#dependency-policy).
 - [Régression E2E en production reproduite](../artifacts/v1-finalisation/production-boundary-2026-10-16/red/summary.json) et [contrôle des deux bundles corrigés](../artifacts/v1-finalisation/production-boundary-2026-10-16/green/production-frontend.json).
 - [Navigateur `497f8e0` : 94 cas réussis](../artifacts/v1-finalisation/production-boundary-2026-10-16/browser/summary.json) et [construction native fraîche, avec empreintes](../artifacts/v1-finalisation/production-boundary-2026-10-16/native-build/summary.json).
 - [Redémarrages sur `497f8e0` : quatre scénarios complets, un seed en échec](../artifacts/v1-finalisation/production-boundary-2026-10-16/native-restart/summary.json).
@@ -98,6 +99,14 @@ et le cycle de renommage de 1 000 fichiers. Le passage isolé de Scale en 32,056
 La rétention d'historique passe cette fois en 20,545 s ; son intermittence reste inexpliquée. Les délais et
 le profil restent inchangés, avec deux threads de test et un groupe natif limité à un test. L'arbre reste
 propre durant toute la campagne. Les autres gates, notamment documentation, couverture et desktop, restent ouverts.
+
+Les smoke de livraison locale et de HDR synthétique passent ensuite sur `c14023e`. Le gate Machete a été
+durci dans `df764ac` : une erreur d'analyse ne peut plus passer grâce au seul code zéro. Après préparation
+explicite des caches principal et vendorié, les deux lockfiles restent identiques. L'analyse complète,
+les bans, licences et sources passent hors ligne avec des exceptions limitées et justifiées : deux usages
+indirects dans le seul pilote vendorié et BSL-1.0 pour `clipboard-win 5.4.1`/`error-code 3.4.0` seulement.
+Les avertissements de versions multiples restent visibles. Cette preuve n'inclut ni les avis de vulnérabilité
+à jour ni les notices du paquet final ; ces vérifications restent ouvertes.
 
 Le contrôle de production reproduit d'abord quatre échecs unitaires et la présence du bridge, des fixtures,
 du registre et de WDIO dans le bundle contaminé par les variables E2E. Après correction, ces cinq modules

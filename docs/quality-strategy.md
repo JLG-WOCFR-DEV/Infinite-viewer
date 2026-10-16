@@ -162,9 +162,24 @@ fait partie de `validate:local`. Le cache hors ligne doit couvrir le verrou prin
 vendorié, dont le manifeste est indépendant ; une préparation explicite peut utiliser `cargo fetch --locked`
 pour chacun. Les gates n'activent pas le réseau automatiquement.
 
+Le pilote `third_party/tauri-plugin-wdio-webdriver` conserve deux exceptions Machete locales :
+`cairo-rs` active la fonctionnalité PNG utilisée via `gtk::cairo::ImageSurface::write_to_png` dans
+`src/platform/linux.rs`, et `tauri-plugin` est appelé directement par `build.rs`. La détection de Machete
+0.9.2 les signale malgré ces usages. Aucun autre paquet ni dépendance n'est exclu de l'analyse.
+
 `cargo-deny` évalue le graphe des cibles distribuées : macOS Apple Silicon/Intel et Windows x64/ARM64. Les dépendances
 GTK ajoutées au lockfile par Tauri pour Linux ne font pas partie de ce graphe. Les dépendances par chemin entre crates
 privées sont autorisées, tandis que les versions wildcard provenant d’un registre restent interdites.
+
+Le 16 octobre 2026, le graphe Windows d'`arboard 3.6.1` a révélé `clipboard-win 5.4.1` et
+`error-code 3.4.0`, déclarés sous BSL-1.0. Les exceptions de licence sont limitées à ces deux versions.
+La revue utilise le [texte de Boost](https://www.boost.org/LICENSE_1_0.txt), les manifests publiés et les
+licences aux commits enregistrés dans leurs archives Cargo :
+[clipboard-win, `3b27cf2`](https://github.com/DoumanAsh/clipboard-win/blob/3b27cf2bfd1adcfa6e0264eb51c1025ddaf0f342/LICENSE)
+et [error-code, `e4615e5`](https://github.com/DoumanAsh/error-code/blob/e4615e514db3ff64f5f1b328b4865b20a3dcdbc3/LICENSE).
+L'archive `clipboard-win` n'inclut pas son fichier LICENSE ; le texte doit être repris depuis ce commit
+pour la préparation des notices. Conserver les mentions de copyright et le texte de licence pour les
+redistributions de sources. La vérification des notices du paquet réellement embarqué reste un gate distinct.
 
 `cargo audit` analyse tout le lockfile et échoue sur les vulnérabilités. Ses avis informatifs restent visibles sans
 faire échouer le gate local ; `cargo-deny` continue en parallèle de refuser les avis `unsound` et les versions yanked

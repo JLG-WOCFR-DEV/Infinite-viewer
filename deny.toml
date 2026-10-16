@@ -43,5 +43,8 @@ exceptions = [
   { crate = "hexf-parse@0.2.1", allow = [ "CC0-1.0" ] },
   # Required by the cross-platform library watcher; keep CC0 scoped to the exact audited release.
   { crate = "notify@8.2.0", allow = [ "CC0-1.0" ] },
+  # arboard's Windows clipboard backend; exact upstream license review in docs/quality-strategy.md.
+  { crate = "clipboard-win@5.4.1", allow = [ "BSL-1.0" ] },
+  { crate = "error-code@3.4.0", allow = [ "BSL-1.0" ] },
 ]
 private = { ignore = true }
