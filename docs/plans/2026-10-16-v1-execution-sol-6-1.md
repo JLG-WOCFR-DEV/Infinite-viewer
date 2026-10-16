@@ -190,8 +190,9 @@ inspecter → modifier → annuler/rétablir → fermer → rouvrir fonctionne e
 
 ### P6 Préparer une application de production autonome
 
-La licence MIT et Apple Silicon sont confirmées. Arrêter la version minimale de macOS et vérifier les éléments
-de signature. Auditer les licences
+La licence MIT et Apple Silicon sont confirmées. Le runtime ONNX fourni indique `minos 14.0` : retenir
+macOS 14 comme minimum technique provisoire du paquet qui l'inclut, puis auditer les autres dépendances et
+qualifier cette cible avant d'annoncer sa compatibilité. Vérifier les éléments de signature. Auditer les licences
 des dépendances et préparer notices, icônes, version et identité du paquet.
 
 Créer une configuration release avec bundle actif, CSP minimale testée et capabilities nécessaires.
@@ -200,6 +201,21 @@ Vérifier l'absence des commandes, plugins, fixtures et portes de contrôle E2E 
 [documentation Tauri](https://v2.tauri.app/security/csp/).
 
 Inclure et résoudre le worker média et les ressources nécessaires depuis le paquet installé, hors du dépôt.
+Le détecteur optionnel Magika ajoute un second exécutable et ONNX. L'essai de signature sur une copie du
+runtime confirme que son empreinte change : la comparaison actuelle avec le hash amont doit évoluer sans
+supprimer l'authentification du composant. Préparer pour revue Astra le contrat suivant : vérification amont
+avant staging, signature des composants, inventaire final scellé par la signature de l'application, puis
+validation native de cette signature et des empreintes avant chargement. Les tests doivent refuser un runtime,
+un worker ou un inventaire altéré et conserver le comportement optionnel en cas d'indisponibilité.
+
+Les exécutables vont dans `Contents/MacOS`, les bibliothèques dans `Contents/Frameworks` et les notices dans
+`Contents/Resources` ; adapter les résolveurs à ces emplacements. Tauri fournit les mécanismes de
+[bundle et de fichiers macOS](https://v2.tauri.app/distribute/macos-application-bundle/). Signer les composants
+de l'intérieur vers l'extérieur et vérifier le paquet final selon les
+[instructions Apple](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac/).
+La recette doit couvrir les miniatures `ivthumb`, les styles dynamiques et l'IPC avec la CSP de production,
+ainsi que le refus d'un build contaminé par les variables ou features E2E.
+
 Évaluer `macOSPrivateApi` pour ce chemin DMG ; son retrait doit dépendre d'un besoin concret de compatibilité
 ou de distribution. Le Mac App Store ne fait pas partie de la première livraison choisie.
 
