@@ -1,4 +1,4 @@
-// [DEBUG-iv-source-resume] One-shot native-response barrier; excluded from production builds.
+// One-shot native-response barrier for the restart regression; excluded from production builds.
 const ARM_KEY = 'infinite-viewer.e2e.source-query-resume-barrier';
 export const RESUME_BARRIER_TIMEOUT_MS = 15_000;
 type Stage = 'idle' | 'armed' | 'resolving' | 'waiting' | 'released' | 'expired' | 'cancelled';

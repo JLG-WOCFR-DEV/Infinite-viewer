@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const e2eRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const singleRunner = resolve(e2eRoot, 'scripts/run-desktop-restart-e2e.mjs');
+const sourceQuerySpec = './specs/desktop/restart-source-query.e2e.ts';
 
 export async function discoverRestartSpecs() {
   const entries = await readdir(resolve(e2eRoot, 'specs/desktop'), { withFileTypes: true });
@@ -14,11 +15,14 @@ export async function discoverRestartSpecs() {
     .toSorted();
 }
 
-function runSingleSpec(spec) {
+function runSingleSpec(spec, interleaving) {
+  const env = { ...process.env, INFINITE_VIEWER_RESTART_SPEC: spec };
+  delete env.INFINITE_VIEWER_RESUME_INTERLEAVING;
+  if (interleaving) env.INFINITE_VIEWER_RESUME_INTERLEAVING = interleaving;
   return new Promise((resolveRun) => {
     const child = spawn(process.execPath, [singleRunner], {
       cwd: e2eRoot,
-      env: { ...process.env, INFINITE_VIEWER_RESTART_SPEC: spec },
+      env,
       stdio: 'inherit',
     });
     child.once('error', () => resolveRun({ code: null, signal: null, launchFailed: true }));
@@ -29,9 +33,17 @@ function runSingleSpec(spec) {
 export async function runRestartSuite(specs, run = runSingleSpec) {
   if (specs.length === 0) throw new Error('No two-process restart scenarios were discovered.');
   const results = [];
-  for (const spec of specs) {
+  const scenarios = specs.flatMap((spec) =>
+    spec === sourceQuerySpec
+      ? [
+          { spec, interleaving: null },
+          { spec, interleaving: 'watch-refresh' },
+        ]
+      : [{ spec, interleaving: null }],
+  );
+  for (const { spec, interleaving } of scenarios) {
     // oxlint-disable-next-line no-await-in-loop -- Native restart scenarios own one application bundle and must run serially.
-    results.push({ spec, ...(await run(spec)) });
+    results.push({ spec, interleaving, ...(await run(spec, interleaving)) });
   }
   return { passed: results.every((result) => result.code === 0 && !result.launchFailed), results };
 }

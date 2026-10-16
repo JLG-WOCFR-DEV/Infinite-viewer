@@ -14,7 +14,7 @@ export const config: WdioTauriConfig = {
           [
             PerSpecJunitReporter,
             {
-              outputDir: `./artifacts/desktop/source-restart/${process.env['INFINITE_VIEWER_RESTART_PHASE']}`,
+              outputDir: `./artifacts/desktop/source-restart${process.env['INFINITE_VIEWER_RESUME_INTERLEAVING'] === 'watch-refresh' ? '/watch-refresh' : ''}/${process.env['INFINITE_VIEWER_RESTART_PHASE']}`,
             },
           ],
         ],

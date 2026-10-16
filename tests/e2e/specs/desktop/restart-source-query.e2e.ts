@@ -1,6 +1,6 @@
 import { expect } from '@wdio/globals';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { Schema } from 'effect';
 import { SourceQueryResumeSchema } from '@infinite-viewer/contracts';
 import { decodeSourceQueryView } from '../../source-query-view-support';
@@ -9,7 +9,7 @@ import { expandBrowseFilters } from '../../viewer-ui-support';
 const phase = process.env['INFINITE_VIEWER_RESTART_PHASE'];
 const interleaving = process.env['INFINITE_VIEWER_RESUME_INTERLEAVING'];
 if (interleaving !== undefined && interleaving !== 'watch-refresh')
-  throw new Error('Unsupported source resume interleaving diagnostic');
+  throw new Error('Unsupported source resume interleaving scenario');
 const SOURCE_QUERY_RESUME_KEY = 'infinite-viewer.source-query-resume.v1';
 const directory = process.env['INFINITE_VIEWER_RESTART_LIBRARY'];
 const statePath = process.env['INFINITE_VIEWER_RESTART_STATE'];
@@ -57,36 +57,26 @@ async function barrierStage() {
 }
 async function rescanWhileResumeIsHeld(rootId: string) {
   await browser.waitUntil(async () => (await barrierStage()) === 'waiting');
-  const previousSequence = await browser.execute(() => {
-    const bridge = Reflect.get(window, 'infiniteViewerE2E');
-    const read = Reflect.get(bridge ?? {}, 'getSourceQueryResumeTrace');
-    if (typeof read !== 'function') throw new Error('Missing source resume trace');
-    const trace = Reflect.apply(read, bridge, []);
-    if (!Array.isArray(trace)) throw new Error('Invalid source resume trace');
-    return Number(Reflect.get(trace.at(-1) ?? {}, 'sequence') ?? 0);
-  });
+  const previousRevision = (await view()).query.revision;
   await browser.tauri.execute(
     ({ core }, id) => core.invoke('library_e2e_inject_watch_overflow', { rootId: id }),
     rootId,
   );
   await browser.waitUntil(() =>
-    browser.execute((after) => {
+    browser.execute((before) => {
       const bridge = Reflect.get(window, 'infiniteViewerE2E');
-      const read = Reflect.get(bridge ?? {}, 'getSourceQueryResumeTrace');
-      if (typeof read !== 'function') throw new Error('Missing source resume trace');
-      const trace = Reflect.apply(read, bridge, []);
+      const read = Reflect.get(bridge ?? {}, 'getSourceQueryReadState');
+      if (typeof read !== 'function') throw new Error('Missing source query read state');
+      const state = Reflect.apply(read, bridge, []);
+      if (typeof state !== 'object' || state === null) throw new Error('Invalid source query read state');
+      const revision = Reflect.get(state, 'revision');
       return (
-        Array.isArray(trace) &&
-        trace.some((entry) => {
-          const sequence = Reflect.get(entry ?? {}, 'sequence');
-          return (
-            typeof sequence === 'number' &&
-            sequence > after &&
-            Reflect.get(entry ?? {}, 'event') === 'refresh:complete'
-          );
-        })
+        typeof revision === 'number' &&
+        revision > before &&
+        Reflect.get(state, 'loading') === false &&
+        Reflect.get(state, 'failed') === false
       );
-    }, previousSequence),
+    }, previousRevision),
   );
   expect(await barrierStage()).toBe('waiting');
   expect(
@@ -100,37 +90,6 @@ async function rescanWhileResumeIsHeld(rootId: string) {
 }
 
 describe(`multi-source restart (${phase})`, () => {
-  afterEach(async function () {
-    try {
-      const diagnostic = await browser.execute(() => {
-        const bridge = Reflect.get(window, 'infiniteViewerE2E');
-        const read = Reflect.get(bridge ?? {}, 'getSourceQueryResumeTrace');
-        if (typeof read !== 'function') throw new Error('Missing source restart diagnostic');
-        const barrier = Reflect.get(bridge ?? {}, 'getSourceQueryResumeBarrier');
-        if (typeof barrier !== 'function') throw new Error('Missing source restart barrier diagnostic');
-        return { trace: Reflect.apply(read, bridge, []), barrier: Reflect.apply(barrier, bridge, []) };
-      });
-      const output = resolve('artifacts', 'desktop');
-      await mkdir(output, { recursive: true });
-      await writeFile(
-        join(output, `source-query-resume-${phase}.json`),
-        JSON.stringify(
-          {
-            diagnostic: '[DEBUG-iv-source-resume]',
-            phase,
-            interleaving: interleaving ?? null,
-            ...diagnostic,
-          },
-          null,
-          2,
-        ),
-      );
-    } catch (cause: unknown) {
-      // Preserve the original restart failure if the diagnostic channel is also unavailable.
-      if (this.currentTest?.state !== 'failed') throw cause;
-      console.warn('[DEBUG-iv-source-resume] Diagnostic capture unavailable');
-    }
-  });
   if (phase === 'seed') {
     it('persists the actual off-page Photo and its query view before the process exits', async function () {
       this.timeout(120_000);

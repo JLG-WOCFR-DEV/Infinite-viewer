@@ -43,7 +43,7 @@ import { installSourceScanE2EAdapter } from './services/source-scan-service';
 import type { AssetSelectionMode } from './stores/library-selection';
 import { useLibraryStore } from './stores/use-library-store';
 import { createSourceQueryRenameE2EAdapter } from './source-query-rename-e2e-adapter';
-import { sourceQueryForE2E, sourceQueryResumeTraceForE2E } from './source-query-e2e-registry';
+import { sourceQueryForE2E, sourceQueryReadStateForE2E } from './source-query-e2e-registry';
 import {
   armSourceQueryResumeBarrier,
   getSourceQueryResumeBarrier,
@@ -122,7 +122,7 @@ interface InfiniteViewerE2EBridge {
   readonly getSourceQueryContext: () => SourceQuery | null;
   readonly getSourceQueryOrderLength: () => number;
   readonly selectAllFixtureQueryItems: () => number;
-  readonly getSourceQueryResumeTrace: typeof sourceQueryResumeTraceForE2E;
+  readonly getSourceQueryReadState: typeof sourceQueryReadStateForE2E;
   readonly armSourceQueryResumeBarrier: typeof armSourceQueryResumeBarrier;
   readonly getSourceQueryResumeBarrier: typeof getSourceQueryResumeBarrier;
   readonly releaseSourceQueryResumeBarrier: typeof releaseSourceQueryResumeBarrier;
@@ -1112,7 +1112,7 @@ export function installE2EBridge(): void {
       workspace.selectSet(items.map((item) => item.itemId));
       return items.length;
     },
-    getSourceQueryResumeTrace: sourceQueryResumeTraceForE2E,
+    getSourceQueryReadState: sourceQueryReadStateForE2E,
     armSourceQueryResumeBarrier,
     getSourceQueryResumeBarrier,
     releaseSourceQueryResumeBarrier,

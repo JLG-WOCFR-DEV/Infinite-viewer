@@ -43,4 +43,24 @@ describe('native restart suite', () => {
     }));
     expect(report.passed).toBe(false);
   });
+
+  it('runs the source restart both normally and across a real refresh, preserving either failure', async () => {
+    const source = './specs/desktop/restart-source-query.e2e.ts';
+    const calls = [];
+    const report = await runRestartSuite([source, 'later'], async (spec, interleaving) => {
+      calls.push([spec, interleaving]);
+      return { code: interleaving === 'watch-refresh' ? 1 : 0, signal: null, launchFailed: false };
+    });
+    expect(calls).toEqual([
+      [source, null],
+      [source, 'watch-refresh'],
+      ['later', null],
+    ]);
+    expect(report.passed).toBe(false);
+    expect(report.results.map(({ interleaving, code }) => [interleaving, code])).toEqual([
+      [null, 0],
+      ['watch-refresh', 1],
+      [null, 0],
+    ]);
+  });
 });
