@@ -8,6 +8,7 @@ import { Effect, Either, Schema } from 'effect';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { SourceQueryWorkspace } from '../source-query-workspace';
 import { registerSourceQueryForE2E } from '../source-query-e2e-registry';
+import { useUiStore } from '../stores/use-ui-store';
 import {
   browseSourceQuery,
   reconcileSourceQuerySelection,
@@ -61,7 +62,10 @@ export function useSourceQueryWorkspace(options: {
   const snapshot = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot, workspace.getSnapshot);
   useEffect(() => {
     if (import.meta.env.MODE !== 'e2e' && !import.meta.env.DEV) return undefined;
-    return registerSourceQueryForE2E(workspace);
+    return registerSourceQueryForE2E(workspace, {
+      readLayout: () => useUiStore.getState().layoutMode,
+      subscribe: useUiStore.subscribe,
+    });
   }, [workspace]);
   const active = snapshot.requested;
   useEffect(() => () => workspace.dispose(), [workspace]);

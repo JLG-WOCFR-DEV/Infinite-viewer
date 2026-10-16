@@ -1,6 +1,6 @@
 import { expect } from '@wdio/globals';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { Schema } from 'effect';
 import { SourceQueryResumeSchema } from '@infinite-viewer/contracts';
 import { decodeSourceQueryView } from '../../source-query-view-support';
@@ -41,6 +41,26 @@ async function processId(): Promise<number> {
 }
 
 describe(`multi-source restart (${phase})`, () => {
+  afterEach(async function () {
+    try {
+      const trace = await browser.execute(() => {
+        const bridge = Reflect.get(window, 'infiniteViewerE2E');
+        const read = Reflect.get(bridge ?? {}, 'getSourceQueryResumeTrace');
+        if (typeof read !== 'function') throw new Error('Missing source restart diagnostic');
+        return Reflect.apply(read, bridge, []);
+      });
+      const output = resolve('artifacts', 'desktop');
+      await mkdir(output, { recursive: true });
+      await writeFile(
+        join(output, `source-query-resume-${phase}.json`),
+        JSON.stringify({ diagnostic: '[DEBUG-iv-source-resume]', phase, trace }, null, 2),
+      );
+    } catch (cause: unknown) {
+      // Preserve the original restart failure if the diagnostic channel is also unavailable.
+      if (this.currentTest?.state !== 'failed') throw cause;
+      console.warn('[DEBUG-iv-source-resume] Diagnostic capture unavailable');
+    }
+  });
   if (phase === 'seed') {
     it('persists the actual off-page Photo and its query view before the process exits', async function () {
       this.timeout(120_000);
