@@ -195,10 +195,23 @@ fn source_append_query_resolves_5001_across_sources_and_preserves_occurrences_af
 
 #[test]
 fn source_append_50000_twice_counts_hidden_records_and_rejects_a_full_empty_board() -> TestResult {
+    let started = std::time::Instant::now();
+    let cpu_started = cpu_time::ThreadTime::now();
+    let phase = |name: &str| {
+        eprintln!(
+            "IV_APPEND_50K_PHASE {}",
+            json!({"phase": name, "elapsedMs": started.elapsed().as_secs_f64() * 1000.0,
+                "threadCpuMs": cpu_started.elapsed().as_secs_f64() * 1000.0})
+        );
+    };
+    phase("open-catalogue");
     let folder = tempfile::tempdir()?;
     let mut store = CatalogStore::open_in_memory(false)?;
+    phase("seed-50000");
     let (root, mut ids) = source_rows(&store, folder.path(), 50_000)?;
+    phase("materialize-query");
     let layout = query_layout(&mut store, &[root])?;
+    phase("prepare-selection");
     let query_ids = layout
         .items
         .iter()
@@ -206,8 +219,11 @@ fn source_append_50000_twice_counts_hidden_records_and_rejects_a_full_empty_boar
         .map(|item| item.item_id)
         .collect::<Vec<_>>();
     ids.reverse();
+    phase("create-document");
     let board = document(&mut store)?;
+    phase("prepare-command");
     let command = library_command(root, &ids)?;
+    phase("append-query-50000");
     apply(
         &mut store,
         board,
@@ -218,20 +234,28 @@ fn source_append_50000_twice_counts_hidden_records_and_rejects_a_full_empty_boar
             &BrowseClassificationFilter::default(),
         )?,
     )?;
+    phase("check-query-order");
     assert_eq!(locations(&store, board)?, ids);
+    phase("read-query-identities");
     let first_ids = occurrences(&store, board)?
         .iter()
         .map(|node| node.0)
         .collect::<std::collections::HashSet<_>>();
+    phase("undo-query-50000");
     apply(&mut store, board, &BoardCommand::Undo)?;
+    phase("append-library-50000");
     apply(&mut store, board, &command)?;
+    phase("check-library-order");
     assert_eq!(locations(&store, board)?, ids);
+    phase("check-library-identities");
     assert!(
         occurrences(&store, board)?
             .iter()
             .all(|node| !first_ids.contains(&node.0))
     );
+    phase("undo-library-50000");
     apply(&mut store, board, &BoardCommand::Undo)?;
+    phase("check-capacity-status");
     assert_eq!(store.board_document_status(board)?.2, 0);
     assert_eq!(
         store.connection.query_row(
@@ -241,14 +265,20 @@ fn source_append_50000_twice_counts_hidden_records_and_rejects_a_full_empty_boar
         )?,
         100_000
     );
+    phase("snapshot-before-rejection");
     let state = persistent_state(&store)?;
+    phase("reject-over-capacity");
     assert!(matches!(
         apply(&mut store, board, &library_command(root, &ids[..1])?),
         Err(CatalogError::BoardCapacityExceeded)
     ));
+    phase("snapshot-after-rejection");
     assert_eq!(persistent_state(&store)?, state);
+    phase("check-history-status");
     assert_eq!(store.board_history_status(board)?.redo_count, 1);
+    phase("quick-check");
     store.quick_check()?;
+    phase("complete");
     Ok(())
 }
 

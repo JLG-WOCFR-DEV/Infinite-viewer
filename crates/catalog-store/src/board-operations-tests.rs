@@ -4,6 +4,8 @@ use crate::{BoardNodeId, BoardNodeMutation, BoardTransform, CanvasRect, CatalogS
 mod presence;
 #[path = "board-source-append-tests.rs"]
 mod source_append;
+#[path = "board-state-hash-tests.rs"]
+mod state_hash;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 fn transform(x: f64) -> Result<BoardTransform, CatalogError> {
     Ok(BoardTransform {

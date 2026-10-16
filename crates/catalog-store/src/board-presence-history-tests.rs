@@ -3,7 +3,6 @@ use crate::{BoardAppendAsset, BoardCommand, BoardNodeId, CatalogError, CatalogSt
 use rusqlite::params;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 fn presence(ids: &[Uuid], present: bool) -> Value {
@@ -13,28 +12,7 @@ fn presence(ids: &[Uuid], present: bool) -> Value {
 // Include hidden composition, source evidence, spatial rows, receipts and the cursor.
 // Hash the rows so assertion failures cannot expose private catalogue source fields.
 pub(super) fn persistent_state(store: &CatalogStore) -> Result<[u8; 32], Box<dyn std::error::Error>> {
-    let mut hash = Sha256::new();
-    for query in [
-        "SELECT * FROM boards ORDER BY id",
-        "SELECT * FROM board_nodes ORDER BY id",
-        "SELECT * FROM board_node_sources ORDER BY node_id",
-        "SELECT * FROM board_spatial_entries ORDER BY spatial_id",
-        "SELECT * FROM board_spatial_index ORDER BY spatial_id",
-        "SELECT * FROM board_history ORDER BY board_id,sequence",
-        "SELECT * FROM board_history_state ORDER BY board_id",
-        "SELECT * FROM board_operation_receipts ORDER BY operation_id",
-    ] {
-        hash.update(query.as_bytes());
-        let mut statement = store.connection.prepare(query)?;
-        let columns = statement.column_count();
-        let mut rows = statement.query([])?;
-        while let Some(row) = rows.next()? {
-            for column in 0..columns {
-                hash.update(format!("{:?}", row.get::<_, rusqlite::types::Value>(column)?));
-            }
-        }
-    }
-    Ok(hash.finalize().into())
+    super::state_hash::digest(&store.connection)
 }
 
 fn replace_payloads(store: &CatalogStore, board: Uuid, before: &Value, after: &Value) -> TestResult {
@@ -525,5 +503,88 @@ fn presence_history_retention_and_branching_keep_absent_nodes_and_source_evidenc
     );
     assert_eq!(store.connection.query_row("SELECT COUNT(*) FROM board_node_sources s JOIN board_nodes n ON n.id=s.node_id WHERE n.board_id=?1", [other], |row| row.get::<_, i64>(0))?, 2);
     store.quick_check()?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "explicit debug-only state-hash cost diagnostic; not a product performance gate"]
+fn state_hash_cost_on_100000_hidden_nodes() -> TestResult {
+    let started = std::time::Instant::now();
+    let folder = tempfile::tempdir()?;
+    let mut store = CatalogStore::open_in_memory(false)?;
+    let (board, ids, _) = fixture(&mut store, folder.path())?;
+    apply(&mut store, board, &BoardCommand::Undo)?;
+    let tx = store.connection.unchecked_transaction()?;
+    tx.execute(
+        "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<99998)
+         INSERT INTO board_nodes(id,board_id,asset_id,location_id,node_kind,x,y,width,height,z_order,updated_at,present)
+         SELECT randomblob(16),seed.board_id,seed.asset_id,seed.location_id,seed.node_kind,
+                seed.x,seed.y,seed.width,seed.height,seq.n+1,seed.updated_at,0
+         FROM seq JOIN board_nodes seed ON seed.id=?1",
+        [ids[0]],
+    )?;
+    tx.execute(
+        "INSERT INTO board_node_sources
+         SELECT n.id,s.original_asset_id,s.original_location_id,s.original_root_id,
+                s.root_path_key,s.relative_path_key,s.file_id_key,s.byte_size,s.modified_at_seconds,
+                s.modified_at_nanoseconds,s.relative_path_display,s.media_type,s.image_width,s.image_height
+         FROM board_nodes n JOIN board_node_sources s ON s.node_id=?1
+         WHERE n.board_id=?2 AND n.id NOT IN (?1,?3)",
+        params![ids[0], board, ids[1]],
+    )?;
+    tx.commit()?;
+    for table in ["board_nodes", "board_node_sources"] {
+        assert_eq!(
+            store
+                .connection
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row
+                    .get::<_, i64>(0))?,
+            100_000
+        );
+    }
+    let setup_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let mut measurements = Vec::new();
+    for name in ["legacy-debug-format", "typed-bytes"] {
+        let tick = std::time::Instant::now();
+        let cpu = cpu_time::ThreadTime::now();
+        let digest = if name == "legacy-debug-format" {
+            super::state_hash::legacy_digest(&store.connection)?
+        } else {
+            super::state_hash::digest(&store.connection)?
+        };
+        std::hint::black_box(digest);
+        measurements.push(json!({"name":name,"wallMs":tick.elapsed().as_secs_f64()*1000.0,"threadCpuMs":cpu.elapsed().as_secs_f64()*1000.0}));
+    }
+    store.quick_check()?;
+    eprintln!(
+        "IV_STATE_HASH_PROBE {}",
+        json!({"nodeCount":100_000,"sourceEvidenceCount":100_000,"setupMs":setup_ms,"measurements":measurements,
+        "scope":"One debug-build diagnostic pair on the same in-memory synthetic catalogue; 100k hidden asset nodes and source evidence, small two-node history. Legacy first, typed second. All eight state queries retained. Not an optimized product benchmark or a whole-test result."})
+    );
+    Ok(())
+}
+
+#[test]
+fn state_fingerprint_covers_every_persistent_board_table() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let mut store = CatalogStore::open_in_memory(false)?;
+    fixture(&mut store, folder.path())?;
+    let original = persistent_state(&store)?;
+    for sql in [
+        "UPDATE boards SET name='changed'",
+        "UPDATE board_nodes SET locked=1",
+        "UPDATE board_node_sources SET relative_path_display='changed.png'",
+        "UPDATE board_spatial_entries SET min_x=min_x-1",
+        "UPDATE board_spatial_index SET min_x=min_x-1",
+        "UPDATE board_history SET byte_count=byte_count+1",
+        "UPDATE board_history_state SET next_sequence=next_sequence+1",
+        "UPDATE board_operation_receipts SET request_hash=zeroblob(32)",
+    ] {
+        let tx = store.connection.unchecked_transaction()?;
+        assert!(tx.execute(sql, [])? > 0);
+        assert_ne!(persistent_state(&store)?, original, "state change missed: {sql}");
+        tx.rollback()?;
+        assert_eq!(persistent_state(&store)?, original);
+    }
     Ok(())
 }
