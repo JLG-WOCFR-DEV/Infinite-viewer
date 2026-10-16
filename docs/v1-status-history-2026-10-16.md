@@ -366,3 +366,35 @@ Ces E2E navigateur utilisent des adaptateurs synthétiques : ils ne qualifient p
 ni l’historique SQLite du paquet installé. Les E2E natifs du nouveau parcours, ses mesures optimisées
 par phase et les anomalies natives historiques restent ouverts. La disponibilité du Mac pour le diagnostic
 Photo demandé précédemment attend toujours une réponse ; aucune nouvelle campagne native n’a été lancée.
+
+## Tests du changement de bibliothèque dans un client monté
+
+Le diagnostic React Doctor `no-prop-callback-in-render` provenait du test : il appelait une callback de
+capture pendant `renderToStaticMarkup`, puis utilisait le résultat du hook sans monter ses effets.
+Le [bilan initial complet](../artifacts/v1-finalisation/library-switcher-client-2026-10-16/baseline/summary.json)
+reproduit cette erreur et 29 avertissements. Le nouveau montage jsdom crée un root React sous StrictMode,
+clique un vrai bouton dans `act` et démonte le composant après chaque cas. Les quatre tests purs et les
+trois cas de propriété de la bibliothèque sont conservés. Deux cas vérifient l’état en attente, la
+sérialisation des clics et le refus d’un résultat reçu après démontage.
+
+La [contre-épreuve par mutation](../artifacts/v1-finalisation/library-switcher-client-2026-10-16/mutation/summary.json)
+désactive temporairement le seul incrément de révision au démontage : le test échoue parce que la réponse
+tardive remplace la bibliothèque. La restauration exacte du hook rend ses neuf tests verts. Cette preuve
+précède uniquement le renommage du helper de test et la clarification d’un intitulé. Le hook livré n’est
+pas modifié. La première campagne complète relève une variable masquée dans le nouveau test ; le helper
+est renommé sans suppression de règle.
+
+La [qualification finale](../artifacts/v1-finalisation/library-switcher-client-2026-10-16/quality-final/summary.json)
+passe format, lint, types, **956 tests** (762 desktop, 112 contrats, 7 UI, 75 harnais), audit npm et frontière
+production/E2E. React Doctor atteint **82/100, zéro erreur et 29 avertissements sur le périmètre complet** ;
+le périmètre modifié compte 18 avertissements avec le même score. Les avertissements restent à examiner.
+Le paquet jsdom 29.1.1 est une dépendance de développement exacte : 37 paquets ajoutés, aucune version
+existante modifiée. Leurs moteurs déclarés acceptent le minimum Node 22.18.0 du dépôt ; les tests ont été
+exécutés sur Node 22.23.2. L’audit ne relève aucune vulnérabilité.
+
+La [campagne navigateur sur le commit propre `fce36be`](../artifacts/v1-finalisation/library-switcher-client-2026-10-16/browser/summary.json)
+passe **96/96 cas sur 12 fichiers**, en 142,8 secondes, sans erreur Vite ni rechargement de dépendances.
+Le [checkpoint](../artifacts/v1-finalisation/library-switcher-client-2026-10-16/checkpoint.json) rattache les
+310 empreintes vérifiées aux sources de la qualification finale. Cette modification des tests et d’une
+dépendance de développement ne corrige pas les défauts natifs historiques ; aucune campagne native
+supplémentaire n’a été lancée. Le diagnostic Photo attend toujours la réponse à la disponibilité demandée.
