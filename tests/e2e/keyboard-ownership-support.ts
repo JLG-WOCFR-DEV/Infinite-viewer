@@ -1,6 +1,6 @@
 import { expect } from '@wdio/globals';
 
-import { showBalancedChrome } from './viewer-ui-support';
+import { pressPrimaryKey, showBalancedChrome } from './viewer-ui-support';
 
 export { showBalancedChrome };
 
@@ -33,7 +33,8 @@ async function dispatchWindowKey(
         bubbles: true,
         cancelable: true,
         composed: true,
-        ctrlKey: usePrimary,
+        ctrlKey: usePrimary && !/Mac|iPhone|iPad/.test(navigator.platform),
+        metaKey: usePrimary && /Mac|iPhone|iPad/.test(navigator.platform),
       });
       window.dispatchEvent(event);
       const app = document.querySelector('[data-testid="atlas-app"]');
@@ -58,6 +59,77 @@ async function dispatchWindowKey(
 export function registerKeyboardOwnershipTests(prepareLibrary: () => Promise<void>): void {
   describe('viewport keyboard ownership', () => {
     beforeEach(prepareLibrary);
+
+    it('opens image search with primary+F and restores commands with primary+K', async () => {
+      await focusViewport();
+      await pressPrimaryKey('f');
+      await expect($('[data-testid="command-palette"]')).toHaveAttribute(
+        'aria-label',
+        'Rechercher des images',
+      );
+      await expect($('[data-testid="command-palette-input"]')).toBeFocused();
+      await expect($('[data-testid="command-open-image"]')).not.toExist();
+      await browser.keys('Escape');
+      await expect($('[data-testid="command-palette"]')).not.toExist();
+      await pressPrimaryKey('k');
+      await expect($('[data-testid="command-palette"]')).toHaveAttribute(
+        'aria-label',
+        'Palette de commandes',
+      );
+      await $('[data-testid="command-palette-input"]').setValue('Ouvrir une image');
+      await expect($('[data-testid="command-open-image"]')).toBeDisplayed();
+      await browser.keys('Escape');
+    });
+
+    it('keeps Command+Z inside an inspector note', async () => {
+      const field = $('[data-testid="inspector-note"]');
+      await expect(field).toBeDisplayed();
+      await field.click();
+      await expect(field).toBeFocused();
+      await pressPrimaryKey('z');
+      await expect(field).toBeFocused();
+      await expect($('[data-testid="atlas-app"]')).toHaveAttribute('data-layout-mode', 'grid');
+    });
+
+    it('opens preferences using the semantic comma on an AZERTY keyboard', async () => {
+      await browser.execute(() => {
+        const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+        window.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: ',',
+            code: 'KeyM',
+            metaKey: mac,
+            ctrlKey: !mac,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      await expect($('[data-testid="preferences-tab-shortcuts"]')).toBeDisplayed();
+      await $('[data-testid="preferences-done"]').click();
+    });
+
+    it('rejects reserved F11 while recording instead of storing an unusable shortcut', async () => {
+      await $('[data-testid="preferences-trigger"]').click();
+      await $('[data-testid="preferences-tab-shortcuts"]').click();
+      const record = $('[data-testid="shortcut-toggleFavorite"]');
+      await record.click();
+      await browser.execute(() =>
+        window.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'F11',
+            code: 'F11',
+            bubbles: true,
+            cancelable: true,
+          }),
+        ),
+      );
+      await expect(record).toHaveAttribute('aria-pressed', 'true');
+      await expect($('[role="alert"]')).toHaveText(expect.stringContaining('Plein écran'));
+      await browser.keys('Escape');
+      await expect(record).toHaveText('F');
+      await $('[data-testid="preferences-done"]').click();
+    });
 
     it('uses the configured Focus key through the real listbox event path', async () => {
       await $('[data-testid="preferences-trigger"]').click();
@@ -142,7 +214,7 @@ export function registerKeyboardOwnershipTests(prepareLibrary: () => Promise<voi
       await expect(app).toHaveAttribute('data-layout-mode', 'focus');
     });
 
-    it('executes a recorded primary-modified rotation exactly once', async () => {
+    it('executes a recorded explicit Control rotation exactly once', async () => {
       const initial = await $('[data-testid="inspector-rotation-value"]').getText();
       const expected = `${(Number.parseInt(initial, 10) + 90) % 360}°`;
       await $('[data-testid="preferences-trigger"]').click();

@@ -261,6 +261,10 @@ def scan(path: Path) -> None:
 def validate_tauri_commands() -> None:
     lib_path = ROOT / "apps/desktop/src-tauri/src/lib.rs"
     source = lib_path.read_text(encoding="utf-8")
+    # RunEvent::Opened is absent from Tauri's Windows/Linux enum.
+    opened_guard = r'#\[cfg\(any\(target_os = "macos", target_os = "ios", target_os = "android"\)\)\]\s*if let tauri::RunEvent::Opened'
+    if not re.search(opened_guard, source):
+        raise StructureError("OS-open routing must retain Tauri's platform guard")
     expected = {
         "viewport_sync",
         "viewport_reset_camera",
@@ -277,7 +281,21 @@ def validate_tauri_commands() -> None:
         "viewport_ingest_preview",
         "viewport_load_cached_preview",
         "library_scan_folder",
+        "library_scan_source",
+        "library_source_scan_snapshot",
+        "library_cancel_source_scan",
         "library_browse_page",
+        "library_list_chosen_sources",
+        "library_choose_catalog_sources",
+        "library_choose_folders",
+        "library_consume_source_intake",
+        "library_capture_source_intent",
+        "library_prepare_source_folders",
+        "library_discard_folder_grant",
+        "library_create_source_query",
+        "library_read_source_query",
+        "library_set_source_query_members",
+        "library_browse_source_query",
         "library_update_classification",
         "library_update_classifications",
         "library_rotate_asset",

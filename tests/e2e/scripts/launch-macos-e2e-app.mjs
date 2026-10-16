@@ -19,6 +19,13 @@ for (const variableName of forwardedVariables) {
   if (value !== undefined) launchArguments.push('--env', `${variableName}=${value}`);
 }
 launchArguments.push(bundlePath);
+const openPaths = process.env['INFINITE_VIEWER_E2E_OPEN_PATHS'];
+if (openPaths) {
+  const paths = JSON.parse(openPaths);
+  if (!Array.isArray(paths) || !paths.every((path) => typeof path === 'string'))
+    throw new TypeError('E2E startup paths must be a string array.');
+  launchArguments.push('--args', ...paths);
+}
 
 const application = spawn('/usr/bin/open', launchArguments, { stdio: 'inherit' });
 application.once('error', (error) => {

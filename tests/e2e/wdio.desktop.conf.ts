@@ -6,7 +6,7 @@ import {
   desktopArtifactRoot,
   desktopDriverPort,
   prepareDesktopArtifactDirectories,
-  requestDesktopE2EExit,
+  cleanupDesktopE2EAfterSession,
   resolveDesktopBinaryPath,
   sanitizeE2EArtifacts,
 } from './desktop-e2e-support';
@@ -34,8 +34,20 @@ const launchBinaryPath = process.platform === 'darwin' ? process.execPath : appB
 
 export const config: WdioTauriConfig = {
   runner: 'local',
-  specs: ['./specs/desktop/**/*.e2e.ts'],
-  exclude: ['./specs/desktop/restart-persistence.e2e.ts'],
+  specs: process.env['INFINITE_VIEWER_E2E_SPEC']
+    ? [process.env['INFINITE_VIEWER_E2E_SPEC']]
+    : ['./specs/desktop/**/*.e2e.ts'],
+  // theme-surface needs a visible window and a screen capture. It stays out of the default run.
+  exclude: process.env['INFINITE_VIEWER_E2E_SPEC']
+    ? []
+    : [
+        './specs/desktop/trash-history.e2e.ts',
+        './specs/desktop/restart-persistence.e2e.ts',
+        './specs/desktop/restart-source-query.e2e.ts',
+        './specs/desktop/restart-source-search.e2e.ts',
+        './specs/desktop/startup-source-intake.e2e.ts',
+        './specs/desktop/theme-surface.e2e.ts',
+      ],
   maxInstances: 1,
   capabilities: [
     {
@@ -85,7 +97,7 @@ export const config: WdioTauriConfig = {
   mochaOpts: { ui: 'bdd', timeout: 60_000 },
   onPrepare: async () => prepareDesktopArtifactDirectories(),
   onComplete: async () => sanitizeE2EArtifacts(),
-  after: requestDesktopE2EExit,
+  afterSession: async () => cleanupDesktopE2EAfterSession(),
   afterTest: async function (test, _context, { passed }) {
     if (passed) return;
     const fileName = test.title.replaceAll(/[^a-zA-Z0-9_-]+/g, '-').replaceAll(/^-|-$/g, '');

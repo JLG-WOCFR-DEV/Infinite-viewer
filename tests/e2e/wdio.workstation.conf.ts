@@ -6,7 +6,7 @@ import {
   desktopArtifactRoot,
   desktopDriverPort,
   prepareDesktopArtifactDirectories,
-  requestDesktopE2EExit,
+  cleanupDesktopE2EAfterSession,
   resolveDesktopBinaryPath,
   sanitizeE2EArtifacts,
 } from './desktop-e2e-support';
@@ -71,5 +71,5 @@ export const config: WdioTauriConfig = {
   mochaOpts: { ui: 'bdd', timeout: 180_000 },
   onPrepare: async () => prepareDesktopArtifactDirectories(),
   onComplete: async () => sanitizeE2EArtifacts(),
-  after: requestDesktopE2EExit,
+  afterSession: async () => cleanupDesktopE2EAfterSession(),
 };

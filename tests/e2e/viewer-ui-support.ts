@@ -1,5 +1,13 @@
 import { expect } from '@wdio/globals';
 
+export async function pressPrimaryKey(key: string): Promise<void> {
+  const primary = await browser.execute(() =>
+    /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta' : 'Control',
+  );
+  await browser.keys([primary, key]);
+  await browser.keys('NULL');
+}
+
 export async function chooseViewerOption(
   testId: 'interface-mode-toggle' | 'theme-toggle' | 'camera-reset',
 ): Promise<void> {

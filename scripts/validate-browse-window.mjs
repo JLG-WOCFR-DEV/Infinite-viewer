@@ -34,7 +34,7 @@ async function importTypeScriptModule(relativePath) {
 }
 
 function validateScheduling(schedulingModule) {
-  const loaded = { offset: 0, limit: 512 };
+  const loaded = { offset: 0, limit: 512, total: 10_000 };
   assert(
     !schedulingModule.shouldLoadBrowseWindow(
       { offset: 0, limit: 512, total: 10_000, sceneRevision: 2, virtualized: true },
@@ -55,6 +55,13 @@ function validateScheduling(schedulingModule) {
       loaded,
     ),
     'non-virtualized layouts must not page the catalogue automatically',
+  );
+  assert(
+    !schedulingModule.shouldLoadBrowseWindow(
+      { offset: 4_096, limit: 1_024, total: 10_000, sceneRevision: 3, virtualized: true },
+      { offset: 0, limit: 3, total: 3 },
+    ),
+    'a stale native catalogue must not page the newly opened library',
   );
   assert(
     schedulingModule.browseWindowKey({ offset: 512, limit: 1_024, total: 10_000 }) === '512:1024:10000',
@@ -147,6 +154,8 @@ async function validateSourceContracts() {
     host: 'apps/desktop/src-tauri/src/viewport_host.rs',
     tauri: 'apps/desktop/src-tauri/src/lib.rs',
     region: 'apps/desktop/src/components/viewport-region.tsx',
+    scene: 'apps/desktop/src/viewport-scene-model.ts',
+    display: 'apps/desktop/src/browse-display-asset.ts',
     hook: 'apps/desktop/src/hooks/use-browse-page-window.ts',
     store: 'apps/desktop/src/stores/use-library-store.ts',
   };
@@ -161,7 +170,7 @@ async function validateSourceContracts() {
     files.viewportContract.includes("pageWindow: 'viewport_page_window'"),
     'typed viewport page command is missing',
   );
-  assert(files.viewportContract.includes('itemId: Schema.UUID'), 'Viewport items must use location UUIDs');
+  assert(files.viewportContract.includes('itemId: Schema.UUID'), 'Viewport items must use display UUIDs');
   assert(
     files.viewportContract.includes('visibleItemIds: Schema.Array(Schema.UUID)'),
     'Viewport visibility must report item identities',
@@ -186,7 +195,19 @@ async function validateSourceContracts() {
   assert(files.region.includes('totalAssets'), 'scene payload total is missing');
   assert(files.region.includes('windowOffset'), 'scene payload window offset is missing');
   assert(files.region.includes('windowLimit'), 'scene payload window limit is missing');
-  assert(files.region.includes('itemId: asset.locationKey'), 'scene items must be keyed by location');
+  assert(files.region.includes('buildViewportScene({'), 'viewport must use the verified scene projection');
+  assert(
+    files.scene.includes('const itemId = browseItemId(asset)'),
+    'scene items must use display identities',
+  );
+  assert(
+    files.display.includes('asset.displayItemId ?? asset.locationKey'),
+    'root scenes must retain legacy location identity',
+  );
+  assert(
+    files.scene.includes('resource: { rootId: asset.rootId, locationKey: asset.locationKey }'),
+    'query resources must retain actual catalogue identities',
+  );
   assert(files.region.includes('selectedItemIds'), 'viewport selection must use item identities');
   assert(files.hook.includes('pageGeneration'), 'stale catalogue page results must be rejected');
   assert(files.hook.includes('requestedKey'), 'duplicate page requests must be suppressed');

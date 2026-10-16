@@ -4,7 +4,13 @@ import { homedir } from 'node:os';
 import { extname, relative, resolve, sep } from 'node:path';
 
 const workspaceRoot = process.cwd();
-const artifactRoots = [resolve('artifacts'), resolve('tests/e2e/artifacts')];
+const options = process.argv.slice(2);
+if (options.some((option) => option !== '--e2e-only')) {
+  throw new Error('Unknown artifact sanitization scope. Expected --e2e-only or no arguments.');
+}
+const artifactRoots = options.includes('--e2e-only')
+  ? [resolve('tests/e2e/artifacts')]
+  : [resolve('artifacts'), resolve('tests/e2e/artifacts')];
 const textExtensions = new Set(['.css', '.html', '.js', '.json', '.lcov', '.log', '.txt', '.xml']);
 const maximumTextBytes = 16 * 1024 * 1024;
 let sanitized = 0;
@@ -22,7 +28,7 @@ for (const artifactRoot of artifactRoots) {
     }
     // oxlint-disable-next-line no-await-in-loop -- See bounded sequential traversal above.
     const original = await readFile(path, 'utf8');
-    const clean = sanitize(original);
+    const clean = sanitize(original, extname(path).toLowerCase() === '.xml');
     if (clean !== original) {
       // oxlint-disable-next-line no-await-in-loop -- Preserve deterministic traversal and failure location.
       await writeFile(path, clean);
@@ -34,15 +40,17 @@ for (const artifactRoot of artifactRoots) {
 
 console.log(`Text artifacts sanitized: ${sanitized} changed, ${inspected} inspected.`);
 
-function sanitize(value) {
+function sanitize(value, isXml) {
   const workspacePrefix = `${workspaceRoot}${sep}`;
+  const workspaceMarker = isXml ? '&lt;workspace&gt;' : '<workspace>';
+  const homeMarker = isXml ? '&lt;home&gt;' : '<home>';
   return value
     .replaceAll(workspacePrefix, '')
-    .replaceAll(workspaceRoot, '<workspace>')
-    .replaceAll(homedir(), '<home>')
-    .replaceAll(/\/Users\/[^/\s<]+\//g, '<home>/')
-    .replaceAll(/\/home\/[^/\s<]+\//g, '<home>/')
-    .replaceAll(/[A-Za-z]:\\Users\\[^\\\s<]+\\/g, '<home>\\');
+    .replaceAll(workspaceRoot, workspaceMarker)
+    .replaceAll(homedir(), homeMarker)
+    .replaceAll(/\/Users\/[^/\s<]+\//g, `${homeMarker}/`)
+    .replaceAll(/\/home\/[^/\s<]+\//g, `${homeMarker}/`)
+    .replaceAll(/[A-Za-z]:\\Users\\[^\\\s<]+\\/g, `${homeMarker}\\`);
 }
 
 async function filesBelow(directory) {

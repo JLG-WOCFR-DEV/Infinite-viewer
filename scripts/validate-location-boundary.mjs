@@ -9,6 +9,9 @@ const files = {
   libraryService: 'apps/desktop/src/services/library-service.ts',
   desktopCommands: 'apps/desktop/src-tauri/src/lib.rs',
   libraryCommands: 'apps/desktop/src-tauri/src/library_commands.rs',
+  sourceQueryContract: 'packages/contracts/src/source-query.ts',
+  sourceScanContract: 'packages/contracts/src/source-scan.ts',
+  sourceQueryCommands: 'apps/desktop/src-tauri/src/source_query_commands.rs',
   mediaHost: 'apps/desktop/src-tauri/src/media_worker_host.rs',
 };
 
@@ -32,6 +35,14 @@ for (const forbidden of ['path:', 'absolute_path', 'relative_path', 'file_id']) 
 const scanFolder = functionSignature(source.libraryCommands, 'library_scan_folder');
 requireIncludes(scanFolder, 'folder_grant_id: String', 'library_scan_folder signature');
 requireExcludes(scanFolder, 'path:', 'library_scan_folder signature');
+for (const command of ['library_scan_source', 'library_source_scan_snapshot', 'library_cancel_source_scan']) {
+  const signature = functionSignature(source.libraryCommands, command);
+  for (const forbidden of ['path:', 'absolute_path', 'pixels', 'base64'])
+    requireExcludes(signature, forbidden, `${command} signature`);
+  requireIncludes(source.desktopCommands, `${command},`, files.desktopCommands);
+}
+requireIncludes(source.sourceScanContract, 'generationId: Schema.UUID', files.sourceScanContract);
+requireExcludes(source.sourceScanContract, 'absolutePath', files.sourceScanContract);
 
 requireIncludes(source.mediaService, 'assetId: string;', files.mediaService);
 requireIncludes(source.mediaService, 'locationKey: string;', files.mediaService);
@@ -51,13 +62,36 @@ requireIncludes(source.mediaHost, 'lease.mapping_name.clear();', files.mediaHost
 requireExcludes(source.mediaHost, 'pub executable_path:', files.mediaHost);
 requireExcludes(source.mediaHost, 'pub lease_directory:', files.mediaHost);
 requireIncludes(source.desktopCommands, 'library_choose_folder,', files.desktopCommands);
+for (const command of ['library_consume_source_intake', 'library_capture_source_intent']) {
+  const signature = functionSignature(source.desktopCommands, command);
+  for (const forbidden of ['path:', 'absolute_path', 'pixels', 'base64'])
+    requireExcludes(signature, forbidden, `${command} signature`);
+  requireIncludes(source.desktopCommands, `${command},`, files.desktopCommands);
+}
+requireIncludes(source.sourceQueryContract, 'itemId: Schema.UUID', files.sourceQueryContract);
+requireExcludes(source.sourceQueryContract, 'absolutePath', files.sourceQueryContract);
+for (const command of [
+  'library_choose_catalog_sources',
+  'library_browse_source_query',
+  'library_search_source_query',
+  'library_reconcile_source_query_selection',
+  'library_choose_folders',
+  'library_prepare_source_folders',
+  'library_discard_folder_grant',
+]) {
+  const signature = functionSignature(source.sourceQueryCommands, command);
+  for (const forbidden of ['path:', 'absolute_path', 'pixels', 'base64']) {
+    requireExcludes(signature, forbidden, `${command} signature`);
+  }
+  requireIncludes(source.desktopCommands, `${command},`, files.desktopCommands);
+}
 
 console.log(
   'Location boundary validated: opaque folder grants and assetId + locationKey cross Tauri; native paths and lease mappings remain private.',
 );
 
 function functionSignature(text, name) {
-  const match = text.match(new RegExp(`pub\\s+(?:async\\s+)?fn\\s+${name}\\s*\\(([\\s\\S]*?)\\)\\s*->`));
+  const match = text.match(new RegExp(`(?:pub\\s+)?(?:async\\s+)?fn\\s+${name}\\s*\\(([\\s\\S]*?)\\)\\s*->`));
   if (!match) throw new Error(`Cannot find public function signature for ${name}`);
   return match[1];
 }

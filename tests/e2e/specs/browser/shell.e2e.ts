@@ -1,7 +1,12 @@
 import { AxeBuilder } from '@axe-core/webdriverio';
 import { expect } from '@wdio/globals';
 
-import { chooseViewerOption, expandBrowseFilters, showBalancedChrome } from '../../viewer-ui-support';
+import {
+  chooseViewerOption,
+  expandBrowseFilters,
+  pressPrimaryKey,
+  showBalancedChrome,
+} from '../../viewer-ui-support';
 
 async function waitForLibraryRefreshStart(): Promise<void> {
   await browser.waitUntil(
@@ -117,11 +122,46 @@ describe('Infinite Viewer browser shell', () => {
     await expect($('[data-testid="atlas-diagnostic-console"]')).not.toExist();
   });
 
-  it('advertises the folder-only native drop contract', async () => {
+  it('explains legacy shortcut conflicts and repairs one without erasing other custom keys', async () => {
+    await browser.execute(() => {
+      localStorage.setItem(
+        'infinite-viewer.ui-preferences.v1',
+        JSON.stringify({
+          shortcutBindings: { enterFocus: 'v', zoomIn: 'f' },
+        }),
+      );
+    });
+    await browser.url('/');
+    await $('[data-testid="preferences-trigger"]').click();
+    await $('[data-testid="preferences-tab-shortcuts"]').click();
+    await expect($('[data-testid="shortcut-enterFocus"]')).toHaveText('V');
+    await expect($('[data-testid="shortcut-zoomIn"]')).toHaveText('F');
+    await expect($('[data-testid="shortcut-binding-issues"]')).toHaveText(
+      expect.stringContaining('conservés mais désactivés'),
+    );
+    await $('[data-testid="shortcut-zoomIn"]').click();
+    await browser.keys(']');
+    await expect($('[data-testid="shortcut-zoomIn"]')).toHaveText(']');
+    await expect($('[data-testid="shortcut-binding-issues"]')).not.toExist();
+    await expect($('[data-testid="shortcut-enterFocus"]')).toHaveText('V');
+    const version = await browser.execute(() => {
+      const stored: unknown = JSON.parse(localStorage.getItem('infinite-viewer.ui-preferences.v1') ?? '{}');
+      return stored && typeof stored === 'object' ? Reflect.get(stored, 'shortcutBindingsVersion') : null;
+    });
+    expect(version).toBe(2);
+    await $('[data-testid="preferences-done"]').click();
+    await browser.url('/');
+    await $('[data-testid="preferences-trigger"]').click();
+    await $('[data-testid="preferences-tab-shortcuts"]').click();
+    await expect($('[data-testid="shortcut-enterFocus"]')).toHaveText('V');
+    await expect($('[data-testid="shortcut-zoomIn"]')).toHaveText(']');
+  });
+
+  it('advertises native folder batches and direct image opening', async () => {
     const target = $('[data-testid="atlas-library-drop-target"]');
     await expect(target).toBeDisplayed();
     await expect(target).toHaveAttribute('data-drop-hover', 'false');
-    await expect(target).toHaveText(expect.stringContaining('Déposez un dossier d’images'));
+    await expect(target).toHaveText(expect.stringContaining('Déposez des dossiers d’images'));
     await expect(target.$('input[type="file"]')).not.toExist();
   });
 
@@ -919,6 +959,13 @@ describe('Infinite Viewer browser shell', () => {
     await expect($('[data-testid="diagnostic-displayed-preview"]')).toHaveText(
       expect.stringContaining('Affichage'),
     );
+    const expectedDiagnosticShortcut = await browser.execute(() =>
+      /Mac|iPhone|iPad/.test(navigator.platform) ? '⌥⌘J' : 'Ctrl+Alt+J',
+    );
+    await expect($('[data-testid="diagnostic-console-shortcut"]')).toHaveText(expectedDiagnosticShortcut);
+    await expect($('[data-testid="diagnostic-console-log"]')).toHaveText(
+      expect.stringContaining(expectedDiagnosticShortcut),
+    );
     const geometry = await browser.execute(() => {
       const journal = document.querySelector<HTMLElement>('[data-testid="atlas-diagnostic-console"]');
       const status = document.querySelector<HTMLElement>('[data-testid="atlas-status"]');
@@ -1173,6 +1220,7 @@ describe('Infinite Viewer browser shell', () => {
     await $('[data-testid="layout-focus"]').click();
     await expect($('[data-testid="atlas-app"]')).toHaveAttribute('data-layout-mode', 'focus');
     await expect($('[data-testid="photo-filmstrip"]')).toBeDisplayed();
+    await expect($('[data-testid="photo-filmstrip"]')).toHaveAttribute('aria-label', 'Images voisines');
     await expect($('[data-testid="photo-filmstrip-item"][data-selected="true"]')).toHaveAttribute(
       'aria-label',
       'strip-a.png',
@@ -1304,6 +1352,15 @@ describe('Infinite Viewer browser shell', () => {
     const app = $('[data-testid="atlas-app"]');
     await expect(app).toHaveAttribute('data-layout-mode', 'compare');
     await expect(compare).toHaveAttribute('aria-pressed', 'true');
+    const compareLink = $('[data-testid="compare-link"]');
+    await expect(compareLink).toBeDisplayed();
+    await expect(compareLink).toHaveAttribute('aria-pressed', 'true');
+    await expect(compareLink).toHaveAttribute('aria-label', 'Même détail');
+    await compareLink.click();
+    await expect(compareLink).toHaveAttribute('aria-pressed', 'false');
+    await expect(compareLink).toHaveAttribute('aria-label', 'Détail libre');
+    await compareLink.click();
+    await expect(compareLink).toHaveAttribute('aria-pressed', 'true');
     await expect($('[data-testid="active-image-position"]')).toHaveText('3 / 3');
 
     await browser.execute(() => {
@@ -1611,7 +1668,12 @@ describe('Infinite Viewer browser shell', () => {
       }
       const controls = [...palette.querySelectorAll('button')].map((button) => {
         const style = getComputedStyle(button);
-        return { backgroundColor: style.backgroundColor, borderWidth: style.borderWidth };
+        return {
+          testId: button.getAttribute('data-testid'),
+          pressed: button.getAttribute('aria-pressed') === 'true',
+          backgroundColor: style.backgroundColor,
+          borderWidth: style.borderWidth,
+        };
       });
       const paletteStyle = getComputedStyle(palette);
       const headerStyle = getComputedStyle(header);
@@ -1623,13 +1685,19 @@ describe('Infinite Viewer browser shell', () => {
     });
     expect(paletteSurfaces.palette.backgroundColor).not.toMatch(/transparent|rgba\(0, 0, 0, 0\)/);
     expect(paletteSurfaces.header.borderBottomWidth).toBe('0px');
+    const pressedScope = paletteSurfaces.controls.find(
+      (control) => control.testId === 'search-scope-active' && control.pressed,
+    );
+    const quietControls = paletteSurfaces.controls.filter((control) => control !== pressedScope);
+    expect(pressedScope?.backgroundColor).not.toMatch(/transparent|rgba\(0, 0, 0, 0\)/);
     expect(
-      paletteSurfaces.controls.every(
+      quietControls.every(
         ({ backgroundColor, borderWidth }) =>
           (backgroundColor === 'rgba(0, 0, 0, 0)' || backgroundColor === 'transparent') &&
           borderWidth === '0px',
       ),
     ).toBe(true);
+    expect(pressedScope?.borderWidth).toBe('0px');
     await browser.keys('Escape');
   });
 
@@ -1641,8 +1709,36 @@ describe('Infinite Viewer browser shell', () => {
     await expect($('[data-testid="command-canvas"]')).toBeDisplayed();
   });
 
+  it('announces the platform diagnostic shortcut in the palette and preferences', async () => {
+    const expectedDiagnosticShortcut = await browser.execute(() =>
+      /Mac|iPhone|iPad/.test(navigator.platform) ? '⌥⌘J' : 'Ctrl+Alt+J',
+    );
+    const expectedPreferencesShortcut = await browser.execute(() =>
+      /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘,' : 'Ctrl+,',
+    );
+    await pressPrimaryKey('k');
+    await $('[data-testid="command-palette-input"]').setValue('journal');
+    await expect($('[data-testid="command-diagnostic-console"]')).toHaveText(
+      expect.stringContaining(expectedDiagnosticShortcut),
+    );
+    await browser.keys('Escape');
+    await $('[data-testid="preferences-trigger"]').click();
+    await $('[data-testid="preferences-tab-interface"]').click();
+    await expect($('[data-testid="preferences-open-shortcut"]')).toHaveText(expectedPreferencesShortcut);
+    await $('[data-testid="preferences-done"]').click();
+  });
+
   it('explains how to enable library search when no folder is indexed', async () => {
     await $('[data-testid="command-palette-trigger"]').click();
+    const activeScope = $('[data-testid="search-scope-active"]');
+    const libraryScope = $('[data-testid="search-scope-library"]');
+    await expect(activeScope).toHaveAttribute('aria-pressed', 'true');
+    await expect(libraryScope).toHaveAttribute('aria-pressed', 'false');
+    await libraryScope.click();
+    await expect(libraryScope).toHaveAttribute('aria-pressed', 'true');
+    await browser.keys('Escape');
+    await $('[data-testid="command-palette-trigger"]').click();
+    await expect($('[data-testid="search-scope-active"]')).toHaveAttribute('aria-pressed', 'true');
     await $('[data-testid="command-palette-input"]').setValue('bretagne');
     const results = $('[data-testid="library-search-results"]');
     await expect(results).toBeDisplayed();
@@ -1650,7 +1746,7 @@ describe('Infinite Viewer browser shell', () => {
   });
 
   it('supports the keyboard command-palette path and escape dismissal', async () => {
-    await browser.keys(['Control', 'k']);
+    await pressPrimaryKey('k');
     const palette = $('[data-testid="command-palette"]');
     await expect(palette).toBeDisplayed();
     await expect(palette).toHaveAttribute('role', 'dialog');
@@ -1660,14 +1756,14 @@ describe('Infinite Viewer browser shell', () => {
   });
 
   it('runs a palette command from the keyboard and keeps rotation inert without a target', async () => {
-    await browser.keys(['Control', 'k']);
+    await pressPrimaryKey('k');
     await expect($('[data-testid="command-palette"]')).toBeDisplayed();
     await $('[data-testid="command-palette-input"]').setValue('Canvas');
     await expect($('[data-testid="command-canvas"]')).toBeDisplayed();
     await browser.keys('Enter');
     await expect($('[data-testid="command-palette"]')).not.toBeDisplayed();
     await expect($('[data-testid="atlas-app"]')).toHaveAttribute('data-layout-mode', 'canvas');
-    await browser.keys(['Control', 'k']);
+    await pressPrimaryKey('k');
     await $('[data-testid="command-palette-input"]').setValue('tourner');
     await expect($('[data-testid="command-rotate-clockwise"]')).toHaveAttribute('aria-disabled', 'true');
     await browser.keys('Enter');
@@ -1684,7 +1780,7 @@ describe('Infinite Viewer browser shell', () => {
     await browser.keys('v');
     await expect(record).toHaveText('V');
     await $('[data-testid="preferences-done"]').click();
-    await browser.keys(['Control', 'k']);
+    await pressPrimaryKey('k');
     await $('[data-testid="command-palette-input"]').setValue('Photo');
     await expect($('[data-testid="command-focus"]')).toHaveText(expect.stringContaining('V'));
     await browser.keys('Escape');
@@ -1840,7 +1936,7 @@ describe('Infinite Viewer browser shell', () => {
     await expect($('[data-testid="rename-preview-row"]')).toHaveText(
       expect.stringContaining('apres-001.png'),
     );
-    await browser.keys(['Control', 'k']);
+    await pressPrimaryKey('k');
     await expect($('[data-testid="command-palette"]')).not.toBeDisplayed();
 
     const surfaces = await browser.execute(() => {

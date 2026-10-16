@@ -1,21 +1,14 @@
-import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
+import { rolldown } from 'rolldown';
 
-const require = createRequire(import.meta.url);
-const ts = require('typescript-compiler-api');
 const sourcePath = resolve('apps/desktop/src/hooks/preview-scheduling.ts');
-const source = await readFile(sourcePath, 'utf8');
-const output = ts.transpileModule(source, {
-  fileName: sourcePath,
-  compilerOptions: {
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.ESNext,
-    isolatedModules: true,
-    verbatimModuleSyntax: true,
-  },
-}).outputText;
-const moduleUrl = `data:text/javascript;base64,${Buffer.from(output).toString('base64')}`;
+// Bundle the real local imports too: the rail radius is shared with its UI model.
+const bundle = await rolldown({ input: sourcePath });
+const { output } = await bundle.generate({ format: 'esm' });
+await bundle.close();
+const code = output.find((entry) => entry.type === 'chunk')?.code;
+assert(typeof code === 'string', 'preview scheduling bundle must contain JavaScript');
+const moduleUrl = `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
 const scheduling = await import(moduleUrl);
 
 const locationKey = (index) => `00000000-0000-4000-8000-${index.toString().padStart(12, '0')}`;
@@ -23,6 +16,8 @@ const assets = Array.from({ length: 120 }, (_, index) => ({
   assetId: `asset-${index}`,
   locationKey: locationKey(index),
   geometryRevision: index === 2 ? 7 : 0,
+  layoutIndex: index,
+  mediaType: 'image/jpeg',
 }));
 
 const fallback = scheduling.buildPreviewCandidates(assets, {
@@ -75,6 +70,29 @@ assert(
 assert(scheduling.availablePreviewSlots(0) === 24, 'empty worker queue should expose all slots');
 assert(scheduling.availablePreviewSlots(23) === 1, 'active jobs must reduce available slots');
 assert(scheduling.availablePreviewSlots(30) === 0, 'active jobs must never produce negative slots');
+
+const rail = scheduling.buildPreviewCandidates(
+  assets,
+  { sceneRevision: 1 },
+  'focus',
+  locationKey(0),
+  [],
+  false,
+  null,
+  0,
+  true,
+);
+assertDeepEqual(
+  rail.filter(({ lod }) => lod === 160).map(({ asset }) => asset.layoutIndex),
+  [0, 1, 2, 3, 4, 5, 6, 7, 8],
+  'cold Photo entry must request every bounded rail thumbnail exactly once',
+);
+assert(
+  rail
+    .filter(({ asset }) => asset.layoutIndex > 1)
+    .every(({ lod, priority }) => lod === 160 && priority === 'cache'),
+  'farther rail thumbnails must remain small and lower priority than Photo detail',
+);
 
 console.log(
   'Preview scheduling validated: fallback, item visibility, hardlinks, deduplication, geometry keys and active-job budget.',

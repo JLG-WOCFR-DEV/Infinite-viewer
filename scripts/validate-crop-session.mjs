@@ -27,7 +27,8 @@ function assertClose(actual, expected, label) {
 
 await requireSnippets('apps/desktop/src/geometry-model.ts', ['interface CropDraft', 'lockedAspectRatio']);
 await requireSnippets('apps/desktop/src/hooks/use-asset-geometry-editor.ts', [
-  'const [draft, setDraft]',
+  'const [draftState, setDraftState]',
+  'const draft = draftForLocation(draftState, selectedLocationKey)',
   'calculateCenteredCropPreview(previewAsset, targetAspect)',
   'lockedAspectRatio',
   'const applyCrop = useCallback',
@@ -41,6 +42,9 @@ await requireSnippets('apps/desktop/src/components/asset-geometry-controls.tsx',
 await requireSnippets('apps/desktop/src/app.tsx', ['cropPreview={geometry.cropPreview}']);
 await requireSnippets('apps/desktop/src/components/viewport-region.tsx', [
   'readonly cropPreview:',
+  'buildViewportScene({',
+]);
+await requireSnippets('apps/desktop/src/viewport-scene-model.ts', [
   'cropPreview?.assetId === asset.assetId',
   'cropRect: crop',
 ]);
