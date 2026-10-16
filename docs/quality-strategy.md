@@ -67,6 +67,9 @@ Runs the compiled application with the WebdriverIO Tauri service on macOS and Wi
 - command palette and layout controls;
 - graceful shutdown without a crash report.
 
+Le profil natif neuf est créé par fichier de spec, pas par cas de test. Un scénario qui exige un catalogue
+vide doit donc avoir son propre fichier ; il ne doit pas dépendre du nettoyage des scénarios précédents.
+
 Le scénario natif de renommage de 5 001 fichiers conserve l'erreur du parcours et celles du nettoyage
 dans le même diagnostic. Le nettoyage des sources est séquentiel ; un échec n'empêche pas de tenter la
 source suivante. Le dossier privé de fixture n'est supprimé qu'après réussite du nettoyage natif de
