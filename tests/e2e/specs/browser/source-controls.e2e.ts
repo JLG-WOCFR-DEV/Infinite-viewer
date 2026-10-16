@@ -2,8 +2,14 @@ import { exerciseSourceFileActions } from '../../source-file-action-support';
 import { expect } from '@wdio/globals';
 import { showBalancedChrome, chooseViewerOption } from '../../viewer-ui-support';
 import { resolve } from 'node:path';
+import { mkdir } from 'node:fs/promises';
 import { decodeSourceQueryView } from '../../source-query-view-support';
 import { exerciseSourceSearchReturn } from '../../source-search-support';
+
+const screenshotDirectory = resolve(
+  import.meta.dirname,
+  '../../artifacts/browser/screenshots/source-controls',
+);
 
 const FIRST = '89000000-0000-4000-8000-000000000001';
 const SECOND = '89000000-0000-4000-8000-000000000002';
@@ -65,6 +71,9 @@ async function removeSource(rootId: string, active: boolean): Promise<void> {
 }
 
 describe('source management controls', () => {
+  before(async () => {
+    await mkdir(screenshotDirectory, { recursive: true });
+  });
   beforeEach(async () => {
     await browser.url('/');
     await browser.execute(() => localStorage.removeItem('infinite-viewer.ui-preferences.v1'));
@@ -167,12 +176,7 @@ describe('source management controls', () => {
     await expect($('[data-testid="atlas-app"]')).toHaveAttribute('data-layout-mode', 'grid');
     await chooseViewerOption('theme-toggle');
     await expect($('[data-testid="library-all-sources"]')).toHaveAttribute('aria-current', 'page');
-    await browser.saveScreenshot(
-      resolve(
-        import.meta.dirname,
-        '../../../../artifacts/v1-finalisation/source-intake-aggregate-view-2026-10-12.png',
-      ),
-    );
+    await browser.saveScreenshot(resolve(screenshotDirectory, 'aggregate-view.png'));
     await chooseViewerOption('theme-toggle');
     await removeSource(SECOND, false);
     await expect($('[data-testid="library-all-sources"]')).toHaveAttribute('aria-current', 'page');
@@ -211,12 +215,7 @@ describe('source management controls', () => {
     expect(rowsAligned).toBe(true);
     await $(`[data-testid="source-options-${SECOND}"]`).click();
     await $(`[data-testid="source-menu-${SECOND}"]`).waitForDisplayed();
-    await browser.saveScreenshot(
-      resolve(
-        import.meta.dirname,
-        '../../../../artifacts/v1-finalisation/source-intake-source-controls-2026-10-12.png',
-      ),
-    );
+    await browser.saveScreenshot(resolve(screenshotDirectory, 'source-menu.png'));
   });
 
   it('keeps the current browse context while another batch is indexed and removes an inactive source', async () => {
