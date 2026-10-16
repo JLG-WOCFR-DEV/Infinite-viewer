@@ -684,3 +684,67 @@ Le [prochain diagnostic du timeout](../artifacts/v1-finalisation/board-append-sq
 prévoit des repères constants autour des étapes du double ajout 50k, notamment des deux empreintes
 complètes de l’état. Il conserve les 100 000 enregistrements, toutes les assertions et les 60 secondes.
 Il est préparé mais n’a pas encore été exécuté.
+
+## 17 octobre — Hachage des tests catalogue et comparaison native Photo
+
+Le [diagnostic du double ajout 50k](../artifacts/v1-finalisation/append-timeout-2026-10-17/first/summary.json)
+reproduit le timeout de 60 secondes, sans retry ni modification des données ou assertions. Les repères
+montrent deux ajouts de 50 000 identités et leurs annulations terminés ; le test entre dans sa première
+empreinte d’état à 48,896 s et expire avant sa fin. La charge machine varie de 9,57 à 24,55 sur une minute.
+L’[équivalence du corps du test](../artifacts/v1-finalisation/append-timeout-2026-10-17/instrumentation-equivalence.json)
+est vérifiée après retrait des seuls repères de temps.
+
+L’ancien helper allouait une valeur SQLite possédée puis formatait chaque cellule en texte avant de la
+hacher. `c77469d` remplace cette étape par des valeurs empruntées et un encodage binaire typé : type SQLite,
+octets exacts, longueurs, colonnes, marqueurs de ligne et de fin de table. Les huit requêtes complètes et
+leur ordre restent identiques. Les trois nouveaux tests distinguent les types et octets, les frontières
+cellule/ligne/table et une mutation réelle de chacune des huit tables, suivie d’un rollback exact.
+Les valeurs privées ne sont toujours pas exposées dans les assertions.
+
+La [qualification finale](../artifacts/v1-finalisation/append-timeout-2026-10-17/candidate-final/summary.json)
+passe rustfmt, les trois régressions, Clippy strict et le cas 50k isolé en **35,807 s**. Le premier refus
+Clippy concernait deux littéraux numériques sans séparateur ; il reste conservé dans
+[le premier rapport candidat](../artifacts/v1-finalisation/append-timeout-2026-10-17/candidate/summary.json),
+et les littéraux sont corrigés sans allowance.
+
+Le diagnostic explicite sur 100 000 nœuds masqués et 100 000 lignes de source mesure **6 650,95 ms** pour
+l’ancien hachage puis **2 410,31 ms** pour le nouveau, dans le même catalogue. Les temps CPU sont
+6 098,04 et 2 390,90 ms. C’est une seule paire en debug, avec ordre fixe ancien puis nouveau, et un
+petit historique à deux nœuds : aucun quantile produit ou gain global garanti n’en est déduit.
+
+La [suite catalogue complète](../artifacts/v1-finalisation/append-timeout-2026-10-17/full-catalogue/summary.json)
+passe **253 tests**, avec **19 ignorés**, sans retry, avec le parallélisme par défaut et le délai de
+60 secondes inchangé. Le double ajout termine en **37,994 s**, Scale 50k en 27,575 s et Translate 50k
+en 34,883 s. Le [checkpoint](../artifacts/v1-finalisation/append-timeout-2026-10-17/checkpoint.json)
+relie les 81 fichiers catalogue et les 398 fichiers frontend aux preuves ; les quatre fichiers modifiés
+sont réservés aux tests. La charge diffère de la reproduction initiale : le gain du test complet ne
+peut pas être entièrement attribué au hachage. Les timeouts historiques, le coût applicatif des ajouts
+et l’objectif produit de 100 ms restent ouverts. Aucun cache ni schéma de production n’est modifié.
+
+La disponibilité du Mac permet ensuite la comparaison Photo. Les deux binaires de référence `f6a3937`
+restent identiques entre [le témoin](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/native-control/summary.json)
+et [la variante rescan](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/native-watch-refresh/summary.json),
+avec 226 entrées dynamiques vérifiées. Le témoin passe ses deux phases ; la variante passe le seed puis
+échoue avec `focus` attendu et `grid` reçu. Sa barrière est libérée après le rafraîchissement natif :
+révision 601 à 2 041 ms, puis reprise terminée à 2 109 ms avec `result: false`, aucune photo active et
+aucune sélection. Cet échec de référence est conservé, sans retry.
+
+Le [candidat natif corrigé](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/native-fixed-build/summary.json)
+est compilé en 142,842 s sur le commit propre `c77469d`, qui contient le correctif frontend `cd47355`.
+Le worker conserve son empreinte. Les avertissements de découpage du bundle restent dans le log de
+compilation ; les assertions et délais du harnais sont inchangés.
+
+Les quatre phases du candidat passent : [témoin](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/native-fixed-control/summary.json)
+et [rescan pendant la reprise](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/native-fixed-watch-refresh/summary.json).
+La trace du second montre le rafraîchissement terminé à 1 968 ms, puis la reprise réussie à 2 489 ms,
+à la révision 601 : photo active à l’index 599, 600 identités sélectionnées et cinq images résidentes
+autour de la cible hors page. Les assertions natives vérifient aussi l’ancre, le signet, le tri, le filtre,
+les sources surveillées, l’image rendue, un nouveau changement de fichier puis le retour en Grille.
+Ces durées sont diagnostiques, pas des mesures produit, et le Mac est sous charge variable.
+
+Le [checkpoint avant/après](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/native-fixed-checkpoint.json)
+vérifie les traces, les rapports et les empreintes. Il confirme les 398 fichiers frontend inchangés par
+rapport aux **996 tests JavaScript et 96/96 cas navigateur** de `cd47355`. Le défaut de concurrence
+contrôlé est maintenant reproduit puis corrigé en natif. Cela ne prouve pas que tous les incidents
+historiques avaient la même cause : retirer la trace temporaire, rejouer la campagne native générale
+et traiter la récupération de renommage restent nécessaires. La V1 n’est pas qualifiée pour distribution.

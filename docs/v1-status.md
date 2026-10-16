@@ -42,8 +42,8 @@ Le diagnostic d’écriture `e77d11f` précise maintenant cette répartition sur
 l’insertion des nœuds représente **69 à 70 %** du temps d’écriture instrumenté, et les métadonnées de
 source **28 à 29 %**. Les p95 sans observation détaillée valent **2,99 s et 2,93 s**. Le profil de mesure
 et la charge diffèrent de la série précédente ; aucune optimisation applicative n’a été effectuée.
-La dernière suite catalogue donne **246 succès, un timeout et 18 tests ignorés** ; les anciens timeouts
-restent ouverts malgré le passage de Scale et Translate dans cette campagne.
+La suite catalogue de cette étape donnait **246 succès, un timeout et 18 tests ignorés** ; les anciens
+timeouts restaient ouverts malgré le passage de Scale et Translate dans cette campagne.
 
 Le diagnostic `15b161b` compare maintenant le cache SQLite courant (2 000 Kio) à 64 Mio dans un même
 binaire optimisé. À 50k, les médianes passent de **3,16 à 1,74 s en bibliothèque** et de **2,43 à 1,75 s
@@ -52,29 +52,40 @@ cette série sous charge non contrôlée. À 5 001 éléments, les médianes res
 Le réglage de production reste inchangé : il faut encore vérifier le gain après réouverture du catalogue
 et mesurer la mémoire dans des processus neufs. L’objectif de 100 ms reste non atteint.
 
+Le diagnostic du double ajout 50k reproduit ensuite le timeout pendant le calcul de l’empreinte d’état.
+`c77469d` remplace le formatage de chaque cellule par un encodage typé réservé aux tests, en conservant
+les huit tables et toutes les assertions. **253 tests catalogue passent, 19 sont ignorés**, sans retry
+ni délai augmenté ; le double ajout termine en **37,994 s** dans la suite complète. La mesure isolée
+du hachage passe de 6,65 à 2,41 s sur le même catalogue synthétique. Elle ne qualifie pas les performances
+du produit, et la charge variable empêche d’attribuer tout le gain du test complet à cette modification.
+
 Le harnais `f6a3937` permet maintenant de retenir une vraie réponse de sélection E2E pendant un rescan ;
 il est absent de production. Le correctif applicatif `cd47355` distingue ce rafraîchissement d’un choix
 utilisateur, réconcilie la reprise au plus trois fois et protège le signet après un échec.
 **996 tests JavaScript, dont 31 nouveaux cas de concurrence, et 96/96 cas navigateur** passent.
-La comparaison native contrôlée n’a pas encore été exécutée ; le binaire `f6a3937` reste conservé pour
-la référence avant correction. Le défaut natif historique reste ouvert.
+La comparaison native est maintenant exécutée : sur `f6a3937`, le témoin passe mais le rescan fait
+revenir en Grille. Le candidat propre `c77469d`, contenant `cd47355`, passe **les quatre phases natives**
+témoin/rescan, avec Photo à l’index 599, les 600 identités sélectionnées et l’ancre conservées.
+Ce défaut de concurrence est reproduit puis corrigé ; la campagne native générale et les autres
+défauts historiques restent à qualifier.
 
-| Lot                     | État actuel                                                                                                                                                                                                                                                                           | Prochaine action                                                                                                    |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| P0 Sauvegarde           | `418bb93` et 69 rapports sauvegardés hors du volume de développement ; restauration et empreintes vérifiées.                                                                                                                                                                          | Conserver cette sauvegarde ; push après les gates requis.                                                           |
-| P1 Référence, F0        | Référence cœur : 862 succès, 3 timeouts, 25 ignorés. Desktop courant : Clippy strict, 194 tests réussis, 9 ignorés. JavaScript : 996 tests ; navigateur : 96/96. Catalogue récent : 246 succès, 1 timeout, 18 ignorés ; timeouts historiques ouverts. Audit npm : zéro vulnérabilité. | Diagnostiquer le timeout restant et les timeouts historiques, puis terminer la couverture Rust.                     |
-| P2 Performance, F6      | Quatre comparaisons SQLite sur `15b161b`. À 50k, médianes améliorées avec 64 Mio, mais p95 requête dégradé à 3,67 s. Compteurs SQL inchangés ; coût mémoire non isolé. Réglage de production et budget inchangés.                                                                     | Vérifier le cache après réouverture, dans des processus neufs ; profiler séparément le timeout 50k.                 |
-| P3 Fiabilité native, F1 | Référence native : 83/86 cas généraux, 9/10 phases de redémarrage ; 34/34 cas isolés. Correctif Photo `cd47355` : 31 régressions, 996 tests JS et 96/96 cas navigateur réussis. Comparaison native reprise/rescan encore à faire ; défauts historiques ouverts.                       | Comparer le binaire natif avant/après correction avec rescan contrôlé ; diagnostiquer la récupération de renommage. |
-| P4 Structure et qualité | React Doctor complet : 82/100, zéro erreur et 29 avertissements, dont deux faux positifs justifiés. Périmètre modifié : 82/100, zéro erreur et 18 avertissements.                                                                                                                     | Examiner les 27 autres diagnostics complets ; ne pas confondre les deux périmètres.                                 |
-| P5 Parcours, F2–F5      | Historique 27, commande native et frontend d’ajout complet jusqu’à 50 000 identités implémentés. 996 tests JavaScript et 96 cas navigateur passent. Diagnostic d’ajout/Annuler/Rétablir terminé aux trois tailles ; double ajout 50k encore en timeout dans la suite catalogue.       | Qualifier le parcours Tauri et traiter le coût des écritures.                                                       |
-| P6 Production, F8       | Contrôles E2E exclus du bundle de production ; dépendances npm corrigées et bundles vérifiés. Bundle Tauri désactivé, CSP et intégration ONNX signée encore à faire.                                                                                                                  | Préparer worker, composants signés, CSP, notices et paquet autonome.                                                |
-| P7 Recette macOS, F6–F7 | Pas de candidat installé qualifié sur corpus réel.                                                                                                                                                                                                                                    | Performance produit, couleurs, accessibilité, installation, migration et récupération.                              |
-| P8 DMG, F8              | Compte et certificat annoncés disponibles ; la recherche depuis l'hôte après déverrouillage ne trouve toujours aucune identité de signature valide dans les trousseaux par défaut.                                                                                                    | Résoudre l'accès à l'identité après préparation du paquet, puis signer, notariser et contrôler Gatekeeper.          |
-| P9 Windows              | Différé après macOS, sans qualification native actuelle.                                                                                                                                                                                                                              | Rejouer les gates sur une machine Windows avant distribution.                                                       |
+| Lot                     | État actuel                                                                                                                                                                                                                                               | Prochaine action                                                                                               |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| P0 Sauvegarde           | `418bb93` et 69 rapports sauvegardés hors du volume de développement ; restauration et empreintes vérifiées.                                                                                                                                              | Conserver cette sauvegarde ; push après les gates requis.                                                      |
+| P1 Référence, F0        | Référence cœur : 862 succès, 3 timeouts, 25 ignorés. Desktop : 194 succès, 9 ignorés. JavaScript : 996 tests ; navigateur : 96/96. Catalogue courant : 253 succès, 19 ignorés, sans retry ; timeouts historiques ouverts. Audit npm : zéro vulnérabilité. | Expliquer les timeouts historiques restants et terminer la couverture Rust.                                    |
+| P2 Performance, F6      | Quatre comparaisons SQLite sur `15b161b`. À 50k, médianes améliorées avec 64 Mio, mais p95 requête dégradé à 3,67 s. Coût mémoire non isolé. Hachage des tests accéléré dans `c77469d` ; réglage de production et budget inchangés.                       | Vérifier le cache après réouverture, dans des processus neufs ; distinguer ce coût produit du hachage de test. |
+| P3 Fiabilité native, F1 | Référence générale : 83/86 cas et 9/10 phases de redémarrage ; 34/34 cas isolés. Concurrence Photo reproduite sur `f6a3937`, corrigée par `cd47355` et qualifiée : 4/4 phases natives sur `c77469d`, 996 tests JS et 96/96 navigateur.                    | Retirer la trace temporaire, rejouer la campagne générale et diagnostiquer la récupération de renommage.       |
+| P4 Structure et qualité | React Doctor complet : 82/100, zéro erreur et 29 avertissements, dont deux faux positifs justifiés. Périmètre modifié : 82/100, zéro erreur et 18 avertissements.                                                                                         | Examiner les 27 autres diagnostics complets ; ne pas confondre les deux périmètres.                            |
+| P5 Parcours, F2–F5      | Historique 27, commande native et frontend d’ajout complet jusqu’à 50 000 identités implémentés. 996 tests JavaScript et 96 cas navigateur passent. Double ajout 50k réussi dans les 253 tests catalogue ; parcours Tauri encore non qualifié.            | Qualifier le parcours Tauri et traiter le coût des écritures.                                                  |
+| P6 Production, F8       | Contrôles E2E exclus du bundle de production ; dépendances npm corrigées et bundles vérifiés. Bundle Tauri désactivé, CSP et intégration ONNX signée encore à faire.                                                                                      | Préparer worker, composants signés, CSP, notices et paquet autonome.                                           |
+| P7 Recette macOS, F6–F7 | Pas de candidat installé qualifié sur corpus réel.                                                                                                                                                                                                        | Performance produit, couleurs, accessibilité, installation, migration et récupération.                         |
+| P8 DMG, F8              | Compte et certificat annoncés disponibles ; la recherche depuis l'hôte après déverrouillage ne trouve toujours aucune identité de signature valide dans les trousseaux par défaut.                                                                        | Résoudre l'accès à l'identité après préparation du paquet, puis signer, notariser et contrôler Gatekeeper.     |
+| P9 Windows              | Différé après macOS, sans qualification native actuelle.                                                                                                                                                                                                  | Rejouer les gates sur une machine Windows avant distribution.                                                  |
 
 ## Défauts à traiter
 
-- **Reprise multi-source** : l’échec historique retrouve Grille après un seed Photo hors page.
+- **Reprise multi-source : concurrence corrigée, campagne générale restante**. L’échec historique
+  retrouve Grille après un seed Photo hors page.
   Le [diagnostic réduit](../artifacts/v1-finalisation/query-resume-2026-10-16/refresh-interleaving/summary.json)
   et les [régressions avant correction](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/tracked-regression-before.log)
   reproduisent l’abandon lors d’un rafraîchissement et l’écrasement ultérieur du signet sauvegardé.
@@ -82,20 +93,43 @@ la référence avant correction. Le défaut natif historique reste ouvert.
   les choix utilisateur gagnent, la reprise suit les identités stables et l’échec conserve le signet.
   Le [harnais natif avec barrière](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/native-baseline-build/summary.json)
   est construit, avec [226 entrées et empreintes binaires vérifiées](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/native-readiness.json).
-  Sa comparaison témoin/rescan reste à exécuter, puis à rejouer sur un candidat corrigé.
+  La [comparaison native avant/après](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/native-fixed-checkpoint.json)
+  reproduit Grille après rescan sur `f6a3937`, puis passe les quatre phases sur `c77469d`, sans retry
+  ni modification des assertions. Les 226 entrées dynamiques et les binaires sont vérifiés pour chaque parcours.
   Le diagnostic antérieur `f86dede` passait ses deux phases avant les rafraîchissements ; il ne prouve
-  donc pas le lien causal avec l’échec historique. L’instrumentation `[DEBUG-iv-source-resume]` reste à retirer après diagnostic.
+  donc pas à lui seul le lien causal. La nouvelle comparaison établit le défaut de concurrence contrôlé,
+  sans attribuer tous les incidents antérieurs à cette cause. L’instrumentation `[DEBUG-iv-source-resume]`
+  reste à retirer après diagnostic, puis la campagne générale doit être rejouée.
 - **Smoke partagé** : le dépôt de dossiers voit quatre images au lieu d'une, puis la reprise de renommage
   et la note ne trouvent pas leur sélection. Avec des profils neufs, dépôt et note passent ; la reprise
   atteint la récupération native puis échoue avec `rename startup recovery failed`. Les trois cas sont
   séparés en fichiers indépendants, avec leurs assertions et délais conservés : les 34 cas concernés passent.
   L'échec isolé de récupération reste inexpliqué et ouvert malgré ce passage réussi.
-- **Rust et performance** : le double ajout 50k dépasse aussi le délai dans la dernière campagne catalogue,
-  après un passage antérieur en 37,686 s. Scale 50k, Translate 50k et le cycle de renommage de 1 000 fichiers dépassent
-  60 secondes. La rétention d'historique, le focus natif et la création de session Chrome conservent aussi
+- **Rust et performance** : le coût du hachage de test est réduit ; le double ajout 50k passe désormais
+  en 37,994 s dans une suite catalogue de 253 succès. Les timeouts historiques du double ajout, de Scale 50k,
+  de Translate 50k et du cycle de renommage de 1 000 fichiers restent documentés et non tous expliqués.
+  La rétention d'historique, le focus natif et la création de session Chrome conservent aussi
   des échecs intermittents historiques inexpliqués. Un passage réussi ne les ferme pas.
 
 ## Preuves principales
+
+- [`c77469d` : empreinte d’état réservée aux tests](../artifacts/v1-finalisation/append-timeout-2026-10-17/checkpoint.json) :
+  timeout original reproduit à 60 secondes, avant la fin de la première empreinte ; trois nouvelles
+  régressions vérifient les types, les frontières et les huit tables. Rustfmt, Clippy strict et **253 tests
+  catalogue** passent ; 19 diagnostics sont ignorés par défaut. Les 81 fichiers catalogue et 398 fichiers
+  frontend correspondent aux preuves. Le [diagnostic final](../artifacts/v1-finalisation/append-timeout-2026-10-17/candidate-final/summary.json)
+  mesure le test isolé à 35,807 s, et la [suite complète](../artifacts/v1-finalisation/append-timeout-2026-10-17/full-catalogue/summary.json)
+  à 37,994 s pour ce cas, avec le parallélisme par défaut. Le timeout initial et le premier refus Clippy
+  restent conservés. Aucun changement de cache, logique applicative ou budget.
+
+- [Comparaison native Photo contrôlée](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/native-fixed-checkpoint.json) :
+  témoin `f6a3937` réussi, variante rescan échouée avec `focus` attendu et `grid` reçu ; cet échec de référence
+  reste conservé. Le [candidat compilé sur commit propre](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/native-fixed-build/summary.json)
+  passe ensuite [le témoin](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/native-fixed-control/summary.json)
+  et [le rescan](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/native-fixed-watch-refresh/summary.json) :
+  quatre phases, Photo hors page, sélection complète, ancre, sources surveillées, renderer et retour Grille.
+  La trace corrigée montre le rafraîchissement terminé avant la reprise réussie. Les temps sont diagnostiques,
+  pas des mesures produit ; la campagne native générale n’est pas remplacée par ces cas ciblés.
 
 - [`15b161b` : quatre comparaisons cache/compteurs SQL](../artifacts/v1-finalisation/board-append-sql-2026-10-17/checkpoint.json) :
   quatre chauffes et six mesures par variante, quarante catalogues neufs par cas ; ordre et Annuler/Rétablir
@@ -107,7 +141,7 @@ la référence avant correction. Le défaut natif historique reste ouvert.
   Les [rapports bruts](../artifacts/v1-finalisation/board-append-sql-2026-10-17/diagnostics/summary.json)
   conservent aussi le p95 requête défavorable. Aucun nouveau passage de la suite catalogue complète ni
   du natif ; leurs défauts restent ouverts. Le [diagnostic du timeout 50k](../artifacts/v1-finalisation/board-append-sql-2026-10-17/next-timeout-diagnostic.json)
-  est préparé, pas encore exécuté.
+  a depuis été exécuté et son résultat figure dans le checkpoint `c77469d` ci-dessus.
 
 - [`e77d11f` : six diagnostics détaillés des écritures](../artifacts/v1-finalisation/board-append-writes-2026-10-16/checkpoint.json) :
   quantiles recalculés depuis les mesures brutes, cinq sous-phases et leurs comptes vérifiés, 79 fichiers
@@ -125,12 +159,13 @@ la référence avant correction. Le défaut natif historique reste ouvert.
   [Navigateur : 96/96 cas sur commit propre](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/browser-fix/summary.json),
   sans erreur Vite ni réoptimisation. Les 31 nouveaux cas couvrent les trois étapes I/O, les choix au clavier,
   la révision avancée, les réponses tardives, la borne de reprise et la conservation du signet après erreur.
-  La qualification Tauri et les échecs intermittents historiques restent ouverts.
+  La comparaison Tauri ciblée est maintenant acquise sur `c77469d` ; les autres échecs intermittents
+  historiques et la campagne générale restent ouverts.
 - [`f6a3937` : barrière E2E qualifiée](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/quality-final/summary.json),
   [contre-épreuve de sa mise en attente](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/counterproof/summary.json)
   et [96/96 cas navigateur avant correction applicative](../artifacts/v1-finalisation/query-resume-interleaving-2026-10-16/browser-baseline/summary.json).
   La réponse native reste inchangée ; seul son retour est retenu une fois, avec expiration explicite.
-  Le binaire compilé est conservé comme référence, sans nouvelle ouverture native à ce stade.
+  Ce binaire a servi à la comparaison native de référence avant construction du candidat corrigé.
 
 - [`83cf53b` : consolidation des six diagnostics optimisés](../artifacts/v1-finalisation/board-append-phases-2026-10-16/fresh-checkpoint.json)
   et [campagne complète](../artifacts/v1-finalisation/board-append-phases-2026-10-16/diagnostics-fresh/summary.json) :
@@ -152,7 +187,7 @@ la référence avant correction. Le défaut natif historique reste ouvert.
   sources du checkout figé et empreintes binaires inchangées, profil isolé, aucun retry. Reprise terminée à
   285 ms depuis l’enregistrement de la trace ; premier rafraîchissement à 3 764 ms. Ces temps sont diagnostiques.
   Le [scénario d’entrelacement suivant](../artifacts/v1-finalisation/query-resume-2026-10-16/next-interleaving-diagnostic.json)
-  a désormais un harnais implémenté et compilé dans `f6a3937` ; sa comparaison native reste à exécuter.
+  dispose désormais de sa comparaison native avant/après, liée ci-dessus.
 
 - [Deux faux positifs React Doctor vérifiés](../artifacts/v1-finalisation/library-switcher-client-2026-10-16/loading-warning-triage.json) :
   `setLoading(false)` et `setPending(false)` dans `use-trash-history.ts` sont dans le `finally` de leur propre
