@@ -1,233 +1,67 @@
 # État de livraison V1
 
-Mis à jour le 16 octobre 2026. **Photo, Grille et Moodboards restent dans la V1.** La première livraison vise
-macOS Apple Silicon par DMG signé et notarisé. Windows sera qualifié ensuite. Le projet est open source sous [licence MIT](../LICENSE), choisie le 16 octobre 2026.
+Mis à jour le 16 octobre 2026. **La V1 conserve Photo, Grille et Moodboards, mais n'est pas encore qualifiée pour distribution.**
+Première cible : macOS Apple Silicon, DMG signé et notarisé, licence [MIT](../LICENSE). Windows vient ensuite.
+Le [plan Sol 6.1 et Astra](plans/2026-10-16-v1-execution-sol-6-1.md) définit les lots ; la
+[roadmap](plans/2026-10-10-v1-finalisation-roadmap.md) conserve les exigences F0–F8.
+Le [journal antérieur](v1-status-history-2026-10-16.md) garde les résultats précédents et tous leurs liens.
 
-Le [plan d'exécution Sol 6.1 et Astra](plans/2026-10-16-v1-execution-sol-6-1.md) définit les lots et leurs
-critères de fin. La [roadmap du 10 octobre](plans/2026-10-10-v1-finalisation-roadmap.md) conserve les exigences
-F0–F8 et le journal historique. L'application reste **non qualifiée pour distribution**.
+La référence applicative `2c4f390` a été construite et testée sur ce Mac déverrouillé, avec sources et
+empreintes binaires inchangées : **83 cas natifs passent sur 86**, avec trois échecs en fin du smoke ;
+**9 phases de redémarrage passent sur 10**, avec une reprise multi-source en Grille au lieu de Photo.
+Les 5 001 renommages et leur annulation complète passent. Les anciens échecs intermittents restent ouverts.
 
-La référence Rust `56dfa0a` comprend le refus des catalogues utilisant un schéma futur (`3c793fc`),
-le démarrage Vite à froid (`78bba84`) et l'écriture groupée SQLite (`5547c73`). Le frontend exclut désormais
-les contrôles E2E du bundle de production, même en présence des variables d'activation (`497f8e0`).
-Le navigateur passe ses 94 cas sur ce commit propre. Le binaire natif a été reconstruit sur cette référence ;
-les nouvelles campagnes restent rouges et leurs sources/binaires sont restés inchangés pendant l'exécution.
-La sauvegarde privée autorisée porte toujours sur `418bb93`.
+| Lot                     | État actuel                                                                                                                                                                                     | Prochaine action                                                                                            |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| P0 Sauvegarde           | `418bb93` et 69 rapports sauvegardés hors du volume de développement ; restauration et empreintes vérifiées.                                                                                    | Conserver cette sauvegarde ; push après les gates requis.                                                   |
+| P1 Référence, F0        | Rust cœur sur `56dfa0a` : 862 succès, 3 timeouts, 25 tests volontairement ignorés. Documentation stricte réussie sur `38ff36e`. npm corrigé : zéro vulnérabilité, 936 tests JavaScript réussis. | Diagnostiquer les timeouts ; terminer Rust desktop, couverture et navigateur sur le nouveau lockfile.       |
+| P2 Performance, F6      | 37 régressions Rust optimisées passent après écriture groupée. Les mesures 50k restent au-dessus de l'objectif de 100 ms au p95 et sont affectées par la charge machine.                        | Mesurer les phases sur machine disponible ; expliquer l'écart historique sans modifier les budgets.         |
+| P3 Fiabilité native, F1 | `2c4f390` : 38 fichiers généraux réussis sur 39 ; trois échecs de smoke. Quatre scénarios de redémarrage complets, un retour Photo incorrect.                                                   | Qualifier les cas de smoke séparés ; diagnostiquer la récupération de renommage et la reprise multi-source. |
+| P4 Structure et qualité | React Doctor : 79/100, 1 erreur dans un test et 35 avertissements.                                                                                                                              | Corriger ou justifier les diagnostics ; poursuivre les extractions utiles.                                  |
+| P5 Parcours, F2–F5      | Revue Astra de l'ajout complet terminée : JSON typé de présence retenu, protections legacy et reçus expirés précisées. L'application reste limitée à 256 images résidentes par ajout.           | Implémenter le contrat revu et ses régressions ; terminer les autres parcours Moodboards.                   |
+| P6 Production, F8       | Contrôles E2E exclus du bundle de production ; dépendances npm corrigées et bundles vérifiés. Bundle Tauri désactivé, CSP et intégration ONNX signée encore à faire.                            | Préparer worker, composants signés, CSP, notices et paquet autonome.                                        |
+| P7 Recette macOS, F6–F7 | Pas de candidat installé qualifié sur corpus réel.                                                                                                                                              | Performance produit, couleurs, accessibilité, installation, migration et récupération.                      |
+| P8 DMG, F8              | Compte et certificat annoncés disponibles ; aucune identité Developer ID trouvée lors de la recherche précédente.                                                                               | Vérifier l'accès après préparation du paquet, puis signer, notariser et contrôler Gatekeeper.               |
+| P9 Windows              | Différé après macOS, sans qualification native actuelle.                                                                                                                                        | Rejouer les gates sur une machine Windows avant distribution.                                               |
 
-| Lot                       | État et preuve actuelle                                                                                                                                                                                                                                        | Prochaine action                                                                                                                                                               |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| P0 Sauvegarde             | Référence `fa1aad7` restaurée avec 1 015 empreintes identiques et historique reconstitué. Le candidat `418bb93` et 69 rapports supplémentaires sont sauvegardés sur le disque interne, avec vérification après copie autorisée.                                | Vérifier les étapes intermédiaires ; push après les gates requis.                                                                                                              |
-| P1 Référence et suivi, F0 | Suite Rust cœur complète sur `56dfa0a` : 862 succès, 3 timeouts, 25 tests volontairement ignorés. Navigateur `497f8e0` : 94 succès, sans erreur Vite ni rechargement de dépendances.                                                                           | Diagnostiquer les trois timeouts et terminer les autres gates Rust/desktop. Le timeout Chrome historique reste inexpliqué.                                                     |
-| P2 Performances, F6       | Écriture groupée sur `5547c73` : 37 tests Rust optimisés passent, ainsi que Clippy et rustfmt. Scale 50k passe isolément en 32,056 s mais dépasse 60 s dans la suite complète. Médiane CPU observée : 3 501 → 2 123 ms, six échantillons non contrôlés.        | Confirmer le gain sur machine au repos ; mesurer les coûts restants d'historique et d'index spatial. Objectif 100 ms non atteint, budgets inchangés.                           |
-| P3 Fiabilité native, F1   | Sur le binaire `497f8e0`, quatre redémarrages passent leurs deux phases ; un seed échoue au focus. Les 39 fichiers généraux terminent : 59 succès, 20 échecs, un cas non exécuté après échec de hook. Écran verrouillé pendant la campagne générale.           | Qualifier en session déverrouillée ; distinguer focus, dépendances entre cas, densité Grille et renommage 5 001. Les rouges historiques et variantes de crash restent ouverts. |
-| P4 Structure et qualité   | React Doctor : 79/100, 1 erreur dans un test et 35 avertissements.                                                                                                                                                                                             | Trier les causes ; extraire les responsabilités sans modification fonctionnelle mélangée.                                                                                      |
-| P5 Parcours, F2–F5        | Sources, catalogue de boards et gestes existent ; qualification et fonctions restantes ouvertes.                                                                                                                                                               | Composition hors page, sélection rectangle, notes/groupes, aperçu agrégé, inspection Photo et fermeture/reprise.                                                               |
-| P6 Production, F8         | Variables E2E refusées en production ; absence des contrôles vérifiée dans le JavaScript généré, avec contre-épreuve E2E et 94 cas navigateur. Licence MIT confirmée ; bundle désactivé, CSP absente. ONNX signé reste incompatible avec le hash amont actuel. | Préparer composants signés, worker embarqué, CSP, notices et paquet autonome, puis qualifier le paquet installé.                                                               |
-| P7 Recette macOS, F6–F7   | Corpus réel, performance produit, accessibilité et matériel restent à qualifier sur le candidat.                                                                                                                                                               | Exécuter la matrice physique et les scénarios d'installation/migration/récupération.                                                                                           |
-| P8 DMG, F8                | L'utilisateur indique disposer du compte et du certificat. La recherche du trousseau depuis l'environnement d'exécution ne trouve aucune identité Developer ID.                                                                                                | Résoudre l'accès à la signature après préparation du paquet, puis notariser et vérifier Gatekeeper.                                                                            |
-| P9 Windows                | Différé après macOS ; aucune qualification des sources actuelles.                                                                                                                                                                                              | Obtenir une machine Windows et rejouer les scénarios natifs avant toute annonce de compatibilité.                                                                              |
+## Défauts à traiter
 
-## Preuves conservées
+- **Reprise multi-source** : le seed persiste Photo hors page, mais la vérification native retrouve Grille.
+  Un [contre-exemple réduit](../artifacts/v1-finalisation/query-resume-2026-10-16/refresh-interleaving/summary.json)
+  reproduit l'abandon de la reprise lorsqu'un rafraîchissement arrive pendant la réconciliation de sélection.
+  Le lien causal avec l'échec natif reste à instrumenter ; aucun correctif applicatif n'est encore livré.
+- **Smoke partagé** : le dépôt de dossiers voit quatre images au lieu d'une, puis la reprise de renommage
+  et la note ne trouvent pas leur sélection. Avec des profils neufs, dépôt et note passent ; la reprise
+  atteint la récupération native puis échoue avec `rename startup recovery failed`. Les trois cas sont
+  séparés en fichiers indépendants, avec leurs assertions et délais conservés ; leur qualification reste à faire.
+- **Rust et performance** : Scale 50k, Translate 50k et le cycle de renommage de 1 000 fichiers dépassent
+  60 secondes. La rétention d'historique, le focus natif et la création de session Chrome conservent aussi
+  des échecs intermittents historiques inexpliqués. Un passage réussi ne les ferme pas.
 
-- [Sauvegarde et restauration](../artifacts/v1-finalisation/recovery-2026-10-16/backup-verification.json).
-- [Copie indépendante vérifiée du candidat `418bb93`](../artifacts/v1-finalisation/recovery-2026-10-16/candidate-418bb93-independent-copy.json).
-- [Découpage de l'historique](../artifacts/v1-finalisation/recovery-2026-10-16/review-history.json).
-- [Campagne initiale interrompue et rouges Rust](../artifacts/v1-finalisation/baseline-2026-10-16/quality-initial-summary.json).
-- [Suite Rust cœur complète sur `56dfa0a` : 862 succès et 3 timeouts](../artifacts/v1-finalisation/core-quality-2026-10-16/nextest/summary.json).
-- [Contrôles auxiliaires Rust sur `c14023e`](../artifacts/v1-finalisation/core-quality-2026-10-16/auxiliary/summary.json) : livraison locale et HDR synthétique réussis ; politique de dépendances en échec faute de cache complet. L'[analyse Machete est invalide malgré son code zéro](../artifacts/v1-finalisation/core-quality-2026-10-16/machete-assessment.json).
-- [Gate Machete strict : régressions et contrôles réussis](../artifacts/v1-finalisation/core-quality-2026-10-16/machete-followup/summary.json), après [deux échecs reproduits](../artifacts/v1-finalisation/core-quality-2026-10-16/machete-contract-red.log). Son [rejeu hors ligne](../artifacts/v1-finalisation/core-quality-2026-10-16/machete-offline/summary.json) refuse correctement les métadonnées incomplètes du pilote vendorié ; l'audit de licences révèle deux dépendances Windows BSL-1.0 encore à examiner.
-- [Analyse complète Machete et politique de dépendances réussies](../artifacts/v1-finalisation/core-quality-2026-10-16/machete-policy/summary.json), après [relevé des usages indirects du pilote](../artifacts/v1-finalisation/core-quality-2026-10-16/machete-complete/summary.json). Les exceptions exactes et les textes de licence examinés sont documentés dans la [stratégie qualité](quality-strategy.md#dependency-policy).
-- [Doc-tests Rust sur `38ff36e`](../artifacts/v1-finalisation/core-quality-2026-10-16/doctests/summary.json) : commande réussie pour 41 crates, sans exemple exécutable. La [documentation privée](../artifacts/v1-finalisation/core-quality-2026-10-16/documentation/summary.json) passe avec `-D warnings`.
-- [Audits de vulnérabilités du 16 octobre](../artifacts/v1-finalisation/core-quality-2026-10-16/dependency-advisories/summary.json) : politique Rust réussie, zéro vulnérabilité RustSec et huit avis informatifs conservés ; npm rouge pour `source-map-js` et `smol-toml`.
-- [Mise à jour npm limitée aux deux dépendances](../artifacts/v1-finalisation/core-quality-2026-10-16/npm-advisory-update/summary.json), puis [audit à zéro vulnérabilité, 936 tests JavaScript et contrôles frontend réussis](../artifacts/v1-finalisation/core-quality-2026-10-16/npm-quality/summary.json). React Doctor reste à 79/100, avec 1 erreur et 35 avertissements.
-- [Conservation des erreurs de nettoyage : trois régressions reproduites](../artifacts/v1-finalisation/rename-cleanup-2026-10-16/red.json), puis [75 tests du harnais, types, oxlint et oxfmt réussis](../artifacts/v1-finalisation/rename-cleanup-2026-10-16/followup/summary.json).
-- [Régression E2E en production reproduite](../artifacts/v1-finalisation/production-boundary-2026-10-16/red/summary.json) et [contrôle des deux bundles corrigés](../artifacts/v1-finalisation/production-boundary-2026-10-16/green/production-frontend.json).
-- [Navigateur `497f8e0` : 94 cas réussis](../artifacts/v1-finalisation/production-boundary-2026-10-16/browser/summary.json) et [construction native fraîche, avec empreintes](../artifacts/v1-finalisation/production-boundary-2026-10-16/native-build/summary.json).
-- [Redémarrages sur `497f8e0` : quatre scénarios complets, un seed en échec](../artifacts/v1-finalisation/production-boundary-2026-10-16/native-restart/summary.json).
-- [Campagne générale `497f8e0` complète et rouge](../artifacts/v1-finalisation/production-boundary-2026-10-16/native-general/summary.json), avec [observation limitée au verrouillage de session](../artifacts/v1-finalisation/production-boundary-2026-10-16/native-general/console-observation.json).
-- [Garde de session : deux régressions rouges](../artifacts/v1-finalisation/native-session-2026-10-16/red/summary.json), puis [69 tests, types, lint et format réussis](../artifacts/v1-finalisation/native-session-2026-10-16/followup/summary.json) et [refus vérifié sur la session macOS réelle](../artifacts/v1-finalisation/native-session-2026-10-16/host-probe.json).
-- [Reproduction isolée des trois timeouts catalogue](../artifacts/v1-finalisation/baseline-2026-10-16/catalogue-isolated-summary.json).
-- [Construction native et premier redémarrage](../artifacts/v1-finalisation/baseline-2026-10-16/native-initial-summary.json).
-- [Suite native générale initiale complète, avec ses échecs](../artifacts/v1-finalisation/baseline-2026-10-16/native-default-initial/summary.json).
-- [Correction APNG : scène courante acceptée avant lecture](../artifacts/v1-finalisation/native-fixture-2026-10-16/apng-green-summary.json).
-- [Navigateur du candidat : 94 succès](../artifacts/v1-finalisation/browser-fresh-checkout-2026-10-16/green/summary.json), après [correction du dossier de captures](../artifacts/v1-finalisation/browser-fresh-checkout-2026-10-16/red/summary.json).
-- [Échec de focus au redémarrage](../artifacts/v1-finalisation/native-candidate-2026-10-16/restart-focus-red/summary.json).
-- [Recette native générale interrompue et conditions machine](../artifacts/v1-finalisation/native-candidate-2026-10-16/general-interrupted/summary.json).
-- [Expérience SQLite optimisé dans les tests debug](../artifacts/v1-finalisation/sqlite-dev-diagnostic-2026-10-16/optimized-sqlite-debug-tests.json).
-- [Signature ONNX sur copie et minimum macOS](../artifacts/v1-finalisation/packaging-2026-10-16/runtime-signing-diagnostic/summary.json).
-- [Régressions de préparation, routage et isolation des tests natifs](../artifacts/v1-finalisation/native-fixture-2026-10-16/summary.json).
-- [Première mesure optimisée des phases 50k](../artifacts/v1-finalisation/board-phase-2026-10-16/scale-50000-initial.json), diagnostique seulement.
-- [Écriture groupée : comparaison, tests et limites](../artifacts/v1-finalisation/board-phase-2026-10-16/batch-summary.json), avec les rapports bruts [avant](../artifacts/v1-finalisation/board-phase-2026-10-16/batch-before/report.json) et [après](../artifacts/v1-finalisation/board-phase-2026-10-16/batch-after/report.json).
-- [37 régressions Rust optimisées et Clippy](../artifacts/v1-finalisation/board-phase-2026-10-16/batch-checks/manifest.json) et [passage du scénario debug 50k](../artifacts/v1-finalisation/board-phase-2026-10-16/batch-final-checks/manifest.json).
-- [Navigateur `5547c73` : 90 succès et échec de préparation Moodboards](../artifacts/v1-finalisation/board-phase-2026-10-16/batch-browser/summary.json).
-- [Démarrage Vite à froid : cause, correction et limites](../artifacts/v1-finalisation/vite-cold-start-2026-10-16/summary.json), [12 cas ciblés](../artifacts/v1-finalisation/vite-cold-start-2026-10-16/dependencies-green/summary.json) et [qualité corrigée](../artifacts/v1-finalisation/vite-cold-start-2026-10-16/quality-followup/summary.json).
-- [Campagne navigateur `78bba84` interrompue : 19 succès, qualification ouverte](../artifacts/v1-finalisation/vite-cold-start-2026-10-16/full-cold-candidate/summary.json), avec [état machine et processus du job](../artifacts/v1-finalisation/vite-cold-start-2026-10-16/full-cold-candidate/host-interruption.json).
-- [Diagnostic du focus natif : tests, types et lint](../artifacts/v1-finalisation/native-focus-2026-10-16/quality-followup/summary.json) ; la cause native reste ouverte.
-- [Refus des schémas futurs : régressions, migrations, Clippy et rustfmt](../artifacts/v1-finalisation/catalog-version-2026-10-16/quality/summary.json), après [reproduction des trois défauts](../artifacts/v1-finalisation/catalog-version-2026-10-16/red.json).
-- [Observation instrumentée du redémarrage : seed et verify passent](../artifacts/v1-finalisation/native-focus-2026-10-16/restart-observation/summary.json), sur le binaire antérieur `8599b0d` ; ce passage ne ferme pas l'échec intermittent.
-- [Outils verrouillés vérifiés](../artifacts/v1-finalisation/baseline-2026-10-16/targeted-quality-tools.json).
-- [Résultat navigateur de la baseline](../artifacts/v1-finalisation/baseline-2026-10-16/browser-summary.json).
-- [Inventaire initial des licences](../artifacts/v1-finalisation/baseline-2026-10-16/license-inventory.json), à rapprocher du paquet final.
-- [Diagnostics React Doctor](../artifacts/v1-finalisation/baseline-2026-10-16/diagnostics.json).
+## Preuves principales
 
-La sauvegarde privée du disque interne se trouve sous `~/Backups/Infinite-viewer/2026-10-16-fa1aad7/`.
-Elle contient un bundle Git autonome, une restauration contrôlée et les rapports textuels. Les données locales
-et les images des rapports ne sont pas incluses dans cette archive de preuves.
+- [Sauvegarde indépendante vérifiée](../artifacts/v1-finalisation/recovery-2026-10-16/candidate-418bb93-independent-copy.json).
+- [Suite Rust cœur](../artifacts/v1-finalisation/core-quality-2026-10-16/nextest/summary.json),
+  [documentation stricte](../artifacts/v1-finalisation/core-quality-2026-10-16/documentation/summary.json)
+  et [doc-tests](../artifacts/v1-finalisation/core-quality-2026-10-16/doctests/summary.json) : 41 crates sans exemple exécutable.
+- [Politique de dépendances](../artifacts/v1-finalisation/core-quality-2026-10-16/machete-policy/summary.json),
+  [audit initial](../artifacts/v1-finalisation/core-quality-2026-10-16/dependency-advisories/summary.json)
+  et [audit npm corrigé, tests et bundles](../artifacts/v1-finalisation/core-quality-2026-10-16/npm-quality/summary.json).
+- [Dernier navigateur qualifié sur `497f8e0` : 94 cas](../artifacts/v1-finalisation/production-boundary-2026-10-16/browser/summary.json).
+- [`2c4f390` : build natif et empreintes](../artifacts/v1-finalisation/session-unlocked-2026-10-16/native-build/summary.json),
+  [39 fichiers généraux, 86 cas](../artifacts/v1-finalisation/session-unlocked-2026-10-16/native-general/summary.json)
+  et [10 phases de redémarrage](../artifacts/v1-finalisation/session-unlocked-2026-10-16/native-restart/summary.json).
+- [Diagnostic des trois cas avec profils indépendants](../artifacts/v1-finalisation/session-unlocked-2026-10-16/smoke-isolated/summary.json).
+- [5 001 fichiers renommés puis restaurés](../artifacts/v1-finalisation/session-unlocked-2026-10-16/native-general/large-query-rename-panel-proof.json).
+- [Contrat Moodboards retenu](plans/2026-10-16-board-selection-append-review.md)
+  et [revue Astra en lecture seule](../artifacts/v1-finalisation/board-append-review-2026-10-16/astra-review.json).
 
-Le [contrat d'ajout complet d'une sélection source](plans/2026-10-16-board-selection-append-review.md) est
-préparé pour P5 : transaction unique, reçu idempotent, résolution hors page et historique de présence.
-La revue Astra en lecture seule a été autorisée et lancée le 16 octobre. L'ajout reste limité
-à 256 images résidentes dans l'application actuelle ; la proposition n'est pas une fonctionnalité livrée.
+## Exécution et livraison
 
-Son audit a révélé que l'ouverture du catalogue acceptait les versions de schéma inconnues. `3c793fc` les
-refuse avant configuration ou migration, y compris si une migration connue manque. Les trois nouvelles
-régressions passent ; la sélection « migration » passe 15 tests (dont deux nouvelles régressions), avec
-un enfant de test de crash volontairement ignoré et appelé par son scénario parent. L'ouverture concurrente
-et les contrôles Rust passent. Le format du catalogue courant n'a pas changé.
+Toutes les campagnes sont locales, gérées par Portly. Utiliser Node 22.23.2, `.venv/bin/python` et
+`.cache/quality-tools/bin` avant les outils globaux. Les tests natifs nécessitent une session macOS déverrouillée.
+Les campagnes natives et de performance restent séquentielles ; la charge d'autres projets n'est pas maîtrisée.
+La stratégie complète figure dans [quality-strategy.md](quality-strategy.md).
 
-## Conditions d'exécution
-
-Portly fonctionne avec les permissions d'accès de l'environnement hôte. Utiliser Node 22.23.2, le Python de
-`.venv` et placer `.cache/quality-tools/bin` avant les outils globaux : `cargo-llvm-cov 0.8.7` est déjà installé
-à cet emplacement, tandis que le chemin global fournit 0.9.0. Les campagnes restent locales et séquentielles.
-
-Les échecs initiaux restent conservés. Un test ciblé réussi ne ferme pas un défaut intermittent sans cause
-établie. La livraison exige les preuves du candidat installé, les notices du contenu embarqué et une signature utilisable.
-
-La campagne initiale conserve deux timeouts à 60 s (translation/redimensionnement 50k) et un timeout
-intermittent de rétention d’historique. Les essais isolés servent au diagnostic ; ils ne ferment pas ces rouges.
-Le rapport initial était incomplet, avec 182 tests non exécutés. La nouvelle campagne Rust cœur sur
-`56dfa0a` termine les 865 tests sélectionnés : 862 passent, trois dépassent 60 secondes à leurs deux
-tentatives, et 25 tests restent volontairement ignorés. Les timeouts concernent Scale 50k, Translate 50k
-et le cycle de renommage de 1 000 fichiers. Le passage isolé de Scale en 32,056 s ne ferme donc pas ce rouge.
-La rétention d'historique passe cette fois en 20,545 s ; son intermittence reste inexpliquée. Les délais et
-le profil restent inchangés, avec deux threads de test et un groupe natif limité à un test. L'arbre reste
-propre durant toute la campagne. Les autres gates, notamment documentation, couverture et desktop, restent ouverts.
-
-Les smoke de livraison locale et de HDR synthétique passent ensuite sur `c14023e`. Le gate Machete a été
-durci dans `df764ac` : une erreur d'analyse ne peut plus passer grâce au seul code zéro. Après préparation
-explicite des caches principal et vendorié, les deux lockfiles restent identiques. L'analyse complète,
-les bans, licences et sources passent hors ligne avec des exceptions limitées et justifiées : deux usages
-indirects dans le seul pilote vendorié et BSL-1.0 pour `clipboard-win 5.4.1`/`error-code 3.4.0` seulement.
-Les avertissements de versions multiples restent visibles. Les audits de vulnérabilités séparés passent
-ensuite pour Rust ; npm révèle deux dépendances transitives de développement vulnérables : `source-map-js 1.2.1`
-(élevée) et `smol-toml 1.8.0` (modérée). Le lockfile passe respectivement à `1.2.2` et `1.9.1`, sans changement
-des manifests ni des autres versions. Le nouvel audit compte zéro vulnérabilité. Les 743 tests frontend,
-111 contrats, 7 tests UI et 75 tests du harnais passent, ainsi que les types, lint, format et bundles de
-production/E2E. La lecture TOML réelle de WebdriverIO passe également. La recette navigateur de ce nouveau
-lockfile et les notices du paquet final restent à vérifier.
-
-Le contrôle de production reproduit d'abord quatre échecs unitaires et la présence du bridge, des fixtures,
-du registre et de WDIO dans le bundle contaminé par les variables E2E. Après correction, ces cinq modules
-et l'objet global sont absents du JavaScript de production ; ils restent présents en mode `e2e` explicite,
-même sans les overrides. Les sept cas du contrat, les 743 tests frontend et les types passent. React Doctor
-reste à 79/100. Le nouveau gate local fait partie des profils `quality` et `full` ; la qualification native
-du paquet de production reste distincte et ouverte.
-
-Sur `497f8e0`, les 94 cas navigateur passent, avec un cache Vite neuf propre à la campagne, sans erreur
-de précompilation ni rechargement de dépendances. Ce résultat qualifie cette exécution ; il ne résout pas
-à lui seul le timeout de création de session observé antérieurement. La construction E2E native est réussie
-sur le même commit. Les quatre redémarrages source/query/search/trash passent seed et verify ; le scénario
-de persistance échoue avant ses assertions métier, faute de focus. AppKit indique alors une application
-inactive, une fenêtre visible mais ni principale ni active, et la WebView est masquée.
-
-La campagne générale suivante termine les 39 fichiers : 26 réussis et 13 en échec. Les JUnit contiennent
-80 entrées : 59 succès, 20 échecs (dont un hook) et un cas non exécuté après ce hook. Le relevé effectué
-pendant l'exécution constate le verrouillage macOS depuis 16:57:51 UTC, avant les premiers échecs de focus
-à partir de 16:57:59. Cette observation explique la session indisponible pendant cette période, mais ne
-prouve pas la cause du redémarrage précédent ni de tous les autres échecs. Les rapports restent rouges.
-
-Le harnais vérifie désormais le verrouillage avant la préparation du bundle, chaque lancement de scénario
-ou phase de redémarrage, et l'activation explicite. Une session verrouillée ou impossible à lire échoue
-immédiatement. Le diagnostic de focus conserve aussi l'état de session observé à l'échec. Deux régressions
-échouent avant intégration du garde ; les 69 tests unitaires du harnais, les types, oxlint et oxfmt passent
-ensuite. La sonde macOS réelle refuse la session verrouillée sans lancement d'application. Les interactions
-natives restent à qualifier après déverrouillage ; aucun réglage de verrouillage ni délai n'a été modifié.
-
-Le renommage de 5 001 fichiers atteint sa sélection complète avec 512 éléments résidents, puis attend
-sans succès le témoin `rename-complete` pendant 120 secondes. Le nettoyage échoue ensuite avec
-`database is locked`, masquant l'erreur initiale dans le JUnit. Le renommage, le nettoyage et la conservation
-des erreurs demandent un diagnostic distinct. Dans le smoke, les erreurs de total, de panneau de renommage
-et de note peuvent dépendre de l'état des cas précédents ; elles ne sont pas attribuées au verrouillage.
-
-La régression de masquage est maintenant reproduite en invoquant le scénario réel avec ses frontières
-natives simulées. Le harnais conserve l'erreur initiale et les erreurs de nettoyage dans un diagnostic
-commun, nettoie les sources successivement et poursuit sur l'autre source en cas d'échec. Une fixture dont
-le nettoyage natif échoue reste sur place. Les six nouveaux cas passent, ainsi que les 75 tests du harnais,
-les types, oxlint et oxfmt. Le délai de publication de 120 s et la recette native restent ouverts ; ce correctif
-ne prouve ni la fin du renommage de 5 001 fichiers ni la disparition de sa contention.
-
-Les trois tests catalogue échouent également en série, sans retry (60 s chacun), sur le même commit.
-Un échantillon de pile pendant la translation 50k observe encore l’insertion de la fixture, avant le geste.
-La charge des autres projets n’est pas contrôlée ; les phases fixture/opération et les mesures optimisées
-doivent être séparées avant de conclure sur la cause ou de modifier le code.
-
-La suite native générale initiale avait exécuté ses 41 fichiers (36 passent, 5 échouent) : ses JUnit contiennent 86 cas,
-dont 82 réussis et 4 échoués. Deux autres fichiers échouent au chargement faute des paramètres seed/verify ;
-ils ne figurent pas dans ce total de cas. Le redémarrage initial conserve séparément un seed réussi et une
-vérification échouée. Les scénarios exclus du lanceur général restent à qualifier par leurs lanceurs dédiés.
-Les corrections du lanceur sont enregistrées dans `fc1f7b9` : huit régressions unitaires passent,
-les cinq scénarios de redémarrage passent leurs deux phases, et l’enchaînement natif qui contaminait
-la vue agrégée passe avec un profil distinct par fichier. Ces essais utilisent encore le binaire natif
-construit sur `fa1aad7` ; aucun correctif applicatif n’était nécessaire pour ces causes de préparation.
-Le navigateur a depuis été rejoué sur `418bb93` : 94 cas passent après correction du répertoire de captures
-qui manquait dans le checkout neuf. Cette preuve historique ne remplace pas la campagne `497f8e0` ci-dessus.
-
-Le démarrage Vite à froid a ensuite révélé deux dépendances découvertes après la navigation : l'injection
-StyleX générée et Tooltip du paquet UI lié. `78bba84` les précompile explicitement, isole le cache de chaque
-campagne et fait échouer le lanceur si Vite signale une erreur ou un rechargement complet. Cette dernière
-condition couvre un faux succès observé : WDIO et les JUnit pouvaient rester verts malgré les erreurs
-de compilation consignées par `afterTest`. Sept tests du serveur et 56 tests E2E unitaires passent ;
-les 12 cas ciblés démarrent avec un cache vide sans erreur ni rechargement de dépendances.
-
-Sur le commit propre `78bba84`, les trois premiers fichiers navigateur passent, soit 19 cas. La création
-de session Chrome du quatrième expire pendant une forte charge machine (74 à 79 pour 10 processeurs
-logiques). La campagne a été arrêtée via Portly, code 143. Elle n'est pas qualifiée ; le timeout reste à
-expliquer ; les 75 autres cas ont depuis été exécutés dans la nouvelle campagne complète `497f8e0`.
-Aucun délai ni budget n'a été augmenté et ce résultat historique reste conservé.
-L'ancien retry de connexion WebDriver reste déclaré dans la configuration.
-
-L'instrumentation de l'acquisition du focus consigne les états AppKit et DOM, en conservant la cause
-initiale même si une sonde échoue. Le délai reste à cinq secondes et le relevé ne réactive pas la fenêtre.
-Trois tests couvrent cette instrumentation ; elle ne constitue ni une correction du focus ni une nouvelle
-qualification native. Le binaire E2E a depuis été reconstruit sur `497f8e0`.
-L'observation instrumentée passe ses deux phases de redémarrage sur le même binaire `8599b0d` que l'échec
-initial. Le problème ne s'est donc pas reproduit pendant cet essai ; il reste ouvert. Les 59 tests unitaires
-du harness, ses types, oxlint et oxfmt passent après ajout du diagnostic.
-
-Le profil CPU séparé observe surtout l'exécution des UPDATE SQLite pendant sa fenêtre d'échantillonnage.
-Le correctif réutilise les positions et dimensions exactes de l'historique dans un seul UPDATE, en conservant
-les triggers spatiaux et le format persistant. Le test ajouté provoque une erreur après la deuxième écriture,
-vérifie le rollback de neuf tables, puis la relance du même identifiant d'opération et Annuler/Rétablir.
-
-La comparaison optimisée utilise les mêmes 50 000 nœuds synthétiques, deux échauffements et six mesures.
-La médiane CPU Scale passe de 3 501 à 2 123 ms ; son p95 mural passe de 22 732 à 6 170 ms. La charge machine
-diffère fortement et Undo/Redo, inchangés, varient aussi. Ces observations ne qualifient donc pas le gain,
-les p95/p99 ni l'objectif de 100 ms. L'écart historique initial reste inexpliqué.
-
-Le correctif `8599b0d` lie la lecture à l’acceptation de la scène correspondant à l’image et à ses dimensions,
-au lieu de réutiliser le seul état « moteur prêt » de la scène précédente. Neuf tests ciblés et les trois
-scénarios Photo natifs passent, dont lecture automatique APNG, récupération GPU, réglages et export.
-React Doctor reste à 79/100. Cela ne remplace pas la recette globale ni les mesures sur un candidat optimisé.
-
-Sur `418bb93`, le dernier redémarrage de persistance échoue avant ses assertions de données : la WebView
-n'acquiert pas le focus clavier en cinq secondes. Les quatre autres redémarrages passent leurs deux phases.
-La suite générale, lancée séparément, termine un scénario Moodboards puis est interrompue pendant le suivant,
-après observation d'une charge système de 100,88 / 78,82 / 52,95 sur 1 / 5 / 15 minutes. Le succès ciblé
-ne ferme pas la campagne. Notre tâche qualité en attente est arrêtée avant son premier contrôle et notre
-application E2E est fermée par son chemin exact ; les autres projets ne sont pas modifiés.
-
-L'expérience qui compile seulement `libsqlite3-sys` avec `opt-level=2` conserve les mêmes trois tests et leurs
-délais de 60 secondes, sans retry. L'historique passe en 51,120 s ; Scale et Translate 50k dépassent encore
-le délai. Ce réglage n'est pas adopté et le succès de l'historique ne ferme pas son intermittence. Le profil CPU
-séparé et la comparaison avant/après de l'écriture groupée sont maintenant conservés ; la campagne contrôlée reste ouverte.
-
-Sur `5547c73`, le navigateur produit 92 entrées JUnit : 90 succès, un échec de hook et un cas marqué ignoré.
-Les quatre cas Moodboards ne sont pas validés. Le hook échoue pendant le chargement initial, avec des
-réoptimisations Vite et des modules précompilés introuvables dans le journal. Le frontend et les tests E2E
-sont identiques à ceux de `418bb93` ; cette piste de chargement à froid reste à reproduire et corriger.
-
-Pour P6, la copie ONNX signée ad hoc passe `codesign --verify --strict` mais son SHA-256 diffère du fichier
-amont vérifié. Le chargeur actuel refuserait cette empreinte. L'original reste intact et aucun certificat
-Developer ID n'est utilisé dans cet essai. La commande de chargement Mach-O indique `minos 14.0` ; le paquet
-qui inclut cette dépendance doit en tenir compte, puis qualifier sa compatibilité réelle.
+Les plafonds, délais et budgets restent inchangés. Le DMG exige encore la qualification du paquet installé,
+les notices du contenu embarqué et une identité de signature utilisable. Aucune distribution ni publication n'a été effectuée.

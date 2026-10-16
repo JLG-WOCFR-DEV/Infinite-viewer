@@ -1,4 +1,9 @@
 import { expect } from '@wdio/globals';
+import {
+  writeTinyPngCorpus,
+  browseLocationKeys,
+  openNativeRenameFromSelection,
+} from '../../native-library-fixture-support';
 
 import { activateDesktopE2EApp } from '../../desktop-e2e-support';
 import { chooseViewerOption, expandBrowseFilters } from '../../viewer-ui-support';
@@ -77,24 +82,6 @@ function isScanProgress(value: unknown): value is ScanProgress {
   );
 }
 
-async function writeTinyPngCorpus(root: string, count: number): Promise<void> {
-  const png = Buffer.from(
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
-    'base64',
-  );
-  const batchSize = 256;
-  for (let offset = 0; offset < count; offset += batchSize) {
-    const end = Math.min(offset + batchSize, count);
-    // oxlint-disable-next-line eslint/no-await-in-loop -- Bounded batches avoid opening 10k files concurrently on Windows.
-    await Promise.all(
-      Array.from({ length: end - offset }, (_, index) => {
-        const sequence = offset + index;
-        return writeFile(join(root, `image-${sequence.toString().padStart(5, '0')}.png`), png);
-      }),
-    );
-  }
-}
-
 async function waitForNativeInstanceCount(expected: number): Promise<unknown> {
   return browser.tauri.execute(async ({ core }, target) => {
     const deadline = Date.now() + 5_000;
@@ -146,12 +133,6 @@ async function waitForNativeSceneLocation(expectedLocationKey: string): Promise<
     },
     { timeout: 15_000, timeoutMsg: `native viewport never received scene item ${expectedLocationKey}` },
   );
-}
-
-function browseLocationKeys(page: unknown): string[] {
-  const assets = Reflect.get(page ?? {}, 'assets');
-  if (!Array.isArray(assets)) return [];
-  return assets.map((asset) => String(Reflect.get(asset ?? {}, 'locationKey')));
 }
 
 function canvasDisplayedEdgeGap(left: ReadonlyArray<number>, right: ReadonlyArray<number>): number {
@@ -443,24 +424,6 @@ async function readNativeGridDensityProbe(anchorLocationKey: string): Promise<Na
       anchorVisible: Array.isArray(visibleItemIds) && visibleItemIds.includes(expectedAnchor),
     };
   }, anchorLocationKey);
-}
-
-async function openNativeRenameFromSelection(locationKeys: ReadonlyArray<string>): Promise<void> {
-  await browser.execute((keys) => {
-    const bridge = Reflect.get(window, 'infiniteViewerE2E');
-    const selectLocationSet = Reflect.get(bridge ?? {}, 'selectLocationSet');
-    if (typeof selectLocationSet !== 'function') throw new TypeError('Missing selectLocationSet bridge');
-    Reflect.apply(selectLocationSet, bridge, [keys]);
-  }, locationKeys);
-  await $('[data-testid="command-palette-trigger"]').click();
-  await expect($('[data-testid="command-palette"]')).toBeDisplayed();
-  // Rename stays out of the idle four, with or without a library. The query is the product path.
-  await $('[data-testid="command-palette-input"]').setValue('Renommer');
-  const renameCommand = $('[data-testid="command-rename-selection"]');
-  await renameCommand.waitForDisplayed({ timeout: 5_000 });
-  await expect(renameCommand).not.toHaveAttribute('aria-disabled', 'true');
-  await renameCommand.click();
-  await expect($('[data-testid="rename-panel"]')).toBeDisplayed();
 }
 
 async function waitForMediaWorkerReady(): Promise<unknown> {
@@ -4170,227 +4133,6 @@ describe('Infinite Viewer native desktop smoke', () => {
       const filteredSelection = await readSmokeLibrarySelection();
       expect(filteredSelection.selectedLocationKeys).toHaveLength(favoriteNames.length);
       expect(new Set(filteredSelection.selectedLocationKeys)).toEqual(new Set(scan.favoriteKeys));
-    } finally {
-      await rm(scanRoot, { recursive: true, force: true });
-    }
-  });
-
-  it('routes dropped folder batches through source admission and reports unsupported files', async () => {
-    const scanRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-drop-'));
-    try {
-      await writeTinyPngCorpus(scanRoot, 1);
-      const nestedFolder = join(scanRoot, 'nested');
-      const looseFile = join(scanRoot, 'loose.txt');
-      await mkdir(nestedFolder);
-      await writeFile(looseFile, 'not an image');
-
-      const dropTarget = $('[data-testid="atlas-viewport"]');
-      await browser.tauri.execute(async ({ core }) =>
-        core.invoke('library_e2e_set_drop_hover', { hovering: true }),
-      );
-      await expect(dropTarget).toHaveAttribute('data-drop-hover', 'true');
-      await browser.tauri.execute(async ({ core }) =>
-        core.invoke('library_e2e_set_drop_hover', { hovering: false }),
-      );
-      await expect(dropTarget).toHaveAttribute('data-drop-hover', 'false');
-
-      const diagnosticToggle = $('[data-testid="diagnostic-console-toggle"]');
-      await diagnosticToggle.click();
-      const diagnosticClear = $('[data-testid="diagnostic-console-clear"]');
-      await diagnosticClear.waitForDisplayed();
-      await diagnosticClear.click();
-      await browser.tauri.execute(
-        async ({ core }, paths) => core.invoke('library_e2e_drop_paths', { paths }),
-        [looseFile],
-      );
-      await expect($('[data-testid="diagnostic-console-log"]')).toHaveText(
-        expect.stringContaining('Déposez un dossier, pas des fichiers isolés.'),
-      );
-
-      await browser.tauri.execute(
-        async ({ core }, paths) => core.invoke('library_e2e_drop_paths', { paths }),
-        [scanRoot, nestedFolder],
-      );
-      await expect($('[data-testid="library-all-sources"]')).toHaveAttribute('aria-current', 'page');
-      await expect($('[data-testid="library-total"]')).toHaveText('1');
-      await $('[data-testid="diagnostic-console-close"]').click();
-      await expect($('[data-testid="atlas-diagnostic-console"]')).not.toExist();
-
-      await browser.tauri.execute(
-        async ({ core }, paths) => core.invoke('library_e2e_drop_paths', { paths }),
-        [scanRoot],
-      );
-      await expect($('[data-testid="library-total"]')).toHaveText('1');
-      expect(await $('body').getText()).not.toContain(scanRoot);
-    } finally {
-      await rm(scanRoot, { recursive: true, force: true });
-    }
-  });
-
-  it('recovers an interrupted native rename through the desktop startup recovery path', async () => {
-    const scanRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-rename-restart-'));
-    try {
-      const png = Buffer.from(
-        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
-        'base64',
-      );
-      await Promise.all([
-        writeFile(join(scanRoot, 'before-a.png'), png),
-        writeFile(join(scanRoot, 'before-b.png'), png),
-      ]);
-      const scan = await browser.tauri.execute(async ({ core }, path) => {
-        const scanId = crypto.randomUUID();
-        const internals = Reflect.get(window, '__TAURI_INTERNALS__');
-        const transformCallback = Reflect.get(internals ?? {}, 'transformCallback');
-        if (typeof transformCallback !== 'function') throw new TypeError('Tauri callback API is unavailable');
-        const callbackId = Number(Reflect.apply(transformCallback, internals, [() => undefined]));
-        if (!Number.isInteger(callbackId)) throw new TypeError('Tauri callback identifier is invalid');
-        const folderGrantId = await core.invoke('library_e2e_grant_folder', { path });
-        const result = await core.invoke('library_scan_folder', {
-          folderGrantId,
-          scanId,
-          onProgress: `__CHANNEL__:${callbackId}`,
-        });
-        const rootId = Reflect.get(result ?? {}, 'rootId');
-        if (typeof rootId !== 'string') throw new TypeError('Scan did not return a root identifier');
-        const page = await core.invoke('library_browse_page', { rootId, offset: 0, limit: 10 });
-        return { page, rootId };
-      }, scanRoot);
-      await browser.execute(
-        (payload) => {
-          const bridge = Reflect.get(window, 'infiniteViewerE2E');
-          if (!bridge || typeof bridge !== 'object') throw new TypeError('Missing E2E bridge');
-          const hydrateLibrary = Reflect.get(bridge, 'hydrateLibrary');
-          if (typeof hydrateLibrary !== 'function') throw new TypeError('Missing hydrateLibrary bridge');
-          const page = payload.page;
-          const assets = Reflect.get(page ?? {}, 'assets');
-          const total = Reflect.get(page ?? {}, 'total');
-          const offset = Reflect.get(page ?? {}, 'offset');
-          if (!Array.isArray(assets) || typeof total !== 'number' || typeof offset !== 'number') {
-            throw new TypeError('Native browse page is malformed');
-          }
-          Reflect.apply(hydrateLibrary, bridge, [
-            {
-              rootId: payload.rootId,
-              rootPath: payload.rootPath,
-              total,
-              offset,
-              assets,
-              issues: [],
-            },
-          ]);
-        },
-        { page: scan.page, rootId: scan.rootId, rootPath: scanRoot },
-      );
-
-      await openNativeRenameFromSelection(browseLocationKeys(scan.page));
-      await $('[data-testid="rename-template"]').setValue('restarted-{seq:00}.{ext}');
-      await $('[data-testid="rename-preview"]').click();
-      await expect($$('[data-testid="rename-preview-row"]')).toBeElementsArrayOfSize(2);
-      await browser.tauri.execute(async ({ core }) => core.invoke('rename_e2e_arm_interrupt_after_prepare'));
-      await $('[data-testid="rename-confirm"]').click();
-      await $('[data-testid="rename-error"]').waitForDisplayed({ timeout: 15_000 });
-      expect((await readdir(scanRoot)).toSorted()).toEqual(['before-a.png', 'before-b.png']);
-
-      const recovery = await browser.tauri.execute(async ({ core }) =>
-        core.invoke('rename_e2e_run_startup_recovery'),
-      );
-      expect(Number(Reflect.get(recovery ?? {}, 'recovered'))).toBeGreaterThanOrEqual(1);
-      expect((await readdir(scanRoot)).toSorted()).toEqual(['restarted-01.png', 'restarted-02.png']);
-
-      const recovered = await browser.tauri.execute(
-        async ({ core }, rootId) => core.invoke('rename_operations_list', { payload: { rootId, limit: 25 } }),
-        scan.rootId,
-      );
-      const operations = Reflect.get(recovered ?? {}, 'operations');
-      expect(Array.isArray(operations)).toBe(true);
-      if (!Array.isArray(operations)) throw new TypeError('Rename history is unavailable after restart');
-      expect(operations.map((operation) => Reflect.get(operation ?? {}, 'availableAction'))).toContain(
-        'undo',
-      );
-      expect(operations.map((operation) => Reflect.get(operation ?? {}, 'availableAction'))).not.toContain(
-        'resume',
-      );
-    } finally {
-      await rm(scanRoot, { recursive: true, force: true });
-    }
-  });
-
-  it('persists an inspector Unicode note through native catalogue IPC', async () => {
-    const scanRoot = await mkdtemp(join(tmpdir(), 'infinite-viewer-e2e-note-'));
-    try {
-      const png = Buffer.from(
-        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
-        'base64',
-      );
-      await writeFile(join(scanRoot, 'horizon.png'), png);
-      const scan = await browser.tauri.execute(async ({ core }, path) => {
-        const scanId = crypto.randomUUID();
-        const internals = Reflect.get(window, '__TAURI_INTERNALS__');
-        const transformCallback = Reflect.get(internals ?? {}, 'transformCallback');
-        if (typeof transformCallback !== 'function') throw new TypeError('Tauri callback API is unavailable');
-        const callbackId = Number(Reflect.apply(transformCallback, internals, [() => undefined]));
-        if (!Number.isInteger(callbackId)) throw new TypeError('Tauri callback identifier is invalid');
-        const folderGrantId = await core.invoke('library_e2e_grant_folder', { path });
-        const result = await core.invoke('library_scan_folder', {
-          folderGrantId,
-          scanId,
-          onProgress: `__CHANNEL__:${callbackId}`,
-        });
-        const rootId = Reflect.get(result ?? {}, 'rootId');
-        if (typeof rootId !== 'string') throw new TypeError('Scan did not return a root identifier');
-        const page = await core.invoke('library_browse_page', { rootId, offset: 0, limit: 10 });
-        return { page, rootId };
-      }, scanRoot);
-      const assets = Reflect.get(scan.page ?? {}, 'assets');
-      if (!Array.isArray(assets) || assets.length === 0) throw new TypeError('Scan did not return assets');
-      const assetId = String(Reflect.get(assets[0] ?? {}, 'assetId'));
-      const note = 'Café d’été 日本語';
-      const written = await browser.tauri.execute(
-        async ({ core }, payload) => core.invoke('library_set_asset_note', { payload }),
-        { assetId, note },
-      );
-      expect(Reflect.get(written ?? {}, 'note')).toBe(note);
-      const stored = await browser.tauri.execute(
-        async ({ core }, id) => core.invoke('library_read_asset_note', { assetId: id }),
-        assetId,
-      );
-      expect(Reflect.get(stored ?? {}, 'note')).toBe(note);
-
-      await browser.execute(
-        (payload) => {
-          const bridge = Reflect.get(window, 'infiniteViewerE2E');
-          if (!bridge || typeof bridge !== 'object') throw new TypeError('Missing E2E bridge');
-          const hydrateLibrary = Reflect.get(bridge, 'hydrateLibrary');
-          if (typeof hydrateLibrary !== 'function') throw new TypeError('Missing hydrateLibrary bridge');
-          const page = payload.page;
-          const pageAssets = Reflect.get(page ?? {}, 'assets');
-          const total = Reflect.get(page ?? {}, 'total');
-          const offset = Reflect.get(page ?? {}, 'offset');
-          if (!Array.isArray(pageAssets) || typeof total !== 'number' || typeof offset !== 'number') {
-            throw new TypeError('Native browse page is malformed');
-          }
-          Reflect.apply(hydrateLibrary, bridge, [
-            {
-              rootId: payload.rootId,
-              rootPath: payload.rootPath,
-              total,
-              offset,
-              assets: pageAssets,
-              issues: [],
-            },
-          ]);
-        },
-        { page: scan.page, rootId: scan.rootId, rootPath: scanRoot },
-      );
-
-      const field = $('[data-testid="inspector-note"]');
-      await expect(field).toBeDisplayed();
-      await field.waitUntil(async () => (await field.getValue()) === note, {
-        timeout: 5_000,
-        timeoutMsg: 'inspector did not load the persisted Unicode note',
-      });
-      await expect($('[data-testid="inspector-note-error"]')).not.toExist();
     } finally {
       await rm(scanRoot, { recursive: true, force: true });
     }
