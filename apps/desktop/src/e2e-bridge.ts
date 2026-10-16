@@ -44,6 +44,11 @@ import type { AssetSelectionMode } from './stores/library-selection';
 import { useLibraryStore } from './stores/use-library-store';
 import { createSourceQueryRenameE2EAdapter } from './source-query-rename-e2e-adapter';
 import { sourceQueryForE2E, sourceQueryResumeTraceForE2E } from './source-query-e2e-registry';
+import {
+  armSourceQueryResumeBarrier,
+  getSourceQueryResumeBarrier,
+  releaseSourceQueryResumeBarrier,
+} from './source-query-resume-e2e-barrier';
 
 const E2ELibraryPayloadSchema = Schema.Struct({
   rootId: Schema.String,
@@ -118,6 +123,9 @@ interface InfiniteViewerE2EBridge {
   readonly getSourceQueryOrderLength: () => number;
   readonly selectAllFixtureQueryItems: () => number;
   readonly getSourceQueryResumeTrace: typeof sourceQueryResumeTraceForE2E;
+  readonly armSourceQueryResumeBarrier: typeof armSourceQueryResumeBarrier;
+  readonly getSourceQueryResumeBarrier: typeof getSourceQueryResumeBarrier;
+  readonly releaseSourceQueryResumeBarrier: typeof releaseSourceQueryResumeBarrier;
   readonly setSourceFolderSelection: (payloads: unknown) => void;
   readonly setSourceAvailability: (rootId: string, available: boolean) => void;
   readonly setSourceFolderGrantSelection: (grantId: string | null) => void;
@@ -1105,6 +1113,9 @@ export function installE2EBridge(): void {
       return items.length;
     },
     getSourceQueryResumeTrace: sourceQueryResumeTraceForE2E,
+    armSourceQueryResumeBarrier,
+    getSourceQueryResumeBarrier,
+    releaseSourceQueryResumeBarrier,
     navigateSourceQueryTo: async (index) => {
       const query = sourceQueryForE2E();
       if (!query) throw new Error('No source query is active');

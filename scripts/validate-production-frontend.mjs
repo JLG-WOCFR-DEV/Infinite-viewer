@@ -45,7 +45,7 @@ try {
     const moduleIds = [...new Set(chunks.flatMap((chunk) => Object.keys(chunk.modules)))];
     const controls = moduleIds
       .filter((id) =>
-        /(?:\/src\/(?:e2e-bridge|[^/]*-e2e-adapter|source-query-e2e-registry)\.ts$|\/node_modules\/@wdio\/tauri-plugin\/)/u.test(
+        /(?:\/src\/(?:e2e-bridge|[^/]*-e2e-adapter|source-query-e2e-registry|source-query-resume-e2e-barrier)\.ts$|\/node_modules\/@wdio\/tauri-plugin\/)/u.test(
           id.replaceAll('\\', '/'),
         ),
       )

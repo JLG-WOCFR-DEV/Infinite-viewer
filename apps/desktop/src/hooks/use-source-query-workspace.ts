@@ -8,6 +8,7 @@ import { Effect, Either, Schema } from 'effect';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { SourceQueryWorkspace } from '../source-query-workspace';
 import { registerSourceQueryForE2E } from '../source-query-e2e-registry';
+import { holdSourceQuerySelectionForE2E } from '../source-query-resume-e2e-barrier';
 import { useUiStore } from '../stores/use-ui-store';
 import {
   browseSourceQuery,
@@ -50,7 +51,12 @@ export function useSourceQueryWorkspace(options: {
   const [workspace] = useState(
     () =>
       new SourceQueryWorkspace({
-        selection: (request) => Effect.runPromise(reconcileSourceQuerySelection(request)),
+        selection: (request) => {
+          const reconcile = () => Effect.runPromise(reconcileSourceQuerySelection(request));
+          if (import.meta.env.MODE === 'e2e' || import.meta.env.DEV)
+            return holdSourceQuerySelectionForE2E(reconcile);
+          return reconcile();
+        },
         create: (ids) => Effect.runPromise(createSourceQuery(ids)),
         read: (id) => runSourceQueryEffect(readSourceQuery(id)),
         page: (request) => Effect.runPromise(browseSourceQuery(request)),

@@ -1,5 +1,9 @@
 import type { SourceQueryWorkspace } from './source-query-workspace';
 import { isE2EMode } from './e2e-mode';
+import {
+  disposeSourceQueryResumeBarrier,
+  withSourceQueryResumeBarrier,
+} from './source-query-resume-e2e-barrier';
 
 interface TraceChrome {
   readonly readLayout: () => string;
@@ -112,7 +116,9 @@ function traceRestoration(workspace: SourceQueryWorkspace, chrome?: TraceChrome)
     load: workspace.load.bind(workspace),
     setView: workspace.setView.bind(workspace),
   };
-  workspace.resume = observe('resume', original.resume);
+  workspace.resume = observe('resume', (bookmark: Parameters<typeof original.resume>[0]) =>
+    withSourceQueryResumeBarrier(() => original.resume(bookmark)),
+  );
   workspace.refresh = observe('refresh', original.refresh);
   workspace.load = observe('load', original.load, (request) => ({
     requestedOffset: request.offset,
@@ -125,6 +131,7 @@ function traceRestoration(workspace: SourceQueryWorkspace, chrome?: TraceChrome)
   return () => {
     record('unregistered');
     disposed = true;
+    disposeSourceQueryResumeBarrier();
     stopWorkspace();
     stopChrome?.();
     Object.assign(workspace, original);
