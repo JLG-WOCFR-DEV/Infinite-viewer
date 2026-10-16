@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+#[path = "board-presence-history.rs"]
+mod presence;
+
 pub const MAX_BOARD_HISTORY_ENTRIES: usize = 128;
 pub const MAX_BOARD_OPERATION_RECEIPTS: usize = 512;
 const MAX_COMMAND_BYTES: usize = 2 * 1024 * 1024;
@@ -100,9 +103,16 @@ struct HeaderState {
     deleted_at: Option<i64>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Snapshot {
     header: Option<HeaderState>,
     nodes: Vec<NodeSnapshot>,
+}
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum HistorySnapshot {
+    Legacy(Snapshot),
+    Presence(presence::Snapshot),
 }
 fn header(tx: &Transaction<'_>, board: Uuid) -> Result<HeaderState, CatalogError> {
     Ok(tx.query_row(
@@ -129,7 +139,7 @@ fn replay(tx: &Transaction<'_>, board: Uuid, snapshot: &Snapshot, now: i64) -> R
     }
     nodes::replay(tx, board, &snapshot.nodes, now)
 }
-fn serialize(snapshot: &Snapshot) -> Result<String, CatalogError> {
+fn serialize(snapshot: &impl Serialize) -> Result<String, CatalogError> {
     let encoded = serde_json::to_string(snapshot).map_err(|_| CatalogError::InvalidBoardOperation)?;
     if encoded.len() > MAX_COMMAND_BYTES {
         return Err(CatalogError::BoardOperationLimit);
@@ -144,12 +154,12 @@ fn read_revision(tx: &Transaction<'_>, board: Uuid) -> Result<u64, CatalogError>
     )?;
     u64::try_from(revision).map_err(|_| CatalogError::InvalidBoardOperation)
 }
-fn record_history(
+fn record_history<S: Serialize>(
     tx: &Transaction<'_>,
     board: Uuid,
     operation: Uuid,
-    before: &Snapshot,
-    after: &Snapshot,
+    before: &S,
+    after: &S,
 ) -> Result<i64, CatalogError> {
     let before = serialize(before)?;
     let after = serialize(after)?;
@@ -206,19 +216,29 @@ fn move_cursor(tx: &Transaction<'_>, board: Uuid, redo: bool, now: i64) -> Resul
     if before.len() > MAX_COMMAND_BYTES || after.len() > MAX_COMMAND_BYTES {
         return Err(CatalogError::BoardOperationLimit);
     }
-    if geometry_count > 0 {
-        super::board_translation::replay(
-            tx,
-            board,
-            sequence,
-            usize::try_from(geometry_count).map_err(|_| CatalogError::InvalidBoardOperation)?,
-            redo,
-            now,
-        )?;
-    } else {
-        let snapshot: Snapshot = serde_json::from_str(if redo { &after } else { &before })
-            .map_err(|_| CatalogError::InvalidBoardOperation)?;
-        replay(tx, board, &snapshot, now)?;
+    let before: HistorySnapshot =
+        serde_json::from_str(&before).map_err(|_| CatalogError::InvalidBoardOperation)?;
+    let after: HistorySnapshot =
+        serde_json::from_str(&after).map_err(|_| CatalogError::InvalidBoardOperation)?;
+    match (before, after) {
+        (HistorySnapshot::Legacy(before), HistorySnapshot::Legacy(after)) => {
+            if geometry_count > 0 {
+                super::board_translation::replay(
+                    tx,
+                    board,
+                    sequence,
+                    usize::try_from(geometry_count).map_err(|_| CatalogError::InvalidBoardOperation)?,
+                    redo,
+                    now,
+                )?;
+            } else {
+                replay(tx, board, if redo { &after } else { &before }, now)?;
+            }
+        }
+        (HistorySnapshot::Presence(before), HistorySnapshot::Presence(after)) if geometry_count == 0 => {
+            presence::replay(tx, board, &before, &after, redo, now)?;
+        }
+        _ => return Err(CatalogError::InvalidBoardOperation),
     }
     let new_cursor = if redo {
         sequence

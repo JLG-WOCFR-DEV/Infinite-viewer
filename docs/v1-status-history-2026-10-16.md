@@ -237,3 +237,37 @@ Pour P6, la copie ONNX signée ad hoc passe `codesign --verify --strict` mais so
 amont vérifié. Le chargeur actuel refuserait cette empreinte. L'original reste intact et aucun certificat
 Developer ID n'est utilisé dans cet essai. La commande de chargement Mach-O indique `minos 14.0` ; le paquet
 qui inclut cette dépendance doit en tenir compte, puis qualifier sa compatibilité réelle.
+
+## Socle d’historique pour l’ajout complet aux Moodboards
+
+Le contrat revu par Astra est implémenté pour la lecture et la restauration de l’historique de présence.
+La migration 27 marque cette nouvelle variante persistante sans réécriture des tables ou données existantes.
+Chaque entrée exige deux payloads exclusifs : mêmes identités ordonnées, présence avant fausse et après vraie.
+Le replay valide les identités, leur appartenance au document, la présence attendue et le nombre exact
+de lignes modifiées. Une erreur annule nœuds, index spatial, curseur, révision et reçu dans la même transaction.
+Les propriétés de composition et références sources nulles restent conservées ; aucune collecte des nœuds
+masqués n’est introduite. Les budgets restent à 2 MiB par snapshot, 32 MiB et 128 entrées pour l’historique.
+
+La [contre-épreuve initiale](../artifacts/v1-finalisation/board-source-append-2026-10-16/presence-red-compiled/summary.json)
+compile et reproduit trois échecs sur cinq tests : payload hybride accepté par le lecteur legacy, format
+de présence non reconnu et schéma encore à 26. Le premier essai antérieur échouait à compiler le montage
+de test et n’est pas une preuve comportementale. Après implémentation, les
+[contrôles stricts et la suite catalogue](../artifacts/v1-finalisation/board-source-append-2026-10-16/presence-quality-first/summary.json)
+passent : rustfmt, Clippy sur toutes les cibles et fonctionnalités, **236 tests réussis, 17 ignorés**,
+avec les délais Nextest existants et sans retry. Les 11 nouvelles régressions couvrent aussi le refus
+d’une écriture partielle injectée, la réouverture, la disparition de localisation, les groupes et transformations,
+la rétention et les branches abandonnées. Le replay de 300, 5 001 et 50 000 occurrences contrôle les tailles
+JSON réelles, les nœuds étrangers à l’opération, la géométrie et l’index spatial. Ce test utilise des occurrences
+synthétiques insérées directement et ne prouve pas encore l’ajout complet depuis une sélection utilisateur.
+
+La [vérification avec deux vrais binaires de lecture](../artifacts/v1-finalisation/board-source-append-2026-10-16/reader-compatibility/summary.json)
+confirme que le lecteur propre `f86dede` crée un catalogue 26 puis refuse un catalogue 27 avant configuration,
+avec contenu du fichier et mode de journal inchangés. Le nouveau lecteur crée un catalogue 27. Les binaires
+de développement antérieurs au garde de version restent seulement protégés contre le faux Undo par
+l’absence du champ legacy obligatoire `nodes` ; ils ne sont pas déclarés incapables d’ouvrir le catalogue.
+
+Ces validations portent sur le diff de catalogue depuis `f86dede`, avec empreintes des sources inchangées
+pendant chaque campagne. La commande `AppendSourceSelection`, sa résolution native complète, ses reçus
+et son raccordement frontend restent à réaliser. Le diagnostic natif Photo attend toujours la confirmation
+de disponibilité demandée après la campagne précédente. Aucun ancien échec intermittent n’est fermé
+par ces succès catalogue.

@@ -138,7 +138,8 @@ const MAX_CANVAS_POSITION_BATCH: usize = 4_096;
 const USER_NOTE_NAMESPACE: &str = "user";
 const USER_NOTE_KEY: &str = "note";
 const BOARD_SIZE_HISTORY_MIGRATION_VERSION: i64 = 26;
-const CURRENT_SCHEMA_VERSION: i64 = BOARD_SIZE_HISTORY_MIGRATION_VERSION;
+const BOARD_PRESENCE_HISTORY_MIGRATION_VERSION: i64 = 27;
+const CURRENT_SCHEMA_VERSION: i64 = BOARD_PRESENCE_HISTORY_MIGRATION_VERSION;
 const MAX_FILE_TYPE_CANDIDATE_PAGE_SIZE: usize = 128;
 const MAX_FILE_TYPE_PENDING_GENERATION_PAGE_SIZE: usize = 128;
 const FILE_TYPE_CANDIDATES_FROM_START_SQL: &str =
@@ -8404,6 +8405,11 @@ fn apply_migrations_with_hook(
         connection,
         BOARD_SIZE_HISTORY_MIGRATION_VERSION,
         include_str!("../migrations/0026_board_size_history.sql"),
+    )?;
+    apply_migration(
+        connection,
+        BOARD_PRESENCE_HISTORY_MIGRATION_VERSION,
+        include_str!("../migrations/0027_board_presence_history.sql"),
     )
 }
 
