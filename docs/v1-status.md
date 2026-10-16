@@ -46,6 +46,7 @@ après l'écriture groupée SQLite de `5547c73`. La sauvegarde privée autorisé
 - [Démarrage Vite à froid : cause, correction et limites](../artifacts/v1-finalisation/vite-cold-start-2026-10-16/summary.json), [12 cas ciblés](../artifacts/v1-finalisation/vite-cold-start-2026-10-16/dependencies-green/summary.json) et [qualité corrigée](../artifacts/v1-finalisation/vite-cold-start-2026-10-16/quality-followup/summary.json).
 - [Campagne navigateur `78bba84` interrompue : 19 succès, qualification ouverte](../artifacts/v1-finalisation/vite-cold-start-2026-10-16/full-cold-candidate/summary.json), avec [état machine et processus du job](../artifacts/v1-finalisation/vite-cold-start-2026-10-16/full-cold-candidate/host-interruption.json).
 - [Diagnostic du focus natif : tests, types et lint](../artifacts/v1-finalisation/native-focus-2026-10-16/quality-followup/summary.json) ; la cause native reste ouverte.
+- [Observation instrumentée du redémarrage : seed et verify passent](../artifacts/v1-finalisation/native-focus-2026-10-16/restart-observation/summary.json), sur le binaire antérieur `8599b0d` ; ce passage ne ferme pas l'échec intermittent.
 - [Outils verrouillés vérifiés](../artifacts/v1-finalisation/baseline-2026-10-16/targeted-quality-tools.json).
 - [Résultat navigateur de la baseline](../artifacts/v1-finalisation/baseline-2026-10-16/browser-summary.json).
 - [Inventaire initial des licences](../artifacts/v1-finalisation/baseline-2026-10-16/license-inventory.json), à rapprocher du paquet final.
@@ -103,6 +104,9 @@ Le prochain échec d'acquisition du focus consignera les états AppKit et DOM, e
 initiale même si une sonde échoue. Le délai reste à cinq secondes et le relevé ne réactive pas la fenêtre.
 Trois tests couvrent cette instrumentation ; elle ne constitue ni une correction du focus ni une nouvelle
 qualification native. Le binaire E2E précédent doit être reconstruit avant la recette du candidat SQLite.
+L'observation instrumentée passe ses deux phases de redémarrage sur le même binaire `8599b0d` que l'échec
+initial. Le problème ne s'est donc pas reproduit pendant cet essai ; il reste ouvert. Les 59 tests unitaires
+du harness, ses types, oxlint et oxfmt passent après ajout du diagnostic.
 
 Le profil CPU séparé observe surtout l'exécution des UPDATE SQLite pendant sa fenêtre d'échantillonnage.
 Le correctif réutilise les positions et dimensions exactes de l'historique dans un seul UPDATE, en conservant
