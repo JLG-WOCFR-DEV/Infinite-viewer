@@ -54,7 +54,7 @@ members = [
 version = "0.0.1"
 edition = "2024"
 rust-version = "1.96"
-license = "UNLICENSED"
+license = "MIT"
 repository = "https://github.com/JLG-WOCFR-DEV/Infinite-viewer"
 publish = false
 

@@ -24,8 +24,10 @@ def cargo_members() -> tuple[list[str], dict[str, str]]:
     workspace_package = root_manifest.get("workspace", {}).get("package", {})
     if workspace_package.get("publish") is not False:
         raise AssertionError("workspace crates must inherit publish=false")
-    if workspace_package.get("license") != "UNLICENSED":
-        raise AssertionError("workspace must remain UNLICENSED until a license is chosen")
+    if workspace_package.get("license") != "MIT":
+        raise AssertionError("workspace crates must use the selected MIT license")
+    if not (ROOT / "LICENSE").is_file():
+        raise AssertionError("the MIT license text must accompany the workspace")
     repository = workspace_package.get("repository")
     if repository != "https://github.com/JLG-WOCFR-DEV/Infinite-viewer":
         raise AssertionError(f"unexpected workspace repository: {repository!r}")
@@ -147,6 +149,11 @@ def validate_acyclic(graph: dict[str, set[str]]) -> None:
 
 def validate_npm_workspace() -> int:
     root_package = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
+    if root_package.get("license") != "MIT":
+        raise AssertionError("the npm root must declare the selected MIT license")
+    lock = json.loads((ROOT / "package-lock.json").read_text(encoding="utf-8"))
+    if lock.get("packages", {}).get("", {}).get("license") != "MIT":
+        raise AssertionError("the npm lockfile root must declare MIT")
     workspaces = root_package.get("workspaces", [])
     expected_workspaces = ["apps/*", "packages/*", "tests/*"]
     if workspaces != expected_workspaces:
@@ -164,6 +171,11 @@ def validate_npm_workspace() -> int:
                 raise AssertionError(
                     f"duplicate npm package name {name}: {packages[name]} and {manifest.relative_to(ROOT)}"
                 )
+            if payload.get("license") != "MIT":
+                raise AssertionError(f"npm package must declare MIT: {manifest.relative_to(ROOT)}")
+            lock_key = manifest.parent.relative_to(ROOT).as_posix()
+            if lock.get("packages", {}).get(lock_key, {}).get("license") != "MIT":
+                raise AssertionError(f"npm lockfile must declare MIT for {lock_key}")
             packages[name] = manifest.relative_to(ROOT)
             if payload.get("private") is not True:
                 raise AssertionError(f"npm workspace must be private: {manifest.relative_to(ROOT)}")

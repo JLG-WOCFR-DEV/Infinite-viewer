@@ -2,7 +2,7 @@
 
 Date : 16 octobre 2026. Périmètre confirmé : **Photo, Grille et Moodboards en V1**, avec une première
 livraison **macOS Apple Silicon par DMG signé et notarisé**. Windows vient ensuite, après qualification locale.
-Le projet sera open source ; la licence précise reste à choisir. Le [suivi courant](../v1-status.md) consigne les preuves.
+Le projet est open source sous licence MIT, choisie le 16 octobre 2026. Le [suivi courant](../v1-status.md) consigne les preuves.
 
 Sol 6.1 réalise les lots. Astra intervient sur une question difficile délimitée, puis Sol reprend
 l'implémentation. Le chemin de livraison commence par préserver le travail, établir une référence
@@ -190,7 +190,8 @@ inspecter → modifier → annuler/rétablir → fermer → rouvrir fonctionne e
 
 ### P6 Préparer une application de production autonome
 
-Arrêter tôt licence, architectures macOS, version minimale et éléments de signature. Auditer les licences
+La licence MIT et Apple Silicon sont confirmées. Arrêter la version minimale de macOS et vérifier les éléments
+de signature. Auditer les licences
 des dépendances et préparer notices, icônes, version et identité du paquet.
 
 Créer une configuration release avec bundle actif, CSP minimale testée et capabilities nécessaires.
@@ -257,8 +258,8 @@ Les rapports restent assainis, sans secrets, chemins de bibliothèques locales n
 Les budgets ne sont jamais desserrés implicitement et un retry ne transforme pas un flaky en réussite.
 
 Le premier travail d'exécution est **P0**, suivi de **P1**. Dès la référence obtenue, lancer le diagnostic
-**P2** et traiter les anomalies **P3** une par une. Préparer en parallèle logique les décisions de licence,
-les architectures macOS et l'accès à la signature pour qu'ils ne bloquent pas P8 en fin de parcours.
+**P2** et traiter les anomalies **P3** une par une. Préparer en parallèle logique les notices des dépendances,
+la cible Apple Silicon et l'accès à la signature pour qu'ils ne bloquent pas P8 en fin de parcours.
 
 Consigne réutilisable pour un lot : « Exécute Pn de ce plan avec le modèle indiqué. Commence par son état
 réel et ses dépendances, conserve les travaux existants, réalise le résultat et ses preuves, puis mets à

@@ -5,12 +5,14 @@ distribuable et fixe les décisions nécessaires avant de modifier `bundle.activ
 
 ## Décisions bloquantes
 
-- [ ] licence et notices validées ; `UNLICENSED` reste l’état courant ;
+- [x] licence du projet : [MIT](../LICENSE), choisie le 16 octobre 2026 ;
+- [ ] licences et notices du contenu réellement embarqué validées ;
 - [ ] nom éditeur, nom produit et identifiants bundle/package définitifs ;
 - [ ] politique de migration depuis les identifiants et dossiers transitoires Atlas ;
 - [ ] icônes finales et droits associés ;
-- [ ] versions minimales macOS et Windows, architectures et canal de distribution ;
-- [ ] certificat Apple Developer ID, profil/notarisation et secrets CI fournis hors dépôt ;
+- [x] première livraison : macOS Apple Silicon par DMG signé et notarisé ;
+- [ ] versions minimales macOS et Windows ; architecture et canal Windows à qualifier ensuite ;
+- [ ] accès effectif au certificat Apple Developer ID et au profil de notarisation confirmé ; secrets conservés hors dépôt ;
 - [ ] certificat de signature Windows et stratégie MSIX/MSI/NSIS décidés ;
 - [ ] politique d’update, rollback et compatibilité de schéma catalogue.
 
@@ -28,7 +30,8 @@ distribuable et fixe les décisions nécessaires avant de modifier `bundle.activ
 
 ## macOS
 
-- [ ] bundle universel ou matrice arm64/x86_64 décidée et mesurée ;
+- [x] cible initiale arm64 décidée ;
+- [ ] paquet arm64 installé et mesuré ;
 - [ ] entitlements minimaux inspectés dans l’artefact signé ;
 - [ ] hardened runtime, signature récursive et notarisation validés ;
 - [ ] DMG/PKG vérifié sur une machine propre avec Gatekeeper ;

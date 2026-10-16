@@ -283,5 +283,6 @@ tests/e2e                E2E navigateur et desktop natif
 - [Décisions d’architecture](docs/adr/)
 - [Contribuer](CONTRIBUTING.md)
 
-La licence de distribution n’est pas encore choisie. Le code reste `UNLICENSED` tant que cette décision n’a pas été
-prise ; ne pas présenter le dépôt comme un projet open source avant clarification.
+Le code d’Infinite Viewer est distribué sous [licence MIT](LICENSE), choisie le 16 octobre 2026.
+Les dépendances et le code tiers conservent leurs propres licences et notices. La qualification du paquet
+de distribution reste suivie dans le [tableau V1](docs/v1-status.md).

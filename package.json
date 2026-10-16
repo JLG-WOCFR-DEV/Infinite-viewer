@@ -3,6 +3,7 @@
   "version": "0.0.1",
   "private": true,
   "description": "High-performance image viewer, capture and file workflow for macOS and Windows",
+  "license": "MIT",
   "workspaces": [
     "apps/*",
     "packages/*",
