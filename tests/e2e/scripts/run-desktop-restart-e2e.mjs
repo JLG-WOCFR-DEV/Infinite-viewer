@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { waitForProcessExit } from './native-process-lifecycle.mjs';
 import { desktopDriverEnvironment, findAvailableDesktopDriverPort } from './desktop-e2e-runtime.mjs';
 import { prepareMacosE2eApp, stopMacosE2eAppProcesses } from './macos-e2e-app.mjs';
+import { assertDesktopSessionAvailable } from './desktop-session.mjs';
 
 const e2eRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const repositoryRoot = resolve(e2eRoot, '../..');
@@ -22,6 +23,7 @@ async function runPhase(
   compatibilityWorkerPath,
   profileRoot,
 ) {
+  await assertDesktopSessionAvailable();
   const driverPort = await findAvailableDesktopDriverPort();
   return new Promise((resolvePhase, rejectPhase) => {
     const child = spawn(process.execPath, [wdioCli, 'run', configPath], {

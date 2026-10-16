@@ -9,21 +9,23 @@ F0–F8 et le journal historique. L'application reste **non qualifiée pour dist
 
 La référence Rust `56dfa0a` comprend le refus des catalogues utilisant un schéma futur (`3c793fc`),
 le démarrage Vite à froid (`78bba84`) et l'écriture groupée SQLite (`5547c73`). Le frontend exclut désormais
-les contrôles E2E du bundle de production, même en présence des variables d'activation.
+les contrôles E2E du bundle de production, même en présence des variables d'activation (`497f8e0`).
+Le navigateur passe ses 94 cas sur ce commit propre. Le binaire natif a été reconstruit sur cette référence ;
+les nouvelles campagnes restent rouges et leurs sources/binaires sont restés inchangés pendant l'exécution.
 La sauvegarde privée autorisée porte toujours sur `418bb93`.
 
-| Lot                       | État et preuve actuelle                                                                                                                                                                                                                                 | Prochaine action                                                                                                                                                                |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| P0 Sauvegarde             | Référence `fa1aad7` restaurée avec 1 015 empreintes identiques et historique reconstitué. Le candidat `418bb93` et 69 rapports supplémentaires sont sauvegardés sur le disque interne, avec vérification après copie autorisée.                         | Vérifier les étapes intermédiaires ; push après les gates requis.                                                                                                               |
-| P1 Référence et suivi, F0 | Suite Rust cœur complète sur `56dfa0a` : 862 succès, 3 timeouts, 25 tests volontairement ignorés. Le dernier navigateur complet reste interrompu après 19 succès, sur un timeout de création de session Chrome.                                         | Qualifier les 94 cas, diagnostiquer les trois timeouts et terminer les autres gates Rust/desktop.                                                                               |
-| P2 Performances, F6       | Écriture groupée sur `5547c73` : 37 tests Rust optimisés passent, ainsi que Clippy et rustfmt. Scale 50k passe isolément en 32,056 s mais dépasse 60 s dans la suite complète. Médiane CPU observée : 3 501 → 2 123 ms, six échantillons non contrôlés. | Confirmer le gain sur machine au repos ; mesurer les coûts restants d'historique et d'index spatial. Objectif 100 ms non atteint, budgets inchangés.                            |
-| P3 Fiabilité native, F1   | Corrections ciblées des fixtures, profils et APNG validées. Dernière matrice : quatre redémarrages passent, un échoue au focus initial. Suite générale interrompue sous forte charge après un scénario Moodboards réussi.                               | Diagnostiquer le focus initial et rejouer les 39 fichiers généraux ; 38 restent non terminés dans cette campagne. Les variantes de crash et rouges historiques restent ouverts. |
-| P4 Structure et qualité   | React Doctor : 79/100, 1 erreur dans un test et 35 avertissements.                                                                                                                                                                                      | Trier les causes ; extraire les responsabilités sans modification fonctionnelle mélangée.                                                                                       |
-| P5 Parcours, F2–F5        | Sources, catalogue de boards et gestes existent ; qualification et fonctions restantes ouvertes.                                                                                                                                                        | Composition hors page, sélection rectangle, notes/groupes, aperçu agrégé, inspection Photo et fermeture/reprise.                                                                |
-| P6 Production, F8         | Variables E2E refusées en production ; absence des contrôles vérifiée dans le JavaScript généré, avec contre-épreuve E2E. Licence MIT confirmée ; bundle désactivé, CSP absente. ONNX signé reste incompatible avec le hash amont actuel.               | Rejouer le navigateur et le natif, puis préparer composants signés, worker embarqué, CSP, notices et paquet autonome.                                                           |
-| P7 Recette macOS, F6–F7   | Corpus réel, performance produit, accessibilité et matériel restent à qualifier sur le candidat.                                                                                                                                                        | Exécuter la matrice physique et les scénarios d'installation/migration/récupération.                                                                                            |
-| P8 DMG, F8                | L'utilisateur indique disposer du compte et du certificat. La recherche du trousseau depuis l'environnement d'exécution ne trouve aucune identité Developer ID.                                                                                         | Résoudre l'accès à la signature après préparation du paquet, puis notariser et vérifier Gatekeeper.                                                                             |
-| P9 Windows                | Différé après macOS ; aucune qualification des sources actuelles.                                                                                                                                                                                       | Obtenir une machine Windows et rejouer les scénarios natifs avant toute annonce de compatibilité.                                                                               |
+| Lot                       | État et preuve actuelle                                                                                                                                                                                                                                        | Prochaine action                                                                                                                                                               |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| P0 Sauvegarde             | Référence `fa1aad7` restaurée avec 1 015 empreintes identiques et historique reconstitué. Le candidat `418bb93` et 69 rapports supplémentaires sont sauvegardés sur le disque interne, avec vérification après copie autorisée.                                | Vérifier les étapes intermédiaires ; push après les gates requis.                                                                                                              |
+| P1 Référence et suivi, F0 | Suite Rust cœur complète sur `56dfa0a` : 862 succès, 3 timeouts, 25 tests volontairement ignorés. Navigateur `497f8e0` : 94 succès, sans erreur Vite ni rechargement de dépendances.                                                                           | Diagnostiquer les trois timeouts et terminer les autres gates Rust/desktop. Le timeout Chrome historique reste inexpliqué.                                                     |
+| P2 Performances, F6       | Écriture groupée sur `5547c73` : 37 tests Rust optimisés passent, ainsi que Clippy et rustfmt. Scale 50k passe isolément en 32,056 s mais dépasse 60 s dans la suite complète. Médiane CPU observée : 3 501 → 2 123 ms, six échantillons non contrôlés.        | Confirmer le gain sur machine au repos ; mesurer les coûts restants d'historique et d'index spatial. Objectif 100 ms non atteint, budgets inchangés.                           |
+| P3 Fiabilité native, F1   | Sur le binaire `497f8e0`, quatre redémarrages passent leurs deux phases ; un seed échoue au focus. Les 39 fichiers généraux terminent : 59 succès, 20 échecs, un cas non exécuté après échec de hook. Écran verrouillé pendant la campagne générale.           | Qualifier en session déverrouillée ; distinguer focus, dépendances entre cas, densité Grille et renommage 5 001. Les rouges historiques et variantes de crash restent ouverts. |
+| P4 Structure et qualité   | React Doctor : 79/100, 1 erreur dans un test et 35 avertissements.                                                                                                                                                                                             | Trier les causes ; extraire les responsabilités sans modification fonctionnelle mélangée.                                                                                      |
+| P5 Parcours, F2–F5        | Sources, catalogue de boards et gestes existent ; qualification et fonctions restantes ouvertes.                                                                                                                                                               | Composition hors page, sélection rectangle, notes/groupes, aperçu agrégé, inspection Photo et fermeture/reprise.                                                               |
+| P6 Production, F8         | Variables E2E refusées en production ; absence des contrôles vérifiée dans le JavaScript généré, avec contre-épreuve E2E et 94 cas navigateur. Licence MIT confirmée ; bundle désactivé, CSP absente. ONNX signé reste incompatible avec le hash amont actuel. | Préparer composants signés, worker embarqué, CSP, notices et paquet autonome, puis qualifier le paquet installé.                                                               |
+| P7 Recette macOS, F6–F7   | Corpus réel, performance produit, accessibilité et matériel restent à qualifier sur le candidat.                                                                                                                                                               | Exécuter la matrice physique et les scénarios d'installation/migration/récupération.                                                                                           |
+| P8 DMG, F8                | L'utilisateur indique disposer du compte et du certificat. La recherche du trousseau depuis l'environnement d'exécution ne trouve aucune identité Developer ID.                                                                                                | Résoudre l'accès à la signature après préparation du paquet, puis notariser et vérifier Gatekeeper.                                                                            |
+| P9 Windows                | Différé après macOS ; aucune qualification des sources actuelles.                                                                                                                                                                                              | Obtenir une machine Windows et rejouer les scénarios natifs avant toute annonce de compatibilité.                                                                              |
 
 ## Preuves conservées
 
@@ -33,6 +35,10 @@ La sauvegarde privée autorisée porte toujours sur `418bb93`.
 - [Campagne initiale interrompue et rouges Rust](../artifacts/v1-finalisation/baseline-2026-10-16/quality-initial-summary.json).
 - [Suite Rust cœur complète sur `56dfa0a` : 862 succès et 3 timeouts](../artifacts/v1-finalisation/core-quality-2026-10-16/nextest/summary.json).
 - [Régression E2E en production reproduite](../artifacts/v1-finalisation/production-boundary-2026-10-16/red/summary.json) et [contrôle des deux bundles corrigés](../artifacts/v1-finalisation/production-boundary-2026-10-16/green/production-frontend.json).
+- [Navigateur `497f8e0` : 94 cas réussis](../artifacts/v1-finalisation/production-boundary-2026-10-16/browser/summary.json) et [construction native fraîche, avec empreintes](../artifacts/v1-finalisation/production-boundary-2026-10-16/native-build/summary.json).
+- [Redémarrages sur `497f8e0` : quatre scénarios complets, un seed en échec](../artifacts/v1-finalisation/production-boundary-2026-10-16/native-restart/summary.json).
+- [Campagne générale `497f8e0` complète et rouge](../artifacts/v1-finalisation/production-boundary-2026-10-16/native-general/summary.json), avec [observation limitée au verrouillage de session](../artifacts/v1-finalisation/production-boundary-2026-10-16/native-general/console-observation.json).
+- [Garde de session : deux régressions rouges](../artifacts/v1-finalisation/native-session-2026-10-16/red/summary.json), puis [69 tests, types, lint et format réussis](../artifacts/v1-finalisation/native-session-2026-10-16/followup/summary.json) et [refus vérifié sur la session macOS réelle](../artifacts/v1-finalisation/native-session-2026-10-16/host-probe.json).
 - [Reproduction isolée des trois timeouts catalogue](../artifacts/v1-finalisation/baseline-2026-10-16/catalogue-isolated-summary.json).
 - [Construction native et premier redémarrage](../artifacts/v1-finalisation/baseline-2026-10-16/native-initial-summary.json).
 - [Suite native générale initiale complète, avec ses échecs](../artifacts/v1-finalisation/baseline-2026-10-16/native-default-initial/summary.json).
@@ -98,12 +104,38 @@ même sans les overrides. Les sept cas du contrat, les 743 tests frontend et les
 reste à 79/100. Le nouveau gate local fait partie des profils `quality` et `full` ; la qualification native
 du paquet de production reste distincte et ouverte.
 
+Sur `497f8e0`, les 94 cas navigateur passent, avec un cache Vite neuf propre à la campagne, sans erreur
+de précompilation ni rechargement de dépendances. Ce résultat qualifie cette exécution ; il ne résout pas
+à lui seul le timeout de création de session observé antérieurement. La construction E2E native est réussie
+sur le même commit. Les quatre redémarrages source/query/search/trash passent seed et verify ; le scénario
+de persistance échoue avant ses assertions métier, faute de focus. AppKit indique alors une application
+inactive, une fenêtre visible mais ni principale ni active, et la WebView est masquée.
+
+La campagne générale suivante termine les 39 fichiers : 26 réussis et 13 en échec. Les JUnit contiennent
+80 entrées : 59 succès, 20 échecs (dont un hook) et un cas non exécuté après ce hook. Le relevé effectué
+pendant l'exécution constate le verrouillage macOS depuis 16:57:51 UTC, avant les premiers échecs de focus
+à partir de 16:57:59. Cette observation explique la session indisponible pendant cette période, mais ne
+prouve pas la cause du redémarrage précédent ni de tous les autres échecs. Les rapports restent rouges.
+
+Le harnais vérifie désormais le verrouillage avant la préparation du bundle, chaque lancement de scénario
+ou phase de redémarrage, et l'activation explicite. Une session verrouillée ou impossible à lire échoue
+immédiatement. Le diagnostic de focus conserve aussi l'état de session observé à l'échec. Deux régressions
+échouent avant intégration du garde ; les 69 tests unitaires du harnais, les types, oxlint et oxfmt passent
+ensuite. La sonde macOS réelle refuse la session verrouillée sans lancement d'application. Les interactions
+natives restent à qualifier après déverrouillage ; aucun réglage de verrouillage ni délai n'a été modifié.
+
+Le renommage de 5 001 fichiers atteint sa sélection complète avec 512 éléments résidents, puis attend
+sans succès le témoin `rename-complete` pendant 120 secondes. Le nettoyage échoue ensuite avec
+`database is locked`, masquant l'erreur initiale dans le JUnit. Le renommage, le nettoyage et la conservation
+des erreurs demandent un diagnostic distinct. Dans le smoke, les erreurs de total, de panneau de renommage
+et de note peuvent dépendre de l'état des cas précédents ; elles ne sont pas attribuées au verrouillage.
+
 Les trois tests catalogue échouent également en série, sans retry (60 s chacun), sur le même commit.
 Un échantillon de pile pendant la translation 50k observe encore l’insertion de la fixture, avant le geste.
 La charge des autres projets n’est pas contrôlée ; les phases fixture/opération et les mesures optimisées
 doivent être séparées avant de conclure sur la cause ou de modifier le code.
 
-La suite native générale a exécuté ses 41 fichiers (36 passent, 5 échouent) : ses JUnit contiennent 86 cas,
+La suite native générale initiale avait exécuté ses 41 fichiers (36 passent, 5 échouent) : ses JUnit contiennent 86 cas,
 dont 82 réussis et 4 échoués. Deux autres fichiers échouent au chargement faute des paramètres seed/verify ;
 ils ne figurent pas dans ce total de cas. Le redémarrage initial conserve séparément un seed réussi et une
 vérification échouée. Les scénarios exclus du lanceur général restent à qualifier par leurs lanceurs dédiés.
@@ -112,7 +144,7 @@ les cinq scénarios de redémarrage passent leurs deux phases, et l’enchaînem
 la vue agrégée passe avec un profil distinct par fichier. Ces essais utilisent encore le binaire natif
 construit sur `fa1aad7` ; aucun correctif applicatif n’était nécessaire pour ces causes de préparation.
 Le navigateur a depuis été rejoué sur `418bb93` : 94 cas passent après correction du répertoire de captures
-qui manquait dans le checkout neuf. La suite générale complète reste ouverte.
+qui manquait dans le checkout neuf. Cette preuve historique ne remplace pas la campagne `497f8e0` ci-dessus.
 
 Le démarrage Vite à froid a ensuite révélé deux dépendances découvertes après la navigation : l'injection
 StyleX générée et Tooltip du paquet UI lié. `78bba84` les précompile explicitement, isole le cache de chaque
@@ -124,13 +156,14 @@ les 12 cas ciblés démarrent avec un cache vide sans erreur ni rechargement de 
 Sur le commit propre `78bba84`, les trois premiers fichiers navigateur passent, soit 19 cas. La création
 de session Chrome du quatrième expire pendant une forte charge machine (74 à 79 pour 10 processeurs
 logiques). La campagne a été arrêtée via Portly, code 143. Elle n'est pas qualifiée ; le timeout reste à
-expliquer et les 75 autres cas à exécuter. Aucun délai ni budget n'a été augmenté et aucun rejeu n'a été
-utilisé pour remplacer ce résultat. L'ancien retry de connexion WebDriver reste déclaré dans la configuration.
+expliquer ; les 75 autres cas ont depuis été exécutés dans la nouvelle campagne complète `497f8e0`.
+Aucun délai ni budget n'a été augmenté et ce résultat historique reste conservé.
+L'ancien retry de connexion WebDriver reste déclaré dans la configuration.
 
-Le prochain échec d'acquisition du focus consignera les états AppKit et DOM, en conservant la cause
+L'instrumentation de l'acquisition du focus consigne les états AppKit et DOM, en conservant la cause
 initiale même si une sonde échoue. Le délai reste à cinq secondes et le relevé ne réactive pas la fenêtre.
 Trois tests couvrent cette instrumentation ; elle ne constitue ni une correction du focus ni une nouvelle
-qualification native. Le binaire E2E précédent doit être reconstruit avant la recette du candidat SQLite.
+qualification native. Le binaire E2E a depuis été reconstruit sur `497f8e0`.
 L'observation instrumentée passe ses deux phases de redémarrage sur le même binaire `8599b0d` que l'échec
 initial. Le problème ne s'est donc pas reproduit pendant cet essai ; il reste ouvert. Les 59 tests unitaires
 du harness, ses types, oxlint et oxfmt passent après ajout du diagnostic.

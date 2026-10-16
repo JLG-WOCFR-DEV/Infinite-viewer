@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 import { waitForProcessExit } from './native-process-lifecycle.mjs';
+import { assertDesktopSessionAvailable } from './desktop-session.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -91,6 +92,7 @@ export async function stopMacosE2eAppProcesses(
 
 export async function prepareMacosE2eApp(repositoryRoot, desktopBinaryPath) {
   if (process.platform !== 'darwin') return null;
+  await assertDesktopSessionAvailable();
 
   const bundlePath = macosE2eBundlePath(repositoryRoot);
   const contentsPath = join(bundlePath, 'Contents');

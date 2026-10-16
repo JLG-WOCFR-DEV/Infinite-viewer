@@ -7,6 +7,7 @@ import { prepareMacosE2eApp, stopMacosE2eAppProcesses } from './macos-e2e-app.mj
 import { desktopDriverEnvironment, findAvailableDesktopDriverPort } from './desktop-e2e-runtime.mjs';
 import { runWithIsolatedDesktopProfiles } from './desktop-isolated-profiles.mjs';
 import { desktopSpecSelection, discoverDesktopSpecs } from './desktop-specs.mjs';
+import { assertDesktopSessionAvailable } from './desktop-session.mjs';
 
 const e2eRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const repositoryRoot = resolve(e2eRoot, '../..');
@@ -24,6 +25,7 @@ const macosAppBundle = await prepareMacosE2eApp(repositoryRoot, resolve(reposito
 if (macosAppBundle) process.env['INFINITE_VIEWER_E2E_APP_BUNDLE'] = macosAppBundle;
 
 async function runWdio(spec, profileRoot) {
+  await assertDesktopSessionAvailable();
   const driverPort = await findAvailableDesktopDriverPort();
   const logDirectory = resolve(destination, basename(spec), 'logs');
   await mkdir(logDirectory, { recursive: true });

@@ -28,6 +28,15 @@ Cargo features, native commands and capabilities in the final application packag
 
 WebdriverIO launches the real binary through the embedded provider and drives WKWebView on macOS or WebView2 on Windows. The test suite uses the Tauri bridge for at least one real IPC assertion, not merely DOM clicks.
 
+macOS UI qualification requires an unlocked interactive session. The native bundle preparation, each
+ordinary scenario, each restart phase and explicit foreground activation check the root `IOConsoleLocked`
+flag through a bounded read-only `ioreg` call. A locked, unreadable or ambiguous state fails explicitly;
+it never becomes a skip, retry or successful qualification. The probe retains only the platform, lock
+flag and probe status, without account/session registry data. If the session locks during focus acquisition,
+the failure preserves that state alongside AppKit and DOM diagnostics. The harness never unlocks the Mac,
+changes sleep/security preferences or extends the focus deadline. Other platforms keep their own native
+qualification requirements; the macOS probe does not certify their session availability.
+
 The first smoke contract is deliberately small:
 
 1. process starts;

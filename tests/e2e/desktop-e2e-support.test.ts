@@ -1,7 +1,8 @@
 import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   desktopDriverPort,
@@ -9,8 +10,28 @@ import {
   resolveDesktopBinaryPath,
   cleanupDesktopE2EAfterSession,
   waitForDesktopE2EKeyboardFocus,
+  activateDesktopE2EApp,
 } from './desktop-e2e-support';
 import { stopMacosE2eAppProcesses } from './scripts/macos-e2e-app.mjs';
+import { assertDesktopSessionAvailable, readDesktopSessionState } from './scripts/desktop-session.mjs';
+
+vi.mock('node:child_process', () => ({
+  execFile: vi.fn<
+    (file: string, args: string[], options: unknown, callback: (error: null, output: string) => void) => void
+  >((_file, _args, _options, callback) => callback(null, '')),
+}));
+
+vi.mock('./scripts/desktop-session.mjs', () => ({
+  assertDesktopSessionAvailable: vi.fn<typeof assertDesktopSessionAvailable>(),
+  readDesktopSessionState: vi.fn<typeof readDesktopSessionState>(),
+}));
+
+const unlockedSession = { platform: 'darwin', screenLocked: false, probe: 'ok' } as const;
+
+beforeEach(() => {
+  vi.mocked(assertDesktopSessionAvailable).mockReset().mockResolvedValue(unlockedSession);
+  vi.mocked(readDesktopSessionState).mockReset().mockResolvedValue(unlockedSession);
+});
 
 vi.mock('./scripts/macos-e2e-app.mjs', () => ({
   stopMacosE2eAppProcesses: vi.fn<typeof stopMacosE2eAppProcesses>().mockResolvedValue([]),
@@ -21,12 +42,48 @@ const temporaryDirectories: Array<string> = [];
 afterEach(async () => {
   vi.clearAllMocks();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   await Promise.all(
     temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })),
   );
 });
 
 describe('desktop E2E support', () => {
+  it.runIf(process.platform === 'darwin')(
+    'does not activate an application in a locked session',
+    async () => {
+      const failure = new Error('Native desktop E2E cannot run: macOS session is locked.');
+      vi.mocked(assertDesktopSessionAvailable).mockRejectedValue(failure);
+      vi.stubEnv('INFINITE_VIEWER_E2E_APP_BUNDLE', '/test-owned/Infinite Viewer E2E.app');
+      const present = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+      const focus = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+      vi.stubGlobal('browser', { tauri: { execute: present }, waitUntil: focus });
+
+      await expect(activateDesktopE2EApp()).rejects.toBe(failure);
+      expect(execFile).not.toHaveBeenCalled();
+      expect(present).not.toHaveBeenCalled();
+      expect(focus).not.toHaveBeenCalled();
+    },
+  );
+
+  it('records a session that locks during focus acquisition without replacing the original failure', async () => {
+    const failure = new Error('focus was not acquired');
+    const lockedSession = { platform: 'darwin', screenLocked: true, probe: 'ok' } as const;
+    vi.mocked(readDesktopSessionState).mockResolvedValue(lockedSession);
+    vi.stubGlobal('browser', {
+      waitUntil: vi.fn<() => Promise<void>>().mockRejectedValue(failure),
+      execute: vi.fn<() => Promise<null>>().mockResolvedValue(null),
+      tauri: { execute: vi.fn<() => Promise<null>>().mockResolvedValue(null) },
+    });
+
+    await expect(waitForDesktopE2EKeyboardFocus()).rejects.toMatchObject({
+      cause: failure,
+      message: expect.stringContaining(`"session":${JSON.stringify(lockedSession)}`),
+    });
+    expect(assertDesktopSessionAvailable).not.toHaveBeenCalled();
+    expect(execFile).not.toHaveBeenCalled();
+  });
+
   it('keeps native and document state with the original keyboard-focus failure', async () => {
     const failure = new Error('The native E2E WebView did not acquire keyboard focus');
     const nativeState = { applicationActive: true, windowKey: true, windowMain: true };
@@ -44,7 +101,9 @@ describe('desktop E2E support', () => {
 
     await expect(waitForDesktopE2EKeyboardFocus()).rejects.toMatchObject({
       cause: failure,
-      message: expect.stringContaining(JSON.stringify({ native: nativeState, document: documentState })),
+      message: expect.stringContaining(
+        JSON.stringify({ native: nativeState, document: documentState, session: unlockedSession }),
+      ),
     });
   });
 
@@ -59,7 +118,9 @@ describe('desktop E2E support', () => {
 
     await expect(waitForDesktopE2EKeyboardFocus()).rejects.toMatchObject({
       cause: failure,
-      message: expect.stringContaining(JSON.stringify({ native: 'unavailable', document: documentState })),
+      message: expect.stringContaining(
+        JSON.stringify({ native: 'unavailable', document: documentState, session: unlockedSession }),
+      ),
     });
   });
 

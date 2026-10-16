@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 import { stopMacosE2eAppProcesses } from './scripts/macos-e2e-app.mjs';
+import { assertDesktopSessionAvailable, readDesktopSessionState } from './scripts/desktop-session.mjs';
 
 const e2eRoot = dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = resolve(e2eRoot, '../..');
@@ -60,6 +61,7 @@ export async function cleanupDesktopE2EAfterSession(platform = process.platform)
 
 export async function activateDesktopE2EApp(): Promise<void> {
   if (process.platform !== 'darwin') return;
+  await assertDesktopSessionAvailable();
   const bundlePath = process.env['INFINITE_VIEWER_E2E_APP_BUNDLE'];
   if (!bundlePath) throw new Error('INFINITE_VIEWER_E2E_APP_BUNDLE is required for macOS surface tests.');
   await execFileAsync('/usr/bin/open', [bundlePath], { cwd: repositoryRoot });
@@ -78,7 +80,7 @@ export async function waitForDesktopE2EKeyboardFocus(): Promise<void> {
     });
   } catch (error: unknown) {
     // Observe the failed state without activating the app again and erasing the evidence.
-    const [nativeState, documentState] = await Promise.allSettled([
+    const [nativeState, documentState, sessionState] = await Promise.allSettled([
       browser.tauri.execute(async ({ core }) => core.invoke('viewport_e2e_window_state')),
       browser.execute(() => ({
         focused: document.hasFocus(),
@@ -86,10 +88,12 @@ export async function waitForDesktopE2EKeyboardFocus(): Promise<void> {
         readyState: document.readyState,
         activeTag: document.activeElement?.tagName ?? null,
       })),
+      readDesktopSessionState(),
     ]);
     const state = {
       native: nativeState.status === 'fulfilled' ? nativeState.value : 'unavailable',
       document: documentState.status === 'fulfilled' ? documentState.value : 'unavailable',
+      session: sessionState.status === 'fulfilled' ? sessionState.value : 'unavailable',
     };
     throw new Error(`The native E2E WebView did not acquire keyboard focus; state=${JSON.stringify(state)}`, {
       cause: error,
