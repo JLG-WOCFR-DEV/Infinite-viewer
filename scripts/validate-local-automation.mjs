@@ -22,6 +22,10 @@ assert(
 
 const packageJson = JSON.parse(await readFile('package.json', 'utf8'));
 assert(
+  packageJson.scripts['cargo:machete'] === 'node scripts/cargo-machete.mjs',
+  'the public dependency gate must reject incomplete machete analysis',
+);
+assert(
   packageJson.scripts['verify:local'] === 'node scripts/run-local-gates.mjs',
   'verify:local must remain the public local gate entry point',
 );
@@ -70,6 +74,11 @@ for (const platform of ['darwin', 'linux', 'win32']) {
   });
   for (const profile of ['quality', 'full']) {
     const plan = createLocalGatePlan({ profile, platform });
+    const machete = plan.steps.find(({ id }) => id === 'cargo-machete');
+    assert(
+      machete?.command === 'node' && machete.args.join(' ') === 'scripts/cargo-machete.mjs',
+      `${profile} must reject incomplete machete analysis on ${platform}`,
+    );
     const boundary = plan.steps.find(({ id }) => id === 'production-frontend-boundary');
     assert(
       boundary?.command === 'npm' && boundary.args.join(' ') === 'run validate:production-frontend',

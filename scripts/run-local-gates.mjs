@@ -130,7 +130,7 @@ const qualitySteps = Object.freeze([
     '--all-features',
     '--doc',
   ]),
-  cargoStep('cargo-machete', 'Unused Rust dependencies', ['machete', '--with-metadata']),
+  nodeStep('cargo-machete', 'Unused Rust dependencies', ['scripts/cargo-machete.mjs']),
   cargoStep('cargo-deny-policy', 'Rust dependency policy', ['deny', 'check', 'bans', 'licenses', 'sources']),
   nodeStep('rust-core-doc', 'Rust core documentation', [
     'scripts/cargo-doc.mjs',

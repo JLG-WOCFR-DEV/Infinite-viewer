@@ -42,6 +42,7 @@ const checks = [
   ['benchmark-comparison', 'node', ['scripts/test-benchmark-comparison.mjs']],
   ['quality-gates', 'node', ['scripts/validate-quality-gates.mjs']],
   ['local-automation', 'node', ['scripts/validate-local-automation.mjs']],
+  ['cargo-machete-contract', 'node', ['--test', 'scripts/test-cargo-machete.mjs']],
 ];
 
 const parsedConcurrency = Number(optionValue('--concurrency') ?? process.env.ATLAS_VALIDATION_CONCURRENCY);

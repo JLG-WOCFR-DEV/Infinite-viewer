@@ -72,7 +72,7 @@
     "cargo:doc": "node scripts/cargo-doc.mjs",
     "cargo:deny": "cargo deny check advisories bans licenses sources",
     "cargo:audit": "cargo audit",
-    "cargo:machete": "cargo machete --with-metadata",
+    "cargo:machete": "node scripts/cargo-machete.mjs",
     "coverage:rust": "cargo llvm-cov nextest --locked --workspace --all-features --profile ci --lcov --output-path artifacts/coverage/rust.lcov && npm run sanitize:artifacts",
     "bench:smoke": "cargo run --locked -p infinite-viewer-bench --release -- --profile smoke --gate --output artifacts/benchmarks/smoke.json",
     "bench:ci": "cargo run --locked -p infinite-viewer-bench --release -- --profile ci --gate --output artifacts/benchmarks/ci.json",

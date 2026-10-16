@@ -154,6 +154,14 @@ Taplo formats and validates Cargo, Nextest, rust-toolchain and repository TOML f
 
 ## Dependency policy
 
+`npm run cargo:machete` et les profils `quality`/`full` utilisent le wrapper local
+`scripts/cargo-machete.mjs`. Un code zéro accompagné d'une erreur d'analyse ou de métadonnées reste un
+échec : Machete 0.9.2 peut sinon annoncer aucune dépendance inutilisée après avoir ignoré des manifests.
+Le wrapper conserve les sorties et les codes non nuls, et refuse les lancements interrompus. Sa régression
+fait partie de `validate:local`. Le cache hors ligne doit couvrir le verrou principal et celui du pilote
+vendorié, dont le manifeste est indépendant ; une préparation explicite peut utiliser `cargo fetch --locked`
+pour chacun. Les gates n'activent pas le réseau automatiquement.
+
 `cargo-deny` évalue le graphe des cibles distribuées : macOS Apple Silicon/Intel et Windows x64/ARM64. Les dépendances
 GTK ajoutées au lockfile par Tauri pour Linux ne font pas partie de ce graphe. Les dépendances par chemin entre crates
 privées sont autorisées, tandis que les versions wildcard provenant d’un registre restent interdites.
