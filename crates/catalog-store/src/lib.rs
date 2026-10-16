@@ -2,6 +2,9 @@
 #[path = "board-transform-phase-bench.rs"]
 mod board_transform_phase_bench;
 #[cfg(test)]
+#[path = "catalog-open-version-tests.rs"]
+mod catalog_open_version_tests;
+#[cfg(test)]
 #[path = "legacy-board-bench.rs"]
 mod legacy_board_bench;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1051,6 +1054,8 @@ pub enum CatalogError {
     Io(#[from] std::io::Error),
     #[error("catalog SQLite error: {0}")]
     Sqlite(#[from] rusqlite::Error),
+    #[error("catalog uses newer schema version {found}; this application supports at most {supported}")]
+    UnsupportedSchemaVersion { found: i64, supported: i64 },
     #[error("rating must be between 0 and 5, received {0}")]
     InvalidRating(u8),
     #[error("minimum browse rating must be between 1 and 5, received {0}")]
@@ -1246,6 +1251,9 @@ impl CatalogStore {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let _open_file_guard = acquire_catalog_open_lock(&config.database_path)?;
+            // Another opener may have migrated the file while this process waited for the lock.
+            // Reject unknown formats before even changing the persistent journal mode.
+            migrations_are_complete(&connection, config.enable_fts5)?;
             configure_connection(&connection, config.enable_wal)?;
             apply_migrations(&mut connection, config.enable_fts5)?;
         }
@@ -8561,17 +8569,24 @@ fn migrations_are_complete(connection: &Connection, enable_fts5: bool) -> Result
     if !migration_table_exists {
         return Ok(false);
     }
-    let applied_count = connection.query_row(
-        "SELECT COUNT(*) FROM schema_migrations
-         WHERE version BETWEEN 1 AND ?1
-           AND (?2 = 1 OR version <> ?3)",
+    let (newest_version, applied_count) = connection.query_row(
+        "SELECT COALESCE(MAX(version), 0),
+                COUNT(CASE WHEN version BETWEEN 1 AND ?1
+                           AND (?2 = 1 OR version <> ?3) THEN 1 END)
+         FROM schema_migrations",
         params![
             CURRENT_SCHEMA_VERSION,
             bool_as_integer(enable_fts5),
             FTS5_MIGRATION_VERSION,
         ],
-        |row| row.get::<_, i64>(0),
+        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
     )?;
+    if newest_version > CURRENT_SCHEMA_VERSION {
+        return Err(CatalogError::UnsupportedSchemaVersion {
+            found: newest_version,
+            supported: CURRENT_SCHEMA_VERSION,
+        });
+    }
     let expected_count = CURRENT_SCHEMA_VERSION - i64::from(!enable_fts5);
     Ok(applied_count == expected_count)
 }
