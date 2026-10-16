@@ -65,3 +65,25 @@ Package-meter deltas use the documented picowatt-hour `AbsoluteEnergy` unit and 
 `_PKG` channels are summed, so PP0/PP1/DRAM are not double-counted. E3 event 37 exposes application names but no exact
 target PID on the tested Windows profile. Name matches are therefore diagnostic candidates only, process attribution
 remains unavailable and the fail-closed gate deliberately stays open even when idle/active system energy is measured.
+
+The standard `test:desktop:restart` command discovers every `restart-*.e2e.ts` scenario and runs each
+through the two-process seed/verify launcher with its own fixture and profile. It retains failures,
+continues to the remaining restart scenarios without retries, and writes a timestamped summary under
+`artifacts/desktop/restart-suite/`. Phase XML reports remain separate under `artifacts/desktop/source-restart/`.
+The single-process desktop configuration excludes that whole filename family; it must not import a
+phase-dependent spec without its seed, library and state. The routing regression checks the actual config
+against every spec requiring `INFINITE_VIEWER_RESTART_PHASE`, so adding a new scenario cannot silently
+route it through the wrong launcher.
+
+To investigate one restart case, set `INFINITE_VIEWER_RESTART_SPEC` to its `./specs/desktop/…` path and run
+`node scripts/run-desktop-restart-e2e.mjs` from this workspace through Portly. A targeted success does not
+close an earlier intermittent failure or qualify the complete native campaign.
+
+The ordinary desktop launcher runs one WDIO invocation per spec file, sequentially. Each invocation gets
+its own temporary native profile, removed after the application exits even when the spec fails. This
+keeps chosen sources, catalogue data and WebView preferences from leaking into the next spec. Test cases
+inside a single spec retain their shared scenario state. Failed specs stay red while later specs still
+run once. Each campaign retains separate driver logs and a summary under `artifacts/desktop/suite/`;
+JUnit reports continue to use the spec filename. Use repeated `--spec` arguments or
+`INFINITE_VIEWER_E2E_SPEC` for a targeted path/glob. A missing match or a restart spec is an error, not an
+empty successful campaign. Run these commands through Portly as required by the repository instructions.

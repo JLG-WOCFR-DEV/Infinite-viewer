@@ -619,6 +619,7 @@ describe('Infinite Viewer native desktop smoke', () => {
         });
         const scannedRootId = Reflect.get(result ?? {}, 'rootId');
         if (typeof scannedRootId !== 'string') throw new TypeError('Scan did not return a root identifier');
+        await core.invoke('library_choose_catalog_sources', { sourceIds: [scannedRootId] });
         return scannedRootId;
       }, scanRoot);
 
@@ -678,10 +679,14 @@ describe('Infinite Viewer native desktop smoke', () => {
             if (typeof rootId !== 'string') throw new TypeError('Scan did not return a root identifier');
             return rootId;
           };
-          return {
+          const scannedRoots = {
             first: await scan(paths.first),
             second: await scan(paths.second),
           };
+          await core.invoke('library_choose_catalog_sources', {
+            sourceIds: [scannedRoots.first, scannedRoots.second],
+          });
+          return scannedRoots;
         },
         { first: firstRoot, second: secondRoot },
       );

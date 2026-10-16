@@ -83,6 +83,14 @@ async function waitForNativeSceneLocation(expectedLocationKey: string): Promise<
   );
 }
 
+async function chosenSourceIds(): Promise<string[]> {
+  return browser.tauri.execute(async ({ core }) => {
+    const sources = await core.invoke('library_list_chosen_sources');
+    if (!Array.isArray(sources)) throw new TypeError('Chosen sources are malformed');
+    return sources.map((source) => String(Reflect.get(source ?? {}, 'rootId')));
+  });
+}
+
 async function waitForCanonicalWorker(): Promise<void> {
   await browser.waitUntil(
     async () => {
@@ -141,6 +149,10 @@ describe(`Infinite Viewer native restart persistence (${phase})`, () => {
         return { rootId, offset, total, assets };
       }, libraryPath);
 
+      await browser.tauri.execute(
+        ({ core }, rootId) => core.invoke('library_choose_catalog_sources', { sourceIds: [rootId] }),
+        scan.rootId,
+      );
       await browser.execute(
         (payload) => {
           const bridge = Reflect.get(window, 'infiniteViewerE2E');
@@ -183,6 +195,7 @@ describe(`Infinite Viewer native restart persistence (${phase})`, () => {
           throw new TypeError('Persisted fixture is missing');
         return assets[0];
       }, scan.rootId);
+      expect(await chosenSourceIds()).toEqual([scan.rootId]);
       const persistedSnapshot = restartAssetSnapshot(persisted);
       expect(persistedSnapshot).toMatchObject({
         fileName: 'restart.png',
@@ -211,6 +224,7 @@ describe(`Infinite Viewer native restart persistence (${phase})`, () => {
       expect(verifyProcessId).not.toBe(state.processId);
       await expect($('[data-testid="atlas-empty-open-folder"]')).toBeDisplayed();
       await expect($('[data-testid="inspector-name"]')).not.toExist();
+      expect(await chosenSourceIds()).toEqual([state.rootId]);
       await showBalancedChrome();
       const recent = $(`[data-testid="library-source-${state.rootId}"]`);
       await recent.waitForDisplayed({ timeout: 15_000 });
