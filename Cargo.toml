@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = [ "third_party/tauri-plugin-wdio-webdriver" ]
 members = [
   "apps/desktop/src-tauri",
   "apps/delivery-lab",
@@ -58,6 +59,7 @@ repository = "https://github.com/JLG-WOCFR-DEV/Infinite-viewer"
 publish = false
 
 [workspace.dependencies]
+arboard = "=3.6.1"
 anyhow = "1.0.103"
 atlas-avif-codec = { package = "infinite-viewer-avif-codec", path = "crates/avif-codec" }
 atlas-jpeg2000-codec = { package = "infinite-viewer-jpeg2000-codec", path = "crates/jpeg2000-codec" }
@@ -107,7 +109,7 @@ resvg = { version = "0.48.1", default-features = false, features = [
   "system-fonts",
   "text",
 ] }
-rusqlite = { version = "0.40.1", features = [ "bundled", "functions", "hooks", "uuid" ] }
+rusqlite = { version = "0.40.1", features = [ "bundled", "collation", "functions", "hooks", "uuid" ] }
 serde = { version = "1.0.228", features = [ "derive" ] }
 serde_json = "1.0.149"
 sha2 = "0.10.9"
@@ -139,3 +141,9 @@ panic = "deny"
 todo = "deny"
 unimplemented = "deny"
 unwrap_used = "deny"
+
+# Local double-click synthesis for tauri-plugin-wdio-webdriver 1.4.0.
+# The published crate emits click on pointer-up and never dblclick. See
+# third_party/tauri-plugin-wdio-webdriver/PATCH.md.
+[patch.crates-io]
+tauri-plugin-wdio-webdriver = { path = "third_party/tauri-plugin-wdio-webdriver" }

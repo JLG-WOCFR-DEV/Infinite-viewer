@@ -1,0 +1,323 @@
+//! Native spatial IO loop. Camera notifications and pages never cross the `WebView` boundary.
+use crate::{
+    ViewportState,
+    media_worker_host::{MediaWorkerState, PreviewDestination},
+    viewport_board_runtime::{BoardContext, BoardWindowRequest},
+};
+use catalog_store::{CatalogStore, CatalogStoreConfig};
+use std::sync::{Arc, atomic::Ordering};
+use tauri::{Manager, State};
+use uuid::Uuid;
+
+pub fn ensure_loop(app: tauri::AppHandle, state: &ViewportState) {
+    if state.board_loop_started.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let host = Arc::clone(&state.host);
+    let notify = Arc::clone(&state.board_notify);
+    tauri::async_runtime::spawn(async move {
+        loop {
+            notify.notified().await;
+            let request = {
+                let mut guard = host.lock().await;
+                guard
+                    .as_mut()
+                    .and_then(crate::viewport_host::ViewportHost::board_request)
+            };
+            let Some(request) = request else { continue };
+            let result = load_page(&app, Arc::clone(&host), request.clone()).await;
+            match result {
+                Ok((true, _)) => {
+                    {
+                        let mut guard = host.lock().await;
+                        if let Some(host) = guard.as_mut() {
+                            let _ = host.render_board_page();
+                        }
+                    }
+                    let resources = {
+                        let mut guard = host.lock().await;
+                        guard
+                            .as_mut()
+                            .map_or_else(Vec::new, crate::viewport_host::ViewportHost::take_board_previews)
+                    };
+                    let media_app = app.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let media = media_app.state::<MediaWorkerState>();
+                        for (resource, lod) in resources {
+                            if let Err(error) = media.submit_preview_job(
+                                resource.asset_id,
+                                resource.location_key,
+                                resource.geometry_revision,
+                                lod,
+                                atlas_media_protocol::JobPriority::Visible,
+                                PreviewDestination::Viewport,
+                            ) {
+                                eprintln!("board preview request failed: {error}");
+                            }
+                        }
+                    })
+                    .await;
+                }
+                Ok((false, _)) => {}
+                Err(error) => {
+                    eprintln!("board window failed: {error}");
+                    let mut guard = host.lock().await;
+                    if let Some(host) = guard.as_mut() {
+                        host.fail_board_page(&request);
+                    }
+                }
+            }
+            notify.notify_one();
+        }
+    });
+}
+async fn load_page(
+    app: &tauri::AppHandle,
+    host: Arc<tokio::sync::Mutex<Option<crate::viewport_host::ViewportHost>>>,
+    request: BoardWindowRequest,
+) -> Result<(bool, Vec<catalog_store::BoardViewportResource>), String> {
+    let path = crate::library_commands::catalog_database_path(app)?;
+    let install_app = app.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut store =
+            CatalogStore::open(&CatalogStoreConfig::local_default(path)).map_err(|e| e.to_string())?;
+        let page = store
+            .board_viewport_page(
+                request.context.id,
+                request.context.revision,
+                request.bounds,
+                request.cursor.as_ref(),
+                request.limit,
+            )
+            .map_err(|e| e.to_string())?;
+        let overview = if request.cursor.is_none() {
+            Some(
+                store
+                    .board_overview(
+                        request.context.id,
+                        request.context.revision,
+                        request.bounds,
+                        64,
+                        32,
+                    )
+                    .map_err(|e| e.to_string())?,
+            )
+        } else {
+            None
+        };
+        let mut seen = std::collections::HashSet::new();
+        let resources = page
+            .nodes
+            .iter()
+            .filter_map(|n| n.resource.clone())
+            .filter(|r| seen.insert((r.asset_id, r.location_key)))
+            .collect();
+        let applied = store
+            .with_board_revision(request.context.id, request.context.revision, || {
+                if install_app
+                    .state::<ViewportState>()
+                    .scene_request_generation
+                    .load(Ordering::Acquire)
+                    != request.context.scope_generation
+                {
+                    return Ok(false);
+                }
+                let mut guard = host.blocking_lock();
+                guard
+                    .as_mut()
+                    .ok_or_else(|| "viewport unavailable".to_owned())?
+                    .install_board_page(&request, page, overview)
+            })
+            .map_err(|e| e.to_string())??;
+        Ok((applied, resources))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+pub async fn open(
+    app: tauri::AppHandle,
+    state: &ViewportState,
+    context: atlas_app::ViewportBoardContext,
+    generation: u64,
+) -> Result<atlas_app::ViewportSyncResult, String> {
+    let id = Uuid::parse_str(&context.board_id).map_err(|_| "invalid document identity".to_owned())?;
+    let path = crate::library_commands::catalog_database_path(&app)?;
+    let install_app = app.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let mut store =
+            CatalogStore::open(&CatalogStoreConfig::local_default(path)).map_err(|e| e.to_string())?;
+        let document = store
+            .board_viewport_document(id, context.revision)
+            .map_err(|e| e.to_string())?;
+        store
+            .with_board_revision(id, context.revision, || {
+                let state = install_app.state::<ViewportState>();
+                if state.scene_request_generation.load(Ordering::Acquire) != generation {
+                    return Err("document request superseded".to_owned());
+                }
+                let mut guard = state.host.blocking_lock();
+                let host = guard.as_mut().ok_or_else(|| "viewport unavailable".to_owned())?;
+                host.set_board_notifier(Arc::clone(&state.board_notify));
+                let result = host.open_board(
+                    BoardContext {
+                        id,
+                        revision: document.revision,
+                        scope_generation: generation,
+                    },
+                    document.camera,
+                );
+                drop(guard);
+                Ok(result)
+            })
+            .map_err(|e| e.to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let mut guard = state.host.lock().await;
+    if state.scene_request_generation.load(Ordering::Acquire) != generation {
+        return Err("document request superseded".to_owned());
+    }
+    if let Some(host) = guard.as_mut() {
+        host.render_board_page()?;
+    }
+    drop(guard);
+    ensure_loop(app, state);
+    state.board_notify.notify_one();
+    Ok(result)
+}
+
+/// A rejected latest open keeps the active document usable without reviving superseded requests.
+pub async fn recover_failed_open(state: &ViewportState, generation: u64) {
+    let mut guard = state.host.lock().await;
+    if state.scene_request_generation.load(Ordering::Acquire) != generation {
+        return;
+    }
+    if let Some(host) = guard.as_mut() {
+        host.resume_board_scope_after_failed_open(generation);
+        state.board_notify.notify_one();
+    }
+}
+#[tauri::command]
+pub async fn viewport_board_snapshot(state: State<'_, ViewportState>) -> Result<serde_json::Value, String> {
+    let guard = state.host.lock().await;
+    Ok(guard
+        .as_ref()
+        .ok_or_else(|| "viewport unavailable".to_owned())?
+        .board_snapshot())
+}
+
+pub async fn save_scene_bookmark(
+    app: &tauri::AppHandle,
+    state: &ViewportState,
+    generation: u64,
+) -> Result<(), String> {
+    save_bookmark(app, state, None, Some(generation)).await
+}
+#[tauri::command]
+pub async fn viewport_board_save(
+    app: tauri::AppHandle,
+    state: State<'_, ViewportState>,
+    board_id: Uuid,
+) -> Result<(), String> {
+    save_bookmark(&app, state.inner(), Some(board_id), None).await
+}
+/// Complete an explicit chrome departure before another document operation can begin.
+#[tauri::command]
+pub async fn viewport_board_leave(
+    app: tauri::AppHandle,
+    state: State<'_, ViewportState>,
+    board_id: Uuid,
+) -> Result<(), String> {
+    // Keep scene admission serialized until the saved document is retired. The chrome
+    // can already request the library surface while this explicit departure is in flight.
+    let mut requested = state.scene_requested_board.lock().await;
+    *requested = None;
+    let generation = state
+        .scene_request_generation
+        .fetch_add(1, Ordering::AcqRel)
+        .wrapping_add(1);
+    if let Err(error) = save_bookmark(&app, state.inner(), Some(board_id), Some(generation)).await {
+        recover_failed_open(state.inner(), generation).await;
+        return Err(error);
+    }
+    let mut guard = state.host.lock().await;
+    if requested.is_some() || state.scene_request_generation.load(Ordering::Acquire) != generation {
+        return Err("document departure superseded by a newer scene".into());
+    }
+    if let Some(host) = guard.as_mut() {
+        if host
+            .board_gesture_context()
+            .is_some_and(|context| context.id != board_id)
+        {
+            return Err("another document is active".into());
+        }
+        host.retire_board_scene();
+    }
+    drop(guard);
+    drop(requested);
+    Ok(())
+}
+async fn save_bookmark(
+    app: &tauri::AppHandle,
+    state: &ViewportState,
+    expected: Option<Uuid>,
+    generation: Option<u64>,
+) -> Result<(), String> {
+    let saved = {
+        let guard = state.host.lock().await;
+        if generation
+            .is_some_and(|generation| state.scene_request_generation.load(Ordering::Acquire) != generation)
+        {
+            return Err("viewport scene was superseded by a newer request".into());
+        }
+        guard
+            .as_ref()
+            .map(crate::viewport_host::ViewportHost::board_bookmark)
+            .transpose()?
+            .flatten()
+    };
+    let Some((context, camera)) = saved else {
+        return Ok(());
+    };
+    if expected.is_some_and(|id| id != context.id) {
+        return Err("another document is active".into());
+    }
+    let path = crate::library_commands::catalog_database_path(app)?;
+    let revision = tokio::task::spawn_blocking(move || -> Result<u64, String> {
+        let mut store =
+            CatalogStore::open(&CatalogStoreConfig::local_default(path)).map_err(|e| e.to_string())?;
+        let now = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|e| e.to_string())?
+                .as_millis(),
+        )
+        .map_err(|e| e.to_string())?;
+        let current = store.board_document(context.id).map_err(|e| e.to_string())?;
+        if current.revision != context.revision {
+            return Err("board document revision has changed".into());
+        }
+        if current.camera == camera {
+            return Ok(context.revision);
+        }
+        let receipt = store
+            .apply_board_operation(
+                context.id,
+                context.revision,
+                Uuid::new_v4(),
+                &catalog_store::BoardCommand::SaveCamera { camera },
+                now,
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(receipt.current_revision)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let mut guard = state.host.lock().await;
+    if let Some(host) = guard.as_mut() {
+        host.acknowledge_board_bookmark(context, revision);
+    }
+    drop(guard);
+    Ok(())
+}

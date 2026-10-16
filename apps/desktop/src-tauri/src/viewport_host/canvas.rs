@@ -32,9 +32,10 @@ impl ViewportHost {
             .assets
             .iter()
             .map(|asset| CanvasLayoutInput {
-                id: asset.location_key.to_string(),
+                id: asset.item_id.to_string(),
                 aspect: asset.display_aspect(),
                 bounds: asset
+                    .metadata
                     .canvas_rect
                     .map(|rect| WorldRect::from_xywh(rect.x, rect.y, rect.width, rect.height)),
             })
@@ -46,16 +47,16 @@ impl ViewportHost {
     /// to `layout_canvas_items`. Live drag overlays still win in `set_scene` before this stamp.
     pub(super) fn stamp_canvas_layout_rect(
         item_id: &str,
-        payload_rect: Option<[f32; 4]>,
-        layout: &HashMap<String, [f32; 4]>,
-    ) -> Option<[f32; 4]> {
+        payload_rect: Option<[f64; 4]>,
+        layout: &HashMap<String, [f64; 4]>,
+    ) -> Option<[f64; 4]> {
         layout.get(item_id).copied().or(payload_rect)
     }
 
-    pub(super) fn canvas_layout_rect_map(&self) -> HashMap<String, [f32; 4]> {
+    pub(super) fn canvas_layout_rect_map(&self) -> HashMap<String, [f64; 4]> {
         self.canvas_catalog_layout()
             .into_iter()
-            .map(|item| (item.id, world_rect_to_f32(item.bounds)))
+            .map(|item| (item.id, world_rect_to_f64(item.bounds)))
             .collect()
     }
 
@@ -206,23 +207,29 @@ impl ViewportHost {
             .collect::<HashMap<_, _>>();
         if let Some(catalog) = self.grid_catalog.as_mut() {
             for asset in &mut catalog.assets {
-                let Some(bounds) = by_id.get(&asset.location_key.to_string()) else {
+                let Some(bounds) = by_id.get(&asset.item_id.to_string()) else {
                     continue;
                 };
                 if let Ok(rect) = CanvasRect::new(bounds.min_x, bounds.min_y, bounds.width(), bounds.height())
                 {
-                    asset.canvas_rect = Some(rect);
+                    asset.metadata.canvas_rect = Some(rect);
                 }
             }
         }
+        let mut presentation_changed = false;
         for (asset_key, item_id) in &self.scene_item_ids {
             let Some(bounds) = by_id.get(item_id) else {
                 continue;
             };
-            let rect = world_rect_to_f32(*bounds);
-            let _updated = self
+            if self
                 .renderer
-                .update_asset_canvas_rect(&self.queue, *asset_key, rect);
+                .stage_asset_canvas_rect(*asset_key, world_rect_to_f64(*bounds))
+            {
+                presentation_changed = true;
+            }
+        }
+        if presentation_changed {
+            self.renderer.rebuild_canvas_presentation(&self.queue);
         }
     }
 
@@ -244,13 +251,8 @@ fn world_rect_from_xywh(rect: [f64; 4]) -> WorldRect {
     WorldRect::from_xywh(rect[0], rect[1], rect[2], rect[3])
 }
 
-fn world_rect_to_f32(bounds: WorldRect) -> [f32; 4] {
-    [
-        bounds.min_x as f32,
-        bounds.min_y as f32,
-        bounds.width() as f32,
-        bounds.height() as f32,
-    ]
+fn world_rect_to_f64(bounds: WorldRect) -> [f64; 4] {
+    bounds.to_xywh()
 }
 
 const fn union_bounds(left: WorldRect, right: WorldRect) -> WorldRect {

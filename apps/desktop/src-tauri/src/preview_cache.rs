@@ -12,7 +12,7 @@ use cache_store::{
     CacheError, CacheFormat, CacheKey, CacheRepresentation, CacheStore, ColorTarget, ContentHash,
     RgbaHistogram, RgbaPreview, decode_rgba_preview, encode_rgba_preview, photo_histogram_from_rgba,
 };
-use catalog_store::{CacheEntryRecord, CatalogStore, CatalogStoreConfig};
+use catalog_store::{CacheEntryRecord, CatalogStore, CatalogStoreConfig, PREVIEW_DECODER_REVISION};
 use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
@@ -20,7 +20,6 @@ use crate::app_paths::{app_cache_directory, app_data_directory};
 use crate::library_commands::catalog_database_path;
 use crate::volume_locality::{VolumeLocality, classify_volume_path, should_persist_preview_cache};
 
-const DECODER_REVISION: u32 = 1;
 /// 512 MiB cache palier.
 pub const PREVIEW_CACHE_BUDGET_512_MIB_BYTES: u64 = 512 * 1024 * 1024;
 /// Default 2 GiB cache palier.
@@ -53,6 +52,15 @@ struct CacheBlobGroup {
 
 pub struct PersistedPreview {
     pub relative_path: String,
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewCacheNotification<'a> {
+    pub asset_id: Uuid,
+    pub location_key: Uuid,
+    pub geometry_revision: u64,
+    pub cache_path: &'a str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -391,7 +399,7 @@ fn persist_preview_blob(
     let key = CacheKey::new(
         ContentHash::from_bytes(&payload),
         geometry_revision,
-        DECODER_REVISION,
+        PREVIEW_DECODER_REVISION,
         ColorTarget::Srgb,
         CacheRepresentation::Thumbnail,
         lod.max(1),
@@ -412,7 +420,7 @@ fn persist_preview_blob(
     catalog
         .upsert_cache_entry(&CacheEntryRecord {
             cache_key: format!(
-                "{asset_id}:preview:{geometry_revision}:{}:srgb:decoder-{DECODER_REVISION}",
+                "{asset_id}:preview:{geometry_revision}:{}:srgb:decoder-{PREVIEW_DECODER_REVISION}",
                 lod.max(1)
             ),
             asset_id,
@@ -520,7 +528,7 @@ pub fn load_inspect_histogram(app: &AppHandle, asset_id: Uuid, location_key: Uui
     photo_histogram_from_rgba(&preview)
 }
 
-fn preview_cache_root(app: &AppHandle) -> Result<PathBuf, String> {
+pub fn preview_cache_root(app: &AppHandle) -> Result<PathBuf, String> {
     app_cache_directory(app)
         .map(|directory| directory.join("preview-cache"))
         .map_err(|error| format!("failed to resolve Infinite Viewer cache directory: {error}"))

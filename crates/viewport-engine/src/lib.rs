@@ -1,24 +1,49 @@
+mod photo_color;
+pub use photo_color::{
+    adjust_photo_linear, linear_channel_to_srgb, photo_color_uniform, srgb_channel_to_linear,
+    valid_photo_color,
+};
+mod animation;
 mod canvas_pack;
+mod compare_detail;
 mod focus_inspect;
+mod gallery_motion;
 mod grid;
 mod grid_view;
+mod photo_inspection;
 mod scene;
+
+pub use animation::{AnimationTimeline, PlaybackSpeed};
 
 pub use canvas_pack::{
     CANVAS_FLOW_ROW_WIDTH, CANVAS_GAP, CANVAS_TARGET_HEIGHT, CanvasLayoutInput, CanvasPackedItem,
     canvas_display_size, canvas_gaps_satisfied, layout_canvas_items, pack_canvas_flow, resolve_canvas_drop,
     resolve_canvas_neighborhood,
 };
+pub use compare_detail::{
+    COMPARE_DETAIL_MAX_SCALE, COMPARE_DETAIL_MIN_SCALE, CompareDetail, compare_displayed_crop,
+    compare_pan_image_delta, pan_compare_detail, zoom_compare_detail,
+};
 pub use focus_inspect::{
     ActualSizeCap, FOCUS_FIT_MARGIN_PX, FOCUS_TRANSITION_SECONDS, FocusFitPolicy, FocusInspectAction,
     FocusInspectKind, actual_size_zoom, camera_follows_inspect, displayed_source_pixels, ease_out_cubic,
-    fit_camera_to_world_rect, focus_fit_display_lod, inspect_action_log2_zoom, keep_view_camera,
-    keep_view_source_scale, resolve_focus_inspect, zoom_camera_to_actual_size, zoom_camera_to_actual_size_at,
+    fill_camera_to_world_rect, fit_camera_to_world_rect, focus_fit_display_lod,
+    focus_inspect_after_navigation, inspect_action_log2_zoom, keep_view_camera, keep_view_source_scale,
+    resolve_focus_inspect, zoom_camera_to_actual_size, zoom_camera_to_actual_size_at,
     zoom_camera_to_actual_size_with_dpi,
+};
+pub use gallery_motion::{
+    GALLERY_DENSITY_SETTLE_SECONDS, GALLERY_FOCUS_SECONDS, GALLERY_REFLOW_SECONDS, GalleryMotion,
+    GalleryPose, gallery_focus_destination,
 };
 pub use grid::{GridAnchor, GridDirection, GridLayout, GridNavigation, GridOptions, GridRow};
 pub use grid_view::{GridIdentityAnchor, GridView};
+pub use photo_inspection::photo_source_uv;
 pub use scene::{SceneNode, SpatialHash, WorldRect};
+
+#[path = "selection-resize.rs"]
+mod selection_resize;
+pub use selection_resize::SelectionResize;
 
 use glam::{DVec2, Vec2};
 use serde::{Deserialize, Serialize};
@@ -189,8 +214,11 @@ impl Camera {
     }
 
     pub fn zoom_at(&mut self, anchor_px: Vec2, delta_log2: f64) {
+        self.zoom_at_with_limits(anchor_px, delta_log2, [-8.0, 8.0]);
+    }
+    pub fn zoom_at_with_limits(&mut self, anchor_px: Vec2, delta_log2: f64, limits: [f64; 2]) {
         let before = self.screen_to_world(anchor_px);
-        self.log2_zoom = (self.log2_zoom + delta_log2).clamp(-8.0, 8.0);
+        self.log2_zoom = (self.log2_zoom + delta_log2).clamp(limits[0], limits[1]);
         let after = self.screen_to_world(anchor_px);
         self.world_center += before - after;
     }
@@ -200,6 +228,9 @@ impl Camera {
     }
 
     pub fn fit_world_rect(&mut self, rect: WorldRect, margin_px: f32) {
+        self.fit_world_rect_with_limits(rect, margin_px, [-8.0, 8.0]);
+    }
+    pub fn fit_world_rect_with_limits(&mut self, rect: WorldRect, margin_px: f32, limits: [f64; 2]) {
         let width = (rect.max_x - rect.min_x).max(1.0);
         let height = (rect.max_y - rect.min_y).max(1.0);
         let margin = margin_px.max(0.0) * 2.0;
@@ -207,7 +238,7 @@ impl Camera {
         let available_height = f64::from((self.viewport_px.y - margin).max(1.0));
         let zoom = (available_width / width)
             .min(available_height / height)
-            .clamp(2.0_f64.powi(-8), 2.0_f64.powi(8));
+            .clamp(limits[0].exp2(), limits[1].exp2());
 
         self.world_center = DVec2::new((rect.min_x + rect.max_x) * 0.5, (rect.min_y + rect.max_y) * 0.5);
         self.log2_zoom = zoom.log2();
@@ -232,7 +263,13 @@ struct DragState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+enum CameraPath {
+    WorldLinear,
+    ScreenAnchor,
+}
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct CameraTransition {
+    path: CameraPath,
     from_center: DVec2,
     from_log2_zoom: f64,
     to_center: DVec2,
@@ -248,6 +285,7 @@ pub struct ViewportController {
     velocity_px_per_second: Vec2,
     friction_per_second: f32,
     transition: Option<CameraTransition>,
+    zoom_limits: [f64; 2],
 }
 
 impl Default for ViewportController {
@@ -258,15 +296,30 @@ impl Default for ViewportController {
             velocity_px_per_second: Vec2::ZERO,
             friction_per_second: 8.5,
             transition: None,
+            zoom_limits: [-8.0, 8.0],
         }
     }
 }
 
 impl ViewportController {
+    pub fn set_zoom_limits(&mut self, limits: [f64; 2]) -> bool {
+        if !limits.into_iter().all(f64::is_finite)
+            || limits[0] < -32.0
+            || limits[1] > 32.0
+            || limits[0] >= limits[1]
+        {
+            return false;
+        }
+        self.zoom_limits = limits;
+        self.camera.log2_zoom = self.camera.log2_zoom.clamp(limits[0], limits[1]);
+        self.cancel_camera_transition();
+        true
+    }
+
     #[must_use]
     pub fn with_initial_zoom(log2_zoom: f64) -> Self {
         let mut controller = Self::default();
-        controller.camera.log2_zoom = log2_zoom.clamp(-8.0, 8.0);
+        controller.camera.log2_zoom = log2_zoom.clamp(controller.zoom_limits[0], controller.zoom_limits[1]);
         controller
     }
 
@@ -287,7 +340,8 @@ impl ViewportController {
             }
             ViewportInputEvent::Zoom { x, y, delta_log2 } => {
                 self.cancel_camera_transition();
-                self.camera.zoom_at(Vec2::new(x, y), delta_log2);
+                self.camera
+                    .zoom_at_with_limits(Vec2::new(x, y), delta_log2, self.zoom_limits);
                 self.velocity_px_per_second = Vec2::ZERO;
             }
             ViewportInputEvent::Tick { dt_ms } => self.tick(milliseconds(dt_ms)),
@@ -350,7 +404,7 @@ impl ViewportController {
 
     pub const fn reset(&mut self, log2_zoom: f64) {
         self.camera.world_center = DVec2::ZERO;
-        self.camera.log2_zoom = log2_zoom.clamp(-8.0, 8.0);
+        self.camera.log2_zoom = log2_zoom.clamp(self.zoom_limits[0], self.zoom_limits[1]);
         self.drag = None;
         self.velocity_px_per_second = Vec2::ZERO;
         self.transition = None;
@@ -377,16 +431,28 @@ impl ViewportController {
         self.drag = None;
         self.velocity_px_per_second = Vec2::ZERO;
     }
+    #[must_use]
+    pub const fn is_dragging(self) -> bool {
+        self.drag.is_some()
+    }
 
     pub fn fit_world_rect(&mut self, rect: WorldRect, margin_px: f32) {
         self.cancel_camera_transition();
-        self.camera.fit_world_rect(rect, margin_px);
+        self.camera
+            .fit_world_rect_with_limits(rect, margin_px, self.zoom_limits);
         self.drag = None;
         self.velocity_px_per_second = Vec2::ZERO;
     }
 
     pub fn animate_fit_world_rect(&mut self, rect: WorldRect, margin_px: f32, duration_seconds: f32) {
         self.animate_fit_world_rect_capped(rect, margin_px, None, duration_seconds);
+    }
+    /// Fit spatial content while keeping a screen-space anchor visible during large zoom changes.
+    pub fn animate_spatial_fit(&mut self, rect: WorldRect, margin_px: f32, duration_seconds: f32) {
+        self.animate_fit_world_rect(rect, margin_px, duration_seconds);
+        if let Some(transition) = &mut self.transition {
+            transition.path = CameraPath::ScreenAnchor;
+        }
     }
 
     /// Animated fit that stops at 100 % when `cap` describes the source pixels.
@@ -398,7 +464,17 @@ impl ViewportController {
         duration_seconds: f32,
     ) {
         let mut target = self.camera;
-        focus_inspect::fit_camera_to_world_rect(&mut target, rect, margin_px, cap);
+        if cap.is_none() {
+            target.fit_world_rect_with_limits(rect, margin_px, self.zoom_limits);
+        } else {
+            focus_inspect::fit_camera_to_world_rect(&mut target, rect, margin_px, cap);
+        }
+        self.animate_to_camera(target, duration_seconds);
+    }
+
+    pub fn animate_fill_world_rect(&mut self, rect: WorldRect, duration_seconds: f32) {
+        let mut target = self.camera;
+        focus_inspect::fill_camera_to_world_rect(&mut target, rect);
         self.animate_to_camera(target, duration_seconds);
     }
 
@@ -459,15 +535,16 @@ impl ViewportController {
         self.velocity_px_per_second = Vec2::ZERO;
         if duration_seconds <= 0.0 {
             self.camera.world_center = target.world_center;
-            self.camera.log2_zoom = target.log2_zoom.clamp(-8.0, 8.0);
+            self.camera.log2_zoom = target.log2_zoom.clamp(self.zoom_limits[0], self.zoom_limits[1]);
             self.transition = None;
             return;
         }
         self.transition = Some(CameraTransition {
+            path: CameraPath::WorldLinear,
             from_center: self.camera.world_center,
             from_log2_zoom: self.camera.log2_zoom,
             to_center: target.world_center,
-            to_log2_zoom: target.log2_zoom.clamp(-8.0, 8.0),
+            to_log2_zoom: target.log2_zoom.clamp(self.zoom_limits[0], self.zoom_limits[1]),
             elapsed: 0.0,
             duration: duration_seconds,
         });
@@ -498,10 +575,22 @@ impl ViewportController {
             return;
         };
         let eased = f64::from(focus_inspect::ease_out_cubic(progress));
-        self.camera.world_center = transition.from_center.lerp(transition.to_center, eased);
         self.camera.log2_zoom = (transition.to_log2_zoom - transition.from_log2_zoom)
             .mul_add(eased, transition.from_log2_zoom)
-            .clamp(-8.0, 8.0);
+            .clamp(self.zoom_limits[0], self.zoom_limits[1]);
+        self.camera.world_center = match transition.path {
+            CameraPath::WorldLinear => transition.from_center.lerp(transition.to_center, eased),
+            CameraPath::ScreenAnchor if transition.to_log2_zoom <= transition.from_log2_zoom => {
+                transition.from_center
+                    + (transition.to_center - transition.from_center)
+                        * (eased * (transition.to_log2_zoom - self.camera.log2_zoom).exp2())
+            }
+            CameraPath::ScreenAnchor => {
+                transition.to_center
+                    - (transition.to_center - transition.from_center)
+                        * ((1.0 - eased) * (transition.from_log2_zoom - self.camera.log2_zoom).exp2())
+            }
+        };
     }
 
     fn tick_camera_transition(&mut self, dt_seconds: f32) -> bool {
@@ -806,6 +895,32 @@ mod tests {
     }
 
     #[test]
+    fn fill_transition_covers_viewport_and_pan_interrupts_it() {
+        let mut controller = ViewportController::default();
+        controller.camera.resize(Vec2::new(1_200.0, 800.0), 2.0);
+        let rect = super::WorldRect::from_xywh(100.0, 50.0, 400.0, 200.0);
+        controller.animate_fill_world_rect(rect, 0.28);
+        assert!(controller.is_animating());
+        controller.tick(0.14);
+        controller.apply(ViewportInputEvent::ScrollPan {
+            delta_x: 80.0,
+            delta_y: 0.0,
+        });
+        assert!(!controller.is_animating());
+        let interrupted = controller.camera;
+        controller.tick(0.28);
+        assert!((controller.camera.world_center - interrupted.world_center).length() < 1.0e-9);
+        controller.animate_fill_world_rect(rect, 0.0);
+        assert!(!controller.is_animating());
+        assert!((controller.camera.log2_zoom - 2.0).abs() < 1.0e-9);
+        assert!((controller.camera.world_center - glam::DVec2::new(300.0, 150.0)).length() < 1.0e-9);
+        controller.animate_fill_world_rect(rect, 0.28);
+        controller.tick(0.28);
+        assert!(!controller.is_animating());
+        assert!((controller.camera.log2_zoom - 2.0).abs() < 1.0e-9);
+    }
+
+    #[test]
     fn reversing_a_transition_starts_from_the_displayed_pose() {
         let mut controller = ViewportController::default();
         controller.camera.resize(Vec2::new(800.0, 600.0), 1.0);
@@ -816,5 +931,116 @@ mod tests {
         controller.animate_to_camera(Camera::default(), 0.28);
         assert!((controller.camera.log2_zoom - displayed).abs() < 1.0e-9);
         assert!(controller.is_animating());
+    }
+}
+
+#[cfg(test)]
+mod zoom_limits_tests {
+    use super::*;
+    #[test]
+    fn spatial_fit_keeps_an_anchor_on_screen_during_billion_unit_zoom_and_retargets_from_presentation() {
+        let mut controller = ViewportController::default();
+        controller.camera.resize(Vec2::splat(800.0), 2.0);
+        assert!(controller.set_zoom_limits([-32.0, 32.0]));
+        let all = WorldRect {
+            min_x: 0.0,
+            max_x: 900_000_000.0,
+            min_y: 0.0,
+            max_y: 120.0,
+        };
+        controller.animate_spatial_fit(all, 24.0, 0.28);
+        for _ in 0..32 {
+            controller.apply(ViewportInputEvent::Tick { dt_ms: 16.0 });
+            let point = controller.camera.world_to_screen(DVec2::ZERO);
+            assert!((23.9..=400.1).contains(&point.x));
+        }
+        assert!(!controller.is_animating());
+        let narrow = WorldRect {
+            min_x: 0.0,
+            max_x: 120.0,
+            min_y: 0.0,
+            max_y: 120.0,
+        };
+        controller.animate_spatial_fit(narrow, 24.0, 0.28);
+        for _ in 0..8 {
+            controller.apply(ViewportInputEvent::Tick { dt_ms: 16.0 });
+            let point = controller.camera.world_to_screen(DVec2::splat(60.0));
+            assert!((23.9..=400.1).contains(&point.x));
+        }
+        let displayed = controller.camera;
+        controller.animate_spatial_fit(all, 24.0, 0.28);
+        assert_eq!(controller.camera, displayed);
+        controller.apply(ViewportInputEvent::ScrollPan {
+            delta_x: 40.0,
+            delta_y: 0.0,
+        });
+        let stopped = controller.camera;
+        controller.apply(ViewportInputEvent::Tick { dt_ms: 280.0 });
+        assert_eq!(controller.camera, stopped);
+        controller.animate_spatial_fit(narrow, 24.0, 0.0);
+        assert!(!controller.is_animating());
+        assert!((controller.camera.world_to_screen(DVec2::ZERO).x - 24.0).abs() < 1e-3);
+    }
+    #[test]
+    fn animated_document_fit_uses_wide_zoom_limits_and_pointer_input_interrupts_it() {
+        let mut controller = ViewportController::default();
+        controller.camera.resize(Vec2::splat(800.0), 2.0);
+        assert!(controller.set_zoom_limits([-32.0, 32.0]));
+        let rect = WorldRect {
+            min_x: -900_000_000.0,
+            max_x: 900_000_000.0,
+            min_y: -10.0,
+            max_y: 10.0,
+        };
+        let mut expected = controller.camera;
+        expected.fit_world_rect_with_limits(rect, 24.0, [-32.0, 32.0]);
+        controller.animate_fit_world_rect(rect, 24.0, 0.28);
+        assert!(controller.is_animating());
+        for _ in 0..32 {
+            controller.apply(ViewportInputEvent::Tick { dt_ms: 16.0 });
+        }
+        assert!(!controller.is_animating());
+        assert!((controller.camera.log2_zoom - expected.log2_zoom).abs() < 1e-12);
+        assert!(controller.camera.log2_zoom < -8.0);
+        let left = controller.camera.world_to_screen(DVec2::new(rect.min_x, 0.0));
+        assert!((f64::from(left.x) - 24.0).abs() < 1e-3);
+        controller.animate_fit_world_rect(
+            WorldRect {
+                min_x: 0.0,
+                max_x: 100.0,
+                min_y: 0.0,
+                max_y: 100.0,
+            },
+            24.0,
+            0.28,
+        );
+        controller.apply(ViewportInputEvent::ScrollPan {
+            delta_x: 40.0,
+            delta_y: 0.0,
+        });
+        let after = controller.camera;
+        controller.apply(ViewportInputEvent::Tick { dt_ms: 280.0 });
+        assert_eq!(controller.camera, after);
+    }
+    #[test]
+    fn document_zoom_keeps_its_anchor_and_default_limits_can_be_restored() {
+        let mut controller = ViewportController::default();
+        controller.camera.resize(Vec2::splat(800.0), 2.0);
+        controller.camera.world_center = DVec2::new(2000.0, -2000.0);
+        let anchor = Vec2::new(320.0, 240.0);
+        assert!(controller.set_zoom_limits([-32.0, 32.0]));
+        let before = controller.camera.screen_to_world(anchor);
+        controller.apply(ViewportInputEvent::Zoom {
+            x: anchor.x,
+            y: anchor.y,
+            delta_log2: -20.0,
+        });
+        assert!((controller.camera.log2_zoom + 20.0).abs() < 1e-12);
+        assert!((before - controller.camera.screen_to_world(anchor)).length() < 1e-6);
+        let unchanged = controller;
+        assert!(!controller.set_zoom_limits([f64::NAN, 8.0]));
+        assert_eq!(controller, unchanged);
+        assert!(controller.set_zoom_limits([-8.0, 8.0]));
+        assert!((controller.camera.log2_zoom + 8.0).abs() < 1e-12);
     }
 }

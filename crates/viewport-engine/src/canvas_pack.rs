@@ -909,4 +909,51 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(selected, ["near-a", "near-b"]);
     }
+
+    #[test]
+    fn ten_thousand_item_drop_stays_local_and_finishes_quickly() {
+        use std::collections::HashSet;
+        use std::time::Instant;
+
+        let inputs = (0..10_000)
+            .map(|index| CanvasLayoutInput {
+                id: format!("item-{index:05}"),
+                aspect: 4.0 / 3.0,
+                bounds: None,
+            })
+            .collect::<Vec<_>>();
+        let started = Instant::now();
+        let mut items = layout_canvas_items(&inputs, CANVAS_GAP);
+        let packed = started.elapsed();
+        let anchor = 511;
+        let neighbour = 510;
+        let origin = items[anchor].bounds;
+        let pinned = HashSet::from([items[anchor].id.clone(), items[neighbour].id.clone()]);
+        items[anchor].bounds = items[anchor].bounds.translated(40.0, 20.0);
+        items[neighbour].bounds = items[neighbour].bounds.translated(40.0, 20.0);
+        let started = Instant::now();
+        let resolved = resolve_canvas_drop(&items, &pinned, Some(origin), CANVAS_GAP);
+        let dropped = started.elapsed();
+        assert_eq!(resolved.len(), 10_000);
+        assert!(
+            packed.as_millis() < 500,
+            "packing 10 000 canvas items took {packed:?}"
+        );
+        assert!(
+            dropped.as_millis() < 500,
+            "dropping two items in a 10 000 canvas took {dropped:?}"
+        );
+        let moved = resolved
+            .iter()
+            .zip(&items)
+            .filter(|(after, before)| {
+                let left = after.bounds.to_xywh();
+                let right = before.bounds.to_xywh();
+                left.iter()
+                    .zip(right)
+                    .any(|(left, right)| (left - right).abs() >= 0.05)
+            })
+            .count();
+        assert!(moved < 64, "a local drop rewrote {moved} items");
+    }
 }

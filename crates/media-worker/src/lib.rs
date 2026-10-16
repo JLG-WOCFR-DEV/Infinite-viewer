@@ -1,14 +1,16 @@
 mod cli;
 mod codec;
+mod color_convert;
 mod embedded_preview;
 mod lease;
+mod photo_export;
 mod runtime;
 mod scheduler;
 
 pub use cli::run_cli;
 pub use codec::{
-    CodecError, DecodedPreview, decode_preview, decode_preview_with_cancel, extract_embedded_preview,
-    inspect_source,
+    CodecError, DecodedAnimation, DecodedPreview, decode_animation_with_cancel, decode_image_with_cancel,
+    decode_preview, decode_preview_with_cancel, extract_embedded_preview, inspect_source,
 };
 pub use lease::{LeaseError, LeaseManager};
 pub use runtime::{RuntimeError, WorkerRuntime, default_lease_directory};
@@ -46,6 +48,9 @@ pub fn hello_event(max_parallel_decodes: u16) -> WorkerEvent {
                 "decode-tiff".to_owned(),
                 "decode-webp".to_owned(),
                 "decode-preview".to_owned(),
+                "decode-image".to_owned(),
+                "decode-animation".to_owned(),
+                "decode-edited-image".to_owned(),
                 "build-lod".to_owned(),
                 "file-backed-leases".to_owned(),
                 "latest-wins".to_owned(),

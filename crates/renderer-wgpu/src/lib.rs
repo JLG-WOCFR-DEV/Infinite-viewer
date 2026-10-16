@@ -5,6 +5,12 @@
 )]
 
 mod atlas;
+mod gallery;
+pub use gallery::GallerySnapshot;
+#[cfg(test)]
+mod gallery_tests;
+#[cfg(test)]
+mod selection_tests;
 mod upload_budget;
 
 pub use atlas::{AtlasAllocation, DynamicAtlasAllocator};
@@ -16,8 +22,9 @@ use std::time::Duration;
 
 use bytemuck::{Pod, Zeroable};
 use viewport_engine::{
-    CANVAS_FLOW_ROW_WIDTH, CANVAS_GAP, COMPARE_MAX_ITEMS, Camera, CanvasLayoutInput, GridLayout, LayoutMode,
-    SceneNode, SpatialHash, WorldRect, canvas_display_size, compare_layout_rect, layout_canvas_items,
+    CANVAS_FLOW_ROW_WIDTH, CANVAS_GAP, COMPARE_MAX_ITEMS, Camera, CanvasLayoutInput, CompareDetail,
+    GridLayout, LayoutMode, SceneNode, SpatialHash, WorldRect, canvas_display_size, compare_displayed_crop,
+    compare_layout_rect, layout_canvas_items,
 };
 use wgpu::util::DeviceExt;
 
@@ -69,8 +76,11 @@ pub struct GridPageWindow {
     reason = "residency, crop interaction, selection, and focus are independent renderer flags"
 )]
 pub struct SceneAsset {
-    pub grid_rect: Option<[f32; 4]>,
+    pub grid_rect: Option<[f64; 4]>,
+    /// Logical scene instance: placement, selection, picking and motion.
     pub asset_key: u128,
+    /// Validated media identity shared by instances using the same source.
+    pub media_key: u128,
     pub layout_index: usize,
     pub resident: bool,
     pub aspect_ratio: f32,
@@ -79,9 +89,21 @@ pub struct SceneAsset {
     pub straighten_degrees: f32,
     pub crop_rect: [f32; 4],
     pub crop_editing: bool,
-    pub canvas_rect: Option<[f32; 4]>,
+    pub canvas_rect: Option<[f64; 4]>,
+    pub canvas_rotation_degrees: f64,
     pub selected: bool,
     pub active: bool,
+}
+
+pub const MAX_OVERVIEW_MARKS: usize = 2048;
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OverviewMark {
+    pub center: [f64; 2],
+    pub maximum_edge: f64,
+    pub radius_css: f32,
+    pub count: u32,
+    pub color: [f32; 4],
+    pub force: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +118,16 @@ pub struct ResidentPreview {
     pub width: u32,
     pub height: u32,
     pub storage: PreviewStorage,
+}
+
+/// A textual color readout from the displayed texture, never an image buffer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewColor {
+    pub hex: String,
+    pub rgb: String,
+    pub opacity_percent: u8,
+    pub texel: [u32; 2],
+    pub dimensions: [u32; 2],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,10 +210,32 @@ pub struct CameraUniform {
     window_size: [f32; 2],
     zoom: f32,
     dpi_scale: f32,
-    _padding: [f32; 2],
+    inspection: [f32; 2],
+    photo_color: [f32; 4],
+    selection_color: [f32; 4],
 }
 
 impl CameraUniform {
+    /// UI colors arrive as sRGB; the render target encodes linear shader output.
+    #[must_use]
+    pub fn with_selection_color(mut self, srgb: [u8; 3]) -> Self {
+        self.selection_color = selection_color_linear(srgb);
+        self
+    }
+
+    #[must_use]
+    pub fn with_photo_color(mut self, color: Option<[i16; 3]>) -> Self {
+        if let Some(color) = color.filter(|value| *value != [0, 1000, 1000]) {
+            self.photo_color = viewport_engine::photo_color_uniform(color);
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn with_pixel_grid(mut self, enabled: bool) -> Self {
+        self.inspection[0] = f32::from(u8::from(enabled));
+        self
+    }
     #[must_use]
     pub fn from_camera(camera: Camera, viewport_origin: [f32; 2], window_size: [f32; 2]) -> Self {
         Self {
@@ -191,9 +245,16 @@ impl CameraUniform {
             window_size,
             zoom: camera.zoom() as f32,
             dpi_scale: camera.dpi_scale,
-            _padding: [0.0; 2],
+            inspection: [0.0; 2],
+            photo_color: [1.0, 1.0, 1.0, 0.0],
+            selection_color: selection_color_linear([232, 216, 121]),
         }
     }
+}
+
+fn selection_color_linear(srgb: [u8; 3]) -> [f32; 4] {
+    let rgb = srgb.map(|channel| viewport_engine::srgb_channel_to_linear(f32::from(channel) / 255.0));
+    [rgb[0], rgb[1], rgb[2], 1.0]
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -312,8 +373,14 @@ pub struct SyntheticRenderer {
     deferred_uploads: VecDeque<PreviewUpload>,
     upload_budget: UploadBudget,
     instance_buffer: wgpu::Buffer,
+    overview_buffer: wgpu::Buffer,
+    overview_marks: Vec<OverviewMark>,
+    resize_handle_buffer: wgpu::Buffer,
+    resize_handles: Vec<[f64; 2]>,
     capacity: u32,
     layout_mode: LayoutMode,
+    render_origin: [f64; 2],
+    scene_is_explicit: bool,
     scene_assets: Vec<SceneAsset>,
     grid_layout: Option<GridLayout>,
     scene_nodes: Vec<SceneNode>,
@@ -322,6 +389,8 @@ pub struct SyntheticRenderer {
     visible_indices: Vec<usize>,
     overscan_indices: Vec<usize>,
     focus_neighbor_opacity: f32,
+    gallery: gallery::GalleryPresentation,
+    compare_detail: CompareDetail,
     placeholder_colors: HashMap<u128, [f32; 4]>,
     placeholders_dirty: bool,
     frame_latency: FrameLatencyWindow,
@@ -342,7 +411,19 @@ impl SyntheticRenderer {
             contents: bytemuck::cast_slice(&instances),
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         });
+        let overview_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Document overview marks"),
+            size: (MAX_OVERVIEW_MARKS * mem::size_of::<RenderInstance>()) as wgpu::BufferAddress,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
 
+        let resize_handle_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Native selection resize handles"),
+            size: (4 * mem::size_of::<RenderInstance>()) as wgpu::BufferAddress,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let camera = CameraUniform {
             world_center: [0.0; 2],
             viewport_size: [1.0; 2],
@@ -350,7 +431,9 @@ impl SyntheticRenderer {
             window_size: [1.0; 2],
             zoom: 1.0,
             dpi_scale: 1.0,
-            _padding: [0.0; 2],
+            inspection: [0.0; 2],
+            photo_color: [1.0, 1.0, 1.0, 0.0],
+            selection_color: selection_color_linear([232, 216, 121]),
         };
         let camera_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Atlas camera uniform"),
@@ -362,7 +445,7 @@ impl SyntheticRenderer {
             label: Some("Atlas camera bind group layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -391,7 +474,9 @@ impl SyntheticRenderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let atlas_view = atlas_texture.create_view(&wgpu::TextureViewDescriptor {
@@ -422,7 +507,9 @@ impl SyntheticRenderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let detail_view = detail_texture.create_view(&wgpu::TextureViewDescriptor {
@@ -561,8 +648,14 @@ impl SyntheticRenderer {
             deferred_uploads: VecDeque::new(),
             upload_budget: UploadBudget::new(MAX_UPLOAD_BYTES_PER_FRAME, MAX_UPLOADS_PER_FRAME),
             instance_buffer,
+            overview_buffer,
+            overview_marks: Vec::new(),
+            resize_handle_buffer,
+            resize_handles: Vec::with_capacity(4),
             capacity,
             layout_mode: LayoutMode::Grid,
+            render_origin: [0.0; 2],
+            scene_is_explicit: false,
             scene_assets: Vec::new(),
             grid_layout: None,
             scene_nodes: Vec::new(),
@@ -571,6 +664,8 @@ impl SyntheticRenderer {
             visible_indices: Vec::with_capacity(512),
             overscan_indices: Vec::with_capacity(1_024),
             focus_neighbor_opacity: 0.0,
+            gallery: gallery::GalleryPresentation::default(),
+            compare_detail: CompareDetail::default(),
             placeholder_colors: HashMap::new(),
             placeholders_dirty: false,
             frame_latency: FrameLatencyWindow::default(),
@@ -594,6 +689,16 @@ impl SyntheticRenderer {
         self.rebuild_spatial_index();
     }
 
+    pub fn set_compare_detail(&mut self, queue: &wgpu::Queue, detail: CompareDetail) {
+        if compare_detail_matches(self.compare_detail, detail) {
+            return;
+        }
+        self.compare_detail = detail;
+        if self.layout_mode == LayoutMode::Compare && !self.scene_assets.is_empty() {
+            self.rebuild_instances(queue, self.stats.instance_count.max(1));
+        }
+    }
+
     pub fn set_focus_neighbor_opacity(&mut self, queue: &wgpu::Queue, opacity: f32) {
         let opacity = opacity.clamp(0.0, 1.0);
         if (self.focus_neighbor_opacity - opacity).abs() < 0.001 {
@@ -606,27 +711,28 @@ impl SyntheticRenderer {
     }
 
     pub fn set_scene(&mut self, queue: &wgpu::Queue, assets: &[SceneAsset]) {
-        let active_keys = assets
+        let mut active_keys = assets
             .iter()
             .take(self.capacity as usize)
             .filter(|asset| asset.resident)
-            .map(|asset| asset.asset_key)
+            .map(|asset| asset.media_key)
             .collect::<HashSet<_>>();
-        let detail_keys = match self.layout_mode {
+        let mut detail_keys = match self.layout_mode {
             LayoutMode::Focus => assets
                 .iter()
                 .find(|asset| asset.active)
-                .map(|asset| asset.asset_key)
+                .map(|asset| asset.media_key)
                 .into_iter()
                 .collect::<HashSet<_>>(),
             LayoutMode::Compare => assets
                 .iter()
                 .filter(|asset| asset.selected)
                 .take(COMPARE_MAX_ITEMS)
-                .map(|asset| asset.asset_key)
+                .map(|asset| asset.media_key)
                 .collect(),
             LayoutMode::Grid | LayoutMode::Canvas => HashSet::new(),
         };
+        self.retain_gallery_textures(&mut active_keys, &mut detail_keys);
         self.pending_uploads.retain(|upload| {
             active_keys.contains(&upload.key.asset_key)
                 && (upload.key.lod <= BROWSE_PREVIEW_LOD || detail_keys.contains(&upload.key.asset_key))
@@ -655,6 +761,7 @@ impl SyntheticRenderer {
             detail_keys.contains(&upload.key.asset_key) || upload.key.lod <= BROWSE_PREVIEW_LOD
         });
 
+        self.scene_is_explicit = true;
         self.scene_assets.clear();
         self.scene_assets
             .extend(assets.iter().copied().take(self.capacity as usize));
@@ -692,10 +799,10 @@ impl SyntheticRenderer {
                 .and_then(|layout| layout.rects().get(asset.layout_index))
                 .map(|rect| {
                     [
-                        rect.min_x as f32,
-                        rect.min_y as f32,
-                        (rect.max_x - rect.min_x) as f32,
-                        (rect.max_y - rect.min_y) as f32,
+                        rect.min_x,
+                        rect.min_y,
+                        rect.max_x - rect.min_x,
+                        rect.max_y - rect.min_y,
                     ]
                 });
         }
@@ -733,13 +840,24 @@ impl SyntheticRenderer {
         &mut self,
         queue: &wgpu::Queue,
         asset_key: u128,
-        canvas_rect: [f32; 4],
+        canvas_rect: [f64; 4],
     ) -> bool {
-        if self.layout_mode != LayoutMode::Canvas
-            || !canvas_rect.into_iter().all(f32::is_finite)
-            || canvas_rect[2] <= 0.0
-            || canvas_rect[3] <= 0.0
-        {
+        if !self.canvas_rect_acceptable(canvas_rect) {
+            return false;
+        }
+        if !self.scene_assets.iter().any(|asset| asset.asset_key == asset_key) {
+            return false;
+        }
+        if self.stage_asset_canvas_rect(asset_key, canvas_rect) {
+            self.rebuild_canvas_presentation(queue);
+        }
+        true
+    }
+
+    /// Records one Canvas rect without touching the GPU. [`Self::rebuild_canvas_presentation`]
+    /// publishes the whole scene once, after a drop has moved many resident items.
+    pub fn stage_asset_canvas_rect(&mut self, asset_key: u128, canvas_rect: [f64; 4]) -> bool {
+        if !self.canvas_rect_acceptable(canvas_rect) {
             return false;
         }
         let Some(asset) = self
@@ -749,13 +867,65 @@ impl SyntheticRenderer {
         else {
             return false;
         };
+        if same_canvas_rect(asset.canvas_rect, canvas_rect) {
+            return false;
+        }
         asset.canvas_rect = Some(canvas_rect);
-        self.rebuild_instances(queue, self.stats.instance_count.max(1));
-        self.rebuild_spatial_index();
         true
     }
 
-    /// Queues an RGBA8 preview upload for a resident asset, or defers it until
+    /// Uploads every staged Canvas rect and rebuilds the spatial index once.
+    pub fn rebuild_canvas_presentation(&mut self, queue: &wgpu::Queue) {
+        self.rebuild_instances(queue, self.stats.instance_count.max(1));
+        self.rebuild_spatial_index();
+    }
+
+    /// Publishes a native gesture's resident rectangles in one pass/upload. Media is unchanged.
+    pub fn update_canvas_rects_batch(&mut self, queue: &wgpu::Queue, updates: &[(u128, [f64; 4])]) -> bool {
+        if updates
+            .iter()
+            .any(|(_, rect)| !self.canvas_rect_acceptable(*rect))
+        {
+            return false;
+        }
+        let by_key = updates
+            .iter()
+            .copied()
+            .collect::<std::collections::HashMap<_, _>>();
+        if self
+            .scene_assets
+            .iter()
+            .filter(|asset| by_key.contains_key(&asset.asset_key))
+            .count()
+            != by_key.len()
+        {
+            return false;
+        }
+        let mut found = 0;
+        let mut changed = false;
+        for asset in &mut self.scene_assets {
+            if let Some(rect) = by_key.get(&asset.asset_key) {
+                found += 1;
+                if !same_canvas_rect(asset.canvas_rect, *rect) {
+                    asset.canvas_rect = Some(*rect);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.rebuild_canvas_presentation(queue);
+        }
+        found == by_key.len()
+    }
+
+    fn canvas_rect_acceptable(&self, canvas_rect: [f64; 4]) -> bool {
+        self.layout_mode == LayoutMode::Canvas
+            && canvas_rect.into_iter().all(f64::is_finite)
+            && canvas_rect[2] > 0.0
+            && canvas_rect[3] > 0.0
+    }
+
+    /// Queues one RGBA8 upload by media identity, shared by all resident instances, or defers it until
     /// the asset becomes resident so a faster decode cannot be dropped.
     ///
     /// # Errors
@@ -802,6 +972,72 @@ impl SyntheticRenderer {
         }
         enqueue_resident_preview_upload(&mut self.pending_uploads, upload);
         Ok(true)
+    }
+
+    /// Drops unfinished static uploads before installing a native animation.
+    pub fn prepare_animation_upload(&mut self, asset_key: u128) {
+        let asset_key = self.media_key_for_instance(asset_key);
+        self.pending_uploads
+            .retain(|upload| upload.key.asset_key != asset_key);
+        self.deferred_uploads
+            .retain(|upload| upload.key.asset_key != asset_key);
+        if self.photo_detail.is_some_and(|slot| slot.asset_key == asset_key) {
+            self.photo_detail = None;
+        }
+    }
+
+    /// Updates the existing resident texture without changing scene geometry or GPU allocation.
+    #[must_use]
+    pub fn update_animation_frame(
+        &self,
+        queue: &wgpu::Queue,
+        asset_key: u128,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> bool {
+        let Some(resident) = self.displayed_preview(asset_key) else {
+            return false;
+        };
+        if resident.width != width
+            || resident.height != height
+            || rgba.len() as u64 != u64::from(width) * u64::from(height) * 4
+        {
+            return false;
+        }
+        let key = PreviewKey {
+            asset_key: self.media_key_for_instance(asset_key),
+            lod: resident.lod,
+        };
+        let (texture, origin) = match resident.storage {
+            PreviewStorage::PhotoDetail => (&self.detail_texture, wgpu::Origin3d::ZERO),
+            PreviewStorage::Atlas => {
+                let Some(slot) = self.atlas_allocations.get(&key) else {
+                    return false;
+                };
+                (
+                    &self.atlas_texture,
+                    wgpu::Origin3d {
+                        x: slot.x,
+                        y: slot.y,
+                        z: slot.page,
+                    },
+                )
+            }
+        };
+        write_rgba_strip(queue, texture, origin, rgba, width, height, 0);
+        write_completed_preview_mip(
+            queue,
+            resident.storage,
+            key,
+            width,
+            height,
+            rgba,
+            &self.atlas_texture,
+            &self.detail_texture,
+            &self.atlas_allocations,
+        );
+        true
     }
 
     fn promote_deferred_uploads(&mut self) {
@@ -988,8 +1224,149 @@ impl SyntheticRenderer {
         Some(true)
     }
 
+    /// Rebase precise world coordinates only after the camera crosses 2048 CSS pixels.
+    /// Picking and culling continue to use canonical f64 bounds.
+    pub fn update_camera_rebased(&mut self, queue: &wgpu::Queue, camera: Camera, mut uniform: CameraUniform) {
+        let center = camera.world_center.to_array();
+        if center
+            .iter()
+            .zip(self.render_origin)
+            .any(|(value, origin)| (value - origin).abs() * camera.zoom() > 2048.0)
+        {
+            self.render_origin = center;
+            self.rebuild_instances(queue, self.stats.instance_count.max(1));
+        }
+        uniform.world_center = [
+            (center[0] - self.render_origin[0]) as f32,
+            (center[1] - self.render_origin[1]) as f32,
+        ];
+        self.update_camera(queue, uniform);
+    }
+
     pub fn update_camera(&self, queue: &wgpu::Queue, camera: CameraUniform) {
         queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&camera));
+    }
+    /// Fixed screen-size aggregate marks. Their world positions retain f64 until GPU rebasing.
+    /// # Errors
+    /// Invalid count, geometry, color or over-capacity input.
+    pub fn set_overview(&mut self, queue: &wgpu::Queue, marks: &[OverviewMark]) -> Result<(), String> {
+        if marks.len() > MAX_OVERVIEW_MARKS
+            || marks.iter().any(|m| {
+                m.count == 0
+                    || !m.center.iter().all(|v| v.is_finite() && v.abs() <= 1.0e15)
+                    || !m.maximum_edge.is_finite()
+                    || m.maximum_edge <= 0.0
+                    || m.maximum_edge > 1.0e15
+                    || !m.radius_css.is_finite()
+                    || !(1.0..=8.0).contains(&m.radius_css)
+                    || !m.color.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v))
+            })
+        {
+            return Err("invalid overview marks".to_owned());
+        }
+        self.overview_marks.clear();
+        self.overview_marks.extend_from_slice(marks);
+        self.rebuild_overview(queue);
+        Ok(())
+    }
+    #[must_use]
+    pub const fn overview_count(&self) -> usize {
+        self.overview_marks.len()
+    }
+    pub fn clear_overview(&mut self) {
+        self.overview_marks.clear();
+    }
+    pub fn recolor_overview(&mut self, queue: &wgpu::Queue, color: [f32; 4]) {
+        if self.overview_marks.is_empty()
+            || self.overview_marks[0]
+                .color
+                .iter()
+                .zip(color)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        {
+            return;
+        }
+        for mark in &mut self.overview_marks {
+            mark.color = color;
+        }
+        self.rebuild_overview(queue);
+    }
+    fn rebuild_overview(&mut self, queue: &wgpu::Queue) {
+        let instances = self
+            .overview_marks
+            .iter()
+            .map(|mark| RenderInstance {
+                rect: [
+                    (mark.center[0] - self.render_origin[0]) as f32,
+                    (mark.center[1] - self.render_origin[1]) as f32,
+                    mark.radius_css,
+                    mark.radius_css,
+                ],
+                color: mark.color,
+                uv_rect: [0.0, 0.0, 1.0, 1.0],
+                texture_info: [mark.count, 128 | if mark.force { 256 } else { 0 }],
+                crop_rect: [0.0, 0.0, 1.0, 1.0],
+                geometry_info: [mark.maximum_edge as f32, 1.0, 1.0, 0.0],
+            })
+            .collect::<Vec<_>>();
+        if !instances.is_empty() {
+            queue.write_buffer(&self.overview_buffer, 0, bytemuck::cast_slice(&instances));
+        }
+        self.stats.upload_bytes = self
+            .stats
+            .upload_bytes
+            .saturating_add((instances.len() * mem::size_of::<RenderInstance>()) as u64);
+    }
+
+    /// Native screen-sized selection grips, separately rendered from aggregate overview marks.
+    /// # Errors
+    /// More than four grips or non-finite/out-of-range world coordinates.
+    pub fn set_resize_handles(&mut self, queue: &wgpu::Queue, corners: &[[f64; 2]]) -> Result<(), String> {
+        if corners.len() > 4
+            || corners
+                .iter()
+                .flatten()
+                .any(|v| !v.is_finite() || v.abs() > 1.0e15)
+        {
+            return Err("invalid native resize handles".into());
+        }
+        if self.resize_handles == corners {
+            return Ok(());
+        }
+        self.resize_handles.clear();
+        self.resize_handles.extend_from_slice(corners);
+        self.rebuild_resize_handles(queue);
+        Ok(())
+    }
+    #[must_use]
+    pub const fn resize_handle_count(&self) -> usize {
+        self.resize_handles.len()
+    }
+    fn rebuild_resize_handles(&mut self, queue: &wgpu::Queue) {
+        let instances = self
+            .resize_handles
+            .iter()
+            .map(|corner| RenderInstance {
+                rect: [
+                    (corner[0] - self.render_origin[0]) as f32,
+                    (corner[1] - self.render_origin[1]) as f32,
+                    3.5,
+                    3.5,
+                ],
+                color: [1.0; 4],
+                uv_rect: [0.0, 0.0, 1.0, 1.0],
+                texture_info: [1, 128 | 256 | 512],
+                crop_rect: [0.0, 0.0, 1.0, 1.0],
+                geometry_info: [1.0, 1.0, 1.0, 0.0],
+            })
+            .collect::<Vec<_>>();
+        if !instances.is_empty() {
+            queue.write_buffer(&self.resize_handle_buffer, 0, bytemuck::cast_slice(&instances));
+        }
+        self.stats.upload_bytes = self
+            .stats
+            .upload_bytes
+            .saturating_add((instances.len() * mem::size_of::<RenderInstance>()) as u64);
     }
 
     pub fn encode(
@@ -1028,6 +1405,20 @@ impl SyntheticRenderer {
             pass.set_bind_group(1, &self.atlas_bind_group, &[]);
             pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
             pass.draw(0..VERTICES_PER_INSTANCE, 0..self.stats.instance_count);
+            if self.layout_mode == LayoutMode::Canvas && !self.overview_marks.is_empty() {
+                pass.set_vertex_buffer(0, self.overview_buffer.slice(..));
+                pass.draw(
+                    0..VERTICES_PER_INSTANCE,
+                    0..u32::try_from(self.overview_marks.len()).unwrap_or(0),
+                );
+            }
+            if self.layout_mode == LayoutMode::Canvas && !self.resize_handles.is_empty() {
+                pass.set_vertex_buffer(0, self.resize_handle_buffer.slice(..));
+                pass.draw(
+                    0..VERTICES_PER_INSTANCE,
+                    0..u32::try_from(self.resize_handles.len()).unwrap_or(0),
+                );
+            }
         }
 
         self.stats.frame_index = self.stats.frame_index.saturating_add(1);
@@ -1060,6 +1451,9 @@ impl SyntheticRenderer {
 
     #[must_use]
     pub fn hit_test(&self, world_point: [f64; 2]) -> Option<u128> {
+        if self.gallery_has_presentation() {
+            return self.gallery_hit_test(world_point);
+        }
         hit_test_scene(self.layout_mode, &self.scene_assets, world_point)
     }
 
@@ -1077,17 +1471,139 @@ impl SyntheticRenderer {
     }
 
     #[must_use]
+    pub fn scene_asset(&self, asset_key: u128) -> Option<SceneAsset> {
+        self.scene_assets
+            .iter()
+            .find(|asset| asset.asset_key == asset_key)
+            .copied()
+    }
+
+    /// Reads one displayed texel on demand. No retained CPU copy or per-frame readback.
+    ///
+    /// # Errors
+    /// Returns a path-free error if no texture is resident, the point is outside the
+    /// source, or the GPU cannot finish the bounded readback.
+    pub fn read_preview_color(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        asset_key: u128,
+        uv: [f32; 2],
+    ) -> Result<PreviewColor, String> {
+        if uv
+            .iter()
+            .any(|value| !value.is_finite() || !(0.0..=1.0).contains(value))
+        {
+            return Err("color point is outside the photo".to_owned());
+        }
+        let resident = self
+            .displayed_preview(asset_key)
+            .ok_or("photo texture is unavailable")?;
+        let x = ((uv[0] * resident.width as f32).floor() as u32).min(resident.width.saturating_sub(1));
+        let y = ((uv[1] * resident.height as f32).floor() as u32).min(resident.height.saturating_sub(1));
+        let (texture, origin) = match resident.storage {
+            PreviewStorage::PhotoDetail => (&self.detail_texture, wgpu::Origin3d { x, y, z: 0 }),
+            PreviewStorage::Atlas => {
+                let slot =
+                    allocation_for_asset(&self.atlas_allocations, self.media_key_for_instance(asset_key))
+                        .ok_or("photo texture is unavailable")?;
+                (
+                    &self.atlas_texture,
+                    wgpu::Origin3d {
+                        x: slot.x + x,
+                        y: slot.y + y,
+                        z: slot.page,
+                    },
+                )
+            }
+        };
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Photo color readout"),
+            size: 256,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: Some(1),
+                },
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let submission = queue.submit(Some(encoder.finish()));
+        let slice = buffer.slice(..);
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _sent = sender.send(result);
+        });
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: Some(std::time::Duration::from_secs(1)),
+            })
+            .map_err(|_| "photo color readback timed out".to_owned())?;
+        receiver
+            .try_recv()
+            .map_err(|_| "photo color readback is unavailable".to_owned())?
+            .map_err(|_| "photo color readback failed".to_owned())?;
+        let data = slice.get_mapped_range();
+        let color = PreviewColor {
+            hex: format!("#{:02X}{:02X}{:02X}", data[0], data[1], data[2]),
+            rgb: format!("rgb({}, {}, {})", data[0], data[1], data[2]),
+            opacity_percent: u8::try_from(u16::from(data[3]) * 100 / 255).unwrap_or(100),
+            texel: [x, y],
+            dimensions: [resident.width, resident.height],
+        };
+        drop(data);
+        buffer.unmap();
+        Ok(color)
+    }
+
+    fn media_key_for_instance(&self, instance_key: u128) -> u128 {
+        self.scene_assets
+            .iter()
+            .find(|asset| asset.asset_key == instance_key)
+            .map(|asset| asset.media_key)
+            .or_else(|| self.gallery_media_key(instance_key))
+            .unwrap_or(instance_key)
+    }
+
+    #[must_use]
     pub fn displayed_preview(&self, asset_key: u128) -> Option<ResidentPreview> {
-        resident_preview(self.photo_detail.as_ref(), &self.atlas_allocations, asset_key)
+        resident_preview(
+            self.photo_detail.as_ref(),
+            &self.atlas_allocations,
+            self.media_key_for_instance(asset_key),
+        )
     }
 
     #[must_use]
     pub fn preview_upload_progress(&self, asset_key: u128) -> Option<PreviewUploadProgress> {
-        preview_upload_progress(&self.pending_uploads, &self.deferred_uploads, asset_key)
+        preview_upload_progress(
+            &self.pending_uploads,
+            &self.deferred_uploads,
+            self.media_key_for_instance(asset_key),
+        )
     }
 
     #[must_use]
     pub fn preview_upload_counts(&self, asset_key: u128) -> (u32, u32) {
+        let asset_key = self.media_key_for_instance(asset_key);
         let pending = self
             .pending_uploads
             .iter()
@@ -1155,18 +1671,36 @@ impl SyntheticRenderer {
     }
 
     fn rebuild_instances(&mut self, queue: &wgpu::Queue, fallback_instance_count: u32) {
-        let instances = if self.scene_assets.is_empty() {
+        self.rebuild_scene_instances(queue, fallback_instance_count);
+        self.rebuild_overview(queue);
+        self.rebuild_resize_handles(queue);
+    }
+    fn rebuild_scene_instances(&mut self, queue: &wgpu::Queue, fallback_instance_count: u32) {
+        let mut instances = if let Some(instances) = self.gallery_instances() {
+            instances
+        } else if self.scene_is_explicit && self.scene_assets.is_empty() {
+            Vec::new()
+        } else if self.scene_assets.is_empty() {
             generate_instances(self.layout_mode, fallback_instance_count.clamp(1, self.capacity))
         } else {
             generate_scene_instances(
-                self.layout_mode,
+                SceneView {
+                    layout_mode: self.layout_mode,
+                    origin: self.render_origin,
+                },
                 &self.scene_assets,
                 &self.atlas_allocations,
                 self.focus_neighbor_opacity,
+                self.compare_detail,
                 self.photo_detail.as_ref(),
                 &self.placeholder_colors,
             )
         };
+        if self.scene_assets.is_empty() && !self.gallery_has_presentation() {
+            for instance in &mut instances {
+                instance.rect = gpu_relative_rect(instance.rect.map(f64::from), self.render_origin);
+            }
+        }
         queue.write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(&instances));
         self.stats.instance_count = u32::try_from(instances.len()).unwrap_or(self.capacity);
         self.stats.upload_bytes = self
@@ -1174,12 +1708,40 @@ impl SyntheticRenderer {
             .upload_bytes
             .saturating_add(instances.len() as u64 * mem::size_of::<RenderInstance>() as u64);
     }
+    /// Updates native occurrence selection in one instance upload, preserving image residency.
+    pub fn set_scene_selection(
+        &mut self,
+        queue: &wgpu::Queue,
+        selected: &std::collections::HashSet<u128>,
+        active: Option<u128>,
+    ) {
+        let mut changed = false;
+        for asset in &mut self.scene_assets {
+            let next_selected = selected.contains(&asset.asset_key);
+            let next_active = active == Some(asset.asset_key) && next_selected;
+            changed |= asset.selected != next_selected || asset.active != next_active;
+            asset.selected = next_selected;
+            asset.active = next_active;
+        }
+        if changed {
+            self.rebuild_scene_instances(queue, 0);
+        }
+    }
+}
+
+fn same_canvas_rect(current: Option<[f64; 4]>, next: [f64; 4]) -> bool {
+    current.is_some_and(|current| {
+        current
+            .iter()
+            .zip(next)
+            .all(|(left, right)| left.to_bits() == right.to_bits())
+    })
 }
 
 fn is_resident_preview_target(scene_assets: &[SceneAsset], asset_key: u128) -> bool {
     scene_assets
         .iter()
-        .any(|asset| asset.asset_key == asset_key && asset.resident)
+        .any(|asset| asset.media_key == asset_key && asset.resident)
 }
 
 fn build_scene_nodes(layout_mode: LayoutMode, assets: &[SceneAsset]) -> (Vec<SceneNode>, Vec<usize>) {
@@ -1211,7 +1773,7 @@ fn build_scene_nodes(layout_mode: LayoutMode, assets: &[SceneAsset]) -> (Vec<Sce
         let rect = scene_rect_for_asset(layout_mode, asset, layout_index, compare_count, &canvas_rects);
         nodes.push(SceneNode {
             id: u64::try_from(asset_index).unwrap_or(u64::MAX),
-            bounds: world_rect_from_scene_rect(rect),
+            bounds: rotated_scene_bounds(layout_mode, asset, rect),
             z_index: asset_index as f32,
         });
         asset_indices.push(asset_index);
@@ -1254,23 +1816,50 @@ fn node_center_distance_squared(node: SceneNode, camera: Camera) -> f64 {
     delta_x.mul_add(delta_x, delta_y * delta_y)
 }
 
-fn world_rect_from_scene_rect(rect: [f32; 4]) -> WorldRect {
-    WorldRect {
-        min_x: f64::from(rect[0]),
-        min_y: f64::from(rect[1]),
-        max_x: f64::from(rect[0] + rect[2]),
-        max_y: f64::from(rect[1] + rect[3]),
+fn world_rect_from_scene_rect(rect: [f64; 4]) -> WorldRect {
+    WorldRect::from_xywh(rect[0], rect[1], rect[2], rect[3])
+}
+
+fn compare_detail_matches(current: CompareDetail, next: CompareDetail) -> bool {
+    current.linked == next.linked
+        && (current.scale - next.scale).abs() <= f32::EPSILON
+        && (current.center[0] - next.center[0]).abs() <= f32::EPSILON
+        && (current.center[1] - next.center[1]).abs() <= f32::EPSILON
+}
+
+#[derive(Clone, Copy)]
+struct SceneView {
+    layout_mode: LayoutMode,
+    origin: [f64; 2],
+}
+#[cfg(test)]
+impl SceneView {
+    const fn new(layout_mode: LayoutMode) -> Self {
+        Self {
+            layout_mode,
+            origin: [0.0; 2],
+        }
     }
+}
+fn gpu_relative_rect(rect: [f64; 4], origin: [f64; 2]) -> [f32; 4] {
+    [
+        (rect[0] - origin[0]) as f32,
+        (rect[1] - origin[1]) as f32,
+        rect[2] as f32,
+        rect[3] as f32,
+    ]
 }
 
 fn generate_scene_instances(
-    layout_mode: LayoutMode,
+    view: SceneView,
     assets: &[SceneAsset],
     allocations: &HashMap<PreviewKey, AtlasAllocation>,
     neighbor_opacity: f32,
+    compare_detail: CompareDetail,
     photo_detail: Option<&PhotoDetailSlot>,
     placeholders: &HashMap<u128, [f32; 4]>,
 ) -> Vec<RenderInstance> {
+    let layout_mode = view.layout_mode;
     let compare_count = assets
         .iter()
         .filter(|asset| asset.selected)
@@ -1293,30 +1882,37 @@ fn generate_scene_instances(
             };
             let oriented_aspect = oriented_aspect_ratio(asset.aspect_ratio, asset.quarter_turns);
             let rect = scene_rect_for_asset(layout_mode, asset, layout_index, compare_count, &canvas_rects);
-            let mut color = if asset.selected {
-                [0.91, 0.85, 0.47, 1.0]
-            } else {
-                placeholders
-                    .get(&asset.asset_key)
-                    .copied()
-                    .unwrap_or_else(|| seeded_color(asset.color_seed))
-            };
+            let mut color = placeholders
+                .get(&asset.media_key)
+                .copied()
+                .unwrap_or_else(|| seeded_color(asset.color_seed));
             if layout_mode == LayoutMode::Focus && !asset.active {
                 color[3] *= neighbor_opacity;
             }
-            Some(instance_from_parts(
-                rect,
+            let crop_rect = if layout_mode == LayoutMode::Compare && !asset.crop_editing {
+                compare_displayed_crop(asset.crop_rect, compare_detail)
+            } else {
+                asset.crop_rect
+            };
+            let mut instance = instance_from_parts(
+                gpu_relative_rect(rect, view.origin),
                 color,
-                allocation_for_asset(allocations, asset.asset_key),
-                photo_detail.filter(|slot| slot.asset_key == asset.asset_key),
-                asset.selected,
+                allocation_for_asset(allocations, asset.media_key),
+                photo_detail.filter(|slot| slot.asset_key == asset.media_key),
+                asset.selected && layout_mode != LayoutMode::Focus,
                 asset.active,
                 asset.quarter_turns,
                 asset.straighten_degrees,
                 oriented_aspect,
-                asset.crop_rect,
+                crop_rect,
                 asset.crop_editing,
-            ))
+            );
+            if layout_mode == LayoutMode::Canvas {
+                let (sin, cos) = asset.canvas_rotation_degrees.to_radians().sin_cos();
+                instance.geometry_info[2] = cos as f32;
+                instance.geometry_info[3] = sin as f32;
+            }
+            Some(instance)
         })
         .collect()
 }
@@ -1326,8 +1922,8 @@ fn scene_rect_for_asset(
     asset: &SceneAsset,
     layout_index: usize,
     compare_count: usize,
-    canvas_rects: &HashMap<u128, [f32; 4]>,
-) -> [f32; 4] {
+    canvas_rects: &HashMap<u128, [f64; 4]>,
+) -> [f64; 4] {
     if layout_mode == LayoutMode::Grid
         && let Some(rect) = asset.grid_rect
     {
@@ -1361,10 +1957,11 @@ fn scene_rect_for_asset(
         ),
         compare_count,
     )
+    .map(f64::from)
 }
-
-fn canvas_layout_rect_map(layout_mode: LayoutMode, assets: &[SceneAsset]) -> HashMap<u128, [f32; 4]> {
-    if layout_mode != LayoutMode::Canvas {
+fn canvas_layout_rect_map(layout_mode: LayoutMode, assets: &[SceneAsset]) -> HashMap<u128, [f64; 4]> {
+    if layout_mode != LayoutMode::Canvas || assets.iter().all(|asset| asset.canvas_rect.is_some()) {
+        // Every position is already canonical; the fallback pack would be ignored by all draws.
         return HashMap::new();
     }
     let inputs = assets
@@ -1389,13 +1986,8 @@ fn canvas_layout_rect_map(layout_mode: LayoutMode, assets: &[SceneAsset]) -> Has
         .collect()
 }
 
-fn world_rect_to_scene_rect(bounds: WorldRect) -> [f32; 4] {
-    [
-        bounds.min_x as f32,
-        bounds.min_y as f32,
-        bounds.width() as f32,
-        bounds.height() as f32,
-    ]
+fn world_rect_to_scene_rect(bounds: WorldRect) -> [f64; 4] {
+    bounds.to_xywh()
 }
 
 fn enqueue_resident_preview_upload(queue: &mut VecDeque<PreviewUpload>, upload: PreviewUpload) {
@@ -1638,7 +2230,7 @@ fn hit_test_scene(layout_mode: LayoutMode, assets: &[SceneAsset], world_point: [
         let item_count = compared.len();
         return compared.iter().enumerate().rev().find_map(|(index, asset)| {
             let rect = scene_rect_for_asset(layout_mode, asset, index, item_count, &canvas_rects);
-            point_in_rect(world_point, rect).then_some(asset.asset_key)
+            point_in_rotated_rect(layout_mode, asset, world_point, rect).then_some(asset.asset_key)
         });
     }
 
@@ -1647,7 +2239,7 @@ fn hit_test_scene(layout_mode: LayoutMode, assets: &[SceneAsset], world_point: [
             return None;
         }
         let rect = scene_rect_for_asset(layout_mode, asset, asset.layout_index, 0, &canvas_rects);
-        point_in_rect(world_point, rect).then_some(asset.asset_key)
+        point_in_rotated_rect(layout_mode, asset, world_point, rect).then_some(asset.asset_key)
     })
 }
 
@@ -1665,16 +2257,14 @@ fn scene_asset_rect(layout_mode: LayoutMode, assets: &[SceneAsset], asset_key: u
             .enumerate()
             .find(|(_, asset)| asset.asset_key == asset_key)
             .map(|(index, asset)| {
-                scene_rect_for_asset(layout_mode, asset, index, item_count, &canvas_rects).map(f64::from)
+                scene_rect_for_asset(layout_mode, asset, index, item_count, &canvas_rects)
             });
     }
 
     assets
         .iter()
         .find(|asset| asset.asset_key == asset_key && (layout_mode != LayoutMode::Focus || asset.active))
-        .map(|asset| {
-            scene_rect_for_asset(layout_mode, asset, asset.layout_index, 0, &canvas_rects).map(f64::from)
-        })
+        .map(|asset| scene_rect_for_asset(layout_mode, asset, asset.layout_index, 0, &canvas_rects))
 }
 
 fn write_rgba_strip(
@@ -1850,11 +2440,38 @@ fn write_completed_preview_mip(
     }
 }
 
-fn point_in_rect(point: [f64; 2], rect: [f32; 4]) -> bool {
-    let min_x = f64::from(rect[0]);
-    let min_y = f64::from(rect[1]);
-    let max_x = min_x + f64::from(rect[2]);
-    let max_y = min_y + f64::from(rect[3]);
+fn point_in_rotated_rect(mode: LayoutMode, asset: &SceneAsset, point: [f64; 2], rect: [f64; 4]) -> bool {
+    if mode != LayoutMode::Canvas || asset.canvas_rotation_degrees.to_bits() == 0.0_f64.to_bits() {
+        return point_in_rect(point, rect);
+    }
+    let (sin, cos) = asset.canvas_rotation_degrees.to_radians().sin_cos();
+    let center = [rect[2].mul_add(0.5, rect[0]), rect[3].mul_add(0.5, rect[1])];
+    let delta = [point[0] - center[0], point[1] - center[1]];
+    point_in_rect(
+        [
+            delta[0].mul_add(cos, delta[1].mul_add(sin, center[0])),
+            (-delta[0]).mul_add(sin, delta[1].mul_add(cos, center[1])),
+        ],
+        rect,
+    )
+}
+fn rotated_scene_bounds(mode: LayoutMode, asset: &SceneAsset, rect: [f64; 4]) -> WorldRect {
+    if mode != LayoutMode::Canvas || asset.canvas_rotation_degrees.to_bits() == 0.0_f64.to_bits() {
+        return world_rect_from_scene_rect(rect);
+    }
+    let (sin, cos) = asset.canvas_rotation_degrees.to_radians().sin_cos();
+    let half_x = cos.abs().mul_add(rect[2] * 0.5, sin.abs() * rect[3] * 0.5);
+    let half_y = sin.abs().mul_add(rect[2] * 0.5, cos.abs() * rect[3] * 0.5);
+    WorldRect::from_center_size(
+        [rect[2].mul_add(0.5, rect[0]), rect[3].mul_add(0.5, rect[1])],
+        [half_x * 2.0, half_y * 2.0],
+    )
+}
+fn point_in_rect(point: [f64; 2], rect: [f64; 4]) -> bool {
+    let min_x = rect[0];
+    let min_y = rect[1];
+    let max_x = min_x + rect[2];
+    let max_y = min_y + rect[3];
     point[0] >= min_x && point[0] <= max_x && point[1] >= min_y && point[1] <= max_y
 }
 
@@ -1914,7 +2531,7 @@ fn instance_from_parts(
         geometry_info: [
             straighten_degrees.to_radians(),
             oriented_aspect.clamp(0.1, 10.0),
-            0.0,
+            1.0,
             0.0,
         ],
     }
@@ -2034,23 +2651,24 @@ fn card_color(index: u32) -> [f32; 4] {
 
 #[cfg(test)]
 mod tests {
+    use super::SceneView;
     use std::collections::{HashMap, VecDeque};
     use std::time::Duration;
 
     use glam::{DVec2, Vec2};
     use viewport_engine::{
-        CANVAS_FLOW_ROW_WIDTH, CANVAS_GAP, Camera, GridLayout, GridOptions, SpatialHash, WorldRect,
-        canvas_display_size, zoom_camera_to_actual_size,
+        CANVAS_FLOW_ROW_WIDTH, CANVAS_GAP, Camera, CompareDetail, GridLayout, GridOptions, SpatialHash,
+        WorldRect, canvas_display_size, zoom_camera_to_actual_size, zoom_compare_detail,
     };
 
     use super::{
         AtlasAllocation, BROWSE_PREVIEW_LOD, CameraUniform, FRAME_LATENCY_WINDOW_SIZE, FrameLatencyWindow,
         INSPECT_PREVIEW_LOD, LayoutMode, PHOTO_DETAIL_FLAG, PHOTO_DETAIL_MAX_EDGE, PhotoDetailSlot,
-        PreviewKey, PreviewStorage, ResidentPreview, SceneAsset, SyntheticRenderer, atlas_usable_edge,
-        box_downsample_rgba, build_scene_nodes, canvas_page_window, dominant_color_from_rgba,
-        generate_instances, generate_scene_instances, grid_page_window, hit_test_scene,
-        is_resident_preview_target, preview_storage_for_size, query_scene_visibility, scene_asset_rect,
-        scene_rect, scene_rect_for_asset, seeded_color,
+        PreviewKey, PreviewStorage, RenderInstance, ResidentPreview, SceneAsset, SyntheticRenderer,
+        atlas_usable_edge, box_downsample_rgba, build_scene_nodes, canvas_page_window,
+        dominant_color_from_rgba, generate_instances, generate_scene_instances, grid_page_window,
+        hit_test_scene, is_resident_preview_target, preview_storage_for_size, query_scene_visibility,
+        scene_asset_rect, scene_rect, scene_rect_for_asset, seeded_color,
     };
 
     #[test]
@@ -2147,6 +2765,7 @@ mod tests {
             .map(|index| SceneAsset {
                 grid_rect: None,
                 asset_key: index,
+                media_key: index,
                 layout_index: index as usize,
                 resident: true,
                 aspect_ratio: 0.5 + index as f32 / 64.0,
@@ -2159,6 +2778,7 @@ mod tests {
                     [0.0, 0.0, 1.0, 1.0]
                 },
                 crop_editing: index == 3,
+                canvas_rotation_degrees: 0.0,
                 canvas_rect: None,
                 selected: index == 3,
                 active: index == 3,
@@ -2179,8 +2799,15 @@ mod tests {
             },
         );
         for layout in [LayoutMode::Grid, LayoutMode::Canvas] {
-            let instances =
-                generate_scene_instances(layout, &assets, &allocations, 0.0, None, &HashMap::new());
+            let instances = generate_scene_instances(
+                SceneView::new(layout),
+                &assets,
+                &allocations,
+                0.0,
+                CompareDetail::default(),
+                None,
+                &HashMap::new(),
+            );
             assert_eq!(instances.len(), assets.len());
             assert!(
                 instances
@@ -2199,6 +2826,7 @@ mod tests {
         let mut scene_assets = [SceneAsset {
             grid_rect: None,
             asset_key: 10,
+            media_key: 10,
             layout_index: 0,
             resident: false,
             aspect_ratio: 1.0,
@@ -2207,6 +2835,7 @@ mod tests {
             straighten_degrees: 0.0,
             crop_rect: [0.0, 0.0, 1.0, 1.0],
             crop_editing: false,
+            canvas_rotation_degrees: 0.0,
             canvas_rect: None,
             selected: false,
             active: false,
@@ -2258,6 +2887,7 @@ mod tests {
         let asset = SceneAsset {
             grid_rect: None,
             asset_key: 7,
+            media_key: 7,
             layout_index: 0,
             resident: true,
             aspect_ratio: 1.5,
@@ -2266,15 +2896,17 @@ mod tests {
             straighten_degrees: 0.0,
             crop_rect: [0.0, 0.0, 1.0, 1.0],
             crop_editing: false,
+            canvas_rotation_degrees: 0.0,
             canvas_rect: None,
             selected: false,
             active: true,
         };
         let instances = generate_scene_instances(
-            LayoutMode::Focus,
+            SceneView::new(LayoutMode::Focus),
             &[asset],
             &allocations,
             0.0,
+            CompareDetail::default(),
             Some(&detail),
             &HashMap::new(),
         );
@@ -2323,8 +2955,8 @@ mod tests {
             f64::from(rect[2].mul_add(0.5, rect[0])),
             f64::from(rect[3].mul_add(0.5, rect[1])),
         ];
-        assert!(super::point_in_rect(center, rect));
-        assert!(!super::point_in_rect([-10_000.0, -10_000.0], rect));
+        assert!(super::point_in_rect(center, rect.map(f64::from)));
+        assert!(!super::point_in_rect([-10_000.0, -10_000.0], rect.map(f64::from)));
     }
 
     #[test]
@@ -2333,6 +2965,7 @@ mod tests {
             SceneAsset {
                 grid_rect: None,
                 asset_key: 10,
+                media_key: 10,
                 layout_index: 0,
                 resident: true,
                 aspect_ratio: 4.0 / 3.0,
@@ -2341,6 +2974,7 @@ mod tests {
                 straighten_degrees: 0.0,
                 crop_rect: [0.0, 0.0, 1.0, 1.0],
                 crop_editing: false,
+                canvas_rotation_degrees: 0.0,
                 canvas_rect: None,
                 selected: false,
                 active: false,
@@ -2348,6 +2982,7 @@ mod tests {
             SceneAsset {
                 grid_rect: None,
                 asset_key: 20,
+                media_key: 20,
                 layout_index: 1,
                 resident: true,
                 aspect_ratio: 1.0,
@@ -2356,6 +2991,7 @@ mod tests {
                 straighten_degrees: 0.0,
                 crop_rect: [0.0, 0.0, 1.0, 1.0],
                 crop_editing: false,
+                canvas_rotation_degrees: 0.0,
                 canvas_rect: None,
                 selected: false,
                 active: false,
@@ -2378,6 +3014,7 @@ mod tests {
         let assets = vec![SceneAsset {
             grid_rect: None,
             asset_key: 10,
+            media_key: 10,
             layout_index: 0,
             resident: true,
             aspect_ratio: 4.0 / 3.0,
@@ -2386,6 +3023,7 @@ mod tests {
             straighten_degrees: 0.0,
             crop_rect: [0.125, 0.0, 0.75, 1.0],
             crop_editing: false,
+            canvas_rotation_degrees: 0.0,
             canvas_rect: None,
             selected: true,
             active: true,
@@ -2401,6 +3039,7 @@ mod tests {
         let asset = SceneAsset {
             grid_rect: None,
             asset_key: 10,
+            media_key: 10,
             layout_index: 0,
             resident: true,
             aspect_ratio: 4.0 / 3.0,
@@ -2409,6 +3048,7 @@ mod tests {
             straighten_degrees: 0.0,
             crop_rect: [0.0, 0.0, 1.0, 1.0],
             crop_editing: false,
+            canvas_rotation_degrees: 0.0,
             canvas_rect: Some(persisted),
             selected: false,
             active: false,
@@ -2431,22 +3071,19 @@ mod tests {
             None
         );
         assert_eq!(
-            scene_rect_for_asset(LayoutMode::Grid, &justified, 0, 0, &HashMap::new()).map(f32::to_bits),
-            [16.0_f32, 900.0, 240.0, 180.0].map(f32::to_bits)
+            scene_rect_for_asset(LayoutMode::Grid, &justified, 0, 0, &HashMap::new()).map(f64::to_bits),
+            [16.0_f64, 900.0, 240.0, 180.0].map(f64::to_bits)
         );
         assert_eq!(
             scene_asset_rect(LayoutMode::Canvas, &[justified], 10),
-            Some(persisted.map(f64::from))
+            Some(persisted)
         );
 
         assert_eq!(
             scene_asset_rect(LayoutMode::Canvas, &[asset], 10),
-            Some(persisted.map(f64::from))
+            Some(persisted)
         );
-        assert_ne!(
-            scene_asset_rect(LayoutMode::Grid, &[asset], 10),
-            Some(persisted.map(f64::from))
-        );
+        assert_ne!(scene_asset_rect(LayoutMode::Grid, &[asset], 10), Some(persisted));
         assert_eq!(
             hit_test_scene(LayoutMode::Canvas, &[asset], [-260.0, 265.0]),
             Some(10)
@@ -2460,6 +3097,7 @@ mod tests {
             SceneAsset {
                 grid_rect: None,
                 asset_key: 10,
+                media_key: 10,
                 layout_index: 0,
                 resident: true,
                 aspect_ratio: 3.0 / 4.0,
@@ -2468,6 +3106,7 @@ mod tests {
                 straighten_degrees: 0.0,
                 crop_rect: [0.0, 0.0, 1.0, 1.0],
                 crop_editing: false,
+                canvas_rotation_degrees: 0.0,
                 canvas_rect: None,
                 selected: false,
                 active: false,
@@ -2475,6 +3114,7 @@ mod tests {
             SceneAsset {
                 grid_rect: None,
                 asset_key: 20,
+                media_key: 20,
                 layout_index: 1,
                 resident: true,
                 aspect_ratio: 16.0 / 9.0,
@@ -2483,6 +3123,7 @@ mod tests {
                 straighten_degrees: 0.0,
                 crop_rect: [0.0, 0.0, 1.0, 1.0],
                 crop_editing: false,
+                canvas_rotation_degrees: 0.0,
                 canvas_rect: None,
                 selected: false,
                 active: false,
@@ -2506,6 +3147,7 @@ mod tests {
             SceneAsset {
                 grid_rect: None,
                 asset_key: 10,
+                media_key: 10,
                 layout_index: 0,
                 resident: true,
                 aspect_ratio: 4.0 / 3.0,
@@ -2514,6 +3156,7 @@ mod tests {
                 straighten_degrees: 0.0,
                 crop_rect: [0.0, 0.0, 1.0, 1.0],
                 crop_editing: false,
+                canvas_rotation_degrees: 0.0,
                 canvas_rect: Some([0.0, 0.0, 120.0, 80.0]),
                 selected: false,
                 active: false,
@@ -2521,6 +3164,7 @@ mod tests {
             SceneAsset {
                 grid_rect: None,
                 asset_key: 20,
+                media_key: 20,
                 layout_index: 1,
                 resident: true,
                 aspect_ratio: 4.0 / 3.0,
@@ -2529,6 +3173,7 @@ mod tests {
                 straighten_degrees: 0.0,
                 crop_rect: [0.0, 0.0, 1.0, 1.0],
                 crop_editing: false,
+                canvas_rotation_degrees: 0.0,
                 canvas_rect: Some([10.0, 10.0, 120.0, 80.0]),
                 selected: false,
                 active: false,
@@ -2555,6 +3200,7 @@ mod tests {
         let full = SceneAsset {
             grid_rect: None,
             asset_key: 10,
+            media_key: 10,
             layout_index: 0,
             resident: true,
             aspect_ratio: 4.0 / 3.0,
@@ -2563,6 +3209,7 @@ mod tests {
             straighten_degrees: 0.0,
             crop_rect: [0.0, 0.0, 1.0, 1.0],
             crop_editing: true,
+            canvas_rotation_degrees: 0.0,
             canvas_rect: None,
             selected: true,
             active: true,
@@ -2584,6 +3231,7 @@ mod tests {
         let asset = SceneAsset {
             grid_rect: Some([120.0, 40.0, 160.0, 90.0]),
             asset_key: 7,
+            media_key: 7,
             layout_index: 3,
             resident: true,
             aspect_ratio: 16.0 / 9.0,
@@ -2592,6 +3240,7 @@ mod tests {
             straighten_degrees: 0.0,
             crop_rect: [0.0, 0.0, 1.0, 1.0],
             crop_editing: false,
+            canvas_rotation_degrees: 0.0,
             canvas_rect: None,
             selected: true,
             active: true,
@@ -2602,26 +3251,30 @@ mod tests {
         );
         let neighbor = SceneAsset {
             asset_key: 8,
+
+            media_key: 8,
             active: false,
             selected: false,
             grid_rect: Some([300.0, 40.0, 160.0, 90.0]),
             ..asset
         };
         let faded = generate_scene_instances(
-            LayoutMode::Focus,
+            SceneView::new(LayoutMode::Focus),
             &[asset, neighbor],
             &HashMap::new(),
             0.4,
+            CompareDetail::default(),
             None,
             &HashMap::new(),
         );
         assert_eq!(faded.len(), 2);
         assert!((faded[1].color[3] - 0.4).abs() < 1.0e-5);
         let hidden = generate_scene_instances(
-            LayoutMode::Focus,
+            SceneView::new(LayoutMode::Focus),
             &[asset, neighbor],
             &HashMap::new(),
             0.0,
+            CompareDetail::default(),
             None,
             &HashMap::new(),
         );
@@ -2687,6 +3340,7 @@ mod tests {
             SceneAsset {
                 grid_rect: None,
                 asset_key: 10,
+                media_key: 10,
                 layout_index: 0,
                 resident: true,
                 aspect_ratio: 16.0 / 9.0,
@@ -2695,6 +3349,7 @@ mod tests {
                 straighten_degrees: 0.0,
                 crop_rect: [0.0, 0.0, 1.0, 1.0],
                 crop_editing: false,
+                canvas_rotation_degrees: 0.0,
                 canvas_rect: None,
                 selected: false,
                 active: false,
@@ -2702,6 +3357,7 @@ mod tests {
             SceneAsset {
                 grid_rect: None,
                 asset_key: 20,
+                media_key: 20,
                 layout_index: 1,
                 resident: true,
                 aspect_ratio: 4.0 / 5.0,
@@ -2710,16 +3366,18 @@ mod tests {
                 straighten_degrees: 0.0,
                 crop_rect: [0.0, 0.0, 1.0, 1.0],
                 crop_editing: false,
+                canvas_rotation_degrees: 0.0,
                 canvas_rect: None,
                 selected: true,
                 active: true,
             },
         ];
         let instances = generate_scene_instances(
-            LayoutMode::Focus,
+            SceneView::new(LayoutMode::Focus),
             &assets,
             &HashMap::new(),
             0.0,
+            CompareDetail::default(),
             None,
             &HashMap::new(),
         );
@@ -2737,6 +3395,7 @@ mod tests {
             .map(|index| SceneAsset {
                 grid_rect: None,
                 asset_key: u128::from(index + 10),
+                media_key: u128::from(index + 10),
                 layout_index: index as usize,
                 resident: true,
                 aspect_ratio: if index % 2 == 0 { 16.0 / 9.0 } else { 4.0 / 5.0 },
@@ -2745,16 +3404,18 @@ mod tests {
                 straighten_degrees: 0.0,
                 crop_rect: [0.0, 0.0, 1.0, 1.0],
                 crop_editing: false,
+                canvas_rotation_degrees: 0.0,
                 canvas_rect: None,
                 selected: index != 1,
                 active: index == 0,
             })
             .collect::<Vec<_>>();
         let instances = generate_scene_instances(
-            LayoutMode::Compare,
+            SceneView::new(LayoutMode::Compare),
             &assets,
             &HashMap::new(),
             0.0,
+            CompareDetail::default(),
             None,
             &HashMap::new(),
         );
@@ -2778,6 +3439,38 @@ mod tests {
         }
         assert_eq!(scene_asset_rect(LayoutMode::Compare, &assets, 11), None);
         assert_eq!(scene_asset_rect(LayoutMode::Compare, &assets, 17), None);
+        assert!(instances.iter().all(|instance| {
+            instance
+                .crop_rect
+                .iter()
+                .zip([0.0, 0.0, 1.0, 1.0])
+                .all(|(got, want)| (got - want).abs() < 1.0e-6)
+        }));
+        let zoomed = zoom_compare_detail(CompareDetail::default(), [0.5, 0.5], 1.0);
+        let zoomed_instances = generate_scene_instances(
+            SceneView::new(LayoutMode::Compare),
+            &assets,
+            &HashMap::new(),
+            0.0,
+            zoomed,
+            None,
+            &HashMap::new(),
+        );
+        let window = zoomed.window();
+        assert!(zoomed_instances.iter().all(|instance| {
+            instance
+                .crop_rect
+                .iter()
+                .zip(window)
+                .all(|(got, want)| (got - want).abs() < 1.0e-4)
+        }));
+        assert!(
+            instances[0]
+                .rect
+                .iter()
+                .zip(zoomed_instances[0].rect)
+                .all(|(fitted, zoomed_rect)| (fitted - zoomed_rect).abs() < 1.0e-4)
+        );
     }
 
     #[test]
@@ -2859,6 +3552,7 @@ mod tests {
             .map(|index| SceneAsset {
                 grid_rect: None,
                 asset_key: u128::from(index),
+                media_key: u128::from(index),
                 layout_index: index as usize,
                 resident: true,
                 aspect_ratio: 4.0 / 3.0,
@@ -2867,6 +3561,7 @@ mod tests {
                 straighten_degrees: 0.0,
                 crop_rect: [0.0, 0.0, 1.0, 1.0],
                 crop_editing: false,
+                canvas_rotation_degrees: 0.0,
                 canvas_rect: None,
                 selected: false,
                 active: index == 0,
@@ -2920,7 +3615,7 @@ mod tests {
         rgba
     }
 
-    fn request_test_gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
+    pub fn request_test_gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -2937,6 +3632,168 @@ mod tests {
             trace: wgpu::Trace::Off,
         }))
         .ok()
+    }
+
+    #[test]
+    fn color_readout_reads_exact_srgb_texels_and_rejects_outside_points() -> Result<(), String> {
+        let (device, queue) = request_test_gpu().ok_or("GPU adapter required for color inspection")?;
+        let mut renderer = SyntheticRenderer::new(&device, wgpu::TextureFormat::Rgba8UnormSrgb, 1);
+        renderer.set_scene(
+            &queue,
+            &[SceneAsset {
+                grid_rect: None,
+                asset_key: 42,
+                media_key: 42,
+                layout_index: 0,
+                resident: true,
+                aspect_ratio: 1.0,
+                color_seed: 1,
+                quarter_turns: 0,
+                straighten_degrees: 0.0,
+                crop_rect: [0.0, 0.0, 1.0, 1.0],
+                crop_editing: false,
+                canvas_rotation_degrees: 0.0,
+                canvas_rect: None,
+                selected: false,
+                active: true,
+            }],
+        );
+        renderer.queue_preview(
+            42,
+            INSPECT_PREVIEW_LOD,
+            2,
+            2,
+            vec![255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 0, 17, 34, 51, 255],
+        )?;
+        renderer.process_preview_uploads(&queue);
+        for (uv, hex, rgb, alpha, point) in [
+            ([0.0, 0.0], "#FF0000", "rgb(255, 0, 0)", 100, [0, 0]),
+            ([0.75, 0.25], "#00FF00", "rgb(0, 255, 0)", 50, [1, 0]),
+            ([1.0, 1.0], "#112233", "rgb(17, 34, 51)", 100, [1, 1]),
+        ] {
+            let readout = renderer.read_preview_color(&device, &queue, 42, uv)?;
+            assert_eq!(readout.hex, hex);
+            assert_eq!(readout.rgb, rgb);
+            assert_eq!(readout.opacity_percent, alpha);
+            assert_eq!(readout.texel, point);
+            assert_eq!(readout.dimensions, [2, 2]);
+        }
+        assert!(
+            renderer
+                .read_preview_color(&device, &queue, 42, [-0.1, 0.0])
+                .is_err()
+        );
+        assert!(
+            renderer
+                .read_preview_color(&device, &queue, 43, [0.5, 0.5])
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn animation_reuses_resident_texture_and_color_matches_native_export_math() -> Result<(), String> {
+        let (device, queue) = request_test_gpu().ok_or("GPU adapter required for Photo playback")?;
+        let mut renderer = SyntheticRenderer::new(&device, wgpu::TextureFormat::Rgba8UnormSrgb, 1);
+        renderer.set_layout(&queue, LayoutMode::Focus, 1);
+        renderer.set_scene(
+            &queue,
+            &[SceneAsset {
+                grid_rect: None,
+                asset_key: 42,
+                media_key: 42,
+                layout_index: 0,
+                resident: true,
+                aspect_ratio: 1.0,
+                color_seed: 1,
+                quarter_turns: 0,
+                straighten_degrees: 0.0,
+                crop_rect: [0.0, 0.0, 1.0, 1.0],
+                crop_editing: false,
+                canvas_rotation_degrees: 0.0,
+                canvas_rect: None,
+                selected: false,
+                active: true,
+            }],
+        );
+        renderer.queue_preview(42, u16::MAX, 2, 2, [128, 64, 32, 255].repeat(4))?;
+        renderer.process_preview_uploads(&queue);
+        let resident = renderer.displayed_preview(42);
+        let rect = renderer.asset_rect(42).ok_or("photo rectangle missing")?;
+        let mut camera = Camera::default();
+        camera.resize(Vec2::splat(64.0), 1.0);
+        camera.world_center = glam::DVec2::new(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+        camera.log2_zoom = (64.0 / rect[2]).log2();
+        let color = [1_000, 1_500, 0];
+        renderer.update_camera(
+            &queue,
+            CameraUniform::from_camera(camera, [0.0; 2], [64.0; 2]).with_photo_color(Some(color)),
+        );
+        let actual = sample_presented_pixel(&device, &queue, &mut renderer, wgpu::Color::BLACK, 64, 32, 32);
+        let source = [128_u8, 64, 32]
+            .map(|channel| viewport_engine::srgb_channel_to_linear(f32::from(channel) / 255.0));
+        let expected = viewport_engine::adjust_photo_linear(source, color)
+            .map(|channel| (viewport_engine::linear_channel_to_srgb(channel) * 255.0).round() as u8);
+        for index in 0..3 {
+            assert!(
+                actual[index].abs_diff(expected[index]) <= 2,
+                "GPU adjustment must match export within two RGBA8 levels"
+            );
+        }
+        assert!(renderer.update_animation_frame(&queue, 42, 2, 2, &[0, 0, 255, 128].repeat(4)));
+        assert_eq!(renderer.displayed_preview(42), resident);
+        assert_eq!(
+            renderer.read_preview_color(&device, &queue, 42, [0.5, 0.5])?.hex,
+            "#0000FF"
+        );
+        assert!(!renderer.update_animation_frame(&queue, 42, 3, 2, &[0; 24]));
+        Ok(())
+    }
+
+    #[test]
+    fn pixel_grid_darkens_boundaries_and_keeps_pixel_centers_at_high_zoom() -> Result<(), String> {
+        let (device, queue) = request_test_gpu().ok_or("GPU adapter required for pixel grid")?;
+        let mut renderer = SyntheticRenderer::new(&device, wgpu::TextureFormat::Rgba8UnormSrgb, 1);
+        renderer.set_layout(&queue, LayoutMode::Focus, 1);
+        renderer.set_scene(
+            &queue,
+            &[SceneAsset {
+                grid_rect: None,
+                asset_key: 42,
+                media_key: 42,
+                layout_index: 0,
+                resident: true,
+                aspect_ratio: 1.0,
+                color_seed: 1,
+                quarter_turns: 0,
+                straighten_degrees: 0.0,
+                crop_rect: [0.0, 0.0, 1.0, 1.0],
+                crop_editing: false,
+                canvas_rotation_degrees: 0.0,
+                canvas_rect: None,
+                selected: false,
+                active: true,
+            }],
+        );
+        renderer.queue_preview(42, INSPECT_PREVIEW_LOD, 8, 8, vec![255; 8 * 8 * 4])?;
+        renderer.process_preview_uploads(&queue);
+        let rect = renderer.asset_rect(42).ok_or("photo rectangle missing")?;
+        let mut camera = Camera::default();
+        camera.resize(Vec2::new(64.0, 64.0), 1.0);
+        camera.world_center = glam::DVec2::new(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+        camera.log2_zoom = (64.0 / rect[2]).log2();
+        let uniform = CameraUniform::from_camera(camera, [0.0; 2], [64.0; 2]);
+        renderer.update_camera(&queue, uniform.with_pixel_grid(false));
+        let plain = sample_presented_pixel(&device, &queue, &mut renderer, wgpu::Color::BLACK, 64, 8, 12);
+        renderer.update_camera(&queue, uniform.with_pixel_grid(true));
+        let border = sample_presented_pixel(&device, &queue, &mut renderer, wgpu::Color::BLACK, 64, 8, 12);
+        let center = sample_presented_pixel(&device, &queue, &mut renderer, wgpu::Color::BLACK, 64, 12, 12);
+        assert!(
+            plain[0] > border[0].saturating_add(20),
+            "grid boundary must be visible"
+        );
+        assert!(center[0] >= 250, "grid must preserve the interior color");
+        Ok(())
     }
 
     #[test]
@@ -2961,6 +3818,7 @@ mod tests {
             &[SceneAsset {
                 grid_rect: None,
                 asset_key,
+                media_key: asset_key,
                 layout_index: 0,
                 resident: true,
                 aspect_ratio: 1.0,
@@ -2969,7 +3827,13 @@ mod tests {
                 straighten_degrees: 0.0,
                 crop_rect: [0.0, 0.0, 1.0, 1.0],
                 crop_editing: false,
-                canvas_rect: Some([0.0, 0.0, CHECKERBOARD_SOURCE as f32, CHECKERBOARD_SOURCE as f32]),
+                canvas_rotation_degrees: 0.0,
+                canvas_rect: Some([
+                    0.0,
+                    0.0,
+                    f64::from(CHECKERBOARD_SOURCE),
+                    f64::from(CHECKERBOARD_SOURCE),
+                ]),
                 selected: false,
                 active: true,
             }],
@@ -3106,6 +3970,409 @@ mod tests {
         );
     }
 
+    #[test]
+    #[allow(
+        clippy::expect_used,
+        clippy::panic,
+        clippy::too_many_lines,
+        reason = "live Metal/wgpu readback needs a sequential GPU setup and fails closed without an adapter"
+    )]
+    fn solid_display_p3_orange_at_actual_size_reads_back_without_a_window_capture() {
+        let Some((device, queue)) = request_test_gpu() else {
+            panic!("Metal/wgpu adapter required for the solid orange readback");
+        };
+        let physical = (CHECKERBOARD_VIEWPORT_CSS * CHECKERBOARD_DPI) as u32;
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let mut renderer = SyntheticRenderer::new(&device, format, 4);
+        renderer.set_layout(&queue, LayoutMode::Focus, 1);
+        let asset_key = 7_u128;
+        renderer.set_scene(
+            &queue,
+            &[SceneAsset {
+                grid_rect: None,
+                asset_key,
+                media_key: asset_key,
+                layout_index: 0,
+                resident: true,
+                aspect_ratio: 1.0,
+                color_seed: 1,
+                quarter_turns: 0,
+                straighten_degrees: 0.0,
+                crop_rect: [0.0, 0.0, 1.0, 1.0],
+                crop_editing: false,
+                canvas_rotation_degrees: 0.0,
+                canvas_rect: Some([
+                    0.0,
+                    0.0,
+                    f64::from(CHECKERBOARD_SOURCE),
+                    f64::from(CHECKERBOARD_SOURCE),
+                ]),
+                selected: false,
+                active: true,
+            }],
+        );
+        let orange = [216_u8, 69, 0];
+        renderer
+            .queue_preview(
+                asset_key,
+                INSPECT_PREVIEW_LOD,
+                CHECKERBOARD_SOURCE,
+                CHECKERBOARD_SOURCE,
+                solid_rgba(CHECKERBOARD_SOURCE, orange),
+            )
+            .expect("queue orange preview");
+        renderer.process_preview_uploads(&queue);
+
+        let mut camera = Camera::default();
+        camera.resize(
+            Vec2::new(CHECKERBOARD_VIEWPORT_CSS, CHECKERBOARD_VIEWPORT_CSS),
+            CHECKERBOARD_DPI,
+        );
+        let rect = WorldRect::from_xywh(
+            0.0,
+            0.0,
+            f64::from(CHECKERBOARD_SOURCE),
+            f64::from(CHECKERBOARD_SOURCE),
+        );
+        zoom_camera_to_actual_size(&mut camera, rect, f64::from(CHECKERBOARD_SOURCE));
+        renderer.update_camera(
+            &queue,
+            CameraUniform::from_camera(camera, [0.0, 0.0], [physical as f32, physical as f32]),
+        );
+
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("orange readback target"),
+            size: wgpu::Extent3d {
+                width: physical,
+                height: physical,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let bytes_per_row = physical
+            .saturating_mul(4)
+            .div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("orange readback buffer"),
+            size: u64::from(bytes_per_row.saturating_mul(physical)),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("orange encode"),
+        });
+        renderer.encode(
+            &mut encoder,
+            &target.create_view(&wgpu::TextureViewDescriptor::default()),
+            wgpu::Color {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 1.0,
+            },
+            [0, 0, physical, physical],
+            false,
+        );
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &target,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: Some(physical),
+                },
+            },
+            wgpu::Extent3d {
+                width: physical,
+                height: physical,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit(Some(encoder.finish()));
+        let slice = buffer.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| ());
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(Duration::from_secs(5)),
+            })
+            .expect("wait for orange readback");
+        let data = slice.get_mapped_range();
+        let origin = ((physical - CHECKERBOARD_SOURCE) / 2) as usize;
+        let sample = |x: usize, y: usize| -> [u8; 4] {
+            let row = y * bytes_per_row as usize;
+            let column = x * 4;
+            [
+                data[row + column],
+                data[row + column + 1],
+                data[row + column + 2],
+                data[row + column + 3],
+            ]
+        };
+        for y in 2..6 {
+            for x in 2..6 {
+                let pixel = sample(origin + x, origin + y);
+                assert!(
+                    pixel[0].abs_diff(orange[0]) <= 1
+                        && pixel[1].abs_diff(orange[1]) <= 1
+                        && pixel[2].abs_diff(orange[2]) <= 1
+                        && pixel[3] == 255,
+                    "presented orange at ({x},{y}) = {pixel:?}"
+                );
+            }
+        }
+        let outside = sample(1, 1);
+        assert_eq!(outside, [0, 0, 0, 255], "black clear must stay outside the image");
+    }
+
+    fn photo_srgb_clear(rgb: [u8; 3]) -> wgpu::Color {
+        // Same macOS sRGB-attachment decode as `viewport_host::clear_color`.
+        let decode = |channel: u8| {
+            let encoded = f64::from(channel) / 255.0;
+            if encoded <= 0.040_45 {
+                encoded / 12.92
+            } else {
+                ((encoded + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        wgpu::Color {
+            r: decode(rgb[0]),
+            g: decode(rgb[1]),
+            b: decode(rgb[2]),
+            a: 1.0,
+        }
+    }
+
+    #[allow(
+        clippy::expect_used,
+        clippy::too_many_lines,
+        reason = "the readback has to stay mapped until the sampled pixel is copied"
+    )]
+    pub fn sample_presented_pixel(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        renderer: &mut SyntheticRenderer,
+        clear: wgpu::Color,
+        physical: u32,
+        x: u32,
+        y: u32,
+    ) -> [u8; 4] {
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("photo background readback"),
+            size: wgpu::Extent3d {
+                width: physical,
+                height: physical,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let bytes_per_row = physical
+            .saturating_mul(4)
+            .div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("photo background readback buffer"),
+            size: u64::from(bytes_per_row.saturating_mul(physical)),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("photo background encode"),
+        });
+        renderer.encode(
+            &mut encoder,
+            &target.create_view(&wgpu::TextureViewDescriptor::default()),
+            clear,
+            [0, 0, physical, physical],
+            false,
+        );
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &target,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: Some(physical),
+                },
+            },
+            wgpu::Extent3d {
+                width: physical,
+                height: physical,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit(Some(encoder.finish()));
+        let slice = buffer.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| ());
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(Duration::from_secs(5)),
+            })
+            .expect("wait for photo background readback");
+        let data = slice.get_mapped_range();
+        let row = usize::try_from(y.min(physical.saturating_sub(1))).unwrap_or(0)
+            * usize::try_from(bytes_per_row).unwrap_or(0);
+        let column = usize::try_from(x.min(physical.saturating_sub(1)))
+            .unwrap_or(0)
+            .saturating_mul(4);
+        let pixel = [
+            data[row + column],
+            data[row + column + 1],
+            data[row + column + 2],
+            data[row + column + 3],
+        ];
+        drop(data);
+        buffer.unmap();
+        pixel
+    }
+
+    #[test]
+    #[allow(
+        clippy::expect_used,
+        clippy::panic,
+        clippy::too_many_lines,
+        reason = "live Metal/wgpu readback needs a sequential GPU setup and fails closed without an adapter"
+    )]
+    fn photo_backgrounds_and_a_fitted_flat_read_back_on_the_srgb_target() {
+        let Some((device, queue)) = request_test_gpu() else {
+            panic!("Metal/wgpu adapter required for the photo background readback");
+        };
+        let physical = 32_u32;
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let mut renderer = SyntheticRenderer::new(&device, format, 4);
+        renderer.set_layout(&queue, LayoutMode::Focus, 1);
+        let backgrounds = [
+            ([17_u8, 17, 16], "dark theme"),
+            ([237, 237, 232], "light theme"),
+            ([0, 0, 0], "black photo background"),
+        ];
+        for (rgb, label) in backgrounds {
+            let pixel = sample_presented_pixel(
+                &device,
+                &queue,
+                &mut renderer,
+                photo_srgb_clear(rgb),
+                physical,
+                0,
+                0,
+            );
+            assert!(
+                pixel[0].abs_diff(rgb[0]) <= 1
+                    && pixel[1].abs_diff(rgb[1]) <= 1
+                    && pixel[2].abs_diff(rgb[2]) <= 1
+                    && pixel[3] == 255,
+                "{label} read back {pixel:?}, palette {rgb:?}"
+            );
+        }
+
+        let source = 32_u32;
+        let asset_key = 9_u128;
+        renderer.set_scene(
+            &queue,
+            &[SceneAsset {
+                grid_rect: None,
+                asset_key,
+                media_key: asset_key,
+                layout_index: 0,
+                resident: true,
+                aspect_ratio: 1.0,
+                color_seed: 1,
+                quarter_turns: 0,
+                straighten_degrees: 0.0,
+                crop_rect: [0.0, 0.0, 1.0, 1.0],
+                crop_editing: false,
+                canvas_rotation_degrees: 0.0,
+                canvas_rect: Some([0.0, 0.0, f64::from(source), f64::from(source)]),
+                selected: false,
+                active: true,
+            }],
+        );
+        let green = [0_u8, 160, 40];
+        renderer
+            .queue_preview(
+                asset_key,
+                INSPECT_PREVIEW_LOD,
+                source,
+                source,
+                solid_rgba(source, green),
+            )
+            .expect("queue fitted flat");
+        renderer.process_preview_uploads(&queue);
+        assert!(
+            renderer.stats().textured_assets >= 1,
+            "fitted flat must reach the atlas before readback"
+        );
+
+        let mut camera = Camera::default();
+        camera.resize(Vec2::new(16.0, 16.0), 2.0);
+        let rect = WorldRect::from_xywh(0.0, 0.0, f64::from(source), f64::from(source));
+        camera.fit_world_rect(rect, 2.0);
+        let inset = camera.world_to_screen(DVec2::new(rect.min_x, rect.min_y)) * camera.dpi_scale;
+        assert!(
+            inset.x > 1.0 && inset.y > 1.0,
+            "fit margin should leave the framebuffer corner clear, got {inset:?}"
+        );
+        renderer.update_camera(
+            &queue,
+            CameraUniform::from_camera(camera, [0.0, 0.0], [physical as f32, physical as f32]),
+        );
+        let center = sample_presented_pixel(
+            &device,
+            &queue,
+            &mut renderer,
+            photo_srgb_clear([0, 0, 0]),
+            physical,
+            physical / 2,
+            physical / 2,
+        );
+        assert!(
+            center[0].abs_diff(green[0]) <= 1
+                && center[1].abs_diff(green[1]) <= 1
+                && center[2].abs_diff(green[2]) <= 1
+                && center[3] == 255,
+            "fitted flat center read back {center:?}"
+        );
+        let corner = sample_presented_pixel(
+            &device,
+            &queue,
+            &mut renderer,
+            photo_srgb_clear([0, 0, 0]),
+            physical,
+            0,
+            0,
+        );
+        assert_eq!(
+            corner,
+            [0, 0, 0, 255],
+            "fit margin must stay the black photo background"
+        );
+    }
+
     const JUSTIFIED_ASPECTS: [f64; 4] = [0.5, 1.0, 1.5, 4.0];
     const JUSTIFIED_COLORS: [[u8; 3]; 4] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0]];
     const JUSTIFIED_GRID_WIDTH: f64 = 320.0;
@@ -3194,6 +4461,7 @@ mod tests {
             .map(|index| SceneAsset {
                 grid_rect: None,
                 asset_key: (index + 1) as u128,
+                media_key: (index + 1) as u128,
                 layout_index: index,
                 resident: true,
                 aspect_ratio: JUSTIFIED_ASPECTS[index % 4] as f32,
@@ -3202,6 +4470,7 @@ mod tests {
                 straighten_degrees: 0.0,
                 crop_rect: [0.0, 0.0, 1.0, 1.0],
                 crop_editing: false,
+                canvas_rotation_degrees: 0.0,
                 canvas_rect: None,
                 selected: false,
                 active: index == 0,
@@ -3428,6 +4697,7 @@ mod tests {
         let asset = SceneAsset {
             grid_rect: Some([0.0, 0.0, 80.0, 60.0]),
             asset_key: 7,
+            media_key: 7,
             layout_index: 0,
             resident: true,
             aspect_ratio: 4.0 / 3.0,
@@ -3436,6 +4706,7 @@ mod tests {
             straighten_degrees: 0.0,
             crop_rect: [0.0, 0.0, 1.0, 1.0],
             crop_editing: false,
+            canvas_rotation_degrees: 0.0,
             canvas_rect: None,
             selected: false,
             active: true,
@@ -3445,15 +4716,23 @@ mod tests {
         let mut colors = HashMap::new();
         colors.insert(7, placeholder);
         let seeded = generate_scene_instances(
-            LayoutMode::Grid,
+            SceneView::new(LayoutMode::Grid),
             &[asset],
             &HashMap::new(),
             0.0,
+            CompareDetail::default(),
             None,
             &HashMap::new(),
         );
-        let painted =
-            generate_scene_instances(LayoutMode::Grid, &[asset], &HashMap::new(), 0.0, None, &colors);
+        let painted = generate_scene_instances(
+            SceneView::new(LayoutMode::Grid),
+            &[asset],
+            &HashMap::new(),
+            0.0,
+            CompareDetail::default(),
+            None,
+            &colors,
+        );
         for (channel, (got, want)) in seeded[0].color.iter().zip(seed).enumerate() {
             assert!(
                 (got - want).abs() < 1.0e-6,
@@ -3467,4 +4746,93 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    #[allow(
+        clippy::panic,
+        clippy::unnecessary_fold,
+        reason = "a live wgpu device counts instance uploads, and every staged rect must be visited"
+    )]
+    fn staging_a_canvas_window_publishes_one_instance_upload() {
+        let Some((device, queue)) = request_test_gpu() else {
+            panic!("Metal/wgpu adapter required to count canvas instance uploads");
+        };
+        let mut renderer = SyntheticRenderer::new(&device, wgpu::TextureFormat::Rgba8UnormSrgb, 1_024);
+        renderer.set_layout(&queue, LayoutMode::Canvas, 1_024);
+        let assets = (0..1_024)
+            .map(|index| SceneAsset {
+                grid_rect: None,
+                asset_key: u128::try_from(index).unwrap_or(0),
+                media_key: u128::try_from(index).unwrap_or(0),
+                layout_index: index,
+                resident: true,
+                aspect_ratio: 4.0 / 3.0,
+                color_seed: u32::try_from(index).unwrap_or(0),
+                quarter_turns: 0,
+                straighten_degrees: 0.0,
+                crop_rect: [0.0, 0.0, 1.0, 1.0],
+                crop_editing: false,
+                canvas_rotation_degrees: 0.0,
+                canvas_rect: Some([f64::from(u32::try_from(index).unwrap_or(0)), 0.0, 10.0, 10.0]),
+                selected: false,
+                active: index == 0,
+            })
+            .collect::<Vec<_>>();
+        renderer.set_scene(&queue, &assets);
+        assert_eq!(renderer.stats().instance_count, 1_024);
+        let one_upload = u64::try_from(std::mem::size_of::<RenderInstance>())
+            .unwrap_or(0)
+            .saturating_mul(1_024);
+
+        let before = renderer.stats().upload_bytes;
+        let changed = (0..1_024).fold(false, |changed, index| {
+            renderer.stage_asset_canvas_rect(
+                u128::try_from(index).unwrap_or(0),
+                [f64::from(u32::try_from(index).unwrap_or(0)) + 3.0, 4.0, 12.0, 8.0],
+            ) || changed
+        });
+        assert!(changed);
+        assert_eq!(renderer.stats().upload_bytes, before);
+        renderer.rebuild_canvas_presentation(&queue);
+        assert_eq!(renderer.stats().upload_bytes - before, one_upload);
+        let Some(moved) = renderer.asset_rect(7) else {
+            panic!("staged canvas rect");
+        };
+        assert!((moved[0] - 10.0).abs() < 1.0e-4);
+        assert!((moved[1] - 4.0).abs() < 1.0e-4);
+
+        let before_one = renderer.stats().upload_bytes;
+        assert!(renderer.update_asset_canvas_rect(&queue, 7, [9.0, 9.0, 12.0, 8.0]));
+        assert_eq!(renderer.stats().upload_bytes - before_one, one_upload);
+        let before_same = renderer.stats().upload_bytes;
+        assert!(renderer.update_asset_canvas_rect(&queue, 7, [9.0, 9.0, 12.0, 8.0]));
+        assert_eq!(renderer.stats().upload_bytes, before_same);
+    }
 }
+
+#[cfg(test)]
+#[path = "scene-media-bench.rs"]
+mod scene_media_bench;
+
+#[cfg(test)]
+#[path = "scene-media-tests.rs"]
+mod scene_media_tests;
+
+#[cfg(test)]
+#[path = "overview-marks-bench.rs"]
+mod overview_marks_bench;
+#[cfg(test)]
+#[path = "precise-world-tests.rs"]
+mod precise_world_tests;
+
+#[cfg(test)]
+#[path = "precise-world-bench.rs"]
+mod precise_world_bench;
+
+#[cfg(test)]
+#[path = "selection-bench.rs"]
+mod selection_bench;
+
+#[cfg(test)]
+#[path = "gesture-preview-bench.rs"]
+mod gesture_preview_bench;

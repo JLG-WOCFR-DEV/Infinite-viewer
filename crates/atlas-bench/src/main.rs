@@ -166,10 +166,29 @@ fn main() -> Result<()> {
         scenarios.push(run_input_replay(required_budget(profile, "input-replay")?)?);
     }
     if matches!(selected, "all" | "spatial-query-50k") {
-        scenarios.push(run_spatial_query(required_budget(profile, "spatial-query-50k")?)?);
+        scenarios.push(run_spatial_query(
+            required_budget(profile, "spatial-query-50k")?,
+            false,
+        )?);
+    }
+    if matches!(selected, "all" | "spatial-query-50k-oversized") {
+        scenarios.push(run_spatial_query(
+            required_budget(profile, "spatial-query-50k")?,
+            true,
+        )?);
     }
     if matches!(selected, "all" | "compare-layout-6") {
         scenarios.push(run_compare_layout(required_budget(profile, "compare-layout-6")?)?);
+    }
+    // Discrete Photo camera commands use the existing input budget, without relaxing it.
+    if selected == "focus-inspect-fill" {
+        scenarios.push(run_focus_fill(required_budget(profile, "input-replay")?)?);
+    }
+    if selected == "spatial-fit-motion" {
+        scenarios.push(run_spatial_fit_motion(required_budget(profile, "input-replay")?)?);
+    }
+    if matches!(selected, "all" | "gallery-motion-512") {
+        scenarios.push(run_gallery_motion(required_budget(profile, "input-replay")?)?);
     }
     for name in ["grid-reflow-50k", "grid-navigation-50k"] {
         if selected == "all" || selected == name {
@@ -253,7 +272,7 @@ fn parse_cli() -> Result<Cli> {
             "--gate" => gate = true,
             "--help" | "-h" => {
                 println!(
-                    "atlas-bench [--profile smoke|ci|workstation] [--scenario all|input-replay|spatial-query-50k|compare-layout-6|media-scheduler-100k|corpus] [--corpus-root PATH] [--gate] [--output PATH]"
+                    "atlas-bench [--profile smoke|ci|workstation] [--scenario all|input-replay|focus-inspect-fill|spatial-fit-motion|gallery-motion-512|spatial-query-50k|compare-layout-6|media-scheduler-100k|corpus] [--corpus-root PATH] [--gate] [--output PATH]"
                 );
                 std::process::exit(0);
             }
@@ -358,10 +377,19 @@ fn configured_controller() -> ViewportController {
     controller
 }
 
-fn run_spatial_query(budget: Budget) -> Result<ScenarioReport> {
-    let nodes = synthetic_scene(50_000);
+fn run_spatial_query(budget: Budget, oversized: bool) -> Result<ScenarioReport> {
+    let mut nodes = synthetic_scene(50_000);
+    if oversized {
+        nodes.push(SceneNode {
+            id: 50_000,
+            bounds: WorldRect::from_center_size([0.0, 0.0], [2_000_000_000.0, 2_000_000_000.0]),
+            z_index: 0.0,
+        });
+    }
     let mut spatial = SpatialHash::new(256.0);
+    let rebuild_started = Instant::now();
     spatial.rebuild(&nodes);
+    let rebuild_duration_ms = rebuild_started.elapsed().as_secs_f64() * 1_000.0;
     let mut output = Vec::with_capacity(2_048);
     let warmup_count = 128;
     for index in 0..warmup_count {
@@ -393,10 +421,20 @@ fn run_spatial_query(budget: Budget) -> Result<ScenarioReport> {
     let mut details = BTreeMap::new();
     details.insert("nodeCount".to_owned(), nodes.len().into());
     details.insert("bucketCount".to_owned(), spatial.bucket_count().into());
+    details.insert("bucketEntryCount".to_owned(), spatial.bucket_entry_count().into());
+    details.insert(
+        "oversizedNodeCount".to_owned(),
+        spatial.oversized_node_count().into(),
+    );
+    details.insert("rebuildDurationMs".to_owned(), rebuild_duration_ms.into());
     details.insert("maximumVisible".to_owned(), maximum_visible.into());
     details.insert("sampleClock".to_owned(), "threadCpuTime".into());
     Ok(scenario_report(
-        "spatial-query-50k",
+        if oversized {
+            "spatial-query-50k-oversized"
+        } else {
+            "spatial-query-50k"
+        },
         &samples,
         warmup_count,
         measured_duration_ms,
@@ -445,6 +483,148 @@ fn run_compare_layout(budget: Budget) -> Result<ScenarioReport> {
         measured_duration_ms,
         budget,
         details,
+    ))
+}
+
+fn run_focus_fill(budget: Budget) -> Result<ScenarioReport> {
+    const WARMUP_COUNT: usize = 1_024;
+    let mut controller = ViewportController::default();
+    controller.camera.resize([1_200.0, 800.0].into(), 2.0);
+    let rect = WorldRect::from_xywh(100.0, 50.0, 400.0, 200.0);
+    for _ in 0..WARMUP_COUNT {
+        controller.animate_fill_world_rect(black_box(rect), 0.28);
+        controller.tick(0.28);
+        black_box(controller.camera);
+    }
+    let mut samples = LatencyHistogram::new();
+    let measured = Instant::now();
+    loop {
+        let started = sample_clock_now()?;
+        controller.animate_fill_world_rect(black_box(rect), 0.28);
+        controller.tick(0.28);
+        black_box(controller.camera);
+        samples.observe(sample_clock_elapsed_us(started)?);
+        if samples.observed >= budget.minimum_samples
+            && measured.elapsed().as_millis() >= u128::from(budget.minimum_duration_ms)
+        {
+            break;
+        }
+    }
+    let mut details = BTreeMap::new();
+    details.insert("budgetSource".to_owned(), "input-replay".into());
+    details.insert("sampleClock".to_owned(), "threadCpuTime".into());
+    Ok(scenario_report(
+        "focus-inspect-fill",
+        &samples,
+        WARMUP_COUNT,
+        measured.elapsed().as_secs_f64() * 1_000.0,
+        budget,
+        details,
+    ))
+}
+
+fn run_spatial_fit_motion(budget: Budget) -> Result<ScenarioReport> {
+    const WARMUP_COUNT: usize = 128;
+    let mut controller = ViewportController::default();
+    if !controller.set_zoom_limits([-32.0, 32.0]) {
+        bail!("document zoom limits rejected");
+    }
+    let mut frame = 0_usize;
+    let mut work = || {
+        if frame.is_multiple_of(30) {
+            let rect = if frame.is_multiple_of(60) {
+                WorldRect::from_xywh(0.0, 0.0, 900_000_000.0, 120.0)
+            } else {
+                WorldRect::from_xywh(900_000_000.0, 0.0, 120.0, 120.0)
+            };
+            controller.animate_spatial_fit(rect, 24.0, 0.28);
+        }
+        controller.apply(ViewportInputEvent::Tick {
+            dt_ms: 1000.0 / 120.0,
+        });
+        black_box(controller.camera);
+        frame += 1;
+    };
+    for _ in 0..WARMUP_COUNT {
+        work();
+    }
+    let mut samples = LatencyHistogram::new();
+    let measured = Instant::now();
+    loop {
+        let started = sample_clock_now()?;
+        work();
+        samples.observe(sample_clock_elapsed_us(started)?);
+        if samples.observed >= budget.minimum_samples
+            && measured.elapsed().as_millis() >= u128::from(budget.minimum_duration_ms)
+        {
+            break;
+        }
+    }
+    Ok(scenario_report("spatial-fit-motion",&samples,WARMUP_COUNT,measured.elapsed().as_secs_f64()*1000.0,budget,
+        BTreeMap::from([("budgetSource".to_owned(),"input-replay".into()),("sampleClock".to_owned(),"threadCpuTime".into()),("retargetEveryFrames".to_owned(),30.into()),("scope".to_owned(),"CPU camera interpolation and retargeting over 900 million world units; excludes SQLite, IPC, GPU, decoding and full frames".into())])))
+}
+
+fn run_gallery_motion(budget: Budget) -> Result<ScenarioReport> {
+    use viewport_engine::{GalleryMotion, GalleryPose, gallery_focus_destination};
+    const WARMUP_COUNT: usize = 128;
+    let grid: Vec<_> = (0..512_u128)
+        .map(|key| GalleryPose {
+            key,
+            rect: WorldRect::from_xywh((key % 8) as f64 * 176.0, (key / 8) as f64 * 128.0, 160.0, 112.0),
+            opacity: 1.0,
+            active: key == 12,
+        })
+        .collect();
+    let photo = GalleryPose {
+        rect: WorldRect::from_xywh(200.0, 64.0, 960.0, 672.0),
+        ..grid[12]
+    };
+    let target = gallery_focus_destination(&grid, photo);
+    let mut motion = GalleryMotion::between(grid.clone(), target.clone(), 0.24);
+    let mut frame = 0_usize;
+    let mut work = || {
+        if frame.is_multiple_of(30) {
+            motion = GalleryMotion::between(
+                motion.sample(),
+                if frame.is_multiple_of(60) {
+                    target.clone()
+                } else {
+                    grid.clone()
+                },
+                0.24,
+            );
+        }
+        motion.advance(1.0 / 120.0);
+        black_box(motion.sample());
+        frame += 1;
+    };
+    for _ in 0..WARMUP_COUNT {
+        work();
+    }
+    let mut samples = LatencyHistogram::new();
+    let measured = Instant::now();
+    loop {
+        let started = sample_clock_now()?;
+        work();
+        samples.observe(sample_clock_elapsed_us(started)?);
+        if samples.observed >= budget.minimum_samples
+            && measured.elapsed().as_millis() >= u128::from(budget.minimum_duration_ms)
+        {
+            break;
+        }
+    }
+    Ok(scenario_report(
+        "gallery-motion-512",
+        &samples,
+        WARMUP_COUNT,
+        measured.elapsed().as_secs_f64() * 1_000.0,
+        budget,
+        BTreeMap::from([
+            ("itemCount".to_owned(), 512.into()),
+            ("budgetSource".to_owned(), "input-replay".into()),
+            ("sampleClock".to_owned(), "threadCpuTime".into()),
+            ("retargetEveryFrames".to_owned(), 30.into()),
+        ]),
     ))
 }
 

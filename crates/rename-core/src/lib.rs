@@ -10,6 +10,7 @@ use thiserror::Error;
 mod collision;
 mod journal;
 mod native_name;
+mod owner;
 mod planner;
 mod render;
 
@@ -23,6 +24,7 @@ pub use journal::{
     RenameOperationLineage, RenameOperationState,
 };
 pub use native_name::{NativeNameError, StagingNonce, staging_leaf_name, validate_native_leaf};
+pub use owner::{RenameEntryRoot, RenameOwner, SourceQueryRenameContext};
 
 pub use planner::{
     MAX_RENAME_BATCH_ENTRIES, NativeTimestamp, PlanAction, PlanError, PlanOptions, RenameCandidate,

@@ -7,7 +7,7 @@
 
 #![deny(missing_docs)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
@@ -19,9 +19,10 @@ use atlas_catalog_store::{
 use atlas_native_path_key::{NativePathKey, NativePathKeyError};
 use atlas_rename_core::{
     MAX_RENAME_BATCH_ENTRIES, MissingValuePolicy, ParseError, PixelDimensions, PlanError, PlanOptions,
-    PreparedRenameEntry, PreparedRenameOperation, RenameCandidate, RenameEntryState, RenameFingerprint,
-    RenameOperationState, RenameSnapshot, RenameValues, UndoRenameCandidate, VariableMap, parse_template,
-    plan_renames, plan_undo_rename,
+    PreparedRenameEntry, PreparedRenameOperation, RenameCandidate, RenameEntryRoot, RenameEntryState,
+    RenameFingerprint, RenameOperationState, RenameOwner, RenameSnapshot, RenameValues,
+    SourceQueryRenameContext, UndoRenameCandidate, VariableMap, parse_template, plan_renames,
+    plan_undo_rename,
 };
 use atlas_rename_fs::{
     MAX_PREFLIGHT_DIRECTORY_ENTRIES, NativeRenameMutationError, NativeRenamePreflightError, RenamePathState,
@@ -244,19 +245,7 @@ pub fn rename_operation_report(
     let entries = operation
         .entries
         .iter()
-        .map(|entry| {
-            Ok(RenameOperationReportEntry {
-                entry_index: entry.entry_index,
-                asset_id: entry.asset_id,
-                location_id: entry.location_id,
-                source_name: display_leaf(&entry.source_path)?,
-                target_name: display_leaf(&entry.target_path)?,
-                state: entry.state,
-                updated_at_ms: entry.updated_at_ms,
-                attention_required: entry.failure_code.is_some()
-                    || entry.state == RenameEntryState::NeedsAttention,
-            })
-        })
+        .map(redacted_report_entry)
         .collect::<Result<Vec<_>, RenameExecutionError>>()?;
     Ok(Some(RenameOperationReport {
         operation_id,
@@ -268,6 +257,99 @@ pub fn rename_operation_report(
             || operation.state == RenameOperationState::NeedsAttention,
         entries,
     }))
+}
+
+/// Redacted aggregate report with explicit query ownership and frozen physical roots.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SourceQueryRenameReport {
+    /// Semantic query owner; never a root identifier.
+    pub query_id: Uuid,
+    /// Opaque operation identity.
+    pub operation_id: Uuid,
+    /// Current durable state.
+    pub state: RenameOperationState,
+    /// Current journal revision.
+    pub revision: u64,
+    /// Last durable update timestamp.
+    pub updated_at_ms: i64,
+    /// Whether automatic recovery requires human intervention.
+    pub attention_required: bool,
+    /// Exhaustive lines with each entry's actual root identity.
+    pub entries: Vec<SourceQueryRenameReportEntry>,
+}
+
+/// A redacted aggregate entry whose root is frozen independently of current membership.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SourceQueryRenameReportEntry {
+    /// Actual catalogue root of this physical entry.
+    pub root_id: Uuid,
+    /// Display leaves, stable identities and durable state without native capabilities.
+    pub entry: RenameOperationReportEntry,
+}
+
+/// Reads a report in the query namespace, even after sources leave that query.
+///
+/// # Errors
+/// Rejects malformed journal evidence and unsupported native display leaves.
+pub fn source_query_rename_operation_report(
+    store: &mut CatalogStore,
+    query_id: Uuid,
+    operation_id: Uuid,
+) -> Result<Option<SourceQueryRenameReport>, RenameExecutionError> {
+    let Some(status) = store.source_query_rename_operation_status(query_id, operation_id)? else {
+        return Ok(None);
+    };
+    let operation = if status.state == RenameOperationState::Completed {
+        store.completed_rename_operation_evidence(operation_id)?
+    } else if status.state.is_terminal() {
+        None
+    } else {
+        store
+            .load_unresolved_rename_operations()?
+            .into_iter()
+            .find(|operation| operation.operation_id == operation_id)
+    };
+    let Some(operation) = operation else {
+        return Ok(None);
+    };
+    if !matches!(operation.owner, RenameOwner::SourceQuery(context) if context.query_id == query_id) {
+        return Err(CatalogError::MalformedRenameJournal.into());
+    }
+    let entries = operation
+        .entries
+        .iter()
+        .map(|entry| {
+            Ok(SourceQueryRenameReportEntry {
+                root_id: entry.root_id,
+                entry: redacted_report_entry(entry)?,
+            })
+        })
+        .collect::<Result<Vec<_>, RenameExecutionError>>()?;
+    Ok(Some(SourceQueryRenameReport {
+        query_id,
+        operation_id,
+        state: operation.state,
+        revision: operation.revision,
+        updated_at_ms: operation.updated_at_ms,
+        attention_required: operation.failure_code.is_some()
+            || operation.state == RenameOperationState::NeedsAttention,
+        entries,
+    }))
+}
+
+fn redacted_report_entry(
+    entry: &RenameJournalEntryRecord,
+) -> Result<RenameOperationReportEntry, RenameExecutionError> {
+    Ok(RenameOperationReportEntry {
+        entry_index: entry.entry_index,
+        asset_id: entry.asset_id,
+        location_id: entry.location_id,
+        source_name: display_leaf(&entry.source_path)?,
+        target_name: display_leaf(&entry.target_path)?,
+        state: entry.state,
+        updated_at_ms: entry.updated_at_ms,
+        attention_required: entry.failure_code.is_some() || entry.state == RenameEntryState::NeedsAttention,
+    })
 }
 
 /// Fail-closed forward-execution failure without native path contents.
@@ -408,6 +490,54 @@ pub fn prepare_batch_rename(
     operation_id: Uuid,
     created_at_ms: i64,
 ) -> Result<PreparedBatchRename, RenameExecutionError> {
+    prepare_batch_rename_scoped(
+        store,
+        root_id,
+        selections,
+        template_source,
+        operation_id,
+        created_at_ms,
+        None,
+    )
+}
+
+/// Prepares one physical plan across all explicitly selected aggregate locations.
+/// Verified overlapping paths consume one sequence value; distinct copies remain separate.
+///
+/// # Errors
+/// Rejects stale context, invalid depth/membership, changed files and the existing plan/preflight errors.
+pub fn prepare_source_query_batch_rename(
+    store: &CatalogStore,
+    context: SourceQueryRenameContext,
+    selections: &[BatchRenameSelection],
+    template_source: &str,
+    operation_id: Uuid,
+    created_at_ms: i64,
+) -> Result<PreparedBatchRename, RenameExecutionError> {
+    let first = selections
+        .first()
+        .ok_or(RenameExecutionError::PreviewPlan(PlanError::EmptyBatch))?;
+    let root_id = store.validate_source_query_rename_location(context, first.asset_id, first.location_id)?;
+    prepare_batch_rename_scoped(
+        store,
+        root_id,
+        selections,
+        template_source,
+        operation_id,
+        created_at_ms,
+        Some(context),
+    )
+}
+
+fn prepare_batch_rename_scoped(
+    store: &CatalogStore,
+    root_id: Uuid,
+    selections: &[BatchRenameSelection],
+    template_source: &str,
+    operation_id: Uuid,
+    created_at_ms: i64,
+    query: Option<SourceQueryRenameContext>,
+) -> Result<PreparedBatchRename, RenameExecutionError> {
     if root_id.is_nil()
         || operation_id.is_nil()
         || selections
@@ -425,10 +555,18 @@ pub fn prepare_batch_rename(
     let template = parse_template(template_source).map_err(RenameExecutionError::PreviewTemplate)?;
     let mut candidates = Vec::with_capacity(selections.len());
     let mut source_parents = BTreeSet::new();
+    let mut physical_sources = HashSet::new();
+    let mut roots = std::collections::HashMap::new();
 
     for (index, selection) in selections.iter().copied().enumerate() {
         let resolved = store.resolve_native_location(selection.asset_id, selection.location_id)?;
-        if resolved.root_id != root_id {
+        if let Some(context) = query {
+            store.validate_source_query_rename_location(
+                context,
+                selection.asset_id,
+                selection.location_id,
+            )?;
+        } else if resolved.root_id != root_id {
             return Err(RenameExecutionError::InvalidSelectionIdentity);
         }
         let source_path =
@@ -444,6 +582,10 @@ pub fn prepare_batch_rename(
         {
             return Err(RenameExecutionError::SourceChanged);
         }
+        if query.is_some() && !physical_sources.insert(source_path.clone()) {
+            continue;
+        }
+        roots.insert(selection.location_id, resolved.root_id);
         let parent = resolved
             .path
             .parent()
@@ -503,9 +645,22 @@ pub fn prepare_batch_rename(
         })
         .collect::<Result<Vec<_>, RenameExecutionError>>()?;
     let preflight = preflight_rename(&plan).map_err(RenameExecutionError::PreviewPreflight)?;
-    let operation = preflight
+    let mut operation = preflight
         .prepare_operation(operation_id, root_id, created_at_ms, &plan)
         .map_err(RenameExecutionError::PreviewPreflight)?;
+    if let Some(context) = query {
+        let bindings = operation
+            .entries()
+            .iter()
+            .map(|entry| RenameEntryRoot {
+                location_id: entry.location_id(),
+                root_id: roots[&entry.location_id()],
+            })
+            .collect();
+        operation = operation.with_source_query(context, bindings).map_err(|error| {
+            RenameExecutionError::PreviewPreflight(NativeRenamePreflightError::Journal(error))
+        })?;
+    }
     Ok(PreparedBatchRename {
         operation,
         entries: entries.into_boxed_slice(),
@@ -617,7 +772,27 @@ pub fn prepare_batch_rename_undo(
     }
     prepare_rename_undo_preview_inner(
         store,
-        Some(expected_root_id),
+        Some(RenameOwner::Root(expected_root_id)),
+        completed_operation_id,
+        undo_operation_id,
+        created_at_ms,
+    )
+}
+
+/// Prepares the exact inverse of one completed aggregate operation in the same query scope.
+///
+/// # Errors
+/// Rejects another owner, stale query revision or contradictory filesystem evidence.
+pub fn prepare_source_query_batch_rename_undo(
+    store: &mut CatalogStore,
+    context: SourceQueryRenameContext,
+    completed_operation_id: Uuid,
+    undo_operation_id: Uuid,
+    created_at_ms: i64,
+) -> Result<PreparedBatchRename, RenameExecutionError> {
+    prepare_rename_undo_preview_inner(
+        store,
+        Some(RenameOwner::SourceQuery(context)),
         completed_operation_id,
         undo_operation_id,
         created_at_ms,
@@ -626,7 +801,7 @@ pub fn prepare_batch_rename_undo(
 
 fn prepare_rename_undo_preview_inner(
     store: &mut CatalogStore,
-    expected_root_id: Option<Uuid>,
+    expected_owner: Option<RenameOwner>,
     completed_operation_id: Uuid,
     undo_operation_id: Uuid,
     created_at_ms: i64,
@@ -637,9 +812,42 @@ fn prepare_rename_undo_preview_inner(
     let completed = store
         .completed_rename_operation_evidence(completed_operation_id)?
         .ok_or(RenameExecutionError::OperationNotFound)?;
-    if expected_root_id.is_some_and(|root_id| root_id != completed.root_id) {
+    if expected_owner.is_some_and(|expected| match (expected, completed.owner) {
+        (RenameOwner::Root(a), RenameOwner::Root(b)) => a != b,
+        (RenameOwner::SourceQuery(a), RenameOwner::SourceQuery(b)) => a.query_id != b.query_id,
+        _ => true,
+    }) {
         return Err(RenameExecutionError::InvalidSelectionIdentity);
     }
+    let query_context = if let RenameOwner::SourceQuery(previous) = completed.owner {
+        let query = store.source_query(previous.query_id)?;
+        let context = match expected_owner {
+            Some(RenameOwner::SourceQuery(context)) => context,
+            _ => SourceQueryRenameContext {
+                query_id: previous.query_id,
+                expected_revision: query.revision,
+            },
+        };
+        if context.expected_revision != query.revision {
+            return Err(CatalogError::SourceQueryRevisionConflict {
+                query_id: query.query_id,
+                expected: context.expected_revision,
+                actual: query.revision,
+            }
+            .into());
+        }
+        Some(context)
+    } else {
+        None
+    };
+    let roots = completed
+        .entries
+        .iter()
+        .map(|entry| RenameEntryRoot {
+            location_id: entry.location_id,
+            root_id: entry.root_id,
+        })
+        .collect();
     let root_id = completed.root_id;
     let mut candidates = Vec::with_capacity(completed.entries.len());
     for entry in completed.entries {
@@ -669,12 +877,17 @@ fn prepare_rename_undo_preview_inner(
             })
         })
         .collect::<Result<Vec<_>, RenameExecutionError>>()?;
-    let operation = preflight_rename(&plan)
+    let mut operation = preflight_rename(&plan)
         .map_err(RenameExecutionError::UndoPreflight)?
         .prepare_operation(undo_operation_id, root_id, created_at_ms, &plan)
         .map_err(RenameExecutionError::UndoPreflight)?
         .with_undo_parent(completed_operation_id)
         .map_err(|error| RenameExecutionError::UndoPreflight(NativeRenamePreflightError::Journal(error)))?;
+    if let Some(context) = query_context {
+        operation = operation.with_source_query(context, roots).map_err(|error| {
+            RenameExecutionError::UndoPreflight(NativeRenamePreflightError::Journal(error))
+        })?;
+    }
     Ok(PreparedBatchRename {
         operation,
         entries: entries.into_boxed_slice(),
@@ -817,6 +1030,7 @@ fn execute_prepared_rename_with_hook(
     hook.reach(ExecutionBoundary::BeforePrepare)?;
     store.prepare_rename_operation(operation)?;
     hook.reach(ExecutionBoundary::AfterPrepare)?;
+    store.validate_rename_operation_roots(operation.operation_id())?;
     let mut timestamp = MonotonicTimestamp::new(operation.created_at_ms());
     let operation_id = operation.operation_id();
     hook.reach(ExecutionBoundary::BeforeOperationCheckpoint(
@@ -1444,6 +1658,13 @@ fn recover_unresolved_forward_rename(
     {
         return Err(RenameExecutionError::RecoveryConflict);
     }
+    match store.validate_rename_operation_roots(operation.operation_id) {
+        Ok(()) => {}
+        Err(CatalogError::RenameSourceChanged { .. }) => {
+            return fence_recovery_conflict(store, &operation, &mut timestamp, clock);
+        }
+        Err(error) => return Err(error.into()),
+    }
     if operation.state == RenameOperationState::Prepared {
         recover_prepared_phase(store, &mut operation, &mut timestamp, clock)?;
     }
@@ -1887,6 +2108,682 @@ mod tests {
         assert!(directory.path().join("photo-02.png").exists());
         assert!(!directory.path().join("first.png").exists());
         assert!(!directory.path().join("second.png").exists());
+        Ok(())
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn rename_updates_overlapping_source_aliases_before_a_watcher_rescan()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use atlas_catalog_store::{BrowseClassificationFilter, BrowseSort};
+        let directory = tempfile::tempdir()?;
+        let parent = directory.path().join("parent");
+        let child = parent.join("child");
+        let copy = directory.path().join("copy");
+        fs::create_dir_all(&child)?;
+        fs::create_dir(&copy)?;
+        write_png(&child.join("before.png"), 1)?;
+        fs::copy(child.join("before.png"), copy.join("copy.png"))?;
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let parent_root = store
+            .apply_scan_report(&scan_root(
+                &parent,
+                ScanOptions {
+                    recursive: true,
+                    ..ScanOptions::default()
+                },
+            )?)?
+            .root_id;
+        let child_root = store
+            .apply_scan_report(&scan_root(&child, ScanOptions::default())?)?
+            .root_id;
+        let copy_root = store
+            .apply_scan_report(&scan_root(&copy, ScanOptions::default())?)?
+            .root_id;
+        store.choose_sources(
+            &[
+                (parent_root, "Parent".into()),
+                (child_root, "Child".into()),
+                (copy_root, "Copy".into()),
+            ],
+            1,
+        )?;
+        let query = store.create_source_query(&[parent_root, child_root, copy_root], 1)?;
+        let filter = BrowseClassificationFilter::default();
+        let sort = BrowseSort::default();
+        let before = store.source_query_page(query.query_id, query.revision, &filter, sort, 0, 20)?;
+        assert_eq!(before.total, 2);
+        let old_alias = store.list_browse_assets(parent_root, 0, 10)?.assets[0].clone();
+        let selected = store.list_browse_assets(child_root, 0, 10)?.assets[0].clone();
+        store.update_asset_classification(old_alias.asset_id, 4, false, None, 2)?;
+        store.update_asset_classification(selected.asset_id, 5, true, Some("yellow"), 2)?;
+        let preview = prepare_batch_rename(
+            &store,
+            child_root,
+            &[BatchRenameSelection {
+                asset_id: selected.asset_id,
+                location_id: selected.location_key,
+            }],
+            "after.{ext}",
+            Uuid::new_v4(),
+            10,
+        )?;
+        let operation = preview.into_operation();
+        execute_prepared_rename(&mut store, &operation, &mut FixedClock { value: 10 })?;
+        let alias = store.resolve_native_location(old_alias.asset_id, old_alias.location_key)?;
+        assert_eq!(alias.path, child.join("after.png").canonicalize()?);
+        let current = store.source_query(query.query_id)?;
+        let after = store.source_query_page(query.query_id, current.revision, &filter, sort, 0, 20)?;
+        assert_eq!(after.total, 2);
+        assert_eq!(
+            after
+                .items
+                .iter()
+                .map(|item| item.item_id)
+                .collect::<BTreeSet<_>>(),
+            before.items.iter().map(|item| item.item_id).collect()
+        );
+        assert!(copy.join("copy.png").exists());
+        let undo = prepare_batch_rename_undo(
+            &mut store,
+            child_root,
+            operation.operation_id(),
+            Uuid::new_v4(),
+            100,
+        )?;
+        execute_prepared_rename(&mut store, &undo.into_operation(), &mut FixedClock { value: 100 })?;
+        assert_eq!(
+            store
+                .resolve_native_location(old_alias.asset_id, old_alias.location_key)?
+                .path,
+            child.join("before.png").canonicalize()?
+        );
+        assert_eq!(store.list_browse_assets(parent_root, 0, 10)?.assets[0].rating, 4);
+        assert_eq!(store.list_browse_assets(child_root, 0, 10)?.assets[0].rating, 5);
+        assert_eq!(store.list_browse_assets(copy_root, 0, 10)?.assets[0].rating, 0);
+        assert_eq!(
+            fs::read(child.join("before.png"))?,
+            fs::read(copy.join("copy.png"))?
+        );
+        Ok(())
+    }
+
+    fn assert_source_query_completed_report(
+        store: &mut CatalogStore,
+        query_id: Uuid,
+        operation_id: Uuid,
+        roots: [Uuid; 2],
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let report = source_query_rename_operation_report(store, query_id, operation_id)?
+            .ok_or("missing query report")?;
+        assert_eq!(report.query_id, query_id);
+        assert_eq!(
+            report
+                .entries
+                .iter()
+                .map(|entry| entry.root_id)
+                .collect::<Vec<_>>(),
+            roots.to_vec()
+        );
+        assert_eq!(
+            report
+                .entries
+                .iter()
+                .map(|entry| entry.entry.target_name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["photo-01.png", "photo-02.png"]
+        );
+        assert!(source_query_rename_operation_report(store, Uuid::new_v4(), operation_id)?.is_none());
+        assert!(rename_operation_report(store, roots[0], operation_id)?.is_none());
+        assert_eq!(
+            store
+                .source_query_rename_operation_status(query_id, operation_id)?
+                .ok_or("missing query status")?
+                .action,
+            atlas_catalog_store::UserRenameOperationAction::Undo
+        );
+
+        Ok(())
+    }
+
+    fn assert_source_query_undo_history(
+        store: &mut CatalogStore,
+        query_id: Uuid,
+        forward_id: Uuid,
+        undo_id: Uuid,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let history = store.list_source_query_rename_operations(query_id, None, 10)?;
+        assert_eq!(history.operations.len(), 2);
+        assert_eq!(history.operations[0].operation_id, undo_id);
+        assert_eq!(history.operations[1].operation_id, forward_id);
+        assert_eq!(
+            history.operations[0].lineage,
+            atlas_rename_core::RenameOperationLineage::Undo {
+                parent_operation_id: forward_id,
+            }
+        );
+        assert!(
+            history
+                .operations
+                .iter()
+                .all(|operation| operation.action == atlas_catalog_store::UserRenameOperationAction::None)
+        );
+        assert_eq!(
+            store
+                .source_query_rename_operation_status(query_id, undo_id)?
+                .ok_or("missing Undo status")?,
+            history.operations[0]
+        );
+        let report =
+            source_query_rename_operation_report(store, query_id, undo_id)?.ok_or("missing Undo report")?;
+        assert_eq!(report.entries.len(), 2);
+        assert!(
+            report
+                .entries
+                .iter()
+                .all(|entry| entry.entry.target_name == "before.png")
+        );
+        Ok(())
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn source_query_batch_commits_two_real_roots_as_one_operation() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let first = tempfile::tempdir()?;
+        let second = tempfile::tempdir()?;
+        write_png(&first.path().join("before.png"), 1)?;
+        fs::copy(first.path().join("before.png"), second.path().join("before.png"))?;
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let a = store
+            .apply_scan_report(&scan_root(first.path(), ScanOptions::default())?)?
+            .root_id;
+        let b = store
+            .apply_scan_report(&scan_root(second.path(), ScanOptions::default())?)?
+            .root_id;
+        store.choose_sources(&[(a, "First".into()), (b, "Second".into())], 1)?;
+        let query = store.create_source_query(&[a, b], 1)?;
+        let assets = [
+            store.list_browse_assets(a, 0, 1)?.assets[0].clone(),
+            store.list_browse_assets(b, 0, 1)?.assets[0].clone(),
+        ];
+        let selections = assets
+            .iter()
+            .map(|asset| BatchRenameSelection {
+                asset_id: asset.asset_id,
+                location_id: asset.location_key,
+            })
+            .collect::<Vec<_>>();
+        let context = SourceQueryRenameContext {
+            query_id: query.query_id,
+            expected_revision: query.revision,
+        };
+        let preview = prepare_source_query_batch_rename(
+            &store,
+            context,
+            &selections,
+            &["photo-", "{seq:00}", ".", "{ext}"].concat(),
+            Uuid::new_v4(),
+            10,
+        )?;
+        assert_eq!(preview.entries()[0].target_name, "photo-01.png");
+        assert_eq!(preview.entries()[1].target_name, "photo-02.png");
+        let operation = preview.into_operation();
+        assert_eq!(operation.owner(), RenameOwner::SourceQuery(context));
+        execute_prepared_rename(&mut store, &operation, &mut FixedClock { value: 10 })?;
+        assert_eq!(
+            store.list_browse_assets(a, 0, 1)?.assets[0].location_key,
+            assets[0].location_key
+        );
+        assert_eq!(
+            store.list_browse_assets(b, 0, 1)?.assets[0].location_key,
+            assets[1].location_key
+        );
+        assert_eq!(
+            fs::read(first.path().join("photo-01.png"))?,
+            fs::read(second.path().join("photo-02.png"))?
+        );
+        let completed = store
+            .completed_rename_operation_evidence(operation.operation_id())?
+            .ok_or("missing completed batch")?;
+        assert_eq!(completed.entries.len(), 2);
+        assert_eq!(completed.owner, RenameOwner::SourceQuery(context));
+        assert_source_query_completed_report(&mut store, query.query_id, operation.operation_id(), [a, b])?;
+        assert_eq!(
+            completed
+                .entries
+                .iter()
+                .map(|entry| entry.root_id)
+                .collect::<Vec<_>>(),
+            vec![a, b]
+        );
+        assert!(
+            store
+                .rename_operation_status(a, operation.operation_id())?
+                .is_none()
+        );
+        assert!(matches!(
+            prepare_batch_rename_undo(&mut store, a, operation.operation_id(), Uuid::new_v4(), 100),
+            Err(RenameExecutionError::InvalidSelectionIdentity)
+        ));
+        let current = store.source_query(query.query_id)?;
+        let fabricated = prepare_source_query_batch_rename(
+            &store,
+            SourceQueryRenameContext {
+                query_id: query.query_id,
+                expected_revision: current.revision,
+            },
+            &selections,
+            &["fabricated-", "{seq:00}", ".", "{ext}"].concat(),
+            Uuid::new_v4(),
+            90,
+        )?
+        .into_operation()
+        .with_undo_parent(operation.operation_id())?;
+        assert!(matches!(
+            store.prepare_rename_operation(&fabricated),
+            Err(CatalogError::RenameUndoParentInvalid)
+        ));
+        assert!(store.load_unresolved_rename_operations()?.is_empty());
+        let removed = store.set_source_query_members(query.query_id, current.revision, &[a], 99)?;
+        assert!(
+            source_query_rename_operation_report(&mut store, query.query_id, operation.operation_id())?
+                .is_some()
+        );
+        let undo = prepare_source_query_batch_rename_undo(
+            &mut store,
+            SourceQueryRenameContext {
+                query_id: query.query_id,
+                expected_revision: removed.revision,
+            },
+            operation.operation_id(),
+            Uuid::new_v4(),
+            100,
+        )?
+        .into_operation();
+        execute_prepared_rename(&mut store, &undo, &mut FixedClock { value: 100 })?;
+        assert_source_query_undo_history(
+            &mut store,
+            query.query_id,
+            operation.operation_id(),
+            undo.operation_id(),
+        )?;
+        assert!(first.path().join("before.png").exists());
+        assert!(second.path().join("before.png").exists());
+        assert!(!first.path().join("photo-01.png").exists());
+        assert!(!second.path().join("photo-02.png").exists());
+        Ok(())
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn source_query_durable_revision_reservation_and_recovery_are_atomic()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let first = directory.path().join("first");
+        let second = directory.path().join("second");
+        fs::create_dir(&first)?;
+        fs::create_dir(&second)?;
+        write_png(&first.join("before.png"), 1)?;
+        write_png(&second.join("before.png"), 2)?;
+        let config =
+            atlas_catalog_store::CatalogStoreConfig::local_default(directory.path().join("catalog.sqlite3"));
+        let mut store = CatalogStore::open(&config)?;
+        let a = store
+            .apply_scan_report(&scan_root(&first, ScanOptions::default())?)?
+            .root_id;
+        let b = store
+            .apply_scan_report(&scan_root(&second, ScanOptions::default())?)?
+            .root_id;
+        store.choose_sources(&[(a, "First".into()), (b, "Second".into())], 1)?;
+        let query = store.create_source_query(&[a, b], 1)?;
+        let selections = [a, b]
+            .iter()
+            .map(|root| {
+                let asset = store.list_browse_assets(*root, 0, 1)?.assets[0].clone();
+                Ok(BatchRenameSelection {
+                    asset_id: asset.asset_id,
+                    location_id: asset.location_key,
+                })
+            })
+            .collect::<Result<Vec<_>, CatalogError>>()?;
+        let context = SourceQueryRenameContext {
+            query_id: query.query_id,
+            expected_revision: query.revision,
+        };
+        let operation = prepare_source_query_batch_rename(
+            &store,
+            context,
+            &selections,
+            &["after-", "{seq:00}", ".", "{ext}"].concat(),
+            Uuid::new_v4(),
+            10,
+        )?
+        .into_operation();
+        let changed = store.set_source_query_members(query.query_id, query.revision, &[a], 2)?;
+        assert!(matches!(
+            store.prepare_rename_operation(&operation),
+            Err(CatalogError::SourceQueryRevisionConflict { .. })
+        ));
+        assert!(store.load_unresolved_rename_operations()?.is_empty());
+        assert!(first.join("before.png").exists() && second.join("before.png").exists());
+        let restored = store.set_source_query_members(query.query_id, changed.revision, &[a, b], 3)?;
+        let operation = prepare_source_query_batch_rename(
+            &store,
+            SourceQueryRenameContext {
+                query_id: query.query_id,
+                expected_revision: restored.revision,
+            },
+            &selections,
+            &["after-", "{seq:00}", ".", "{ext}"].concat(),
+            Uuid::new_v4(),
+            10,
+        )?
+        .into_operation();
+        let conflicting_root =
+            prepare_batch_rename(&store, b, &selections[1..], "other.{ext}", Uuid::new_v4(), 10)?
+                .into_operation();
+        store.prepare_rename_operation(&operation)?;
+        assert!(matches!(
+            store.prepare_rename_operation(&conflicting_root),
+            Err(CatalogError::RenameTargetCatalogConflict)
+        ));
+        assert_eq!(store.load_unresolved_rename_operations()?.len(), 1);
+        store.set_source_query_members(query.query_id, restored.revision, &[a], 4)?;
+        drop(store);
+        let mut store = CatalogStore::open(&config)?;
+        let recovered = recover_forward_rename(
+            &mut store,
+            operation.operation_id(),
+            &mut FixedClock { value: 100 },
+        )?;
+        assert_eq!(recovered.published_entries, 2);
+        assert!(first.join("after-01.png").exists());
+        assert!(second.join("after-02.png").exists());
+        assert!(store.load_unresolved_rename_operations()?.is_empty());
+        Ok(())
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn source_query_deduplicates_physical_aliases_but_keeps_identical_copies()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let parent = directory.path().join("parent");
+        let child = parent.join("child");
+        let copy = directory.path().join("copy");
+        fs::create_dir_all(&child)?;
+        fs::create_dir(&copy)?;
+        write_png(&child.join("before.png"), 1)?;
+        fs::copy(child.join("before.png"), copy.join("before.png"))?;
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let a = store
+            .apply_scan_report(&scan_root(
+                &parent,
+                ScanOptions {
+                    recursive: true,
+                    ..ScanOptions::default()
+                },
+            )?)?
+            .root_id;
+        let b = store
+            .apply_scan_report(&scan_root(&child, ScanOptions::default())?)?
+            .root_id;
+        let c = store
+            .apply_scan_report(&scan_root(&copy, ScanOptions::default())?)?
+            .root_id;
+        store.choose_sources(
+            &[(a, "Parent".into()), (b, "Child".into()), (c, "Copy".into())],
+            1,
+        )?;
+        store.set_preferred_scan_depth(a, atlas_library_scanner::ScanDepth::Recursive)?;
+        let query = store.create_source_query(&[a, b, c], 1)?;
+        let selections = [b, a, c]
+            .iter()
+            .map(|root| {
+                let asset = store.list_browse_assets(*root, 0, 1)?.assets[0].clone();
+                Ok(BatchRenameSelection {
+                    asset_id: asset.asset_id,
+                    location_id: asset.location_key,
+                })
+            })
+            .collect::<Result<Vec<_>, CatalogError>>()?;
+        let context = SourceQueryRenameContext {
+            query_id: query.query_id,
+            expected_revision: query.revision,
+        };
+        let operation = prepare_source_query_batch_rename(
+            &store,
+            context,
+            &selections,
+            &["after-", "{seq:00}", ".", "{ext}"].concat(),
+            Uuid::new_v4(),
+            10,
+        )?
+        .into_operation();
+        assert_eq!(operation.entries().len(), 2);
+        assert_eq!(
+            operation.entries()[1]
+                .target_path()
+                .to_path_buf()?
+                .file_name()
+                .and_then(|name| name.to_str()),
+            Some("after-02.png")
+        );
+        let conflict =
+            prepare_batch_rename(&store, a, &selections[1..2], "conflict.{ext}", Uuid::new_v4(), 10)?
+                .into_operation();
+        store.prepare_rename_operation(&conflict)?;
+        assert!(matches!(
+            store.prepare_rename_operation(&operation),
+            Err(CatalogError::RenameTargetCatalogConflict)
+        ));
+        rollback_forward_rename(&mut store, conflict.operation_id(), &mut FixedClock { value: 20 })?;
+        execute_prepared_rename(&mut store, &operation, &mut FixedClock { value: 30 })?;
+        assert_eq!(
+            store
+                .resolve_native_location(selections[1].asset_id, selections[1].location_id)?
+                .path,
+            child.join("after-01.png").canonicalize()?
+        );
+        assert!(copy.join("after-02.png").exists());
+        assert_eq!(
+            fs::read(child.join("after-01.png"))?,
+            fs::read(copy.join("after-02.png"))?
+        );
+        Ok(())
+    }
+
+    fn assert_source_query_resume_report(
+        store: &mut CatalogStore,
+        query_id: Uuid,
+        operation_id: Uuid,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            store
+                .source_query_rename_operation_status(query_id, operation_id)?
+                .ok_or("missing recoverable status")?
+                .action,
+            atlas_catalog_store::UserRenameOperationAction::Resume
+        );
+        assert_eq!(
+            source_query_rename_operation_report(store, query_id, operation_id)?
+                .ok_or("missing recoverable report")?
+                .entries
+                .len(),
+            2
+        );
+        Ok(())
+    }
+
+    #[cfg(any(unix, windows))]
+    fn assert_source_query_conflict_report(
+        store: &mut CatalogStore,
+        query_id: Uuid,
+        operation_id: Uuid,
+        roots: [Uuid; 2],
+        directories: [&Path; 2],
+        original: &[Vec<u8>; 2],
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let [first, second] = directories;
+        let saved = first.join("saved-original.png");
+        fs::rename(first.join("after-01.png"), &saved)?;
+        fs::write(first.join("after-01.png"), b"third-party")?;
+        assert!(matches!(
+            recover_forward_rename(store, operation_id, &mut FixedClock { value: 100 }),
+            Err(RenameExecutionError::RecoveryConflict)
+        ));
+        let status = store
+            .source_query_rename_operation_status(query_id, operation_id)?
+            .ok_or("missing attention status")?;
+        assert_eq!(
+            status.action,
+            atlas_catalog_store::UserRenameOperationAction::ReviewSourceQuery
+        );
+        let report = source_query_rename_operation_report(store, query_id, operation_id)?
+            .ok_or("missing attention report")?;
+        assert!(report.attention_required);
+        assert_eq!(
+            report
+                .entries
+                .iter()
+                .map(|entry| entry.root_id)
+                .collect::<Vec<_>>(),
+            roots.to_vec()
+        );
+        assert_eq!(fs::read(saved)?, original[0]);
+        assert_eq!(fs::read(first.join("after-01.png"))?, b"third-party");
+        assert_eq!(fs::read(second.join("after-02.png"))?, original[1]);
+        Ok(())
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn source_query_partial_staging_publication_and_catalogue_recover_as_one_batch()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for (boundary, conflict) in [
+            (
+                ExecutionBoundary::AfterMutation {
+                    phase: MutationPhase::Stage,
+                    entry_index: 0,
+                },
+                false,
+            ),
+            (
+                ExecutionBoundary::AfterMutation {
+                    phase: MutationPhase::Publish,
+                    entry_index: 0,
+                },
+                false,
+            ),
+            (ExecutionBoundary::BeforeCatalogCommit, false),
+            (ExecutionBoundary::BeforeCatalogCommit, true),
+        ] {
+            let directory = tempfile::tempdir()?;
+            let first = directory.path().join("first");
+            let second = directory.path().join("second");
+            fs::create_dir(&first)?;
+            fs::create_dir(&second)?;
+            write_png(&first.join("before.png"), 1)?;
+            write_png(&second.join("before.png"), 2)?;
+            let original = [
+                fs::read(first.join("before.png"))?,
+                fs::read(second.join("before.png"))?,
+            ];
+            let config = CatalogStoreConfig::local_default(directory.path().join("catalog.sqlite3"));
+            let mut store = CatalogStore::open(&config)?;
+            let a = store
+                .apply_scan_report(&scan_root(&first, ScanOptions::default())?)?
+                .root_id;
+            let b = store
+                .apply_scan_report(&scan_root(&second, ScanOptions::default())?)?
+                .root_id;
+            store.choose_sources(&[(a, "First".into()), (b, "Second".into())], 1)?;
+            let query = store.create_source_query(&[a, b], 1)?;
+            let selections = [a, b]
+                .iter()
+                .map(|root| {
+                    let asset = store.list_browse_assets(*root, 0, 1)?.assets[0].clone();
+                    Ok(BatchRenameSelection {
+                        asset_id: asset.asset_id,
+                        location_id: asset.location_key,
+                    })
+                })
+                .collect::<Result<Vec<_>, CatalogError>>()?;
+            let operation = prepare_source_query_batch_rename(
+                &store,
+                SourceQueryRenameContext {
+                    query_id: query.query_id,
+                    expected_revision: query.revision,
+                },
+                &selections,
+                &["after-", "{seq:00}", ".", "{ext}"].concat(),
+                Uuid::new_v4(),
+                10,
+            )?
+            .into_operation();
+            let mut hook = FailAtBoundary {
+                target: boundary,
+                hit: false,
+            };
+            assert!(matches!(
+                execute_prepared_rename_with_hook(
+                    &mut store,
+                    &operation,
+                    &mut FixedClock { value: 10 },
+                    &mut hook
+                ),
+                Err(RenameExecutionError::ClockUnavailable)
+            ));
+            assert!(hook.hit);
+            store.set_source_query_members(query.query_id, query.revision, &[a], 11)?;
+            drop(store);
+            let mut reopened = CatalogStore::open(&config)?;
+            assert_source_query_resume_report(&mut reopened, query.query_id, operation.operation_id())?;
+            if conflict {
+                assert_source_query_conflict_report(
+                    &mut reopened,
+                    query.query_id,
+                    operation.operation_id(),
+                    [a, b],
+                    [&first, &second],
+                    &original,
+                )?;
+                continue;
+            }
+            let receipt = recover_forward_rename(
+                &mut reopened,
+                operation.operation_id(),
+                &mut FixedClock { value: 100 },
+            )?;
+            assert_eq!(receipt.published_entries, 2);
+            assert_eq!(
+                recover_forward_rename(
+                    &mut reopened,
+                    operation.operation_id(),
+                    &mut FixedClock { value: 101 }
+                )?,
+                receipt
+            );
+            assert_eq!(fs::read(first.join("after-01.png"))?, original[0]);
+            assert_eq!(fs::read(second.join("after-02.png"))?, original[1]);
+            assert!(reopened.load_unresolved_rename_operations()?.is_empty());
+            let query = reopened.source_query(query.query_id)?;
+            let undo = prepare_source_query_batch_rename_undo(
+                &mut reopened,
+                SourceQueryRenameContext {
+                    query_id: query.query_id,
+                    expected_revision: query.revision,
+                },
+                operation.operation_id(),
+                Uuid::new_v4(),
+                200,
+            )?
+            .into_operation();
+            execute_prepared_rename(&mut reopened, &undo, &mut FixedClock { value: 200 })?;
+            assert_eq!(fs::read(first.join("before.png"))?, original[0]);
+            assert_eq!(fs::read(second.join("before.png"))?, original[1]);
+        }
         Ok(())
     }
 

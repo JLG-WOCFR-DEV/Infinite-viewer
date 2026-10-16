@@ -14,14 +14,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use fs2::FileExt;
 
 use atlas_media_protocol::{
-    BoundedLine, BufferLease, ImageBufferDescriptor, JobPriority, LeaseTransport, MAX_COMMAND_FRAME_BYTES,
-    MAX_EVENT_FRAME_BYTES, MAX_PREVIEW_EDGE, MAX_STDERR_FRAME_BYTES, MediaJob, MediaJobKind, MediaJobResult,
-    MediaSource, PROTOCOL_VERSION, WorkerCapabilities, WorkerCommand, WorkerEvent, WorkerHealth,
-    WorkerProtocolErrorCode, read_bounded_line,
+    AnimationBufferDescriptor, BoundedLine, BufferLease, ImageBufferDescriptor, JobPriority, LeaseTransport,
+    MAX_COMMAND_FRAME_BYTES, MAX_EVENT_FRAME_BYTES, MAX_PREVIEW_EDGE, MAX_STDERR_FRAME_BYTES, MediaJob,
+    MediaJobKind, MediaJobResult, MediaSource, PROTOCOL_VERSION, WorkerCapabilities, WorkerCommand,
+    WorkerEvent, WorkerHealth, WorkerProtocolErrorCode, read_bounded_line,
 };
 use atlas_native_file_id::{NativeFileIdProbe, probe_file, probe_path};
 use catalog_store::{CatalogStore, CatalogStoreConfig};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 use uuid::Uuid;
 
@@ -649,12 +649,40 @@ pub struct MediaWorkerState {
     session_sources: Arc<Mutex<HashMap<Uuid, ResolvedPreviewSource>>>,
     diagnostic_events: Mutex<VecDeque<SequencedWorkerEvent>>,
     dispatch_loop_started: AtomicBool,
+    image_requests: Mutex<NativeImageRequests>,
 }
 
 #[derive(Default)]
 struct MediaCapabilityRegistry {
     leases: HashMap<Uuid, RegisteredLease>,
     pending_previews: HashMap<Uuid, PendingPreviewSource>,
+}
+
+type NativeImageRequests = HashMap<Uuid, tokio::sync::oneshot::Sender<Result<NativeDecodedMedia, String>>>;
+
+pub enum NativeDecodedMedia {
+    Image(NativeDecodedImage),
+    Animation {
+        asset_id: Uuid,
+        animation: AnimationBufferDescriptor,
+        lease: BufferLease,
+    },
+    Still,
+}
+impl NativeDecodedMedia {
+    const fn lease_id(&self) -> Option<Uuid> {
+        match self {
+            Self::Image(image) => Some(image.lease.lease_id),
+            Self::Animation { lease, .. } => Some(lease.lease_id),
+            Self::Still => None,
+        }
+    }
+}
+
+pub struct NativeDecodedImage {
+    pub asset_id: Uuid,
+    pub image: ImageBufferDescriptor,
+    pub lease: BufferLease,
 }
 
 pub struct MediaSourceResolver {
@@ -695,6 +723,18 @@ impl PreviewSourceLookup {
     }
 }
 
+/// Where a finished preview is delivered. Viewport is the historical default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PreviewDestination {
+    #[default]
+    Viewport,
+    /// Persist a search thumbnail and leave the viewport and Photo session unchanged.
+    Thumbnail,
+    /// Full image held for a native clipboard/export consumer, never a viewport upload.
+    NativeImage,
+}
+
 #[derive(Debug, Clone)]
 struct PendingPreviewSource {
     asset_id: Uuid,
@@ -702,6 +742,10 @@ struct PendingPreviewSource {
     fingerprint: PreviewSourceFingerprint,
     lod: u16,
     geometry_revision: u64,
+    destination: PreviewDestination,
+    /// The viewport dispatch loop drains every worker event. A preview held for
+    /// the stale-source check must stay registered until that check reads it.
+    retain_for_e2e_verification: bool,
 }
 
 impl MediaSourceResolver {
@@ -759,6 +803,7 @@ impl MediaSourceResolver {
         })
     }
 
+    #[cfg(test)]
     fn validate_source(&self, asset_id: Uuid, expected: &PreviewSourceFingerprint) -> Result<(), String> {
         let current = self.source_from_location(asset_id, expected.location_key)?;
         if current.fingerprint != *expected {
@@ -838,16 +883,57 @@ fn open_media_source_without_following_final_link(path: &Path) -> Result<File, s
 #[derive(Debug, Clone)]
 struct RegisteredLease {
     asset_id: Uuid,
+    /// Kept so the E2E command can find a preview after the dispatcher has consumed its event.
+    #[cfg(any(test, feature = "e2e"))]
+    job_id: Uuid,
     worker_generation: u64,
     lease: BufferLease,
     source: PreviewSourceFingerprint,
     lod: u16,
     geometry_revision: u64,
+    destination: PreviewDestination,
+    #[cfg(any(test, feature = "e2e"))]
+    image_height: u32,
+    #[cfg(any(test, feature = "e2e"))]
+    image_stride_bytes: u32,
+    retain_for_e2e_verification: bool,
+}
+
+#[cfg(any(test, feature = "e2e"))]
+struct RetainedE2ePreview {
+    image_height: u32,
+    image_stride_bytes: u32,
+    lease: BufferLease,
+}
+
+#[cfg(test)]
+fn viewport_visible_lease(registry: &MediaCapabilityRegistry, lease_id: Uuid) -> Option<&RegisteredLease> {
+    registry.leases.get(&lease_id).filter(|registered| {
+        !registered.retain_for_e2e_verification && registered.destination == PreviewDestination::Viewport
+    })
+}
+
+#[cfg(any(test, feature = "e2e"))]
+fn retained_e2e_preview(registry: &MediaCapabilityRegistry, job_id: Uuid) -> Option<RetainedE2ePreview> {
+    registry
+        .leases
+        .values()
+        .find(|registered| registered.job_id == job_id && registered.retain_for_e2e_verification)
+        .map(|registered| RetainedE2ePreview {
+            image_height: registered.image_height,
+            image_stride_bytes: registered.image_stride_bytes,
+            lease: registered.lease.clone(),
+        })
 }
 
 pub struct VerifiedLeasePayload {
     pub bytes: Vec<u8>,
     pub source: PreviewSourceFingerprint,
+}
+
+/// Claim the single dispatcher. The caller starts the loop only when this returns true.
+fn claim_dispatch_loop(started: &AtomicBool) -> bool {
+    !started.swap(true, AtomicOrdering::AcqRel)
 }
 
 impl MediaWorkerState {
@@ -862,6 +948,7 @@ impl MediaWorkerState {
             session_sources: Arc::new(Mutex::new(HashMap::new())),
             diagnostic_events: Mutex::new(VecDeque::new()),
             dispatch_loop_started: AtomicBool::new(false),
+            image_requests: Mutex::new(HashMap::new()),
         }
     }
 
@@ -873,7 +960,7 @@ impl MediaWorkerState {
     }
 
     pub fn claim_dispatch_loop(&self) -> bool {
-        self.dispatch_loop_started.swap(true, AtomicOrdering::AcqRel)
+        claim_dispatch_loop(&self.dispatch_loop_started)
     }
 
     pub fn register_session_source(
@@ -939,8 +1026,9 @@ impl MediaWorkerState {
     }
 
     pub fn source_path(&self, asset_id: Uuid, location_key: Uuid) -> Result<PathBuf, String> {
-        self.preview_lookup()
-            .resolve(asset_id, location_key)?
+        let resolved = self.preview_lookup().resolve(asset_id, location_key)?;
+        validate_current_media_source(&resolved.source, &resolved.fingerprint)?;
+        resolved
             .source
             .native_path()
             .to_path_buf()
@@ -957,6 +1045,7 @@ impl MediaWorkerState {
             .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?
             .drain_events(max_events)?;
         self.register_and_redact_leases(&mut events)?;
+        self.deliver_native_images(&mut events)?;
         let mut diagnostics = self
             .diagnostic_events
             .lock()
@@ -983,7 +1072,17 @@ impl MediaWorkerState {
     pub fn dispatched_preview_from_event(
         &self,
         event: &SequencedWorkerEvent,
-    ) -> Option<(Uuid, Uuid, u16, u64, ImageBufferDescriptor, BufferLease, u32, u32)> {
+    ) -> Option<(
+        Uuid,
+        Uuid,
+        u16,
+        u64,
+        ImageBufferDescriptor,
+        BufferLease,
+        u32,
+        u32,
+        PreviewDestination,
+    )> {
         let WorkerEvent::JobFinished {
             asset_id,
             result:
@@ -1000,9 +1099,13 @@ impl MediaWorkerState {
         };
         let capabilities = self.capabilities.lock().ok()?;
         let registered = capabilities.leases.get(&lease.lease_id)?;
+        if registered.retain_for_e2e_verification {
+            return None;
+        }
         let location_key = registered.source.location_key;
         let lod = registered.lod;
         let geometry_revision = registered.geometry_revision;
+        let destination = registered.destination;
         drop(capabilities);
         Some((
             *asset_id,
@@ -1013,7 +1116,122 @@ impl MediaWorkerState {
             lease.clone(),
             metadata.display_width,
             metadata.display_height,
+            destination,
         ))
+    }
+
+    /// Destination of a finished preview that the dispatcher may still deliver.
+    /// Held end-to-end fixtures stay out of both deliveries.
+    pub fn preview_destination(&self, event: &SequencedWorkerEvent) -> Option<PreviewDestination> {
+        let WorkerEvent::JobFinished {
+            result: MediaJobResult::Preview { lease, .. } | MediaJobResult::Animation { lease, .. },
+            ..
+        } = &event.event
+        else {
+            return None;
+        };
+        let capabilities = self.capabilities.lock().ok()?;
+        let destination = capabilities.leases.get(&lease.lease_id).and_then(|registered| {
+            (!registered.retain_for_e2e_verification).then_some(registered.destination)
+        });
+        drop(capabilities);
+        destination
+    }
+
+    /// Requests a complete image from the separate media process. Only the native caller
+    /// receives its file lease; the `WebView` diagnostic stream does not see this operation.
+    pub async fn request_native_media(
+        &self,
+        asset_id: Uuid,
+        location_key: Uuid,
+        kind: MediaJobKind,
+    ) -> Result<NativeDecodedMedia, String> {
+        let resolved = self.resolve_preview_source(asset_id, location_key)?;
+        let job_id = Uuid::new_v4();
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        {
+            let mut supervisor = self
+                .supervisor
+                .lock()
+                .map_err(|_| "media worker lock is poisoned".to_owned())?;
+            let mut capabilities = self
+                .capabilities
+                .lock()
+                .map_err(|_| "media capability lock is poisoned".to_owned())?;
+            let mut requests = self
+                .image_requests
+                .lock()
+                .map_err(|_| "native image request lock is poisoned".to_owned())?;
+            if requests.len() >= 4 {
+                return Err("Too many image operations are already running".to_owned());
+            }
+            supervisor.send(&WorkerCommand::Submit {
+                job: MediaJob {
+                    id: job_id,
+                    asset_id,
+                    priority: JobPriority::Focus,
+                    geometry_revision: 0,
+                    source: resolved.source,
+                    kind,
+                },
+            })?;
+            let worker_generation = supervisor.status()?.worker_generation;
+            drop(supervisor);
+            capabilities.pending_previews.insert(
+                job_id,
+                PendingPreviewSource {
+                    asset_id,
+                    worker_generation,
+                    fingerprint: resolved.fingerprint,
+                    lod: u16::MAX,
+                    geometry_revision: 0,
+                    destination: PreviewDestination::NativeImage,
+                    retain_for_e2e_verification: false,
+                },
+            );
+            drop(capabilities);
+            requests.insert(job_id, sender);
+            drop(requests);
+        }
+        match tokio::time::timeout(Duration::from_mins(1), receiver).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err("The image worker stopped before copying finished".to_owned()),
+            Err(_) => {
+                if let Ok(mut requests) = self.image_requests.lock() {
+                    requests.remove(&job_id);
+                }
+                if let Ok(mut supervisor) = self.supervisor.lock() {
+                    let _cancel = supervisor.send(&WorkerCommand::Cancel { job_id });
+                }
+                Err("The image operation timed out".to_owned())
+            }
+        }
+    }
+
+    fn deliver_native_images(&self, events: &mut Vec<SequencedWorkerEvent>) -> Result<(), String> {
+        let native_ids: std::collections::HashSet<Uuid> = events
+            .iter()
+            .filter_map(|event| {
+                if self.preview_destination(event) != Some(PreviewDestination::NativeImage) {
+                    return None;
+                }
+                if let WorkerEvent::JobFinished { job_id, .. } = event.event {
+                    Some(job_id)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let mut requests = self
+            .image_requests
+            .lock()
+            .map_err(|_| "native image request lock is poisoned".to_owned())?;
+        let abandoned = route_native_images(events, &mut requests, &native_ids);
+        drop(requests);
+        for lease_id in abandoned {
+            self.release_lease(lease_id)?;
+        }
+        Ok(())
     }
 
     pub fn submit_preview_job(
@@ -1023,6 +1241,7 @@ impl MediaWorkerState {
         geometry_revision: u64,
         max_edge: u16,
         priority: JobPriority,
+        destination: PreviewDestination,
     ) -> Result<Uuid, String> {
         let resolved = self.resolve_preview_source(asset_id, location_key)?;
         let job_id = Uuid::new_v4();
@@ -1059,6 +1278,8 @@ impl MediaWorkerState {
                 fingerprint: resolved.fingerprint,
                 lod: max_edge,
                 geometry_revision,
+                destination,
+                retain_for_e2e_verification: false,
             },
         );
         drop(capabilities);
@@ -1129,14 +1350,37 @@ impl MediaWorkerState {
         if checksum != lease.checksum_blake3 {
             return Err("media lease checksum mismatch".to_owned());
         }
-        self.source_resolver
-            .as_ref()
-            .map_err(Clone::clone)?
-            .validate_source(asset_id, &registered.source)?;
+        let current = self.resolve_preview_source(asset_id, registered.source.location_key)?;
+        if current.fingerprint != registered.source {
+            return Err("media source changed before image publication".to_owned());
+        }
+        validate_current_media_source(&current.source, &registered.source)?;
         Ok(VerifiedLeasePayload {
             bytes,
             source: registered.source,
         })
+    }
+
+    #[cfg(feature = "e2e")]
+    fn e2e_preview_observation(&self, job_id: Uuid) -> Result<Option<E2eMediaJobOutcome>, String> {
+        let mut supervisor = self
+            .supervisor
+            .lock()
+            .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?;
+        supervisor.refresh_process_state()?;
+        let shared = Arc::clone(&supervisor.shared);
+        drop(supervisor);
+        shared
+            .lock()
+            .map(|shared| {
+                shared
+                    .e2e_job_outcomes
+                    .iter()
+                    .rev()
+                    .find(|(candidate, _)| *candidate == job_id)
+                    .map(|(_, outcome)| outcome.clone())
+            })
+            .map_err(|_| "media worker state lock is poisoned".to_owned())
     }
 
     pub fn release_lease(&self, lease_id: Uuid) -> Result<(), String> {
@@ -1148,6 +1392,84 @@ impl MediaWorkerState {
             .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?
             .send(&WorkerCommand::ReleaseLease { lease_id })
     }
+}
+
+fn route_native_images(
+    events: &mut Vec<SequencedWorkerEvent>,
+    requests: &mut NativeImageRequests,
+    native_ids: &std::collections::HashSet<Uuid>,
+) -> Vec<Uuid> {
+    if requests.is_empty() && native_ids.is_empty() {
+        return Vec::new();
+    }
+    let mut abandoned = Vec::new();
+    events.retain(|sequenced| {
+        let candidate = match &sequenced.event {
+            WorkerEvent::JobFinished { job_id, .. }
+            | WorkerEvent::JobFailed { job_id, .. }
+            | WorkerEvent::JobCancelled { job_id } => *job_id,
+            _ => return true,
+        };
+        if !requests.contains_key(&candidate) && !native_ids.contains(&candidate) {
+            return true;
+        }
+        let (job_id, result) = match &sequenced.event {
+            WorkerEvent::JobFinished {
+                job_id,
+                asset_id,
+                result: MediaJobResult::Preview { image, lease, .. },
+            } => (
+                *job_id,
+                Ok(NativeDecodedMedia::Image(NativeDecodedImage {
+                    asset_id: *asset_id,
+                    image: image.clone(),
+                    lease: lease.clone(),
+                })),
+            ),
+            WorkerEvent::JobFinished {
+                job_id,
+                asset_id,
+                result: MediaJobResult::Animation { animation, lease, .. },
+            } => (
+                *job_id,
+                Ok(NativeDecodedMedia::Animation {
+                    asset_id: *asset_id,
+                    animation: (**animation).clone(),
+                    lease: lease.clone(),
+                }),
+            ),
+            WorkerEvent::JobFinished {
+                job_id,
+                result: MediaJobResult::Metadata { .. },
+                ..
+            } => (*job_id, Ok(NativeDecodedMedia::Still)),
+            WorkerEvent::JobFailed { job_id, .. } => {
+                (*job_id, Err("The source image could not be decoded".to_owned()))
+            }
+            WorkerEvent::JobCancelled { job_id } => {
+                (*job_id, Err("The image operation was cancelled".to_owned()))
+            }
+            _ => return true,
+        };
+        let Some(sender) = requests.remove(&job_id) else {
+            if native_ids.contains(&job_id) {
+                if let Ok(image) = result
+                    && let Some(id) = image.lease_id()
+                {
+                    abandoned.push(id);
+                }
+                return false;
+            }
+            return true;
+        };
+        if let Err(Ok(image)) = sender.send(result)
+            && let Some(id) = image.lease_id()
+        {
+            abandoned.push(id);
+        }
+        false
+    });
+    abandoned
 }
 
 fn collect_private_leases(
@@ -1167,7 +1489,52 @@ fn collect_private_leases(
             WorkerEvent::JobFinished {
                 job_id,
                 asset_id,
-                result: MediaJobResult::Preview { lease, .. },
+                result:
+                    MediaJobResult::Animation {
+                        #[cfg(any(test, feature = "e2e"))]
+                        animation,
+                        lease,
+                        ..
+                    },
+            } => {
+                let pending = capabilities
+                    .pending_previews
+                    .remove(job_id)
+                    .ok_or("animation source capability is unavailable")?;
+                if pending.asset_id != *asset_id || pending.worker_generation != sequenced.worker_generation {
+                    return Err("animation source capability changed".to_owned());
+                }
+                capabilities.leases.insert(
+                    lease.lease_id,
+                    RegisteredLease {
+                        asset_id: *asset_id,
+                        #[cfg(any(test, feature = "e2e"))]
+                        job_id: *job_id,
+                        worker_generation: sequenced.worker_generation,
+                        lease: lease.clone(),
+                        source: pending.fingerprint,
+                        lod: pending.lod,
+                        geometry_revision: pending.geometry_revision,
+                        destination: pending.destination,
+                        #[cfg(any(test, feature = "e2e"))]
+                        image_height: animation.height,
+                        #[cfg(any(test, feature = "e2e"))]
+                        image_stride_bytes: animation.stride_bytes,
+                        retain_for_e2e_verification: false,
+                    },
+                );
+                lease.mapping_name.clear();
+            }
+            WorkerEvent::JobFinished {
+                job_id,
+                asset_id,
+                result:
+                    MediaJobResult::Preview {
+                        #[cfg(any(test, feature = "e2e"))]
+                        image,
+                        lease,
+                        ..
+                    },
             } => {
                 let pending = capabilities
                     .pending_previews
@@ -1177,15 +1544,24 @@ fn collect_private_leases(
                     return Err("media preview source capability does not match the worker result".to_owned());
                 }
                 let private_lease = lease.clone();
+                let lease_id = lease.lease_id;
                 capabilities.leases.insert(
-                    lease.lease_id,
+                    lease_id,
                     RegisteredLease {
                         asset_id: *asset_id,
+                        #[cfg(any(test, feature = "e2e"))]
+                        job_id: *job_id,
                         worker_generation: sequenced.worker_generation,
                         lease: private_lease,
                         source: pending.fingerprint,
                         lod: pending.lod,
                         geometry_revision: pending.geometry_revision,
+                        destination: pending.destination,
+                        #[cfg(any(test, feature = "e2e"))]
+                        image_height: image.height,
+                        #[cfg(any(test, feature = "e2e"))]
+                        image_stride_bytes: image.stride_bytes,
+                        retain_for_e2e_verification: pending.retain_for_e2e_verification,
                     },
                 );
                 lease.mapping_name.clear();
@@ -1238,6 +1614,7 @@ pub async fn media_worker_submit_preview(
     geometry_revision: u64,
     max_edge: u16,
     priority: JobPriority,
+    destination: Option<PreviewDestination>,
 ) -> Result<Uuid, String> {
     let job_id = Uuid::new_v4();
     let lookup = state.preview_lookup();
@@ -1277,6 +1654,8 @@ pub async fn media_worker_submit_preview(
             fingerprint: resolved_source.fingerprint,
             lod: max_edge.clamp(32, MAX_PREVIEW_EDGE),
             geometry_revision,
+            destination: destination.unwrap_or_default(),
+            retain_for_e2e_verification: false,
         },
     );
     drop(capabilities);
@@ -1333,24 +1712,7 @@ pub fn media_worker_e2e_job_outcome(
     state: State<'_, MediaWorkerState>,
     job_id: Uuid,
 ) -> Result<Option<E2eMediaJobOutcome>, String> {
-    let mut supervisor = state
-        .supervisor
-        .lock()
-        .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?;
-    supervisor.refresh_process_state()?;
-    let shared = Arc::clone(&supervisor.shared);
-    drop(supervisor);
-    shared
-        .lock()
-        .map(|shared| {
-            shared
-                .e2e_job_outcomes
-                .iter()
-                .rev()
-                .find(|(candidate, _)| *candidate == job_id)
-                .map(|(_, outcome)| outcome.clone())
-        })
-        .map_err(|_| "media worker state lock is poisoned".to_owned())
+    state.e2e_preview_observation(job_id)
 }
 
 #[cfg(feature = "e2e")]
@@ -1392,33 +1754,56 @@ pub fn media_worker_e2e_reject_stale_preview(
         },
     };
 
-    let mut supervisor = state
-        .supervisor
-        .lock()
-        .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?;
-    let mut capabilities = state
-        .capabilities
-        .lock()
-        .map_err(|_| "media capability registry lock is poisoned".to_owned())?;
-    supervisor.send(&command)?;
-    let worker_generation = supervisor.status()?.worker_generation;
-    capabilities.pending_previews.insert(
-        job_id,
-        PendingPreviewSource {
-            asset_id,
-            worker_generation,
-            fingerprint: selected.fingerprint,
-            lod: 160,
-            geometry_revision,
-        },
-    );
-    drop(capabilities);
-    drop(supervisor);
+    let worker_generation = {
+        let mut supervisor = state
+            .supervisor
+            .lock()
+            .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?;
+        supervisor.status()?.worker_generation
+    };
+    {
+        let mut capabilities = state
+            .capabilities
+            .lock()
+            .map_err(|_| "media capability registry lock is poisoned".to_owned())?;
+        if capabilities.pending_previews.len() >= EVENT_QUEUE_CAPACITY {
+            return Err("media preview capability queue is full".to_owned());
+        }
+        // Register the held preview before the worker can finish. The viewport
+        // loop drains the shared queue every frame and would otherwise drop the
+        // result before this command observes it.
+        capabilities.pending_previews.insert(
+            job_id,
+            PendingPreviewSource {
+                asset_id,
+                worker_generation,
+                fingerprint: selected.fingerprint,
+                lod: 160,
+                geometry_revision,
+                destination: PreviewDestination::Viewport,
+                retain_for_e2e_verification: true,
+            },
+        );
+    }
+    let send_result = {
+        let mut supervisor = state
+            .supervisor
+            .lock()
+            .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?;
+        supervisor.send(&command)
+    };
+    if let Err(error) = send_result {
+        if let Ok(mut capabilities) = state.capabilities.lock() {
+            capabilities.pending_previews.remove(&job_id);
+        }
+        return Err(error);
+    }
 
     let deadline = Instant::now() + Duration::from_secs(10);
-    let (image, lease) = loop {
+    let (image_height, image_stride_bytes, lease) = loop {
         let events = state.drain_worker_into_diagnostics(256)?;
         let mut completed = None;
+        let mut rejected = None;
         for sequenced in events {
             match sequenced.event {
                 WorkerEvent::JobFinished {
@@ -1426,7 +1811,7 @@ pub fn media_worker_e2e_reject_stale_preview(
                     result: MediaJobResult::Preview { image, lease, .. },
                     ..
                 } if finished_job_id == job_id => {
-                    completed = Some((image, lease));
+                    completed = Some((image.height, image.stride_bytes, lease));
                     break;
                 }
                 WorkerEvent::JobFailed {
@@ -1434,13 +1819,32 @@ pub fn media_worker_e2e_reject_stale_preview(
                     code,
                     ..
                 } if failed_job_id == job_id => {
-                    return Err(format!("media worker rejected the E2E preview with {code:?}"));
+                    rejected = Some(code);
+                    break;
                 }
                 _ => {}
             }
         }
+        if let Some(code) = rejected {
+            return Err(format!("media worker rejected the E2E preview with {code:?}"));
+        }
         if let Some(completed) = completed {
             break completed;
+        }
+        match state.e2e_preview_observation(job_id)? {
+            Some(E2eMediaJobOutcome::Failed { code, .. }) => {
+                return Err(format!("media worker rejected the E2E preview with {code:?}"));
+            }
+            Some(E2eMediaJobOutcome::Finished) => {
+                let capabilities = state
+                    .capabilities
+                    .lock()
+                    .map_err(|_| "media capability registry lock is poisoned".to_owned())?;
+                if let Some(retained) = retained_e2e_preview(&capabilities, job_id) {
+                    break (retained.image_height, retained.image_stride_bytes, retained.lease);
+                }
+            }
+            None => {}
         }
         if Instant::now() >= deadline {
             return Err("timed out waiting for the E2E preview lease".to_owned());
@@ -1462,8 +1866,8 @@ pub fn media_worker_e2e_reject_stale_preview(
         return Err("failed to publish the replacement E2E source".to_owned());
     }
 
-    let expected_byte_len = u64::from(image.stride_bytes)
-        .checked_mul(u64::from(image.height))
+    let expected_byte_len = u64::from(image_stride_bytes)
+        .checked_mul(u64::from(image_height))
         .ok_or_else(|| "E2E preview byte length overflow".to_owned())?;
     let verification = state.read_verified_lease(&lease, asset_id, expected_byte_len);
     let _release = state.release_lease(lease.lease_id);
@@ -1866,6 +2270,7 @@ fn configured_worker_executable(
 mod tests {
     use std::ffi::OsString;
     use std::path::Path;
+    use std::sync::atomic::AtomicBool;
     use std::time::{Duration, UNIX_EPOCH};
 
     use atlas_media_protocol::{
@@ -1880,12 +2285,84 @@ mod tests {
 
     use super::{
         MEDIA_WORKER_EXECUTABLE_NOT_FOUND_MESSAGE, MediaCapabilityRegistry, MediaSourceResolver,
-        MediaWorkerStatus, PendingPreviewSource, SequencedWorkerEvent, WorkerHealth, cleanup_lease_session,
-        collect_private_leases, configured_worker_executable, create_lease_session, duration_millis,
-        first_existing_worker_executable, prune_orphaned_lease_sessions, restart_delay,
-        system_time_to_epoch_ms,
+        MediaWorkerStatus, PendingPreviewSource, PreviewDestination, SequencedWorkerEvent, WorkerHealth,
+        cleanup_lease_session, collect_private_leases, configured_worker_executable, create_lease_session,
+        duration_millis, first_existing_worker_executable, prune_orphaned_lease_sessions, restart_delay,
+        retained_e2e_preview, system_time_to_epoch_ms, viewport_visible_lease,
     };
     use crate::preview_cache::PreviewSourceFingerprint;
+
+    #[test]
+    fn native_image_cancellation_is_delivered_once_and_hidden_from_web_diagnostics() -> Result<(), String> {
+        let job_id = Uuid::new_v4();
+        let (sender, mut receiver) = tokio::sync::oneshot::channel();
+        let mut requests = super::NativeImageRequests::new();
+        requests.insert(job_id, sender);
+        let mut events = vec![SequencedWorkerEvent {
+            sequence: 1,
+            worker_generation: 1,
+            event: WorkerEvent::JobCancelled { job_id },
+        }];
+        assert!(
+            super::route_native_images(&mut events, &mut requests, &std::collections::HashSet::new())
+                .is_empty()
+        );
+        assert!(events.is_empty());
+        assert!(requests.is_empty());
+        assert!(receiver.try_recv().map_err(|error| error.to_string())?.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn ordinary_worker_events_remain_available_to_the_viewport() {
+        let job_id = Uuid::new_v4();
+        let mut events = vec![SequencedWorkerEvent {
+            sequence: 1,
+            worker_generation: 1,
+            event: WorkerEvent::JobCancelled { job_id },
+        }];
+        let mut requests = super::NativeImageRequests::new();
+        assert!(
+            super::route_native_images(&mut events, &mut requests, &std::collections::HashSet::new())
+                .is_empty()
+        );
+        assert_eq!(events.len(), 1);
+    }
+
+    #[test]
+    fn media_dispatch_starts_on_first_claim_and_never_twice() {
+        let started = AtomicBool::new(false);
+        assert!(
+            super::claim_dispatch_loop(&started),
+            "the first caller must start the dispatcher"
+        );
+        assert!(
+            !super::claim_dispatch_loop(&started),
+            "a second caller must not start another dispatcher"
+        );
+    }
+
+    #[test]
+    fn media_dispatch_has_one_owner_under_concurrent_startup() -> Result<(), &'static str> {
+        let started = AtomicBool::new(false);
+        let claims = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..16)
+                .map(|_| scope.spawn(|| super::claim_dispatch_loop(&started)))
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().map_err(|_| "dispatcher claimant panicked"))
+                .collect::<Result<Vec<_>, _>>()
+        })?
+        .into_iter()
+        .filter(|claimed| *claimed)
+        .count();
+        assert_eq!(
+            claims, 1,
+            "exactly one startup caller owns event draining and ingest"
+        );
+        Ok(())
+    }
 
     #[test]
     fn canonical_worker_override_precedes_the_compatibility_alias() -> Result<(), Box<dyn std::error::Error>>
@@ -2123,6 +2600,8 @@ mod tests {
                 fingerprint: fingerprint.clone(),
                 lod: 160,
                 geometry_revision: 0,
+                destination: PreviewDestination::Viewport,
+                retain_for_e2e_verification: false,
             },
         );
         let stale_job_id = Uuid::new_v4();
@@ -2134,6 +2613,8 @@ mod tests {
                 fingerprint,
                 lod: 160,
                 geometry_revision: 0,
+                destination: PreviewDestination::Viewport,
+                retain_for_e2e_verification: false,
             },
         );
         collect_private_leases(&mut events, &mut registry)?;
@@ -2153,7 +2634,164 @@ mod tests {
         assert_eq!(registered.asset_id, asset_id);
         assert_eq!(registered.worker_generation, 7);
         assert_eq!(registered.lease.mapping_name, "/private/cache/session/image.rgba");
+        assert_eq!(registered.job_id, job_id);
+        assert!(!registered.retain_for_e2e_verification);
+        assert!(viewport_visible_lease(&registry, lease_id).is_some());
+        assert!(retained_e2e_preview(&registry, job_id).is_none());
         assert!(!registry.pending_previews.contains_key(&stale_job_id));
+        Ok(())
+    }
+
+    #[test]
+    fn held_e2e_preview_survives_the_viewport_dispatch_drain() -> Result<(), String> {
+        let asset_id = Uuid::new_v4();
+        let job_id = Uuid::new_v4();
+        let lease_id = Uuid::new_v4();
+        let file_id_key = NativeFileIdKey::from_parts(NativeFileIdParts::Unix { device: 1, inode: 2 })
+            .map_err(|error| error.to_string())?;
+        let mut events = [SequencedWorkerEvent {
+            sequence: 1,
+            worker_generation: 7,
+            event: WorkerEvent::JobFinished {
+                job_id,
+                asset_id,
+                result: MediaJobResult::Preview {
+                    metadata: ImageMetadata {
+                        media_type: "image/png".to_owned(),
+                        source_width: 1,
+                        source_height: 1,
+                        display_width: 1,
+                        display_height: 1,
+                        orientation: 1,
+                        byte_size: 1,
+                        modified_at_ms: None,
+                    },
+                    image: ImageBufferDescriptor {
+                        width: 1,
+                        height: 2,
+                        stride_bytes: 8,
+                        pixel_format: PixelFormat::Rgba8Unorm,
+                        color_space: ColorSpace::Srgb,
+                        content_hash: "blake3:test".to_owned(),
+                    },
+                    lease: BufferLease {
+                        lease_id,
+                        byte_len: 16,
+                        mapping_name: "/private/cache/session/held.rgba".to_owned(),
+                        transport: LeaseTransport::File,
+                        checksum_blake3: "blake3:held".to_owned(),
+                    },
+                },
+            },
+        }];
+        let mut registry = MediaCapabilityRegistry::default();
+        registry.pending_previews.insert(
+            job_id,
+            PendingPreviewSource {
+                asset_id,
+                worker_generation: 7,
+                fingerprint: PreviewSourceFingerprint {
+                    location_key: Uuid::new_v4(),
+                    file_id_key,
+                    byte_size: 1,
+                    modified_at_ms: 1,
+                },
+                lod: 160,
+                geometry_revision: 4,
+                destination: PreviewDestination::Viewport,
+                retain_for_e2e_verification: true,
+            },
+        );
+
+        collect_private_leases(&mut events, &mut registry)?;
+
+        let WorkerEvent::JobFinished {
+            result: MediaJobResult::Preview { lease, .. },
+            ..
+        } = &events[0].event
+        else {
+            return Err("expected preview event".to_owned());
+        };
+        assert!(lease.mapping_name.is_empty());
+        assert!(viewport_visible_lease(&registry, lease_id).is_none());
+        let retained = retained_e2e_preview(&registry, job_id)
+            .ok_or_else(|| "held preview was dropped by the dispatch drain".to_owned())?;
+        assert_eq!(retained.image_height, 2);
+        assert_eq!(retained.image_stride_bytes, 8);
+        assert_eq!(retained.lease.lease_id, lease_id);
+        assert_eq!(retained.lease.mapping_name, "/private/cache/session/held.rgba");
+        assert_eq!(retained.lease.byte_len, 16);
+        Ok(())
+    }
+
+    #[test]
+    fn thumbnail_destination_is_not_a_viewport_lease() -> Result<(), String> {
+        let asset_id = Uuid::new_v4();
+        let job_id = Uuid::new_v4();
+        let lease_id = Uuid::new_v4();
+        let file_id_key = NativeFileIdKey::from_parts(NativeFileIdParts::Unix { device: 1, inode: 2 })
+            .map_err(|error| error.to_string())?;
+        let mut events = [SequencedWorkerEvent {
+            sequence: 1,
+            worker_generation: 3,
+            event: WorkerEvent::JobFinished {
+                job_id,
+                asset_id,
+                result: MediaJobResult::Preview {
+                    metadata: ImageMetadata {
+                        media_type: "image/jpeg".to_owned(),
+                        source_width: 8,
+                        source_height: 8,
+                        display_width: 8,
+                        display_height: 8,
+                        orientation: 1,
+                        byte_size: 16,
+                        modified_at_ms: None,
+                    },
+                    image: ImageBufferDescriptor {
+                        width: 8,
+                        height: 8,
+                        stride_bytes: 32,
+                        pixel_format: PixelFormat::Rgba8Unorm,
+                        color_space: ColorSpace::Srgb,
+                        content_hash: "blake3:thumb".to_owned(),
+                    },
+                    lease: BufferLease {
+                        lease_id,
+                        byte_len: 256,
+                        mapping_name: "/private/cache/session/thumb.rgba".to_owned(),
+                        transport: LeaseTransport::File,
+                        checksum_blake3: "blake3:thumb".to_owned(),
+                    },
+                },
+            },
+        }];
+        let mut registry = MediaCapabilityRegistry::default();
+        registry.pending_previews.insert(
+            job_id,
+            PendingPreviewSource {
+                asset_id,
+                worker_generation: 3,
+                fingerprint: PreviewSourceFingerprint {
+                    location_key: Uuid::new_v4(),
+                    file_id_key,
+                    byte_size: 16,
+                    modified_at_ms: 1,
+                },
+                lod: 160,
+                geometry_revision: 2,
+                destination: PreviewDestination::Thumbnail,
+                retain_for_e2e_verification: false,
+            },
+        );
+        collect_private_leases(&mut events, &mut registry)?;
+        let registered = registry
+            .leases
+            .get(&lease_id)
+            .ok_or_else(|| "thumbnail lease was not registered".to_owned())?;
+        assert_eq!(registered.destination, PreviewDestination::Thumbnail);
+        assert!(viewport_visible_lease(&registry, lease_id).is_none());
+        assert!(retained_e2e_preview(&registry, job_id).is_none());
         Ok(())
     }
 }

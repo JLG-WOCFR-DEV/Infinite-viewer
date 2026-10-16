@@ -1,9 +1,74 @@
+#[cfg(test)]
+#[path = "legacy-board-bench.rs"]
+mod legacy_board_bench;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
+
+#[path = "board-append.rs"]
+mod board_append;
+#[path = "board-documents.rs"]
+mod board_documents;
+#[path = "board-node-operations.rs"]
+mod board_node_operations;
+#[path = "board-operations.rs"]
+mod board_operations;
+pub use board_append::BoardAppendAsset;
+#[path = "board-scale.rs"]
+mod board_scale;
+#[path = "board-selection.rs"]
+mod board_selection;
+#[path = "board-translation.rs"]
+mod board_translation;
+pub use board_scale::BoardScale;
+pub use board_selection::{BoardSelectionSnapshot, BoardSelectionToken, MAX_BOARD_SELECTION_EXCEPTIONS};
+#[path = "board-overview.rs"]
+mod board_overview;
+#[path = "board-spatial.rs"]
+mod board_spatial;
+#[path = "board-viewport.rs"]
+mod board_viewport;
+#[path = "board-visible-extent.rs"]
+mod board_visible_extent;
+pub use board_documents::{
+    BoardAssetNode, BoardAssetNodesPage, BoardCamera, BoardDocument, BoardDocumentsPage, BoardNodeId,
+};
+pub use board_node_operations::{
+    BoardNode, BoardNodeKind, BoardNodeMutation, BoardNodesPage, BoardTransform, MAX_BOARD_MUTATION_NODES,
+};
+pub use board_operations::{
+    BoardCommand, BoardHistoryStatus, BoardOperationReceipt, MAX_BOARD_HISTORY_ENTRIES,
+    MAX_BOARD_OPERATION_RECEIPTS,
+};
+pub use board_overview::{BoardOverview, BoardOverviewCell, MAX_BOARD_OVERVIEW_CELLS};
+pub use board_spatial::{
+    BoardSpatialBounds, BoardSpatialCursor, BoardSpatialExtent, BoardSpatialPage,
+    MAX_BOARD_SPATIAL_CANDIDATES, MAX_BOARD_SPATIAL_NODES,
+};
+pub use board_viewport::{BoardViewportNode, BoardViewportPage, BoardViewportResource};
+pub use board_visible_extent::{BoardFitTarget, MAX_BOARD_FIT_IDS};
+mod location_availability;
+mod rename_aliases;
+mod rename_query_history;
+mod rename_scope;
+pub use rename_query_history::{SourceQueryRenameCursor, SourceQueryRenameOperationsPage};
+mod source_query;
+mod source_scope;
+#[path = "trash-history.rs"]
+mod trash_history;
+#[path = "trash-journal.rs"]
+mod trash_journal;
+pub use source_query::{
+    ChosenSource, ChosenSourceBatch, SourceFolderCandidate, SourceQuery, SourceQueryItem, SourceQueryLayout,
+    SourceQueryLayoutItem, SourceQueryPage, SourceQuerySearchPage, SourceQuerySearchRequest,
+    SourceQuerySelection, SourceQuerySelectionRequest,
+};
+pub use source_scope::SourceFolderIdentity;
+pub use trash_history::{MAX_TERMINAL_TRASH_HISTORY, TrashHistoryEntry, TrashHistoryPage};
+pub use trash_journal::{MAX_ACTIVE_TRASH_OPERATIONS, PreparedTrash, TrashOperation, TrashState};
 
 use fs2::FileExt;
 
@@ -50,6 +115,15 @@ const SCAN_SOURCE_FINGERPRINT_MIGRATION_VERSION: i64 = 13;
 const FILE_TYPE_DETECTION_CACHE_MIGRATION_VERSION: i64 = 14;
 const CANVAS_BOARDS_MIGRATION_VERSION: i64 = 15;
 const SCAN_SCOPE_MIGRATION_VERSION: i64 = 16;
+const SOURCE_QUERY_MIGRATION_VERSION: i64 = 17;
+const SOURCE_SELECTION_MIGRATION_VERSION: i64 = 18;
+const FILE_LOCATION_AVAILABILITY_MIGRATION_VERSION: i64 = 19;
+const RENAME_SOURCE_OWNERSHIP_MIGRATION_VERSION: i64 = 20;
+const TRASH_JOURNAL_MIGRATION_VERSION: i64 = 21;
+const MOODBOARD_MIGRATION_VERSION: i64 = 22;
+const BOARD_OPERATIONS_MIGRATION_VERSION: i64 = 23;
+const BOARD_SPATIAL_MIGRATION_VERSION: i64 = 24;
+const BOARD_GEOMETRY_HISTORY_MIGRATION_VERSION: i64 = 25;
 const MAX_BROWSE_LOCATION_KEYS: usize = 10_000;
 const MAX_COLLECTION_NAME_CHARS: usize = 80;
 const MAX_USER_RENAME_OPERATION_PAGE_SIZE: usize = 100;
@@ -57,8 +131,8 @@ const MAX_ASSET_NOTE_CHARS: usize = 8_192;
 const MAX_CANVAS_POSITION_BATCH: usize = 4_096;
 const USER_NOTE_NAMESPACE: &str = "user";
 const USER_NOTE_KEY: &str = "note";
-#[cfg(test)]
-const CURRENT_SCHEMA_VERSION: i64 = SCAN_SCOPE_MIGRATION_VERSION;
+const BOARD_SIZE_HISTORY_MIGRATION_VERSION: i64 = 26;
+const CURRENT_SCHEMA_VERSION: i64 = BOARD_SIZE_HISTORY_MIGRATION_VERSION;
 const MAX_FILE_TYPE_CANDIDATE_PAGE_SIZE: usize = 128;
 const MAX_FILE_TYPE_PENDING_GENERATION_PAGE_SIZE: usize = 128;
 const FILE_TYPE_CANDIDATES_FROM_START_SQL: &str =
@@ -529,6 +603,11 @@ pub struct BrowseSort {
     pub direction: BrowseSortDirection,
 }
 
+/// Decoder generation stored in preview cache paths. Entries from an older generation stay on disk
+/// until ordinary maintenance evicts them, and every preview lookup refuses them.
+pub const PREVIEW_DECODER_REVISION: u32 = 2;
+pub const PREVIEW_DECODER_PATH_MARK: &str = "/decoder-2/";
+
 const fn browse_order_sql(sort: BrowseSort) -> &'static str {
     match (sort.field, sort.direction) {
         (BrowseSortField::Name, BrowseSortDirection::Asc) => {
@@ -637,7 +716,18 @@ pub struct SearchBrowsePage {
     pub query: String,
     pub offset: usize,
     pub total: usize,
+    /// Images in the navigable scope. Distinct from [`Self::total`], which counts search hits.
+    pub context_total: usize,
     pub assets: Vec<SearchBrowseAssetRecord>,
+}
+
+/// Optional navigation scope for one search. Absent fields keep the historical whole-root name order.
+#[derive(Debug, Clone, Copy)]
+pub struct SearchBrowseScope<'a> {
+    pub collection_id: Option<Uuid>,
+    pub filter: &'a BrowseClassificationFilter,
+    pub sort: BrowseSort,
+    pub folder_prefix: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -673,6 +763,9 @@ pub struct RenameJournalEntryRecord {
     pub publish_order: usize,
     pub asset_id: Uuid,
     pub location_id: Uuid,
+    pub root_id: Uuid,
+    pub root_path_key: Option<NativePathKey>,
+    pub root_directory_file_id_key: Option<NativeFileIdKey>,
     pub source_path: NativePathKey,
     pub target_path: NativePathKey,
     pub staging_path: NativePathKey,
@@ -694,6 +787,7 @@ pub struct RenameJournalEntryRecord {
 pub struct RenameJournalOperationRecord {
     pub operation_id: Uuid,
     pub root_id: Uuid,
+    pub owner: atlas_rename_core::RenameOwner,
     pub lineage: RenameOperationLineage,
     pub plan_hash: [u8; 32],
     pub analysis_hash: [u8; 32],
@@ -741,11 +835,13 @@ pub enum UserRenameOperationAction {
     Resume,
     /// Open the affected root for explicit human review.
     ReviewRoot,
+    /// Review the frozen sources of one aggregate operation.
+    ReviewSourceQuery,
     /// No safe user action is currently derivable.
     None,
 }
 
-/// Redacted, root-scoped rename operation status.
+/// Redacted rename operation status returned through an explicitly scoped query.
 ///
 /// Native paths, fingerprints and durable failure codes are deliberately absent.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -911,11 +1007,14 @@ const USER_RENAME_OPERATION_BASE_QUERY: &str = "SELECT operation.operation_id, o
                AND child.parent_operation_id = operation.operation_id
                AND child.state NOT IN ('cancelled', 'rolled_back')),
             parent.root_id, parent.state, parent.operation_kind,
-            parent.parent_operation_id
+            parent.parent_operation_id,
+            operation.owner_kind, owner.query_id, owner.expected_revision,
+            parent.owner_kind, parent_owner.query_id, parent_owner.expected_revision
      FROM rename_operations AS operation
+     LEFT JOIN rename_query_owners AS owner ON owner.operation_id = operation.operation_id
      LEFT JOIN rename_operations AS parent
        ON parent.operation_id = operation.parent_operation_id
-     WHERE operation.root_id = ?1";
+     LEFT JOIN rename_query_owners AS parent_owner ON parent_owner.operation_id = parent.operation_id";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CacheEntryRecord {
@@ -977,6 +1076,22 @@ pub enum CatalogError {
     AssetNotFound(Uuid),
     #[error("asset location capability does not exist or is not owned by the requested asset")]
     AssetLocationNotFound,
+    #[error("board document input or stored state is invalid")]
+    InvalidBoardDocument,
+    #[error("board document {0} is unavailable")]
+    BoardDocumentNotFound(Uuid),
+    #[error("board operation input or durable evidence is invalid")]
+    InvalidBoardOperation,
+    #[error("board operation exceeds its bounded command, history or hierarchy limit")]
+    BoardOperationLimit,
+    #[error("no board history entry is available in that direction")]
+    BoardHistoryUnavailable,
+    #[error("board document revision has changed")]
+    BoardRevisionConflict,
+    #[error("trash operation evidence or phase is invalid")]
+    InvalidTrashOperation,
+    #[error("at most 1024 active trash operations may be retained")]
+    TrashOperationLimit,
     #[error("at most {MAX_BROWSE_LOCATION_KEYS} browse locations may be requested at once")]
     BrowseLocationLimitExceeded,
     #[error("asset {0} appears more than once in a batch mutation")]
@@ -1001,6 +1116,40 @@ pub enum CatalogError {
     AmbiguousRootIdentity,
     #[error("catalogue contains a malformed recent library root")]
     MalformedRecentLibraryRoot,
+    #[error("catalogue source {0} does not exist")]
+    RootNotFound(Uuid),
+    #[error("catalogue contains a malformed source scan preference")]
+    MalformedScanPreference,
+    #[error("chosen source names must contain between 1 and 80 visible characters")]
+    InvalidChosenSourceName,
+    #[error("at most 24 sources may be chosen")]
+    ChosenSourceLimitExceeded,
+    #[error("source {0} has not been explicitly chosen")]
+    SourceNotChosen(Uuid),
+    #[error("source query membership must contain between 1 and 24 distinct sources")]
+    InvalidSourceQueryMembership,
+    #[error("the selected folder no longer matches source {0}; select it again")]
+    SourceScanIdentityChanged(Uuid),
+    #[error("source query {0} does not exist")]
+    SourceQueryNotFound(Uuid),
+    #[error("source query {query_id} revision changed: expected {expected}, current {actual}")]
+    SourceQueryRevisionConflict {
+        query_id: Uuid,
+        expected: u64,
+        actual: u64,
+    },
+    #[error("source query pages must contain between 1 and 5000 items")]
+    InvalidSourceQueryPage,
+    #[error("source query search requires 1 to 100 results and at most 512 bytes of text")]
+    InvalidSourceQuerySearch,
+    #[error("source selection requires at most 50000 distinct display identities")]
+    InvalidSourceQuerySelection,
+    #[error("source query selections must contain between 1 and 5000 distinct display identities")]
+    InvalidSourceQueryItems,
+    #[error("display item {item_id} is not in source query {query_id} at the requested view")]
+    SourceQueryItemNotFound { query_id: Uuid, item_id: Uuid },
+    #[error("catalogue contains malformed source query data")]
+    MalformedSourceQuery,
     #[error("scan lease expiry must be later than its claim time")]
     InvalidScanLease,
     #[error("root {root_id} is already scanned by {scan_id} until {lease_expires_at_ms}")]
@@ -1288,6 +1437,7 @@ impl CatalogStore {
         if self.fts5_enabled {
             upsert_search_note_in_transaction(&transaction, asset_id, note)?;
         }
+        bump_source_search_revision(&transaction, asset_id)?;
         transaction.commit()?;
         Ok(())
     }
@@ -1391,7 +1541,7 @@ impl CatalogStore {
                modified_at_seconds = NULL,
                modified_at_nanoseconds = NULL,
                last_seen_at = excluded.last_seen_at,
-               asset_id_search = excluded.asset_id_search",
+               asset_id_search = excluded.asset_id_search, file_action_missing = 0",
             params![
                 Uuid::new_v4(),
                 location.asset_id,
@@ -1519,6 +1669,30 @@ impl CatalogStore {
         lease_duration_ms: i64,
         scan_depth: atlas_library_scanner::ScanDepth,
     ) -> Result<ScanClaim, CatalogError> {
+        self.begin_bound_scan_with_depth(progress, lease_duration_ms, scan_depth, None)
+    }
+
+    /// Claims a scan only if the admitted directory still has the expected source identity.
+    ///
+    /// # Errors
+    /// Returns the usual scan claim errors, or rolls back if the directory was replaced.
+    pub fn begin_source_scan_with_depth(
+        &mut self,
+        progress: &atlas_library_scanner::ScanProgress,
+        lease_duration_ms: i64,
+        scan_depth: atlas_library_scanner::ScanDepth,
+        expected_root_id: Uuid,
+    ) -> Result<ScanClaim, CatalogError> {
+        self.begin_bound_scan_with_depth(progress, lease_duration_ms, scan_depth, Some(expected_root_id))
+    }
+
+    fn begin_bound_scan_with_depth(
+        &mut self,
+        progress: &atlas_library_scanner::ScanProgress,
+        lease_duration_ms: i64,
+        scan_depth: atlas_library_scanner::ScanDepth,
+        expected_root_id: Option<Uuid>,
+    ) -> Result<ScanClaim, CatalogError> {
         if lease_duration_ms <= 0 {
             return Err(CatalogError::InvalidScanLease);
         }
@@ -1533,6 +1707,11 @@ impl CatalogStore {
             .checked_add(lease_duration_ms)
             .ok_or(CatalogError::InvalidScanLease)?;
         let claim = begin_scan_in_transaction(&transaction, progress, claimed_at_ms, lease_expires_at_ms)?;
+        if let Some(expected) = expected_root_id
+            && claim.root_id != expected
+        {
+            return Err(CatalogError::SourceScanIdentityChanged(expected));
+        }
         persist_scan_depth_in_transaction(&transaction, claim.root_id, progress.scan_id, scan_depth)?;
         transaction.commit()?;
         Ok(claim)
@@ -2181,7 +2360,7 @@ impl CatalogStore {
                    COALESCE((SELECT MAX(z_order) + 1 FROM board_nodes WHERE board_id = ?2), 0),
                    0, 0, NULL, ?8, ?9
                  )
-                 ON CONFLICT(board_id, location_id) WHERE location_id IS NOT NULL DO UPDATE SET
+                 ON CONFLICT(id) DO UPDATE SET
                    asset_id = excluded.asset_id,
                    x = excluded.x,
                    y = excluded.y,
@@ -2189,9 +2368,17 @@ impl CatalogStore {
                    height = excluded.height,
                    updated_at = excluded.updated_at",
             )?;
+            let mut lookup = transaction.prepare_cached(
+                "SELECT node_id FROM board_legacy_locations WHERE board_id = ?1 AND location_id = ?2",
+            )?;
+            let mut map = transaction.prepare_cached("INSERT INTO board_legacy_locations(board_id, location_id, node_id) VALUES (?1, ?2, ?3) ON CONFLICT(board_id, location_id) DO NOTHING")?;
             for &(location_key, asset_id, rect) in &resolved {
+                let node_id = lookup
+                    .query_row(params![board_id, location_key], |row| row.get::<_, Uuid>(0))
+                    .optional()?
+                    .unwrap_or_else(Uuid::new_v4);
                 upsert.execute(params![
-                    Uuid::new_v4(),
+                    node_id,
                     board_id,
                     asset_id,
                     rect.x,
@@ -2201,6 +2388,8 @@ impl CatalogStore {
                     updated_at_ms,
                     location_key,
                 ])?;
+                map.execute(params![board_id, location_key, node_id])?;
+                record_board_node_source(&transaction, node_id, location_key)?;
             }
         }
         transaction.execute(
@@ -2304,10 +2493,11 @@ impl CatalogStore {
              JOIN assets ON assets.id = locations.asset_id
              LEFT JOIN geometry_edits geometry ON geometry.asset_id = assets.id
              LEFT JOIN boards board ON board.root_id = locations.root_id AND board.is_default = 1
-             LEFT JOIN board_nodes node ON node.board_id = board.id
-               AND node.location_id = locations.location_id AND node.node_kind = 'asset'
+             LEFT JOIN board_legacy_locations legacy ON legacy.board_id = board.id
+               AND legacy.location_id = locations.location_id
+             LEFT JOIN board_nodes node ON node.id = legacy.node_id AND node.node_kind = 'asset'
              WHERE locations.root_id = ?1 AND locations.path_key_verified = 1
-               AND assets.missing = 0
+               AND assets.missing = 0 AND locations.file_action_missing = 0
                AND (?2 IS NULL OR assets.rating >= ?2)
                AND (?3 = 0 OR assets.favorite = 1)
                AND (?4 IS NULL OR assets.label = ?4)
@@ -2385,7 +2575,7 @@ impl CatalogStore {
              JOIN assets ON assets.id = locations.asset_id
              WHERE locations.root_id = ?1
                AND locations.path_key_verified = 1
-               AND assets.missing = 0
+               AND assets.missing = 0 AND locations.file_action_missing = 0
                AND (?2 IS NULL OR EXISTS (
                  SELECT 1 FROM collection_items items
                  WHERE items.collection_id = ?2 AND items.asset_id = assets.id
@@ -2451,7 +2641,7 @@ impl CatalogStore {
              JOIN assets ON assets.id = locations.asset_id
              WHERE locations.root_id = ?1
                AND locations.path_key_verified = 1
-               AND assets.missing = 0
+               AND assets.missing = 0 AND locations.file_action_missing = 0
                AND (?2 IS NULL OR assets.rating >= ?2)
                AND (?3 = 0 OR assets.favorite = 1)
                AND (?4 IS NULL OR assets.label = ?4)
@@ -2505,6 +2695,7 @@ impl CatalogStore {
                    AND cache.source_file_id_key IS locations.file_id_key
                    AND cache.source_byte_size = locations.byte_size
                    AND cache.source_modified_at = locations.modified_at
+                   AND instr(cache.relative_path, '/decoder-2/') > 0
                  ORDER BY ABS(cache.lod - 160), cache.created_at DESC
                  LIMIT 1
                ) AS preview_cache_path,
@@ -2519,13 +2710,13 @@ impl CatalogStore {
              LEFT JOIN geometry_edits geometry ON geometry.asset_id = assets.id
              LEFT JOIN boards canvas_board
                ON canvas_board.root_id = locations.root_id AND canvas_board.is_default = 1
+             LEFT JOIN board_legacy_locations legacy
+               ON legacy.board_id = canvas_board.id AND legacy.location_id = locations.location_id
              LEFT JOIN board_nodes canvas_node
-               ON canvas_node.board_id = canvas_board.id
-              AND canvas_node.location_id = locations.location_id
-              AND canvas_node.node_kind = 'asset'
+               ON canvas_node.id = legacy.node_id AND canvas_node.node_kind = 'asset'
              WHERE locations.root_id = ?1
                AND locations.path_key_verified = 1
-               AND assets.missing = 0
+               AND assets.missing = 0 AND locations.file_action_missing = 0
                AND (?2 IS NULL OR assets.rating >= ?2)
                AND (?3 = 0 OR assets.favorite = 1)
                AND (?4 IS NULL OR assets.label = ?4)
@@ -2625,7 +2816,7 @@ impl CatalogStore {
                  assets.rating AS rating,
                  assets.favorite AS favorite,
                  assets.label AS label,
-                 assets.missing AS missing,
+                 (assets.missing OR locations.file_action_missing) AS missing,
                  assets.geometry_revision AS geometry_revision,
                  COALESCE(geometry.quarter_turns, 0) AS quarter_turns,
                  COALESCE(geometry.straighten_degrees, 0) AS straighten_degrees,
@@ -2643,6 +2834,7 @@ impl CatalogStore {
                      AND cache.source_file_id_key IS locations.file_id_key
                      AND cache.source_byte_size = locations.byte_size
                      AND cache.source_modified_at = locations.modified_at
+                     AND instr(cache.relative_path, '/decoder-2/') > 0
                    ORDER BY ABS(cache.lod - 160), cache.created_at DESC
                    LIMIT 1
                  ) AS preview_cache_path,
@@ -2660,10 +2852,10 @@ impl CatalogStore {
                LEFT JOIN geometry_edits geometry ON geometry.asset_id = assets.id
                LEFT JOIN boards canvas_board
                  ON canvas_board.root_id = locations.root_id AND canvas_board.is_default = 1
+               LEFT JOIN board_legacy_locations legacy
+                 ON legacy.board_id = canvas_board.id AND legacy.location_id = locations.location_id
                LEFT JOIN board_nodes canvas_node
-                 ON canvas_node.board_id = canvas_board.id
-                AND canvas_node.location_id = locations.location_id
-                AND canvas_node.node_kind = 'asset'
+                 ON canvas_node.id = legacy.node_id AND canvas_node.node_kind = 'asset'
                WHERE locations.root_id = ?1 AND locations.path_key_verified = 1
              )
              SELECT ranked.*
@@ -3184,6 +3376,7 @@ impl CatalogStore {
                    AND cache.source_file_id_key IS location.file_id_key
                    AND cache.source_byte_size = location.byte_size
                    AND cache.source_modified_at = location.modified_at
+                   AND instr(cache.relative_path, '/decoder-2/') > 0
                  ORDER BY cache.last_accessed_at DESC
                  LIMIT 1",
                 params![
@@ -3227,6 +3420,7 @@ impl CatalogStore {
                    AND cache.source_file_id_key IS location.file_id_key
                    AND cache.source_byte_size = location.byte_size
                    AND cache.source_modified_at = location.modified_at
+                   AND instr(cache.relative_path, '/decoder-2/') > 0
                  ORDER BY cache.lod DESC, cache.last_accessed_at DESC
                  LIMIT 1",
                 params![asset_id, location_key, i64::from(max_lod)],
@@ -3581,6 +3775,7 @@ impl CatalogStore {
                 document.metadata
             ],
         )?;
+        bump_source_search_revision(&transaction, document.asset_id)?;
         transaction.commit()?;
         Ok(())
     }
@@ -3620,11 +3815,7 @@ impl CatalogStore {
         Ok(asset_ids)
     }
 
-    /// Searches one root and returns stable, paged browse records with their canonical layout index.
-    ///
-    /// User text is converted to a quoted prefix query so punctuation cannot accidentally become
-    /// `FTS5` syntax. Results are ranked by relevance while `layout_index` retains the root's normal
-    /// path ordering used by grid and Focus navigation.
+    /// Searches one root with the historical whole-library name order.
     ///
     /// # Errors
     ///
@@ -3637,10 +3828,54 @@ impl CatalogStore {
         offset: usize,
         limit: usize,
     ) -> Result<SearchBrowsePage, CatalogError> {
+        let filter = BrowseClassificationFilter::default();
+        self.search_scoped_browse_assets(
+            root_id,
+            query,
+            offset,
+            limit,
+            SearchBrowseScope {
+                collection_id: None,
+                filter: &filter,
+                sort: BrowseSort::default(),
+                folder_prefix: None,
+            },
+        )
+    }
+
+    /// Searches inside the same set and order used by grid and Photo navigation.
+    ///
+    /// Hits stay ranked by relevance. `layout_index` is the row number `SQLite` assigns over that
+    /// navigable set, so Rust does not walk the catalogue to reconstruct positions. `total` counts
+    /// hits. `context_total` counts the navigable set.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `FTS5` is disabled, the scope is invalid, paging values cannot be
+    /// represented, `SQLite` access fails, or a stored browse row is malformed.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the navigable search statement stays beside its nine bound parameters"
+    )]
+    pub fn search_scoped_browse_assets(
+        &self,
+        root_id: Uuid,
+        query: &str,
+        offset: usize,
+        limit: usize,
+        scope: SearchBrowseScope<'_>,
+    ) -> Result<SearchBrowsePage, CatalogError> {
         if !self.fts5_enabled {
             return Err(CatalogError::Fts5Disabled);
         }
-
+        if let Some(rating) = scope.filter.minimum_rating
+            && !(1..=5).contains(&rating)
+        {
+            return Err(CatalogError::InvalidMinimumBrowseRating(rating));
+        }
+        let folder_like = browse_folder_like_param(scope.folder_prefix)?;
+        let context_total =
+            self.scoped_browse_count(root_id, scope.collection_id, scope.filter, folder_like.as_deref())?;
         let normalized_query = query.trim().to_owned();
         let Some(fts_query) = fts_prefix_query(&normalized_query) else {
             return Ok(SearchBrowsePage {
@@ -3648,25 +3883,45 @@ impl CatalogStore {
                 query: normalized_query,
                 offset,
                 total: 0,
+                context_total,
                 assets: Vec::new(),
             });
         };
-        let total_i64 = self.connection.query_row(
-            "SELECT COUNT(*)
-             FROM asset_search
-             JOIN asset_locations locations INDEXED BY asset_locations_root_search_idx
-               ON locations.root_id = ?1 AND locations.asset_id_search = asset_search.asset_id
-             WHERE asset_search MATCH ?2",
-            params![root_id, fts_query],
-            |row| row.get::<_, i64>(0),
+        let total = self.scoped_search_count(
+            root_id,
+            scope.collection_id,
+            scope.filter,
+            folder_like.as_deref(),
+            &fts_query,
         )?;
-        let total = usize::try_from(total_i64).map_err(|_| CatalogError::IntegerOverflow {
-            field: "search total",
-        })?;
         let query_limit = sqlite_usize(limit.max(1), "search limit")?;
         let query_offset = sqlite_usize(offset, "search offset")?;
-        let mut statement = self.connection.prepare_cached(
-            "SELECT
+        let search_sql = format!(
+            "WITH scoped AS (
+               SELECT locations.location_id AS location_id,
+                      ROW_NUMBER() OVER (
+                        ORDER BY
+                          CASE WHEN ?5 IS NULL THEN 0 ELSE (
+                            SELECT items.position FROM collection_items AS items
+                            WHERE items.collection_id = ?5 AND items.asset_id = assets.id
+                          ) END,
+                          {order}
+                      ) - 1 AS layout_index
+               FROM asset_locations locations
+               JOIN assets ON assets.id = locations.asset_id
+               WHERE locations.root_id = ?1
+                 AND locations.path_key_verified = 1
+                 AND assets.missing = 0 AND locations.file_action_missing = 0
+                 AND (?2 IS NULL OR assets.rating >= ?2)
+                 AND (?3 = 0 OR assets.favorite = 1)
+                 AND (?4 IS NULL OR assets.label = ?4)
+                 AND (?5 IS NULL OR EXISTS (
+                   SELECT 1 FROM collection_items AS items
+                   WHERE items.collection_id = ?5 AND items.asset_id = assets.id
+                 ))
+                 AND (?6 IS NULL OR replace(locations.relative_path, char(92), '/') LIKE ?6 ESCAPE '\\')
+             )
+             SELECT
                assets.id,
                locations.root_id,
                COALESCE(roots.path_display, roots.path),
@@ -3691,6 +3946,11 @@ impl CatalogStore {
                  WHERE cache.asset_id = assets.id
                    AND cache.representation = 'preview'
                    AND cache.geometry_revision = assets.geometry_revision
+                   AND cache.source_location_id = locations.location_id
+                   AND cache.source_file_id_key IS locations.file_id_key
+                   AND cache.source_byte_size = locations.byte_size
+                   AND cache.source_modified_at = locations.modified_at
+                   AND instr(cache.relative_path, '/decoder-2/') > 0
                  ORDER BY ABS(cache.lod - 160), cache.created_at DESC
                  LIMIT 1
                ) AS preview_cache_path,
@@ -3698,62 +3958,53 @@ impl CatalogStore {
                canvas_node.x,
                canvas_node.y,
                canvas_node.width,
-               canvas_node.height
+               canvas_node.height,
+               scoped.layout_index
              FROM asset_search
              JOIN asset_locations locations INDEXED BY asset_locations_root_search_idx
                ON locations.root_id = ?1 AND locations.asset_id_search = asset_search.asset_id
+             JOIN scoped ON scoped.location_id = locations.location_id
              JOIN assets ON assets.id = locations.asset_id
              JOIN roots ON roots.id = locations.root_id
              LEFT JOIN geometry_edits geometry ON geometry.asset_id = assets.id
              LEFT JOIN boards canvas_board
                ON canvas_board.root_id = locations.root_id AND canvas_board.is_default = 1
+             LEFT JOIN board_legacy_locations legacy
+               ON legacy.board_id = canvas_board.id AND legacy.location_id = locations.location_id
              LEFT JOIN board_nodes canvas_node
-               ON canvas_node.board_id = canvas_board.id
-              AND canvas_node.location_id = locations.location_id
-              AND canvas_node.node_kind = 'asset'
-             WHERE asset_search MATCH ?2
+               ON canvas_node.id = legacy.node_id AND canvas_node.node_kind = 'asset'
+             WHERE asset_search MATCH ?7
              ORDER BY bm25(asset_search), locations.relative_path COLLATE NOCASE, assets.id
-             LIMIT ?3 OFFSET ?4",
+             LIMIT ?8 OFFSET ?9",
+            order = browse_order_sql(scope.sort)
+        );
+        let mut statement = self.connection.prepare_cached(&search_sql)?;
+        let rows = statement.query_map(
+            params![
+                root_id,
+                scope.filter.minimum_rating,
+                scope.filter.favorite_only,
+                scope.filter.label.as_deref(),
+                scope.collection_id,
+                folder_like,
+                fts_query,
+                query_limit,
+                query_offset,
+            ],
+            |row| {
+                let stored = stored_browse_asset_from_row(row, 0)?;
+                let layout_index = row.get::<_, i64>(24)?;
+                Ok((stored, layout_index))
+            },
         )?;
-        let rows = statement.query_map(params![root_id, fts_query, query_limit, query_offset], |row| {
-            stored_browse_asset_from_row(row, 0)
-        })?;
-        let mut stored_assets = Vec::new();
+        let mut assets = Vec::new();
         for row in rows {
-            stored_assets.push(row?);
-        }
-
-        let desired_ids = stored_assets
-            .iter()
-            .map(|asset| (asset.asset_id, asset.relative_path.clone()))
-            .collect::<HashSet<_>>();
-        let mut layout_indices = HashMap::with_capacity(desired_ids.len());
-        if !desired_ids.is_empty() {
-            let mut layout_statement = self.connection.prepare_cached(
-                "SELECT asset_id, relative_path
-                 FROM asset_locations INDEXED BY asset_locations_root_layout_idx
-                 WHERE root_id = ?1
-                 ORDER BY relative_path COLLATE NOCASE, asset_id",
-            )?;
-            let layout_rows = layout_statement.query_map([root_id], |row| {
-                Ok((row.get::<_, Uuid>(0)?, row.get::<_, String>(1)?))
-            })?;
-            for (layout_index, row) in layout_rows.enumerate() {
-                let location_key = row?;
-                if desired_ids.contains(&location_key) {
-                    layout_indices.insert(location_key, layout_index);
-                }
-            }
-        }
-        let mut assets = Vec::with_capacity(stored_assets.len());
-        for stored_asset in stored_assets {
-            let layout_index = layout_indices
-                .get(&(stored_asset.asset_id, stored_asset.relative_path.clone()))
-                .copied()
-                .ok_or(CatalogError::AssetNotFound(stored_asset.asset_id))?;
+            let (stored, layout_index) = row?;
             assets.push(SearchBrowseAssetRecord {
-                layout_index,
-                asset: stored_asset.try_into_browse_asset()?,
+                layout_index: usize::try_from(layout_index).map_err(|_| CatalogError::IntegerOverflow {
+                    field: "search layout index",
+                })?,
+                asset: stored.try_into_browse_asset()?,
             });
         }
 
@@ -3762,7 +4013,86 @@ impl CatalogStore {
             query: normalized_query,
             offset,
             total,
+            context_total,
             assets,
+        })
+    }
+
+    fn scoped_browse_count(
+        &self,
+        root_id: Uuid,
+        collection_id: Option<Uuid>,
+        filter: &BrowseClassificationFilter,
+        folder_like: Option<&str>,
+    ) -> Result<usize, CatalogError> {
+        let total_i64 = self.connection.query_row(
+            "SELECT COUNT(*)
+             FROM asset_locations locations
+             JOIN assets ON assets.id = locations.asset_id
+             WHERE locations.root_id = ?1
+               AND locations.path_key_verified = 1
+               AND assets.missing = 0 AND locations.file_action_missing = 0
+               AND (?2 IS NULL OR assets.rating >= ?2)
+               AND (?3 = 0 OR assets.favorite = 1)
+               AND (?4 IS NULL OR assets.label = ?4)
+               AND (?5 IS NULL OR EXISTS (
+                 SELECT 1 FROM collection_items AS items
+                 WHERE items.collection_id = ?5 AND items.asset_id = assets.id
+               ))
+               AND (?6 IS NULL OR replace(locations.relative_path, char(92), '/') LIKE ?6 ESCAPE '\\')",
+            params![
+                root_id,
+                filter.minimum_rating,
+                filter.favorite_only,
+                filter.label.as_deref(),
+                collection_id,
+                folder_like,
+            ],
+            |row| row.get::<_, i64>(0),
+        )?;
+        usize::try_from(total_i64).map_err(|_| CatalogError::IntegerOverflow {
+            field: "search context total",
+        })
+    }
+
+    fn scoped_search_count(
+        &self,
+        root_id: Uuid,
+        collection_id: Option<Uuid>,
+        filter: &BrowseClassificationFilter,
+        folder_like: Option<&str>,
+        fts_query: &str,
+    ) -> Result<usize, CatalogError> {
+        let total_i64 = self.connection.query_row(
+            "SELECT COUNT(*)
+             FROM asset_search
+             JOIN asset_locations locations INDEXED BY asset_locations_root_search_idx
+               ON locations.root_id = ?1 AND locations.asset_id_search = asset_search.asset_id
+             JOIN assets ON assets.id = locations.asset_id
+             WHERE asset_search MATCH ?7
+               AND locations.path_key_verified = 1
+               AND assets.missing = 0 AND locations.file_action_missing = 0
+               AND (?2 IS NULL OR assets.rating >= ?2)
+               AND (?3 = 0 OR assets.favorite = 1)
+               AND (?4 IS NULL OR assets.label = ?4)
+               AND (?5 IS NULL OR EXISTS (
+                 SELECT 1 FROM collection_items AS items
+                 WHERE items.collection_id = ?5 AND items.asset_id = assets.id
+               ))
+               AND (?6 IS NULL OR replace(locations.relative_path, char(92), '/') LIKE ?6 ESCAPE '\\')",
+            params![
+                root_id,
+                filter.minimum_rating,
+                filter.favorite_only,
+                filter.label.as_deref(),
+                collection_id,
+                folder_like,
+                fts_query,
+            ],
+            |row| row.get::<_, i64>(0),
+        )?;
+        usize::try_from(total_i64).map_err(|_| CatalogError::IntegerOverflow {
+            field: "search total",
         })
     }
 
@@ -3791,8 +4121,8 @@ impl CatalogStore {
             "INSERT INTO rename_operations (
                operation_id, root_id, operation_kind, parent_operation_id,
                plan_hash, analysis_hash, state, entry_count,
-               revision, failure_code, created_at_ms, updated_at_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, NULL, ?9, ?9)",
+               revision, failure_code, created_at_ms, updated_at_ms, owner_kind
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, NULL, ?9, ?9, ?10)",
             params![
                 operation.operation_id(),
                 operation.root_id(),
@@ -3803,8 +4133,13 @@ impl CatalogStore {
                 RenameOperationState::Prepared.storage_code(),
                 entry_count,
                 operation.created_at_ms(),
+                match operation.owner() {
+                    atlas_rename_core::RenameOwner::Root(_) => "root",
+                    atlas_rename_core::RenameOwner::SourceQuery(_) => "source_query",
+                },
             ],
         )?;
+        rename_scope::prepare_owner(&transaction, operation)?;
         {
             let mut insert = transaction.prepare_cached(
                 "INSERT INTO rename_entries (
@@ -3845,6 +4180,7 @@ impl CatalogStore {
             }
         }
         validate_prepared_rename_catalogue_bindings(&transaction, operation)?;
+        rename_scope::reserve_roots(&transaction, operation.operation_id())?;
         transaction.commit()?;
         Ok(())
     }
@@ -3909,7 +4245,7 @@ impl CatalogStore {
             "SELECT operation.entry_count, entry.location_id
              FROM rename_operations AS operation
              JOIN rename_entries AS entry USING(operation_id)
-             WHERE operation.root_id = ?1 AND operation.operation_id = ?2
+             WHERE operation.root_id = ?1 AND operation.operation_id = ?2 AND operation.owner_kind = 'root'
              ORDER BY entry.entry_index ASC",
         )?;
         let mut rows = statement.query(params![root_id, operation_id])?;
@@ -3975,6 +4311,7 @@ impl CatalogStore {
         )?;
         let query = format!(
             "{USER_RENAME_OPERATION_BASE_QUERY}
+             WHERE operation.root_id = ?1 AND operation.owner_kind = 'root'
              AND (
                ?2 IS NULL
                OR operation.created_at_ms < ?2
@@ -3992,7 +4329,10 @@ impl CatalogStore {
         ])?;
         let mut operations = Vec::with_capacity(limit.saturating_add(1));
         while let Some(row) = rows.next()? {
-            operations.push(user_rename_operation_from_row(row, root_id)?);
+            operations.push(user_rename_operation_from_row(
+                row,
+                rename_query_history::HistoryScope::Root(root_id),
+            )?);
         }
         let has_more = operations.len() > limit;
         operations.truncate(limit);
@@ -4031,13 +4371,14 @@ impl CatalogStore {
         }
         let query = format!(
             "{USER_RENAME_OPERATION_BASE_QUERY}
+             WHERE operation.root_id = ?1 AND operation.owner_kind = 'root'
              AND operation.operation_id = ?2"
         );
         let mut statement = self.connection.prepare(&query)?;
         let mut rows = statement.query(params![root_id, operation_id])?;
         let operation = rows
             .next()?
-            .map(|row| user_rename_operation_from_row(row, root_id))
+            .map(|row| user_rename_operation_from_row(row, rename_query_history::HistoryScope::Root(root_id)))
             .transpose()?;
         if rows.next()?.is_some() {
             return Err(CatalogError::MalformedRenameJournal);
@@ -4263,6 +4604,7 @@ impl CatalogStore {
         let mut operation = RenameJournalOperationRecord {
             operation_id,
             root_id,
+            owner: rename_scope::load_owner(&transaction, operation_id, root_id)?,
             lineage,
             plan_hash: strict_hash(plan_hash)?,
             analysis_hash: strict_hash(analysis_hash)?,
@@ -4274,54 +4616,14 @@ impl CatalogStore {
             entries: Vec::with_capacity(expected_count),
         };
 
-        let mut statement = transaction.prepare(
-            "SELECT entry_index, publish_order, asset_id, location_id,
-                    source_path_key, target_path_key, staging_path_key,
-                    source_file_id_key, source_byte_size,
-                    source_modified_at_seconds, source_modified_at_nanoseconds,
-                    transition_kind, depends_on_location_id, cycle_ordinal, state,
-                    post_file_id_key, post_byte_size, post_modified_at_seconds,
-                    post_modified_at_nanoseconds, failure_code, updated_at_ms
-             FROM rename_entries
-             WHERE operation_id = ?1
-             ORDER BY entry_index",
-        )?;
-        let mut rows = statement.query([operation_id])?;
-        while let Some(row) = rows.next()? {
-            let source_fingerprint = RenameFingerprint::new(
-                strict_stored_file_id(&row.get::<_, Vec<u8>>(7)?)?,
-                strict_u64(row.get::<_, i64>(8)?)?,
-                strict_native_timestamp(row.get(9)?, row.get(10)?)?,
-            );
-            let entry_failure_code = row.get::<_, Option<String>>(19)?;
-            validate_stored_failure_code(entry_failure_code.as_deref())?;
-            let state = RenameEntryState::from_storage_code(&row.get::<_, String>(14)?)
-                .ok_or(CatalogError::MalformedRenameJournal)?;
-            operation.entries.push(RenameJournalEntryRecord {
-                entry_index: strict_usize(row.get(0)?)?,
-                publish_order: strict_usize(row.get(1)?)?,
-                asset_id: row.get(2)?,
-                location_id: row.get(3)?,
-                source_path: strict_stored_path(row.get(4)?)?,
-                target_path: strict_stored_path(row.get(5)?)?,
-                staging_path: strict_stored_path(row.get(6)?)?,
-                source_fingerprint,
-                transition_kind: rename_transition_from_storage_code(&row.get::<_, String>(11)?)?,
-                depends_on_location_id: row.get(12)?,
-                cycle_ordinal: row.get::<_, Option<i64>>(13)?.map(strict_usize).transpose()?,
-                state,
-                post_fingerprint: decode_stored_post_fingerprint(
-                    row.get(15)?,
-                    row.get(16)?,
-                    row.get(17)?,
-                    row.get(18)?,
-                )?,
-                failure_code: entry_failure_code,
-                updated_at_ms: row.get(20)?,
-            });
+        if let RenameOperationLineage::Undo { parent_operation_id } = lineage {
+            let parent_owner = rename_scope::load_owner(&transaction, parent_operation_id, root_id)?;
+            if !rename_scope::same_scope(operation.owner, parent_owner) {
+                return Err(CatalogError::MalformedRenameJournal);
+            }
         }
-        drop(rows);
-        drop(statement);
+
+        load_completed_rename_entries(&transaction, &mut operation)?;
         validate_completed_rename_evidence(expected_count, &operation)?;
         transaction.commit()?;
         Ok(Some(operation))
@@ -4989,9 +5291,9 @@ fn commit_published_rename_with_hook(
 
     let operation =
         load_catalog_pending_rename(&transaction, operation_id, expected_revision, updated_at_ms)?;
-    let root_path = load_rename_root_path(&transaction, operation_id)?;
-    let staged_count = stage_rename_catalogue_evidence(&transaction, &operation, &root_path)?;
-    ensure_rename_targets_available(&transaction, operation.root_id)?;
+    let staged_count = stage_rename_catalogue_evidence(&transaction, &operation)?
+        + rename_aliases::stage_overlapping_aliases(&transaction, &operation)?;
+    ensure_rename_targets_available(&transaction)?;
     hook(RenameCatalogCommitBoundary::EvidenceStaged)?;
 
     let released = transaction.execute(
@@ -5031,12 +5333,7 @@ fn commit_published_rename_with_hook(
     hook(RenameCatalogCommitBoundary::LocationsUpdated)?;
 
     if fts5_enabled {
-        let affected_assets = operation
-            .entries
-            .iter()
-            .map(|entry| entry.asset_id)
-            .collect::<HashSet<_>>();
-        refresh_reconciled_search_documents(&transaction, operation.root_id, &affected_assets)?;
+        rename_aliases::refresh_staged_search_documents(&transaction)?;
     }
     hook(RenameCatalogCommitBoundary::SearchRefreshed)?;
 
@@ -5046,7 +5343,7 @@ fn commit_published_rename_with_hook(
          WHERE operation_id = ?2 AND state = 'published' AND updated_at_ms <= ?1",
         params![updated_at_ms, operation_id],
     )?;
-    if catalogued != staged_count {
+    if catalogued != operation.entries.len() {
         return Err(CatalogError::RenameCheckpointConflict { operation_id });
     }
     hook(RenameCatalogCommitBoundary::EntriesCatalogued)?;
@@ -5069,7 +5366,7 @@ fn commit_published_rename_with_hook(
          WHERE operation_id = ?2 AND state = 'catalogued' AND updated_at_ms <= ?1",
         params![updated_at_ms, operation_id],
     )?;
-    if entries_completed != staged_count {
+    if entries_completed != operation.entries.len() {
         return Err(CatalogError::RenameCheckpointConflict { operation_id });
     }
     transaction.execute("DELETE FROM pending_rename_catalogue", [])?;
@@ -5103,53 +5400,35 @@ fn load_catalog_pending_rename(
     Ok(operation)
 }
 
-fn load_rename_root_path(transaction: &Transaction<'_>, operation_id: Uuid) -> Result<PathBuf, CatalogError> {
-    let root_path_key = transaction
-        .query_row(
-            "SELECT roots.path_key
-             FROM roots
-             JOIN rename_operations ON rename_operations.root_id = roots.id
-             WHERE rename_operations.operation_id = ?1 AND roots.path_key_verified = 1",
-            [operation_id],
-            |row| row.get::<_, Vec<u8>>(0),
-        )
-        .optional()?
-        .map(NativePathKey::from_blob)
-        .transpose()?
-        .ok_or(CatalogError::MalformedRenameJournal)?;
-    if root_path_key.kind() != NativePathKind::Absolute {
-        return Err(CatalogError::MalformedRenameJournal);
-    }
-    root_path_key.to_path_buf().map_err(CatalogError::from)
-}
-
 fn stage_rename_catalogue_evidence(
     transaction: &Transaction<'_>,
     operation: &RenameJournalOperationRecord,
-    root_path: &Path,
 ) -> Result<usize, CatalogError> {
     transaction.execute_batch(
         "CREATE TEMP TABLE IF NOT EXISTS pending_rename_catalogue (
-           entry_index INTEGER PRIMARY KEY NOT NULL,
-           location_id BLOB NOT NULL UNIQUE CHECK(length(location_id) = 16),
+           entry_index INTEGER NOT NULL,
+           location_id BLOB PRIMARY KEY NOT NULL CHECK(length(location_id) = 16),
            asset_id BLOB NOT NULL CHECK(length(asset_id) = 16),
-           target_path_key BLOB NOT NULL UNIQUE,
+           root_id BLOB NOT NULL CHECK(length(root_id) = 16),
+           target_path_key BLOB NOT NULL,
            target_path_display TEXT NOT NULL,
            post_file_id_key BLOB NOT NULL,
            post_byte_size INTEGER NOT NULL CHECK(post_byte_size >= 0),
            post_modified_at INTEGER NOT NULL,
            post_modified_at_seconds INTEGER NOT NULL,
            post_modified_at_nanoseconds INTEGER NOT NULL
-             CHECK(post_modified_at_nanoseconds BETWEEN 0 AND 999999999)
+             CHECK(post_modified_at_nanoseconds BETWEEN 0 AND 999999999),
+           UNIQUE(root_id, target_path_key)
          ) STRICT;
          DELETE FROM pending_rename_catalogue;",
     )?;
     let mut bindings = transaction.prepare(
         "SELECT entries.entry_index, locations.location_id, locations.asset_id, locations.root_id,
                 locations.relative_path_key, locations.file_id_key,
-                locations.byte_size, locations.modified_at
+                locations.byte_size, locations.modified_at, roots.path_key, roots.directory_file_id_key
          FROM rename_entries AS entries
          JOIN asset_locations AS locations ON locations.location_id = entries.location_id
+         JOIN roots ON roots.id = locations.root_id
          WHERE entries.operation_id = ?1
          ORDER BY entries.entry_index",
     )?;
@@ -5158,8 +5437,8 @@ fn stage_rename_catalogue_evidence(
         "INSERT INTO pending_rename_catalogue (
            entry_index, location_id, asset_id, target_path_key, target_path_display,
            post_file_id_key, post_byte_size, post_modified_at,
-           post_modified_at_seconds, post_modified_at_nanoseconds
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+           post_modified_at_seconds, post_modified_at_nanoseconds, root_id
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
     )?;
     let mut staged_count = 0_usize;
     while let Some(row) = rows.next()? {
@@ -5168,8 +5447,25 @@ fn stage_rename_catalogue_evidence(
             .entries
             .get(entry_index)
             .ok_or(CatalogError::MalformedRenameJournal)?;
-        validate_rename_catalogue_binding(row, operation.root_id, entry, root_path)?;
-        stage_rename_catalogue_target(&mut stage, entry_index, entry, root_path)?;
+        let current_root_key = NativePathKey::from_blob(row.get::<_, Vec<u8>>(8)?)?;
+        let current_directory_id = row.get::<_, Option<Vec<u8>>>(9)?;
+        if current_root_key.kind() != NativePathKind::Absolute
+            || entry
+                .root_path_key
+                .as_ref()
+                .is_some_and(|key| key != &current_root_key)
+            || entry
+                .root_directory_file_id_key
+                .as_ref()
+                .is_some_and(|key| current_directory_id.as_deref() != Some(key.as_blob()))
+        {
+            return Err(CatalogError::RenameSourceChanged {
+                location_id: entry.location_id,
+            });
+        }
+        let root_path = current_root_key.to_path_buf()?;
+        validate_rename_catalogue_binding(row, entry.root_id, entry, &root_path)?;
+        stage_rename_catalogue_target(&mut stage, entry_index, entry, &root_path, entry.root_id)?;
         staged_count += 1;
     }
     if staged_count != operation.entries.len() {
@@ -5220,6 +5516,7 @@ fn stage_rename_catalogue_target(
     entry_index: usize,
     entry: &RenameJournalEntryRecord,
     root_path: &Path,
+    root_id: Uuid,
 ) -> Result<(), CatalogError> {
     let target_path = entry.target_path.to_path_buf()?;
     let target_relative =
@@ -5248,23 +5545,24 @@ fn stage_rename_catalogue_target(
         timestamp_to_milliseconds(post_fingerprint.modified_at())?,
         post_fingerprint.modified_at().seconds(),
         i64::from(post_fingerprint.modified_at().nanoseconds()),
+        root_id,
     ])?;
     Ok(())
 }
 
-fn ensure_rename_targets_available(transaction: &Transaction<'_>, root_id: Uuid) -> Result<(), CatalogError> {
+fn ensure_rename_targets_available(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
     let conflict = transaction.query_row(
         "SELECT EXISTS(
            SELECT 1
            FROM pending_rename_catalogue AS pending
            JOIN asset_locations AS locations
-             ON locations.root_id = ?1
+             ON locations.root_id = pending.root_id
             AND locations.relative_path_key = pending.target_path_key
            LEFT JOIN pending_rename_catalogue AS selected
              ON selected.location_id = locations.location_id
            WHERE selected.location_id IS NULL
          )",
-        [root_id],
+        [],
         |row| row.get::<_, i64>(0),
     )? != 0;
     if conflict {
@@ -5283,10 +5581,14 @@ fn load_unresolved_rename_operation_headers(
                 operation.entry_count, operation.revision, operation.failure_code,
                 operation.created_at_ms, operation.updated_at_ms,
                 parent.root_id, parent.state, parent.operation_kind,
-                parent.parent_operation_id
+                parent.parent_operation_id,
+                operation.owner_kind, owner.query_id, owner.expected_revision,
+                parent.owner_kind, parent_owner.query_id, parent_owner.expected_revision
          FROM rename_operations AS operation
+         LEFT JOIN rename_query_owners owner ON owner.operation_id = operation.operation_id
          LEFT JOIN rename_operations AS parent
            ON parent.operation_id = operation.parent_operation_id
+         LEFT JOIN rename_query_owners parent_owner ON parent_owner.operation_id = parent.operation_id
          WHERE operation.state NOT IN ('completed', 'rolled_back', 'cancelled')
          ORDER BY operation.created_at_ms, operation.operation_id",
     )?;
@@ -5306,6 +5608,8 @@ fn load_unresolved_rename_operation_headers(
             return Err(CatalogError::MalformedRenameJournal);
         }
         let root_id = row.get::<_, Uuid>(1)?;
+        let owner =
+            rename_scope::decode_owner(root_id, &row.get::<_, String>(16)?, row.get(17)?, row.get(18)?)?;
         let lineage = strict_stored_rename_lineage(
             operation_id,
             &row.get::<_, String>(2)?,
@@ -5319,11 +5623,23 @@ fn load_unresolved_rename_operation_headers(
             row.get::<_, Option<String>>(14)?.as_deref(),
             row.get(15)?,
         )?;
+        if matches!(lineage, RenameOperationLineage::Undo { .. }) {
+            let parent_owner = rename_scope::decode_owner(
+                row.get(12)?,
+                &row.get::<_, String>(19)?,
+                row.get(20)?,
+                row.get(21)?,
+            )?;
+            if !rename_scope::same_scope(owner, parent_owner) {
+                return Err(CatalogError::MalformedRenameJournal);
+            }
+        }
         operations.push((
             entry_count,
             RenameJournalOperationRecord {
                 operation_id,
                 root_id,
+                owner,
                 lineage,
                 plan_hash: strict_hash(row.get::<_, Vec<u8>>(4)?)?,
                 analysis_hash: strict_hash(row.get::<_, Vec<u8>>(5)?)?,
@@ -5358,8 +5674,9 @@ fn load_unresolved_rename_entries(
                 entries.cycle_ordinal, entries.state, entries.post_file_id_key,
                 entries.post_byte_size, entries.post_modified_at_seconds,
                 entries.post_modified_at_nanoseconds, entries.failure_code,
-                entries.updated_at_ms
+                entries.updated_at_ms, frozen.root_id, frozen.root_path_key, frozen.directory_file_id_key
          FROM rename_entries AS entries
+         LEFT JOIN rename_entry_roots frozen USING(operation_id, location_id)
          JOIN rename_operations AS operations
            ON operations.operation_id = entries.operation_id
          WHERE operations.state NOT IN ('completed', 'rolled_back', 'cancelled')
@@ -5388,6 +5705,17 @@ fn load_unresolved_rename_entries(
                 publish_order: strict_usize(row.get(2)?)?,
                 asset_id: row.get(3)?,
                 location_id: row.get(4)?,
+                root_id: row
+                    .get::<_, Option<Uuid>>(22)?
+                    .ok_or(CatalogError::MalformedRenameJournal)?,
+                root_path_key: row
+                    .get::<_, Option<Vec<u8>>>(23)?
+                    .map(NativePathKey::from_blob)
+                    .transpose()?,
+                root_directory_file_id_key: row
+                    .get::<_, Option<Vec<u8>>>(24)?
+                    .map(|blob| NativeFileIdKey::try_from_blob(&blob))
+                    .transpose()?,
                 source_path: strict_stored_path(row.get(5)?)?,
                 target_path: strict_stored_path(row.get(6)?)?,
                 staging_path: strict_stored_path(row.get(7)?)?,
@@ -5445,7 +5773,7 @@ fn validate_loaded_rename_operations(
                 )
             })
             .collect();
-        PreparedRenameOperation::new(
+        let prepared = PreparedRenameOperation::new(
             operation.operation_id,
             operation.root_id,
             operation.plan_hash,
@@ -5454,7 +5782,76 @@ fn validate_loaded_rename_operations(
             prepared_entries,
         )
         .map_err(|_| CatalogError::MalformedRenameJournal)?;
+        validate_loaded_rename_owner(operation, prepared)?;
     }
+    Ok(())
+}
+
+fn load_completed_rename_entries(
+    connection: &Connection,
+    operation: &mut RenameJournalOperationRecord,
+) -> Result<(), CatalogError> {
+    let mut statement = connection.prepare(
+        "SELECT entries.entry_index, publish_order, asset_id, entries.location_id,
+                source_path_key, target_path_key, staging_path_key,
+                source_file_id_key, source_byte_size,
+                source_modified_at_seconds, source_modified_at_nanoseconds,
+                transition_kind, depends_on_location_id, cycle_ordinal, state,
+                post_file_id_key, post_byte_size, post_modified_at_seconds,
+                post_modified_at_nanoseconds, failure_code, updated_at_ms,
+                frozen.root_id, frozen.root_path_key, frozen.directory_file_id_key
+         FROM rename_entries entries
+         LEFT JOIN rename_entry_roots frozen USING(operation_id, location_id)
+         WHERE entries.operation_id = ?1
+         ORDER BY entries.entry_index",
+    )?;
+    let mut rows = statement.query([operation.operation_id])?;
+    while let Some(row) = rows.next()? {
+        let source_fingerprint = RenameFingerprint::new(
+            strict_stored_file_id(&row.get::<_, Vec<u8>>(7)?)?,
+            strict_u64(row.get::<_, i64>(8)?)?,
+            strict_native_timestamp(row.get(9)?, row.get(10)?)?,
+        );
+        let entry_failure_code = row.get::<_, Option<String>>(19)?;
+        validate_stored_failure_code(entry_failure_code.as_deref())?;
+        let state = RenameEntryState::from_storage_code(&row.get::<_, String>(14)?)
+            .ok_or(CatalogError::MalformedRenameJournal)?;
+        operation.entries.push(RenameJournalEntryRecord {
+            entry_index: strict_usize(row.get(0)?)?,
+            publish_order: strict_usize(row.get(1)?)?,
+            asset_id: row.get(2)?,
+            location_id: row.get(3)?,
+            root_id: row
+                .get::<_, Option<Uuid>>(21)?
+                .ok_or(CatalogError::MalformedRenameJournal)?,
+            root_path_key: row
+                .get::<_, Option<Vec<u8>>>(22)?
+                .map(NativePathKey::from_blob)
+                .transpose()?,
+            root_directory_file_id_key: row
+                .get::<_, Option<Vec<u8>>>(23)?
+                .map(|blob| NativeFileIdKey::try_from_blob(&blob))
+                .transpose()?,
+            source_path: strict_stored_path(row.get(4)?)?,
+            target_path: strict_stored_path(row.get(5)?)?,
+            staging_path: strict_stored_path(row.get(6)?)?,
+            source_fingerprint,
+            transition_kind: rename_transition_from_storage_code(&row.get::<_, String>(11)?)?,
+            depends_on_location_id: row.get(12)?,
+            cycle_ordinal: row.get::<_, Option<i64>>(13)?.map(strict_usize).transpose()?,
+            state,
+            post_fingerprint: decode_stored_post_fingerprint(
+                row.get(15)?,
+                row.get(16)?,
+                row.get(17)?,
+                row.get(18)?,
+            )?,
+            failure_code: entry_failure_code,
+            updated_at_ms: row.get(20)?,
+        });
+    }
+    drop(rows);
+    drop(statement);
     Ok(())
 }
 
@@ -5497,7 +5894,7 @@ fn validate_completed_rename_evidence(
             )
         })
         .collect();
-    PreparedRenameOperation::new(
+    let prepared = PreparedRenameOperation::new(
         operation.operation_id,
         operation.root_id,
         operation.plan_hash,
@@ -5506,7 +5903,55 @@ fn validate_completed_rename_evidence(
         prepared_entries,
     )
     .map_err(|_| CatalogError::MalformedRenameJournal)?;
+    validate_loaded_rename_owner(operation, prepared)?;
     Ok(())
+}
+
+fn validate_loaded_rename_owner(
+    operation: &RenameJournalOperationRecord,
+    prepared: PreparedRenameOperation,
+) -> Result<(), CatalogError> {
+    use atlas_rename_core::{RenameEntryRoot, RenameOwner};
+    for entry in &operation.entries {
+        if entry.root_id.is_nil()
+            || entry
+                .root_path_key
+                .as_ref()
+                .is_some_and(|path| path.kind() != NativePathKind::Absolute)
+        {
+            return Err(CatalogError::MalformedRenameJournal);
+        }
+    }
+    match operation.owner {
+        RenameOwner::Root(root)
+            if root == operation.root_id && operation.entries.iter().all(|entry| entry.root_id == root) =>
+        {
+            Ok(())
+        }
+        RenameOwner::SourceQuery(context)
+            if operation
+                .entries
+                .iter()
+                .all(|entry| entry.root_path_key.is_some()) =>
+        {
+            let roots = operation
+                .entries
+                .iter()
+                .map(|entry| RenameEntryRoot {
+                    location_id: entry.location_id,
+                    root_id: entry.root_id,
+                })
+                .collect();
+            let scoped = prepared
+                .with_source_query(context, roots)
+                .map_err(|_| CatalogError::MalformedRenameJournal)?;
+            if scoped.root_id() != operation.root_id {
+                return Err(CatalogError::MalformedRenameJournal);
+            }
+            Ok(())
+        }
+        _ => Err(CatalogError::MalformedRenameJournal),
+    }
 }
 
 const fn rename_journal_entry_matches_operation_phase(
@@ -5556,7 +6001,7 @@ fn decode_stored_post_fingerprint(
 
 fn user_rename_operation_from_row(
     row: &rusqlite::Row<'_>,
-    expected_root_id: Uuid,
+    scope: rename_query_history::HistoryScope,
 ) -> Result<UserRenameOperation, CatalogError> {
     let operation_id = row.get::<_, Uuid>(0)?;
     let root_id = row.get::<_, Uuid>(1)?;
@@ -5581,7 +6026,6 @@ fn user_rename_operation_from_row(
 
     if operation_id.is_nil()
         || root_id.is_nil()
-        || root_id != expected_root_id
         || entry_count == 0
         || actual_entry_count != entry_count
         || phase_mismatch_count != 0
@@ -5591,8 +6035,23 @@ fn user_rename_operation_from_row(
     {
         return Err(CatalogError::MalformedRenameJournal);
     }
+    let owner = rename_scope::decode_owner(root_id, &row.get::<_, String>(19)?, row.get(20)?, row.get(21)?)?;
+    if !scope.matches(owner) {
+        return Err(CatalogError::MalformedRenameJournal);
+    }
     validate_stored_failure_code(failure_code.as_deref())?;
     let lineage = strict_stored_rename_lineage(operation_id, &operation_kind, parent_operation_id)?;
+    if matches!(lineage, RenameOperationLineage::Undo { .. }) {
+        let parent_owner = rename_scope::decode_owner(
+            parent_root_id.ok_or(CatalogError::MalformedRenameJournal)?,
+            &row.get::<_, String>(22)?,
+            row.get(23)?,
+            row.get(24)?,
+        )?;
+        if !rename_scope::same_scope(owner, parent_owner) {
+            return Err(CatalogError::MalformedRenameJournal);
+        }
+    }
     validate_stored_rename_lineage_parent(
         root_id,
         lineage,
@@ -5611,7 +6070,12 @@ fn user_rename_operation_from_row(
     }
 
     let action = match state {
-        RenameOperationState::NeedsAttention => UserRenameOperationAction::ReviewRoot,
+        RenameOperationState::NeedsAttention => match scope {
+            rename_query_history::HistoryScope::Root(_) => UserRenameOperationAction::ReviewRoot,
+            rename_query_history::HistoryScope::SourceQuery(_) => {
+                UserRenameOperationAction::ReviewSourceQuery
+            }
+        },
         RenameOperationState::Prepared
         | RenameOperationState::Staging
         | RenameOperationState::Publishing
@@ -5794,7 +6258,7 @@ fn validate_prepared_rename_catalogue_bindings(
         let modified_at_ms = row.get::<_, i64>(7)?;
         let expected_modified_at_ms = timestamp_to_milliseconds(entry.source_fingerprint().modified_at())?;
         if row.get::<_, Uuid>(1)? != entry.asset_id()
-            || row.get::<_, Uuid>(2)? != operation.root_id()
+            || Some(row.get::<_, Uuid>(2)?) != operation.entry_root(entry.location_id())
             || actual_source != *entry.source_path()
             || !file_id_matches
             || byte_size != entry.source_fingerprint().byte_size()
@@ -6342,22 +6806,27 @@ fn filter_existing_for_scan_depth(
 ) -> Vec<ExistingReconciliationRow> {
     existing
         .into_iter()
-        .filter(|row| location_in_scan_depth(row.path_key.as_deref(), scan_depth))
+        .filter(|row| location_in_scan_depth(row, scan_depth))
         .collect()
 }
 
-fn location_in_scan_depth(path_key: Option<&[u8]>, scan_depth: atlas_library_scanner::ScanDepth) -> bool {
+fn location_in_scan_depth(
+    row: &ExistingReconciliationRow,
+    scan_depth: atlas_library_scanner::ScanDepth,
+) -> bool {
     match scan_depth {
         atlas_library_scanner::ScanDepth::Recursive => true,
-        atlas_library_scanner::ScanDepth::Direct => {
-            let Some(blob) = path_key else {
-                return false;
-            };
-            NativePathKey::from_blob(Box::<[u8]>::from(blob))
-                .ok()
-                .and_then(|key| key.relative_component_count().ok())
-                == Some(1)
-        }
+        // The path was released when the file left. Its file identity can still return
+        // to this folder. A nested file that is still present keeps its path and stays out.
+        atlas_library_scanner::ScanDepth::Direct => row.path_key.as_deref().map_or_else(
+            || row.file_id_key.is_some(),
+            |blob| {
+                NativePathKey::from_blob(Box::<[u8]>::from(blob))
+                    .ok()
+                    .and_then(|key| key.relative_component_count().ok())
+                    == Some(1)
+            },
+        ),
     }
 }
 
@@ -6913,6 +7382,15 @@ fn apply_reconciliation_plan(
     let mut presence_changed_assets = HashSet::<Uuid>::new();
     let mut search_changed_assets = HashSet::<Uuid>::new();
     for location_id in &candidates_for_removal {
+        if !replacement_previous.contains(location_id)
+            && transaction.query_row(
+                "SELECT file_action_missing FROM asset_locations WHERE location_id = ?1",
+                [location_id],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            continue;
+        }
         if let Some(row) = existing_by_location.get(location_id) {
             presence_changed_assets.insert(row.asset_id);
             search_changed_assets.insert(row.asset_id);
@@ -7060,13 +7538,13 @@ fn update_reconciled_location(
             "UPDATE asset_locations SET asset_id = ?2, relative_path = ?3, relative_path_key = ?4,
                relative_path_display = ?5, path_key_verified = 1, byte_size = ?6, modified_at = ?7,
                modified_at_seconds = ?8, modified_at_nanoseconds = ?9,
-               last_seen_at = ?10, asset_id_search = ?11, last_seen_scan_id = NULL
+               last_seen_at = ?10, asset_id_search = ?11, last_seen_scan_id = NULL, file_action_missing = 0
              WHERE root_id = ?1 AND location_id = ?12 AND (
                asset_id IS NOT ?2 OR relative_path IS NOT ?3 OR relative_path_key IS NOT ?4 OR
                relative_path_display IS NOT ?5 OR path_key_verified != 1 OR byte_size IS NOT ?6 OR
                modified_at IS NOT ?7 OR modified_at_seconds IS NOT ?8 OR
                modified_at_nanoseconds IS NOT ?9 OR asset_id_search IS NOT ?11 OR
-               last_seen_scan_id IS NOT NULL
+               last_seen_scan_id IS NOT NULL OR file_action_missing != 0
              )",
             params![
                 root_id,
@@ -7088,13 +7566,13 @@ fn update_reconciled_location(
             "UPDATE asset_locations SET asset_id = ?2, relative_path = ?3, relative_path_key = ?4,
                relative_path_display = ?5, file_id = NULL, file_id_key = ?6, path_key_verified = 1, byte_size = ?7,
                modified_at = ?8, modified_at_seconds = ?9, modified_at_nanoseconds = ?10,
-               last_seen_at = ?11, asset_id_search = ?12, last_seen_scan_id = NULL
+               last_seen_at = ?11, asset_id_search = ?12, last_seen_scan_id = NULL, file_action_missing = 0
              WHERE root_id = ?1 AND location_id = ?13 AND (
                asset_id IS NOT ?2 OR relative_path IS NOT ?3 OR relative_path_key IS NOT ?4 OR
                relative_path_display IS NOT ?5 OR file_id IS NOT NULL OR file_id_key IS NOT ?6 OR
                path_key_verified != 1 OR byte_size IS NOT ?7 OR modified_at IS NOT ?8 OR
                modified_at_seconds IS NOT ?9 OR modified_at_nanoseconds IS NOT ?10 OR
-               asset_id_search IS NOT ?12 OR last_seen_scan_id IS NOT NULL
+               asset_id_search IS NOT ?12 OR last_seen_scan_id IS NOT NULL OR file_action_missing != 0
              )",
             params![
                 root_id,
@@ -7160,12 +7638,12 @@ fn update_reconciled_missing_state(
         transaction.execute(
             "UPDATE assets SET missing = NOT EXISTS(
                SELECT 1 FROM asset_locations
-               WHERE asset_id = ?1 AND path_key_verified = 1
+               WHERE asset_id = ?1 AND path_key_verified = 1 AND file_action_missing = 0
              ),
              updated_at = ?2
              WHERE id = ?1 AND missing != NOT EXISTS(
                SELECT 1 FROM asset_locations
-               WHERE asset_id = ?1 AND path_key_verified = 1
+               WHERE asset_id = ?1 AND path_key_verified = 1 AND file_action_missing = 0
              )",
             params![asset_id, now_ms],
         )?;
@@ -7481,7 +7959,13 @@ fn reconcile_stale_locations_in_transaction(
         let mut statement = transaction.prepare(
             "SELECT DISTINCT asset_id
              FROM asset_locations
-             WHERE root_id = ?1
+             WHERE root_id = ?1 AND file_action_missing = 0
+               AND NOT EXISTS (SELECT 1 FROM trash_operations pending
+                 WHERE pending.state IN ('prepared', 'moved', 'trashed', 'restoring')
+                   AND (pending.location_id = asset_locations.location_id OR
+                     pending.original_path_key = atlas_query_absolute_path(
+                       (SELECT path_key FROM roots WHERE id = asset_locations.root_id),
+                       asset_locations.relative_path_key)))
                AND (last_seen_scan_id IS NULL OR last_seen_scan_id != ?2)",
         )?;
         statement
@@ -7490,7 +7974,13 @@ fn reconcile_stale_locations_in_transaction(
     };
     let removed_location_count = transaction.execute(
         "DELETE FROM asset_locations
-         WHERE root_id = ?1
+         WHERE root_id = ?1 AND file_action_missing = 0
+           AND NOT EXISTS (SELECT 1 FROM trash_operations pending
+             WHERE pending.state IN ('prepared', 'moved', 'trashed', 'restoring')
+               AND (pending.location_id = asset_locations.location_id OR
+                 pending.original_path_key = atlas_query_absolute_path(
+                   (SELECT path_key FROM roots WHERE id = asset_locations.root_id),
+                   asset_locations.relative_path_key)))
            AND (last_seen_scan_id IS NULL OR last_seen_scan_id != ?2)",
         params![root_id, scan_id],
     )?;
@@ -7498,7 +7988,7 @@ fn reconcile_stale_locations_in_transaction(
         transaction.execute(
             "UPDATE assets
              SET missing = CASE
-               WHEN EXISTS (SELECT 1 FROM asset_locations locations WHERE locations.asset_id = assets.id)
+               WHEN EXISTS (SELECT 1 FROM asset_locations locations WHERE locations.asset_id = assets.id AND locations.file_action_missing = 0)
                THEN 0 ELSE 1 END,
                updated_at = ?1
              WHERE id = ?2",
@@ -7576,7 +8066,7 @@ fn upsert_scanned_asset_in_transaction(
            modified_at_nanoseconds = excluded.modified_at_nanoseconds,
            last_seen_at = excluded.last_seen_at,
            asset_id_search = excluded.asset_id_search,
-           last_seen_scan_id = excluded.last_seen_scan_id",
+           last_seen_scan_id = excluded.last_seen_scan_id, file_action_missing = 0",
         params![
             Uuid::new_v4(),
             scanned.asset_id,
@@ -7647,6 +8137,18 @@ fn replace_scanned_search_documents_in_transaction(
         [],
     )?;
     transaction.execute("DELETE FROM pending_asset_search_documents", [])?;
+    Ok(())
+}
+
+fn bump_source_search_revision(connection: &Connection, asset_id: Uuid) -> Result<(), CatalogError> {
+    connection.execute(
+        "UPDATE source_queries SET revision = revision + 1 WHERE id IN (
+           SELECT members.query_id FROM source_query_members members
+           JOIN asset_locations locations ON locations.root_id = members.root_id
+           WHERE locations.asset_id = ?1
+         )",
+        [asset_id],
+    )?;
     Ok(())
 }
 
@@ -7781,6 +8283,8 @@ fn acquire_catalog_open_lock(database_path: &Path) -> Result<File, CatalogError>
 
 fn configure_connection(connection: &Connection, enable_wal: bool) -> Result<(), CatalogError> {
     connection.busy_timeout(BUSY_TIMEOUT)?;
+    source_query::configure_query_functions(connection)?;
+    board_spatial::configure_functions(connection)?;
     connection.create_scalar_function(
         "atlas_claimed_extension",
         1,
@@ -7817,6 +8321,41 @@ enum NativePathMigrationStep {
     SnapshotReplacement,
 }
 
+// The migrated and newly written Canvas nodes share the same private recovery evidence.
+fn record_board_node_source(
+    transaction: &Transaction<'_>,
+    node_id: Uuid,
+    location_id: Uuid,
+) -> Result<(), CatalogError> {
+    let changed = transaction.execute(
+        "INSERT INTO board_node_sources
+         SELECT ?1, l.asset_id, l.location_id, l.root_id, r.path_key, l.relative_path_key,
+                l.file_id_key, l.byte_size, l.modified_at_seconds, l.modified_at_nanoseconds,
+                l.relative_path_display, a.media_type, a.width, a.height
+         FROM asset_locations l JOIN roots r ON r.id = l.root_id JOIN assets a ON a.id = l.asset_id
+         WHERE l.location_id = ?2
+         ON CONFLICT(node_id) DO UPDATE SET
+           original_asset_id = excluded.original_asset_id,
+           original_location_id = excluded.original_location_id,
+           original_root_id = excluded.original_root_id,
+           root_path_key = excluded.root_path_key,
+           relative_path_key = excluded.relative_path_key,
+           file_id_key = excluded.file_id_key,
+           byte_size = excluded.byte_size,
+           modified_at_seconds = excluded.modified_at_seconds,
+           modified_at_nanoseconds = excluded.modified_at_nanoseconds,
+           relative_path_display = excluded.relative_path_display,
+           media_type = excluded.media_type,
+           image_width = excluded.image_width,
+           image_height = excluded.image_height",
+        params![node_id, location_id],
+    )?;
+    if changed != 1 {
+        return Err(CatalogError::AssetLocationNotFound);
+    }
+    Ok(())
+}
+
 fn apply_migrations(connection: &mut Connection, enable_fts5: bool) -> Result<(), CatalogError> {
     apply_migrations_with_hook(connection, enable_fts5, &mut |_| Ok(()))
 }
@@ -7829,6 +8368,39 @@ fn apply_migrations_with_hook(
     if migrations_are_complete(connection, enable_fts5)? {
         return Ok(());
     }
+    apply_migrations_before_moodboard(connection, enable_fts5, hook)?;
+    apply_migration(
+        connection,
+        MOODBOARD_MIGRATION_VERSION,
+        include_str!("../migrations/0022_moodboard_documents.sql"),
+    )?;
+    apply_migration(
+        connection,
+        BOARD_OPERATIONS_MIGRATION_VERSION,
+        include_str!("../migrations/0023_board_operations.sql"),
+    )?;
+    apply_migration(
+        connection,
+        BOARD_SPATIAL_MIGRATION_VERSION,
+        include_str!("../migrations/0024_board_spatial_index.sql"),
+    )?;
+    apply_migration(
+        connection,
+        BOARD_GEOMETRY_HISTORY_MIGRATION_VERSION,
+        include_str!("../migrations/0025_board_geometry_history.sql"),
+    )?;
+    apply_migration(
+        connection,
+        BOARD_SIZE_HISTORY_MIGRATION_VERSION,
+        include_str!("../migrations/0026_board_size_history.sql"),
+    )
+}
+
+fn apply_migrations_before_moodboard(
+    connection: &mut Connection,
+    enable_fts5: bool,
+    hook: &mut dyn FnMut(NativePathMigrationStep) -> Result<(), CatalogError>,
+) -> Result<(), CatalogError> {
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
            version INTEGER PRIMARY KEY NOT NULL,
@@ -7912,8 +8484,66 @@ fn apply_migrations_with_hook(
         SCAN_SCOPE_MIGRATION_VERSION,
         include_str!("../migrations/0016_scan_scope.sql"),
     )?;
+    apply_migration(
+        connection,
+        SOURCE_QUERY_MIGRATION_VERSION,
+        include_str!("../migrations/0017_source_queries.sql"),
+    )?;
+    apply_migration(
+        connection,
+        SOURCE_SELECTION_MIGRATION_VERSION,
+        include_str!("../migrations/0018_source_selection_state.sql"),
+    )?;
+    apply_migration(
+        connection,
+        FILE_LOCATION_AVAILABILITY_MIGRATION_VERSION,
+        include_str!("../migrations/0019_file_location_availability.sql"),
+    )?;
+    apply_migration(
+        connection,
+        RENAME_SOURCE_OWNERSHIP_MIGRATION_VERSION,
+        include_str!("../migrations/0020_rename_source_ownership.sql"),
+    )?;
+    apply_migration(
+        connection,
+        TRASH_JOURNAL_MIGRATION_VERSION,
+        include_str!("../migrations/0021_trash_journal.sql"),
+    )?;
 
     Ok(())
+}
+
+#[cfg(test)]
+fn open_v21_fixture(config: &CatalogStoreConfig) -> Result<CatalogStore, CatalogError> {
+    let mut connection = Connection::open(&config.database_path)?;
+    configure_connection(&connection, config.enable_wal)?;
+    apply_migrations_before_moodboard(&mut connection, config.enable_fts5, &mut |_| Ok(()))?;
+    Ok(CatalogStore {
+        connection,
+        fts5_enabled: config.enable_fts5,
+    })
+}
+
+#[cfg(test)]
+fn open_v22_fixture(config: &CatalogStoreConfig) -> Result<CatalogStore, CatalogError> {
+    let mut store = open_v21_fixture(config)?;
+    apply_migration(
+        &mut store.connection,
+        MOODBOARD_MIGRATION_VERSION,
+        include_str!("../migrations/0022_moodboard_documents.sql"),
+    )?;
+    Ok(store)
+}
+
+#[cfg(test)]
+fn open_v23_fixture(config: &CatalogStoreConfig) -> Result<CatalogStore, CatalogError> {
+    let mut store = open_v22_fixture(config)?;
+    apply_migration(
+        &mut store.connection,
+        BOARD_OPERATIONS_MIGRATION_VERSION,
+        include_str!("../migrations/0023_board_operations.sql"),
+    )?;
+    Ok(store)
 }
 
 fn migrations_are_complete(connection: &Connection, enable_fts5: bool) -> Result<bool, CatalogError> {
@@ -7933,13 +8563,13 @@ fn migrations_are_complete(connection: &Connection, enable_fts5: bool) -> Result
          WHERE version BETWEEN 1 AND ?1
            AND (?2 = 1 OR version <> ?3)",
         params![
-            SCAN_SCOPE_MIGRATION_VERSION,
+            CURRENT_SCHEMA_VERSION,
             bool_as_integer(enable_fts5),
             FTS5_MIGRATION_VERSION,
         ],
         |row| row.get::<_, i64>(0),
     )?;
-    let expected_count = SCAN_SCOPE_MIGRATION_VERSION - i64::from(!enable_fts5);
+    let expected_count = CURRENT_SCHEMA_VERSION - i64::from(!enable_fts5);
     Ok(applied_count == expected_count)
 }
 
@@ -8406,10 +9036,11 @@ mod tests {
         MAX_ASSET_NOTE_CHARS, NativePathMigrationStep, OpenOptions, RENAME_JOURNAL_MIGRATION_VERSION,
         RENAME_LINEAGE_MIGRATION_VERSION, RootRecord, SCAN_LEASE_MIGRATION_VERSION,
         SCAN_SCOPE_MIGRATION_VERSION, SCAN_SOURCE_FINGERPRINT_MIGRATION_VERSION,
-        SNAPSHOT_STAGING_MIGRATION_VERSION, SearchDocument, UserRenameOperation, UserRenameOperationAction,
-        UserRenameOperationCursor, acquire_catalog_open_lock, apply_migration, apply_migrations_with_hook,
-        apply_native_path_migration, apply_snapshot_staging_migration, catalog_open_lock_path,
-        claimed_extension_for_relative_path, configure_connection,
+        SNAPSHOT_STAGING_MIGRATION_VERSION, SOURCE_QUERY_MIGRATION_VERSION, SearchBrowseScope,
+        SearchDocument, UserRenameOperation, UserRenameOperationAction, UserRenameOperationCursor,
+        acquire_catalog_open_lock, apply_migration, apply_migrations_with_hook, apply_native_path_migration,
+        apply_snapshot_staging_migration, catalog_open_lock_path, claimed_extension_for_relative_path,
+        configure_connection,
     };
     #[cfg(unix)]
     use super::{ReconciliationError, RenameCatalogCommitBoundary, commit_published_rename_with_hook};
@@ -8689,7 +9320,7 @@ mod tests {
         Ok(connection)
     }
 
-    fn prepare_v14_catalog(database_path: &Path) -> Result<Connection, CatalogError> {
+    pub fn prepare_v14_catalog(database_path: &Path) -> Result<Connection, CatalogError> {
         let mut connection = prepare_v13_catalog(database_path)?;
         apply_migration(
             &mut connection,
@@ -9231,20 +9862,19 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn prepared_operation_for_single_location(
+    pub fn prepared_operation_for_single_location(
         store: &CatalogStore,
         _directory: &Path,
         operation_id: Uuid,
         created_at_ms: i64,
     ) -> Result<PreparedRenameOperation, Box<dyn std::error::Error>> {
-        let page = store.list_browse_assets(
+        let page = legacy_v16_browse_fixture(
+            store,
             store.connection.query_row(
                 "SELECT id FROM roots ORDER BY created_at DESC LIMIT 1",
                 [],
                 |row| row.get(0),
             )?,
-            0,
-            10,
         )?;
         let asset = page.assets.first().ok_or("missing test asset")?;
         let source_path = store
@@ -9700,6 +10330,44 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn add_overlapping_rename_alias(
+        store: &CatalogStore,
+        directory: &Path,
+        entry: &PreparedRenameEntry,
+    ) -> Result<(Uuid, Uuid, String), Box<dyn std::error::Error>> {
+        let canonical = directory.canonicalize()?;
+        let parent = canonical.parent().ok_or("fixture parent missing")?;
+        let relative = canonical.file_name().ok_or("fixture leaf missing")?;
+        let relative = Path::new(relative).join("before.png");
+        let relative_key = NativePathKey::from_relative_path(&relative)?;
+        let root_id = Uuid::new_v4();
+        let location_id = Uuid::new_v4();
+        store.upsert_root(&RootRecord {
+            id: root_id,
+            path: parent.to_path_buf(),
+            volume_id: None,
+            created_at: 1,
+        })?;
+        store.connection.execute(
+            "INSERT INTO asset_locations (
+              location_id, asset_id, root_id, relative_path, relative_path_key, relative_path_display,
+              file_id_key, path_key_verified, byte_size, modified_at, last_seen_at, asset_id_search,
+              modified_at_seconds, modified_at_nanoseconds
+             ) SELECT ?1, asset_id, ?2, ?3, ?4, ?3, file_id_key, path_key_verified, byte_size, modified_at,
+                      last_seen_at, asset_id_search, modified_at_seconds, modified_at_nanoseconds
+               FROM asset_locations WHERE location_id = ?5",
+            params![
+                location_id,
+                root_id,
+                relative_key.display_lossy(),
+                relative_key.as_blob(),
+                entry.location_id()
+            ],
+        )?;
+        Ok((root_id, location_id, relative_key.display_lossy()))
+    }
+
+    #[cfg(unix)]
     #[test]
     fn rename_catalog_commit_rolls_back_every_internal_boundary() -> Result<(), Box<dyn std::error::Error>> {
         let boundaries = [
@@ -9714,6 +10382,8 @@ mod tests {
             let (directory, mut store) = rename_journal_store_fixture()?;
             let operation =
                 prepared_operation_for_single_location(&store, directory.path(), Uuid::new_v4(), 100)?;
+            let (_, alias_id, alias_before) =
+                add_overlapping_rename_alias(&store, directory.path(), &operation.entries()[0])?;
             let revision = checkpoint_operation_to_catalog_pending(&mut store, &operation)?;
             let mut reached = false;
             let result = commit_published_rename_with_hook(
@@ -9732,6 +10402,10 @@ mod tests {
             );
             assert!(matches!(result, Err(CatalogError::RenameTargetCatalogConflict)));
             assert!(reached);
+            assert_eq!(store.connection.query_row(
+                "SELECT relative_path_display, path_key_verified FROM asset_locations WHERE location_id = ?1",
+                [alias_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+            )?, (alias_before, true));
             assert_eq!(
                 store.connection.query_row(
                     "SELECT relative_path_display FROM asset_locations WHERE location_id = ?1",
@@ -9762,6 +10436,101 @@ mod tests {
             assert!(foreign_key_check_is_clean(&store.connection)?);
             store.quick_check()?;
         }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rename_catalog_commit_rejects_a_contradictory_alias_without_partial_updates()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (directory, mut store) = rename_journal_store_fixture()?;
+        let operation =
+            prepared_operation_for_single_location(&store, directory.path(), Uuid::new_v4(), 100)?;
+        let (_, alias_id, alias_before) =
+            add_overlapping_rename_alias(&store, directory.path(), &operation.entries()[0])?;
+        store.connection.execute(
+            "UPDATE asset_locations SET byte_size = byte_size + 1 WHERE location_id = ?1",
+            [alias_id],
+        )?;
+        let revision = checkpoint_operation_to_catalog_pending(&mut store, &operation)?;
+        assert!(
+            matches!(store.commit_published_rename(operation.operation_id(), revision, 106),
+            Err(CatalogError::RenameSourceChanged { location_id }) if location_id == alias_id)
+        );
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT relative_path_display FROM asset_locations WHERE location_id = ?1",
+                [alias_id],
+                |row| row.get::<_, String>(0)
+            )?,
+            alias_before
+        );
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT relative_path_display FROM asset_locations WHERE location_id = ?1",
+                [operation.entries()[0].location_id()],
+                |row| row.get::<_, String>(0)
+            )?,
+            "before.png"
+        );
+        assert_eq!(
+            store.load_unresolved_rename_operations()?[0].state,
+            RenameOperationState::CatalogPending
+        );
+        store.quick_check()?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rename_catalog_commit_checks_target_conflicts_in_an_alias_root()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (directory, mut store) = rename_journal_store_fixture()?;
+        let operation =
+            prepared_operation_for_single_location(&store, directory.path(), Uuid::new_v4(), 100)?;
+        let (alias_root, alias_id, alias_before) =
+            add_overlapping_rename_alias(&store, directory.path(), &operation.entries()[0])?;
+        let after = Path::new(&alias_before).with_file_name("after.png");
+        let after_key = NativePathKey::from_relative_path(&after)?;
+        let conflict_id = Uuid::new_v4();
+        store.connection.execute(
+            "INSERT INTO asset_locations (
+              location_id, asset_id, root_id, relative_path, relative_path_key, relative_path_display,
+              file_id_key, path_key_verified, byte_size, modified_at, last_seen_at, asset_id_search
+             ) SELECT ?1, asset_id, ?2, ?3, ?4, ?3, file_id_key, 1, byte_size, modified_at, last_seen_at, asset_id_search
+               FROM asset_locations WHERE location_id = ?5",
+            params![conflict_id, alias_root, after_key.display_lossy(), after_key.as_blob(), alias_id],
+        )?;
+        let revision = checkpoint_operation_to_catalog_pending(&mut store, &operation)?;
+        assert!(matches!(
+            store.commit_published_rename(operation.operation_id(), revision, 106),
+            Err(CatalogError::RenameTargetCatalogConflict)
+        ));
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT relative_path_display FROM asset_locations WHERE location_id = ?1",
+                [alias_id],
+                |row| row.get::<_, String>(0)
+            )?,
+            alias_before
+        );
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT relative_path_display FROM asset_locations WHERE location_id = ?1",
+                [conflict_id],
+                |row| row.get::<_, String>(0)
+            )?,
+            after_key.display_lossy()
+        );
+        assert_eq!(
+            store.connection.query_row(
+                "SELECT relative_path_display FROM asset_locations WHERE location_id = ?1",
+                [operation.entries()[0].location_id()],
+                |row| row.get::<_, String>(0)
+            )?,
+            "before.png"
+        );
+        store.quick_check()?;
         Ok(())
     }
 
@@ -10326,7 +11095,7 @@ mod tests {
             .is_none())
     }
 
-    fn reconcile_directory_snapshot(
+    pub fn reconcile_directory_snapshot(
         store: &mut CatalogStore,
         root: &Path,
         clock_ms: i64,
@@ -10856,6 +11625,13 @@ mod tests {
             .collect::<Vec<_>>();
         layout_indices.sort_unstable();
         assert_eq!(layout_indices, vec![0, 2]);
+        assert_eq!(complete_page.context_total, 3);
+        assert!(
+            complete_page
+                .assets
+                .iter()
+                .all(|result| result.layout_index < complete_page.context_total)
+        );
         assert!(
             complete_page
                 .assets
@@ -10889,7 +11665,222 @@ mod tests {
 
         let empty = store.search_browse_assets(primary_root, "---", 0, 20)?;
         assert_eq!(empty.total, 0);
+        assert_eq!(empty.context_total, 3);
         assert!(empty.assets.is_empty());
+        Ok(())
+    }
+
+    fn scoped_search_fixture() -> Result<(CatalogStore, Uuid, [Uuid; 3]), CatalogError> {
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let root_id = Uuid::new_v4();
+        store.upsert_root(&RootRecord {
+            id: root_id,
+            path: test_absolute_root("scoped"),
+            volume_id: None,
+            created_at: 1,
+        })?;
+        let first = Uuid::new_v4();
+        let favorite = Uuid::new_v4();
+        let other_favorite = Uuid::new_v4();
+        add_searchable_asset(&mut store, root_id, first, "00-a.jpg", "bretagne")?;
+        add_searchable_asset(&mut store, root_id, favorite, "10-b.jpg", "bretagne")?;
+        add_searchable_asset(&mut store, root_id, other_favorite, "trip/20-c.jpg", "alpes")?;
+        store.update_asset_classification(first, 0, false, None, 9)?;
+        store.update_asset_classification(favorite, 4, true, Some("red"), 10)?;
+        store.update_asset_classification(other_favorite, 0, true, None, 11)?;
+        Ok((store, root_id, [first, favorite, other_favorite]))
+    }
+
+    #[test]
+    fn scoped_search_uses_the_navigable_order_without_a_root_wide_index() -> Result<(), CatalogError> {
+        let (mut store, root_id, [_, favorite, other_favorite]) = scoped_search_fixture()?;
+
+        let favorites = BrowseClassificationFilter {
+            minimum_rating: None,
+            favorite_only: true,
+            label: None,
+        };
+        let favorite_page = store.search_scoped_browse_assets(
+            root_id,
+            "bretagne",
+            0,
+            40,
+            SearchBrowseScope {
+                collection_id: None,
+                filter: &favorites,
+                sort: BrowseSort::default(),
+                folder_prefix: None,
+            },
+        )?;
+        let favorite_browse =
+            store.list_sorted_browse_assets(root_id, &favorites, BrowseSort::default(), None, 0, 20)?;
+        assert_eq!(favorite_page.total, 1);
+        assert_eq!(favorite_page.context_total, favorite_browse.total);
+        assert_eq!(favorite_page.context_total, 2);
+        assert_eq!(favorite_page.assets.len(), 1);
+        assert_eq!(favorite_page.assets[0].asset.asset_id, favorite);
+        assert_eq!(favorite_page.assets[0].layout_index, 0);
+        assert!(favorite_page.assets[0].layout_index < favorite_page.context_total);
+        store.set_asset_note(favorite, "carnet de voyage")?;
+        let noted_page = store.search_scoped_browse_assets(
+            root_id,
+            "carnet",
+            0,
+            40,
+            SearchBrowseScope {
+                collection_id: None,
+                filter: &favorites,
+                sort: BrowseSort::default(),
+                folder_prefix: None,
+            },
+        )?;
+        assert_eq!(noted_page.total, 1);
+        assert_eq!(noted_page.context_total, favorite_page.context_total);
+        assert_eq!(noted_page.assets[0].asset.asset_id, favorite);
+        assert_eq!(
+            noted_page.assets[0].layout_index,
+            favorite_page.assets[0].layout_index
+        );
+
+        let rated = BrowseClassificationFilter {
+            minimum_rating: Some(4),
+            favorite_only: false,
+            label: None,
+        };
+        let rated_page = store.search_scoped_browse_assets(
+            root_id,
+            "bretagne",
+            0,
+            40,
+            SearchBrowseScope {
+                collection_id: None,
+                filter: &rated,
+                sort: BrowseSort::default(),
+                folder_prefix: None,
+            },
+        )?;
+        assert_eq!(rated_page.total, 1);
+        assert_eq!(rated_page.context_total, 1);
+        assert_eq!(rated_page.assets[0].layout_index, 0);
+
+        let folder_page = store.search_scoped_browse_assets(
+            root_id,
+            "alpes",
+            0,
+            40,
+            SearchBrowseScope {
+                collection_id: None,
+                filter: &BrowseClassificationFilter::default(),
+                sort: BrowseSort::default(),
+                folder_prefix: Some("trip"),
+            },
+        )?;
+        assert_eq!(folder_page.total, 1);
+        assert_eq!(folder_page.context_total, 1);
+        assert_eq!(folder_page.assets[0].layout_index, 0);
+        assert_eq!(folder_page.assets[0].asset.asset_id, other_favorite);
+        Ok(())
+    }
+
+    #[test]
+    fn scoped_search_preserves_descending_and_manual_collection_order() -> Result<(), CatalogError> {
+        let (mut store, root_id, [first, _, other_favorite]) = scoped_search_fixture()?;
+
+        let descending = BrowseSort {
+            field: BrowseSortField::Name,
+            direction: BrowseSortDirection::Desc,
+        };
+        let descending_page = store.search_scoped_browse_assets(
+            root_id,
+            "bretagne",
+            0,
+            1,
+            SearchBrowseScope {
+                collection_id: None,
+                filter: &BrowseClassificationFilter::default(),
+                sort: descending,
+                folder_prefix: None,
+            },
+        )?;
+        let descending_browse = store.list_sorted_browse_assets(
+            root_id,
+            &BrowseClassificationFilter::default(),
+            descending,
+            None,
+            0,
+            20,
+        )?;
+        assert_eq!(descending_page.context_total, descending_browse.total);
+        assert_eq!(descending_page.total, 2);
+        assert_eq!(descending_page.assets.len(), 1);
+        let first_hit = &descending_page.assets[0];
+        let expected_index = descending_browse
+            .assets
+            .iter()
+            .position(|asset| asset.asset_id == first_hit.asset.asset_id)
+            .ok_or(CatalogError::AssetNotFound(first_hit.asset.asset_id))?;
+        assert_eq!(first_hit.layout_index, expected_index);
+        let second_page = store.search_scoped_browse_assets(
+            root_id,
+            "bretagne",
+            1,
+            1,
+            SearchBrowseScope {
+                collection_id: None,
+                filter: &BrowseClassificationFilter::default(),
+                sort: descending,
+                folder_prefix: None,
+            },
+        )?;
+        assert_eq!(second_page.assets.len(), 1);
+        assert_ne!(second_page.assets[0].layout_index, first_hit.layout_index);
+
+        let browse = store.list_browse_assets(root_id, 0, 20)?;
+        let collection = store.create_manual_collection("Sélection", 20)?;
+        let later = browse
+            .assets
+            .iter()
+            .find(|asset| asset.asset_id == other_favorite)
+            .ok_or(CatalogError::AssetNotFound(other_favorite))?;
+        let earlier = browse
+            .assets
+            .iter()
+            .find(|asset| asset.asset_id == first)
+            .ok_or(CatalogError::AssetNotFound(first))?;
+        store.add_locations_to_manual_collection(root_id, collection.id, &[later.location_key], 21)?;
+        store.add_locations_to_manual_collection(root_id, collection.id, &[earlier.location_key], 22)?;
+        let collection_page = store.search_scoped_browse_assets(
+            root_id,
+            "bretagne",
+            0,
+            40,
+            SearchBrowseScope {
+                collection_id: Some(collection.id),
+                filter: &BrowseClassificationFilter::default(),
+                sort: BrowseSort::default(),
+                folder_prefix: None,
+            },
+        )?;
+        let collection_browse = store.list_sorted_manual_collection_assets(
+            root_id,
+            collection.id,
+            &BrowseClassificationFilter::default(),
+            BrowseSort::default(),
+            None,
+            0,
+            20,
+        )?;
+        assert_eq!(collection_page.total, 1);
+        assert_eq!(collection_page.context_total, collection_browse.total);
+        assert_eq!(collection_page.context_total, 2);
+        assert_eq!(collection_page.assets[0].asset.asset_id, first);
+        let collection_index = collection_browse
+            .assets
+            .iter()
+            .position(|asset| asset.asset_id == first)
+            .ok_or(CatalogError::AssetNotFound(first))?;
+        assert_eq!(collection_page.assets[0].layout_index, collection_index);
+        assert_eq!(collection_index, 1);
         Ok(())
     }
 
@@ -11001,9 +11992,28 @@ mod tests {
 
         let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))?;
         assert_eq!(store.schema_version()?, CURRENT_SCHEMA_VERSION);
+        let (verified, search_key): (i64, String) = store.connection.query_row(
+            "SELECT path_key_verified, asset_id_search FROM asset_locations WHERE asset_id = ?1",
+            [asset_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(verified, 0, "a missing legacy file stays unverified");
+        assert_eq!(search_key, asset_id.to_string());
+        let absent = store.search_browse_assets(root_id, "archive", 0, 20)?;
+        assert_eq!(absent.total, 0);
+        assert_eq!(absent.context_total, 0);
+        let key = NativePathKey::from_relative_path(Path::new("legacy.jpg"))?;
+        store.connection.execute(
+            "UPDATE asset_locations
+             SET relative_path_key = ?1, path_key_verified = 1
+             WHERE asset_id = ?2",
+            params![key.as_blob(), asset_id],
+        )?;
         let page = store.search_browse_assets(root_id, "archive", 0, 20)?;
         assert_eq!(page.total, 1);
+        assert_eq!(page.context_total, 1);
         assert_eq!(page.assets[0].asset.asset_id, asset_id);
+        assert!(page.assets[0].layout_index < page.context_total);
         Ok(())
     }
 
@@ -12571,7 +13581,7 @@ mod tests {
             lod: 320,
             geometry_revision: 0,
             color_space: "srgb".to_owned(),
-            relative_path: PathBuf::from("previews/preview.rgba"),
+            relative_path: PathBuf::from("ab/cd/hash/g0000/decoder-2/srgb/thumbnail/lod-320.rgba"),
             byte_size: 320,
             source_location_key: Some(source_location_key),
             source_file_id_key: asset.file_id_key.clone(),
@@ -12602,10 +13612,10 @@ mod tests {
         assert!(!public_error.contains(&mismatched_asset_id.to_string()));
         assert!(!public_error.contains(&page.assets[0].location_key.to_string()));
         assert!(!public_error.contains("coast.png"));
-        let preview_path = Path::new("previews/preview.rgba");
+        let preview_path = Path::new("ab/cd/hash/g0000/decoder-2/srgb/thumbnail/lod-320.rgba");
         assert_eq!(
             page.assets[0].preview_cache_path.as_deref(),
-            Some("previews/preview.rgba")
+            Some("ab/cd/hash/g0000/decoder-2/srgb/thumbnail/lod-320.rgba")
         );
         assert!(store.update_asset_classification(asset.asset_id, 5, true, Some("yellow"), 40,)?);
         let classified = store.list_browse_assets(report.root_id, 0, 100)?;
@@ -13111,7 +14121,7 @@ mod tests {
         let asset = &report.assets[0];
         let page = store.list_browse_assets(report.root_id, 0, 10)?;
         let location_key = page.assets[0].location_key;
-        let preview_path = PathBuf::from("previews/fingerprinted.rgba");
+        let preview_path = PathBuf::from("ab/cd/hash/g0000/decoder-2/srgb/thumbnail/lod-160.rgba");
         store.upsert_cache_entry(&CacheEntryRecord {
             cache_key: "fingerprinted-preview".to_owned(),
             asset_id: asset.asset_id,
@@ -13133,7 +14143,7 @@ mod tests {
             store.list_browse_assets(report.root_id, 0, 10)?.assets[0]
                 .preview_cache_path
                 .as_deref(),
-            Some("previews/fingerprinted.rgba")
+            Some("ab/cd/hash/g0000/decoder-2/srgb/thumbnail/lod-160.rgba")
         );
 
         store.connection.execute(
@@ -13168,7 +14178,7 @@ mod tests {
             store.list_browse_assets(report.root_id, 0, 10)?.assets[0]
                 .preview_cache_path
                 .as_deref(),
-            Some("previews/fingerprinted.rgba")
+            Some("ab/cd/hash/g0000/decoder-2/srgb/thumbnail/lod-160.rgba")
         );
         Ok(())
     }
@@ -13199,7 +14209,7 @@ mod tests {
             lod: 160,
             geometry_revision: 0,
             color_space: "srgb".to_owned(),
-            relative_path: PathBuf::from("previews/inspect-160.rgba"),
+            relative_path: PathBuf::from("ab/cd/hash/g0000/decoder-2/srgb/thumbnail/lod-160.rgba"),
             byte_size: 160,
             source_location_key: Some(location_key),
             source_file_id_key: file_id_key.clone(),
@@ -13215,7 +14225,7 @@ mod tests {
             lod: 640,
             geometry_revision: 0,
             color_space: "srgb".to_owned(),
-            relative_path: PathBuf::from("previews/inspect-640.rgba"),
+            relative_path: PathBuf::from("ab/cd/hash/g0000/decoder-2/srgb/thumbnail/lod-640.rgba"),
             byte_size: 640,
             source_location_key: Some(location_key),
             source_file_id_key: file_id_key,
@@ -13226,11 +14236,125 @@ mod tests {
         })?;
         assert_eq!(
             store.current_preview_relative_path(asset_id, location_key, 640)?,
-            Some(PathBuf::from("previews/inspect-640.rgba"))
+            Some(PathBuf::from(
+                "ab/cd/hash/g0000/decoder-2/srgb/thumbnail/lod-640.rgba"
+            ))
         );
         assert_eq!(
             store.current_preview_relative_path(asset_id, location_key, 160)?,
-            Some(PathBuf::from("previews/inspect-160.rgba"))
+            Some(PathBuf::from(
+                "ab/cd/hash/g0000/decoder-2/srgb/thumbnail/lod-160.rgba"
+            ))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn browse_search_and_preview_resolution_refuse_decoder_revision_one()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let root_id = Uuid::new_v4();
+        store.upsert_root(&RootRecord {
+            id: root_id,
+            path: test_absolute_root("decoder"),
+            volume_id: None,
+            created_at: 1,
+        })?;
+        let asset_id = Uuid::new_v4();
+        add_searchable_asset(&mut store, root_id, asset_id, "coast.jpg", "bretagne")?;
+        let location_id: Uuid = store.connection.query_row(
+            "SELECT location_id FROM asset_locations WHERE asset_id = ?1",
+            [asset_id],
+            |row| row.get(0),
+        )?;
+        let (file_id_blob, byte_size, modified_at): (Option<Vec<u8>>, i64, i64) =
+            store.connection.query_row(
+                "SELECT file_id_key, byte_size, modified_at FROM asset_locations WHERE location_id = ?1",
+                [location_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+        let source_file_id_key = file_id_blob
+            .as_deref()
+            .map(atlas_native_file_id::NativeFileIdKey::try_from_blob)
+            .transpose()?;
+        let stale = PathBuf::from("ab/cd/deadbeef/g0002/decoder-1/srgb/thumbnail/lod-160.rgba");
+        let current = PathBuf::from("ab/cd/deadbeef/g0002/decoder-2/srgb/thumbnail/lod-160.rgba");
+        let source_byte_size = u64::try_from(byte_size)?;
+        let entry = |cache_key: &str, relative_path: &Path, created_at: i64| CacheEntryRecord {
+            cache_key: cache_key.to_owned(),
+            asset_id,
+            representation: "preview".to_owned(),
+            lod: 160,
+            geometry_revision: 2,
+            color_space: "srgb".to_owned(),
+            relative_path: relative_path.to_path_buf(),
+            byte_size: 160,
+            source_location_key: Some(location_id),
+            source_file_id_key: source_file_id_key.clone(),
+            source_byte_size: Some(source_byte_size),
+            source_modified_at_ms: Some(modified_at),
+            last_accessed_at: created_at,
+            created_at,
+        };
+        store.upsert_cache_entry(&entry("stale-decoder", &stale, 1))?;
+        assert!(
+            store.list_browse_assets(root_id, 0, 10)?.assets[0]
+                .preview_cache_path
+                .is_none()
+        );
+        assert!(
+            store
+                .current_preview_relative_path(asset_id, location_id, 640)?
+                .is_none()
+        );
+        assert!(
+            store
+                .cache_entry_path(asset_id, location_id, "preview", 160, 2)?
+                .is_none()
+        );
+        assert!(
+            store.search_browse_assets(root_id, "bretagne", 0, 10)?.assets[0]
+                .asset
+                .preview_cache_path
+                .is_none()
+        );
+        assert!(store.cache_entry_is_current(asset_id, location_id, "preview", &stale)?);
+        assert_eq!(
+            store.list_cache_entries_lru("preview")?[0].cache_key,
+            "stale-decoder"
+        );
+
+        store.upsert_cache_entry(&entry("current-decoder", &current, 2))?;
+        let exposed = current.to_string_lossy().into_owned();
+        assert_eq!(
+            store.list_browse_assets(root_id, 0, 10)?.assets[0]
+                .preview_cache_path
+                .as_deref(),
+            Some(exposed.as_str())
+        );
+        assert_eq!(
+            store.current_preview_relative_path(asset_id, location_id, 160)?,
+            Some(current.clone())
+        );
+        assert_eq!(
+            store.cache_entry_path(asset_id, location_id, "preview", 160, 2)?,
+            Some(current)
+        );
+        assert_eq!(
+            store.search_browse_assets(root_id, "bretagne", 0, 10)?.assets[0]
+                .asset
+                .preview_cache_path
+                .as_deref(),
+            Some(exposed.as_str())
+        );
+        let retained = store
+            .list_cache_entries_lru("preview")?
+            .into_iter()
+            .map(|record| record.cache_key)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            retained,
+            vec!["stale-decoder".to_owned(), "current-decoder".to_owned()]
         );
         Ok(())
     }
@@ -15056,7 +16180,7 @@ mod tests {
             enable_wal: false,
             enable_fts5: false,
         })?;
-        assert_eq!(reopened.schema_version()?, SCAN_SCOPE_MIGRATION_VERSION);
+        assert_eq!(reopened.schema_version()?, CURRENT_SCHEMA_VERSION);
         assert_eq!(
             reopened.connection.query_row(
                 "SELECT name FROM boards WHERE id = ?1 AND root_id IS NULL AND is_default = 0",
@@ -15084,6 +16208,131 @@ mod tests {
         assert!(foreign_key_check_is_clean(&reopened.connection)?);
         reopened.quick_check()?;
         Ok(())
+    }
+
+    #[test]
+    fn v17_source_query_migration_preserves_legacy_data_and_rolls_back_atomically()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temporary = tempfile::tempdir()?;
+        let database_path = temporary.path().join("catalog.sqlite3");
+        let mut connection = prepare_v14_catalog(&database_path)?;
+        apply_migration(
+            &mut connection,
+            CANVAS_BOARDS_MIGRATION_VERSION,
+            include_str!("../migrations/0015_canvas_boards.sql"),
+        )?;
+        apply_migration(
+            &mut connection,
+            SCAN_SCOPE_MIGRATION_VERSION,
+            include_str!("../migrations/0016_scan_scope.sql"),
+        )?;
+        let mut store = CatalogStore {
+            connection,
+            fts5_enabled: false,
+        };
+        let root_id = Uuid::new_v4();
+        let asset_id = Uuid::new_v4();
+        store.upsert_root(&RootRecord {
+            id: root_id,
+            path: temporary.path().join("library"),
+            volume_id: None,
+            created_at: 1,
+        })?;
+        store.upsert_asset(&test_asset(asset_id))?;
+        // Seed the historical location contract; today's writer resets the v19 availability flag.
+        let legacy_location = Uuid::new_v4();
+        let relative_key = NativePathKey::from_relative_path(Path::new("image.jpg"))?;
+        store.connection.execute(
+            "INSERT INTO asset_locations (location_id, asset_id, root_id, relative_path, relative_path_key,
+               relative_path_display, path_key_verified, byte_size, modified_at, last_seen_at, asset_id_search)
+             VALUES (?1, ?2, ?3, 'image.jpg', ?4, 'image.jpg', 1, 100, 1, 1, ?5)",
+            params![legacy_location, asset_id, root_id, relative_key.as_blob(), asset_id.to_string()],
+        )?;
+        // Seed the v16 fixture through its original SQL contract. The current note
+        // writer also updates source-query revisions, whose tables arrive in v17.
+        store.connection.execute(
+            "INSERT INTO asset_metadata (asset_id, namespace, key, value_json)
+             VALUES (?1, ?2, ?3, json_quote(?4))",
+            params![
+                asset_id,
+                super::USER_NOTE_NAMESPACE,
+                super::USER_NOTE_KEY,
+                "Legacy note"
+            ],
+        )?;
+        let edit = GeometryEdit::default().rotate_clockwise();
+        store.save_geometry_edit(asset_id, &edit, 2)?;
+        let rect = CanvasRect {
+            x: 10.0,
+            y: 20.0,
+            width: 300.0,
+            height: 200.0,
+        };
+        let location_id = legacy_v16_browse_fixture(&store, root_id)?.assets[0].location_key;
+        let legacy_board = Uuid::new_v4();
+        store.connection.execute("INSERT INTO boards(id, name, created_at, updated_at, root_id, is_default) VALUES (?1, 'Canvas', 3, 3, ?2, 1)", params![legacy_board, root_id])?;
+        store.connection.execute("INSERT INTO board_nodes(id, board_id, asset_id, location_id, node_kind, x, y, width, height, updated_at) VALUES (?1, ?2, ?3, ?4, 'asset', ?5, ?6, ?7, ?8, 3)", params![Uuid::new_v4(), legacy_board, asset_id, location_id, rect.x, rect.y, rect.width, rect.height])?;
+        let before = legacy_v16_browse_fixture(&store, root_id)?;
+        let faulty = format!(
+            "{}\nSELECT missing_column FROM roots;",
+            include_str!("../migrations/0017_source_queries.sql")
+        );
+        assert!(apply_migration(&mut store.connection, SOURCE_QUERY_MIGRATION_VERSION, &faulty).is_err());
+        assert_eq!(store.schema_version()?, SCAN_SCOPE_MIGRATION_VERSION);
+        assert_eq!(store.connection.query_row(
+            "SELECT COUNT(*) FROM sqlite_schema WHERE name IN ('chosen_sources', 'source_queries', 'source_query_members', 'source_query_items')",
+            [], |row| row.get::<_, i64>(0))?, 0);
+        assert_eq!(legacy_v16_browse_fixture(&store, root_id)?, before);
+        drop(store);
+        let reopened = CatalogStore::open(&CatalogStoreConfig {
+            database_path,
+            enable_wal: false,
+            enable_fts5: false,
+        })?;
+        assert_eq!(reopened.schema_version()?, CURRENT_SCHEMA_VERSION);
+        assert!(reopened.chosen_sources()?.is_empty());
+        assert_eq!(reopened.list_browse_assets(root_id, 0, 20)?, before);
+        assert_eq!(reopened.asset_note(asset_id)?.as_deref(), Some("Legacy note"));
+        assert_eq!(reopened.geometry_edit(asset_id)?, Some(edit));
+        assert!(foreign_key_check_is_clean(&reopened.connection)?);
+        reopened.quick_check()?;
+        Ok(())
+    }
+
+    pub fn legacy_v16_browse_fixture(
+        store: &CatalogStore,
+        root_id: Uuid,
+    ) -> Result<BrowsePage, CatalogError> {
+        // Snapshot every legacy browse field with v16 SQL, so migration rollback assertions
+        // do not accidentally depend on availability columns introduced by v19.
+        let mut statement = store.connection.prepare(
+            "SELECT assets.id, locations.root_id, COALESCE(roots.path_display, roots.path),
+               locations.relative_path, assets.media_type, assets.width, assets.height,
+               assets.rating, assets.favorite, assets.label, assets.missing, assets.geometry_revision,
+               COALESCE(geometry.quarter_turns, 0), COALESCE(geometry.straighten_degrees, 0),
+               geometry.crop_x, geometry.crop_y, geometry.crop_width, geometry.crop_height,
+               NULL, locations.location_id, node.x, node.y, node.width, node.height
+             FROM asset_locations locations JOIN roots ON roots.id = locations.root_id
+             JOIN assets ON assets.id = locations.asset_id
+             LEFT JOIN geometry_edits geometry ON geometry.asset_id = assets.id
+             LEFT JOIN boards board ON board.root_id = locations.root_id AND board.is_default = 1
+             LEFT JOIN board_nodes node ON node.board_id = board.id AND node.location_id = locations.location_id
+             WHERE locations.root_id = ?1 AND locations.path_key_verified = 1 AND assets.missing = 0
+             ORDER BY locations.relative_path COLLATE NOCASE, assets.id",
+        )?;
+        let stored = statement
+            .query_map([root_id], |row| super::stored_browse_asset_from_row(row, 0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let assets = stored
+            .into_iter()
+            .map(super::StoredBrowseAsset::try_into_browse_asset)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(BrowsePage {
+            root_id,
+            total: assets.len(),
+            offset: 0,
+            assets,
+        })
     }
 
     fn write_scope_png(path: &Path, pixel: [u8; 4]) -> Result<(), Box<dyn std::error::Error>> {
@@ -15196,6 +16445,70 @@ mod tests {
         assert!(browse_by_relative_path(&after, "sibling-a.png").is_none());
         assert!(browse_by_relative_path(&after, "sibling-b.png").is_some());
         let nested = browse_by_relative_path(&after, "sub/nested.png").ok_or("nested should stay")?;
+        assert!(!nested.missing);
+        Ok(())
+    }
+
+    #[test]
+    fn direct_rescan_restores_a_returned_file_with_the_same_identity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let archive = tempfile::tempdir()?;
+        let root = directory.path();
+        let path = root.join("keep.png");
+        write_scope_png(&path, [2, 4, 6, 255])?;
+        write_scope_png(&root.join("sub/nested.png"), [7, 8, 9, 255])?;
+        let direct = atlas_library_scanner::ScanOptions {
+            recursive: false,
+            include_hidden: false,
+            max_entries: None,
+        };
+        let mut store = CatalogStore::open_in_memory(true)?;
+        let recursive = reconcile_directory_snapshot(&mut store, root, 10)?;
+        let root_id = recursive.progress.root_id;
+        let nested_id = {
+            let page = store.list_browse_assets(root_id, 0, 10)?;
+            browse_by_relative_path(&page, "sub/nested.png")
+                .ok_or("missing nested asset")?
+                .asset_id
+        };
+        reconcile_directory_snapshot_with_options(&mut store, root, 20, direct)?;
+        let (asset_id, location_id) = {
+            let page = store.list_browse_assets(root_id, 0, 10)?;
+            let original = browse_by_relative_path(&page, "keep.png").ok_or("missing keep.png")?;
+            (original.asset_id, original.location_key)
+        };
+        store.update_asset_classification(asset_id, 5, true, Some("red"), 21)?;
+        store.set_asset_note(asset_id, "Persiste après retour")?;
+        let edit = GeometryEdit::default().rotate_clockwise();
+        store.save_geometry_edit(asset_id, &edit, 22)?;
+
+        std::fs::rename(&path, archive.path().join("keep.png"))?;
+        reconcile_directory_snapshot_with_options(&mut store, root, 30, direct)?;
+        let while_missing = store.list_browse_assets(root_id, 0, 10)?;
+        assert!(browse_by_relative_path(&while_missing, "keep.png").is_none());
+        let nested_while_missing =
+            browse_by_relative_path(&while_missing, "sub/nested.png").ok_or("nested disappeared")?;
+        assert_eq!(nested_while_missing.asset_id, nested_id);
+        assert!(!nested_while_missing.missing);
+
+        std::fs::rename(archive.path().join("keep.png"), &path)?;
+        reconcile_directory_snapshot_with_options(&mut store, root, 50, direct)?;
+        let returned = store.list_browse_assets(root_id, 0, 10)?;
+        let keep = browse_by_relative_path(&returned, "keep.png").ok_or("keep.png did not return")?;
+        assert_eq!(keep.asset_id, asset_id);
+        assert_eq!(keep.location_key, location_id);
+        assert_eq!(keep.rating, 5);
+        assert!(keep.favorite);
+        assert_eq!(keep.label.as_deref(), Some("red"));
+        assert!(!keep.missing);
+        assert_eq!(keep.quarter_turns, 1);
+        assert_eq!(
+            store.asset_note(asset_id)?,
+            Some("Persiste après retour".to_owned())
+        );
+        let nested = browse_by_relative_path(&returned, "sub/nested.png").ok_or("nested disappeared")?;
+        assert_eq!(nested.asset_id, nested_id);
         assert!(!nested.missing);
         Ok(())
     }
