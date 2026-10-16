@@ -1,8 +1,10 @@
 # Ajout complet d'une sélection source à un moodboard
 
-Statut : proposition à revoir avec Astra avant modification de l'historique persistant.
-Référence examinée : `bf046af673c8c6849cd8c0627fc16f61e729244f`.
-Prérequis corrigé depuis cet examen : `3c793fc73d5d126aa4ae578ad2fd16f92dc36b4d` refuse les versions de catalogue futures.
+Statut : contrat revu en lecture seule par Astra xhigh le 16 octobre 2026 ; décisions intégrées, implémentation à faire.
+Référence revue : `2c4f39003bc8a20ebba15fc6f21d47ae9cc1e439`.
+La [revue et ses contre-exemples](../../artifacts/v1-finalisation/board-append-review-2026-10-16/astra-review.json)
+retiennent un historique JSON de présence, avec les limites de compatibilité et de reçu précisées ci-dessous.
+Prérequis : `3c793fc73d5d126aa4ae578ad2fd16f92dc36b4d` refuse les versions de catalogue futures.
 Ce lot met en œuvre P5/F3–F5 du [plan V1](2026-10-16-v1-execution-sol-6-1.md).
 
 ## Résultat attendu
@@ -43,7 +45,7 @@ tronquer une sélection plus grande ni présenter cette limite comme une qualifi
   Clippy strict et rustfmt. Les [preuves](../../artifacts/v1-finalisation/catalog-version-2026-10-16/quality/summary.json)
   vérifient aussi que les octets du catalogue et son mode de journalisation restent intacts après refus.
 
-## Contrat proposé
+## Contrat retenu
 
 ### 1. Capturer l'intention, sans hydrater la page dans React
 
@@ -76,41 +78,63 @@ Dans une transaction immédiate :
    lecture du bas du document et du maximum Z suffit. Les sources restent validées sous le verrou d'écriture.
 5. Insérer les nœuds et les références de source, leur historique, la nouvelle révision et le reçu, puis commit.
 
-L'identifiant d'opération et le hash de la requête assurent l'idempotence durable ; des UUID aléatoires générés
-dans la transaction conviennent si le reçu est testé avant toute nouvelle génération. Une transaction annulée
-peut en générer de nouveaux, puisqu'aucun nœud de la tentative annulée n'est visible.
+Un reçu retenu confirme le résultat de l'enveloppe exacte. Les reçus sont bornés à 512 opérations :
+après expiration, la révision initiale devenue obsolète empêche un nouvel ajout, mais ne prouve pas que
+la première tentative a échoué. Une réponse perdue peut alors rester non confirmée. Ne jamais remplacer
+automatiquement l'identifiant d'opération ni actualiser sa révision pour contourner ce conflit.
+Des UUID d'occurrence aléatoires générés dans la transaction conviennent si le reçu est testé avant leur
+génération. Une transaction annulée peut en générer de nouveaux, puisqu'aucun de ses nœuds n'est visible.
 
-### 3. Historique de présence spécialisé — option proposée
+### 3. Variante JSON de présence retenue
 
-Ajouter une table privée liée à `(board_id, sequence)` contenant les identités créées et leurs valeurs de
-présence avant/après, avec un compteur correspondant dans `board_history`. Comme pour les historiques de
-géométrie, le payload JSON principal reste borné ; aucune hausse des plafonds de commande ou de rétention
-n'est nécessaire. Compter explicitement les octets retenus par ces lignes dans le budget de 32 MiB.
+Conserver `board_history` et ses budgets, sans nouvelle table d'historique. Les deux snapshots sont des
+variantes exclusives du format courant :
 
-Annuler met uniquement ces nouveaux nœuds en absence ; Rétablir remet les mêmes nœuds en présence. Leurs
-données de composition et leurs références restent dans les tombstones. Les opérations ultérieures sont
-annulées avant de revenir à cet ajout ; leurs inverses doivent avoir restauré la géométrie, les groupes et les
-verrous attendus. Une source supprimée reste nullable et ne doit jamais être recréée par l'historique.
+```json
+{ "kind": "presence-v1", "present": false, "ids": ["UUID canonique du nœud"] }
+```
 
-Les triggers spatiaux participent à la même transaction. Refuser des lignes étrangères, des compteurs
-incohérents ou un mélange non prévu des formats d'historique. La suppression d'une branche Redo ou la rétention
-supprime ses lignes spécialisées par cascade, sans supprimer les nœuds encore nécessaires au document.
+Le snapshot après utilise les mêmes identités et `present: true`. Avec 50 000 UUID canoniques, chaque JSON
+compact occupe environ 1 950 060 octets, sous le plafond existant de 2 MiB. Vérifier la taille sérialisée
+réelle dans les tests ; `byte_count` compte les deux payloads réels dans les 32 MiB, avec au plus 128 entrées.
 
-Cette option demande une migration explicite et des tests de compatibilité. Un simple champ JSON facultatif
-serait plus court à ajouter, mais un lecteur ancien pourrait l'ignorer et déclarer Annuler réussi sans retirer
-les nœuds. Cette alternative n'est donc pas proposée sans protocole de version équivalent.
+Annuler met uniquement les nouveaux nœuds en absence ; Rétablir remet les mêmes nœuds en présence. Leurs
+propriétés de composition et références restent dans les enregistrements absents. Les opérations ultérieures
+s'annulent d'abord et doivent restaurer géométrie, groupes, ordre Z et verrous. Une référence source devenue
+nulle reste nulle ; l'historique ne recrée jamais une source supprimée.
+
+Le replay valide le format exclusif, les UUID uniques et non nuls, l'appartenance au document, la présence
+attendue et le nombre exact de lignes affectées. Les triggers spatiaux participent à la même transaction.
+Un payload incohérent ou mélangeant les formats est refusé avant modification du curseur et de la révision.
+
+**Aucune collecte des nœuds absents dans ce lot.** Retirer une entrée d'ajout ne suffit pas à prouver que
+son nœud est inutile : ajout → retrait → rétention de l'ajout → Annuler le retrait exige encore ce nœud.
+Supprimer une branche Redo ou un préfixe d'historique conserve donc tous les enregistrements de nœuds.
+Le plafond de 100 000 compte les enregistrements présents et absents, une fois chacun. Deux ajouts de
+50 000 suivis d'Annuler peuvent remplir un document visuellement vide ; le message doit expliquer la
+capacité du document, sans l'assimiler au nombre d'images visibles.
+
+Ajouter la migration 27 : les lecteurs du schéma 26 corrigés par `3c793fc` refusent ce schéma inconnu. Les binaires de
+développement antérieurs acceptaient les migrations futures ; ils ne sont pas corrigés rétroactivement.
+Pour eux, le payload de présence **omet le champ legacy obligatoire `nodes`**, afin que son décodage
+échoue au lieu d'annoncer un Annuler sans effet. Un champ facultatif ajouté à un snapshot legacy vide
+ne suffit pas. Déclarer ces anciens binaires incompatibles sans prétendre qu'ils refusent l'ouverture.
+Aucune V1 n'ayant été distribuée, ce lot n'ajoute pas de mécanisme de retour vers ces versions de développement.
 
 ### 4. Frontière frontend et retour utilisateur
 
 Effect décode les entrées et les réponses et lie chaque résultat au document et à l'opération demandés.
 L'action utilise le nombre total d'identités sélectionnées, pas `stores.assets.length`. L'affichage occupé
-couvre résolution et commit. Une erreur définitive de capacité, de source ou de révision explique le refus ;
-une réponse incertaine garde l'enveloppe pour Réessayer. Le retour à la bibliothèque conserve la sélection.
+couvre résolution et commit. Un refus certain avant commit (capacité, source ou révision lors de la première
+tentative) explique l'échec. Une erreur de transport, de décodage ou de rafraîchissement après commit garde
+l'enveloppe pour Réessayer. Si un reçu expiré empêche de confirmer une tentative antérieure incertaine,
+afficher explicitement cette incertitude ; le conflit de révision ne prouve pas son échec. La même enveloppe
+reste attachée à ce résultat, sans nouvelle opération automatique. Le retour à la bibliothèque conserve la sélection.
 
 Les interactions et thèmes existants restent applicables. La caméra, le placement, le picking et les textures
 restent natifs ; ce changement n'ajoute pas de flux de caméra, de pixels ou de tableaux de rectangles au chrome.
 
-## Questions précises pour Astra
+## Questions soumises à Astra et décision
 
 1. L'historique de présence utilisant les tombstones est-il suffisant pour les chaînes ajout → transformation
    → groupe/verrou → retrait → Undo/Redo, ainsi que pour la disparition des sources et la rétention ? Identifier
@@ -122,19 +146,24 @@ restent natifs ; ce changement n'ajoute pas de flux de caméra, de pixels ou de 
 4. Vérifier le contrat de reçu avant résolution, les erreurs définitives/incertaines, la limite des 100 000
    enregistrements et le budget de rétention. Recommander une autre représentation si nécessaire, avec preuve testable.
 
-La revue doit rendre une décision et ses conditions de validation, pas modifier le dépôt. Sol implémente ensuite
-le contrat retenu. La proposition ne change pas le périmètre V1 et ne ferme aucune anomalie actuelle.
+La revue en lecture seule est terminée : présence viable, JSON typé préféré à une table supplémentaire,
+compatibilité legacy et expiration des reçus corrigées dans ce contrat. La résolution réutilise
+`source_query_items` dans la même transaction immédiate : priorité des localisations sur les chemins,
+sources autorisées, profondeur et filtres. Elle respecte les identités ordonnées fournies, refuse toute
+résolution partielle et évite le classement global `layout_index`, inutile au placement du board.
+Sol réalise l'implémentation et les preuves. Cette décision ne livre pas la fonctionnalité et ne ferme
+aucune anomalie existante.
 
 ## Tests requis avant livraison
 
-| Niveau      | Preuve attendue                                                                                                                                              |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Catalogue   | 300, 5 001 et 50 000 identités, dont hors page et plusieurs sources ; ordre complet, occurrences distinctes, un seul historique.                             |
-| Atomicité   | Dernier élément invalide, capacité dépassée et erreur injectée après des insertions : aucun nœud, historique, index, révision ou reçu partiel.               |
-| Idempotence | Réponse perdue après commit, même enveloppe puis nouvelle sélection avec même UUID : aucun doublon, rejet de l'enveloppe modifiée.                           |
-| Historique  | Undo/Redo après fermeture, source retirée, transformations et groupes ; identité et géométrie exactes ; autres nœuds inchangés.                              |
-| Rétention   | Branche Redo abandonnée et limite d'octets : lignes spécialisées cohérentes, aucun reçu rejoué comme nouvelle mutation.                                      |
-| Migration   | Ancien catalogue et ancien historique conservés ; version future refusée avant modification ; corruption signalée.                                           |
-| Frontend    | Capture immuable, sélection hors page, changement de source pendant l'attente, erreur définitive, retry après réponse perdue, réponses étrangères rejetées.  |
-| E2E         | Créer → sélectionner au-delà de la page → ajouter → annuler/rétablir → quitter/rouvrir en navigateur et Tauri macOS.                                         |
-| Performance | JSON optimisé avec p50/p95/p99/max/count/durée/SHA/machine, phases résolution/placement/écriture/historique/commit séparées ; aucun budget existant modifié. |
+| Niveau      | Preuve attendue                                                                                                                                                                                                    |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Catalogue   | 300, 5 001 et 50 000 identités, dont hors page et plusieurs sources ; ordre complet, occurrences distinctes, un seul historique.                                                                                   |
+| Atomicité   | Dernier élément invalide, capacité dépassée et erreur injectée après des insertions : aucun nœud, historique, index, révision ou reçu partiel.                                                                     |
+| Idempotence | Réponse perdue après commit, reçu conservé puis expiré après 512 opérations : aucun doublon ni nouvelle identité automatique, résultat expiré explicitement non confirmé ; enveloppe modifiée rejetée.             |
+| Historique  | Undo/Redo après fermeture, source retirée, transformations et groupes ; identité et géométrie exactes ; autres nœuds inchangés.                                                                                    |
+| Rétention   | Branche Redo abandonnée et limite d'octets ; ajout → retrait → rétention → Undo ; tombstones conservés et comptés dans la capacité, aucun reçu rejoué comme nouvelle mutation.                                     |
+| Migration   | Ancien catalogue/historique conservés ; lecteur du schéma 26 corrigé refuse 27 ; ancien replay reproduit le faux Undo puis refuse presence-v1 sans modifier nœud, curseur, révision ni reçu ; corruption signalée. |
+| Frontend    | Capture immuable, sélection hors page, changement de source pendant l'attente, erreur définitive, retry après réponse perdue, réponses étrangères rejetées.                                                        |
+| E2E         | Créer → sélectionner au-delà de la page → ajouter → annuler/rétablir → quitter/rouvrir en navigateur et Tauri macOS.                                                                                               |
+| Performance | JSON optimisé avec p50/p95/p99/max/count/durée/SHA/machine, phases résolution/placement/écriture/historique/commit séparées ; aucun budget existant modifié.                                                       |
