@@ -39,6 +39,7 @@ La sauvegarde privée autorisée porte toujours sur `418bb93`.
 - [Analyse complète Machete et politique de dépendances réussies](../artifacts/v1-finalisation/core-quality-2026-10-16/machete-policy/summary.json), après [relevé des usages indirects du pilote](../artifacts/v1-finalisation/core-quality-2026-10-16/machete-complete/summary.json). Les exceptions exactes et les textes de licence examinés sont documentés dans la [stratégie qualité](quality-strategy.md#dependency-policy).
 - [Doc-tests Rust sur `38ff36e`](../artifacts/v1-finalisation/core-quality-2026-10-16/doctests/summary.json) : commande réussie pour 41 crates, sans exemple exécutable. La [documentation privée](../artifacts/v1-finalisation/core-quality-2026-10-16/documentation/summary.json) passe avec `-D warnings`.
 - [Audits de vulnérabilités du 16 octobre](../artifacts/v1-finalisation/core-quality-2026-10-16/dependency-advisories/summary.json) : politique Rust réussie, zéro vulnérabilité RustSec et huit avis informatifs conservés ; npm rouge pour `source-map-js` et `smol-toml`.
+- [Mise à jour npm limitée aux deux dépendances](../artifacts/v1-finalisation/core-quality-2026-10-16/npm-advisory-update/summary.json), puis [audit à zéro vulnérabilité, 936 tests JavaScript et contrôles frontend réussis](../artifacts/v1-finalisation/core-quality-2026-10-16/npm-quality/summary.json). React Doctor reste à 79/100, avec 1 erreur et 35 avertissements.
 - [Conservation des erreurs de nettoyage : trois régressions reproduites](../artifacts/v1-finalisation/rename-cleanup-2026-10-16/red.json), puis [75 tests du harnais, types, oxlint et oxfmt réussis](../artifacts/v1-finalisation/rename-cleanup-2026-10-16/followup/summary.json).
 - [Régression E2E en production reproduite](../artifacts/v1-finalisation/production-boundary-2026-10-16/red/summary.json) et [contrôle des deux bundles corrigés](../artifacts/v1-finalisation/production-boundary-2026-10-16/green/production-frontend.json).
 - [Navigateur `497f8e0` : 94 cas réussis](../artifacts/v1-finalisation/production-boundary-2026-10-16/browser/summary.json) et [construction native fraîche, avec empreintes](../artifacts/v1-finalisation/production-boundary-2026-10-16/native-build/summary.json).
@@ -75,7 +76,7 @@ et les images des rapports ne sont pas incluses dans cette archive de preuves.
 
 Le [contrat d'ajout complet d'une sélection source](plans/2026-10-16-board-selection-append-review.md) est
 préparé pour P5 : transaction unique, reçu idempotent, résolution hors page et historique de présence.
-La revue Astra attend l'autorisation de délégation demandée dans cette conversation. L'ajout reste limité
+La revue Astra en lecture seule a été autorisée et lancée le 16 octobre. L'ajout reste limité
 à 256 images résidentes dans l'application actuelle ; la proposition n'est pas une fonctionnalité livrée.
 
 Son audit a révélé que l'ouverture du catalogue acceptait les versions de schéma inconnues. `3c793fc` les
@@ -109,8 +110,12 @@ explicite des caches principal et vendorié, les deux lockfiles restent identiqu
 les bans, licences et sources passent hors ligne avec des exceptions limitées et justifiées : deux usages
 indirects dans le seul pilote vendorié et BSL-1.0 pour `clipboard-win 5.4.1`/`error-code 3.4.0` seulement.
 Les avertissements de versions multiples restent visibles. Les audits de vulnérabilités séparés passent
-ensuite pour Rust ; npm reste rouge pour deux dépendances transitives de développement : `source-map-js 1.2.1`
-(élevée) et `smol-toml 1.8.0` (modérée). Les notices du paquet final restent à vérifier.
+ensuite pour Rust ; npm révèle deux dépendances transitives de développement vulnérables : `source-map-js 1.2.1`
+(élevée) et `smol-toml 1.8.0` (modérée). Le lockfile passe respectivement à `1.2.2` et `1.9.1`, sans changement
+des manifests ni des autres versions. Le nouvel audit compte zéro vulnérabilité. Les 743 tests frontend,
+111 contrats, 7 tests UI et 75 tests du harnais passent, ainsi que les types, lint, format et bundles de
+production/E2E. La lecture TOML réelle de WebdriverIO passe également. La recette navigateur de ce nouveau
+lockfile et les notices du paquet final restent à vérifier.
 
 Le contrôle de production reproduit d'abord quatre échecs unitaires et la présence du bridge, des fixtures,
 du registre et de WDIO dans le bundle contaminé par les variables E2E. Après correction, ces cinq modules

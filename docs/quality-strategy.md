@@ -186,6 +186,14 @@ L'archive `clipboard-win` n'inclut pas son fichier LICENSE ; le texte doit être
 pour la préparation des notices. Conserver les mentions de copyright et le texte de licence pour les
 redistributions de sources. La vérification des notices du paquet réellement embarqué reste un gate distinct.
 
+Le lockfile npm retient `source-map-js 1.2.2` et `smol-toml 1.9.1` après les avis
+[GHSA-68fv-2mgg-jv7q](https://github.com/advisories/GHSA-68fv-2mgg-jv7q) et
+[GHSA-r4xh-jqrq-34v2](https://github.com/squirrelchat/smol-toml/security/advisories/GHSA-r4xh-jqrq-34v2).
+Ces mises à jour restent dans les plages de PostCSS, Magicast et `@wdio/native-utils`, sans nouvel override.
+La lecture du vrai manifeste Tauri par `@wdio/native-utils` est vérifiée, car le nouveau parseur TOML
+renvoie des objets sans prototype. Les [notes de source-map-js](https://github.com/7rulnik/source-map-js/releases/tag/v1.2.2)
+et de [smol-toml](https://github.com/squirrelchat/smol-toml/releases/tag/v1.9.0) décrivent les corrections.
+
 `cargo audit` analyse tout le lockfile et échoue sur les vulnérabilités. Ses avis informatifs restent visibles sans
 faire échouer le gate local ; `cargo-deny` continue en parallèle de refuser les avis `unsound` et les versions yanked
 sur les plateformes supportées. La chaîne transitive `tauri-utils` → `urlpattern` → `unic-*`, actuellement non
