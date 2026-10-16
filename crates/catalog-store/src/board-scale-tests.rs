@@ -67,6 +67,106 @@ fn rect(store: &CatalogStore, board: Uuid, node: BoardNodeId) -> Result<[f64; 4]
         |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?]),
     )?)
 }
+type TableState = Vec<Vec<rusqlite::types::Value>>;
+
+fn durable_scale_state(store: &CatalogStore) -> Result<Vec<TableState>, CatalogError> {
+    [
+        "boards",
+        "board_nodes",
+        "board_history_state",
+        "board_history",
+        "board_geometry_history",
+        "board_size_history",
+        "board_operation_receipts",
+        "board_spatial_entries",
+        "board_spatial_index",
+    ]
+    .into_iter()
+    .map(|table| {
+        let mut statement = store
+            .connection
+            .prepare(&format!("SELECT * FROM {table} ORDER BY 1,2,3"))?;
+        let columns = statement.column_count();
+        let rows = statement.query_map([], |row| (0..columns).map(|column| row.get(column)).collect())?;
+        Ok(rows.collect::<Result<TableState, _>>()?)
+    })
+    .collect()
+}
+
+#[test]
+fn failed_scale_restores_nodes_history_receipts_and_spatial_index_before_same_operation_retry() -> TestResult
+{
+    let mut store = CatalogStore::open_in_memory(false)?;
+    let board = create(&mut store)?;
+    let first = add(&mut store, board, None, false)?;
+    let second = add(&mut store, board, None, false)?;
+    let other = create(&mut store)?;
+    let foreign = add(&mut store, other, None, false)?;
+    add(&mut store, other, None, false)?;
+    let command = BoardCommand::ScaleSelection {
+        selection: BoardSelectionToken::all(),
+        anchor: [900_000_000.125, 0.0],
+        factor: 1.501,
+    };
+    // The other board already has geometry history at the same sequence number.
+    apply(&mut store, other, &command)?;
+    let foreign_before = rect(&store, other, foreign)?.map(f64::to_bits);
+    let original = rect(&store, board, first)?;
+    let before = durable_scale_state(&store)?;
+    let revision = store.board_document(board)?.revision;
+    let operation = Uuid::new_v4();
+    store.connection.execute_batch(
+        "CREATE TEMP TABLE scale_write_attempts(id BLOB NOT NULL);
+         CREATE TEMP TRIGGER fail_second_scale AFTER UPDATE OF width,height ON main.board_nodes BEGIN
+           INSERT INTO scale_write_attempts VALUES(new.id);
+           SELECT CASE WHEN COUNT(*)=2 THEN RAISE(FAIL,'forced second scale write failure') END
+             FROM scale_write_attempts;
+         END;",
+    )?;
+    let result = store.apply_board_operation(board, revision, operation, &command, 3);
+    assert!(
+        matches!(result, Err(CatalogError::Sqlite(rusqlite::Error::SqliteFailure(_, Some(message))))
+        if message == "forced second scale write failure")
+    );
+    assert_eq!(durable_scale_state(&store)?, before);
+    store
+        .connection
+        .execute_batch("DROP TRIGGER fail_second_scale; DROP TABLE scale_write_attempts;")?;
+    let receipt = store.apply_board_operation(board, revision, operation, &command, 3)?;
+    assert!(!receipt.replayed);
+    assert_eq!(receipt.current_revision, revision + 1);
+    let changed = [
+        original[0],
+        original[1] * 1.501,
+        original[2] * 1.501,
+        original[3] * 1.501,
+    ]
+    .map(f64::to_bits);
+    for node in [first, second] {
+        assert_eq!(rect(&store, board, node)?.map(f64::to_bits), changed);
+    }
+    assert_eq!(rect(&store, other, foreign)?.map(f64::to_bits), foreign_before);
+    apply(&mut store, board, &BoardCommand::Undo)?;
+    for node in [first, second] {
+        assert_eq!(
+            rect(&store, board, node)?.map(f64::to_bits),
+            original.map(f64::to_bits)
+        );
+    }
+    apply(&mut store, board, &BoardCommand::Redo)?;
+    for node in [first, second] {
+        assert_eq!(rect(&store, board, node)?.map(f64::to_bits), changed);
+    }
+    store.quick_check()?;
+    assert_eq!(
+        store
+            .connection
+            .query_row("SELECT rtreecheck('board_spatial_index')", [], |row| row
+                .get::<_, String>(0))?,
+        "ok"
+    );
+    Ok(())
+}
 #[test]
 fn proportional_scale_pins_anchor_replays_receipt_and_restores_exact_dimensions_with_mixed_history()
 -> TestResult {
