@@ -11,8 +11,8 @@ F0–F8 et le journal historique. L'application reste **non qualifiée pour dist
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | P0 Sauvegarde             | Commit `fa1aad7`, 1 015 fichiers restaurés avec empreintes identiques sur un autre système de fichiers ; 5 826 rapports textuels conservés. Historique reconstitué en cinq commits jusqu'à `34c69c3`, arbre final identique. | Vérifier les étapes intermédiaires ; push après les gates requis.                                                                                                                  |
 | P1 Référence et suivi, F0 | Référence `fa1aad7` propre : 901 tests JS/TS et 94 navigateur passent. Rust : 674 succès, 3 rouges, 182 non exécutés après 30 min. Construction native réussie ; suite générale complète, 36 fichiers passent et 5 échouent. | Terminer les gates Rust restants ; corriger les causes natives puis rejouer les campagnes sur le candidat. Outils verrouillés et format du plan corrigés dans la branche de revue. |
-| P2 Performances, F6       | Écart 50k historique conservé. Deux tests 50k dépassent 60 s dans la nouvelle référence chargée ; cause non établie.                                                                                                         | Mesurer le même binaire au repos, puis isoler les coûts catalogue, historique et index.                                                                                            |
-| P3 Fiabilité native, F1   | Natif : 82 cas passent, 4 échouent et 2 fichiers ne chargent pas ; le redémarrage séparé échoue aussi. Causes de préparation/isolation à vérifier ; timeout APNG encore inexpliqué. Les rouges historiques restent ouverts.  | Valider le routage des redémarrages, la sélection explicite des dossiers de test et l’isolation du profil ; diagnostiquer APNG, puis rejouer la recette complète.                  |
+| P2 Performances, F6       | Mesure optimisée 50k sur `6a5fe29` : médiane Scale 2 087 ms murales et 1 664 ms CPU ; seulement trois échantillons, machine non contrôlée. Les rouges Rust restent ouverts.                                                  | Répéter le même binaire puis attribuer les coûts aux phases internes ; aucune qualification ni modification de budget.                                                             |
+| P3 Fiabilité native, F1   | Préparation des sources corrigée, cinq redémarrages passent (dix phases). Contamination entre fichiers reproduite puis corrigée par profils isolés. APNG corrigé dans `8599b0d` : les trois scénarios Photo natifs passent.  | Rejouer toutes les campagnes navigateur et natives sur le candidat. Les variantes de crash et rouges historiques restent ouverts.                                                  |
 | P4 Structure et qualité   | React Doctor : 79/100, 1 erreur dans un test et 35 avertissements.                                                                                                                                                           | Trier les causes ; extraire les responsabilités sans modification fonctionnelle mélangée.                                                                                          |
 | P5 Parcours, F2–F5        | Sources, catalogue de boards et gestes existent ; qualification et fonctions restantes ouvertes.                                                                                                                             | Composition hors page, sélection rectangle, notes/groupes, aperçu agrégé, inspection Photo et fermeture/reprise.                                                                   |
 | P6 Production, F8         | Cible et licence MIT confirmées ; 459 dépendances Rust et 27 npm inventoriées. Bundle désactivé et CSP absente.                                                                                                              | Préparer le paquet autonome, worker embarqué, CSP et notices du contenu embarqué.                                                                                                  |
@@ -28,6 +28,9 @@ F0–F8 et le journal historique. L'application reste **non qualifiée pour dist
 - [Reproduction isolée des trois timeouts catalogue](../artifacts/v1-finalisation/baseline-2026-10-16/catalogue-isolated-summary.json).
 - [Construction native et premier redémarrage](../artifacts/v1-finalisation/baseline-2026-10-16/native-initial-summary.json).
 - [Suite native générale initiale complète, avec ses échecs](../artifacts/v1-finalisation/baseline-2026-10-16/native-default-initial/summary.json).
+- [Correction APNG : scène courante acceptée avant lecture](../artifacts/v1-finalisation/native-fixture-2026-10-16/apng-green-summary.json).
+- [Régressions de préparation, routage et isolation des tests natifs](../artifacts/v1-finalisation/native-fixture-2026-10-16/summary.json).
+- [Première mesure optimisée des phases 50k](../artifacts/v1-finalisation/board-phase-2026-10-16/scale-50000-initial.json), diagnostique seulement.
 - [Outils verrouillés vérifiés](../artifacts/v1-finalisation/baseline-2026-10-16/targeted-quality-tools.json).
 - [Résultat navigateur de la baseline](../artifacts/v1-finalisation/baseline-2026-10-16/browser-summary.json).
 - [Inventaire initial des licences](../artifacts/v1-finalisation/baseline-2026-10-16/license-inventory.json), à rapprocher du paquet final.
@@ -59,6 +62,18 @@ La suite native générale a exécuté ses 41 fichiers (36 passent, 5 échouent)
 dont 82 réussis et 4 échoués. Deux autres fichiers échouent au chargement faute des paramètres seed/verify ;
 ils ne figurent pas dans ce total de cas. Le redémarrage initial conserve séparément un seed réussi et une
 vérification échouée. Les scénarios exclus du lanceur général restent à qualifier par leurs lanceurs dédiés.
-Le routage corrigé dispose d’une régression unitaire rouge puis verte ; cela ne qualifie pas encore les
-nouveaux parcours natifs. Les tests du profil de mesure catalogue passent, mais aucune mesure optimisée
-issue de ce nouvel outil n’est encore disponible.
+Les corrections du lanceur sont enregistrées dans `fc1f7b9` : huit régressions unitaires passent,
+les cinq scénarios de redémarrage passent leurs deux phases, et l’enchaînement natif qui contaminait
+la vue agrégée passe avec un profil distinct par fichier. Ces essais utilisent encore le binaire natif
+construit sur `fa1aad7` ; aucun correctif applicatif n’était nécessaire pour ces causes de préparation.
+La suite générale complète et le navigateur restent à rejouer après ces modifications.
+
+Le premier rapport optimisé sépare ouverture, création de la fixture, Scale, Undo et Redo ainsi que
+le temps CPU du thread. Sur trois échantillons retenus après quatre échauffements, Scale consomme environ
+1,7 s de CPU ; l’attente machine n’explique donc pas tout le coût. Les p95/p99 d’une si petite série sont
+uniquement descriptifs. Ce rapport ne ferme ni l’écart historique ni les budgets de performance.
+
+Le correctif `8599b0d` lie la lecture à l’acceptation de la scène correspondant à l’image et à ses dimensions,
+au lieu de réutiliser le seul état « moteur prêt » de la scène précédente. Neuf tests ciblés et les trois
+scénarios Photo natifs passent, dont lecture automatique APNG, récupération GPU, réglages et export.
+React Doctor reste à 79/100. Cela ne remplace pas la recette globale ni les mesures sur un candidat optimisé.
