@@ -12,16 +12,16 @@ Windows.
 
 ## Tool mapping
 
-| Frontend role     | Rust role                                         | Gate                                        |
-| ----------------- | ------------------------------------------------- | ------------------------------------------- |
-| `oxfmt`           | `rustfmt` / `cargo fmt`                           | no formatting diff                          |
-| `oxlint`          | rustc warnings + Clippy                           | zero warnings with all targets and features |
-| Vitest            | unit/integration tests + Nextest                  | no failed or flaky tests                    |
-| React Doctor      | API/architecture review + Clippy pedantic/nursery | advisory locally, reviewed before release   |
-| Browser E2E       | WebdriverIO browser mode                          | shell and accessibility flows               |
-| Desktop E2E       | WebdriverIO Tauri service                         | real WKWebView/WebView2 smoke               |
-| Frontend coverage | `cargo-llvm-cov`                                  | report first; thresholds after baseline     |
-| npm audit         | `cargo-deny` + RustSec audit                      | no known critical vulnerability             |
+| Frontend role        | Rust role                                         | Gate                                        |
+| -------------------- | ------------------------------------------------- | ------------------------------------------- |
+| `oxfmt`              | `rustfmt` / `cargo fmt`                           | no formatting diff                          |
+| `oxlint`             | rustc warnings + Clippy                           | zero warnings with all targets and features |
+| Vitest               | unit/integration tests + Nextest                  | no failed or flaky tests                    |
+| React Doctor         | API/architecture review + Clippy pedantic/nursery | advisory locally, reviewed before release   |
+| Browser E2E          | WebdriverIO browser mode                          | shell and accessibility flows               |
+| Desktop E2E          | WebdriverIO Tauri service                         | real WKWebView/WebView2 smoke               |
+| Vitest / V8 coverage | `cargo-llvm-cov`                                  | report first; thresholds after baseline     |
+| npm audit            | `cargo-deny` + RustSec audit                      | no known critical vulnerability             |
 
 ## Test pyramid
 
