@@ -215,3 +215,12 @@ RSS is sampled outside operation timing, immediately before/after append on macO
 values remain null. These process snapshots include other allocations and do not prove a peak or a
 sustained plateau. Allocator retention across the paired fixtures limits memory attribution. Confirm
 memory in fresh processes before adopting a production cache policy; the experiment does not change it.
+
+The `runs` counter is not an application row count: in the bundled SQLite 3.53.2, node insertion
+reports three runs per item while source evidence reports one. The common `OP_Init`/`OP_Trace` handler
+increments this counter, including trigger-program activity. The [bundled-source check](../artifacts/v1-finalisation/board-append-sql-2026-10-17/sqlite-counter-interpretation.json) records the source hash; see also the [statement-counter definitions](https://www.sqlite.org/c3ref/c_stmtstatus_counter.html).
+The [cache-size setting](https://www.sqlite.org/pragma.html#pragma_cache_size) is a connection-local,
+on-demand cache target, not a process-memory limit. Its effective spill threshold can change without
+an explicit `cache_spill` override. These fixtures seed and append on the same connection; native board
+commands open a new connection per command. A production decision needs a reopened-catalogue comparison
+as well as memory measurements in fresh processes and an assessment of concurrent connections.

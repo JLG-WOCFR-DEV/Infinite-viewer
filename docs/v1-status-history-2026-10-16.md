@@ -620,3 +620,67 @@ recalcule tous les quantiles, vérifie chaque compte et partition, puis relie le
 et 398 fichiers frontend aux preuves. La qualification frontend reste celle de `cd47355` : 996 tests
 JavaScript et 96/96 cas navigateur. Les deux binaires natifs de référence `f6a3937` sont toujours intacts ;
 la comparaison native Photo et la recette native de l’ajout complet restent à exécuter.
+
+## 17 octobre — cache SQLite et compteurs des ajouts complets
+
+Le commit `15b161b` ajoute uniquement un diagnostic sous `cfg(test)` ; aucune politique de cache
+applicative n’est modifiée. Le schéma 4 conserve les phases et mesure les compteurs des deux statements
+d’insertion. Le mode `compare` alterne les caches et l’observation dans un même binaire optimisé.
+Le réglage courant observé est `cache_size=-2000` ; l’alternative vaut `-65536`. Journal WAL,
+synchronous NORMAL, temp_store MEMORY, contraintes, triggers et historique restent actifs.
+
+La [qualification finale](../artifacts/v1-finalisation/board-append-sql-2026-10-17/quality-final/summary.json)
+passe cinq tests ciblés, rustfmt, Clippy strict et la compilation optimisée. Un diagnostic reste ignoré
+hors invocation explicite. Le [premier contrôle](../artifacts/v1-finalisation/board-append-sql-2026-10-17/quality-first/summary.json)
+avait refusé les visibilités redondantes et un terme non balisé dans la documentation Rust ; ces erreurs
+sont corrigées, sans allowance. La suite catalogue complète n’est pas rejouée : sa dernière campagne
+reste à 246 succès, un timeout et 18 ignorés, avec les timeouts historiques toujours ouverts.
+
+Les [quatre cas](../artifacts/v1-finalisation/board-append-sql-2026-10-17/diagnostics/summary.json)
+terminent en **11 min 39 s**, sans retry, sur commit propre. Chacun utilise quarante catalogues temporaires,
+quatre chauffes et six observations conservées par couple cache/observation. Les identités, l’ordre,
+la géométrie, Annuler/Rétablir et l’intégrité sont vérifiés pour chaque catalogue. Le Mac reste sous charge
+non maîtrisée ; la moyenne de charge sur une minute passe d’environ 19,5 à 4,9 pendant la campagne.
+
+Durées des ajouts sans observation détaillée, en millisecondes. Avec six échantillons, p95, p99 et maximum
+ont le même rang ; ces valeurs ne décrivent pas finement les queues de distribution.
+
+| Source       | Éléments | p50 courant | p50 64 Mio | p95/p99/max courant | p95/p99/max 64 Mio |
+| ------------ | -------: | ----------: | ---------: | ------------------: | -----------------: |
+| Bibliothèque |    5 001 |      259,93 |     259,32 |              370,92 |             421,72 |
+| Requête      |    5 001 |      208,49 |     207,44 |              281,60 |             298,68 |
+| Bibliothèque |   50 000 |    3 164,30 |   1 740,31 |            8 164,79 |           3 535,24 |
+| Requête      |   50 000 |    2 429,88 |   1 748,98 |            3 131,69 |           3 672,09 |
+
+À 50k, les six paires bibliothèque favorisent 64 Mio : rapports de durée variante/courant de 0,408 à
+0,849. Cinq paires requête sur six le favorisent ; la comparaison défavorable atteint 1,511.
+À 5 001 éléments, les médianes restent proches et les paires vont dans les deux sens. Les valeurs brutes
+défavorables sont conservées ; aucune série n’est remplacée par une relance plus favorable.
+
+Les compteurs sont identiques entre politiques : **335 instructions VM par élément pour l’insertion des
+nœuds, 87 pour les métadonnées de source**, aux deux tailles et pour les deux sources. Aucun scan complet,
+tri, index automatique ou recompilation n’est compté dans ces deux statements. Cela soutient l’hypothèse
+d’un coût sensible au cache à grande taille ; cela n’attribue pas le temps aux seuls défauts de cache ni
+aux internes du RTree. Le compteur `runs` ne compte pas les lignes applicatives :
+[l’interprétation vérifiée](../artifacts/v1-finalisation/board-append-sql-2026-10-17/sqlite-counter-interpretation.json)
+conserve la version et l’empreinte du SQLite embarqué ainsi que les références officielles.
+
+La mémoire est seulement échantillonnée avant/après l’ajout dans le processus partagé par les deux
+politiques. À 50k, les relevés après ajout vont de 47,47 à 161,31 Mio en bibliothèque courante, de
+118,45 à 161,25 Mio avec 64 Mio ; en requête, de 176,25 à 224,59 Mio et de 189,00 à 229,19 Mio.
+La rétention des allocations et la résidence variable empêchent d’en déduire un surcoût isolé ou un pic.
+Le cache est configuré avant le seed et la même connexion sert à l’ajout ; le parcours natif ouvre un
+catalogue pour chaque commande. **Décision : conserver le réglage de production actuel**, puis comparer
+après fermeture/réouverture dans des processus neufs et examiner les connexions simultanées avant
+une éventuelle politique limitée aux écritures. Le budget produit de 100 ms reste inchangé et non atteint.
+
+Le [checkpoint](../artifacts/v1-finalisation/board-append-sql-2026-10-17/checkpoint.json) recalcule chaque
+quantile et vérifie les partitions, l’alternance et les compteurs. Il relie 80 fichiers catalogue et
+398 fichiers frontend à leur qualification et confirme les binaires Photo `f6a3937` inchangés.
+Les sources frontend n’ont pas changé : les preuves restent 996 tests JavaScript et 96/96 cas navigateur.
+Aucune nouvelle qualification native n’est revendiquée.
+
+Le [prochain diagnostic du timeout](../artifacts/v1-finalisation/board-append-sql-2026-10-17/next-timeout-diagnostic.json)
+prévoit des repères constants autour des étapes du double ajout 50k, notamment des deux empreintes
+complètes de l’état. Il conserve les 100 000 enregistrements, toutes les assertions et les 60 secondes.
+Il est préparé mais n’a pas encore été exécuté.
