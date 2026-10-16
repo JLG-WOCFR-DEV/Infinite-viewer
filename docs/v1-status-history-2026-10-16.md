@@ -454,3 +454,65 @@ rapport changent pour éviter une comparaison directe avec le premier montage. L
 [contre-épreuve](../artifacts/v1-finalisation/board-append-phases-2026-10-16/fixture-mutation/summary.json)
 réintroduit la cascade SQL et vérifie que le test la refuse, même sur trois nœuds. Les trois timeouts
 de la suite catalogue restent ouverts ; cette correction concerne le banc de mesure.
+
+## Six diagnostics d’ajout sur catalogues indépendants
+
+La [campagne sur `83cf53b`](../artifacts/v1-finalisation/board-append-phases-2026-10-16/diagnostics-fresh/summary.json)
+termine ses six cas en 24 min 33 s, sans retry ni modification des sources. Chaque cas utilise vingt
+catalogues temporaires indépendants : quatre chauffes puis six observations pour chacun des deux modes
+d’instrumentation. Chaque cycle vérifie l’ordre complet, les identités d’occurrence et la géométrie exacte
+après Annuler/Rétablir. Le profil reste diagnostique et la charge du Mac n’est pas maîtrisée.
+
+Durées de l’ajout sans observation détaillée, en millisecondes :
+
+| Source       | Éléments |       p50 | p95 / p99 / maximum | CPU du thread, p50 | Rapport brut                                                                                             |
+| ------------ | -------: | --------: | ------------------: | -----------------: | -------------------------------------------------------------------------------------------------------- |
+| Bibliothèque |      300 |     24,04 |              151,31 |              16,01 | [JSON](../artifacts/v1-finalisation/board-append-phases-2026-10-16/diagnostics-fresh/library-300.json)   |
+| Requête      |      300 |     49,25 |              230,42 |              19,42 | [JSON](../artifacts/v1-finalisation/board-append-phases-2026-10-16/diagnostics-fresh/query-300.json)     |
+| Bibliothèque |    5 001 |  1 076,15 |            1 456,49 |             317,74 | [JSON](../artifacts/v1-finalisation/board-append-phases-2026-10-16/diagnostics-fresh/library-5001.json)  |
+| Requête      |    5 001 |    431,69 |            1 082,91 |             262,55 | [JSON](../artifacts/v1-finalisation/board-append-phases-2026-10-16/diagnostics-fresh/query-5001.json)    |
+| Bibliothèque |   50 000 | 13 918,14 |           19 130,41 |           5 256,56 | [JSON](../artifacts/v1-finalisation/board-append-phases-2026-10-16/diagnostics-fresh/library-50000.json) |
+| Requête      |   50 000 |  6 267,60 |           24 845,08 |           5 030,37 | [JSON](../artifacts/v1-finalisation/board-append-phases-2026-10-16/diagnostics-fresh/query-50000.json)   |
+
+Les p95 et p99 coïncident avec le maximum par construction du rang le plus proche sur six
+mesures. Cette petite série ne caractérise pas finement le p99 et les différences bibliothèque/requête
+ne prouvent pas un avantage intrinsèque d’un résolveur : la charge et l’ordre des campagnes diffèrent.
+Les rapports contiennent aussi toutes les observations d’Annuler/Rétablir, les neuf phases, les durées,
+les échauffements, le SHA et l’alias machine. Ils ne couvrent ni l’IPC, ni le GPU, ni une composition déjà
+remplie, ni le paquet installé. Aucun budget n’a été changé ou déclaré satisfait.
+
+Dans les opérations instrumentées à 50k, la phase d’écriture représente **92,9 %** du temps de phases
+retenu en bibliothèque et **90,2 %** en requête. Elle comprend l’insertion des nœuds, les triggers spatiaux,
+les métadonnées de source et la création des UUID ; le prochain diagnostic doit distinguer ces coûts.
+Le temps CPU médian sans observation détaillée dépasse cinq secondes dans les deux cas. La charge du Mac
+contribue potentiellement à l’écart CPU/temps écoulé, mais cela n’établit ni son effet exact ni la cause des
+timeouts historiques. La fermeture et suppression des catalogues 50k prennent au maximum 16,19 ms en
+bibliothèque et 70,66 ms en requête ; l’ancienne cascade SQL de nettoyage est absente de ce profil.
+
+La [consolidation](../artifacts/v1-finalisation/board-append-phases-2026-10-16/fresh-checkpoint.json)
+recalcule chaque quantile et durée depuis les échantillons bruts, vérifie les vingt montages par cas et
+les compteurs de phases. Elle vérifie les empreintes des 79 fichiers de qualification catalogue et des
+310 fichiers frontend précédemment qualifiés à 96/96 cas navigateur. Hors du module du banc, les sources
+catalogue correspondent à celles de la suite complète rouge : **244 succès, trois timeouts, 18 ignorés**.
+Le contrôle de mutation reste relié à la source restaurée, avec pour seule différence ultérieure le motif
+unitaire explicite demandé par Clippy. La
+[qualification finale du montage](../artifacts/v1-finalisation/board-append-phases-2026-10-16/fixture-quality-final/summary.json)
+passe format, tests ciblés, Clippy strict et compilation optimisée. Ces preuves ne ferment aucun des
+échecs historiques ni la qualification native de l’ajout complet.
+
+## Justification de deux alertes React Doctor et prochain diagnostic Photo
+
+La [vérification de l’arbre syntaxique](../artifacts/v1-finalisation/library-switcher-client-2026-10-16/loading-warning-triage.json)
+confirme que les appels signalés aux lignes 35 et 134 de `use-trash-history.ts` sont chacun dans le bloc
+`finally` de leur propre fonction. Les gardes conditionnels ne les en font pas sortir. Les deux alertes
+`no-loading-flag-reset-outside-finally` sont donc des faux positifs de confiance élevée ; la portée de
+cette conclusion est limitée à cette règle. Le code applicatif et sa configuration de lint restent
+inchangés. Le score brut reste **82/100, zéro erreur, 29 avertissements**, dont 27 encore à examiner.
+Cette courte analyse statique a duré une seconde pendant le dernier diagnostic ; la charge de la campagne
+reste explicitement non maîtrisée.
+
+Le [scénario natif suivant](../artifacts/v1-finalisation/query-resume-2026-10-16/next-interleaving-diagnostic.json)
+décrit une barrière E2E unique devant la réponse native de réconciliation, suivie d’un rafraîchissement
+observé avant libération. Il distingue révision inchangée, révision modifiée et navigation volontaire.
+Ce document est une préparation, pas un harnais livré ni une preuve supplémentaire. Le diagnostic natif
+déjà terminé reste à **deux phases réussies**, sans explication causale de l’échec historique.

@@ -23,27 +23,33 @@ implémentée et vérifiée : **245 tests catalogue réussis**, Clippy strict et
 et fonctionnalités, enregistrées dans `0a109db`. Le frontend est raccordé dans `974b6cf`, puis son montage
 navigateur est corrigé dans `f13b5ad` : **954 tests JavaScript**, **194 tests desktop** et **96/96 cas navigateur**
 passent. La sélection complète est capturée avant I/O ; une relance incertaine conserve son enveloppe.
-Le parcours Tauri et les mesures optimisées de cet ajout restent à qualifier.
+Le parcours Tauri de cet ajout reste à qualifier ; ses premières mesures optimisées sont désormais disponibles.
 Sur `fce36be`, les tests de changement de bibliothèque utilisent un client React monté avec effets et
 nettoyage : **956 tests JavaScript et 96/96 cas navigateur** passent. React Doctor ne relève plus d’erreur :
 **82/100, 29 avertissements sur le périmètre complet**, et 18 sur le périmètre modifié. Le hook applicatif
 est inchangé ; le test prouve aussi le refus d’une réponse tardive après démontage.
+Deux avertissements de remise à zéro hors `finally` sont justifiés par vérification de l’arbre syntaxique :
+les appels sont dans ces blocs. Le résultat brut reste de 29 avertissements, dont 27 à examiner.
 Le nouveau banc des phases d’ajout est réservé aux tests. Sa qualification ciblée et Clippy passent ;
 la campagne catalogue complète compte **244 succès, 3 timeouts et 18 tests ignorés**. Les timeouts de
 60 secondes touchent le double ajout 50k, Scale 50k et Translate 50k. Cette campagne reste rouge.
+Sur le commit propre `83cf53b`, les six diagnostics d’ajout sur catalogue temporaire terminent sans retry.
+À 50 000 éléments, le p95 sans observation détaillée vaut **19,13 s en bibliothèque et 24,85 s en requête**.
+Les écritures dominent les phases instrumentées. Six échantillons conservés après quatre chauffes et une
+charge machine non maîtrisée ne qualifient pas le budget produit de 100 ms, qui reste inchangé.
 
-| Lot                     | État actuel                                                                                                                                                                                                                                                              | Prochaine action                                                                                           |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
-| P0 Sauvegarde           | `418bb93` et 69 rapports sauvegardés hors du volume de développement ; restauration et empreintes vérifiées.                                                                                                                                                             | Conserver cette sauvegarde ; push après les gates requis.                                                  |
-| P1 Référence, F0        | Référence cœur : 862 succès, 3 timeouts, 25 ignorés. Desktop courant : Clippy strict, 194 tests réussis, 9 ignorés. JavaScript : 956 tests ; navigateur : 96/96. Catalogue récent : 244 succès, 3 timeouts, 18 ignorés. Audit npm : zéro vulnérabilité.                  | Diagnostiquer les trois timeouts, puis terminer la couverture Rust.                                        |
-| P2 Performance, F6      | 37 régressions Rust optimisées passent après écriture groupée. Les mesures 50k restent au-dessus de l'objectif de 100 ms au p95 et sont affectées par la charge machine.                                                                                                 | Mesurer les phases sur machine disponible ; expliquer l'écart historique sans modifier les budgets.        |
-| P3 Fiabilité native, F1 | `2c4f390` : 83/86 cas généraux et 9/10 phases de redémarrage. Après isolation sur `65815a2` : 34/34 cas ciblés réussis. Diagnostic Photo sur le binaire `f241da1` : 2/2 phases réussies, sans reproduction de la concurrence suspectée ; défauts historiques ouverts.    | Reproduire la concurrence reprise/rafraîchissement ; diagnostiquer aussi la récupération de renommage.     |
-| P4 Structure et qualité | React Doctor complet : 82/100, zéro erreur et 29 avertissements. Périmètre modifié : 82/100, zéro erreur et 18 avertissements.                                                                                                                                           | Corriger ou justifier les diagnostics ; ne pas confondre les deux périmètres.                              |
-| P5 Parcours, F2–F5      | Historique 27, commande native et frontend d’ajout complet jusqu’à 50 000 identités implémentés. 956 tests JavaScript et 96 cas navigateur passent ; captures immuables et relances incertaines couvertes. Double ajout 50k en timeout dans la dernière suite catalogue. | Qualifier le parcours Tauri, puis mesurer les phases optimisées de l’ajout.                                |
-| P6 Production, F8       | Contrôles E2E exclus du bundle de production ; dépendances npm corrigées et bundles vérifiés. Bundle Tauri désactivé, CSP et intégration ONNX signée encore à faire.                                                                                                     | Préparer worker, composants signés, CSP, notices et paquet autonome.                                       |
-| P7 Recette macOS, F6–F7 | Pas de candidat installé qualifié sur corpus réel.                                                                                                                                                                                                                       | Performance produit, couleurs, accessibilité, installation, migration et récupération.                     |
-| P8 DMG, F8              | Compte et certificat annoncés disponibles ; la recherche depuis l'hôte après déverrouillage ne trouve toujours aucune identité de signature valide dans les trousseaux par défaut.                                                                                       | Résoudre l'accès à l'identité après préparation du paquet, puis signer, notariser et contrôler Gatekeeper. |
-| P9 Windows              | Différé après macOS, sans qualification native actuelle.                                                                                                                                                                                                                 | Rejouer les gates sur une machine Windows avant distribution.                                              |
+| Lot                     | État actuel                                                                                                                                                                                                                                                                     | Prochaine action                                                                                           |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| P0 Sauvegarde           | `418bb93` et 69 rapports sauvegardés hors du volume de développement ; restauration et empreintes vérifiées.                                                                                                                                                                    | Conserver cette sauvegarde ; push après les gates requis.                                                  |
+| P1 Référence, F0        | Référence cœur : 862 succès, 3 timeouts, 25 ignorés. Desktop courant : Clippy strict, 194 tests réussis, 9 ignorés. JavaScript : 956 tests ; navigateur : 96/96. Catalogue récent : 244 succès, 3 timeouts, 18 ignorés. Audit npm : zéro vulnérabilité.                         | Diagnostiquer les trois timeouts, puis terminer la couverture Rust.                                        |
+| P2 Performance, F6      | Six diagnostics d’ajout complets sur `83cf53b`. À 50k, p95 de 19,13 s en bibliothèque et 24,85 s en requête ; écritures dominantes, charge non maîtrisée. Objectif de 100 ms non atteint.                                                                                       | Séparer insertion, métadonnées de source et index spatial ; confirmer les coûts sur machine disponible.    |
+| P3 Fiabilité native, F1 | `2c4f390` : 83/86 cas généraux et 9/10 phases de redémarrage. Après isolation sur `65815a2` : 34/34 cas ciblés réussis. Diagnostic Photo sur le binaire `f241da1` : 2/2 phases réussies, sans reproduction de la concurrence suspectée ; défauts historiques ouverts.           | Reproduire la concurrence reprise/rafraîchissement ; diagnostiquer aussi la récupération de renommage.     |
+| P4 Structure et qualité | React Doctor complet : 82/100, zéro erreur et 29 avertissements, dont deux faux positifs justifiés. Périmètre modifié : 82/100, zéro erreur et 18 avertissements.                                                                                                               | Examiner les 27 autres diagnostics complets ; ne pas confondre les deux périmètres.                        |
+| P5 Parcours, F2–F5      | Historique 27, commande native et frontend d’ajout complet jusqu’à 50 000 identités implémentés. 956 tests JavaScript et 96 cas navigateur passent. Diagnostic d’ajout/Annuler/Rétablir terminé aux trois tailles ; double ajout 50k encore en timeout dans la suite catalogue. | Qualifier le parcours Tauri et traiter le coût des écritures.                                              |
+| P6 Production, F8       | Contrôles E2E exclus du bundle de production ; dépendances npm corrigées et bundles vérifiés. Bundle Tauri désactivé, CSP et intégration ONNX signée encore à faire.                                                                                                            | Préparer worker, composants signés, CSP, notices et paquet autonome.                                       |
+| P7 Recette macOS, F6–F7 | Pas de candidat installé qualifié sur corpus réel.                                                                                                                                                                                                                              | Performance produit, couleurs, accessibilité, installation, migration et récupération.                     |
+| P8 DMG, F8              | Compte et certificat annoncés disponibles ; la recherche depuis l'hôte après déverrouillage ne trouve toujours aucune identité de signature valide dans les trousseaux par défaut.                                                                                              | Résoudre l'accès à l'identité après préparation du paquet, puis signer, notariser et contrôler Gatekeeper. |
+| P9 Windows              | Différé après macOS, sans qualification native actuelle.                                                                                                                                                                                                                        | Rejouer les gates sur une machine Windows avant distribution.                                              |
 
 ## Défauts à traiter
 
@@ -67,6 +73,15 @@ la campagne catalogue complète compte **244 succès, 3 timeouts et 18 tests ign
 
 ## Preuves principales
 
+- [`83cf53b` : consolidation des six diagnostics optimisés](../artifacts/v1-finalisation/board-append-phases-2026-10-16/fresh-checkpoint.json)
+  et [campagne complète](../artifacts/v1-finalisation/board-append-phases-2026-10-16/diagnostics-fresh/summary.json) :
+  300, 5 001 et 50 000 éléments, bibliothèque et requête sur deux sources. Empreintes des 79 fichiers du
+  périmètre catalogue et des 310 fichiers frontend vérifiées ; quantiles recalculés depuis les mesures brutes.
+  Les écritures représentent 92,9 % du temps instrumenté retenu en bibliothèque 50k et 90,2 % en requête 50k.
+  Ces phases incluent les triggers spatiaux et les métadonnées de source ; leur répartition interne reste à mesurer.
+  [Qualification du montage à catalogues indépendants](../artifacts/v1-finalisation/board-append-phases-2026-10-16/fixture-quality-final/summary.json) :
+  format, tests ciblés, Clippy strict et build optimisé passent. La suite catalogue complète reste rouge.
+
 - [Qualification du banc de phases](../artifacts/v1-finalisation/board-append-phases-2026-10-16/quality-final/summary.json) :
   tests ciblés, format, Clippy strict et check desktop passent. La suite catalogue reste rouge :
   244 succès, trois timeouts à 60 secondes, 18 tests ignorés, sans retry.
@@ -77,6 +92,13 @@ la campagne catalogue complète compte **244 succès, 3 timeouts et 18 tests ign
   et [trace de reprise](../artifacts/v1-finalisation/query-resume-2026-10-16/native-diagnostic/source-query-resume-verify.json) :
   sources du checkout figé et empreintes binaires inchangées, profil isolé, aucun retry. Reprise terminée à
   285 ms depuis l’enregistrement de la trace ; premier rafraîchissement à 3 764 ms. Ces temps sont diagnostiques.
+  Le [scénario d’entrelacement suivant](../artifacts/v1-finalisation/query-resume-2026-10-16/next-interleaving-diagnostic.json)
+  est décrit, mais son harnais n’est pas encore implémenté ni exécuté.
+
+- [Deux faux positifs React Doctor vérifiés](../artifacts/v1-finalisation/library-switcher-client-2026-10-16/loading-warning-triage.json) :
+  `setLoading(false)` et `setPending(false)` dans `use-trash-history.ts` sont dans le `finally` de leur propre
+  fonction. Aucune suppression de règle ni modification applicative ; cette vérification ne prouve pas
+  l’absence de tout autre défaut dans ce hook.
 
 - [`fce36be` : preuves consolidées du client React de test](../artifacts/v1-finalisation/library-switcher-client-2026-10-16/checkpoint.json),
   [956 tests JavaScript, format, lint, types et React Doctor](../artifacts/v1-finalisation/library-switcher-client-2026-10-16/quality-final/summary.json)
@@ -128,7 +150,8 @@ la campagne catalogue complète compte **244 succès, 3 timeouts et 18 tests ign
 - [Commande native d’ajout complet : format, Clippy strict, check desktop et 245 tests catalogue](../artifacts/v1-finalisation/board-source-append-2026-10-16/append-quality-final/summary.json) :
   17 tests ignorés ; sources modifiées depuis `b46f7c1`, avec empreintes stables. Les neuf nouveaux scénarios
   couvrent les deux résolveurs, 300 / 5 001 / 50 000 identités, l’atomicité, la capacité et les reçus.
-  La qualification du parcours utilisateur et ses benchmarks optimisés restent ouverts.
+  La qualification du parcours utilisateur et de son budget de performance reste ouverte ; les premiers
+  diagnostics optimisés figurent ci-dessus.
 - [`2a7b7f4` : preuves consolidées du socle d’historique](../artifacts/v1-finalisation/board-source-append-2026-10-16/presence-checkpoint.json)
   et [94 cas navigateur réussis](../artifacts/v1-finalisation/board-source-append-2026-10-16/presence-browser/summary.json),
   avec sources inchangées, sans erreur Vite ni rechargement de dépendances.
