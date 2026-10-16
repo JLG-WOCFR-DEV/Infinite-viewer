@@ -1,4 +1,7 @@
 #[cfg(test)]
+#[path = "board-transform-phase-bench.rs"]
+mod board_transform_phase_bench;
+#[cfg(test)]
 #[path = "legacy-board-bench.rs"]
 mod legacy_board_bench;
 use std::collections::{BTreeMap, HashMap, HashSet};

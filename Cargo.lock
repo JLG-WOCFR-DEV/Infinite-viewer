@@ -2675,6 +2675,7 @@ name = "infinite-viewer-catalog-store"
 version = "0.0.1"
 dependencies = [
  "atlas-file-type-core",
+ "cpu-time",
  "fs2",
  "image",
  "infinite-viewer-geometry-core",

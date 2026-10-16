@@ -102,3 +102,46 @@ est celle de l'exécutable release non bundlé :
 ## Quantile evidence
 
 Each scenario reports `sampleCount` and `quantileSampleCount`. Atlas currently uses a bounded microsecond histogram, so every observation contributes to p50, p95 and p99 without retaining an unbounded vector of individual durations. `details.quantileOverflowCount` records observations beyond the histogram range, while `maxUs` preserves the global maximum.
+
+## Catalogue transform phase probe
+
+`board_transform_phase_bench::optimized_board_transform_phase_report` is an explicitly ignored Rust
+probe. It times catalogue opening and synthetic fixture creation separately from the production
+Scale/Translate, Undo and Redo APIs. Each retained operation records wall time and current-thread CPU
+time. CPU time helps distinguish computation from waiting; it does not replace wall-time budgets or
+measure other threads. IPC, native gesture preview, GPU frames and durable end-to-end interaction remain
+outside this probe.
+
+Build and run through Portly, from a clean committed tree. Finish compilations and native campaigns
+before measuring. For an initial diagnostic, choose an unused output path below `artifacts/`:
+
+```sh
+portly status
+job_id="$(portly temp 'INFINITE_VIEWER_BENCH_MACHINE=Mac16-10-macos-arm64 INFINITE_VIEWER_BOARD_PROBE_SAMPLES=3 INFINITE_VIEWER_BOARD_PROBE_WARMUP=4 INFINITE_VIEWER_BOARD_PROBE_OUTPUT="$PWD/artifacts/v1-finalisation/board-phase-scale-diagnostic.json" cargo test --release --locked -p infinite-viewer-catalog-store --lib board_transform_phase_bench::optimized_board_transform_phase_report -- --exact --ignored --nocapture --test-threads=1' --path "$PWD" --timeout 30m)"
+portly wait "$job_id"
+```
+
+The machine alias must describe the actual host. Compilation precedes the measured test. Keep the
+supervisor log with the report, including any timeout. The producer refuses debug builds, dirty sources,
+source changes during the run, paths outside `artifacts/`, and overwriting an existing report.
+
+| Environment variable                    | Accepted values / default                                              |
+| --------------------------------------- | ---------------------------------------------------------------------- |
+| `INFINITE_VIEWER_BOARD_PROBE_NODES`     | `1`, `1000`, `10000`, `50000` (default)                                |
+| `INFINITE_VIEWER_BOARD_PROBE_OPERATION` | `scale` (default), `translate`                                         |
+| `INFINITE_VIEWER_BOARD_PROBE_STORAGE`   | `memory` (default), `temporary-file`                                   |
+| `INFINITE_VIEWER_BOARD_PROBE_SAMPLES`   | 1–512, default 128                                                     |
+| `INFINITE_VIEWER_BOARD_PROBE_WARMUP`    | 0–16, default 4                                                        |
+| `INFINITE_VIEWER_BENCH_HOST_CONTROLLED` | `false` (default); `true` only after external workloads are controlled |
+
+The fixture is a deterministic horizontal row of synthetic notes with scattered fixed UUIDs. Each loop
+applies a transformation, undoes it, then redoes it; transformations and bounded-history pruning accumulate.
+Warmups execute the same calls but are excluded from quantiles. Raw samples remain in chronological order;
+p50/p95/p99 use exact nearest rank, with maximum, retained count, total calls and duration reported explicitly.
+Temporary-file mode uses the host's temporary filesystem, which may differ from the user's library volume.
+
+The report remains diagnostic when workloads are uncontrolled, fewer than 100 samples are retained, or
+fewer than four warmups run. Even otherwise, `budgetStatus` remains `not-evaluated`: no existing gate is
+changed or closed. The historical 16-sample reports used different random fixture IDs and source states;
+this probe starts a new comparison series rather than proving the cause of their observed difference.
+Run identical binaries and settings repeatedly before making a controlled before/after comparison.

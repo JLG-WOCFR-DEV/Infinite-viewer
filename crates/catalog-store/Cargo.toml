@@ -44,6 +44,7 @@ uuid.workspace = true
 workspace = true
 
 [dev-dependencies]
+cpu-time.workspace = true
 image.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = [ "macros" ] }
