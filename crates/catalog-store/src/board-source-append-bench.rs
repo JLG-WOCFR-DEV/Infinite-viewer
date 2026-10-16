@@ -20,7 +20,7 @@ use crate::{
 
 type BenchResult<T> = Result<T, Box<dyn std::error::Error>>;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
     Preflight,
     Capacity,
@@ -44,30 +44,67 @@ const PHASE_NAMES: [&str; 9] = [
     "return",
 ];
 
+#[derive(Clone, Copy)]
+pub enum WritePhase {
+    Setup,
+    Identity,
+    NodeInsert,
+    SourceEvidence,
+    CollectIds,
+}
+const WRITE_PHASE_NAMES: [&str; 5] = [
+    "setup",
+    "identity",
+    "node-insert",
+    "source-evidence",
+    "collect-ids",
+];
+
 struct Recording {
     phase: Phase,
+    write_phase: Option<WritePhase>,
     tick: Instant,
     milliseconds: [f64; 9],
     entries: [usize; 9],
+    write_milliseconds: [f64; 5],
+    write_entries: [usize; 5],
+}
+impl Recording {
+    fn accumulate(&mut self, now: Instant) {
+        let elapsed = now.duration_since(self.tick).as_secs_f64() * 1000.0;
+        self.milliseconds[self.phase as usize] += elapsed;
+        if let Some(phase) = self.write_phase {
+            self.write_milliseconds[phase as usize] += elapsed;
+        }
+        self.tick = now;
+    }
 }
 thread_local! {
     static RECORDING: RefCell<Option<Recording>> = const { RefCell::new(None) };
 }
 
-/// This is called only under cfg(test), including when the observer is disabled.
-/// Every transition reads a clock; placement's tiny per-node work includes that overhead.
+/// Test-only transitions partition one calling-thread clock, including observer overhead.
+/// The nested write counters use the same intervals as their parent, never an extra clock read.
 pub fn mark(phase: Phase) {
     RECORDING.with_borrow_mut(|recording| {
         if let Some(recording) = recording {
-            let now = Instant::now();
-            let accumulated = &mut recording.milliseconds[recording.phase as usize];
-            *accumulated = now
-                .duration_since(recording.tick)
-                .as_secs_f64()
-                .mul_add(1000.0, *accumulated);
-            recording.tick = now;
+            recording.accumulate(Instant::now());
             recording.phase = phase;
+            recording.write_phase = None;
             recording.entries[phase as usize] += 1;
+        }
+    });
+}
+pub fn mark_write(phase: WritePhase) {
+    RECORDING.with_borrow_mut(|recording| {
+        if let Some(recording) = recording {
+            recording.accumulate(Instant::now());
+            if recording.phase != Phase::Write {
+                recording.entries[Phase::Write as usize] += 1;
+            }
+            recording.phase = Phase::Write;
+            recording.write_phase = Some(phase);
+            recording.write_entries[phase as usize] += 1;
         }
     });
 }
@@ -79,6 +116,29 @@ struct PhaseSample {
     entries: usize,
 }
 type Trace = BTreeMap<&'static str, PhaseSample>;
+struct Captured {
+    phases: Trace,
+    write_phases: Trace,
+}
+fn phase_trace<const N: usize>(
+    names: [&'static str; N],
+    milliseconds: [f64; N],
+    entries: [usize; N],
+) -> Trace {
+    names
+        .into_iter()
+        .enumerate()
+        .map(|(index, name)| {
+            (
+                name,
+                PhaseSample {
+                    wall_ms: milliseconds[index],
+                    entries: entries[index],
+                },
+            )
+        })
+        .collect()
+}
 struct Capture {
     active: bool,
 }
@@ -92,35 +152,28 @@ impl Capture {
             entries[0] = 1;
             *recording = Some(Recording {
                 phase: Phase::Preflight,
+                write_phase: None,
                 tick: Instant::now(),
                 milliseconds: [0.0; 9],
                 entries,
+                write_milliseconds: [0.0; 5],
+                write_entries: [0; 5],
             });
             Ok(Self { active: true })
         })
     }
-    fn finish(mut self) -> BenchResult<Trace> {
+    fn finish(mut self) -> BenchResult<Captured> {
         let trace = RECORDING.with_borrow_mut(|recording| {
             let mut recording = recording.take().ok_or("missing phase capture")?;
-            let accumulated = &mut recording.milliseconds[recording.phase as usize];
-            *accumulated = recording
-                .tick
-                .elapsed()
-                .as_secs_f64()
-                .mul_add(1000.0, *accumulated);
-            Ok(PHASE_NAMES
-                .into_iter()
-                .enumerate()
-                .map(|(index, name)| {
-                    (
-                        name,
-                        PhaseSample {
-                            wall_ms: recording.milliseconds[index],
-                            entries: recording.entries[index],
-                        },
-                    )
-                })
-                .collect())
+            recording.accumulate(Instant::now());
+            Ok(Captured {
+                phases: phase_trace(PHASE_NAMES, recording.milliseconds, recording.entries),
+                write_phases: phase_trace(
+                    WRITE_PHASE_NAMES,
+                    recording.write_milliseconds,
+                    recording.write_entries,
+                ),
+            })
         });
         self.active = false;
         trace
@@ -140,6 +193,7 @@ struct Sample {
     wall_ms: f64,
     thread_cpu_ms: f64,
     phases: Option<Trace>,
+    write_phases: Option<Trace>,
 }
 fn measure<T>(operation: impl FnOnce() -> BenchResult<T>) -> BenchResult<(T, Sample)> {
     let tick = Instant::now();
@@ -152,6 +206,7 @@ fn measure<T>(operation: impl FnOnce() -> BenchResult<T>) -> BenchResult<(T, Sam
             wall_ms: tick.elapsed().as_secs_f64() * 1000.0,
             thread_cpu_ms,
             phases: None,
+            write_phases: None,
         },
     ))
 }
@@ -281,7 +336,10 @@ fn apply(
         assert_eq!(receipt.committed_revision, revision + 1);
         Ok(trace)
     })?;
-    sample.phases = trace;
+    if let Some(trace) = trace {
+        sample.phases = Some(trace.phases);
+        sample.write_phases = Some(trace.write_phases);
+    }
     Ok(sample)
 }
 
@@ -446,6 +504,17 @@ fn collect(
             }
         }
         scenario["phases"] = json!(phases);
+        let mut write_phases = BTreeMap::new();
+        for phase in WRITE_PHASE_NAMES {
+            let values = samples
+                .iter()
+                .filter_map(|sample| sample.write_phases.as_ref().map(|trace| trace[phase].wall_ms))
+                .collect::<Vec<_>>();
+            if !values.is_empty() {
+                write_phases.insert(phase, statistics(&values)?);
+            }
+        }
+        scenario["writePhases"] = json!(write_phases);
         scenario["samples"] = json!(samples);
         scenarios.push(scenario);
     }
@@ -515,14 +584,15 @@ fn optimized_complete_append_phase_report() -> BenchResult<()> {
     if clean_source(&root)? != sha {
         return Err("source changed during probe".into());
     }
-    let report = json!({"schemaVersion": 2, "benchmark": "complete-source-append-phases", "profile": "catalogue-append-fresh-fixture-diagnostic",
+    let report = json!({"schemaVersion": 3, "benchmark": "complete-source-append-phases", "profile": "catalogue-append-write-breakdown-diagnostic",
         "releaseBuild": true, "gitSha": sha, "gitDirty": false, "machine": machine,
         "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "settings": settings,
         "generatedAtUnixMs": SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
         "durationMs": started.elapsed().as_secs_f64() * 1000.0, "fixtures": fixtures, "scenarios": scenarios,
         "diagnosticOnly": true, "hostWorkloadsControlled": false, "existingBudgetChanged": false, "budgetStatus": "not-evaluated",
         "scope": "Actual catalogue API including validation, immediate transaction, resolution, placement, source evidence, spatial triggers, presence history, receipt and commit. Fresh seeded catalogue and empty document per observer mode and iteration; opening, seeding, correctness assertions, database close and directory removal excluded from operation timings. Setup and cleanup samples are separate. Warmup heats process and OS caches; every SQLite connection is new. Query fixture spans two roots. No source images are created or decoded. Excludes IPC, GPU, installed application and end-to-end latency.",
-        "measurementOverhead": "Instrumented phases partition clock-to-clock intervals on the calling thread; each placement and write transition reads Instant. Small phases include observer overhead. Observer-disabled samples retain test-only inactive TLS checks but no per-phase clock reads. Both modes execute the same application functions; production excludes all observer calls. Order alternates; raw observations are retained. Do not subtract percentile values to estimate overhead.",
+        "measurementOverhead": "Instrumented phases partition clock-to-clock intervals on the calling thread; each placement, write and nested-write transition reads Instant. The five nested write counters partition the parent write duration using the same clock intervals; they are not additional work or additive to the parent. Additional transitions change observer overhead compared with schema 2. Small phases include observer overhead. Observer-disabled samples retain test-only inactive TLS checks but no per-phase clock reads. Both modes execute the same application functions; production excludes all observer calls. Order alternates; raw observations are retained. Do not subtract percentile values to estimate overhead.",
+        "writePhaseScope": {"setup": "Prepared SQL and result allocation", "identity": "UUID generation and ordinal calculation", "node-insert": "Node insertion including synchronous bounds, spatial indexes and RTree triggers; does not isolate the RTree", "source-evidence": "Source metadata lookup and recovery-evidence insertion", "collect-ids": "Collect returned occurrence identities and loop/destructor overhead until the next phase"},
         "phaseScope": {"preflight": "Validation, JSON request hash, transaction acquisition, receipt lookup and revision fence", "capacity": "Retained node capacity and order checks", "resolution": "Complete ordered source resolution including temporary request tables", "placement": "Initial spatial extent and per-item rectangle calculation", "write": "Prepared SQL, UUID generation, insertion, spatial triggers and source evidence", "history": "Presence serialization, history write/pruning; Undo/Redo includes presence replay and spatial triggers", "receipt": "Revision, receipt and receipt pruning", "commit": "SQLite commit", "return": "Post-commit hook and API return"}});
     let mut file = OpenOptions::new().write(true).create_new(true).open(output)?;
     file.write_all(serde_json::to_string_pretty(&report)?.as_bytes())?;
@@ -536,7 +606,7 @@ fn phase_capture_cleans_up_on_failure_and_rejects_nesting() -> BenchResult<()> {
     assert!(Capture::start().is_err());
     mark(Phase::Resolution);
     mark(Phase::Placement);
-    let trace = capture.finish()?;
+    let trace = capture.finish()?.phases;
     assert_eq!(trace["preflight"].entries, 1);
     assert_eq!(trace["resolution"].entries, 1);
     assert_eq!(trace["write"].entries, 0);
@@ -594,10 +664,34 @@ fn probe_keeps_raw_samples_and_exact_replay_for_both_source_kinds() -> BenchResu
             assert_eq!(scenario["totalInvocationCount"], 3);
             let samples = scenario["samples"].as_array().ok_or("missing raw samples")?;
             assert_eq!(samples.len(), 2);
+            if scenario["name"]
+                .as_str()
+                .is_some_and(|name| name.starts_with("observer-disabled"))
+            {
+                assert!(samples.iter().all(|sample| sample["writePhases"].is_null()));
+            }
             if scenario["name"] == "instrumented-append" {
                 for sample in samples {
                     assert_eq!(sample["phases"]["placement"]["entries"], 4);
                     assert_eq!(sample["phases"]["write"]["entries"], 4);
+                    assert_eq!(sample["writePhases"]["setup"]["entries"], 1);
+                    for phase in &WRITE_PHASE_NAMES[1..] {
+                        assert_eq!(sample["writePhases"][phase]["entries"], 3);
+                    }
+                    let write_total = WRITE_PHASE_NAMES
+                        .iter()
+                        .map(|name| {
+                            sample["writePhases"][name]["wallMs"]
+                                .as_f64()
+                                .ok_or("missing write time")
+                        })
+                        .collect::<Result<Vec<_>, _>>()?
+                        .iter()
+                        .sum::<f64>();
+                    let write_parent = sample["phases"]["write"]["wallMs"]
+                        .as_f64()
+                        .ok_or("missing parent write time")?;
+                    assert!((write_total - write_parent).abs() <= 1e-9 * write_parent.max(1.0));
                     assert_eq!(sample["phases"]["resolution"]["entries"], 1);
                     assert_eq!(sample["phases"]["history"]["entries"], 1);
                     assert_eq!(sample["phases"]["commit"]["entries"], 1);

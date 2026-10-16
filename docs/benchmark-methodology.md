@@ -183,3 +183,16 @@ The fresh-catalogue lifecycle uses report schema 2 and profile `catalogue-append
 The initial schema-1 reports reused a catalogue and removed each board through SQL cascades. A stack
 sample identified that test-only cleanup as the long-running operation at 5,001 nodes. Preserve those
 reports as diagnostic history; the changed fixture lifecycle prevents a direct before/after latency claim.
+
+The write-breakdown probe uses schema 3 and profile `catalogue-append-write-breakdown-diagnostic`.
+It retains all nine top-level phases and adds five nested `writePhases`: SQL setup, UUID/ordinal
+preparation, node insertion, source evidence and returned-identity collection. These counters partition
+`write` using the same clock intervals; do not add their durations to the parent or to the operation.
+Node insertion includes bounds calculation, spatial ordering indexes and synchronous RTree triggers.
+Its duration alone cannot establish the RTree-specific cost.
+
+The extra transitions increase instrumentation overhead. Preserve schema-2 reports and compare their
+scope before drawing timing conclusions. Observer-disabled samples still run the same application APIs,
+with inactive test-only checks and no phase clock reads. Production compiles out every observer call.
+The small-fixture test checks exact nested call counts, parent/child duration partition, absent capture
+in observer-disabled samples, source order and exact Undo/Redo replay for both storage/source variants.

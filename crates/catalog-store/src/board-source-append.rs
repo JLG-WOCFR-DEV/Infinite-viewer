@@ -1,6 +1,6 @@
 //! Complete identity-only append, resolved and committed under the operation's writer transaction.
 #[cfg(test)]
-use crate::board_source_append_bench::{Phase, mark};
+use crate::board_source_append_bench::{Phase, WritePhase, mark, mark_write};
 use crate::{BrowseClassificationFilter, BrowseSort, CatalogError};
 use rusqlite::{Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -166,7 +166,7 @@ pub fn append(
     mark(Phase::Placement);
     let mut placement = crate::board_append::Placement::new(tx, board)?;
     #[cfg(test)]
-    mark(Phase::Write);
+    mark_write(WritePhase::Setup);
     let mut insert = tx.prepare(
         "INSERT INTO board_nodes(id,board_id,asset_id,location_id,node_kind,x,y,width,height,z_order,updated_at)
          VALUES (?1,?2,?3,?4,'asset',?5,?6,?7,?8,?9,?10)",
@@ -178,9 +178,11 @@ pub fn append(
         mark(Phase::Placement);
         let rect = placement.next(asset.width, asset.height)?;
         #[cfg(test)]
-        mark(Phase::Write);
+        mark_write(WritePhase::Identity);
         let id = Uuid::new_v4();
         let order = last_order + i64::try_from(index).map_err(|_| CatalogError::BoardOperationLimit)? + 1;
+        #[cfg(test)]
+        mark_write(WritePhase::NodeInsert);
         if insert.execute(params![
             id,
             board,
@@ -193,10 +195,16 @@ pub fn append(
             order,
             now
         ])? != 1
-            || evidence.execute(params![id, asset.location_id])? != 1
+            || {
+                #[cfg(test)]
+                mark_write(WritePhase::SourceEvidence);
+                evidence.execute(params![id, asset.location_id])?
+            } != 1
         {
             return Err(CatalogError::InvalidBoardOperation);
         }
+        #[cfg(test)]
+        mark_write(WritePhase::CollectIds);
         ids.push(id);
     }
     Ok(ids)
