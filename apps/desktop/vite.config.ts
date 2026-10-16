@@ -34,6 +34,10 @@ export default defineConfig(({ mode }) => ({
   optimizeDeps: {
     exclude: ['@infinite-viewer/contracts', '@infinite-viewer/ui'],
     include: [
+      // These imports come from the excluded UI package and the StyleX transform.
+      // Discovering them during navigation invalidates already requested dependency chunks.
+      '@base-ui/react/tooltip',
+      '@stylexjs/stylex/lib/stylex-inject',
       '@base-ui/react/dialog',
       '@base-ui/react/switch',
       '@base-ui/react/tabs',

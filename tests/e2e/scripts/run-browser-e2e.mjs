@@ -130,6 +130,9 @@ try {
     runner.once('exit', (code) => resolve(code ?? 1));
     runner.once('error', reject);
   });
+  // Framework afterTest errors can be logged without changing WDIO's exit status.
+  // A recovered page must not hide a failed dependency transform during bootstrap.
+  server.assertHealthy();
   if (exitCode === 0) {
     const { files, reports } = await collectJunitReports(browserArtifactRoot);
     if (files.length < 2 || sumBrowserTestCounts(reports) === 0) {
