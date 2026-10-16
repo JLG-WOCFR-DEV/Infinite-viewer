@@ -1,7 +1,9 @@
+// @vitest-environment jsdom
+
 import type { ReopenedLibrary } from '@infinite-viewer/contracts';
-import { createElement } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi, type Mock } from 'vitest';
+import { act, createElement, StrictMode } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 import {
   switchRecentLibrary,
@@ -88,71 +90,145 @@ describe('shouldListRecentLibraries', () => {
 });
 
 type OpenLibrary = (rootId: string) => Promise<ReopenedLibrary | null>;
-type CaptureSwitcher = (value: ReturnType<typeof useLibrarySwitcher>) => void;
-
-function SwitcherProbe({ open, capture }: { readonly open: OpenLibrary; readonly capture: CaptureSwitcher }) {
-  capture(
-    useLibrarySwitcher({
-      rootId: null,
-      status: 'ready',
-      isBlocked: () => false,
-      list: async () => [],
-      open,
-      beforeSwitch: () => undefined,
-    }),
+const list = async () => [];
+const isBlocked = () => false;
+const beforeSwitch = () => {};
+function SwitcherProbe({
+  open,
+  requestedRootId,
+}: {
+  readonly open: OpenLibrary;
+  readonly requestedRootId: string;
+}) {
+  const switcher = useLibrarySwitcher({ rootId: null, status: 'ready', isBlocked, list, open, beforeSwitch });
+  return createElement(
+    'button',
+    {
+      type: 'button',
+      disabled: switcher.switchingRootId !== null,
+      onClick: () => {
+        void switcher.switchTo(requestedRootId);
+      },
+    },
+    switcher.switchingRootId ? 'Ouverture' : 'Ouvrir',
   );
-  return null;
 }
-
-function switcher(open: OpenLibrary) {
-  const capture = vi.fn<CaptureSwitcher>();
-  renderToStaticMarkup(createElement(SwitcherProbe, { open, capture }));
-  const captured = capture.mock.calls[0]?.[0];
-  if (!captured) throw new Error('Missing library switcher');
-  return captured;
+let mountedRoot: Root | null = null;
+let container: HTMLDivElement | null = null;
+let previousStore = useLibraryStore.getState();
+beforeEach(() => {
+  previousStore = useLibraryStore.getState();
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+});
+afterEach(async () => {
+  const root = mountedRoot;
+  if (root)
+    await act(async () => {
+      root.unmount();
+    });
+  mountedRoot = null;
+  container?.remove();
+  container = null;
+  useLibraryStore.setState(previousStore, true);
+  vi.unstubAllGlobals();
+});
+async function mountSwitcher(open: OpenLibrary, requestedRootId = SECOND_ROOT) {
+  container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  mountedRoot = root;
+  await act(async () => {
+    root.render(createElement(StrictMode, null, createElement(SwitcherProbe, { open, requestedRootId })));
+  });
+  const button = container.querySelector('button');
+  if (!(button instanceof HTMLButtonElement)) throw new Error('Missing library switch button');
+  return button;
 }
 
 describe('library switching from an aggregate view', () => {
   it('accepts the requested root when the displayed aggregate has no root but the store retains one', async () => {
-    const previous = useLibraryStore.getState();
     useLibraryStore.setState({ rootId: FIRST_ROOT, status: 'ready' });
     const open = vi.fn<OpenLibrary>(async () => library());
-    try {
-      await switcher(open).switchTo(SECOND_ROOT);
-      expect(open).toHaveBeenCalledWith(SECOND_ROOT);
-      expect(useLibraryStore.getState().rootId).toBe(SECOND_ROOT);
-      expect(useLibraryStore.getState().status).toBe('ready');
-    } finally {
-      useLibraryStore.setState(previous, true);
-    }
+    const button = await mountSwitcher(open);
+    await act(async () => {
+      button.click();
+    });
+    expect(open).toHaveBeenCalledWith(SECOND_ROOT);
+    expect(useLibraryStore.getState().rootId).toBe(SECOND_ROOT);
+    expect(useLibraryStore.getState().status).toBe('ready');
+    expect(button.disabled).toBe(false);
   });
 
   it('reopens the retained root when returning to it from the aggregate', async () => {
-    const previous = useLibraryStore.getState();
     useLibraryStore.setState({ rootId: FIRST_ROOT, status: 'ready' });
     const open = vi.fn<OpenLibrary>(async () => ({ ...library(), rootId: FIRST_ROOT }));
-    try {
-      await switcher(open).switchTo(FIRST_ROOT);
-      expect(open).toHaveBeenCalledWith(FIRST_ROOT);
-      expect(useLibraryStore.getState().status).toBe('ready');
-    } finally {
-      useLibraryStore.setState(previous, true);
-    }
+    const button = await mountSwitcher(open, FIRST_ROOT);
+    await act(async () => {
+      button.click();
+    });
+    expect(open).toHaveBeenCalledWith(FIRST_ROOT);
+    expect(useLibraryStore.getState().rootId).toBe(FIRST_ROOT);
+    expect(useLibraryStore.getState().status).toBe('ready');
   });
 
   it('still rejects a result if another root takes ownership during the load', async () => {
-    const previous = useLibraryStore.getState();
     useLibraryStore.setState({ rootId: FIRST_ROOT, status: 'ready' });
     const replacement = '00000000-0000-4000-8000-000000000003';
-    try {
-      await switcher(async () => {
-        useLibraryStore.setState({ rootId: replacement, status: 'ready' });
-        return library();
-      }).switchTo(SECOND_ROOT);
-      expect(useLibraryStore.getState().rootId).toBe(replacement);
-      expect(useLibraryStore.getState().status).toBe('ready');
-    } finally {
-      useLibraryStore.setState(previous, true);
-    }
+    const button = await mountSwitcher(async () => {
+      useLibraryStore.setState({ rootId: replacement, status: 'ready' });
+      return library();
+    });
+    await act(async () => {
+      button.click();
+    });
+    expect(useLibraryStore.getState().rootId).toBe(replacement);
+    expect(useLibraryStore.getState().status).toBe('ready');
+  });
+
+  it('shows the pending switch and serializes repeated clicks during its load', async () => {
+    useLibraryStore.setState({ rootId: FIRST_ROOT, status: 'ready' });
+    let complete!: (value: ReopenedLibrary) => void;
+    const load = new Promise<ReopenedLibrary>((resolve) => {
+      complete = resolve;
+    });
+    const open = vi.fn<OpenLibrary>(() => load);
+    const button = await mountSwitcher(open);
+    await act(async () => {
+      button.click();
+      button.click();
+    });
+    expect(open).toHaveBeenCalledExactlyOnceWith(SECOND_ROOT);
+    expect(button.disabled).toBe(true);
+    expect(button.textContent).toBe('Ouverture');
+    expect(useLibraryStore.getState().status).toBe('selecting');
+    await act(async () => {
+      complete(library());
+    });
+    expect(button.disabled).toBe(false);
+    expect(useLibraryStore.getState().rootId).toBe(SECOND_ROOT);
+    expect(useLibraryStore.getState().status).toBe('ready');
+  });
+
+  it('ignores a successful load after the client hook has been unmounted', async () => {
+    useLibraryStore.setState({ rootId: FIRST_ROOT, status: 'ready' });
+    let complete!: (value: ReopenedLibrary) => void;
+    const load = new Promise<ReopenedLibrary>((resolve) => {
+      complete = resolve;
+    });
+    const button = await mountSwitcher(() => load);
+    await act(async () => {
+      button.click();
+    });
+    const beforeUnmount = useLibraryStore.getState();
+    const root = mountedRoot;
+    if (!root) throw new Error('Missing mounted hook');
+    await act(async () => {
+      root.unmount();
+    });
+    mountedRoot = null;
+    await act(async () => {
+      complete(library());
+    });
+    expect(useLibraryStore.getState()).toBe(beforeUnmount);
   });
 });
