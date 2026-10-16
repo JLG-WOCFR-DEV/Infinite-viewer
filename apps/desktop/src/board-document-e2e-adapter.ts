@@ -5,6 +5,7 @@ import {
   BoardSizePayloadSchema,
   type BoardDocumentStatus,
   type BoardOperationResult,
+  type BoardOperationPayload,
 } from '@infinite-viewer/contracts';
 import { Schema } from 'effect';
 import { installBoardDocumentE2EAdapter } from './services/board-document-service';
@@ -12,6 +13,7 @@ import { installBoardSelectionE2EAdapter } from './services/viewport-service';
 import { installBoardSizeE2EAdapter } from './services/board-size-service';
 export function installBoardDocumentFixture() {
   let rows: BoardDocumentStatus[] = [];
+  let lastRequest: BoardOperationPayload | null = null;
   const histories = new Map<string, { undo: number[]; redo: number[] }>();
   const receipts = new Map<string, BoardOperationResult>();
   let fail = false;
@@ -99,6 +101,7 @@ export function installBoardDocumentFixture() {
         return row;
       }
       const payload = Schema.decodeUnknownSync(BoardOperationPayloadSchema)(args['payload']);
+      lastRequest = payload;
       if (receipts.has(payload.operationId)) return { ...receipts.get(payload.operationId)!, replayed: true };
       const operation = payload.command;
       let doc = rows.find((row) => row.boardId === payload.boardId);
@@ -127,6 +130,10 @@ export function installBoardDocumentFixture() {
           history.undo.push(count);
           history.redo.length = 0;
           if ('AppendAssets' in operation) count += operation.AppendAssets.assets.length;
+          if ('AppendSourceSelection' in operation) {
+            const source = operation.AppendSourceSelection.source;
+            count += source.kind === 'library' ? source.locationIds.length : source.itemIds.length;
+          }
         }
         histories.set(doc.boardId, history);
         doc = {
@@ -149,11 +156,15 @@ export function installBoardDocumentFixture() {
       return result;
     },
   });
-  return (documents: unknown, failure = false) => {
-    rows = [...Schema.decodeUnknownSync(Schema.Array(BoardDocumentStatusSchema))(documents)];
-    fail = failure;
-    histories.clear();
-    receipts.clear();
-    selections.clear();
+  return {
+    readRequest: () => structuredClone(lastRequest),
+    setDocuments: (documents: unknown, failure = false) => {
+      rows = [...Schema.decodeUnknownSync(Schema.Array(BoardDocumentStatusSchema))(documents)];
+      fail = failure;
+      histories.clear();
+      receipts.clear();
+      selections.clear();
+      lastRequest = null;
+    },
   };
 }

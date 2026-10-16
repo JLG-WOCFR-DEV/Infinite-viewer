@@ -4,6 +4,8 @@ import {
   BoardDocumentStatusSchema,
   BoardOperationPayloadSchema,
   BoardOperationResultSchema,
+  BoardOperationRejectionSchema,
+  type BoardRejectionReason,
   type BoardOperationPayload,
 } from '@infinite-viewer/contracts';
 import { invoke } from '@tauri-apps/api/core';
@@ -13,10 +15,38 @@ import { isE2EMode } from '../e2e-mode';
 export interface BoardDocumentAdapter {
   invoke: (command: string, args: Record<string, unknown>) => Promise<unknown>;
 }
-export class BoardRevisionConflict extends Error {
-  constructor() {
-    super('Le moodboard a changé. Actualisez avant de réessayer cette action.');
+const rejectionMessages: Record<BoardRejectionReason, string> = {
+  revision: 'Le moodboard a changé. Actualisez avant de réessayer cette action.',
+  capacity:
+    'Cet ajout dépasserait la capacité du moodboard : 100 000 éléments conservés, y compris ceux masqués par l’historique. Réduisez la sélection ou choisissez un autre moodboard.',
+  sourceChanged: 'Les sources ont changé. Actualisez la sélection avant de l’ajouter.',
+  sourceUnavailable: 'Une image de la sélection n’est plus disponible. Aucun ajout n’a été effectué.',
+  invalidRequest: 'Cette action ne peut pas être enregistrée. Vérifiez la sélection et le document.',
+  historyUnavailable: 'Cette action n’est plus disponible dans l’historique.',
+  documentUnavailable: 'Ce moodboard n’est plus disponible.',
+};
+export class BoardCommandRejected extends Error {
+  constructor(readonly reason: BoardRejectionReason) {
+    super(rejectionMessages[reason]);
   }
+}
+export class BoardRevisionConflict extends BoardCommandRejected {
+  constructor() {
+    super('revision');
+  }
+}
+function operationFailure(cause: unknown, request: BoardOperationPayload): Error {
+  const decoded = Schema.decodeUnknownEither(BoardOperationRejectionSchema)(cause);
+  if (
+    Either.isRight(decoded) &&
+    decoded.right.boardId.toLowerCase() === request.boardId.toLowerCase() &&
+    decoded.right.operationId.toLowerCase() === request.operationId.toLowerCase()
+  ) {
+    return decoded.right.reason === 'revision'
+      ? new BoardRevisionConflict()
+      : new BoardCommandRejected(decoded.right.reason);
+  }
+  return new Error('L’enregistrement n’a pas pu être confirmé. Réessayez.', { cause });
 }
 let adapter: BoardDocumentAdapter | null = null;
 export function boardDocumentsAvailable(): boolean {
@@ -33,7 +63,13 @@ export function installBoardDocumentE2EAdapter(value: BoardDocumentAdapter) {
     throw new Error('Document fixtures require an E2E build.');
   adapter = value;
 }
-function call<A, I>(command: string, args: Record<string, unknown>, schema: Schema.Schema<A, I>) {
+function call<A, I>(
+  command: string,
+  args: Record<string, unknown>,
+  schema: Schema.Schema<A, I>,
+  failure: (cause: unknown) => Error = (cause) =>
+    new Error('Le document n’a pas pu être chargé. Réessayez.', { cause }),
+) {
   return Effect.tryPromise({
     try: () => {
       if (typeof window !== 'undefined' && window.__TAURI_INTERNALS__ !== undefined)
@@ -41,13 +77,14 @@ function call<A, I>(command: string, args: Record<string, unknown>, schema: Sche
       if (adapter) return adapter.invoke(command, args);
       return Promise.reject(new Error('Les moodboards nécessitent l’application native.'));
     },
-    catch: (cause) =>
-      typeof cause === 'string' && cause === 'board document revision has changed'
-        ? new BoardRevisionConflict()
-        : new Error('Le document n’a pas pu être chargé ou enregistré. Réessayez l’enregistrement.', {
-            cause,
-          }),
-  }).pipe(Effect.flatMap(Schema.decodeUnknown(schema)));
+    catch: failure,
+  }).pipe(
+    Effect.flatMap((value) =>
+      Schema.decodeUnknown(schema)(value).pipe(
+        Effect.mapError((cause) => new Error('La réponse du document est invalide. Réessayez.', { cause })),
+      ),
+    ),
+  );
 }
 async function run<A, E>(effect: Effect.Effect<A, E>): Promise<A> {
   const result = await Effect.runPromise(Effect.either(effect));
@@ -90,8 +127,15 @@ export async function leaveBoardDocument(boardId: string): Promise<void> {
 export function applyBoardDocument(payload: BoardOperationPayload) {
   return run(
     Effect.gen(function* () {
-      const request = yield* Schema.decodeUnknown(BoardOperationPayloadSchema)(payload);
-      const result = yield* call(BOARD_COMMANDS.apply, { payload: request }, BoardOperationResultSchema);
+      const request = yield* Schema.decodeUnknown(BoardOperationPayloadSchema)(payload).pipe(
+        Effect.mapError(() => new BoardCommandRejected('invalidRequest')),
+      );
+      const result = yield* call(
+        BOARD_COMMANDS.apply,
+        { payload: request },
+        BoardOperationResultSchema,
+        (cause) => operationFailure(cause, request),
+      );
       if (
         result.boardId.toLowerCase() !== request.boardId.toLowerCase() ||
         result.operationId.toLowerCase() !== request.operationId.toLowerCase() ||

@@ -14,7 +14,7 @@ import {
   listBoardDocuments,
   readBoardDocument,
   leaveBoardDocument,
-  BoardRevisionConflict,
+  BoardCommandRejected,
 } from './services/board-document-service';
 import { selectViewportBoard } from './services/viewport-service';
 import { readBoardSizeContext, resizeBoardSelection, cancelBoardSize } from './services/board-size-service';
@@ -190,7 +190,7 @@ export class BoardDocumentWorkspace {
   }
   async refresh(more = false): Promise<void> {
     if (this.state.busy) return;
-    this.update({ busy: true, error: null });
+    this.update({ busy: true, error: this.pending ? this.state.error : null });
     try {
       if (this.pendingGestureCancel) {
         await this.pendingGestureCancel();
@@ -208,7 +208,8 @@ export class BoardDocumentWorkspace {
           ]
         : page.documents;
       // An uncertain write keeps its exact envelope; refreshing cannot silently discard it.
-      const active = this.state.active ? await this.io.read(this.state.active.boardId) : null;
+      const boardId = this.pending?.boardId ?? this.state.active?.boardId;
+      const active = boardId ? await this.io.read(boardId) : null;
       this.update({
         documents,
         active: active?.deleted ? null : active,
@@ -261,18 +262,20 @@ export class BoardDocumentWorkspace {
     if (!id) return false;
     this.update({ busy: true, error: null });
     try {
+      // Own every nested ID/filter/sort before the first asynchronous read or departure.
+      const captured = structuredClone(command);
       if (creating && this.state.active) await this.io.leave?.(this.state.active.boardId);
       const current = creating ? null : await this.io.read(id);
       const payload = {
         boardId: id,
         expectedRevision: current?.revision ?? 0,
         operationId: this.io.uuid(),
-        command,
+        command: captured,
       };
       this.pending = payload;
       return await this.commitPending();
     } catch (cause) {
-      if (cause instanceof BoardRevisionConflict) this.pending = null;
+      if (cause instanceof BoardCommandRejected) this.pending = null;
       this.update({ error: message(cause), retryable: this.pending !== null });
       return false;
     } finally {
@@ -303,8 +306,14 @@ export class BoardDocumentWorkspace {
     try {
       await this.commitPending();
     } catch (cause) {
-      if (cause instanceof BoardRevisionConflict) this.pending = null;
-      this.update({ error: message(cause), retryable: this.pending !== null });
+      // A refusal on retry cannot disprove an earlier commit whose receipt expired.
+      this.update({
+        error:
+          cause instanceof BoardCommandRejected
+            ? 'Le résultat initial ne peut pas être confirmé. L’action a peut-être été enregistrée. Actualisez pour inspecter le moodboard ; aucun nouvel ajout ne sera lancé automatiquement.'
+            : message(cause),
+        retryable: true,
+      });
     } finally {
       this.update({ busy: false });
     }

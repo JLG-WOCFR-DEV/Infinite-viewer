@@ -1,6 +1,10 @@
 import { BoardDocuments, BoardToolbar } from './components/board-documents';
 import { useBoardDocuments } from './hooks/use-board-documents';
-import { browseItemId } from './browse-display-asset';
+import {
+  canAppendBoardSource,
+  captureBoardSourceSelection,
+  type BoardSourceScope,
+} from './board-source-selection';
 import { TrashHistoryPanel } from './components/trash-history-panel';
 import { useTrashHistory } from './hooks/use-trash-history';
 import {
@@ -171,28 +175,23 @@ export function App() {
   const { enterFocus, enterPreview, setFocusInspect, selectLocation } = stores;
   const photoImmersive =
     !boardActive && (stores.inspectImmersive || stores.photoZen || stores.slideshowPlaying);
-  const boardSelection = useMemo(() => {
-    const selected = new Set(stores.selectedLocationKeys);
-    return stores.assets.filter((asset) => selected.has(browseItemId(asset)));
-  }, [stores.assets, stores.selectedLocationKeys]);
-  const canAddToBoard =
-    boardSelection.length > 0 &&
-    boardSelection.length <= 256 &&
-    boardSelection.length === stores.selectedLocationKeys.length;
+  const boardSource: BoardSourceScope = queryActive
+    ? {
+        kind: 'query',
+        context: query.snapshot.context,
+        ready: !query.snapshot.opening && !query.snapshot.session.loading && !query.snapshot.error,
+        ids: query.snapshot.selection.selectedLocationKeys,
+      }
+    : {
+        kind: 'library',
+        rootId: stores.rootId,
+        ready: !viewerActive && stores.libraryStatus === 'ready',
+        ids: stores.selectedLocationKeys,
+      };
+  const canAddToBoard = canAppendBoardSource(boardSource);
   const addToBoard = (boardId: string) => {
-    if (!canAddToBoard) return;
-    void boards.workspace.command(
-      {
-        AppendAssets: {
-          assets: boardSelection.map((asset) => ({
-            id: crypto.randomUUID(),
-            asset_id: asset.assetId,
-            location_key: asset.locationKey,
-          })),
-        },
-      },
-      boardId,
-    );
+    const source = captureBoardSourceSelection(boardSource);
+    if (source) void boards.workspace.command({ AppendSourceSelection: { source } }, boardId);
   };
   const viewer = useViewerSession();
   const canRestoreQuery = useCallback(() => {
@@ -1235,7 +1234,7 @@ export function App() {
                 workspace={boards.workspace}
                 snapshot={boards.snapshot}
                 available={boards.available}
-                selectionCount={stores.selectedLocationKeys.length}
+                selectionCount={viewerActive ? 0 : boardSource.ids.length}
                 canAdd={canAddToBoard}
                 onAdd={addToBoard}
                 disabled={renameActive || stores.preferencesOpen || stores.libraryStatus === 'scanning'}

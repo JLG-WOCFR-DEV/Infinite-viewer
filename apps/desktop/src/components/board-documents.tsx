@@ -231,7 +231,11 @@ function BoardDocumentRows({ snapshot, workspace, busy, selectionCount, canAdd, 
               data-testid={`board-add-${doc.boardId}`}
               {...stylex.props(styles.button)}
               aria-label={`Ajouter ${selectionCount} image${selectionCount > 1 ? 's' : ''} à ${doc.name}`}
-              title={canAdd ? 'Ajouter la sélection' : 'Sélectionnez jusqu’à 256 images chargées'}
+              title={
+                canAdd
+                  ? 'Ajouter la sélection'
+                  : 'Sélectionnez jusqu’à 50 000 images dans une source disponible'
+              }
               disabled={busy || !canAdd}
               onClick={() => onAdd(doc.boardId)}
             >

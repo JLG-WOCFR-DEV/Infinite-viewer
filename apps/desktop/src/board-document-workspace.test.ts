@@ -1,4 +1,4 @@
-import { BoardRevisionConflict } from './services/board-document-service';
+import { BoardRevisionConflict, BoardCommandRejected } from './services/board-document-service';
 import type {
   listBoardDocuments,
   readBoardDocument,
@@ -195,4 +195,94 @@ it('serializes semantic size steps and retries the same identity after a lost na
   await workspace.refresh();
   expect(cancel).toHaveBeenCalledWith(resize.mock.calls[2]![0]);
   expect(workspace.getSnapshot().retryable).toBe(false);
+});
+
+it('captures a private command copy before reading the board revision', async () => {
+  const { workspace, io } = fixture();
+  await workspace.open(id);
+  let release!: (value: BoardDocumentStatus) => void;
+  io.read.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+  );
+  const command = { AppendAssets: { assets: [{ id, asset_id: id, location_key: id }] } };
+  const writing = workspace.command(command);
+  command.AppendAssets.assets[0]!.location_key = 'd0000000-0000-4000-8000-000000000002';
+  command.AppendAssets.assets.length = 0;
+  release(doc);
+  await writing;
+  expect(io.apply.mock.calls[0]![0].command).toEqual({
+    AppendAssets: { assets: [{ id, asset_id: id, location_key: id }] },
+  });
+});
+
+it('keeps an uncertain envelope after receipt expiry conflicts and refreshes without rebasing it', async () => {
+  const { workspace, io } = fixture();
+  await workspace.open(id);
+  io.apply.mockRejectedValueOnce(new Error('Lost committed reply'));
+  await workspace.command('Undo');
+  const first = io.apply.mock.calls[0]![0];
+  io.apply.mockRejectedValueOnce(new BoardRevisionConflict());
+  await workspace.retry();
+  expect(workspace.getSnapshot().retryable).toBe(true);
+  expect(workspace.getSnapshot().error).toMatch(/ne peut pas être confirmé/);
+  io.read.mockResolvedValueOnce({ ...doc, revision: 600 });
+  await workspace.refresh();
+  expect(workspace.getSnapshot().error).toMatch(/ne peut pas être confirmé/);
+  expect(await workspace.command('Redo')).toBe(false);
+  await workspace.retry();
+  expect(io.apply.mock.calls).toHaveLength(3);
+  expect(io.apply.mock.calls[1]![0]).toBe(first);
+  expect(io.apply.mock.calls[2]![0]).toBe(first);
+  expect(first.expectedRevision).toBe(2);
+});
+
+it.each(['capacity', 'sourceUnavailable', 'sourceChanged', 'invalidRequest'] as const)(
+  'clears a certain first-attempt %s rejection but keeps the source selection untouched',
+  async (reason) => {
+    const { workspace, io } = fixture();
+    const source = { kind: 'library' as const, rootId: id, locationIds: [id] };
+    io.apply.mockRejectedValueOnce(new BoardCommandRejected(reason));
+    expect(await workspace.command({ AppendSourceSelection: { source } }, id)).toBe(false);
+    expect(workspace.getSnapshot().retryable).toBe(false);
+    expect(source.locationIds).toEqual([id]);
+    expect(await workspace.command({ AppendSourceSelection: { source } }, id)).toBe(true);
+  },
+);
+it('retains all captured query identities and nested view values through a delayed read and lost reply', async () => {
+  const { workspace, io } = fixture();
+  let release!: (value: BoardDocumentStatus) => void;
+  io.read.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+  );
+  const source = {
+    kind: 'query' as const,
+    queryId: id,
+    expectedRevision: 4,
+    filter: { minimumRating: 2, favoriteOnly: false, label: null },
+    sort: { field: 'name' as const, direction: 'asc' as const },
+    itemIds: Array.from(
+      { length: 5_001 },
+      (_, i) => `d0000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`,
+    ),
+  };
+  const expected = structuredClone(source);
+  io.apply.mockRejectedValueOnce(new Error('Lost reply'));
+  const writing = workspace.command({ AppendSourceSelection: { source } }, id);
+  source.itemIds.length = 0;
+  source.expectedRevision = 99;
+  source.filter.minimumRating = 5;
+  release(doc);
+  await writing;
+  const first = io.apply.mock.calls[0]![0];
+  expect(first.command).toEqual({ AppendSourceSelection: { source: expected } });
+  await workspace.refresh();
+  expect(workspace.getSnapshot().active?.boardId).toBe(id);
+  await workspace.retry();
+  expect(io.apply.mock.calls[1]![0]).toBe(first);
 });

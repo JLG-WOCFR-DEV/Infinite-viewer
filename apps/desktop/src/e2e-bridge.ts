@@ -107,6 +107,7 @@ interface CanvasHistoryE2EHooks {
 }
 
 interface InfiniteViewerE2EBridge {
+  readonly getBoardLastRequest: () => unknown;
   readonly setBoardDocuments: (documents: unknown, failure?: boolean) => void;
   readonly setTrashHistory: (entries: unknown, failure?: 'read' | 'apply' | null, delayMs?: number) => void;
   readonly getTrashHistoryActions: () => ReadonlyArray<{ operationId: string; action: TrashHistoryAction }>;
@@ -187,7 +188,7 @@ declare global {
 }
 
 export function installE2EBridge(): void {
-  const setBoardDocuments = installBoardDocumentFixture();
+  const { setDocuments: setBoardDocuments, readRequest: getBoardLastRequest } = installBoardDocumentFixture();
   let catalogRootId: string | null = null;
   let catalogAssets: ReadonlyArray<BrowseAsset> = [];
   let catalogTotal = 0;
@@ -826,6 +827,7 @@ export function installE2EBridge(): void {
   });
   window.infiniteViewerE2E = {
     setBoardDocuments,
+    getBoardLastRequest,
     setTrashHistory: (entries, failure = null, delayMs = 0) => {
       trashEntries = Schema.decodeUnknownSync(Schema.Array(TrashHistoryEntrySchema))(entries);
       trashFailure = failure;

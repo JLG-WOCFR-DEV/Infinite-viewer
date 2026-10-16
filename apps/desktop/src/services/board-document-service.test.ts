@@ -5,6 +5,7 @@ import {
   installBoardDocumentE2EAdapter,
   readBoardDocument,
   BoardRevisionConflict,
+  BoardCommandRejected,
   leaveBoardDocument,
 } from './board-document-service';
 import type { BoardOperationPayload } from '@infinite-viewer/contracts';
@@ -53,7 +54,7 @@ it('validates the request before invoking and checks operation identity on ackno
 });
 
 it('distinguishes a rejected revision from an uncertain reply', async () => {
-  call.mockRejectedValueOnce('board document revision has changed');
+  call.mockRejectedValueOnce({ kind: 'rejected', boardId: id, operationId: id, reason: 'revision' });
   await expect(
     applyBoardDocument({ boardId: id, expectedRevision: 1, operationId: id, command: 'Undo' }),
   ).rejects.toBeInstanceOf(BoardRevisionConflict);
@@ -80,4 +81,48 @@ it('waits for native departure acknowledgement and propagates save failure', asy
   expect(acknowledged).toBe(true);
   vi.mocked(invoke).mockRejectedValueOnce('board document revision has changed');
   await expect(leaveBoardDocument(id)).rejects.toThrow(/enregistrée/);
+});
+
+it('accepts only identity-bound native rejections and keeps malformed or post-commit errors uncertain', async () => {
+  const payload: BoardOperationPayload = {
+    boardId: id,
+    expectedRevision: 1,
+    operationId: id,
+    command: 'Undo',
+  };
+  call.mockRejectedValueOnce({ kind: 'rejected', boardId: id, operationId: id, reason: 'capacity' });
+  await expect(applyBoardDocument(payload)).rejects.toMatchObject({
+    reason: 'capacity',
+    message: expect.stringContaining('masqués par l’historique'),
+  });
+  call.mockResolvedValueOnce({
+    ...doc,
+    operationId: id,
+    committedRevision: 2,
+    replayed: false,
+    nodeCount: -1,
+  });
+  const malformed = await applyBoardDocument(payload).catch((cause: unknown) => cause);
+  expect(malformed).not.toBeInstanceOf(BoardCommandRejected);
+  expect(malformed).toMatchObject({ message: 'La réponse du document est invalide. Réessayez.' });
+});
+
+it.each([
+  { kind: 'rejected', boardId: other, operationId: id, reason: 'revision' },
+  { kind: 'rejected', boardId: id, operationId: other, reason: 'revision' },
+  { kind: 'rejected', boardId: id, operationId: id, reason: 'unknown' },
+  { kind: 'unconfirmed', boardId: id, operationId: id },
+  'board document revision has changed',
+  new Error('Transport unavailable'),
+])('keeps an untrusted or uncertain rejection retryable: %o', async (failure) => {
+  const payload: BoardOperationPayload = {
+    boardId: id,
+    expectedRevision: 1,
+    operationId: id,
+    command: 'Undo',
+  };
+  call.mockRejectedValueOnce(failure);
+  const error = await applyBoardDocument(payload).catch((cause: unknown) => cause);
+  expect(error).toBeInstanceOf(Error);
+  expect(error).not.toBeInstanceOf(BoardCommandRejected);
 });

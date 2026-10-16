@@ -1,4 +1,5 @@
 import { Schema } from 'effect';
+import { BrowseClassificationFilterSchema, BrowseSortSchema } from './browse';
 
 const Counter = Schema.Number.pipe(Schema.int(), Schema.between(0, Number.MAX_SAFE_INTEGER));
 const Name = Schema.String.pipe(
@@ -33,6 +34,41 @@ export const BoardAppendAssetSchema = Schema.Struct({
   asset_id: Schema.UUID,
   location_key: Schema.UUID,
 });
+export const MAX_BOARD_SOURCE_SELECTION = 50_000;
+const SourceId = Schema.UUID.pipe(Schema.filter((id) => id !== '00000000-0000-0000-0000-000000000000'));
+const SourceIds = Schema.Array(SourceId).pipe(
+  Schema.minItems(1),
+  Schema.maxItems(MAX_BOARD_SOURCE_SELECTION),
+  Schema.filter((ids) => new Set(ids.map((id) => id.toLowerCase())).size === ids.length),
+);
+export const BoardSourceSelectionSchema = Schema.Union(
+  Schema.Struct({ kind: Schema.Literal('library'), rootId: SourceId, locationIds: SourceIds }),
+  Schema.Struct({
+    kind: Schema.Literal('query'),
+    queryId: SourceId,
+    expectedRevision: Counter,
+    filter: BrowseClassificationFilterSchema,
+    sort: BrowseSortSchema,
+    itemIds: SourceIds,
+  }),
+);
+export type BoardSourceSelection = typeof BoardSourceSelectionSchema.Type;
+export const BoardRejectionReasonSchema = Schema.Literal(
+  'revision',
+  'capacity',
+  'sourceChanged',
+  'sourceUnavailable',
+  'invalidRequest',
+  'historyUnavailable',
+  'documentUnavailable',
+);
+export type BoardRejectionReason = typeof BoardRejectionReasonSchema.Type;
+export const BoardOperationRejectionSchema = Schema.Struct({
+  kind: Schema.Literal('rejected'),
+  boardId: Schema.UUID,
+  operationId: Schema.UUID,
+  reason: BoardRejectionReasonSchema,
+});
 export const BoardUiCommandSchema = Schema.Union(
   Schema.Struct({ CreateDocument: Schema.Struct({ name: Name }) }),
   Schema.Struct({ Rename: Schema.Struct({ name: Name }) }),
@@ -45,6 +81,7 @@ export const BoardUiCommandSchema = Schema.Union(
       ),
     }),
   }),
+  Schema.Struct({ AppendSourceSelection: Schema.Struct({ source: BoardSourceSelectionSchema }) }),
   Schema.Literal('Undo', 'Redo'),
 );
 export const BoardOperationPayloadSchema = Schema.Struct({
