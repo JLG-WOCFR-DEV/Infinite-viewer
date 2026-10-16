@@ -1,10 +1,11 @@
 # Infinite Viewer
 
-> Exécution V1 en cours : [roadmap IA et effort du 10 octobre 2026](docs/plans/2026-10-10-v1-finalisation-roadmap.md).
-> Elle couvre Photo, Grille, Moodboards, qualification et distribution ; les bilans ci-dessous restent historiques.
+> État courant : [suivi V1 du 16 octobre 2026](docs/v1-status.md).
+> Photo, Grille et Moodboards sont conservés ; première livraison macOS Apple Silicon par DMG signé et notarisé.
+> Le [plan Sol 6.1 et Astra](docs/plans/2026-10-16-v1-execution-sol-6-1.md) donne l'ordre d'exécution.
 
-> Dernier bilan : [finalisation du 2 octobre 2026](docs/bilan-finalisation-2026-10-02.md).
-> Il décrit les corrections et vérifications locales actuelles, ainsi que les conditions restantes de distribution.
+> Bilan historique : [finalisation du 2 octobre 2026](docs/bilan-finalisation-2026-10-02.md).
+> Les bilans datés ci-dessous décrivent leurs états respectifs ; le suivi V1 indique les preuves et blocages actuels.
 
 Infinite Viewer est un projet d’application desktop locale pour macOS et Windows, centré sur trois usages qui doivent
 finir par former un même flux de travail :

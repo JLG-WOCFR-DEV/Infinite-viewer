@@ -1,5 +1,8 @@
 # Finalisation de Infinite Viewer V1
 
+> Journal historique et exigences F0–F8. Le [suivi V1 courant](../v1-status.md) remplace les états datés
+> ci-dessous pour piloter le travail ; les exigences et les preuves historiques restent conservées.
+
 Date : 10 octobre 2026. Objectif demandé : établir une roadmap IA et effort, puis l'exécuter jusqu'à une V1 Photo,
 Grille et Moodboards fiable, installable et vérifiée. Cette roadmap reprend les huit chantiers de finalisation et
 conserve les invariants du [plan Photo, Grille et Moodboards](2026-09-08-folder-viewer-plan.md).

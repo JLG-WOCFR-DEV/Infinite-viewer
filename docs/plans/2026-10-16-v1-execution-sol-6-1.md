@@ -1,7 +1,8 @@
 # Plan de livraison V1 avec Sol 6.1 et Astra
 
 Date : 16 octobre 2026. Périmètre confirmé : **Photo, Grille et Moodboards en V1**, avec une première
-livraison **macOS par DMG signé et notarisé**. Windows vient ensuite, après qualification locale.
+livraison **macOS Apple Silicon par DMG signé et notarisé**. Windows vient ensuite, après qualification locale.
+Le projet sera open source ; la licence précise reste à choisir. Le [suivi courant](../v1-status.md) consigne les preuves.
 
 Sol 6.1 réalise les lots. Astra intervient sur une question difficile délimitée, puis Sol reprend
 l'implémentation. Le chemin de livraison commence par préserver le travail, établir une référence
@@ -28,12 +29,12 @@ les preuves historiques servent au diagnostic et les critères de livraison sont
 
 ## Modèles et règles d'escalade
 
-| Travail | Modèle | Effort proposé |
-| --- | --- | --- |
-| Inventaire, documentation, classement des rapports | `gpt-6.1-sol` | `medium` |
-| Frontend, extractions mécaniques, tests, packaging courant | `gpt-6.1-sol` | `high` |
-| Diagnostic natif, performances, SQLite, reprise et contrats IPC | `gpt-6.1-sol` | `xhigh` |
-| Arbitrage ponctuel d'architecture ou diagnostic bloqué | `gpt-6-astra` | `xhigh`, puis `max` seulement si nécessaire |
+| Travail                                                         | Modèle        | Effort proposé                              |
+| --------------------------------------------------------------- | ------------- | ------------------------------------------- |
+| Inventaire, documentation, classement des rapports              | `gpt-6.1-sol` | `medium`                                    |
+| Frontend, extractions mécaniques, tests, packaging courant      | `gpt-6.1-sol` | `high`                                      |
+| Diagnostic natif, performances, SQLite, reprise et contrats IPC | `gpt-6.1-sol` | `xhigh`                                     |
+| Arbitrage ponctuel d'architecture ou diagnostic bloqué          | `gpt-6-astra` | `xhigh`, puis `max` seulement si nécessaire |
 
 Cette allocation applique la préférence de travail demandée. Les niveaux restent des choix d'exécution,
 à ajuster selon les résultats, comme le recommande le
@@ -53,18 +54,18 @@ manquant se traite comme une dépendance externe, pas par un changement de modè
 
 ## Lots et critères de fin
 
-| Lot | Résultat | Modèle principal | Dépendances |
-| --- | --- | --- | --- |
-| P0 | Travail sauvegardé et reconstructible | Sol high | Aucune |
-| P1 | Référence propre et tableau d'état court | Sol high | P0 |
-| P2 | Cause des écarts de performance établie et optimisation mesurée | Sol xhigh | P1 |
-| P3 | Rouges natifs expliqués et corrigés | Sol xhigh | P1 |
-| P4 | Modules lisibles et boucle de développement ciblée | Sol high | P2 et P3 pour les zones concernées |
-| P5 | Parcours Photo, Grille et Moodboards complets | Sol high / xhigh | P2, P3, extractions utiles de P4 |
-| P6 | Configuration de production et paquet autonome | Sol xhigh | P1 pour préparer, P5 pour figer |
-| P7 | Recette macOS réelle sur le candidat installé | Sol xhigh | P4, P5, P6 |
-| P8 | DMG signé, notarisé et prêt à publier | Sol high | P7 et éléments de signature |
-| P9 | Qualification et distribution Windows | Sol xhigh | Candidat stabilisé et poste Windows |
+| Lot | Résultat                                                        | Modèle principal | Dépendances                         |
+| --- | --------------------------------------------------------------- | ---------------- | ----------------------------------- |
+| P0  | Travail sauvegardé et reconstructible                           | Sol high         | Aucune                              |
+| P1  | Référence propre et tableau d'état court                        | Sol high         | P0                                  |
+| P2  | Cause des écarts de performance établie et optimisation mesurée | Sol xhigh        | P1                                  |
+| P3  | Rouges natifs expliqués et corrigés                             | Sol xhigh        | P1                                  |
+| P4  | Modules lisibles et boucle de développement ciblée              | Sol high         | P2 et P3 pour les zones concernées  |
+| P5  | Parcours Photo, Grille et Moodboards complets                   | Sol high / xhigh | P2, P3, extractions utiles de P4    |
+| P6  | Configuration de production et paquet autonome                  | Sol xhigh        | P1 pour préparer, P5 pour figer     |
+| P7  | Recette macOS réelle sur le candidat installé                   | Sol xhigh        | P4, P5, P6                          |
+| P8  | DMG signé, notarisé et prêt à publier                           | Sol high         | P7 et éléments de signature         |
+| P9  | Qualification et distribution Windows                           | Sol xhigh        | Candidat stabilisé et poste Windows |
 
 P2 et P3 sont indépendants dans leur analyse, mais leurs mesures et tests natifs sont exécutés séparément.
 La préparation de P6 peut avancer pendant les corrections. Un seul lot modifie une même zone à la fois.
@@ -88,9 +89,9 @@ le push demeure une action ouverte, sans contourner les règles du dépôt.
 
 ### P1 Fixer la référence et simplifier le suivi
 
-Vérifier d'abord que Portly est utilisable : l'appel `portly status` pendant la préparation de ce plan
-a échoué au lancement de l'application. Lever ce problème d'environnement avant les campagnes, sans
-contourner le superviseur imposé par le dépôt.
+Portly est utilisable depuis l'environnement hôte ; l'échec initial venait de l'accès depuis le bac à sable.
+Sélectionner Node 22, le Python de `.venv` et l'outil de couverture verrouillé dans `.cache/quality-tools/bin`
+avant les campagnes. Le superviseur et les versions exigées par le dépôt restent inchangés.
 
 Rejouer les contrôles locaux sur le contenu sauvegardé : qualité, navigateur, natif macOS et benchmarks
 pertinents, avec versions d'outils et identité machine stables. Séparer réussite technique, anomalies
