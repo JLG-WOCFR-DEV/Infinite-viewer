@@ -33,7 +33,15 @@ export type ViewportColorReadout = typeof ViewportColorReadoutSchema.Type;
 export const VIEWPORT_EVENTS = {
   resume: 'viewport://resume',
   previewCached: 'viewport://preview-cached',
+  noteText: 'viewport://note-text',
 } as const;
+
+export const NoteTextNoticeSchema = Schema.Struct({
+  boardId: Schema.NullOr(Schema.UUID),
+  revision: Schema.NullOr(Schema.Number.pipe(Schema.int(), Schema.between(0, Number.MAX_SAFE_INTEGER))),
+  notice: Schema.Literal('clear', 'reduced', 'unavailable'),
+});
+export type NoteTextNotice = typeof NoteTextNoticeSchema.Type;
 
 export const PreviewCacheNotificationSchema = Schema.Struct({
   assetId: Schema.String,
@@ -464,6 +472,7 @@ export const BenchmarkSnapshotSchema = Schema.Struct({
 export type BenchmarkSnapshot = typeof BenchmarkSnapshotSchema.Type;
 
 export const VIEWPORT_COMMANDS = {
+  noteTextStatus: 'viewport_board_text_status',
   sync: 'viewport_sync',
   resetCamera: 'viewport_reset_camera',
   replayInput: 'viewport_replay_input',

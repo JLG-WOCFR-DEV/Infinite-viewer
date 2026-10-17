@@ -1,8 +1,9 @@
 //! Bounded, native note text residency. Pixels never share image resource identities.
+use super::board_text_packing::{self as packing, PAGE_COUNT, Slot};
 use super::{BoardVisualKind, HashMap, HashSet, LayoutMode, RenderInstance, SceneAsset, SyntheticRenderer};
 
 pub const BOARD_TEXT_TILE_EDGE: u16 = 128;
-pub const BOARD_TEXT_MAX_TILES: usize = 64;
+pub const BOARD_TEXT_MAX_TILES: usize = PAGE_COUNT * 64;
 const TEXT_FLAG: u32 = 8192;
 
 /// A tile includes one raster pixel of gutter on every side for seamless linear sampling.
@@ -45,7 +46,20 @@ pub enum BoardTextUpload {
 struct Entry {
     tile: BoardTextTile,
     ready: bool,
-    layer: Option<u32>,
+    nonempty: bool,
+    slot: Slot,
+}
+
+/// Checks complete desired-set texture admission without allocating GPU memory.
+#[must_use]
+pub fn board_text_tiles_fit(tiles: &[BoardTextTile]) -> bool {
+    tiles.len() <= BOARD_TEXT_MAX_TILES
+        && tiles.iter().all(|tile| tile.valid())
+        && packing::pack(
+            &tiles.iter().map(|tile| tile.size_px).collect::<Vec<_>>(),
+            &vec![None; tiles.len()],
+        )
+        .is_some()
 }
 
 pub struct BoardText {
@@ -123,7 +137,7 @@ fn resources(
         size: wgpu::Extent3d {
             width: edge,
             height: edge,
-            depth_or_array_layers: if full { BOARD_TEXT_MAX_TILES as u32 } else { 1 },
+            depth_or_array_layers: if full { PAGE_COUNT as u32 } else { 1 },
         },
         mip_level_count: 1,
         sample_count: 1,
@@ -192,6 +206,12 @@ impl SyntheticRenderer {
             .iter()
             .map(|asset| asset.asset_key)
             .collect::<HashSet<_>>();
+        let previous = self
+            .board_text
+            .entries
+            .iter()
+            .map(|entry| (entry.tile.key, *entry))
+            .collect::<HashMap<_, _>>();
         let mut keys = HashSet::new();
         if tiles.iter().any(|tile| {
             !tile.valid()
@@ -199,27 +219,45 @@ impl SyntheticRenderer {
                 || !nodes.contains(&tile.node_key)
                 || self.board_visuals.get(&tile.node_key) != Some(&BoardVisualKind::Note)
                 || (self.board_text.scope == Some(scope)
-                    && self
-                        .board_text
-                        .entries
-                        .iter()
-                        .any(|entry| entry.tile.key == tile.key && entry.tile != *tile))
+                    && previous.get(&tile.key).is_some_and(|entry| entry.tile != *tile))
         }) {
             return Err("invalid native note text tiles".into());
         }
         let text = &mut self.board_text;
-        let entries = tiles
+        let sizes = tiles.iter().map(|tile| tile.size_px).collect::<Vec<_>>();
+        let retained = tiles
             .iter()
             .map(|tile| {
-                text.entries
-                    .iter()
-                    .find(|entry| text.scope == Some(scope) && entry.tile == *tile)
-                    .copied()
-                    .unwrap_or(Entry {
-                        tile: *tile,
-                        ready: false,
-                        layer: None,
+                previous
+                    .get(&tile.key)
+                    .filter(|entry| text.scope == Some(scope) && entry.tile == *tile)
+                    .map(|entry| entry.slot)
+            })
+            .collect::<Vec<_>>();
+        let slots = packing::pack(&sizes, &retained)
+            .or_else(|| packing::pack(&sizes, &vec![None; tiles.len()]))
+            .ok_or("native note text texture capacity exceeded")?;
+        let entries = tiles
+            .iter()
+            .zip(slots)
+            .map(|(tile, slot)| {
+                previous
+                    .get(&tile.key)
+                    .filter(|entry| {
+                        text.scope == Some(scope)
+                            && entry.tile == *tile
+                            && (entry.slot == slot || !entry.nonempty)
                     })
+                    .copied()
+                    .map_or(
+                        Entry {
+                            tile: *tile,
+                            ready: false,
+                            nonempty: false,
+                            slot,
+                        },
+                        |entry| Entry { slot, ..entry },
+                    )
             })
             .collect();
         text.scope = Some(scope);
@@ -240,7 +278,7 @@ impl SyntheticRenderer {
 
     /// Uploads one completion after `process_preview_uploads` begins the frame's shared budget.
     /// A deferred result remains owned by the caller; this renderer never queues CPU text pixels.
-    /// Transparent tiles are marked complete without allocating a layer or consuming an upload.
+    /// Transparent tiles are marked complete without GPU allocation or consuming an upload.
     ///
     /// # Errors
     /// Rejects a malformed RGBA buffer without consuming budget or changing residency.
@@ -275,16 +313,6 @@ impl SyntheticRenderer {
             self.board_text.entries[index].ready = true;
             return Ok(BoardTextUpload::Accepted);
         }
-        // At most 64 desired entries, and this incomplete entry has no layer yet.
-        let layer = (0..BOARD_TEXT_MAX_TILES as u32)
-            .find(|layer| {
-                !self
-                    .board_text
-                    .entries
-                    .iter()
-                    .any(|entry| entry.layer == Some(*layer))
-            })
-            .ok_or("native note text residency invariant failed")?;
         if !self.upload_budget.try_reserve(rgba.len() as u64) {
             self.stats.deferred_uploads = self.upload_budget.snapshot().deferred_uploads;
             return Ok(BoardTextUpload::Deferred);
@@ -298,7 +326,11 @@ impl SyntheticRenderer {
             wgpu::TexelCopyTextureInfo {
                 texture: &text.texture,
                 mip_level: 0,
-                origin: wgpu::Origin3d { x: 0, y: 0, z: layer },
+                origin: wgpu::Origin3d {
+                    x: u32::from(entry.slot.origin()[0]),
+                    y: u32::from(entry.slot.origin()[1]),
+                    z: u32::from(entry.slot.layer),
+                },
                 aspect: wgpu::TextureAspect::All,
             },
             rgba,
@@ -314,7 +346,7 @@ impl SyntheticRenderer {
             },
         );
         text.entries[index].ready = true;
-        text.entries[index].layer = Some(layer);
+        text.entries[index].nonempty = true;
         self.stats.upload_bytes = self.stats.upload_bytes.saturating_add(rgba.len() as u64);
         self.rebuild_scene_instances(queue, self.stats.instance_count.max(1));
         Ok(BoardTextUpload::Accepted)
@@ -324,7 +356,7 @@ impl SyntheticRenderer {
     #[must_use]
     pub const fn board_text_texture_bytes(&self) -> u64 {
         if self.board_text.allocated {
-            BOARD_TEXT_MAX_TILES as u64 * (BOARD_TEXT_TILE_EDGE as u64).pow(2) * 4
+            PAGE_COUNT as u64 * (BOARD_TEXT_TILE_EDGE as u64).pow(2) * 4
         } else {
             4
         }
@@ -336,7 +368,7 @@ impl SyntheticRenderer {
         }
         let mut by_node = HashMap::<u128, Vec<&Entry>>::new();
         for entry in &self.board_text.entries {
-            if entry.layer.is_some() {
+            if entry.ready && entry.nonempty {
                 by_node.entry(entry.tile.node_key).or_default().push(entry);
             }
         }
@@ -384,12 +416,12 @@ fn text_instance(asset: &SceneAsset, entry: &Entry, origin: [f64; 2]) -> Option<
         ),
         color: [1.0; 4],
         uv_rect: [
-            1.0 / edge,
-            1.0 / edge,
+            f32::from(entry.slot.origin()[0] + 1) / edge,
+            f32::from(entry.slot.origin()[1] + 1) / edge,
             f32::from(entry.tile.size_px[0] - 2) / edge,
             f32::from(entry.tile.size_px[1] - 2) / edge,
         ],
-        texture_info: [entry.layer?, TEXT_FLAG],
+        texture_info: [u32::from(entry.slot.layer), TEXT_FLAG],
         crop_rect: [0.0, 0.0, 1.0, 1.0],
         geometry_info: [0.0, 1.0, cosine as f32, sine as f32],
     })

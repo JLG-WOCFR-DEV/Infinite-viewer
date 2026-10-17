@@ -21,6 +21,8 @@ use compare::CompareDrag;
 use gallery::{PendingGalleryFocus, PendingGridDensity};
 use grid::GridCatalog;
 mod board;
+#[path = "viewport_host/note-text.rs"]
+mod note_text;
 
 #[cfg(feature = "e2e")]
 use std::cell::Cell;
@@ -233,6 +235,7 @@ pub struct ViewportHost {
     )>,
     board_edit_status: board_gesture::EditStatus,
     board_notify: Option<std::sync::Arc<tokio::sync::Notify>>,
+    note_text: crate::viewport_note_text::NoteText,
     grid_target_height: f64,
     grid_density_pending: Option<PendingGridDensity>,
     gallery_focus_pending: Option<PendingGalleryFocus>,
@@ -538,6 +541,7 @@ impl ViewportHost {
             board_step_bounds: None,
             board_edit_status: board_gesture::EditStatus::Idle,
             board_notify: None,
+            note_text: crate::viewport_note_text::NoteText::default(),
             grid_target_height: 164.0,
             grid_density_pending: None,
             gallery_focus_pending: None,
@@ -1118,7 +1122,11 @@ impl ViewportHost {
         });
         self.renderer
             .update_camera_rebased(&self.queue, self.controller.camera, uniform);
-        self.renderer.process_preview_uploads(&self.queue);
+        self.prepare_note_text();
+        self.renderer.begin_upload_frame();
+        self.upload_note_text();
+        self.renderer.process_preview_uploads_in_frame(&self.queue);
+        self.upload_note_text();
 
         let surface_wait_started = Instant::now();
         let Some(output) = self.acquire_surface_texture()? else {

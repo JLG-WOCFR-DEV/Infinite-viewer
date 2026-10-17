@@ -8,6 +8,7 @@ import { boardShortcut } from '../board-shortcuts-model';
 import { eventBlocksEditableShortcut } from '../keyboard-shortcuts';
 import type { BoardDocumentWorkspace, BoardWorkspaceSnapshot } from '../board-document-workspace';
 import { fitViewportBoard } from '../services/viewport-service';
+import { useNoteTextNotice } from '../hooks/use-note-text-notice';
 import { librarySidebarStyles as nav } from './library-sidebar.stylex';
 
 const styles = stylex.create({
@@ -306,6 +307,7 @@ function BoardNameEditor({ editing, initialName, workspace, busy, saving, onDone
 }
 export function BoardToolbar({ workspace, snapshot }: Pick<Props, 'workspace' | 'snapshot'>) {
   const doc = snapshot.active;
+  const noteTextNotice = useNoteTextNotice(doc?.boardId, doc?.revision);
   const [fitError, setFitError] = useState(false);
   const fit = (selected = false) => {
     if (!doc || snapshot.busy || snapshot.retryable || doc.nodeCount === 0) return;
@@ -366,6 +368,13 @@ export function BoardToolbar({ workspace, snapshot }: Pick<Props, 'workspace' | 
           ? ` · ${snapshot.selection.selectedCount} ${snapshot.selection.selectedCount === 1 ? 'sélectionné' : 'sélectionnés'}`
           : ''}
       </span>
+      {noteTextNotice !== 'clear' ? (
+        <output data-testid="board-note-text-notice" {...stylex.props(styles.count)}>
+          {noteTextNotice === 'reduced'
+            ? 'Texte moins détaillé · zoomez pour l’affiner'
+            : 'Certains textes sont indisponibles'}
+        </output>
+      ) : null}
       <Button
         data-testid="board-undo"
         {...stylex.props(styles.button)}

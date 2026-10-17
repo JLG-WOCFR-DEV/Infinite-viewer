@@ -2794,6 +2794,7 @@ dependencies = [
  "image",
  "infinite-viewer-accessibility-bridge",
  "infinite-viewer-app",
+ "infinite-viewer-board-text",
  "infinite-viewer-cache-store",
  "infinite-viewer-catalog-store",
  "infinite-viewer-file-type-runtime-layout",

@@ -58,6 +58,7 @@ unwrap_used = "deny"
 tauri-build = { version = "2.6.0", features = [  ] }
 
 [dependencies]
+board-text = { package = "infinite-viewer-board-text", path = "../../../crates/board-text" }
 atlas-platform-integration = { package = "infinite-viewer-platform-integration", path = "../../../crates/platform-integration" }
 atlas-accessibility-bridge = { package = "infinite-viewer-accessibility-bridge", path = "../../../crates/accessibility-bridge" }
 atlas-app = { package = "infinite-viewer-app", path = "../../../crates/atlas-app" }

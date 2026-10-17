@@ -102,6 +102,8 @@ impl ViewportHost {
         }
         self.controller.set_zoom_limits([-8.0, 8.0]);
         self.board_content = None;
+        self.refresh_note_contents();
+        self.prepare_note_text();
         self.renderer.clear_overview();
     }
     pub fn board_gesture_identity(&self) -> Option<Uuid> {

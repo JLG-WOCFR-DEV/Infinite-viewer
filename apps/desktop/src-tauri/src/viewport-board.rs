@@ -6,7 +6,7 @@ use crate::{
 };
 use catalog_store::{CatalogStore, CatalogStoreConfig};
 use std::sync::{Arc, atomic::Ordering};
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 use uuid::Uuid;
 
 pub fn ensure_loop(app: tauri::AppHandle, state: &ViewportState) {
@@ -18,12 +18,16 @@ pub fn ensure_loop(app: tauri::AppHandle, state: &ViewportState) {
     tauri::async_runtime::spawn(async move {
         loop {
             notify.notified().await;
-            let request = {
+            let (request, notice) = {
                 let mut guard = host.lock().await;
-                guard
-                    .as_mut()
-                    .and_then(crate::viewport_host::ViewportHost::board_request)
+                guard.as_mut().map_or((None, None), |host| {
+                    host.wake_note_text();
+                    (host.board_request(), host.take_note_text_notice())
+                })
             };
+            if let Some(notice) = notice {
+                let _ = app.emit("viewport://note-text", notice);
+            }
             let Some(request) = request else { continue };
             let result = load_page(&app, Arc::clone(&host), request.clone()).await;
             match result {
@@ -70,6 +74,17 @@ pub fn ensure_loop(app: tauri::AppHandle, state: &ViewportState) {
             notify.notify_one();
         }
     });
+}
+
+#[tauri::command]
+pub async fn viewport_board_text_status(
+    state: State<'_, ViewportState>,
+) -> Result<crate::viewport_note_text::NoticeSnapshot, String> {
+    let guard = state.host.lock().await;
+    Ok(guard.as_ref().map_or_else(
+        crate::viewport_note_text::NoticeSnapshot::default,
+        crate::viewport_host::ViewportHost::note_text_notice,
+    ))
 }
 async fn load_page(
     app: &tauri::AppHandle,

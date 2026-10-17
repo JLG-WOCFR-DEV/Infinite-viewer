@@ -7,10 +7,14 @@
 mod atlas;
 #[path = "board-text.rs"]
 mod board_text;
-pub use board_text::{BOARD_TEXT_MAX_TILES, BOARD_TEXT_TILE_EDGE, BoardTextTile, BoardTextUpload};
+pub use board_text::{
+    BOARD_TEXT_MAX_TILES, BOARD_TEXT_TILE_EDGE, BoardTextTile, BoardTextUpload, board_text_tiles_fit,
+};
 #[cfg(test)]
 #[path = "board-text-bench.rs"]
 mod board_text_bench;
+#[path = "board-text-packing.rs"]
+mod board_text_packing;
 #[cfg(test)]
 #[path = "board-text-tests.rs"]
 mod board_text_tests;
@@ -1117,7 +1121,22 @@ impl SyntheticRenderer {
     }
 
     pub fn process_preview_uploads(&mut self, queue: &wgpu::Queue) {
+        self.begin_upload_frame();
+        self.process_preview_uploads_in_frame(queue);
+    }
+
+    /// Begin the shared image/text quota exactly once before draining this frame's uploads.
+    pub const fn begin_upload_frame(&mut self) {
         self.upload_budget.begin_frame();
+    }
+
+    #[must_use]
+    pub const fn upload_budget_snapshot(&self) -> UploadBudgetSnapshot {
+        self.upload_budget.snapshot()
+    }
+
+    /// Drain images using the remaining quota, allowing text to reserve one operation first.
+    pub fn process_preview_uploads_in_frame(&mut self, queue: &wgpu::Queue) {
         let mut scene_changed = self.placeholders_dirty;
         self.placeholders_dirty = false;
         while let Some(front) = self.pending_uploads.front() {
@@ -1545,6 +1564,14 @@ impl SyntheticRenderer {
             .iter()
             .find(|asset| asset.asset_key == asset_key)
             .copied()
+    }
+
+    /// Current note geometry, including uncommitted native gesture previews, in canonical order.
+    pub fn board_note_assets(&self) -> impl Iterator<Item = &SceneAsset> {
+        self.scene_assets.iter().filter(|asset| {
+            self.layout_mode == LayoutMode::Canvas
+                && self.board_visuals.get(&asset.asset_key) == Some(&BoardVisualKind::Note)
+        })
     }
 
     /// Reads one displayed texel on demand. No retained CPU copy or per-frame readback.

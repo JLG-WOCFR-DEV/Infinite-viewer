@@ -41,6 +41,7 @@ impl ViewportHost {
         } else {
             self.renderer.set_scene(&self.queue, assets);
         }
+        self.refresh_note_contents();
         Ok(())
     }
 
@@ -504,6 +505,6 @@ impl ViewportHost {
         self.render_current()
     }
     pub fn board_snapshot(&self) -> serde_json::Value {
-        self.board_content.as_ref().map_or(serde_json::Value::Null,|board|serde_json::json!({"boardId":board.context.id,"revision":board.context.revision,"loading":board.loading(),"animating":self.controller.is_animating(),"error":board.error,"truncated":board.truncated,"deleted":board.deleted,"residentNodes":board.nodes.len(),"overviewNodes":board.overview.as_ref().map_or(0,|o|o.visible_nodes),"overviewCells":board.overview.as_ref().map_or(0,|o|o.cells.len()),"overviewDrawMarks":self.renderer.overview_count(),"residentImages":board.nodes.iter().filter(|n|n.node.kind==BoardNodeKind::Asset).count(),"missingImages":board.nodes.iter().filter(|n|n.node.kind==BoardNodeKind::Asset && n.resource.is_none()).count(),"gesturesSupported":true,"resizeSupported":true,"resizeHandles":self.renderer.resize_handle_count(),"marqueeSupported":true,"marqueeVisible":self.renderer.marquee_visible(),"nodeIds":board.nodes.iter().take(256).map(|n|n.node.id.uuid()).collect::<Vec<_>>() }))
+        self.board_content.as_ref().map_or(serde_json::Value::Null,|board|serde_json::json!({"boardId":board.context.id,"revision":board.context.revision,"loading":board.loading(),"animating":self.controller.is_animating(),"error":board.error,"truncated":board.truncated,"deleted":board.deleted,"residentNodes":board.nodes.len(),"overviewNodes":board.overview.as_ref().map_or(0,|o|o.visible_nodes),"overviewCells":board.overview.as_ref().map_or(0,|o|o.cells.len()),"overviewDrawMarks":self.renderer.overview_count(),"residentImages":board.nodes.iter().filter(|n|n.node.kind==BoardNodeKind::Asset).count(),"missingImages":board.nodes.iter().filter(|n|n.node.kind==BoardNodeKind::Asset && n.resource.is_none()).count(),"gesturesSupported":true,"resizeSupported":true,"resizeHandles":self.renderer.resize_handle_count(),"marqueeSupported":true,"marqueeVisible":self.renderer.marquee_visible(),"noteText":self.note_text.snapshot(&self.renderer),"nodeIds":board.nodes.iter().take(256).map(|n|n.node.id.uuid()).collect::<Vec<_>>() }))
     }
 }

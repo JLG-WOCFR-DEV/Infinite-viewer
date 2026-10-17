@@ -51,6 +51,10 @@ mod viewport_board_scale;
 mod viewport_board_selection;
 mod viewport_catalog;
 mod viewport_host;
+#[path = "viewport-note-plan.rs"]
+mod viewport_note_plan;
+#[path = "viewport-note-text.rs"]
+mod viewport_note_text;
 mod viewport_resources;
 #[cfg(feature = "e2e")]
 #[path = "viewport-scene-e2e.rs"]
@@ -191,6 +195,7 @@ macro_rules! desktop_invoke_handler {
             viewport_benchmark_snapshot,
             viewport_set_scene,
             viewport_board::viewport_board_snapshot,
+            viewport_board::viewport_board_text_status,
             viewport_board::viewport_board_save,
             viewport_board::viewport_board_leave,
             viewport_board_fit::viewport_board_fit,

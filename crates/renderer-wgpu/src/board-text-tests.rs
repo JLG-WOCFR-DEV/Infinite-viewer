@@ -102,6 +102,72 @@ fn pixels(tile: BoardTextTile, color: [u8; 4]) -> Vec<u8> {
 }
 
 #[test]
+fn more_than_sixty_four_small_tiles_share_pages_without_color_bleed() -> Result<(), String> {
+    let (device, queue) = request_test_gpu().ok_or("GPU required for packed text")?;
+    let mut renderer = SyntheticRenderer::new(&device, wgpu::TextureFormat::Rgba8UnormSrgb, 70);
+    renderer.set_layout(&queue, LayoutMode::Canvas, 70);
+    let assets = (0..70_u32)
+        .map(|i| {
+            note(
+                u128::from(i + 1),
+                [
+                    f64::from(i % 10) * 12.0 - 60.0,
+                    f64::from(i / 10) * 12.0 - 42.0,
+                    10.0,
+                    10.0,
+                ],
+            )
+        })
+        .collect::<Vec<_>>();
+    let visuals = assets
+        .iter()
+        .map(|asset| (asset.asset_key, BoardVisualKind::Note))
+        .collect::<Vec<_>>();
+    renderer.set_board_scene(&queue, &assets, &visuals)?;
+    let tiles = assets
+        .iter()
+        .map(|asset| BoardTextTile {
+            size_px: [8; 2],
+            ..tile(asset.asset_key + 1000, asset.asset_key)
+        })
+        .collect::<Vec<_>>();
+    renderer.set_board_text_tiles(&queue, 1, &tiles)?;
+    let colors = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];
+    for (i, item) in tiles.iter().enumerate() {
+        if i % 2 == 0 {
+            renderer.begin_upload_frame();
+        }
+        renderer.upload_board_text_tile(&device, &queue, 1, item.key, &pixels(*item, colors[i % 3]))?;
+    }
+    let camera = Camera {
+        viewport_px: glam::Vec2::splat(128.0),
+        ..Camera::default()
+    };
+    renderer.update_camera_rebased(
+        &queue,
+        camera,
+        CameraUniform::from_camera(camera, [0.0; 2], [128.0; 2]),
+    );
+    for i in [0_u32, 1, 63, 64, 69] {
+        assert_eq!(
+            sample_presented_pixel(
+                &device,
+                &queue,
+                &mut renderer,
+                wgpu::Color::BLACK,
+                128,
+                i % 10 * 12 + 9,
+                i / 10 * 12 + 27
+            ),
+            colors[i as usize % 3]
+        );
+    }
+    assert_eq!(renderer.board_text_texture_bytes(), 4 * 1024 * 1024);
+    assert_eq!(renderer.draw_instance_count, 140);
+    Ok(())
+}
+
+#[test]
 fn note_text_keeps_rotation_precision_dpi_theme_and_base_picking() -> Result<(), String> {
     let (device, queue) = request_test_gpu().ok_or("GPU required for note text")?;
     let mut renderer = SyntheticRenderer::new(&device, wgpu::TextureFormat::Rgba8UnormSrgb, 1);
@@ -313,6 +379,53 @@ fn text_reconciliation_is_atomic_bounded_and_rejects_stale_scopes() -> Result<()
     renderer.set_scene(&queue, &[note]);
     assert_eq!(renderer.draw_instance_count, 1);
     assert!(!renderer.board_text_tile_ready(4, 0));
+    Ok(())
+}
+
+#[test]
+fn text_first_drain_leaves_one_upload_for_queued_images_each_frame() -> Result<(), String> {
+    let (device, queue) = request_test_gpu().ok_or("GPU required for fair text/image uploads")?;
+    let mut renderer = SyntheticRenderer::new(&device, wgpu::TextureFormat::Rgba8UnormSrgb, 3);
+    renderer.set_layout(&queue, LayoutMode::Canvas, 3);
+    let mut photo = note(8, [30.0, 0.0, 24.0, 24.0]);
+    photo.resident = true;
+    let second_photo = SceneAsset {
+        asset_key: 9,
+        media_key: 9,
+        ..photo
+    };
+    renderer.set_board_scene(
+        &queue,
+        &[note(7, [-24.0, -24.0, 48.0, 48.0]), photo, second_photo],
+        &[(7, BoardVisualKind::Note)],
+    )?;
+    let tiles = [tile(70, 7), tile(71, 7), tile(72, 7)];
+    renderer.set_board_text_tiles(&queue, 1, &tiles)?;
+    for key in [8, 9] {
+        assert!(renderer.queue_preview(key, BROWSE_PREVIEW_LOD, 4, 4, vec![255; 64])?);
+    }
+    let rgba = pixels(tiles[0], [255; 4]);
+    for index in 0..2 {
+        renderer.begin_upload_frame();
+        assert_eq!(
+            renderer.upload_board_text_tile(&device, &queue, 1, tiles[index].key, &rgba)?,
+            BoardTextUpload::Accepted
+        );
+        renderer.process_preview_uploads_in_frame(&queue);
+        assert_eq!(
+            [8, 9]
+                .into_iter()
+                .filter(|key| renderer.displayed_preview(*key).is_some())
+                .count(),
+            index + 1
+        );
+        assert_eq!(renderer.upload_budget_snapshot().used_uploads, 2);
+        assert_eq!(
+            renderer.upload_board_text_tile(&device, &queue, 1, tiles[index + 1].key, &rgba)?,
+            BoardTextUpload::Deferred
+        );
+    }
+    assert_eq!(renderer.pending_uploads.len(), 0);
     Ok(())
 }
 
