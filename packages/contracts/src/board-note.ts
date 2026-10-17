@@ -42,3 +42,17 @@ export const BoardNoteCommandSchema = Schema.Struct({
   EditNodes: Schema.Struct({ mutations: Schema.Tuple(BoardNoteMutationSchema) }),
 });
 export type BoardNoteCommand = typeof BoardNoteCommandSchema.Type;
+const Revision = Schema.Number.pipe(Schema.int(), Schema.between(0, Number.MAX_SAFE_INTEGER));
+export const BoardNoteReadSchema = Schema.Struct({ boardId: Id, revision: Revision, nodeId: Id });
+export const BoardNoteSnapshotSchema = Schema.Struct({
+  ...BoardNoteReadSchema.fields,
+  text: Schema.NullOr(BoardNoteTextSchema),
+});
+export const BoardNotePlacementSchema = Schema.Struct({
+  boardId: Id,
+  revision: Revision,
+  transform: BoardNoteTransformSchema,
+});
+export type BoardNoteRead = typeof BoardNoteReadSchema.Type;
+export type BoardNoteSnapshot = typeof BoardNoteSnapshotSchema.Type;
+export type BoardNotePlacement = typeof BoardNotePlacementSchema.Type;

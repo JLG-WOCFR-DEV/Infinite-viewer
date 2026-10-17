@@ -7,6 +7,8 @@ import {
   BoardRevisionConflict,
   BoardCommandRejected,
   leaveBoardDocument,
+  readBoardNote,
+  readBoardNotePlacement,
 } from './board-document-service';
 import type { BoardOperationPayload } from '@infinite-viewer/contracts';
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn<typeof invoke>() }));
@@ -38,6 +40,40 @@ it('rejects foreign document replies and impossible counters at the I/O boundary
   await expect(readBoardDocument(id)).rejects.toThrow(/autre document/);
   call.mockResolvedValueOnce({ ...doc, nodeCount: 100_001 });
   await expect(readBoardDocument(id)).rejects.toThrow(/./);
+});
+it('binds note replies to the exact document, node and revision and rejects invalid text', async () => {
+  const request = { boardId: id, revision: 2, nodeId: other };
+  const note = { ...request, text: '  Été\n中文  ' };
+  call.mockResolvedValueOnce(note);
+  expect(await readBoardNote(request)).toEqual(note);
+  expect(call).toHaveBeenCalledWith('library_board_note_read', request);
+  call.mockResolvedValueOnce({ ...note, nodeId: id });
+  await expect(readBoardNote(request)).rejects.toThrow(/changé/);
+  call.mockResolvedValueOnce({ ...note, boardId: other });
+  await expect(readBoardNote(request)).rejects.toThrow(/changé/);
+  call.mockResolvedValueOnce({ ...note, revision: 3 });
+  await expect(readBoardNote(request)).rejects.toThrow(/changé/);
+  call.mockResolvedValueOnce({ ...note, text: '\u0000' });
+  await expect(readBoardNote(request)).rejects.toThrow(/invalide/);
+  call.mockResolvedValueOnce({ ...note, text: null });
+  expect((await readBoardNote(request)).text).toBeNull();
+});
+it('accepts only a finite placement captured for the requested document revision', async () => {
+  const context = { boardId: id, revision: 2 };
+  const placement = {
+    ...context,
+    transform: { rect: { x: -160, y: -110, width: 320, height: 220 }, rotation_degrees: 0, crop: null },
+  };
+  call.mockResolvedValueOnce(placement);
+  expect(await readBoardNotePlacement(context)).toEqual(placement);
+  expect(call).toHaveBeenCalledWith('viewport_board_note_placement', { boardContext: context });
+  call.mockResolvedValueOnce({ ...placement, revision: 1 });
+  await expect(readBoardNotePlacement(context)).rejects.toThrow(/vue a changé/);
+  call.mockResolvedValueOnce({
+    ...placement,
+    transform: { ...placement.transform, rect: { ...placement.transform.rect, x: NaN } },
+  });
+  await expect(readBoardNotePlacement(context)).rejects.toThrow(/invalide/);
 });
 it('validates the request before invoking and checks operation identity on acknowledgement', async () => {
   const payload: BoardOperationPayload = {

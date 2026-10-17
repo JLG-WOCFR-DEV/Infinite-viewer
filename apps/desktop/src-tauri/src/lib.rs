@@ -1,6 +1,8 @@
 mod app_paths;
 #[path = "board-commands.rs"]
 mod board_commands;
+#[path = "board-note-commands.rs"]
+mod board_note_commands;
 mod catalog_migration;
 mod exif_info;
 mod file_manager;
@@ -207,6 +209,8 @@ macro_rules! desktop_invoke_handler {
             board_commands::library_board_apply,
             board_commands::library_board_documents,
             board_commands::library_board_read,
+            board_note_commands::library_board_note_read,
+            board_note_commands::viewport_board_note_placement,
             viewport_pick,
             viewport_reveal_item,
             viewport_visibility_snapshot,

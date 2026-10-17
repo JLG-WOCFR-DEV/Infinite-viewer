@@ -9,6 +9,7 @@ import { eventBlocksEditableShortcut } from '../keyboard-shortcuts';
 import type { BoardDocumentWorkspace, BoardWorkspaceSnapshot } from '../board-document-workspace';
 import { fitViewportBoard } from '../services/viewport-service';
 import { useNoteTextNotice } from '../hooks/use-note-text-notice';
+import { BoardNotes } from './board-notes';
 import { librarySidebarStyles as nav } from './library-sidebar.stylex';
 
 const styles = stylex.create({
@@ -194,6 +195,7 @@ export function BoardDocuments({
       {snapshot.retryable ? (
         <Button
           data-testid="board-retry"
+          id="board-operation-retry"
           {...stylex.props(styles.button)}
           disabled={snapshot.busy}
           onClick={() => void workspace.retry()}
@@ -307,6 +309,7 @@ function BoardNameEditor({ editing, initialName, workspace, busy, saving, onDone
 }
 export function BoardToolbar({ workspace, snapshot }: Pick<Props, 'workspace' | 'snapshot'>) {
   const doc = snapshot.active;
+  const returnFocus = useRef<HTMLButtonElement>(null);
   const noteTextNotice = useNoteTextNotice(doc?.boardId, doc?.revision);
   const [fitError, setFitError] = useState(false);
   const fit = (selected = false) => {
@@ -354,6 +357,7 @@ export function BoardToolbar({ workspace, snapshot }: Pick<Props, 'workspace' | 
     >
       <Button
         data-testid="board-close"
+        ref={returnFocus}
         {...stylex.props(styles.button)}
         disabled={busy}
         onClick={() => void workspace.close()}
@@ -384,6 +388,7 @@ export function BoardToolbar({ workspace, snapshot }: Pick<Props, 'workspace' | 
       >
         <Undo2 size={16} aria-hidden="true" />
       </Button>
+      <BoardNotes key={doc.boardId} workspace={workspace} snapshot={snapshot} returnFocus={returnFocus} />
       <Button
         data-testid="board-redo"
         {...stylex.props(styles.button)}

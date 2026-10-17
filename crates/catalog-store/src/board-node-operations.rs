@@ -579,6 +579,35 @@ pub fn public_node(tx: &Transaction<'_>, board: Uuid, id: Uuid) -> Result<BoardN
 }
 
 impl CatalogStore {
+    /// Reads one visible note at the revision captured by its editor.
+    /// Returns `None` for a group/asset or a note hidden by its ancestors.
+    /// # Errors
+    /// Rejects stale/deleted documents, foreign/removed nodes and malformed stored text.
+    pub fn board_note_text(
+        &mut self,
+        board: Uuid,
+        revision: u64,
+        id: BoardNodeId,
+    ) -> Result<Option<String>, CatalogError> {
+        let tx = self.connection.transaction()?;
+        crate::board_documents::check_revision(&tx, board, revision, false)?;
+        let node = public_node(&tx, board, id.uuid())?;
+        let hidden = crate::board_visible_extent::BoardVisibility::default().hidden(
+            &tx,
+            board,
+            node.parent.map(BoardNodeId::uuid),
+        )?;
+        let text = if node.kind == BoardNodeKind::Note && !hidden {
+            let text = node.text.ok_or(CatalogError::InvalidBoardOperation)?;
+            validate_note(&text)?;
+            Some(text)
+        } else {
+            None
+        };
+        tx.commit()?;
+        Ok(text)
+    }
+
     /// Reads a bounded path-free page of visible composition nodes.
     /// # Errors
     /// Invalid limit, document, geometry or stored hierarchy metadata.

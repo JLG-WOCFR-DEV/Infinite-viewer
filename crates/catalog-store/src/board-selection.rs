@@ -62,6 +62,7 @@ impl BoardSelectionToken {
 pub struct BoardSelectionSnapshot {
     pub revision: u64,
     pub count: usize,
+    pub single_node: Option<BoardNodeId>,
     pub bounds: Option<BoardSpatialBounds>,
 }
 impl CatalogStore {
@@ -90,6 +91,7 @@ impl CatalogStore {
         let mut visibility = crate::board_visible_extent::BoardVisibility::default();
         if !token.all {
             let mut count = 0;
+            let mut single_node = None;
             let mut bounds = None;
             {
                 let mut statement=tx.prepare("SELECT n.parent_id,n.present,e.min_x,e.max_x,e.min_y,e.max_y FROM board_nodes n LEFT JOIN board_spatial_entries e ON e.node_id=n.id WHERE n.id=?1 AND n.board_id=?2")?;
@@ -115,17 +117,24 @@ impl CatalogStore {
                     };
                     rect.validate()?;
                     count += 1;
+                    single_node = if count == 1 {
+                        Some(BoardNodeId::new(*id)?)
+                    } else {
+                        None
+                    };
                     bounds = Some(union(bounds, rect));
                 }
             }
             return Ok(BoardSelectionSnapshot {
                 revision,
                 count,
+                single_node,
                 bounds,
             });
         }
         let mut known = 0;
         let mut count = 0;
+        let mut single_node = None;
         let mut bounds: Option<BoardSpatialBounds> = None;
         let mut statement = tx.prepare("SELECT n.id,n.parent_id,n.present,e.min_x,e.max_x,e.min_y,e.max_y FROM board_nodes n LEFT JOIN board_spatial_entries e ON e.node_id=n.id WHERE n.board_id=?1")?;
         let mut rows = statement.query([board])?;
@@ -148,6 +157,11 @@ impl CatalogStore {
             };
             rect.validate()?;
             count += 1;
+            single_node = if count == 1 {
+                Some(BoardNodeId::new(id)?)
+            } else {
+                None
+            };
             bounds = Some(union(bounds, rect));
         }
         if known != token.exceptions.len() {
@@ -158,6 +172,7 @@ impl CatalogStore {
         Ok(BoardSelectionSnapshot {
             revision,
             count,
+            single_node,
             bounds,
         })
     }

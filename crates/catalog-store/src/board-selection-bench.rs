@@ -4,7 +4,7 @@ use crate::BoardNodeId;
 #[ignore = "optimized native global selection; explicit output and machine required"]
 fn optimized_board_selection_report() -> Result<(), Box<dyn std::error::Error>> {
     use std::path::PathBuf;
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
     if cfg!(debug_assertions) {
         return Err("release build required".into());
     }
@@ -73,22 +73,24 @@ fn optimized_board_selection_report() -> Result<(), Box<dyn std::error::Error>> 
                 }
                 _ => return Err("unknown selection scenario".into()),
             };
+            for _ in 0..8 {
+                let result = store.board_selection_snapshot(board, 0, &token)?;
+                assert_eq!(result.count, expected);
+            }
             let started = Instant::now();
             let mut samples = Vec::new();
-            for _ in 0..2000 {
+            for _ in 0..128 {
                 let tick = Instant::now();
                 let result = store.board_selection_snapshot(board, 0, &token)?;
                 assert_eq!(result.count, expected);
                 std::hint::black_box(result);
                 samples.push(tick.elapsed().as_secs_f64() * 1000.0);
-                if samples.len() >= 128 && started.elapsed() >= Duration::from_secs(1) {
-                    break;
-                }
             }
             let duration = started.elapsed().as_secs_f64() * 1000.0;
+            let raw_samples = samples.clone();
             samples.sort_by(f64::total_cmp);
             let p = |q: usize| samples[(samples.len() * q).div_ceil(100).saturating_sub(1)];
-            scenarios.push(serde_json::json!({"name":format!("selection-{operation}-{count}"),"nodeCount":count,"p50Ms":p(50),"p95Ms":p(95),"p99Ms":p(99),"maxMs":samples.last(),"sampleCount":samples.len(),"durationMs":duration,"scope":"production selection and canonical bounds with ancestor visibility in warmed SQLite; no media/payload reads; excludes IPC, GPU and frames"}));
+            scenarios.push(serde_json::json!({"name":format!("selection-{operation}-{count}"),"nodeCount":count,"p50Ms":p(50),"p95Ms":p(95),"p99Ms":p(99),"maxMs":samples.last(),"sampleCount":samples.len(),"warmupCount":8,"samplesMs":raw_samples,"durationMs":duration,"scope":"production selection and canonical bounds with ancestor visibility in warmed SQLite; no media/payload reads; excludes IPC, GPU and frames"}));
         }
     }
     let source_files = [
@@ -118,7 +120,14 @@ fn optimized_board_selection_report() -> Result<(), Box<dyn std::error::Error>> 
     if !git.status.success() {
         return Err("missing SHA".into());
     }
-    let report = serde_json::json!({"schemaVersion":1,"benchmark":"native-global-board-selection","releaseBuild":true,"gitSha":String::from_utf8(git.stdout)?.trim(),"gitDirty":true,"sourceFiles":source_files,"sourceFingerprint":format!("{:x}",fingerprint.finalize()),"machine":machine,"hostWorkloadsControlled":false,"generatedAtUnixMs":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis(),"scenarios":scenarios,"qualification":"new global selection predicate, no comparable historical implementation; existing budgets unchanged; transaction writes/native/GPU/disk qualification separate"});
+    let status = std::process::Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(&workspace)
+        .output()?;
+    if !status.status.success() || !status.stdout.is_empty() {
+        return Err("clean checkout required".into());
+    }
+    let report = serde_json::json!({"schemaVersion":1,"benchmark":"native-global-board-selection","releaseBuild":true,"gitSha":String::from_utf8(git.stdout)?.trim(),"gitDirty":false,"sourceFiles":source_files,"sourceFingerprint":format!("{:x}",fingerprint.finalize()),"machine":machine,"hostWorkloadsControlled":false,"generatedAtUnixMs":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis(),"scenarios":scenarios,"qualification":"selection metadata including the unique selected identity; existing budgets unchanged; transaction writes/native/GPU/disk qualification separate"});
     std::fs::write(output, serde_json::to_string_pretty(&report)? + "\n")?;
     Ok(())
 }

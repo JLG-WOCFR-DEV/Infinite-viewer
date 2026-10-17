@@ -97,7 +97,7 @@ La destination `sources` renvoie au mécanisme existant ; ses données ne sont p
 - Caméra et entrée de session doivent provenir du même instant logique. Si les deux changent, les écrire
   dans une transaction catalogue commune. Une opération de contenu admise ensuite doit être ordonnée
   avant ou après ce checkpoint, sans lui donner une fausse révision.
-- Le crash restaure le dernier checkpoint **confirmé**. Un mouvement encore en cours peut revenir à
+- Le crash restaure le dernier checkpoint **committé**. Un mouvement encore en cours peut revenir à
   la caméra précédente. Les mutations de contenu déjà committées restent présentes à leur révision
   actuelle ; ne jamais rejouer une copie du document ni forcer sa révision à celle de la session.
 - Le jeton de sélection reste borné par les limites canoniques. Recalculer compteur et bornes contre
@@ -147,3 +147,91 @@ par commande IPC ne remplacent la recette des événements système.
    que l'état visible permettant de réessayer sans nouveau commit involontaire.
 4. Confirmer les points de checkpoint de caméra/sélection et la garantie exacte après crash ; signaler
    les scénarios manquants avant la première modification du code de production.
+
+## 4. Corrections retenues après la revue Astra du 17 octobre
+
+La revue `gpt-6-astra`, effort `xhigh`, a été autorisée puis effectuée en lecture seule sur `ffcfc82`
+avec le travail notes en cours. [Compte rendu conservé](../../artifacts/v1-finalisation/board-lifecycle-review-2026-10-17/astra-review.md).
+**Verdict : principe natif + SQLite validé ; contrat initial insuffisant avant implémentation.**
+Les règles suivantes complètent et, en cas de différence, remplacent la proposition ci-dessus.
+Aucun callback de fermeture ni nouveau checkpoint durable n'est livré par cette révision du contrat.
+
+### Départ, admission et résultat incertain
+
+- Un coordinateur commun couvre A→B, A→sources, croix et Quitter. Il ferme l'admission, draine,
+  fige la caméra, capture, persiste puis remplace/détruit la scène. Une génération invalidant des
+  lectures tardives ne peut pas annuler la fence d'une mutation déjà admise. En cas d'échec de B,
+  la reprise de A reste cohérente jusqu'à une nouvelle destination installée avec succès.
+- Le registre natif distingue tâche en cours et résultat non résolu. Il possède les enveloppes
+  immuables de `library_board_apply`, gestes et sauvegardes, indépendamment de la durée de l'IPC.
+  Une panne après commit ne retire pas l'opération du registre. La réconciliation interne fonctionne
+  pendant le drainage sans réacquérir l'admission publique et sans attendre sa propre garde.
+- Un reçu expiré signifie résultat inconnu. Retry conserve UUID, révision et contenu ; aucune nouvelle
+  identité n'est créée automatiquement. Tant que le résultat demeure inconnu : inspection possible,
+  mutations et checkpoints automatiques suspendus, fermeture normale empêchée avec erreur visible.
+  Les checkpoints ne doivent pas continuer à évincer les reçus nécessaires à cette réconciliation.
+- Périmètre : apply, sélection/marquee, gestes/taille clavier, scène/départ/sauvegarde, cadrage/overview,
+  caméra IPC/native et animation caméra. Les installations de pages/scènes/cadrages vérifient l'époque
+  encore valide. Sources, renommage et corbeille admis rejoignent aussi une condition de sortie sûre.
+- Admission courte, libérée avant attente ; aucun accès SQLite sous `host`, aucun drainage sous
+  `board_selection_actions`, `board_pending_gesture` ou `scene_requested_board`. Le chemin existant
+  SQLite→host de `with_board_revision` interdit d'introduire l'ordre inverse.
+- `Prepared/Closing` est terminal et idempotent jusqu'à sortie effective. Il autorise aussi
+  `ExitRequested(None)` après destruction de la dernière fenêtre. Quitter pendant drainage promeut
+  la destination application ; elle ne peut plus être rétrogradée. Un échec de `close()` avant
+  destruction revient à un état visible et réconcilié, sans nouvelle sauvegarde aveugle.
+
+### Checkpoint, révision et coût
+
+- Reprise après crash = dernier checkpoint **committé**, y compris lorsque sa réponse a été perdue.
+  Une intention seulement admise en mémoire n'est pas durable ; l'acquittement React ne définit pas
+  la durabilité. Les mutations de contenu committées restent à la révision documentaire courante.
+- Chaque checkpoint acquitte le host et publie au chrome un état sémantique révision/sélection.
+  L'application des réponses est monotone : R+1 tardif ne remplace pas R+2. Les enveloppes de contenu
+  capturées sont ordonnées avant/après le checkpoint, jamais réécrites à une révision plus récente.
+- Une mise à jour de caméra seule conserve pages, nœuds et overview ; elle ne réutilise pas aveuglément
+  `set_revision`, qui invalide actuellement le contenu. Ce chemin distinct exige une régression dédiée.
+- La fin de mouvement appartient à la caméra : fin de geste et d'inertie ; pour molette/pinch,
+  délai natif d'inactivité, valeur à fixer par mesure avant implémentation. Ni batch IPC, ni
+  `is_animating()` global, ni fin des workers médias ne constitue cette frontière.
+- Maximum : un checkpoint en écriture et un état suivant coalescé. Un départ draine l'ancien document
+  avant installation du suivant ; il ne remplace pas son état par celui d'un autre document. Les délais
+  d'attente sont bornés et produisent une erreur ; ils n'abandonnent pas une écriture déjà partie.
+- La génération de session est persistante et distincte de `scene_request_generation`, allouée à
+  l'admission. Comparer la génération avant toute écriture : une génération obsolète ne modifie ni
+  caméra ni session. Même génération/même enveloppe = idempotent ; autre enveloppe = refus.
+  Session et caméra sont écrites dans la même transaction.
+- La V1 vise un propriétaire natif unique de session par catalogue. L'acquisition et la récupération
+  après crash de cette propriété doivent être spécifiées et testées avant migration ; un second
+  processus ne peut pas publier des checkpoints concurrents. Ce point reste une condition d'entrée
+  du lot, pas une garantie déjà implémentée.
+
+### Reprise, sélection et brouillons
+
+- Un arbitre unique attribue une époque à toute intention. Un fichier initial prime sur la destination
+  durable seulement tant qu'aucune intention utilisateur plus récente n'a été acceptée. Tous les
+  résultats tardifs, y compris `useViewerSession`, vérifient cette époque.
+- Suspendre l'écriture de reprise sources jusqu'à restauration réussie ou intention explicite. Corriger
+  le `finally` actuel qui peut effacer le signet après une panne temporaire. Distinguer absence de
+  session à migrer, `none` intentionnel, format inconnu/corrompu et indisponibilité temporaire.
+- Normaliser la sélection restaurée dans une API dédiée, sans affaiblir les commandes : préserver
+  prédicat canonique et tombstones ; recalculer visibilité/compteur/bornes/actif à la révision courante.
+  L'actif doit être présent, visible et sélectionné. La restauration ne dépend pas des 1 024 résidents.
+- Un brouillon de note reste provisoire jusqu'à Ajouter/Enregistrer. Il ne constitue pas une mutation
+  admise. Le premier lot doit prévenir une fermeture/navigation normale qui le ferait perdre et
+  proposer de revenir à l'édition ou d'abandonner explicitement ; le contrat crash ne promet pas la
+  récupération d'un texte jamais enregistré. Cette protection reste à intégrer au coordinateur.
+- Le lot sans migration couvre interception, drainage et caméra ; il ne peut pas annoncer sélection
+  durable ou autorestauration finale. Le checkpoint durable suit seulement après résolution des
+  règles de propriété, de génération et des bornes de délai ci-dessus.
+
+### Tests ajoutés au plan
+
+IPC disparu mais commit/acquittement poursuivis ; fermeture entre commit et statut ; A→B pendant
+pan/fit/sélection/geste/checkpoint et échec de B ; R+1 reçu après R+2 ; pages conservées après pan ;
+reçu perdu puis expiré sans nouvelle identité ; croix→destruction→ExitRequested(None) ; Quitter pendant
+drainage ; wheel/pinch/inertie et média animé continu ; file saturée ; crash aux frontières de la
+transaction caméra/session et après commit sans réponse ; génération après redémarrage et second
+processus ; reprise sources en panne temporaire ; fichier initial lent dépassé par une intention
+utilisateur ; session none avec ancien signet sources ; sélection à 100 000 avec tombstones, groupes
+repliés et actif supprimé ; brouillon présent lors d'une fermeture/navigation normale.

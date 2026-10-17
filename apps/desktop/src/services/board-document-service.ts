@@ -7,6 +7,12 @@ import {
   BoardOperationRejectionSchema,
   type BoardRejectionReason,
   type BoardOperationPayload,
+  BoardNoteReadSchema,
+  BoardNoteSnapshotSchema,
+  BoardNotePlacementSchema,
+  ViewportBoardContextSchema,
+  type BoardNoteRead,
+  type ViewportBoardContext,
 } from '@infinite-viewer/contracts';
 import { invoke } from '@tauri-apps/api/core';
 import { Effect, Either, Schema } from 'effect';
@@ -108,6 +114,39 @@ export function readBoardDocument(boardId: string) {
       if (doc.boardId.toLowerCase() !== id.toLowerCase())
         return yield* Effect.fail(new Error('La réponse concerne un autre document.'));
       return doc;
+    }),
+  );
+}
+export function readBoardNote(input: BoardNoteRead) {
+  return run(
+    Effect.gen(function* () {
+      const request = yield* Schema.decodeUnknown(BoardNoteReadSchema)(input);
+      const note = yield* call('library_board_note_read', { ...request }, BoardNoteSnapshotSchema);
+      if (
+        note.boardId.toLowerCase() !== request.boardId.toLowerCase() ||
+        note.nodeId.toLowerCase() !== request.nodeId.toLowerCase() ||
+        note.revision !== request.revision
+      )
+        return yield* Effect.fail(new Error('La note a changé. Actualisez avant de la modifier.'));
+      return note;
+    }),
+  );
+}
+export function readBoardNotePlacement(input: ViewportBoardContext) {
+  return run(
+    Effect.gen(function* () {
+      const boardContext = yield* Schema.decodeUnknown(ViewportBoardContextSchema)(input);
+      const placement = yield* call(
+        'viewport_board_note_placement',
+        { boardContext },
+        BoardNotePlacementSchema,
+      );
+      if (
+        placement.boardId.toLowerCase() !== boardContext.boardId.toLowerCase() ||
+        placement.revision !== boardContext.revision
+      )
+        return yield* Effect.fail(new Error('La vue a changé. Rouvrez le formulaire pour placer la note.'));
+      return placement;
     }),
   );
 }

@@ -116,6 +116,8 @@ interface InfiniteViewerE2EBridge {
   readonly getBoardGestureRequests: () => unknown;
   readonly getBoardLastRequest: () => unknown;
   readonly setBoardDocuments: (documents: unknown, failure?: boolean) => void;
+  readonly setBoardNoteOutcome: (outcome: 'revision' | 'lostReply' | null) => void;
+  readonly getBoardNotes: (boardId: string) => Array<[string, string]>;
   readonly setTrashHistory: (entries: unknown, failure?: 'read' | 'apply' | null, delayMs?: number) => void;
   readonly getTrashHistoryActions: () => ReadonlyArray<{ operationId: string; action: TrashHistoryAction }>;
 
@@ -204,6 +206,8 @@ export function installE2EBridge(): void {
     readRequest: getBoardLastRequest,
     setGestureAnswer: setBoardGestureAnswer,
     readGestureRequests: getBoardGestureRequests,
+    setNoteOutcome: setBoardNoteOutcome,
+    readNotes: getBoardNotes,
   } = installBoardDocumentFixture();
   let catalogRootId: string | null = null;
   let catalogAssets: ReadonlyArray<BrowseAsset> = [];
@@ -843,6 +847,8 @@ export function installE2EBridge(): void {
   });
   window.infiniteViewerE2E = {
     setBoardDocuments,
+    setBoardNoteOutcome,
+    getBoardNotes,
     setBoardGestureAnswer,
     getBoardGestureRequests,
     getBoardLastRequest,

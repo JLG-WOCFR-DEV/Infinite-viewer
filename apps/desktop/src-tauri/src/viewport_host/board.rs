@@ -191,9 +191,9 @@ impl ViewportHost {
         let snapshot = selection.snapshot.filter(|s| s.revision == revision)?;
         Some((
             snapshot.count,
-            selection
-                .active
-                .filter(|id| selection.token.contains(*id))
+            snapshot
+                .single_node
+                .or_else(|| selection.active.filter(|id| selection.token.contains(*id)))
                 .map(catalog_store::BoardNodeId::uuid),
         ))
     }

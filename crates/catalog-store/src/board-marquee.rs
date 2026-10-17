@@ -66,6 +66,7 @@ impl CatalogStore {
         };
         let only_matches = mode == BoardMarqueeMode::Replace || *base == BoardSelectionToken::default();
         let mut count = 0;
+        let mut single_node = None;
         let mut selected_bounds = None;
         let mut visibility = crate::board_visible_extent::BoardVisibility::default();
         {
@@ -100,6 +101,7 @@ impl CatalogStore {
                     token.point(Some(id), true)?;
                 }
                 count += 1;
+                single_node = if count == 1 { Some(id) } else { None };
                 selected_bounds = Some(crate::board_selection::union(
                     selected_bounds,
                     BoardSpatialBounds::for_transform(transform),
@@ -110,6 +112,7 @@ impl CatalogStore {
             BoardSelectionSnapshot {
                 revision,
                 count,
+                single_node,
                 bounds: selected_bounds,
             }
         } else {
