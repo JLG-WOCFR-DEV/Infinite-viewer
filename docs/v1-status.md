@@ -12,12 +12,12 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
 
 ## Référence actuelle
 
-- **Application** : le candidat E2E arm64 est reconstruit sur `f336391`, avec propriété exclusive du
-  catalogue et rejet des publications de fichiers
+- **Application** : le candidat E2E arm64 est reconstruit sur `2c98473`, avec registre des écritures
+  incertaines des Moodboards, propriété exclusive du catalogue et rejet des publications de fichiers
   obsolètes et conservation des signets sources lors d’une panne temporaire de reprise. Création et édition de notes restent raccordées au catalogue,
   avec placement capturé dans la caméra native. Le texte utilise le worker,
   le cache GPU et le partage des uploads déjà intégrés.
-  [Compilation et empreintes du candidat courant](../artifacts/v1-finalisation/catalog-owner-2026-10-17/native-ready.json).
+  [Compilation et empreintes du candidat courant](../artifacts/v1-finalisation/board-write-registry-2026-10-17/native-ready.json).
   Les trois exécutables et dix composants sont vérifiés. Ce candidat n'a pas exécuté la recette Tauri ;
   la visibilité du texte dans une vraie fenêtre reste à qualifier. Les dépendances de texte sont désormais
   utilisées en production : les notices de 492 paquets sont collectées ; les revues restantes et leur
@@ -61,6 +61,31 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   ne sont pas soumis à cette admission. Aucun schéma ni checkpoint durable n'est modifié.
   La recette de l'application en fenêtre et le comportement visible d'une seconde instance restent à faire.
   L'arbitre global des intentions et le coordinateur de départ Moodboard restent ouverts.
+- **Écritures natives des Moodboards** : `2c98473` donne aux commandes, gestes et sauvegardes de caméra
+  un registre commun d’enveloppes immuables. Le garde appartient à la tâche native bloquante ; la
+  disparition de l’appel IPC ne retire pas l’écriture et ne saute pas son acquittement. Un résultat
+  incertain conserve UUID, révision, contenu et reçu éventuel. Les autres écritures du même document
+  sont refusées jusqu’à sa réconciliation ; les autres documents restent indépendants. Une réponse
+  de geste mise en cache avant une panne ne permet plus de remplacer ou d’annuler cet état incertain.
+  Un retry caméra résout la sauvegarde initiale avant de capturer une caméra plus récente ; une caméra
+  identique n’avance pas la révision. Le registre ne change pas le schéma et reste en mémoire.
+  Le chrome permet désormais d’inspecter le document après refus d’annulation native, en conservant
+  le retry et le blocage des mutations/navigation. Deux régressions étaient rouges avant cette correction.
+  [Qualification locale et portées](../artifacts/v1-finalisation/board-write-registry-2026-10-17/checkpoint.json) :
+  235 tests Rust application réussis (13 ignorés, dont les benchmarks et points d’entrée enfants),
+  44 tests frontend et 105 cas navigateur ; 12 nouveaux tests Rust et deux nouveaux tests frontend.
+  Le dernier changement Rust après la suite complète ne déplace qu’un point d’échec injecté E2E ;
+  les tests ciblés et Clippy toutes fonctionnalités couvrent cette version finale.
+  Vérification de compilation hors E2E, rustfmt, Clippy strict, typage, format et oxlint passent ; React Doctor
+  reste à 82/100, zéro erreur et 29 avertissements. Le rouge historique Photo reste ouvert.
+  [640 mesures optimisées brutes](../artifacts/v1-finalisation/board-write-registry-2026-10-17/optimized/benchmark.json) :
+  sauvegarde caméra témoin/registre p95 0,091/0,101 ms, maximum registre 3,62 ms ; admission seule à
+  50k/100k exceptions de sélection p95 5,18/15,66 ms. Ces composants excluent IPC, GPU, évaluation
+  de la sélection et fermeture ; charge hôte non maîtrisée, aucun budget de bout en bout qualifié ou relâché.
+  Le harnais natif vérifie désormais refus concurrents d’annulation, nouveau geste et écriture, refus
+  du départ après perte du statut, puis retry exact sans mutation supplémentaire. Il est préparé,
+  non exécuté. Le coordinateur complet de départ/fermeture, l’arbitre des intentions, la protection
+  des brouillons, les bornes de drainage et le checkpoint durable restent à implémenter.
 - **Dernière tentative native** : le 17 octobre à 08 h 31, heure de Paris, le garde IORegistry
   a arrêté la campagne avant toute ouverture de l'application ; [zéro test natif exécuté](../artifacts/v1-finalisation/rename-recovery-diagnostic-2026-10-17/available-session-20261017T063136Z/summary.json).
   [CoreGraphics et AppKit](../artifacts/v1-finalisation/rename-recovery-diagnostic-2026-10-17/available-session-20261017T063136Z/coregraphics-observation.json)
@@ -184,7 +209,7 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   Le [contrat de fermeture et de reprise](plans/2026-10-17-board-lifecycle-review.md) intègre la revue Astra
   autorisée, effectuée en lecture seule : registre natif des résultats incertains, préparation commune
   au départ, révisions monotones, état terminal de fermeture, priorité des intentions et checkpoints
-  bornés. Les bornes de délai et la propriété du catalogue restent à préciser avant implémentation.
+  bornés. Les bornes de délai restent à préciser ; la propriété exclusive du catalogue est désormais implémentée ci-dessus.
   Ces preuves SQLite ne qualifient pas la fermeture Tauri.
 - **Conservation du signet sources** : `424f4a3` corrige deux chemins d’effacement sur échec temporaire :
   fin de préparation et changement du chrome pendant l’attente. Le workspace distingue désormais le
@@ -313,7 +338,7 @@ ni un redémarrage de processus, ni les performances 50k. Les autres parcours re
   `completeForDistribution` reste faux. Les notices et la disponibilité des sources MPL ne sont pas
   intégrées au paquet. La licence MIT du projet ne ferme pas ces revues.
   Ce lot de notices conservait les sources applicatives, le harnais et les exécutables. Le candidat
-  courant est depuis reconstruit sur `d856f6d` avec l’éditeur de notes, la reprise sources et l’ordre des publications de fichiers.
+  courant est depuis reconstruit sur `2c98473` avec l’éditeur de notes, la reprise sources, l’ordre des publications et le registre des écritures incertaines.
 - **Recette et signature** : accès à une session Mac déverrouillée et à une identité Developer ID utilisable,
   puis essais du candidat installé. L'absence de poste Windows maintient P9 ouvert.
 
@@ -323,10 +348,10 @@ Toutes les campagnes sont locales et passent par Portly. Utiliser Node 22.23.2, 
 les outils verrouillés dans `.cache/quality-tools/bin`. Les tests natifs et les mesures de performance
 restent séquentiels ; la charge d'autres projets n'est pas maîtrisée. Voir [quality-strategy.md](quality-strategy.md).
 
-Le candidat E2E `d856f6d` et son lanceur sont prêts ; le gate navigateur Photo reste rouge. À la prochaine session réellement déverrouillée :
+Le candidat E2E `2c98473` et son lanceur sont prêts ; le gate navigateur Photo reste rouge. À la prochaine session réellement déverrouillée :
 lancer le parcours de publication native (mode `publication`), la reprise sources normale et avec rescan, le retour de recherche, la création/édition de notes et le parcours texte, les trois parcours de geste (rectangle, translation/taille et viewport), le diagnostic de focus,
 la reprise du renommage, la corbeille, les sept cas natifs préparés et l'ajout 5 001, en conservant tous les échecs.
-Le [lanceur courant](../artifacts/v1-finalisation/viewer-publication-order-2026-10-17/run-native.py)
+Le [lanceur courant](../artifacts/v1-finalisation/board-write-registry-2026-10-17/run-native.py)
 vérifie les sources, les trois exécutables, les dix composants et la disponibilité de la session avant l'ouverture.
 Les anciens lanceurs ne correspondent plus au candidat. La production reste à reconstruire après qualification ;
 une modification du code invalide les preuves affectées.

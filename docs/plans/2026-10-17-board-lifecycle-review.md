@@ -259,3 +259,34 @@ des mutations lors d'un départ, ni arbitre global des intentions, ni session du
 Les tests des événements système dans une vraie fenêtre restent à exécuter sur macOS disponible.
 Windows, dont l'identité des bases avec liens physiques, reste à qualifier sur machine Windows.
 Les bornes d'inactivité caméra et de drainage restent à définir avant le checkpoint durable.
+
+## 6. Registre natif des écritures : socle implémenté le 17 octobre
+
+`2c98473` raccorde les trois auteurs de commandes documentaires au même registre : commandes du chrome,
+transformations par geste/taille clavier et sauvegardes de caméra. L’admission sérialise seulement
+les métadonnées et refuse une autre écriture du même document ; elle retient une enveloppe immuable
+par document, au maximum 64 documents et 32 Mio sérialisés.
+Les verrous de métadonnées ne couvrent ni SQLite, ni le host, ni une attente. Le garde est déplacé dans
+le producteur bloquant, qui persiste et acquitte même après disparition de l’attente IPC.
+
+Un échec natif conserve l’enveloppe et le reçu connu. Une autre écriture ne peut pas les évincer.
+Un refus certain au premier essai libère l’admission ; le même refus après un résultat inconnu ne
+prouve pas l’absence de commit. Le retry garde identité, révision, contenu et origine. La caméra
+réconcilie sa sauvegarde initiale avant de capturer l’état suivant. Un geste non résolu ne devient pas
+annulable simplement parce qu’une réponse a été calculée avant une panne de présentation.
+Le chrome conserve les actions suspendues et le retry pendant une inspection, même lorsque le natif
+refuse l’annulation. L’annulation confirmée d’un aperçu conserve le parcours existant.
+
+[Tests et mesures](../../artifacts/v1-finalisation/board-write-registry-2026-10-17/checkpoint.json) :
+12 nouveaux cas Rust, dont annulation réelle de la future d’attente avec producteur bloquant poursuivi,
+perte de reçu après commit, expiration simulée, concurrence, refus définitif/indéterminé, retry caméra
+et limites sans éviction ; deux régressions frontend observées rouges avant correction. La suite
+application passe 235 cas, le frontend ciblé 44 et le navigateur 105. Les 640 échantillons optimisés
+mesurent caméra et admission de grandes sélections ; ils ne qualifient pas la fermeture complète.
+
+Ce socle ne constitue pas encore le coordinateur de départ. Restent l’admission de sélection/input/
+animation et des installations tardives, la réconciliation interne pendant drainage, les délais,
+la sortie sûre des opérations sources/renommage/corbeille, les callbacks système, les brouillons,
+l’arbitre global et la session durable. L’acquittement caméra utilise encore le comportement de
+révision existant du viewport ; sa conservation des pages résidentes reste une correction distincte.
+Les événements système et le scénario natif renforcé restent à qualifier sur un Mac disponible.
