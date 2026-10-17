@@ -12,14 +12,15 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
 
 ## Référence actuelle
 
-- **Application** : le candidat E2E arm64 est reconstruit sur `7299a26`, avec drainage des producteurs
-  natifs avant remplacement de scène, protection des brouillons
+- **Application** : le candidat E2E arm64 est reconstruit sur `25d5377`, avec propriété native des tâches
+  de sources et de fichiers après disparition de l’IPC, drainage des producteurs documentaires
+  avant remplacement de scène, protection des brouillons
   de notes, publication des révisions caméra, conservation des pages et registre des écritures
   incertaines des Moodboards, propriété exclusive du catalogue et rejet des publications de fichiers
   obsolètes et conservation des signets sources lors d’une panne temporaire de reprise. Création et édition de notes restent raccordées au catalogue,
   avec placement capturé dans la caméra native. Le texte utilise le worker,
   le cache GPU et le partage des uploads déjà intégrés.
-  [Compilation et empreintes du candidat courant](../artifacts/v1-finalisation/board-departure-2026-10-17/native-ready.json).
+  [Compilation et empreintes du candidat courant](../artifacts/v1-finalisation/native-work-drain-2026-10-17/native-ready.json).
   Les trois exécutables et dix composants sont vérifiés. Ce candidat n'a pas exécuté la recette Tauri ;
   la visibilité du texte dans une vraie fenêtre reste à qualifier. Les dépendances de texte sont désormais
   utilisées en production : les notices de 492 paquets sont collectées ; les revues restantes et leur
@@ -181,8 +182,34 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   Deux nouveaux scénarios Tauri couvrent geste en cours et réponse de commit perdue ; ils restent
   non exécutés, comme le scénario d’ouverture concurrente. Le mode `departure` les regroupe.
   **La croix système, Quitter et leur dialogue de brouillon ne sont pas raccordés.** Le drainage
-  sources/renommage/corbeille, l’état terminal de fermeture, l’arbitre global et la session durable
-  restent à réaliser. Le défaut historique Photo et la qualification native restent ouverts.
+  applicatif est préparé par le jalon suivant ; son raccordement, l’état terminal de fermeture,
+  l’arbitre global et la session durable restent à réaliser. Le défaut historique Photo et la qualification native restent ouverts.
+- **Propriété des tâches sources et fichiers** : `25d5377` ajoute une admission applicative distincte
+  de celle des documents : un scan en arrière-plan ne bloque pas la navigation entre Moodboards.
+  Les mutations de sources, les scans directs et surveillés, la publication des surveillances et leur
+  nettoyage, les exécutions/reprises de renommage, la corbeille et son historique, les métadonnées du
+  catalogue, la sauvegarde des couleurs et l’export PNG confirmé possèdent leurs tâches natives
+  jusqu’à leur retour. La disparition de l’IPC ne libère plus leurs gardes en cours de travail.
+  Le producteur bloquant d’un scan possède aussi son verrou partagé avec renommage et corbeille.
+  Une surveillance attendant la réouverture ne compte pas comme activité admise et reprend avec le
+  dernier état coalescé ; son retrait annule cette attente.
+  [Preuves du lot](../artifacts/v1-finalisation/native-work-drain-2026-10-17/checkpoint.json) :
+  deux régressions rouges du drainage du renommage, huit nouveaux cas Rust, 268 réussites et 16 ignorés,
+  106 cas navigateur. Compilation production, rustfmt, Clippy strict, typage, format et oxlint passent ;
+  React Doctor reste à 82/100, zéro erreur et 29 avertissements. Les erreurs de compilation du test et
+  les diagnostics Clippy initiaux sont conservés. Le frontend et les crates du cœur sont inchangés.
+  Les [120 475 mesures du composant renommage](../artifacts/v1-finalisation/native-work-drain-2026-10-17/optimized-rename/benchmark.json)
+  donnent p95 0,0282 ms, p99 0,0644 ms et maximum 15,95 ms ; elles comprennent admission, verrous,
+  tâches et retour, sans opération de fichier ou SQLite. Les
+  [2 048 mesures d’admission et de drainage](../artifacts/v1-finalisation/native-work-drain-2026-10-17/optimized-admission/benchmark.json)
+  donnent p95 0,000125 ms pour admission/libération et 0,002709 ms pour libérer puis drainer 64 gardes.
+  Mesures optimisées avec échantillons bruts, SHA et machine ; charge hôte non maîtrisée, aucun budget
+  modifié ou qualifié. Les pointes antérieures du registre documentaire restent ouvertes.
+  Le candidat courant vérifie 1 117 sources, trois exécutables arm64 et dix composants. Aucune fenêtre
+  native n’a été ouverte. **La croix et Quitter restent à raccorder**, avec décision sur les brouillons,
+  fermeture des deux admissions, état terminal et politique d’arrêt des workers et du cache.
+  L’arbitre global et la session durable restent ouverts ; voir la
+  [suite du raccordement](../artifacts/v1-finalisation/native-work-drain-2026-10-17/next-closure-notes.md).
 - **Dernière tentative native** : le 17 octobre à 08 h 31, heure de Paris, le garde IORegistry
   a arrêté la campagne avant toute ouverture de l'application ; [zéro test natif exécuté](../artifacts/v1-finalisation/rename-recovery-diagnostic-2026-10-17/available-session-20261017T063136Z/summary.json).
   [CoreGraphics et AppKit](../artifacts/v1-finalisation/rename-recovery-diagnostic-2026-10-17/available-session-20261017T063136Z/coregraphics-observation.json)
@@ -448,11 +475,11 @@ Toutes les campagnes sont locales et passent par Portly. Utiliser Node 22.23.2, 
 les outils verrouillés dans `.cache/quality-tools/bin`. Les tests natifs et les mesures de performance
 restent séquentiels ; la charge d'autres projets n'est pas maîtrisée. Voir [quality-strategy.md](quality-strategy.md).
 
-Le candidat E2E `7299a26` et son lanceur sont prêts ; le gate navigateur Photo reste rouge. À la prochaine session réellement déverrouillée :
+Le candidat E2E `25d5377` et son lanceur sont prêts ; le gate navigateur Photo reste rouge. À la prochaine session réellement déverrouillée :
 lancer le parcours de publication native (mode `publication`), la reprise sources normale et avec rescan, le retour de recherche, la création/édition de notes avec confirmation d’abandon du brouillon et le parcours texte, les trois parcours de geste (rectangle, translation/taille et viewport, ce dernier incluant la sauvegarde caméra et sa publication au chrome, disponible seul en mode `camera`), le diagnostic de focus,
 la reprise du renommage, la corbeille, les sept cas natifs préparés, les trois cas du mode `departure`
 et l'ajout 5 001, en conservant tous les échecs.
-Le [lanceur courant](../artifacts/v1-finalisation/board-departure-2026-10-17/run-native.py)
+Le [lanceur courant](../artifacts/v1-finalisation/native-work-drain-2026-10-17/run-native.py)
 vérifie les sources, les trois exécutables, les dix composants et la disponibilité de la session avant l'ouverture.
 Les anciens lanceurs ne correspondent plus au candidat. La production reste à reconstruire après qualification ;
 une modification du code invalide les preuves affectées.

@@ -422,6 +422,60 @@ La charge hôte reste non maîtrisée ; ces composants excluent IPC, GPU et ferm
 Tous les rapports restent disponibles ; aucun budget n’est modifié ni déclaré qualifié.
 
 **Ce jalon couvre A→B et A→sources, sans brancher les événements système.** La croix et Quitter doivent
-encore obtenir la décision du chrome sur les brouillons, drainer sources/renommage/corbeille et conserver
-un état terminal `Prepared/Closing` jusqu’à destruction ou sortie effective. Les checkpoints automatiques,
+encore obtenir la décision du chrome sur les brouillons, drainer l’admission applicative décrite
+ci-dessous et conserver un état terminal `Prepared/Closing` jusqu’à destruction ou sortie effective. Les checkpoints automatiques,
 la session durable, l’arbitre global et les recettes natives de fermeture/reprise restent ouverts.
+
+## 11. Propriété des tâches applicatives : implémentée le 17 octobre
+
+`25d5377` ajoute `NativeWorkState`, séparé de l’admission documentaire du viewport. Un scan courant
+peut donc coexister avec A→B. Le futur coordinateur de fermeture devra fermer les deux admissions
+avant toute attente, puis les conserver fermées jusqu’à destruction, sortie ou récupération d’un échec.
+Ce lot ne branche pas les callbacks système et n’introduit pas encore `Prepared/Closing`.
+
+Les tâches asynchrones des mutations de sources, des changements de profondeur, des scans directs,
+du démarrage/publication/nettoyage des surveillances, des collections et métadonnées du catalogue,
+de la corbeille et de son historique, des couleurs Photo et de l’export confirmé possèdent l’ensemble
+de leurs continuations. Les références aux états Tauri sont obtenues à l’intérieur du producteur
+propriétaire. Les quatre chemins d’exécution/reprise du renommage acquièrent cette admission avant
+les deux files de verrous existantes ; le producteur bloquant garde les trois autorisations.
+Une admission refusée ne consomme aucune confirmation de renommage.
+
+Le scan bloquant possède et restitue son verrou partagé avec renommage/corbeille, avec son inscription
+de scan et son résultat. Même la disparition de son attente intermédiaire ne libère pas ce verrou
+pendant le travail de fichier ou SQLite. Le producteur externe continue jusqu’à publication et
+nettoyage. Les mécanismes existants d’annulation par source et les journaux durables restent actifs.
+L’export est admis après choix du chemin ; le décodage, la publication atomique et la libération du
+buffer sont couverts. Un dialogue de choix encore ouvert n’est pas une copie déjà admise.
+
+La boucle de surveillance attend l’admission sans posséder d’activité et reste annulable par retrait
+de sa source. Elle lit le dernier snapshot après réouverture : les changements arrivés pendant
+l’attente ne sont pas perdus. Une fois admise, elle possède aussi la publication du diagnostic.
+La notification de réouverture attend la fin du dernier producteur exclusif, même si son demandeur
+a déjà disparu. Aucun verrou de métadonnées d’admission ne couvre une attente.
+
+[Preuves](../../artifacts/v1-finalisation/native-work-drain-2026-10-17/checkpoint.json) : deux régressions
+rouges démontrent un drainage franchi avant la fin d’un renommage en file ou en cours après disparition
+IPC. Huit nouveaux tests couvrent ces cas, le refus avant consommation de confirmation, la propriété
+du scan avec catalogue synthétique réel, l’attente sans activité, les changements coalescés et le retrait
+d’un watcher pendant fermeture. Suite Rust : 268 réussites, 16 ignorés ; navigateur : 106 réussites ;
+compilation production et contrôles stricts réussis. Le frontend et les crates du cœur restent inchangés.
+Les différences entre le contrôle frontend et le commit sont limitées aux trois ajustements Rust de
+portée/format signalés par Clippy ; les sources frontend vérifiées sont identiques.
+
+Les mesures optimisées contiennent 120 475 exécutions du composant de synchronisation du renommage
+sur deux secondes : p95 28,208 µs, p99 64,375 µs, maximum 15 952,959 µs. Elles ne font aucune mutation
+réelle de fichier ou SQLite. Les 2 048 autres mesures isolent admission/libération et drainage prêt.
+Les échantillons bruts, p50/p95/p99, maximum, durée, SHA et machine sont conservés. Il ne s’agit ni
+d’une mesure de fermeture de fenêtre ni d’une qualification des budgets. La charge hôte reste
+non maîtrisée ; aucun budget n’est changé et les pointes documentaires antérieures restent ouvertes.
+
+Le candidat E2E arm64 est reconstruit ; 1 117 sources, trois exécutables et dix composants sont vérifiés.
+Aucune session graphique n’a été sondée et aucune recette Tauri n’a été exécutée pour ce lot.
+Avant le raccordement : conserver le veto synchrone et la promotion Quitter, obtenir une décision de
+brouillon corrélée sans autoriser un nouvel éditeur entre accord et destruction, couvrir les ouvertures
+externes, et établir l’arrêt explicite des workers médias/type de fichier ainsi que la politique de cache.
+Les sources locales Tauri montrent que `cleanup_before_exit()` ne garantit pas la destruction des
+états gérés ; le seul `Drop` du superviseur média ne prouve donc pas l’arrêt des processus enfants.
+[Notes pour ce raccordement](../../artifacts/v1-finalisation/native-work-drain-2026-10-17/next-closure-notes.md).
+La session durable et les checkpoints automatiques restent à réaliser.
