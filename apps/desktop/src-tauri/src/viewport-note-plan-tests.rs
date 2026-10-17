@@ -142,7 +142,7 @@ fn rotated_distant_regions_cover_visible_note_points_with_integral_gutters() -> 
             let world = camera
                 .screen_to_world(glam::Vec2::new(f32::from(x), f32::from(y)))
                 .to_array();
-            let point = local_point(world, rect, 45.0);
+            let point = Geometry::new(rect, 45.0).local_point(world);
             if point[0] < 0.0 || point[0] >= 320.0 || point[1] < 0.0 || point[1] >= 180.0 {
                 continue;
             }
@@ -237,4 +237,16 @@ fn empty_tiny_offscreen_notes_and_unrepresentable_pressure_are_explicit() -> Res
         .is_err()
     );
     Ok(())
+}
+
+#[test]
+fn bounding_box_containment_cannot_hide_exposed_rotated_corners() {
+    for center in [[0.0, 0.0], [900_000_000.125, -900_000_000.25]] {
+        let lower = Geometry::new([center[0] - 90.0, center[1] - 90.0, 180.0, 180.0], 0.0);
+        let diamond = Geometry::new([center[0] - 100.0, center[1] - 100.0, 200.0, 200.0], 45.0);
+        assert!(!fully_covered(&lower, [0.0, 0.0, 1.0, 1.0], &[Some(diamond)]));
+        assert!(fully_covered(&lower, [0.3, 0.3, 0.4, 0.4], &[Some(diamond)]));
+        let remote = Geometry::new([center[0] + 1000.0, center[1], 180.0, 180.0], 45.0);
+        assert!(!fully_covered(&lower, [0.0, 0.0, 1.0, 1.0], &[Some(remote)]));
+    }
 }

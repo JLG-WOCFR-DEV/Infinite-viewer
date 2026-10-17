@@ -6,6 +6,9 @@ use renderer_wgpu::{
 };
 use std::{collections::HashMap, sync::Arc};
 use viewport_engine::Camera;
+#[path = "viewport-note-geometry.rs"]
+mod geometry;
+use geometry::Geometry;
 
 const LOGICAL_WIDTH: f64 = 320.0;
 const MIN_SCALE: f64 = 1.0 / 64.0;
@@ -58,8 +61,16 @@ pub fn plan(
     content: &HashMap<u128, Content>,
 ) -> Result<Plan, String> {
     let scope = scope(document);
+    let geometry = assets
+        .iter()
+        .map(|asset| {
+            asset
+                .canvas_rect
+                .map(|rect| Geometry::new(rect, asset.canvas_rotation_degrees))
+        })
+        .collect::<Vec<_>>();
     for reduction in 0..12 {
-        if let Some(tiles) = candidate(scope, camera, light, assets, content, reduction) {
+        if let Some(tiles) = candidate(scope, camera, light, assets, &geometry, content, reduction) {
             let descriptors = tiles.iter().map(|tile| tile.gpu).collect::<Vec<_>>();
             if board_text_tiles_fit(&descriptors) {
                 return Ok(Plan {
@@ -78,6 +89,7 @@ fn candidate(
     camera: Camera,
     light: bool,
     assets: &[SceneAsset],
+    geometry: &[Option<Geometry>],
     content: &HashMap<u128, Content>,
     reduction: i32,
 ) -> Option<Vec<Tile>> {
@@ -89,13 +101,11 @@ fn candidate(
         else {
             continue;
         };
-        let Some(rect) = asset.canvas_rect else { continue };
-        if fully_covered(
-            rect,
-            asset.canvas_rotation_degrees,
-            [0.0, 0.0, 1.0, 1.0],
-            &assets[index + 1..],
-        ) {
+        let Some(note) = geometry[index].as_ref() else {
+            continue;
+        };
+        let rect = note.rect;
+        if fully_covered(note, [0.0, 0.0, 1.0, 1.0], &geometry[index + 1..]) {
             continue;
         }
         let css_scale = rect[2] / LOGICAL_WIDTH * camera.zoom();
@@ -110,7 +120,7 @@ fn candidate(
         let scale = (scale * 2_f64.powi(-reduction)).max(MIN_SCALE);
         let logical_height = rect[3] / rect[2] * LOGICAL_WIDTH;
         let note_size = [LOGICAL_WIDTH, logical_height.clamp(1.0, 1.0e9)];
-        let bounds = visible_bounds(camera, rect, asset.canvas_rotation_degrees, note_size);
+        let bounds = visible_bounds(camera, note, note_size);
         let Some([x0, y0, x1, y1]) = bounds else { continue };
         let start = [
             (x0 * scale / TILE_INTERIOR).floor(),
@@ -142,7 +152,7 @@ fn candidate(
                     (extent[0] / scale / LOGICAL_WIDTH).min(1.0 - left),
                     (extent[1] / scale / logical_height).min(1.0 - top),
                 ];
-                if fully_covered(rect, asset.canvas_rotation_degrees, local, &assets[index + 1..]) {
+                if fully_covered(note, local, &geometry[index + 1..]) {
                     continue;
                 }
                 let tile = make_tile(
@@ -176,7 +186,7 @@ fn tile_index(value: f64) -> Option<u32> {
         .then_some(value as u32)
 }
 
-fn visible_bounds(camera: Camera, rect: [f64; 4], rotation: f64, note_size: [f64; 2]) -> Option<[f64; 4]> {
+fn visible_bounds(camera: Camera, note: &Geometry, note_size: [f64; 2]) -> Option<[f64; 4]> {
     let bounds = camera.world_bounds();
     let mut local = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
     for point in [
@@ -185,13 +195,13 @@ fn visible_bounds(camera: Camera, rect: [f64; 4], rotation: f64, note_size: [f64
         [bounds.min_x, bounds.max_y],
         [bounds.max_x, bounds.max_y],
     ] {
-        let point = local_point(point, rect, rotation);
+        let point = note.local_point(point);
         local[0] = local[0].min(point[0]);
         local[1] = local[1].min(point[1]);
         local[2] = local[2].max(point[0]);
         local[3] = local[3].max(point[1]);
     }
-    let ratio = LOGICAL_WIDTH / rect[2];
+    let ratio = LOGICAL_WIDTH / note.rect[2];
     local = [
         (local[0] * ratio).max(0.0),
         (local[1] * ratio).max(0.0),
@@ -200,49 +210,19 @@ fn visible_bounds(camera: Camera, rect: [f64; 4], rotation: f64, note_size: [f64
     ];
     (local[0] < local[2] && local[1] < local[3]).then_some(local)
 }
-fn local_point(point: [f64; 2], rect: [f64; 4], rotation: f64) -> [f64; 2] {
-    if rotation == 0.0 {
-        return [point[0] - rect[0], point[1] - rect[1]];
-    }
-    let (sin, cos) = rotation.to_radians().sin_cos();
-    let dx = rect[2].mul_add(-0.5, point[0] - rect[0]);
-    let dy = rect[3].mul_add(-0.5, point[1] - rect[1]);
-    [
-        rect[2].mul_add(0.5, cos.mul_add(dx, sin * dy)),
-        rect[3].mul_add(0.5, (-sin).mul_add(dx, cos * dy)),
-    ]
-}
-
 #[cfg(test)]
 #[path = "viewport-note-plan-bench.rs"]
 mod bench;
 #[cfg(test)]
 #[path = "viewport-note-plan-tests.rs"]
 pub mod tests;
-fn fully_covered(rect: [f64; 4], rotation: f64, local: [f64; 4], later: &[SceneAsset]) -> bool {
-    let (sin, cos) = rotation.to_radians().sin_cos();
-    let corners = [
-        [local[0], local[1]],
-        [local[0] + local[2], local[1]],
-        [local[0], local[1] + local[3]],
-        [local[0] + local[2], local[1] + local[3]],
-    ]
-    .map(|p| {
-        let dx = (p[0] - 0.5) * rect[2];
-        let dy = (p[1] - 0.5) * rect[3];
-        [
-            rect[2].mul_add(0.5, cos.mul_add(dx, -sin * dy) + rect[0]),
-            rect[3].mul_add(0.5, sin.mul_add(dx, cos * dy) + rect[1]),
-        ]
-    });
-    later.iter().any(|asset| {
-        asset.canvas_rect.is_some_and(|rect| {
-            corners.iter().all(|&point| {
-                let point = local_point(point, rect, asset.canvas_rotation_degrees);
-                point[0] >= 0.0 && point[1] >= 0.0 && point[0] <= rect[2] && point[1] <= rect[3]
-            })
-        })
-    })
+fn fully_covered(note: &Geometry, local: [f64; 4], later: &[Option<Geometry>]) -> bool {
+    let corners = note.corners(local);
+    let bounds = geometry::bounds(&corners);
+    later
+        .iter()
+        .flatten()
+        .any(|candidate| candidate.covers(&corners, bounds))
 }
 
 #[allow(
