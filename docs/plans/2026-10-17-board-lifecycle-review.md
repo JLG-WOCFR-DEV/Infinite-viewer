@@ -479,3 +479,58 @@ Les sources locales Tauri montrent que `cleanup_before_exit()` ne garantit pas l
 états gérés ; le seul `Drop` du superviseur média ne prouve donc pas l’arrêt des processus enfants.
 [Notes pour ce raccordement](../../artifacts/v1-finalisation/native-work-drain-2026-10-17/next-closure-notes.md).
 La session durable et les checkpoints automatiques restent à réaliser.
+
+## 12. Coordinateur système : implémenté le 17 octobre, recette native ouverte
+
+`462b224` raccorde `RunEvent::WindowEvent(CloseRequested)` et `RunEvent::ExitRequested`.
+Le veto précède toute attente ; le coordinateur ferme admission applicative puis documentaire.
+Les réservations de fermeture ne sont plus dépassables par un départ de scène. Les répétitions sont
+coalescées, Quitter promeut seulement la destination, et `Prepared/Closing` autorise aussi la sortie
+après destruction de la dernière fenêtre. Les gardes sont possédées par l’état jusqu’à sortie réelle.
+
+Le chrome écoute avant sa lecture initiale, filtre les révisions décimales exactes et répond à l’UUID
+courant. La protection de brouillon vérifie encore l’identité de l’éditeur ; les nouvelles commandes
+Moodboard sont suspendues. La décision utilisateur attend au plus deux minutes ; un timeout conserve
+la fenêtre. Le drainage applicatif attend cinq secondes, la préparation documentaire conserve son
+contrat de quinze secondes. Ces délais bornent l’attente et ne sont pas des budgets de performance.
+Aucun dépassement ne retire la garde du producteur encore en cours.
+
+Après accord, l’analyse de types reçoit une annulation, les tâches acceptées sont drainées, puis le
+protocole de départ existant réconcilie les enveloppes et acquitte la caméra. L’arrêt Magika attend
+son acteur ; l’arrêt média termine le processus et attend explicitement sa fin après les consommateurs
+acceptés. Il ne dépend pas d’une écriture potentiellement bloquante dans son stdin. Les travaux de
+décodage facultatifs restants sont annulables. Le dispatcher continue à livrer les réponses des exports
+acceptés pendant le drainage ; les nouveaux aperçus facultatifs sont libérés sans publication de cache.
+
+Les tâches de découverte/analyse de types, la maintenance et les publications du cache, ses changements
+de budget, la copie d’image, la lecture des couleurs et le décodage d’animation possèdent l’admission
+appropriée. La construction du viewport conserve une garde dans sa tâche persistante, même après
+expiration de son premier demandeur. Les choix de dossier et les ouvertures externes doivent encore
+obtenir l’admission avant publication ; cela ne constitue pas l’arbitre durable des intentions.
+
+En cas d’échec, `Recovering` retire immédiatement l’autorisation de sortie avant toute restauration
+asynchrone. La récupération du scope courant et des workers se termine avant libération des deux réservations ;
+une erreur de récupération est signalée distinctement. Un producteur exclusif encore vivant conserve
+sa propre garde. L’ordre des verrous est coordinateur → admissions ; aucun chemin d’admission ne
+rappelle le coordinateur. Aucun verrou du coordinateur ou des admissions ne couvre un await ou une I/O.
+
+[Checkpoint et rapports](../../artifacts/v1-finalisation/native-close-2026-10-17/checkpoint.json) :
+279 tests Rust (11 nouveaux, 16 ignorés), 922 tests frontend (8 nouveaux), 107 parcours navigateur
+(1 nouveau), tous contrôles stricts réussis et React Doctor inchangé à 82/100. Le navigateur simule
+le transport de fermeture ; il vérifie brouillon, coalescence, erreur visible et reprise de l’édition.
+Le test de processus enfant prouve son arrêt et l’attente de sa fin, sans remplacer une fermeture
+réelle de l’application. Les sources vérifiées avant commit correspondent par empreinte à ce commit.
+
+3 584 mesures optimisées conservent échantillons bruts, percentiles, maximum, nombre, durée, SHA et
+machine. La série retenue suit la fin des builds/tests du lot ; la première série concurrente reste
+archivée et exclue. Les autres charges de la machine sont inconnues. Les mesures isolent admission,
+coalescence, drainage prêt et transitions ; elles excluent les producteurs réels, SQLite, cache, GPU,
+IPC, arrêt des workers et fermeture complète. Aucun budget n’est relâché ni déclaré qualifié.
+
+Le candidat arm64 est reconstruit : 1 128 sources, trois exécutables et dix composants vérifiés.
+Aucune session graphique sondée, aucune recette Tauri exécutée. La
+[campagne native encore requise](../../artifacts/v1-finalisation/native-close-2026-10-17/remaining-native-recipe.md)
+couvre événements OS, producteurs en cours, panne de sauvegarde/fermeture, récupération et enfants.
+Le défaut historique Photo reste rouge. Le schéma, les crates du cœur et les dépendances sont inchangés ;
+la sélection durable, le checkpoint de session atomique, les checkpoints caméra automatiques et
+l’arbitre global restent les prochaines étapes de P5.
