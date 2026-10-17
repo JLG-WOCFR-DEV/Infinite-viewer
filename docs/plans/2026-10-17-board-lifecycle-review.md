@@ -317,6 +317,37 @@ d’accélération. Aucun budget n’est relâché. Le candidat E2E arm64 est re
 
 Le scénario Tauri renforcé reste non exécuté, sans nouvelle sonde de session ni ouverture de fenêtre.
 Ce jalon concerne `viewport_board_save` et le chemin natif de signet. Il ne crée pas de checkpoint
-automatique, de publication monotone au chrome, de session durable ni de coordinateur de fermeture.
+automatique, de session durable ni de coordinateur de fermeture. La publication monotone au chrome,
+absente de ce premier lot, est traitée au jalon suivant.
 Le chemin générique des mutations documentaires conserve son invalidation de contenu existante.
 Ces prérequis et les autres amendements de la revue Astra restent applicables au prochain lot.
+
+## 8. Publication native des révisions caméra : implémentée le 17 octobre
+
+`41574ae` ajoute un événement sémantique après acquittement du host : identité de document, révision
+précédente/courante et résumé de sélection éventuel. Aucune géométrie, coordonnée de caméra ou image
+n’est transmise. La publication appartient au producteur bloquant et précède la libération du registre.
+Un échec d’émission conserve l’enveloppe et le reçu ; le retry republie le résultat sans second commit.
+Le cache natif contient une seule notification. La lecture initiale capture prioritairement le contexte
+actif du host, sans accès SQLite sous son verrou ; à défaut, elle retourne cette dernière notification.
+
+Le chrome installe l’écouteur avant de demander cette lecture. Un ancien résultat ne remplace pas une
+révision déjà observée. Le pas de caméra exact peut avancer les métadonnées connues ; un trou de révision
+ou une lecture initiale plus récente impose la relecture du statut complet. Une seule lecture est active
+par document, avec une cible la plus récente. Une notification dupliquée ne remplace pas une sélection
+plus récente à révision égale. Les erreurs de lecture conservent l’inspection et le retry de l’écriture.
+La publication ne libère jamais la barrière d’une mutation incertaine et ne choisit pas le document actif.
+
+Les chemins ouvrir/créer suspendent la scène sortante avant l’attente de départ, comme le faisait déjà
+fermer. Un événement de sauvegarde de A ne peut donc pas réinstaller A pendant A→B. En cas d’échec,
+la restauration conserve la révision la plus récente connue, même si sa lecture de récupération échoue.
+Ces protections du chrome ne remplacent pas le coordinateur natif commun demandé dans la revue.
+
+[Preuves](../../artifacts/v1-finalisation/board-publication-2026-10-17/checkpoint.json) : sept cas rouges
+initiaux et deux régressions de départ ; 19 nouveaux tests frontend, cinq tests application ; suites
+complètes à 899 et 247 réussites, navigateur à 105, contrôles stricts réussis. Le cas Photo historique
+reste ouvert. Les 1 536 échantillons optimisés mesurent seulement validation/cache/encodage d’une
+notification, sans livraison Tauri, SQLite, chrome ni GPU ; aucun budget n’est relâché.
+Le candidat arm64 et le harnais natif enrichi sont reconstruits, sans exécution en fenêtre ni sonde
+de session. Les callbacks système, les checkpoints automatiques, la session durable, les brouillons,
+le drainage/admission commun et l’arbitre global restent à implémenter et qualifier.

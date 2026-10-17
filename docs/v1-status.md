@@ -12,13 +12,13 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
 
 ## Référence actuelle
 
-- **Application** : le candidat E2E arm64 est reconstruit sur `5f87a2e`, avec conservation des pages
-  lors des sauvegardes caméra, registre des écritures
+- **Application** : le candidat E2E arm64 est reconstruit sur `41574ae`, avec publication des révisions
+  caméra au chrome, conservation des pages et registre des écritures
   incertaines des Moodboards, propriété exclusive du catalogue et rejet des publications de fichiers
   obsolètes et conservation des signets sources lors d’une panne temporaire de reprise. Création et édition de notes restent raccordées au catalogue,
   avec placement capturé dans la caméra native. Le texte utilise le worker,
   le cache GPU et le partage des uploads déjà intégrés.
-  [Compilation et empreintes du candidat courant](../artifacts/v1-finalisation/camera-ack-2026-10-17/native-ready.json).
+  [Compilation et empreintes du candidat courant](../artifacts/v1-finalisation/board-publication-2026-10-17/native-ready.json).
   Les trois exécutables et dix composants sont vérifiés. Ce candidat n'a pas exécuté la recette Tauri ;
   la visibilité du texte dans une vraie fenêtre reste à qualifier. Les dépendances de texte sont désormais
   utilisées en production : les notices de 492 paquets sont collectées ; les revues restantes et leur
@@ -108,8 +108,28 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   Aucun budget n’est modifié.
   Le scénario Tauri vérifie la sauvegarde d’une fenêtre tronquée, sa sélection de 3 003 nœuds et un
   deuxième enregistrement sans révision supplémentaire ; il reste à exécuter. Le schéma, la session
-  durable, le déclenchement automatique des checkpoints et la publication des révisions au chrome
-  restent inchangés ; le coordinateur de départ/fermeture reste à implémenter.
+  durable et le déclenchement automatique des checkpoints restent inchangés ; la publication au chrome
+  est traitée par le jalon suivant. Le coordinateur de départ/fermeture reste à implémenter.
+- **Publication des sauvegardes caméra** : `41574ae` publie la révision et le résumé de sélection
+  depuis le producteur natif après acquittement, puis libère son écriture. Une émission refusée conserve
+  le reçu et son identité pour un retry exact. L’écouteur est installé avant la lecture initiale ; cette
+  lecture privilégie le document actif natif, même si la dernière notification concerne un autre board.
+  Le chrome ne recule plus devant une ancienne réponse de lecture, de liste ou de mutation. Un saut de
+  révision déclenche une lecture de métadonnées ; les notifications concurrentes sont regroupées.
+  La publication conserve les mutations incertaines et leur retry ; elle ne réactive pas un document quitté.
+  L’ouverture ou la création d’un autre board suspend désormais l’ancienne scène avant l’attente de départ.
+  [Qualification locale](../artifacts/v1-finalisation/board-publication-2026-10-17/checkpoint.json) :
+  sept cas rouges initiaux, puis deux régressions de départ reproduites ; 19 nouveaux tests frontend
+  et cinq tests Rust. Les suites complètes passent 899 cas frontend et 247 cas application (15 ignorés).
+  Le navigateur passe 105 cas ; le rouge historique Photo demeure ouvert. Compilation production,
+  rustfmt, Clippy strict, typage, format et oxlint passent ; React Doctor reste à 82/100, zéro erreur,
+  29 avertissements. Les tentatives échouées et les deux exécutions Rust interrompues sont conservées.
+  [1 536 mesures optimisées](../artifacts/v1-finalisation/board-publication-2026-10-17/optimized/benchmark.json)
+  couvrent 0, 3 003 et 100 000 objets sélectionnés : au plus 237 octets sérialisés, p95 maximal
+  0.000375 ms et maximum 0.088125 ms. La mesure isole validation, cache d’une notification et encodage JSON ;
+  elle exclut SQLite, livraison Tauri, traitement frontend et GPU. Aucun budget n’est modifié.
+  Le scénario Tauri vérifie l’événement réel et la lecture de reconnexion ; il reste non exécuté.
+  La session durable, les checkpoints automatiques, le coordinateur de départ et l’arbitre global restent ouverts.
 - **Dernière tentative native** : le 17 octobre à 08 h 31, heure de Paris, le garde IORegistry
   a arrêté la campagne avant toute ouverture de l'application ; [zéro test natif exécuté](../artifacts/v1-finalisation/rename-recovery-diagnostic-2026-10-17/available-session-20261017T063136Z/summary.json).
   [CoreGraphics et AppKit](../artifacts/v1-finalisation/rename-recovery-diagnostic-2026-10-17/available-session-20261017T063136Z/coregraphics-observation.json)
@@ -362,7 +382,7 @@ ni un redémarrage de processus, ni les performances 50k. Les autres parcours re
   `completeForDistribution` reste faux. Les notices et la disponibilité des sources MPL ne sont pas
   intégrées au paquet. La licence MIT du projet ne ferme pas ces revues.
   Ce lot de notices conservait les sources applicatives, le harnais et les exécutables. Le candidat
-  courant est depuis reconstruit sur `5f87a2e` avec l’éditeur de notes, la reprise sources, l’ordre des publications, le registre des écritures incertaines et la conservation des pages après sauvegarde caméra.
+  courant est depuis reconstruit sur `41574ae` avec l’éditeur de notes, la reprise sources, l’ordre des publications, le registre des écritures incertaines, la conservation des pages et la publication des révisions caméra au chrome.
 - **Recette et signature** : accès à une session Mac déverrouillée et à une identité Developer ID utilisable,
   puis essais du candidat installé. L'absence de poste Windows maintient P9 ouvert.
 
@@ -372,10 +392,10 @@ Toutes les campagnes sont locales et passent par Portly. Utiliser Node 22.23.2, 
 les outils verrouillés dans `.cache/quality-tools/bin`. Les tests natifs et les mesures de performance
 restent séquentiels ; la charge d'autres projets n'est pas maîtrisée. Voir [quality-strategy.md](quality-strategy.md).
 
-Le candidat E2E `5f87a2e` et son lanceur sont prêts ; le gate navigateur Photo reste rouge. À la prochaine session réellement déverrouillée :
-lancer le parcours de publication native (mode `publication`), la reprise sources normale et avec rescan, le retour de recherche, la création/édition de notes et le parcours texte, les trois parcours de geste (rectangle, translation/taille et viewport, ce dernier incluant la sauvegarde caméra et disponible seul en mode `camera`), le diagnostic de focus,
+Le candidat E2E `41574ae` et son lanceur sont prêts ; le gate navigateur Photo reste rouge. À la prochaine session réellement déverrouillée :
+lancer le parcours de publication native (mode `publication`), la reprise sources normale et avec rescan, le retour de recherche, la création/édition de notes et le parcours texte, les trois parcours de geste (rectangle, translation/taille et viewport, ce dernier incluant la sauvegarde caméra et sa publication au chrome, disponible seul en mode `camera`), le diagnostic de focus,
 la reprise du renommage, la corbeille, les sept cas natifs préparés et l'ajout 5 001, en conservant tous les échecs.
-Le [lanceur courant](../artifacts/v1-finalisation/camera-ack-2026-10-17/run-native.py)
+Le [lanceur courant](../artifacts/v1-finalisation/board-publication-2026-10-17/run-native.py)
 vérifie les sources, les trois exécutables, les dix composants et la disponibilité de la session avant l'ouverture.
 Les anciens lanceurs ne correspondent plus au candidat. La production reste à reconstruire après qualification ;
 une modification du code invalide les preuves affectées.
