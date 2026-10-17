@@ -21,9 +21,9 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   [150 tests du harnais et 99/99 cas navigateur](../artifacts/v1-finalisation/native-large-selection-2026-10-17/checkpoint.json),
   format, lint et typage passent. React Doctor : 82/100, zéro erreur, 29 avertissements.
   Le nouveau scénario Tauri reste non exécuté.
-- **Dernière tentative avec interface** : le 17 octobre à 07 h 23, heure de Paris,
-  [zéro test de focus exécuté](../artifacts/v1-finalisation/native-rebuild-2026-10-17/focus-native-next/summary.json).
-  [CoreGraphics et AppKit](../artifacts/v1-finalisation/native-rebuild-2026-10-17/session-state.json)
+- **Dernière tentative avec interface** : le 17 octobre à 07 h 55, heure de Paris, sur `c6781a5`,
+  [zéro test de focus exécuté](../artifacts/v1-finalisation/board-index-attribution-2026-10-17/focus-20261017T055459570035Z/summary.json).
+  [CoreGraphics et AppKit](../artifacts/v1-finalisation/board-index-attribution-2026-10-17/focus-20261017T055459570035Z/session-state.json)
   confirmaient la session verrouillée et l'écran de connexion. Corbeille et suite générale n'ont pas démarré.
   Le [lanceur préparé](../artifacts/v1-finalisation/board-index-attribution-2026-10-17/native-readiness.json)
   garde les empreintes des sources, du harnais et des composants ; une nouvelle disponibilité du Mac est nécessaire.
