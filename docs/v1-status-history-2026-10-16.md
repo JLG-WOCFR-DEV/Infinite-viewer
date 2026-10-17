@@ -810,3 +810,50 @@ par le verrouillage précédent, sans réécrire le résultat rouge de cette anc
 Le [checkpoint](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/native-followup-checkpoint.json)
 vérifie les 435 entrées dynamiques et les empreintes des deux binaires pour tous les lots.
 La recette sur paquet installé, les défauts intermittents et la distribution restent à terminer.
+
+## 17 octobre — Protection de la compilation de production
+
+`609b970` remplace la chaîne shell de `build:production:desktop` par une entrée contrôlée. Celle-ci
+exige un arbre Git propre, refuse les variables E2E et les surcharges Cargo/compilateur ou Tauri
+recensées, et accepte seulement une cible Rust facultative. Elle compile d’abord les deux noms du
+worker en release, puis l’application avec `--no-bundle`. Un échec arrête la chaîne ; les rapports
+assainis gardent les codes de sortie, signaux, durées et commit source. Un changement du checkout
+avant la fin empêche de déclarer la compilation réussie.
+
+Le marqueur de distribution active aussi une vérification dans le véritable `build.rs` desktop :
+valeur exacte, absence de fonctionnalité E2E, profil release, optimisation et absence d’assertions
+debug. Les compilations E2E ordinaires conservent leur fonctionnement lorsque ce marqueur est absent.
+Aucune fonctionnalité Cargo mutuellement exclusive n’est ajoutée : les gates `--all-features`
+restent utilisables. Les erreurs de politique ne révèlent pas les valeurs des variables rejetées.
+
+La [régression initiale](../artifacts/v1-finalisation/distribution-build-2026-10-17/native-guard-before.log)
+compile le `build.rs` avec une petite doublure de `tauri_build` : **cinq refus attendus échouent et
+deux cas passent** avant correction. Les sept cas passent ensuite, parmi **38 nouveaux tests ciblés**.
+Deux [appels Cargo réels](../artifacts/v1-finalisation/distribution-build-2026-10-17/native-rejections/summary.json)
+confirment les refus de la fonctionnalité E2E et du profil debug, avec code 101 et message attendu.
+Ces codes sont des résultats négatifs attendus, pas des échecs intermittents masqués.
+
+La [qualification acceptée](../artifacts/v1-finalisation/distribution-build-2026-10-17/quality-accepted/summary.json)
+passe format, types, lint, **1 038 tests JavaScript** (805 desktop, 112 contrats, 7 UI, 114 harnais),
+Clippy strict et contrôle du frontend produit. React Doctor reste à 82/100, zéro erreur, 29 avertissements
+sur le périmètre complet et 18 sur le périmètre modifié. Le
+[premier refus de lint](../artifacts/v1-finalisation/distribution-build-2026-10-17/quality-first/summary.json)
+est corrigé sans allowance. Le
+[contrat de commande devenu obsolète](../artifacts/v1-finalisation/distribution-build-2026-10-17/quality-final/summary.json)
+est mis à jour pour l’entrée protégée ; ses propriétés release et d’arrêt après échec sont testées
+séparément. Les rapports de ces deux échecs restent conservés.
+
+Sur le commit propre `609b970`, la
+[compilation réelle de production](../artifacts/v1-finalisation/distribution-build-2026-10-17/production/summary.json)
+réussit en **249,12 s**. L’application et les deux noms du worker sont en `arm64`, avec trois empreintes
+SHA-256 enregistrées. La recherche de marqueurs E2E sélectionnés dans l’application et le JavaScript
+produit n’en trouve aucun ; cette recherche limitée complète les contrôles de fonctionnalité native
+et de frontière de modules frontend, sans constituer une preuve exhaustive à elle seule.
+
+La [suite navigateur](../artifacts/v1-finalisation/distribution-build-2026-10-17/browser/summary.json)
+passe **96 tests sur 96 en 213,60 s**, sans erreur Vite ni rechargement de dépendances et avec checkout
+inchangé. Le [checkpoint](../artifacts/v1-finalisation/distribution-build-2026-10-17/checkpoint.json)
+relie 442 entrées sources aux preuves et vérifie que les deux binaires debug utilisés pour la campagne
+native précédente sont inchangés. Cette étape ne lance pas l’application de production : elle produit
+des exécutables non assemblés en paquet. CSP, bundle autonome, contrat ONNX signé, recette installée,
+signature et notarisation restent à réaliser. Les défauts natifs et timeouts historiques restent ouverts.

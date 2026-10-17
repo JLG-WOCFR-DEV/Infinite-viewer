@@ -83,15 +83,22 @@ Cette couverture ne transforme pas le premier lancement incomplet en campagne r�
 corbeille passent séparément. Le diagnostic de focus ne produit aucune observation : son lanceur quitte
 avec le code 0 avant la disponibilité de WebDriver. Les échecs historiques restent ouverts.
 
+`609b970` protège maintenant la commande de compilation de production contre les options et variables
+E2E, les profils debug et les surcharges de compilation recensées. **1 038 tests JavaScript, dont
+38 nouveaux cas ciblés, et 96/96 cas navigateur** passent. Deux appels Cargo réels confirment les refus
+attendus. La compilation de production réussit en **249,12 s** : application et deux noms du worker
+en `arm64`, avec empreintes enregistrées. Ces exécutables ne sont pas encore assemblés en paquet,
+signés ni qualifiés après installation ; le bundle, la CSP et l’intégration ONNX signée restent à faire.
+
 | Lot                     | État actuel                                                                                                                                                                                                                                                 | Prochaine action                                                                                               |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | P0 Sauvegarde           | `418bb93` et 69 rapports sauvegardés hors du volume de développement ; restauration et empreintes vérifiées.                                                                                                                                                | Conserver cette sauvegarde ; push après les gates requis.                                                      |
-| P1 Référence, F0        | Référence cœur : 862 succès, 3 timeouts, 25 ignorés. Desktop : 194 succès, 9 ignorés. JavaScript : 1 000 tests ; navigateur : 96/96. Catalogue courant : 253 succès, 19 ignorés, sans retry ; timeouts historiques ouverts. Audit npm : zéro vulnérabilité. | Expliquer les timeouts historiques restants et terminer la couverture Rust.                                    |
+| P1 Référence, F0        | Référence cœur : 862 succès, 3 timeouts, 25 ignorés. Desktop : 194 succès, 9 ignorés. JavaScript : 1 038 tests ; navigateur : 96/96. Catalogue courant : 253 succès, 19 ignorés, sans retry ; timeouts historiques ouverts. Audit npm : zéro vulnérabilité. | Expliquer les timeouts historiques restants et terminer la couverture Rust.                                    |
 | P2 Performance, F6      | Quatre comparaisons SQLite sur `15b161b`. À 50k, médianes améliorées avec 64 Mio, mais p95 requête dégradé à 3,67 s. Coût mémoire non isolé. Hachage des tests accéléré dans `c77469d` ; réglage de production et budget inchangés.                         | Vérifier le cache après réouverture, dans des processus neufs ; distinguer ce coût produit du hachage de test. |
 | P3 Fiabilité native, F1 | 86 tests généraux réussis en deux lots sur `73cecdf` ; premier lancement interrompu par la limite globale. Photo : 4/4 phases ; corbeille ciblée : 2/2. Redémarrage standard toujours rouge : 9 succès, 1 échec de focus, 2 non exécutés.                   | Diagnostiquer le focus via le lanceur éprouvé et conserver une catégorie sûre des erreurs de récupération.     |
 | P4 Structure et qualité | React Doctor complet : 82/100, zéro erreur et 29 avertissements, dont deux faux positifs justifiés. Périmètre modifié : 82/100, zéro erreur et 18 avertissements.                                                                                           | Examiner les 27 autres diagnostics complets ; ne pas confondre les deux périmètres.                            |
-| P5 Parcours, F2–F5      | Historique 27, commande native et frontend d’ajout complet jusqu’à 50 000 identités implémentés. 1 000 tests JavaScript et 96 cas navigateur passent. Double ajout 50k réussi dans les 253 tests catalogue ; parcours Tauri encore non qualifié.            | Qualifier le parcours Tauri et traiter le coût des écritures.                                                  |
-| P6 Production, F8       | Contrôles E2E exclus du bundle de production ; dépendances npm corrigées et bundles vérifiés. Bundle Tauri désactivé, CSP et intégration ONNX signée encore à faire.                                                                                        | Préparer worker, composants signés, CSP, notices et paquet autonome.                                           |
+| P5 Parcours, F2–F5      | Historique 27, commande native et frontend d’ajout complet jusqu’à 50 000 identités implémentés. 1 038 tests JavaScript et 96 cas navigateur passent. Double ajout 50k réussi dans les 253 tests catalogue ; parcours Tauri encore non qualifié.            | Qualifier le parcours Tauri et traiter le coût des écritures.                                                  |
+| P6 Production, F8       | Compilation de production protégée et exécutée : application et workers arm64 sans bundle ; 38 régressions et refus Cargo vérifiés. CSP, paquet autonome et intégration ONNX signée encore à faire.                                                         | Préparer worker, composants signés, CSP, notices et paquet autonome.                                           |
 | P7 Recette macOS, F6–F7 | Pas de candidat installé qualifié sur corpus réel.                                                                                                                                                                                                          | Performance produit, couleurs, accessibilité, installation, migration et récupération.                         |
 | P8 DMG, F8              | Compte et certificat annoncés disponibles ; la recherche depuis l'hôte après déverrouillage ne trouve toujours aucune identité de signature valide dans les trousseaux par défaut.                                                                          | Résoudre l'accès à l'identité après préparation du paquet, puis signer, notariser et contrôler Gatekeeper.     |
 | P9 Windows              | Différé après macOS, sans qualification native actuelle.                                                                                                                                                                                                    | Rejouer les gates sur une machine Windows avant distribution.                                                  |
@@ -140,6 +147,20 @@ avec le code 0 avant la disponibilité de WebDriver. Les échecs historiques res
 
 ## Preuves principales
 
+- [Protection de la compilation de production](../artifacts/v1-finalisation/distribution-build-2026-10-17/checkpoint.json) :
+  442 entrées sources vérifiées sur `609b970`, binaires natifs E2E précédents inchangés.
+  La [qualité](../artifacts/v1-finalisation/distribution-build-2026-10-17/quality-accepted/summary.json)
+  passe format, lint, types, **1 038 tests JavaScript**, Clippy strict et contrôle de la frontière frontend.
+  Les [refus Cargo réels](../artifacts/v1-finalisation/distribution-build-2026-10-17/native-rejections/summary.json)
+  couvrent la fonctionnalité E2E et le profil debug ; le code 101 est attendu dans ces deux cas.
+  La [compilation de production](../artifacts/v1-finalisation/distribution-build-2026-10-17/production/summary.json)
+  produit trois exécutables `arm64` sans bundle, avec empreintes ; le
+  [navigateur](../artifacts/v1-finalisation/distribution-build-2026-10-17/browser/summary.json) passe **96/96**.
+  La [régression avant correction](../artifacts/v1-finalisation/distribution-build-2026-10-17/native-guard-before.log)
+  conserve cinq échecs et deux succès. Les premiers refus de
+  [lint](../artifacts/v1-finalisation/distribution-build-2026-10-17/quality-first/summary.json) et de
+  [contrat de commande obsolète](../artifacts/v1-finalisation/distribution-build-2026-10-17/quality-final/summary.json)
+  restent conservés après correction. Aucune qualification native de ces exécutables de production n’est revendiquée.
 - [Campagne native après déverrouillage](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/native-followup-checkpoint.json) :
   435 entrées dynamiques et les deux binaires inchangés, checkout `abc82c2` limité à la documentation
   depuis le build `73cecdf`. [Premier lot](../artifacts/v1-finalisation/photo-resume-regression-2026-10-17/native-general/summary.json) :
@@ -320,6 +341,13 @@ Toutes les campagnes sont locales, gérées par Portly. Utiliser Node 22.23.2, `
 `.cache/quality-tools/bin` avant les outils globaux. Les tests natifs nécessitent une session macOS déverrouillée.
 Les campagnes natives et de performance restent séquentielles ; la charge d'autres projets n'est pas maîtrisée.
 La stratégie complète figure dans [quality-strategy.md](quality-strategy.md).
+
+La commande `npm run build:production:desktop` exige un arbre Git propre et un environnement sans
+variables E2E ni surcharges Cargo/compilateur ou Tauri recensées par la politique de production.
+Seul l’argument facultatif `-- --target <triple Rust>` est accepté. La lancer comme job Portly depuis
+la racine du dépôt. Elle compile le worker en release, puis l’application avec `--no-bundle`, vérifie
+la provenance Git en fin de compilation et écrit ses rapports assainis sous `artifacts/production-build/`.
+Elle ne produit pas encore le DMG.
 
 Les plafonds, délais et budgets restent inchangés. Le DMG exige encore la qualification du paquet installé,
 les notices du contenu embarqué et une identité de signature utilisable. Aucune distribution ni publication n'a été effectuée.
