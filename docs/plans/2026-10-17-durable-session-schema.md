@@ -83,3 +83,12 @@ l'autorisation du contrat de cycle de vie. **GO pour le socle, sans activation a
 - Ajouter les tests : réservations dans les deux ordres, crash après réservation seule, compteur
   absent/épuisé, replay après suppression/repli, caméra identique/sélection différente, plus de
   512 checkpoints sans éviction des 512 reçus de contenu, lecture répétée sans écriture.
+
+## Réalisation du socle
+
+Implémenté par `87ca895`, avec [tests, arrêts réels et mesures](../../artifacts/v1-finalisation/durable-session-2026-10-17/checkpoint.json).
+La migration n'active aucun appel automatique. Les 22 nouveaux tests et les contrôles globaux passent.
+La sélection explicite de 100k coûte encore p95 251,87 ms pour le checkpoint avec réservation et
+127,55 ms pour la lecture/restauration ; ce coût demeure ouvert avant activation native.
+Le [raccordement restant](../../artifacts/v1-finalisation/durable-session-2026-10-17/next-runtime-notes.md)
+couvre enveloppes natives, fin de mouvement, coalescence et arbitre des intentions.

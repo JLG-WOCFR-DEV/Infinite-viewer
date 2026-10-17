@@ -12,7 +12,8 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
 
 ## Référence actuelle
 
-- **Application** : le candidat E2E arm64 est reconstruit sur `462b224`, avec coordination native de la croix
+- **Application** : le candidat E2E arm64 est reconstruit sur `87ca895`, avec le socle catalogue de session
+  durable au schéma 28 (raccordement automatique encore absent), coordination native de la croix
   et de Quitter, décision corrélée sur les brouillons, arrêt explicite des workers et propriété native des tâches
   de sources et de fichiers après disparition de l’IPC, drainage des producteurs documentaires
   avant remplacement de scène, protection des brouillons
@@ -21,7 +22,7 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   obsolètes et conservation des signets sources lors d’une panne temporaire de reprise. Création et édition de notes restent raccordées au catalogue,
   avec placement capturé dans la caméra native. Le texte utilise le worker,
   le cache GPU et le partage des uploads déjà intégrés.
-  [Compilation et empreintes du candidat courant](../artifacts/v1-finalisation/native-close-2026-10-17/native-ready.json).
+  [Compilation et empreintes du candidat courant](../artifacts/v1-finalisation/durable-session-2026-10-17/native-ready.json).
   Les trois exécutables et dix composants sont vérifiés. Ce candidat n'a pas exécuté la recette Tauri ;
   la visibilité du texte dans une vraie fenêtre reste à qualifier. Les dépendances de texte sont désormais
   utilisées en production : les notices de 492 paquets sont collectées ; les revues restantes et leur
@@ -239,6 +240,37 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   [recette restante](../artifacts/v1-finalisation/native-close-2026-10-17/remaining-native-recipe.md)
   couvre notamment croix, Quitter, échecs et processus enfants. La session durable, les checkpoints
   automatiques, l’arbitre global et le défaut historique Photo restent ouverts.
+- **Session durable, socle catalogue** : `87ca895` ajoute le schéma 28 après
+  [revue complémentaire Astra](../artifacts/v1-finalisation/durable-session-2026-10-17/astra-review.md).
+  Le compteur persistant réserve les générations sans changer la destination committée ; caméra,
+  sélection et destination sont enregistrées atomiquement. Une ancienne génération ne réécrit rien,
+  un retry exact reconnaît son reçu avant de revalider le document courant. Les checkpoints ne modifient
+  ni Annuler/Rétablir ni les reçus de contenu. Une caméra identique n'avance pas la révision.
+  La lecture distingue absence héritée, none explicite, sources, format inconnu, corruption et document
+  absent ; elle ne répare ni n'efface automatiquement. La sélection se normalise à la révision actuelle,
+  conserve tombstones et descendants cachés et retire un actif invisible ou supprimé.
+  [Preuves du lot](../artifacts/v1-finalisation/durable-session-2026-10-17/checkpoint.json) : 22 nouveaux
+  tests Rust, 296 tests catalogue réussis (24 ignorés) et 279 tests application réussis (16 ignorés).
+  Cinq scénarios arrêtent réellement un sous-processus : réservation seule, avant caméra, entre caméra
+  et session, avant commit et après commit sans réponse. Les deux scénarios pré-commit qui entourent
+  l'écriture de session vérifient le rollback intégral ; les reçus et le redo survivent. Le cas 100k est
+  sauvegardé puis restauré ; 520 checkpoints conservent les 512 reçus de contenu.
+  Les 107 cas navigateur et les contrôles stricts passent ; React Doctor reste à 82/100, zéro erreur,
+  29 avertissements. Après ces contrôles, seules trois fixtures Rust ont été ajustées : anciens schémas
+  25/26 reconstruits avec retrait des nouvelles tables, et ouverture des connexions avant la barrière
+  de concurrence. La suite catalogue complète et Clippy ont été relancés ; le code de production testé
+  par application/navigateur est identique. Les trois échecs initiaux de fixtures restent conservés.
+  [4 608 mesures optimisées](../artifacts/v1-finalisation/durable-session-2026-10-17/optimized/benchmark.json)
+  couvrent 0/1k/100k occurrences, prédicats compact et explicite, avec témoins lecture/sauvegarde existants.
+  À 100k, checkpoint avec réservation : p95 49,69 ms compact et 251,87 ms explicite, maximum explicite
+  503,90 ms ; lecture/restauration : p95 46,21 et 127,55 ms. Les témoins caméra seuls mesurent un travail
+  différent et ne qualifient pas le nouveau parcours. Échantillons bruts, p50/p95/p99/max/n/durée/SHA/machine
+  sont conservés ; cette série suit tous les tests/builds du lot, autres charges hôte non maîtrisées.
+  **Coût explicite 100k à améliorer avant activation ; aucun budget relâché ou qualifié.**
+  Le candidat vérifie 1 135 sources, trois exécutables arm64 et dix composants. Aucune fenêtre ni sonde
+  de session graphique n'a été exécutée. Aucun appel automatique aux nouvelles API n'est raccordé :
+  restent propriétaire natif d'enveloppe, fin de mouvement caméra, coalescence, arbitre global et reprise
+  sources/board. [Suite du raccordement](../artifacts/v1-finalisation/durable-session-2026-10-17/next-runtime-notes.md).
 - **Dernière tentative native** : le 17 octobre à 08 h 31, heure de Paris, le garde IORegistry
   a arrêté la campagne avant toute ouverture de l'application ; [zéro test natif exécuté](../artifacts/v1-finalisation/rename-recovery-diagnostic-2026-10-17/available-session-20261017T063136Z/summary.json).
   [CoreGraphics et AppKit](../artifacts/v1-finalisation/rename-recovery-diagnostic-2026-10-17/available-session-20261017T063136Z/coregraphics-observation.json)
@@ -421,7 +453,7 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
 | P2 Performance, F6      | Écritures de source regroupées dans `a1051d8`. Les diagnostics isolent les coûts d'index sur le même binaire ; objectif catalogue 50k de 100 ms au p95 non atteint.                                                                                                                                                                                                                                                                                                                                                                                                                | Choisir une optimisation avec ses coûts de lecture, mesurer en conditions maîtrisées et qualifier Undo/Redo, groupes, verrous et durabilité.                       |
 | P3 Fiabilité native, F1 | Concurrence Photo corrigée, quatre phases natives passées. Couverture générale antérieure : 86 cas en deux lots, premier lancement interrompu. Catégories de reprise du renommage conservées et testées dans `984b4a0`.                                                                                                                                                                                                                                                                                                                                                            | Reproduire et expliquer les échecs de focus et de reprise du renommage ; corbeille et campagne générale déterministe sur le candidat courant.                      |
 | P4 Structure et qualité | Polling worker stabilisé, réponses d'aperçu obsolètes rejetées ; régressions ciblées réussies, gate navigateur Photo ouvert. React Doctor conserve 27 avertissements à examiner et deux faux positifs justifiés.                                                                                                                                                                                                                                                                                                                                                                   | Extractions utiles, diagnostics applicables, boucle V1 ciblée ; conserver les gates complets.                                                                      |
-| P5 Parcours, F2–F5      | Ajout complet jusqu'à 50 000 identités, historique 27, sélection native et gestes de translation/taille implémentés. Rectangle, gestes et surfaces notes/groupes testés hors fenêtre ; texte raccordé à l’hôte, planificateur et GPU testés et mesurés séparément ; éditeur de notes implémenté et testé en navigateur/catalogue, recette native préparée ; Tauri texte, 1 536 et 5 001 préparés.                                                                                                                                                                                  | Recette Tauri du rectangle, texte des notes et édition notes/groupes, inspection Photo d'occurrence, reprise/fermeture de document, recette des parcours complets. |
+| P5 Parcours, F2–F5      | Ajout complet jusqu'à 50 000 identités, historique 27, socle de session 28 sans activation automatique, sélection native et gestes de translation/taille implémentés. Rectangle, gestes et surfaces notes/groupes testés hors fenêtre ; texte raccordé à l’hôte, planificateur et GPU testés et mesurés séparément ; éditeur de notes implémenté et testé en navigateur/catalogue, recette native préparée ; Tauri texte, 1 536 et 5 001 préparés.                                                                                                                                 | Recette Tauri du rectangle, texte des notes et édition notes/groupes, inspection Photo d'occurrence, reprise/fermeture de document, recette des parcours complets. |
 | P6 Production, F8       | Exécutables arm64 et paquet de diagnostic ; CSP configurée. Collecte de 492 paquets vérifiée, complétude ouverte. Parseur d'inventaire signé v2 testé mais non activé.                                                                                                                                                                                                                                                                                                                                                                                                             | CSP native, vérification Developer ID et inventaire compilé, worker autonome signé, notices finales et version du paquet.                                          |
 | P7 Recette macOS, F6–F7 | Aucun candidat installé qualifié sur corpus réel.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Formats, couleurs, performance de bout en bout, accessibilité, périphériques, mixed-DPI, veille, installation, migration et récupération.                          |
 | P8 DMG, F8              | Compte et certificat annoncés disponibles ; aucune identité valide trouvée dans la recherche par défaut de l'hôte.                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Résoudre l'accès au certificat, signer, notariser, agrafer le ticket, vérifier Gatekeeper et l'installation sur poste propre.                                      |
@@ -445,10 +477,11 @@ La commande d'ajout complet ne termine pas F3/F4/F5. Le périmètre retenu deman
   [Preuves et limites actuelles](../artifacts/v1-finalisation/board-text-host-2026-10-17/checkpoint.json).
 - **Inspection Photo d'une occurrence** : ouvrir une image du board puis revenir à sa caméra et sa
   sélection, en distinguant transformation de l'occurrence et retouche de l'image.
-- **Fermeture et reprise du document** : la sauvegarde au départ est implémentée. La récupération du
-  signet catalogue est testée par arrêt forcé ; les callbacks de fermeture/Quitter et la restauration
-  automatique ne sont pas implémentés. Leur contrat d'admission, de sauvegarde et de reprise a été
-  amendé après revue Astra ; caméra et sélection restent natives, sans écriture par frame.
+- **Fermeture et reprise du document** : sauvegarde au départ et callbacks de fermeture/Quitter sont
+  implémentés ; leur recette système reste ouverte. Le socle SQLite de session atomique et de sélection
+  durable est testé par arrêts forcés, sans activation automatique. Restent propriétaire natif de checkpoint,
+  fin de mouvement caméra, arbitre des intentions, reprise intégrée et coût des grands prédicats explicites.
+  Les contrats ont été relus par Astra ; caméra et sélection restent natives, sans écriture par frame.
 - **Composition complète** : sources multiples, sélection hors page, groupes/verrous, occurrences multiples,
   modification, Undo/Redo, fermeture et réouverture dans le même parcours utilisateur navigateur et natif.
 
@@ -492,9 +525,10 @@ ni un redémarrage de processus, ni les performances 50k. Les autres parcours re
   `completeForDistribution` reste faux. Les notices et la disponibilité des sources MPL ne sont pas
   intégrées au paquet. La licence MIT du projet ne ferme pas ces revues.
   Ce lot de notices conservait les sources applicatives, le harnais et les exécutables. Le candidat
-  courant est depuis reconstruit sur `7299a26` avec l’éditeur de notes, la protection de ses brouillons,
+  courant est depuis reconstruit sur `87ca895` avec l’éditeur de notes, la protection de ses brouillons,
   la reprise sources, l’ordre des publications, le registre des écritures incertaines, la conservation
-  des pages, la publication des révisions caméra au chrome et le départ documentaire natif.
+  des pages, la publication des révisions caméra au chrome, le départ documentaire et la fermeture
+  système natifs, puis le socle catalogue de session durable encore sans raccordement automatique.
 - **Recette et signature** : accès à une session Mac déverrouillée et à une identité Developer ID utilisable,
   puis essais du candidat installé. L'absence de poste Windows maintient P9 ouvert.
 
@@ -504,12 +538,12 @@ Toutes les campagnes sont locales et passent par Portly. Utiliser Node 22.23.2, 
 les outils verrouillés dans `.cache/quality-tools/bin`. Les tests natifs et les mesures de performance
 restent séquentiels ; la charge d'autres projets n'est pas maîtrisée. Voir [quality-strategy.md](quality-strategy.md).
 
-Le candidat E2E `462b224` et son lanceur sont prêts ; le gate navigateur Photo reste rouge. À la prochaine session réellement déverrouillée :
+Le candidat E2E `87ca895` et son lanceur sont prêts ; le gate navigateur Photo reste rouge. À la prochaine session réellement déverrouillée :
 lancer le parcours de publication native (mode `publication`), la reprise sources normale et avec rescan, le retour de recherche, la création/édition de notes avec confirmation d’abandon du brouillon et le parcours texte, les trois parcours de geste (rectangle, translation/taille et viewport, ce dernier incluant la sauvegarde caméra et sa publication au chrome, disponible seul en mode `camera`), le diagnostic de focus,
 la reprise du renommage, la corbeille, les sept cas natifs préparés, les trois cas du mode `departure`
 et l'ajout 5 001, en conservant tous les échecs. Ajouter la campagne spécifique des événements
 Close/Quit décrite ci-dessus ; le lanceur hérité ne remplace pas cette recette.
-Le [lanceur courant](../artifacts/v1-finalisation/native-close-2026-10-17/run-native.py)
+Le [lanceur courant](../artifacts/v1-finalisation/durable-session-2026-10-17/run-native.py)
 vérifie les sources, les trois exécutables, les dix composants et la disponibilité de la session avant l'ouverture.
 Les anciens lanceurs ne correspondent plus au candidat. La production reste à reconstruire après qualification ;
 une modification du code invalide les preuves affectées.

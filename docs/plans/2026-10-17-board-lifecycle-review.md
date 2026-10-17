@@ -534,3 +534,40 @@ couvre événements OS, producteurs en cours, panne de sauvegarde/fermeture, ré
 Le défaut historique Photo reste rouge. Le schéma, les crates du cœur et les dépendances sont inchangés ;
 la sélection durable, le checkpoint de session atomique, les checkpoints caméra automatiques et
 l’arbitre global restent les prochaines étapes de P5.
+
+## 13. Socle de session durable : implémenté le 17 octobre, activation native ouverte
+
+`87ca895` implémente le [contrat de schéma 28](2026-10-17-durable-session-schema.md), après revue
+complémentaire Astra en lecture seule. Le compteur n'est initialisé qu'à la migration. Réserver laisse
+la destination intacte ; le commit atomique écrit caméra/révision/session/reçu. Les anciennes générations
+ne touchent rien ; la dernière génération reconnaît son enveloppe avant toute validation dépendant du
+contenu courant. Le reçu reste reconnu après suppression de l'actif ou du document. Une génération
+dépassée conserve un résultat historique inconnu. Aucun reçu documentaire n'est évincé.
+
+La lecture distingue absence héritée, destination explicite, format inconnu, corruption et document
+absent. Elle ne rembobine pas le contenu et n'écrit aucune réparation. La normalisation filtre les
+exceptions étrangères/inconnues, conserve tombstones et descendants cachés, recalcule bornes/compteur
+et retire l'actif devenu invisible. Elle fonctionne dans la transaction de lecture courante et à 100k.
+
+[Checkpoint](../../artifacts/v1-finalisation/durable-session-2026-10-17/checkpoint.json) :
+22 nouveaux tests Rust, 296 tests catalogue réussis (24 ignorés), 279 tests application (16 ignorés),
+107 tests navigateur, contrôles stricts et React Doctor inchangé. Cinq arrêts de processus couvrent
+réservation seule et frontières de transaction, dont commit sans réponse. Les 512 reçus de contenu
+survivent à 520 checkpoints. Les tests d'anciens schémas ont été corrigés pour reconstruire les vraies
+tables 25/26 ; aucun contrôle de données n'est supprimé. Après les contrôles application/navigateur,
+seules trois fixtures de tests ont changé ; suite catalogue et Clippy ont été relancés.
+
+[4 608 mesures optimisées](../../artifacts/v1-finalisation/durable-session-2026-10-17/optimized/benchmark.json)
+isolent réservation, transaction et restauration, avec témoins existants sur les mêmes corpus.
+Checkpoint 100k : p95 49,69 ms compact, 251,87 ms explicite ; maximum explicite 503,90 ms.
+Lecture/restauration 100k : p95 46,21 ms compact, 127,55 ms explicite. Le coût des grandes sélections
+explicites reste à améliorer avant activation. Cette série suit les tests/builds ; autres charges hôte
+non maîtrisées. Elle ne mesure ni IPC, ni fin de mouvement, ni reprise de l'application. Aucun budget
+n'est relâché ou qualifié. Les rapports bruts et leur provenance sont conservés.
+
+Candidat E2E arm64 reconstruit, 1 135 sources, trois exécutables et dix composants vérifiés.
+Aucune session graphique sondée, aucune recette native exécutée. Le runtime ne publie encore aucun
+checkpoint de session : restent enveloppe native retenue, coalescence, fin de mouvement caméra,
+arbitre global et reprise intégrée sources/Moodboards. La lecture des catalogues migrés est refusée
+par les lecteurs récents limités au schéma 27 ; les anciens builds de développement ne sont pas une
+voie de retour prise en charge. [Notes de raccordement](../../artifacts/v1-finalisation/durable-session-2026-10-17/next-runtime-notes.md).

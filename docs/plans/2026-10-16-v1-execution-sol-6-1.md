@@ -181,6 +181,12 @@ Découper les restes F2–F5 en livraisons verticales vérifiables :
 6. **Fermeture et reprise :** sauvegarder au départ et à la fermeture de fenêtre, rouvrir après arrêt forcé,
    vérifier migrations et Annuler/Rétablir durable.
 
+Au 17 octobre, `462b224` raccorde fermeture/Quitter et `87ca895` apporte le socle catalogue de session
+atomique au schéma 28 après revue Astra. Les arrêts forcés sont testés au niveau SQLite ; l'activation
+automatique, son propriétaire natif, l'arbitre des intentions et la recette système restent ouverts.
+Le checkpoint de 100k identités explicites atteint p95 251,87 ms dans la mesure locale : améliorer ce
+coût avant activation, sans relâcher les budgets. [Contrat, preuves et suite](2026-10-17-durable-session-schema.md).
+
 Sol high réalise le chrome ; Sol xhigh traite catalogue, moteur et reprise. Les frontières de `AGENTS.md`
 restent obligatoires : caméra, picking, culling, LOD et animation dans Rust ; worker séparé ; pas de pixels,
 de base64 ou de caméra par frame dans l'IPC. Base UI, StyleX, Effect et les thèmes Quiet Gallery sont conservés.
