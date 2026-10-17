@@ -241,13 +241,16 @@ fn load_sidecar_spec(
     target: RuntimeTarget,
 ) -> Result<(SidecarSpec, RuntimeDescriptorIdentity), FileTypeHostError> {
     let directory = canonicalize_directory(directory)?;
+    let runtime_directory = atlas_file_type_runtime_layout::runtime_directory(&directory)
+        .ok_or(FileTypeHostError::Unavailable)?;
+    let runtime_directory = canonicalize_directory(&runtime_directory)?;
     let sidecar_path = directory.join(target.sidecar_name());
     let sidecar_hash = hash_regular_file(&sidecar_path)?;
     let sidecar =
         ExpectedArtifact::new(sidecar_path, sidecar_hash).map_err(|_error| FileTypeHostError::Unavailable)?;
     let mut runtimes = Vec::new();
     for (name, expected_hash) in target.pinned_runtime_artifacts() {
-        let path = directory.join(name);
+        let path = runtime_directory.join(name);
         let hash = hash_regular_file(&path)?;
         if hash != *expected_hash.as_bytes() {
             return Err(FileTypeHostError::Unavailable);
@@ -581,6 +584,65 @@ mod tests {
         let stage = std::env::var_os(CANONICAL_SIDECAR_DIR_ENV).unwrap_or_else(|| {
             unreachable!("set INFINITE_VIEWER_FILE_TYPE_SIDECAR_DIR to a staged sidecar directory")
         });
+        let (spec, identity) = load_sidecar_spec(Path::new(&stage), target())
+            .unwrap_or_else(|error| unreachable!("staged sidecar spec must load: {error:?}"));
+        assert_sidecar_publishes_png(spec, identity).await;
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires an explicitly provisioned release Magika/ONNX stage; launches its copied worker"]
+    async fn bundled_sidecar_publishes_png_after_scan() {
+        let stage = std::env::var_os(CANONICAL_SIDECAR_DIR_ENV).map_or_else(
+            || unreachable!("provide the staged sidecar explicitly"),
+            PathBuf::from,
+        );
+        let bundle = TempDir::new().unwrap_or_else(|error| unreachable!("bundle fixture: {error}"));
+        let contents = bundle.path().join("Relocated Gallery.app/Contents");
+        let executables = contents.join("MacOS");
+        let frameworks = contents.join("Frameworks");
+        std::fs::create_dir_all(&executables).unwrap_or_else(|error| unreachable!("bundle fixture: {error}"));
+        std::fs::create_dir_all(&frameworks).unwrap_or_else(|error| unreachable!("bundle fixture: {error}"));
+        std::fs::copy(
+            stage.join(target().sidecar_name()),
+            executables.join(target().sidecar_name()),
+        )
+        .unwrap_or_else(|error| unreachable!("sidecar fixture: {error}"));
+        for (name, _) in target().pinned_runtime_artifacts() {
+            std::fs::copy(stage.join(name), frameworks.join(name))
+                .unwrap_or_else(|error| unreachable!("runtime fixture: {error}"));
+        }
+        let (spec, identity) = discover_sidecar_spec(
+            |_| None,
+            Some(&executables.join("infinite-viewer")),
+            None,
+            target(),
+        )
+        .unwrap_or_else(|| unreachable!("bundle must resolve without environment or workspace fallback"));
+        assert_sidecar_publishes_png(spec, identity).await;
+
+        let altered = frameworks.join("altered-runtime");
+        std::fs::write(&altered, b"altered-runtime")
+            .unwrap_or_else(|error| unreachable!("altered fixture: {error}"));
+        std::fs::rename(altered, frameworks.join("libonnxruntime.dylib"))
+            .unwrap_or_else(|error| unreachable!("replace fixture: {error}"));
+        std::fs::copy(
+            stage.join("libonnxruntime.dylib"),
+            executables.join("libonnxruntime.dylib"),
+        )
+        .unwrap_or_else(|error| unreachable!("adjacent bait: {error}"));
+        assert!(
+            discover_sidecar_spec(
+                |_| None,
+                Some(&executables.join("infinite-viewer")),
+                None,
+                target(),
+            )
+            .is_none()
+        );
+    }
+
+    async fn assert_sidecar_publishes_png(spec: SidecarSpec, identity: RuntimeDescriptorIdentity) {
         let images = TempDir::new().unwrap_or_else(|error| unreachable!("image fixture directory: {error}"));
         std::fs::write(
             images.path().join("sample.png"),
@@ -593,8 +655,6 @@ mod tests {
             .unwrap_or_else(|error| unreachable!("catalog must open: {error}"));
         let (root_id, generation, location_id) = scan_png(&mut catalog, images.path());
         drop(catalog);
-        let (spec, identity) = load_sidecar_spec(Path::new(&stage), target())
-            .unwrap_or_else(|error| unreachable!("staged sidecar spec must load: {error:?}"));
         let catalog = CatalogStore::open(&CatalogStoreConfig::local_default(catalog_path.clone()))
             .unwrap_or_else(|error| unreachable!("coordinator catalog must open: {error}"));
         let cache_descriptor = identity

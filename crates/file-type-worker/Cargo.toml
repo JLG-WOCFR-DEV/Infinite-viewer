@@ -24,6 +24,7 @@ required-features = [ "magika-runtime" ]
 workspace = true
 
 [dependencies]
+atlas-file-type-runtime-layout = { package = "infinite-viewer-file-type-runtime-layout", path = "../file-type-runtime-layout" }
 atlas-file-type-protocol = { path = "../file-type-protocol" }
 atlas-native-file-id = { package = "infinite-viewer-native-file-id", path = "../native-file-id" }
 magika = { workspace = true, optional = true }

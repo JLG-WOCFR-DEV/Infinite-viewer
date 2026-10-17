@@ -899,3 +899,34 @@ fn production_spec_requires_the_platform_runtime_count() {
         assert!(two.is_ok());
     }
 }
+
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn altered_bundle_worker_or_runtime_is_rejected_before_spawn() {
+    for alter_worker in [false, true] {
+        let directory = TempDir::new().unwrap_or_else(|error| unreachable!("fixture: {error}"));
+        let contents = directory.path().join("Viewer.app/Contents");
+        let executables = contents.join("MacOS");
+        let frameworks = contents.join("Frameworks");
+        std::fs::create_dir_all(&executables).unwrap_or_else(|error| unreachable!("fixture: {error}"));
+        std::fs::create_dir_all(&frameworks).unwrap_or_else(|error| unreachable!("fixture: {error}"));
+        let worker = executables.join("atlas-file-type-worker");
+        let runtime = frameworks.join("libonnxruntime.dylib");
+        std::fs::copy(executable(), &worker).unwrap_or_else(|error| unreachable!("fixture: {error}"));
+        std::fs::write(&runtime, b"expected runtime")
+            .unwrap_or_else(|error| unreachable!("fixture: {error}"));
+        let spec = SidecarSpec::new(artifact(&worker), [artifact(&runtime)], ["success"])
+            .unwrap_or_else(|error| unreachable!("bundle spec: {error}"));
+        std::fs::write(if alter_worker { &worker } else { &runtime }, b"altered")
+            .unwrap_or_else(|error| unreachable!("fixture mutation: {error}"));
+        let supervisor =
+            FileTypeSupervisor::new(spec, config(Duration::from_secs(1), Duration::from_secs(1), 0));
+        assert_eq!(
+            supervisor
+                .detect(request(), &SupervisorCancellation::default())
+                .await,
+            Err(SupervisorError::Integrity)
+        );
+        assert_eq!(supervisor.metrics().starts(), 0);
+    }
+}

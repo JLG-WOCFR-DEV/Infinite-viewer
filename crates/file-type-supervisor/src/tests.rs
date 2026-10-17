@@ -8,6 +8,40 @@ use uuid::Uuid;
 
 use super::*;
 
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_bundle_runtime_belongs_to_the_same_contents_directory() {
+    let directory = TempDir::new().unwrap_or_else(|error| unreachable!("fixture: {error}"));
+    let contents = directory.path().join("Viewer.app/Contents");
+    let executable = ExpectedArtifact::new(contents.join("MacOS/atlas-file-type-worker"), [1; 32])
+        .unwrap_or_else(|error| unreachable!("fixture: {error}"));
+    let runtime = ExpectedArtifact::new(contents.join("Frameworks/libonnxruntime.dylib"), [2; 32])
+        .unwrap_or_else(|error| unreachable!("fixture: {error}"));
+    assert!(SidecarSpec::new(executable, [runtime], [] as [OsString; 0]).is_ok());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_bundle_rejects_adjacent_cross_bundle_and_traversal_runtimes() {
+    let directory = TempDir::new().unwrap_or_else(|error| unreachable!("fixture: {error}"));
+    let executable = ExpectedArtifact::new(
+        directory
+            .path()
+            .join("Viewer.app/Contents/MacOS/atlas-file-type-worker"),
+        [1; 32],
+    )
+    .unwrap_or_else(|error| unreachable!("fixture: {error}"));
+    for relative in [
+        "Viewer.app/Contents/MacOS/libonnxruntime.dylib",
+        "Other.app/Contents/Frameworks/libonnxruntime.dylib",
+        "Viewer.app/Contents/Frameworks/../Frameworks/libonnxruntime.dylib",
+    ] {
+        let runtime = ExpectedArtifact::new(directory.path().join(relative), [2; 32])
+            .unwrap_or_else(|error| unreachable!("fixture: {error}"));
+        assert!(SidecarSpec::new(executable.clone(), [runtime], [] as [OsString; 0]).is_err());
+    }
+}
+
 #[test]
 fn shutdown_ack_already_queued_is_observed_when_the_actor_resumes_at_deadline() {
     let (completed, receipt) = mpsc::sync_channel(1);

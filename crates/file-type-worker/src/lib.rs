@@ -190,9 +190,9 @@ pub enum WorkerStartupError {
     DetectorUnavailable,
 }
 
-/// File name of the ONNX Runtime library that must sit next to the sidecar.
+/// Platform file name of the ONNX Runtime library.
 #[must_use]
-pub const fn adjacent_runtime_file_name() -> &'static str {
+pub const fn runtime_file_name() -> &'static str {
     #[cfg(target_os = "macos")]
     {
         "libonnxruntime.dylib"
@@ -207,25 +207,29 @@ pub const fn adjacent_runtime_file_name() -> &'static str {
     }
 }
 
-/// Resolves the application-owned ONNX Runtime path next to the sidecar.
-#[must_use]
-pub fn adjacent_runtime_path(directory: &Path) -> PathBuf {
-    directory.join(adjacent_runtime_file_name())
-}
-
-/// Rejects a missing or non-regular adjacent runtime before native loading.
+/// Resolves and checks the application-derived runtime before native loading.
+///
+/// A macOS app uses `Contents/Frameworks`, without fallback to `Contents/MacOS`. Standalone
+/// stages retain the adjacent layout. The supervisor separately verifies the expected digest.
 ///
 /// `ort::init_from` can hang on Linux when the library path does not exist. The sidecar therefore
 /// fails closed on metadata before asking the native loader to open the file.
 ///
 /// # Errors
 ///
-/// Returns [`WorkerStartupError::RuntimeUnavailable`] when the adjacent library is missing, not a
-/// regular file, or cannot be inspected.
-pub fn require_adjacent_runtime(directory: &Path) -> Result<PathBuf, WorkerStartupError> {
-    let path = adjacent_runtime_path(directory);
-    let metadata = std::fs::metadata(&path).map_err(|_| WorkerStartupError::RuntimeUnavailable)?;
-    if !metadata.is_file() {
+/// Returns [`WorkerStartupError::RuntimeUnavailable`] for an invalid layout, a missing or
+/// non-regular library, a symbolic link at the runtime directory or file, or an inspection error.
+pub fn require_runtime(directory: &Path) -> Result<PathBuf, WorkerStartupError> {
+    let runtime_directory = atlas_file_type_runtime_layout::runtime_directory(directory)
+        .ok_or(WorkerStartupError::RuntimeUnavailable)?;
+    let directory_metadata =
+        std::fs::symlink_metadata(&runtime_directory).map_err(|_| WorkerStartupError::RuntimeUnavailable)?;
+    if !directory_metadata.is_dir() || directory_metadata.file_type().is_symlink() {
+        return Err(WorkerStartupError::RuntimeUnavailable);
+    }
+    let path = runtime_directory.join(runtime_file_name());
+    let metadata = std::fs::symlink_metadata(&path).map_err(|_| WorkerStartupError::RuntimeUnavailable)?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
         return Err(WorkerStartupError::RuntimeUnavailable);
     }
     Ok(path)
@@ -321,7 +325,7 @@ mod tests {
 
     #[test]
     fn adjacent_runtime_name_is_platform_specific() {
-        let name = adjacent_runtime_file_name();
+        let name = runtime_file_name();
         #[cfg(target_os = "linux")]
         assert_eq!(name, "libonnxruntime.so");
         #[cfg(target_os = "macos")]
@@ -336,7 +340,7 @@ mod tests {
         let directory =
             TempDir::new().unwrap_or_else(|error| unreachable!("temporary directory must exist: {error}"));
         assert_eq!(
-            require_adjacent_runtime(directory.path()),
+            require_runtime(directory.path()),
             Err(WorkerStartupError::RuntimeUnavailable)
         );
     }
@@ -345,10 +349,10 @@ mod tests {
     fn directory_adjacent_runtime_is_rejected() {
         let directory =
             TempDir::new().unwrap_or_else(|error| unreachable!("temporary directory must exist: {error}"));
-        let path = directory.path().join(adjacent_runtime_file_name());
+        let path = directory.path().join(runtime_file_name());
         fs::create_dir(&path).unwrap_or_else(|error| unreachable!("fixture directory must create: {error}"));
         assert_eq!(
-            require_adjacent_runtime(directory.path()),
+            require_runtime(directory.path()),
             Err(WorkerStartupError::RuntimeUnavailable)
         );
     }
@@ -357,12 +361,71 @@ mod tests {
     fn regular_adjacent_runtime_file_is_accepted() {
         let directory =
             TempDir::new().unwrap_or_else(|error| unreachable!("temporary directory must exist: {error}"));
-        let path = directory.path().join(adjacent_runtime_file_name());
+        let path = directory.path().join(runtime_file_name());
         fs::write(&path, b"placeholder")
             .unwrap_or_else(|error| unreachable!("fixture runtime must write: {error}"));
-        let resolved = require_adjacent_runtime(directory.path())
+        let resolved = require_runtime(directory.path())
             .unwrap_or_else(|error| unreachable!("regular runtime must be accepted: {error}"));
         assert_eq!(resolved, path);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_bundle_loads_runtime_from_frameworks() {
+        let directory = TempDir::new().unwrap_or_else(|error| unreachable!("fixture: {error}"));
+        let contents = directory.path().join("Viewer.app/Contents");
+        let executables = contents.join("MacOS");
+        let frameworks = contents.join("Frameworks");
+        fs::create_dir_all(&executables).unwrap_or_else(|error| unreachable!("fixture: {error}"));
+        fs::create_dir_all(&frameworks).unwrap_or_else(|error| unreachable!("fixture: {error}"));
+        let runtime = frameworks.join(runtime_file_name());
+        fs::write(&runtime, b"placeholder").unwrap_or_else(|error| unreachable!("fixture: {error}"));
+        assert_eq!(require_runtime(&executables), Ok(runtime));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_bundle_does_not_fall_back_to_an_adjacent_runtime() {
+        let directory = TempDir::new().unwrap_or_else(|error| unreachable!("fixture: {error}"));
+        let executables = directory.path().join("Viewer.app/Contents/MacOS");
+        fs::create_dir_all(&executables).unwrap_or_else(|error| unreachable!("fixture: {error}"));
+        fs::write(executables.join(runtime_file_name()), b"adjacent-bait")
+            .unwrap_or_else(|error| unreachable!("fixture: {error}"));
+        assert_eq!(
+            require_runtime(&executables),
+            Err(WorkerStartupError::RuntimeUnavailable)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symbolic_link_runtime_is_rejected_before_loading() {
+        let directory = TempDir::new().unwrap_or_else(|error| unreachable!("fixture: {error}"));
+        let target = directory.path().join("target");
+        fs::write(&target, b"placeholder").unwrap_or_else(|error| unreachable!("fixture: {error}"));
+        std::os::unix::fs::symlink(target, directory.path().join(runtime_file_name()))
+            .unwrap_or_else(|error| unreachable!("fixture: {error}"));
+        assert_eq!(
+            require_runtime(directory.path()),
+            Err(WorkerStartupError::RuntimeUnavailable)
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn symbolic_link_frameworks_directory_is_rejected() {
+        let directory = TempDir::new().unwrap_or_else(|error| unreachable!("fixture: {error}"));
+        let contents = directory.path().join("Viewer.app/Contents");
+        let executables = contents.join("MacOS");
+        fs::create_dir_all(&executables).unwrap_or_else(|error| unreachable!("fixture: {error}"));
+        fs::write(executables.join(runtime_file_name()), b"adjacent-bait")
+            .unwrap_or_else(|error| unreachable!("fixture: {error}"));
+        std::os::unix::fs::symlink(&executables, contents.join("Frameworks"))
+            .unwrap_or_else(|error| unreachable!("fixture: {error}"));
+        assert_eq!(
+            require_runtime(&executables),
+            Err(WorkerStartupError::RuntimeUnavailable)
+        );
     }
 
     struct FakeClassifier {

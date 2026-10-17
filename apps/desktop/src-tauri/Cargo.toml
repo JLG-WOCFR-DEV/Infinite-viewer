@@ -69,6 +69,7 @@ atlas-native-file-id = { package = "infinite-viewer-native-file-id", path = "../
 atlas-file-type-core = { path = "../../../crates/file-type-core" }
 atlas-file-type-coordinator = { path = "../../../crates/file-type-coordinator" }
 atlas-file-type-runtime-inventory = { path = "../../../crates/file-type-runtime-inventory" }
+atlas-file-type-runtime-layout = { package = "infinite-viewer-file-type-runtime-layout", path = "../../../crates/file-type-runtime-layout" }
 atlas-file-type-scheduler = { path = "../../../crates/file-type-scheduler" }
 atlas-file-type-supervisor = { path = "../../../crates/file-type-supervisor" }
 atlas-rename-core = { package = "infinite-viewer-rename-core", path = "../../../crates/rename-core" }

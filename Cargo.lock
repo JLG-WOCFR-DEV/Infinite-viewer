@@ -331,6 +331,7 @@ version = "0.0.1"
 dependencies = [
  "atlas-file-type-core",
  "atlas-file-type-protocol",
+ "infinite-viewer-file-type-runtime-layout",
  "infinite-viewer-native-file-id",
  "infinite-viewer-native-path-key",
  "sha2",
@@ -345,6 +346,7 @@ name = "atlas-file-type-worker"
 version = "0.0.1"
 dependencies = [
  "atlas-file-type-protocol",
+ "infinite-viewer-file-type-runtime-layout",
  "infinite-viewer-native-file-id",
  "libc",
  "magika",
@@ -2715,6 +2717,7 @@ dependencies = [
  "infinite-viewer-app",
  "infinite-viewer-cache-store",
  "infinite-viewer-catalog-store",
+ "infinite-viewer-file-type-runtime-layout",
  "infinite-viewer-geometry-core",
  "infinite-viewer-library-scanner",
  "infinite-viewer-media-protocol",
@@ -2747,6 +2750,10 @@ dependencies = [
  "wgpu",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "infinite-viewer-file-type-runtime-layout"
+version = "0.0.1"
 
 [[package]]
 name = "infinite-viewer-geometry-core"

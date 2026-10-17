@@ -54,11 +54,14 @@ impl fmt::Debug for SidecarSpec {
 }
 
 impl SidecarSpec {
-    /// Creates a launch specification with pinned sidecar and adjacent runtime SHA-256 hashes.
+    /// Creates a launch specification with pinned sidecar and runtime SHA-256 hashes.
+    ///
+    /// A macOS app uses its sibling `Contents/Frameworks`; standalone stages remain adjacent.
     ///
     /// # Errors
     ///
-    /// Returns a redacted configuration error for a relative executable or more than eight args.
+    /// Returns a redacted configuration error for inconsistent artifact locations or counts,
+    /// a relative executable, or more than eight args.
     pub fn new(
         executable: ExpectedArtifact,
         runtimes: impl IntoIterator<Item = ExpectedArtifact>,
@@ -66,7 +69,7 @@ impl SidecarSpec {
     ) -> Result<Self, SupervisorConfigError> {
         let runtimes: Vec<ExpectedArtifact> = runtimes.into_iter().collect();
         let arguments: Vec<OsString> = arguments.into_iter().map(Into::into).collect();
-        if arguments.len() > 8 || !artifacts_are_adjacent(&executable, &runtimes) {
+        if arguments.len() > 8 || !artifacts_share_runtime_layout(&executable, &runtimes) {
             return Err(SupervisorConfigError::Launch);
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -894,15 +897,19 @@ fn receive_shutdown_ack(
     matches!(decode_response(&payload), Ok(WorkerResponse::ShutdownAck))
 }
 
-fn artifacts_are_adjacent(executable: &ExpectedArtifact, runtimes: &[ExpectedArtifact]) -> bool {
-    let Some(parent) = executable.path.parent() else {
+fn artifacts_share_runtime_layout(executable: &ExpectedArtifact, runtimes: &[ExpectedArtifact]) -> bool {
+    let Some(directory) = executable
+        .path
+        .parent()
+        .and_then(atlas_file_type_runtime_layout::runtime_directory)
+    else {
         return false;
     };
     runtimes.iter().all(|runtime| {
         runtime
             .path
             .parent()
-            .is_some_and(|runtime_parent| runtime_parent == parent)
+            .is_some_and(|runtime_parent| runtime_parent == directory)
     })
 }
 

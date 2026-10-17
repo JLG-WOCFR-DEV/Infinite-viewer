@@ -3,9 +3,7 @@
 use std::env;
 use std::io;
 
-use atlas_file_type_worker::{
-    MagikaClassifier, WorkerEngine, WorkerStartupError, require_adjacent_runtime, serve,
-};
+use atlas_file_type_worker::{MagikaClassifier, WorkerEngine, WorkerStartupError, require_runtime, serve};
 
 fn main() {
     if let Err(error) = run() {
@@ -19,7 +17,7 @@ fn run() -> Result<(), WorkerStartupError> {
     let directory = executable
         .parent()
         .ok_or(WorkerStartupError::RuntimeUnavailable)?;
-    let runtime = require_adjacent_runtime(directory)?;
+    let runtime = require_runtime(directory)?;
     let committed = ort::init_from(runtime)
         .map_err(|_| WorkerStartupError::RuntimeUnavailable)?
         .commit();
