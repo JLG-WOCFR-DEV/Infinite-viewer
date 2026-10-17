@@ -674,6 +674,8 @@ impl ViewportHost {
             }
         }
         self.last_payload.clone_from(payload);
+        self.renderer
+            .set_board_light_theme(&self.queue, payload.theme == atlas_app::ThemeMode::Light);
         #[cfg(any(windows, target_os = "linux"))]
         let (target_width, target_height) = self.surface_extent(payload)?;
         #[cfg(not(any(windows, target_os = "linux")))]
@@ -1376,7 +1378,7 @@ impl ViewportHost {
                 .filter(|source| active_item_key == Some(source.asset_key))
         });
         let previous_focus_rect = self.current_focus_world_rect();
-        self.renderer.set_scene(&self.queue, &assets);
+        self.set_renderer_scene(&assets)?;
         self.update_fitted_focus(
             active_item_key,
             previous_focus_rect,

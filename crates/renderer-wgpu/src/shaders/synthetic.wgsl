@@ -237,6 +237,13 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     }
     discard;
   }
+  if (input.flags & (2048u | 4096u)) != 0u {
+    // Real document surfaces use their canonical rectangle and rotation, without photo edits.
+    if min(edge_css.x, edge_css.y) < 0.0 { discard; }
+    if min(edge_css.x, edge_css.y) < 1.0 { return input.uv_rect; }
+    if (input.flags & 4096u) != 0u { discard; }
+    return input.color;
+  }
   let valid_source = source_uv_is_valid(input.source_uv);
   let texture_extent = select(vec2<f32>(textureDimensions(atlas_texture)), vec2<f32>(textureDimensions(detail_texture)), has_detail);
   let pixel_position = input.source_uv * input.uv_rect.zw * texture_extent;

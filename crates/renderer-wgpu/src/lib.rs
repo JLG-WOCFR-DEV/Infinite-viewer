@@ -5,6 +5,15 @@
 )]
 
 mod atlas;
+#[path = "board-visuals.rs"]
+mod board_visuals;
+pub use board_visuals::BoardVisualKind;
+#[cfg(test)]
+#[path = "board-visuals-bench.rs"]
+mod board_visuals_bench;
+#[cfg(test)]
+#[path = "board-visuals-tests.rs"]
+mod board_visuals_tests;
 mod gallery;
 mod marquee;
 #[cfg(test)]
@@ -391,6 +400,8 @@ pub struct SyntheticRenderer {
     render_origin: [f64; 2],
     scene_is_explicit: bool,
     scene_assets: Vec<SceneAsset>,
+    board_visuals: HashMap<u128, BoardVisualKind>,
+    board_light_theme: bool,
     grid_layout: Option<GridLayout>,
     scene_nodes: Vec<SceneNode>,
     scene_node_asset_indices: Vec<usize>,
@@ -674,6 +685,8 @@ impl SyntheticRenderer {
             render_origin: [0.0; 2],
             scene_is_explicit: false,
             scene_assets: Vec::new(),
+            board_visuals: HashMap::new(),
+            board_light_theme: false,
             grid_layout: None,
             scene_nodes: Vec::new(),
             scene_node_asset_indices: Vec::new(),
@@ -728,6 +741,11 @@ impl SyntheticRenderer {
     }
 
     pub fn set_scene(&mut self, queue: &wgpu::Queue, assets: &[SceneAsset]) {
+        self.board_visuals.clear();
+        self.set_scene_content(queue, assets);
+    }
+
+    fn set_scene_content(&mut self, queue: &wgpu::Queue, assets: &[SceneAsset]) {
         let mut active_keys = assets
             .iter()
             .take(self.capacity as usize)
@@ -1723,6 +1741,7 @@ impl SyntheticRenderer {
                 instance.rect = gpu_relative_rect(instance.rect.map(f64::from), self.render_origin);
             }
         }
+        self.apply_board_visuals(&mut instances);
         queue.write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(&instances));
         self.stats.instance_count = u32::try_from(instances.len()).unwrap_or(self.capacity);
         self.stats.upload_bytes = self

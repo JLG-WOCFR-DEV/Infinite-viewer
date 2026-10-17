@@ -23,6 +23,27 @@ pub enum BoardSelectionAction {
     Point { point: glam::Vec2, toggle: bool },
 }
 impl ViewportHost {
+    pub(super) fn set_renderer_scene(&mut self, assets: &[renderer_wgpu::SceneAsset]) -> Result<(), String> {
+        if let Some(board) = &self.board_content {
+            let visuals = board
+                .nodes
+                .iter()
+                .filter_map(|row| {
+                    let kind = match row.node.kind {
+                        BoardNodeKind::Asset => return None,
+                        BoardNodeKind::Note => renderer_wgpu::BoardVisualKind::Note,
+                        BoardNodeKind::Group => renderer_wgpu::BoardVisualKind::Group,
+                    };
+                    Some((super::stable_asset_key(&row.node.id.uuid().to_string()), kind))
+                })
+                .collect::<Vec<_>>();
+            self.renderer.set_board_scene(&self.queue, assets, &visuals)?;
+        } else {
+            self.renderer.set_scene(&self.queue, assets);
+        }
+        Ok(())
+    }
+
     pub fn board_selection_request(
         &mut self,
         id: uuid::Uuid,
@@ -376,7 +397,7 @@ impl ViewportHost {
                     count: cell.count,
                     radius_css: crate::viewport_board_runtime::overview_radius_css(cell.count),
                     color,
-                    force: overview.visible_nodes > 1024 || cell.non_image_count > 0,
+                    force: overview.visible_nodes > 1024,
                 })
                 .collect()
         });
@@ -384,7 +405,6 @@ impl ViewportHost {
         let assets = board
             .nodes
             .iter()
-            .filter(|row| row.node.kind == BoardNodeKind::Asset)
             .enumerate()
             .map(|(index, row)| {
                 let source = row.resource.as_ref();
@@ -428,10 +448,11 @@ impl ViewportHost {
                         .board_selections
                         .get(&board.context.id)
                         .is_some_and(|s| s.active == Some(row.node.id) && s.token.contains(row.node.id)),
-                    accessibility_label: if source.is_some() {
-                        "Image du document".into()
-                    } else {
-                        "Image manquante".into()
+                    accessibility_label: match row.node.kind {
+                        BoardNodeKind::Note => "Note du document".into(),
+                        BoardNodeKind::Group => "Groupe du document".into(),
+                        BoardNodeKind::Asset if source.is_some() => "Image du document".into(),
+                        BoardNodeKind::Asset => "Image manquante".into(),
                     },
                     source_width: source.and_then(|s| s.width),
                     source_height: source.and_then(|s| s.height),
