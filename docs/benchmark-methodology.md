@@ -257,3 +257,31 @@ chronological observations, sample and warmup counts, duration and nearest-rank 
 With twelve retained observations, both p95 and p99 equal the maximum; these are diagnostic results,
 not a stable tail-latency qualification. `performanceGatePassed` remains false and the production cache
 policy and existing budgets remain unchanged.
+
+## Grouped source evidence comparison
+
+Schema 5 retains the `catalogue-append-sql-cache-diagnostic` profile and all existing fields. Production
+now inserts recovery metadata once for the new visible suffix after inserting every node, inside the
+same writer transaction. `sourceEvidence` is therefore one write-phase entry and one statement run per
+append, rather than one per occurrence. Node inserts still execute per occurrence and keep their spatial
+triggers. Old schema-4 counts remain valid for the old implementation; do not compare run counts as row
+counts across these versions. Parent/child duration partitions and observer-disabled behavior are tested.
+
+The [binary comparison](../artifacts/v1-finalisation/board-append-batch-2026-10-17/comparison/summary.json)
+uses the reopened probe with identical default cache settings, independent copies of the same closed
+seed per source and a fresh process per observation. Baseline and candidate alternate order; both receive
+two whole-process warmups and twelve retained observations per source. Preserve unfavorable samples and
+all warmups. Whole-process peak RSS includes replay and assertions; before/after snapshots do not isolate
+SQLite allocations. The host workload is uncontrolled and system file caches are not flushed.
+
+Each child dynamically records the checkout SHA at measurement time. For a preserved baseline executable,
+that is not its compiled source identity. The orchestrator records and verifies separate
+`binarySourceGitSha`, `binarySha256`, baseline source hashes against the Git tree, candidate input hashes
+and unchanged binaries. Use that compiled identity when attributing the comparison. Its scope is a modest
+catalogue optimization, not IPC/GPU qualification or proof of the unchanged 100 ms product objective.
+
+The separate [sample analysis](../artifacts/v1-finalisation/board-append-profile-2026-10-17/analysis.json)
+counts inclusive stack presence only within explicitly symbolized append frames. Nested matching frames
+count once per observation, but categories overlap. These are sampled wall observations, not additive CPU
+percentages. The library capture has no explicit append frame and cannot attribute its cost; absent or
+inlined symbols cannot prove zero work. Sampling perturbs timings and never replaces the unprofiled runs.

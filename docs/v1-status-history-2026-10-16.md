@@ -1028,3 +1028,75 @@ La prochaine optimisation doit isoler les écritures de nœuds, leurs index spat
 de source, sans affaiblir l’historique ni les transactions. Le banc n’ajoute aucun code au produit ;
 les sources frontend des 96 tests navigateur et les empreintes des binaires natifs précédents restent
 identiques. La recette native des aperçus et la distribution restent ouvertes.
+
+## 17 octobre — Métadonnées de récupération regroupées pour l’ajout complet
+
+Le [profil échantillonné](../artifacts/v1-finalisation/board-append-profile-2026-10-17/analysis.json)
+observe le binaire optimisé de référence. La capture bibliothèque ne contient aucune frame explicite
+d’ajout : elle ne permet pas d’en attribuer le coût. La capture requête contient 1 060 observations
+dans cette fonction, dont 283 avec `pagerStress`, 245 avec `pwrite`, 135 avec `readDbPage`, 130 avec
+`pread` et 82 avec `rtreeUpdate`. Ces catégories se recouvrent et mesurent une présence dans les piles,
+pas des parts CPU additives. Les durées perturbées par l’échantillonneur ne remplacent pas le banc
+sans observation. L’absence de symbole explicite du calcul des bornes n’établit pas un coût nul.
+
+`a1051d8` regroupe les métadonnées de récupération en un `INSERT … SELECT` après les insertions de
+nœuds, dans la même transaction immédiate. Le suffixe des nouveaux ordres visibles borne la sélection ;
+`present=1` exclut les occurrences cachées après Annuler, dont les ordres peuvent être réutilisés.
+Le nombre écrit doit correspondre au nombre demandé, sinon toute l’opération est annulée.
+Identités, placement, triggers spatiaux, schéma 27, reçus et historique restent inchangés.
+Le cache de production conserve sa valeur par défaut de 2 000 Kio.
+
+Deux contrats passent avant et après l’optimisation : conservation des 14 champs figés des anciennes
+occurrences, cachées ou d’un autre document, et rollback des huit tables après un échec `ABORT` ou
+une ligne ignorée. Une relance conserve l’identité de l’opération ; Annuler/Rétablir et réouverture
+vérifient l’ordre exact. Les [gates catalogue](../artifacts/v1-finalisation/board-append-batch-2026-10-17/quality-first/summary.json)
+passent : format, Clippy strict, **256 tests réussis et 20 ignorés**. Les trois cas 50k lents terminent
+entre 36,80 et 56,46 s ; les anciens timeouts ne sont pas effacés ni les délais augmentés.
+
+La [comparaison optimisée](../artifacts/v1-finalisation/board-append-batch-2026-10-17/comparison/summary.json)
+utilise le banc de réouverture, deux catalogues préparés séparément, puis une copie indépendante et
+un processus neuf par observation. Elle termine en **410,39 s** : 58 processus, deux chauffes et douze
+mesures conservées pour chacune des quatre combinaisons source/version. L’ordre s’inverse à chaque
+itération. Toutes les vérifications d’ordre, géométrie, identité, Annuler/Rétablir et réouverture passent.
+
+| Source               | Version   | p50 ajout   | p95 / p99 / maximum | CPU p50     | RSS médiane après ajout | Pic RSS médian du processus entier |
+| -------------------- | --------- | ----------- | ------------------- | ----------- | ----------------------- | ---------------------------------- |
+| Bibliothèque         | Référence | 2 389,80 ms | 3 345,69 ms         | 2 290,23 ms | 47,41 Mio               | 80,08 Mio                          |
+| Bibliothèque         | Groupée   | 2 231,42 ms | 5 059,49 ms         | 2 134,13 ms | 48,78 Mio               | 80,16 Mio                          |
+| Requête multi-source | Référence | 2 495,43 ms | 5 332,67 ms         | 2 366,82 ms | 65,67 Mio               | 99,08 Mio                          |
+| Requête multi-source | Groupée   | 2 360,54 ms | 3 955,50 ms         | 2 241,13 ms | 67,11 Mio               | 99,06 Mio                          |
+
+Le p50 baisse de **6,63 % et 5,41 %**, et le CPU p50 de **6,82 % et 5,31 %**. Le candidat est plus
+rapide dans 9/12 paires bibliothèque et 10/12 paires requête ; le CPU baisse dans 11/12 et 10/12 paires.
+Ce gain limité justifie de conserver le regroupement sans augmenter globalement le cache.
+La RSS médiane après ajout augmente néanmoins de 1,38 et 1,44 Mio. Le maximum bibliothèque augmente
+de 3,35 à 5,06 s ; ce résultat défavorable reste conservé et non expliqué. La charge moyenne à une
+minute varie de 3,90 à 19,16. Douze mesures font coïncider p95, p99 et maximum ; elles ne qualifient
+pas la stabilité des latences extrêmes. Les caches de fichiers du système ne sont pas purgés.
+
+La provenance distingue le checkout observé du binaire compilé : les rapports enfants lisent HEAD
+au moment de l’exécution, y compris pour la référence. Le rapport parent conserve explicitement
+`binarySourceGitSha` et les empreintes : référence `682de9b` / `332641f6…`, candidat `a1051d8` /
+`ab5afe15…`. Les 83 entrées de catalogue de chaque version sont vérifiées. Il ne faut pas attribuer
+le binaire de référence au HEAD courant indiqué dans son rapport enfant.
+
+L’objectif de 100 ms demeure non atteint et P2 reste ouvert. La comparaison porte sur le catalogue,
+sans IPC, rendu, décodage, document préexistant volumineux ni connexions concurrentes. Les durées des
+anciennes séries sous des charges différentes ne servent pas de référence à ce gain.
+
+Les [contrôles desktop](../artifacts/v1-finalisation/board-append-batch-2026-10-17/desktop-tests/summary.json)
+passent : **194 tests réussis et 10 ignorés**, avec Clippy strict sur toutes les cibles et fonctionnalités.
+La [suite navigateur complète](../artifacts/v1-finalisation/board-append-batch-2026-10-17/browser/summary.json)
+passe **96/96 en 180.26 s**, sans erreur Vite ni rechargement de dépendances.
+Les 482 entrées frontend de la qualification précédente restent identiques ; les 1 050 tests JavaScript
+et React Doctor ne sont pas réexécutés pour cette modification Rust.
+
+La [compilation native](../artifacts/v1-finalisation/board-append-batch-2026-10-17/native-build/summary.json)
+réussit en **107.98 s**, sur le checkout propre `a1051d8`. Le nouveau binaire
+`target/debug/infinite-viewer` porte l’empreinte `fac2294a166ebd7233c57686362945339fa6d45fb878a52052580d1357035522` ;
+le worker média reste identique. La [tentative de quatre parcours natifs](../artifacts/v1-finalisation/board-append-batch-2026-10-17/native-ui/summary.json)
+est arrêtée par le contrôle préalable de session verrouillée : **zéro cas exécuté**. Elle ne qualifie
+ni les aperçus ni la composition native. Le [diagnostic de focus préparé](../artifacts/v1-finalisation/board-append-batch-2026-10-17/focus-readiness.json)
+copie le vrai scénario de persistance avec un observateur avant/après son helper d’activation inchangé,
+et utilise le lanceur standard à deux processus. Son contrôle TypeScript passe ; il reste non exécuté.
+Le verrouillage ne donne aucune explication à l’échec de focus antérieur, observé dans une session déverrouillée.
