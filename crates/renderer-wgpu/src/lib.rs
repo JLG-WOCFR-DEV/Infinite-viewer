@@ -5,6 +5,15 @@
 )]
 
 mod atlas;
+#[path = "board-text.rs"]
+mod board_text;
+pub use board_text::{BOARD_TEXT_MAX_TILES, BOARD_TEXT_TILE_EDGE, BoardTextTile, BoardTextUpload};
+#[cfg(test)]
+#[path = "board-text-bench.rs"]
+mod board_text_bench;
+#[cfg(test)]
+#[path = "board-text-tests.rs"]
+mod board_text_tests;
 #[path = "board-visuals.rs"]
 mod board_visuals;
 pub use board_visuals::BoardVisualKind;
@@ -389,6 +398,8 @@ pub struct SyntheticRenderer {
     deferred_uploads: VecDeque<PreviewUpload>,
     upload_budget: UploadBudget,
     instance_buffer: wgpu::Buffer,
+    draw_instance_count: u32,
+    board_text: board_text::BoardText,
     overview_buffer: wgpu::Buffer,
     overview_marks: Vec<OverviewMark>,
     resize_handle_buffer: wgpu::Buffer,
@@ -426,11 +437,19 @@ impl SyntheticRenderer {
     pub fn new(device: &wgpu::Device, surface_format: wgpu::TextureFormat, capacity: u32) -> Self {
         let capacity = capacity.max(1);
         let instances = generate_instances(LayoutMode::Grid, capacity);
-        let instance_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Atlas viewport instances"),
-            contents: bytemuck::cast_slice(&instances),
+            size: (u64::from(capacity) + BOARD_TEXT_MAX_TILES as u64)
+                * mem::size_of::<RenderInstance>() as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: true,
         });
+        instance_buffer
+            .slice(..)
+            .get_mapped_range_mut()
+            .slice(..mem::size_of_val(instances.as_slice()))
+            .copy_from_slice(bytemuck::cast_slice(&instances));
+        instance_buffer.unmap();
         let overview_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Document overview marks"),
             size: (MAX_OVERVIEW_MARKS * mem::size_of::<RenderInstance>()) as wgpu::BufferAddress,
@@ -593,10 +612,15 @@ impl SyntheticRenderer {
             ],
         });
 
+        let board_text = board_text::BoardText::new(device);
         let shader = device.create_shader_module(wgpu::include_wgsl!("shaders/synthetic.wgsl"));
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Atlas viewport pipeline layout"),
-            bind_group_layouts: &[Some(&camera_layout), Some(&atlas_layout)],
+            bind_group_layouts: &[
+                Some(&camera_layout),
+                Some(&atlas_layout),
+                Some(&board_text.layout),
+            ],
             immediate_size: 0,
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -674,6 +698,8 @@ impl SyntheticRenderer {
             deferred_uploads: VecDeque::new(),
             upload_budget: UploadBudget::new(MAX_UPLOAD_BYTES_PER_FRAME, MAX_UPLOADS_PER_FRAME),
             instance_buffer,
+            draw_instance_count: capacity,
+            board_text,
             overview_buffer,
             overview_marks: Vec::new(),
             resize_handle_buffer,
@@ -742,6 +768,7 @@ impl SyntheticRenderer {
 
     pub fn set_scene(&mut self, queue: &wgpu::Queue, assets: &[SceneAsset]) {
         self.board_visuals.clear();
+        self.board_text.clear();
         self.set_scene_content(queue, assets);
     }
 
@@ -800,6 +827,8 @@ impl SyntheticRenderer {
         self.scene_assets.clear();
         self.scene_assets
             .extend(assets.iter().copied().take(self.capacity as usize));
+        self.board_text
+            .retain_nodes(&self.scene_assets, &self.board_visuals);
         self.promote_deferred_uploads();
         self.assign_grid_rects();
         self.rebuild_instances(queue, self.stats.instance_count.max(1));
@@ -1438,8 +1467,9 @@ impl SyntheticRenderer {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.camera_bind_group, &[]);
             pass.set_bind_group(1, &self.atlas_bind_group, &[]);
+            pass.set_bind_group(2, &self.board_text.bind_group, &[]);
             pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
-            pass.draw(0..VERTICES_PER_INSTANCE, 0..self.stats.instance_count);
+            pass.draw(0..VERTICES_PER_INSTANCE, 0..self.draw_instance_count);
             if self.layout_mode == LayoutMode::Canvas && !self.overview_marks.is_empty() {
                 pass.set_vertex_buffer(0, self.overview_buffer.slice(..));
                 pass.draw(
@@ -1742,8 +1772,10 @@ impl SyntheticRenderer {
             }
         }
         self.apply_board_visuals(&mut instances);
-        queue.write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(&instances));
         self.stats.instance_count = u32::try_from(instances.len()).unwrap_or(self.capacity);
+        self.interleave_board_text(&mut instances);
+        queue.write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(&instances));
+        self.draw_instance_count = u32::try_from(instances.len()).unwrap_or(self.capacity);
         self.stats.upload_bytes = self
             .stats
             .upload_bytes

@@ -19,6 +19,7 @@ viewport-engine = { package = "infinite-viewer-viewport-engine", path = "../view
 wgpu.workspace = true
 
 [dev-dependencies]
+board-text = { package = "infinite-viewer-board-text", path = "../board-text" }
 serde_json.workspace = true
 sha2.workspace = true
 glam.workspace = true

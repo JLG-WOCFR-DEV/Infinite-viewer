@@ -45,6 +45,12 @@ var atlas_sampler: sampler;
 @group(1) @binding(2)
 var detail_texture: texture_2d<f32>;
 
+@group(2) @binding(0)
+var board_text_texture: texture_2d_array<f32>;
+
+@group(2) @binding(1)
+var board_text_sampler: sampler;
+
 fn inverse_straighten(
   point: vec2<f32>,
   radians: f32,
@@ -192,6 +198,10 @@ fn crop_handle_distance(
 
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
+  if (input.flags & 8192u) != 0u {
+    // Straight-alpha sRGB text has its own namespace; photo adjustments never apply.
+    return textureSampleLevel(board_text_texture, board_text_sampler, input.uv, i32(input.texture_layer), 0.0);
+  }
   if (input.flags & 1024u) != 0u {
     let edge = min(input.position.xy - input.image_rect.xy,
       input.image_rect.xy + input.image_rect.zw - input.position.xy) / camera.dpi_scale;
