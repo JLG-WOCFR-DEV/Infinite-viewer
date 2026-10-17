@@ -10,6 +10,7 @@ members = [
   "crates/avif-codec",
   "crates/atlas-app",
   "crates/atlas-bench",
+  "crates/board-text",
   "crates/cache-store",
   "crates/capture-core",
   "crates/color-core",
