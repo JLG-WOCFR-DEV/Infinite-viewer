@@ -70,6 +70,10 @@ function canSubmit(status: MediaWorkerStatus): boolean {
   return status.available && (status.health === 'ready' || status.health === 'busy');
 }
 
+function cancelPreviewJob(jobId: string): void {
+  void cancelMediaJob(jobId).catch((error: unknown) => console.error('Preview cancellation failed', error));
+}
+
 export function useMediaPreviewPipeline({
   assets,
   layoutMode,
@@ -90,12 +94,14 @@ export function useMediaPreviewPipeline({
   const markPreviewCached = useLibraryStore((state) => state.markPreviewCached);
   const setProbe = useDiagnosticLogStore((state) => state.setProbe);
   const submittedKeysRef = useRef(new Set<string>());
+  const pendingKeysRef = useRef(new Map<string, object>());
   const jobKeysRef = useRef(new Map<string, PreviewJobDescriptor>());
   const activeJobIdsRef = useRef(new Set<string>());
   const failedKeysRef = useRef(new Set<string>());
   const wantedKeysRef = useRef(new Set<string>());
   const lodOriginsRef = useRef(new Map<string, DiagnosticLodOrigin>());
   const assetsRef = useRef(assets);
+  const onViewportSyncRef = useRef(onViewportSync);
   const visibilityKeyRef = useRef('');
   const workerGenerationRef = useRef(0);
   const lastEventSequenceRef = useRef<number | null>(null);
@@ -141,7 +147,8 @@ export function useMediaPreviewPipeline({
 
   useEffect(() => {
     assetsRef.current = assets;
-  }, [assets]);
+    onViewportSyncRef.current = onViewportSync;
+  }, [assets, onViewportSync]);
 
   useEffect(() => {
     let disposed = false;
@@ -232,6 +239,7 @@ export function useMediaPreviewPipeline({
           setStatus(status);
           if (generationChanged || !status.available) {
             submittedKeysRef.current.clear();
+            pendingKeysRef.current.clear();
             jobKeysRef.current.clear();
             activeJobIdsRef.current.clear();
           }
@@ -245,6 +253,7 @@ export function useMediaPreviewPipeline({
           const previousSequence = lastEventSequenceRef.current;
           if (previousSequence !== null && envelope.sequence !== previousSequence + 1) {
             submittedKeysRef.current.clear();
+            pendingKeysRef.current.clear();
             jobKeysRef.current.clear();
             activeJobIdsRef.current.clear();
           }
@@ -298,9 +307,10 @@ export function useMediaPreviewPipeline({
 
   useEffect(() => {
     for (const jobId of activeJobIdsRef.current) {
-      void cancelMediaJob(jobId);
+      cancelPreviewJob(jobId);
     }
     submittedKeysRef.current.clear();
+    pendingKeysRef.current.clear();
     jobKeysRef.current.clear();
     activeJobIdsRef.current.clear();
     failedKeysRef.current.clear();
@@ -315,6 +325,7 @@ export function useMediaPreviewPipeline({
   }, [retryGeneration]);
 
   useEffect(() => {
+    pendingKeysRef.current.clear();
     rearmSubmittedPreviewKeys(submittedKeysRef.current, jobKeysRef.current);
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- rendererGeneration rearms submitted keys after a renderer restart.
   }, [rendererGeneration]);
@@ -368,9 +379,14 @@ export function useMediaPreviewPipeline({
     const wantedKeys = new Set(candidates.map(({ asset, lod }) => previewKey(asset, lod)));
     wantedKeysRef.current = wantedKeys;
 
+    for (const key of pendingKeysRef.current.keys()) {
+      if (wantedKeys.has(key)) continue;
+      pendingKeysRef.current.delete(key);
+      submittedKeysRef.current.delete(key);
+    }
     for (const [jobId, descriptor] of jobKeysRef.current) {
       if (wantedKeys.has(descriptor.key)) continue;
-      void cancelMediaJob(jobId);
+      cancelPreviewJob(jobId);
       jobKeysRef.current.delete(jobId);
       activeJobIdsRef.current.delete(jobId);
       submittedKeysRef.current.delete(descriptor.key);
@@ -386,7 +402,7 @@ export function useMediaPreviewPipeline({
       // Register before decoding: persistence may finish before the first worker poll.
       await cacheListenerReadyRef.current;
       if (disposed) return;
-      let availableSlots = availablePreviewSlots(activeJobIdsRef.current.size);
+      let availableSlots = availablePreviewSlots(activeJobIdsRef.current.size + pendingKeysRef.current.size);
       if (availableSlots === 0) return;
 
       for (const { asset, priority, lod } of candidates) {
@@ -394,6 +410,20 @@ export function useMediaPreviewPipeline({
         if (asset.missing) continue;
         const key = previewKey(asset, lod);
         if (submittedKeysRef.current.has(key)) continue;
+        // A status refresh may replace this effect while the same request is still wanted.
+        // Its token survives that refresh, but never a scene/renderer/worker replacement.
+        const attempt = {};
+        pendingKeysRef.current.set(key, attempt);
+        const isCurrent = () => {
+          const currentStatus = useMediaWorkerStore.getState().status;
+          return (
+            pendingKeysRef.current.get(key) === attempt &&
+            wantedKeysRef.current.has(key) &&
+            currentStatus.workerGeneration === workerStatus.workerGeneration &&
+            canSubmit(currentStatus)
+          );
+        };
+        let completed = false;
         submittedKeysRef.current.add(key);
         availableSlots -= 1;
         try {
@@ -407,13 +437,16 @@ export function useMediaPreviewPipeline({
               lod,
               relativePath,
             });
+            if (!isCurrent()) return;
             if (result) {
+              completed = true;
               lodOriginsRef.current.set(key, 'cache');
               setLodEpoch((value) => value + 1);
-              onViewportSync(result);
+              onViewportSyncRef.current(result);
               continue;
             }
           } catch (error: unknown) {
+            if (!isCurrent()) return;
             if (lod === BROWSE_PREVIEW_EDGE && relativePath) {
               markPreviewCached(asset.locationKey, null);
             }
@@ -427,6 +460,11 @@ export function useMediaPreviewPipeline({
             maxEdge: lod,
             priority,
           });
+          if (!isCurrent()) {
+            cancelPreviewJob(jobId);
+            return;
+          }
+          completed = true;
           jobKeysRef.current.set(jobId, {
             key,
             lod,
@@ -437,9 +475,13 @@ export function useMediaPreviewPipeline({
           lodOriginsRef.current.set(key, 'pending');
           setLodEpoch((value) => value + 1);
         } catch (error: unknown) {
-          submittedKeysRef.current.delete(key);
-          console.error(`Preview submission failed for ${asset.fileName}`, error);
+          if (isCurrent()) console.error(`Preview submission failed for ${asset.fileName}`, error);
           if (disposed) break;
+        } finally {
+          if (pendingKeysRef.current.get(key) === attempt) {
+            pendingKeysRef.current.delete(key);
+            if (!completed) submittedKeysRef.current.delete(key);
+          }
         }
       }
     };
@@ -454,8 +496,12 @@ export function useMediaPreviewPipeline({
   useEffect(
     () => () => {
       for (const jobId of activeJobIdsRef.current) {
-        void cancelMediaJob(jobId);
+        cancelPreviewJob(jobId);
       }
+      pendingKeysRef.current.clear();
+      submittedKeysRef.current.clear();
+      jobKeysRef.current.clear();
+      activeJobIdsRef.current.clear();
       wantedKeysRef.current.clear();
     },
     [],
