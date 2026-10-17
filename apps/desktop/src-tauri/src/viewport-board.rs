@@ -1,6 +1,7 @@
 //! Native spatial IO loop. Camera notifications and pages never cross the `WebView` boundary.
 use crate::{
     ViewportState,
+    board_write_registry::{BoardWriteRequest, WriteOrigin},
     media_worker_host::{MediaWorkerState, PreviewDestination},
     viewport_board_runtime::{BoardContext, BoardWindowRequest},
 };
@@ -279,6 +280,40 @@ async fn save_bookmark(
     expected: Option<Uuid>,
     generation: Option<u64>,
 ) -> Result<(), String> {
+    let Some((context, _)) = capture_bookmark(state, expected, generation).await? else {
+        return Ok(());
+    };
+    // Resolve the exact prior envelope before capturing a newer camera. Never allocate
+    // a replacement UUID for a save whose commit/acknowledgement is still uncertain.
+    if let Some((request, scope_generation)) = state
+        .board_writes
+        .pending_camera(context.id)
+        .map_err(|e| e.to_string())?
+    {
+        write_bookmark(app, state, request, scope_generation).await?;
+    }
+    let Some((context, camera)) = capture_bookmark(state, expected, generation).await? else {
+        return Ok(());
+    };
+    write_bookmark(
+        app,
+        state,
+        BoardWriteRequest {
+            board_id: context.id,
+            expected_revision: context.revision,
+            operation_id: Uuid::new_v4(),
+            command: catalog_store::BoardCommand::SaveCamera { camera },
+        },
+        context.scope_generation,
+    )
+    .await
+}
+
+async fn capture_bookmark(
+    state: &ViewportState,
+    expected: Option<Uuid>,
+    generation: Option<u64>,
+) -> Result<Option<(BoardContext, catalog_store::BoardCamera)>, String> {
     let saved = {
         let guard = state.host.lock().await;
         if generation
@@ -292,47 +327,55 @@ async fn save_bookmark(
             .transpose()?
             .flatten()
     };
-    let Some((context, camera)) = saved else {
-        return Ok(());
-    };
-    if expected.is_some_and(|id| id != context.id) {
+    if saved.is_some_and(|(context, _)| expected.is_some_and(|id| id != context.id)) {
         return Err("another document is active".into());
     }
+    Ok(saved)
+}
+
+async fn write_bookmark(
+    app: &tauri::AppHandle,
+    state: &ViewportState,
+    request: BoardWriteRequest,
+    scope_generation: u64,
+) -> Result<(), String> {
     let path = crate::library_commands::catalog_database_path(app)?;
-    let revision = tokio::task::spawn_blocking(move || -> Result<u64, String> {
-        let mut store =
-            CatalogStore::open(&CatalogStoreConfig::local_default(path)).map_err(|e| e.to_string())?;
-        let now = i64::try_from(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|e| e.to_string())?
-                .as_millis(),
-        )
+    let operation = state
+        .board_writes
+        .admit(request, WriteOrigin::Camera { scope_generation })
         .map_err(|e| e.to_string())?;
-        let current = store.board_document(context.id).map_err(|e| e.to_string())?;
-        if current.revision != context.revision {
-            return Err("board document revision has changed".into());
-        }
-        if current.camera == camera {
-            return Ok(context.revision);
-        }
-        let receipt = store
-            .apply_board_operation(
-                context.id,
-                context.revision,
-                Uuid::new_v4(),
-                &catalog_store::BoardCommand::SaveCamera { camera },
-                now,
+    let acknowledge = app.clone();
+    operation
+        .spawn(move |mut operation| -> Result<(), String> {
+            let mut store =
+                CatalogStore::open(&CatalogStoreConfig::local_default(path)).map_err(|e| e.to_string())?;
+            let now = i64::try_from(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|e| e.to_string())?
+                    .as_millis(),
             )
             .map_err(|e| e.to_string())?;
-        Ok(receipt.current_revision)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-    let mut guard = state.host.lock().await;
-    if let Some(host) = guard.as_mut() {
-        host.acknowledge_board_bookmark(context, revision);
-    }
-    drop(guard);
-    Ok(())
+            let request = operation.request();
+            let board = request.board_id;
+            let expected = request.expected_revision;
+            let revision = operation
+                .apply_camera(&mut store, now)
+                .map_err(|e| e.to_string())?;
+            // This acknowledgement belongs to the producer, not the potentially cancelled IPC.
+            // A rescope cannot erase an accepted write; acknowledge only its matching revision.
+            let state = acknowledge.state::<ViewportState>();
+            let mut guard = state.host.blocking_lock();
+            if let Some(host) = guard.as_mut()
+                && let Some(context) = host
+                    .board_gesture_context()
+                    .filter(|context| context.id == board && context.revision == expected)
+            {
+                host.acknowledge_board_bookmark(context, revision);
+            }
+            drop(guard);
+            operation.finish().map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())?
 }

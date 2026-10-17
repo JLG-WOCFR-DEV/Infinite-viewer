@@ -1,16 +1,10 @@
 //! Revision-fenced document commands; original files are never mutated here.
-use catalog_store::{BoardCommand, CatalogError, CatalogStore, CatalogStoreConfig};
-use serde::{Deserialize, Serialize};
+use crate::board_write_registry::{BoardWriteRequest, WriteFailure, WriteOrigin};
+use catalog_store::{CatalogStore, CatalogStoreConfig};
+use serde::Serialize;
 use tauri::{AppHandle, Manager};
 use uuid::Uuid;
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BoardOperationPayload {
-    board_id: Uuid,
-    expected_revision: u64,
-    operation_id: Uuid,
-    command: BoardCommand,
-}
+pub type BoardOperationPayload = BoardWriteRequest;
 /// Identity-bound failures contain no filesystem paths or native diagnostic strings.
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,25 +24,9 @@ impl BoardApplyFailure {
             reason: None,
         }
     }
-    // Classify only errors from apply_board_operation itself. Status/viewport failures
-    // happen after the receipt and must never be reported as a certain rejection.
-    const fn from_apply(error: &CatalogError, payload: &BoardOperationPayload) -> Self {
-        let reason = match error {
-            CatalogError::BoardRevisionConflict => "revision",
-            CatalogError::BoardCapacityExceeded => "capacity",
-            CatalogError::SourceQueryRevisionConflict { .. } => "sourceChanged",
-            CatalogError::SourceQueryNotFound(_)
-            | CatalogError::SourceQueryItemNotFound { .. }
-            | CatalogError::AssetLocationNotFound
-            | CatalogError::AssetNotFound(_) => "sourceUnavailable",
-            CatalogError::InvalidBoardOperation
-            | CatalogError::InvalidBoardDocument
-            | CatalogError::BoardOperationLimit
-            | CatalogError::InvalidSourceQueryItems
-            | CatalogError::InvalidSourceQuerySelection => "invalidRequest",
-            CatalogError::BoardHistoryUnavailable => "historyUnavailable",
-            CatalogError::BoardDocumentNotFound(_) => "documentUnavailable",
-            _ => return Self::unconfirmed(payload),
+    const fn from_write(error: WriteFailure, payload: &BoardOperationPayload) -> Self {
+        let WriteFailure::Rejected(reason) = error else {
+            return Self::unconfirmed(payload);
         };
         Self {
             kind: "rejected",
@@ -64,14 +42,18 @@ pub async fn library_board_apply(
 ) -> Result<serde_json::Value, BoardApplyFailure> {
     let uncertain = BoardApplyFailure::unconfirmed(&payload);
     let path = crate::library_commands::catalog_database_path(&app).map_err(|_| uncertain)?;
-    tokio::task::spawn_blocking(move || {
+    let operation = app
+        .state::<crate::ViewportState>()
+        .board_writes
+        .admit(payload.clone(), WriteOrigin::Document)
+        .map_err(|error| BoardApplyFailure::from_write(error, &payload))?;
+    operation.spawn(move |mut operation| {
         let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(path)).map_err(|_| uncertain)?;
         let now = i64::try_from(std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH).map_err(|_| uncertain)?.as_millis())
             .map_err(|_| uncertain)?;
-        let receipt = store.apply_board_operation(payload.board_id, payload.expected_revision,
-            payload.operation_id, &payload.command, now)
-            .map_err(|error| BoardApplyFailure::from_apply(&error, &payload))?;
+        let receipt = operation.apply(&mut store, now, || Ok(()))
+            .map_err(|error| BoardApplyFailure::from_write(error, &payload))?;
         let (document, history, node_count) = store.board_document_status(payload.board_id)
             .map_err(|_| uncertain)?;
         {
@@ -82,6 +64,7 @@ pub async fn library_board_apply(
                     .map_err(|_| uncertain)?;
             }
         }
+        operation.finish().map_err(|_| uncertain)?;
         Ok(serde_json::json!({"boardId":document.id,"name":document.name,"revision":document.revision,"deleted":document.deleted_at_ms.is_some(),"operationId":receipt.operation_id,"committedRevision":receipt.committed_revision,"replayed":receipt.replayed,"undoCount":history.undo_count,"redoCount":history.redo_count,"nodeCount":node_count}))
     }).await.map_err(|_| uncertain)?
 }
@@ -112,6 +95,7 @@ pub async fn library_board_documents(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use catalog_store::{BoardCommand, CatalogError};
 
     #[test]
     fn board_apply_rejections_bind_identity_and_keep_uncertain_errors_private()
@@ -122,23 +106,31 @@ mod tests {
             expected_revision: 1,
             command: BoardCommand::Undo,
         };
-        for (error, reason) in [
+        for (error, expected_reason) in [
             (CatalogError::BoardRevisionConflict, "revision"),
             (CatalogError::BoardCapacityExceeded, "capacity"),
             (CatalogError::AssetLocationNotFound, "sourceUnavailable"),
             (CatalogError::InvalidBoardOperation, "invalidRequest"),
         ] {
-            let value = serde_json::to_value(BoardApplyFailure::from_apply(&error, &payload))?;
+            let reason = crate::board_write_registry::rejection_reason(&error)
+                .ok_or_else(|| serde::ser::Error::custom("missing rejection reason"))?;
+            let value = serde_json::to_value(BoardApplyFailure::from_write(
+                WriteFailure::Rejected(reason),
+                &payload,
+            ))?;
             assert_eq!(
                 value,
                 serde_json::json!({"kind":"rejected", "boardId":payload.board_id,
-                "operationId":payload.operation_id, "reason":reason})
+                "operationId":payload.operation_id, "reason":expected_reason})
             );
         }
-        let failure = BoardApplyFailure::from_apply(
-            &CatalogError::IntegrityCheckFailed("private diagnostic".into()),
-            &payload,
+        assert_eq!(
+            crate::board_write_registry::rejection_reason(&CatalogError::IntegrityCheckFailed(
+                "private diagnostic".into()
+            )),
+            None
         );
+        let failure = BoardApplyFailure::from_write(WriteFailure::Unconfirmed, &payload);
         assert_eq!(
             serde_json::to_value(failure)?,
             serde_json::json!({"kind":"unconfirmed",

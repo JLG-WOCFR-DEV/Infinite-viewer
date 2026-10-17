@@ -203,10 +203,16 @@ export class BoardDocumentWorkspace {
     this.update({ busy: true, error: this.pending ? this.state.error : null });
     try {
       if (this.pendingGestureCancel) {
-        await this.pendingGestureCancel();
-        this.pendingGestureCancel = null;
-        this.pendingGestureRetry = null;
-        this.update({ retryable: false });
+        try {
+          await this.pendingGestureCancel();
+          this.pendingGestureCancel = null;
+          this.pendingGestureRetry = null;
+          this.update({ retryable: false });
+        } catch (cause) {
+          // A native write can still own this gesture. Inspection is safe, but its
+          // retained retry and the mutation/navigation barrier must remain intact.
+          this.update({ error: message(cause) });
+        }
       }
       const page = await this.io.list(more ? this.state.next : null);
       const documents = more

@@ -252,7 +252,48 @@ it('accepts native selection metadata only for the active document revision', as
   expect(workspace.getSnapshot().selection).toBeNull();
 });
 
-it('accepts semantic gesture receipts and refreshes after abandoning an uncertain gesture reply', async () => {
+it('inspects the current board without discarding a gesture the native owner refuses to cancel', async () => {
+  const { workspace, io } = fixture();
+  await workspace.open(id);
+  const retry = vi.fn<() => Promise<void>>(async () => {});
+  const cancel = vi.fn<() => Promise<void>>(async () => {
+    throw new Error('Retry the original gesture');
+  });
+  workspace.gestureError(retry, cancel);
+  io.read.mockResolvedValueOnce({ ...doc, revision: 3 });
+  await workspace.refresh();
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(io.list).toHaveBeenCalledOnce();
+  expect(workspace.getSnapshot()).toMatchObject({
+    active: { boardId: id, revision: 3 },
+    retryable: true,
+    busy: false,
+  });
+  expect(workspace.getSnapshot().error).not.toBeNull();
+  expect(await workspace.command('Undo')).toBe(false);
+  await workspace.close();
+  expect(workspace.getSnapshot().active?.boardId).toBe(id);
+  await workspace.retry();
+  expect(retry).toHaveBeenCalledOnce();
+  expect(io.apply).not.toHaveBeenCalled();
+});
+
+it('keeps the original gesture retry when inspection also fails', async () => {
+  const { workspace, io } = fixture();
+  await workspace.open(id);
+  const retry = vi.fn<() => Promise<void>>(async () => {});
+  workspace.gestureError(retry, async () => {
+    throw new Error('Unknown outcome');
+  });
+  io.read.mockRejectedValueOnce(new Error('Catalogue unavailable'));
+  await workspace.refresh();
+  expect(io.read).toHaveBeenCalledTimes(2);
+  expect(workspace.getSnapshot()).toMatchObject({ active: doc, retryable: true, busy: false });
+  await workspace.retry();
+  expect(retry).toHaveBeenCalledOnce();
+});
+
+it('accepts semantic gesture receipts and refreshes after cancelling a native-confirmed cancellable gesture', async () => {
   const { workspace, io } = fixture();
   await workspace.open(id);
   const retry = vi.fn<() => Promise<void>>(async () => {});

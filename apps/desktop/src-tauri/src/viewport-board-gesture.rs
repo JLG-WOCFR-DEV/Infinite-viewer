@@ -1,4 +1,5 @@
 //! Scoped native pointer gestures and semantic receipts. No rectangles, node lists or cameras cross IPC.
+use crate::board_write_registry::{BoardWriteRequest, WriteOrigin};
 use crate::{ViewportState, viewport_board_runtime::BoardContext, viewport_host::MoveGesture};
 use catalog_store::{BoardCommand, CatalogStore, CatalogStoreConfig};
 use glam::Vec2;
@@ -95,7 +96,12 @@ pub async fn viewport_board_gesture(
             .filter(|p| p.gesture.interaction == payload.interaction_id && p.gesture.context == context)
             .and_then(|p| p.result.clone());
         drop(pending);
-        if let Some(result) = result {
+        if let Some(result) = result
+            && !state
+                .board_writes
+                .contains(context.id, payload.interaction_id)
+                .map_err(|e| e.to_string())?
+        {
             return Ok(result);
         }
     }
@@ -115,7 +121,13 @@ pub async fn viewport_board_gesture(
         } => {
             {
                 let mut pending = state.board_pending_gesture.lock().await;
-                if pending.as_ref().is_some_and(|p| p.result.is_none()) {
+                if let Some(p) = pending.as_ref()
+                    && (p.result.is_none()
+                        || state
+                            .board_writes
+                            .contains(p.gesture.context.id, p.gesture.interaction)
+                            .map_err(|e| e.to_string())?)
+                {
                     return Err("retry or cancel the pending document gesture".into());
                 }
                 *pending = None;
@@ -202,6 +214,15 @@ pub async fn commit_retained(
             .as_ref()
             .is_none_or(|p| p.gesture.context != context || p.gesture.interaction != gesture.interaction)
         {
+            if let Some(p) = pending.as_ref()
+                && (p.result.is_none()
+                    || state
+                        .board_writes
+                        .contains(p.gesture.context.id, p.gesture.interaction)
+                        .map_err(|e| e.to_string())?)
+            {
+                return Err("retry or cancel the pending document gesture".into());
+            }
             *pending = Some(PendingGesture {
                 gesture: gesture.clone(),
                 receipt: None,
@@ -238,6 +259,13 @@ async fn cancel_scoped_gesture(
     context: BoardContext,
     interaction: Uuid,
 ) -> Result<(), String> {
+    if state
+        .board_writes
+        .contains(context.id, interaction)
+        .map_err(|e| e.to_string())?
+    {
+        return Err("retry the pending document gesture before cancelling".into());
+    }
     let retained = {
         let mut pending = state.board_pending_gesture.lock().await;
         if pending.as_ref().is_some_and(|p| {
@@ -334,13 +362,36 @@ async fn begin_move(
 
 async fn commit_move(
     app: &tauri::AppHandle,
-    _state: &ViewportState,
+    state: &ViewportState,
     context: BoardContext,
     gesture: Box<MoveGesture>,
 ) -> Result<serde_json::Value, String> {
     let path = crate::library_commands::catalog_database_path(app)?;
     let commit = app.clone();
-    tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
+    let command = gesture.resize.as_ref().map_or_else(
+        || BoardCommand::TranslateSelection {
+            selection: gesture.token.clone(),
+            delta: gesture.delta.to_array(),
+        },
+        |resize| BoardCommand::ScaleSelection {
+            selection: gesture.token.clone(),
+            anchor: resize.anchor.to_array(),
+            factor: resize.factor,
+        },
+    );
+    let operation = state
+        .board_writes
+        .admit(
+            BoardWriteRequest {
+                board_id: context.id,
+                expected_revision: context.revision,
+                operation_id: gesture.interaction,
+                command: command.clone(),
+            },
+            WriteOrigin::Gesture,
+        )
+        .map_err(|e| e.to_string())?;
+    operation.spawn(move |mut operation| -> Result<serde_json::Value, String> {
         let mut store =
             CatalogStore::open(&CatalogStoreConfig::local_default(path)).map_err(|e| e.to_string())?;
         let now = i64::try_from(
@@ -351,24 +402,9 @@ async fn commit_move(
         )
         .map_err(|e| e.to_string())?;
         let state = commit.state::<ViewportState>();
-        let command = if let Some(resize) = gesture.resize {
-            BoardCommand::ScaleSelection {
-                selection: gesture.token,
-                anchor: resize.anchor.to_array(),
-                factor: resize.factor,
-            }
-        } else {
-            BoardCommand::TranslateSelection {
-                selection: gesture.token,
-                delta: gesture.delta.to_array(),
-            }
-        };
-        let receipt = store
-            .apply_board_operation_guarded(
-                context.id,
-                context.revision,
-                gesture.interaction,
-                &command,
+        let receipt = operation
+            .apply(
+                &mut store,
                 now,
                 || {
                     if state.scene_request_generation.load(Ordering::Acquire) != context.scope_generation {
@@ -434,6 +470,7 @@ async fn commit_move(
         }
         #[cfg(feature = "e2e")]
         fail_after_commit(&state, CommitFailureStage::Presentation)?;
+            operation.finish().map_err(|e| e.to_string())?;
         Ok(result)
     })
     .await

@@ -455,11 +455,58 @@ describe('native moodboard direct manipulation', () => {
               Number(Reflect.get(before ?? {}, 'revision')) + 1
             )
               throw new Error('Expected a durable translation before the failed reply');
+            // A cached answer produced before a failing acknowledgement must not
+            // allow cancellation, replacement or another write to evict the retry.
+            const currentContext = await core.invoke('viewport_board_gesture_context', {
+              boardContext: { boardId: input.id, revision: Reflect.get(committed ?? {}, 'revision') },
+            });
+            await Promise.all(
+              [
+                {
+                  command: 'viewport_board_gesture',
+                  arguments: { payload: { context, interactionId, action: { type: 'cancel' } } },
+                },
+                {
+                  command: 'viewport_board_gesture',
+                  arguments: {
+                    payload: {
+                      context: currentContext,
+                      interactionId: crypto.randomUUID(),
+                      action: { type: 'begin', x, y, pan: false },
+                    },
+                  },
+                },
+                {
+                  command: 'library_board_apply',
+                  arguments: {
+                    payload: {
+                      boardId: input.id,
+                      expectedRevision: Reflect.get(committed ?? {}, 'revision'),
+                      operationId: crypto.randomUUID(),
+                      command: { Rename: { name: 'Must remain uncommitted' } },
+                    },
+                  },
+                },
+              ].map(async (request) => {
+                let refused = false;
+                try {
+                  await core.invoke(request.command, request.arguments);
+                } catch {
+                  refused = true;
+                }
+                if (!refused) throw new Error('An unresolved write lost exclusive ownership');
+              }),
+            );
             if (input.stage === 'status') {
-              // The document can have been left before a lost status reply is retried.
-              await core.invoke('viewport_set_scene', {
-                payload: { totalAssets: 0, windowOffset: 0, windowLimit: 0, assets: [] },
-              });
+              let refused = false;
+              try {
+                await core.invoke('viewport_set_scene', {
+                  payload: { totalAssets: 0, windowOffset: 0, windowLimit: 0, assets: [] },
+                });
+              } catch {
+                refused = true;
+              }
+              if (!refused) throw new Error('Departure discarded an unresolved write');
             }
             const durable = await core.invoke('library_board_read', { boardId: input.id });
             const result = await core.invoke('viewport_board_gesture', {
@@ -485,6 +532,7 @@ describe('native moodboard direct manipulation', () => {
         expect(Number(Reflect.get(recovery.after ?? {}, 'undoCount'))).toBe(
           Number(Reflect.get(recovery.before ?? {}, 'undoCount')) + 1,
         );
+        expect(Reflect.get(recovery.after ?? {}, 'name')).toBe(Reflect.get(recovery.before ?? {}, 'name'));
         await $('[data-testid="board-refresh"]').click();
         await browser.waitUntil(
           async () => {

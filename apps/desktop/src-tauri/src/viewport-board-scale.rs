@@ -50,12 +50,23 @@ pub async fn viewport_board_scale_selected(
             if p.gesture.context != context || p.gesture.step != Some(payload.direction) {
                 return Err("document scale envelope changed".into());
             }
-            if let Some(result) = p.result.clone() {
+            if let Some(result) = p.result.clone()
+                && !state
+                    .board_writes
+                    .contains(context.id, payload.interaction_id)
+                    .map_err(|e| e.to_string())?
+            {
                 return Ok(result);
             }
             Some(p.gesture.clone())
         } else {
-            if pending.as_ref().is_some_and(|p| p.result.is_none()) {
+            if let Some(p) = pending.as_ref()
+                && (p.result.is_none()
+                    || state
+                        .board_writes
+                        .contains(p.gesture.context.id, p.gesture.interaction)
+                        .map_err(|e| e.to_string())?)
+            {
                 return Err("retry or cancel the pending document gesture".into());
             }
             drop(pending);

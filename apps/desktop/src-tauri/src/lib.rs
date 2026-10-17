@@ -3,6 +3,8 @@ mod app_paths;
 mod board_commands;
 #[path = "board-note-commands.rs"]
 mod board_note_commands;
+#[path = "board-write-registry.rs"]
+mod board_write_registry;
 mod catalog_migration;
 mod exif_info;
 mod file_manager;
@@ -617,6 +619,7 @@ async fn viewport_e2e_occlusion_visible(
 }
 
 pub(crate) struct ViewportState {
+    board_writes: Arc<board_write_registry::BoardWriteRegistry>,
     scene_request_generation: AtomicU64,
     scene_requested_board: Mutex<Option<(uuid::Uuid, u64)>>,
     playback_request_generation: AtomicU64,
@@ -726,6 +729,7 @@ impl Default for ViewportState {
         #[cfg(any(windows, target_os = "linux"))]
         let (overlay_input_sender, overlay_input_receiver) = channel(1_024);
         Self {
+            board_writes: Arc::default(),
             scene_request_generation: AtomicU64::new(0),
             scene_requested_board: Mutex::new(None),
             playback_request_generation: AtomicU64::new(0),
