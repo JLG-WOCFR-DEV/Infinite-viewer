@@ -44,3 +44,29 @@ La [preuve de collecte](../../artifacts/v1-finalisation/embedded-notices-2026-10
 conserve ces vérifications et distingue les fichiers candidats du code effectivement embarqué.
 Le paquet et les 14 attributions ouvertes restent inchangés ; ces documents ne sont pas encore intégrés
 aux ressources distribuées.
+
+## Collecte reproductible
+
+Le [collecteur macOS](../../scripts/collect-macos-notices.mjs) utilise les dépendances installées,
+les métadonnées Cargo hors ligne, les modules du build Vite de production et leurs dépendances npm
+normales ou optionnelles. Il inclut les textes imbriqués, les suppléments vérifiés et les notices du
+détecteur déjà préparé dans `.cache/file-type-sidecar/aarch64-apple-darwin/`.
+Il demande les outils du dépôt, les caches Cargo/npm et ce staging local ; il ne télécharge rien.
+
+Depuis la racine du dépôt, avec les versions Node et Rust du projet :
+
+```sh
+job_id="$(portly temp 'node scripts/collect-macos-notices.mjs --draft' --path "$PWD" --timeout 5m)"
+portly wait "$job_id"
+```
+
+Le dossier annoncé sous `artifacts/distribution-notices/` contient un `NOTICE-DRAFT.md`, un inventaire
+JSON et les textes dédupliqués par leur contenu. Les fichiers amont gardent leurs octets exacts.
+Un brouillon reste marqué `completeForDistribution: false`, même si aucune revue n'est ouverte.
+Sans `--draft`, le collecteur exige un arbre Git propre et des revues terminées ; les 14 attributions
+actuellement ouvertes font échouer cette commande. Une empreinte, un lockfile ou une référence de source
+incohérente fait aussi échouer la collecte en mode brouillon.
+
+Le périmètre conservateur peut inclure du code éliminé au link ou au bundling. La vérification de la
+fermeture finale des dépendances et l'intégration au paquet signé restent nécessaires. La commande
+n'ouvre pas l'application, ne modifie pas le `.app` et n'efface pas les collections précédentes.
