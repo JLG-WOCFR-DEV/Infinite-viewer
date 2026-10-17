@@ -922,3 +922,60 @@ les exigences d’éditeur et d’identifiant, les vérifications avant relance 
 développement en distribution. Il explicite la limite des vérifications par chemin face à un écrivain
 concurrent et demande une revue avant de modifier la confiance de production. Les fichiers applicatifs,
 les pins, les configurations Tauri et les binaires qualifiés précédemment restent inchangés.
+
+## 17 octobre — Réponses tardives du pipeline d’aperçus
+
+Le montage client du vrai hook avec des promesses contrôlées reproduit **cinq échecs et un succès**
+[avant correction](../artifacts/v1-finalisation/preview-lifecycle-2026-10-17/regression-before/summary.json).
+Après démontage, un cache tardif pouvait encore publier un résultat, marquer le cache invalide ou
+lancer un décodage. Un identifiant de job reçu après nettoyage n’était pas annulé. Une réponse de
+l’ancienne bibliothèque pouvait aussi rappeler le synchroniseur de la nouvelle scène.
+
+`d4705c2` attribue un jeton à chaque requête en attente. Le jeton est invalidé par le remplacement
+de la scène, du renderer ou du worker, par la sortie du jeu demandé et par le démontage. Une réponse
+obsolète ne poursuit pas ses effets ; un job déjà soumis est annulé dès réception de son identifiant.
+Un changement périodique de statut conserve une requête encore utile. La file compte désormais
+les requêtes en attente dans ses 24 places. Les erreurs d’annulation sont prises en charge.
+
+Les **12 nouvelles régressions** passent dans les **1 050 tests JavaScript** : 817 desktop, 112 contrats,
+7 UI et 114 harnais. Le [premier lint](../artifacts/v1-finalisation/preview-lifecycle-2026-10-17/quality-first-lint/summary.json)
+signale les types de mocks et deux assertions conditionnelles ; ces défauts de test sont corrigés
+sans allowance. Format, lint, types, contrat de scheduling et frontière frontend de production passent.
+React Doctor conserve **82/100, zéro erreur et 29 avertissements complets**, contre 18 avertissements
+sur le périmètre modifié. Le scanner d’empreintes incluait à tort un cache de résultats Vitest : le
+[rapport initial](../artifacts/v1-finalisation/preview-lifecycle-2026-10-17/quality-second-tests/summary.json)
+reste conservé et l’[audit des sources](../artifacts/v1-finalisation/preview-lifecycle-2026-10-17/quality-tests-source-audit.json)
+confirme que seul ce cache généré a changé. La suite de tests a terminé avec le code 0 et n’a pas été répétée.
+
+Sur le commit propre, le [navigateur](../artifacts/v1-finalisation/preview-lifecycle-2026-10-17/browser/summary.json)
+passe **96/96 en 251,90 s**, sans erreur Vite ni réoptimisation. La
+[compilation native E2E](../artifacts/v1-finalisation/preview-lifecycle-2026-10-17/native-build/summary.json)
+termine en **320,20 s**. L’application reconstruite porte l’empreinte
+`054a2f3a51249b83ae6b6ecb1fac0af04fd740acd5929bdf123a8e7183b96ad4` ; le worker média conserve
+`cc2b0b38075ce83f3e39e801d210433020615e21ce6fe4c3d9c4620dbaa70176`.
+Les parcours natifs d’affinement GPU et de navigation Photo agrégée sont préparés, mais non exécutés
+pour ce candidat. La disponibilité de 15 minutes accordée pour la campagne précédente est écoulée ;
+une nouvelle fenêtre est demandée avant de reprendre le focus. Le Mac était déverrouillé lors du
+contrôle de session, ce qui ne prouve pas qu’il était libre pour ces interactions.
+
+Le [banc optimisé](../artifacts/v1-finalisation/preview-lifecycle-2026-10-17/benchmark-qualified-scope.json)
+monte le vrai hook avec React production et les vrais stores dans JSDOM. Chaque scénario conserve
+5 000 observations après 100 chauffes, dans des processus distincts pour la référence et le candidat,
+sur le même Mac M4. Les [données brutes](../artifacts/v1-finalisation/preview-lifecycle-2026-10-17/benchmark/summary.json)
+et les bundles minifiés restent conservés. Le
+[complément de provenance](../artifacts/v1-finalisation/preview-lifecycle-2026-10-17/benchmark-source-audit.json)
+référence explicitement le blob Git du hook de référence, remplacé par le plugin et donc absent de
+la liste `watchFiles` de Rolldown.
+
+| Lot de 24 aperçus          | p50 avant / après | p95 avant / après  | p99 après |
+| -------------------------- | ----------------- | ------------------ | --------- |
+| Cache simulé disponible    | 63,75 / 64,83 µs  | 403,96 / 400,62 µs | 3,43 ms   |
+| Soumissions puis démontage | 52,21 / 61,83 µs  | 272,38 / 455,79 µs | 4,29 ms   |
+
+Le p95 de soumission/démontage augmente dans cette série sous charge non contrôlée. Les maxima du
+candidat, **166,68 et 129,89 ms**, restent non expliqués ; les mesures ne sont pas un gate produit
+réussi. Les ports sont simulés et les polls répétitifs neutralisés : disque, IPC, décodage, GPU et
+temps de frame sont exclus. Aucun budget n’est modifié. Le
+[checkpoint](../artifacts/v1-finalisation/preview-lifecycle-2026-10-17/checkpoint.json) vérifie
+482 entrées de source, les binaires et les rapports assainis. La recette native de ce lot, les échecs
+historiques de focus/redémarrage et la qualification de distribution restent ouverts.
