@@ -64,6 +64,7 @@ const EMPTY_SELECTION: AssetSelectionResult = {
 export class SourceQueryWorkspace {
   readonly session: SourceQuerySession;
   private generation = 0;
+  private bookmarkDisposition: 'preserve' | 'restore' | 'write' | 'clear' = 'preserve';
   private navigationGeneration = 0;
   private navigationIntent = 0;
   private refreshGeneration = 0;
@@ -122,6 +123,9 @@ export class SourceQueryWorkspace {
     });
   }
   readonly getSnapshot = (): SourceQueryWorkspaceSnapshot => this.snapshot;
+  /** Automatic startup cannot replace a bookmark until it succeeds or proves it obsolete. */
+  readonly getBookmarkDisposition = (): 'preserve' | 'restore' | 'write' | 'clear' =>
+    this.bookmarkDisposition;
   /** Monotonic user intent; catalogue refreshes and identical native selection echoes do not invalidate it. */
   readonly getRenameIntentKey = (includeSelection = true): string =>
     `${this.generation}:${this.viewIntent}:${includeSelection ? this.selectionIntent : 'history'}`;
@@ -129,7 +133,11 @@ export class SourceQueryWorkspace {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   };
-  private reset(requested: boolean): number {
+  private reset(
+    requested: boolean,
+    disposition: 'preserve' | 'restore' | 'write' | 'clear' = requested ? 'write' : 'clear',
+  ): number {
+    this.bookmarkDisposition = disposition;
     const generation = ++this.generation;
     this.invalidateNavigation();
     this.refreshWork = null;
@@ -182,11 +190,13 @@ export class SourceQueryWorkspace {
     this.navigationIntent += 1;
     return ++this.navigationGeneration;
   }
+  /** Context and user view/navigation intent; background refreshes do not supersede startup. */
+  readonly getResumeIntentKey = (): string => this.resumeIntentKey();
   private resumeIntentKey(): string {
     return `${this.generation}:${this.navigationIntent}:${this.selectionIntent}:${this.viewIntent}`;
   }
   async resume(bookmark: SourceQueryResume): Promise<boolean> {
-    const generation = this.reset(true);
+    const generation = this.reset(true, 'preserve');
     const intent = this.resumeIntentKey();
     try {
       // Watch events may supersede an I/O response, but cannot change the user's saved intent.
@@ -250,6 +260,7 @@ export class SourceQueryWorkspace {
       if (this.snapshot.session.error) throw new Error(this.snapshot.session.error);
       if (this.snapshot.session.page?.revision !== restored.revision) return 'retry';
       this.resumeFailure = null;
+      this.bookmarkDisposition = 'restore';
       this.publish({
         ...this.snapshot,
         opening: false,
@@ -396,7 +407,10 @@ export class SourceQueryWorkspace {
     }
   }
   async setView(view: SourceQueryView): Promise<void> {
-    if (JSON.stringify(view) !== JSON.stringify(this.snapshot.session.view)) this.viewIntent += 1;
+    if (JSON.stringify(view) !== JSON.stringify(this.snapshot.session.view)) {
+      this.viewIntent += 1;
+      this.bookmarkDisposition = 'write';
+    }
     this.invalidateNavigation();
     this.navigationTarget = null;
     this.pendingNavigation = null;
@@ -747,8 +761,10 @@ export class SourceQueryWorkspace {
       before.selectionAnchorLocationKey !== after.selectionAnchorLocationKey ||
       before.selectedLocationKeys.length !== after.selectedLocationKeys.length ||
       before.selectedLocationKeys.some((id, index) => id !== after.selectedLocationKeys[index])
-    )
+    ) {
       this.selectionIntent += 1;
+      this.bookmarkDisposition = 'write';
+    }
     this.publish(snapshot);
   }
   private publish(snapshot: SourceQueryWorkspaceSnapshot): void {

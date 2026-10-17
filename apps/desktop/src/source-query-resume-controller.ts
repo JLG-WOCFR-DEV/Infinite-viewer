@@ -11,8 +11,10 @@ export interface SourceQueryRestoreAttempt {
 
 export async function restoreSourceQueryWorkspace(attempt: SourceQueryRestoreAttempt): Promise<boolean> {
   if (!attempt.isCurrent() || attempt.workspace.getSnapshot().requested) return false;
+  const context = attempt.workspace.getResumeIntentKey();
   const bookmark = attempt.read();
   if (!bookmark || !(await attempt.prepare()) || !attempt.isCurrent()) return false;
+  if (context !== attempt.workspace.getResumeIntentKey()) return false;
   if (!(await attempt.workspace.resume(bookmark)) || !attempt.isCurrent()) return false;
   const returnToGrid = Boolean(
     bookmark.returnView && !attempt.workspace.getSnapshot().selection.selectedLocationKey,
@@ -34,8 +36,9 @@ export class SourceQueryResumeWriter {
   constructor(private readonly write: (bookmark: SourceQueryResume | null) => void) {}
   save(workspace: SourceQueryWorkspace, layout: string, restoring = false): void {
     const snapshot = workspace.getSnapshot();
-    if (snapshot.requested && restoring) return;
-    const bookmark = snapshot.requested ? sourceQueryResume(snapshot, layout) : null;
+    const disposition = workspace.getBookmarkDisposition();
+    if (disposition === 'preserve' || (disposition === 'restore' && restoring)) return;
+    const bookmark = disposition === 'clear' ? null : sourceQueryResume(snapshot, layout);
     if (bookmark === undefined) return;
     const serialized = JSON.stringify(bookmark);
     if (serialized === this.lastAttempt) return;

@@ -14,8 +14,8 @@ export function useSourceQueryResume(workspace: SourceQueryWorkspace, canRestore
       Effect.try(() => window.localStorage).pipe(Effect.orElseSucceed(() => null)),
     );
     if (!storage) return undefined;
-    let disposed = false,
-      restoring = true;
+    let disposed = false;
+    let restoring = true;
     let layout = useUiStore.getState().layoutMode;
     const writer = new SourceQueryResumeWriter((bookmark) => {
       Effect.runSync(
@@ -49,9 +49,11 @@ export function useSourceQueryResume(workspace: SourceQueryWorkspace, canRestore
         if (mode === 'focus') useUiStore.getState().enterFocus();
       },
     })
+      .then((restored) => {
+        restoring = !restored;
+      })
       .catch((cause: unknown) => console.debug('Source query restoration unavailable', cause))
       .finally(() => {
-        restoring = false;
         if (!disposed) save();
       });
     return () => {

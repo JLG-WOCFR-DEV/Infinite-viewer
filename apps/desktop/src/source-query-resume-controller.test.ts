@@ -260,6 +260,33 @@ describe('source query resume ownership', () => {
     ).toBe(false);
     expect(prepare).not.toHaveBeenCalled();
   });
+  it.each(['open', 'close', 'view'] as const)(
+    'does not supersede an explicit %s during startup preparation',
+    async (action) => {
+      const workspace = fixture();
+      const complete = vi.fn<SourceQueryRestoreAttempt['complete']>();
+      const prepare = Promise.withResolvers<boolean>();
+      const run = restoreSourceQueryWorkspace({
+        workspace,
+        isCurrent: () => true,
+        read: () => saved,
+        prepare: () => prepare.promise,
+        complete,
+      });
+      if (action === 'open') await workspace.open([ROOT]);
+      else if (action === 'view')
+        await workspace.setView({
+          ...workspace.getSnapshot().session.view,
+          filter: { ...saved.filter, favoriteOnly: true },
+        });
+      else workspace.close();
+      const context = workspace.getSnapshot();
+      prepare.resolve(true);
+      expect(await run).toBe(false);
+      expect(complete).not.toHaveBeenCalled();
+      expect(workspace.getSnapshot()).toBe(context);
+    },
+  );
   it('deduplicates writes and clears explicit context changes while preserving teardown', async () => {
     const workspace = fixture();
     const write = vi.fn<(bookmark: SourceQueryResume | null) => void>();
