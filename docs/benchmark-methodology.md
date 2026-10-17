@@ -285,3 +285,19 @@ counts inclusive stack presence only within explicitly symbolized append frames.
 count once per observation, but categories overlap. These are sampled wall observations, not additive CPU
 percentages. The library capture has no explicit append frame and cannot attribute its cost; absent or
 inlined symbols cannot prove zero work. Sampling perturbs timings and never replaces the unprofiled runs.
+
+## Mounted worker polling lifetime
+
+The [production-React probe](../artifacts/v1-finalisation/worker-poll-lifetime-2026-10-17/benchmark/summary.json)
+bundles the real preview hook and Zustand stores as minified ESM with React production. I/O ports are
+synthetic, repeating timers are disabled, and each variant runs in a separate sequential Node/JSDOM
+process. Each scenario retains 5,000 samples after 100 warmups, including raw microsecond wall timings,
+nearest-rank p50/p95/p99/maximum, duration, machine and source identities. The explicit baseline hook blob
+hash covers the build-plugin replacement even when it is absent from the compiler's watched-file list.
+
+The scene-change case holds one diagnostic event response across a transition from 24 images to zero.
+Every cycle checks the observed baseline loss with two polls and candidate delivery with one poll.
+`passed` means that the harness completed and those behavior checks held; the baseline behavior remains
+incorrect. `performanceGatePassed` is false. Timings compare different amounts of useful work in that
+scenario. Preserve adverse quantiles and do not infer a native IPC, GPU or frame-budget result from this
+coordination probe. No production performance budget is changed.

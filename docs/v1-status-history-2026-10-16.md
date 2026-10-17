@@ -1100,3 +1100,73 @@ ni les aperçus ni la composition native. Le [diagnostic de focus préparé](../
 copie le vrai scénario de persistance avec un observateur avant/après son helper d’activation inchangé,
 et utilise le lanceur standard à deux processus. Son contrôle TypeScript passe ; il reste non exécuté.
 Le verrouillage ne donne aucune explication à l’échec de focus antérieur, observé dans une session déverrouillée.
+
+## 17 octobre — Conservation des événements worker pendant les changements de scène
+
+`9818a19` corrige une perte d’événements dans le suivi des jobs et l’affichage des erreurs du chrome.
+`media_worker_poll_events` prélève les enveloppes dans un miroir diagnostique natif. Le hook recréait
+sa boucle lorsque le nombre d’images changeait : une ancienne lecture de statut pouvait encore vider
+cette file, puis ignorer sa réponse ; une réponse déjà prélevée était également abandonnée après
+le remplacement de l’effet. Le dispatcher natif d’images n’est pas modifié par ce correctif.
+
+Les [régressions client avant correction](../artifacts/v1-finalisation/worker-poll-lifetime-2026-10-17/regression-control/summary.json)
+montent le vrai hook avec React, ses vrais stores et des ports I/O dont les promesses sont contrôlées.
+**Trois cas échouent et quatorze passent** ; le témoin conserve la même génération et reçoit normalement
+l’événement. Un [garde isolé après la lecture du statut](../artifacts/v1-finalisation/worker-poll-lifetime-2026-10-17/guard-only/summary.json)
+corrige deux cas mais laisse échouer celui de la réponse déjà prélevée. Le test distingue donc
+l’arrêt d’une nouvelle consommation de la conservation d’une consommation déjà engagée.
+
+Le correctif maintient le propriétaire de la boucle pendant les changements de scène. L’arrivée
+d’images ou le changement de leur nombre, tant qu’il reste positif, réveille son timer ; la fermeture d’une scène laisse la
+consommation en cours se terminer et la prochaine itération adapter sa cadence. Le garde après
+la lecture du statut empêche une nouvelle consommation après démontage. Un appel déjà en cours
+n’est pas dupliqué ; le timer actif de 350 ms et la cadence inactive de 5 s restent inchangés.
+Les **17 tests ciblés passent**, dont cinq nouveaux cas : témoin, statut retardé, réponse déjà prélevée,
+démontage et réveil d’un timer inactif avec cadence unique. Les contrôles de génération et de séquence
+existants restent en place. Cette preuve ne qualifie pas un rechargement complet du WebView avec une
+commande native déjà en vol, ni les défauts historiques de focus ou de récupération.
+
+Les [contrôles frontend complets](../artifacts/v1-finalisation/worker-poll-lifetime-2026-10-17/accepted-tests/summary.json)
+passent : **1 055 tests JavaScript** (822 desktop, 112 contrats, 7 UI et 114 harnais), format, lint,
+typage, contrat de scheduling et séparation du frontend de production. React Doctor conserve
+**82/100, zéro erreur, 29 avertissements complets et 18 sur le périmètre modifié**. Le premier lint
+signalait une dépendance d’effet inutilisée ; le réveil explicite sur une population non vide la
+rend utile sans ajouter d’exception de lint. Aucun source Rust ni contrat IPC n’est modifié.
+
+Le [banc optimisé](../artifacts/v1-finalisation/worker-poll-lifetime-2026-10-17/benchmark/summary.json)
+utilise le hook réel, React production, les stores réels et des bundles ESM minifiés. Il conserve
+5 000 mesures après 100 chauffes pour chaque scénario et version, sur le Mac M4, avec deux processus
+séquentiels et une charge non contrôlée. Le troisième scénario retient une réponse diagnostique pendant
+un passage de 24 images à zéro : chaque cycle vérifie que la référence perd l’événement avec deux polls,
+et que le candidat le publie exactement une fois avec un seul poll. Les entrées, dont le blob Git du
+hook de référence, et les empreintes des bundles sont enregistrées et vérifiées.
+
+| Scénario de 24 aperçus            | p50 avant / après | p95 avant / après  | p99 avant / après | Maximum avant / après |
+| --------------------------------- | ----------------- | ------------------ | ----------------- | --------------------- |
+| Cache simulé disponible           | 56,33 / 59,79 µs  | 131,58 / 238,08 µs | 1,98 / 2,07 ms    | 5,17 / 6,10 ms        |
+| Soumissions puis démontage        | 53,21 / 55,17 µs  | 234,79 / 80,46 µs  | 2,18 / 2,07 ms    | 7,83 / 5,13 ms        |
+| Réponse après changement de scène | 63,04 / 66,79 µs  | 208,46 / 97,92 µs  | 1,86 / 2,45 ms    | 9,48 / 4,10 ms        |
+
+Les médianes augmentent de 2 à 4 µs. Le p95 cache et le p99 du changement de scène augmentent aussi ;
+les autres quantiles ne prouvent pas un gain général. Le scénario de réponse tardive compare des comportements différents,
+puisque le candidat traite l’événement perdu par la référence. Les timers répétitifs sont neutralisés ;
+IPC natif, disque, décodage, GPU et temps de frame sont exclus. Le gate de performance produit reste
+faux et aucun budget n’est modifié.
+
+La [suite navigateur](../artifacts/v1-finalisation/worker-poll-lifetime-2026-10-17/browser/summary.json)
+passe **96/96 en 176.30 s**, sans erreur Vite ni rechargement de dépendances,
+sur le checkout propre `9818a19`. La [compilation native E2E](../artifacts/v1-finalisation/worker-poll-lifetime-2026-10-17/native-build/summary.json)
+réussit en **173.54 s**. L’application a l’empreinte
+`f7aa93e6a85b9a9cb9d0599d43866c25a6b8d14c73dd26040752f3d9e631e771` ; le worker média conserve son empreinte précédente.
+Les entrées Rust sont vérifiées identiques à celles des 256 tests catalogue et 194 tests desktop
+précédents ; ces tests Rust ne sont pas réexécutés pour ce changement frontend.
+
+Le [checkpoint](../artifacts/v1-finalisation/worker-poll-lifetime-2026-10-17/checkpoint.json)
+vérifie les 475 entrées frontend, les données brutes, les deux variantes compilées et les binaires.
+La [préparation native](../artifacts/v1-finalisation/worker-poll-lifetime-2026-10-17/native-readiness.json)
+relie les quatre parcours ciblés et les deux phases de focus au nouveau binaire. Le diagnostic de
+focus reprend exactement les sources déjà vérifiées statiquement, avec les mêmes imports et helpers.
+Aucun parcours natif n’est lancé sur ce commit : la fenêtre d’utilisation précédente est écoulée,
+et le dernier contrôle natif de la campagne précédente avait trouvé la session verrouillée.
+La prochaine compilation de distribution devra intégrer ce commit. Les défauts historiques de focus,
+la qualification Tauri de l’ajout complet et le DMG signé restent ouverts.
