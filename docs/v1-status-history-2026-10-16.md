@@ -857,3 +857,46 @@ relie 442 entrées sources aux preuves et vérifie que les deux binaires debug u
 native précédente sont inchangés. Cette étape ne lance pas l’application de production : elle produit
 des exécutables non assemblés en paquet. CSP, bundle autonome, contrat ONNX signé, recette installée,
 signature et notarisation restent à réaliser. Les défauts natifs et timeouts historiques restent ouverts.
+
+## 17 octobre — Résolution ONNX dans la disposition du paquet macOS
+
+Le desktop, le superviseur et le worker supposaient chacun qu’ONNX était voisin de l’exécutable.
+Les régressions du [superviseur](../artifacts/v1-finalisation/file-type-bundle-layout-2026-10-17/regression-before/summary.json)
+et du [worker](../artifacts/v1-finalisation/file-type-bundle-layout-2026-10-17/worker-regression-before/summary.json)
+échouent séparément avant correction. `d873cde` introduit une petite crate sans dépendance, partagée
+par ces trois couches : une application macOS résout `Contents/Frameworks` depuis `Contents/MacOS` ;
+les dossiers de développement et les autres plateformes conservent la disposition adjacente.
+Le contrat d’inventaire reste indépendant des chemins. Aucun schéma ni contrôle d’empreinte n’est relâché.
+
+Les [46 tests des composants](../artifacts/v1-finalisation/file-type-bundle-layout-2026-10-17/first-core-tests/summary.json)
+passent, avec un cas ignoré. Ils couvrent la disposition déplacée ou renommée, le refus d’un autre
+paquet, des remontées de chemin et des liens symboliques, ainsi que l’arrêt avant lancement après
+altération du worker ou du runtime. Clippy signale d’abord une chaîne `map(...).unwrap_or_else(...)`
+dans le nouveau test desktop : le [refus](../artifacts/v1-finalisation/file-type-bundle-layout-2026-10-17/first-clippy/summary.json)
+est conservé et la chaîne devient `map_or_else`, sans allowance.
+[Clippy strict](../artifacts/v1-finalisation/file-type-bundle-layout-2026-10-17/accepted-clippy/summary.json)
+et les [194 tests desktop](../artifacts/v1-finalisation/file-type-bundle-layout-2026-10-17/accepted-desktop-tests/summary.json)
+passent ensuite ; dix tests sont ignorés par défaut dans cette commande.
+
+Sur le commit propre, le [staging release](../artifacts/v1-finalisation/file-type-bundle-layout-2026-10-17/stage/summary.json)
+reconstruit le worker et vérifie ONNX, les licences et les notices. Deux tests desktop ignorés par
+défaut sont ensuite [exécutés explicitement](../artifacts/v1-finalisation/file-type-bundle-layout-2026-10-17/native-detector/summary.json) :
+**2/2 passent en 15,55 s**, depuis un répertoire courant temporaire hors du dépôt. Le premier conserve
+le dossier plat ; le nouveau parcours copie le worker dans une arborescence `.app/Contents/MacOS`
+et ONNX dans `Contents/Frameworks`. Le véritable worker reconnaît un PNG et le résultat atteint le
+catalogue. Après remplacement atomique du runtime par un fichier altéré, la découverte est refusée,
+même avec une copie valide placée dans `MacOS`. Les binaires et sources sont vérifiés par empreinte.
+
+La [compilation de production](../artifacts/v1-finalisation/file-type-bundle-layout-2026-10-17/production/summary.json)
+réussit en **162,33 s**, avec application et workers média en `arm64`. Le
+[navigateur](../artifacts/v1-finalisation/file-type-bundle-layout-2026-10-17/browser/summary.json) passe
+**96/96 en 313,04 s**, sans erreur Vite ni rechargement de dépendances. Les gates frontend passent ;
+React Doctor reste à 82/100, zéro erreur et 29 avertissements. Les **441 entrées frontend inchangées**
+maintiennent le lien avec la campagne précédente de 1 038 tests JavaScript, sans la relancer.
+
+Le [checkpoint](../artifacts/v1-finalisation/file-type-bundle-layout-2026-10-17/checkpoint.json) relie
+80 fichiers natifs aux preuves et conserve les empreintes des anciens binaires d’E2E d’interface.
+Cette intégration sans interface valide le détecteur et sa disposition, avec l’empreinte ONNX amont.
+Elle ne constitue pas un paquet applicatif installé ni une validation de signature. L’inventaire du
+runtime resigné, son authentification native, la CSP, le bundle autonome, la recette installée et
+les défauts natifs historiques restent ouverts. Windows n’est pas qualifié par ces tests macOS.

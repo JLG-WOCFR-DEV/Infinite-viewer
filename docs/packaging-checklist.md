@@ -52,3 +52,17 @@ distribuable et fixe les décisions nécessaires avant de modifier `bundle.activ
 La modification de `bundle.active`, de la CSP ou des identifiants n’est autorisée que lorsque les décisions bloquantes
 sont cochées et qu’un plan de rollback est attaché. Sans certificats, seule une release interne explicitement non
 signée peut être produite ; elle ne doit pas être présentée comme distribuable.
+
+## Résolution native préparée le 17 octobre 2026
+
+`d873cde` partage la règle de résolution ONNX entre le desktop, le superviseur et le worker.
+La disposition macOS retenue sépare `Contents/MacOS` et `Contents/Frameworks`, conformément aux
+[emplacements de bundle décrits par Tauri](https://v2.tauri.app/distribute/macos-application-bundle/).
+Un paquet ne cherche pas de runtime de secours dans `MacOS` ; le dossier de staging plat reste pris
+en charge pour le développement. Les contrôles d’empreinte et le refus des fichiers altérés restent actifs.
+
+Les [deux intégrations natives](../artifacts/v1-finalisation/file-type-bundle-layout-2026-10-17/native-detector/summary.json)
+valident la détection PNG et sa publication au catalogue avec le vrai worker release, dont une copie
+dans une arborescence temporaire déplacée. Cette preuve sans interface ne valide ni l’assemblage de
+l’application, ni son installation, ni sa signature. ONNX conserve son empreinte amont : le contrat
+d’authentification du runtime resigné doit encore être revu et implémenté avant la distribution.
