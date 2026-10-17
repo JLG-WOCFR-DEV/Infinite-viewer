@@ -7,6 +7,7 @@ use crate::{
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 use uuid::Uuid;
 
 const FORMAT: i64 = 1;
@@ -123,10 +124,11 @@ struct Record {
 }
 enum Stored {
     Legacy,
-    Ready(Record),
+    Ready(Arc<Record>),
     UnknownFormat(i64),
     Corrupt,
 }
+#[derive(PartialEq, Eq)]
 struct RawRecord {
     format: i64,
     generation: i64,
@@ -134,6 +136,20 @@ struct RawRecord {
     request_hash: Vec<u8>,
     revision: Option<i64>,
     checksum: Vec<u8>,
+}
+/// At most one bounded, fully validated session per connection. Every use still reads the row and
+/// clock in the current `SQLite` transaction and compares all stored bytes. Document state and
+/// selection visibility are never cached; external writers cannot hide behind a generation match.
+#[derive(Default)]
+pub struct ValidationCache {
+    entry: Option<(RawRecord, Arc<Record>)>,
+}
+impl ValidationCache {
+    fn remember(&mut self, raw: RawRecord, record: Record) -> Arc<Record> {
+        let record = Arc::new(record);
+        self.entry = Some((raw, Arc::clone(&record)));
+        record
+    }
 }
 fn read_clock(tx: &Transaction<'_>) -> Result<Option<i64>, CatalogError> {
     Ok(tx
@@ -145,8 +161,13 @@ fn read_clock(tx: &Transaction<'_>) -> Result<Option<i64>, CatalogError> {
         .optional()?
         .filter(|value| *value >= 0))
 }
-fn read_stored(tx: &Transaction<'_>, clock: Option<i64>) -> Result<Stored, CatalogError> {
+fn read_stored(
+    tx: &Transaction<'_>,
+    clock: Option<i64>,
+    cache: &mut ValidationCache,
+) -> Result<Stored, CatalogError> {
     let Some(clock) = clock else {
+        cache.entry = None;
         return Ok(Stored::Corrupt);
     };
     let raw = tx.query_row(
@@ -154,11 +175,19 @@ fn read_stored(tx: &Transaction<'_>, clock: Option<i64>) -> Result<Stored, Catal
         [], |r| Ok(RawRecord { format:r.get(0)?, generation:r.get(1)?, destination:r.get(2)?, request_hash:r.get(3)?, revision:r.get(4)?, checksum:r.get(5)? }),
     ).optional()?;
     let Some(raw) = raw else {
+        cache.entry = None;
         return Ok(Stored::Legacy);
     };
     if raw.generation <= 0 || raw.generation > clock {
+        cache.entry = None;
         return Ok(Stored::Corrupt);
     }
+    if let Some((previous, record)) = &cache.entry
+        && *previous == raw
+    {
+        return Ok(Stored::Ready(Arc::clone(record)));
+    }
+    cache.entry = None;
     if raw.format != FORMAT {
         return Ok(if raw.format > 0 {
             Stored::UnknownFormat(raw.format)
@@ -166,17 +195,19 @@ fn read_stored(tx: &Transaction<'_>, clock: Option<i64>) -> Result<Stored, Catal
             Stored::Corrupt
         });
     }
-    let Some(json) = raw.destination else {
+    let Some(json) = raw.destination.as_deref() else {
         return Ok(Stored::Corrupt);
     };
     if json.len() > MAX_DESTINATION_BYTES
         || raw.request_hash.len() != 32
         || raw.revision.is_some_and(|r| r < 0)
-        || raw.checksum != checksum(raw.generation, &json, &raw.request_hash, raw.revision)?
+        || raw.checksum != checksum(raw.generation, json, &raw.request_hash, raw.revision)?
     {
         return Ok(Stored::Corrupt);
     }
-    let Ok(destination) = serde_json::from_str::<ViewerSessionDestination>(&json) else {
+    #[cfg(test)]
+    tests::phase_probe::record_session_decode();
+    let Ok(destination) = serde_json::from_str::<ViewerSessionDestination>(json) else {
         return Ok(Stored::Corrupt);
     };
     // Reject ignored nested fields, duplicate exceptions and noncanonical encodings as corruption.
@@ -186,12 +217,13 @@ fn read_stored(tx: &Transaction<'_>, clock: Option<i64>) -> Result<Stored, Catal
     {
         return Ok(Stored::Corrupt);
     }
-    Ok(Stored::Ready(Record {
+    let record = Record {
         generation: raw.generation,
         destination,
-        request_hash: raw.request_hash,
+        request_hash: raw.request_hash.clone(),
         committed_revision: raw.revision,
-    }))
+    };
+    Ok(Stored::Ready(cache.remember(raw, record)))
 }
 fn read_document(tx: &Transaction<'_>, board: Uuid) -> Result<Option<BoardDocument>, CatalogError> {
     Ok(tx
@@ -261,7 +293,7 @@ impl CatalogStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let clock = read_clock(&tx)?;
         if matches!(
-            read_stored(&tx, clock)?,
+            read_stored(&tx, clock, &mut self.viewer_session_cache)?,
             Stored::Corrupt | Stored::UnknownFormat(_)
         ) {
             return Err(CatalogError::InvalidViewerSession);
@@ -306,7 +338,7 @@ impl CatalogStore {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let clock = read_clock(&tx)?;
-        let existing = read_stored(&tx, clock)?;
+        let existing = read_stored(&tx, clock, &mut self.viewer_session_cache)?;
         if clock.is_none_or(|clock| generation > clock) {
             return Err(CatalogError::InvalidViewerSession);
         }
@@ -360,6 +392,24 @@ impl CatalogStore {
         hook(CheckpointStep::SessionWritten)?;
         let result = receipt(&tx, checkpoint, committed, false)?;
         tx.commit()?;
+        // Publish only after commit. If commit returns an error, the next attempt must read and
+        // reconcile the actual durable bytes instead of assuming that this candidate was written.
+        self.viewer_session_cache.remember(
+            RawRecord {
+                format: FORMAT,
+                generation,
+                destination: Some(destination),
+                request_hash: request_hash.clone(),
+                revision: committed,
+                checksum,
+            },
+            Record {
+                generation,
+                destination: checkpoint.destination.clone(),
+                request_hash,
+                committed_revision: committed,
+            },
+        );
         hook(CheckpointStep::Committed)?;
         Ok(result)
     }
@@ -368,14 +418,14 @@ impl CatalogStore {
     /// Database, hierarchy or bounds errors are propagated, never converted to an empty selection.
     pub fn read_viewer_session(&mut self) -> Result<ViewerSessionRead, CatalogError> {
         let tx = self.connection.transaction()?;
-        let result = match read_stored(&tx, read_clock(&tx)?)? {
+        let result = match read_stored(&tx, read_clock(&tx)?, &mut self.viewer_session_cache)? {
             Stored::Legacy => ViewerSessionRead::Legacy,
             Stored::Corrupt => ViewerSessionRead::Corrupt,
             Stored::UnknownFormat(format) => ViewerSessionRead::UnknownFormat(format),
             Stored::Ready(record) => {
                 let generation =
                     u64::try_from(record.generation).map_err(|_| CatalogError::InvalidViewerSession)?;
-                let destination = match record.destination {
+                let destination = match &record.destination {
                     ViewerSessionDestination::None => ViewerSessionRestoredDestination::None,
                     ViewerSessionDestination::Sources => ViewerSessionRestoredDestination::Sources,
                     ViewerSessionDestination::Board {
@@ -383,11 +433,11 @@ impl CatalogStore {
                         selection,
                         active,
                     } => {
-                        let Some(document) = read_document(&tx, id)?.filter(|d| d.deleted_at_ms.is_none())
+                        let Some(document) = read_document(&tx, *id)?.filter(|d| d.deleted_at_ms.is_none())
                         else {
                             return Ok(ViewerSessionRead::BoardUnavailable {
                                 generation,
-                                board_id: id,
+                                board_id: *id,
                             });
                         };
                         if record.committed_revision.is_none_or(|revision| {
@@ -397,10 +447,10 @@ impl CatalogStore {
                         }
                         let selection = Self::restore_board_selection_in_transaction(
                             &tx,
-                            id,
+                            *id,
                             document.revision,
-                            &selection,
-                            active,
+                            selection,
+                            *active,
                         )?;
                         ViewerSessionRestoredDestination::Board(Box::new(ViewerSessionRestoredBoard {
                             document,
@@ -427,4 +477,4 @@ enum CheckpointStep {
 }
 #[cfg(test)]
 #[path = "viewer-session-tests.rs"]
-mod tests;
+pub mod tests;

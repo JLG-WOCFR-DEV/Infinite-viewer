@@ -22,6 +22,45 @@ fn measure(
     Ok(statistics(name, &samples, start.elapsed().as_secs_f64() * 1000.0))
 }
 
+fn measure_cold(
+    prefix: &str,
+    config: &CatalogStoreConfig,
+    board: Uuid,
+    count: u32,
+    request: &mut ViewerSessionCheckpoint,
+) -> Result<[serde_json::Value; 2], Box<dyn std::error::Error>> {
+    let checkpoint = measure(
+        &format!("{prefix}-cold-checkpoint-including-open-and-reservation"),
+        || {
+            let mut cold = CatalogStore::open(config)?;
+            request.generation = cold.reserve_viewer_session_generation()?;
+            let document = cold.board_document(board)?;
+            request.board = Some(ViewerSessionBoardCheckpoint {
+                expected_revision: document.revision,
+                camera: BoardCamera::new(
+                    document.camera.x - 1.0,
+                    document.camera.y,
+                    document.camera.log2_zoom,
+                )?,
+            });
+            cold.checkpoint_viewer_session(request)?;
+            Ok(())
+        },
+    )?;
+    let restore = measure(
+        &format!("{prefix}-cold-read-session-including-open-and-restore"),
+        || {
+            let mut cold = CatalogStore::open(config)?;
+            assert_eq!(
+                restored_board(&mut cold)?.selection.snapshot.count,
+                usize::try_from(count)?
+            );
+            Ok(())
+        },
+    )?;
+    Ok([checkpoint, restore])
+}
+
 #[test]
 #[ignore = "optimized SQLite checkpoint/restore benchmark; explicit output and machine required"]
 fn optimized_viewer_session_report() -> TestResult {
@@ -126,12 +165,17 @@ fn optimized_viewer_session_report() -> TestResult {
                 )?;
                 Ok(())
             })?);
+            if count == 100_000 && kind == "explicit" {
+                let config = CatalogStoreConfig::local_default(dir.path().join("bench.sqlite3"));
+                scenarios.extend(measure_cold(&prefix, &config, board, count, &mut request)?);
+            }
         }
     }
     let files = [
         "crates/catalog-store/src/viewer-session.rs",
         "crates/catalog-store/src/viewer-session-tests.rs",
         "crates/catalog-store/src/viewer-session-bench.rs",
+        "crates/catalog-store/src/lib.rs",
         "crates/catalog-store/src/board-selection.rs",
         "crates/catalog-store/src/board-operations.rs",
         "crates/catalog-store/migrations/0028_viewer_session.sql",
@@ -156,7 +200,7 @@ fn optimized_viewer_session_report() -> TestResult {
     let report = serde_json::json!({"benchmark":"viewer-session-catalogue","releaseBuild":true,"gitSha":String::from_utf8(git.stdout)?.trim(),
         "gitDirty":!dirty.stdout.is_empty(),"machine":machine,"sourceFiles":files,"sourceFingerprint":format!("{:x}",fingerprint.finalize()),
         "scenarios":scenarios,"hostWorkloadsControlled":false,"existingBudgetChanged":false,
-        "scope":"Synthetic local WAL catalogue, warm repeated operations; existing snapshot and SaveCamera controls on the same corpus. Checkpoint includes reservation, envelope construction, revision read, selection validation and commit. Full restore includes metadata decoding, canonical selection normalization and document read. No native IPC, renderer, gesture-idle scheduling or full application restart. No prior session implementation; controls isolate existing costs, not equivalent end-to-end behavior."});
+        "scope":"Synthetic local WAL catalogue: first 36 scenarios use warm repeated operations; two explicitly named cold scenarios include fresh connection open; existing snapshot and SaveCamera controls on the same corpus. Checkpoint includes reservation, envelope construction, revision read, selection validation and commit. Full restore includes metadata decoding, canonical selection normalization and document read. No native IPC, renderer, gesture-idle scheduling or full application restart. No prior session implementation; controls isolate existing costs, not equivalent end-to-end behavior."});
     std::fs::write(output, serde_json::to_string_pretty(&report)? + "\n")?;
     Ok(())
 }

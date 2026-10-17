@@ -392,6 +392,10 @@ fn invalid_unreserved_and_exhausted_generations_never_wrap_or_write() -> TestRes
 
 #[path = "viewer-session-bench.rs"]
 mod bench;
+#[path = "viewer-session-cache-tests.rs"]
+mod cache;
+#[path = "viewer-session-phase-probe.rs"]
+pub mod phase_probe;
 #[path = "viewer-session-recovery-tests.rs"]
 mod recovery;
 #[path = "viewer-session-validation-tests.rs"]

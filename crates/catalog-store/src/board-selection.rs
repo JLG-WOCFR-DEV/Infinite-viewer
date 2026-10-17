@@ -73,6 +73,29 @@ pub struct BoardRestoredSelection {
     pub snapshot: BoardSelectionSnapshot,
     pub active: Option<BoardNodeId>,
 }
+/// Point queries avoid walking a large document for a sparse selection. Dense predicates instead
+/// share the document walk used by Select All. The density probe uses a covering index and stops
+/// after twice the exception count, so even its unsuccessful work is bounded by the selection.
+fn walk_selection(
+    tx: &rusqlite::Transaction<'_>,
+    board: Uuid,
+    token: &BoardSelectionToken,
+) -> Result<bool, CatalogError> {
+    if token.all {
+        return Ok(true);
+    }
+    if token.exceptions.len() < 4096 {
+        return Ok(false);
+    }
+    let limit =
+        i64::try_from(token.exceptions.len() * 2 + 1).map_err(|_| CatalogError::BoardOperationLimit)?;
+    let mut statement =
+        tx.prepare("SELECT count(*) FROM (SELECT 1 FROM board_nodes WHERE board_id=?1 LIMIT ?2)")?;
+    let count: i64 = statement.query_row(rusqlite::params![board, limit], |row| row.get(0))?;
+    #[cfg(test)]
+    crate::viewer_session::tests::phase_probe::record_statement(&statement);
+    Ok(count < limit)
+}
 impl CatalogStore {
     /// Restores a saved predicate without weakening validation of ordinary selection commands.
     /// Unknown/foreign exceptions are removed; tombstones and hidden descendants survive for undo.
@@ -169,7 +192,7 @@ impl CatalogStore {
         token.validate()?;
         crate::board_documents::check_revision(tx, board, revision, false)?;
         let mut visibility = crate::board_visible_extent::BoardVisibility::default();
-        if !token.all {
+        if !walk_selection(tx, board, token)? {
             let mut count = 0;
             let mut single_node = None;
             let mut bounds = None;
@@ -204,6 +227,8 @@ impl CatalogStore {
                     };
                     bounds = Some(union(bounds, rect));
                 }
+                #[cfg(test)]
+                crate::viewer_session::tests::phase_probe::record_statement(&statement);
             }
             return Ok(BoardSelectionSnapshot {
                 revision,
@@ -248,6 +273,8 @@ impl CatalogStore {
             return Err(CatalogError::InvalidBoardOperation);
         }
         drop(rows);
+        #[cfg(test)]
+        crate::viewer_session::tests::phase_probe::record_statement(&statement);
         drop(statement);
         Ok(BoardSelectionSnapshot {
             revision,

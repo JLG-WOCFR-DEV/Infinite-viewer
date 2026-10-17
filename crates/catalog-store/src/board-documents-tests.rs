@@ -249,6 +249,7 @@ fn migration_preserves_all_node_fields_and_rolls_back_as_a_unit() -> TestResult 
     let mut store = CatalogStore {
         connection,
         fts5_enabled: false,
+        viewer_session_cache: crate::viewer_session::ValidationCache::default(),
     };
     let (root, a, l) = source(&store, folder.path())?;
     let board = Uuid::new_v4();
@@ -322,6 +323,7 @@ fn schemas_16_17_18_upgrade_with_identical_legacy_canvas_and_classification() ->
         let mut store = CatalogStore {
             connection,
             fts5_enabled: false,
+            viewer_session_cache: crate::viewer_session::ValidationCache::default(),
         };
         let root = Uuid::new_v4();
         let asset = Uuid::new_v4();

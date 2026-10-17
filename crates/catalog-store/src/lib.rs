@@ -1266,6 +1266,7 @@ impl CatalogError {
 pub struct CatalogStore {
     connection: Connection,
     fts5_enabled: bool,
+    viewer_session_cache: viewer_session::ValidationCache,
 }
 
 impl CatalogStore {
@@ -1296,6 +1297,7 @@ impl CatalogStore {
         Ok(Self {
             connection,
             fts5_enabled: config.enable_fts5,
+            viewer_session_cache: viewer_session::ValidationCache::default(),
         })
     }
 
@@ -1312,6 +1314,7 @@ impl CatalogStore {
         Ok(Self {
             connection,
             fts5_enabled: enable_fts5,
+            viewer_session_cache: viewer_session::ValidationCache::default(),
         })
     }
 
@@ -8576,6 +8579,7 @@ fn open_v21_fixture(config: &CatalogStoreConfig) -> Result<CatalogStore, Catalog
     Ok(CatalogStore {
         connection,
         fts5_enabled: config.enable_fts5,
+        viewer_session_cache: viewer_session::ValidationCache::default(),
     })
 }
 
@@ -16291,6 +16295,7 @@ mod tests {
         let mut store = CatalogStore {
             connection,
             fts5_enabled: false,
+            viewer_session_cache: crate::viewer_session::ValidationCache::default(),
         };
         let root_id = Uuid::new_v4();
         let asset_id = Uuid::new_v4();
