@@ -160,64 +160,67 @@ pub async fn library_remove_chosen_source(
     app: AppHandle,
     root_id: Uuid,
 ) -> Result<SourceRemovalPayload, String> {
-    let scans = app.state::<LibraryScanState>().inner().clone();
-    let source_change = scans.acquire_source_change_permit().await;
-    let identity = with_catalog(&app, move |store| {
-        if !store
-            .chosen_sources()
-            .map_err(|error| error.to_string())?
-            .iter()
-            .any(|source| source.root_id == root_id)
-        {
-            return Ok(None);
-        }
-        store
-            .source_folder_identity(root_id)
-            .map(Some)
-            .map_err(|error| error.to_string())
-    })
-    .await?;
-    let Some(identity) = identity else {
-        let snapshots = with_catalog(&app, |store| chosen_snapshots(store)).await?;
+    crate::native_work::run(app, |app| async move {
+        let scans = app.state::<LibraryScanState>().inner().clone();
+        let source_change = scans.acquire_source_change_permit().await;
+        let identity = with_catalog(&app, move |store| {
+            if !store
+                .chosen_sources()
+                .map_err(|error| error.to_string())?
+                .iter()
+                .any(|source| source.root_id == root_id)
+            {
+                return Ok(None);
+            }
+            store
+                .source_folder_identity(root_id)
+                .map(Some)
+                .map_err(|error| error.to_string())
+        })
+        .await?;
+        let Some(identity) = identity else {
+            let snapshots = with_catalog(&app, |store| chosen_snapshots(store)).await?;
+            drop(source_change);
+            return Ok(SourceRemovalPayload {
+                root_id: root_id.to_string(),
+                removed: false,
+                watch_stopped: false,
+                cancelled_scan_count: 0,
+                discarded_grant_count: 0,
+                chosen_sources: finish_chosen_payloads(&app, snapshots).await?,
+            });
+        };
+        let mut watch_retirement = app
+            .state::<crate::library_watcher::LibraryWatchState>()
+            .retire_source(root_id)?;
+        let removal = scans.begin_source_removal(root_id, &identity)?;
+        let watch_stopped = watch_retirement.watch_stopped;
+        let cleanup = watch_retirement.take_cleanup();
+        tokio::task::spawn_blocking(move || drop(cleanup))
+            .await
+            .map_err(|error| format!("source watcher stop task failed: {error}"))?;
+        let (removed, chosen_sources) = with_catalog(&app, move |store| {
+            let removed = store
+                .remove_chosen_source(root_id, epoch_ms()?)
+                .map_err(|error| error.to_string())?;
+            Ok((removed, chosen_snapshots(store)?))
+        })
+        .await?;
+        let cancelled_scan_count = removal.cancelled_scan_count;
+        let discarded_grant_count = removal.discarded_grant_count;
+        drop(removal);
+        drop(watch_retirement);
         drop(source_change);
-        return Ok(SourceRemovalPayload {
+        Ok(SourceRemovalPayload {
             root_id: root_id.to_string(),
-            removed: false,
-            watch_stopped: false,
-            cancelled_scan_count: 0,
-            discarded_grant_count: 0,
-            chosen_sources: finish_chosen_payloads(&app, snapshots).await?,
-        });
-    };
-    let mut watch_retirement = app
-        .state::<crate::library_watcher::LibraryWatchState>()
-        .retire_source(root_id)?;
-    let removal = scans.begin_source_removal(root_id, &identity)?;
-    let watch_stopped = watch_retirement.watch_stopped;
-    let cleanup = watch_retirement.take_cleanup();
-    tokio::task::spawn_blocking(move || drop(cleanup))
-        .await
-        .map_err(|error| format!("source watcher stop task failed: {error}"))?;
-    let (removed, chosen_sources) = with_catalog(&app, move |store| {
-        let removed = store
-            .remove_chosen_source(root_id, epoch_ms()?)
-            .map_err(|error| error.to_string())?;
-        Ok((removed, chosen_snapshots(store)?))
+            removed,
+            watch_stopped,
+            cancelled_scan_count,
+            discarded_grant_count,
+            chosen_sources: finish_chosen_payloads(&app, chosen_sources).await?,
+        })
     })
-    .await?;
-    let cancelled_scan_count = removal.cancelled_scan_count;
-    let discarded_grant_count = removal.discarded_grant_count;
-    drop(removal);
-    drop(watch_retirement);
-    drop(source_change);
-    Ok(SourceRemovalPayload {
-        root_id: root_id.to_string(),
-        removed,
-        watch_stopped,
-        cancelled_scan_count,
-        discarded_grant_count,
-        chosen_sources: finish_chosen_payloads(&app, chosen_sources).await?,
-    })
+    .await
 }
 
 #[tauri::command]
@@ -225,29 +228,32 @@ pub async fn library_choose_catalog_sources(
     app: AppHandle,
     source_ids: Vec<Uuid>,
 ) -> Result<Vec<ChosenSourcePayload>, String> {
-    let scans = app.state::<LibraryScanState>().inner().clone();
-    let source_change = scans.acquire_source_change_permit().await;
-    let snapshots = with_catalog(&app, move |store| {
-        // The caller supplies existing opaque root identities, never a filesystem path.
-        // Core validation rejects duplicates and oversized batches atomically.
-        if source_ids.is_empty() || source_ids.len() > 24 {
-            return Err("choose between 1 and 24 distinct catalogue sources".to_owned());
-        }
-        let sources = source_ids
-            .iter()
-            .map(|id| {
-                let path = store.source_scan_path(*id).map_err(|error| error.to_string())?;
-                Ok((*id, display_name(&path)))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        store
-            .choose_sources(&sources, epoch_ms()?)
-            .map_err(|error| error.to_string())?;
-        chosen_snapshots(store)
+    crate::native_work::run(app, |app| async move {
+        let scans = app.state::<LibraryScanState>().inner().clone();
+        let source_change = scans.acquire_source_change_permit().await;
+        let snapshots = with_catalog(&app, move |store| {
+            // The caller supplies existing opaque root identities, never a filesystem path.
+            // Core validation rejects duplicates and oversized batches atomically.
+            if source_ids.is_empty() || source_ids.len() > 24 {
+                return Err("choose between 1 and 24 distinct catalogue sources".to_owned());
+            }
+            let sources = source_ids
+                .iter()
+                .map(|id| {
+                    let path = store.source_scan_path(*id).map_err(|error| error.to_string())?;
+                    Ok((*id, display_name(&path)))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            store
+                .choose_sources(&sources, epoch_ms()?)
+                .map_err(|error| error.to_string())?;
+            chosen_snapshots(store)
+        })
+        .await?;
+        drop(source_change);
+        finish_chosen_payloads(&app, snapshots).await
     })
-    .await?;
-    drop(source_change);
-    finish_chosen_payloads(&app, snapshots).await
+    .await
 }
 
 pub fn display_name(path: &Path) -> String {
@@ -307,22 +313,26 @@ pub async fn library_choose_folders(
 pub async fn library_prepare_source_folders(
     app: AppHandle,
     batch_grant_id: Uuid,
-    state: State<'_, LibraryScanState>,
 ) -> Result<SourceFolderBatchPayload, String> {
-    let state = state.inner().clone();
-    let preparation_state = state.clone();
-    let registration =
-        tokio::task::spawn_blocking(move || preparation_state.prepare_folder_batch(batch_grant_id))
-            .await
-            .map_err(|error| format!("folder validation task failed: {error}"))??;
-    let source_change = state.acquire_source_change_permit().await;
-    let (mut payload, snapshots) = with_catalog(&app, move |store| {
-        prepare_validated_source_folders(store, &state, &registration, batch_grant_id)
+    crate::native_work::run(app, |app| async move {
+        let state_app = app.clone();
+        let state = state_app.state::<LibraryScanState>();
+        let state = state.inner().clone();
+        let preparation_state = state.clone();
+        let registration =
+            tokio::task::spawn_blocking(move || preparation_state.prepare_folder_batch(batch_grant_id))
+                .await
+                .map_err(|error| format!("folder validation task failed: {error}"))??;
+        let source_change = state.acquire_source_change_permit().await;
+        let (mut payload, snapshots) = with_catalog(&app, move |store| {
+            prepare_validated_source_folders(store, &state, &registration, batch_grant_id)
+        })
+        .await?;
+        drop(source_change);
+        payload.chosen_sources = finish_chosen_payloads(&app, snapshots).await?;
+        Ok(payload)
     })
-    .await?;
-    drop(source_change);
-    payload.chosen_sources = finish_chosen_payloads(&app, snapshots).await?;
-    Ok(payload)
+    .await
 }
 
 #[cfg(test)]
@@ -405,11 +415,14 @@ pub async fn library_create_source_query(
     app: AppHandle,
     source_ids: Vec<Uuid>,
 ) -> Result<SourceQueryPayload, String> {
-    with_catalog(&app, move |store| {
-        store
-            .create_source_query(&source_ids, epoch_ms()?)
-            .map(map_query)
-            .map_err(|error| error.to_string())
+    crate::native_work::run(app, |app| async move {
+        with_catalog(&app, move |store| {
+            store
+                .create_source_query(&source_ids, epoch_ms()?)
+                .map(map_query)
+                .map_err(|error| error.to_string())
+        })
+        .await
     })
     .await
 }
@@ -432,17 +445,20 @@ pub async fn library_set_source_query_members(
     expected_revision: u64,
     source_ids: Vec<Uuid>,
 ) -> Result<SourceQueryPayload, String> {
-    let scans = app.state::<LibraryScanState>().inner().clone();
-    let source_change = scans.acquire_source_change_permit().await;
-    let result = with_catalog(&app, move |store| {
-        store
-            .set_source_query_members(query_id, expected_revision, &source_ids, epoch_ms()?)
-            .map(map_query)
-            .map_err(|error| error.to_string())
+    crate::native_work::run(app, |app| async move {
+        let scans = app.state::<LibraryScanState>().inner().clone();
+        let source_change = scans.acquire_source_change_permit().await;
+        let result = with_catalog(&app, move |store| {
+            store
+                .set_source_query_members(query_id, expected_revision, &source_ids, epoch_ms()?)
+                .map(map_query)
+                .map_err(|error| error.to_string())
+        })
+        .await;
+        drop(source_change);
+        result
     })
-    .await;
-    drop(source_change);
-    result
+    .await
 }
 
 #[tauri::command]

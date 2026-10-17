@@ -470,58 +470,82 @@ impl LibraryWatchState {
     }
 }
 
-async fn run_rescan_loop(
-    app: AppHandle,
-    path: PathBuf,
-    mut receiver: watch::Receiver<Option<WatchSnapshot>>,
-    task: WatchTask,
-) {
+async fn next_admitted_snapshot(
+    admission: &Arc<crate::native_admission::NativeAdmission>,
+    receiver: &mut watch::Receiver<Option<WatchSnapshot>>,
+    task: &WatchTask,
+) -> Option<(crate::native_admission::Activity, WatchSnapshot)> {
     loop {
         tokio::select! {
             biased;
-            () = task.cancelled() => return,
-            changed = receiver.changed() => if changed.is_err() { return; },
+            () = task.cancelled() => return None,
+            changed = receiver.changed() => if changed.is_err() { return None; },
         }
+        let activity = tokio::select! {
+            biased;
+            () = task.cancelled() => return None,
+            activity = admission.wait_activity() => match activity {
+                Ok(activity) => activity,
+                Err(_) => return None,
+            },
+        };
         let Some(snapshot) = receiver.borrow_and_update().clone() else {
             continue;
         };
         if snapshot.root_id != task.lease.root_id || snapshot.watch_id != task.lease.watch_id {
             continue;
         }
-        let outcome = rescan_watched_root(app.clone(), snapshot.root_id, path.clone(), &task).await;
-        let (discovered_count, catalog_total, removed_location_count, error) = match outcome {
-            Ok((result, catalog_total)) => (
-                Some(result.discovered_count),
-                Some(catalog_total),
-                Some(result.removed_location_count),
-                None,
-            ),
-            Err(error) if error == SOURCE_SCAN_CANCELLED => continue,
-            Err(error) => (None, None, None, Some(error)),
-        };
-        let payload = LibraryWatchRescanPayload {
-            root_id: snapshot.root_id.to_string(),
-            watch_id: snapshot.watch_id.to_string(),
-            snapshot_revision: snapshot.revision,
-            changed_path_count: snapshot.relative_path_keys.len(),
-            overflow_rescan: snapshot.rescan_required,
-            discovered_count,
-            catalog_total,
-            removed_location_count,
-            error,
-        };
-        let state = app.state::<LibraryWatchState>();
-        let _ = state.publish(&task, || {
-            let mut diagnostic = state
-                .last_rescan
-                .lock()
-                .map_err(|_| "watcher diagnostic lock is poisoned".to_owned())?;
-            diagnostic.sources.insert(snapshot.root_id, payload.clone());
-            diagnostic.latest = Some(payload.clone());
-            drop(diagnostic);
-            app.emit(LIBRARY_WATCH_RESCANNED_EVENT, payload)
-                .map_err(|error| error.to_string())
-        });
+        return Some((activity, snapshot));
+    }
+}
+
+async fn run_rescan_loop(
+    app: AppHandle,
+    path: PathBuf,
+    mut receiver: watch::Receiver<Option<WatchSnapshot>>,
+    task: WatchTask,
+) {
+    let admission = crate::native_work::admission(&app);
+    while let Some((activity, snapshot)) = next_admitted_snapshot(&admission, &mut receiver, &task).await {
+        let (app, path, task) = (app.clone(), path.clone(), task.clone());
+        let _ = activity
+            .run(async move {
+                let outcome = rescan_watched_root(app.clone(), snapshot.root_id, path, &task).await;
+                let (discovered_count, catalog_total, removed_location_count, error) = match outcome {
+                    Ok((result, catalog_total)) => (
+                        Some(result.discovered_count),
+                        Some(catalog_total),
+                        Some(result.removed_location_count),
+                        None,
+                    ),
+                    Err(error) if error == SOURCE_SCAN_CANCELLED => return Ok(()),
+                    Err(error) => (None, None, None, Some(error)),
+                };
+                let payload = LibraryWatchRescanPayload {
+                    root_id: snapshot.root_id.to_string(),
+                    watch_id: snapshot.watch_id.to_string(),
+                    snapshot_revision: snapshot.revision,
+                    changed_path_count: snapshot.relative_path_keys.len(),
+                    overflow_rescan: snapshot.rescan_required,
+                    discovered_count,
+                    catalog_total,
+                    removed_location_count,
+                    error,
+                };
+                let state = app.state::<LibraryWatchState>();
+                state.publish(&task, || {
+                    let mut diagnostic = state
+                        .last_rescan
+                        .lock()
+                        .map_err(|_| "watcher diagnostic lock is poisoned".to_owned())?;
+                    diagnostic.sources.insert(snapshot.root_id, payload.clone());
+                    diagnostic.latest = Some(payload.clone());
+                    drop(diagnostic);
+                    app.emit(LIBRARY_WATCH_RESCANNED_EVENT, payload)
+                        .map_err(|error| error.to_string())
+                })
+            })
+            .await;
     }
 }
 
@@ -532,6 +556,72 @@ mod bench;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cancelled_shutdown_resumes_the_latest_coalesced_watch_snapshot()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::future::Future as _;
+        let admission = Arc::new(crate::native_admission::NativeAdmission::default());
+        let departure = admission.depart()?;
+        let task = WatchTask {
+            lease: WatchLease::new(Uuid::new_v4(), Uuid::new_v4()),
+            stopped: Arc::new(Notify::new()),
+        };
+        let snapshot = |revision| WatchSnapshot {
+            root_id: task.lease.root_id,
+            watch_id: task.lease.watch_id,
+            revision,
+            relative_path_keys: Vec::new(),
+            rescan_required: true,
+        };
+        let (sender, mut receiver) = watch::channel(None);
+        sender.send_replace(Some(snapshot(1)));
+        let work = {
+            let mut next = std::pin::pin!(next_admitted_snapshot(&admission, &mut receiver, &task));
+            assert!(
+                std::future::poll_fn(|cx| std::task::Poll::Ready(next.as_mut().poll(cx).is_pending())).await
+            );
+            // The waiting watcher owns no activity and therefore cannot hold shutdown open.
+            drop(departure.drain(Duration::from_secs(1)).await?);
+            sender.send_replace(Some(snapshot(2)));
+            sender.send_replace(Some(snapshot(3)));
+            drop(departure);
+            next.await.ok_or("watcher unexpectedly stopped")?
+        };
+        assert_eq!(work.1.revision, 3);
+        assert!(!receiver.has_changed()?);
+        let closing = admission.depart()?;
+        assert!(closing.drain(Duration::ZERO).await.is_err());
+        drop(work);
+        drop(closing.drain(Duration::from_secs(1)).await?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn retired_watcher_stops_while_application_admission_is_closed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::future::Future as _;
+        let admission = Arc::new(crate::native_admission::NativeAdmission::default());
+        let closing = admission.depart()?;
+        let task = WatchTask {
+            lease: WatchLease::new(Uuid::new_v4(), Uuid::new_v4()),
+            stopped: Arc::new(Notify::new()),
+        };
+        let (sender, mut receiver) = watch::channel(None);
+        sender.send_replace(Some(WatchSnapshot {
+            root_id: task.lease.root_id,
+            watch_id: task.lease.watch_id,
+            revision: 1,
+            relative_path_keys: Vec::new(),
+            rescan_required: true,
+        }));
+        let mut next = std::pin::pin!(next_admitted_snapshot(&admission, &mut receiver, &task));
+        assert!(std::future::poll_fn(|cx| std::task::Poll::Ready(next.as_mut().poll(cx).is_pending())).await);
+        task.stop();
+        assert!(next.await.is_none());
+        drop(closing.drain(Duration::from_secs(1)).await?);
+        Ok(())
+    }
 
     #[test]
     fn retired_prepared_and_unprepared_starts_stay_stale_after_the_removal_guard_ends()

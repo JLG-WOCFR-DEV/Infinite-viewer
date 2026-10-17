@@ -139,3 +139,32 @@ async fn dropping_a_stale_install_cannot_reopen_new_departure() -> TestResult {
     assert!(gate.activity().is_ok());
     Ok(())
 }
+
+#[tokio::test]
+async fn background_intake_waits_until_the_last_exclusive_producer_releases() -> TestResult {
+    let gate = Arc::new(NativeAdmission::default());
+    let departure = gate.depart()?;
+    let phase = departure.drain(Duration::from_secs(1)).await?;
+    let mut waiting = std::pin::pin!(gate.wait_activity());
+    assert!(pending(waiting.as_mut()).await);
+    drop(departure);
+    assert!(pending(waiting.as_mut()).await);
+    drop(phase);
+    drop(waiting.await?);
+    assert!(gate.activity().is_ok());
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelled_background_intake_neither_owns_work_nor_blocks_drain() -> TestResult {
+    let gate = Arc::new(NativeAdmission::default());
+    let departure = gate.depart()?;
+    {
+        let mut waiting = std::pin::pin!(gate.wait_activity());
+        assert!(pending(waiting.as_mut()).await);
+    }
+    drop(departure.drain(Duration::from_secs(1)).await?);
+    drop(departure);
+    drop(gate.wait_activity().await?);
+    Ok(())
+}

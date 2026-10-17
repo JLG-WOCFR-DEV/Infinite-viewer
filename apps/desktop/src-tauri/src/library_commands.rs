@@ -597,6 +597,7 @@ pub fn library_open_sample_library(
     app: AppHandle,
     state: State<'_, LibraryScanState>,
 ) -> Result<String, String> {
+    let _activity = crate::native_work::admission(&app).activity()?;
     let mut destination = app_data_directory(&app)
         .map_err(|error| format!("failed to resolve the sample library directory: {error}"))?;
     destination.push("sample-library");
@@ -608,100 +609,104 @@ pub fn library_open_sample_library(
 pub async fn library_open_last_library(
     app: AppHandle,
     limit: usize,
-    watch_state: State<'_, LibraryWatchState>,
 ) -> Result<Option<ReopenedLibraryPayload>, String> {
-    let scans = app.state::<LibraryScanState>().inner().clone();
-    let source_change = scans.acquire_source_change_permit().await;
-    let database_path = catalog_database_path(&app)?;
-    let snapshot_app = app.clone();
-    let snapshot_database = database_path.clone();
-    // Reserve identities while choice mutations are serialized; folder probes and
-    // native subscriptions happen after releasing that gate and remain revocable.
-    let (recent, reservations, explicit) = tokio::task::spawn_blocking(move || {
-        let store = CatalogStore::open(&CatalogStoreConfig::local_default(snapshot_database))
-            .map_err(|error| error.to_string())?;
-        let explicit = store
-            .source_selection_initialized()
-            .map_err(|error| error.to_string())?;
-        let chosen = chosen_watch_candidates(&store)?;
-        let mut recent = store
-            .recent_library_roots(MAX_RECENT_LIBRARIES)
-            .map_err(|error| error.to_string())?;
-        if explicit {
-            recent.retain(|root| chosen.iter().any(|(id, _)| *id == root.id));
-        }
-        let candidates = if explicit {
-            chosen
-        } else {
-            recent.iter().map(|root| (root.id, root.path.clone())).collect()
-        };
-        let watches = snapshot_app.state::<LibraryWatchState>();
-        let reservations = candidates
-            .into_iter()
-            .filter_map(|(id, path)| {
-                watches.reserve_start(id).map_or_else(
-                    |error| {
-                        eprintln!("library watcher restore reservation failed: {error}");
-                        None
-                    },
-                    |registration| Some((id, path, registration)),
-                )
-            })
-            .collect::<Vec<_>>();
-        Ok::<_, String>((recent, reservations, explicit))
-    })
-    .await
-    .map_err(|error| format!("last library snapshot task failed: {error}"))??;
-    drop(source_change);
-    let preparation_app = app.clone();
-    let (reopened, prepared) = tokio::task::spawn_blocking(move || {
-        let root = select_reopenable_recent_library_root(recent);
-        let reopened = root
-            .as_ref()
-            .map(|root| {
-                let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
-                    .map_err(|error| error.to_string())?;
-                reopened_library_payload(&store, root.id, &root.path, limit)
-            })
-            .transpose()?;
-        let watches = preparation_app.state::<LibraryWatchState>();
-        let prepared = reservations
-            .into_iter()
-            .filter_map(|(id, path, registration)| {
-                if !explicit && root.as_ref().is_none_or(|root| root.id != id) {
-                    return None;
-                }
-                watches.prepare_reserved_watch(registration, &path).map_or_else(
-                    |error| {
-                        eprintln!("library watcher restore preparation failed: {error}");
-                        None
-                    },
-                    Some,
-                )
-            })
-            .collect::<Vec<_>>();
-        Ok::<_, String>((reopened, prepared))
-    })
-    .await
-    .map_err(|error| format!("last library preparation task failed: {error}"))??;
-    let mut cleanup = Vec::new();
-    let mut restored = Vec::new();
-    for mut prepared in prepared {
-        match watch_state.commit_watch(app.clone(), &mut prepared) {
-            Ok(retired) => {
-                restored.push(prepared.root_id().to_string());
-                cleanup.push((Some(retired), prepared));
+    crate::native_work::run(app, |app| async move {
+        let state_app = app.clone();
+        let watch_state = state_app.state::<LibraryWatchState>();
+        let scans = app.state::<LibraryScanState>().inner().clone();
+        let source_change = scans.acquire_source_change_permit().await;
+        let database_path = catalog_database_path(&app)?;
+        let snapshot_app = app.clone();
+        let snapshot_database = database_path.clone();
+        // Reserve identities while choice mutations are serialized; folder probes and
+        // native subscriptions happen after releasing that gate and remain revocable.
+        let (recent, reservations, explicit) = tokio::task::spawn_blocking(move || {
+            let store = CatalogStore::open(&CatalogStoreConfig::local_default(snapshot_database))
+                .map_err(|error| error.to_string())?;
+            let explicit = store
+                .source_selection_initialized()
+                .map_err(|error| error.to_string())?;
+            let chosen = chosen_watch_candidates(&store)?;
+            let mut recent = store
+                .recent_library_roots(MAX_RECENT_LIBRARIES)
+                .map_err(|error| error.to_string())?;
+            if explicit {
+                recent.retain(|root| chosen.iter().any(|(id, _)| *id == root.id));
             }
-            Err(error) => {
-                eprintln!("library watcher restore failed: {error}");
-                cleanup.push((None, prepared));
-            }
-        }
-    }
-    tokio::task::spawn_blocking(move || drop(cleanup))
+            let candidates = if explicit {
+                chosen
+            } else {
+                recent.iter().map(|root| (root.id, root.path.clone())).collect()
+            };
+            let watches = snapshot_app.state::<LibraryWatchState>();
+            let reservations = candidates
+                .into_iter()
+                .filter_map(|(id, path)| {
+                    watches.reserve_start(id).map_or_else(
+                        |error| {
+                            eprintln!("library watcher restore reservation failed: {error}");
+                            None
+                        },
+                        |registration| Some((id, path, registration)),
+                    )
+                })
+                .collect::<Vec<_>>();
+            Ok::<_, String>((recent, reservations, explicit))
+        })
         .await
-        .map_err(|error| format!("last library watcher cleanup failed: {error}"))?;
-    Ok(reopened.filter(|payload| restored.contains(&payload.root_id)))
+        .map_err(|error| format!("last library snapshot task failed: {error}"))??;
+        drop(source_change);
+        let preparation_app = app.clone();
+        let (reopened, prepared) = tokio::task::spawn_blocking(move || {
+            let root = select_reopenable_recent_library_root(recent);
+            let reopened = root
+                .as_ref()
+                .map(|root| {
+                    let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+                        .map_err(|error| error.to_string())?;
+                    reopened_library_payload(&store, root.id, &root.path, limit)
+                })
+                .transpose()?;
+            let watches = preparation_app.state::<LibraryWatchState>();
+            let prepared = reservations
+                .into_iter()
+                .filter_map(|(id, path, registration)| {
+                    if !explicit && root.as_ref().is_none_or(|root| root.id != id) {
+                        return None;
+                    }
+                    watches.prepare_reserved_watch(registration, &path).map_or_else(
+                        |error| {
+                            eprintln!("library watcher restore preparation failed: {error}");
+                            None
+                        },
+                        Some,
+                    )
+                })
+                .collect::<Vec<_>>();
+            Ok::<_, String>((reopened, prepared))
+        })
+        .await
+        .map_err(|error| format!("last library preparation task failed: {error}"))??;
+        let mut cleanup = Vec::new();
+        let mut restored = Vec::new();
+        for mut prepared in prepared {
+            match watch_state.commit_watch(app.clone(), &mut prepared) {
+                Ok(retired) => {
+                    restored.push(prepared.root_id().to_string());
+                    cleanup.push((Some(retired), prepared));
+                }
+                Err(error) => {
+                    eprintln!("library watcher restore failed: {error}");
+                    cleanup.push((None, prepared));
+                }
+            }
+        }
+        tokio::task::spawn_blocking(move || drop(cleanup))
+            .await
+            .map_err(|error| format!("last library watcher cleanup failed: {error}"))?;
+        Ok(reopened.filter(|payload| restored.contains(&payload.root_id)))
+    })
+    .await
 }
 
 fn chosen_watch_candidates(store: &CatalogStore) -> Result<Vec<(Uuid, PathBuf)>, String> {
@@ -865,27 +870,31 @@ pub async fn library_set_source_scan_depth(
     app: AppHandle,
     root_id: Uuid,
     depth: SourceScanDepthPayload,
-    state: State<'_, LibraryScanState>,
 ) -> Result<SourceScanGrantPayload, String> {
-    let database_path = catalog_database_path(&app)?;
-    let scan_state = state.inner().clone();
-    let preparation = scan_state.begin_folder_preparation(1, Some(root_id))?;
-    let prepare_database = database_path.clone();
-    let (path, evidence) = tokio::task::spawn_blocking(move || {
-        let store = CatalogStore::open(&CatalogStoreConfig::local_default(prepare_database))
-            .map_err(|error| error.to_string())?;
-        prepare_source_scope_folder(&store, root_id)
+    crate::native_work::run(app, |app| async move {
+        let state_app = app.clone();
+        let state = state_app.state::<LibraryScanState>();
+        let database_path = catalog_database_path(&app)?;
+        let scan_state = state.inner().clone();
+        let preparation = scan_state.begin_folder_preparation(1, Some(root_id))?;
+        let prepare_database = database_path.clone();
+        let (path, evidence) = tokio::task::spawn_blocking(move || {
+            let store = CatalogStore::open(&CatalogStoreConfig::local_default(prepare_database))
+                .map_err(|error| error.to_string())?;
+            prepare_source_scope_folder(&store, root_id)
+        })
+        .await
+        .map_err(|error| format!("source scan folder task failed: {error}"))??;
+        let _source_change = scan_state.acquire_source_change_permit().await;
+        tokio::task::spawn_blocking(move || {
+            let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+                .map_err(|error| error.to_string())?;
+            commit_source_scope_scan(&store, &scan_state, &preparation, root_id, depth, path, evidence)
+        })
+        .await
+        .map_err(|error| format!("source scan preference task failed: {error}"))?
     })
     .await
-    .map_err(|error| format!("source scan folder task failed: {error}"))??;
-    let _source_change = scan_state.acquire_source_change_permit().await;
-    tokio::task::spawn_blocking(move || {
-        let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
-            .map_err(|error| error.to_string())?;
-        commit_source_scope_scan(&store, &scan_state, &preparation, root_id, depth, path, evidence)
-    })
-    .await
-    .map_err(|error| format!("source scan preference task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -919,38 +928,44 @@ pub async fn library_create_collection(
     app: AppHandle,
     name: String,
 ) -> Result<ManualCollectionSummaryPayload, String> {
-    let database_path = catalog_database_path(&app)?;
-    let created_at = epoch_ms()?;
-    tokio::task::spawn_blocking(move || {
-        let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
-            .map_err(|error| error.to_string())?;
-        let collection = store
-            .create_manual_collection(&name, created_at)
-            .map_err(|error| error.to_string())?;
-        Ok(ManualCollectionSummaryPayload {
-            collection_id: collection.id.to_string(),
-            name: collection.name,
-            asset_count: collection.asset_count,
+    crate::native_work::run(app, |app| async move {
+        let database_path = catalog_database_path(&app)?;
+        let created_at = epoch_ms()?;
+        tokio::task::spawn_blocking(move || {
+            let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+                .map_err(|error| error.to_string())?;
+            let collection = store
+                .create_manual_collection(&name, created_at)
+                .map_err(|error| error.to_string())?;
+            Ok(ManualCollectionSummaryPayload {
+                collection_id: collection.id.to_string(),
+                name: collection.name,
+                asset_count: collection.asset_count,
+            })
         })
+        .await
+        .map_err(|error| format!("create collection task failed: {error}"))?
     })
     .await
-    .map_err(|error| format!("create collection task failed: {error}"))?
 }
 
 #[tauri::command]
 pub async fn library_delete_collection(app: AppHandle, collection_id: String) -> Result<bool, String> {
-    let database_path = catalog_database_path(&app)?;
-    tokio::task::spawn_blocking(move || {
-        let collection_id = Uuid::parse_str(&collection_id)
-            .map_err(|error| format!("invalid collection identifier: {error}"))?;
-        let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
-            .map_err(|error| error.to_string())?;
-        store
-            .delete_manual_collection(collection_id)
-            .map_err(|error| error.to_string())
+    crate::native_work::run(app, |app| async move {
+        let database_path = catalog_database_path(&app)?;
+        tokio::task::spawn_blocking(move || {
+            let collection_id = Uuid::parse_str(&collection_id)
+                .map_err(|error| format!("invalid collection identifier: {error}"))?;
+            let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+                .map_err(|error| error.to_string())?;
+            store
+                .delete_manual_collection(collection_id)
+                .map_err(|error| error.to_string())
+        })
+        .await
+        .map_err(|error| format!("delete collection task failed: {error}"))?
     })
     .await
-    .map_err(|error| format!("delete collection task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -980,40 +995,48 @@ async fn mutate_collection_membership(
     location_keys: Vec<String>,
     add: bool,
 ) -> Result<CollectionMembershipMutationPayload, String> {
-    if location_keys.len() > MAX_BROWSE_LOCATION_KEYS {
-        return Err(format!(
-            "at most {MAX_BROWSE_LOCATION_KEYS} collection locations may be requested at once"
-        ));
-    }
-    let database_path = catalog_database_path(&app)?;
-    let updated_at = epoch_ms()?;
-    tokio::task::spawn_blocking(move || {
-        let root_id =
-            Uuid::parse_str(&root_id).map_err(|error| format!("invalid root identifier: {error}"))?;
-        let collection_id = Uuid::parse_str(&collection_id)
-            .map_err(|error| format!("invalid collection identifier: {error}"))?;
-        let location_keys = location_keys
-            .into_iter()
-            .map(|location_key| {
-                Uuid::parse_str(&location_key)
-                    .map_err(|error| format!("invalid location capability: {error}"))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
-            .map_err(|error| error.to_string())?;
-        let changed_count = if add {
-            store.add_locations_to_manual_collection(root_id, collection_id, &location_keys, updated_at)
-        } else {
-            store.remove_locations_from_manual_collection(root_id, collection_id, &location_keys, updated_at)
+    crate::native_work::run(app, |app| async move {
+        if location_keys.len() > MAX_BROWSE_LOCATION_KEYS {
+            return Err(format!(
+                "at most {MAX_BROWSE_LOCATION_KEYS} collection locations may be requested at once"
+            ));
         }
-        .map_err(|error| error.to_string())?;
-        Ok(CollectionMembershipMutationPayload {
-            collection_id: collection_id.to_string(),
-            changed_count,
+        let database_path = catalog_database_path(&app)?;
+        let updated_at = epoch_ms()?;
+        tokio::task::spawn_blocking(move || {
+            let root_id =
+                Uuid::parse_str(&root_id).map_err(|error| format!("invalid root identifier: {error}"))?;
+            let collection_id = Uuid::parse_str(&collection_id)
+                .map_err(|error| format!("invalid collection identifier: {error}"))?;
+            let location_keys = location_keys
+                .into_iter()
+                .map(|location_key| {
+                    Uuid::parse_str(&location_key)
+                        .map_err(|error| format!("invalid location capability: {error}"))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+                .map_err(|error| error.to_string())?;
+            let changed_count = if add {
+                store.add_locations_to_manual_collection(root_id, collection_id, &location_keys, updated_at)
+            } else {
+                store.remove_locations_from_manual_collection(
+                    root_id,
+                    collection_id,
+                    &location_keys,
+                    updated_at,
+                )
+            }
+            .map_err(|error| error.to_string())?;
+            Ok(CollectionMembershipMutationPayload {
+                collection_id: collection_id.to_string(),
+                changed_count,
+            })
         })
+        .await
+        .map_err(|error| format!("collection membership task failed: {error}"))?
     })
     .await
-    .map_err(|error| format!("collection membership task failed: {error}"))?
 }
 
 fn select_recent_library_root(
@@ -1043,37 +1066,42 @@ pub async fn library_open_library(
     app: AppHandle,
     root_id: String,
     limit: usize,
-    watch_state: State<'_, LibraryWatchState>,
 ) -> Result<ReopenedLibraryPayload, String> {
-    let requested_root_id =
-        Uuid::parse_str(&root_id).map_err(|error| format!("invalid root identifier: {error}"))?;
-    let watch_registration = watch_state.reserve_start(requested_root_id)?;
-    let preparation_app = app.clone();
-    let database_path = catalog_database_path(&app)?;
-    let (payload, mut prepared) = tokio::task::spawn_blocking(move || {
-        let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
-            .map_err(|error| error.to_string())?;
-        let root = select_recent_library_root(
-            store
-                .recent_library_roots(MAX_RECENT_LIBRARIES)
-                .map_err(|error| error.to_string())?,
-            requested_root_id,
-        )?;
-        let payload = reopened_library_payload(&store, root.id, &root.path, limit)?;
-        let prepared = preparation_app
-            .state::<LibraryWatchState>()
-            .prepare_reserved_watch(watch_registration, &root.path)?;
-        Ok::<_, String>((payload, prepared))
+    crate::native_work::run(app, |app| async move {
+        let state_app = app.clone();
+        let watch_state = state_app.state::<LibraryWatchState>();
+        let requested_root_id =
+            Uuid::parse_str(&root_id).map_err(|error| format!("invalid root identifier: {error}"))?;
+        let watch_registration = watch_state.reserve_start(requested_root_id)?;
+        let preparation_app = app.clone();
+        let database_path = catalog_database_path(&app)?;
+        let (payload, mut prepared) = tokio::task::spawn_blocking(move || {
+            let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+                .map_err(|error| error.to_string())?;
+            let root = select_recent_library_root(
+                store
+                    .recent_library_roots(MAX_RECENT_LIBRARIES)
+                    .map_err(|error| error.to_string())?,
+                requested_root_id,
+            )?;
+            let payload = reopened_library_payload(&store, root.id, &root.path, limit)?;
+            let prepared = preparation_app
+                .state::<LibraryWatchState>()
+                .prepare_reserved_watch(watch_registration, &root.path)?;
+            Ok::<_, String>((payload, prepared))
+        })
+        .await
+        .map_err(|error| format!("open library task failed: {error}"))??;
+        let result = watch_state.commit_watch(app, &mut prepared);
+        let (retired, result) =
+            result.map_or_else(|error| (None, Err(error)), |retired| (Some(retired), Ok(())));
+        tokio::task::spawn_blocking(move || drop((retired, prepared)))
+            .await
+            .map_err(|error| format!("open library watcher cleanup failed: {error}"))?;
+        result?;
+        Ok(payload)
     })
     .await
-    .map_err(|error| format!("open library task failed: {error}"))??;
-    let result = watch_state.commit_watch(app, &mut prepared);
-    let (retired, result) = result.map_or_else(|error| (None, Err(error)), |retired| (Some(retired), Ok(())));
-    tokio::task::spawn_blocking(move || drop((retired, prepared)))
-        .await
-        .map_err(|error| format!("open library watcher cleanup failed: {error}"))?;
-    result?;
-    Ok(payload)
 }
 
 pub struct FolderBatchRegistration {
@@ -1134,6 +1162,21 @@ struct ActiveScanRegistration {
 }
 
 impl ActiveScanRegistration {
+    async fn run_blocking<T: Send + 'static>(
+        self,
+        permit: tokio::sync::OwnedMutexGuard<()>,
+        work: impl FnOnce(&Self) -> Result<T, String> + Send + 'static,
+    ) -> Result<(Result<T, String>, Self, tokio::sync::OwnedMutexGuard<()>), String> {
+        tokio::task::spawn_blocking(move || {
+            // An aborted asynchronous waiter must not unlock the scan gate while SQLite
+            // or filesystem reconciliation still runs. Return ownership for publication.
+            let result = work(&self);
+            (result, self, permit)
+        })
+        .await
+        .map_err(|_| "source scan task stopped unexpectedly".to_owned())
+    }
+
     fn checked_outcome<T>(&self, outcome: Result<T, String>) -> Result<T, String> {
         if !self.admission.is_valid() {
             return Err(SOURCE_SCAN_CANCELLED.to_owned());
@@ -1478,27 +1521,32 @@ pub async fn library_scan_folder(
     folder_grant_id: String,
     scan_id: String,
     on_progress: Channel<ScanProgressPayload>,
-    state: State<'_, LibraryScanState>,
-    file_type_host: State<'_, FileTypeHostState>,
-    watch_state: State<'_, LibraryWatchState>,
 ) -> Result<ScanFolderResult, String> {
-    let scan_id = Uuid::parse_str(&scan_id).map_err(|error| format!("invalid scan identifier: {error}"))?;
-    let folder_grant_id = Uuid::parse_str(&folder_grant_id)
-        .map_err(|error| format!("invalid folder grant identifier: {error}"))?;
-    scan_granted_folder(
-        app,
-        folder_grant_id,
-        scan_id,
-        None,
-        on_progress,
-        ScanFolderHosts {
-            scans: &state,
-            file_types: &file_type_host,
-            watches: &watch_state,
-        },
-    )
+    crate::native_work::run(app, |app| async move {
+        let state_app = app.clone();
+        let state = state_app.state::<LibraryScanState>();
+        let file_type_host = state_app.state::<FileTypeHostState>();
+        let watch_state = state_app.state::<LibraryWatchState>();
+        let scan_id =
+            Uuid::parse_str(&scan_id).map_err(|error| format!("invalid scan identifier: {error}"))?;
+        let folder_grant_id = Uuid::parse_str(&folder_grant_id)
+            .map_err(|error| format!("invalid folder grant identifier: {error}"))?;
+        scan_granted_folder(
+            app,
+            folder_grant_id,
+            scan_id,
+            None,
+            on_progress,
+            ScanFolderHosts {
+                scans: &state,
+                file_types: &file_type_host,
+                watches: &watch_state,
+            },
+        )
+        .await
+        .map(|payload| payload.result)
+    })
     .await
-    .map(|payload| payload.result)
 }
 
 #[tauri::command]
@@ -1506,25 +1554,29 @@ pub async fn library_scan_source(
     app: AppHandle,
     payload: SourceScanRequestPayload,
     on_progress: Channel<ScanProgressPayload>,
-    state: State<'_, LibraryScanState>,
-    file_type_host: State<'_, FileTypeHostState>,
-    watch_state: State<'_, LibraryWatchState>,
 ) -> Result<SourceScanResultPayload, String> {
-    let source = Uuid::parse_str(&payload.root_id).map_err(|error| error.to_string())?;
-    let scan = Uuid::parse_str(&payload.scan_id).map_err(|error| error.to_string())?;
-    let grant = Uuid::parse_str(&payload.grant).map_err(|error| error.to_string())?;
-    scan_granted_folder(
-        app,
-        grant,
-        scan,
-        Some(source),
-        on_progress,
-        ScanFolderHosts {
-            scans: &state,
-            file_types: &file_type_host,
-            watches: &watch_state,
-        },
-    )
+    crate::native_work::run(app, |app| async move {
+        let state_app = app.clone();
+        let state = state_app.state::<LibraryScanState>();
+        let file_type_host = state_app.state::<FileTypeHostState>();
+        let watch_state = state_app.state::<LibraryWatchState>();
+        let source = Uuid::parse_str(&payload.root_id).map_err(|error| error.to_string())?;
+        let scan = Uuid::parse_str(&payload.scan_id).map_err(|error| error.to_string())?;
+        let grant = Uuid::parse_str(&payload.grant).map_err(|error| error.to_string())?;
+        scan_granted_folder(
+            app,
+            grant,
+            scan,
+            Some(source),
+            on_progress,
+            ScanFolderHosts {
+                scans: &state,
+                file_types: &file_type_host,
+                watches: &watch_state,
+            },
+        )
+        .await
+    })
     .await
 }
 
@@ -1545,26 +1597,27 @@ async fn scan_granted_folder(
     let (folder, registration) = hosts.scans.register_folder_scan(scan_id, grant_id, source_id)?;
     let path = folder.path;
     let watch_path = path.clone();
-    let scan_permit = registration.acquire_scan_permit(hosts.watches).await?;
     let generation_id = registration.admission.generation_id;
     let database_path = catalog_database_path(&app)?;
-    let (outcome, registration) = tokio::task::spawn_blocking(move || {
-        let result = run_source_scan_path(
-            &path,
-            database_path,
-            scan_id,
-            &registration,
-            folder.source_id,
-            |progress, committed, recovered, completed| {
-                if registration.admission.is_valid() {
-                    send_scan_progress(&on_progress, progress, committed, recovered, completed);
-                }
-            },
-        );
-        (result, registration)
-    })
-    .await
-    .map_err(|error| format!("folder scan task failed: {error}"))?;
+    let (outcome, registration, scan_permit) = {
+        let scan_permit = registration.acquire_scan_permit(hosts.watches).await?;
+        registration
+            .run_blocking(scan_permit, move |registration| {
+                run_source_scan_path(
+                    &path,
+                    database_path,
+                    scan_id,
+                    registration,
+                    folder.source_id,
+                    |progress, committed, recovered, completed| {
+                        if registration.admission.is_valid() {
+                            send_scan_progress(&on_progress, progress, committed, recovered, completed);
+                        }
+                    },
+                )
+            })
+            .await?
+    };
     let (result, root_id, generation) = if source_id.is_some() {
         registration.checked_outcome(outcome)?
     } else {
@@ -1760,32 +1813,35 @@ pub async fn rescan_watched_root(
         .lease
         .attach_scan(registration.admission.clone())
         .map_err(|_| SOURCE_SCAN_CANCELLED.to_owned())?;
-    let _scan_permit = tokio::select! {
-        biased;
-        () = watch_task.cancelled() => return Err(SOURCE_SCAN_CANCELLED.to_owned()),
-        permit = registration.acquire_scan_permit(&watch_state) => permit?,
-    };
     let database_path = catalog_database_path(&app)?;
-    let (outcome, registration) = tokio::task::spawn_blocking(move || {
-        let result = run_watched_scan_path(&path, database_path, scan_id, &registration);
-        (result, registration)
-    })
-    .await
-    .map_err(|error| format!("watched folder scan task failed: {error}"))?;
+    let (outcome, registration, publication_permit) = {
+        let scan_permit = tokio::select! {
+            biased;
+            () = watch_task.cancelled() => return Err(SOURCE_SCAN_CANCELLED.to_owned()),
+            permit = registration.acquire_scan_permit(&watch_state) => permit?,
+        };
+        registration
+            .run_blocking(scan_permit, move |registration| {
+                run_watched_scan_path(&path, database_path, scan_id, registration)
+            })
+            .await?
+    };
     let (result, root_id, generation, catalog_total) = registration.checked_outcome(outcome)?;
     if root_id != expected_root_id {
         return Err(format!(
             "watched root identity changed: expected {expected_root_id}, received {root_id}"
         ));
     }
-    registration.publish(|| {
+    let result = registration.publish(|| {
         watch_state.publish(watch_task, || {
             let _ = app
                 .state::<FileTypeHostState>()
                 .notify_completed_generation(root_id, generation);
             Ok((result, catalog_total))
         })
-    })
+    });
+    drop(publication_permit);
+    result
 }
 
 fn run_watched_scan_path(
@@ -2377,29 +2433,32 @@ pub async fn library_update_classification(
     app: AppHandle,
     payload: AssetClassificationPayload,
 ) -> Result<AssetClassificationPayload, String> {
-    validate_label(payload.label.as_deref())?;
-    let database_path = catalog_database_path(&app)?;
-    tokio::task::spawn_blocking(move || {
-        let asset_id = Uuid::parse_str(&payload.asset_id)
-            .map_err(|error| format!("invalid asset identifier: {error}"))?;
-        let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
-            .map_err(|error| error.to_string())?;
-        let updated = store
-            .update_asset_classification(
-                asset_id,
-                payload.rating,
-                payload.favorite,
-                payload.label.as_deref(),
-                epoch_ms()?,
-            )
-            .map_err(|error| error.to_string())?;
-        if !updated {
-            return Err("asset classification target was not found".to_owned());
-        }
-        Ok(payload)
+    crate::native_work::run(app, |app| async move {
+        validate_label(payload.label.as_deref())?;
+        let database_path = catalog_database_path(&app)?;
+        tokio::task::spawn_blocking(move || {
+            let asset_id = Uuid::parse_str(&payload.asset_id)
+                .map_err(|error| format!("invalid asset identifier: {error}"))?;
+            let store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+                .map_err(|error| error.to_string())?;
+            let updated = store
+                .update_asset_classification(
+                    asset_id,
+                    payload.rating,
+                    payload.favorite,
+                    payload.label.as_deref(),
+                    epoch_ms()?,
+                )
+                .map_err(|error| error.to_string())?;
+            if !updated {
+                return Err("asset classification target was not found".to_owned());
+            }
+            Ok(payload)
+        })
+        .await
+        .map_err(|error| format!("classification update task failed: {error}"))?
     })
     .await
-    .map_err(|error| format!("classification update task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -2407,33 +2466,36 @@ pub async fn library_update_classifications(
     app: AppHandle,
     payload: AssetClassificationBatchPayload,
 ) -> Result<AssetClassificationBatchPayload, String> {
-    for asset in &payload.assets {
-        validate_label(asset.label.as_deref())?;
-    }
-    let database_path = catalog_database_path(&app)?;
-    tokio::task::spawn_blocking(move || {
-        let updates = payload
-            .assets
-            .iter()
-            .map(|asset| {
-                Ok(AssetClassificationUpdate {
-                    asset_id: Uuid::parse_str(&asset.asset_id)
-                        .map_err(|error| format!("invalid asset identifier: {error}"))?,
-                    rating: asset.rating,
-                    favorite: asset.favorite,
-                    label: asset.label.clone(),
+    crate::native_work::run(app, |app| async move {
+        for asset in &payload.assets {
+            validate_label(asset.label.as_deref())?;
+        }
+        let database_path = catalog_database_path(&app)?;
+        tokio::task::spawn_blocking(move || {
+            let updates = payload
+                .assets
+                .iter()
+                .map(|asset| {
+                    Ok(AssetClassificationUpdate {
+                        asset_id: Uuid::parse_str(&asset.asset_id)
+                            .map_err(|error| format!("invalid asset identifier: {error}"))?,
+                        rating: asset.rating,
+                        favorite: asset.favorite,
+                        label: asset.label.clone(),
+                    })
                 })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
-            .map_err(|error| error.to_string())?;
-        store
-            .update_asset_classifications(&updates, epoch_ms()?)
-            .map_err(|error| error.to_string())?;
-        Ok(payload)
+                .collect::<Result<Vec<_>, String>>()?;
+            let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+                .map_err(|error| error.to_string())?;
+            store
+                .update_asset_classifications(&updates, epoch_ms()?)
+                .map_err(|error| error.to_string())?;
+            Ok(payload)
+        })
+        .await
+        .map_err(|error| format!("classification batch task failed: {error}"))?
     })
     .await
-    .map_err(|error| format!("classification batch task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -2441,22 +2503,25 @@ pub async fn library_set_asset_note(
     app: AppHandle,
     payload: AssetNotePayload,
 ) -> Result<AssetNotePayload, String> {
-    let database_path = catalog_database_path(&app)?;
-    tokio::task::spawn_blocking(move || {
-        let asset_id = Uuid::parse_str(&payload.asset_id)
-            .map_err(|error| format!("invalid asset identifier: {error}"))?;
-        let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
-            .map_err(|error| error.to_string())?;
-        store
-            .set_asset_note(asset_id, payload.note.as_deref().unwrap_or(""))
-            .map_err(|error| error.to_string())?;
-        Ok(AssetNotePayload {
-            asset_id: payload.asset_id,
-            note: store.asset_note(asset_id).map_err(|error| error.to_string())?,
+    crate::native_work::run(app, |app| async move {
+        let database_path = catalog_database_path(&app)?;
+        tokio::task::spawn_blocking(move || {
+            let asset_id = Uuid::parse_str(&payload.asset_id)
+                .map_err(|error| format!("invalid asset identifier: {error}"))?;
+            let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+                .map_err(|error| error.to_string())?;
+            store
+                .set_asset_note(asset_id, payload.note.as_deref().unwrap_or(""))
+                .map_err(|error| error.to_string())?;
+            Ok(AssetNotePayload {
+                asset_id: payload.asset_id,
+                note: store.asset_note(asset_id).map_err(|error| error.to_string())?,
+            })
         })
+        .await
+        .map_err(|error| format!("asset note update task failed: {error}"))?
     })
     .await
-    .map_err(|error| format!("asset note update task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -2485,39 +2550,42 @@ pub async fn library_rotate_asset(
     app: AppHandle,
     payload: AssetRotationPayload,
 ) -> Result<AssetGeometryPayload, String> {
-    let id =
-        Uuid::parse_str(&payload.asset_id).map_err(|error| format!("invalid asset identifier: {error}"))?;
-    if let Some(mut edits) = app
-        .state::<crate::viewer_commands::ViewerSessionState>()
-        .edit_geometry(
-            &[id],
-            SessionGeometryAction::Rotate(matches!(payload.direction, RotationDirection::Clockwise)),
-        )?
-    {
-        return edits
-            .pop()
-            .ok_or_else(|| "missing session geometry result".to_owned());
-    }
-    let database_path = catalog_database_path(&app)?;
-    tokio::task::spawn_blocking(move || {
-        let asset_id = Uuid::parse_str(&payload.asset_id)
+    crate::native_work::run(app, |app| async move {
+        let id = Uuid::parse_str(&payload.asset_id)
             .map_err(|error| format!("invalid asset identifier: {error}"))?;
-        let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
-            .map_err(|error| error.to_string())?;
-        let clockwise = matches!(payload.direction, RotationDirection::Clockwise);
-        let edit = store
-            .rotate_asset(asset_id, clockwise, epoch_ms()?)
-            .map_err(|error| error.to_string())?;
-        Ok(AssetGeometryPayload {
-            asset_id: payload.asset_id,
-            quarter_turns: edit.quarter_turns,
-            straighten_degrees: edit.straighten_degrees,
-            geometry_revision: edit.revision,
-            crop: edit.crop.map(map_crop),
+        if let Some(mut edits) = app
+            .state::<crate::viewer_commands::ViewerSessionState>()
+            .edit_geometry(
+                &[id],
+                SessionGeometryAction::Rotate(matches!(payload.direction, RotationDirection::Clockwise)),
+            )?
+        {
+            return edits
+                .pop()
+                .ok_or_else(|| "missing session geometry result".to_owned());
+        }
+        let database_path = catalog_database_path(&app)?;
+        tokio::task::spawn_blocking(move || {
+            let asset_id = Uuid::parse_str(&payload.asset_id)
+                .map_err(|error| format!("invalid asset identifier: {error}"))?;
+            let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+                .map_err(|error| error.to_string())?;
+            let clockwise = matches!(payload.direction, RotationDirection::Clockwise);
+            let edit = store
+                .rotate_asset(asset_id, clockwise, epoch_ms()?)
+                .map_err(|error| error.to_string())?;
+            Ok(AssetGeometryPayload {
+                asset_id: payload.asset_id,
+                quarter_turns: edit.quarter_turns,
+                straighten_degrees: edit.straighten_degrees,
+                geometry_revision: edit.revision,
+                crop: edit.crop.map(map_crop),
+            })
         })
+        .await
+        .map_err(|error| format!("asset rotation task failed: {error}"))?
     })
     .await
-    .map_err(|error| format!("asset rotation task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -2525,48 +2593,51 @@ pub async fn library_rotate_assets(
     app: AppHandle,
     payload: AssetRotationBatchPayload,
 ) -> Result<Vec<AssetGeometryPayload>, String> {
-    let ids = payload
-        .asset_ids
-        .iter()
-        .map(|id| Uuid::parse_str(id).map_err(|error| format!("invalid asset identifier: {error}")))
-        .collect::<Result<Vec<_>, _>>()?;
-    if let Some(edits) = app
-        .state::<crate::viewer_commands::ViewerSessionState>()
-        .edit_geometry(
-            &ids,
-            SessionGeometryAction::Rotate(matches!(payload.direction, RotationDirection::Clockwise)),
-        )?
-    {
-        return Ok(edits);
-    }
-    let database_path = catalog_database_path(&app)?;
-    tokio::task::spawn_blocking(move || {
-        let asset_ids = payload
+    crate::native_work::run(app, |app| async move {
+        let ids = payload
             .asset_ids
             .iter()
-            .map(|asset_id| {
-                Uuid::parse_str(asset_id).map_err(|error| format!("invalid asset identifier: {error}"))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
-            .map_err(|error| error.to_string())?;
-        let clockwise = matches!(payload.direction, RotationDirection::Clockwise);
-        let edits = store
-            .rotate_assets(&asset_ids, clockwise, epoch_ms()?)
-            .map_err(|error| error.to_string())?;
-        Ok(edits
-            .into_iter()
-            .map(|(asset_id, edit)| AssetGeometryPayload {
-                asset_id: asset_id.to_string(),
-                quarter_turns: edit.quarter_turns,
-                straighten_degrees: edit.straighten_degrees,
-                geometry_revision: edit.revision,
-                crop: edit.crop.map(map_crop),
-            })
-            .collect())
+            .map(|id| Uuid::parse_str(id).map_err(|error| format!("invalid asset identifier: {error}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        if let Some(edits) = app
+            .state::<crate::viewer_commands::ViewerSessionState>()
+            .edit_geometry(
+                &ids,
+                SessionGeometryAction::Rotate(matches!(payload.direction, RotationDirection::Clockwise)),
+            )?
+        {
+            return Ok(edits);
+        }
+        let database_path = catalog_database_path(&app)?;
+        tokio::task::spawn_blocking(move || {
+            let asset_ids = payload
+                .asset_ids
+                .iter()
+                .map(|asset_id| {
+                    Uuid::parse_str(asset_id).map_err(|error| format!("invalid asset identifier: {error}"))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+                .map_err(|error| error.to_string())?;
+            let clockwise = matches!(payload.direction, RotationDirection::Clockwise);
+            let edits = store
+                .rotate_assets(&asset_ids, clockwise, epoch_ms()?)
+                .map_err(|error| error.to_string())?;
+            Ok(edits
+                .into_iter()
+                .map(|(asset_id, edit)| AssetGeometryPayload {
+                    asset_id: asset_id.to_string(),
+                    quarter_turns: edit.quarter_turns,
+                    straighten_degrees: edit.straighten_degrees,
+                    geometry_revision: edit.revision,
+                    crop: edit.crop.map(map_crop),
+                })
+                .collect())
+        })
+        .await
+        .map_err(|error| format!("asset rotation batch task failed: {error}"))?
     })
     .await
-    .map_err(|error| format!("asset rotation batch task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -2574,35 +2645,38 @@ pub async fn library_set_crop(
     app: AppHandle,
     payload: AssetCropPayload,
 ) -> Result<AssetGeometryPayload, String> {
-    let id =
-        Uuid::parse_str(&payload.asset_id).map_err(|error| format!("invalid asset identifier: {error}"))?;
-    if let Some(mut edits) = app
-        .state::<crate::viewer_commands::ViewerSessionState>()
-        .edit_geometry(&[id], SessionGeometryAction::CropAspect(payload.aspect_ratio))?
-    {
-        return edits
-            .pop()
-            .ok_or_else(|| "missing session geometry result".to_owned());
-    }
-    let database_path = catalog_database_path(&app)?;
-    tokio::task::spawn_blocking(move || {
-        let asset_id = Uuid::parse_str(&payload.asset_id)
+    crate::native_work::run(app, |app| async move {
+        let id = Uuid::parse_str(&payload.asset_id)
             .map_err(|error| format!("invalid asset identifier: {error}"))?;
-        let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
-            .map_err(|error| error.to_string())?;
-        let edit = store
-            .set_asset_crop_aspect(asset_id, payload.aspect_ratio, epoch_ms()?)
-            .map_err(|error| error.to_string())?;
-        Ok(AssetGeometryPayload {
-            asset_id: payload.asset_id,
-            quarter_turns: edit.quarter_turns,
-            straighten_degrees: edit.straighten_degrees,
-            geometry_revision: edit.revision,
-            crop: edit.crop.map(map_crop),
+        if let Some(mut edits) = app
+            .state::<crate::viewer_commands::ViewerSessionState>()
+            .edit_geometry(&[id], SessionGeometryAction::CropAspect(payload.aspect_ratio))?
+        {
+            return edits
+                .pop()
+                .ok_or_else(|| "missing session geometry result".to_owned());
+        }
+        let database_path = catalog_database_path(&app)?;
+        tokio::task::spawn_blocking(move || {
+            let asset_id = Uuid::parse_str(&payload.asset_id)
+                .map_err(|error| format!("invalid asset identifier: {error}"))?;
+            let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+                .map_err(|error| error.to_string())?;
+            let edit = store
+                .set_asset_crop_aspect(asset_id, payload.aspect_ratio, epoch_ms()?)
+                .map_err(|error| error.to_string())?;
+            Ok(AssetGeometryPayload {
+                asset_id: payload.asset_id,
+                quarter_turns: edit.quarter_turns,
+                straighten_degrees: edit.straighten_degrees,
+                geometry_revision: edit.revision,
+                crop: edit.crop.map(map_crop),
+            })
         })
+        .await
+        .map_err(|error| format!("asset crop task failed: {error}"))?
     })
     .await
-    .map_err(|error| format!("asset crop task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -2610,42 +2684,45 @@ pub async fn library_set_geometry(
     app: AppHandle,
     payload: AssetGeometryUpdatePayload,
 ) -> Result<AssetGeometryPayload, String> {
-    let id =
-        Uuid::parse_str(&payload.asset_id).map_err(|error| format!("invalid asset identifier: {error}"))?;
-    if let Some(mut edits) = app
-        .state::<crate::viewer_commands::ViewerSessionState>()
-        .edit_geometry(
-            &[id],
-            SessionGeometryAction::Set {
-                crop: payload.crop.map(try_map_crop_payload).transpose()?,
-                straighten: payload.straighten_degrees,
-            },
-        )?
-    {
-        return edits
-            .pop()
-            .ok_or_else(|| "missing session geometry result".to_owned());
-    }
-    let database_path = catalog_database_path(&app)?;
-    tokio::task::spawn_blocking(move || {
-        let asset_id = Uuid::parse_str(&payload.asset_id)
+    crate::native_work::run(app, |app| async move {
+        let id = Uuid::parse_str(&payload.asset_id)
             .map_err(|error| format!("invalid asset identifier: {error}"))?;
-        let crop = payload.crop.map(try_map_crop_payload).transpose()?;
-        let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
-            .map_err(|error| error.to_string())?;
-        let edit = store
-            .set_asset_geometry(asset_id, crop, payload.straighten_degrees, epoch_ms()?)
-            .map_err(|error| error.to_string())?;
-        Ok(AssetGeometryPayload {
-            asset_id: payload.asset_id,
-            quarter_turns: edit.quarter_turns,
-            straighten_degrees: edit.straighten_degrees,
-            geometry_revision: edit.revision,
-            crop: edit.crop.map(map_crop),
+        if let Some(mut edits) = app
+            .state::<crate::viewer_commands::ViewerSessionState>()
+            .edit_geometry(
+                &[id],
+                SessionGeometryAction::Set {
+                    crop: payload.crop.map(try_map_crop_payload).transpose()?,
+                    straighten: payload.straighten_degrees,
+                },
+            )?
+        {
+            return edits
+                .pop()
+                .ok_or_else(|| "missing session geometry result".to_owned());
+        }
+        let database_path = catalog_database_path(&app)?;
+        tokio::task::spawn_blocking(move || {
+            let asset_id = Uuid::parse_str(&payload.asset_id)
+                .map_err(|error| format!("invalid asset identifier: {error}"))?;
+            let crop = payload.crop.map(try_map_crop_payload).transpose()?;
+            let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+                .map_err(|error| error.to_string())?;
+            let edit = store
+                .set_asset_geometry(asset_id, crop, payload.straighten_degrees, epoch_ms()?)
+                .map_err(|error| error.to_string())?;
+            Ok(AssetGeometryPayload {
+                asset_id: payload.asset_id,
+                quarter_turns: edit.quarter_turns,
+                straighten_degrees: edit.straighten_degrees,
+                geometry_revision: edit.revision,
+                crop: edit.crop.map(map_crop),
+            })
         })
+        .await
+        .map_err(|error| format!("asset geometry task failed: {error}"))?
     })
     .await
-    .map_err(|error| format!("asset geometry task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -2653,76 +2730,83 @@ pub async fn library_set_canvas_position(
     app: AppHandle,
     payload: CanvasPositionUpdatePayload,
 ) -> Result<CanvasPositionUpdatePayload, String> {
-    let database_path = catalog_database_path(&app)?;
-    tokio::task::spawn_blocking(move || {
-        let root_id =
-            Uuid::parse_str(&payload.root_id).map_err(|error| format!("invalid root identifier: {error}"))?;
-        let location_key = Uuid::parse_str(&payload.location_key)
-            .map_err(|error| format!("invalid location capability: {error}"))?;
-        let rect = CanvasRect::new(payload.rect[0], payload.rect[1], payload.rect[2], payload.rect[3])
-            .map_err(|error| error.to_string())?;
-        let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
-            .map_err(|error| error.to_string())?;
-        let persisted = store
-            .set_canvas_position(root_id, location_key, rect, epoch_ms()?)
-            .map_err(|error| error.to_string())?;
-        Ok(CanvasPositionUpdatePayload {
-            root_id: payload.root_id,
-            location_key: payload.location_key,
-            rect: persisted.to_array(),
+    crate::native_work::run(app, |app| async move {
+        let database_path = catalog_database_path(&app)?;
+        tokio::task::spawn_blocking(move || {
+            let root_id = Uuid::parse_str(&payload.root_id)
+                .map_err(|error| format!("invalid root identifier: {error}"))?;
+            let location_key = Uuid::parse_str(&payload.location_key)
+                .map_err(|error| format!("invalid location capability: {error}"))?;
+            let rect = CanvasRect::new(payload.rect[0], payload.rect[1], payload.rect[2], payload.rect[3])
+                .map_err(|error| error.to_string())?;
+            let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+                .map_err(|error| error.to_string())?;
+            let persisted = store
+                .set_canvas_position(root_id, location_key, rect, epoch_ms()?)
+                .map_err(|error| error.to_string())?;
+            Ok(CanvasPositionUpdatePayload {
+                root_id: payload.root_id,
+                location_key: payload.location_key,
+                rect: persisted.to_array(),
+            })
         })
+        .await
+        .map_err(|error| format!("Canvas position task failed: {error}"))?
     })
     .await
-    .map_err(|error| format!("Canvas position task failed: {error}"))?
 }
 
 #[tauri::command]
 pub async fn library_set_canvas_positions(
     app: AppHandle,
-    state: State<'_, LibraryScanState>,
     payload: CanvasPositionBatchUpdatePayload,
 ) -> Result<CanvasPositionBatchUpdatePayload, String> {
-    if state.take_canvas_persist_fail() {
-        return Err("e2e canvas persist failure".to_owned());
-    }
-    let database_path = catalog_database_path(&app)?;
-    tokio::task::spawn_blocking(move || {
-        let root_id =
-            Uuid::parse_str(&payload.root_id).map_err(|error| format!("invalid root identifier: {error}"))?;
-        let positions = payload
-            .positions
-            .iter()
-            .map(|position| {
-                let location_key = Uuid::parse_str(&position.location_key)
-                    .map_err(|error| format!("invalid location capability: {error}"))?;
-                let rect = CanvasRect::new(
-                    position.rect[0],
-                    position.rect[1],
-                    position.rect[2],
-                    position.rect[3],
-                )
-                .map_err(|error| error.to_string())?;
-                Ok((location_key, rect))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
-            .map_err(|error| error.to_string())?;
-        let persisted = store
-            .set_canvas_positions(root_id, &positions, epoch_ms()?)
-            .map_err(|error| error.to_string())?;
-        Ok(CanvasPositionBatchUpdatePayload {
-            root_id: payload.root_id,
-            positions: persisted
-                .into_iter()
-                .map(|(location_key, rect)| CanvasPositionEntryPayload {
-                    location_key: location_key.to_string(),
-                    rect: rect.to_array(),
+    crate::native_work::run(app, |app| async move {
+        let state_app = app.clone();
+        let state = state_app.state::<LibraryScanState>();
+        if state.take_canvas_persist_fail() {
+            return Err("e2e canvas persist failure".to_owned());
+        }
+        let database_path = catalog_database_path(&app)?;
+        tokio::task::spawn_blocking(move || {
+            let root_id = Uuid::parse_str(&payload.root_id)
+                .map_err(|error| format!("invalid root identifier: {error}"))?;
+            let positions = payload
+                .positions
+                .iter()
+                .map(|position| {
+                    let location_key = Uuid::parse_str(&position.location_key)
+                        .map_err(|error| format!("invalid location capability: {error}"))?;
+                    let rect = CanvasRect::new(
+                        position.rect[0],
+                        position.rect[1],
+                        position.rect[2],
+                        position.rect[3],
+                    )
+                    .map_err(|error| error.to_string())?;
+                    Ok((location_key, rect))
                 })
-                .collect(),
+                .collect::<Result<Vec<_>, String>>()?;
+            let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
+                .map_err(|error| error.to_string())?;
+            let persisted = store
+                .set_canvas_positions(root_id, &positions, epoch_ms()?)
+                .map_err(|error| error.to_string())?;
+            Ok(CanvasPositionBatchUpdatePayload {
+                root_id: payload.root_id,
+                positions: persisted
+                    .into_iter()
+                    .map(|(location_key, rect)| CanvasPositionEntryPayload {
+                        location_key: location_key.to_string(),
+                        rect: rect.to_array(),
+                    })
+                    .collect(),
+            })
         })
+        .await
+        .map_err(|error| format!("Canvas positions task failed: {error}"))?
     })
     .await
-    .map_err(|error| format!("Canvas positions task failed: {error}"))?
 }
 
 pub fn catalog_database_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -2932,6 +3016,49 @@ mod scan_state_tests {
             store.preferred_scan_depth(root)?,
             library_scanner::ScanDepth::Direct
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn interrupted_scan_waiter_cannot_release_the_running_scanners_permit()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("source");
+        let database = directory.path().join("catalog.sqlite3");
+        write_sample_library(&source)?;
+        let state = LibraryScanState::default();
+        let watches = crate::library_watcher::LibraryWatchState::default();
+        let scan_id = Uuid::new_v4();
+        let registration = state.register(scan_id)?;
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+        let caller = {
+            let permit = registration.acquire_scan_permit(&watches).await?;
+            tokio::spawn(registration.run_blocking(permit, move |registration| {
+                let _ = started_tx.send(());
+                release_rx
+                    .blocking_recv()
+                    .map_err(|_| "scan release unavailable")?;
+                let result = super::run_scan_path(&source, database, scan_id, registration, |_, _, _, _| {});
+                let _ = result_tx.send(result.map(|(result, _, _)| result.discovered_count));
+                Ok(())
+            }))
+        };
+        tokio::time::timeout(Duration::from_secs(2), started_rx).await??;
+        caller.abort();
+        assert!(caller.await.is_err_and(|e| e.is_cancelled()));
+        let held = watches.shared_scan_gate().try_lock_owned().is_err();
+        let still_registered = state.source_scan_snapshots()?.len();
+        let _ = release_tx.send(());
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), result_rx).await???,
+            3
+        );
+        let _permit = tokio::time::timeout(Duration::from_secs(2), watches.acquire_scan_permit()).await?;
+        assert!(held, "rename and trash must not overlap a still running scan");
+        assert_eq!(still_registered, 1);
+        assert!(state.source_scan_snapshots()?.is_empty());
         Ok(())
     }
 

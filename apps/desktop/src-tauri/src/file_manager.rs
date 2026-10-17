@@ -419,17 +419,21 @@ pub fn photo_open_with(
 )]
 pub async fn photo_move_to_trash(
     app: AppHandle,
-    media_state: State<'_, MediaWorkerState>,
     payload: PhotoSelectionPayload,
 ) -> Result<PhotoTrashResult, String> {
-    let scan_permit = app.state::<LibraryWatchState>().acquire_scan_permit().await;
-    let path = media_state.source_path(payload.asset_id, payload.location_key)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let _permit = scan_permit;
-        trash_photo_file(&app, &path, payload)
+    crate::native_work::run(app, |app| async move {
+        let state_app = app.clone();
+        let media_state = state_app.state::<MediaWorkerState>();
+        let scan_permit = app.state::<LibraryWatchState>().acquire_scan_permit().await;
+        let path = media_state.source_path(payload.asset_id, payload.location_key)?;
+        tauri::async_runtime::spawn_blocking(move || {
+            let _permit = scan_permit;
+            trash_photo_file(&app, &path, payload)
+        })
+        .await
+        .map_err(|_| "the file action stopped unexpectedly".to_owned())?
     })
     .await
-    .map_err(|_| "the file action stopped unexpectedly".to_owned())?
 }
 
 fn trash_photo_file(
@@ -526,13 +530,16 @@ fn system_time_to_millis(time: Option<SystemTime>) -> Option<i64> {
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value, reason = "Tauri injects AppHandle by value")]
 pub async fn photo_undo_trash(app: AppHandle) -> Result<PhotoUndoTrashResult, String> {
-    let scan_permit = app.state::<LibraryWatchState>().acquire_scan_permit().await;
-    tauri::async_runtime::spawn_blocking(move || {
-        let _permit = scan_permit;
-        restore_last_trashed_photo(&app)
+    crate::native_work::run(app, |app| async move {
+        let scan_permit = app.state::<LibraryWatchState>().acquire_scan_permit().await;
+        tauri::async_runtime::spawn_blocking(move || {
+            let _permit = scan_permit;
+            restore_last_trashed_photo(&app)
+        })
+        .await
+        .map_err(|_| "the restore action stopped unexpectedly".to_owned())?
     })
     .await
-    .map_err(|_| "the restore action stopped unexpectedly".to_owned())?
 }
 
 fn restore_last_trashed_photo(app: &AppHandle) -> Result<PhotoUndoTrashResult, String> {

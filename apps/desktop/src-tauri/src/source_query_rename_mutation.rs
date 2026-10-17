@@ -416,6 +416,7 @@ pub async fn rename_source_query_execute(
     #[cfg(not(feature = "e2e"))]
     let interrupt = false;
     run_rename_mutation(
+        crate::native_work::admission(&app),
         rename.mutation_gate(),
         app.state::<LibraryWatchState>().shared_scan_gate(),
         move || {
@@ -530,6 +531,7 @@ pub async fn rename_source_query_resume_execute(
     let resumes = Arc::clone(&state.resumes);
     let path = catalog_database_path(&app).map_err(|_| error("unavailable"))?;
     run_rename_mutation(
+        crate::native_work::admission(&app),
         rename.mutation_gate(),
         app.state::<LibraryWatchState>().shared_scan_gate(),
         move || {

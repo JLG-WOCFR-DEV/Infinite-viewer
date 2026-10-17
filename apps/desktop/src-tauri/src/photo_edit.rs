@@ -84,16 +84,19 @@ pub async fn photo_edit_preview(
 #[tauri::command]
 pub async fn photo_edit_save(
     app: AppHandle,
-    state: State<'_, ViewportState>,
     payload: PhotoSelectionPayload,
     color: [i16; 3],
 ) -> Result<(), String> {
+    crate::native_work::run(app, |app| async move {
+    let state_app = app.clone();
+    let state = state_app.state::<ViewportState>();
     if !viewport_engine::valid_photo_color(color) {
         return Err("Invalid color settings".to_owned());
     }
     let asset_id = color_recipe_key(&app, payload)?;
     tokio::task::spawn_blocking(move || color_connection(&app)?.execute("INSERT INTO photo_color_recipes(asset_id, exposure, contrast, saturation) VALUES (?1,?2,?3,?4) ON CONFLICT(asset_id) DO UPDATE SET exposure=excluded.exposure, contrast=excluded.contrast, saturation=excluded.saturation", params![asset_id,color[0],color[1],color[2]]).map(|_| ()).map_err(|_| "Color settings could not be saved".to_owned())).await.map_err(|_| "Color settings were interrupted")??;
     photo_edit_preview(state, payload, color).await
+    }).await
 }
 
 pub async fn current_recipe(
@@ -147,51 +150,54 @@ async fn export_to_path(
     recipe: PhotoEditRecipe,
     destination: &Path,
 ) -> Result<ExportCopyResult, String> {
-    // Refuse replacement even when the picker offers it: source and existing copies stay intact.
-    if destination.exists() {
-        return Err("Ce fichier existe déjà. Choisissez un nouveau nom pour la copie.".to_owned());
-    }
-    let decoded = app
-        .state::<MediaWorkerState>()
-        .request_native_media(
-            payload.asset_id,
-            payload.location_key,
-            MediaJobKind::DecodeEditedImage { recipe },
-        )
-        .await?;
-    let NativeDecodedMedia::Image(image) = decoded else {
-        return Err("Export image is unavailable".to_owned());
-    };
     let destination = destination.to_owned();
-    tokio::task::spawn_blocking(move || {
-        let media = app.state::<MediaWorkerState>();
-        let result = (|| {
-            let bytes = media.read_verified_lease(
-                &image.lease,
-                image.asset_id,
-                u64::from(image.image.stride_bytes) * u64::from(image.image.height),
-            )?;
-            // Native identity is checked again immediately before publishing the copy.
-            let _source = media.source_path(payload.asset_id, payload.location_key)?;
-            publish_png_copy(&destination, image.image.width, image.image.height, &bytes.bytes)?;
-            Ok(ExportCopyResult {
-                width: image.image.width,
-                height: image.image.height,
-                file_name: destination
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned(),
-            })
-        })();
-        let released = media.release_lease(image.lease.lease_id);
-        match (result, released) {
-            (Ok(result), Ok(())) => Ok(result),
-            (Err(error), _) | (_, Err(error)) => Err(error),
+    crate::native_work::run(app, |app| async move {
+        // Refuse replacement even when the picker offers it: source and existing copies stay intact.
+        if destination.exists() {
+            return Err("Ce fichier existe déjà. Choisissez un nouveau nom pour la copie.".to_owned());
         }
+        let decoded = app
+            .state::<MediaWorkerState>()
+            .request_native_media(
+                payload.asset_id,
+                payload.location_key,
+                MediaJobKind::DecodeEditedImage { recipe },
+            )
+            .await?;
+        let NativeDecodedMedia::Image(image) = decoded else {
+            return Err("Export image is unavailable".to_owned());
+        };
+        tokio::task::spawn_blocking(move || {
+            let media = app.state::<MediaWorkerState>();
+            let result = (|| {
+                let bytes = media.read_verified_lease(
+                    &image.lease,
+                    image.asset_id,
+                    u64::from(image.image.stride_bytes) * u64::from(image.image.height),
+                )?;
+                // Native identity is checked again immediately before publishing the copy.
+                let _source = media.source_path(payload.asset_id, payload.location_key)?;
+                publish_png_copy(&destination, image.image.width, image.image.height, &bytes.bytes)?;
+                Ok(ExportCopyResult {
+                    width: image.image.width,
+                    height: image.image.height,
+                    file_name: destination
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                })
+            })();
+            let released = media.release_lease(image.lease.lease_id);
+            match (result, released) {
+                (Ok(result), Ok(())) => Ok(result),
+                (Err(error), _) | (_, Err(error)) => Err(error),
+            }
+        })
+        .await
+        .map_err(|_| "Export was interrupted")?
     })
     .await
-    .map_err(|_| "Export was interrupted")?
 }
 
 fn publish_png_copy(destination: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {

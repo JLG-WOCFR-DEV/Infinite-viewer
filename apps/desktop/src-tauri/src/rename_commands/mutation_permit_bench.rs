@@ -41,6 +41,8 @@ fn optimized_rename_mutation_permit_report() -> Result<(), Box<dyn std::error::E
     }
     let mut fingerprint = Sha256::new();
     for relative in [
+        "apps/desktop/src-tauri/src/native-admission.rs",
+        "apps/desktop/src-tauri/src/native-work.rs",
         "apps/desktop/src-tauri/src/rename_commands.rs",
         "apps/desktop/src-tauri/src/library_watcher.rs",
         "apps/desktop/src-tauri/src/rename_commands/mutation_permit_bench.rs",
@@ -53,6 +55,7 @@ fn optimized_rename_mutation_permit_report() -> Result<(), Box<dyn std::error::E
         .enable_all()
         .build()?;
     let mutations = Arc::new(Mutex::new(()));
+    let admission = Arc::new(crate::native_admission::NativeAdmission::default());
     let watches = LibraryWatchState::default();
     let mut samples = Vec::with_capacity(100_000);
     let started = Instant::now();
@@ -60,6 +63,7 @@ fn optimized_rename_mutation_permit_report() -> Result<(), Box<dyn std::error::E
         let measured = Instant::now();
         runtime
             .block_on(run_rename_mutation(
+                Arc::clone(&admission),
                 Arc::clone(&mutations),
                 watches.shared_scan_gate(),
                 || {
@@ -76,21 +80,23 @@ fn optimized_rename_mutation_permit_report() -> Result<(), Box<dyn std::error::E
         }
     }
     let duration_ms = started.elapsed().as_secs_f64() * 1_000.0;
+    let raw_samples = samples.clone();
     samples.sort_by(f64::total_cmp);
     let percentile = |value: usize| samples[(samples.len() * value).div_ceil(100).saturating_sub(1)];
     let report = json!({
         "schemaVersion": 1, "benchmark": "native-rename-mutation-permit", "phase": phase,
-        "releaseBuild": true, "gitSha": String::from_utf8(git.stdout)?.trim(), "gitDirty": true,
+        "releaseBuild": true, "gitSha": String::from_utf8(git.stdout)?.trim(),
+        "gitDirty": !std::process::Command::new("git").args(["status", "--porcelain"]).current_dir(&root).output()?.stdout.is_empty(),
         "sourceFingerprint": format!("{:x}", fingerprint.finalize()),
         "machine": machine, "architecture": std::env::consts::ARCH,
         "generatedAtUnixMs": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis(),
         "hostWorkloadsControlled": false,
         "scenarios": [{
             "name": "uncontended-detached-blocking-mutation", "sampleCount": samples.len(),
-            "warmupCount": 200, "durationMs": duration_ms, "p50Us": percentile(50),
+            "warmupCount": 200, "durationMs": duration_ms, "samplesUs": raw_samples, "p50Us": percentile(50),
             "p95Us": percentile(95), "p99Us": percentile(99),
             "maxUs": samples.last().copied().ok_or("empty benchmark")?,
-            "scope": "actual rename executor permit acquisition, detached task, blocking dispatch and completion; excludes filesystem, SQL, IPC and GPU",
+            "scope": "actual rename executor application admission, permit acquisition, detached task, blocking dispatch and completion; excludes filesystem, SQL, IPC and GPU",
         }],
         "qualification": "observational uncontended synchronization cost; does not qualify publication throughput, a UI frame or a release",
     });

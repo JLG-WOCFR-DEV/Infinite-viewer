@@ -33,6 +33,8 @@ mod macos_e2e;
 mod macos_viewport;
 mod media_worker_host;
 mod native_menu;
+#[path = "native-work.rs"]
+mod native_work;
 mod preview_cache;
 mod rename_commands;
 mod rename_recovery;
@@ -2254,6 +2256,7 @@ pub fn run() -> Result<(), tauri::Error> {
         .manage(LibraryScanState::default())
         .manage(source_intake::SourceIntakeState::default())
         .manage(LibraryWatchState::default())
+        .manage(native_work::NativeWorkState::default())
         .manage(RenameCommandState::default())
         .manage(SourceQueryRenameCommandState::default());
     #[cfg(feature = "e2e")]

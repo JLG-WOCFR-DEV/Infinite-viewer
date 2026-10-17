@@ -26,13 +26,31 @@ struct State {
 
 impl NativeAdmission {
     pub fn activity(self: &Arc<Self>) -> Result<Activity, String> {
+        self.try_activity()?.ok_or_else(|| CLOSED.into())
+    }
+
+    fn try_activity(self: &Arc<Self>) -> Result<Option<Activity>, String> {
         let mut state = self.state.lock().map_err(|_| UNAVAILABLE)?;
         if state.latest.is_some() || state.exclusive {
-            return Err(CLOSED.into());
+            return Ok(None);
         }
         state.active = state.active.checked_add(1).ok_or(UNAVAILABLE)?;
         drop(state);
-        Ok(Activity(Arc::new(ActivityLease(Arc::clone(self)))))
+        Ok(Some(Activity(Arc::new(ActivityLease(Arc::clone(self))))))
+    }
+
+    /// Background intake waits without owning an activity. The caller may cancel this
+    /// wait when its watcher is retired; after reopening it consumes the newest snapshot.
+    pub async fn wait_activity(self: &Arc<Self>) -> Result<Activity, String> {
+        loop {
+            let notified = self.changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if let Some(activity) = self.try_activity()? {
+                return Ok(activity);
+            }
+            notified.await;
+        }
     }
 
     pub fn depart(self: &Arc<Self>) -> Result<Departure, String> {

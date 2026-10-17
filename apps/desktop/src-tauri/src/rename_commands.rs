@@ -54,6 +54,7 @@ impl RenameCommandState {
 }
 
 pub async fn run_rename_mutation<T, F>(
+    admission: Arc<crate::native_admission::NativeAdmission>,
     mutations: Arc<AsyncMutex<()>>,
     scan_gate: Arc<AsyncMutex<()>>,
     operation: F,
@@ -62,12 +63,15 @@ where
     T: Send + 'static,
     F: FnOnce() -> Result<T, RenameCommandError> + Send + 'static,
 {
+    let activity = admission
+        .activity()
+        .map_err(|_| RenameCommandError::unavailable())?;
     tokio::spawn(async move {
         let mutation_permit = mutations.lock_owned().await;
         let scan_permit = scan_gate.lock_owned().await;
         tokio::task::spawn_blocking(move || {
-            // The blocking task owns both permits even if its asynchronous caller disappears.
-            let _permits = (mutation_permit, scan_permit);
+            // Ownership starts before either queue and ends after journal work, independent of IPC.
+            let _permits = (activity, mutation_permit, scan_permit);
             operation()
         })
         .await
@@ -492,30 +496,35 @@ pub async fn rename_resume_execute(
     let resumes = Arc::clone(&state.resumes);
     let mutations = Arc::clone(&state.mutations);
     let scan_gate = app.state::<LibraryWatchState>().shared_scan_gate();
-    run_rename_mutation(mutations, scan_gate, move || {
-        let authorization = resumes
-            .lock()
-            .map_err(|_| RenameCommandError::unavailable())?
-            .authorize(token, root_id, operation_id, revision, Instant::now())?;
-        let binding = match authorization {
-            RenameResumeAuthorization::Execute(binding) => binding,
-            RenameResumeAuthorization::Replay(result) => return Ok(result),
-        };
-        let execution = resume_authorized_operation(database_path, binding);
-        let mut registry = resumes.lock().map_err(|_| RenameCommandError::indeterminate())?;
-        match execution {
-            Ok(result) => {
-                registry.complete(token, binding, result.clone(), Instant::now());
-                drop(registry);
-                Ok(result)
+    run_rename_mutation(
+        crate::native_work::admission(&app),
+        mutations,
+        scan_gate,
+        move || {
+            let authorization = resumes
+                .lock()
+                .map_err(|_| RenameCommandError::unavailable())?
+                .authorize(token, root_id, operation_id, revision, Instant::now())?;
+            let binding = match authorization {
+                RenameResumeAuthorization::Execute(binding) => binding,
+                RenameResumeAuthorization::Replay(result) => return Ok(result),
+            };
+            let execution = resume_authorized_operation(database_path, binding);
+            let mut registry = resumes.lock().map_err(|_| RenameCommandError::indeterminate())?;
+            match execution {
+                Ok(result) => {
+                    registry.complete(token, binding, result.clone(), Instant::now());
+                    drop(registry);
+                    Ok(result)
+                }
+                Err(error) => {
+                    registry.restore(token, binding, Instant::now());
+                    drop(registry);
+                    Err(error)
+                }
             }
-            Err(error) => {
-                registry.restore(token, binding, Instant::now());
-                drop(registry);
-                Err(error)
-            }
-        }
-    })
+        },
+    )
     .await
 }
 
@@ -809,55 +818,60 @@ pub async fn rename_execute(
     let interrupt_after_prepare = state
         .e2e_interrupt_after_prepare
         .load(std::sync::atomic::Ordering::SeqCst);
-    run_rename_mutation(mutations, scan_gate, move || {
-        let operation = previews
-            .lock()
-            .map_err(|_| RenameCommandError::unavailable())?
-            .take_confirmed(preview_id, &requested_plan_hash, Instant::now())?;
-        let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
-            .map_err(|_| RenameCommandError::unavailable())?;
-        if operation.is_none() {
-            validate_root_replay_owner(&store, preview_id)?;
-            let persisted_plan_hash = store
-                .rename_operation_plan_hash(preview_id)
+    run_rename_mutation(
+        crate::native_work::admission(&app),
+        mutations,
+        scan_gate,
+        move || {
+            let operation = previews
+                .lock()
+                .map_err(|_| RenameCommandError::unavailable())?
+                .take_confirmed(preview_id, &requested_plan_hash, Instant::now())?;
+            let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database_path))
                 .map_err(|_| RenameCommandError::unavailable())?;
-            validate_recovery_plan_hash(persisted_plan_hash, &requested_plan_hash)?;
-        }
-        if let Some(operation) = operation {
-            #[cfg(feature = "e2e")]
-            if interrupt_after_prepare {
-                store
-                    .prepare_rename_operation(&operation)
+            if operation.is_none() {
+                validate_root_replay_owner(&store, preview_id)?;
+                let persisted_plan_hash = store
+                    .rename_operation_plan_hash(preview_id)
                     .map_err(|_| RenameCommandError::unavailable())?;
-                return Err(RenameCommandError::indeterminate());
+                validate_recovery_plan_hash(persisted_plan_hash, &requested_plan_hash)?;
             }
-            let receipt = execute_prepared_rename(&mut store, &operation, &mut SystemJournalClock)
-                .map_err(|error| map_execution_error(&error))?;
-            return Ok(RenameExecutionResultPayload {
-                operation_id: receipt.operation_id.to_string(),
-                state: "completed",
-                renamed_count: receipt.published_entries,
-            });
-        }
-        #[cfg(feature = "e2e")]
-        if interrupt_after_prepare {
-            return Err(RenameCommandError::indeterminate());
-        }
-        match recover_forward_rename(&mut store, preview_id, &mut SystemJournalClock) {
-            Ok(receipt) if receipt.state == RenameOperationState::Completed => {
-                Ok(RenameExecutionResultPayload {
+            if let Some(operation) = operation {
+                #[cfg(feature = "e2e")]
+                if interrupt_after_prepare {
+                    store
+                        .prepare_rename_operation(&operation)
+                        .map_err(|_| RenameCommandError::unavailable())?;
+                    return Err(RenameCommandError::indeterminate());
+                }
+                let receipt = execute_prepared_rename(&mut store, &operation, &mut SystemJournalClock)
+                    .map_err(|error| map_execution_error(&error))?;
+                return Ok(RenameExecutionResultPayload {
                     operation_id: receipt.operation_id.to_string(),
                     state: "completed",
                     renamed_count: receipt.published_entries,
-                })
+                });
             }
-            Err(RenameExecutionError::OperationNotFound) => Err(RenameCommandError::expired_preview()),
-            Err(RenameExecutionError::RecoveryConflict | RenameExecutionError::RollbackConflict) => {
-                Err(RenameCommandError::manual_attention())
+            #[cfg(feature = "e2e")]
+            if interrupt_after_prepare {
+                return Err(RenameCommandError::indeterminate());
             }
-            Ok(_) | Err(_) => Err(RenameCommandError::indeterminate()),
-        }
-    })
+            match recover_forward_rename(&mut store, preview_id, &mut SystemJournalClock) {
+                Ok(receipt) if receipt.state == RenameOperationState::Completed => {
+                    Ok(RenameExecutionResultPayload {
+                        operation_id: receipt.operation_id.to_string(),
+                        state: "completed",
+                        renamed_count: receipt.published_entries,
+                    })
+                }
+                Err(RenameExecutionError::OperationNotFound) => Err(RenameCommandError::expired_preview()),
+                Err(RenameExecutionError::RecoveryConflict | RenameExecutionError::RollbackConflict) => {
+                    Err(RenameCommandError::manual_attention())
+                }
+                Ok(_) | Err(_) => Err(RenameCommandError::indeterminate()),
+            }
+        },
+    )
     .await
 }
 
@@ -1544,6 +1558,7 @@ mod tests {
         let (release_tx, release_rx) = tokio::sync::oneshot::channel();
         let (finished_tx, finished_rx) = tokio::sync::oneshot::channel();
         let caller = tokio::spawn(run_rename_mutation(
+            Arc::new(crate::native_admission::NativeAdmission::default()),
             Arc::clone(&mutations),
             Arc::clone(&scan_gate),
             move || {
@@ -1576,11 +1591,104 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn closed_application_admission_never_consumes_a_rename_confirmation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let admission = Arc::new(crate::native_admission::NativeAdmission::default());
+        let closing = admission.depart()?;
+        let invoked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let operation_invoked = Arc::clone(&invoked);
+        assert!(
+            run_rename_mutation(
+                Arc::clone(&admission),
+                Arc::new(AsyncMutex::new(())),
+                Arc::new(AsyncMutex::new(())),
+                move || {
+                    operation_invoked.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Ok(())
+                },
+            )
+            .await
+            .is_err()
+        );
+        assert!(!invoked.load(std::sync::atomic::Ordering::SeqCst));
+        drop(closing.drain(Duration::from_secs(1)).await?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn shutdown_waits_for_a_queued_rename_after_its_ipc_disappears()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::future::Future as _;
+        let admission = Arc::new(crate::native_admission::NativeAdmission::default());
+        let watches = LibraryWatchState::default();
+        let scan = watches.acquire_scan_permit().await;
+        let (finished_tx, finished_rx) = tokio::sync::oneshot::channel();
+        {
+            let mut caller = std::pin::pin!(run_rename_mutation(
+                Arc::clone(&admission),
+                Arc::new(AsyncMutex::new(())),
+                watches.shared_scan_gate(),
+                move || {
+                    let _ = finished_tx.send(());
+                    Ok(())
+                },
+            ));
+            assert!(
+                std::future::poll_fn(|cx| std::task::Poll::Ready(caller.as_mut().poll(cx).is_pending()))
+                    .await
+            );
+        }
+        let departure = admission.depart()?;
+        let premature = departure.drain(Duration::ZERO).await.is_ok();
+        drop(scan);
+        tokio::time::timeout(Duration::from_secs(2), finished_rx).await??;
+        drop(departure.drain(Duration::from_secs(2)).await?);
+        assert!(
+            !premature,
+            "shutdown must retain a rename already queued behind a scan"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn shutdown_waits_for_a_running_rename_after_its_ipc_disappears()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let admission = Arc::new(crate::native_admission::NativeAdmission::default());
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let (finished_tx, finished_rx) = tokio::sync::oneshot::channel();
+        let caller = tokio::spawn(run_rename_mutation(
+            Arc::clone(&admission),
+            Arc::new(AsyncMutex::new(())),
+            Arc::new(AsyncMutex::new(())),
+            move || {
+                let _ = started_tx.send(());
+                release_rx
+                    .blocking_recv()
+                    .map_err(|_| RenameCommandError::indeterminate())?;
+                let _ = finished_tx.send(());
+                Ok(())
+            },
+        ));
+        tokio::time::timeout(Duration::from_secs(2), started_rx).await??;
+        caller.abort();
+        assert!(caller.await.is_err_and(|e| e.is_cancelled()));
+        let departure = admission.depart()?;
+        let premature = departure.drain(Duration::ZERO).await.is_ok();
+        let _ = release_tx.send(());
+        tokio::time::timeout(Duration::from_secs(2), finished_rx).await??;
+        drop(departure.drain(Duration::from_secs(2)).await?);
+        assert!(!premature, "shutdown must retain the blocking rename producer");
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn rename_publication_waits_for_the_shared_scan_permit() -> Result<(), Box<dyn std::error::Error>> {
         let watches = LibraryWatchState::default();
         let scan = watches.acquire_scan_permit().await;
         let (started_tx, mut started_rx) = tokio::sync::oneshot::channel();
         let caller = tokio::spawn(run_rename_mutation(
+            Arc::new(crate::native_admission::NativeAdmission::default()),
             Arc::new(AsyncMutex::new(())),
             watches.shared_scan_gate(),
             move || {

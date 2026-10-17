@@ -114,35 +114,40 @@ pub async fn photo_apply_trash_history_action(
     app: AppHandle,
     payload: HistoryAction,
 ) -> Result<HistoryActionResult, String> {
-    if payload.operation_id.is_nil() || !matches!(payload.action.as_str(), "recover" | "restore" | "forget") {
-        return Err("invalid trash history action".to_owned());
-    }
-    let permit = app.state::<LibraryWatchState>().acquire_scan_permit().await;
-    let database = catalog_database_path(&app)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let _permit = permit;
-        #[cfg(target_os = "macos")]
+    crate::native_work::run(app, |app| async move {
+        if payload.operation_id.is_nil()
+            || !matches!(payload.action.as_str(), "recover" | "restore" | "forget")
         {
-            let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database))
-                .map_err(|_| "trash history catalogue unavailable".to_owned())?;
-            let result = crate::trash_journal_host::history_action(
-                &mut store,
-                &crate::trash_journal_host::MacosTrashFilesystem,
-                payload.operation_id,
-                &payload.action,
-            );
-            // Details are persisted as redacted failure codes; no private path or receipt enters the response.
-            Ok(HistoryActionResult {
-                applied: result.is_ok(),
-                restored: result.unwrap_or(false),
-            })
+            return Err("invalid trash history action".to_owned());
         }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = (database, payload);
-            Err("durable trash history is unavailable on this platform".to_owned())
-        }
+        let permit = app.state::<LibraryWatchState>().acquire_scan_permit().await;
+        let database = catalog_database_path(&app)?;
+        tauri::async_runtime::spawn_blocking(move || {
+            let _permit = permit;
+            #[cfg(target_os = "macos")]
+            {
+                let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(database))
+                    .map_err(|_| "trash history catalogue unavailable".to_owned())?;
+                let result = crate::trash_journal_host::history_action(
+                    &mut store,
+                    &crate::trash_journal_host::MacosTrashFilesystem,
+                    payload.operation_id,
+                    &payload.action,
+                );
+                // Details are persisted as redacted failure codes; no private path or receipt enters the response.
+                Ok(HistoryActionResult {
+                    applied: result.is_ok(),
+                    restored: result.unwrap_or(false),
+                })
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = (database, payload);
+                Err("durable trash history is unavailable on this platform".to_owned())
+            }
+        })
+        .await
+        .map_err(|_| "history action stopped unexpectedly".to_owned())?
     })
     .await
-    .map_err(|_| "history action stopped unexpectedly".to_owned())?
 }
