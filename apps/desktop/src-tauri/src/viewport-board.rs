@@ -373,8 +373,21 @@ async fn write_bookmark(
             {
                 host.acknowledge_board_bookmark(context, receipt)?;
             }
+            let selection = guard
+                .as_ref()
+                .and_then(|host| host.board_selection_state(board, receipt.revision));
+            let notice =
+                state
+                    .board_publications
+                    .record(crate::board_publication::CameraPublication::new(
+                        board, expected, receipt, selection,
+                    )?)?;
             drop(guard);
-            operation.finish().map_err(|e| e.to_string())
+            crate::board_publication::finish_publication(operation, notice, |notice| {
+                acknowledge
+                    .emit(crate::board_publication::EVENT, notice)
+                    .map_err(|e| e.to_string())
+            })
         })
         .await
         .map_err(|e| e.to_string())?

@@ -2,6 +2,7 @@ import {
   SourceFolderBatchSchema,
   SourceQueryPageSchema,
   ViewportBoardFitResultSchema,
+  BoardCameraPublicationSchema,
 } from '@infinite-viewer/contracts';
 import { expect } from '@wdio/globals';
 import { Schema } from 'effect';
@@ -622,19 +623,64 @@ describe('native independent document viewport', () => {
       );
       await ready(1024);
       const cameraAck = await browser.tauri.execute(async ({ core }, id) => {
-        const before = await core.invoke('viewport_board_snapshot');
-        await core.invoke('viewport_board_save', { boardId: id });
-        const after = await core.invoke('viewport_board_snapshot');
-        const selection = await core.invoke('viewport_board_select', {
-          payload: {
-            boardContext: { boardId: id, revision: Reflect.get(after ?? {}, 'revision') },
-            action: { type: 'read' },
-          },
+        const event = 'viewport://board-camera-saved';
+        const internals = Reflect.get(window, '__TAURI_INTERNALS__');
+        const transform = Reflect.get(internals ?? {}, 'transformCallback');
+        const unregister = Reflect.get(internals ?? {}, 'unregisterCallback');
+        if (typeof transform !== 'function' || typeof unregister !== 'function')
+          throw new Error('Missing event callbacks');
+        let received: ((value: unknown) => void) | undefined;
+        const published = new Promise<unknown>((resolveEvent) => {
+          received = resolveEvent;
         });
-        await core.invoke('viewport_board_save', { boardId: id });
-        const unchanged = await core.invoke('viewport_board_snapshot');
-        return { before, after, unchanged, selection };
+        const handler = Reflect.apply(transform, internals, [
+          (raw: unknown) => {
+            const payload = Reflect.get(raw ?? {}, 'payload');
+            if (Reflect.get(payload ?? {}, 'boardId') === id) received?.(payload);
+          },
+        ]);
+        const eventId = await core.invoke('plugin:event|listen', { event, target: { kind: 'Any' }, handler });
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const before = await core.invoke('viewport_board_snapshot');
+          await core.invoke('viewport_board_save', { boardId: id });
+          const publication = await Promise.race([
+            published,
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new Error('Camera revision was not published')), 5000);
+            }),
+          ]);
+          const publicationSnapshot = await core.invoke('viewport_board_camera_publication');
+          const after = await core.invoke('viewport_board_snapshot');
+          const selection = await core.invoke('viewport_board_select', {
+            payload: {
+              boardContext: { boardId: id, revision: Reflect.get(after ?? {}, 'revision') },
+              action: { type: 'read' },
+            },
+          });
+          await core.invoke('viewport_board_save', { boardId: id });
+          const unchanged = await core.invoke('viewport_board_snapshot');
+          return { before, after, unchanged, selection, publication, publicationSnapshot };
+        } finally {
+          clearTimeout(timer);
+          const events = Reflect.get(window, '__TAURI_EVENT_PLUGIN_INTERNALS__');
+          const remove = Reflect.get(events ?? {}, 'unregisterListener');
+          if (typeof remove === 'function') Reflect.apply(remove, events, [event, eventId]);
+          await core.invoke('plugin:event|unlisten', { event, eventId });
+          Reflect.apply(unregister, internals, [handler]);
+        }
       }, boardId);
+      const publication = Schema.decodeUnknownSync(BoardCameraPublicationSchema)(cameraAck.publication);
+      expect(Schema.decodeUnknownSync(BoardCameraPublicationSchema)(cameraAck.publicationSnapshot)).toEqual({
+        ...publication,
+        previousRevision: publication.revision,
+      });
+      expect(publication).toMatchObject({
+        boardId,
+        previousRevision: stepRevision,
+        revision: stepRevision + 1,
+        selection: { selectedCount: 3003 },
+      });
       expect(Reflect.get(cameraAck.after ?? {}, 'revision')).toBe(stepRevision + 1);
       expect(Reflect.get(cameraAck.unchanged ?? {}, 'revision')).toBe(stepRevision + 1);
       expect(Reflect.get(cameraAck.after ?? {}, 'loading')).toBe(false);

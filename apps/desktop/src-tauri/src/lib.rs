@@ -3,6 +3,8 @@ mod app_paths;
 mod board_commands;
 #[path = "board-note-commands.rs"]
 mod board_note_commands;
+#[path = "board-publication.rs"]
+mod board_publication;
 #[path = "board-write-registry.rs"]
 mod board_write_registry;
 mod catalog_migration;
@@ -201,6 +203,7 @@ macro_rules! desktop_invoke_handler {
             viewport_board::viewport_board_snapshot,
             viewport_board::viewport_board_text_status,
             viewport_board::viewport_board_save,
+            board_publication::viewport_board_camera_publication,
             viewport_board::viewport_board_leave,
             viewport_board_fit::viewport_board_fit,
             viewport_board_fit::viewport_board_reveal_overview,
@@ -620,6 +623,7 @@ async fn viewport_e2e_occlusion_visible(
 
 pub(crate) struct ViewportState {
     board_writes: Arc<board_write_registry::BoardWriteRegistry>,
+    board_publications: board_publication::BoardPublicationState,
     scene_request_generation: AtomicU64,
     scene_requested_board: Mutex<Option<(uuid::Uuid, u64)>>,
     playback_request_generation: AtomicU64,
@@ -730,6 +734,7 @@ impl Default for ViewportState {
         let (overlay_input_sender, overlay_input_receiver) = channel(1_024);
         Self {
             board_writes: Arc::default(),
+            board_publications: board_publication::BoardPublicationState::default(),
             scene_request_generation: AtomicU64::new(0),
             scene_requested_board: Mutex::new(None),
             playback_request_generation: AtomicU64::new(0),

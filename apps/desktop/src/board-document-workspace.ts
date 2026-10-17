@@ -1,5 +1,6 @@
 import type {
   BoardDocumentStatus,
+  BoardCameraPublication,
   BoardDocumentSummary,
   BoardOperationPayload,
   BoardGestureResult,
@@ -62,6 +63,10 @@ export class BoardDocumentWorkspace {
   private pendingGestureCancel: (() => Promise<void>) | null = null;
   private selectionIntent = 0;
   private selectionRead: string | null = null;
+  private known = new Map<string, { document: BoardDocumentStatus; version: number }>();
+  private observedVersion = 0;
+  private cameraTargets = new Map<string, BoardCameraPublication>();
+  private cameraReads = new Set<string>();
   constructor(
     private readonly io: DocumentIO = {
       list: listBoardDocuments,
@@ -72,6 +77,78 @@ export class BoardDocumentWorkspace {
     },
   ) {}
   getSnapshot = () => this.state;
+  acceptCameraPublication = (notice: BoardCameraPublication) => {
+    const id = notice.boardId.toLowerCase();
+    const previous = this.cameraTargets.get(id);
+    if (previous && previous.revision >= notice.revision) return;
+    this.cameraTargets.set(id, notice);
+    if (this.applyCameraPublication(notice)) return;
+    if (!this.cameraReads.has(id)) void this.reconcileCameraPublication(id);
+  };
+  private applyCameraPublication(notice: BoardCameraPublication): boolean {
+    const current = this.known.get(notice.boardId.toLowerCase())?.document;
+    if (current && current.revision >= notice.revision) return true;
+    if (!current || current.revision !== notice.previousRevision) return false;
+    this.publishDocument({ ...current, revision: notice.revision }, notice.selection);
+    return true;
+  }
+  private async reconcileCameraPublication(id: string) {
+    this.cameraReads.add(id);
+    try {
+      for (;;) {
+        const requested = this.cameraTargets.get(id);
+        if (!requested) return;
+        // Only metadata is read, with one request and one coalesced target per document.
+        // oxlint-disable-next-line eslint/no-await-in-loop -- Each completed read determines whether a newer publication requires another read.
+        const read = await this.io.read(id);
+        const current = this.observe(read);
+        const latest = this.cameraTargets.get(id)!;
+        if (current.revision >= latest.revision) {
+          this.publishDocument(current, current.revision === latest.revision ? latest.selection : null);
+          return;
+        }
+        if (this.applyCameraPublication(latest)) return;
+        if (latest.revision <= requested.revision)
+          throw new Error(
+            'La révision du moodboard n’a pas pu être synchronisée. Actualisez pour réessayer.',
+          );
+      }
+    } catch {
+      if (this.state.active?.boardId.toLowerCase() === id || this.pending?.boardId.toLowerCase() === id)
+        this.update({
+          error: 'La révision du moodboard n’a pas pu être synchronisée. Actualisez pour réessayer.',
+        });
+    } finally {
+      this.cameraReads.delete(id);
+    }
+  }
+  reportPublicationError = () => this.update({ error: 'La synchronisation du moodboard est indisponible.' });
+  private observe(doc: BoardDocumentStatus): BoardDocumentStatus {
+    const id = doc.boardId.toLowerCase();
+    const known = this.known.get(id);
+    if (known && known.document.revision > doc.revision) return known.document;
+    this.known.set(id, { document: doc, version: ++this.observedVersion });
+    return doc;
+  }
+  private activePatch(doc: BoardDocumentStatus | null): Pick<BoardWorkspaceSnapshot, 'active' | 'selection'> {
+    const unchanged =
+      doc &&
+      this.state.active?.boardId.toLowerCase() === doc.boardId.toLowerCase() &&
+      this.state.active.revision === doc.revision;
+    if (!unchanged) this.selectionIntent += 1;
+    return { active: doc, selection: unchanged ? this.state.selection : null };
+  }
+  private publishDocument(doc: BoardDocumentStatus, selection: ViewportBoardSelectionResult | null) {
+    const latest = this.observe(doc);
+    const active = this.state.active;
+    const advances =
+      active?.boardId.toLowerCase() === latest.boardId.toLowerCase() && active.revision < latest.revision;
+    this.update({
+      documents: this.remember(latest),
+      ...(advances ? this.activePatch(latest.deleted ? null : latest) : {}),
+      ...(advances && !latest.deleted && selection?.revision === latest.revision ? { selection } : {}),
+    });
+  }
   acceptSelection = (selection: ViewportBoardSelectionResult) => {
     const doc = this.state.active;
     if (
@@ -153,6 +230,7 @@ export class BoardDocumentWorkspace {
     this.pendingGestureRetry = null;
     this.pendingGestureCancel = null;
     const doc = result.document;
+    if (doc) this.observe(doc);
     if (doc && this.state.active?.boardId === doc.boardId && doc.revision >= this.state.active.revision) {
       this.selectionIntent += 1;
       this.update({
@@ -196,11 +274,27 @@ export class BoardDocumentWorkspace {
     this.listeners.forEach((listener) => listener());
   }
   private remember(doc: BoardDocumentSummary) {
-    return [doc, ...this.state.documents.filter((row) => row.boardId !== doc.boardId)];
+    return [
+      this.summary(doc),
+      ...this.state.documents.filter((row) => row.boardId.toLowerCase() !== doc.boardId.toLowerCase()),
+    ];
+  }
+  private summary(doc: BoardDocumentSummary): BoardDocumentSummary {
+    const id = doc.boardId.toLowerCase();
+    const candidates = [
+      doc,
+      this.known.get(id)?.document,
+      this.state.documents.find((row) => row.boardId.toLowerCase() === id),
+    ];
+    return candidates.reduce<BoardDocumentSummary>(
+      (best, candidate) => (candidate && candidate.revision > best.revision ? candidate : best),
+      doc,
+    );
   }
   async refresh(more = false): Promise<void> {
     if (this.state.busy) return;
     this.update({ busy: true, error: this.pending ? this.state.error : null });
+    const before = this.observedVersion;
     try {
       if (this.pendingGestureCancel) {
         try {
@@ -215,20 +309,17 @@ export class BoardDocumentWorkspace {
         }
       }
       const page = await this.io.list(more ? this.state.next : null);
-      const documents = more
-        ? [
-            ...this.state.documents,
-            ...page.documents.filter(
-              (row) => !this.state.documents.some((old) => old.boardId === row.boardId),
-            ),
-          ]
-        : page.documents;
       // An uncertain write keeps its exact envelope; refreshing cannot silently discard it.
       const boardId = this.pending?.boardId ?? this.state.active?.boardId;
-      const active = boardId ? await this.io.read(boardId) : null;
+      const active = boardId ? this.observe(await this.io.read(boardId)) : null;
+      const rows = new Map<string, BoardDocumentSummary>();
+      for (const row of [...(more ? this.state.documents : []), ...page.documents])
+        rows.set(row.boardId.toLowerCase(), this.summary(row));
+      for (const { document, version } of this.known.values())
+        if (version > before) rows.set(document.boardId.toLowerCase(), this.summary(document));
       this.update({
-        documents,
-        active: active?.deleted ? null : active,
+        documents: [...rows.values()],
+        ...this.activePatch(active?.deleted ? null : active),
         next: page.nextAfterId,
         loaded: true,
       });
@@ -241,18 +332,26 @@ export class BoardDocumentWorkspace {
   async open(boardId: string): Promise<void> {
     if (this.state.busy || this.pending || this.pendingGestureRetry) return;
     this.update({ busy: true, error: null });
+    const previous = this.state.active;
+    const leaving = previous && previous.boardId.toLowerCase() !== boardId.toLowerCase();
     try {
-      if (this.state.active && this.state.active.boardId !== boardId)
-        await this.io.leave?.(this.state.active.boardId);
-      const doc = await this.io.read(boardId);
+      if (leaving) {
+        this.update(this.activePatch(null));
+        await this.io.leave?.(previous.boardId);
+      }
+      const doc = this.observe(await this.io.read(boardId));
       if (doc.deleted) throw new Error('Ce moodboard a été retiré.');
-      this.selectionIntent += 1;
-      this.update({ active: doc, documents: this.remember(doc), selection: null });
+      this.update({ ...this.activePatch(doc), documents: this.remember(doc) });
     } catch (cause) {
+      if (leaving) await this.restoreDeparted(previous);
       this.update({ error: message(cause) });
     } finally {
       this.update({ busy: false });
     }
+  }
+  private async restoreDeparted(previous: BoardDocumentStatus) {
+    const current = this.observe(await this.io.read(previous.boardId).catch(() => previous));
+    this.update({ ...this.activePatch(current.deleted ? null : current), documents: this.remember(current) });
   }
   close = async () => {
     if (this.state.busy || this.pending || this.pendingGestureRetry || !this.state.active) return;
@@ -263,8 +362,8 @@ export class BoardDocumentWorkspace {
     try {
       await this.io.leave?.(previous.boardId);
     } catch (cause) {
-      const current = await this.io.read(previous.boardId).catch(() => previous);
-      this.update({ active: current, documents: this.remember(current), error: message(cause) });
+      await this.restoreDeparted(previous);
+      this.update({ error: message(cause) });
     } finally {
       this.update({ busy: false });
     }
@@ -304,10 +403,14 @@ export class BoardDocumentWorkspace {
     const id = creating ? this.io.uuid() : boardId;
     if (!id) return false;
     this.update({ busy: true, error: null });
+    const previous = creating ? this.state.active : null;
     try {
       // Own every nested ID/filter/sort before the first asynchronous read or departure.
       const captured = structuredClone(command);
-      if (creating && this.state.active) await this.io.leave?.(this.state.active.boardId);
+      if (previous) {
+        this.update(this.activePatch(null));
+        await this.io.leave?.(previous.boardId);
+      }
       const current = creating || expectedRevision !== undefined ? null : await this.io.read(id);
       const payload = {
         boardId: id,
@@ -318,6 +421,7 @@ export class BoardDocumentWorkspace {
       this.pending = payload;
       return await this.commitPending();
     } catch (cause) {
+      if (previous) await this.restoreDeparted(previous);
       if (cause instanceof BoardCommandRejected) this.pending = null;
       this.update({ error: message(cause), retryable: this.pending !== null });
       return false;
@@ -327,15 +431,13 @@ export class BoardDocumentWorkspace {
   }
   private async commitPending(): Promise<boolean> {
     if (!this.pending || this.pendingGestureRetry) return false;
-    const result = await this.io.apply(this.pending);
+    const result = this.observe(await this.io.apply(this.pending));
     this.pending = null;
-    this.selectionIntent += 1;
     this.update({
-      active: result,
+      ...this.activePatch(result),
       documents: this.remember(result),
       retryable: false,
       error: null,
-      selection: null,
     });
     return true;
   }
