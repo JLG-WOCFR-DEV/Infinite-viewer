@@ -71,6 +71,8 @@ mod viewport_resources;
 #[cfg(feature = "e2e")]
 #[path = "viewport-scene-e2e.rs"]
 mod viewport_scene_e2e;
+#[path = "viewport-session-checkpoint.rs"]
+mod viewport_session_checkpoint;
 mod volume_locality;
 #[cfg(windows)]
 mod windows_power_resume;

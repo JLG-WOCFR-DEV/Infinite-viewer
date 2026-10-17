@@ -97,6 +97,25 @@ fn walk_selection(
     Ok(count < limit)
 }
 impl CatalogStore {
+    /// Normalizes only the active hint against a fixed document revision. The predicate is not
+    /// changed or fully evaluated; callers must still validate it in their write transaction.
+    /// # Errors
+    /// Stale/deleted document, malformed predicate or stored hierarchy, or database failure.
+    pub fn board_selection_active(
+        &mut self,
+        board: Uuid,
+        revision: u64,
+        token: &BoardSelectionToken,
+        active: Option<BoardNodeId>,
+    ) -> Result<Option<BoardNodeId>, CatalogError> {
+        token.validate()?;
+        let tx = self.connection.transaction()?;
+        crate::board_documents::check_revision(&tx, board, revision, false)?;
+        let active = Self::visible_selected_active(&tx, board, token, active)?;
+        tx.commit()?;
+        Ok(active)
+    }
+
     /// Restores a saved predicate without weakening validation of ordinary selection commands.
     /// Unknown/foreign exceptions are removed; tombstones and hidden descendants survive for undo.
     /// # Errors

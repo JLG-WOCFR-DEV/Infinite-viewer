@@ -296,6 +296,20 @@ impl ViewportHost {
         self.render_current()?;
         Ok(())
     }
+    pub fn board_session_capture(
+        &self,
+    ) -> Result<Option<crate::viewport_session_checkpoint::Capture>, String> {
+        let Some((context, camera)) = self.board_bookmark()? else {
+            return Ok(None);
+        };
+        let selection = self.board_selections.get(&context.id);
+        Ok(Some(crate::viewport_session_checkpoint::Capture {
+            context,
+            camera,
+            selection: selection.map(|memory| memory.token.clone()).unwrap_or_default(),
+            active: selection.and_then(|memory| memory.active),
+        }))
+    }
     pub fn board_bookmark(&self) -> Result<Option<(BoardContext, BoardCamera)>, String> {
         let Some(board) = &self.board_content else {
             return Ok(None);

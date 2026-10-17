@@ -71,6 +71,7 @@ async fn prepare_owned(
             }
         }
     }
+    crate::viewport_session_checkpoint::reconcile(app, state, permit.clone()).await?;
     departure.current()?;
     let leaving = {
         let mut guard = state.host.lock().await;

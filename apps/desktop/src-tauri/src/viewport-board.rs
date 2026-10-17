@@ -294,58 +294,7 @@ pub async fn save_bookmark(
     generation: Option<u64>,
     permit: crate::native_admission::WritePermit,
 ) -> Result<(), String> {
-    let Some((context, _)) = capture_bookmark(state, expected, generation).await? else {
-        return Ok(());
-    };
-    // Resolve the exact prior envelope before capturing a newer camera. Never allocate
-    // a replacement UUID for a save whose commit/acknowledgement is still uncertain.
-    if let Some((request, scope_generation)) = state
-        .board_writes
-        .pending_camera(context.id)
-        .map_err(|e| e.to_string())?
-    {
-        write_bookmark(app, state, request, scope_generation, permit.clone()).await?;
-    }
-    let Some((context, camera)) = capture_bookmark(state, expected, generation).await? else {
-        return Ok(());
-    };
-    write_bookmark(
-        app,
-        state,
-        BoardWriteRequest {
-            board_id: context.id,
-            expected_revision: context.revision,
-            operation_id: Uuid::new_v4(),
-            command: catalog_store::BoardCommand::SaveCamera { camera },
-        },
-        context.scope_generation,
-        permit,
-    )
-    .await
-}
-
-async fn capture_bookmark(
-    state: &ViewportState,
-    expected: Option<Uuid>,
-    generation: Option<u64>,
-) -> Result<Option<(BoardContext, catalog_store::BoardCamera)>, String> {
-    let saved = {
-        let guard = state.host.lock().await;
-        if generation
-            .is_some_and(|generation| state.scene_request_generation.load(Ordering::Acquire) != generation)
-        {
-            return Err("viewport scene was superseded by a newer request".into());
-        }
-        guard
-            .as_ref()
-            .map(crate::viewport_host::ViewportHost::board_bookmark)
-            .transpose()?
-            .flatten()
-    };
-    if saved.is_some_and(|(context, _)| expected.is_some_and(|id| id != context.id)) {
-        return Err("another document is active".into());
-    }
-    Ok(saved)
+    crate::viewport_session_checkpoint::save(app, state, expected, generation, permit).await
 }
 
 pub async fn write_bookmark(

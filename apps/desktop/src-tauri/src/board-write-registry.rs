@@ -13,6 +13,15 @@ use uuid::Uuid;
 const MAX_PENDING_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PENDING_BOARDS: usize = 64;
 
+#[path = "board-session-write.rs"]
+pub mod session;
+
+#[derive(Default)]
+struct RegistryState {
+    boards: BTreeMap<Uuid, Entry>,
+    session: Option<session::Entry>,
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BoardWriteRequest {
@@ -66,7 +75,7 @@ pub struct BoardWriteRegistry {
     pub admission: Arc<NativeAdmission>,
     #[cfg(feature = "e2e")]
     pub e2e_pause: Arc<crate::board_write_e2e::WritePause>,
-    entries: Mutex<BTreeMap<Uuid, Entry>>,
+    state: Mutex<RegistryState>,
 }
 
 impl BoardWriteRegistry {
@@ -106,7 +115,11 @@ impl BoardWriteRegistry {
         }
         let fingerprint: [u8; 32] = Sha256::digest(&encoded).into();
         let request = Arc::new(request);
-        let mut entries = self.entries.lock().map_err(|_| WriteFailure::Unavailable)?;
+        let mut state = self.state.lock().map_err(|_| WriteFailure::Unavailable)?;
+        if state.session.is_some() {
+            return Err(WriteFailure::Pending);
+        }
+        let entries = &mut state.boards;
         if entries.values().any(|entry| {
             entry.request.operation_id == request.operation_id && entry.request.board_id != request.board_id
         }) {
@@ -151,34 +164,44 @@ impl BoardWriteRegistry {
             receipt: entry.receipt,
             finished: false,
         };
-        drop(entries);
+        drop(state);
         Ok(guard)
     }
 
     pub fn unresolved(&self) -> Result<Vec<(BoardWriteRequest, WriteOrigin)>, WriteFailure> {
-        let entries = self.entries.lock().map_err(|_| WriteFailure::Unavailable)?;
+        let state = self.state.lock().map_err(|_| WriteFailure::Unavailable)?;
+        let entries = &state.boards;
         if entries.values().any(|entry| entry.running) {
             return Err(WriteFailure::Pending);
         }
-        Ok(entries
+        let unresolved = entries
             .values()
             .map(|entry| ((*entry.request).clone(), entry.origin))
-            .collect())
+            .collect();
+        drop(state);
+        Ok(unresolved)
     }
 
+    #[cfg(test)]
     pub fn pending_camera(&self, board: Uuid) -> Result<Option<(BoardWriteRequest, u64)>, WriteFailure> {
-        let entries = self.entries.lock().map_err(|_| WriteFailure::Unavailable)?;
-        Ok(entries.get(&board).and_then(|entry| match entry.origin {
+        let state = self.state.lock().map_err(|_| WriteFailure::Unavailable)?;
+        let entries = &state.boards;
+        let pending = entries.get(&board).and_then(|entry| match entry.origin {
             WriteOrigin::Camera { scope_generation } => Some(((*entry.request).clone(), scope_generation)),
             _ => None,
-        }))
+        });
+        drop(state);
+        Ok(pending)
     }
 
     pub fn contains(&self, board: Uuid, operation: Uuid) -> Result<bool, WriteFailure> {
-        let entries = self.entries.lock().map_err(|_| WriteFailure::Unavailable)?;
-        Ok(entries
+        let state = self.state.lock().map_err(|_| WriteFailure::Unavailable)?;
+        let entries = &state.boards;
+        let contains = entries
             .get(&board)
-            .is_some_and(|entry| entry.request.operation_id == operation))
+            .is_some_and(|entry| entry.request.operation_id == operation);
+        drop(state);
+        Ok(contains)
     }
 }
 
@@ -270,17 +293,18 @@ impl BoardWriteGuard {
         );
         match result {
             Ok(receipt) => {
-                let mut entries = self
+                let mut state = self
                     .registry
-                    .entries
+                    .state
                     .lock()
                     .map_err(|_| WriteFailure::Unavailable)?;
-                let entry = entries
+                let entry = state
+                    .boards
                     .get_mut(&self.request.board_id)
                     .ok_or(WriteFailure::Unavailable)?;
                 entry.receipt = Some(receipt);
                 self.receipt = Some(receipt);
-                drop(entries);
+                drop(state);
                 Ok(receipt)
             }
             Err(error) => {
@@ -307,14 +331,14 @@ impl BoardWriteGuard {
         if self.finished {
             return Ok(());
         }
-        let mut entries = self
+        let mut state = self
             .registry
-            .entries
+            .state
             .lock()
             .map_err(|_| WriteFailure::Unavailable)?;
-        entries.remove(&self.request.board_id);
+        state.boards.remove(&self.request.board_id);
         self.finished = true;
-        drop(entries);
+        drop(state);
         Ok(())
     }
 }
@@ -322,8 +346,8 @@ impl BoardWriteGuard {
 impl Drop for BoardWriteGuard {
     fn drop(&mut self) {
         if !self.finished
-            && let Ok(mut entries) = self.registry.entries.lock()
-            && let Some(entry) = entries.get_mut(&self.request.board_id)
+            && let Ok(mut state) = self.registry.state.lock()
+            && let Some(entry) = state.boards.get_mut(&self.request.board_id)
         {
             entry.running = false;
             entry.uncertain = true;
