@@ -29,10 +29,17 @@ export const ViewerSnapshotSchema = Schema.Struct({
 export type ViewerSnapshot = typeof ViewerSnapshotSchema.Type;
 
 export const ViewerSessionPageSchema = Schema.Struct({
+  publicationRevision: Schema.Number.pipe(Schema.int(), Schema.between(1, Number.MAX_SAFE_INTEGER)),
   snapshot: ViewerSnapshotSchema,
   items: Schema.Array(BrowseAssetSchema),
 });
 export type ViewerSessionPage = typeof ViewerSessionPageSchema.Type;
+
+export const ViewerSessionRetirementSchema = Schema.Struct({
+  publicationRevision: Schema.Number.pipe(Schema.int(), Schema.between(1, Number.MAX_SAFE_INTEGER)),
+  retiredSessionId: Schema.NullOr(Schema.UUID),
+});
+export type ViewerSessionRetirement = typeof ViewerSessionRetirementSchema.Type;
 
 export const VIEWER_COMMANDS = {
   chooseImage: 'viewer_choose_image',

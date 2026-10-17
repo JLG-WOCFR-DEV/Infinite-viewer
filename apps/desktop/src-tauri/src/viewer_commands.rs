@@ -41,6 +41,7 @@ pub struct ViewerSessionState {
 #[derive(Debug, Default)]
 struct ViewerSessionInner {
     open_revision: u64,
+    publication_revision: u64,
     session: Option<ViewerSession>,
     pending_paths: VecDeque<PathBuf>,
     dimensions: HashMap<Uuid, (u32, u32)>,
@@ -51,8 +52,39 @@ struct ViewerSessionInner {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewerSessionPage {
+    pub publication_revision: u64,
     pub snapshot: ViewerSnapshot,
     pub items: Vec<BrowseAssetPayload>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewerSessionRetirement {
+    pub publication_revision: u64,
+    pub retired_session_id: Option<String>,
+}
+
+const MAX_PUBLICATION_REVISION: u64 = 9_007_199_254_740_991;
+
+impl ViewerSessionInner {
+    fn next_publication_revision(&self) -> Result<u64, String> {
+        self.publication_revision
+            .checked_add(1)
+            .filter(|revision| *revision <= MAX_PUBLICATION_REVISION)
+            .ok_or_else(|| "viewer publication revision exhausted".to_owned())
+    }
+
+    // Every page is captured and stamped under the same mutex, including reads
+    // and metadata updates whose navigation sequence did not change.
+    fn capture_page(&mut self) -> Result<Option<ViewerSessionPage>, String> {
+        let Some(session) = self.session.as_ref() else {
+            return Ok(None);
+        };
+        let revision = self.next_publication_revision()?;
+        let page = session_page(session, &self.dimensions, &self.geometry, revision);
+        self.publication_revision = revision;
+        Ok(Some(page))
+    }
 }
 
 impl ViewerSessionState {
@@ -89,7 +121,7 @@ impl ViewerSessionState {
         &self,
         expected: Option<u64>,
         clear_sources: impl FnOnce() -> Result<(), String>,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<ViewerSessionRetirement, String> {
         let mut inner = self
             .inner
             .lock()
@@ -97,6 +129,7 @@ impl ViewerSessionState {
         if expected.is_some_and(|revision| revision != inner.open_revision) {
             return Err("source intake was superseded by a newer open intent".to_owned());
         }
+        let publication_revision = inner.next_publication_revision()?;
         inner.open_revision = inner
             .open_revision
             .checked_add(1)
@@ -106,12 +139,17 @@ impl ViewerSessionState {
         inner.pending_paths.clear();
         inner.dimensions.clear();
         inner.geometry.clear();
+        inner.publication_revision = publication_revision;
         drop(inner);
-        Ok(retired)
+        Ok(ViewerSessionRetirement {
+            publication_revision,
+            retired_session_id: retired,
+        })
     }
     #[cfg(test)]
     fn retire(&self, clear_sources: impl FnOnce() -> Result<(), String>) -> Result<Option<String>, String> {
         self.retire_at_revision(None, clear_sources)
+            .map(|retired| retired.retired_session_id)
     }
     pub fn color_recipe_key(&self, asset_id: Uuid) -> Result<Option<String>, String> {
         let inner = self
@@ -185,10 +223,7 @@ impl ViewerSessionState {
         if let Some(session) = inner.session.as_mut() {
             session.set_wrap_navigation(wrap);
         }
-        Ok(inner
-            .session
-            .as_ref()
-            .map(|session| session_page(session, &inner.dimensions, &inner.geometry)))
+        inner.capture_page()
     }
 
     pub fn present_item(&self, item_id: Uuid) -> Result<Option<ViewerSessionPage>, String> {
@@ -205,10 +240,7 @@ impl ViewerSessionState {
                 return Ok(None);
             }
         }
-        Ok(inner
-            .session
-            .as_ref()
-            .map(|session| session_page(session, &inner.dimensions, &inner.geometry)))
+        inner.capture_page()
     }
 
     pub fn record_item_dimensions(
@@ -233,10 +265,7 @@ impl ViewerSessionState {
             return Ok(None);
         }
         inner.dimensions.insert(item_id, (width, height));
-        let Some(session) = inner.session.as_ref() else {
-            return Ok(None);
-        };
-        Ok(Some(session_page(session, &inner.dimensions, &inner.geometry)))
+        inner.capture_page()
     }
 }
 
@@ -387,14 +416,11 @@ pub async fn viewer_choose_image(app: AppHandle) -> Result<Option<ViewerSessionP
     reason = "Tauri injects managed State by value for the native command"
 )]
 pub fn viewer_snapshot(state: State<'_, ViewerSessionState>) -> Result<Option<ViewerSessionPage>, String> {
-    let inner = state
+    let mut inner = state
         .inner
         .lock()
         .map_err(|_| "viewer session lock is poisoned".to_owned())?;
-    Ok(inner
-        .session
-        .as_ref()
-        .map(|session| session_page(session, &inner.dimensions, &inner.geometry)))
+    inner.capture_page()
 }
 
 #[tauri::command]
@@ -446,9 +472,7 @@ pub fn viewer_navigate(
             submit_session_preloads(&media, session)?;
         }
         inner
-            .session
-            .as_ref()
-            .map(|session| session_page(session, &inner.dimensions, &inner.geometry))
+            .capture_page()?
             .ok_or_else(|| "viewer session is not open".to_owned())?
     };
     let _ = app.emit(VIEWER_SNAPSHOT_EVENT, &page);
@@ -478,6 +502,17 @@ pub fn viewer_consume_pending(
 )]
 pub fn viewer_e2e_open_path(app: AppHandle, path: String) -> Result<ViewerSessionPage, String> {
     open_image_path(&app, Path::new(&path))
+}
+
+#[cfg(feature = "e2e")]
+#[tauri::command]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects the test-only command arguments by value"
+)]
+pub fn viewer_e2e_republish(app: AppHandle, page: ViewerSessionPage) -> Result<(), String> {
+    app.emit(VIEWER_SNAPSHOT_EVENT, &page)
+        .map_err(|error| error.to_string())
 }
 
 pub fn open_image_path(app: &AppHandle, path: &Path) -> Result<ViewerSessionPage, String> {
@@ -520,6 +555,7 @@ pub fn open_image_path_at_revision(
 
     let viewer_state = app.state::<ViewerSessionState>();
     let page = viewer_state.with_current_open(revision, |inner| {
+        inner.next_publication_revision()?;
         let media = app.state::<MediaWorkerState>();
         media.clear_session_sources()?;
         for item in session.items() {
@@ -530,14 +566,15 @@ pub fn open_image_path_at_revision(
             media.register_session_source(item.item_id.as_uuid(), &path)?;
         }
 
-        let page = session_page(&session, &HashMap::new(), &HashMap::new());
         submit_session_preloads(&media, &session)?;
 
         inner.session = Some(session);
         inner.pending_paths.clear();
         inner.dimensions.clear();
         inner.geometry.clear();
-        Ok(page)
+        inner
+            .capture_page()?
+            .ok_or_else(|| "viewer session is not open".to_owned())
     })?;
     let _ = app.emit(VIEWER_SNAPSHOT_EVENT, &page);
     let _ = app.emit(VIEWER_OPENED_EVENT, &page);
@@ -549,7 +586,10 @@ pub fn open_image_path_at_revision(
     clippy::needless_pass_by_value,
     reason = "Tauri injects AppHandle by value for the native command"
 )]
-pub fn viewer_retire(app: AppHandle, expected_open_revision: Option<u64>) -> Result<Option<String>, String> {
+pub fn viewer_retire(
+    app: AppHandle,
+    expected_open_revision: Option<u64>,
+) -> Result<ViewerSessionRetirement, String> {
     let state = app.state::<ViewerSessionState>();
     let media = app.state::<MediaWorkerState>();
     state.retire_at_revision(expected_open_revision, || media.clear_session_sources())
@@ -561,6 +601,7 @@ fn session_page(
     session: &ViewerSession,
     dimensions: &HashMap<Uuid, (u32, u32)>,
     geometry: &HashMap<Uuid, GeometryEdit>,
+    publication_revision: u64,
 ) -> ViewerSessionPage {
     let snapshot = session.snapshot();
     let items = session.items();
@@ -570,6 +611,7 @@ fn session_page(
         .unwrap_or(0);
     let window = snapshot_item_window(items.len(), requested_index, SNAPSHOT_UI_ITEM_LIMIT);
     ViewerSessionPage {
+        publication_revision,
         snapshot,
         items: items
             .iter()
@@ -700,6 +742,129 @@ fn submit_preview_now(
 mod tests {
     use super::{DropIntent, classify_drop};
 
+    fn publication_fixture()
+    -> Result<(super::ViewerSessionState, atlas_viewer_session::ContentItemId), String> {
+        let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let item_id = atlas_viewer_session::ContentItemId::new();
+        let capability_id = atlas_viewer_session::SourceCapabilityId::new();
+        let item = atlas_viewer_session::SessionItem {
+            item_id,
+            source: atlas_viewer_session::SourceRef::SessionCapability { capability_id },
+            path_key: atlas_native_path_key::NativePathKey::from_absolute_path(
+                &directory.path().join("image.png"),
+            )
+            .map_err(|error| error.to_string())?,
+            file_name: b"image.png".to_vec(),
+        };
+        let state = super::ViewerSessionState::default();
+        state.with_current_open(state.begin_open()?, |inner| {
+            inner.session = Some(atlas_viewer_session::ViewerSession::open_file(
+                item,
+                capability_id,
+            ));
+            Ok(())
+        })?;
+        Ok((state, item_id))
+    }
+
+    #[test]
+    fn pages_order_metadata_updates_independently_of_navigation_sequence() -> Result<(), String> {
+        let (state, item_id) = publication_fixture()?;
+        let first = state
+            .record_item_dimensions(item_id.as_uuid(), 4, 3)?
+            .ok_or("missing first page")?;
+        let next = state
+            .record_item_dimensions(item_id.as_uuid(), 8, 6)?
+            .ok_or("missing next page")?;
+        assert_eq!(first.snapshot.sequence, next.snapshot.sequence);
+        let first_json = serde_json::to_value(first).map_err(|error| error.to_string())?;
+        let next_json = serde_json::to_value(next).map_err(|error| error.to_string())?;
+        let before = first_json["publicationRevision"]
+            .as_u64()
+            .ok_or("missing publication order")?;
+        let after = next_json["publicationRevision"]
+            .as_u64()
+            .ok_or("missing publication order")?;
+        assert!(before > 0 && after > before);
+        Ok(())
+    }
+
+    #[test]
+    fn retirement_fences_unseen_pages_and_does_not_reset_publication_order() -> Result<(), String> {
+        let (state, _) = publication_fixture()?;
+        let old = state.set_wrap_navigation(false)?.ok_or("missing page")?;
+        let session = state
+            .inner
+            .lock()
+            .map_err(|error| error.to_string())?
+            .session
+            .clone();
+        let retired = state.retire_at_revision(None, || Ok(()))?;
+        assert_eq!(retired.retired_session_id, Some(old.snapshot.session_id));
+        assert!(retired.publication_revision > old.publication_revision);
+        assert!(state.set_wrap_navigation(false)?.is_none());
+        let empty = state.retire_at_revision(None, || Ok(()))?;
+        assert!(empty.retired_session_id.is_none());
+        assert!(empty.publication_revision > retired.publication_revision);
+        state.with_current_open(state.begin_open()?, |inner| {
+            inner.session = session;
+            Ok(())
+        })?;
+        let next = state.set_wrap_navigation(false)?.ok_or("missing reopened page")?;
+        assert!(next.publication_revision > empty.publication_revision);
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_snapshot_captures_have_unique_native_publication_order() -> Result<(), String> {
+        let (state, _) = publication_fixture()?;
+        let shared = std::sync::Arc::new(state);
+        let tasks: Vec<_> = (0..8)
+            .map(|_| {
+                let state = std::sync::Arc::clone(&shared);
+                std::thread::spawn(move || state.set_wrap_navigation(false))
+            })
+            .collect();
+        let mut revisions = Vec::new();
+        for task in tasks {
+            revisions.push(
+                task.join()
+                    .map_err(|_| "snapshot task panicked")??
+                    .ok_or("missing page")?
+                    .publication_revision,
+            );
+        }
+        revisions.sort_unstable();
+        assert_eq!(revisions, (1..=8).collect::<Vec<u64>>());
+        Ok(())
+    }
+
+    #[test]
+    fn publication_exhaustion_fails_without_wrapping_or_retiring_the_session() -> Result<(), String> {
+        let (state, _) = publication_fixture()?;
+        state
+            .inner
+            .lock()
+            .map_err(|error| error.to_string())?
+            .publication_revision = super::MAX_PUBLICATION_REVISION;
+        assert!(state.set_wrap_navigation(false).is_err());
+        let cleared = std::cell::Cell::new(false);
+        assert!(
+            state
+                .retire_at_revision(None, || {
+                    cleared.set(true);
+                    Ok(())
+                })
+                .is_err()
+        );
+        assert!(!cleared.get());
+        let inner = state.inner.lock().map_err(|error| error.to_string())?;
+        assert!(inner.session.is_some());
+        assert_eq!(inner.publication_revision, super::MAX_PUBLICATION_REVISION);
+        drop(inner);
+        Ok(())
+    }
+
     #[test]
     fn retirement_and_new_open_intents_reject_late_session_installation() -> Result<(), String> {
         let state = super::ViewerSessionState::default();
@@ -754,10 +919,12 @@ mod tests {
         assert!(!cleanup.get());
         state.with_current_open(file_revision, |_| Ok(()))?;
         assert_eq!(
-            state.retire_at_revision(Some(file_revision), || {
-                cleanup.set(true);
-                Ok(())
-            })?,
+            state
+                .retire_at_revision(Some(file_revision), || {
+                    cleanup.set(true);
+                    Ok(())
+                })?
+                .retired_session_id,
             None
         );
         assert!(cleanup.get());

@@ -164,13 +164,13 @@ use tokio::sync::mpsc::{Receiver, channel};
 use tokio::sync::oneshot;
 use tokio::sync::{Mutex, Notify};
 use tokio::time::{Instant as TokioInstant, MissedTickBehavior};
-#[cfg(feature = "e2e")]
-use viewer_commands::viewer_e2e_open_path;
 use viewer_commands::{
     DropIntent, ViewerSessionState, classify_drop, last_dropped_image, open_image_path,
     open_image_path_at_revision, viewer_choose_image, viewer_consume_pending, viewer_navigate, viewer_retire,
     viewer_set_wrap, viewer_snapshot,
 };
+#[cfg(feature = "e2e")]
+use viewer_commands::{viewer_e2e_open_path, viewer_e2e_republish};
 #[cfg(any(windows, target_os = "linux"))]
 use viewport_engine::ViewportInputEvent;
 use viewport_host::ViewportHost;
@@ -2254,6 +2254,7 @@ pub fn run() -> Result<(), tauri::Error> {
         media_worker_e2e_job_outcome,
         media_worker_e2e_reject_stale_preview,
         viewer_e2e_open_path,
+        viewer_e2e_republish,
         rename_e2e_arm_interrupt_after_prepare,
         rename_e2e_run_startup_recovery,
     ]);

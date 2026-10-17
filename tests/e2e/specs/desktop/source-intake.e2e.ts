@@ -99,10 +99,53 @@ describe('native source intake routing', () => {
       );
       expect(proof.staleRejected).toBe(true);
       expect(session(proof.current)).toBe(session(proof.opened));
+      const openedRevision = Number(Reflect.get(proof.opened ?? {}, 'publicationRevision'));
+      const currentRevision = Number(Reflect.get(proof.current ?? {}, 'publicationRevision'));
+      expect(Number.isSafeInteger(openedRevision)).toBe(true);
+      expect(openedRevision).toBeGreaterThan(0);
+      expect(currentRevision).toBeGreaterThan(openedRevision);
       await expect($('[data-testid="atlas-app"]')).toHaveAttribute('data-layout-mode', 'focus');
+      await browser.execute(async () => {
+        const api: Window['__TAURI__'] = Reflect.get(window, '__TAURI__');
+        const listen = api?.event?.listen;
+        if (!listen) throw new Error('Missing native event subscription');
+        const seen: number[] = [];
+        const stop = await listen('viewer://snapshot', ({ payload }) => {
+          seen.push(Number(Reflect.get(payload ?? {}, 'publicationRevision')));
+        });
+        Reflect.set(window, 'ivPublicationProof', { seen, stop });
+      });
+      await $(`[data-testid="library-source-${roots[0]}"]`).click();
+      await expect($(`[data-testid="library-source-${roots[0]}"]`)).toHaveAttribute('aria-current', 'page');
+      expect(await browser.tauri.execute(async ({ core }) => core.invoke('viewer_snapshot'))).toBeNull();
+      await browser.tauri.execute(
+        async ({ core }, page) => core.invoke('viewer_e2e_republish', { page }),
+        proof.opened,
+      );
+      await browser.waitUntil(
+        async () =>
+          browser.execute((revision) => {
+            const observed = Reflect.get(window, 'ivPublicationProof');
+            const seen = Reflect.get(observed ?? {}, 'seen');
+            return Array.isArray(seen) && seen.includes(revision);
+          }, openedRevision),
+        { timeoutMsg: 'The stale native publication was not delivered' },
+      );
+      await expect($(`[data-testid="library-source-${roots[0]}"]`)).toHaveAttribute('aria-current', 'page');
+      await browser.tauri.execute(
+        async ({ core }, path) => core.invoke('viewer_e2e_open_path', { path }),
+        join(paths[1]!, 'image1.png'),
+      );
+      await expect($('[data-testid="inspector-name"]')).toHaveText('image1.png');
       expect((await readFile(join(paths[0]!, 'image0.png'))).equals(bytes)).toBe(true);
       expect((await readFile(join(paths[1]!, 'image1.png'))).equals(bytes)).toBe(true);
     } finally {
+      await browser.execute(() => {
+        const proof = Reflect.get(window, 'ivPublicationProof');
+        const stop = Reflect.get(proof ?? {}, 'stop');
+        if (typeof stop === 'function') Reflect.apply(stop, proof, []);
+        Reflect.deleteProperty(window, 'ivPublicationProof');
+      });
       await browser.execute(() => localStorage.removeItem('infinite-viewer.source-query-resume.v1'));
       if (roots.length)
         await browser.tauri.execute(

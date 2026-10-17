@@ -297,6 +297,7 @@ export {
   ViewerLoadingStateSchema,
   ViewerModeSchema,
   ViewerSessionPageSchema,
+  ViewerSessionRetirementSchema,
   ViewerSnapshotSchema,
   VIEWER_COMMANDS,
   VIEWER_EVENTS,
@@ -306,6 +307,7 @@ export type {
   ViewerLoadingState,
   ViewerMode,
   ViewerSessionPage,
+  ViewerSessionRetirement,
   ViewerSnapshot,
 } from './viewer';
 export {

@@ -1,5 +1,5 @@
-import type { ViewerSessionPage } from '@infinite-viewer/contracts';
-import { describe, expect, it, vi } from 'vitest';
+import type { ViewerSessionPage, ViewerSessionRetirement } from '@infinite-viewer/contracts';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   applyViewerSessionPage,
@@ -11,8 +11,14 @@ import { useViewerStore } from '../stores/use-viewer-store';
 import { useLibraryStore } from '../stores/use-library-store';
 import * as viewerService from '../services/viewer-service';
 
+let publicationRevision = 0;
+beforeEach(() => {
+  publicationRevision = 0;
+  useViewerStore.setState({ snapshot: null, publicationRevision: 0 });
+});
 function sessionPage(sessionId: string): ViewerSessionPage {
   return {
+    publicationRevision: ++publicationRevision,
     snapshot: {
       sessionId,
       contentRevision: 1,
@@ -52,19 +58,20 @@ it('ignores a queued page from a retired file session after a source takes owner
   expect(useLibraryStore.getState().rootId).toBe('current-real-root');
   applyViewerSessionPage(sessionPage('new-file-session'));
   expect(useViewerStore.getState().snapshot?.sessionId).toBe('new-file-session');
-  useViewerStore.getState().setSnapshot(null);
+  useViewerStore.setState({ snapshot: null, publicationRevision: 0 });
 });
 
 it('preserves a new file session delivered before retirement acknowledgement', async () => {
   const previous = sessionPage('previous-retirement-race');
+  const fence = ++publicationRevision;
   const next = sessionPage('next-retirement-race');
-  const acknowledgement = deferred<string | null>();
+  const acknowledgement = deferred<ViewerSessionRetirement | null>();
   const retire = vi.spyOn(viewerService, 'retireViewerSession').mockReturnValueOnce(acknowledgement.promise);
   try {
     applyViewerSessionPage(previous);
     const closing = retireActiveViewerSession();
     applyViewerSessionPage(next);
-    acknowledgement.resolve(previous.snapshot.sessionId);
+    acknowledgement.resolve({ retiredSessionId: previous.snapshot.sessionId, publicationRevision: fence });
     await closing;
     expect(useViewerStore.getState().snapshot?.sessionId).toBe(next.snapshot.sessionId);
     expect(useLibraryStore.getState().rootId).toBe(next.snapshot.sessionId);
@@ -72,7 +79,7 @@ it('preserves a new file session delivered before retirement acknowledgement', a
     expect(useViewerStore.getState().snapshot?.sessionId).toBe(next.snapshot.sessionId);
   } finally {
     retire.mockRestore();
-    useViewerStore.getState().setSnapshot(null);
+    useViewerStore.setState({ snapshot: null, publicationRevision: 0 });
   }
 });
 
@@ -200,9 +207,10 @@ describe('attachViewerSessionListener', () => {
     await firstAttached;
 
     expect(firstUnlisten).toHaveBeenCalledOnce();
-    secondDeliver?.(sessionPage('second'));
+    const secondPage = sessionPage('second');
+    secondDeliver?.(secondPage);
     expect(first.applyPage).not.toHaveBeenCalled();
-    expect(second.applyPage).toHaveBeenCalledWith(sessionPage('second'));
+    expect(second.applyPage).toHaveBeenCalledWith(secondPage);
     secondStop();
     expect(secondUnlisten).toHaveBeenCalledOnce();
   });

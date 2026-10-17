@@ -1,7 +1,20 @@
 import { Schema } from 'effect';
 import { describe, expect, it } from 'vitest';
 
-import { ViewerSnapshotSchema } from './viewer';
+import { ViewerSnapshotSchema, ViewerSessionRetirementSchema } from './viewer';
+
+it('requires a bounded publication fence for native retirement', () => {
+  const decode = Schema.decodeUnknownSync(ViewerSessionRetirementSchema);
+  expect(
+    decode({ retiredSessionId: null, publicationRevision: Number.MAX_SAFE_INTEGER }).publicationRevision,
+  ).toBe(Number.MAX_SAFE_INTEGER);
+  for (const revision of [0, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1]) {
+    expect(() => decode({ retiredSessionId: null, publicationRevision: revision })).toThrow(
+      /publicationRevision/,
+    );
+  }
+  expect(() => decode({ retiredSessionId: null })).toThrow(/publicationRevision/);
+});
 
 describe('ViewerSnapshotSchema', () => {
   it('accepts an enumerating folder session with an unknown total', () => {

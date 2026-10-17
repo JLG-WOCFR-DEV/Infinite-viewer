@@ -1,5 +1,10 @@
-import type { ViewerSessionPage } from '@infinite-viewer/contracts';
-import { VIEWER_COMMANDS, VIEWER_EVENTS, ViewerSessionPageSchema } from '@infinite-viewer/contracts';
+import type { ViewerSessionPage, ViewerSessionRetirement } from '@infinite-viewer/contracts';
+import {
+  VIEWER_COMMANDS,
+  VIEWER_EVENTS,
+  ViewerSessionPageSchema,
+  ViewerSessionRetirementSchema,
+} from '@infinite-viewer/contracts';
 import { Effect, Schema } from 'effect';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -8,7 +13,9 @@ function hasTauriRuntime(): boolean {
   return typeof window !== 'undefined' && window.__TAURI_INTERNALS__ !== undefined;
 }
 
-export async function retireViewerSession(expectedOpenRevision?: number): Promise<string | null> {
+export async function retireViewerSession(
+  expectedOpenRevision?: number,
+): Promise<ViewerSessionRetirement | null> {
   if (!hasTauriRuntime()) return null;
   return Effect.runPromise(
     Effect.gen(function* () {
@@ -20,7 +27,7 @@ export async function retireViewerSession(expectedOpenRevision?: number): Promis
         try: () => invoke<unknown>(VIEWER_COMMANDS.retire, { expectedOpenRevision }),
         catch: (cause) => new Error(String(cause)),
       });
-      return yield* Schema.decodeUnknown(Schema.NullOr(Schema.UUID))(payload);
+      return yield* Schema.decodeUnknown(ViewerSessionRetirementSchema)(payload);
     }),
   );
 }
@@ -67,7 +74,14 @@ export async function setViewerWrap(wrap: boolean): Promise<ViewerSessionPage | 
 
 export async function subscribeViewerSession(onPage: (page: ViewerSessionPage) => void): Promise<() => void> {
   if (!hasTauriRuntime()) return () => undefined;
-  return listen<ViewerSessionPage>(VIEWER_EVENTS.snapshot, (event) => {
-    onPage(event.payload);
+  return listen<unknown>(VIEWER_EVENTS.snapshot, (event) => {
+    Effect.runSync(
+      Schema.decodeUnknown(ViewerSessionPageSchema)(event.payload).pipe(
+        Effect.match({
+          onFailure: () => console.warn('Invalid viewer publication ignored'),
+          onSuccess: onPage,
+        }),
+      ),
+    );
   });
 }

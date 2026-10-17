@@ -1,10 +1,14 @@
 import type { ViewerSessionPage } from '@infinite-viewer/contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { listen } from '@tauri-apps/api/event';
 
 import { subscribeViewerSession } from './viewer-service';
 
+vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn<typeof listen>() }));
+
 function sessionPage(): ViewerSessionPage {
   return {
+    publicationRevision: 1,
     snapshot: {
       sessionId: 'session-1',
       contentRevision: 1,
@@ -25,10 +29,30 @@ function sessionPage(): ViewerSessionPage {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
 
 describe('subscribeViewerSession native boundary', () => {
+  it('validates publication order on native events before handing a page to the chrome', async () => {
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+    let deliver: ((payload: unknown) => void) | undefined;
+    vi.mocked(listen).mockImplementation(async (_event, handler) => {
+      deliver = (payload) => handler({ event: 'viewer://snapshot', id: 1, payload });
+      return () => undefined;
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const onPage = vi.fn<(page: ViewerSessionPage) => void>();
+    const stop = await subscribeViewerSession(onPage);
+    deliver?.({ ...sessionPage(), publicationRevision: Number.MAX_SAFE_INTEGER + 1 });
+    deliver?.({ snapshot: sessionPage().snapshot, items: [] });
+    expect(onPage).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(2);
+    deliver?.(sessionPage());
+    expect(onPage).toHaveBeenCalledExactlyOnceWith(sessionPage());
+    stop();
+  });
   it('does not subscribe or reject outside Tauri', async () => {
     const onPage = vi.fn<(page: ViewerSessionPage) => void>();
     const unlisten = await subscribeViewerSession(onPage);
