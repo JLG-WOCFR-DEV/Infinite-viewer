@@ -81,8 +81,10 @@ utilise `codesign --force`. Cette étape doit donc être contrôlée expliciteme
 L’[aide du CLI installé](../../artifacts/v1-finalisation/signed-runtime-contract-2026-10-17/tauri-assembly/summary.json)
 confirme `bundle --no-sign`. À l’étape 6, proposer `tauri bundle --bundles app --no-sign`, vérifier
 les copies, puis signer seulement l’enveloppe par la recette. Ce paquet intermédiaire reste interne ;
-les contrôles de signature finale et de notarisation sont toujours requis. La commande n’a pas encore
-été exécutée sur l’application : la stabilité réelle des composants copiés reste à qualifier.
+les contrôles de signature finale et de notarisation sont toujours requis. L’[assemblage non signé sur `54b8bd9`](../../artifacts/v1-finalisation/unsigned-app-2026-10-17/assembly-current/summary.json)
+conserve les octets du programme principal, des deux workers et du runtime ONNX amont dans un vrai paquet
+Tauri arm64. Il confirme cette étape de copie ; les composants Developer ID, l'enveloppe signée et le
+chargement dynamique après signature restent à qualifier.
 
 ## Inventaire de distribution version 2
 
