@@ -1,5 +1,6 @@
 //! Native ownership of immutable writes, including outcomes that outlive their IPC caller.
 //! Locks protect admission metadata only: never hold one during `SQLite`, host access or an await.
+use crate::native_admission::{NativeAdmission, WritePermit};
 use catalog_store::{BoardCameraRevision, BoardCommand, BoardOperationReceipt, CatalogError, CatalogStore};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -62,6 +63,9 @@ struct Entry {
 
 #[derive(Default)]
 pub struct BoardWriteRegistry {
+    pub admission: Arc<NativeAdmission>,
+    #[cfg(feature = "e2e")]
+    pub e2e_pause: Arc<crate::board_write_e2e::WritePause>,
     entries: Mutex<BTreeMap<Uuid, Entry>>,
 }
 
@@ -71,6 +75,19 @@ impl BoardWriteRegistry {
         request: BoardWriteRequest,
         origin: WriteOrigin,
     ) -> Result<BoardWriteGuard, WriteFailure> {
+        let activity = self.admission.activity().map_err(|_| WriteFailure::Pending)?;
+        self.admit_with_permit(request, origin, WritePermit::Activity(activity))
+    }
+
+    pub fn admit_with_permit(
+        self: &Arc<Self>,
+        request: BoardWriteRequest,
+        origin: WriteOrigin,
+        permit: WritePermit,
+    ) -> Result<BoardWriteGuard, WriteFailure> {
+        if !permit.belongs_to(&self.admission) {
+            return Err(WriteFailure::Unavailable);
+        }
         let encoded = serde_json::to_vec(&(request.board_id, request.expected_revision, &request.command))
             .map_err(|_| WriteFailure::Rejected("invalidRequest"))?;
         let limit = if matches!(
@@ -127,6 +144,7 @@ impl BoardWriteRegistry {
         }
         let entry = entries.get(&request.board_id).ok_or(WriteFailure::Unavailable)?;
         let guard = BoardWriteGuard {
+            _permit: permit,
             registry: Arc::clone(self),
             request: Arc::clone(&entry.request),
             uncertain: entry.uncertain,
@@ -135,6 +153,17 @@ impl BoardWriteRegistry {
         };
         drop(entries);
         Ok(guard)
+    }
+
+    pub fn unresolved(&self) -> Result<Vec<(BoardWriteRequest, WriteOrigin)>, WriteFailure> {
+        let entries = self.entries.lock().map_err(|_| WriteFailure::Unavailable)?;
+        if entries.values().any(|entry| entry.running) {
+            return Err(WriteFailure::Pending);
+        }
+        Ok(entries
+            .values()
+            .map(|entry| ((*entry.request).clone(), entry.origin))
+            .collect())
     }
 
     pub fn pending_camera(&self, board: Uuid) -> Result<Option<(BoardWriteRequest, u64)>, WriteFailure> {
@@ -156,6 +185,7 @@ impl BoardWriteRegistry {
 /// Move the guard into the native producer, never leave it owned by the awaiting IPC future.
 /// Dropping without a confirmed result retains the envelope and blocks other writes to this board.
 pub struct BoardWriteGuard {
+    _permit: WritePermit,
     registry: Arc<BoardWriteRegistry>,
     request: Arc<BoardWriteRequest>,
     uncertain: bool,
@@ -168,7 +198,11 @@ impl BoardWriteGuard {
         self,
         work: impl FnOnce(Self) -> T + Send + 'static,
     ) -> tokio::task::JoinHandle<T> {
-        tokio::task::spawn_blocking(move || work(self))
+        tokio::task::spawn_blocking(move || {
+            #[cfg(feature = "e2e")]
+            self.registry.e2e_pause.wait();
+            work(self)
+        })
     }
 
     pub fn request(&self) -> &BoardWriteRequest {

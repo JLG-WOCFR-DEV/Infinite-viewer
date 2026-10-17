@@ -363,3 +363,108 @@ fn byte_capacity_does_not_evict_a_retained_envelope() -> TestResult {
     registry.admit(request, WriteOrigin::Document)?.finish()?;
     Ok(())
 }
+
+#[tokio::test]
+async fn departure_preserves_a_write_and_its_scope_after_the_waiter_disappears() -> TestResult {
+    use std::{future::Future, task::Poll};
+    let registry = Arc::new(BoardWriteRegistry::default());
+    let scope = Arc::new(AtomicU64::new(1));
+    let request = create(Uuid::new_v4());
+    let guard = registry.admit(request.clone(), WriteOrigin::Gesture)?;
+    let (_directory, mut store) = fixture()?;
+    let (release_tx, release_rx) = mpsc::channel();
+    let (answer_tx, answer_rx) = tokio::sync::oneshot::channel();
+    let producer_scope = Arc::clone(&scope);
+    let waiter = guard.spawn(move |mut guard| -> Result<(), WriteFailure> {
+        let _ = release_rx.recv();
+        let receipt = guard.apply(&mut store, 1, || {
+            if producer_scope.load(Ordering::Acquire) == 1 {
+                Ok(())
+            } else {
+                Err(CatalogError::InvalidBoardOperation)
+            }
+        });
+        let _ = answer_tx.send(receipt);
+        guard.finish()
+    });
+    drop(waiter); // dropping the JoinHandle cannot detach ownership from the producer
+    let departure = registry.admission.depart()?;
+    let mut drained = std::pin::pin!(departure.drain(Duration::from_secs(2)));
+    let waiting = std::future::poll_fn(|cx| Poll::Ready(drained.as_mut().poll(cx).is_pending())).await;
+    assert!(waiting);
+    assert!(
+        registry
+            .admit(create(Uuid::new_v4()), WriteOrigin::Document)
+            .is_err()
+    );
+    release_tx.send(())?;
+    let _phase = drained.await?;
+    scope.store(2, Ordering::Release); // only the drained departure can retire the old scope
+    assert_eq!(answer_rx.await??.operation_id, request.operation_id);
+    assert!(registry.unresolved()?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn internally_reconciled_write_keeps_its_identity_and_unknown_results_block_departure() -> TestResult {
+    use crate::native_admission::WritePermit;
+    let registry = Arc::new(BoardWriteRegistry::default());
+    let (_directory, mut store) = fixture()?;
+    let request = create(Uuid::new_v4());
+    let mut original = registry.admit(request.clone(), WriteOrigin::Document)?;
+    let first = original.apply(&mut store, 1, || Ok(()))?;
+    drop(original);
+    let departure = registry.admission.depart()?;
+    let phase = departure.drain(Duration::from_secs(1)).await?;
+    let [(retained, origin)] = registry
+        .unresolved()?
+        .try_into()
+        .map_err(|_| "missing retained request")?;
+    assert_eq!(retained.operation_id, request.operation_id);
+    assert!(registry.admit(request.clone(), origin).is_err());
+    let mut retry = registry.admit_with_permit(retained, origin, WritePermit::Departure(phase.clone()))?;
+    assert_eq!(
+        retry.apply(&mut store, 2, || Ok(()))?.committed_revision,
+        first.committed_revision
+    );
+    retry.finish()?;
+    assert!(registry.unresolved()?.is_empty());
+    let mut unknown = create(Uuid::new_v4());
+    unknown.expected_revision = 9;
+    drop(registry.admit_with_permit(
+        unknown.clone(),
+        WriteOrigin::Document,
+        WritePermit::Departure(phase.clone()),
+    )?);
+    let mut retry = registry.admit_with_permit(
+        unknown.clone(),
+        WriteOrigin::Document,
+        WritePermit::Departure(phase),
+    )?;
+    assert_eq!(
+        retry.apply(&mut store, 3, || Ok(())),
+        Err(WriteFailure::Unconfirmed)
+    );
+    drop(retry);
+    assert!(registry.contains(unknown.board_id, unknown.operation_id)?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn admitted_semantic_command_can_commit_while_public_admission_is_closed() -> TestResult {
+    use crate::native_admission::WritePermit;
+    let registry = Arc::new(BoardWriteRegistry::default());
+    let activity = registry.admission.activity()?;
+    let departure = registry.admission.depart()?;
+    let original = create(Uuid::new_v4());
+    let operation = registry.admit_with_permit(
+        original.clone(),
+        WriteOrigin::Gesture,
+        WritePermit::Activity(activity.clone()),
+    )?;
+    operation.finish()?;
+    drop(activity);
+    drop(departure.drain(Duration::from_secs(1)).await?);
+    assert!(!registry.contains(original.board_id, original.operation_id)?);
+    Ok(())
+}

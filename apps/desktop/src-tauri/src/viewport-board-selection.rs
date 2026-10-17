@@ -26,6 +26,19 @@ pub async fn viewport_board_select(
     state: State<'_, ViewportState>,
     payload: BoardSelectionPayload,
 ) -> Result<serde_json::Value, String> {
+    let activity = state.board_writes.admission.activity()?;
+    activity
+        .run(async move {
+            let state = app.state::<ViewportState>();
+            viewport_board_select_owned(&app, state.inner(), payload).await
+        })
+        .await
+}
+async fn viewport_board_select_owned(
+    app: &tauri::AppHandle,
+    state: &ViewportState,
+    payload: BoardSelectionPayload,
+) -> Result<serde_json::Value, String> {
     // Serialize semantic mutations so rapid modifier clicks accumulate from the last accepted token.
     let serial = state.board_selection_actions.lock().await;
     let id = Uuid::parse_str(&payload.board_context.board_id).map_err(|e| e.to_string())?;
@@ -45,7 +58,7 @@ pub async fn viewport_board_select(
             .ok_or("viewport unavailable")?
             .board_selection_request(id, payload.board_context.revision, action)?
     };
-    let path = crate::library_commands::catalog_database_path(&app)?;
+    let path = crate::library_commands::catalog_database_path(app)?;
     let install_app = app.clone();
     let accepted = tokio::task::spawn_blocking(move || -> Result<bool, String> {
         let mut store =

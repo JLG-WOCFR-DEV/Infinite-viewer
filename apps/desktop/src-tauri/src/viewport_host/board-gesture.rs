@@ -96,6 +96,13 @@ impl ViewportHost {
         }
         Ok(())
     }
+    pub fn freeze_board_departure(&mut self) {
+        self.cancel_board_gesture();
+        self.controller.cancel_camera_transition();
+        if let Some(board) = &mut self.board_content {
+            board.interrupt_fit();
+        }
+    }
     pub fn retire_board_scene(&mut self) {
         if self.board_gesture.is_some() {
             self.cancel_board_gesture();

@@ -116,6 +116,7 @@ fn optimized_board_write_registry_report() -> Result<(), Box<dyn std::error::Err
     }
     let files = [
         "apps/desktop/src-tauri/src/board-write-registry.rs",
+        "apps/desktop/src-tauri/src/native-admission.rs",
         "apps/desktop/src-tauri/src/board-write-registry-bench.rs",
         "crates/catalog-store/src/board-operations.rs",
         "Cargo.lock",

@@ -14,11 +14,15 @@ pub fn ensure_loop(app: tauri::AppHandle, state: &ViewportState) {
     if state.board_loop_started.swap(true, Ordering::AcqRel) {
         return;
     }
+    let admission = Arc::clone(&state.board_writes.admission);
     let host = Arc::clone(&state.host);
     let notify = Arc::clone(&state.board_notify);
     tauri::async_runtime::spawn(async move {
         loop {
             notify.notified().await;
+            let Ok(_activity) = admission.activity() else {
+                continue;
+            };
             let (request, notice) = {
                 let mut guard = host.lock().await;
                 guard.as_mut().map_or((None, None), |host| {
@@ -156,10 +160,12 @@ pub async fn open(
     state: &ViewportState,
     context: atlas_app::ViewportBoardContext,
     generation: u64,
+    departure: crate::native_admission::Departure,
 ) -> Result<atlas_app::ViewportSyncResult, String> {
     let id = Uuid::parse_str(&context.board_id).map_err(|_| "invalid document identity".to_owned())?;
     let path = crate::library_commands::catalog_database_path(&app)?;
     let install_app = app.clone();
+    let install_departure = departure.clone();
     let result = tokio::task::spawn_blocking(move || {
         let mut store =
             CatalogStore::open(&CatalogStoreConfig::local_default(path)).map_err(|e| e.to_string())?;
@@ -173,6 +179,7 @@ pub async fn open(
                     return Err("document request superseded".to_owned());
                 }
                 let mut guard = state.host.blocking_lock();
+                install_departure.current()?;
                 let host = guard.as_mut().ok_or_else(|| "viewport unavailable".to_owned())?;
                 host.set_board_notifier(Arc::clone(&state.board_notify));
                 let result = host.open_board(
@@ -191,6 +198,7 @@ pub async fn open(
     .await
     .map_err(|e| e.to_string())??;
     let mut guard = state.host.lock().await;
+    departure.current()?;
     if state.scene_request_generation.load(Ordering::Acquire) != generation {
         return Err("document request superseded".to_owned());
     }
@@ -204,9 +212,13 @@ pub async fn open(
 }
 
 /// A rejected latest open keeps the active document usable without reviving superseded requests.
-pub async fn recover_failed_open(state: &ViewportState, generation: u64) {
+pub async fn recover_failed_open(
+    state: &ViewportState,
+    generation: u64,
+    departure: &crate::native_admission::Departure,
+) {
     let mut guard = state.host.lock().await;
-    if state.scene_request_generation.load(Ordering::Acquire) != generation {
+    if departure.current().is_err() || state.scene_request_generation.load(Ordering::Acquire) != generation {
         return;
     }
     if let Some(host) = guard.as_mut() {
@@ -223,62 +235,64 @@ pub async fn viewport_board_snapshot(state: State<'_, ViewportState>) -> Result<
         .board_snapshot())
 }
 
-pub async fn save_scene_bookmark(
-    app: &tauri::AppHandle,
-    state: &ViewportState,
-    generation: u64,
-) -> Result<(), String> {
-    save_bookmark(app, state, None, Some(generation)).await
-}
 #[tauri::command]
 pub async fn viewport_board_save(
     app: tauri::AppHandle,
     state: State<'_, ViewportState>,
     board_id: Uuid,
 ) -> Result<(), String> {
-    save_bookmark(&app, state.inner(), Some(board_id), None).await
+    let activity = state.board_writes.admission.activity()?;
+    let permit = crate::native_admission::WritePermit::Activity(activity.clone());
+    activity
+        .run(async move {
+            let state = app.state::<ViewportState>();
+            save_bookmark(&app, state.inner(), Some(board_id), None, permit).await
+        })
+        .await
 }
-/// Complete an explicit chrome departure before another document operation can begin.
+
 #[tauri::command]
 pub async fn viewport_board_leave(
     app: tauri::AppHandle,
     state: State<'_, ViewportState>,
     board_id: Uuid,
 ) -> Result<(), String> {
-    // Keep scene admission serialized until the saved document is retired. The chrome
-    // can already request the library surface while this explicit departure is in flight.
-    let mut requested = state.scene_requested_board.lock().await;
-    *requested = None;
-    let generation = state
-        .scene_request_generation
-        .fetch_add(1, Ordering::AcqRel)
-        .wrapping_add(1);
-    if let Err(error) = save_bookmark(&app, state.inner(), Some(board_id), Some(generation)).await {
-        recover_failed_open(state.inner(), generation).await;
-        return Err(error);
-    }
+    let departure = state.board_writes.admission.depart()?;
+    tokio::spawn(async move {
+        let state = app.state::<ViewportState>();
+        let result = leave_owned(&app, state.inner(), board_id, &departure).await;
+        drop(departure);
+        crate::board_departure::wake(state.inner());
+        result
+    })
+    .await
+    .map_err(|_| "native departure producer failed".to_owned())?
+}
+async fn leave_owned(
+    app: &tauri::AppHandle,
+    state: &ViewportState,
+    board_id: Uuid,
+    departure: &crate::native_admission::Departure,
+) -> Result<(), String> {
+    let (generation, _phase) =
+        crate::board_departure::prepare(app, state, departure, None, Some(board_id)).await?;
     let mut guard = state.host.lock().await;
-    if requested.is_some() || state.scene_request_generation.load(Ordering::Acquire) != generation {
+    departure.current()?;
+    if state.scene_request_generation.load(Ordering::Acquire) != generation {
         return Err("document departure superseded by a newer scene".into());
     }
     if let Some(host) = guard.as_mut() {
-        if host
-            .board_gesture_context()
-            .is_some_and(|context| context.id != board_id)
-        {
-            return Err("another document is active".into());
-        }
         host.retire_board_scene();
     }
     drop(guard);
-    drop(requested);
     Ok(())
 }
-async fn save_bookmark(
+pub async fn save_bookmark(
     app: &tauri::AppHandle,
     state: &ViewportState,
     expected: Option<Uuid>,
     generation: Option<u64>,
+    permit: crate::native_admission::WritePermit,
 ) -> Result<(), String> {
     let Some((context, _)) = capture_bookmark(state, expected, generation).await? else {
         return Ok(());
@@ -290,7 +304,7 @@ async fn save_bookmark(
         .pending_camera(context.id)
         .map_err(|e| e.to_string())?
     {
-        write_bookmark(app, state, request, scope_generation).await?;
+        write_bookmark(app, state, request, scope_generation, permit.clone()).await?;
     }
     let Some((context, camera)) = capture_bookmark(state, expected, generation).await? else {
         return Ok(());
@@ -305,6 +319,7 @@ async fn save_bookmark(
             command: catalog_store::BoardCommand::SaveCamera { camera },
         },
         context.scope_generation,
+        permit,
     )
     .await
 }
@@ -333,16 +348,17 @@ async fn capture_bookmark(
     Ok(saved)
 }
 
-async fn write_bookmark(
+pub async fn write_bookmark(
     app: &tauri::AppHandle,
     state: &ViewportState,
     request: BoardWriteRequest,
     scope_generation: u64,
+    permit: crate::native_admission::WritePermit,
 ) -> Result<(), String> {
     let path = crate::library_commands::catalog_database_path(app)?;
     let operation = state
         .board_writes
-        .admit(request, WriteOrigin::Camera { scope_generation })
+        .admit_with_permit(request, WriteOrigin::Camera { scope_generation }, permit)
         .map_err(|e| e.to_string())?;
     let acknowledge = app.clone();
     operation

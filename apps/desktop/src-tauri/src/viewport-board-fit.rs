@@ -49,6 +49,19 @@ pub async fn viewport_board_fit(
     state: State<'_, ViewportState>,
     payload: BoardFitPayload,
 ) -> Result<serde_json::Value, String> {
+    let activity = state.board_writes.admission.activity()?;
+    activity
+        .run(async move {
+            let state = app.state::<ViewportState>();
+            viewport_board_fit_owned(&app, state.inner(), payload).await
+        })
+        .await
+}
+async fn viewport_board_fit_owned(
+    app: &tauri::AppHandle,
+    state: &ViewportState,
+    payload: BoardFitPayload,
+) -> Result<serde_json::Value, String> {
     let id = Uuid::parse_str(&payload.board_context.board_id)
         .map_err(|_| "invalid document identity".to_owned())?;
     let target = if matches!(payload.target, FitTargetPayload::Selected) {
@@ -64,7 +77,7 @@ pub async fn viewport_board_fit(
         drop(guard);
         (request, selection)
     };
-    let path = crate::library_commands::catalog_database_path(&app)?;
+    let path = crate::library_commands::catalog_database_path(app)?;
     let fit_app = app.clone();
     let fitted = tokio::task::spawn_blocking(move || {
         let mut store =
@@ -106,7 +119,7 @@ pub async fn viewport_board_fit(
     })
     .await
     .map_err(|e| e.to_string())??;
-    present(state.inner(), request).await?;
+    present(state, request).await?;
     Ok(serde_json::json!({"fitted":fitted}))
 }
 async fn present(state: &ViewportState, request: BoardFitRequest) -> Result<(), String> {
@@ -134,6 +147,19 @@ pub async fn viewport_board_reveal_overview(
     state: State<'_, ViewportState>,
     payload: OverviewRevealPayload,
 ) -> Result<serde_json::Value, String> {
+    let activity = state.board_writes.admission.activity()?;
+    activity
+        .run(async move {
+            let state = app.state::<ViewportState>();
+            viewport_board_reveal_overview_owned(&app, state.inner(), payload).await
+        })
+        .await
+}
+async fn viewport_board_reveal_overview_owned(
+    app: &tauri::AppHandle,
+    state: &ViewportState,
+    payload: OverviewRevealPayload,
+) -> Result<serde_json::Value, String> {
     let id = Uuid::parse_str(&payload.board_context.board_id)
         .map_err(|_| "invalid document identity".to_owned())?;
     let hit = {
@@ -150,7 +176,7 @@ pub async fn viewport_board_reveal_overview(
     let Some((request, bounds, count)) = hit else {
         return Ok(serde_json::json!({"revealed":false,"count":0}));
     };
-    let path = crate::library_commands::catalog_database_path(&app)?;
+    let path = crate::library_commands::catalog_database_path(app)?;
     let install_app = app.clone();
     let revealed = tokio::task::spawn_blocking(move || {
         let mut store =
@@ -171,6 +197,6 @@ pub async fn viewport_board_reveal_overview(
     })
     .await
     .map_err(|e| e.to_string())??;
-    present(state.inner(), request).await?;
+    present(state, request).await?;
     Ok(serde_json::json!({"revealed":revealed,"count":count}))
 }

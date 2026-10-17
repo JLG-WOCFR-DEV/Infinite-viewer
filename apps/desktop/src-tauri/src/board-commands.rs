@@ -40,13 +40,37 @@ pub async fn library_board_apply(
     app: AppHandle,
     payload: BoardOperationPayload,
 ) -> Result<serde_json::Value, BoardApplyFailure> {
-    let uncertain = BoardApplyFailure::unconfirmed(&payload);
-    let path = crate::library_commands::catalog_database_path(&app).map_err(|_| uncertain)?;
     let operation = app
         .state::<crate::ViewportState>()
         .board_writes
         .admit(payload.clone(), WriteOrigin::Document)
         .map_err(|error| BoardApplyFailure::from_write(error, &payload))?;
+    execute(app, payload, operation).await
+}
+
+pub async fn reconcile(
+    app: AppHandle,
+    payload: BoardOperationPayload,
+    permit: crate::native_admission::WritePermit,
+) -> Result<(), String> {
+    let operation = app
+        .state::<crate::ViewportState>()
+        .board_writes
+        .admit_with_permit(payload.clone(), WriteOrigin::Document, permit)
+        .map_err(|e| e.to_string())?;
+    execute(app, payload, operation)
+        .await
+        .map(|_| ())
+        .map_err(|_| "document operation could not be reconciled".into())
+}
+
+async fn execute(
+    app: AppHandle,
+    payload: BoardOperationPayload,
+    operation: crate::board_write_registry::BoardWriteGuard,
+) -> Result<serde_json::Value, BoardApplyFailure> {
+    let uncertain = BoardApplyFailure::unconfirmed(&payload);
+    let path = crate::library_commands::catalog_database_path(&app).map_err(|_| uncertain)?;
     operation.spawn(move |mut operation| {
         let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(path)).map_err(|_| uncertain)?;
         let now = i64::try_from(std::time::SystemTime::now()

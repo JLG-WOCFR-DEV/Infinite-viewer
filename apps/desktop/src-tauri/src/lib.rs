@@ -621,6 +621,14 @@ async fn viewport_e2e_occlusion_visible(
     Ok(visible)
 }
 
+#[path = "board-departure.rs"]
+mod board_departure;
+#[cfg(feature = "e2e")]
+#[path = "board-write-e2e.rs"]
+mod board_write_e2e;
+#[path = "native-admission.rs"]
+mod native_admission;
+
 pub(crate) struct ViewportState {
     board_writes: Arc<board_write_registry::BoardWriteRegistry>,
     board_publications: board_publication::BoardPublicationState,
@@ -668,7 +676,15 @@ fn coalesces_board_scene(
 }
 
 impl ViewportState {
-    async fn begin_scene_request(&self, board: Option<(uuid::Uuid, u64)>) -> u64 {
+    async fn publish_scene_request(
+        &self,
+        board: Option<(uuid::Uuid, u64)>,
+        phase: &native_admission::DeparturePhase,
+        departure: &native_admission::Departure,
+    ) -> Result<u64, String> {
+        if !native_admission::WritePermit::Departure(phase.clone()).belongs_to(&self.board_writes.admission) {
+            return Err("foreign departure owner".into());
+        }
         let mut requested = self.scene_requested_board.lock().await;
         let current_generation = self.scene_request_generation.load(Ordering::Acquire);
         let resident = if board.is_some() && *requested != board {
@@ -681,6 +697,7 @@ impl ViewportState {
         };
         // A canonical mutation already advanced the resident revision. Its chrome
         // acknowledgement keeps the scope of a fit/gesture started after that commit.
+        departure.current()?;
         let generation = if coalesces_board_scene(*requested, board, resident, current_generation) {
             *requested = board;
             current_generation
@@ -692,7 +709,7 @@ impl ViewportState {
         };
         // The target and generation must be published under the same semantic lock.
         drop(requested);
-        generation
+        Ok(generation)
     }
 }
 
@@ -771,6 +788,7 @@ async fn ensure_overlay_viewport_input_loop(state: &ViewportState) -> Result<(),
         state.overlay_input_loop_started.store(false, Ordering::Release);
         return Err("viewport overlay input receiver was already consumed".to_owned());
     };
+    let admission = Arc::clone(&state.board_writes.admission);
     let host = Arc::clone(&state.host);
     let animation_notify = Arc::clone(&state.animation_notify);
     tauri::async_runtime::spawn(async move {
@@ -783,6 +801,9 @@ async fn ensure_overlay_viewport_input_loop(state: &ViewportState) -> Result<(),
                 };
                 events.push(event);
             }
+            let Ok(_activity) = admission.activity() else {
+                continue;
+            };
             let result = {
                 let mut host_guard = host.lock().await;
                 host_guard.as_mut().map_or_else(
@@ -805,6 +826,7 @@ fn ensure_viewport_animation_loop(state: &ViewportState) {
         return;
     }
 
+    let admission = Arc::clone(&state.board_writes.admission);
     let host = Arc::clone(&state.host);
     let notify = Arc::clone(&state.animation_notify);
     tauri::async_runtime::spawn(async move {
@@ -821,6 +843,9 @@ fn ensure_viewport_animation_loop(state: &ViewportState) {
                 let elapsed = now.saturating_duration_since(last_tick);
                 last_tick = now;
 
+                let Ok(_activity) = admission.activity() else {
+                    break;
+                };
                 let should_continue = {
                     let mut host_guard = host.lock().await;
                     match host_guard.as_mut() {
@@ -1022,6 +1047,7 @@ async fn viewport_sync(
     state: State<'_, ViewportState>,
     payload: ViewportSyncPayload,
 ) -> Result<ViewportSyncResult, String> {
+    let _activity = state.board_writes.admission.activity()?;
     #[cfg(target_os = "macos")]
     let payload = macos_viewport::sync_payload(&window, payload).await?;
     let mut host_guard = state.host.lock().await;
@@ -1072,6 +1098,7 @@ async fn viewport_apply_input(
     state: State<'_, ViewportState>,
     batch: ViewportInputBatch,
 ) -> Result<ViewportInputResult, String> {
+    let _activity = state.board_writes.admission.activity()?;
     let mut host_guard = state.host.lock().await;
     let result = match host_guard.as_mut() {
         Some(host) => host.apply_input(batch)?,
@@ -1091,50 +1118,57 @@ async fn viewport_set_scene(
     state: State<'_, ViewportState>,
     payload: ViewportScenePayload,
 ) -> Result<ViewportSyncResult, String> {
+    let requested_board = validated_scene_target(&payload)?;
+    let departure = state.board_writes.admission.depart()?;
+    tokio::spawn(async move {
+        let state = app.state::<ViewportState>();
+        let result =
+            viewport_set_scene_owned(&app, state.inner(), payload, departure.clone(), requested_board).await;
+        if result.is_err() {
+            let generation = state.scene_request_generation.load(Ordering::Acquire);
+            viewport_board::recover_failed_open(state.inner(), generation, &departure).await;
+        }
+        drop(departure);
+        board_departure::wake(state.inner());
+        result
+    })
+    .await
+    .map_err(|_| "native scene producer failed".to_owned())?
+}
+fn validated_scene_target(payload: &ViewportScenePayload) -> Result<Option<(uuid::Uuid, u64)>, String> {
     let content_context = payload.content_context()?;
     if matches!(content_context, Some(atlas_app::ViewportContentContext::Board(_)))
         && !payload.assets.is_empty()
     {
-        return Err("document scene geometry is owned by the native spatial runtime".to_owned());
+        return Err("document scene geometry is owned by the native spatial runtime".into());
     }
-    // Reserve the intent before bookmark I/O: an outgoing bookmark must never finish
-    // by obtaining a generation newer than a scene that was requested after it.
-    let requested_board = match &content_context {
-        Some(atlas_app::ViewportContentContext::Board(context)) => Some((
+    match content_context {
+        Some(atlas_app::ViewportContentContext::Board(context)) => Ok(Some((
             uuid::Uuid::parse_str(&context.board_id).map_err(|e| e.to_string())?,
             context.revision,
-        )),
-        _ => None,
-    };
-    let generation = state.begin_scene_request(requested_board).await;
-    if let Some(atlas_app::ViewportContentContext::Board(context)) = &content_context {
-        let next_document = uuid::Uuid::parse_str(&context.board_id).map_err(|e| e.to_string())?;
-        let switching = {
-            let guard = state.host.lock().await;
-            if state.scene_request_generation.load(Ordering::Acquire) != generation {
-                return Err("viewport scene was superseded by a newer request".to_owned());
-            }
-            guard
-                .as_ref()
-                .map(viewport_host::ViewportHost::board_bookmark)
-                .transpose()?
-                .flatten()
-                .is_some_and(|(active, _)| active.id != next_document)
-        };
-        if switching {
-            viewport_board::save_scene_bookmark(&app, state.inner(), generation).await?;
-        }
-        let result = viewport_board::open(app, state.inner(), context.clone(), generation).await;
-        if result.is_err() {
-            viewport_board::recover_failed_open(state.inner(), generation).await;
-        }
-        return result;
+        ))),
+        _ => Ok(None),
     }
-    viewport_board::save_scene_bookmark(&app, state.inner(), generation).await?;
+}
+async fn viewport_set_scene_owned(
+    app: &tauri::AppHandle,
+    state: &ViewportState,
+    payload: ViewportScenePayload,
+    departure: native_admission::Departure,
+    requested_board: Option<(uuid::Uuid, u64)>,
+) -> Result<ViewportSyncResult, String> {
+    let content_context = payload.content_context()?;
+    let (generation, phase) = board_departure::prepare(app, state, &departure, requested_board, None).await?;
+    drop(phase);
+    if let Some(atlas_app::ViewportContentContext::Board(context)) = &content_context {
+        return viewport_board::open(app.clone(), state, context.clone(), generation, departure.clone())
+            .await;
+    }
     #[cfg(feature = "e2e")]
     let _scene_pause_completion = state.scene_e2e_pause.wait_after_bookmark().await;
     let load_context = {
         let mut host_guard = state.host.lock().await;
+        departure.current()?;
         if state.scene_request_generation.load(Ordering::Acquire) != generation {
             return Err("viewport scene was superseded by a newer request".to_owned());
         }
@@ -1156,15 +1190,16 @@ async fn viewport_set_scene(
         context
     };
     let layout_catalog = if let Some(context) = load_context {
-        Some(viewport_catalog::load(&app, context).await?)
+        Some(viewport_catalog::load(app, context).await?)
     } else {
         None
     };
     if let Some(atlas_app::ViewportContentContext::SourceQuery(query)) = content_context {
         let install_app = app.clone();
-        return viewport_catalog::with_current_query(&app, query, move || {
+        return viewport_catalog::with_current_query(app, query, move || {
             let state = install_app.state::<ViewportState>();
             let mut host_guard = state.host.blocking_lock();
+            departure.current()?;
             install_viewport_scene(
                 state.inner(),
                 &mut host_guard,
@@ -1176,13 +1211,8 @@ async fn viewport_set_scene(
         .await?;
     }
     let mut host_guard = state.host.lock().await;
-    install_viewport_scene(
-        state.inner(),
-        &mut host_guard,
-        generation,
-        payload,
-        layout_catalog,
-    )
+    departure.current()?;
+    install_viewport_scene(state, &mut host_guard, generation, payload, layout_catalog)
 }
 
 fn install_viewport_scene(
@@ -1229,6 +1259,7 @@ async fn viewport_reveal_item(
     state: State<'_, ViewportState>,
     payload: ViewportRevealPayload,
 ) -> Result<ViewportSyncResult, String> {
+    let _activity = state.board_writes.admission.activity()?;
     let mut host_guard = state.host.lock().await;
     match host_guard.as_mut() {
         Some(host) => host.reveal_item(&payload.item_id),
@@ -1241,6 +1272,7 @@ async fn viewport_set_grid_density(
     state: State<'_, ViewportState>,
     payload: ViewportGridDensityPayload,
 ) -> Result<ViewportSyncResult, String> {
+    let _activity = state.board_writes.admission.activity()?;
     let mut host_guard = state.host.lock().await;
     let host = host_guard
         .as_mut()
@@ -1257,6 +1289,7 @@ async fn viewport_navigate_grid(
     state: State<'_, ViewportState>,
     payload: ViewportGridNavigatePayload,
 ) -> Result<Option<ViewportGridNavigateResult>, String> {
+    let _activity = state.board_writes.admission.activity()?;
     let mut host_guard = state.host.lock().await;
     let host = host_guard
         .as_mut()
@@ -1300,6 +1333,7 @@ async fn viewport_set_focus_inspect(
     state: State<'_, ViewportState>,
     payload: ViewportFocusInspectPayload,
 ) -> Result<ViewportSyncResult, String> {
+    let _activity = state.board_writes.admission.activity()?;
     let mut host_guard = state.host.lock().await;
     let host = host_guard
         .as_mut()
@@ -1412,6 +1446,7 @@ async fn viewport_set_keep_view(
     state: State<'_, ViewportState>,
     payload: ViewportKeepViewPayload,
 ) -> Result<ViewportSyncResult, String> {
+    let _activity = state.board_writes.admission.activity()?;
     let mut host_guard = state.host.lock().await;
     let host = host_guard
         .as_mut()
@@ -1427,6 +1462,7 @@ async fn viewport_set_compare_link(
     state: State<'_, ViewportState>,
     payload: ViewportCompareLinkPayload,
 ) -> Result<ViewportSyncResult, String> {
+    let _activity = state.board_writes.admission.activity()?;
     let mut host_guard = state.host.lock().await;
     let host = host_guard
         .as_mut()
@@ -1442,6 +1478,7 @@ async fn viewport_set_focus_fit_policy(
     state: State<'_, ViewportState>,
     payload: ViewportFocusFitPolicyPayload,
 ) -> Result<ViewportSyncResult, String> {
+    let _activity = state.board_writes.admission.activity()?;
     if !payload.margin_css.is_finite() || payload.margin_css < 0.0 || payload.margin_css > 512.0 {
         return Err("focus fit margin must be a finite CSS size between 0 and 512".to_owned());
     }
@@ -1870,6 +1907,7 @@ async fn viewport_load_cached_preview(
 
 #[tauri::command]
 async fn viewport_reset_camera(state: State<'_, ViewportState>) -> Result<ViewportSyncResult, String> {
+    let _activity = state.board_writes.admission.activity()?;
     let mut host_guard = state.host.lock().await;
     let host = host_guard
         .as_mut()
@@ -1885,6 +1923,7 @@ async fn viewport_replay_input(
     state: State<'_, ViewportState>,
     batch: ViewportInputBatch,
 ) -> Result<ViewportReplayResult, String> {
+    let _activity = state.board_writes.admission.activity()?;
     let mut host_guard = state.host.lock().await;
     host_guard.as_mut().map_or_else(
         || Err("viewport host must be initialized before replay".to_owned()),
@@ -2221,6 +2260,9 @@ pub fn run() -> Result<(), tauri::Error> {
     let builder = builder.invoke_handler(desktop_invoke_handler![
         app_e2e_request_exit,
         app_e2e_process_id,
+        board_write_e2e::viewport_e2e_arm_board_write_pause,
+        board_write_e2e::viewport_e2e_board_write_pause_state,
+        board_write_e2e::viewport_e2e_release_board_write_pause,
         viewport_e2e_arm_surface_fault,
         viewport_board_gesture::viewport_e2e_arm_board_commit_failure,
         viewport_board_gesture::viewport_e2e_board_resize_points,
@@ -2348,6 +2390,65 @@ mod viewport_initialization_tests {
 mod viewport_scene_request_tests {
     use super::{Ordering, ViewportState, coalesces_board_scene, viewport_board_runtime::BoardContext};
     #[test]
+    fn malformed_scene_target_is_rejected_before_accepting_a_departure() -> Result<(), serde_json::Error> {
+        let payload: super::ViewportScenePayload = serde_json::from_value(serde_json::json!({
+            "boardContext": {"boardId": "not-a-document", "revision": 1},
+            "totalAssets": 0, "windowOffset": 0, "windowLimit": 0, "assets": []
+        }))?;
+        assert!(super::validated_scene_target(&payload).is_err());
+        Ok(())
+    }
+    #[tokio::test]
+    async fn accepted_write_keeps_its_scope_until_scene_departure_drains()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::board_write_registry::{BoardWriteRequest, WriteOrigin};
+        use std::{future::Future, task::Poll};
+        let state = ViewportState::default();
+        let board = uuid::Uuid::new_v4();
+        let first = publish(&state, Some((board, 0))).await?;
+        let write = state.board_writes.admit(
+            BoardWriteRequest {
+                board_id: board,
+                expected_revision: 0,
+                operation_id: uuid::Uuid::new_v4(),
+                command: catalog_store::BoardCommand::Rename {
+                    name: "Accepted edit".into(),
+                },
+            },
+            WriteOrigin::Gesture,
+        )?;
+        let intent = state.board_writes.admission.depart()?;
+        let mut departure = std::pin::pin!(intent.drain(std::time::Duration::from_secs(1)));
+        let pending = std::future::poll_fn(|cx| Poll::Ready(departure.as_mut().poll(cx).is_pending())).await;
+        assert!(
+            pending,
+            "departure invalidated an accepted producer before its acknowledgement"
+        );
+        assert_eq!(state.scene_request_generation.load(Ordering::Acquire), first);
+        write.finish()?;
+        let phase = departure.await?;
+        assert!(state.publish_scene_request(None, &phase, &intent).await? > first);
+        Ok(())
+    }
+    async fn publish(state: &ViewportState, board: Option<(uuid::Uuid, u64)>) -> Result<u64, String> {
+        let intent = state.board_writes.admission.depart()?;
+        let phase = intent.drain(std::time::Duration::from_secs(1)).await?;
+        state.publish_scene_request(board, &phase, &intent).await
+    }
+    #[tokio::test]
+    async fn a_superseded_departure_cannot_publish_a_new_scene_scope() -> Result<(), String> {
+        let state = ViewportState::default();
+        let old = state.board_writes.admission.depart()?;
+        let phase = old.drain(std::time::Duration::from_secs(1)).await?;
+        let latest = state.board_writes.admission.depart()?;
+        assert!(state.publish_scene_request(None, &phase, &old).await.is_err());
+        assert_eq!(state.scene_request_generation.load(Ordering::Acquire), 0);
+        drop(phase);
+        let phase = latest.drain(std::time::Duration::from_secs(1)).await?;
+        assert_eq!(state.publish_scene_request(None, &phase, &latest).await?, 1);
+        Ok(())
+    }
+    #[test]
     fn committed_revision_acknowledgement_keeps_only_the_current_resident_scope() {
         let id = uuid::Uuid::new_v4();
         let previous = Some((id, 7));
@@ -2371,16 +2472,17 @@ mod viewport_scene_request_tests {
         assert!(!coalesces_board_scene(next, previous, Some(resident), 3));
     }
     #[tokio::test]
-    async fn same_board_coalesces_but_an_intervening_departure_requires_a_new_intent() {
+    async fn same_board_coalesces_but_an_intervening_departure_requires_a_new_intent() -> Result<(), String> {
         let state = ViewportState::default();
         let board = (uuid::Uuid::new_v4(), 7);
-        let first = state.begin_scene_request(Some(board)).await;
-        assert_eq!(first, state.begin_scene_request(Some(board)).await);
-        let outgoing = state.begin_scene_request(None).await;
-        let newer = state.begin_scene_request(Some(board)).await;
+        let first = publish(&state, Some(board)).await?;
+        assert_eq!(first, publish(&state, Some(board)).await?);
+        let outgoing = publish(&state, None).await?;
+        let newer = publish(&state, Some(board)).await?;
         assert!(newer > outgoing && outgoing > first);
         assert_eq!(state.scene_request_generation.load(Ordering::Acquire), newer);
-        assert_eq!(newer, state.begin_scene_request(Some(board)).await);
-        assert!(state.begin_scene_request(Some((board.0, board.1 + 1))).await > newer);
+        assert_eq!(newer, publish(&state, Some(board)).await?);
+        assert!(publish(&state, Some((board.0, board.1 + 1))).await? > newer);
+        Ok(())
     }
 }

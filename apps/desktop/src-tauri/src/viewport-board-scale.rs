@@ -36,6 +36,21 @@ pub async fn viewport_board_scale_selected(
     state: State<'_, ViewportState>,
     payload: ScalePayload,
 ) -> Result<serde_json::Value, String> {
+    let activity = state.board_writes.admission.activity()?;
+    let permit = crate::native_admission::WritePermit::Activity(activity.clone());
+    activity
+        .run(async move {
+            let state = app.state::<ViewportState>();
+            viewport_board_scale_selected_owned(&app, state.inner(), payload, permit).await
+        })
+        .await
+}
+async fn viewport_board_scale_selected_owned(
+    app: &tauri::AppHandle,
+    state: &ViewportState,
+    payload: ScalePayload,
+    permit: crate::native_admission::WritePermit,
+) -> Result<serde_json::Value, String> {
     let serial = state.board_selection_actions.lock().await;
     if payload.interaction_id.is_nil() {
         return Err("invalid document scale identity".into());
@@ -85,7 +100,7 @@ pub async fn viewport_board_scale_selected(
                 .ok_or("viewport unavailable")?
                 .board_scale_request(context)?
         };
-        let path = crate::library_commands::catalog_database_path(&app)?;
+        let path = crate::library_commands::catalog_database_path(app)?;
         let prepare = app.clone();
         tokio::task::spawn_blocking(move || {
             let mut store =
@@ -118,7 +133,7 @@ pub async fn viewport_board_scale_selected(
         .await
         .map_err(|e| e.to_string())??
     };
-    let result = commit_retained(&app, state.inner(), context, gesture).await;
+    let result = commit_retained(app, state, context, gesture, permit).await;
     drop(serial);
     result
 }

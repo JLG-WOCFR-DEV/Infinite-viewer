@@ -80,6 +80,21 @@ pub async fn viewport_board_gesture(
     state: State<'_, ViewportState>,
     payload: GesturePayload,
 ) -> Result<serde_json::Value, String> {
+    let activity = state.board_writes.admission.activity()?;
+    let permit = crate::native_admission::WritePermit::Activity(activity.clone());
+    activity
+        .run(async move {
+            let state = app.state::<ViewportState>();
+            viewport_board_gesture_owned(&app, state.inner(), payload, permit).await
+        })
+        .await
+}
+async fn viewport_board_gesture_owned(
+    app: &tauri::AppHandle,
+    state: &ViewportState,
+    payload: GesturePayload,
+    permit: crate::native_admission::WritePermit,
+) -> Result<serde_json::Value, String> {
     let serial = state.board_selection_actions.lock().await;
     if payload.interaction_id.is_nil() {
         return Err("invalid document gesture identity".into());
@@ -106,7 +121,7 @@ pub async fn viewport_board_gesture(
         }
     }
     if matches!(payload.action, GestureAction::Cancel) {
-        cancel_scoped_gesture(state.inner(), context, payload.interaction_id).await?;
+        cancel_scoped_gesture(state, context, payload.interaction_id).await?;
         return Ok(serde_json::json!({"active":false,"document":null}));
     }
     if !retained_end && state.scene_request_generation.load(Ordering::Acquire) != context.scope_generation {
@@ -145,7 +160,7 @@ pub async fn viewport_board_gesture(
                     )?
             };
             if let Some(candidate) = candidate {
-                begin_move(&app, state.inner(), context, candidate).await?;
+                begin_move(app, state, context, candidate).await?;
             }
         }
         GestureAction::Update { x, y, dt_ms } => {
@@ -160,8 +175,7 @@ pub async fn viewport_board_gesture(
         }
         GestureAction::End => {
             if let Some(answer) =
-                crate::viewport_board_marquee::finish(&app, state.inner(), context, payload.interaction_id)
-                    .await?
+                crate::viewport_board_marquee::finish(app, state, context, payload.interaction_id).await?
             {
                 return Ok(answer);
             }
@@ -182,7 +196,7 @@ pub async fn viewport_board_gesture(
                     .finish_board_gesture(payload.interaction_id)?
             };
             if let Some(gesture) = gesture {
-                let result = commit_retained(&app, state.inner(), context, gesture).await;
+                let result = commit_retained(app, state, context, gesture, permit).await;
                 drop(serial);
                 return result;
             }
@@ -207,6 +221,7 @@ pub async fn commit_retained(
     state: &ViewportState,
     context: BoardContext,
     gesture: Box<MoveGesture>,
+    permit: crate::native_admission::WritePermit,
 ) -> Result<serde_json::Value, String> {
     {
         let mut pending = state.board_pending_gesture.lock().await;
@@ -245,7 +260,7 @@ pub async fn commit_retained(
             return Err(error);
         }
     }
-    match commit_move(app, state, context, gesture.clone()).await {
+    match commit_move(app, state, context, gesture.clone(), permit).await {
         Ok(result) => Ok(result),
         Err(error) => {
             restore_unconfirmed(state, &gesture).await?;
@@ -365,6 +380,7 @@ async fn commit_move(
     state: &ViewportState,
     context: BoardContext,
     gesture: Box<MoveGesture>,
+    permit: crate::native_admission::WritePermit,
 ) -> Result<serde_json::Value, String> {
     let path = crate::library_commands::catalog_database_path(app)?;
     let commit = app.clone();
@@ -381,7 +397,7 @@ async fn commit_move(
     );
     let operation = state
         .board_writes
-        .admit(
+        .admit_with_permit(
             BoardWriteRequest {
                 board_id: context.id,
                 expected_revision: context.revision,
@@ -389,6 +405,7 @@ async fn commit_move(
                 command: command.clone(),
             },
             WriteOrigin::Gesture,
+            permit,
         )
         .map_err(|e| e.to_string())?;
     operation.spawn(move |mut operation| -> Result<serde_json::Value, String> {

@@ -497,17 +497,8 @@ describe('native moodboard direct manipulation', () => {
                 if (!refused) throw new Error('An unresolved write lost exclusive ownership');
               }),
             );
-            if (input.stage === 'status') {
-              let refused = false;
-              try {
-                await core.invoke('viewport_set_scene', {
-                  payload: { totalAssets: 0, windowOffset: 0, windowLimit: 0, assets: [] },
-                });
-              } catch {
-                refused = true;
-              }
-              if (!refused) throw new Error('Departure discarded an unresolved write');
-            }
+            // Internal departure reconciliation is covered by board-departure.e2e.ts.
+            // This path still verifies explicit retries with the exact original gesture.
             const durable = await core.invoke('library_board_read', { boardId: input.id });
             const result = await core.invoke('viewport_board_gesture', {
               payload: { context, interactionId, action: { type: 'end' } },
