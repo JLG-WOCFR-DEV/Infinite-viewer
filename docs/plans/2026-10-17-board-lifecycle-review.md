@@ -350,8 +350,8 @@ reste ouvert. Les 1 536 échantillons optimisés mesurent seulement validation/c
 notification, sans livraison Tauri, SQLite, chrome ni GPU ; aucun budget n’est relâché.
 Le candidat arm64 et le harnais natif enrichi sont reconstruits, sans exécution en fenêtre ni sonde
 de session. La protection des brouillons dans le chrome est traitée par le jalon suivant. Les callbacks
-système, les checkpoints automatiques, la session durable, le drainage/admission commun et l’arbitre
-global restent à implémenter et qualifier.
+système, les checkpoints automatiques, la session durable et l’arbitre global restent à implémenter
+et qualifier. Le drainage documentaire est traité par le jalon 10 ; les autres activités restent à raccorder.
 
 ## 9. Protection des brouillons dans le chrome : implémentée le 17 octobre
 
@@ -380,3 +380,48 @@ une ouverture externe ou un arrêt forcé.** Le coordinateur natif devra obtenir
 avant de détruire sa fenêtre et conserver l’admission fermée jusqu’à la fin de la préparation ;
 l’arbitre global doit aussi couvrir les intentions externes. Le contrat crash ne promet toujours pas
 la récupération d’un texte jamais enregistré.
+
+## 10. Départ documentaire natif : implémenté le 17 octobre
+
+`7299a26` introduit une admission native commune aux écritures documentaires, gestes et tailles clavier,
+sélections/marquee, cadrages/overview, entrées caméra, ticks et chargements de pages. Les activités
+asynchrones possèdent leurs autorisations dans un producteur détaché du demandeur IPC. Les continuations
+des écritures déjà acceptées utilisent cette même autorisation, sans demander une nouvelle admission.
+
+Le départ ferme immédiatement l’admission, attend sans verrou de host/scène/sélection, puis obtient
+une phase exclusive. Il réconcilie les enveloppes conservées avec UUID, révision et contenu inchangés.
+Un résultat encore inconnu empêche le départ. Une fois les écritures acquittées, il annule les aperçus
+non validés, arrête inertie et transition caméra, sauvegarde, puis publie la nouvelle génération.
+Le changement de génération exige cette phase exclusive ; une intention dépassée ne peut le publier.
+Les verrous de métadonnées d’admission sont courts et ne couvrent ni attente, ni SQLite, ni host.
+
+L’installation de destination conserve l’intention après libération de la phase de sauvegarde. Une
+ouverture plus récente peut la dépasser ; les résultats obsolètes ne s’installent pas et leur destruction
+ne rouvre pas l’admission à la place du propriétaire courant. Le payload est validé avant l’intention.
+Une erreur du chargement courant restaure la portée du document sortant avec sa révision acquittée.
+Les notifications de page et d’animation sont réveillées au retour de la préparation.
+
+Les attentes de drainage et de préparation sont limitées respectivement à cinq et quinze secondes.
+Ces délais bornent l’attente, pas la durée d’une écriture déjà démarrée. Le producteur conserve son
+autorisation exclusive jusqu’à son retour, même si le demandeur a expiré ; aucune sortie n’est autorisée
+en abandonnant ce travail. Les lectures d’inspection restent disponibles.
+
+[Preuves](../../artifacts/v1-finalisation/board-departure-2026-10-17/checkpoint.json) : régression rouge
+du départ avant acquittement ; treize nouveaux cas Rust ; 260 tests application réussis, 16 ignorés ;
+106 cas navigateur ; compilation production et contrôles stricts réussis. Les sources des tests avant
+commit sont comparées par empreinte au commit publié localement. Le rouge historique Photo reste ouvert.
+Deux scénarios Tauri ajoutés vérifient un geste admis puis le départ, et la réconciliation d’un résultat
+perdu sans deuxième commit. Ils ne sont pas exécutés ; l’ancien scénario de retry explicite garde ses
+assertions et le nouveau comportement de départ possède son scénario propre.
+
+Les 5 120 échantillons alternés comparent le registre extrait de `3b7d340` au candidat, avec le même
+code de mesure, corpus, cœur inchangé et versions de dépendances vérifiées. Les séries contiennent
+encore des pointes : à 100k, le p95 après atteint 21,40 ms dans une série et le maximum 99,60 ms.
+Les 2 048 mesures supplémentaires isolent admission/libération et drainage sans travail producteur.
+La charge hôte reste non maîtrisée ; ces composants excluent IPC, GPU et fermeture complète.
+Tous les rapports restent disponibles ; aucun budget n’est modifié ni déclaré qualifié.
+
+**Ce jalon couvre A→B et A→sources, sans brancher les événements système.** La croix et Quitter doivent
+encore obtenir la décision du chrome sur les brouillons, drainer sources/renommage/corbeille et conserver
+un état terminal `Prepared/Closing` jusqu’à destruction ou sortie effective. Les checkpoints automatiques,
+la session durable, l’arbitre global et les recettes natives de fermeture/reprise restent ouverts.

@@ -12,13 +12,14 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
 
 ## Référence actuelle
 
-- **Application** : le candidat E2E arm64 est reconstruit sur `53671be`, avec protection des brouillons
+- **Application** : le candidat E2E arm64 est reconstruit sur `7299a26`, avec drainage des producteurs
+  natifs avant remplacement de scène, protection des brouillons
   de notes, publication des révisions caméra, conservation des pages et registre des écritures
   incertaines des Moodboards, propriété exclusive du catalogue et rejet des publications de fichiers
   obsolètes et conservation des signets sources lors d’une panne temporaire de reprise. Création et édition de notes restent raccordées au catalogue,
   avec placement capturé dans la caméra native. Le texte utilise le worker,
   le cache GPU et le partage des uploads déjà intégrés.
-  [Compilation et empreintes du candidat courant](../artifacts/v1-finalisation/board-draft-2026-10-17/native-ready.json).
+  [Compilation et empreintes du candidat courant](../artifacts/v1-finalisation/board-departure-2026-10-17/native-ready.json).
   Les trois exécutables et dix composants sont vérifiés. Ce candidat n'a pas exécuté la recette Tauri ;
   la visibilité du texte dans une vraie fenêtre reste à qualifier. Les dépendances de texte sont désormais
   utilisées en production : les notices de 492 paquets sont collectées ; les revues restantes et leur
@@ -61,7 +62,8 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   Le verrou suppose des instances coopérantes ; les anciens exécutables et outils SQLite externes
   ne sont pas soumis à cette admission. Aucun schéma ni checkpoint durable n'est modifié.
   La recette de l'application en fenêtre et le comportement visible d'une seconde instance restent à faire.
-  L'arbitre global des intentions et le coordinateur de départ Moodboard restent ouverts.
+  L'arbitre global des intentions et la fermeture système restent ouverts ; le départ documentaire
+  est traité par le jalon `7299a26` ci-dessous.
 - **Écritures natives des Moodboards** : `2c98473` donne aux commandes, gestes et sauvegardes de caméra
   un registre commun d’enveloppes immuables. Le garde appartient à la tâche native bloquante ; la
   disparition de l’appel IPC ne retire pas l’écriture et ne saute pas son acquittement. Un résultat
@@ -85,8 +87,9 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   de la sélection et fermeture ; charge hôte non maîtrisée, aucun budget de bout en bout qualifié ou relâché.
   Le harnais natif vérifie désormais refus concurrents d’annulation, nouveau geste et écriture, refus
   du départ après perte du statut, puis retry exact sans mutation supplémentaire. Il est préparé,
-  non exécuté. Le coordinateur complet de départ/fermeture, l’arbitre des intentions, la protection
-  des brouillons, les bornes de drainage et le checkpoint durable restent à implémenter.
+  non exécuté. Les jalons suivants traitent les brouillons et le départ documentaire borné ; restent
+  le raccordement à la fermeture système, le drainage des autres activités, l’arbitre des intentions
+  et le checkpoint durable.
 - **Conservation des pages après sauvegarde caméra** : `5f87a2e` remplace l’invalidation complète
   du viewport par un acquittement natif propre à la caméra. Le reçu SQLite certifie un seul pas de
   révision sans changement de contenu ; seul ce reçu peut avancer le curseur spatial opaque.
@@ -109,7 +112,7 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   Le scénario Tauri vérifie la sauvegarde d’une fenêtre tronquée, sa sélection de 3 003 nœuds et un
   deuxième enregistrement sans révision supplémentaire ; il reste à exécuter. Le schéma, la session
   durable et le déclenchement automatique des checkpoints restent inchangés ; la publication au chrome
-  est traitée par le jalon suivant. Le coordinateur de départ/fermeture reste à implémenter.
+  est traitée par le jalon suivant. Le départ documentaire est traité plus bas ; la fermeture système reste ouverte.
 - **Publication des sauvegardes caméra** : `41574ae` publie la révision et le résumé de sélection
   depuis le producteur natif après acquittement, puis libère son écriture. Une émission refusée conserve
   le reçu et son identité pour un retry exact. L’écouteur est installé avant la lecture initiale ; cette
@@ -129,7 +132,7 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   0.000375 ms et maximum 0.088125 ms. La mesure isole validation, cache d’une notification et encodage JSON ;
   elle exclut SQLite, livraison Tauri, traitement frontend et GPU. Aucun budget n’est modifié.
   Le scénario Tauri vérifie l’événement réel et la lecture de reconnexion ; il reste non exécuté.
-  La session durable, les checkpoints automatiques, le coordinateur de départ et l’arbitre global restent ouverts.
+  La session durable, les checkpoints automatiques, la fermeture système et l’arbitre global restent ouverts.
 - **Protection des brouillons dans le chrome** : `53671be` conserve le texte modifié quand Échap,
   Annuler ou une demande de navigation ferme l’éditeur. Le dialogue propose « Continuer à écrire »
   avec le focus par défaut, ou « Abandonner le brouillon ». Une seconde touche Échap revient au texte.
@@ -151,6 +154,35 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   Le scénario Tauri enrichi reste non exécuté. Cette protection concerne le workspace du chrome ;
   la croix système, Quitter, les ouvertures externes et le crash nécessitent encore le coordinateur
   natif, l’arbitre global et la session durable. Le défaut historique Photo reste ouvert.
+- **Départ documentaire natif** : `7299a26` ferme l’admission avant d’attendre les producteurs déjà
+  engagés. Les gestes, sélections, cadrages, entrées caméra, animations et pages rejoignent cette
+  barrière. Leurs tâches natives conservent leurs autorisations après disparition de l’appel IPC.
+  Le départ réconcilie les enveloppes incertaines, annule les seuls aperçus non validés, fige la caméra,
+  sauvegarde, puis change la génération de scène. Une nouvelle destination remplace une ancienne
+  ouverture en attente sans invalider ses écritures. Une demande mal formée n’obtient pas d’intention.
+  L’attente des activités est bornée à cinq secondes, la préparation à quinze ; ces limites ne sont
+  pas des budgets de performance. Un dépassement n’abandonne pas le producteur et son autorisation.
+  [Preuves et limites](../artifacts/v1-finalisation/board-departure-2026-10-17/checkpoint.json) :
+  invalidation prématurée reproduite rouge ; treize nouveaux tests Rust, suite application à 260
+  réussites et 16 ignorés, navigateur à 106 réussites. Compilation production, rustfmt, Clippy strict,
+  typage, format et oxlint passent ; React Doctor reste à 82/100, zéro erreur et 29 avertissements.
+  Les erreurs initiales de durée de vie dans les tests et les diagnostics Clippy sont conservés.
+  La [comparaison alternée](../artifacts/v1-finalisation/board-departure-2026-10-17/paired-registry/summary.json)
+  conserve 5 120 échantillons sur le même corpus et le même code de mesure ; le registre antérieur est
+  extrait de `3b7d340`, avec cœur et dépendances vérifiés. À 100k exceptions, les p95 des quatre séries
+  vont de 9,08 à 10,25 ms avant et de 9,28 à 21,40 ms après ; le maximum après atteint 99,60 ms.
+  Ces pointes restent à qualifier. La première comparaison concurrente au navigateur et une référence
+  à dépendance incorrecte restent conservées, cette dernière exclue de la comparaison.
+  Les [2 048 mesures d’admission et de drainage seul](../artifacts/v1-finalisation/board-departure-2026-10-17/optimized-admission/benchmark.json)
+  donnent un p95 d’admission/libération de 0,000083 ms et de 0,003167 ms pour libérer puis drainer
+  64 autorisations. Elles excluent le travail des producteurs, SQLite, IPC, GPU et la fermeture complète.
+  La charge hôte n’est pas maîtrisée ; aucun budget n’est modifié et aucune conformité globale n’est déduite.
+  Le candidat arm64, ses 1 116 sources gardées, trois exécutables et dix composants sont vérifiés.
+  Deux nouveaux scénarios Tauri couvrent geste en cours et réponse de commit perdue ; ils restent
+  non exécutés, comme le scénario d’ouverture concurrente. Le mode `departure` les regroupe.
+  **La croix système, Quitter et leur dialogue de brouillon ne sont pas raccordés.** Le drainage
+  sources/renommage/corbeille, l’état terminal de fermeture, l’arbitre global et la session durable
+  restent à réaliser. Le défaut historique Photo et la qualification native restent ouverts.
 - **Dernière tentative native** : le 17 octobre à 08 h 31, heure de Paris, le garde IORegistry
   a arrêté la campagne avant toute ouverture de l'application ; [zéro test natif exécuté](../artifacts/v1-finalisation/rename-recovery-diagnostic-2026-10-17/available-session-20261017T063136Z/summary.json).
   [CoreGraphics et AppKit](../artifacts/v1-finalisation/rename-recovery-diagnostic-2026-10-17/available-session-20261017T063136Z/coregraphics-observation.json)
@@ -311,7 +343,8 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   Le scénario natif rejoue une vraie publication ancienne après retour aux sources, attend sa
   réception effective et vérifie qu’un nouveau fichier reste ouvrable. Il est préparé, non exécuté.
   Le contrat IPC change ; aucun schéma persistant ni budget de performance ne change. L’arbitre
-  global des intentions et le coordinateur de départ des Moodboards restent à implémenter.
+  global des intentions et la fermeture système restent à implémenter ; le départ documentaire
+  est traité par le jalon `7299a26`.
 - **Diagnostic de l'ajout catalogue** : 80 essais à 50k et deux préparations terminent sans erreur de données.
   Les p50 témoins valent 1,96 s en bibliothèque et 2,52 s en requête. Le retrait expérimental des quatre
   index de bornes réduit d'environ 12 % et 11 % la médiane des rapports de temps CPU par paire.
@@ -403,7 +436,9 @@ ni un redémarrage de processus, ni les performances 50k. Les autres parcours re
   `completeForDistribution` reste faux. Les notices et la disponibilité des sources MPL ne sont pas
   intégrées au paquet. La licence MIT du projet ne ferme pas ces revues.
   Ce lot de notices conservait les sources applicatives, le harnais et les exécutables. Le candidat
-  courant est depuis reconstruit sur `53671be` avec l’éditeur de notes et la protection de ses brouillons, la reprise sources, l’ordre des publications, le registre des écritures incertaines, la conservation des pages et la publication des révisions caméra au chrome.
+  courant est depuis reconstruit sur `7299a26` avec l’éditeur de notes, la protection de ses brouillons,
+  la reprise sources, l’ordre des publications, le registre des écritures incertaines, la conservation
+  des pages, la publication des révisions caméra au chrome et le départ documentaire natif.
 - **Recette et signature** : accès à une session Mac déverrouillée et à une identité Developer ID utilisable,
   puis essais du candidat installé. L'absence de poste Windows maintient P9 ouvert.
 
@@ -413,10 +448,11 @@ Toutes les campagnes sont locales et passent par Portly. Utiliser Node 22.23.2, 
 les outils verrouillés dans `.cache/quality-tools/bin`. Les tests natifs et les mesures de performance
 restent séquentiels ; la charge d'autres projets n'est pas maîtrisée. Voir [quality-strategy.md](quality-strategy.md).
 
-Le candidat E2E `53671be` et son lanceur sont prêts ; le gate navigateur Photo reste rouge. À la prochaine session réellement déverrouillée :
+Le candidat E2E `7299a26` et son lanceur sont prêts ; le gate navigateur Photo reste rouge. À la prochaine session réellement déverrouillée :
 lancer le parcours de publication native (mode `publication`), la reprise sources normale et avec rescan, le retour de recherche, la création/édition de notes avec confirmation d’abandon du brouillon et le parcours texte, les trois parcours de geste (rectangle, translation/taille et viewport, ce dernier incluant la sauvegarde caméra et sa publication au chrome, disponible seul en mode `camera`), le diagnostic de focus,
-la reprise du renommage, la corbeille, les sept cas natifs préparés et l'ajout 5 001, en conservant tous les échecs.
-Le [lanceur courant](../artifacts/v1-finalisation/board-draft-2026-10-17/run-native.py)
+la reprise du renommage, la corbeille, les sept cas natifs préparés, les trois cas du mode `departure`
+et l'ajout 5 001, en conservant tous les échecs.
+Le [lanceur courant](../artifacts/v1-finalisation/board-departure-2026-10-17/run-native.py)
 vérifie les sources, les trois exécutables, les dix composants et la disponibilité de la session avant l'ouverture.
 Les anciens lanceurs ne correspondent plus au candidat. La production reste à reconstruire après qualification ;
 une modification du code invalide les preuves affectées.
