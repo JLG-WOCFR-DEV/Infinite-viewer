@@ -66,3 +66,14 @@ valident la détection PNG et sa publication au catalogue avec le vrai worker re
 dans une arborescence temporaire déplacée. Cette preuve sans interface ne valide ni l’assemblage de
 l’application, ni son installation, ni sa signature. ONNX conserve son empreinte amont : le contrat
 d’authentification du runtime resigné doit encore être revu et implémenté avant la distribution.
+
+## Contrat de signature préparé le 17 octobre 2026
+
+Le [contrat ONNX signé](plans/2026-10-17-signed-runtime-contract-review.md) propose un inventaire
+de distribution distinct, dont l’empreinte est incorporée à l’application après signature des composants.
+Le contrôle natif doit imposer Developer ID Application, le Team ID et l’identifiant de chaque composant.
+Les [sept scénarios ad hoc](../artifacts/v1-finalisation/signed-runtime-contract-2026-10-17/first-run/summary.json)
+confirment le refus des altérations statiques ; une copie resignée ad hoc montre pourquoi la seule
+intégrité du paquet ne suffit pas. Le vrai certificat, le chargement avec Library Validation et la
+recette Tauri restent à qualifier. La proposition distingue explicitement ces contrôles d’une garantie
+contre la modification concurrente du paquet. Aucun contrôle de production n’a encore été changé.

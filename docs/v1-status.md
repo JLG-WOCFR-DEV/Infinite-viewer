@@ -97,6 +97,14 @@ release, dont une arborescence temporaire déplacée, depuis un répertoire cour
 La compilation de production arm64 et **96/96 cas navigateur** passent sur ce commit propre.
 L’empreinte ONNX amont reste exigée ; l’authentification après signature et le paquet installé restent à qualifier.
 
+Le [contrat ONNX signé](plans/2026-10-17-signed-runtime-contract-review.md) est préparé pour revue.
+Un [diagnostic natif isolé](../artifacts/v1-finalisation/signed-runtime-contract-2026-10-17/first-run/summary.json)
+valide les résultats attendus de **sept scénarios** : les altérations statiques sont refusées ; une
+copie resignée ad hoc reste intègre mais échoue à l’exigence d’éditeur. Le contrat propose une ancre
+d’inventaire compilée, des contrôles Developer ID par composant et une séparation explicite du staging
+amont. L’application et ses contrôles de production sont inchangés ; certificat réel, chargement signé,
+assemblage et portée face aux mutations concurrentes restent à qualifier.
+
 | Lot                     | État actuel                                                                                                                                                                                                                                                                                                                          | Prochaine action                                                                                               |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
 | P0 Sauvegarde           | `418bb93` et 69 rapports sauvegardés hors du volume de développement ; restauration et empreintes vérifiées.                                                                                                                                                                                                                         | Conserver cette sauvegarde ; push après les gates requis.                                                      |

@@ -900,3 +900,25 @@ Cette intégration sans interface valide le détecteur et sa disposition, avec l
 Elle ne constitue pas un paquet applicatif installé ni une validation de signature. L’inventaire du
 runtime resigné, son authentification native, la CSP, le bundle autonome, la recette installée et
 les défauts natifs historiques restent ouverts. Windows n’est pas qualifié par ces tests macOS.
+
+## 17 octobre — Diagnostic du scellement ONNX et contrat proposé
+
+Sur `33cdce4`, une sonde Rust indépendante utilise les wrappers sûrs de Security.framework pour
+vérifier un paquet synthétique signé ad hoc. Son main et son worker sont minimaux ; le runtime est
+une copie du vrai ONNX arm64. Les composants sont signés de l’intérieur vers l’extérieur, puis un
+inventaire JSON est scellé comme ressource. Les [sept scénarios](../artifacts/v1-finalisation/signed-runtime-contract-2026-10-17/first-run/summary.json)
+terminent en **5,504 s**, sans UI, sans chargement du runtime et sans accès au certificat Developer ID.
+
+L’intégrité de la référence passe. Les changements d’un octet du worker ou d’ONNX, la modification
+ou suppression de l’inventaire et la suppression du runtime sont refusés. Après altération d’ONNX,
+recalcul de l’inventaire et resignature ad hoc complète, l’intégrité passe à nouveau ; l’empreinte
+externe de l’inventaire diffère. Une exigence Developer ID avec Team ID synthétique refuse les sept
+paquets. C’est une preuve de refus ad hoc et de syntaxe, pas d’acceptation du vrai éditeur.
+Le runtime amont reste intact ; tous les objets natifs de validation sont recréés entre observations.
+
+Le [contrat proposé](plans/2026-10-17-signed-runtime-contract-review.md) sépare le manifeste amont
+version 1 d’un inventaire signé version 2, ancré dans le build principal. Il fixe l’ordre d’assemblage,
+les exigences d’éditeur et d’identifiant, les vérifications avant relance et le refus des fallbacks de
+développement en distribution. Il explicite la limite des vérifications par chemin face à un écrivain
+concurrent et demande une revue avant de modifier la confiance de production. Les fichiers applicatifs,
+les pins, les configurations Tauri et les binaires qualifiés précédemment restent inchangés.
