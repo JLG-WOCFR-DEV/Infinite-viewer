@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 
-import type { BrowseAsset, ViewportSyncResult, ViewportVisibilitySnapshot } from '@infinite-viewer/contracts';
+import type {
+  BrowseAsset,
+  MediaWorkerStatus,
+  SequencedWorkerEvent,
+  ViewportSyncResult,
+  ViewportVisibilitySnapshot,
+} from '@infinite-viewer/contracts';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -148,6 +154,94 @@ afterEach(async () => {
 });
 
 describe('preview pipeline lifetime', () => {
+  it('delivers a worker failure while its poll remains current', async () => {
+    const event = {
+      sequence: 1,
+      workerGeneration: useMediaWorkerStore.getState().status.workerGeneration,
+      event: { type: 'jobFailed', jobId: 'preview-job', retryable: true, code: 'queueFull' },
+    } as const satisfies SequencedWorkerEvent;
+    vi.mocked(pollMediaWorkerEvents).mockResolvedValueOnce([event]);
+    await render([]);
+    expect(useMediaWorkerStore.getState().failedJobs).toBe(1);
+    expect(useMediaWorkerStore.getState().lastEvent).toEqual(event.event);
+  });
+
+  it('delivers a queued worker failure after the scene population changes during a status read', async () => {
+    const previousStatus = pending<MediaWorkerStatus>();
+    const replacementStatus = pending<MediaWorkerStatus>();
+    const status = useMediaWorkerStore.getState().status;
+    const event = {
+      sequence: 1,
+      workerGeneration: status.workerGeneration,
+      event: { type: 'jobFailed', jobId: 'preview-job', retryable: true, code: 'queueFull' },
+    } as const satisfies SequencedWorkerEvent;
+    const queue: SequencedWorkerEvent[] = [event];
+    vi.mocked(readMediaWorkerStatus)
+      .mockReturnValueOnce(previousStatus.promise)
+      .mockReturnValueOnce(replacementStatus.promise);
+    // The native diagnostic queue drains when the command runs, even if its caller is later retired.
+    vi.mocked(pollMediaWorkerEvents).mockImplementation(async () => queue.splice(0));
+    await render([]);
+    await render([ASSET]);
+    await act(async () => {
+      previousStatus.resolve(status);
+    });
+    await act(async () => {
+      replacementStatus.resolve(status);
+    });
+    expect(useMediaWorkerStore.getState().failedJobs).toBe(1);
+    expect(useMediaWorkerStore.getState().lastEvent).toEqual(event.event);
+    expect(useMediaWorkerStore.getState().lastFailure).toEqual({ code: 'queueFull', retryable: true });
+    expect(queue).toEqual([]);
+  });
+
+  it('delivers an already drained event whose reply arrives after a scene population change', async () => {
+    const reply = pending<ReadonlyArray<SequencedWorkerEvent>>();
+    const event = {
+      sequence: 1,
+      workerGeneration: useMediaWorkerStore.getState().status.workerGeneration,
+      event: { type: 'jobFailed', jobId: 'preview-job', retryable: true, code: 'decodeFailed' },
+    } as const satisfies SequencedWorkerEvent;
+    vi.mocked(pollMediaWorkerEvents).mockReturnValueOnce(reply.promise);
+    await render([]);
+    expect(pollMediaWorkerEvents).toHaveBeenCalledOnce();
+    await render([ASSET]);
+    await act(async () => {
+      reply.resolve([event]);
+    });
+    expect(useMediaWorkerStore.getState().failedJobs).toBe(1);
+    expect(useMediaWorkerStore.getState().lastEvent).toEqual(event.event);
+    expect(pollMediaWorkerEvents).toHaveBeenCalledOnce();
+  });
+
+  it('does not drain worker events after an unmounted status read completes', async () => {
+    const reply = pending<MediaWorkerStatus>();
+    const status = useMediaWorkerStore.getState().status;
+    vi.mocked(readMediaWorkerStatus).mockReturnValueOnce(reply.promise);
+    await render([]);
+    await unmount();
+    await act(async () => {
+      reply.resolve(status);
+    });
+    expect(pollMediaWorkerEvents).not.toHaveBeenCalled();
+    expect(useMediaWorkerStore.getState().lastEvent).toBeNull();
+  });
+
+  it('wakes an idle worker poll when assets arrive and keeps one active poll timer', async () => {
+    await render([]);
+    expect(readMediaWorkerStatus).toHaveBeenCalledOnce();
+    await render([ASSET]);
+    expect(readMediaWorkerStatus).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(349);
+    });
+    expect(readMediaWorkerStatus).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(readMediaWorkerStatus).toHaveBeenCalledTimes(3);
+  });
+
   it('publishes a cache hit while its scene remains current', async () => {
     const cache = pending<ViewportSyncResult | null>();
     vi.mocked(loadCachedPreviewIntoViewport).mockReturnValue(cache.promise);

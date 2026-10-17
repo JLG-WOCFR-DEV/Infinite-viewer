@@ -106,6 +106,7 @@ export function useMediaPreviewPipeline({
   const workerGenerationRef = useRef(0);
   const lastEventSequenceRef = useRef<number | null>(null);
   const cacheListenerReadyRef = useRef<Promise<void> | null>(null);
+  const wakeWorkerPollRef = useRef<(() => void) | null>(null);
   const [polledVisibility, setVisibility] = useState<{
     readonly identity: string;
     readonly snapshot: ViewportVisibilitySnapshot;
@@ -223,7 +224,10 @@ export function useMediaPreviewPipeline({
 
     const schedulePoll = (delayMs: number) => {
       if (disposed) return;
-      pollTimeout = window.setTimeout(() => void poll(), delayMs);
+      pollTimeout = window.setTimeout(() => {
+        pollTimeout = null;
+        void poll();
+      }, delayMs);
     };
 
     const poll = async () => {
@@ -232,17 +236,16 @@ export function useMediaPreviewPipeline({
       let nextDelayMs = ACTIVE_MEDIA_WORKER_POLL_MS;
       try {
         const status = await readMediaWorkerStatus();
-        if (!disposed) {
-          const generationChanged = status.workerGeneration !== workerGenerationRef.current;
-          workerGenerationRef.current = status.workerGeneration;
-          if (generationChanged) lastEventSequenceRef.current = null;
-          setStatus(status);
-          if (generationChanged || !status.available) {
-            submittedKeysRef.current.clear();
-            pendingKeysRef.current.clear();
-            jobKeysRef.current.clear();
-            activeJobIdsRef.current.clear();
-          }
+        if (disposed) return;
+        const generationChanged = status.workerGeneration !== workerGenerationRef.current;
+        workerGenerationRef.current = status.workerGeneration;
+        if (generationChanged) lastEventSequenceRef.current = null;
+        setStatus(status);
+        if (generationChanged || !status.available) {
+          submittedKeysRef.current.clear();
+          pendingKeysRef.current.clear();
+          jobKeysRef.current.clear();
+          activeJobIdsRef.current.clear();
         }
 
         const events = await pollMediaWorkerEvents();
@@ -297,13 +300,24 @@ export function useMediaPreviewPipeline({
       }
     };
 
+    // Native polling drains a queue. Keep its owner across scene changes so an in-flight
+    // reply cannot be discarded by a replaced effect; only wake an idle timer instead.
+    wakeWorkerPollRef.current = () => {
+      if (pollTimeout !== null) window.clearTimeout(pollTimeout);
+      pollTimeout = null;
+      void poll();
+    };
     void poll();
     return () => {
       disposed = true;
+      wakeWorkerPollRef.current = null;
       if (pollTimeout !== null) window.clearTimeout(pollTimeout);
     };
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- assets.length restarts worker polling when the scene population changes; the poll reads assets through a ref.
-  }, [assets.length, observeEvent, setStatus]);
+  }, [observeEvent, setStatus]);
+
+  useEffect(() => {
+    if (assets.length > 0) wakeWorkerPollRef.current?.();
+  }, [assets.length]);
 
   useEffect(() => {
     for (const jobId of activeJobIdsRef.current) {
