@@ -359,7 +359,7 @@ async fn write_bookmark(
             let request = operation.request();
             let board = request.board_id;
             let expected = request.expected_revision;
-            let revision = operation
+            let receipt = operation
                 .apply_camera(&mut store, now)
                 .map_err(|e| e.to_string())?;
             // This acknowledgement belongs to the producer, not the potentially cancelled IPC.
@@ -371,7 +371,7 @@ async fn write_bookmark(
                     .board_gesture_context()
                     .filter(|context| context.id == board && context.revision == expected)
             {
-                host.acknowledge_board_bookmark(context, revision);
+                host.acknowledge_board_bookmark(context, receipt)?;
             }
             drop(guard);
             operation.finish().map_err(|e| e.to_string())

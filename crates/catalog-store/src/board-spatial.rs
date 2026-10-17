@@ -59,6 +59,19 @@ pub struct BoardSpatialCursor {
     bounds: BoardSpatialBounds,
     after: i64,
 }
+impl BoardSpatialCursor {
+    /// Advance only through an exact camera-only commit, preserving board, bounds and scan position.
+    /// A subsequent content mutation still fails the normal catalogue revision check.
+    #[must_use]
+    pub fn after_camera_save(&self, proof: super::BoardCameraRevision) -> Option<Self> {
+        proof
+            .matches(self.board, self.revision, proof.current())
+            .then(|| Self {
+                revision: proof.current(),
+                ..self.clone()
+            })
+    }
+}
 pub struct BoardSpatialPage {
     pub revision: u64,
     pub nodes: Vec<BoardNode>,

@@ -1,6 +1,6 @@
 //! Native ownership of immutable writes, including outcomes that outlive their IPC caller.
 //! Locks protect admission metadata only: never hold one during `SQLite`, host access or an await.
-use catalog_store::{BoardCommand, BoardOperationReceipt, CatalogError, CatalogStore};
+use catalog_store::{BoardCameraRevision, BoardCommand, BoardOperationReceipt, CatalogError, CatalogStore};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -26,6 +26,12 @@ pub enum WriteOrigin {
     Document,
     Gesture,
     Camera { scope_generation: u64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CameraWriteReceipt {
+    pub revision: u64,
+    pub proof: Option<BoardCameraRevision>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -173,7 +179,11 @@ impl BoardWriteGuard {
         self.uncertain
     }
 
-    pub fn apply_camera(&mut self, store: &mut CatalogStore, now: i64) -> Result<u64, WriteFailure> {
+    pub fn apply_camera(
+        &mut self,
+        store: &mut CatalogStore,
+        now: i64,
+    ) -> Result<CameraWriteReceipt, WriteFailure> {
         if self.finished {
             return Err(WriteFailure::Unavailable);
         }
@@ -188,11 +198,17 @@ impl BoardWriteGuard {
                 return self.reject("revision");
             }
             if current.camera == camera {
-                return Ok(current.revision);
+                return Ok(CameraWriteReceipt {
+                    revision: current.revision,
+                    proof: None,
+                });
             }
         }
         self.apply(store, now, || Ok(()))
-            .map(|receipt| receipt.current_revision)
+            .map(|receipt| CameraWriteReceipt {
+                revision: receipt.current_revision,
+                proof: receipt.camera_revision,
+            })
     }
 
     pub fn apply(

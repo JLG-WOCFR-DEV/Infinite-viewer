@@ -218,7 +218,13 @@ fn camera_retry_uses_original_envelope_and_noop_does_not_advance_revision() -> T
     };
     let origin = WriteOrigin::Camera { scope_generation: 7 };
     let mut first = registry.admit(save.clone(), origin)?;
-    assert_eq!(first.apply_camera(&mut store, 2)?, 1);
+    let committed = first.apply_camera(&mut store, 2)?;
+    assert_eq!(committed.revision, 1);
+    assert!(
+        committed
+            .proof
+            .is_some_and(|proof| proof.matches(save.board_id, 0, 1))
+    );
     drop(first);
     let (retained, generation) = registry
         .pending_camera(request.board_id)?
@@ -226,13 +232,19 @@ fn camera_retry_uses_original_envelope_and_noop_does_not_advance_revision() -> T
     assert_eq!(retained.operation_id, save.operation_id);
     assert_eq!(generation, 7);
     let mut retry = registry.admit(retained, origin)?;
-    assert_eq!(retry.apply_camera(&mut store, 3)?, 1);
+    assert_eq!(retry.apply_camera(&mut store, 3)?, committed);
     retry.finish()?;
     let mut next = save;
     next.operation_id = Uuid::new_v4();
     next.expected_revision = 1;
     let mut unchanged = registry.admit(next, origin)?;
-    assert_eq!(unchanged.apply_camera(&mut store, 4)?, 1);
+    assert_eq!(
+        unchanged.apply_camera(&mut store, 4)?,
+        CameraWriteReceipt {
+            revision: 1,
+            proof: None
+        }
+    );
     unchanged.finish()?;
     assert_eq!(store.board_document(request.board_id)?.camera, camera);
     assert_eq!(store.board_document(request.board_id)?.revision, 1);

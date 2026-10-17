@@ -61,7 +61,7 @@ pub use board_node_operations::{
     BoardNode, BoardNodeKind, BoardNodeMutation, BoardNodesPage, BoardTransform, MAX_BOARD_MUTATION_NODES,
 };
 pub use board_operations::{
-    BoardCommand, BoardHistoryStatus, BoardOperationReceipt, MAX_BOARD_HISTORY_ENTRIES,
+    BoardCameraRevision, BoardCommand, BoardHistoryStatus, BoardOperationReceipt, MAX_BOARD_HISTORY_ENTRIES,
     MAX_BOARD_OPERATION_RECEIPTS,
 };
 pub use board_overview::{BoardOverview, BoardOverviewCell, MAX_BOARD_OVERVIEW_CELLS};

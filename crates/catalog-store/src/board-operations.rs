@@ -96,6 +96,41 @@ pub struct BoardOperationReceipt {
     pub committed_revision: u64,
     pub current_revision: u64,
     pub replayed: bool,
+    /// Proof that this exact revision step changed only the persisted camera.
+    pub camera_revision: Option<BoardCameraRevision>,
+}
+/// Minted only after a matching committed camera operation, never from IPC or deserialization.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BoardCameraRevision {
+    board: Uuid,
+    previous: u64,
+    current: u64,
+}
+impl BoardCameraRevision {
+    #[must_use]
+    pub fn matches(self, board: Uuid, previous: u64, current: u64) -> bool {
+        self.board == board && self.previous == previous && self.current == current
+    }
+    #[must_use]
+    pub const fn current(self) -> u64 {
+        self.current
+    }
+}
+fn camera_revision(
+    command: &BoardCommand,
+    board: Uuid,
+    expected: u64,
+    committed: u64,
+    current: u64,
+) -> Option<BoardCameraRevision> {
+    (matches!(command, BoardCommand::SaveCamera { .. })
+        && expected.checked_add(1) == Some(committed)
+        && committed == current)
+        .then_some(BoardCameraRevision {
+            board,
+            previous: expected,
+            current,
+        })
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BoardHistoryStatus {
@@ -480,13 +515,22 @@ impl CatalogStore {
             if owner != board || original_hash != hash {
                 return Err(CatalogError::InvalidBoardOperation);
             }
+            let committed_revision =
+                u64::try_from(revision).map_err(|_| CatalogError::InvalidBoardOperation)?;
+            let current_revision = read_revision(&tx, board)?;
             return Ok(BoardOperationReceipt {
                 board_id: board,
                 operation_id: operation,
-                committed_revision: u64::try_from(revision)
-                    .map_err(|_| CatalogError::InvalidBoardOperation)?,
-                current_revision: read_revision(&tx, board)?,
+                committed_revision,
+                current_revision,
                 replayed: true,
+                camera_revision: camera_revision(
+                    command,
+                    board,
+                    expected,
+                    committed_revision,
+                    current_revision,
+                ),
             });
         }
         let create = matches!(command, BoardCommand::CreateDocument { .. });
@@ -530,6 +574,7 @@ impl CatalogStore {
             committed_revision: revision,
             current_revision: revision,
             replayed: false,
+            camera_revision: camera_revision(command, board, expected, revision, revision),
         })
     }
     /// Returns durable undo/redo availability without exposing history payloads.

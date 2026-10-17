@@ -38,6 +38,45 @@ fn document(store: &mut CatalogStore) -> Result<Uuid, CatalogError> {
     Ok(board)
 }
 #[test]
+fn camera_revision_proof_survives_exact_replay_but_not_a_later_content_commit() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let config = CatalogStoreConfig::local_default(folder.path().join("catalog.sqlite3"));
+    let mut store = CatalogStore::open(&config)?;
+    let board = document(&mut store)?;
+    let operation = Uuid::new_v4();
+    let command = BoardCommand::SaveCamera {
+        camera: BoardCamera::new(25.0, 40.0, 1.0)?,
+    };
+    let committed = store.apply_board_operation(board, 0, operation, &command, 2)?;
+    let proof = committed.camera_revision.ok_or("missing camera proof")?;
+    assert!(proof.matches(board, 0, 1));
+    assert!(!proof.matches(Uuid::new_v4(), 0, 1));
+    assert!(!proof.matches(board, 1, 2));
+    drop(store);
+    let mut store = CatalogStore::open(&config)?;
+    let replay = store.apply_board_operation(board, 0, operation, &command, 3)?;
+    assert!(replay.replayed);
+    assert_eq!(replay.camera_revision, Some(proof));
+    assert!(
+        store
+            .apply_board_operation(board, 1, operation, &command, 3)
+            .is_err()
+    );
+    let content = apply(
+        &mut store,
+        board,
+        &BoardCommand::Rename {
+            name: "Renamed".into(),
+        },
+    )?;
+    assert!(content.camera_revision.is_none());
+    let old = store.apply_board_operation(board, 0, operation, &command, 4)?;
+    assert!(old.replayed && old.camera_revision.is_none());
+    assert_eq!(old.current_revision, content.current_revision);
+    store.quick_check()?;
+    Ok(())
+}
+#[test]
 fn operation_retry_is_idempotent_after_later_commands_undo_and_reopen() -> TestResult {
     let folder = tempfile::tempdir()?;
     let config = CatalogStoreConfig::local_default(folder.path().join("catalog.sqlite3"));

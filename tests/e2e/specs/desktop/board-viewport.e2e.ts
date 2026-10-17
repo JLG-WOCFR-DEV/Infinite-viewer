@@ -613,6 +613,43 @@ describe('native independent document viewport', () => {
         Number(Reflect.get(stepCamera ?? {}, 'log2Zoom')) -
           Number(Reflect.get(resizedCamera ?? {}, 'log2Zoom')),
       ).toBeCloseTo(-Math.log2(0.9), 7);
+      await browser.tauri.execute(
+        ({ core }, context) =>
+          core.invoke('viewport_board_fit', {
+            payload: { boardContext: context, target: { type: 'selected' } },
+          }),
+        { boardId, revision: stepRevision },
+      );
+      await ready(1024);
+      const cameraAck = await browser.tauri.execute(async ({ core }, id) => {
+        const before = await core.invoke('viewport_board_snapshot');
+        await core.invoke('viewport_board_save', { boardId: id });
+        const after = await core.invoke('viewport_board_snapshot');
+        const selection = await core.invoke('viewport_board_select', {
+          payload: {
+            boardContext: { boardId: id, revision: Reflect.get(after ?? {}, 'revision') },
+            action: { type: 'read' },
+          },
+        });
+        await core.invoke('viewport_board_save', { boardId: id });
+        const unchanged = await core.invoke('viewport_board_snapshot');
+        return { before, after, unchanged, selection };
+      }, boardId);
+      expect(Reflect.get(cameraAck.after ?? {}, 'revision')).toBe(stepRevision + 1);
+      expect(Reflect.get(cameraAck.unchanged ?? {}, 'revision')).toBe(stepRevision + 1);
+      expect(Reflect.get(cameraAck.after ?? {}, 'loading')).toBe(false);
+      expect(Reflect.get(cameraAck.selection ?? {}, 'selectedCount')).toBe(3003);
+      for (const key of [
+        'residentNodes',
+        'overviewNodes',
+        'overviewCells',
+        'overviewDrawMarks',
+        'truncated',
+        'nodeIds',
+      ]) {
+        expect(Reflect.get(cameraAck.after ?? {}, key)).toEqual(Reflect.get(cameraAck.before ?? {}, key));
+        expect(Reflect.get(cameraAck.unchanged ?? {}, key)).toEqual(Reflect.get(cameraAck.after ?? {}, key));
+      }
     } finally {
       if (boardId)
         await browser.tauri.execute(async ({ core }, id) => {

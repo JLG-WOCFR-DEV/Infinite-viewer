@@ -73,7 +73,7 @@ fn optimized_board_write_registry_report() -> Result<(), Box<dyn std::error::Err
                 }
             } else {
                 let mut operation = registry.admit(request, WriteOrigin::Camera { scope_generation: 1 })?;
-                let revision = operation.apply_camera(&mut store, i64::from(index) + 1)?;
+                let revision = operation.apply_camera(&mut store, i64::from(index) + 1)?.revision;
                 operation.finish()?;
                 revision
             };

@@ -8,6 +8,18 @@ pub(super) struct BoardSelectionMemory {
     pub snapshot: Option<catalog_store::BoardSelectionSnapshot>,
     pub epoch: u64,
 }
+impl BoardSelectionMemory {
+    fn acknowledge_camera_revision(&mut self, board: uuid::Uuid, proof: catalog_store::BoardCameraRevision) {
+        if let Some(snapshot) = self
+            .snapshot
+            .as_mut()
+            .filter(|snapshot| proof.matches(board, snapshot.revision, proof.current()))
+        {
+            snapshot.revision = proof.current();
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct BoardSelectionRequest {
     pub context: BoardContext,
@@ -206,14 +218,29 @@ impl ViewportHost {
     pub fn board_selection_epoch_matches(&self, id: uuid::Uuid, epoch: u64) -> bool {
         self.board_selections.get(&id).map_or(0, |s| s.epoch) == epoch
     }
-    pub fn acknowledge_board_bookmark(&mut self, saved: BoardContext, revision: u64) {
-        if let Some(board) = self.board_content.as_mut().filter(|board| board.context == saved) {
-            // Saving a camera changes no geometry; keep the resident spatial window coherent.
-            board.set_revision(revision, false);
-            if let Some(notify) = &self.board_notify {
-                notify.notify_one();
-            }
+    pub fn acknowledge_board_bookmark(
+        &mut self,
+        saved: BoardContext,
+        receipt: crate::board_write_registry::CameraWriteReceipt,
+    ) -> Result<(), String> {
+        let board = self
+            .board_content
+            .as_mut()
+            .ok_or("document is no longer active")?;
+        if !board.acknowledge_camera_revision(saved, receipt.revision, receipt.proof) {
+            // Keep ownership of the unresolved write; an unproven revision must not be
+            // acknowledged by clearing its registry entry or relabelling resident geometry.
+            return Err("document camera revision could not be acknowledged".into());
         }
+        if let Some(proof) = receipt.proof
+            && let Some(selection) = self.board_selections.get_mut(&saved.id)
+        {
+            selection.acknowledge_camera_revision(saved.id, proof);
+        }
+        if let Some(notify) = &self.board_notify {
+            notify.notify_one();
+        }
+        Ok(())
     }
     pub fn set_board_notifier(&mut self, notify: std::sync::Arc<tokio::sync::Notify>) {
         self.board_notify = Some(notify);
@@ -508,3 +535,7 @@ impl ViewportHost {
         self.board_content.as_ref().map_or(serde_json::Value::Null,|board|serde_json::json!({"boardId":board.context.id,"revision":board.context.revision,"loading":board.loading(),"animating":self.controller.is_animating(),"error":board.error,"truncated":board.truncated,"deleted":board.deleted,"residentNodes":board.nodes.len(),"overviewNodes":board.overview.as_ref().map_or(0,|o|o.visible_nodes),"overviewCells":board.overview.as_ref().map_or(0,|o|o.cells.len()),"overviewDrawMarks":self.renderer.overview_count(),"residentImages":board.nodes.iter().filter(|n|n.node.kind==BoardNodeKind::Asset).count(),"missingImages":board.nodes.iter().filter(|n|n.node.kind==BoardNodeKind::Asset && n.resource.is_none()).count(),"gesturesSupported":true,"resizeSupported":true,"resizeHandles":self.renderer.resize_handle_count(),"marqueeSupported":true,"marqueeVisible":self.renderer.marquee_visible(),"noteText":self.note_text.snapshot(&self.renderer),"nodeIds":board.nodes.iter().take(256).map(|n|n.node.id.uuid()).collect::<Vec<_>>() }))
     }
 }
+
+#[cfg(test)]
+#[path = "board-camera-selection-tests.rs"]
+mod camera_ack_tests;

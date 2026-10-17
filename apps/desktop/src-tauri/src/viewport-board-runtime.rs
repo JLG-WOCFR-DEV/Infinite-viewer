@@ -86,6 +86,40 @@ impl BoardWindow {
             self.error = true;
         }
     }
+    pub fn acknowledge_camera_revision(
+        &mut self,
+        saved: BoardContext,
+        revision: u64,
+        proof: Option<catalog_store::BoardCameraRevision>,
+    ) -> bool {
+        if self.context != saved || self.deleted || revision < saved.revision {
+            return false;
+        }
+        if revision == saved.revision {
+            return true;
+        }
+        let Some(proof) = proof.filter(|proof| proof.matches(saved.id, saved.revision, revision)) else {
+            return false;
+        };
+        let cursor = match &self.cursor {
+            Some(cursor) => {
+                let Some(next) = cursor.after_camera_save(proof) else {
+                    return false;
+                };
+                Some(next)
+            }
+            None => None,
+        };
+        // Geometry and resource identities did not change. Retain accepted pages and their
+        // continuation, while the exact-context fence rejects any response already in flight.
+        self.context.revision = revision;
+        self.cursor = cursor;
+        self.pending = None;
+        if let Some(overview) = self.overview.as_mut().filter(|o| o.revision == saved.revision) {
+            overview.revision = revision;
+        }
+        true
+    }
     pub const fn refresh(&mut self) {
         self.bounds = None;
         self.pending = None;
@@ -349,6 +383,12 @@ pub fn overview_radius_css(count: u32) -> f32 {
     2.0 + (f64::from(count.max(1)).log2() * 0.35).min(4.0) as f32
 }
 
+#[cfg(test)]
+#[path = "viewport-camera-ack-bench.rs"]
+mod camera_ack_bench;
+#[cfg(test)]
+#[path = "viewport-camera-ack-tests.rs"]
+mod camera_ack_tests;
 #[cfg(test)]
 #[path = "viewport-overview-hit-tests.rs"]
 mod overview_hit_tests;
