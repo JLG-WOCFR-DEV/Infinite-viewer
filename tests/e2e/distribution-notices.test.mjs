@@ -8,6 +8,7 @@ import {
   packageNoticeFiles,
   publishNoticeCollection,
   rustNoticePackages,
+  supplementalNoticeMetadata,
   verifyNoticeInputs,
 } from '../../scripts/collect-macos-notices.mjs';
 
@@ -41,6 +42,7 @@ async function fixture() {
         ecosystem: 'rust',
         name: 'example',
         version: '1.0.0',
+        license: 'MIT',
         sourceIndexes: [0],
         reviewRequired: ['Attribution incomplete'],
       },
@@ -87,6 +89,28 @@ afterEach(async () => {
 });
 
 describe('pinned distribution notice inputs', () => {
+  it('keeps the SDK review blocking after a package license choice is recorded', async () => {
+    const f = await fixture();
+    f.manifest.supplements[0].license = 'Zlib OR Apache-2.0 OR MIT';
+    f.manifest.supplements[0].selectedLicense = 'Zlib';
+    f.manifest.supplements[0].reviewRequired = [];
+    f.manifest.pendingGlobalReview = ['Apple SDK derivation review'];
+    await f.save();
+    expect((await verifyNoticeInputs(f.directory)).blockers).toContain('Apple SDK derivation review');
+  });
+
+  it.each([
+    ['MIT', 'Zlib'],
+    ['MIT AND Apache-2.0', 'MIT'],
+    ['Apache-2.0 WITH LLVM-exception', 'Apache-2.0'],
+    ['Zlib OR MIT', 'Zlib OR MIT'],
+  ])('rejects selecting %s as %s without a declared simple alternative', async (license, selected) => {
+    const f = await fixture();
+    Object.assign(f.manifest.supplements[0], { license, selectedLicense: selected });
+    await f.save();
+    await expect(verifyNoticeInputs(f.directory)).rejects.toThrow('Selected license');
+  });
+
   it('retains exact upstream bytes and explicit open attribution', async () => {
     const f = await fixture();
     const value = await verifyNoticeInputs(f.directory);
@@ -168,6 +192,28 @@ const pkg = (materials) => ({
 });
 
 describe('notice coverage', () => {
+  it('checks procedural macro classification against Cargo instead of excluding the package', () => {
+    const supplemental = {
+      ...pkg([]),
+      distributionRole: 'build-time-proc-macro',
+      reviewRequired: ['Missing notice'],
+    };
+    const installed = { ...pkg([]), targets: [{ kind: ['proc-macro'] }] };
+    expect(supplementalNoticeMetadata(installed, supplemental)).toMatchObject({
+      distributionRole: 'build-time-proc-macro',
+      reviewRequired: ['Missing notice'],
+    });
+    installed.targets.push({ kind: ['lib'] });
+    expect(() => supplementalNoticeMetadata(installed, supplemental)).toThrow('Cargo targets');
+    expect(() => supplementalNoticeMetadata(pkg([]), supplemental)).toThrow('Cargo targets');
+  });
+
+  it('rejects a license choice attached to a different installed package', () => {
+    expect(() =>
+      supplementalNoticeMetadata(pkg([]), { ...pkg([]), version: '2.0.0', selectedLicense: 'MIT' }),
+    ).toThrow('package identity');
+  });
+
   it('collects uncommon license suffixes and nested exceptions without copying code or nested npm installs', async () => {
     const f = await fixture();
     const names = [
@@ -228,6 +274,39 @@ describe('notice coverage', () => {
 
 describe('notice publication', () => {
   const source = { gitSha: 'a'.repeat(40), dirty: true, sha256: 'b'.repeat(64) };
+
+  it('publishes the choice, historical provenance and remaining review together', async () => {
+    const f = await fixture();
+    const entry = {
+      ...pkg([
+        {
+          bytes,
+          label: 'Historical upstream notice',
+          sourceUrl: 'https://example.invalid/LICENSE',
+          origin: 'Historical notice; current authors may differ.',
+        },
+      ]),
+      selectedLicense: 'MIT',
+      attributionNotes: ['Current declaration retained separately.'],
+    };
+    const result = await publishNoticeCollection(
+      f.directory,
+      await verifyNoticeInputs(f.directory),
+      [entry],
+      [],
+      source,
+      { draft: true },
+    );
+    const notice = await readFile(join(result.destination, 'NOTICE-DRAFT.md'), 'utf8');
+    expect(notice).toContain('Selected license: MIT');
+    expect(notice).toContain('Historical upstream notice');
+    expect(notice).toContain('https://example.invalid/LICENSE');
+    expect(notice).toContain('Historical notice; current authors may differ.');
+    expect(notice).toContain('Current declaration retained separately.');
+    expect(notice).toContain('Attribution incomplete');
+    expect(result.inventory.packages[0].selectedLicense).toBe('MIT');
+    expect(result.inventory.completeForDistribution).toBe(false);
+  });
 
   it('refuses normal output while any attribution remains open', async () => {
     const f = await fixture();

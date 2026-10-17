@@ -10,11 +10,27 @@ provient des métadonnées npm de cette version, dont l'intégrité correspond a
 la révision vient de leur fichier `.cargo_vcs_info.json` ; les empreintes des manifestes locaux sont
 également conservées. Les copies ont été vérifiées contre l'identifiant Git de chaque fichier reçu.
 
-`completeForDistribution` reste `false`. Quatorze paquets demandent encore une revue : la famille
-Objective-C fournit une déclaration de licence accompagnée d'une note sur les SDK Apple ; `simd_helpers`
-déclare MIT sans texte complet dans la révision publiée. La référence MIT de SPDX conserve ses paramètres
-génériques et ne constitue pas une attribution terminée. Ne pas remplacer ces paramètres par des noms
-ou des années supposés. Les textes amont et leurs réserves doivent être conservés.
+`completeForDistribution` reste `false`. Pour les treize paquets de la famille Objective-C, le manifeste
+conserve désormais la notice MIT historique complète, avec l'attribution à Steven Sheldon telle que
+publiée, sans année ajoutée. Le commit `cfb199226661ec6e4939fcd7cd7531b3c5453076`, présent dans
+l'historique des quatre révisions utilisées, a remplacé ce texte par la déclaration actuelle.
+Les deux documents sont conservés ; la notice historique ne présente pas Steven Sheldon comme
+l'unique auteur des crates actuelles.
+
+Le choix enregistré est MIT pour `block2`, `objc2`, `objc2-encode` et `objc2-foundation`, Zlib pour les
+neuf autres crates qui proposent cette alternative. Les termes Zlib canoniques sont conservés
+séparément ; ils n'attribuent pas ces crates aux auteurs de la bibliothèque zlib.
+La réserve amont sur les œuvres dérivées des SDK Apple reste une revue globale bloquante.
+Ces choix de licence ne la résolvent pas.
+
+Une attribution par paquet reste ouverte : `simd_helpers` déclare MIT sans notice complète dans sa
+révision publiée ni dans son unique parent. Cargo le déclare comme macro procédurale exécutée à la
+compilation ; son code ajoute des attributs `cfg_attr(target_arch, cold)` à l'élément appelant.
+Le collecteur vérifie ce rôle contre les cibles Cargo et conserve le paquet dans l'inventaire.
+La portée de la notice pour la distribution binaire finale reste à examiner. La référence MIT de SPDX
+garde ses paramètres génériques ; ne pas y substituer des noms ou des années supposés.
+Voir la [preuve de revue](../../artifacts/v1-finalisation/attribution-review-2026-10-17/checkpoint.json)
+et la [référence Rust sur les macros procédurales](https://doc.rust-lang.org/reference/procedural-macros.html).
 
 L'inventaire complet doit aussi couvrir les textes présents dans les archives, les dépendances déjà
 regroupées dans des fichiers JavaScript et les composants tiers imbriqués. Ce dossier seul n'est pas
@@ -42,8 +58,7 @@ modèle correspondent au fichier de l'arbre Git amont et apparaissent une fois d
 Les sources natives examinées sont comparées aux archives Cargo dont les empreintes sont verrouillées.
 La [preuve de collecte](../../artifacts/v1-finalisation/embedded-notices-2026-10-17/checkpoint.json)
 conserve ces vérifications et distingue les fichiers candidats du code effectivement embarqué.
-Le paquet et les 14 attributions ouvertes restent inchangés ; ces documents ne sont pas encore intégrés
-aux ressources distribuées.
+Le paquet reste inchangé ; ces documents ne sont pas encore intégrés aux ressources distribuées.
 
 ## Collecte reproductible
 
@@ -63,9 +78,13 @@ portly wait "$job_id"
 Le dossier annoncé sous `artifacts/distribution-notices/` contient un `NOTICE-DRAFT.md`, un inventaire
 JSON et les textes dédupliqués par leur contenu. Les fichiers amont gardent leurs octets exacts.
 Un brouillon reste marqué `completeForDistribution: false`, même si aucune revue n'est ouverte.
-Sans `--draft`, le collecteur exige un arbre Git propre et des revues terminées ; les 14 attributions
-actuellement ouvertes font échouer cette commande. Une empreinte, un lockfile ou une référence de source
+Sans `--draft`, le collecteur exige un arbre Git propre et des revues terminées ; l'attribution restante
+et les revues globales font encore échouer cette commande. Une empreinte, un lockfile ou une référence de source
 incohérente fait aussi échouer la collecte en mode brouillon.
+
+Le brouillon affiche les licences choisies, le rôle de compilation lorsqu'il est vérifié, la provenance
+des textes et les réserves de revue. Un choix doit être une alternative simple explicitement déclarée :
+les expressions `AND` et `WITH` ne sont pas simplifiées par le collecteur.
 
 Le périmètre conservateur peut inclure du code éliminé au link ou au bundling. La vérification de la
 fermeture finale des dépendances et l'intégration au paquet signé restent nécessaires. La commande

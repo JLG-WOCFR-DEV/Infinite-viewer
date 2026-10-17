@@ -347,6 +347,30 @@
       "bytes": 664,
       "commit": "8a6ce83063d90b91ae2ce59eddb803edd393fca9",
       "url": "https://github.com/open-i18n/rust-unic/blob/8a6ce83063d90b91ae2ce59eddb803edd393fca9/AUTHORS"
+    },
+    {
+      "repo": "madsmtm/objc2",
+      "path": "LICENSE.txt",
+      "expectedBlobSha": "e9ab3babc0d8602b83dccde8a462f8f3dc1e52ad",
+      "file": "texts/e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5.txt",
+      "sha256": "e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5",
+      "bytes": 1066,
+      "origin": "Historical upstream MIT notice, preserved verbatim; not an assertion that Steven Sheldon is the sole author of current crates.",
+      "commit": "757cd841d0293341dbefd9b99d7548dec244ffde",
+      "licenseId": "MIT",
+      "url": "https://github.com/madsmtm/objc2/blob/757cd841d0293341dbefd9b99d7548dec244ffde/LICENSE.txt",
+      "replacedByCommit": "cfb199226661ec6e4939fcd7cd7531b3c5453076"
+    },
+    {
+      "repo": "spdx/license-list-data",
+      "path": "text/Zlib.txt",
+      "expectedBlobSha": "e0e3605ba4269a62d38ef0a510d5e96c0ae009cc",
+      "file": "texts/bfb1112d49db5b1daecdfef24bd7e2f3ea0bafb33aa67aa0ab51e2bf8407c03d.txt",
+      "sha256": "bfb1112d49db5b1daecdfef24bd7e2f3ea0bafb33aa67aa0ab51e2bf8407c03d",
+      "bytes": 838,
+      "origin": "SPDX canonical license terms, not attribution to the authors of the zlib library.",
+      "licenseId": "Zlib",
+      "url": "https://api.github.com/repos/spdx/license-list-data/git/blobs/e0e3605ba4269a62d38ef0a510d5e96c0ae009cc"
     }
   ],
   "supplements": [
@@ -374,13 +398,16 @@
       "commit": "b4167b582b2f75f9a1be75495c41b765344fd03c",
       "path": "crates/block2",
       "authors": ["Mads Marquart <mads@marquart.dk>"],
-      "sourceIndexes": [1, 29],
-      "reviewRequired": [
-        "Upstream provides a license declaration rather than the full MIT notice; preserve the Apple SDK derivation note and review attribution before distribution."
-      ],
+      "sourceIndexes": [1, 29, 34],
+      "reviewRequired": [],
       "packageManifestSha256": "e325c51f01145af3e11f2ee5ce7c47f10697d936c1d90b9ee81a0cf4f700f6d7",
       "publishedManifestSha256": "d18aec0c39956f1a29b6d157c13ec51ce53d7c2a2982c307528215f8870720ac",
-      "vcsMetadataSha256": "5b87885cad87999d141e83cc8af4b073192f584b2b92cea77e2d87636621a264"
+      "vcsMetadataSha256": "5b87885cad87999d141e83cc8af4b073192f584b2b92cea77e2d87636621a264",
+      "selectedLicense": "MIT",
+      "attributionNotes": [
+        "The historical LICENSE.txt was replaced by LICENSE.md in commit cfb199226661ec6e4939fcd7cd7531b3c5453076, present in the history of this published revision. Both texts are retained.",
+        "The license choice does not resolve the upstream Apple SDK derivation question; that question remains in pendingGlobalReview."
+      ]
     },
     {
       "ecosystem": "rust",
@@ -406,13 +433,16 @@
       "commit": "8852b424193ca41602281b3d7540d7c8ed51e49a",
       "path": "crates/dispatch2",
       "authors": ["Mads Marquart <mads@marquart.dk>", "Mary <mary@mary.zone>"],
-      "sourceIndexes": [4, 29],
-      "reviewRequired": [
-        "Upstream provides a license declaration rather than the full MIT notice; preserve the Apple SDK derivation note and review attribution before distribution."
-      ],
+      "sourceIndexes": [4, 29, 34, 35],
+      "reviewRequired": [],
       "packageManifestSha256": "f246cf8997c346fdcabb8925ad5be967f397fd8b92630ef7bcc9bdce5d33f775",
       "publishedManifestSha256": "f6aeef4bfe348b9e65e33db2bfb079be4149f9ab0f4b0b3bf3f5d04c144545af",
-      "vcsMetadataSha256": "26f5e6d699ba3ce13b8eea253ad7a7f7feb9345e9da3c01bb9b9bd911a6a7dba"
+      "vcsMetadataSha256": "26f5e6d699ba3ce13b8eea253ad7a7f7feb9345e9da3c01bb9b9bd911a6a7dba",
+      "selectedLicense": "Zlib",
+      "attributionNotes": [
+        "The historical LICENSE.txt was replaced by LICENSE.md in commit cfb199226661ec6e4939fcd7cd7531b3c5453076, present in the history of this published revision. Both texts are retained.",
+        "The license choice does not resolve the upstream Apple SDK derivation question; that question remains in pendingGlobalReview."
+      ]
     },
     {
       "ecosystem": "rust",
@@ -468,13 +498,16 @@
       "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
       "path": "framework-crates/objc2-app-kit",
       "authors": [],
-      "sourceIndexes": [11, 29],
-      "reviewRequired": [
-        "Upstream provides a license declaration rather than the full MIT notice; preserve the Apple SDK derivation note and review attribution before distribution."
-      ],
+      "sourceIndexes": [11, 29, 34, 35],
+      "reviewRequired": [],
       "packageManifestSha256": "11a761a52774ed9738fb854ba3eecb48fa360b6ce43dddc00c338346853717b5",
       "publishedManifestSha256": "a15eb82815ce282d59a2f5be179556695ce678790129c30e1d86567c1e2c684e",
-      "vcsMetadataSha256": "07762c2a438c287ac124300928c9da0f96cefc1932ff8cadac13716fd1e195eb"
+      "vcsMetadataSha256": "07762c2a438c287ac124300928c9da0f96cefc1932ff8cadac13716fd1e195eb",
+      "selectedLicense": "Zlib",
+      "attributionNotes": [
+        "The historical LICENSE.txt was replaced by LICENSE.md in commit cfb199226661ec6e4939fcd7cd7531b3c5453076, present in the history of this published revision. Both texts are retained.",
+        "The license choice does not resolve the upstream Apple SDK derivation question; that question remains in pendingGlobalReview."
+      ]
     },
     {
       "ecosystem": "rust",
@@ -485,13 +518,16 @@
       "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
       "path": "framework-crates/objc2-core-foundation",
       "authors": [],
-      "sourceIndexes": [11, 29],
-      "reviewRequired": [
-        "Upstream provides a license declaration rather than the full MIT notice; preserve the Apple SDK derivation note and review attribution before distribution."
-      ],
+      "sourceIndexes": [11, 29, 34, 35],
+      "reviewRequired": [],
       "packageManifestSha256": "c0f54260fa1396923f2db4edf1e2d54e8ab09dea214af4b8ce37aaefa7185e60",
       "publishedManifestSha256": "44cd6a4440c3ea1ba85df240ab9b9e7a95da3a5873ce623ac426ac5acfbe507f",
-      "vcsMetadataSha256": "1c1a87985a2bd25015f5e2413f4041379bea0172b2fce88dae3e6482b50aab26"
+      "vcsMetadataSha256": "1c1a87985a2bd25015f5e2413f4041379bea0172b2fce88dae3e6482b50aab26",
+      "selectedLicense": "Zlib",
+      "attributionNotes": [
+        "The historical LICENSE.txt was replaced by LICENSE.md in commit cfb199226661ec6e4939fcd7cd7531b3c5453076, present in the history of this published revision. Both texts are retained.",
+        "The license choice does not resolve the upstream Apple SDK derivation question; that question remains in pendingGlobalReview."
+      ]
     },
     {
       "ecosystem": "rust",
@@ -502,13 +538,16 @@
       "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
       "path": "framework-crates/objc2-core-graphics",
       "authors": [],
-      "sourceIndexes": [11, 29],
-      "reviewRequired": [
-        "Upstream provides a license declaration rather than the full MIT notice; preserve the Apple SDK derivation note and review attribution before distribution."
-      ],
+      "sourceIndexes": [11, 29, 34, 35],
+      "reviewRequired": [],
       "packageManifestSha256": "9756d343dc626faf07cdef1cdef29a2b3efed0f6a2fc44ae35fd828e2f482dc1",
       "publishedManifestSha256": "8156455095991b7501f4fa30bdf29c5a541a41e3c479558e757932b07d0b16d1",
-      "vcsMetadataSha256": "264ea4e6453d508410c33c7e5c05ef71f067cac56efc06603862b36d1fe5dfc3"
+      "vcsMetadataSha256": "264ea4e6453d508410c33c7e5c05ef71f067cac56efc06603862b36d1fe5dfc3",
+      "selectedLicense": "Zlib",
+      "attributionNotes": [
+        "The historical LICENSE.txt was replaced by LICENSE.md in commit cfb199226661ec6e4939fcd7cd7531b3c5453076, present in the history of this published revision. Both texts are retained.",
+        "The license choice does not resolve the upstream Apple SDK derivation question; that question remains in pendingGlobalReview."
+      ]
     },
     {
       "ecosystem": "rust",
@@ -519,13 +558,16 @@
       "commit": "8d214f5477365ffcbcbb7de058c86ed9a518efb7",
       "path": "crates/objc2-encode",
       "authors": ["Mads Marquart <mads@marquart.dk>"],
-      "sourceIndexes": [12, 29],
-      "reviewRequired": [
-        "Upstream provides a license declaration rather than the full MIT notice; preserve the Apple SDK derivation note and review attribution before distribution."
-      ],
+      "sourceIndexes": [12, 29, 34],
+      "reviewRequired": [],
       "packageManifestSha256": "cf9a8cc812710344d7fe618a5e615530baeeceae5c2826b9d5bb557dc419f159",
       "publishedManifestSha256": "12972b1faf213492f9e78226f23642c461284b739f7be5437d9401465a2869a6",
-      "vcsMetadataSha256": "b23c761215887d90ac44e18b18c8b386f93139c65a4a14f110e22405830cb3f1"
+      "vcsMetadataSha256": "b23c761215887d90ac44e18b18c8b386f93139c65a4a14f110e22405830cb3f1",
+      "selectedLicense": "MIT",
+      "attributionNotes": [
+        "The historical LICENSE.txt was replaced by LICENSE.md in commit cfb199226661ec6e4939fcd7cd7531b3c5453076, present in the history of this published revision. Both texts are retained.",
+        "The license choice does not resolve the upstream Apple SDK derivation question; that question remains in pendingGlobalReview."
+      ]
     },
     {
       "ecosystem": "rust",
@@ -536,13 +578,16 @@
       "commit": "8d214f5477365ffcbcbb7de058c86ed9a518efb7",
       "path": "crates/objc2-exception-helper",
       "authors": ["Mads Marquart <mads@marquart.dk>"],
-      "sourceIndexes": [12, 29],
-      "reviewRequired": [
-        "Upstream provides a license declaration rather than the full MIT notice; preserve the Apple SDK derivation note and review attribution before distribution."
-      ],
+      "sourceIndexes": [12, 29, 34, 35],
+      "reviewRequired": [],
       "packageManifestSha256": "11418770c4b19efe4ff9dcbc7a2aebfda1fb1f0eb4291e3225b20aed5c38a515",
       "publishedManifestSha256": "b8bf2ffec7fd293d53a316893362ca12e06c3f1fef1fa2d476161e256214ee6e",
-      "vcsMetadataSha256": "c7e239421c2f7dc6ec239f8d464ca656be3d325c801c780a341dfa99c79a0949"
+      "vcsMetadataSha256": "c7e239421c2f7dc6ec239f8d464ca656be3d325c801c780a341dfa99c79a0949",
+      "selectedLicense": "Zlib",
+      "attributionNotes": [
+        "The historical LICENSE.txt was replaced by LICENSE.md in commit cfb199226661ec6e4939fcd7cd7531b3c5453076, present in the history of this published revision. Both texts are retained.",
+        "The license choice does not resolve the upstream Apple SDK derivation question; that question remains in pendingGlobalReview."
+      ]
     },
     {
       "ecosystem": "rust",
@@ -553,13 +598,16 @@
       "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
       "path": "framework-crates/objc2-foundation",
       "authors": [],
-      "sourceIndexes": [11, 29],
-      "reviewRequired": [
-        "Upstream provides a license declaration rather than the full MIT notice; preserve the Apple SDK derivation note and review attribution before distribution."
-      ],
+      "sourceIndexes": [11, 29, 34],
+      "reviewRequired": [],
       "packageManifestSha256": "eabbe24e325c7b474c6f5de2e955f4f942ecd385608e4b6609b89a1f68ef39cc",
       "publishedManifestSha256": "71158540d55a9b5ce073c856347f0ed1e0e71f4210cfb48a82b1f0e505ba6a50",
-      "vcsMetadataSha256": "de34f3c84d7cb1cafcedb4e83b7efdd64047872566827477b954f8a853536bb1"
+      "vcsMetadataSha256": "de34f3c84d7cb1cafcedb4e83b7efdd64047872566827477b954f8a853536bb1",
+      "selectedLicense": "MIT",
+      "attributionNotes": [
+        "The historical LICENSE.txt was replaced by LICENSE.md in commit cfb199226661ec6e4939fcd7cd7531b3c5453076, present in the history of this published revision. Both texts are retained.",
+        "The license choice does not resolve the upstream Apple SDK derivation question; that question remains in pendingGlobalReview."
+      ]
     },
     {
       "ecosystem": "rust",
@@ -570,13 +618,16 @@
       "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
       "path": "framework-crates/objc2-io-surface",
       "authors": [],
-      "sourceIndexes": [11, 29],
-      "reviewRequired": [
-        "Upstream provides a license declaration rather than the full MIT notice; preserve the Apple SDK derivation note and review attribution before distribution."
-      ],
+      "sourceIndexes": [11, 29, 34, 35],
+      "reviewRequired": [],
       "packageManifestSha256": "b42e1ba685611320fbd2f04586d2c1bda70807f93d127d241c0c5c716b76ec40",
       "publishedManifestSha256": "80c0f7bac2add855807e6abadbc220473b982041b99339bacf17e2885b3752c9",
-      "vcsMetadataSha256": "a68dbb39ef7cfef6062e3d2e49c59539c7a34d70d13c5bdf4a443d2475280011"
+      "vcsMetadataSha256": "a68dbb39ef7cfef6062e3d2e49c59539c7a34d70d13c5bdf4a443d2475280011",
+      "selectedLicense": "Zlib",
+      "attributionNotes": [
+        "The historical LICENSE.txt was replaced by LICENSE.md in commit cfb199226661ec6e4939fcd7cd7531b3c5453076, present in the history of this published revision. Both texts are retained.",
+        "The license choice does not resolve the upstream Apple SDK derivation question; that question remains in pendingGlobalReview."
+      ]
     },
     {
       "ecosystem": "rust",
@@ -587,13 +638,16 @@
       "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
       "path": "framework-crates/objc2-metal",
       "authors": [],
-      "sourceIndexes": [11, 29],
-      "reviewRequired": [
-        "Upstream provides a license declaration rather than the full MIT notice; preserve the Apple SDK derivation note and review attribution before distribution."
-      ],
+      "sourceIndexes": [11, 29, 34, 35],
+      "reviewRequired": [],
       "packageManifestSha256": "8ea9d2d00d2e462d2f1e0a5bb242ccc8753c2bcd3441edd1d2cf05cba69092ff",
       "publishedManifestSha256": "aeaa98ce9f8fb6e92e995b794f49f3a5d0c2a40f443dc2427154b356f5a1b8f8",
-      "vcsMetadataSha256": "ea5eaec8d2785ebed65a43cdf097051d8900c7547797cea4bb3c7ba4476e052a"
+      "vcsMetadataSha256": "ea5eaec8d2785ebed65a43cdf097051d8900c7547797cea4bb3c7ba4476e052a",
+      "selectedLicense": "Zlib",
+      "attributionNotes": [
+        "The historical LICENSE.txt was replaced by LICENSE.md in commit cfb199226661ec6e4939fcd7cd7531b3c5453076, present in the history of this published revision. Both texts are retained.",
+        "The license choice does not resolve the upstream Apple SDK derivation question; that question remains in pendingGlobalReview."
+      ]
     },
     {
       "ecosystem": "rust",
@@ -604,13 +658,16 @@
       "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
       "path": "framework-crates/objc2-quartz-core",
       "authors": [],
-      "sourceIndexes": [11, 29],
-      "reviewRequired": [
-        "Upstream provides a license declaration rather than the full MIT notice; preserve the Apple SDK derivation note and review attribution before distribution."
-      ],
+      "sourceIndexes": [11, 29, 34, 35],
+      "reviewRequired": [],
       "packageManifestSha256": "7af27150fadd5ac0b3e86ec173b4e3e2b0dd42d614de963a0c9f0bf55cc7b4d9",
       "publishedManifestSha256": "ca303efdd2bcb7958d3e0a08f9b7adb327a2942d0730cda5991365c48016f4d4",
-      "vcsMetadataSha256": "d18b21bb115491577880f7f8c491ac10dd8d9947bd27fdc3f6dafcf4cf92b2e9"
+      "vcsMetadataSha256": "d18b21bb115491577880f7f8c491ac10dd8d9947bd27fdc3f6dafcf4cf92b2e9",
+      "selectedLicense": "Zlib",
+      "attributionNotes": [
+        "The historical LICENSE.txt was replaced by LICENSE.md in commit cfb199226661ec6e4939fcd7cd7531b3c5453076, present in the history of this published revision. Both texts are retained.",
+        "The license choice does not resolve the upstream Apple SDK derivation question; that question remains in pendingGlobalReview."
+      ]
     },
     {
       "ecosystem": "rust",
@@ -621,13 +678,16 @@
       "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
       "path": "framework-crates/objc2-web-kit",
       "authors": [],
-      "sourceIndexes": [11, 29],
-      "reviewRequired": [
-        "Upstream provides a license declaration rather than the full MIT notice; preserve the Apple SDK derivation note and review attribution before distribution."
-      ],
+      "sourceIndexes": [11, 29, 34, 35],
+      "reviewRequired": [],
       "packageManifestSha256": "ea592b63600b5ccb95b557ac0b648d922b6da8a5d00992baa1e9e0c634cb3ab3",
       "publishedManifestSha256": "c18d575811ed67608266557f3c5b673b2430accb55c86c6547a833000dd78a40",
-      "vcsMetadataSha256": "af77e35da92d2c30dde7cd40ff3723ce9f312cddb639a388ae447979af630a30"
+      "vcsMetadataSha256": "af77e35da92d2c30dde7cd40ff3723ce9f312cddb639a388ae447979af630a30",
+      "selectedLicense": "Zlib",
+      "attributionNotes": [
+        "The historical LICENSE.txt was replaced by LICENSE.md in commit cfb199226661ec6e4939fcd7cd7531b3c5453076, present in the history of this published revision. Both texts are retained.",
+        "The license choice does not resolve the upstream Apple SDK derivation question; that question remains in pendingGlobalReview."
+      ]
     },
     {
       "ecosystem": "rust",
@@ -638,13 +698,16 @@
       "commit": "8852b424193ca41602281b3d7540d7c8ed51e49a",
       "path": "crates/objc2",
       "authors": ["Mads Marquart <mads@marquart.dk>"],
-      "sourceIndexes": [4, 29],
-      "reviewRequired": [
-        "Upstream provides a license declaration rather than the full MIT notice; preserve the Apple SDK derivation note and review attribution before distribution."
-      ],
+      "sourceIndexes": [4, 29, 34],
+      "reviewRequired": [],
       "packageManifestSha256": "74bfa13bee2c7362432f22886f9749743c78d32eed5916e26a06ff56ae84c901",
       "publishedManifestSha256": "edff06609a6f76ba4aa4ead2f6219826f6c4fd82075fa178029085f37f931536",
-      "vcsMetadataSha256": "45343a7cb8cebbb23c2804f99a14f01f6618ce0956dba62f387fb9ffaf00eff7"
+      "vcsMetadataSha256": "45343a7cb8cebbb23c2804f99a14f01f6618ce0956dba62f387fb9ffaf00eff7",
+      "selectedLicense": "MIT",
+      "attributionNotes": [
+        "The historical LICENSE.txt was replaced by LICENSE.md in commit cfb199226661ec6e4939fcd7cd7531b3c5453076, present in the history of this published revision. Both texts are retained.",
+        "The license choice does not resolve the upstream Apple SDK derivation question; that question remains in pendingGlobalReview."
+      ]
     },
     {
       "ecosystem": "rust",
@@ -684,7 +747,7 @@
       "repository": "https://github.com/sarah-quinones/pulp/",
       "commit": "5eb07fd7b68edf0a5e19f71737d315f72a510295",
       "path": "pulp-wasm-simd-flag",
-      "authors": ["sarah quiñones <sarah@veganb.tw>"],
+      "authors": ["sarah qui\u00f1ones <sarah@veganb.tw>"],
       "sourceIndexes": [15],
       "reviewRequired": [],
       "packageManifestSha256": "54146b6fcfec790328d3a093fc789a209dde6ef387b711f98a5374a5436b2b9f",
@@ -717,11 +780,15 @@
       "authors": ["Luca Barbato <lu_zero@gentoo.org>"],
       "sourceIndexes": [29],
       "reviewRequired": [
-        "The exact upstream revision has no license text or copyright notice. Cargo declares MIT; the canonical MIT reference retains placeholders and is not a completed package notice."
+        "Build-time procedural macro: neither the published revision nor its parent supplies a package-specific MIT notice. The canonical MIT reference still contains placeholders. Resolve the notice or explicitly review its applicability to the final binary distribution before release."
       ],
       "packageManifestSha256": "42364d200c5cc7792960bdf10354a108b6c68ca49f2e1567967e2d5b1dba37a6",
       "publishedManifestSha256": "b41497677a5498040f2eb3fc089e3c2c38c413dca64f41dc57a115e26480461d",
-      "vcsMetadataSha256": "50b2d207be467a8a75522908c5ce1d1298a2cb3f9ea8abe8b3f741d124b6e9c1"
+      "vcsMetadataSha256": "50b2d207be467a8a75522908c5ce1d1298a2cb3f9ea8abe8b3f741d124b6e9c1",
+      "distributionRole": "build-time-proc-macro",
+      "attributionNotes": [
+        "The published Cargo target is a procedural macro. Its inspected source adds cfg_attr(target_arch, cold) attributes to the caller item. This classification does not remove its material from the conservative notice inventory."
+      ]
     },
     {
       "ecosystem": "rust",
@@ -859,6 +926,7 @@
     "Nested third-party code and embedded models",
     "Complete selected-license and attribution review",
     "Source availability notices for MPL dependencies",
-    "Recheck the final signed build dependency graph"
+    "Recheck the final signed build dependency graph",
+    "Resolve the Apple SDK derivation reservation preserved in objc2 LICENSE.md; selecting MIT or Zlib does not settle that upstream question."
   ]
 }

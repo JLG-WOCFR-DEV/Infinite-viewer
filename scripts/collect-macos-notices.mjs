@@ -136,6 +136,24 @@ export async function verifyNoticeInputs(root) {
       'Invalid supplemental source reference.',
     );
     checked(Array.isArray(entry.reviewRequired), 'Missing package attribution status.');
+    if (entry.selectedLicense !== undefined) {
+      const alternatives = typeof entry.license === 'string' ? entry.license.split(' OR ') : [];
+      checked(
+        alternatives.every((value) => /^[A-Za-z0-9.-]+$/u.test(value)) &&
+          alternatives.includes(entry.selectedLicense),
+        'Selected license is not a simple declared alternative.',
+      );
+    }
+    checked(
+      entry.attributionNotes === undefined ||
+        (Array.isArray(entry.attributionNotes) &&
+          entry.attributionNotes.every((note) => typeof note === 'string' && note.length > 0)),
+      'Invalid package attribution notes.',
+    );
+    checked(
+      entry.distributionRole === undefined || entry.distributionRole === 'build-time-proc-macro',
+      'Unsupported distribution role.',
+    );
   }
   for (const entry of availability.packages) {
     checked(
@@ -182,6 +200,43 @@ export function rustNoticePackages(metadata, names = ROOTS) {
     }
   }
   return [...visited].map((id) => packages.get(id)).filter((entry) => entry.source);
+}
+
+export function supplementalNoticeMetadata(pkg, supplemental) {
+  if (!supplemental) return {};
+  checked(
+    supplemental.name === pkg.name &&
+      supplemental.version === pkg.version &&
+      supplemental.license === pkg.license,
+    'Supplemental package identity differs from installed metadata.',
+  );
+  if (supplemental.distributionRole === 'build-time-proc-macro')
+    checked(
+      pkg.targets?.some((target) => target.kind.includes('proc-macro')) &&
+        pkg.targets.every((target) =>
+          target.kind.every((kind) => ['proc-macro', 'test', 'bench', 'example'].includes(kind)),
+        ),
+      'Build-time procedural macro classification differs from Cargo targets.',
+    );
+  return {
+    ...(supplemental.selectedLicense ? { selectedLicense: supplemental.selectedLicense } : {}),
+    ...(supplemental.distributionRole ? { distributionRole: supplemental.distributionRole } : {}),
+    attributionNotes: supplemental.attributionNotes ?? [],
+    reviewRequired: supplemental.reviewRequired,
+  };
+}
+
+function supplementalMaterials(inputs, supplemental) {
+  return (supplemental?.sourceIndexes ?? []).map((index) => {
+    const { source, bytes } = inputs.materials[index];
+    return {
+      sourcePath: source.file,
+      label: `${source.repo}: ${source.path}`,
+      sourceUrl: source.url,
+      ...(source.origin ? { origin: source.origin } : {}),
+      bytes,
+    };
+  });
 }
 
 export function isNoticePath(name) {
@@ -364,7 +419,15 @@ export async function publishNoticeCollection(root, inputs, packages, extras, so
         '',
         `Declared license: ${pkg.license ?? 'missing'}`,
         '',
-        ...pkg.files.map((file) => `- [${file.sourcePath ?? 'Supplemental notice'}](${file.file})`),
+        ...(pkg.selectedLicense ? [`Selected license: ${pkg.selectedLicense}`, ''] : []),
+        ...(pkg.distributionRole ? [`Distribution role: ${pkg.distributionRole}`, ''] : []),
+        ...(pkg.attributionNotes ?? []).flatMap((note) => [note, '']),
+        ...pkg.files.map(
+          (file) =>
+            `- [${file.label ?? file.sourcePath ?? 'Supplemental notice'}](${file.file})` +
+            (file.sourceUrl ? ` ([upstream](${file.sourceUrl}))` : '') +
+            (file.origin ? ` — ${file.origin}` : ''),
+        ),
         '',
       );
     }
@@ -433,18 +496,14 @@ async function collect(root, draft) {
           supplemental.packageManifestSha256 === noticeDigest(await readFile(pkg.manifest_path)),
         'Published Cargo package metadata changed.',
       );
-      for (const index of supplemental.sourceIndexes)
-        materials.push({
-          sourcePath: inputs.materials[index].source.file,
-          sourceUrl: inputs.materials[index].source.url,
-          bytes: inputs.materials[index].bytes,
-        });
     }
+    materials.push(...supplementalMaterials(inputs, supplemental));
     return {
       ecosystem: 'rust',
       name: pkg.name,
       version: pkg.version,
       license: pkg.license,
+      ...supplementalNoticeMetadata(pkg, supplemental),
       materials,
     };
   });
@@ -455,18 +514,13 @@ async function collect(root, draft) {
       const supplemental = inputs.manifest.supplements.find(
         (entry) => entry.ecosystem === 'npm' && entry.name === pkg.name && entry.version === pkg.version,
       );
-      if (supplemental)
-        for (const index of supplemental.sourceIndexes)
-          materials.push({
-            sourcePath: inputs.materials[index].source.file,
-            sourceUrl: inputs.materials[index].source.url,
-            bytes: inputs.materials[index].bytes,
-          });
+      materials.push(...supplementalMaterials(inputs, supplemental));
       return {
         ecosystem: 'npm',
         name: pkg.name,
         version: pkg.version,
         license: pkg.license,
+        ...supplementalNoticeMetadata(pkg, supplemental),
         materials,
       };
     })),
