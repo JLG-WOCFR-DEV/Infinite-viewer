@@ -25,100 +25,148 @@ export function BoardNoteEditor({
   container,
   onClose,
 }: Props) {
-  const { base, draft, setDraft, error, field, valid, busy, uncertain, changed, save, retry, reload } =
-    useNoteEditor({ session, workspace, snapshot, onClose });
-  const fieldId = useId();
-  const errorId = useId();
+  const editor = useNoteEditor({ session, workspace, snapshot, onClose });
+  const { base, field, busy, confirmingDiscard, keepDraftButton, requestClose, settleDiscard } = editor;
   return (
     <Dialog.Root
       open
       onOpenChange={(open) => {
-        if (!open && !busy) onClose();
+        if (!open && !busy) requestClose();
       }}
     >
       <Dialog.Portal container={container}>
         <Dialog.Backdrop {...stylex.props(styles.backdrop)} />
         <Dialog.Popup
           data-testid="board-note-editor"
+          role={confirmingDiscard ? 'alertdialog' : 'dialog'}
           initialFocus={field}
           finalFocus={() => noteEditorReturnFocus(trigger.current, returnFocus.current)}
           {...stylex.props(styles.popup)}
         >
           <Dialog.Title {...stylex.props(styles.title)}>
-            {base.mode === 'create' ? 'Nouvelle note' : 'Modifier la note'}
+            {confirmingDiscard
+              ? 'Abandonner le brouillon ?'
+              : base.mode === 'create'
+                ? 'Nouvelle note'
+                : 'Modifier la note'}
           </Dialog.Title>
           <Dialog.Description {...stylex.props(styles.description)}>
-            {base.mode === 'create'
-              ? 'La note sera ajoutée au centre de la vue.'
-              : 'Le texte appartient à cette note du moodboard.'}
+            {confirmingDiscard
+              ? 'Le texte non enregistré sera perdu.'
+              : base.mode === 'create'
+                ? 'La note sera ajoutée au centre de la vue.'
+                : 'Le texte appartient à cette note du moodboard.'}
           </Dialog.Description>
-          <form onSubmit={(event) => void save(event)} {...stylex.props(styles.form)} aria-busy={busy}>
-            <label htmlFor={fieldId} {...stylex.props(styles.label)}>
-              Texte de la note
-            </label>
-            <textarea
-              ref={field}
-              id={fieldId}
-              data-testid="board-note-draft"
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-              disabled={busy || uncertain}
-              aria-invalid={!valid}
-              aria-describedby={errorId}
-              {...stylex.props(styles.field)}
-            />
-            <p id={errorId} {...stylex.props(valid ? styles.hint : styles.error)}>
-              {valid
-                ? '8 Kio maximum. Les retours à la ligne sont conservés.'
-                : 'Réduisez le texte à 8 Kio et retirez les caractères de contrôle non pris en charge.'}
-            </p>
-            {error ? (
-              <p role="alert" data-testid="board-note-error" {...stylex.props(styles.error)}>
-                {error}
-              </p>
-            ) : null}
-            {uncertain ? (
-              <Button
-                data-testid="board-note-retry"
-                onClick={() => void retry()}
-                disabled={busy}
-                {...stylex.props(styles.button)}
-              >
-                Confirmer l’enregistrement
-              </Button>
-            ) : error ? (
-              <Button
-                data-testid="board-note-reload"
-                onClick={() => void reload()}
-                disabled={busy}
-                {...stylex.props(styles.button)}
-              >
-                {base.mode === 'create'
-                  ? 'Actualiser le placement en conservant le texte'
-                  : 'Abandonner le brouillon et recharger la note'}
-              </Button>
-            ) : null}
+          {confirmingDiscard ? (
             <div {...stylex.props(styles.footer)}>
               <Button
-                data-testid="board-note-cancel"
-                onClick={onClose}
-                disabled={busy}
+                ref={keepDraftButton}
+                data-testid="board-note-keep-draft"
+                onClick={() => settleDiscard(false)}
                 {...stylex.props(styles.button)}
               >
-                {uncertain ? 'Fermer' : 'Annuler'}
+                Continuer à écrire
               </Button>
               <Button
-                type="submit"
-                data-testid="board-note-save"
-                disabled={busy || uncertain || !valid || !changed}
+                data-testid="board-note-discard"
+                onClick={() => settleDiscard(true)}
                 {...stylex.props(styles.button)}
               >
-                {base.mode === 'create' ? 'Ajouter la note' : 'Enregistrer'}
+                Abandonner le brouillon
               </Button>
             </div>
-          </form>
+          ) : (
+            <NoteEditorForm editor={editor} />
+          )}
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>
+  );
+}
+
+function NoteEditorForm({ editor }: { readonly editor: ReturnType<typeof useNoteEditor> }) {
+  const {
+    base,
+    draft,
+    setDraft,
+    error,
+    field,
+    valid,
+    busy,
+    uncertain,
+    changed,
+    save,
+    retry,
+    reload,
+    requestClose,
+  } = editor;
+  const fieldId = useId();
+  const errorId = useId();
+  return (
+    <form onSubmit={(event) => void save(event)} {...stylex.props(styles.form)} aria-busy={busy}>
+      <label htmlFor={fieldId} {...stylex.props(styles.label)}>
+        Texte de la note
+      </label>
+      <textarea
+        ref={field}
+        id={fieldId}
+        data-testid="board-note-draft"
+        value={draft}
+        onChange={(event) => setDraft(event.target.value)}
+        disabled={busy || uncertain}
+        aria-invalid={!valid}
+        aria-describedby={errorId}
+        {...stylex.props(styles.field)}
+      />
+      <p id={errorId} {...stylex.props(valid ? styles.hint : styles.error)}>
+        {valid
+          ? '8 Kio maximum. Les retours à la ligne sont conservés.'
+          : 'Réduisez le texte à 8 Kio et retirez les caractères de contrôle non pris en charge.'}
+      </p>
+      {error ? (
+        <p role="alert" data-testid="board-note-error" {...stylex.props(styles.error)}>
+          {error}
+        </p>
+      ) : null}
+      {uncertain ? (
+        <Button
+          data-testid="board-note-retry"
+          onClick={() => void retry()}
+          disabled={busy}
+          {...stylex.props(styles.button)}
+        >
+          Confirmer l’enregistrement
+        </Button>
+      ) : error ? (
+        <Button
+          data-testid="board-note-reload"
+          onClick={() => void reload()}
+          disabled={busy}
+          {...stylex.props(styles.button)}
+        >
+          {base.mode === 'create'
+            ? 'Actualiser le placement en conservant le texte'
+            : 'Abandonner le brouillon et recharger la note'}
+        </Button>
+      ) : null}
+      <div {...stylex.props(styles.footer)}>
+        <Button
+          data-testid="board-note-cancel"
+          onClick={requestClose}
+          disabled={busy}
+          {...stylex.props(styles.button)}
+        >
+          {uncertain ? 'Fermer' : 'Annuler'}
+        </Button>
+        <Button
+          type="submit"
+          data-testid="board-note-save"
+          disabled={busy || uncertain || !valid || !changed}
+          {...stylex.props(styles.button)}
+        >
+          {base.mode === 'create' ? 'Ajouter la note' : 'Enregistrer'}
+        </Button>
+      </div>
+    </form>
   );
 }

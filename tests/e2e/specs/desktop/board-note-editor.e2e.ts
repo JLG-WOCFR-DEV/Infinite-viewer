@@ -91,6 +91,17 @@ describe('native note editor', function () {
       await expect($('[data-testid="board-note-save"]')).toBeDisabled();
       await browser.keys('Escape');
       await expect($('[data-testid="board-note-editor"]')).not.toExist();
+      await $('[data-testid="board-note-edit"]').click();
+      await replaceBoardNoteDraft('Brouillon natif à conserver');
+      await browser.keys('Escape');
+      await expect($('[data-testid="board-note-keep-draft"]')).toBeFocused();
+      await $('[data-testid="board-note-keep-draft"]').click();
+      await expect($('[data-testid="board-note-draft"]')).toHaveValue('Brouillon natif à conserver');
+      await expect($('[data-testid="board-note-draft"]')).toBeFocused();
+      await $('[data-testid="board-note-cancel"]').click();
+      await $('[data-testid="board-note-discard"]').click();
+      await expect($('[data-testid="board-note-editor"]')).not.toExist();
+      expect(await readNote(boardId, nodeId)).toBe('');
     } finally {
       await browser.tauri.execute(async ({ core }, id) => {
         await core.invoke('viewport_set_scene', {

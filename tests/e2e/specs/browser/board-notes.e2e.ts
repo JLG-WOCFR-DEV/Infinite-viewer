@@ -115,6 +115,25 @@ describe('moodboard note editor', () => {
     await browser.keys('Escape');
     await expect($('[data-testid="board-note-editor"]')).not.toExist();
   });
+  it('protects a typed draft from Escape until the user explicitly discards it', async () => {
+    await openNew('Brouillon à conserver 🙂');
+    await browser.keys('Escape');
+    await expect($('[data-testid="board-note-editor"]')).toBeDisplayed();
+    await expect($('[data-testid="board-note-keep-draft"]')).toBeFocused();
+    await $('[data-testid="board-note-keep-draft"]').click();
+    await expect($('[data-testid="board-note-draft"]')).toHaveValue('Brouillon à conserver 🙂');
+    await expect($('[data-testid="board-note-draft"]')).toBeFocused();
+    await $('[data-testid="board-note-cancel"]').click();
+    await browser.keys('Escape');
+    await expect($('[data-testid="board-note-draft"]')).toHaveValue('Brouillon à conserver 🙂');
+    await browser.keys('Escape');
+    await mkdir('artifacts/browser', { recursive: true });
+    await browser.saveScreenshot('artifacts/browser/board-note-discard-dark.png');
+    await $('[data-testid="board-note-discard"]').click();
+    await expect($('[data-testid="board-note-editor"]')).not.toExist();
+    await expect($('[data-testid="board-note-create"]')).toBeFocused();
+    await expect($('[data-testid="board-node-count"]')).toHaveText('0 éléments');
+  });
   it('preserves the draft after a revision refusal and reloads only through an explicit action', async () => {
     await openNew('Version enregistrée');
     await $('[data-testid="board-note-save"]').click();
@@ -177,6 +196,9 @@ describe('moodboard note editor', () => {
     await mkdir('artifacts/browser', { recursive: true });
     await browser.saveScreenshot('artifacts/browser/board-note-editor-light-compact.png');
     await browser.keys('Escape');
+    await expect($('[data-testid="board-note-keep-draft"]')).toBeFocused();
+    await browser.saveScreenshot('artifacts/browser/board-note-discard-light-compact.png');
+    await $('[data-testid="board-note-discard"]').click();
     await expect($('[data-testid="board-note-editor"]')).not.toExist();
     await expect($('[data-testid="board-note-create"]')).toBeFocused();
     await expect($('[data-testid="board-node-count"]')).toHaveText('0 éléments');

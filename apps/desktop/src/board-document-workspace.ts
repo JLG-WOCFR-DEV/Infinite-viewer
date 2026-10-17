@@ -67,6 +67,8 @@ export class BoardDocumentWorkspace {
   private observedVersion = 0;
   private cameraTargets = new Map<string, BoardCameraPublication>();
   private cameraReads = new Set<string>();
+  private draftProtection: { confirm: () => Promise<boolean> } | null = null;
+  private draftDecisionPending = false;
   constructor(
     private readonly io: DocumentIO = {
       list: listBoardDocuments,
@@ -77,6 +79,28 @@ export class BoardDocumentWorkspace {
     },
   ) {}
   getSnapshot = () => this.state;
+  protectDraft = (confirm: () => Promise<boolean>) => {
+    const protection = { confirm };
+    this.draftProtection = protection;
+    return () => {
+      if (this.draftProtection === protection) this.draftProtection = null;
+    };
+  };
+  private async confirmDraftDeparture(): Promise<boolean> {
+    const protection = this.draftProtection;
+    if (!protection) return true;
+    if (this.draftDecisionPending) return false;
+    this.draftDecisionPending = true;
+    try {
+      const approved = await protection.confirm();
+      return approved && (this.draftProtection === null || this.draftProtection === protection);
+    } catch {
+      this.update({ error: 'Le brouillon est conservé. Revenez à la note pour continuer.' });
+      return false;
+    } finally {
+      this.draftDecisionPending = false;
+    }
+  }
   acceptCameraPublication = (notice: BoardCameraPublication) => {
     const id = notice.boardId.toLowerCase();
     const previous = this.cameraTargets.get(id);
@@ -143,6 +167,13 @@ export class BoardDocumentWorkspace {
     const active = this.state.active;
     const advances =
       active?.boardId.toLowerCase() === latest.boardId.toLowerCase() && active.revision < latest.revision;
+    if (advances && latest.deleted && this.draftProtection) {
+      this.update({
+        documents: this.remember(latest),
+        error: 'Ce moodboard a été retiré. Le brouillon est conservé.',
+      });
+      return;
+    }
     this.update({
       documents: this.remember(latest),
       ...(advances ? this.activePatch(latest.deleted ? null : latest) : {}),
@@ -312,6 +343,8 @@ export class BoardDocumentWorkspace {
       // An uncertain write keeps its exact envelope; refreshing cannot silently discard it.
       const boardId = this.pending?.boardId ?? this.state.active?.boardId;
       const active = boardId ? this.observe(await this.io.read(boardId)) : null;
+      if (active?.deleted && this.draftProtection)
+        throw new Error('Ce moodboard a été retiré. Le brouillon est conservé.');
       const rows = new Map<string, BoardDocumentSummary>();
       for (const row of [...(more ? this.state.documents : []), ...page.documents])
         rows.set(row.boardId.toLowerCase(), this.summary(row));
@@ -330,6 +363,8 @@ export class BoardDocumentWorkspace {
     }
   }
   async open(boardId: string): Promise<void> {
+    if (this.state.busy || this.pending || this.pendingGestureRetry) return;
+    if (this.draftProtection && !(await this.confirmDraftDeparture())) return;
     if (this.state.busy || this.pending || this.pendingGestureRetry) return;
     this.update({ busy: true, error: null });
     const previous = this.state.active;
@@ -355,6 +390,8 @@ export class BoardDocumentWorkspace {
   }
   close = async () => {
     if (this.state.busy || this.pending || this.pendingGestureRetry || !this.state.active) return;
+    if (this.draftProtection && !(await this.confirmDraftDeparture())) return;
+    if (this.state.busy || this.pending || this.pendingGestureRetry || !this.state.active) return;
     const previous = this.state.active;
     this.selectionIntent += 1;
     // Stop issuing scene requests for this document before native departure I/O.
@@ -378,7 +415,11 @@ export class BoardDocumentWorkspace {
       this.update({ error: new BoardCommandRejected('invalidRequest').message });
       return false;
     }
-    return this.submitCommand(command, boardId);
+    // Approval can suspend the request; own its contents before waiting for the editor.
+    const captured = structuredClone(command);
+    if (this.draftProtection && !(await this.confirmDraftDeparture())) return false;
+    if (this.state.busy || this.pending || this.pendingGestureRetry) return false;
+    return this.submitCommand(captured, boardId);
   }
   async editNote(command: BoardNoteCommand, context: ViewportBoardContext): Promise<boolean> {
     if (this.state.busy || this.pending || this.pendingGestureRetry) return false;
@@ -392,7 +433,7 @@ export class BoardDocumentWorkspace {
       this.update({ error: new BoardRevisionConflict().message });
       return false;
     }
-    return this.submitCommand(command, active.boardId, context.revision);
+    return this.submitCommand(structuredClone(command), active.boardId, context.revision);
   }
   private async submitCommand(
     command: BoardUiCommand,
@@ -405,8 +446,8 @@ export class BoardDocumentWorkspace {
     this.update({ busy: true, error: null });
     const previous = creating ? this.state.active : null;
     try {
-      // Own every nested ID/filter/sort before the first asynchronous read or departure.
-      const captured = structuredClone(command);
+      // Both callers own this command before approval or I/O; do not clone large selections twice.
+      const captured = command;
       if (previous) {
         this.update(this.activePatch(null));
         await this.io.leave?.(previous.boardId);
