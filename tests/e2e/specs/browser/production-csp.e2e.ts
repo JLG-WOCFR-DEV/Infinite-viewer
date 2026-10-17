@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 declare global {
   interface Window {
     infiniteViewerCspViolations: string[];
+    infiniteViewerModulePreloadProbe: { attempts: number; completed: number; failed: number };
   }
 }
 
@@ -18,6 +19,25 @@ const execFileAsync = promisify(execFile);
 // A page-loaded script is essential: WebDriver evaluation can bypass the page's eval restriction.
 const evalProbe = `document.documentElement.dataset.cspEval = 'blocked';
 try { document.documentElement.dataset.cspEval = Function('return "allowed"')(); } catch {}`;
+const modulePreloadProbe = `
+const supports = DOMTokenList.prototype.supports;
+DOMTokenList.prototype.supports = function(token) {
+  return token === 'modulepreload' ? false : supports.call(this, token);
+};
+window.infiniteViewerCspViolations = [];
+document.addEventListener('securitypolicyviolation', (event) => {
+  window.infiniteViewerCspViolations.push(event.effectiveDirective);
+});
+const observation = window.infiniteViewerModulePreloadProbe = { attempts: 0, completed: 0, failed: 0 };
+const originalFetch = window.fetch.bind(window);
+window.fetch = (...args) => {
+  observation.attempts += 1;
+  return originalFetch(...args).then((response) => {
+    if (response.ok) observation.completed += 1;
+    else observation.failed += 1;
+    return response;
+  }, (error) => { observation.failed += 1; throw error; });
+};`;
 
 async function address(server: Server): Promise<string> {
   server.listen(0, '127.0.0.1');
@@ -87,7 +107,17 @@ describe('production frontend content policy', () => {
     foreignUrl = await address(foreign);
     site = createServer((request, response) => {
       const name = new URL(request.url ?? '/', 'http://localhost').pathname.slice(1) || 'index.html';
-      const content = name === 'production-csp-probe.js' ? evalProbe : assets.get(name);
+      const content =
+        name === 'production-csp-probe.js'
+          ? evalProbe
+          : name === 'modulepreload-fallback-probe.js'
+            ? modulePreloadProbe
+            : name === 'preload-fallback.html'
+              ? assets
+                  .get('index.html')
+                  ?.toString('utf8')
+                  .replace('<head>', '<head><script src="/modulepreload-fallback-probe.js"></script>')
+              : assets.get(name);
       if (content === undefined) {
         response.writeHead(404);
         response.end();
@@ -149,6 +179,20 @@ describe('production frontend content policy', () => {
     const dark = await $('[data-testid="atlas-app"]').getCSSProperty('background-color');
     expect(light.value).not.toBe(dark.value);
     await $('[data-testid="preferences-done"]').click();
+    expect(await browser.execute(() => window.infiniteViewerCspViolations)).toEqual([]);
+  });
+
+  it('allows Vite to fetch its own modules when native modulepreload support is absent', async () => {
+    await browser.url(`${siteUrl}/preload-fallback.html`);
+    await $('[data-testid="atlas-app"]').waitForDisplayed();
+    await browser.waitUntil(async () => {
+      const state = await browser.execute(() => window.infiniteViewerModulePreloadProbe);
+      return state.attempts > 0 && state.completed + state.failed === state.attempts;
+    });
+    const state = await browser.execute(() => window.infiniteViewerModulePreloadProbe);
+    expect(state.completed).toBeGreaterThan(0);
+    expect(state.completed).toBe(state.attempts);
+    expect(state.failed).toBe(0);
     expect(await browser.execute(() => window.infiniteViewerCspViolations)).toEqual([]);
   });
 
