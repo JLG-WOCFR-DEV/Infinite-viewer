@@ -612,3 +612,60 @@ l'enveloppe incertaine, ordonner les générations, regrouper les intentions, re
 caméra séparée, détecter la fin de mouvement et arbitrer reprise sources/board et nouvelles actions.
 Mesurer alors la durée de vie réelle de sa connexion : le gain de réutilisation ne dispense pas de
 qualifier le premier checkpoint. La recette macOS Close/Quit/crash et la V1 restent ouvertes.
+
+## 15. Checkpoint natif explicite et au départ : propriétaire implémenté
+
+`d1d5b85` conserve l'enveloppe de session jusqu'au commit et à son acquittement natif. L'admission exclut atomiquement tous les producteurs
+d'écritures documentaires pendant ce checkpoint ; un résultat incertain conserve génération, horodatage,
+prédicat et caméra exacts. La disparition de l'IPC ne termine pas son producteur.
+Sauvegarde explicite, départ du board et préparation de Close/Quit utilisent désormais le même
+checkpoint atomique caméra/sélection. L'actif supprimé, masqué ou exclu devient absent avant
+fixation de l'enveloppe ; le prédicat complet reste validé strictement. Un retry ne renormalise pas
+cette enveloppe, même après un Annuler externe qui rendrait l'actif visible.
+
+La [revue Astra en lecture seule](../../artifacts/v1-finalisation/session-native-owner-2026-10-17/astra-review.json) ne relève aucun défaut concret,
+y compris après vérification du refus de publier un ancien reçu lorsque sa revalidation échoue.
+[Preuves du lot](../../artifacts/v1-finalisation/session-native-owner-2026-10-17/checkpoint.json) : onze nouveaux tests application, 305 tests catalogue
+réussis (25 ignorés), 290 application (17 ignorés), 107 navigateur. Production, rustfmt, Clippy strict,
+typage, oxfmt et oxlint passent ; React Doctor reste à 82/100, zéro erreur, 29 avertissements.
+Le rouge historique Photo reste ouvert. Après ces suites, seul le benchmark ignoré a changé :
+emprunt des échantillons pour Clippy puis création des données par les commandes publiques du
+catalogue. Le [manifeste d'écarts](../../artifacts/v1-finalisation/session-native-owner-2026-10-17/post-test-only-change.json) vérifie les trois versions ;
+aucun code produit n'a changé. Les échecs initiaux, dont la fonction SQLite absente dans l'ancienne
+fixture, restent conservés. Le candidat final est `c7c5912`.
+
+[1 024 mesures optimisées appariées](../../artifacts/v1-finalisation/session-native-owner-2026-10-17/optimized-owner-accepted/benchmark.json)
+incluent connexion neuve, normalisation de l'actif, réservation et transaction, avec et sans registre.
+À 100k, checkpoint avec registre : p95 94,74 ms compact, 749,46 ms explicite, maximum
+explicite 1993,84 ms ; témoin explicite direct p95 631,96 ms. Les médianes explicites sont
+215,02 ms avec registre et 218,85 ms en direct. Les paires alternent leur ordre.
+[640 mesures du registre existant](../../artifacts/v1-finalisation/session-native-owner-2026-10-17/optimized-registry/benchmark.json) sont également
+conservées : admission 100k p95 45,96 ms, maximum 103,73 ms. Ces pointes restent ouvertes.
+L'[analyse des mesures](../../artifacts/v1-finalisation/session-native-owner-2026-10-17/benchmark-analysis.json) distingue le temps des échantillons
+de la préparation du corpus. Les anciennes fixtures catalogue ne sont pas un avant identique.
+Capture, hôte, GPU, transport de publication, IPC et fermeture réelle sont exclus ;
+les autres charges de la machine restent non maîtrisées. Aucun budget n'est relâché ou qualifié.
+
+Candidat arm64 reconstruit : 1 141 sources, trois exécutables et dix composants vérifiés.
+Aucune fenêtre ni sonde graphique exécutée. Restent déclenchements automatiques, coalescence,
+ordre des commandes autour des changements de révision caméra, destination installée,
+arbitre global et reprise intégrée. La recette macOS Close/Quit/crash reste nécessaire.
+
+La normalisation de l'actif s'effectue contre la révision capturée et ne réduit pas les exigences du
+prédicat. Le premier checkpoint complet est fixé avant l'appel SQLite ; tous les retries réutilisent
+ses octets, sa génération et son horodatage. Après réponse perdue, l'ancien reçu en mémoire ne dispense
+pas de revalider le reçu durable. Une génération dépassée ou une erreur maintient le blocage et interdit
+la publication. Les verrous de métadonnées ne couvrent ni SQLite, ni l'hôte, ni un await.
+
+La garde native possède l'admission jusqu'à la publication, y compris après annulation de l'attente
+IPC. Le départ réconcilie cette garde avant de figer et recapturer le board sortant. Les tests vérifient
+également qu'une écriture documentaire acceptée auparavant termine avant ce checkpoint.
+
+Le lot n'active pas de sauvegarde en arrière-plan. Une sauvegarde caméra peut avancer la révision :
+l'ordre avec les enveloppes utilisateur immuables doit être défini avant activation. Aucun UUID,
+contenu ou numéro de révision d'une commande acceptée ne doit être réécrit pour contourner un conflit.
+L'installation réussie de la prochaine destination, les destinations explicites Sources/None, une seule
+intention suivante coalescée et l'arbitre global de reprise restent à raccorder. Le lanceur natif hérité
+prépare les autres parcours ; il ne remplace pas une recette dédiée du checkpoint après Close/Quit/crash.
+
+[Ordre de raccordement et scénarios à spécifier](../../artifacts/v1-finalisation/session-native-owner-2026-10-17/next-runtime.json).
