@@ -5,3 +5,5 @@
 *.jpg binary
 *.jpeg binary
 *.webp binary
+# Preserve the exact upstream bytes used by the pinned notice hashes.
+/third_party/distribution-notices/texts/*.txt -text whitespace=-blank-at-eol
