@@ -61,9 +61,45 @@ fn optimized_native_departure_report() -> Result<(), Box<dyn std::error::Error>>
             started.elapsed().as_secs_f64() * 1000.0,
         ));
     }
+    for count in [0, 8, 64] {
+        let state = crate::native_close_state::NativeCloseState::default();
+        let document = Arc::new(NativeAdmission::default());
+        let mut samples = Vec::new();
+        let started = Instant::now();
+        for _ in 0..512 {
+            let activities = (0..count)
+                .map(|_| Ok((gate.activity()?, document.activity()?)))
+                .collect::<Result<Vec<_>, String>>()?;
+            let tick = Instant::now();
+            let work = state
+                .request(crate::native_close_state::CloseTarget::Window, &gate, &document)?
+                .ok_or("missing close producer")?;
+            state.request(
+                crate::native_close_state::CloseTarget::Application,
+                &gate,
+                &document,
+            )?;
+            state.decide(work.id, true)?;
+            state.draining(work.id)?;
+            drop(activities);
+            drop(runtime.block_on(work.application.drain(Duration::from_secs(1)))?);
+            drop(runtime.block_on(work.document.drain(Duration::from_secs(1)))?);
+            state.prepared(work.id)?;
+            state.closing(work.id)?;
+            state.recovering(work.id)?;
+            state.recovered(work, None)?;
+            samples.push(tick.elapsed().as_secs_f64() * 1000.0);
+        }
+        scenarios.push(statistics(
+            &format!("close-coalesce-drain-recover-{count}-paired-leases"),
+            &samples,
+            started.elapsed().as_secs_f64() * 1000.0,
+        ));
+    }
     let files = [
         "apps/desktop/src-tauri/src/native-admission.rs",
         "apps/desktop/src-tauri/src/native-admission-bench.rs",
+        "apps/desktop/src-tauri/src/native-close-state.rs",
         "Cargo.lock",
     ];
     let mut fingerprint = Sha256::new();
@@ -86,7 +122,7 @@ fn optimized_native_departure_report() -> Result<(), Box<dyn std::error::Error>>
         "gitSha":String::from_utf8(git.stdout)?.trim(), "gitDirty":!dirty.stdout.is_empty(),"machine":machine,
         "sourceFiles":files,"sourceFingerprint":format!("{:x}",fingerprint.finalize()),
         "scenarios":scenarios,"hostWorkloadsControlled":false,"existingBudgetChanged":false,
-        "scope":"Admission, synchronous lease release and ready drain only. Excludes producer work, SQLite, GPU, IPC, event delivery, real frame timing and complete window closure. New component has no previous implementation baseline."});
+        "scope":"Admission, synchronous lease release, ready drain, close coalescing and terminal/recovery transitions only. Excludes producer work, cache throughput, SQLite, GPU, IPC, event delivery, worker termination and complete window closure. The close component has no previous implementation baseline; existing admission scenarios remain comparable."});
     std::fs::write(output, serde_json::to_string_pretty(&report)? + "\n")?;
     Ok(())
 }

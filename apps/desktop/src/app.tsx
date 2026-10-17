@@ -1,3 +1,5 @@
+import { useApplicationClose } from './hooks/use-application-close';
+import { ApplicationCloseDialog } from './components/application-close-dialog';
 import { BoardDocuments, BoardToolbar } from './components/board-documents';
 import { useBoardDocuments } from './hooks/use-board-documents';
 import {
@@ -140,6 +142,7 @@ function readInitialScanPage(scanRootId: string) {
 export function App() {
   const baseStores = useApplicationStoreBindings();
   const boards = useBoardDocuments();
+  const applicationClose = useApplicationClose(boards.workspace);
   const boardDocument = boards.snapshot.active;
   const boardActive = boardDocument !== null;
   const boardContext = useMemo(
@@ -1498,6 +1501,7 @@ export function App() {
         onOpenPreferences={() => handlePreferencesOpenChange(true)}
         onRestartMediaWorker={() => void palette.restartWorker()}
       />
+      <ApplicationCloseDialog close={applicationClose} />
     </ApplicationFrame>
   );
 }

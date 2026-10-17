@@ -32,6 +32,10 @@ mod macos_e2e;
 #[cfg(target_os = "macos")]
 mod macos_viewport;
 mod media_worker_host;
+#[path = "native-close.rs"]
+mod native_close;
+#[path = "native-close-state.rs"]
+mod native_close_state;
 mod native_menu;
 #[path = "native-work.rs"]
 mod native_work;
@@ -196,6 +200,9 @@ fn emit_viewport_resume(app: &AppHandle) {
 macro_rules! desktop_invoke_handler {
     ($($extra:path),* $(,)?) => {
         tauri::generate_handler![
+            native_close::app_close_read,
+            native_close::app_close_decide,
+            native_close::app_close_retry,
             viewport_sync,
             viewport_reset_camera,
             viewport_replay_input,
@@ -728,6 +735,26 @@ impl<T> Default for PersistentInitialization<T> {
 }
 
 impl<T: Send + 'static> PersistentInitialization<T> {
+    async fn wait_owned<F, Fut>(
+        &self,
+        timeout: Duration,
+        activity: native_admission::Activity,
+        start: F,
+    ) -> Result<T, String>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<T, String>> + Send + 'static,
+    {
+        self.wait(timeout, || {
+            let work = start();
+            async move {
+                let _activity = activity;
+                work.await
+            }
+        })
+        .await
+    }
+
     async fn wait<F, Fut>(&self, timeout: Duration, start: F) -> Result<T, String>
     where
         F: FnOnce() -> Fut,
@@ -949,6 +976,17 @@ fn ensure_media_dispatch_loop(app: &AppHandle) {
                 continue;
             }
             let events = std::mem::take(&mut pending);
+            // Native-image replies have already been routed by drain_worker_into_diagnostics.
+            // Only optional thumbnail/viewport delivery is suspended during shutdown.
+            let Ok(_activity) = native_work::admission(&app).activity() else {
+                for event in events {
+                    if let Some((_, _, _, _, _, lease, _, _, _)) = media.dispatched_preview_from_event(&event)
+                    {
+                        let _ = media.release_lease(lease.lease_id);
+                    }
+                }
+                continue;
+            };
             let mut viewport_events = Vec::new();
             for event in events {
                 match media.preview_destination(&event) {
@@ -1049,7 +1087,28 @@ async fn viewport_sync(
     state: State<'_, ViewportState>,
     payload: ViewportSyncPayload,
 ) -> Result<ViewportSyncResult, String> {
-    let _activity = state.board_writes.admission.activity()?;
+    let app = window.app_handle().clone();
+    let activity = state.board_writes.admission.activity()?;
+    let initialization = activity.clone();
+    activity
+        .run(async move {
+            viewport_sync_owned(
+                window,
+                app.state::<ViewportState>().inner(),
+                payload,
+                initialization,
+            )
+            .await
+        })
+        .await
+}
+
+async fn viewport_sync_owned(
+    window: WebviewWindow,
+    state: &ViewportState,
+    payload: ViewportSyncPayload,
+    initialization: native_admission::Activity,
+) -> Result<ViewportSyncResult, String> {
     #[cfg(target_os = "macos")]
     let payload = macos_viewport::sync_payload(&window, payload).await?;
     let mut host_guard = state.host.lock().await;
@@ -1063,16 +1122,20 @@ async fn viewport_sync(
         let overlay_input_sender = state.overlay_input_sender.clone();
         let host = state
             .initialization
-            .wait(VIEWPORT_INITIALIZATION_TIMEOUT, move || async move {
-                ViewportHost::new(
-                    initial_window,
-                    &initial_payload,
-                    0,
-                    #[cfg(any(windows, target_os = "linux"))]
-                    overlay_input_sender,
-                )
-                .await
-            })
+            .wait_owned(
+                VIEWPORT_INITIALIZATION_TIMEOUT,
+                initialization,
+                move || async move {
+                    ViewportHost::new(
+                        initial_window,
+                        &initial_payload,
+                        0,
+                        #[cfg(any(windows, target_os = "linux"))]
+                        overlay_input_sender,
+                    )
+                    .await
+                },
+            )
             .await
             .map_err(|error| {
                 eprintln!("viewport initialization failed: {error}");
@@ -1080,17 +1143,17 @@ async fn viewport_sync(
             })?;
         *host_guard = Some(host);
     }
-    ensure_viewport_animation_loop(state.inner());
-    ensure_viewport_presentation_loop(state.inner());
+    ensure_viewport_animation_loop(state);
+    ensure_viewport_presentation_loop(state);
     #[cfg(any(windows, target_os = "linux"))]
-    ensure_overlay_viewport_input_loop(state.inner()).await?;
+    ensure_overlay_viewport_input_loop(state).await?;
 
     let host = host_guard
         .as_mut()
         .ok_or_else(|| "viewport host was not initialized".to_owned())?;
     let result = host.sync(&payload);
-    notify_pending_viewport_presentation(state.inner(), host);
-    notify_viewport_animation(state.inner(), host);
+    notify_pending_viewport_presentation(state, host);
+    notify_viewport_animation(state, host);
     drop(host_guard);
     result
 }
@@ -1351,50 +1414,54 @@ async fn viewport_set_focus_inspect(
 
 #[tauri::command]
 async fn photo_playback_start(
-    state: State<'_, ViewportState>,
-    media: State<'_, MediaWorkerState>,
+    app: AppHandle,
     payload: file_manager::PhotoSelectionPayload,
 ) -> Result<Option<viewport_host::PlaybackSnapshot>, String> {
-    let request_generation = state
-        .playback_request_generation
-        .fetch_add(1, Ordering::AcqRel)
-        .wrapping_add(1);
-    let decoded = media
-        .request_native_media(
-            payload.asset_id,
-            payload.location_key,
-            atlas_media_protocol::MediaJobKind::DecodeAnimation { max_edge: 1024 },
-        )
-        .await?;
-    let media_worker_host::NativeDecodedMedia::Animation {
-        asset_id,
-        animation,
-        lease,
-    } = decoded
-    else {
-        return Ok(None);
-    };
-    let expected_len = u64::from(animation.stride_bytes)
-        * u64::from(animation.height)
-        * animation.frame_durations_us.len() as u64;
-    let bytes = media.read_verified_lease(&lease, asset_id, expected_len);
-    let _release = media.release_lease(lease.lease_id);
-    let bytes = bytes?;
-    if state.playback_request_generation.load(Ordering::Acquire) != request_generation {
-        return Ok(None);
-    }
-    let mut guard = state.host.lock().await;
-    let host = guard.as_mut().ok_or("viewport is unavailable")?;
-    let Some(item_id) = host
-        .resource_item_id(payload.asset_id, payload.location_key)
-        .map(str::to_owned)
-    else {
-        return Ok(None);
-    };
-    let result = host.install_animation(&item_id, animation, bytes.bytes)?;
-    notify_viewport_animation(state.inner(), host);
-    drop(guard);
-    Ok(result)
+    native_work::run(app, move |app| async move {
+        let state = app.state::<ViewportState>();
+        let media = app.state::<MediaWorkerState>();
+        let request_generation = state
+            .playback_request_generation
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
+        let decoded = media
+            .request_native_media(
+                payload.asset_id,
+                payload.location_key,
+                atlas_media_protocol::MediaJobKind::DecodeAnimation { max_edge: 1024 },
+            )
+            .await?;
+        let media_worker_host::NativeDecodedMedia::Animation {
+            asset_id,
+            animation,
+            lease,
+        } = decoded
+        else {
+            return Ok(None);
+        };
+        let expected_len = u64::from(animation.stride_bytes)
+            * u64::from(animation.height)
+            * animation.frame_durations_us.len() as u64;
+        let bytes = media.read_verified_lease(&lease, asset_id, expected_len);
+        let _release = media.release_lease(lease.lease_id);
+        let bytes = bytes?;
+        if state.playback_request_generation.load(Ordering::Acquire) != request_generation {
+            return Ok(None);
+        }
+        let mut guard = state.host.lock().await;
+        let host = guard.as_mut().ok_or("viewport is unavailable")?;
+        let Some(item_id) = host
+            .resource_item_id(payload.asset_id, payload.location_key)
+            .map(str::to_owned)
+        else {
+            return Ok(None);
+        };
+        let result = host.install_animation(&item_id, animation, bytes.bytes)?;
+        notify_viewport_animation(state.inner(), host);
+        drop(guard);
+        Ok(result)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1403,6 +1470,7 @@ async fn photo_playback_action(
     action: String,
     value: Option<f64>,
 ) -> Result<Option<viewport_host::PlaybackSnapshot>, String> {
+    let _activity = state.board_writes.admission.activity()?;
     if action == "stop" {
         state.playback_request_generation.fetch_add(1, Ordering::AcqRel);
     }
@@ -1517,6 +1585,7 @@ struct PreviewCacheBudgetPayload {
     reason = "Tauri injects AppHandle by value and deserializes the budget payload"
 )]
 fn preview_cache_set_budget(app: AppHandle, payload: PreviewCacheBudgetPayload) -> Result<u64, String> {
+    let _activity = native_work::admission(&app).activity()?;
     app.state::<PreviewCacheBudgetState>()
         .set(&app, payload.budget_bytes)
 }
@@ -1623,7 +1692,10 @@ async fn viewport_ingest_preview(
     app: AppHandle,
     payload: ViewportIngestPreviewPayload,
 ) -> Result<PreviewIngestResult, String> {
-    ingest_dispatched_preview(&app, payload).await
+    native_work::run(app, move |app| async move {
+        ingest_dispatched_preview(&app, payload).await
+    })
+    .await
 }
 
 /// Search thumbnails use the same lease check and cache write as viewport previews.
@@ -1862,49 +1934,54 @@ async fn ingest_dispatched_preview(
 #[tauri::command]
 async fn viewport_load_cached_preview(
     app: AppHandle,
-    state: State<'_, ViewportState>,
-    media_state: State<'_, MediaWorkerState>,
     asset_id: uuid::Uuid,
     location_key: uuid::Uuid,
     geometry_revision: u64,
     lod: u16,
     relative_path: Option<String>,
 ) -> Result<Option<ViewportSyncResult>, String> {
-    let lookup_app = app.clone();
-    let path = tokio::task::spawn_blocking(move || -> Result<Option<std::path::PathBuf>, String> {
-        relative_path.map_or_else(
-            || find_preview_path(&lookup_app, asset_id, location_key, geometry_revision, lod),
-            |path| Ok(Some(std::path::PathBuf::from(path))),
-        )
+    native_work::run(app, move |app| async move {
+        let state = app.state::<ViewportState>();
+        let media_state = app.state::<MediaWorkerState>();
+        let lookup_app = app.clone();
+        let path = tokio::task::spawn_blocking(move || -> Result<Option<std::path::PathBuf>, String> {
+            relative_path.map_or_else(
+                || find_preview_path(&lookup_app, asset_id, location_key, geometry_revision, lod),
+                |path| Ok(Some(std::path::PathBuf::from(path))),
+            )
+        })
+        .await
+        .map_err(|error| format!("cached preview lookup task failed: {error}"))??;
+        let Some(path) = path else {
+            return Ok(None);
+        };
+        let resolver = media_state.source_resolver()?;
+        tokio::task::spawn_blocking(move || resolver.validate_location(asset_id, location_key))
+            .await
+            .map_err(|error| format!("media source validation task failed: {error}"))??;
+        let cache_app = app.clone();
+        let preview =
+            tokio::task::spawn_blocking(move || load_preview(&cache_app, asset_id, location_key, &path))
+                .await
+                .map_err(|error| format!("cached preview task failed: {error}"))??;
+        let mut host_guard = state.host.lock().await;
+        match host_guard.as_mut() {
+            Some(host) => {
+                let result = host.queue_resource_preview(
+                    asset_id,
+                    location_key,
+                    lod,
+                    preview.width,
+                    preview.height,
+                    preview.pixels,
+                );
+                notify_pending_viewport_presentation(state.inner(), host);
+                result
+            }
+            None => Err("viewport host must be initialized before loading cached previews".to_owned()),
+        }
     })
     .await
-    .map_err(|error| format!("cached preview lookup task failed: {error}"))??;
-    let Some(path) = path else {
-        return Ok(None);
-    };
-    let resolver = media_state.source_resolver()?;
-    tokio::task::spawn_blocking(move || resolver.validate_location(asset_id, location_key))
-        .await
-        .map_err(|error| format!("media source validation task failed: {error}"))??;
-    let preview = tokio::task::spawn_blocking(move || load_preview(&app, asset_id, location_key, &path))
-        .await
-        .map_err(|error| format!("cached preview task failed: {error}"))??;
-    let mut host_guard = state.host.lock().await;
-    match host_guard.as_mut() {
-        Some(host) => {
-            let result = host.queue_resource_preview(
-                asset_id,
-                location_key,
-                lod,
-                preview.width,
-                preview.height,
-                preview.pixels,
-            );
-            notify_pending_viewport_presentation(state.inner(), host);
-            result
-        }
-        None => Err("viewport host must be initialized before loading cached previews".to_owned()),
-    }
 }
 
 #[tauri::command]
@@ -2020,6 +2097,9 @@ fn queue_source_notice(app: &AppHandle, notice: Option<source_intake::SourceInta
 
 fn dispatch_open_paths(app: &AppHandle, paths: &[PathBuf], startup: bool) {
     use source_intake::{SourceFolderIntake, SourceIntakeNotice};
+    let Ok(_activity) = native_work::admission(app).activity() else {
+        return;
+    };
     let reject = |code: &str| {
         queue_source_notice(
             app,
@@ -2257,6 +2337,7 @@ pub fn run() -> Result<(), tauri::Error> {
         .manage(source_intake::SourceIntakeState::default())
         .manage(LibraryWatchState::default())
         .manage(native_work::NativeWorkState::default())
+        .manage(native_close_state::NativeCloseState::default())
         .manage(RenameCommandState::default())
         .manage(SourceQueryRenameCommandState::default());
     #[cfg(feature = "e2e")]
@@ -2319,6 +2400,7 @@ pub fn run() -> Result<(), tauri::Error> {
     let builder = builder.invoke_handler(desktop_invoke_handler![]);
 
     builder.build(desktop_context())?.run(|app, event| {
+        native_close::handle_event(app, &event);
         #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
         if let tauri::RunEvent::Opened { urls } = &event {
             let paths = urls
@@ -2350,6 +2432,41 @@ mod viewport_initialization_tests {
     use tokio::sync::Notify;
 
     use super::PersistentInitialization;
+
+    #[tokio::test]
+    async fn timed_out_initialization_keeps_shutdown_waiting_for_its_native_producer() -> Result<(), String> {
+        use std::{future::Future, task::Poll};
+        let initialization = PersistentInitialization::default();
+        let admission = Arc::new(crate::native_admission::NativeAdmission::default());
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let result = initialization
+            .wait_owned(Duration::ZERO, admission.activity()?, move || async move {
+                wait.await.map_err(|_| "missing initialization release")?;
+                Ok(7_u8)
+            })
+            .await;
+        assert!(result.is_err());
+        let departure = admission.shutdown()?;
+        let mut drain = std::pin::pin!(departure.drain(Duration::from_secs(1)));
+        let pending = std::future::poll_fn(|cx| Poll::Ready(drain.as_mut().poll(cx).is_pending())).await;
+        release
+            .send(())
+            .map_err(|()| "initialization producer disappeared")?;
+        drop(drain.await?);
+        assert!(
+            pending,
+            "timeout must not let shutdown overtake a native constructor"
+        );
+        assert_eq!(
+            initialization
+                .wait(Duration::from_secs(1), || async {
+                    Err("unexpected second constructor".into())
+                })
+                .await?,
+            7
+        );
+        Ok(())
+    }
 
     #[tokio::test]
     async fn timeout_keeps_the_same_initialization_work_alive() -> Result<(), String> {

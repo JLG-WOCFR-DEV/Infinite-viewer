@@ -22,6 +22,7 @@ struct State {
     latest: Option<u64>,
     active: usize,
     exclusive: bool,
+    shutdown: bool,
 }
 
 impl NativeAdmission {
@@ -54,10 +55,24 @@ impl NativeAdmission {
     }
 
     pub fn depart(self: &Arc<Self>) -> Result<Departure, String> {
+        self.begin_departure(false)
+    }
+
+    /// A system-close owner cannot be superseded by a document navigation.
+    /// The close coordinator coalesces requests and retains this lease through actual exit.
+    pub fn shutdown(self: &Arc<Self>) -> Result<Departure, String> {
+        self.begin_departure(true)
+    }
+
+    fn begin_departure(self: &Arc<Self>, shutdown: bool) -> Result<Departure, String> {
         let mut state = self.state.lock().map_err(|_| UNAVAILABLE)?;
+        if state.shutdown {
+            return Err(CLOSED.into());
+        }
         state.epoch = state.epoch.checked_add(1).ok_or(UNAVAILABLE)?;
         let epoch = state.epoch;
         state.latest = Some(epoch);
+        state.shutdown = shutdown;
         drop(state);
         self.changed.notify_waiters();
         Ok(Departure(Arc::new(DepartureLease {
@@ -105,6 +120,7 @@ impl Drop for DepartureLease {
             && state.latest == Some(self.epoch)
         {
             state.latest = None;
+            state.shutdown = false;
         }
         self.admission.changed.notify_waiters();
     }

@@ -165,11 +165,18 @@ pub fn preview_cache_e2e_snapshot(app: &AppHandle) -> Result<PreviewCacheE2eSnap
 }
 
 pub fn schedule_preview_cache_maintenance(app: AppHandle) {
+    let Ok(activity) = crate::native_work::admission(&app).activity() else {
+        return;
+    };
     let budget_bytes = app
         .try_state::<PreviewCacheBudgetState>()
         .map_or(DEFAULT_PREVIEW_CACHE_BUDGET_BYTES, |state| state.get());
     let _maintenance_task = tauri::async_runtime::spawn(async move {
-        let result = tokio::task::spawn_blocking(move || maintain_preview_cache(&app, budget_bytes)).await;
+        let result = tokio::task::spawn_blocking(move || {
+            let _activity = activity;
+            maintain_preview_cache(&app, budget_bytes)
+        })
+        .await;
         match result {
             Ok(Ok(report)) => {
                 if report.stale_records_removed > 0

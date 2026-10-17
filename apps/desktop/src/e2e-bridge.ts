@@ -1,3 +1,4 @@
+import { installApplicationCloseFixture } from './application-close-e2e-adapter';
 import {
   LIBRARY_COMMANDS,
   TrashHistoryEntrySchema,
@@ -115,6 +116,9 @@ interface InfiniteViewerE2EBridge {
   readonly setBoardGestureAnswer: (count: number | null) => void;
   readonly getBoardGestureRequests: () => unknown;
   readonly getBoardLastRequest: () => unknown;
+  readonly requestClose: (target: 'window' | 'application') => void;
+  readonly getCloseDecisions: () => Array<{ requestId: string; approved: boolean }>;
+  readonly failClose: () => void;
   readonly setBoardDocuments: (documents: unknown, failure?: boolean) => void;
   readonly setBoardNoteOutcome: (outcome: 'revision' | 'lostReply' | null) => void;
   readonly getBoardNotes: (boardId: string) => Array<[string, string]>;
@@ -846,6 +850,7 @@ export function installE2EBridge(): void {
     },
   });
   window.infiniteViewerE2E = {
+    ...installApplicationCloseFixture(),
     setBoardDocuments,
     setBoardNoteOutcome,
     getBoardNotes,

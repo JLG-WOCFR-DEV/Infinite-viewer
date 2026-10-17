@@ -38,37 +38,46 @@ fn color_connection(app: &AppHandle) -> Result<Connection, String> {
 }
 
 #[tauri::command]
-pub async fn photo_edit_read(
-    app: AppHandle,
-    state: State<'_, ViewportState>,
-    payload: PhotoSelectionPayload,
-) -> Result<[i16; 3], String> {
-    let asset_id = color_recipe_key(&app, payload)?;
-    let color = tokio::task::spawn_blocking(move || {
-        color_connection(&app)?
-            .query_row(
-                "SELECT exposure, contrast, saturation FROM photo_color_recipes WHERE asset_id = ?1",
-                [asset_id],
-                |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?]),
-            )
-            .optional()
-            .map(|color| color.unwrap_or([0, 1000, 1000]))
-            .map_err(|_| "Color settings could not be read".to_owned())
+pub async fn photo_edit_read(app: AppHandle, payload: PhotoSelectionPayload) -> Result<[i16; 3], String> {
+    crate::native_work::run(app, move |app| async move {
+        let state_app = app.clone();
+        let state = state_app.state::<ViewportState>();
+        let asset_id = color_recipe_key(&app, payload)?;
+        let color = tokio::task::spawn_blocking(move || {
+            color_connection(&app)?
+                .query_row(
+                    "SELECT exposure, contrast, saturation FROM photo_color_recipes WHERE asset_id = ?1",
+                    [asset_id],
+                    |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?]),
+                )
+                .optional()
+                .map(|color| color.unwrap_or([0, 1000, 1000]))
+                .map_err(|_| "Color settings could not be read".to_owned())
+        })
+        .await
+        .map_err(|_| "Color settings were interrupted")??;
+        if !viewport_engine::valid_photo_color(color) {
+            return Err("Invalid saved color settings".to_owned());
+        }
+        if let Some(host) = state.host.lock().await.as_mut() {
+            host.set_resource_photo_color(payload.asset_id, payload.location_key, color)?;
+        }
+        Ok(color)
     })
     .await
-    .map_err(|_| "Color settings were interrupted")??;
-    if !viewport_engine::valid_photo_color(color) {
-        return Err("Invalid saved color settings".to_owned());
-    }
-    if let Some(host) = state.host.lock().await.as_mut() {
-        host.set_resource_photo_color(payload.asset_id, payload.location_key, color)?;
-    }
-    Ok(color)
 }
 
 #[tauri::command]
 pub async fn photo_edit_preview(
     state: State<'_, ViewportState>,
+    payload: PhotoSelectionPayload,
+    color: [i16; 3],
+) -> Result<(), String> {
+    let _activity = state.board_writes.admission.activity()?;
+    apply_photo_preview(state.inner(), payload, color).await
+}
+async fn apply_photo_preview(
+    state: &ViewportState,
     payload: PhotoSelectionPayload,
     color: [i16; 3],
 ) -> Result<(), String> {
@@ -95,7 +104,7 @@ pub async fn photo_edit_save(
     }
     let asset_id = color_recipe_key(&app, payload)?;
     tokio::task::spawn_blocking(move || color_connection(&app)?.execute("INSERT INTO photo_color_recipes(asset_id, exposure, contrast, saturation) VALUES (?1,?2,?3,?4) ON CONFLICT(asset_id) DO UPDATE SET exposure=excluded.exposure, contrast=excluded.contrast, saturation=excluded.saturation", params![asset_id,color[0],color[1],color[2]]).map(|_| ()).map_err(|_| "Color settings could not be saved".to_owned())).await.map_err(|_| "Color settings were interrupted")??;
-    photo_edit_preview(state, payload, color).await
+    apply_photo_preview(state.inner(), payload, color).await
     }).await
 }
 

@@ -48,6 +48,12 @@ async function openNew(text: string) {
   await expect($('[data-testid="board-note-draft"]')).toBeFocused();
   await replaceBoardNoteDraft(text);
 }
+const requestClose = async (target: 'window' | 'application') =>
+  browser.execute((value) => {
+    const bridge = Reflect.get(window, 'infiniteViewerE2E');
+    Reflect.apply(Reflect.get(bridge, 'requestClose'), bridge, [value]);
+  }, target);
+
 describe('moodboard note editor', () => {
   beforeEach(async () => {
     await browser.setWindowSize(1440, 1000);
@@ -69,6 +75,39 @@ describe('moodboard note editor', () => {
     await $('[data-testid="board-name"]').setValue('Notes du voyage');
     await $('[data-testid="board-save-name"]').click();
     await $('[data-testid="board-toolbar"]').waitForDisplayed();
+  });
+  it('protects a draft during coalesced native close requests and restores editing after a failed close', async () => {
+    await openNew('Brouillon à conserver');
+    await requestClose('window');
+    await requestClose('application');
+    await $('[data-testid="board-note-keep-draft"]').waitForDisplayed();
+    await expect($('[data-testid="board-note-keep-draft"]')).toBeFocused();
+    await $('[data-testid="board-note-keep-draft"]').click();
+    await $('[data-testid="board-note-draft"]').waitForEnabled();
+    await expect($('[data-testid="board-note-draft"]')).toHaveValue('Brouillon à conserver');
+    await requestClose('window');
+    await $('[data-testid="board-note-discard"]').click();
+    await $('[data-testid="application-close-dialog"]').waitForDisplayed();
+    await mkdir('artifacts/browser', { recursive: true });
+    await browser.saveScreenshot('artifacts/browser/application-close-pending.png');
+    await expect($('[data-testid="board-note-editor"]')).not.toExist();
+    await browser.execute(() => {
+      const bridge = Reflect.get(window, 'infiniteViewerE2E');
+      Reflect.apply(Reflect.get(bridge, 'failClose'), bridge, []);
+    });
+    await $('[data-testid="application-close-continue"]').waitForDisplayed();
+    await browser.saveScreenshot('artifacts/browser/application-close-failed.png');
+    await $('[data-testid="application-close-continue"]').click();
+    await $('[data-testid="board-note-create"]').waitForEnabled();
+    await openNew('Nouvelle note après récupération');
+    const decisions = await browser.execute(() => {
+      const bridge = Reflect.get(window, 'infiniteViewerE2E');
+      return Reflect.apply(Reflect.get(bridge, 'getCloseDecisions'), bridge, []);
+    });
+    expect(decisions).toEqual([
+      { requestId: expect.any(String), approved: false },
+      { requestId: expect.any(String), approved: true },
+    ]);
   });
   it('creates, edits, undoes and reopens a Unicode note with keyboard focus owned by its editor', async () => {
     const text = '  Été\n中文 🙂 <b>texte brut</b>  ';

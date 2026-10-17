@@ -20,6 +20,7 @@ use tauri::AppHandle;
 use uuid::Uuid;
 
 use crate::library_commands::catalog_database_path;
+use crate::native_admission::NativeAdmission;
 
 const CANONICAL_SIDECAR_DIR_ENV: &str = "INFINITE_VIEWER_FILE_TYPE_SIDECAR_DIR";
 const COMPATIBILITY_SIDECAR_DIR_ENV: &str = "ATLAS_FILE_TYPE_SIDECAR_DIR";
@@ -36,12 +37,13 @@ const SCHEDULER_CACHE: usize = 128;
 /// Detection is optional and fail-closed: a missing or untrusted sidecar leaves this host disabled
 /// without affecting scan success. Magika is Apache-2.0, so presence of the application-owned
 /// sidecar and pinned ONNX Runtime is sufficient; there is no product-activation gate.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct FileTypeHostState {
     initialization: Arc<Mutex<FileTypeHostInitialization>>,
+    admission: Arc<NativeAdmission>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 enum FileTypeHostInitialization {
     /// Optional detection is not configured for this runtime.
     #[default]
@@ -66,9 +68,9 @@ pub enum FileTypeHostNotification {
 }
 
 /// Exclusive Magika coordinator bound to one catalogue connection.
-#[derive(Debug)]
 pub struct FileTypeHost {
     coordinator: FileTypeCoordinator,
+    supervisor: FileTypeSupervisor,
     control: Mutex<FileTypeCoordinationControl>,
 }
 
@@ -85,15 +87,31 @@ impl FileTypeHostState {
     #[must_use]
     pub fn start(app: &AppHandle) -> Self {
         let app = app.clone();
-        Self::start_with(move || Self::discover(&app))
+        Self::start_owned(crate::native_work::admission(&app), move || Self::discover(&app))
     }
 
+    #[cfg(test)]
     fn start_with(initialize: impl FnOnce() -> Option<FileTypeHost> + Send + 'static) -> Self {
+        Self::start_owned(Arc::default(), initialize)
+    }
+
+    fn start_owned(
+        admission: Arc<NativeAdmission>,
+        initialize: impl FnOnce() -> Option<FileTypeHost> + Send + 'static,
+    ) -> Self {
+        let Ok(activity) = admission.activity() else {
+            return Self {
+                admission,
+                ..Self::default()
+            };
+        };
         let state = Self {
             initialization: Arc::new(Mutex::new(FileTypeHostInitialization::Loading(None))),
+            admission,
         };
         let startup = state.clone();
         drop(tauri::async_runtime::spawn_blocking(move || {
+            let _activity = activity;
             let initialized = initialize();
             let _ = startup.complete_initialization(initialized);
         }));
@@ -124,9 +142,59 @@ impl FileTypeHostState {
             FileTypeHostInitialization::Ready,
         );
         // Admit the retained generation before a later scan can replace its coordination control.
-        let notification = pending.map(|(root_id, generation)| initialization.notify(root_id, generation));
+        let notification =
+            pending.map(|(root_id, generation)| initialization.notify(root_id, generation, &self.admission));
         drop(initialization);
         notification
+    }
+
+    /// Called after application admission is closed; accepted publications retain their leases.
+    pub fn cancel_background(&self) -> Result<(), String> {
+        let initialization = self
+            .initialization
+            .lock()
+            .map_err(|_| "file type host unavailable")?;
+        if let FileTypeHostInitialization::Ready(host) = &*initialization {
+            let _ = host
+                .control
+                .lock()
+                .map_err(|_| "file type control unavailable")?
+                .shutdown();
+        }
+        drop(initialization);
+        Ok(())
+    }
+
+    /// Blocking and explicit: never rely on managed-state Drop during process exit.
+    pub fn stop_after_drain(&self) -> Result<(), String> {
+        let retired = {
+            let mut initialization = self
+                .initialization
+                .lock()
+                .map_err(|_| "file type host unavailable")?;
+            std::mem::take(&mut *initialization)
+        };
+        if let FileTypeHostInitialization::Ready(host) = retired {
+            host.supervisor
+                .shutdown()
+                .map_err(|_| "file type process shutdown failed")?;
+        }
+        Ok(())
+    }
+
+    /// Optional discovery can be disabled, as on startup. Runs while close still owns admission.
+    pub fn restore_after_failed_close(&self, app: &AppHandle) -> Result<(), String> {
+        let discovered = Self::discover(app);
+        let mut initialization = self
+            .initialization
+            .lock()
+            .map_err(|_| "file type host unavailable")?;
+        *initialization = discovered.map_or(
+            FileTypeHostInitialization::Disabled,
+            FileTypeHostInitialization::Ready,
+        );
+        drop(initialization);
+        Ok(())
     }
 
     /// Accepts an authoritative generation notification without making scan success depend on the
@@ -136,19 +204,24 @@ impl FileTypeHostState {
         let Ok(mut initialization) = self.initialization.lock() else {
             return FileTypeHostNotification::Unavailable;
         };
-        initialization.notify(root_id, generation)
+        initialization.notify(root_id, generation, &self.admission)
     }
 }
 
 impl FileTypeHostInitialization {
-    fn notify(&mut self, root_id: Uuid, generation: Uuid) -> FileTypeHostNotification {
+    fn notify(
+        &mut self,
+        root_id: Uuid,
+        generation: Uuid,
+        admission: &Arc<NativeAdmission>,
+    ) -> FileTypeHostNotification {
         match self {
             Self::Disabled => FileTypeHostNotification::Disabled,
             Self::Loading(pending) => {
                 *pending = Some((root_id, generation));
                 FileTypeHostNotification::Deferred
             }
-            Self::Ready(host) => host.schedule(root_id, generation),
+            Self::Ready(host) => host.schedule(root_id, generation, admission),
         }
     }
 }
@@ -169,8 +242,11 @@ impl FileTypeHost {
             SupervisorConfig::new(REQUEST_TIMEOUT, TERMINATION_GRACE, IDLE_TIMEOUT, STDERR_LIMIT)
                 .map_err(|_error| FileTypeHostError::Unavailable)?;
         let supervisor = FileTypeSupervisor::new(spec, supervisor_config);
-        let detector =
-            SidecarFileTypeDetector::with_descriptors(supervisor, protocol_descriptor, cache_descriptor);
+        let detector = SidecarFileTypeDetector::with_descriptors(
+            supervisor.clone(),
+            protocol_descriptor,
+            cache_descriptor,
+        );
         let scheduler_config = DeferredFileTypeSchedulerConfig::new(
             REQUEST_TIMEOUT,
             SCHEDULER_CONCURRENCY,
@@ -182,11 +258,20 @@ impl FileTypeHost {
             DeferredFileTypeScheduler::new(Arc::new(detector) as Arc<dyn FileTypeDetector>, scheduler_config);
         Ok(Self {
             coordinator: FileTypeCoordinator::new(catalog, scheduler),
+            supervisor,
             control: Mutex::new(FileTypeCoordinationControl::default()),
         })
     }
 
-    fn schedule(&self, root_id: Uuid, generation: Uuid) -> FileTypeHostNotification {
+    fn schedule(
+        &self,
+        root_id: Uuid,
+        generation: Uuid,
+        admission: &Arc<NativeAdmission>,
+    ) -> FileTypeHostNotification {
+        let Ok(activity) = admission.activity() else {
+            return FileTypeHostNotification::Unavailable;
+        };
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return FileTypeHostNotification::Unavailable;
         };
@@ -199,6 +284,7 @@ impl FileTypeHost {
         drop(control);
         let coordinator = self.coordinator.clone();
         drop(handle.spawn(async move {
+            let _activity = activity;
             let _ = coordinator.run(root_id, generation, &next).await;
         }));
         FileTypeHostNotification::Started
@@ -319,9 +405,55 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test]
+    async fn shutdown_retains_optional_discovery_until_its_blocking_producer_returns() -> Result<(), String> {
+        let admission = Arc::new(NativeAdmission::default());
+        let (entered, ready) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let host = FileTypeHostState::start_owned(Arc::clone(&admission), move || {
+            let _ = entered.send(());
+            let _ = wait.recv_timeout(Duration::from_secs(5));
+            None
+        });
+        ready.await.map_err(|_| "discovery did not start")?;
+        let departure = admission.shutdown()?;
+        host.cancel_background()?;
+        let mut drain = std::pin::pin!(departure.drain(Duration::from_secs(5)));
+        let pending = std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(std::future::Future::poll(drain.as_mut(), cx).is_pending())
+        })
+        .await;
+        release.send(()).map_err(|_| "discovery release lost")?;
+        drop(drain.await?);
+        assert!(
+            pending,
+            "blocking discovery must remain owned after close admission"
+        );
+        host.stop_after_drain()?;
+        host.stop_after_drain()?;
+        Ok(())
+    }
+
+    #[test]
+    fn shutdown_refuses_new_optional_discovery() -> Result<(), String> {
+        let admission = Arc::new(NativeAdmission::default());
+        let departure = admission.shutdown()?;
+        let invoked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let observed = Arc::clone(&invoked);
+        let host = FileTypeHostState::start_owned(Arc::clone(&admission), move || {
+            observed.store(true, std::sync::atomic::Ordering::Release);
+            None
+        });
+        host.stop_after_drain()?;
+        assert!(!invoked.load(std::sync::atomic::Ordering::Acquire));
+        drop(departure);
+        Ok(())
+    }
+
     fn ready_host(host: FileTypeHost) -> FileTypeHostState {
         FileTypeHostState {
             initialization: Arc::new(Mutex::new(FileTypeHostInitialization::Ready(host))),
+            ..FileTypeHostState::default()
         }
     }
 
@@ -330,6 +462,7 @@ mod tests {
             initialization: Arc::new(Mutex::new(FileTypeHostInitialization::Loading(Some((
                 root_id, generation,
             ))))),
+            ..FileTypeHostState::default()
         }
     }
 

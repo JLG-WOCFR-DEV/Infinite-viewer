@@ -41,5 +41,5 @@ export function useBoardDocuments() {
       stop?.();
     };
   }, [workspace, available]);
-  return { workspace, snapshot, available };
+  return { workspace, snapshot: snapshot.closing ? { ...snapshot, busy: true } : snapshot, available };
 }

@@ -429,6 +429,7 @@ pub fn viewer_snapshot(state: State<'_, ViewerSessionState>) -> Result<Option<Vi
     reason = "Tauri injects managed State by value for the native command"
 )]
 pub fn viewer_set_wrap(app: AppHandle, wrap: bool) -> Result<Option<ViewerSessionPage>, String> {
+    let _activity = crate::native_work::admission(&app).activity()?;
     let state = app.state::<ViewerSessionState>();
     let page = state.set_wrap_navigation(wrap)?;
     if let Some(page) = &page {
@@ -449,6 +450,7 @@ pub fn viewer_navigate(
     command: String,
     content_revision: u64,
 ) -> Result<ViewerSessionPage, String> {
+    let _activity = crate::native_work::admission(&app).activity()?;
     let parsed = match command.as_str() {
         "previous" => NavigateCommand::Previous,
         "next" => NavigateCommand::Next,
@@ -525,6 +527,7 @@ pub fn open_image_path_at_revision(
     path: &Path,
     revision: u64,
 ) -> Result<ViewerSessionPage, String> {
+    let _activity = crate::native_work::admission(app).activity()?;
     let canonical = path
         .canonicalize()
         .map_err(|_| "selected image could not be opened".to_owned())?;
@@ -590,6 +593,7 @@ pub fn viewer_retire(
     app: AppHandle,
     expected_open_revision: Option<u64>,
 ) -> Result<ViewerSessionRetirement, String> {
+    let _activity = crate::native_work::admission(&app).activity()?;
     let state = app.state::<ViewerSessionState>();
     let media = app.state::<MediaWorkerState>();
     state.retire_at_revision(expected_open_revision, || media.clear_session_sources())

@@ -571,6 +571,7 @@ pub async fn library_choose_folder(
     state: State<'_, LibraryScanState>,
 ) -> Result<Option<String>, String> {
     let state = state.inner().clone();
+    let admission = crate::native_work::admission(&app);
     let selected = tokio::task::spawn_blocking(move || {
         app.dialog()
             .file()
@@ -582,6 +583,7 @@ pub async fn library_choose_folder(
     let Some(selected) = selected else {
         return Ok(None);
     };
+    let _activity = admission.activity()?;
     let path = selected
         .into_path()
         .map_err(|_| "selected folder capability is invalid".to_owned())?;

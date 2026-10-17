@@ -39,6 +39,7 @@ export interface BoardWorkspaceSnapshot {
   readonly active: BoardDocumentStatus | null;
   readonly next: string | null;
   readonly busy: boolean;
+  readonly closing: boolean;
   readonly loaded: boolean;
   readonly error: string | null;
   readonly retryable: boolean;
@@ -53,6 +54,7 @@ export class BoardDocumentWorkspace {
     active: null,
     next: null,
     busy: false,
+    closing: false,
     loaded: false,
     error: null,
     retryable: false,
@@ -69,6 +71,7 @@ export class BoardDocumentWorkspace {
   private cameraReads = new Set<string>();
   private draftProtection: { confirm: () => Promise<boolean> } | null = null;
   private draftDecisionPending = false;
+  private nativeClose: string | null = null;
   constructor(
     private readonly io: DocumentIO = {
       list: listBoardDocuments,
@@ -79,6 +82,15 @@ export class BoardDocumentWorkspace {
     },
   ) {}
   getSnapshot = () => this.state;
+  setNativeClose = (id: string | null) => {
+    this.nativeClose = id;
+    if (this.state.closing !== (id !== null)) this.update({ closing: id !== null });
+  };
+  confirmNativeClose = async (id: string) => {
+    if (this.nativeClose !== id) return false;
+    const approved = await this.confirmDraftDeparture();
+    return approved && this.nativeClose === id;
+  };
   protectDraft = (confirm: () => Promise<boolean>) => {
     const protection = { confirm };
     this.draftProtection = protection;
@@ -208,7 +220,7 @@ export class BoardDocumentWorkspace {
   };
   select = async (action: ViewportBoardSelectionPayload['action']) => {
     const doc = this.state.active;
-    if (!doc || this.state.busy || this.pending || this.pendingGestureRetry) return;
+    if (!doc || this.state.busy || this.state.closing || this.pending || this.pendingGestureRetry) return;
     const intent = ++this.selectionIntent;
     try {
       const selection = await (this.io.selection ?? selectViewportBoard)({
@@ -226,6 +238,7 @@ export class BoardDocumentWorkspace {
     if (
       !doc ||
       this.state.busy ||
+      this.state.closing ||
       this.pending ||
       this.pendingGestureRetry ||
       !this.state.selection?.selectedCount
@@ -323,7 +336,7 @@ export class BoardDocumentWorkspace {
     );
   }
   async refresh(more = false): Promise<void> {
-    if (this.state.busy) return;
+    if (this.state.busy || this.state.closing) return;
     this.update({ busy: true, error: this.pending ? this.state.error : null });
     const before = this.observedVersion;
     try {
@@ -363,9 +376,9 @@ export class BoardDocumentWorkspace {
     }
   }
   async open(boardId: string): Promise<void> {
-    if (this.state.busy || this.pending || this.pendingGestureRetry) return;
+    if (this.state.busy || this.state.closing || this.pending || this.pendingGestureRetry) return;
     if (this.draftProtection && !(await this.confirmDraftDeparture())) return;
-    if (this.state.busy || this.pending || this.pendingGestureRetry) return;
+    if (this.state.busy || this.state.closing || this.pending || this.pendingGestureRetry) return;
     this.update({ busy: true, error: null });
     const previous = this.state.active;
     const leaving = previous && previous.boardId.toLowerCase() !== boardId.toLowerCase();
@@ -389,9 +402,23 @@ export class BoardDocumentWorkspace {
     this.update({ ...this.activePatch(current.deleted ? null : current), documents: this.remember(current) });
   }
   close = async () => {
-    if (this.state.busy || this.pending || this.pendingGestureRetry || !this.state.active) return;
+    if (
+      this.state.busy ||
+      this.state.closing ||
+      this.pending ||
+      this.pendingGestureRetry ||
+      !this.state.active
+    )
+      return;
     if (this.draftProtection && !(await this.confirmDraftDeparture())) return;
-    if (this.state.busy || this.pending || this.pendingGestureRetry || !this.state.active) return;
+    if (
+      this.state.busy ||
+      this.state.closing ||
+      this.pending ||
+      this.pendingGestureRetry ||
+      !this.state.active
+    )
+      return;
     const previous = this.state.active;
     this.selectionIntent += 1;
     // Stop issuing scene requests for this document before native departure I/O.
@@ -408,7 +435,7 @@ export class BoardDocumentWorkspace {
   reportSceneError = () =>
     this.update({ error: 'L’affichage du moodboard n’a pas pu démarrer. Actualisez pour réessayer.' });
   async command(command: BoardUiCommand, boardId = this.state.active?.boardId): Promise<boolean> {
-    if (this.state.busy || this.pending || this.pendingGestureRetry) return false;
+    if (this.state.busy || this.state.closing || this.pending || this.pendingGestureRetry) return false;
     // A note draft is based on a specific revision. Never refresh it to a newer
     // revision through the generic command path, which would permit lost updates.
     if (typeof command === 'object' && 'EditNodes' in command) {
@@ -418,11 +445,11 @@ export class BoardDocumentWorkspace {
     // Approval can suspend the request; own its contents before waiting for the editor.
     const captured = structuredClone(command);
     if (this.draftProtection && !(await this.confirmDraftDeparture())) return false;
-    if (this.state.busy || this.pending || this.pendingGestureRetry) return false;
+    if (this.state.busy || this.state.closing || this.pending || this.pendingGestureRetry) return false;
     return this.submitCommand(captured, boardId);
   }
   async editNote(command: BoardNoteCommand, context: ViewportBoardContext): Promise<boolean> {
-    if (this.state.busy || this.pending || this.pendingGestureRetry) return false;
+    if (this.state.busy || this.state.closing || this.pending || this.pendingGestureRetry) return false;
     const active = this.state.active;
     if (
       !active ||
@@ -484,10 +511,10 @@ export class BoardDocumentWorkspace {
   }
   async retry(): Promise<void> {
     if (this.pendingGestureRetry) {
-      if (!this.state.busy) await this.pendingGestureRetry();
+      if (!(this.state.busy || this.state.closing)) await this.pendingGestureRetry();
       return;
     }
-    if (this.state.busy || !this.pending || this.pendingGestureRetry) return;
+    if (this.state.busy || this.state.closing || !this.pending || this.pendingGestureRetry) return;
     this.update({ busy: true, error: null });
     try {
       await this.commitPending();

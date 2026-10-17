@@ -290,6 +290,7 @@ pub async fn library_choose_folders(
         else {
             return Ok(None);
         };
+        let _activity = crate::native_work::admission(&app).activity()?;
         let paths = selected
             .into_iter()
             .map(|selected| {

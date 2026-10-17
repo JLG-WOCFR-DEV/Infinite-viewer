@@ -22,7 +22,7 @@ use atlas_media_protocol::{
 use atlas_native_file_id::{NativeFileIdProbe, probe_file, probe_path};
 use catalog_store::{CatalogStore, CatalogStoreConfig};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use uuid::Uuid;
 
 use crate::app_paths::app_cache_directory;
@@ -937,6 +937,69 @@ fn claim_dispatch_loop(started: &AtomicBool) -> bool {
 }
 
 impl MediaWorkerState {
+    /// Blocking shutdown after accepted native-image consumers and cache publications drain.
+    pub fn stop_after_drain(&self) -> Result<(), String> {
+        let mut supervisor = self
+            .supervisor
+            .lock()
+            .map_err(|_| "media supervisor unavailable")?;
+        if !self
+            .image_requests
+            .lock()
+            .map_err(|_| "native image requests unavailable")?
+            .is_empty()
+        {
+            return Err("native image consumers have not drained".into());
+        }
+        {
+            let mut shared = supervisor.shared.lock().map_err(|_| "media state unavailable")?;
+            shared.stopping = true;
+            shared.status.available = false;
+            shared.status.health = WorkerHealth::Stopping;
+            shared.status.next_restart_delay_ms = None;
+        }
+        supervisor.next_restart_at = None;
+        // Keep the child owned if termination/reaping fails. A retry cannot launch a duplicate.
+        if let Some(process) = supervisor.process.as_mut() {
+            terminate_worker_process_checked(process)?;
+        }
+        let process = supervisor.process.take();
+        let mut capabilities = self
+            .capabilities
+            .lock()
+            .map_err(|_| "media capabilities unavailable")?;
+        capabilities.leases.clear();
+        capabilities.pending_previews.clear();
+        drop(capabilities);
+        drop(supervisor);
+        if let Some(process) = process {
+            cleanup_lease_session(process.session)?;
+        }
+        Ok(())
+    }
+
+    pub fn restore_after_failed_close(&self) -> Result<(), String> {
+        let mut supervisor = self
+            .supervisor
+            .lock()
+            .map_err(|_| "media supervisor unavailable")?;
+        supervisor
+            .shared
+            .lock()
+            .map_err(|_| "media state unavailable")?
+            .stopping = false;
+        if supervisor.process.is_none() {
+            supervisor.restart_attempt = 0;
+            if let Err(error) = supervisor.launch_process(true) {
+                supervisor.schedule_restart(error);
+                drop(supervisor);
+                return Err("media process recovery failed".into());
+            }
+        }
+        drop(supervisor);
+        Ok(())
+    }
+
     pub fn start(app_handle: &AppHandle) -> Self {
         Self {
             app_handle: app_handle.clone(),
@@ -1616,51 +1679,56 @@ pub async fn media_worker_submit_preview(
     priority: JobPriority,
     destination: Option<PreviewDestination>,
 ) -> Result<Uuid, String> {
-    let job_id = Uuid::new_v4();
-    let lookup = state.preview_lookup();
-    let resolved_source = tokio::task::spawn_blocking(move || lookup.resolve(asset_id, location_key))
-        .await
-        .map_err(|error| format!("media source resolution task failed: {error}"))??;
-    let command = WorkerCommand::Submit {
-        job: MediaJob {
-            id: job_id,
-            asset_id,
-            priority,
-            geometry_revision,
-            source: resolved_source.source,
-            kind: MediaJobKind::DecodePreview {
-                max_edge: max_edge.clamp(32, MAX_PREVIEW_EDGE),
+    let app = state.app_handle.clone();
+    crate::native_work::run(app, move |app| async move {
+        let state = app.state::<MediaWorkerState>();
+        let job_id = Uuid::new_v4();
+        let lookup = state.preview_lookup();
+        let resolved_source = tokio::task::spawn_blocking(move || lookup.resolve(asset_id, location_key))
+            .await
+            .map_err(|error| format!("media source resolution task failed: {error}"))??;
+        let command = WorkerCommand::Submit {
+            job: MediaJob {
+                id: job_id,
+                asset_id,
+                priority,
+                geometry_revision,
+                source: resolved_source.source,
+                kind: MediaJobKind::DecodePreview {
+                    max_edge: max_edge.clamp(32, MAX_PREVIEW_EDGE),
+                },
             },
-        },
-    };
-    let mut supervisor = state
-        .supervisor
-        .lock()
-        .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?;
-    let mut capabilities = state
-        .capabilities
-        .lock()
-        .map_err(|_| "media capability registry lock is poisoned".to_owned())?;
-    if capabilities.pending_previews.len() >= EVENT_QUEUE_CAPACITY {
-        return Err("media preview capability queue is full".to_owned());
-    }
-    supervisor.send(&command)?;
-    let worker_generation = supervisor.status()?.worker_generation;
-    capabilities.pending_previews.insert(
-        job_id,
-        PendingPreviewSource {
-            asset_id,
-            worker_generation,
-            fingerprint: resolved_source.fingerprint,
-            lod: max_edge.clamp(32, MAX_PREVIEW_EDGE),
-            geometry_revision,
-            destination: destination.unwrap_or_default(),
-            retain_for_e2e_verification: false,
-        },
-    );
-    drop(capabilities);
-    drop(supervisor);
-    Ok(job_id)
+        };
+        let mut supervisor = state
+            .supervisor
+            .lock()
+            .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?;
+        let mut capabilities = state
+            .capabilities
+            .lock()
+            .map_err(|_| "media capability registry lock is poisoned".to_owned())?;
+        if capabilities.pending_previews.len() >= EVENT_QUEUE_CAPACITY {
+            return Err("media preview capability queue is full".to_owned());
+        }
+        supervisor.send(&command)?;
+        let worker_generation = supervisor.status()?.worker_generation;
+        capabilities.pending_previews.insert(
+            job_id,
+            PendingPreviewSource {
+                asset_id,
+                worker_generation,
+                fingerprint: resolved_source.fingerprint,
+                lod: max_edge.clamp(32, MAX_PREVIEW_EDGE),
+                geometry_revision,
+                destination: destination.unwrap_or_default(),
+                retain_for_e2e_verification: false,
+            },
+        );
+        drop(capabilities);
+        drop(supervisor);
+        Ok(job_id)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1691,6 +1759,7 @@ pub fn media_worker_release_lease(state: State<'_, MediaWorkerState>, lease_id: 
     reason = "Tauri command state is injected through the owned State wrapper"
 )]
 pub fn media_worker_restart(state: State<'_, MediaWorkerState>) -> Result<MediaWorkerStatus, String> {
+    let _activity = crate::native_work::admission(&state.app_handle).activity()?;
     if let Ok(mut capabilities) = state.capabilities.lock() {
         capabilities.leases.clear();
         capabilities.pending_previews.clear();
@@ -2064,9 +2133,20 @@ fn terminate_worker_process(worker: &mut WorkerProcess) {
         }
     }
     if !exited {
-        let _kill = worker.child.kill();
-        let _wait = worker.child.wait();
+        let _ = terminate_worker_process_checked(worker);
     }
+}
+
+fn terminate_worker_process_checked(worker: &mut WorkerProcess) -> Result<(), String> {
+    // Only optional decode work remains after application drainage. Do not write a Shutdown
+    // frame to a potentially full stdin pipe: that could prevent the reaper from ever running.
+    // kill can race a natural exit; successful wait is the authoritative acknowledgement.
+    let _kill = worker.child.kill();
+    worker
+        .child
+        .wait()
+        .map_err(|_| "media process could not be reaped")?;
+    Ok(())
 }
 
 fn spawn_worker_process(
@@ -2268,6 +2348,30 @@ fn configured_worker_executable(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn explicit_shutdown_reaps_a_child_and_is_idempotent() -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "read -r line; exit 0"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()?;
+        let stdin = child.stdin.take().ok_or("missing owned child pipe")?;
+        let mut worker = super::WorkerProcess {
+            child,
+            stdin: std::io::BufWriter::new(stdin),
+            generation: 1,
+            launched_at: std::time::Instant::now(),
+            session: super::create_lease_session(root.path(), 1)?,
+        };
+        super::terminate_worker_process_checked(&mut worker)?;
+        assert!(worker.child.try_wait()?.is_some());
+        super::terminate_worker_process_checked(&mut worker)?;
+        assert!(worker.child.try_wait()?.is_some());
+        super::cleanup_lease_session(worker.session)?;
+        Ok(())
+    }
+
     use std::ffi::OsString;
     use std::path::Path;
     use std::sync::atomic::AtomicBool;

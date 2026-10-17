@@ -355,35 +355,38 @@ pub fn photo_copy_file(
 
 #[tauri::command]
 pub async fn photo_copy_image(app: AppHandle, payload: PhotoSelectionPayload) -> Result<(), String> {
-    let recipe = crate::photo_edit::current_recipe(&app, payload).await?;
-    let crate::media_worker_host::NativeDecodedMedia::Image(image) = app
-        .state::<MediaWorkerState>()
-        .request_native_media(
-            payload.asset_id,
-            payload.location_key,
-            atlas_media_protocol::MediaJobKind::DecodeEditedImage { recipe },
-        )
-        .await?
-    else {
-        return Err("The displayed image could not be copied".to_owned());
-    };
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<MediaWorkerState>();
-        let result = (|| {
-            let expected = u64::from(image.image.stride_bytes) * u64::from(image.image.height);
-            let payload = state.read_verified_lease(&image.lease, image.asset_id, expected)?;
-            atlas_platform_integration::clipboard::copy_image(
-                image.image.width,
-                image.image.height,
-                &payload.bytes,
+    crate::native_work::run(app, move |app| async move {
+        let recipe = crate::photo_edit::current_recipe(&app, payload).await?;
+        let crate::media_worker_host::NativeDecodedMedia::Image(image) = app
+            .state::<MediaWorkerState>()
+            .request_native_media(
+                payload.asset_id,
+                payload.location_key,
+                atlas_media_protocol::MediaJobKind::DecodeEditedImage { recipe },
             )
-            .map_err(|error| error.to_string())
-        })();
-        let release = state.release_lease(image.lease.lease_id);
-        result.and(release)
+            .await?
+        else {
+            return Err("The displayed image could not be copied".to_owned());
+        };
+        tauri::async_runtime::spawn_blocking(move || {
+            let state = app.state::<MediaWorkerState>();
+            let result = (|| {
+                let expected = u64::from(image.image.stride_bytes) * u64::from(image.image.height);
+                let payload = state.read_verified_lease(&image.lease, image.asset_id, expected)?;
+                atlas_platform_integration::clipboard::copy_image(
+                    image.image.width,
+                    image.image.height,
+                    &payload.bytes,
+                )
+                .map_err(|error| error.to_string())
+            })();
+            let release = state.release_lease(image.lease.lease_id);
+            result.and(release)
+        })
+        .await
+        .map_err(|_| "The clipboard operation stopped unexpectedly".to_owned())?
     })
     .await
-    .map_err(|_| "The clipboard operation stopped unexpectedly".to_owned())?
 }
 
 #[tauri::command]

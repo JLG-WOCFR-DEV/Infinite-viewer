@@ -31,7 +31,7 @@ export function BoardNoteEditor({
     <Dialog.Root
       open
       onOpenChange={(open) => {
-        if (!open && !busy) requestClose();
+        if (!open && (!busy || confirmingDiscard)) requestClose();
       }}
     >
       <Dialog.Portal container={container}>
