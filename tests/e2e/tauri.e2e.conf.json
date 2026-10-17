@@ -17,6 +17,8 @@
             "wdio-webdriver:default",
             "core:app:allow-app-show",
             "core:window:allow-is-always-on-top",
+            "core:window:allow-is-minimized",
+            "core:window:allow-is-visible",
             "core:window:allow-hide",
             "core:window:allow-set-focus",
             "core:window:allow-set-always-on-top",

@@ -2123,6 +2123,10 @@ fn library_e2e_stop_source_watch(
     state.stop_root(root_id)
 }
 
+fn desktop_context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
+
 /// Starts the desktop application and installs its native commands and plugins.
 ///
 /// # Errors
@@ -2245,7 +2249,7 @@ pub fn run() -> Result<(), tauri::Error> {
     #[cfg(not(feature = "e2e"))]
     let builder = builder.invoke_handler(desktop_invoke_handler![]);
 
-    builder.build(tauri::generate_context!())?.run(|app, event| {
+    builder.build(desktop_context())?.run(|app, event| {
         #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
         if let tauri::RunEvent::Opened { urls } = &event {
             let paths = urls
@@ -2261,6 +2265,10 @@ pub fn run() -> Result<(), tauri::Error> {
     });
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "production-capability-tests.rs"]
+mod production_capability_tests;
 
 #[cfg(test)]
 mod viewport_initialization_tests {
