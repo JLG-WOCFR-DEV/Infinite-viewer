@@ -86,6 +86,15 @@ impl ViewportHost {
         request: BoardSelectionRequest,
         snapshot: catalog_store::BoardSelectionSnapshot,
     ) -> Result<bool, String> {
+        self.install_board_selection(request, snapshot)?;
+        self.render_current()?;
+        Ok(true)
+    }
+    pub(super) fn install_board_selection(
+        &mut self,
+        request: BoardSelectionRequest,
+        snapshot: catalog_store::BoardSelectionSnapshot,
+    ) -> Result<bool, String> {
         if snapshot.revision != request.context.revision {
             return Err("document selection snapshot changed revision".into());
         }
@@ -122,7 +131,6 @@ impl ViewportHost {
             },
         );
         self.refresh_board_selection();
-        self.render_current()?;
         Ok(true)
     }
     fn refresh_board_selection(&mut self) {
@@ -475,6 +483,6 @@ impl ViewportHost {
         self.render_current()
     }
     pub fn board_snapshot(&self) -> serde_json::Value {
-        self.board_content.as_ref().map_or(serde_json::Value::Null,|board|serde_json::json!({"boardId":board.context.id,"revision":board.context.revision,"loading":board.loading(),"animating":self.controller.is_animating(),"error":board.error,"truncated":board.truncated,"deleted":board.deleted,"residentNodes":board.nodes.len(),"overviewNodes":board.overview.as_ref().map_or(0,|o|o.visible_nodes),"overviewCells":board.overview.as_ref().map_or(0,|o|o.cells.len()),"overviewDrawMarks":self.renderer.overview_count(),"residentImages":board.nodes.iter().filter(|n|n.node.kind==BoardNodeKind::Asset).count(),"missingImages":board.nodes.iter().filter(|n|n.node.kind==BoardNodeKind::Asset && n.resource.is_none()).count(),"gesturesSupported":true,"resizeSupported":true,"resizeHandles":self.renderer.resize_handle_count(),"marqueeSupported":false,"nodeIds":board.nodes.iter().take(256).map(|n|n.node.id.uuid()).collect::<Vec<_>>() }))
+        self.board_content.as_ref().map_or(serde_json::Value::Null,|board|serde_json::json!({"boardId":board.context.id,"revision":board.context.revision,"loading":board.loading(),"animating":self.controller.is_animating(),"error":board.error,"truncated":board.truncated,"deleted":board.deleted,"residentNodes":board.nodes.len(),"overviewNodes":board.overview.as_ref().map_or(0,|o|o.visible_nodes),"overviewCells":board.overview.as_ref().map_or(0,|o|o.cells.len()),"overviewDrawMarks":self.renderer.overview_count(),"residentImages":board.nodes.iter().filter(|n|n.node.kind==BoardNodeKind::Asset).count(),"missingImages":board.nodes.iter().filter(|n|n.node.kind==BoardNodeKind::Asset && n.resource.is_none()).count(),"gesturesSupported":true,"resizeSupported":true,"resizeHandles":self.renderer.resize_handle_count(),"marqueeSupported":true,"marqueeVisible":self.renderer.marquee_visible(),"nodeIds":board.nodes.iter().take(256).map(|n|n.node.id.uuid()).collect::<Vec<_>>() }))
     }
 }

@@ -82,6 +82,20 @@ fn vs_main(input: VertexInput, @builtin(vertex_index) vertex_index: u32) -> Vert
     vec2<f32>(1.0, 1.0),
   );
 
+  if (input.texture_info.y & 1024u) != 0u {
+    let start = camera.viewport_origin + camera.viewport_size * camera.dpi_scale * 0.5
+      + (input.rect.xy - camera.world_center) * camera.zoom * camera.dpi_scale;
+    let size = max(input.rect.zw * camera.zoom * camera.dpi_scale, vec2<f32>(camera.dpi_scale));
+    let point = start - vec2<f32>(camera.dpi_scale)
+      + corners[vertex_index] * (size + vec2<f32>(2.0 * camera.dpi_scale));
+    var output: VertexOutput;
+    output.position = vec4<f32>(point.x / camera.window_size.x * 2.0 - 1.0,
+      1.0 - point.y / camera.window_size.y * 2.0, 0.0, 1.0);
+    output.flags = input.texture_info.y;
+    output.image_rect = vec4<f32>(start, size);
+    return output;
+  }
+
   if (input.texture_info.y & 128u) != 0u {
     let corner = corners[vertex_index];
     let physical_size = camera.viewport_size * camera.dpi_scale;
@@ -178,6 +192,14 @@ fn crop_handle_distance(
 
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
+  if (input.flags & 1024u) != 0u {
+    let edge = min(input.position.xy - input.image_rect.xy,
+      input.image_rect.xy + input.image_rect.zw - input.position.xy) / camera.dpi_scale;
+    let distance = min(edge.x, edge.y);
+    if distance < -0.5 { discard; }
+    let line = min(input.image_rect.z, input.image_rect.w) <= camera.dpi_scale;
+    return vec4<f32>(camera.selection_color.rgb, select(0.10, 1.0, line || distance < 0.5));
+  }
   if (input.flags & 128u) != 0u {
     if (input.flags & 512u) != 0u {
       let edge = min(input.local_uv, vec2<f32>(1.0) - input.local_uv) * 2.0 * input.uv_rect.x;

@@ -5,6 +5,28 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke }));
 import { applyBoardGesture, readBoardGestureContext } from './board-gesture-service';
 const id = 'd0000000-0000-4000-8000-000000000001';
 const context = { boardId: id, revision: 2, scopeGeneration: 4 };
+it('accepts a read-only marquee answer only for the exact requested document revision', async () => {
+  const selection = { boardId: id, revision: 2, selectedCount: 1500, activeNodeId: null };
+  invoke.mockResolvedValueOnce({ active: false, document: null, selection });
+  await expect(applyBoardGesture({ context, interactionId: id, action: { type: 'end' } })).resolves.toEqual({
+    active: false,
+    document: null,
+    selection,
+  });
+});
+it.each([
+  { boardId: id, revision: 3 },
+  { boardId: 'd0000000-0000-4000-8000-000000000002', revision: 2 },
+])('rejects a read-only answer from another scope: %j', async (invalid) => {
+  invoke.mockResolvedValueOnce({
+    active: false,
+    document: null,
+    selection: { ...invalid, selectedCount: 1500, activeNodeId: null },
+  });
+  await expect(applyBoardGesture({ context, interactionId: id, action: { type: 'end' } })).rejects.toThrow(
+    /révision/,
+  );
+});
 beforeEach(() => invoke.mockReset());
 it('rejects invalid motion before I/O and checks the native scope identity', async () => {
   const payload: BoardGesturePayload = {

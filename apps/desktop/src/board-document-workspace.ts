@@ -164,6 +164,14 @@ export class BoardDocumentWorkspace {
         error: null,
         retryable: false,
       });
+    } else if (
+      !doc &&
+      result.selection &&
+      this.state.active?.boardId === result.selection.boardId &&
+      this.state.active.revision === result.selection.revision
+    ) {
+      this.selectionIntent += 1;
+      this.update({ selection: result.selection, busy: false, error: null, retryable: false });
     } else this.update({ busy: false, error: null, retryable: false });
   };
   gestureError = (retry: (() => Promise<void>) | null, cancel: () => Promise<void>) => {

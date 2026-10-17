@@ -6,6 +6,9 @@
 
 #[path = "viewport_host/board-gesture.rs"]
 mod board_gesture;
+#[path = "viewport_host/board-marquee.rs"]
+mod board_marquee;
+pub use board_marquee::MarqueeEnd;
 mod canvas;
 pub use board_gesture::{GestureCandidate, MoveGesture};
 mod compare;
@@ -223,6 +226,7 @@ pub struct ViewportHost {
     board_content: Option<crate::viewport_board_runtime::BoardWindow>,
     board_selections: HashMap<uuid::Uuid, board::BoardSelectionMemory>,
     board_gesture: Option<board_gesture::BoardGesture>,
+    board_marquee_completion: Option<board_marquee::MarqueeCompletion>,
     board_step_bounds: Option<(
         crate::viewport_board_runtime::BoardContext,
         catalog_store::BoardSpatialBounds,
@@ -530,6 +534,7 @@ impl ViewportHost {
             board_content: None,
             board_selections: HashMap::new(),
             board_gesture: None,
+            board_marquee_completion: None,
             board_step_bounds: None,
             board_edit_status: board_gesture::EditStatus::Idle,
             board_notify: None,

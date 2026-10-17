@@ -44,6 +44,9 @@ pub use scene::{SceneNode, SpatialHash, WorldRect};
 #[path = "selection-resize.rs"]
 mod selection_resize;
 pub use selection_resize::SelectionResize;
+#[path = "selection-marquee.rs"]
+mod selection_marquee;
+pub use selection_marquee::SelectionMarquee;
 
 use glam::{DVec2, Vec2};
 use serde::{Deserialize, Serialize};

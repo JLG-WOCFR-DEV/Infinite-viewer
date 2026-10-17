@@ -223,6 +223,7 @@ export function useViewportInput({
 
     const handlePointerDown = (event: PointerEvent) => {
       if (event.button !== 0 && event.button !== 1) return;
+      if (boardRunner && activePointerId !== null) return;
       if (colorPicking && event.button === 0) {
         element.focus({ preventScroll: true });
         return;
@@ -240,7 +241,13 @@ export function useViewportInput({
         // Pointer capture is an optimization; the window-level listeners still finish the gesture.
       }
       const point = relativeViewportPoint(element, event.clientX, event.clientY);
-      if (boardRunner) boardRunner.enqueue({ type: 'begin', ...point, pan: event.button === 1 });
+      if (boardRunner)
+        boardRunner.enqueue({
+          type: 'begin',
+          ...point,
+          pan: event.button === 1,
+          selectionMode: event.metaKey || event.ctrlKey ? 'toggle' : event.shiftKey ? 'add' : 'replace',
+        });
       else enqueue({ type: 'pointerDown', ...point });
     };
 
@@ -268,6 +275,10 @@ export function useViewportInput({
 
     const finishPointer = (event: PointerEvent, cancelledGesture: boolean) => {
       if (activePointerId !== event.pointerId) return;
+      if (boardRunner && !cancelledGesture && pointerStartedAt) {
+        const distance = Math.hypot(event.clientX - pointerStartedAt.x, event.clientY - pointerStartedAt.y);
+        if (distance >= DRAG_THRESHOLD_CSS_PX) suppressClickRef.current = true;
+      }
       activePointerId = null;
       pointerStartedAt = null;
       element.style.cursor = cropEditing || colorPicking ? 'crosshair' : 'grab';
@@ -288,13 +299,51 @@ export function useViewportInput({
         }
         boardRunner.enqueue({ type: cancelledGesture ? 'cancel' : 'end' });
       } else enqueue({ type: 'pointerUp' });
-      if (cancelledGesture) suppressClickRef.current = false;
+      if (cancelledGesture) suppressClickRef.current = boardRunner !== null;
     };
 
     const handlePointerUp = (event: PointerEvent) => finishPointer(event, false);
     const handlePointerCancel = (event: PointerEvent) => finishPointer(event, true);
+    const outsideSurface = (event: PointerEvent) =>
+      !(event.target instanceof Node && element.contains(event.target));
+    const handleOutsideMove = (event: PointerEvent) => {
+      if (outsideSurface(event)) handlePointerMove(event);
+    };
+    const handleOutsideUp = (event: PointerEvent) => {
+      if (outsideSurface(event)) handlePointerUp(event);
+    };
+    const handleOutsideCancel = (event: PointerEvent) => {
+      if (outsideSurface(event)) handlePointerCancel(event);
+    };
+    const cancelBoardPointer = () => {
+      if (!boardRunner || activePointerId === null) return;
+      const pointerId = activePointerId;
+      activePointerId = null;
+      pointerStartedAt = null;
+      suppressClickRef.current = true;
+      element.style.cursor = 'grab';
+      try {
+        element.releasePointerCapture(pointerId);
+      } catch {
+        /* Capture may already be lost. */
+      }
+      boardRunner.enqueue({ type: 'cancel' });
+    };
+    const handleGestureKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && activePointerId !== null && boardRunner) {
+        if (event.target instanceof Node && element.contains(event.target)) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        cancelBoardPointer();
+      }
+    };
+    const handleFocusChange = (event: FocusEvent) => {
+      if (event.target instanceof Node && !element.contains(event.target)) cancelBoardPointer();
+    };
 
     const handleWheel = (event: WheelEvent) => {
+      cancelBoardPointer();
       event.preventDefault();
       const [deltaX, deltaY] = wheelDeltaPixels(event, element.clientHeight);
       if (resolveWheelGesture(event, wheelAction, layoutMode, pointerWheelMode) === 'zoom') {
@@ -316,6 +365,7 @@ export function useViewportInput({
     };
 
     const handleGestureStart = (event: Event) => {
+      cancelBoardPointer();
       event.preventDefault();
       gestureActive = true;
       previousGestureScale = Math.max((event as WebKitGestureEvent).scale ?? 1, 0.000_1);
@@ -349,6 +399,14 @@ export function useViewportInput({
     element.addEventListener('pointerup', handlePointerUp);
     element.addEventListener('pointercancel', handlePointerCancel);
     element.addEventListener('lostpointercapture', handlePointerCancel);
+    if (boardRunner) {
+      window.addEventListener('keydown', handleGestureKey, true);
+      window.addEventListener('blur', cancelBoardPointer);
+      window.addEventListener('focusin', handleFocusChange);
+      window.addEventListener('pointermove', handleOutsideMove);
+      window.addEventListener('pointerup', handleOutsideUp);
+      window.addEventListener('pointercancel', handleOutsideCancel);
+    }
     element.addEventListener('wheel', handleWheel, { passive: false });
     element.addEventListener('gesturestart', handleGestureStart, { passive: false });
     element.addEventListener('gesturechange', handleGestureChange, { passive: false });
@@ -364,6 +422,14 @@ export function useViewportInput({
       element.removeEventListener('pointerup', handlePointerUp);
       element.removeEventListener('pointercancel', handlePointerCancel);
       element.removeEventListener('lostpointercapture', handlePointerCancel);
+      if (boardRunner) {
+        window.removeEventListener('keydown', handleGestureKey, true);
+        window.removeEventListener('blur', cancelBoardPointer);
+        window.removeEventListener('focusin', handleFocusChange);
+        window.removeEventListener('pointermove', handleOutsideMove);
+        window.removeEventListener('pointerup', handleOutsideUp);
+        window.removeEventListener('pointercancel', handleOutsideCancel);
+      }
       element.removeEventListener('wheel', handleWheel);
       element.removeEventListener('gesturestart', handleGestureStart);
       element.removeEventListener('gesturechange', handleGestureChange);

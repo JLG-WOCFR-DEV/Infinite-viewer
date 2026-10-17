@@ -11,6 +11,7 @@ import { Schema } from 'effect';
 import { installBoardDocumentE2EAdapter } from './services/board-document-service';
 import { installBoardSelectionE2EAdapter } from './services/viewport-service';
 import { installBoardSizeE2EAdapter } from './services/board-size-service';
+import { installBoardGestureFixture } from './board-gesture-e2e-adapter';
 export function installBoardDocumentFixture() {
   let rows: BoardDocumentStatus[] = [];
   let lastRequest: BoardOperationPayload | null = null;
@@ -18,6 +19,10 @@ export function installBoardDocumentFixture() {
   const receipts = new Map<string, BoardOperationResult>();
   let fail = false;
   const selections = new Map<string, number>();
+  const gesture = installBoardGestureFixture(
+    () => rows,
+    (id, count) => selections.set(id, count),
+  );
   installBoardSelectionE2EAdapter(async (payload) => {
     const doc = rows.find((row) => row.boardId === payload.boardContext.boardId);
     if (!doc || doc.revision !== payload.boardContext.revision)
@@ -157,6 +162,8 @@ export function installBoardDocumentFixture() {
     },
   });
   return {
+    setGestureAnswer: gesture.setAnswer,
+    readGestureRequests: gesture.readRequests,
     readRequest: () => structuredClone(lastRequest),
     setDocuments: (documents: unknown, failure = false) => {
       rows = [...Schema.decodeUnknownSync(Schema.Array(BoardDocumentStatusSchema))(documents)];
@@ -164,6 +171,7 @@ export function installBoardDocumentFixture() {
       histories.clear();
       receipts.clear();
       selections.clear();
+      gesture.setAnswer(null);
       lastRequest = null;
     },
   };

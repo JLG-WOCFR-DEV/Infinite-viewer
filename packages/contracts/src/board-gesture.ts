@@ -14,6 +14,7 @@ export const BoardGestureActionSchema = Schema.Union(
     x: Schema.Number.pipe(Schema.finite(), Schema.nonNegative()),
     y: Schema.Number.pipe(Schema.finite(), Schema.nonNegative()),
     pan: Schema.Boolean,
+    selectionMode: Schema.optional(Schema.Literal('replace', 'add', 'toggle')),
   }),
   Schema.Struct({
     type: Schema.Literal('update'),

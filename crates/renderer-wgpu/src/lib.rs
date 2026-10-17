@@ -6,6 +6,13 @@
 
 mod atlas;
 mod gallery;
+mod marquee;
+#[cfg(test)]
+#[path = "marquee-bench.rs"]
+mod marquee_bench;
+#[cfg(test)]
+#[path = "marquee-tests.rs"]
+mod marquee_tests;
 pub use gallery::GallerySnapshot;
 #[cfg(test)]
 mod gallery_tests;
@@ -377,6 +384,8 @@ pub struct SyntheticRenderer {
     overview_marks: Vec<OverviewMark>,
     resize_handle_buffer: wgpu::Buffer,
     resize_handles: Vec<[f64; 2]>,
+    marquee_buffer: wgpu::Buffer,
+    marquee_bounds: Option<[f64; 4]>,
     capacity: u32,
     layout_mode: LayoutMode,
     render_origin: [f64; 2],
@@ -421,6 +430,12 @@ impl SyntheticRenderer {
         let resize_handle_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Native selection resize handles"),
             size: (4 * mem::size_of::<RenderInstance>()) as wgpu::BufferAddress,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let marquee_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Native selection marquee"),
+            size: mem::size_of::<RenderInstance>() as wgpu::BufferAddress,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -652,6 +667,8 @@ impl SyntheticRenderer {
             overview_marks: Vec::new(),
             resize_handle_buffer,
             resize_handles: Vec::with_capacity(4),
+            marquee_buffer,
+            marquee_bounds: None,
             capacity,
             layout_mode: LayoutMode::Grid,
             render_origin: [0.0; 2],
@@ -1419,6 +1436,10 @@ impl SyntheticRenderer {
                     0..u32::try_from(self.resize_handles.len()).unwrap_or(0),
                 );
             }
+            if self.layout_mode == LayoutMode::Canvas && self.marquee_bounds.is_some() {
+                pass.set_vertex_buffer(0, self.marquee_buffer.slice(..));
+                pass.draw(0..VERTICES_PER_INSTANCE, 0..1);
+            }
         }
 
         self.stats.frame_index = self.stats.frame_index.saturating_add(1);
@@ -1674,6 +1695,7 @@ impl SyntheticRenderer {
         self.rebuild_scene_instances(queue, fallback_instance_count);
         self.rebuild_overview(queue);
         self.rebuild_resize_handles(queue);
+        self.rebuild_marquee(queue);
     }
     fn rebuild_scene_instances(&mut self, queue: &wgpu::Queue, fallback_instance_count: u32) {
         let mut instances = if let Some(instances) = self.gallery_instances() {

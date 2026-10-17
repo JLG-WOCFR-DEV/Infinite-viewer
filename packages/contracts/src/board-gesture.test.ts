@@ -23,6 +23,30 @@ it('accepts metadata-only end replies without rectangles or camera fields', () =
   });
 });
 
+it('accepts explicit marquee modes, legacy begin and selection-only end replies', () => {
+  const decode = Schema.decodeUnknownSync(BoardGesturePayloadSchema);
+  const action = { type: 'begin', x: 20, y: 30, pan: false };
+  expect(decode({ ...base, action }).action).toEqual(action);
+  for (const selectionMode of ['replace', 'add', 'toggle']) {
+    expect(decode({ ...base, action: { ...action, selectionMode } }).action).toEqual({
+      ...action,
+      selectionMode,
+    });
+  }
+  expect(() => decode({ ...base, action: { ...action, selectionMode: 'invalid' } })).toThrow(/selectionMode/);
+  const answer = {
+    active: false,
+    document: null,
+    selection: {
+      boardId: base.context.boardId,
+      revision: base.context.revision,
+      selectedCount: 1536,
+      activeNodeId: null,
+    },
+  };
+  expect(Schema.decodeUnknownSync(BoardGestureResultSchema)(answer)).toEqual(answer);
+});
+
 it('allows only semantic size directions with an explicit native scope', () => {
   const requestBase = { ...base };
   expect(

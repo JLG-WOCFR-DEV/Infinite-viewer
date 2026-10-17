@@ -81,6 +81,7 @@ pub enum BoardGesture {
         context: BoardContext,
     },
     Move(Box<MoveGesture>),
+    Marquee(Box<super::board_marquee::MarqueeGesture>),
 }
 impl ViewportHost {
     pub fn board_gesture_context(&self) -> Option<BoardContext> {
@@ -107,9 +108,14 @@ impl ViewportHost {
         self.board_gesture.as_ref().map(|g| match g {
             BoardGesture::Pan { interaction, .. } => *interaction,
             BoardGesture::Move(g) => g.interaction,
+            BoardGesture::Marquee(g) => g.request.interaction,
         })
     }
     pub fn cancel_board_gesture(&mut self) {
+        if matches!(self.board_gesture, Some(BoardGesture::Marquee(_))) {
+            self.board_edit_status = EditStatus::Idle;
+        }
+        self.renderer.clear_marquee();
         if let Some(BoardGesture::Move(gesture)) = self.board_gesture.take() {
             self.renderer
                 .update_canvas_rects_batch(&self.queue, &gesture.origins);
@@ -128,6 +134,7 @@ impl ViewportHost {
         interaction: Uuid,
         point: Vec2,
         pan: bool,
+        selection_mode: catalog_store::BoardMarqueeMode,
     ) -> Result<Option<GestureCandidate>, String> {
         self.check_board_gesture_context(context)?;
         if !point.is_finite()
@@ -142,6 +149,7 @@ impl ViewportHost {
             return Err("document gesture commit pending".into());
         }
         self.cancel_board_gesture();
+        self.board_marquee_completion = None;
         if !pan && let Some(resize) = self.board_resize_grip(point) {
             let selection =
                 self.board_selection_request(context.id, context.revision, BoardSelectionAction::Read)?;
@@ -160,6 +168,12 @@ impl ViewportHost {
             .and_then(|id| Uuid::parse_str(id).ok())
             .and_then(|id| BoardNodeId::new(id).ok());
         let Some(anchor) = picked.filter(|_| !pan) else {
+            if !pan {
+                let selection =
+                    self.board_selection_request(context.id, context.revision, BoardSelectionAction::Read)?;
+                self.begin_board_marquee(selection, interaction, point, selection_mode)?;
+                return Ok(None);
+            }
             self.controller.apply(ViewportInputEvent::PointerDown {
                 x: point.x,
                 y: point.y,
@@ -371,6 +385,21 @@ impl ViewportHost {
             return Ok(false);
         };
         match gesture {
+            BoardGesture::Marquee(mut marquee) => {
+                let selection = &marquee.request.selection;
+                if self.check_board_gesture_context(selection.context).is_err()
+                    || !self.board_selection_epoch_matches(selection.context.id, selection.epoch)
+                {
+                    self.renderer.clear_marquee();
+                    self.board_edit_status = EditStatus::Idle;
+                    return Err("document marquee was superseded".into());
+                }
+                let bounds = marquee.update(point, self.controller.camera.screen_to_world(point));
+                self.board_gesture = Some(BoardGesture::Marquee(marquee));
+                let bounds = bounds?;
+                self.renderer.set_marquee(&self.queue, bounds)?;
+                Ok(bounds.is_some())
+            }
             BoardGesture::Pan {
                 interaction: id,
                 context,
@@ -438,6 +467,10 @@ impl ViewportHost {
             return Ok(None);
         };
         match gesture {
+            BoardGesture::Marquee(gesture) => {
+                self.board_gesture = Some(BoardGesture::Marquee(gesture));
+                Err("document marquee must finish through selection".into())
+            }
             BoardGesture::Pan {
                 interaction: id,
                 context,

@@ -41,6 +41,8 @@ mod viewport_board;
 mod viewport_board_fit;
 #[path = "viewport-board-gesture.rs"]
 mod viewport_board_gesture;
+#[path = "viewport-board-marquee.rs"]
+mod viewport_board_marquee;
 #[path = "viewport-board-runtime.rs"]
 mod viewport_board_runtime;
 #[path = "viewport-board-scale.rs"]

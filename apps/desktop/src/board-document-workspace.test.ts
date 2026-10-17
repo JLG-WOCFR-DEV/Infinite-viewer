@@ -39,6 +39,23 @@ function fixture() {
   };
   return { workspace: new BoardDocumentWorkspace(io), io };
 }
+it('accepts marquee selection without rewriting the document or its history and rejects stale answers', async () => {
+  const { workspace } = fixture();
+  await workspace.open(id);
+  const before = workspace.getSnapshot().active;
+  const selection = { boardId: id, revision: 2, selectedCount: 2, activeNodeId: null };
+  workspace.gestureBusy();
+  workspace.gestureResult({ active: false, document: null, selection });
+  expect(workspace.getSnapshot().selection).toEqual(selection);
+  expect(workspace.getSnapshot().active).toBe(before);
+  expect(workspace.getSnapshot().busy).toBe(false);
+  workspace.gestureResult({
+    active: false,
+    document: null,
+    selection: { ...selection, revision: 1, selectedCount: 0 },
+  });
+  expect(workspace.getSnapshot().selection).toEqual(selection);
+});
 describe('document chrome lifecycle', () => {
   it('retires chrome scene ownership before departure I/O while blocking new writes', async () => {
     const { workspace, io } = fixture();

@@ -25,8 +25,18 @@ impl From<GestureContext> for BoardContext {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum GestureAction {
-    Begin { x: f32, y: f32, pan: bool },
-    Update { x: f32, y: f32, dt_ms: f32 },
+    Begin {
+        x: f32,
+        y: f32,
+        pan: bool,
+        #[serde(default)]
+        selection_mode: crate::viewport_board_marquee::SelectionMode,
+    },
+    Update {
+        x: f32,
+        y: f32,
+        dt_ms: f32,
+    },
     End,
     Cancel,
 }
@@ -97,7 +107,12 @@ pub async fn viewport_board_gesture(
         return Err("document gesture scope changed".into());
     }
     match payload.action {
-        GestureAction::Begin { x, y, pan } => {
+        GestureAction::Begin {
+            x,
+            y,
+            pan,
+            selection_mode,
+        } => {
             {
                 let mut pending = state.board_pending_gesture.lock().await;
                 if pending.as_ref().is_some_and(|p| p.result.is_none()) {
@@ -109,7 +124,13 @@ pub async fn viewport_board_gesture(
                 let mut host = state.host.lock().await;
                 host.as_mut()
                     .ok_or("viewport unavailable")?
-                    .prepare_board_gesture(context, payload.interaction_id, Vec2::new(x, y), pan)?
+                    .prepare_board_gesture(
+                        context,
+                        payload.interaction_id,
+                        Vec2::new(x, y),
+                        pan,
+                        selection_mode.into(),
+                    )?
             };
             if let Some(candidate) = candidate {
                 begin_move(&app, state.inner(), context, candidate).await?;
@@ -126,6 +147,12 @@ pub async fn viewport_board_gesture(
             return Ok(serde_json::json!({"active":active,"document":null}));
         }
         GestureAction::End => {
+            if let Some(answer) =
+                crate::viewport_board_marquee::finish(&app, state.inner(), context, payload.interaction_id)
+                    .await?
+            {
+                return Ok(answer);
+            }
             let retained = {
                 let p = state.board_pending_gesture.lock().await;
                 p.as_ref()
@@ -420,6 +447,7 @@ async fn commit_move(
 pub enum CommitFailureStage {
     Status,
     Presentation,
+    MarqueePresentation,
 }
 #[cfg(feature = "e2e")]
 #[tauri::command]
@@ -436,7 +464,7 @@ pub async fn viewport_e2e_arm_board_commit_failure(
     Ok(())
 }
 #[cfg(feature = "e2e")]
-fn fail_after_commit(viewport: &ViewportState, stage: CommitFailureStage) -> Result<(), String> {
+pub fn fail_after_commit(viewport: &ViewportState, stage: CommitFailureStage) -> Result<(), String> {
     let mut armed = viewport.board_e2e_commit_failure.blocking_lock();
     let fail = *armed == Some(stage);
     if fail {
