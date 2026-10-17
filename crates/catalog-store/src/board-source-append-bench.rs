@@ -1,4 +1,7 @@
 //! Opt-in test-only timing of the real append transaction. No observer is compiled in production.
+#[path = "board-append-reopen-probe.rs"]
+mod reopen_probe;
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
