@@ -624,7 +624,7 @@ fn optimized_complete_append_phase_report() -> BenchResult<()> {
     if clean_source(&root)? != sha {
         return Err("source changed during probe".into());
     }
-    let report = json!({"schemaVersion": 4, "benchmark": "complete-source-append-phases", "profile": "catalogue-append-sql-cache-diagnostic",
+    let report = json!({"schemaVersion": 5, "benchmark": "complete-source-append-phases", "profile": "catalogue-append-sql-cache-diagnostic",
         "releaseBuild": true, "gitSha": sha, "gitDirty": false, "machine": machine,
         "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "settings": settings,
         "generatedAtUnixMs": SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
@@ -720,7 +720,7 @@ fn probe_keeps_raw_samples_and_exact_replay_for_both_source_kinds() -> BenchResu
             }
             if scenario["name"] == "default-instrumented-append" {
                 for sample in samples {
-                    assert_eq!(sample["sqlWork"]["sourceEvidence"]["runs"], 3);
+                    assert_eq!(sample["sqlWork"]["sourceEvidence"]["runs"], 1);
                     assert!(
                         sample["sqlWork"]["nodeInsert"]["runs"]
                             .as_i64()
@@ -735,7 +735,8 @@ fn probe_keeps_raw_samples_and_exact_replay_for_both_source_kinds() -> BenchResu
                     assert_eq!(sample["phases"]["write"]["entries"], 4);
                     assert_eq!(sample["writePhases"]["setup"]["entries"], 1);
                     for phase in &WRITE_PHASE_NAMES[1..] {
-                        assert_eq!(sample["writePhases"][phase]["entries"], 3);
+                        let expected = if *phase == "source-evidence" { 1 } else { 3 };
+                        assert_eq!(sample["writePhases"][phase]["entries"], expected);
                     }
                     let write_total = WRITE_PHASE_NAMES
                         .iter()

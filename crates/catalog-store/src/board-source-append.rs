@@ -81,6 +81,17 @@ pub struct SourceAsset {
     pub height: Option<u32>,
 }
 
+// The writer transaction owns the new visible z-order suffix. Hidden occurrences can reuse these
+// ordinals after Undo, so present=1 is essential; their frozen recovery evidence must stay intact.
+const APPENDED_SOURCE_EVIDENCE_SQL: &str = "INSERT INTO board_node_sources
+    SELECT n.id,l.asset_id,l.location_id,l.root_id,r.path_key,l.relative_path_key,
+           l.file_id_key,l.byte_size,l.modified_at_seconds,l.modified_at_nanoseconds,
+           l.relative_path_display,a.media_type,a.width,a.height
+    FROM board_nodes n
+    JOIN asset_locations l ON l.location_id=n.location_id
+    JOIN roots r ON r.id=l.root_id JOIN assets a ON a.id=l.asset_id
+    WHERE n.board_id=?1 AND n.present=1 AND n.z_order>?2";
+
 fn library_assets(tx: &Transaction<'_>, root: Uuid, ids: &[Uuid]) -> Result<Vec<SourceAsset>, CatalogError> {
     tx.execute_batch(
         "CREATE TEMP TABLE IF NOT EXISTS board_source_append_requests (
@@ -171,7 +182,7 @@ pub fn append(
         "INSERT INTO board_nodes(id,board_id,asset_id,location_id,node_kind,x,y,width,height,z_order,updated_at)
          VALUES (?1,?2,?3,?4,'asset',?5,?6,?7,?8,?9,?10)",
     )?;
-    let mut evidence = tx.prepare(crate::BOARD_NODE_SOURCE_SQL)?;
+    let mut evidence = tx.prepare(APPENDED_SOURCE_EVIDENCE_SQL)?;
     let mut ids = Vec::with_capacity(assets.len());
     for (index, asset) in assets.into_iter().enumerate() {
         #[cfg(test)]
@@ -195,17 +206,19 @@ pub fn append(
             order,
             now
         ])? != 1
-            || {
-                #[cfg(test)]
-                mark_write(WritePhase::SourceEvidence);
-                evidence.execute(params![id, asset.location_id])?
-            } != 1
         {
             return Err(CatalogError::InvalidBoardOperation);
         }
         #[cfg(test)]
         mark_write(WritePhase::CollectIds);
         ids.push(id);
+    }
+    #[cfg(test)]
+    mark_write(WritePhase::SourceEvidence);
+    // Group source writes after node/spatial writes without changing their transaction or history.
+    // A skipped/missing source is an incomplete append and must roll the entire operation back.
+    if evidence.execute(params![board, last_order])? != ids.len() {
+        return Err(CatalogError::InvalidBoardOperation);
     }
     #[cfg(test)]
     record_sql_work(&insert, &evidence);

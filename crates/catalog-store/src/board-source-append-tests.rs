@@ -548,6 +548,127 @@ fn source_append_partial_insert_failure_rolls_back_every_table_then_retries_same
     Ok(())
 }
 
+fn evidence_digest(store: &CatalogStore, node: Uuid) -> Result<[u8; 32], Box<dyn std::error::Error>> {
+    use sha2::{Digest, Sha256};
+    let mut statement = store
+        .connection
+        .prepare("SELECT * FROM board_node_sources WHERE node_id=?1")?;
+    let columns = statement.column_count();
+    let values = statement.query_row([node], |row| {
+        (0..columns)
+            .map(|column| row.get::<_, rusqlite::types::Value>(column))
+            .collect::<Result<Vec<_>, _>>()
+    })?;
+    // Tiny contract fixture only; never expose recovery paths in an assertion failure.
+    Ok(Sha256::digest(format!("{values:?}").as_bytes()).into())
+}
+
+#[test]
+fn source_append_evidence_preserves_existing_hidden_and_other_board_occurrences() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let config = CatalogStoreConfig::local_default(folder.path().join("catalog.sqlite"));
+    let mut store = CatalogStore::open(&config)?;
+    let (root, ids) = source_rows(&store, folder.path(), 3)?;
+    let board = document(&mut store)?;
+    let other = document(&mut store)?;
+    apply(&mut store, board, &library_command(root, &ids[..2])?)?;
+    apply(&mut store, board, &library_command(root, &ids[2..])?)?;
+    apply(&mut store, board, &BoardCommand::Undo)?;
+    apply(&mut store, other, &library_command(root, &ids)?)?;
+    let original_ids = {
+        let mut statement = store
+            .connection
+            .prepare("SELECT id FROM board_nodes ORDER BY id")?;
+        statement
+            .query_map([], |row| row.get::<_, Uuid>(0))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    let original = original_ids
+        .iter()
+        .map(|id| Ok((*id, evidence_digest(&store, *id)?)))
+        .collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?;
+    store
+        .connection
+        .execute("UPDATE asset_locations SET byte_size=200", [])?;
+    store.connection.execute("UPDATE assets SET width=777", [])?;
+    apply(&mut store, board, &library_command(root, &ids[..2])?)?;
+    assert_eq!(locations(&store, board)?, [ids[0], ids[1], ids[0], ids[1]]);
+    for (id, digest) in &original {
+        assert_eq!(evidence_digest(&store, *id)?, *digest);
+    }
+    let added = occurrences(&store, board)?
+        .into_iter()
+        .filter(|node| !original_ids.contains(&node.0))
+        .map(|node| node.0)
+        .collect::<Vec<_>>();
+    assert_eq!(added.len(), 2);
+    for (index, id) in added.iter().enumerate() {
+        let values: (i64, i64) = store.connection.query_row(
+            "SELECT byte_size,image_width FROM board_node_sources WHERE node_id=?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(values, (200, 777));
+        let digest = evidence_digest(&store, *id)?;
+        let transaction = store.connection.unchecked_transaction()?;
+        crate::record_board_node_source(&transaction, *id, ids[index])?;
+        transaction.commit()?;
+        assert_eq!(
+            evidence_digest(&store, *id)?,
+            digest,
+            "all recovery columns agree with the existing single-node writer"
+        );
+    }
+    apply(&mut store, board, &BoardCommand::Undo)?;
+    apply(&mut store, board, &BoardCommand::Redo)?;
+    drop(store);
+    let store = CatalogStore::open(&config)?;
+    for (id, digest) in original {
+        assert_eq!(evidence_digest(&store, id)?, digest);
+    }
+    assert_eq!(locations(&store, board)?, [ids[0], ids[1], ids[0], ids[1]]);
+    store.quick_check()?;
+    Ok(())
+}
+
+#[test]
+fn source_append_evidence_failure_rolls_back_all_tables_and_keeps_retry_identity() -> TestResult {
+    for failure in ["RAISE(ABORT,'injected metadata failure')", "RAISE(IGNORE)"] {
+        let folder = tempfile::tempdir()?;
+        let mut store = CatalogStore::open_in_memory(false)?;
+        let (root, ids) = source_rows(&store, folder.path(), 3)?;
+        let board = document(&mut store)?;
+        let command = library_command(root, &ids)?;
+        let operation = Uuid::new_v4();
+        store.connection.execute_batch(&format!("CREATE TEMP TRIGGER reject_last_source_evidence BEFORE INSERT ON board_node_sources WHEN new.relative_path_display='image-000002.png' BEGIN SELECT {failure}; END"))?;
+        let state = persistent_state(&store)?;
+        assert!(
+            store
+                .apply_board_operation(board, 0, operation, &command, 1)
+                .is_err()
+        );
+        assert_eq!(persistent_state(&store)?, state);
+        store
+            .connection
+            .execute_batch("DROP TRIGGER reject_last_source_evidence")?;
+        assert!(
+            !store
+                .apply_board_operation(board, 0, operation, &command, 1)?
+                .replayed
+        );
+        let state = persistent_state(&store)?;
+        assert!(
+            store
+                .apply_board_operation(board, 0, operation, &command, 1)?
+                .replayed
+        );
+        assert_eq!(persistent_state(&store)?, state);
+        assert_eq!(locations(&store, board)?, ids);
+        store.quick_check()?;
+    }
+    Ok(())
+}
+
 #[test]
 fn source_append_receipt_precedes_source_resolution_and_expiry_never_creates_duplicates() -> TestResult {
     use super::super::OperationStep;
