@@ -235,3 +235,27 @@ transaction caméra/session et après commit sans réponse ; génération après
 processus ; reprise sources en panne temporaire ; fichier initial lent dépassé par une intention
 utilisateur ; session none avec ancien signet sources ; sélection à 100 000 avec tombstones, groupes
 repliés et actif supprimé ; brouillon présent lors d'une fermeture/navigation normale.
+
+## 5. Propriété du catalogue : socle implémenté le 17 octobre
+
+Le runtime acquiert désormais un propriétaire exclusif avant migration ou récupération et le conserve
+jusqu’à la fin du processus, même après destruction de l’état applicatif. Tous les chemins de catalogue
+distribués aux commandes proviennent de cet état. Le mécanisme Rust indépendant de Tauri emploie un
+verrou de fichier non bloquant, explicitement libéré à la destruction du garde ou par le système après
+arrêt forcé. Un test rouge déterministe couvre le descripteur hérité qui pouvait retarder la libération
+normale dans la première implémentation. Aucun fichier de verrou n'est supprimé automatiquement.
+La clé est le chemin canonique de la base (parent canonique avant création) ;
+les alias symboliques convergent, les bases liées physiquement sont refusées sur Unix.
+
+[Tests et limites de qualification](../../artifacts/v1-finalisation/catalog-owner-2026-10-17/checkpoint.json) :
+deux admissions concurrentes rouges avant correction ; tests à deux processus avec arrêt forcé,
+sortie normale, alias, catalogue indépendant, échec de validation et plusieurs connexions internes.
+L'exclusion intervient avant SQLite et avant les verrous du host. Elle concerne les instances qui
+utilisent ce protocole ; un ancien binaire ou un outil SQLite externe peut l'ignorer. Déplacer ou
+remplacer extérieurement une base ou son verrou pendant l'exécution sort de ce contrat.
+
+Le schéma n'a pas changé. Ce jalon ne fournit ni registre des résultats incertains, ni admission
+des mutations lors d'un départ, ni arbitre global des intentions, ni session durable.
+Les tests des événements système dans une vraie fenêtre restent à exécuter sur macOS disponible.
+Windows, dont l'identité des bases avec liens physiques, reste à qualifier sur machine Windows.
+Les bornes d'inactivité caméra et de drainage restent à définir avant le checkpoint durable.

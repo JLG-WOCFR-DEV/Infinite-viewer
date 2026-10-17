@@ -12,11 +12,12 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
 
 ## Référence actuelle
 
-- **Application** : le candidat E2E arm64 est reconstruit sur `d856f6d`, avec rejet des publications de fichiers
+- **Application** : le candidat E2E arm64 est reconstruit sur `f336391`, avec propriété exclusive du
+  catalogue et rejet des publications de fichiers
   obsolètes et conservation des signets sources lors d’une panne temporaire de reprise. Création et édition de notes restent raccordées au catalogue,
   avec placement capturé dans la caméra native. Le texte utilise le worker,
   le cache GPU et le partage des uploads déjà intégrés.
-  [Compilation et empreintes du candidat courant](../artifacts/v1-finalisation/viewer-publication-order-2026-10-17/native-ready.json).
+  [Compilation et empreintes du candidat courant](../artifacts/v1-finalisation/catalog-owner-2026-10-17/native-ready.json).
   Les trois exécutables et dix composants sont vérifiés. Ce candidat n'a pas exécuté la recette Tauri ;
   la visibilité du texte dans une vraie fenêtre reste à qualifier. Les dépendances de texte sont désormais
   utilisées en production : les notices de 492 paquets sont collectées ; les revues restantes et leur
@@ -41,6 +42,25 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   Le candidat `074790c` passe aussi [105/105 cas navigateur](../artifacts/v1-finalisation/source-resume-ownership-2026-10-17/browser-final/counts.json).
   Le candidat `d856f6d` passe ensuite [105/105 cas navigateur](../artifacts/v1-finalisation/viewer-publication-order-2026-10-17/browser/counts.json), sans fermer le rouge historique Photo.
   Les parcours navigateur du rectangle et des notes utilisent une disponibilité native explicitement simulée.
+- **Propriétaire natif du catalogue** : `f336391` acquiert un verrou exclusif non bloquant avant migration,
+  récupération du renommage/corbeille et démarrage des workers. Le descripteur reste retenu jusqu’à
+  la fin du processus, au-delà de l’état applicatif ;
+  les commandes récupèrent toutes leur chemin depuis ce propriétaire. Les connexions SQLite internes
+  restent multiples. Deux doubles admissions ont été reproduites avant correction, dont une entre deux
+  processus. [Preuves ciblées et suites complètes](../artifacts/v1-finalisation/catalog-owner-2026-10-17/checkpoint.json) :
+  15 cas dédiés réussis (13 nouveaux) ; suites complètes : 273 tests catalogue et 223 tests application.
+  Le test enfant ignoré dans la liste est exécuté explicitement par ses tests parents ; les autres exclusions
+  conservent leur statut dans les rapports. Typage, format, oxlint, rustfmt et Clippy strict passent ;
+  React Doctor reste à 82/100, zéro erreur et 29 avertissements.
+  Le candidat passe 105/105 cas navigateur, sans fermer l'incident historique Photo.
+  Les tests couvrent descripteur hérité, arrêt forcé réel, sortie normale, alias symboliques,
+  catalogues indépendants et échec de validation. Le verrou reste sur disque et n'est jamais effacé
+  selon son âge ou un PID.
+  Les liens physiques de bases sont refusés sur Unix ; Windows reste à qualifier, y compris ce cas.
+  Le verrou suppose des instances coopérantes ; les anciens exécutables et outils SQLite externes
+  ne sont pas soumis à cette admission. Aucun schéma ni checkpoint durable n'est modifié.
+  La recette de l'application en fenêtre et le comportement visible d'une seconde instance restent à faire.
+  L'arbitre global des intentions et le coordinateur de départ Moodboard restent ouverts.
 - **Dernière tentative native** : le 17 octobre à 08 h 31, heure de Paris, le garde IORegistry
   a arrêté la campagne avant toute ouverture de l'application ; [zéro test natif exécuté](../artifacts/v1-finalisation/rename-recovery-diagnostic-2026-10-17/available-session-20261017T063136Z/summary.json).
   [CoreGraphics et AppKit](../artifacts/v1-finalisation/rename-recovery-diagnostic-2026-10-17/available-session-20261017T063136Z/coregraphics-observation.json)
