@@ -2726,7 +2726,9 @@ pub async fn library_set_canvas_positions(
 }
 
 pub fn catalog_database_path(app: &AppHandle) -> Result<PathBuf, String> {
-    app_data_directory(app).map(|directory| crate::catalog_migration::canonical_catalog_path(&directory))
+    app.try_state::<crate::catalog_migration::OwnedCatalog>()
+        .map(|catalog| catalog.database_path().to_owned())
+        .ok_or_else(|| "Le catalogue n’est pas disponible dans cette instance.".to_owned())
 }
 
 pub fn map_browse_asset(asset: BrowseAssetRecord, layout_index: usize) -> BrowseAssetPayload {

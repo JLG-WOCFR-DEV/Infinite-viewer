@@ -2,10 +2,11 @@ use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use catalog_store::{CatalogError, CatalogStore, CatalogStoreConfig};
+use catalog_store::{CatalogError, CatalogLease, CatalogLeaseError, CatalogStore, CatalogStoreConfig};
 use fs2::FileExt;
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OpenFlags};
@@ -20,9 +21,18 @@ const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 const BACKUP_TIMEOUT: Duration = Duration::from_mins(1);
 const RETRY_DELAY: Duration = Duration::from_millis(10);
 const BACKUP_PAGES_PER_STEP: i32 = 256;
+// Background tasks may outlive managed application state. Retain the production
+// lease until OS process teardown, after those tasks can no longer write.
+static PROCESS_CATALOG: OnceLock<Arc<CatalogLease>> = OnceLock::new();
+
+#[cfg(test)]
+#[path = "catalog-ownership-tests.rs"]
+mod ownership_tests;
 
 #[derive(Debug, Error)]
 pub enum CatalogMigrationError {
+    #[error(transparent)]
+    Ownership(#[from] CatalogLeaseError),
     #[error("Infinite Viewer catalogue migration I/O failed")]
     Io(#[from] io::Error),
     #[error("Infinite Viewer catalogue migration SQLite operation failed")]
@@ -46,31 +56,57 @@ pub fn canonical_catalog_path(app_data_directory: &Path) -> PathBuf {
         .join(CANONICAL_DATABASE_NAME)
 }
 
-pub fn prepare_catalog_database(app_data_directory: &Path) -> Result<PathBuf, CatalogMigrationError> {
+/// Managed application state: ownership survives migration and every command using this path.
+pub struct OwnedCatalog {
+    lease: Arc<CatalogLease>,
+}
+
+impl OwnedCatalog {
+    pub fn database_path(&self) -> &Path {
+        self.lease.database_path()
+    }
+
+    pub fn retain_until_process_exit(&self) -> Result<(), CatalogMigrationError> {
+        let retained = PROCESS_CATALOG.get_or_init(|| Arc::clone(&self.lease));
+        if Arc::ptr_eq(retained, &self.lease) {
+            Ok(())
+        } else {
+            Err(CatalogLeaseError::AlreadyOwned.into())
+        }
+    }
+}
+
+pub fn prepare_catalog_database(app_data_directory: &Path) -> Result<OwnedCatalog, CatalogMigrationError> {
+    let lease = CatalogLease::acquire(&canonical_catalog_path(app_data_directory))?;
+    prepare_owned_database(app_data_directory, lease.database_path())?;
+    Ok(OwnedCatalog {
+        lease: Arc::new(lease),
+    })
+}
+
+fn prepare_owned_database(app_data_directory: &Path, canonical: &Path) -> Result<(), CatalogMigrationError> {
     let catalog_directory = app_data_directory.join(CATALOG_DIRECTORY);
-    fs::create_dir_all(&catalog_directory)?;
     let migration_lock = acquire_migration_lock(&catalog_directory.join(MIGRATION_LOCK_NAME))?;
-    let canonical = catalog_directory.join(CANONICAL_DATABASE_NAME);
     if canonical.is_file() {
-        validate_catalog(&canonical, true)?;
+        validate_catalog(canonical, true)?;
         drop(migration_lock);
-        return Ok(canonical);
+        return Ok(());
     }
 
     let legacy = catalog_directory.join(LEGACY_DATABASE_NAME);
     if !legacy.is_file() {
         drop(migration_lock);
-        return Ok(canonical);
+        return Ok(());
     }
 
     let migration = catalog_directory.join(MIGRATION_DATABASE_NAME);
     remove_sqlite_files(&migration)?;
     let source_writer_lock = migrate_legacy_catalog(&legacy, &migration)?;
     OpenOptions::new().write(true).open(&migration)?.sync_all()?;
-    fs::rename(&migration, &canonical)?;
+    fs::rename(&migration, canonical)?;
     drop(source_writer_lock);
     drop(migration_lock);
-    Ok(canonical)
+    Ok(())
 }
 
 fn acquire_migration_lock(path: &Path) -> Result<File, CatalogMigrationError> {
@@ -265,8 +301,9 @@ mod tests {
         )?;
         assert!(path_with_suffix(&legacy, "-wal").is_file());
 
-        let canonical = prepare_catalog_database(app_data.path())?;
-        assert_eq!(canonical, canonical_catalog_path(app_data.path()));
+        let owner = prepare_catalog_database(app_data.path())?;
+        let canonical = owner.database_path().to_owned();
+        assert_eq!(canonical, canonical_catalog_path(app_data.path()).canonicalize()?);
         assert!(legacy.is_file());
         let migrated = CatalogStore::open(&CatalogStoreConfig::local_default(canonical.clone()))?;
         assert_eq!(migrated.asset_note(asset_id)?.as_deref(), Some("Note migrée"));
@@ -286,7 +323,11 @@ mod tests {
         drop(migrated);
         drop(legacy_writer);
 
-        assert_eq!(prepare_catalog_database(app_data.path())?, canonical);
+        drop(owner);
+        assert_eq!(
+            prepare_catalog_database(app_data.path())?.database_path(),
+            canonical
+        );
         Ok(())
     }
 

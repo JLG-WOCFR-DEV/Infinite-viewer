@@ -7,9 +7,12 @@ mod board_source_append_bench;
 #[cfg(test)]
 #[path = "board-transform-phase-bench.rs"]
 mod board_transform_phase_bench;
+#[path = "catalog-lease.rs"]
+mod catalog_lease;
 #[cfg(test)]
 #[path = "catalog-open-version-tests.rs"]
 mod catalog_open_version_tests;
+pub use catalog_lease::{CatalogLease, CatalogLeaseError};
 #[cfg(test)]
 #[path = "legacy-board-bench.rs"]
 mod legacy_board_bench;

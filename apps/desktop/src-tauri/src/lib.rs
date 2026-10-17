@@ -2153,8 +2153,11 @@ pub fn run() -> Result<(), tauri::Error> {
         .plugin(tauri_plugin_wdio_webdriver::init());
     let builder = filmstrip_thumbnail::install(builder).setup(|app| {
             let app_data_directory = app_data_directory(app.handle()).map_err(std::io::Error::other)?;
-            let database_path = catalog_migration::prepare_catalog_database(&app_data_directory)
+            let catalog = catalog_migration::prepare_catalog_database(&app_data_directory)
                 .map_err(std::io::Error::other)?;
+            catalog.retain_until_process_exit().map_err(std::io::Error::other)?;
+            let database_path = catalog.database_path().to_owned();
+            app.manage(catalog);
             let recovery = recover_startup_renames(&database_path)
                 .map_err(|error| std::io::Error::other(error.to_string()))?;
             #[cfg(target_os = "macos")]
