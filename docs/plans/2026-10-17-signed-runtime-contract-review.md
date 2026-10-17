@@ -75,8 +75,14 @@ Le runtime amont est inchangé. Les sources, commandes assainies et codes natifs
    rapport final le vérifie au lieu de le supposer.
 
 Apple décrit la [signature de l’intérieur vers l’extérieur](https://developer.apple.com/library/archive/documentation/Security/Conceptual/CodeSigningGuide/Procedures/Procedures.html).
-La compatibilité de cet ordre avec l’assemblage Tauri reste à prouver sur un paquet local ; la recette
-actuelle produit des exécutables non assemblés.
+Le [bundler Tauri 2.11.4](https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.11.4/crates/tauri-bundler/src/bundle/macos/app.rs)
+copie les composants puis les signe ; son [signer](https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.11.4/crates/tauri-macos-sign/src/keychain.rs)
+utilise `codesign --force`. Cette étape doit donc être contrôlée explicitement pour préserver l’inventaire.
+L’[aide du CLI installé](../../artifacts/v1-finalisation/signed-runtime-contract-2026-10-17/tauri-assembly/summary.json)
+confirme `bundle --no-sign`. À l’étape 6, proposer `tauri bundle --bundles app --no-sign`, vérifier
+les copies, puis signer seulement l’enveloppe par la recette. Ce paquet intermédiaire reste interne ;
+les contrôles de signature finale et de notarisation sont toujours requis. La commande n’a pas encore
+été exécutée sur l’application : la stabilité réelle des composants copiés reste à qualifier.
 
 ## Inventaire de distribution version 2
 
