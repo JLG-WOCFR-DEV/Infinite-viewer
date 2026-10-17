@@ -1,5 +1,8 @@
 use super::*;
-use catalog_store::{BoardCamera, BoardCommand, BoardNodeId, BoardSelectionToken, CatalogStoreConfig};
+use catalog_store::{
+    BoardCamera, BoardCommand, BoardNodeId, BoardNodeMutation, BoardSelectionToken, BoardTransform,
+    CanvasRect, CatalogStoreConfig,
+};
 use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
@@ -15,7 +18,7 @@ fn statistics(name: &str, samples: &[f64]) -> serde_json::Value {
         "p50Ms":percentile(50),"p95Ms":percentile(95),"p99Ms":percentile(99),"maxMs":sorted.last(),"samplesMs":samples})
 }
 
-fn fixture(path: &Path, count: u32) -> Result<(Uuid, BoardSelectionToken), Box<dyn std::error::Error>> {
+fn fixture(path: &Path, count: u32) -> Result<(Uuid, BoardSelectionToken, u64), Box<dyn std::error::Error>> {
     let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(path.to_path_buf()))?;
     let id = Uuid::new_v4();
     store.apply_board_operation(
@@ -27,28 +30,44 @@ fn fixture(path: &Path, count: u32) -> Result<(Uuid, BoardSelectionToken), Box<d
         },
         1,
     )?;
-    let mut connection = rusqlite::Connection::open(path)?;
-    let tx = connection.transaction()?;
     let mut selection = BoardSelectionToken::default();
-    {
-        let mut statement = tx.prepare("INSERT INTO board_nodes(id,board_id,node_kind,x,y,width,height,payload_json,updated_at) VALUES (?1,?2,'note',?3,0,10,10,'{\"text\":\"Synthetic\"}',1)")?;
-        for index in 1..=count {
-            let node = BoardNodeId::new(Uuid::from_u128(u128::from(index)))?;
-            statement.execute(rusqlite::params![node.uuid(), id, f64::from(index)])?;
-            selection.point(Some(node), true)?;
+    let mut revision = 0;
+    let mut mutations = Vec::new();
+    for index in 1..=count {
+        let node = BoardNodeId::new(Uuid::from_u128(u128::from(index)))?;
+        mutations.push(BoardNodeMutation::AddNote {
+            id: node,
+            parent: None,
+            text: "Synthetic".into(),
+            transform: BoardTransform {
+                rect: CanvasRect::new(f64::from(index), 0.0, 10.0, 10.0)?,
+                rotation_degrees: 0.0,
+                crop: None,
+            },
+        });
+        selection.point(Some(node), true)?;
+        if mutations.len() == catalog_store::MAX_BOARD_MUTATION_NODES || index == count {
+            store.apply_board_operation(
+                id,
+                revision,
+                Uuid::new_v4(),
+                &BoardCommand::EditNodes {
+                    mutations: std::mem::take(&mut mutations),
+                },
+                2,
+            )?;
+            revision += 1;
         }
     }
-    tx.commit()?;
-    Ok((id, selection))
+    Ok((id, selection, revision))
 }
 
 fn measure(count: u32) -> Result<Vec<serde_json::Value>, Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("catalog.sqlite");
-    let (id, explicit) = fixture(&path, count)?;
+    let (id, explicit, mut revision) = fixture(&path, count)?;
     let registry = Arc::new(BoardWriteRegistry::default());
     let mut scenarios = Vec::new();
-    let mut revision = 0;
     for (kind, selection) in [("all", BoardSelectionToken::all()), ("explicit", explicit)] {
         let mut samples = [Vec::new(), Vec::new()];
         for sample in 1_u32..=128 {
