@@ -76,7 +76,17 @@ impl CatalogStore {
         token: &BoardSelectionToken,
     ) -> Result<BoardSelectionSnapshot, CatalogError> {
         let tx = self.connection.transaction()?;
-        crate::board_documents::check_revision(&tx, board, revision, false)?;
+        let snapshot = Self::board_selection_snapshot_in_transaction(&tx, board, revision, token)?;
+        tx.commit()?;
+        Ok(snapshot)
+    }
+    pub(crate) fn board_selection_snapshot_in_transaction(
+        tx: &rusqlite::Transaction<'_>,
+        board: Uuid,
+        revision: u64,
+        token: &BoardSelectionToken,
+    ) -> Result<BoardSelectionSnapshot, CatalogError> {
+        crate::board_documents::check_revision(tx, board, revision, false)?;
         let mut visibility = crate::board_visible_extent::BoardVisibility::default();
         if !token.all {
             let mut count = 0;
@@ -94,7 +104,7 @@ impl CatalogStore {
                             r.get::<_, Option<f64>>(5)?,
                         ))
                     })?;
-                    if !row.1 || visibility.hidden(&tx, board, row.0)? {
+                    if !row.1 || visibility.hidden(tx, board, row.0)? {
                         continue;
                     }
                     let rect = BoardSpatialBounds {
@@ -108,7 +118,6 @@ impl CatalogStore {
                     bounds = Some(union(bounds, rect));
                 }
             }
-            tx.commit()?;
             return Ok(BoardSelectionSnapshot {
                 revision,
                 count,
@@ -127,7 +136,7 @@ impl CatalogStore {
             }
             if !row.get::<_, bool>(2)?
                 || !token.contains(BoardNodeId::new(id)?)
-                || visibility.hidden(&tx, board, row.get(1)?)?
+                || visibility.hidden(tx, board, row.get(1)?)?
             {
                 continue;
             }
@@ -146,7 +155,6 @@ impl CatalogStore {
         }
         drop(rows);
         drop(statement);
-        tx.commit()?;
         Ok(BoardSelectionSnapshot {
             revision,
             count,
@@ -154,7 +162,7 @@ impl CatalogStore {
         })
     }
 }
-fn union(bounds: Option<BoardSpatialBounds>, rect: BoardSpatialBounds) -> BoardSpatialBounds {
+pub fn union(bounds: Option<BoardSpatialBounds>, rect: BoardSpatialBounds) -> BoardSpatialBounds {
     bounds.map_or(rect, |old| BoardSpatialBounds {
         min_x: old.min_x.min(rect.min_x),
         max_x: old.max_x.max(rect.max_x),

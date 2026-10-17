@@ -32,12 +32,15 @@ mod board_node_operations;
 #[path = "board-operations.rs"]
 mod board_operations;
 pub use board_append::BoardAppendAsset;
+#[path = "board-marquee.rs"]
+mod board_marquee;
 #[path = "board-scale.rs"]
 mod board_scale;
 #[path = "board-selection.rs"]
 mod board_selection;
 #[path = "board-translation.rs"]
 mod board_translation;
+pub use board_marquee::{BoardMarqueeMode, BoardMarqueeSelection};
 pub use board_scale::BoardScale;
 pub use board_selection::{BoardSelectionSnapshot, BoardSelectionToken, MAX_BOARD_SELECTION_EXCEPTIONS};
 #[path = "board-overview.rs"]
