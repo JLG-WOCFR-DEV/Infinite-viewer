@@ -549,8 +549,8 @@ pub struct RenameE2EStartupRecoveryPayload {
 )]
 pub fn rename_e2e_run_startup_recovery(app: AppHandle) -> Result<RenameE2EStartupRecoveryPayload, String> {
     let database_path = catalog_database_path(&app)?;
-    let report =
-        crate::rename_recovery::recover_startup_renames(&database_path).map_err(|error| error.to_string())?;
+    let report = crate::rename_recovery::recover_startup_renames(&database_path)
+        .map_err(crate::rename_recovery::StartupRenameRecoveryError::diagnostic_message)?;
     Ok(RenameE2EStartupRecoveryPayload {
         recovered: report.recovered,
         cancelled: report.cancelled,
