@@ -67,6 +67,20 @@ const browserFallback: ViewportSyncResult = {
   lastFrameCpuMs: 0,
 };
 
+let syncE2EAdapter: (() => ViewportSyncResult | null) | null = null;
+/** Explicit browser transport readiness; never replaces a real native surface. */
+export function installViewportSyncE2EAdapter(adapter: () => ViewportSyncResult | null) {
+  if (
+    !isE2EMode(
+      import.meta.env.MODE,
+      import.meta.env['VITE_INFINITE_VIEWER_E2E'],
+      import.meta.env['VITE_ATLAS_E2E'],
+    )
+  )
+    throw new Error('Viewport transport fixtures require an E2E build.');
+  syncE2EAdapter = adapter;
+}
+
 function hasTauriRuntime(): boolean {
   return typeof window !== 'undefined' && window.__TAURI_INTERNALS__ !== undefined;
 }
@@ -114,7 +128,7 @@ export async function selectViewportBoard(
 
 export async function syncViewport(payload: ViewportSyncPayload): Promise<ViewportSyncResult> {
   if (!hasTauriRuntime()) {
-    return { ...browserFallback, instanceCount: payload.instanceCount };
+    return syncE2EAdapter?.() ?? { ...browserFallback, instanceCount: payload.instanceCount };
   }
 
   return invoke<ViewportSyncResult>(VIEWPORT_COMMANDS.sync, { payload });
@@ -122,7 +136,7 @@ export async function syncViewport(payload: ViewportSyncPayload): Promise<Viewpo
 
 export async function setViewportScene(payload: ViewportScenePayload): Promise<ViewportSyncResult> {
   if (!hasTauriRuntime()) {
-    return { ...browserFallback, instanceCount: payload.assets.length };
+    return syncE2EAdapter?.() ?? { ...browserFallback, instanceCount: payload.assets.length };
   }
 
   return invoke<ViewportSyncResult>(VIEWPORT_COMMANDS.setScene, { payload });

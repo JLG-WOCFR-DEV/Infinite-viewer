@@ -7,7 +7,9 @@ async function answer(count: number | null) {
     const set = Reflect.get(bridge ?? {}, 'setBoardGestureAnswer');
     if (typeof set !== 'function') throw new Error('Missing gesture transport fixture');
     Reflect.apply(set, bridge, [value]);
+    window.dispatchEvent(new Event('resize'));
   }, count);
+  await $('[data-testid="viewport-native-status"]').waitForExist({ reverse: true });
 }
 async function requests() {
   return browser.execute(() => {

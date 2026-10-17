@@ -5,6 +5,7 @@ import {
   type BoardGesturePayload,
 } from '@infinite-viewer/contracts';
 import { installBoardGestureE2EAdapter } from './services/board-gesture-service';
+import { installViewportSyncE2EAdapter } from './services/viewport-service';
 
 /** Browser transport fixture only: an explicit response, never a replacement selection algorithm. */
 export function installBoardGestureFixture(
@@ -12,6 +13,19 @@ export function installBoardGestureFixture(
   accept: (id: string, count: number) => void,
 ) {
   let answer: number | null = null;
+  installViewportSyncE2EAdapter(() =>
+    answer === null
+      ? null
+      : {
+          ready: true,
+          backend: 'e2e-transport-fixture',
+          adapter: 'Semantic transport only; no GPU',
+          rendererGeneration: 0,
+          instanceCount: 0,
+          frameIndex: 0,
+          lastFrameCpuMs: 0,
+        },
+  );
   const requests: BoardGesturePayload[] = [];
   installBoardGestureE2EAdapter(async (command, args) => {
     if (command === 'viewport_board_gesture_context') {
