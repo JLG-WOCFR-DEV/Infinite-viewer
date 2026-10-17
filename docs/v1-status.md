@@ -12,8 +12,9 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
 
 ## Référence actuelle
 
-- **Application** : les exécutables production et E2E arm64 ont été reconstruits sur `984b4a0`,
-  avec le diagnostic de reprise du renommage. [Preuves et empreintes](../artifacts/v1-finalisation/rename-recovery-diagnostic-2026-10-17/checkpoint.json).
+- **Application** : le candidat E2E arm64 est reconstruit sur `002aef2` ;
+  [empreintes et lanceur natif préparé](../artifacts/v1-finalisation/board-marquee-gesture-2026-10-17/native-ready.json).
+  Les exécutables production restent sur `984b4a0`, avec le diagnostic de reprise du renommage. [Preuves et empreintes](../artifacts/v1-finalisation/rename-recovery-diagnostic-2026-10-17/checkpoint.json).
   Le `.app` non signé reste celui de `e8b71bb`, avec 14 fichiers ; il doit être réassemblé avec le candidat
   retenu. [Assemblage antérieur et deux intégrations Magika réelles](../artifacts/v1-finalisation/native-rebuild-2026-10-17/checkpoint.json).
   macOS 14 reste un minimum technique provisoire ; ces preuves ne qualifient pas l'application installée ou signée.
@@ -21,7 +22,9 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   avec vérification SQLite en lecture seule d'Annuler/Rétablir, de l'ordre et de la réouverture.
   [150 tests du harnais et 99/99 cas navigateur sur `984b4a0`](../artifacts/v1-finalisation/rename-recovery-diagnostic-2026-10-17/checkpoint.json),
   format, lint et typage passent. React Doctor : 82/100, zéro erreur, 29 avertissements.
-  Le nouveau scénario Tauri reste non exécuté. Les [99 cas navigateur repassent sur `3112637`](../artifacts/v1-finalisation/board-marquee-catalog-2026-10-17/browser/counts.json).
+  Les nouveaux scénarios Tauri restent non exécutés. La dernière suite navigateur passe à
+  [101/101 cas sur `002aef2`](../artifacts/v1-finalisation/board-marquee-gesture-2026-10-17/browser-accepted/counts.json),
+  dont deux parcours de transport du rectangle ; ils utilisent une disponibilité native simulée explicitement.
 - **Dernière tentative native** : le 17 octobre à 08 h 31, heure de Paris, le garde IORegistry
   a arrêté la campagne avant toute ouverture de l'application ; [zéro test natif exécuté](../artifacts/v1-finalisation/rename-recovery-diagnostic-2026-10-17/available-session-20261017T063136Z/summary.json).
   [CoreGraphics et AppKit](../artifacts/v1-finalisation/rename-recovery-diagnostic-2026-10-17/available-session-20261017T063136Z/coregraphics-observation.json)
@@ -32,7 +35,21 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   Les 3 072 mesures optimisées couvrent 1k/10k/50k/100k objets : à 50k, sélection entière p95 68,21 ms,
   inversion de la moitié p95 162,80 ms ; à 100k, respectivement 169,58 et 236,92 ms.
   [Échantillons, percentiles et provenance](../artifacts/v1-finalisation/board-marquee-catalog-2026-10-17/measurement/raw.json).
-  Charge hôte non maîtrisée, aucun budget relâché. **Le geste et son dessin natif restent à intégrer.**
+  Charge hôte non maîtrisée, aucun budget relâché.
+- **Geste de sélection et contour GPU** : `c7adadb` implémente le geste, la lecture au relâchement,
+  les réponses de sélection sans écriture d'historique, les annulations et la réutilisation d'une réponse acceptée.
+  Glisser depuis le fond remplace la sélection ; Maj ajoute, Cmd/Ctrl inverse ; bouton central pour déplacer la caméra.
+  [159 tests viewport/renderer, un contrat IPC et 46 tests frontend ciblés](../artifacts/v1-finalisation/board-marquee-gesture-2026-10-17/checkpoint.json)
+  passent ; six benchmarks restent exclus de la suite standard. Les lectures GPU couvrent zoom, Retina,
+  coordonnées lointaines, thèmes et largeur nulle. Les échecs initiaux et leurs correctifs sont conservés.
+  Le harnais navigateur a été corrigé et les tests JSX sont désormais découverts. L'hypothèse d'un défaut
+  lié à une bibliothèque vide a été [réfutée par le contrôle ciblé](../artifacts/v1-finalisation/board-marquee-gesture-2026-10-17/browser-readiness-diagnosis.json) ;
+  la condition d'activation initiale est conservée. React Doctor reste à 82/100, zéro erreur et 29 avertissements.
+  [Mesure GPU optimisée, huit scénarios et 1 024 échantillons](../artifacts/v1-finalisation/board-marquee-gesture-2026-10-17/measurement/raw.json) :
+  avec 1 024 objets, p95 1,86 ms en densité 1× et 3,13 ms en 2×
+  (témoins sans rectangle : 1,85 et 1,79 ms). Cible hors écran, attente de fin GPU et charge hôte non maîtrisée ;
+  cette mesure ne qualifie pas la latence Tauri complète. Aucun budget n'est modifié.
+  Le scénario natif sur 1 536 notes et les parcours translation/redimensionnement restent à exécuter.
 - **Diagnostic de l'ajout catalogue** : 80 essais à 50k et deux préparations terminent sans erreur de données.
   Les p50 témoins valent 1,96 s en bibliothèque et 2,52 s en requête. Le retrait expérimental des quatre
   index de bornes réduit d'environ 12 % et 11 % la médiane des rapports de temps CPU par paire.
@@ -46,27 +63,29 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
 
 ## Livraison par lot
 
-| Lot                     | Acquis prouvé et limite actuelle                                                                                                                                                                                        | Travail restant                                                                                                                                                 |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| P0 Sauvegarde           | `418bb93` et 69 rapports sauvegardés hors du volume, restauration vérifiée. Les commits ultérieurs sont locaux.                                                                                                         | Actualiser la sauvegarde indépendante ; push après les gates requis.                                                                                            |
-| P1 Référence, F0        | Catalogue : 263 tests sur `3112637`, dont sept nouveaux ; 21 ignorés. Dernier harnais : 150 ; navigateur : 99/99. Les campagnes cœur complètes et leurs rouges historiques ne sont pas fermés.                          | Terminer la couverture Rust et expliquer les timeouts/intermittences ; rejouer les gates finaux sur le candidat figé.                                           |
-| P2 Performance, F6      | Écritures de source regroupées dans `a1051d8`. Les diagnostics isolent les coûts d'index sur le même binaire ; objectif catalogue 50k de 100 ms au p95 non atteint.                                                     | Choisir une optimisation avec ses coûts de lecture, mesurer en conditions maîtrisées et qualifier Undo/Redo, groupes, verrous et durabilité.                    |
-| P3 Fiabilité native, F1 | Concurrence Photo corrigée, quatre phases natives passées. Couverture générale antérieure : 86 cas en deux lots, premier lancement interrompu. Catégories de reprise du renommage conservées et testées dans `984b4a0`. | Reproduire et expliquer les échecs de focus et de reprise du renommage ; corbeille et campagne générale déterministe sur le candidat courant.                   |
-| P4 Structure et qualité | Polling worker stabilisé, réponses d'aperçu obsolètes rejetées ; régressions et navigateur passent. React Doctor conserve 27 avertissements à examiner et deux faux positifs justifiés.                                 | Extractions utiles, diagnostics applicables, boucle V1 ciblée ; conserver les gates complets.                                                                   |
-| P5 Parcours, F2–F5      | Ajout complet jusqu'à 50 000 identités, historique 27, sélection native et gestes de translation/taille implémentés. Socle catalogue du rectangle testé et mesuré ; Tauri 5 001 préparé.                                | Geste et dessin du rectangle, notes/groupes dessinés et éditables, inspection Photo d'occurrence, reprise/fermeture de document, recette des parcours complets. |
-| P6 Production, F8       | Exécutables arm64 et paquet de diagnostic ; CSP configurée. Collecteur de notices préparé. Parseur d'inventaire signé v2 testé mais non activé.                                                                         | CSP native, vérification Developer ID et inventaire compilé, worker autonome signé, notices finales et version du paquet.                                       |
-| P7 Recette macOS, F6–F7 | Aucun candidat installé qualifié sur corpus réel.                                                                                                                                                                       | Formats, couleurs, performance de bout en bout, accessibilité, périphériques, mixed-DPI, veille, installation, migration et récupération.                       |
-| P8 DMG, F8              | Compte et certificat annoncés disponibles ; aucune identité valide trouvée dans la recherche par défaut de l'hôte.                                                                                                      | Résoudre l'accès au certificat, signer, notariser, agrafer le ticket, vérifier Gatekeeper et l'installation sur poste propre.                                   |
-| P9 Windows              | Différé après macOS ; aucun poste Windows qualifié.                                                                                                                                                                     | Tests natifs, codecs, fichiers/ACL, WebView2, GPU, accessibilité, installateur et mise à jour sur Windows réel.                                                 |
+| Lot                     | Acquis prouvé et limite actuelle                                                                                                                                                                                                                                   | Travail restant                                                                                                                                               |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| P0 Sauvegarde           | `418bb93` et 69 rapports sauvegardés hors du volume, restauration vérifiée. Les commits ultérieurs sont locaux.                                                                                                                                                    | Actualiser la sauvegarde indépendante ; push après les gates requis.                                                                                          |
+| P1 Référence, F0        | Catalogue : 263 tests sur `3112637`, dont sept nouveaux ; 21 ignorés. Dernier harnais : 150 ; navigateur : 101/101. Viewport/renderer : 159 ; contrat IPC : un ; frontend ciblé : 46. Les campagnes cœur complètes et leurs rouges historiques ne sont pas fermés. | Terminer la couverture Rust et expliquer les timeouts/intermittences ; rejouer les gates finaux sur le candidat figé.                                         |
+| P2 Performance, F6      | Écritures de source regroupées dans `a1051d8`. Les diagnostics isolent les coûts d'index sur le même binaire ; objectif catalogue 50k de 100 ms au p95 non atteint.                                                                                                | Choisir une optimisation avec ses coûts de lecture, mesurer en conditions maîtrisées et qualifier Undo/Redo, groupes, verrous et durabilité.                  |
+| P3 Fiabilité native, F1 | Concurrence Photo corrigée, quatre phases natives passées. Couverture générale antérieure : 86 cas en deux lots, premier lancement interrompu. Catégories de reprise du renommage conservées et testées dans `984b4a0`.                                            | Reproduire et expliquer les échecs de focus et de reprise du renommage ; corbeille et campagne générale déterministe sur le candidat courant.                 |
+| P4 Structure et qualité | Polling worker stabilisé, réponses d'aperçu obsolètes rejetées ; régressions et navigateur passent. React Doctor conserve 27 avertissements à examiner et deux faux positifs justifiés.                                                                            | Extractions utiles, diagnostics applicables, boucle V1 ciblée ; conserver les gates complets.                                                                 |
+| P5 Parcours, F2–F5      | Ajout complet jusqu'à 50 000 identités, historique 27, sélection native et gestes de translation/taille implémentés. Rectangle catalogue, geste et contour GPU implémentés et testés hors fenêtre ; Tauri 1 536 et 5 001 préparés.                                 | Recette Tauri du rectangle, notes/groupes dessinés et éditables, inspection Photo d'occurrence, reprise/fermeture de document, recette des parcours complets. |
+| P6 Production, F8       | Exécutables arm64 et paquet de diagnostic ; CSP configurée. Collecteur de notices préparé. Parseur d'inventaire signé v2 testé mais non activé.                                                                                                                    | CSP native, vérification Developer ID et inventaire compilé, worker autonome signé, notices finales et version du paquet.                                     |
+| P7 Recette macOS, F6–F7 | Aucun candidat installé qualifié sur corpus réel.                                                                                                                                                                                                                  | Formats, couleurs, performance de bout en bout, accessibilité, périphériques, mixed-DPI, veille, installation, migration et récupération.                     |
+| P8 DMG, F8              | Compte et certificat annoncés disponibles ; aucune identité valide trouvée dans la recherche par défaut de l'hôte.                                                                                                                                                 | Résoudre l'accès au certificat, signer, notariser, agrafer le ticket, vérifier Gatekeeper et l'installation sur poste propre.                                 |
+| P9 Windows              | Différé après macOS ; aucun poste Windows qualifié.                                                                                                                                                                                                                | Tests natifs, codecs, fichiers/ACL, WebView2, GPU, accessibilité, installateur et mise à jour sur Windows réel.                                               |
 
 ## Parcours Moodboards encore ouverts
 
 La commande d'ajout complet ne termine pas F3/F4/F5. Le périmètre retenu demande encore :
 
 - **Sélection par rectangle** : le [snapshot natif](../apps/desktop/src-tauri/src/viewport_host/board.rs)
-  déclare encore `marqueeSupported: false`. Le [lecteur catalogue](../crates/catalog-store/src/board-marquee.rs)
-  couvre les occurrences non résidentes, rotations, groupes repliés et images manquantes sans écrire dans
-  l'historique. Restent le geste, le dessin GPU, l'annulation, les réponses obsolètes et la recette de bout en bout.
+  déclare `marqueeSupported: true` car le geste et le contour sont implémentés. Le
+  [lecteur catalogue](../crates/catalog-store/src/board-marquee.rs) couvre les occurrences non résidentes,
+  rotations, groupes repliés et images manquantes sans écrire dans l'historique. Le scénario Tauri préparé
+  doit encore prouver le parcours natif complet : 1 536 objets, annulation, portée obsolète, réponse perdue
+  et reprise sans double inversion. Le navigateur valide le transport et l'interface, le GPU est testé hors écran.
 - **Notes et groupes** : le catalogue porte leurs métadonnées et l'historique ; la représentation agrégée
   ne remplace pas leur dessin détaillé et leurs commandes d'édition dans le document.
 - **Inspection Photo d'une occurrence** : ouvrir une image du board puis revenir à sa caméra et sa
@@ -112,11 +131,13 @@ Toutes les campagnes sont locales et passent par Portly. Utiliser Node 22.23.2, 
 les outils verrouillés dans `.cache/quality-tools/bin`. Les tests natifs et les mesures de performance
 restent séquentiels ; la charge d'autres projets n'est pas maîtrisée. Voir [quality-strategy.md](quality-strategy.md).
 
-Après reconstruction du candidat et actualisation des empreintes, à la prochaine session réellement déverrouillée :
-lancer le diagnostic de focus, la reprise du renommage, la corbeille,
-les sept cas natifs préparés et le parcours d'ajout 5 001, en conservant tous les échecs. Les empreintes doivent correspondre
-aux sources effectivement exécutées. Le lanceur `984b4a0` refuse à raison les nouvelles sources catalogue ;
-les exécutables applicatifs n'ont pas été reconstruits sur `3112637`. Une modification du code invalide les preuves affectées.
+Le candidat E2E `002aef2` et ses empreintes sont prêts. À la prochaine session réellement déverrouillée :
+lancer les trois parcours de geste (rectangle, translation/taille et viewport), le diagnostic de focus,
+la reprise du renommage, la corbeille, les sept cas natifs préparés et l'ajout 5 001, en conservant tous les échecs.
+Le [lanceur courant](../artifacts/v1-finalisation/board-marquee-gesture-2026-10-17/run-native.py)
+vérifie les sources, les trois exécutables, les dix composants et la disponibilité de la session avant l'ouverture.
+Les anciens lanceurs ne correspondent plus au candidat. La production reste à reconstruire après qualification ;
+une modification du code invalide les preuves affectées.
 
 Sans écran, poursuivre les décisions de performance et les fonctionnalités Moodboards manquantes.
 Une modification du modèle persistant ou de l'historique exige la revue Astra prévue au plan.
