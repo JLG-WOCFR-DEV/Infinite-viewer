@@ -207,7 +207,7 @@ Le périmètre reste conservateur : certains composants peuvent être éliminés
 Les [sources complémentaires](../third_party/distribution-notices/README.md) couvrent les 32 paquets
 initialement sans texte à la racine : **34 fichiers amont vérifiés, 24 contenus distincts** conservés
 avec leurs empreintes Git et SHA-256. Aucun paquet de cet inventaire n'est désormais sans matériau collecté,
-mais **14 nécessitent encore une attribution complète** : la famille Objective-C et `simd_helpers`.
+À ce premier relevé, **14 attributions restaient ouvertes** : la famille Objective-C et `simd_helpers`.
 Une déclaration de licence ou un modèle MIT générique ne constitue pas une notice finalisée.
 Les cinq archives de sources MPL correspondent au lockfile et à **65 fichiers locaux non modifiés** ;
 leurs références sont enregistrées pour préparer la notice de disponibilité.
@@ -228,7 +228,7 @@ portent la même référence source Rust que le toolchain verrouillé. Le modèl
 amont et apparaît une fois dans le worker release ; les sources natives examinées correspondent aux
 archives Cargo verrouillées. Les notices déjà collectées pour les ponts Swift, BLAKE3, Unicode et `spin`
 sont reliées à ces composants. L'inventaire de 140 fichiers candidats dans 15 paquets ne prétend pas
-prouver leur présence dans le binaire. Les 14 attributions ouvertes, l'intégration des notices et la
+prouver leur présence dans le binaire. À cette étape, les 14 attributions ouvertes, l'intégration des notices et la
 qualification du paquet restent à terminer ; aucune source applicative ni aucun binaire n'est modifié.
 
 `c5b209e` ajoute un [collecteur macOS reproductible](../scripts/collect-macos-notices.mjs), hors ligne,
@@ -243,17 +243,38 @@ Le collecteur refuse une sortie définitive tant que les revues sont ouvertes. S
 précédentes**, ajoute **18 références** et vérifie **324 fichiers distincts** pour 474 paquets.
 Les empreintes modifiées, références invalides et notices du détecteur manquantes ou dupliquées sont refusées.
 Les 826 entrées de construction suivies, les binaires et les 14 fichiers du `.app` restent inchangés ;
-la collecte n'est pas intégrée au paquet et les 14 attributions ne sont pas closes.
+à cette étape, la collecte n'est pas intégrée au paquet et les 14 attributions ne sont pas closes.
+
+`7873460` précise les licences et la provenance des notices. La
+[revue vérifiée](../artifacts/v1-finalisation/attribution-review-2026-10-17/checkpoint.json) retrouve la
+notice MIT historique d'Objective-C et son remplacement dans l'histoire des quatre révisions utilisées.
+Le texte est conservé sans inventer d'année ni présenter son titulaire comme l'unique auteur actuel.
+MIT est retenue pour quatre crates, Zlib pour les neuf autres qui proposent cette alternative ;
+**la réserve amont sur les SDK Apple reste une revue globale bloquante**.
+Une attribution par paquet reste ouverte : `simd_helpers`. Ses sept fichiers publiés correspondent à
+l'archive verrouillée ; sa source correspond au commit amont. Cargo confirme une macro procédurale,
+avec une cible de test distincte. Ce rôle de compilation est affiché et vérifié, sans retirer le paquet
+ni son examen de notice de l'inventaire conservateur.
+
+Le [nouveau brouillon](../artifacts/distribution-notices/draft-i0ssxp/NOTICE-DRAFT.md) conserve les
+**866 références précédentes**, en ajoute **22**, soit **888 références et 326 textes distincts** pour
+474 paquets. Le mode définitif refuse toujours la distribution. **146 tests du harnais, dont 30 cas
+collecteur, et 99/99 cas navigateur** passent ; huit cas couvrent les nouveaux choix et leur restitution.
+Format, lint et typage passent ; React Doctor reste à 82/100, zéro erreur et 29 avertissements.
+Le contrôle initial de preuve excluait à tort la cible de test de `simd_helpers` ; cet échec est conservé,
+et le contrôle corrigé distingue les cibles de test du code de la macro. Les 826 entrées de construction,
+les binaires et les 14 fichiers du `.app` restent inchangés. Aucun test natif, installation, signature ou
+notarisation n'est ajouté à cette qualification.
 
 | Lot                     | État actuel                                                                                                                                                                                                                                                                                                                                                                     | Prochaine action                                                                                                    |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | P0 Sauvegarde           | `418bb93` et 69 rapports sauvegardés hors du volume de développement ; restauration et empreintes vérifiées.                                                                                                                                                                                                                                                                    | Conserver cette sauvegarde ; push après les gates requis.                                                           |
-| P1 Référence, F0        | Référence cœur : 862 succès, 3 timeouts, 25 ignorés. Desktop : 196 succès, 10 ignorés par défaut, dont 2 intégrations Magika exécutées séparément avec succès. JavaScript : 1 079 tests cumulés, dont 138 tests du harnais rejoués ; navigateur : 99/99. Catalogue courant : 256 succès, 20 ignorés, sans retry ; timeouts historiques ouverts. Audit npm : zéro vulnérabilité. | Expliquer les timeouts historiques restants et terminer la couverture Rust.                                         |
+| P1 Référence, F0        | Référence cœur : 862 succès, 3 timeouts, 25 ignorés. Desktop : 196 succès, 10 ignorés par défaut, dont 2 intégrations Magika exécutées séparément avec succès. JavaScript : 1 087 tests cumulés, dont 146 tests du harnais rejoués ; navigateur : 99/99. Catalogue courant : 256 succès, 20 ignorés, sans retry ; timeouts historiques ouverts. Audit npm : zéro vulnérabilité. | Expliquer les timeouts historiques restants et terminer la couverture Rust.                                         |
 | P2 Performance, F6      | `a1051d8` : écriture groupée des métadonnées, p50 50k de 2,39 à 2,23 s et de 2,50 à 2,36 s ; environ +1,4 Mio après ajout. Douze paires par source, charge non contrôlée, maximum bibliothèque défavorable. Cache et objectif 100 ms inchangés.                                                                                                                                 | Isoler le coût restant des nœuds et index spatiaux ; qualifier les latences extrêmes et les connexions simultanées. |
 | P3 Fiabilité native, F1 | 86 tests généraux réussis en deux lots sur `73cecdf` ; premier lancement interrompu par la limite globale. Photo : 4/4 phases ; corbeille ciblée : 2/2. Redémarrage standard toujours rouge : 9 succès, 1 échec de focus, 2 non exécutés.                                                                                                                                       | Diagnostiquer le focus via le lanceur éprouvé et conserver une catégorie sûre des erreurs de récupération.          |
 | P4 Structure et qualité | `9818a19` conserve les événements worker lors des changements de scène ; cinq tests ajoutés. React Doctor : 82/100, zéro erreur, 29 avertissements complets dont deux faux positifs justifiés ; 18 sur le périmètre modifié.                                                                                                                                                    | Qualifier le candidat natif et poursuivre l’examen des 27 diagnostics complets restants.                            |
 | P5 Parcours, F2–F5      | Historique 27, commande native et frontend d’ajout complet jusqu’à 50 000 identités implémentés. 1 055 tests JavaScript, 99 cas navigateur et 256 tests catalogue passent. Nouvelle tentative native arrêtée avant les tests : session verrouillée.                                                                                                                             | Qualifier le parcours Tauri, y compris la sélection hors page, puis traiter le coût des écritures.                  |
-| P6 Production, F8       | `54b8bd9` : paquet non signé de 14 fichiers, trois exécutables arm64 et ONNX. 138 tests du harnais, 99 cas navigateur. Collecteur local reproductible : 474 paquets, 866 références, 324 textes distincts ; 14 attributions à finaliser. Cinq archives MPL vérifiées. Qualification native et distribution signée ouvertes.                                                     | Qualifier la CSP native, puis terminer composants signés, notices et paquet autonome.                               |
+| P6 Production, F8       | `54b8bd9` : paquet non signé de 14 fichiers, trois exécutables arm64 et ONNX. 146 tests du harnais, 99 cas navigateur. Collecteur : 474 paquets, 888 références, 326 textes ; une attribution par paquet et revue globale SDK Apple ouvertes. Cinq archives MPL vérifiées. Qualification native et distribution signée ouvertes.                                                | Qualifier la CSP native, puis terminer composants signés, notices et paquet autonome.                               |
 | P7 Recette macOS, F6–F7 | Pas de candidat installé qualifié sur corpus réel.                                                                                                                                                                                                                                                                                                                              | Performance produit, couleurs, accessibilité, installation, migration et récupération.                              |
 | P8 DMG, F8              | Compte et certificat annoncés disponibles ; la recherche depuis l'hôte après déverrouillage ne trouve toujours aucune identité de signature valide dans les trousseaux par défaut.                                                                                                                                                                                              | Résoudre l'accès à l'identité après préparation du paquet, puis signer, notariser et contrôler Gatekeeper.          |
 | P9 Windows              | Différé après macOS, sans qualification native actuelle.                                                                                                                                                                                                                                                                                                                        | Rejouer les gates sur une machine Windows avant distribution.                                                       |
