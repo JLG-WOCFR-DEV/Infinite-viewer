@@ -426,7 +426,7 @@ fn migration_26_preserves_legacy_translation_history_and_rolls_back_on_failure()
     )?;
     store
         .connection
-        .execute_batch("DROP TABLE board_size_history; DELETE FROM schema_migrations WHERE version>=26;")?;
+        .execute_batch("DROP TABLE viewer_session; DROP TABLE viewer_session_clock; DROP TABLE board_size_history; DELETE FROM schema_migrations WHERE version>=26;")?;
     assert_eq!(store.schema_version()?, 25);
     assert!(
         crate::apply_migration(
@@ -439,7 +439,7 @@ fn migration_26_preserves_legacy_translation_history_and_rolls_back_on_failure()
     assert_eq!(store.schema_version()?, 25);
     drop(store);
     let mut store = CatalogStore::open(&config)?;
-    assert_eq!(store.schema_version()?, 27);
+    assert_eq!(store.schema_version()?, crate::CURRENT_SCHEMA_VERSION);
     apply(&mut store, board, &BoardCommand::Undo)?;
     assert_eq!(
         rect(&store, board, node)?.map(f64::to_bits),

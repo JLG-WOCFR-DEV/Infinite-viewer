@@ -116,7 +116,7 @@ impl BoardCameraRevision {
         self.current
     }
 }
-fn camera_revision(
+pub fn camera_revision(
     command: &BoardCommand,
     board: Uuid,
     expected: u64,

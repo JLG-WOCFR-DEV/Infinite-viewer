@@ -1,0 +1,85 @@
+# Session durable — proposition de schéma 28
+
+Proposition complémentaire au [contrat de cycle de vie](2026-10-17-board-lifecycle-review.md).
+Le propriétaire exclusif du catalogue est déjà acquis avant migration. Ce lot prépare uniquement
+le socle Rust/SQLite ; aucun appel automatique du runtime n'est activé par la migration.
+
+## Stockage et génération
+
+- Table singleton `viewer_session_clock`, compteur entier positif ou nul, initialement zéro.
+  Réserver une génération est une petite transaction `IMMEDIATE` qui incrémente ce compteur.
+  Une réservation perdue laisse un trou. Elle ne crée ni ne remplace la destination durable.
+  La prochaine admission après redémarrage réserve une génération supérieure à toutes les anciennes.
+- Table singleton `viewer_session`, absente au sens logique tant que sa ligne n'existe pas.
+  Colonnes : format, génération, destination JSON bornée à 4 Mio, SHA-256 de l'enveloppe originale,
+  révision documentaire acquittée éventuelle. La destination est `none`, `sources` ou
+  `board { id, selection, active }`. Ni caméra dupliquée, ni chemin, ni contenu de note.
+- La comparaison porte sur la dernière génération **committée** : une réservation plus récente
+  non committée ne rend pas invalide un checkpoint antérieur. Le propriétaire natif doit toujours
+  ordonner ses admissions et conserver l'enveloppe immuable (une écriture + un prochain état coalescé).
+  Une génération inférieure à la génération committée refuse toute écriture, caméra comprise.
+  Une génération non réservée est refusée. Même génération et empreinte : reçu idempotent ; même
+  génération et autre empreinte : conflit. Une génération dépassée ne prouve pas si elle a jadis
+  été committée ; aucun retry ne crée une nouvelle identité automatiquement.
+
+## Transaction
+
+L'enveloppe comprend génération, destination, et, pour un board, révision attendue et caméra native.
+Une date logique fait partie de l'enveloppe immuable. La transaction `IMMEDIATE` vérifie génération,
+reçu puis révision. Elle valide strictement le prédicat et l'actif sur le document complet. Elle
+modifie la caméra et incrémente la révision uniquement si la caméra diffère ; elle enregistre ensuite
+la session et son reçu avant le commit commun. Aucun historique ni reçu de commande n'est évincé.
+Le reçu émet la même preuve de transition caméra que `SaveCamera`, seulement à la révision courante.
+Un replay après une mutation de contenu ne peut pas produire cette preuve.
+
+`none` et `sources` ne changent aucune caméra. Le départ du board précédent reste drainé et sauvegardé
+avant installation du suivant ; un échec d'installation ne publie pas sa destination. Le raccordement
+au registre natif et à l'arbitre des intentions est un lot suivant, nécessaire avant activation.
+
+## Lecture et normalisation
+
+La lecture capture session, document courant et sélection dans une même transaction de lecture.
+Elle distingue absence héritée, destination explicite, format inconnu, données corrompues et document
+absent/supprimé. Une erreur SQLite reste une erreur : aucune suppression de ligne en récupération.
+La lecture ne rembobine jamais la révision de contenu.
+
+Une API de restauration distincte conserve `all` et les exceptions qui appartiennent encore au board,
+y compris les tombstones et les descendants cachés. Elle retire les identités inconnues/étrangères,
+recalcule compteur et bornes à la révision courante et retire l'actif s'il n'est plus présent, visible
+et sélectionné. Elle n'affaiblit pas les commandes normales, qui continuent de refuser ces identités.
+Pas de dépendance aux 1 024 résidents du renderer.
+
+## Vérification avant activation
+
+Migration depuis 27 (avec/sans FTS), absence préservée, refus des futurs schémas, générations après
+redémarrage et réservations concurrentes ; ancienne génération sans effet ; replay identique et
+conflit ; caméra identique sans nouvelle révision ; redo et reçus de contenu intacts ; corruption et
+format inconnu sans effacement ; suppression de document ; sélection explicite/globale, tombstones,
+groupes repliés, actif invalide et 100 000 occurrences ; révision courante après edits.
+Arrêt réel d'un sous-processus avant commit, entre caméra et session, avant commit après session,
+après commit sans réponse. Mesure optimisée séparée du coût de transaction/restauration ; pas de
+qualification des délais d'inactivité caméra ni de fermeture système par ces seuls tests.
+
+## Décision Astra et précisions retenues
+
+Revue complémentaire du 17 octobre, `gpt-6-astra` xhigh, en lecture seule sur `51bc6d1`, dans
+l'autorisation du contrat de cycle de vie. **GO pour le socle, sans activation automatique.**
+
+- Compteur `[0, i64::MAX]`, checkpoint `[1, compteur]`, incrément vérifié. Compteur absent ou session
+  au-delà du compteur : corruption, sans réparation automatique. Seule la migration initialise le compteur.
+- Après les contrôles structurels, un replay exact retourne le reçu avant toute validation de sélection
+  ou de révision attendue dépendant du document actuel. Suppression de l'actif, repli du groupe ou
+  suppression du document ne détruisent pas la preuve du commit connu. Le reçu distingue révision
+  committée et révision courante éventuelle ; une caméra inchangée ne donne pas de preuve de transition.
+- La réservation ne lie pas l'enveloppe avant commit : cette obligation appartient au registre natif.
+  Le résultat d'une génération dépassée demeure inconnu ; aucun nouveau retry automatique.
+- Tables `STRICT`, singleton contraint, hash 32 octets, longueur en octets, révisions non négatives.
+  Un checksum séparé couvre les champs persistés ; le hash de requête ne se recalcule jamais à partir
+  de la caméra courante ou de la sélection normalisée. Format inconnu/corruption refusent l'écriture
+  automatique ; un futur reset explicite devra avoir son propre contrat.
+- La nouvelle transaction n'appelle pas `apply_board_operation(SaveCamera)` et n'élague aucun reçu.
+  Normalisation dans la transaction de lecture existante, sans écriture ; UUID nuls et surdimensionnement
+  refusés avant filtrage. `all=true` inclut les nouveaux nœuds visibles ajoutés après le checkpoint.
+- Ajouter les tests : réservations dans les deux ordres, crash après réservation seule, compteur
+  absent/épuisé, replay après suppression/repli, caméra identique/sélection différente, plus de
+  512 checkpoints sans éviction des 512 reçus de contenu, lecture répétée sans écriture.

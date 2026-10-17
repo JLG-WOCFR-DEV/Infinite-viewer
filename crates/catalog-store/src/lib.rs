@@ -41,11 +41,19 @@ mod board_marquee;
 mod board_scale;
 #[path = "board-selection.rs"]
 mod board_selection;
+#[path = "viewer-session.rs"]
+mod viewer_session;
+pub use viewer_session::{
+    ViewerSessionBoardCheckpoint, ViewerSessionCheckpoint, ViewerSessionDestination, ViewerSessionRead,
+    ViewerSessionReceipt, ViewerSessionRestore, ViewerSessionRestoredBoard, ViewerSessionRestoredDestination,
+};
 #[path = "board-translation.rs"]
 mod board_translation;
 pub use board_marquee::{BoardMarqueeMode, BoardMarqueeSelection};
 pub use board_scale::BoardScale;
-pub use board_selection::{BoardSelectionSnapshot, BoardSelectionToken, MAX_BOARD_SELECTION_EXCEPTIONS};
+pub use board_selection::{
+    BoardRestoredSelection, BoardSelectionSnapshot, BoardSelectionToken, MAX_BOARD_SELECTION_EXCEPTIONS,
+};
 #[path = "board-overview.rs"]
 mod board_overview;
 #[path = "board-spatial.rs"]
@@ -154,7 +162,8 @@ const USER_NOTE_NAMESPACE: &str = "user";
 const USER_NOTE_KEY: &str = "note";
 const BOARD_SIZE_HISTORY_MIGRATION_VERSION: i64 = 26;
 const BOARD_PRESENCE_HISTORY_MIGRATION_VERSION: i64 = 27;
-const CURRENT_SCHEMA_VERSION: i64 = BOARD_PRESENCE_HISTORY_MIGRATION_VERSION;
+const VIEWER_SESSION_MIGRATION_VERSION: i64 = 28;
+const CURRENT_SCHEMA_VERSION: i64 = VIEWER_SESSION_MIGRATION_VERSION;
 const MAX_FILE_TYPE_CANDIDATE_PAGE_SIZE: usize = 128;
 const MAX_FILE_TYPE_PENDING_GENERATION_PAGE_SIZE: usize = 128;
 const FILE_TYPE_CANDIDATES_FROM_START_SQL: &str =
@@ -1114,6 +1123,14 @@ pub enum CatalogError {
     BoardHistoryUnavailable,
     #[error("board document revision has changed")]
     BoardRevisionConflict,
+    #[error("viewer session input or stored metadata is invalid")]
+    InvalidViewerSession,
+    #[error("viewer session generation was superseded; its previous outcome is unknown")]
+    ViewerSessionSuperseded,
+    #[error("viewer session generation belongs to another checkpoint envelope")]
+    ViewerSessionConflict,
+    #[error("viewer session generation counter is exhausted")]
+    ViewerSessionGenerationExhausted,
     #[error("trash operation evidence or phase is invalid")]
     InvalidTrashOperation,
     #[error("at most 1024 active trash operations may be retained")]
@@ -8426,6 +8443,11 @@ fn apply_migrations_with_hook(
         connection,
         BOARD_PRESENCE_HISTORY_MIGRATION_VERSION,
         include_str!("../migrations/0027_board_presence_history.sql"),
+    )?;
+    apply_migration(
+        connection,
+        VIEWER_SESSION_MIGRATION_VERSION,
+        include_str!("../migrations/0028_viewer_session.sql"),
     )
 }
 

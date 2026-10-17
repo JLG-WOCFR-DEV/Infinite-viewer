@@ -1,5 +1,6 @@
 //! Native, compact selection predicates. No selection arrays cross the UI boundary.
 use crate::{BoardNodeId, BoardSpatialBounds, CatalogError, CatalogStore};
+use rusqlite::OptionalExtension;
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
@@ -65,7 +66,85 @@ pub struct BoardSelectionSnapshot {
     pub single_node: Option<BoardNodeId>,
     pub bounds: Option<BoardSpatialBounds>,
 }
+/// A durable predicate normalized against the current document, including nonresident occurrences.
+#[derive(Clone, Debug)]
+pub struct BoardRestoredSelection {
+    pub token: BoardSelectionToken,
+    pub snapshot: BoardSelectionSnapshot,
+    pub active: Option<BoardNodeId>,
+}
 impl CatalogStore {
+    /// Restores a saved predicate without weakening validation of ordinary selection commands.
+    /// Unknown/foreign exceptions are removed; tombstones and hidden descendants survive for undo.
+    /// # Errors
+    /// Missing/deleted document, malformed predicate, hierarchy or bounds, or database failure.
+    pub fn restore_board_selection(
+        &mut self,
+        board: Uuid,
+        token: &BoardSelectionToken,
+        active: Option<BoardNodeId>,
+    ) -> Result<BoardRestoredSelection, CatalogError> {
+        let tx = self.connection.transaction()?;
+        let revision = tx.query_row(
+            "SELECT revision FROM boards WHERE id=?1 AND document_kind='moodboard' AND deleted_at IS NULL",
+            [board],
+            |row| row.get::<_, i64>(0),
+        ).optional()?.ok_or(CatalogError::BoardDocumentNotFound(board))?;
+        let revision = u64::try_from(revision).map_err(|_| CatalogError::InvalidBoardDocument)?;
+        let restored = Self::restore_board_selection_in_transaction(&tx, board, revision, token, active)?;
+        tx.commit()?;
+        Ok(restored)
+    }
+    pub(crate) fn restore_board_selection_in_transaction(
+        tx: &rusqlite::Transaction<'_>,
+        board: Uuid,
+        revision: u64,
+        token: &BoardSelectionToken,
+        active: Option<BoardNodeId>,
+    ) -> Result<BoardRestoredSelection, CatalogError> {
+        token.validate()?;
+        let mut normalized = token.clone();
+        if !token.exceptions.is_empty() {
+            normalized.exceptions.clear();
+            let mut statement = tx.prepare("SELECT id FROM board_nodes WHERE board_id=?1")?;
+            let mut rows = statement.query([board])?;
+            while let Some(row) = rows.next()? {
+                let id: Uuid = row.get(0)?;
+                if token.exceptions.contains(&id) {
+                    normalized.exceptions.insert(id);
+                }
+            }
+        }
+        let snapshot = Self::board_selection_snapshot_in_transaction(tx, board, revision, &normalized)?;
+        let active = Self::visible_selected_active(tx, board, &normalized, active)?;
+        Ok(BoardRestoredSelection {
+            token: normalized,
+            snapshot,
+            active,
+        })
+    }
+    pub(crate) fn visible_selected_active(
+        tx: &rusqlite::Transaction<'_>,
+        board: Uuid,
+        token: &BoardSelectionToken,
+        active: Option<BoardNodeId>,
+    ) -> Result<Option<BoardNodeId>, CatalogError> {
+        let Some(active) = active.filter(|id| token.contains(*id)) else {
+            return Ok(None);
+        };
+        let state = tx
+            .query_row(
+                "SELECT parent_id FROM board_nodes WHERE board_id=?1 AND id=?2 AND present=1",
+                rusqlite::params![board, active.uuid()],
+                |row| row.get::<_, Option<Uuid>>(0),
+            )
+            .optional()?;
+        let Some(parent) = state else {
+            return Ok(None);
+        };
+        let hidden = crate::board_visible_extent::BoardVisibility::default().hidden(tx, board, parent)?;
+        Ok((!hidden).then_some(active))
+    }
     /// Evaluates a document-wide selection against one revision, regardless of residency.
     /// Only IDs, hierarchy flags and canonical bounds are projected; no payloads or media joins.
     /// # Errors
@@ -87,6 +166,7 @@ impl CatalogStore {
         revision: u64,
         token: &BoardSelectionToken,
     ) -> Result<BoardSelectionSnapshot, CatalogError> {
+        token.validate()?;
         crate::board_documents::check_revision(tx, board, revision, false)?;
         let mut visibility = crate::board_visible_extent::BoardVisibility::default();
         if !token.all {
@@ -177,6 +257,9 @@ impl CatalogStore {
         })
     }
 }
+#[cfg(test)]
+#[path = "board-selection-restore-tests.rs"]
+mod restore_tests;
 pub fn union(bounds: Option<BoardSpatialBounds>, rect: BoardSpatialBounds) -> BoardSpatialBounds {
     bounds.map_or(rect, |old| BoardSpatialBounds {
         min_x: old.min_x.min(rect.min_x),

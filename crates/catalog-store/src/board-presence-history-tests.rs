@@ -179,7 +179,12 @@ fn presence_history_is_incompatible_with_the_legacy_reader_instead_of_an_empty_s
 #[test]
 fn presence_history_requires_schema_27() -> TestResult {
     let store = CatalogStore::open_in_memory(false)?;
-    assert_eq!(store.schema_version()?, 27);
+    assert!(store.schema_version()? >= 27);
+    assert!(store.connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=27)",
+        [],
+        |row| row.get::<_, bool>(0)
+    )?);
     Ok(())
 }
 
@@ -261,17 +266,17 @@ fn presence_history_migration_preserves_schema_26_nodes_receipts_and_legacy_hist
     let config = CatalogStoreConfig::local_default(folder.path().join("catalog.sqlite3"));
     let mut store = CatalogStore::open(&config)?;
     let (board, _, _) = fixture(&mut store, folder.path())?;
-    // Migration 27 changes only the semantic-format version: removing its marker constructs
-    // the exact schema-26 tables and legacy payloads, without fabricating an incompatible table.
+    // Remove additive session tables and format markers to reconstruct the exact schema-26 tables.
+    // Migration 27 itself changes only the semantic-format version, without a table rewrite.
     store
         .connection
-        .execute("DELETE FROM schema_migrations WHERE version=27", [])?;
+        .execute_batch("DROP TABLE viewer_session; DROP TABLE viewer_session_clock; DELETE FROM schema_migrations WHERE version>=27")?;
     assert_eq!(store.schema_version()?, 26);
     let state = persistent_state(&store)?;
     let nodes = store.board_nodes_page(board, None, 256)?.nodes;
     drop(store);
     let mut store = CatalogStore::open(&config)?;
-    assert_eq!(store.schema_version()?, 27);
+    assert_eq!(store.schema_version()?, crate::CURRENT_SCHEMA_VERSION);
     assert_eq!(persistent_state(&store)?, state);
     apply(&mut store, board, &BoardCommand::Undo)?;
     assert!(store.board_nodes_page(board, None, 256)?.nodes.is_empty());
