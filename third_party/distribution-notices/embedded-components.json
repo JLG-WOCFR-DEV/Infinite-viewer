@@ -1,0 +1,224 @@
+{
+  "schemaVersion": 1,
+  "purpose": "Additional notice inputs for standard library, embedded model and native-source components; conservative scope, not final redistribution approval",
+  "completeForDistribution": false,
+  "cargoLockSha256": "c9e3b0584e1aac3cbf14566111ace53e261589642e78c2fd657c780cc9dff737",
+  "rustToolchainFileSha256": "1f294515ada747289bc6ff2cd896086018a34bbc9edb5a11f79492b8dd121c48",
+  "sources": [
+    {
+      "file": "texts/78c163fcec50e64bfd85fedb850c273595602fafa2b41f30f75d4e410b80ee83.html",
+      "sha256": "78c163fcec50e64bfd85fedb850c273595602fafa2b41f30f75d4e410b80ee83",
+      "bytes": 425651,
+      "origin": "installed-rust-toolchain",
+      "toolchainVersion": "1.96.0",
+      "toolchainCommit": "ac68faa20c58cbccd01ee7208bf3b6e93a7d7f96",
+      "sourcePath": "share/doc/rust/COPYRIGHT-library.html"
+    },
+    {
+      "file": "texts/074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff.txt",
+      "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",
+      "bytes": 10280,
+      "origin": "installed-rust-toolchain",
+      "toolchainVersion": "1.96.0",
+      "toolchainCommit": "ac68faa20c58cbccd01ee7208bf3b6e93a7d7f96",
+      "sourcePath": "share/doc/rust/licenses/Apache-2.0.txt"
+    },
+    {
+      "file": "texts/b85dcd3e453d05982552c52b5fc9e0bdd6d23c6f8e844b984a88af32570b0cc0.txt",
+      "sha256": "b85dcd3e453d05982552c52b5fc9e0bdd6d23c6f8e844b984a88af32570b0cc0",
+      "bytes": 1078,
+      "origin": "installed-rust-toolchain",
+      "toolchainVersion": "1.96.0",
+      "toolchainCommit": "ac68faa20c58cbccd01ee7208bf3b6e93a7d7f96",
+      "sourcePath": "share/doc/rust/licenses/MIT.txt"
+    },
+    {
+      "file": "texts/e34c58338bd89d43e709e226610d8f32b3e3c47f4ad9a99a8dc1d4ac7842488e.txt",
+      "sha256": "e34c58338bd89d43e709e226610d8f32b3e3c47f4ad9a99a8dc1d4ac7842488e",
+      "bytes": 919,
+      "origin": "installed-rust-toolchain",
+      "toolchainVersion": "1.96.0",
+      "toolchainCommit": "ac68faa20c58cbccd01ee7208bf3b6e93a7d7f96",
+      "sourcePath": "share/doc/rust/licenses/LLVM-exception.txt"
+    },
+    {
+      "file": "texts/f32fb3b417a194167cfad068223fc975ba96c5960513a10f66a3c28720aec1df.txt",
+      "sha256": "f32fb3b417a194167cfad068223fc975ba96c5960513a10f66a3c28720aec1df",
+      "bytes": 1267,
+      "origin": "installed-rust-toolchain",
+      "toolchainVersion": "1.96.0",
+      "toolchainCommit": "ac68faa20c58cbccd01ee7208bf3b6e93a7d7f96",
+      "sourcePath": "share/doc/rust/licenses/BSD-2-Clause.txt"
+    },
+    {
+      "file": "texts/f5062c9a188d81dfe66b56db4182dcf9e4b17c0d9b0d311a8e20b3a1b075c443.txt",
+      "sha256": "f5062c9a188d81dfe66b56db4182dcf9e4b17c0d9b0d311a8e20b3a1b075c443",
+      "bytes": 1995,
+      "origin": "installed-rust-toolchain",
+      "toolchainVersion": "1.96.0",
+      "toolchainCommit": "ac68faa20c58cbccd01ee7208bf3b6e93a7d7f96",
+      "sourcePath": "share/doc/rust/licenses/Unicode-3.0.txt"
+    },
+    {
+      "file": "texts/0fbe867dedcdfc2dfb3fe31bb66724af8a7fd084a403408958fb7660058f23db.txt",
+      "sha256": "0fbe867dedcdfc2dfb3fe31bb66724af8a7fd084a403408958fb7660058f23db",
+      "bytes": 16448,
+      "origin": "pinned-upstream",
+      "repo": "google/magika",
+      "commit": "5e2f437fb7b7452368c8c1fa9354858f5487a5c4",
+      "sourcePath": "assets/models/standard_v3_3/README.md",
+      "gitBlobSha": "240354552f9805e85f88d035456d2d9c23bc6e7a",
+      "url": "https://github.com/google/magika/blob/5e2f437fb7b7452368c8c1fa9354858f5487a5c4/assets/models/standard_v3_3/README.md"
+    },
+    {
+      "file": "texts/405e40c530c456b505606a06f3922d9444d352ae4d8edb14829a2f44db2af13e.txt",
+      "sha256": "405e40c530c456b505606a06f3922d9444d352ae4d8edb14829a2f44db2af13e",
+      "bytes": 160,
+      "origin": "pinned-upstream",
+      "repo": "google/magika",
+      "commit": "5e2f437fb7b7452368c8c1fa9354858f5487a5c4",
+      "sourcePath": "website-ng/src/content/docs/additional-resources/license.md",
+      "gitBlobSha": "0501c19f3d8f2842e439badda192d29ca25ac961",
+      "url": "https://github.com/google/magika/blob/5e2f437fb7b7452368c8c1fa9354858f5487a5c4/website-ng/src/content/docs/additional-resources/license.md"
+    },
+    {
+      "file": "texts/58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd.txt",
+      "sha256": "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd",
+      "bytes": 11357,
+      "origin": "pinned-upstream",
+      "repo": "google/magika",
+      "commit": "5e2f437fb7b7452368c8c1fa9354858f5487a5c4",
+      "sourcePath": "LICENSE",
+      "gitBlobSha": "7a4a3ea2424c09fbe48d455aed1eaa94d9124835",
+      "url": "https://github.com/google/magika/blob/5e2f437fb7b7452368c8c1fa9354858f5487a5c4/LICENSE"
+    },
+    {
+      "file": "texts/23ad5ceb87a2a3fda8f9b687f8bb04722a7314a316ce4c221ed89b951fd3674b.txt",
+      "sha256": "23ad5ceb87a2a3fda8f9b687f8bb04722a7314a316ce4c221ed89b951fd3674b",
+      "bytes": 304,
+      "origin": "verbatim-source-comment-with-closing-delimiter",
+      "package": "libsqlite3-sys",
+      "version": "0.38.2",
+      "sourcePath": "sqlite3/sqlite3.c",
+      "sourceSha256": "0a409f1633283fa31a9126b11fbfd64a1991c5d30defad07e5745d4667f5e23d",
+      "sourceByteRange": [1601, 1901],
+      "sourceUrl": "https://github.com/rusqlite/rusqlite/blob/e88f112bef7899234a497baed5cc3c3d553deeb8/libsqlite3-sys/sqlite3/sqlite3.c",
+      "upstreamCopyrightReference": "https://www.sqlite.org/copyright.html"
+    }
+  ],
+  "rustStandardLibrary": {
+    "version": "1.96.0",
+    "commit": "ac68faa20c58cbccd01ee7208bf3b6e93a7d7f96",
+    "sourceIndexes": [0, 1, 2, 3, 4, 5],
+    "scope": "Complete upstream standard-library notice document; includes unused targets and test-support libraries, so entries do not prove final linkage"
+  },
+  "magikaModel": {
+    "packageVersion": "1.1.0",
+    "model": "standard_v3_3",
+    "sha256": "fe2d2eb49c5f88a9e0a6c048e15d6ffdf86235519c2afc535044de433169ec8c",
+    "bytes": 3163737,
+    "gitBlobSha": "e669a1120903d93417f57a1aedd1bc0000819b8b",
+    "upstreamCommit": "5e2f437fb7b7452368c8c1fa9354858f5487a5c4",
+    "sourceIndexes": [6, 7, 8],
+    "note": "Model bytes match the pinned upstream tree and occur once in the staged release worker; project license text matches the published crate. Model card is preserved as contextual source material."
+  },
+  "sqlite": {
+    "version": "3.53.2",
+    "crate": "libsqlite3-sys 0.38.2",
+    "sourceSha256": "0a409f1633283fa31a9126b11fbfd64a1991c5d30defad07e5745d4667f5e23d",
+    "sourceIndexes": [9],
+    "note": "Copyright disclaimer extracted from the exact published amalgamation; Rust wrapper MIT notice remains separately retained"
+  },
+  "alreadyCollectedNativeComponents": [
+    {
+      "package": "blake3",
+      "version": "1.8.7",
+      "assessment": "Native NEON source is part of the BLAKE3 package; its root Apache, LLVM exception and CC0 notices are already retained.",
+      "inputs": {
+        "build.rs": "9ec9b359db417071b525a459a191b810e3dd79b9708ae66be4085b2efd2ba7d9",
+        "c/blake3_neon.c": "67e88d017a82df1b76d5f841e7b7215135a007486ac14c5be1407e1bca5201b0"
+      },
+      "noticeCopies": [
+        "rust/blake3@1.8.7/package/LICENSE_A2",
+        "rust/blake3@1.8.7/package/LICENSE_A2LLVM",
+        "rust/blake3@1.8.7/package/LICENSE_CC0"
+      ]
+    },
+    {
+      "package": "apple-cf",
+      "version": "0.9.3",
+      "assessment": "Swift bridge sources and Package.swift declare local targets; root MIT and Apache notices are retained.",
+      "inputs": {
+        "build.rs": "9eb65333c267622227ab4b2a3fbbdfe4f564a911320f34f11e0837121d6464fc",
+        "swift-bridge/Package.swift": "4da554007df566e1351b501087c76fb2f377e9a2c1e37e0499454cedccb5995f"
+      },
+      "noticeCopies": [
+        "rust/apple-cf@0.9.3/package/LICENSE-APACHE",
+        "rust/apple-cf@0.9.3/package/LICENSE-MIT"
+      ]
+    },
+    {
+      "package": "imageio",
+      "version": "0.9.1",
+      "assessment": "Swift bridge sources and Package.swift declare local targets; root MIT and Apache notices are retained.",
+      "inputs": {
+        "build.rs": "f251697eb9a3f9a3aa6a4c5af824938d456a2987364d3730f5eba50715f82121",
+        "swift-bridge/Package.swift": "d4e684ae5b3e79064c1c37bb3d3938a67310fe65cd6ddd95c962779873771275"
+      },
+      "noticeCopies": ["rust/imageio@0.9.1/package/LICENSE-APACHE", "rust/imageio@0.9.1/package/LICENSE-MIT"]
+    },
+    {
+      "package": "objc2-exception-helper",
+      "version": "0.1.1",
+      "assessment": "Objective-C helper is built from package source; attribution review remains open with the objc2 family.",
+      "inputs": {
+        "build.rs": "6c338b9ad9f2d47c6c9d4e3d9d604334828da36dfda4bc4d999b99aab005ceba",
+        "src/try_catch.m": "c5a6bd80b3229422849c4036d9d0d4ca4a8bae62b58e05c0c4941e07ad679db1"
+      },
+      "noticeCopies": [
+        "rust/objc2-exception-helper@0.1.1/supplement/7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54.txt",
+        "rust/objc2-exception-helper@0.1.1/supplement/b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5.txt"
+      ]
+    },
+    {
+      "package": "regex-syntax",
+      "version": "0.8.11",
+      "assessment": "Generated Unicode tables have a nested license already retained.",
+      "inputs": {
+        "src/unicode_tables/LICENSE-UNICODE": "74db5baf44a41b1000312c673544b3374e4198af5605c7f9080a402cec42cfa3"
+      },
+      "noticeCopies": [
+        "rust/regex-syntax@0.8.11/package/LICENSE-APACHE",
+        "rust/regex-syntax@0.8.11/package/LICENSE-MIT",
+        "rust/regex-syntax@0.8.11/package/src/unicode_tables/LICENSE-UNICODE"
+      ]
+    },
+    {
+      "package": "tracing-core",
+      "version": "0.1.36",
+      "assessment": "Vendored spin implementation has a nested license already retained.",
+      "inputs": {
+        "src/spin/LICENSE": "58545fed1565e42d687aecec6897d35c6d37ccb71479a137c0deb2203e125c79"
+      },
+      "noticeCopies": [
+        "rust/tracing-core@0.1.36/package/LICENSE",
+        "rust/tracing-core@0.1.36/package/src/spin/LICENSE"
+      ]
+    },
+    {
+      "package": "qoi",
+      "version": "0.4.1",
+      "assessment": "The reference C implementation is not connected to a Cargo build script; inspect separately if the reference feature is used.",
+      "inputs": {
+        "Cargo.toml": "e6f613e9dd318adea544e29260f6c2dd72703b1f0a2c0a9609c917efd11c03c5",
+        "src/lib.rs": "d7df06e0d887928ff2a82306ca22d7256991917fc488dbbdf1d7a3d1b75eadd4"
+      },
+      "noticeCopies": ["rust/qoi@0.4.1/package/LICENSE-APACHE", "rust/qoi@0.4.1/package/LICENSE-MIT"]
+    }
+  ],
+  "remainingReview": [
+    "Fourteen package-specific attributions from manifest.json remain open",
+    "Confirm the final signed-build dependency closure and embed all notices",
+    "This inventory does not assert that every candidate file or every standard-library notice entry is linked"
+  ]
+}

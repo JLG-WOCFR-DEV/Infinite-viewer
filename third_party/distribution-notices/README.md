@@ -29,3 +29,18 @@ les textes de licence dans les ressources distribuées ; voir la
 
 Une mise à jour de dépendance exige de vérifier à nouveau la version, la provenance, les textes et leurs
 empreintes. Une modification des lockfiles invalide l'association globale enregistrée dans le manifeste.
+
+Le [manifeste des composants embarqués](embedded-components.json) complète cette collecte avec dix
+documents : les notices de la bibliothèque standard Rust 1.96.0 et cinq textes de licence associés,
+la fiche du modèle Magika `standard_v3_3`, la page de licence du projet et son texte Apache, ainsi que
+la déclaration de copyright extraite du SQLite 3.53.2 embarqué. Le HTML Rust est une copie exacte du
+document du toolchain installé ; il contient aussi des cibles et bibliothèques de test inutilisées.
+Sa présence ne prouve donc pas que chaque composant qu'il cite est lié à l'application.
+
+Les trois exécutables release portent la référence source Rust du toolchain verrouillé. Les octets du
+modèle correspondent au fichier de l'arbre Git amont et apparaissent une fois dans le worker Magika.
+Les sources natives examinées sont comparées aux archives Cargo dont les empreintes sont verrouillées.
+La [preuve de collecte](../../artifacts/v1-finalisation/embedded-notices-2026-10-17/checkpoint.json)
+conserve ces vérifications et distingue les fichiers candidats du code effectivement embarqué.
+Le paquet et les 14 attributions ouvertes restent inchangés ; ces documents ne sont pas encore intégrés
+aux ressources distribuées.

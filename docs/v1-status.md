@@ -221,6 +221,16 @@ confirme le verrouillage et l'écran de connexion au premier plan. La corbeille 
 pas lancées ; aucun succès de qualification native n'est ajouté. Les sources complémentaires en cours de
 préparation sont enregistrées dans le rapport et leurs empreintes restent identiques pendant cette tentative.
 
+L'[examen des composants embarqués](../artifacts/v1-finalisation/embedded-notices-2026-10-17/checkpoint.json)
+ajoute une collecte de **dix documents** : bibliothèque standard Rust 1.96.0, licences associées,
+fiche et licence du modèle Magika, déclaration du SQLite 3.53.2 embarqué. Les trois exécutables release
+portent la même référence source Rust que le toolchain verrouillé. Le modèle correspond au fichier Git
+amont et apparaît une fois dans le worker release ; les sources natives examinées correspondent aux
+archives Cargo verrouillées. Les notices déjà collectées pour les ponts Swift, BLAKE3, Unicode et `spin`
+sont reliées à ces composants. L'inventaire de 140 fichiers candidats dans 15 paquets ne prétend pas
+prouver leur présence dans le binaire. Les 14 attributions ouvertes, l'intégration des notices et la
+qualification du paquet restent à terminer ; aucune source applicative ni aucun binaire n'est modifié.
+
 | Lot                     | État actuel                                                                                                                                                                                                                                                                                                                                                                     | Prochaine action                                                                                                    |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | P0 Sauvegarde           | `418bb93` et 69 rapports sauvegardés hors du volume de développement ; restauration et empreintes vérifiées.                                                                                                                                                                                                                                                                    | Conserver cette sauvegarde ; push après les gates requis.                                                           |
