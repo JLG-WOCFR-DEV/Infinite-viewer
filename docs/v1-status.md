@@ -1,6 +1,6 @@
 # État de livraison V1
 
-Mis à jour le 17 octobre 2026. **La V1 n'est pas qualifiée pour distribution.**
+Mis à jour le 18 octobre 2026. **La V1 n'est pas qualifiée pour distribution.**
 Périmètre confirmé : **Photo, Grille et Moodboards** ; première livraison macOS Apple Silicon,
 DMG signé et notarisé, projet sous licence [MIT](../LICENSE). Windows vient ensuite sur une machine réelle.
 
@@ -12,8 +12,8 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
 
 ## Référence actuelle
 
-- **Application** : le candidat E2E arm64 est reconstruit sur `c7c5912`, avec le propriétaire natif de
-  checkpoint et la sauvegarde atomique caméra/sélection au départ et à la fermeture, sur le schéma 28
+- **Application** : le candidat E2E arm64 est reconstruit sur `5e061c7`, avec le propriétaire natif de
+  checkpoint après installation du board et la sauvegarde atomique caméra/sélection au départ et à la fermeture, sur le schéma 28
   (déclenchements automatiques et reprise intégrée encore absents), coordination native de la croix
   et de Quitter, décision corrélée sur les brouillons, arrêt explicite des workers et propriété native des tâches
   de sources et de fichiers après disparition de l’IPC, drainage des producteurs documentaires
@@ -23,7 +23,7 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   obsolètes et conservation des signets sources lors d’une panne temporaire de reprise. Création et édition de notes restent raccordées au catalogue,
   avec placement capturé dans la caméra native. Le texte utilise le worker,
   le cache GPU et le partage des uploads déjà intégrés.
-  [Compilation et empreintes du candidat courant](../artifacts/v1-finalisation/session-native-owner-2026-10-17/native-ready.json).
+  [Compilation et empreintes du candidat courant](../artifacts/v1-finalisation/session-activation-2026-10-18/native-ready.json).
   Les trois exécutables et dix composants sont vérifiés. Ce candidat n'a pas exécuté la recette Tauri ;
   la visibilité du texte dans une vraie fenêtre reste à qualifier. Les dépendances de texte sont désormais
   utilisées en production : les notices de 492 paquets sont collectées ; les revues restantes et leur
@@ -32,6 +32,16 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   Le `.app` non signé reste celui de `e8b71bb`, avec 14 fichiers ; il doit être réassemblé avec le candidat
   retenu. [Assemblage antérieur et deux intégrations Magika réelles](../artifacts/v1-finalisation/native-rebuild-2026-10-17/checkpoint.json).
   macOS 14 reste un minimum technique provisoire ; ces preuves ne qualifient pas l'application installée ou signée.
+- **Activation durable du board** : `5e061c7` conserve la phase native jusqu'au checkpoint de la nouvelle
+  installation. Une réserve annulée avant engagement n'écrit rien ; après engagement, la sauvegarde
+  reste due malgré supersession, disparition de l'IPC ou erreur après installation. L'UUID natif et
+  l'enveloppe restent identiques sur retry ; une synchronisation du même board acquitté n'ajoute pas
+  de checkpoint. [Revue, huit nouveaux tests et qualification locale](../artifacts/v1-finalisation/session-activation-2026-10-18/checkpoint.json) :
+  298 tests application, 107 navigateur et contrôles stricts réussis. Le rouge Photo historique reste ouvert.
+  [512 mesures optimisées et leurs limites](plans/2026-10-17-board-lifecycle-review.md#16-checkpoint-après-installation-native-du-board--18-octobre)
+  sont conservées, sans qualification ni modification de budget. La
+  [recette native dédiée](../artifacts/v1-finalisation/session-activation-2026-10-18/native-recipe.json) reste non exécutée.
+  Déclenchements automatiques, destinations Sources/None explicites et reprise intégrée restent ouverts.
 - **Harnais** : `2b9bbfb` prépare l'ajout natif de 5 001 identités réelles dans deux dossiers synthétiques,
   avec vérification SQLite en lecture seule d'Annuler/Rétablir, de l'ordre et de la réouverture.
   [150 tests du harnais et 99/99 cas navigateur sur `984b4a0`](../artifacts/v1-finalisation/rename-recovery-diagnostic-2026-10-17/checkpoint.json),
@@ -545,7 +555,7 @@ La commande d'ajout complet ne termine pas F3/F4/F5. Le périmètre retenu deman
 - **Fermeture et reprise du document** : propriétaire natif de checkpoint, sauvegarde atomique caméra/
   sélection au départ et callbacks de fermeture/Quitter sont implémentés ; leur recette système reste
   ouverte. Le socle SQLite est testé par arrêts forcés. Restent fin de mouvement et sélection, coalescence,
-  ordre des commandes autour des révisions caméra, destination installée, arbitre des intentions,
+  ordre des commandes autour des révisions caméra, arbitre des intentions,
   reprise intégrée et qualification des coûts. Les contrats et le propriétaire ont été relus par Astra ;
   caméra et sélection restent natives, sans écriture par frame.
 - **Composition complète** : sources multiples, sélection hors page, groupes/verrous, occurrences multiples,
@@ -591,10 +601,10 @@ ni un redémarrage de processus, ni les performances 50k. Les autres parcours re
   `completeForDistribution` reste faux. Les notices et la disponibilité des sources MPL ne sont pas
   intégrées au paquet. La licence MIT du projet ne ferme pas ces revues.
   Ce lot de notices conservait les sources applicatives, le harnais et les exécutables. Le candidat
-  courant est depuis reconstruit sur `c7c5912` avec l’éditeur de notes, la protection de ses brouillons,
+  courant est depuis reconstruit sur `5e061c7` avec l’éditeur de notes, la protection de ses brouillons,
   la reprise sources, l’ordre des publications, le registre des écritures incertaines, la conservation
   des pages, la publication des révisions caméra au chrome, le départ documentaire et la fermeture
-  système natifs, puis la session durable et son propriétaire de checkpoint explicite/au départ.
+  système natifs, puis la session durable et son propriétaire de checkpoint explicite/au départ et après installation du board.
   Déclenchements automatiques et reprise intégrée restent ouverts.
 - **Recette et signature** : accès à une session Mac déverrouillée et à une identité Developer ID utilisable,
   puis essais du candidat installé. L'absence de poste Windows maintient P9 ouvert.
@@ -605,12 +615,12 @@ Toutes les campagnes sont locales et passent par Portly. Utiliser Node 22.23.2, 
 les outils verrouillés dans `.cache/quality-tools/bin`. Les tests natifs et les mesures de performance
 restent séquentiels ; la charge d'autres projets n'est pas maîtrisée. Voir [quality-strategy.md](quality-strategy.md).
 
-Le candidat E2E `c7c5912` et son lanceur sont prêts ; le gate navigateur Photo reste rouge. À la prochaine session réellement déverrouillée :
+Le candidat E2E `5e061c7` et son lanceur sont prêts ; le gate navigateur Photo reste rouge. À la prochaine session réellement déverrouillée :
 lancer le parcours de publication native (mode `publication`), la reprise sources normale et avec rescan, le retour de recherche, la création/édition de notes avec confirmation d’abandon du brouillon et le parcours texte, les trois parcours de geste (rectangle, translation/taille et viewport, ce dernier incluant la sauvegarde caméra et sa publication au chrome, disponible seul en mode `camera`), le diagnostic de focus,
 la reprise du renommage, la corbeille, les sept cas natifs préparés, les trois cas du mode `departure`
 et l'ajout 5 001, en conservant tous les échecs. Ajouter la campagne spécifique des événements
 Close/Quit décrite ci-dessus ; le lanceur hérité ne remplace pas cette recette.
-Le [lanceur courant](../artifacts/v1-finalisation/session-native-owner-2026-10-17/run-native.py)
+Le [lanceur courant](../artifacts/v1-finalisation/session-activation-2026-10-18/run-native.py)
 vérifie les sources, les trois exécutables, les dix composants et la disponibilité de la session avant l'ouverture.
 Les anciens lanceurs ne correspondent plus au candidat. La production reste à reconstruire après qualification ;
 une modification du code invalide les preuves affectées.

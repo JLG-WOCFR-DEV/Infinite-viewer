@@ -669,3 +669,63 @@ intention suivante coalescée et l'arbitre global de reprise restent à raccorde
 prépare les autres parcours ; il ne remplace pas une recette dédiée du checkpoint après Close/Quit/crash.
 
 [Ordre de raccordement et scénarios à spécifier](../../artifacts/v1-finalisation/session-native-owner-2026-10-17/next-runtime.json).
+
+## 16. Checkpoint après installation native du board : 18 octobre
+
+`5e061c7` raccorde le checkpoint de la destination Board installée. La phase de départ reste détenue
+pendant chargement, engagement, installation et publication de la sauvegarde. Avant engagement,
+l'abandon de la réserve ne change ni génération ni destination durable. Le contrôle réussi de
+l'intention marque l'engagement : une nouvelle intention arrivée ensuite attend la phase, même si
+la mutation du host n'a pas encore eu lieu. L'installation engagée termine son checkpoint.
+
+La transaction de validation de révision et le verrou du host sont libérés avant ce checkpoint.
+Une erreur de fin de transaction après mutation du host ne permet pas d'abandonner l'obligation ;
+l'erreur est retournée après tentative de sauvegarde et d'acquittement. Un échec conserve l'enveloppe.
+Le rendu suit la sauvegarde : son échec ne restaure pas silencieusement l'ancienne destination.
+
+Un UUID natif distingue l'installation de la génération durable. Il survit aux retries et son
+acquittement suit la publication. L'identité acquittée reste disponible pour un second acquittement
+idempotent. Le départ réconcilie d'abord toute opération retenue ; une resynchronisation du même
+board déjà acquitté ne crée pas de nouveau checkpoint. Cette identité n'est pas sérialisée dans SQLite.
+
+La [revue Astra en lecture seule](../../artifacts/v1-finalisation/session-activation-2026-10-18/astra-review.json)
+ne relève pas de défaut concret de concurrence, de durée de vie ou d'ordre. Les
+[preuves du lot](../../artifacts/v1-finalisation/session-activation-2026-10-18/checkpoint.json)
+couvrent huit nouveaux tests, dont supersession précisément entre engagement et mutation du host,
+annulation de l'attente IPC, erreur après installation, publication perdue, refus définitif conservé
+et absence de doublon après acquittement. La suite application passe 298 cas, avec 18 ignorés ;
+les 107 cas navigateur passent sans fermer l'incident Photo historique. Compilation hors E2E,
+rustfmt, Clippy strict catalogue/application, typage, oxfmt et oxlint passent. React Doctor reste
+à 82/100, zéro erreur et 29 avertissements. Les premières erreurs de compilation et de lint sont
+conservées. Les derniers ajustements Rust sont couverts par une nouvelle suite application et les
+contrôles stricts ; les sources frontend et navigateur n'ont pas changé.
+
+[512 mesures optimisées brutes](../../artifacts/v1-finalisation/session-activation-2026-10-18/optimized/benchmark.json)
+mesurent connexion neuve, lecture du document, copie de sélection, admission sans concurrence,
+réserve, transaction de révision, marqueur d'installation, checkpoint et acquittement local.
+La caméra reste celle du document, comme lors d'une nouvelle activation. Le corpus est créé par
+les commandes publiques et conserve l'historique ; chaque cas comporte 128 échantillons.
+
+| Éléments | Sélection | p50 ms | p95 ms | p99 ms | Maximum ms |
+| -------- | --------- | ------ | ------ | ------ | ---------- |
+| 1 000    | compacte  | 1,59   | 2,32   | 3,15   | 3,86       |
+| 1 000    | explicite | 2,57   | 3,01   | 3,60   | 3,75       |
+| 100 000  | compacte  | 45,38  | 125,55 | 224,52 | 504,68     |
+| 100 000  | explicite | 103,78 | 235,88 | 352,93 | 458,14     |
+
+Ces mesures excluent le host réel, GPU, fenêtre, IPC, transport de publication, rendu et attente
+concurrente du départ. Elles ne sont pas un avant/après du benchmark précédent, qui changeait la
+caméra. Les autres charges de la machine restent non maîtrisées. L’analyse du temps hors échantillons est
+[conservée séparément](../../artifacts/v1-finalisation/session-activation-2026-10-18/benchmark-analysis.json). Aucun budget n'est modifié ou
+qualifié ; les pointes des campagnes antérieures restent ouvertes.
+
+Le [candidat arm64](../../artifacts/v1-finalisation/session-activation-2026-10-18/native-ready.json)
+est reconstruit sur `5e061c7` : 1144 sources, trois exécutables et dix composants vérifiés.
+Aucune fenêtre ni sonde de session graphique exécutée. La
+[recette dédiée](../../artifacts/v1-finalisation/session-activation-2026-10-18/native-recipe.json)
+reste à exécuter, en plus des événements Close/Quit et des défauts natifs déjà ouverts.
+
+Ce lot ne persiste pas Sources/None depuis les transitions transitoires du chrome, n'active pas les
+checkpoints automatiques et ne lance pas de restauration au démarrage. Restent fin de mouvement,
+sélection et coalescence, ordre des enveloppes utilisateur autour des révisions caméra, arbitre
+global et reprise intégrée. La V1 et la distribution signée restent ouvertes.
