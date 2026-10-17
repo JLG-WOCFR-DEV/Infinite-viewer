@@ -266,11 +266,42 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   503,90 ms ; lecture/restauration : p95 46,21 et 127,55 ms. Les témoins caméra seuls mesurent un travail
   différent et ne qualifient pas le nouveau parcours. Échantillons bruts, p50/p95/p99/max/n/durée/SHA/machine
   sont conservés ; cette série suit tous les tests/builds du lot, autres charges hôte non maîtrisées.
-  **Coût explicite 100k à améliorer avant activation ; aucun budget relâché ou qualifié.**
+  **Mesure initiale ; optimisation décrite ci-dessous. Aucun budget relâché ou qualifié.**
   Le candidat vérifie 1 135 sources, trois exécutables arm64 et dix composants. Aucune fenêtre ni sonde
   de session graphique n'a été exécutée. Aucun appel automatique aux nouvelles API n'est raccordé :
   restent propriétaire natif d'enveloppe, fin de mouvement caméra, coalescence, arbitre global et reprise
   sources/board. [Suite du raccordement](../artifacts/v1-finalisation/durable-session-2026-10-17/next-runtime-notes.md).
+- **Coût des grandes sélections et des checkpoints** : `1bf6927` remplace les lectures unitaires
+  des sélections explicites denses par un parcours du document. Une sonde indexée s'arrête après
+  deux fois la taille de la sélection ; les sélections clairsemées conservent leurs accès directs.
+  Sur le corpus plat de 100k objets, les lectures principales de sélection passent de 100 000 à deux.
+  Un cache limité à une session par connexion évite de décoder à nouveau des octets déjà validés.
+  Chaque transaction relit l'horloge et tous les champs persistés, comparés exactement ; document,
+  révision et visibilité sont toujours réévalués. Le cache n'est alimenté qu'après commit réussi.
+  [Revue Astra en lecture seule](../artifacts/v1-finalisation/session-performance-2026-10-17/astra-review.json) :
+  aucun défaut produit identifié ; ajout du cas demandé d'erreur SQLite réelle au commit.
+  [Preuves](../artifacts/v1-finalisation/session-performance-2026-10-17/checkpoint.json) : neuf nouveaux
+  tests, 305 tests catalogue réussis (25 ignorés), 279 application (16 ignorés), 107 navigateur.
+  Les deux coûts ont d'abord été reproduits par tests rouges. Corruption de chaque champ, écriture
+  externe, visibilité courante, rollback, réponse perdue et retry exact sont couverts ; les cinq arrêts
+  forcés restent verts. Le commit réellement refusé conserve caméra/session, puis le retry inchangé
+  réussit une seule fois. Contrôles stricts réussis ; React Doctor 82/100, zéro erreur, 29 avertissements.
+  Après la campagne navigateur, seuls qualification explicite de Default, commentaire Rust et tests
+  ont changé ; après la suite application, une fixture, le test de commit et le helper du benchmark.
+  Le manifeste vérifie ces écarts ; catalogue, Clippy et mesures optimisées couvrent les sources finales.
+  [Avant : 4 608 mesures](../artifacts/v1-finalisation/durable-session-2026-10-17/optimized/benchmark.json)
+  et [après : 4 864 mesures](../artifacts/v1-finalisation/session-performance-2026-10-17/optimized/benchmark.json) :
+  checkpoint explicite 100k avec réservation, médiane 153,14 → 66,28 ms, p95 251,87 → 69,15 ms,
+  p99 343,01 → 71,33 ms, maximum 503,90 → 72,07 ms. Une connexion neuve, ouverture comprise,
+  mesure p95 97,74 ms et maximum 108,43 ms ; sa lecture/restauration mesure p95 85,85 ms.
+  Les témoins compacts restent ouverts : checkpoint p95 49,69 → 57,38 ms et lecture/restauration
+  46,21 → 84,30 ms. Autres charges hôte non maîtrisées ; ces campagnes successives ne permettent
+  pas d'attribuer les pointes au code. Aucun budget n'est relâché ni qualifié.
+  L'[attribution par phase](../artifacts/v1-finalisation/session-performance-2026-10-17/phase-final/phases.json)
+  conserve 160 mesures et confirme deux lectures principales, sans nouveau décodage de session.
+  Candidat arm64 reconstruit : 1 137 sources, trois exécutables et dix composants vérifiés.
+  Aucune fenêtre ni sonde graphique exécutée. Le déclenchement automatique, le propriétaire natif
+  d'enveloppes et l'arbitre global restent à raccorder ; le gain catalogue ne qualifie pas leur latence.
 - **Dernière tentative native** : le 17 octobre à 08 h 31, heure de Paris, le garde IORegistry
   a arrêté la campagne avant toute ouverture de l'application ; [zéro test natif exécuté](../artifacts/v1-finalisation/rename-recovery-diagnostic-2026-10-17/available-session-20261017T063136Z/summary.json).
   [CoreGraphics et AppKit](../artifacts/v1-finalisation/rename-recovery-diagnostic-2026-10-17/available-session-20261017T063136Z/coregraphics-observation.json)
@@ -525,7 +556,7 @@ ni un redémarrage de processus, ni les performances 50k. Les autres parcours re
   `completeForDistribution` reste faux. Les notices et la disponibilité des sources MPL ne sont pas
   intégrées au paquet. La licence MIT du projet ne ferme pas ces revues.
   Ce lot de notices conservait les sources applicatives, le harnais et les exécutables. Le candidat
-  courant est depuis reconstruit sur `87ca895` avec l’éditeur de notes, la protection de ses brouillons,
+  courant est depuis reconstruit sur `1bf6927` avec l’éditeur de notes, la protection de ses brouillons,
   la reprise sources, l’ordre des publications, le registre des écritures incertaines, la conservation
   des pages, la publication des révisions caméra au chrome, le départ documentaire et la fermeture
   système natifs, puis le socle catalogue de session durable encore sans raccordement automatique.
@@ -538,12 +569,12 @@ Toutes les campagnes sont locales et passent par Portly. Utiliser Node 22.23.2, 
 les outils verrouillés dans `.cache/quality-tools/bin`. Les tests natifs et les mesures de performance
 restent séquentiels ; la charge d'autres projets n'est pas maîtrisée. Voir [quality-strategy.md](quality-strategy.md).
 
-Le candidat E2E `87ca895` et son lanceur sont prêts ; le gate navigateur Photo reste rouge. À la prochaine session réellement déverrouillée :
+Le candidat E2E `1bf6927` et son lanceur sont prêts ; le gate navigateur Photo reste rouge. À la prochaine session réellement déverrouillée :
 lancer le parcours de publication native (mode `publication`), la reprise sources normale et avec rescan, le retour de recherche, la création/édition de notes avec confirmation d’abandon du brouillon et le parcours texte, les trois parcours de geste (rectangle, translation/taille et viewport, ce dernier incluant la sauvegarde caméra et sa publication au chrome, disponible seul en mode `camera`), le diagnostic de focus,
 la reprise du renommage, la corbeille, les sept cas natifs préparés, les trois cas du mode `departure`
 et l'ajout 5 001, en conservant tous les échecs. Ajouter la campagne spécifique des événements
 Close/Quit décrite ci-dessus ; le lanceur hérité ne remplace pas cette recette.
-Le [lanceur courant](../artifacts/v1-finalisation/durable-session-2026-10-17/run-native.py)
+Le [lanceur courant](../artifacts/v1-finalisation/session-performance-2026-10-17/run-native.py)
 vérifie les sources, les trois exécutables, les dix composants et la disponibilité de la session avant l'ouverture.
 Les anciens lanceurs ne correspondent plus au candidat. La production reste à reconstruire après qualification ;
 une modification du code invalide les preuves affectées.

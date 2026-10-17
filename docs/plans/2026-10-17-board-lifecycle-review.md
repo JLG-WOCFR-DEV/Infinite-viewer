@@ -571,3 +571,44 @@ checkpoint de session : restent enveloppe native retenue, coalescence, fin de mo
 arbitre global et reprise intégrée sources/Moodboards. La lecture des catalogues migrés est refusée
 par les lecteurs récents limités au schéma 27 ; les anciens builds de développement ne sont pas une
 voie de retour prise en charge. [Notes de raccordement](../../artifacts/v1-finalisation/durable-session-2026-10-17/next-runtime-notes.md).
+
+## 14. Coût des sélections et validation réutilisée : 17 octobre, activation toujours ouverte
+
+`1bf6927` conserve le schéma 28 et le contrat de durabilité. Les prédicats explicites denses utilisent
+le parcours documentaire, choisi après une sonde indexée bornée à deux fois leur taille. Les prédicats
+clairsemés conservent les lectures par identité. Les identités étrangères restent refusées dans les
+commandes ; visibilité et tombstones gardent leur sémantique.
+
+Le cache de validation contient une seule session par connexion. Il compare tous les champs bruts
+relus dans la transaction et contrôle l'horloge avant réutilisation. Il ne mémorise ni document ni
+sélection visible. Une nouvelle connexion valide les octets persistés ; une écriture externe invalide
+la réutilisation. La publication du cache suit le commit, jamais son intention.
+La [revue Astra](../../artifacts/v1-finalisation/session-performance-2026-10-17/astra-review.json)
+ne relève aucun défaut produit et demande un test de refus réel de COMMIT. Ce test utilise une FK
+différée : caméra et session reviennent à leur état antérieur ; après retrait du trigger, la même
+enveloppe réussit avec `replayed=false`, puis son second retry retourne `replayed=true`.
+
+[Qualification locale](../../artifacts/v1-finalisation/session-performance-2026-10-17/checkpoint.json) :
+neuf nouveaux tests, 305 tests catalogue (25 ignorés), 279 application (16 ignorés), 107 navigateur,
+contrôles stricts et React Doctor inchangé. Les cinq scénarios d'arrêt forcé restent verts.
+Les échecs initiaux, dont la fixture au chemin de module incomplet, sont conservés. Les ajustements
+après campagne sont explicités dans le manifeste ; le code final est couvert par catalogue, Clippy
+et mesures optimisées. Aucune règle de lint ou limite n'a été relâchée.
+
+Les rapports [avant](../../artifacts/v1-finalisation/durable-session-2026-10-17/optimized/benchmark.json)
+et [après](../../artifacts/v1-finalisation/session-performance-2026-10-17/optimized/benchmark.json)
+conservent 4 608 puis 4 864 échantillons, sur la même machine. Pour 100k identités explicites,
+checkpoint avec réservation : p50 153,14 → 66,28 ms, p95 251,87 → 69,15 ms, p99 343,01 → 71,33 ms,
+maximum 503,90 → 72,07 ms. Avec ouverture d'une nouvelle connexion : p95 97,74 ms, maximum 108,43 ms.
+Les deux scénarios de connexion neuve sont supplémentaires, sans référence ancienne équivalente.
+Les témoins compacts présentent des pointes supérieures : p95 checkpoint 49,69 → 57,38 ms et
+lecture/restauration 46,21 → 84,30 ms. La charge des autres projets n'est pas maîtrisée : garder ces
+pointes ouvertes, sans attribution causale ni qualification de budget. Aucun build ou test de ce
+projet ne concurrence les séries finales.
+
+Le candidat E2E est reconstruit et ses 1 137 sources, trois exécutables arm64 et dix composants sont
+vérifiés. Aucune fenêtre ni sonde de session graphique n'a été exécutée. Le runtime doit encore retenir
+l'enveloppe incertaine, ordonner les générations, regrouper les intentions, remplacer la sauvegarde
+caméra séparée, détecter la fin de mouvement et arbitrer reprise sources/board et nouvelles actions.
+Mesurer alors la durée de vie réelle de sa connexion : le gain de réutilisation ne dispense pas de
+qualifier le premier checkpoint. La recette macOS Close/Quit/crash et la V1 restent ouvertes.
