@@ -25,9 +25,12 @@ path = "src/bin/infinite-viewer.rs"
 [[bin]]
 name = "atlas-desktop"
 path = "src/main.rs"
+required-features = [ "legacy-desktop-binary" ]
 
 [features]
 default = [  ]
+# Retain the historical CLI entry point without shipping a second application in the default bundle.
+legacy-desktop-binary = [  ]
 e2e = [
   "dep:tauri-plugin-wdio",
   "dep:tauri-plugin-wdio-webdriver",

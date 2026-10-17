@@ -33,6 +33,11 @@ toucher aux identifiants de compatibilité ci-dessous.
 Les alias historiques sont des entrées seulement. Une nouvelle documentation ou un nouveau script doit publier le nom
 `INFINITE_VIEWER_*` en premier ; `ATLAS_*` reste un fallback de lecture, jamais la seule nouvelle interface.
 
+L'ancien exécutable desktop reste disponible avec
+`cargo build -p infinite-viewer-desktop --bin atlas-desktop --features legacy-desktop-binary`.
+Cette option explicite évite que Tauri embarque une deuxième application dans le paquet par défaut,
+même lorsqu'une ancienne copie du binaire existe dans `target/release`. Le worker média conserve ses deux noms.
+
 ## Identité persistée : migration obligatoire
 
 Le catalogue canonique est désormais `catalog/infinite-viewer.sqlite3`. Au démarrage, un verrou de migration borné
