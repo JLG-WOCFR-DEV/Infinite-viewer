@@ -1,5 +1,7 @@
 use super::*;
 use crate::{BoardNodeId, BoardNodeMutation, BoardTransform, CanvasRect, CatalogStoreConfig};
+#[path = "board-bookmark-recovery-tests.rs"]
+mod bookmark_recovery;
 #[path = "board-presence-history-tests.rs"]
 mod presence;
 #[path = "board-source-append-tests.rs"]
