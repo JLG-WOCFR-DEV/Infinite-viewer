@@ -1226,11 +1226,18 @@ async fn viewport_set_scene_owned(
 ) -> Result<ViewportSyncResult, String> {
     let content_context = payload.content_context()?;
     let (generation, phase) = board_departure::prepare(app, state, &departure, requested_board, None).await?;
-    drop(phase);
     if let Some(atlas_app::ViewportContentContext::Board(context)) = &content_context {
-        return viewport_board::open(app.clone(), state, context.clone(), generation, departure.clone())
-            .await;
+        return viewport_board::open(
+            app.clone(),
+            state,
+            context.clone(),
+            generation,
+            departure.clone(),
+            phase,
+        )
+        .await;
     }
+    drop(phase);
     #[cfg(feature = "e2e")]
     let _scene_pause_completion = state.scene_e2e_pause.wait_after_bookmark().await;
     let load_context = {

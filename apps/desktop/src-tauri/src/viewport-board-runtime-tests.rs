@@ -415,3 +415,29 @@ fn rescoping_a_failed_window_requests_new_coverage() -> TestResult {
     assert!(window.request(camera(0.0)).is_some());
     Ok(())
 }
+
+#[test]
+fn activation_acknowledgement_is_idempotent_and_bound_to_one_native_installation() -> TestResult {
+    let context = context();
+    let activation = Uuid::new_v4();
+    let mut window = BoardWindow::new(context);
+    window.set_session_activation(activation);
+    assert!(window.needs_session_activation(context.id).is_err());
+    window.rescope(BoardContext {
+        scope_generation: 2,
+        ..context
+    });
+    window.set_revision(1, false);
+    assert!(window.acknowledge_session_activation(Uuid::new_v4()).is_err());
+    assert!(window.needs_session_activation(context.id).is_err());
+    window.acknowledge_session_activation(activation)?;
+    window.acknowledge_session_activation(activation)?;
+    assert!(!window.needs_session_activation(context.id)?);
+    assert!(window.needs_session_activation(Uuid::new_v4())?);
+    window.set_revision(2, true);
+    assert!(window.needs_session_activation(context.id)?);
+    let mut replacement = BoardWindow::new(context);
+    replacement.set_session_activation(Uuid::new_v4());
+    assert!(replacement.acknowledge_session_activation(activation).is_err());
+    Ok(())
+}

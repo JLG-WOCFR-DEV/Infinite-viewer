@@ -161,53 +161,107 @@ pub async fn open(
     context: atlas_app::ViewportBoardContext,
     generation: u64,
     departure: crate::native_admission::Departure,
+    phase: crate::native_admission::DeparturePhase,
 ) -> Result<atlas_app::ViewportSyncResult, String> {
     let id = Uuid::parse_str(&context.board_id).map_err(|_| "invalid document identity".to_owned())?;
     let path = crate::library_commands::catalog_database_path(&app)?;
     let install_app = app.clone();
-    let install_departure = departure.clone();
+    // Both the async owner and detached producer retain the phase. Losing an IPC waiter
+    // cannot let another destination overtake installation or its durable acknowledgement.
+    let install_phase = phase.clone();
     let result = tokio::task::spawn_blocking(move || {
+        let _phase = install_phase.clone();
         let mut store =
             CatalogStore::open(&CatalogStoreConfig::local_default(path)).map_err(|e| e.to_string())?;
         let document = store
             .board_viewport_document(id, context.revision)
             .map_err(|e| e.to_string())?;
-        store
+        let state = install_app.state::<ViewportState>();
+        let context = BoardContext {
+            id,
+            revision: document.revision,
+            scope_generation: generation,
+        };
+        let (resident, capture) = {
+            let guard = state.host.blocking_lock();
+            let host = guard.as_ref().ok_or("viewport unavailable")?;
+            let capture = (
+                host.board_gesture_context(),
+                host.board_activation_capture(context, document.camera)?,
+            );
+            drop(guard);
+            capture
+        };
+        let activation = capture.as_ref().map(|_| Uuid::new_v4());
+        // Admission/serialization happen outside the host and revision transaction locks.
+        let prepared = capture
+            .map(|capture| {
+                state
+                    .board_writes
+                    .prepare_activation(
+                        capture.into_draft(activation)?,
+                        crate::native_admission::WritePermit::Departure(install_phase),
+                    )
+                    .map_err(|e| e.to_string())
+            })
+            .transpose()?;
+        let mut installed = None;
+        let installation_result = store
             .with_board_revision(id, context.revision, || {
-                let state = install_app.state::<ViewportState>();
                 if state.scene_request_generation.load(Ordering::Acquire) != generation {
                     return Err("document request superseded".to_owned());
                 }
                 let mut guard = state.host.blocking_lock();
-                install_departure.current()?;
-                let host = guard.as_mut().ok_or_else(|| "viewport unavailable".to_owned())?;
-                host.set_board_notifier(Arc::clone(&state.board_notify));
-                let result = host.open_board(
-                    BoardContext {
-                        id,
-                        revision: document.revision,
-                        scope_generation: generation,
-                    },
-                    document.camera,
-                );
+                let host = guard.as_mut().ok_or("viewport unavailable")?;
+                if host.board_gesture_context() != resident {
+                    return Err("native document changed before installation".into());
+                }
+                let mut install = || {
+                    host.set_board_notifier(Arc::clone(&state.board_notify));
+                    host.open_board(context, document.camera, activation)
+                };
+                let result = if let Some(prepared) = prepared {
+                    let (operation, result) = prepared.install(&departure, install)?;
+                    installed = Some(operation);
+                    result
+                } else {
+                    departure.current()?;
+                    install()
+                };
                 drop(guard);
                 Ok(result)
             })
-            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())
+            .and_then(std::convert::identity);
+        // with_board_revision commits AFTER its callback. Even if that commit failed,
+        // an installed board is an obligation; never return before checkpoint reconciliation.
+        if let Some(installed) = installed {
+            installed.finish(
+                &mut store,
+                installation_result,
+                |checkpoint, receipt, activation| {
+                    crate::viewport_session_checkpoint::publish(
+                        &install_app,
+                        checkpoint,
+                        receipt,
+                        Some(activation),
+                    )
+                },
+            )
+        } else {
+            installation_result
+        }
     })
     .await
     .map_err(|e| e.to_string())??;
     let mut guard = state.host.lock().await;
-    departure.current()?;
-    if state.scene_request_generation.load(Ordering::Acquire) != generation {
-        return Err("document request superseded".to_owned());
-    }
     if let Some(host) = guard.as_mut() {
         host.render_board_page()?;
     }
     drop(guard);
     ensure_loop(app, state);
     state.board_notify.notify_one();
+    drop(phase);
     Ok(result)
 }
 

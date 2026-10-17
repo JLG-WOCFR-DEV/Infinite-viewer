@@ -13,7 +13,12 @@ pub struct Draft {
     pub destination: ViewerSessionDestination,
     pub board: Option<ViewerSessionBoardCheckpoint>,
     pub saved_at_ms: i64,
+    /// Native installation identity, never serialized into the durable session.
+    pub activation_id: Option<uuid::Uuid>,
 }
+
+#[path = "board-session-activation.rs"]
+pub mod activation;
 
 pub(super) struct Entry {
     draft: Arc<Draft>,
@@ -87,6 +92,10 @@ pub struct Guard {
 }
 
 impl Guard {
+    pub fn activation_id(&self) -> Option<uuid::Uuid> {
+        self.draft.activation_id
+    }
+
     fn new(registry: Arc<BoardWriteRegistry>, entry: &Entry, permit: WritePermit) -> Self {
         Self {
             registry,
@@ -207,7 +216,8 @@ impl Guard {
     }
 
     fn failure(&mut self, error: &CatalogError) -> WriteFailure {
-        if !self.attempted
+        if self.draft.activation_id.is_none()
+            && !self.attempted
             && self.receipt.is_none()
             && let Some(reason) = rejection_reason(error)
         {
@@ -256,13 +266,16 @@ fn valid_shape(draft: &Draft) -> bool {
             Some(board),
         ) => {
             !id.is_nil()
+                && draft.activation_id.is_none_or(|id| !id.is_nil())
                 && active.is_none_or(|id| !id.uuid().is_nil())
                 && selection.exception_count() <= catalog_store::MAX_BOARD_SELECTION_EXCEPTIONS
                 && board.expected_revision <= i64::MAX.unsigned_abs()
                 && catalog_store::BoardCamera::new(board.camera.x, board.camera.y, board.camera.log2_zoom)
                     .is_ok()
         }
-        (ViewerSessionDestination::None | ViewerSessionDestination::Sources, None) => true,
+        (ViewerSessionDestination::None | ViewerSessionDestination::Sources, None) => {
+            draft.activation_id.is_none()
+        }
         _ => false,
     }
 }

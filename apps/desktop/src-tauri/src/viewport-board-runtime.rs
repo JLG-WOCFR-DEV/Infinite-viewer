@@ -36,6 +36,10 @@ enum WindowPhase {
     Loading,
     Complete,
 }
+struct SessionActivation {
+    id: Uuid,
+    acknowledged: bool,
+}
 pub struct BoardWindow {
     pub context: BoardContext,
     pub nodes: Vec<BoardViewportNode>,
@@ -43,6 +47,7 @@ pub struct BoardWindow {
     pub error: bool,
     pub truncated: bool,
     pub deleted: bool,
+    session_activation: Option<SessionActivation>,
     generation: u64,
     bounds: Option<BoardSpatialBounds>,
     cursor: Option<BoardSpatialCursor>,
@@ -61,6 +66,7 @@ impl BoardWindow {
             error: false,
             truncated: false,
             deleted: false,
+            session_activation: None,
             generation: 0,
             bounds: None,
             cursor: None,
@@ -85,6 +91,35 @@ impl BoardWindow {
             self.phase = WindowPhase::Complete;
             self.error = true;
         }
+    }
+    pub const fn set_session_activation(&mut self, id: Uuid) {
+        self.session_activation = Some(SessionActivation {
+            id,
+            acknowledged: false,
+        });
+    }
+    pub fn needs_session_activation(&self, id: Uuid) -> Result<bool, String> {
+        if self.context.id != id || self.deleted {
+            return Ok(true);
+        }
+        if self
+            .session_activation
+            .as_ref()
+            .is_some_and(|activation| !activation.acknowledged)
+        {
+            return Err("native activation checkpoint must be reconciled first".into());
+        }
+        Ok(false)
+    }
+    pub fn acknowledge_session_activation(&mut self, id: Uuid) -> Result<(), String> {
+        let activation = self
+            .session_activation
+            .as_mut()
+            .filter(|activation| activation.id == id)
+            .ok_or("native activation checkpoint belongs to another installation")?;
+        // Keep the identity: publication may have succeeded before registry acknowledgement failed.
+        activation.acknowledged = true;
+        Ok(())
     }
     pub fn acknowledge_camera_revision(
         &mut self,

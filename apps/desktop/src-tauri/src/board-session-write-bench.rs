@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-fn statistics(name: &str, samples: &[f64]) -> serde_json::Value {
+pub(super) fn statistics(name: &str, samples: &[f64]) -> serde_json::Value {
     let mut sorted = samples.to_vec();
     sorted.sort_by(f64::total_cmp);
     let percentile = |q: usize| sorted[(sorted.len() * q).div_ceil(100).saturating_sub(1)];
@@ -18,7 +18,10 @@ fn statistics(name: &str, samples: &[f64]) -> serde_json::Value {
         "p50Ms":percentile(50),"p95Ms":percentile(95),"p99Ms":percentile(99),"maxMs":sorted.last(),"samplesMs":samples})
 }
 
-fn fixture(path: &Path, count: u32) -> Result<(Uuid, BoardSelectionToken, u64), Box<dyn std::error::Error>> {
+pub(super) fn fixture(
+    path: &Path,
+    count: u32,
+) -> Result<(Uuid, BoardSelectionToken, u64), Box<dyn std::error::Error>> {
     let mut store = CatalogStore::open(&CatalogStoreConfig::local_default(path.to_path_buf()))?;
     let id = Uuid::new_v4();
     store.apply_board_operation(
@@ -86,6 +89,7 @@ fn measure(count: u32) -> Result<Vec<serde_json::Value>, Box<dyn std::error::Err
                             1.0,
                         )?,
                     }),
+                    activation_id: None,
                     saved_at_ms: i64::from(sample) + 10,
                 };
                 let tick = Instant::now();

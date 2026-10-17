@@ -35,6 +35,7 @@ fn fixture() -> Result<(CatalogStore, Draft), Box<dyn std::error::Error>> {
                 expected_revision: 0,
                 camera: BoardCamera::new(100.5, -200.25, 3.0)?,
             }),
+            activation_id: None,
             saved_at_ms: 42,
         },
     ))
@@ -469,6 +470,7 @@ fn same_camera_and_non_board_destinations_do_not_advance_document_revision() -> 
             Draft {
                 destination,
                 board: None,
+                activation_id: None,
                 saved_at_ms: 43,
             },
             permit(&registry)?,
@@ -486,6 +488,7 @@ async fn cancelled_waiter_keeps_producer_and_close_barrier_until_acknowledged() 
     let draft = Draft {
         destination: ViewerSessionDestination::None,
         board: None,
+        activation_id: None,
         saved_at_ms: 1,
     };
     let operation = registry.admit_session(draft, permit(&registry)?)?;

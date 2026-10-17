@@ -245,14 +245,19 @@ impl ViewportHost {
     pub fn set_board_notifier(&mut self, notify: std::sync::Arc<tokio::sync::Notify>) {
         self.board_notify = Some(notify);
     }
-    pub fn open_board(&mut self, context: BoardContext, camera: BoardCamera) -> ViewportSyncResult {
+    pub fn open_board(
+        &mut self,
+        context: BoardContext,
+        camera: BoardCamera,
+        activation: Option<uuid::Uuid>,
+    ) -> ViewportSyncResult {
         if self.board_gesture_context() != Some(context) && self.board_gesture.is_some() {
             self.cancel_board_gesture();
         }
         if let Some(board) = self
             .board_content
             .as_mut()
-            .filter(|board| board.context.id == context.id)
+            .filter(|board| board.context.id == context.id && !board.deleted)
         {
             board.rescope(context);
             return self.sync_result();
@@ -262,6 +267,11 @@ impl ViewportHost {
         self.canvas_interaction = None;
         self.canvas_marquee = None;
         self.board_content = Some(BoardWindow::new(context));
+        if let Some(board) = self.board_content.as_mut()
+            && let Some(activation) = activation
+        {
+            board.set_session_activation(activation);
+        }
         self.last_payload.layout_mode = LayoutMode::Canvas;
         self.controller.center_on(DVec2::new(camera.x, camera.y));
         self.controller.camera.log2_zoom = camera.log2_zoom;
@@ -302,13 +312,43 @@ impl ViewportHost {
         let Some((context, camera)) = self.board_bookmark()? else {
             return Ok(None);
         };
+        Ok(Some(self.capture_board_session(context, camera)))
+    }
+    pub fn board_activation_capture(
+        &self,
+        context: BoardContext,
+        camera: BoardCamera,
+    ) -> Result<Option<crate::viewport_session_checkpoint::Capture>, String> {
+        if let Some(board) = &self.board_content
+            && !board.needs_session_activation(context.id)?
+        {
+            return Ok(None);
+        }
+        Ok(Some(self.capture_board_session(context, camera)))
+    }
+    fn capture_board_session(
+        &self,
+        context: BoardContext,
+        camera: BoardCamera,
+    ) -> crate::viewport_session_checkpoint::Capture {
         let selection = self.board_selections.get(&context.id);
-        Ok(Some(crate::viewport_session_checkpoint::Capture {
+        crate::viewport_session_checkpoint::Capture {
             context,
             camera,
             selection: selection.map(|memory| memory.token.clone()).unwrap_or_default(),
             active: selection.and_then(|memory| memory.active),
-        }))
+        }
+    }
+    pub fn acknowledge_board_activation(
+        &mut self,
+        board_id: uuid::Uuid,
+        activation: uuid::Uuid,
+    ) -> Result<(), String> {
+        self.board_content
+            .as_mut()
+            .filter(|board| board.context.id == board_id)
+            .ok_or("native activation board is unavailable")?
+            .acknowledge_session_activation(activation)
     }
     pub fn board_bookmark(&self) -> Result<Option<(BoardContext, BoardCamera)>, String> {
         let Some(board) = &self.board_content else {

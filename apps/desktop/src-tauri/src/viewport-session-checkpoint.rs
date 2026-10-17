@@ -25,6 +25,31 @@ pub struct Capture {
     pub active: Option<BoardNodeId>,
 }
 
+impl Capture {
+    pub fn into_draft(self, activation_id: Option<Uuid>) -> Result<Draft, String> {
+        let saved_at_ms = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|e| e.to_string())?
+                .as_millis(),
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(Draft {
+            destination: ViewerSessionDestination::Board {
+                id: self.context.id,
+                selection: self.selection,
+                active: self.active,
+            },
+            board: Some(ViewerSessionBoardCheckpoint {
+                expected_revision: self.context.revision,
+                camera: self.camera,
+            }),
+            saved_at_ms,
+            activation_id,
+        })
+    }
+}
+
 pub async fn reconcile(
     app: &tauri::AppHandle,
     state: &ViewportState,
@@ -65,30 +90,9 @@ pub async fn save(
     if expected.is_some_and(|id| id != capture.context.id) {
         return Err("another document is active".into());
     }
-    let saved_at_ms = i64::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_millis(),
-    )
-    .map_err(|e| e.to_string())?;
     let operation = state
         .board_writes
-        .admit_session(
-            Draft {
-                destination: ViewerSessionDestination::Board {
-                    id: capture.context.id,
-                    selection: capture.selection,
-                    active: capture.active,
-                },
-                board: Some(ViewerSessionBoardCheckpoint {
-                    expected_revision: capture.context.revision,
-                    camera: capture.camera,
-                }),
-                saved_at_ms,
-            },
-            permit,
-        )
+        .admit_session(capture.into_draft(None)?, permit)
         .map_err(|e| e.to_string())?;
     write(app, operation).await
 }
@@ -100,17 +104,19 @@ async fn write(app: &tauri::AppHandle, operation: Guard) -> Result<(), String> {
         .spawn(move |mut operation| {
             let mut store =
                 CatalogStore::open(&CatalogStoreConfig::local_default(path)).map_err(|e| e.to_string())?;
+            let activation = operation.activation_id();
             operation.apply(&mut store).map_err(|e| e.to_string())?;
-            operation.acknowledge(|checkpoint, receipt| publish(&app, checkpoint, receipt))
+            operation.acknowledge(|checkpoint, receipt| publish(&app, checkpoint, receipt, activation))
         })
         .await
         .map_err(|e| e.to_string())?
 }
 
-fn publish(
+pub fn publish(
     app: &tauri::AppHandle,
     checkpoint: &ViewerSessionCheckpoint,
     receipt: ViewerSessionReceipt,
+    activation: Option<Uuid>,
 ) -> Result<(), String> {
     let (ViewerSessionDestination::Board { id, .. }, Some(board)) =
         (&checkpoint.destination, checkpoint.board)
@@ -147,6 +153,14 @@ fn publish(
     if let Some(notice) = notice {
         app.emit(crate::board_publication::EVENT, notice)
             .map_err(|e| e.to_string())?;
+    }
+    if let Some(activation) = activation {
+        state
+            .host
+            .blocking_lock()
+            .as_mut()
+            .ok_or("native activation host is unavailable")?
+            .acknowledge_board_activation(*id, activation)?;
     }
     Ok(())
 }
