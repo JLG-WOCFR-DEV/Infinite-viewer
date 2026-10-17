@@ -10,6 +10,11 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+#[path = "signed-macos.rs"]
+mod signed_macos;
+
+pub use signed_macos::SignedMacOsInventory;
+
 const SCHEMA: &str = "infinite-viewer/file-type-runtime-inventory";
 const SCHEMA_VERSION: u32 = 1;
 const COMPONENT: &str = "infinite-viewer-file-type-sidecar";

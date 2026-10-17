@@ -25,6 +25,10 @@ reste le point de départ ; sa propre vérification ne remplace pas Gatekeeper n
 
 Ces constats décrivent le code présent. Les sections suivantes définissent les changements proposés.
 
+Le [parseur pur version 2](../signed-runtime-inventory-v2.md) est préparé séparément dans la crate
+d'inventaire. Il ne modifie pas le lancement du worker ni les contrôles version 1. La revue Astra,
+l'adaptateur natif, l'ancre compilée et la recette signée restent à terminer avant activation.
+
 ## Diagnostic natif disponible
 
 Le [rapport](../../artifacts/v1-finalisation/signed-runtime-contract-2026-10-17/first-run/summary.json)
