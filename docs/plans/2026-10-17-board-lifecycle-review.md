@@ -287,6 +287,36 @@ mesurent caméra et admission de grandes sélections ; ils ne qualifient pas la 
 Ce socle ne constitue pas encore le coordinateur de départ. Restent l’admission de sélection/input/
 animation et des installations tardives, la réconciliation interne pendant drainage, les délais,
 la sortie sûre des opérations sources/renommage/corbeille, les callbacks système, les brouillons,
-l’arbitre global et la session durable. L’acquittement caméra utilise encore le comportement de
-révision existant du viewport ; sa conservation des pages résidentes reste une correction distincte.
+l’arbitre global et la session durable. La conservation des pages lors de l’acquittement caméra,
+encore absente de ce premier lot, est traitée par le jalon suivant.
 Les événements système et le scénario natif renforcé restent à qualifier sur un Mac disponible.
+
+## 7. Acquittement caméra sans invalidation des pages : implémenté le 17 octobre
+
+`5f87a2e` transporte jusqu’au host une preuve native de transition de révision, produite seulement
+après un commit `SaveCamera` exact ou sa relecture idempotente à la même révision courante. Ses champs
+sont privés ; aucun argument IPC ni entier arbitraire ne peut fabriquer cette preuve. Une opération
+de contenu ultérieure ne permet plus de la restituer lors du replay. Le curseur conserve son document,
+ses bornes et sa position ; les lectures SQLite conservent leur contrôle de révision.
+
+À révision inchangée, l’acquittement laisse les requêtes en cours intactes. Pour un pas de caméra
+prouvé, il conserve géométrie, overview, déduplication des aperçus, limite de résidence et sélection
+à jour. Seule la page en cours est remplacée ; les réponses et échecs de l’ancien contexte sont ignorés.
+Les anciens résultats de cadrage ne peuvent s’appliquer ; un cadrage déjà appliqué garde son
+raffinement prévu. Une sélection issue d’une révision plus ancienne n’est jamais promue.
+Le host ne vide ni la scène GPU ni les associations de ressources. Les aperçus utilisent les identités
+de médias, indépendantes de la révision caméra. Un acquittement refusé ne libère pas l’enveloppe native.
+
+[Preuves](../../artifacts/v1-finalisation/camera-ack-2026-10-17/checkpoint.json) : quatre défauts
+reproduits avant correction ; sept nouveaux tests application, un test catalogue avec réouverture,
+242/274 tests complets, 105 cas navigateur et contrôles stricts réussis. La comparaison optimisée
+contient 768 échantillons par version ; les fenêtres retiennent 256, 256 et 1 024 nœuds contre zéro
+avant correction. Sa portée est l’acquittement CPU, sans IPC/GPU ni garantie de frame. Les médianes
+après correction atteignent la résolution du chronomètre ; elles ne démontrent ni coût nul ni facteur
+d’accélération. Aucun budget n’est relâché. Le candidat E2E arm64 est reconstruit et ses empreintes vérifiées.
+
+Le scénario Tauri renforcé reste non exécuté, sans nouvelle sonde de session ni ouverture de fenêtre.
+Ce jalon concerne `viewport_board_save` et le chemin natif de signet. Il ne crée pas de checkpoint
+automatique, de publication monotone au chrome, de session durable ni de coordinateur de fermeture.
+Le chemin générique des mutations documentaires conserve son invalidation de contenu existante.
+Ces prérequis et les autres amendements de la revue Astra restent applicables au prochain lot.
