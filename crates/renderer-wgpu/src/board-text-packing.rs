@@ -46,10 +46,14 @@ pub fn pack(sizes: &[[u16; 2]], retained: &[Option<Slot>]) -> Option<Vec<Slot>> 
             u32::from(sizes[i][0].div_ceil(CELL_EDGE)) * u32::from(sizes[i][1].div_ceil(CELL_EDGE)),
         )
     });
+    // Occupancy only grows during admission. Once a page rejects a shape, later tiles of
+    // that shape cannot fit there either. Other shapes retain independent starting pages.
+    let mut first_possible_page = [0_usize; 64];
     for index in remaining {
         let [width, height] = sizes[index].map(|edge| edge.div_ceil(CELL_EDGE) as u8);
+        let shape = usize::from(height - 1) * 8 + usize::from(width - 1);
         let mut found = None;
-        'pages: for (layer, page) in pages.iter_mut().enumerate() {
+        'pages: for (layer, page) in pages.iter_mut().enumerate().skip(first_possible_page[shape]) {
             for y in 0..=CELLS_PER_EDGE - height {
                 for x in 0..=CELLS_PER_EDGE - width {
                     let slot = Slot {
@@ -67,6 +71,7 @@ pub fn pack(sizes: &[[u16; 2]], retained: &[Option<Slot>]) -> Option<Vec<Slot>> 
                     }
                 }
             }
+            first_possible_page[shape] = layer + 1;
         }
         slots[index] = Some(found?);
     }
@@ -98,6 +103,33 @@ mod tests {
         retained[17] = Some(original[0]);
         assert!(pack(&[[128, 128]; 64], &retained).is_none());
         assert!(pack(&[[129, 1]], &[None]).is_none());
+        Ok(())
+    }
+    #[test]
+    fn a_page_rejected_for_one_shape_still_accepts_other_shapes_and_retained_holes() -> Result<(), String> {
+        let mut sizes = vec![[96, 48]; 128];
+        sizes.extend([[32, 128]; 64]);
+        let slots = pack(&sizes, &vec![None; sizes.len()]).ok_or("mixed shapes fit")?;
+        let mut occupied = std::collections::HashSet::new();
+        for slot in &slots {
+            for y in slot.y..slot.y + slot.height {
+                for x in slot.x..slot.x + slot.width {
+                    assert!(
+                        occupied.insert((slot.layer, x, y)),
+                        "allocated cells cannot overlap"
+                    );
+                }
+            }
+        }
+        assert_eq!(occupied.len(), 64 * 52);
+        let mut retained = slots.iter().copied().map(Some).collect::<Vec<_>>();
+        sizes.push([32, 16]);
+        retained.push(None);
+        let expanded = pack(&sizes, &retained).ok_or("retained bottom-row hole fits")?;
+        assert_eq!(&expanded[..slots.len()], slots.as_slice());
+        let added = expanded.last().ok_or("new slot required")?;
+        assert_eq!(added.layer, 0);
+        assert_eq!(added.y, 6);
         Ok(())
     }
 }

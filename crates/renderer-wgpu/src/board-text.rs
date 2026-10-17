@@ -276,7 +276,7 @@ impl SyntheticRenderer {
                 .any(|entry| entry.tile.key == key && entry.ready)
     }
 
-    /// Uploads one completion after `process_preview_uploads` begins the frame's shared budget.
+    /// Uploads one completion after `begin_upload_frame` starts the frame's shared budget.
     /// A deferred result remains owned by the caller; this renderer never queues CPU text pixels.
     /// Transparent tiles are marked complete without GPU allocation or consuming an upload.
     ///
