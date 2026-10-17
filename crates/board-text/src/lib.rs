@@ -81,3 +81,6 @@ pub struct TextTile {
 mod bench;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[path = "worker-bench.rs"]
+mod worker_bench;

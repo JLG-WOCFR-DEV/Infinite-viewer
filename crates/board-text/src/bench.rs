@@ -2,7 +2,7 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::{path::PathBuf, time::Instant};
 
-fn inputs() -> Result<(PathBuf, String, String, serde_json::Value), Box<dyn std::error::Error>> {
+pub fn inputs() -> Result<(PathBuf, String, String, serde_json::Value), Box<dyn std::error::Error>> {
     if cfg!(debug_assertions) {
         return Err("release build required".into());
     }
