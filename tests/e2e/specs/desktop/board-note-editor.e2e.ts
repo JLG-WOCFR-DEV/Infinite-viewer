@@ -1,3 +1,4 @@
+import { replaceBoardNoteDraft } from '../../board-note-editor-support';
 import { expect } from '@wdio/globals';
 import { Schema } from 'effect';
 import { BoardDocumentStatusSchema, BoardNoteSnapshotSchema } from '@infinite-viewer/contracts';
@@ -56,7 +57,7 @@ describe('native note editor', function () {
       await $('[data-testid="board-note-create"]').click();
       await $('[data-testid="board-note-draft"]').waitForDisplayed();
       await expect($('[data-testid="board-note-draft"]')).toBeFocused();
-      await $('[data-testid="board-note-draft"]').setValue('  Été\nTexte natif  ');
+      await replaceBoardNoteDraft('  Été\nTexte natif  ');
       await $('[data-testid="board-note-save"]').click();
       await expect($('[data-testid="board-note-editor"]')).not.toExist();
       await selectOnlyNote();
@@ -72,7 +73,7 @@ describe('native note editor', function () {
       const nodeId = Schema.decodeUnknownSync(Schema.UUID)(Reflect.get(selection ?? {}, 'activeNodeId'));
       expect(await readNote(boardId, nodeId)).toBe('  Été\nTexte natif  ');
       await $('[data-testid="board-note-edit"]').click();
-      await $('[data-testid="board-note-draft"]').setValue('');
+      await replaceBoardNoteDraft('');
       await $('[data-testid="board-note-save"]').click();
       await expect($('[data-testid="board-note-editor"]')).not.toExist();
       expect(await readNote(boardId, nodeId)).toBe('');

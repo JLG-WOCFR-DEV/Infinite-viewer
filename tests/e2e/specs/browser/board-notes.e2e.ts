@@ -1,3 +1,4 @@
+import { replaceBoardNoteDraft } from '../../board-note-editor-support';
 import { expect } from '@wdio/globals';
 import { mkdir } from 'node:fs/promises';
 import { Schema } from 'effect';
@@ -45,7 +46,7 @@ async function openNew(text: string) {
   await $('[data-testid="board-note-create"]').click();
   await $('[data-testid="board-note-editor"]').waitForDisplayed();
   await expect($('[data-testid="board-note-draft"]')).toBeFocused();
-  await $('[data-testid="board-note-draft"]').setValue(text);
+  await replaceBoardNoteDraft(text);
 }
 describe('moodboard note editor', () => {
   beforeEach(async () => {
@@ -99,7 +100,7 @@ describe('moodboard note editor', () => {
     await selectAll();
     await $('[data-testid="board-note-edit"]').click();
     await expect($('[data-testid="board-note-save"]')).toBeDisabled();
-    await $('[data-testid="board-note-draft"]').setValue('Version modifiée');
+    await replaceBoardNoteDraft('Version modifiée');
     await $('[data-testid="board-note-save"]').click();
     await $('[data-testid="board-undo"]').click();
     expect((await notes()).map((row) => row[1])).toEqual([text]);
@@ -119,7 +120,7 @@ describe('moodboard note editor', () => {
     await $('[data-testid="board-note-save"]').click();
     await selectAll();
     await $('[data-testid="board-note-edit"]').click();
-    await $('[data-testid="board-note-draft"]').setValue('Mon brouillon');
+    await replaceBoardNoteDraft('Mon brouillon');
     await noteOutcome('revision');
     await $('[data-testid="board-note-save"]').click();
     await expect($('[data-testid="board-note-error"]')).toHaveText(expect.stringContaining('changé'));
@@ -135,7 +136,7 @@ describe('moodboard note editor', () => {
     await expect($('[data-testid="board-note-draft"]')).toHaveAttribute('aria-invalid', 'true');
     await expect($('[data-testid="board-note-save"]')).toBeDisabled();
     expect(await notes()).toHaveLength(0);
-    await $('[data-testid="board-note-draft"]').setValue('Une seule note');
+    await replaceBoardNoteDraft('Une seule note');
     await noteOutcome('lostReply');
     await $('[data-testid="board-note-save"]').click();
     await expect($('[data-testid="board-note-retry"]')).toBeDisplayed();
