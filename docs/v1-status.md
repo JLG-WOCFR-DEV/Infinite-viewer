@@ -12,10 +12,9 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
 
 ## Référence actuelle
 
-- **Application** : le candidat E2E arm64 reste construit sur `002aef2` ;
-  [empreintes et lanceur natif actualisé sur `48af0ee`](../artifacts/v1-finalisation/board-bookmark-recovery-2026-10-17/native-ready.json).
-  Les ajouts suivants sont limités aux tests Rust et à la documentation ; sources de production,
-  exécutables, scénarios natifs et composants sont inchangés. Aucune reconstruction n'est revendiquée.
+- **Application** : le candidat E2E arm64 est reconstruit sur `ae8231b`, avec les surfaces natives
+  des notes et des groupes ; [empreintes et lanceur](../artifacts/v1-finalisation/board-native-surfaces-2026-10-17/native-ready.json).
+  Les trois exécutables et dix composants sont vérifiés. Ce candidat n'a pas encore exécuté la recette Tauri.
   Les exécutables production restent sur `984b4a0`, avec le diagnostic de reprise du renommage. [Preuves et empreintes](../artifacts/v1-finalisation/rename-recovery-diagnostic-2026-10-17/checkpoint.json).
   Le `.app` non signé reste celui de `e8b71bb`, avec 14 fichiers ; il doit être réassemblé avec le candidat
   retenu. [Assemblage antérieur et deux intégrations Magika réelles](../artifacts/v1-finalisation/native-rebuild-2026-10-17/checkpoint.json).
@@ -25,7 +24,7 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   [150 tests du harnais et 99/99 cas navigateur sur `984b4a0`](../artifacts/v1-finalisation/rename-recovery-diagnostic-2026-10-17/checkpoint.json),
   format, lint et typage passent. React Doctor : 82/100, zéro erreur, 29 avertissements.
   Les nouveaux scénarios Tauri restent non exécutés. La dernière suite navigateur passe à
-  [101/101 cas sur `48af0ee`](../artifacts/v1-finalisation/board-bookmark-recovery-2026-10-17/browser-accepted/counts.json),
+  [101/101 cas sur `ae8231b`](../artifacts/v1-finalisation/board-native-surfaces-2026-10-17/browser-accepted/counts.json),
   dont deux parcours de transport du rectangle ; ils utilisent une disponibilité native simulée explicitement.
 - **Dernière tentative native** : le 17 octobre à 08 h 31, heure de Paris, le garde IORegistry
   a arrêté la campagne avant toute ouverture de l'application ; [zéro test natif exécuté](../artifacts/v1-finalisation/rename-recovery-diagnostic-2026-10-17/available-session-20261017T063136Z/summary.json).
@@ -52,6 +51,17 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   (témoins sans rectangle : 1,85 et 1,79 ms). Cible hors écran, attente de fin GPU et charge hôte non maîtrisée ;
   cette mesure ne qualifie pas la latence Tauri complète. Aucun budget n'est modifié.
   Le scénario natif sur 1 536 notes et les parcours translation/redimensionnement restent à exécuter.
+- **Surfaces natives des notes et groupes** : `ae8231b` ajoute le fond neutre des notes et le cadre
+  transparent des groupes dans la scène détaillée, avec géométrie, rotation, ordre et pointage natifs.
+  [162 tests viewport/renderer, dont trois nouveaux tests GPU, et gates locaux réussis](../artifacts/v1-finalisation/board-native-surfaces-2026-10-17/checkpoint.json) ;
+  sept benchmarks exclus de la suite standard. Un test existant de lecture couleur dépasse 30 secondes,
+  sans dépasser son délai. Aucun historique ni schéma persistant n'est modifié.
+  [16 scénarios optimisés, 2 048 échantillons](../artifacts/v1-finalisation/board-native-surfaces-2026-10-17/measurement/raw.json)
+  couvrent 1 024 objets : scène mixte statique p95 1,68 ms en 1× et 1,63 ms en 2× ; remplacement complet
+  de scène et rendu p95 2,08 et 3,11 ms. Charge hôte non maîtrisée, aucun budget changé ; texte,
+  décodage et latence Tauri sont exclus. Le texte et les commandes de création/édition restent absents.
+  Un prototype isolé COSMIC Text 0.19.0 produit un rendu non vide sans glyphe manquant dans quatre cas
+  Unicode sur les polices de cet hôte ; il ne constitue ni une intégration produit ni une recette visuelle.
 - **Reprise du signet catalogue** : `48af0ee` ajoute quatre tests, dont trois arrêts réels de processus
   avant commit, après écriture du reçu non committé et après commit sans réponse. Ils vérifient caméra
   exacte, retour atomique à l'ancien état, reçu idempotent, Annuler/Rétablir et intégrité.
@@ -73,18 +83,18 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
 
 ## Livraison par lot
 
-| Lot                     | Acquis prouvé et limite actuelle                                                                                                                                                                                                                                                           | Travail restant                                                                                                                                               |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| P0 Sauvegarde           | `418bb93` et 69 rapports sauvegardés hors du volume, restauration vérifiée. Les commits ultérieurs sont locaux.                                                                                                                                                                            | Actualiser la sauvegarde indépendante ; push après les gates requis.                                                                                          |
-| P1 Référence, F0        | Catalogue : 267 tests sur `48af0ee`, dont quatre nouveaux ; 22 exclus de l'exécution directe. Dernier harnais : 150 ; navigateur : 101/101. Viewport/renderer : 159 ; contrat IPC : un ; frontend ciblé : 46. Les campagnes cœur complètes et leurs rouges historiques ne sont pas fermés. | Terminer la couverture Rust et expliquer les timeouts/intermittences ; rejouer les gates finaux sur le candidat figé.                                         |
-| P2 Performance, F6      | Écritures de source regroupées dans `a1051d8`. Les diagnostics isolent les coûts d'index sur le même binaire ; objectif catalogue 50k de 100 ms au p95 non atteint.                                                                                                                        | Choisir une optimisation avec ses coûts de lecture, mesurer en conditions maîtrisées et qualifier Undo/Redo, groupes, verrous et durabilité.                  |
-| P3 Fiabilité native, F1 | Concurrence Photo corrigée, quatre phases natives passées. Couverture générale antérieure : 86 cas en deux lots, premier lancement interrompu. Catégories de reprise du renommage conservées et testées dans `984b4a0`.                                                                    | Reproduire et expliquer les échecs de focus et de reprise du renommage ; corbeille et campagne générale déterministe sur le candidat courant.                 |
-| P4 Structure et qualité | Polling worker stabilisé, réponses d'aperçu obsolètes rejetées ; régressions et navigateur passent. React Doctor conserve 27 avertissements à examiner et deux faux positifs justifiés.                                                                                                    | Extractions utiles, diagnostics applicables, boucle V1 ciblée ; conserver les gates complets.                                                                 |
-| P5 Parcours, F2–F5      | Ajout complet jusqu'à 50 000 identités, historique 27, sélection native et gestes de translation/taille implémentés. Rectangle catalogue, geste et contour GPU implémentés et testés hors fenêtre ; Tauri 1 536 et 5 001 préparés.                                                         | Recette Tauri du rectangle, notes/groupes dessinés et éditables, inspection Photo d'occurrence, reprise/fermeture de document, recette des parcours complets. |
-| P6 Production, F8       | Exécutables arm64 et paquet de diagnostic ; CSP configurée. Collecteur de notices préparé. Parseur d'inventaire signé v2 testé mais non activé.                                                                                                                                            | CSP native, vérification Developer ID et inventaire compilé, worker autonome signé, notices finales et version du paquet.                                     |
-| P7 Recette macOS, F6–F7 | Aucun candidat installé qualifié sur corpus réel.                                                                                                                                                                                                                                          | Formats, couleurs, performance de bout en bout, accessibilité, périphériques, mixed-DPI, veille, installation, migration et récupération.                     |
-| P8 DMG, F8              | Compte et certificat annoncés disponibles ; aucune identité valide trouvée dans la recherche par défaut de l'hôte.                                                                                                                                                                         | Résoudre l'accès au certificat, signer, notariser, agrafer le ticket, vérifier Gatekeeper et l'installation sur poste propre.                                 |
-| P9 Windows              | Différé après macOS ; aucun poste Windows qualifié.                                                                                                                                                                                                                                        | Tests natifs, codecs, fichiers/ACL, WebView2, GPU, accessibilité, installateur et mise à jour sur Windows réel.                                               |
+| Lot                     | Acquis prouvé et limite actuelle                                                                                                                                                                                                                                                                                             | Travail restant                                                                                                                                                    |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| P0 Sauvegarde           | `418bb93` et 69 rapports sauvegardés hors du volume, restauration vérifiée. Les commits ultérieurs sont locaux.                                                                                                                                                                                                              | Actualiser la sauvegarde indépendante ; push après les gates requis.                                                                                               |
+| P1 Référence, F0        | Catalogue : 267 tests sur `48af0ee`, dont quatre nouveaux ; 22 exclus de l'exécution directe. Dernier harnais : 150 ; navigateur : 101/101. Viewport/renderer : 162 sur `ae8231b` ; contrat IPC antérieur : un ; frontend ciblé antérieur : 46. Les campagnes cœur complètes et leurs rouges historiques ne sont pas fermés. | Terminer la couverture Rust et expliquer les timeouts/intermittences ; rejouer les gates finaux sur le candidat figé.                                              |
+| P2 Performance, F6      | Écritures de source regroupées dans `a1051d8`. Les diagnostics isolent les coûts d'index sur le même binaire ; objectif catalogue 50k de 100 ms au p95 non atteint.                                                                                                                                                          | Choisir une optimisation avec ses coûts de lecture, mesurer en conditions maîtrisées et qualifier Undo/Redo, groupes, verrous et durabilité.                       |
+| P3 Fiabilité native, F1 | Concurrence Photo corrigée, quatre phases natives passées. Couverture générale antérieure : 86 cas en deux lots, premier lancement interrompu. Catégories de reprise du renommage conservées et testées dans `984b4a0`.                                                                                                      | Reproduire et expliquer les échecs de focus et de reprise du renommage ; corbeille et campagne générale déterministe sur le candidat courant.                      |
+| P4 Structure et qualité | Polling worker stabilisé, réponses d'aperçu obsolètes rejetées ; régressions et navigateur passent. React Doctor conserve 27 avertissements à examiner et deux faux positifs justifiés.                                                                                                                                      | Extractions utiles, diagnostics applicables, boucle V1 ciblée ; conserver les gates complets.                                                                      |
+| P5 Parcours, F2–F5      | Ajout complet jusqu'à 50 000 identités, historique 27, sélection native et gestes de translation/taille implémentés. Rectangle, gestes et surfaces des notes/groupes implémentés et testés hors fenêtre ; Tauri 1 536 et 5 001 préparés.                                                                                     | Recette Tauri du rectangle, texte des notes et édition notes/groupes, inspection Photo d'occurrence, reprise/fermeture de document, recette des parcours complets. |
+| P6 Production, F8       | Exécutables arm64 et paquet de diagnostic ; CSP configurée. Collecteur de notices préparé. Parseur d'inventaire signé v2 testé mais non activé.                                                                                                                                                                              | CSP native, vérification Developer ID et inventaire compilé, worker autonome signé, notices finales et version du paquet.                                          |
+| P7 Recette macOS, F6–F7 | Aucun candidat installé qualifié sur corpus réel.                                                                                                                                                                                                                                                                            | Formats, couleurs, performance de bout en bout, accessibilité, périphériques, mixed-DPI, veille, installation, migration et récupération.                          |
+| P8 DMG, F8              | Compte et certificat annoncés disponibles ; aucune identité valide trouvée dans la recherche par défaut de l'hôte.                                                                                                                                                                                                           | Résoudre l'accès au certificat, signer, notariser, agrafer le ticket, vérifier Gatekeeper et l'installation sur poste propre.                                      |
+| P9 Windows              | Différé après macOS ; aucun poste Windows qualifié.                                                                                                                                                                                                                                                                          | Tests natifs, codecs, fichiers/ACL, WebView2, GPU, accessibilité, installateur et mise à jour sur Windows réel.                                                    |
 
 ## Parcours Moodboards encore ouverts
 
@@ -96,8 +106,10 @@ La commande d'ajout complet ne termine pas F3/F4/F5. Le périmètre retenu deman
   rotations, groupes repliés et images manquantes sans écrire dans l'historique. Le scénario Tauri préparé
   doit encore prouver le parcours natif complet : 1 536 objets, annulation, portée obsolète, réponse perdue
   et reprise sans double inversion. Le navigateur valide le transport et l'interface, le GPU est testé hors écran.
-- **Notes et groupes** : le catalogue porte leurs métadonnées et l'historique ; la représentation agrégée
-  ne remplace pas leur dessin détaillé et leurs commandes d'édition dans le document.
+- **Notes et groupes** : les surfaces détaillées sont implémentées et testées sur le GPU hors écran.
+  Restent le texte lisible, sa préparation asynchrone et ses caches bornés, les commandes de création,
+  modification, regroupement/verrouillage et leur recette native complète. Le prototype de texte isolé
+  n'ajoute aucune dépendance au produit ; [constats et contraintes d'intégration](../artifacts/v1-finalisation/board-native-surfaces-2026-10-17/text-integration-findings.json).
 - **Inspection Photo d'une occurrence** : ouvrir une image du board puis revenir à sa caméra et sa
   sélection, en distinguant transformation de l'occurrence et retouche de l'image.
 - **Fermeture et reprise du document** : la sauvegarde au départ est implémentée. La récupération du
@@ -143,10 +155,10 @@ Toutes les campagnes sont locales et passent par Portly. Utiliser Node 22.23.2, 
 les outils verrouillés dans `.cache/quality-tools/bin`. Les tests natifs et les mesures de performance
 restent séquentiels ; la charge d'autres projets n'est pas maîtrisée. Voir [quality-strategy.md](quality-strategy.md).
 
-Le candidat E2E `002aef2` et le lanceur actualisé sur `48af0ee` sont prêts. À la prochaine session réellement déverrouillée :
+Le candidat E2E `ae8231b` et son lanceur sont prêts. À la prochaine session réellement déverrouillée :
 lancer les trois parcours de geste (rectangle, translation/taille et viewport), le diagnostic de focus,
 la reprise du renommage, la corbeille, les sept cas natifs préparés et l'ajout 5 001, en conservant tous les échecs.
-Le [lanceur courant](../artifacts/v1-finalisation/board-bookmark-recovery-2026-10-17/run-native.py)
+Le [lanceur courant](../artifacts/v1-finalisation/board-native-surfaces-2026-10-17/run-native.py)
 vérifie les sources, les trois exécutables, les dix composants et la disponibilité de la session avant l'ouverture.
 Les anciens lanceurs ne correspondent plus au candidat. La production reste à reconstruire après qualification ;
 une modification du code invalide les preuves affectées.
