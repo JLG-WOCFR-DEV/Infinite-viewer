@@ -349,5 +349,34 @@ complètes à 899 et 247 réussites, navigateur à 105, contrôles stricts réus
 reste ouvert. Les 1 536 échantillons optimisés mesurent seulement validation/cache/encodage d’une
 notification, sans livraison Tauri, SQLite, chrome ni GPU ; aucun budget n’est relâché.
 Le candidat arm64 et le harnais natif enrichi sont reconstruits, sans exécution en fenêtre ni sonde
-de session. Les callbacks système, les checkpoints automatiques, la session durable, les brouillons,
-le drainage/admission commun et l’arbitre global restent à implémenter et qualifier.
+de session. La protection des brouillons dans le chrome est traitée par le jalon suivant. Les callbacks
+système, les checkpoints automatiques, la session durable, le drainage/admission commun et l’arbitre
+global restent à implémenter et qualifier.
+
+## 9. Protection des brouillons dans le chrome : implémentée le 17 octobre
+
+`53671be` ajoute une décision d’abandon explicite à l’éditeur de notes. Échap et Annuler conservent
+un texte modifié jusqu’à confirmation ; continuer ou fermer cette confirmation rend le focus au texte.
+Un éditeur inchangé peut se fermer directement. La décision est détenue par cet éditeur ; son démontage
+sans accord refuse une navigation en attente. Le workspace suspend ouvrir/fermer/commande, capture
+la commande avant toute attente, refuse les demandes concurrentes et revérifie les écritures admises
+après l’accord. Une confirmation ancienne ne peut libérer un nouveau brouillon.
+
+La consultation de l’état courant du workspace ferme la course précédant le rendu React de l’état
+occupé. Les lectures et publications découvrant un document supprimé ne démontent plus le brouillon.
+Fermer un éditeur dont l’écriture est incertaine conserve l’enveloppe, le retry et la barrière existante ;
+cela n’annule pas une mutation déjà confiée au natif.
+
+[Qualification](../../artifacts/v1-finalisation/board-draft-2026-10-17/checkpoint.json) : deux régressions
+rouges avant leurs corrections, 15 nouveaux tests unitaires, suite frontend à 914 et navigateur à 106.
+Typage, format, oxlint et React Doctor passent ; le diagnostic nouveau de complexité a été supprimé
+par extraction du formulaire, sans désactivation de règle. Les captures claire/compacte et sombre sont
+vérifiées. Le cas navigateur ciblé à cinq réussites a été refusé par le garde JUnit existant ; seule
+la campagne complète constitue le passage du lanceur. Le rouge historique Photo reste ouvert.
+
+Le candidat et le scénario Tauri enrichi sont préparés, sans exécution native ni nouvelle sonde de
+session. Les sources Rust sont inchangées. **Ce jalon ne protège pas encore la croix système, Quitter,
+une ouverture externe ou un arrêt forcé.** Le coordinateur natif devra obtenir la décision du chrome
+avant de détruire sa fenêtre et conserver l’admission fermée jusqu’à la fin de la préparation ;
+l’arbitre global doit aussi couvrir les intentions externes. Le contrat crash ne promet toujours pas
+la récupération d’un texte jamais enregistré.

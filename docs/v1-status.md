@@ -12,13 +12,13 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
 
 ## Référence actuelle
 
-- **Application** : le candidat E2E arm64 est reconstruit sur `41574ae`, avec publication des révisions
-  caméra au chrome, conservation des pages et registre des écritures
+- **Application** : le candidat E2E arm64 est reconstruit sur `53671be`, avec protection des brouillons
+  de notes, publication des révisions caméra, conservation des pages et registre des écritures
   incertaines des Moodboards, propriété exclusive du catalogue et rejet des publications de fichiers
   obsolètes et conservation des signets sources lors d’une panne temporaire de reprise. Création et édition de notes restent raccordées au catalogue,
   avec placement capturé dans la caméra native. Le texte utilise le worker,
   le cache GPU et le partage des uploads déjà intégrés.
-  [Compilation et empreintes du candidat courant](../artifacts/v1-finalisation/board-publication-2026-10-17/native-ready.json).
+  [Compilation et empreintes du candidat courant](../artifacts/v1-finalisation/board-draft-2026-10-17/native-ready.json).
   Les trois exécutables et dix composants sont vérifiés. Ce candidat n'a pas exécuté la recette Tauri ;
   la visibilité du texte dans une vraie fenêtre reste à qualifier. Les dépendances de texte sont désormais
   utilisées en production : les notices de 492 paquets sont collectées ; les revues restantes et leur
@@ -130,6 +130,27 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   elle exclut SQLite, livraison Tauri, traitement frontend et GPU. Aucun budget n’est modifié.
   Le scénario Tauri vérifie l’événement réel et la lecture de reconnexion ; il reste non exécuté.
   La session durable, les checkpoints automatiques, le coordinateur de départ et l’arbitre global restent ouverts.
+- **Protection des brouillons dans le chrome** : `53671be` conserve le texte modifié quand Échap,
+  Annuler ou une demande de navigation ferme l’éditeur. Le dialogue propose « Continuer à écrire »
+  avec le focus par défaut, ou « Abandonner le brouillon ». Une seconde touche Échap revient au texte.
+  Les commandes ouvrir, fermer et muter attendent cette décision ; une seule demande peut être en
+  attente. L’accord d’un ancien éditeur ne vaut pas pour le suivant. Une lecture ou une publication
+  découvrant un document supprimé conserve l’éditeur et son texte. L’enveloppe de commande est capturée
+  avant l’attente, sans copie supplémentaire des grandes sélections. Une écriture incertaine garde
+  son retry et sa barrière de navigation, même lorsque son éditeur est fermé.
+  [Preuves et limites](../artifacts/v1-finalisation/board-draft-2026-10-17/checkpoint.json) : perte du
+  brouillon reproduite en navigateur ; course entre admission d’une opération et rendu « occupé »
+  reproduite en test de hook. Les 15 nouveaux tests unitaires passent dans la suite de 914 tests,
+  et le navigateur passe 106 cas. Typage, format, oxlint et React Doctor passent ; score 82/100,
+  zéro erreur, 29 avertissements. Le signal de complexité ajouté au dialogue a été corrigé par
+  extraction du formulaire. La campagne ciblée de cinq cas, refusée par le minimum existant de deux
+  rapports JUnit, reste conservée comme invocation échouée ; le garde du lanceur n’a pas été modifié.
+  Les captures [sombre](../artifacts/v1-finalisation/board-draft-2026-10-17/browser/board-note-discard-dark.png)
+  et [claire en fenêtre compacte](../artifacts/v1-finalisation/board-draft-2026-10-17/browser/board-note-discard-light-compact.png)
+  sont vérifiées. Les sources Rust restent identiques à `41574ae` ; le candidat arm64 est reconstruit.
+  Le scénario Tauri enrichi reste non exécuté. Cette protection concerne le workspace du chrome ;
+  la croix système, Quitter, les ouvertures externes et le crash nécessitent encore le coordinateur
+  natif, l’arbitre global et la session durable. Le défaut historique Photo reste ouvert.
 - **Dernière tentative native** : le 17 octobre à 08 h 31, heure de Paris, le garde IORegistry
   a arrêté la campagne avant toute ouverture de l'application ; [zéro test natif exécuté](../artifacts/v1-finalisation/rename-recovery-diagnostic-2026-10-17/available-session-20261017T063136Z/summary.json).
   [CoreGraphics et AppKit](../artifacts/v1-finalisation/rename-recovery-diagnostic-2026-10-17/available-session-20261017T063136Z/coregraphics-observation.json)
@@ -382,7 +403,7 @@ ni un redémarrage de processus, ni les performances 50k. Les autres parcours re
   `completeForDistribution` reste faux. Les notices et la disponibilité des sources MPL ne sont pas
   intégrées au paquet. La licence MIT du projet ne ferme pas ces revues.
   Ce lot de notices conservait les sources applicatives, le harnais et les exécutables. Le candidat
-  courant est depuis reconstruit sur `41574ae` avec l’éditeur de notes, la reprise sources, l’ordre des publications, le registre des écritures incertaines, la conservation des pages et la publication des révisions caméra au chrome.
+  courant est depuis reconstruit sur `53671be` avec l’éditeur de notes et la protection de ses brouillons, la reprise sources, l’ordre des publications, le registre des écritures incertaines, la conservation des pages et la publication des révisions caméra au chrome.
 - **Recette et signature** : accès à une session Mac déverrouillée et à une identité Developer ID utilisable,
   puis essais du candidat installé. L'absence de poste Windows maintient P9 ouvert.
 
@@ -392,10 +413,10 @@ Toutes les campagnes sont locales et passent par Portly. Utiliser Node 22.23.2, 
 les outils verrouillés dans `.cache/quality-tools/bin`. Les tests natifs et les mesures de performance
 restent séquentiels ; la charge d'autres projets n'est pas maîtrisée. Voir [quality-strategy.md](quality-strategy.md).
 
-Le candidat E2E `41574ae` et son lanceur sont prêts ; le gate navigateur Photo reste rouge. À la prochaine session réellement déverrouillée :
-lancer le parcours de publication native (mode `publication`), la reprise sources normale et avec rescan, le retour de recherche, la création/édition de notes et le parcours texte, les trois parcours de geste (rectangle, translation/taille et viewport, ce dernier incluant la sauvegarde caméra et sa publication au chrome, disponible seul en mode `camera`), le diagnostic de focus,
+Le candidat E2E `53671be` et son lanceur sont prêts ; le gate navigateur Photo reste rouge. À la prochaine session réellement déverrouillée :
+lancer le parcours de publication native (mode `publication`), la reprise sources normale et avec rescan, le retour de recherche, la création/édition de notes avec confirmation d’abandon du brouillon et le parcours texte, les trois parcours de geste (rectangle, translation/taille et viewport, ce dernier incluant la sauvegarde caméra et sa publication au chrome, disponible seul en mode `camera`), le diagnostic de focus,
 la reprise du renommage, la corbeille, les sept cas natifs préparés et l'ajout 5 001, en conservant tous les échecs.
-Le [lanceur courant](../artifacts/v1-finalisation/board-publication-2026-10-17/run-native.py)
+Le [lanceur courant](../artifacts/v1-finalisation/board-draft-2026-10-17/run-native.py)
 vérifie les sources, les trois exécutables, les dix composants et la disponibilité de la session avant l'ouverture.
 Les anciens lanceurs ne correspondent plus au candidat. La production reste à reconstruire après qualification ;
 une modification du code invalide les preuves affectées.
