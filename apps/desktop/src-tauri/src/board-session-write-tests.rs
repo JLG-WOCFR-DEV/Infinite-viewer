@@ -32,6 +32,7 @@ fn fixture() -> Result<(CatalogStore, Draft), Box<dyn std::error::Error>> {
                 active: None,
             },
             board: Some(ViewerSessionBoardCheckpoint {
+                camera_mode: catalog_store::ViewerSessionCameraMode::Document,
                 expected_revision: 0,
                 camera: BoardCamera::new(100.5, -200.25, 3.0)?,
             }),
@@ -169,6 +170,87 @@ fn lost_commit_reply_reuses_every_field_and_preserves_history() -> TestResult {
         (after.undo_count, after.redo_count),
         (history.undo_count, history.redo_count)
     );
+    assert_eq!(store.reserve_viewer_session_generation()?, 2);
+    Ok(())
+}
+
+#[test]
+fn view_retry_retains_mode_and_keeps_the_original_content_envelope_applicable() -> TestResult {
+    use crate::viewport_board_runtime::{BoardContext, BoardWindow};
+    let (mut store, mut draft) = fixture()?;
+    draft.board.as_mut().ok_or("board")?.camera_mode = catalog_store::ViewerSessionCameraMode::View;
+    let id = board_id(&draft)?;
+    let context = BoardContext {
+        id,
+        revision: 0,
+        scope_generation: 7,
+    };
+    let mut window = BoardWindow::new(context);
+    let request = BoardWriteRequest {
+        board_id: id,
+        expected_revision: context.revision,
+        operation_id: Uuid::new_v4(),
+        command: BoardCommand::Rename {
+            name: "Prepared before autosave".into(),
+        },
+    };
+    let registry = Arc::new(BoardWriteRegistry::default());
+    let mut first = registry.admit_session(draft, permit(&registry)?)?;
+    assert_eq!(
+        first.apply_with(&mut store, |store, checkpoint| {
+            store.checkpoint_viewer_session(checkpoint)?;
+            Err(CatalogError::Sqlite(rusqlite::Error::ExecuteReturnedResults))
+        }),
+        Err(WriteFailure::Unconfirmed)
+    );
+    let original = serde_json::to_vec(first.checkpoint.as_ref().ok_or("envelope")?.as_ref())?;
+    drop(first);
+    let mut retry = registry.resume_session(permit(&registry)?)?.ok_or("retry")?;
+    let receipt = retry.apply(&mut store)?;
+    assert!(receipt.replayed && receipt.camera_revision.is_none());
+    assert_eq!(receipt.current_revision, Some(context.revision));
+    assert!(
+        retry
+            .acknowledge(|checkpoint, receipt| {
+                assert_eq!(
+                    serde_json::to_vec(checkpoint).map_err(|e| e.to_string())?,
+                    original
+                );
+                assert!(window.acknowledge_camera_revision(
+                    context,
+                    receipt.current_revision.ok_or("revision")?,
+                    receipt.camera_revision
+                ));
+                Err("lost publication".into())
+            })
+            .is_err()
+    );
+    let mut retry = registry
+        .resume_session(permit(&registry)?)?
+        .ok_or("publication retry")?;
+    assert!(retry.apply(&mut store)?.replayed);
+    retry.acknowledge(|checkpoint, _| {
+        assert_eq!(
+            serde_json::to_vec(checkpoint).map_err(|e| e.to_string())?,
+            original
+        );
+        Ok(())
+    })?;
+    assert_eq!(window.context, context);
+    let content = registry.admit(request.clone(), WriteOrigin::Document)?;
+    assert!(
+        !store
+            .apply_board_operation(
+                request.board_id,
+                request.expected_revision,
+                request.operation_id,
+                &request.command,
+                43
+            )?
+            .replayed
+    );
+    content.finish()?;
+    assert_eq!(store.board_document(id)?.revision, context.revision + 1);
     assert_eq!(store.reserve_viewer_session_generation()?, 2);
     Ok(())
 }

@@ -36,6 +36,7 @@ fn measure_cold(
             request.generation = cold.reserve_viewer_session_generation()?;
             let document = cold.board_document(board)?;
             request.board = Some(ViewerSessionBoardCheckpoint {
+                camera_mode: ViewerSessionCameraMode::Document,
                 expected_revision: document.revision,
                 camera: BoardCamera::new(
                     document.camera.x - 1.0,
@@ -130,6 +131,7 @@ fn optimized_viewer_session_report() -> TestResult {
                     request.generation = store.reserve_viewer_session_generation()?;
                     let document = store.board_document(board)?;
                     request.board = Some(ViewerSessionBoardCheckpoint {
+                        camera_mode: ViewerSessionCameraMode::Document,
                         expected_revision: document.revision,
                         camera: BoardCamera::new(
                             document.camera.x - 1.0,

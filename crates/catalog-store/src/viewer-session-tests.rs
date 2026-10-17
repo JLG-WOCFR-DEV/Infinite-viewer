@@ -47,6 +47,7 @@ fn checkpoint(store: &mut CatalogStore, board: Uuid) -> Result<ViewerSessionChec
             active: None,
         },
         board: Some(ViewerSessionBoardCheckpoint {
+            camera_mode: ViewerSessionCameraMode::Document,
             expected_revision: document.revision,
             camera: BoardCamera::new(900_000_000.125, -800_000_000.375, -5.25)?,
         }),
@@ -400,3 +401,5 @@ pub mod phase_probe;
 mod recovery;
 #[path = "viewer-session-validation-tests.rs"]
 mod validation;
+#[path = "viewer-session-view-tests.rs"]
+mod view;

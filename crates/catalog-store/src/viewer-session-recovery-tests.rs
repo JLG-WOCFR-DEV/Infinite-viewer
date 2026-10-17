@@ -57,7 +57,12 @@ fn state(store: &CatalogStore) -> Result<[u8; 32], Box<dyn std::error::Error>> {
     }
     Ok(hash.finalize().into())
 }
-fn pending(board: Uuid, generation: u64, revision: u64) -> Result<ViewerSessionCheckpoint, CatalogError> {
+fn pending(
+    board: Uuid,
+    generation: u64,
+    revision: u64,
+    camera_mode: ViewerSessionCameraMode,
+) -> Result<ViewerSessionCheckpoint, CatalogError> {
     Ok(ViewerSessionCheckpoint {
         generation,
         destination: ViewerSessionDestination::Board {
@@ -66,6 +71,7 @@ fn pending(board: Uuid, generation: u64, revision: u64) -> Result<ViewerSessionC
             active: None,
         },
         board: Some(ViewerSessionBoardCheckpoint {
+            camera_mode,
             expected_revision: revision,
             camera: BoardCamera::new(-700_000_000.625, 600_000_000.875, 4.5)?,
         }),
@@ -84,6 +90,11 @@ fn session_crash_child() -> TestResult {
     ))?;
     let board = Uuid::parse_str(&std::env::var("IV_SESSION_BOARD")?)?;
     let revision = std::env::var("IV_SESSION_REVISION")?.parse()?;
+    let camera_mode = match std::env::var("IV_SESSION_CAMERA_MODE")?.as_str() {
+        "document" => ViewerSessionCameraMode::Document,
+        "view" => ViewerSessionCameraMode::View,
+        _ => return Err("bad camera mode".into()),
+    };
     let generation = store.reserve_viewer_session_generation()?;
     let target = match stage.as_str() {
         "reserved" => None,
@@ -102,12 +113,18 @@ fn session_crash_child() -> TestResult {
     if target.is_none() {
         pause()?;
     }
-    store.checkpoint_viewer_session_with_hook(&pending(board, generation, revision)?, &mut |actual| {
-        if Some(actual) == target { pause() } else { Ok(()) }
-    })?;
+    store.checkpoint_viewer_session_with_hook(
+        &pending(board, generation, revision, camera_mode)?,
+        &mut |actual| {
+            if Some(actual) == target { pause() } else { Ok(()) }
+        },
+    )?;
     Err("child escaped barrier".into())
 }
 fn crash(stage: &str) -> TestResult {
+    crash_with_mode(stage, ViewerSessionCameraMode::Document)
+}
+fn crash_with_mode(stage: &str, camera_mode: ViewerSessionCameraMode) -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("session.sqlite3");
     let barrier = dir.path().join("barrier");
@@ -146,6 +163,14 @@ fn crash(stage: &str) -> TestResult {
             .env("IV_SESSION_STAGE", stage)
             .env("IV_SESSION_BOARD", board.to_string())
             .env("IV_SESSION_REVISION", revision.to_string())
+            .env(
+                "IV_SESSION_CAMERA_MODE",
+                if camera_mode == ViewerSessionCameraMode::View {
+                    "view"
+                } else {
+                    "document"
+                },
+            )
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -154,7 +179,7 @@ fn crash(stage: &str) -> TestResult {
     stop(&mut child, &barrier)?;
     let owner = crate::CatalogLease::acquire(&path)?;
     let mut store = CatalogStore::open(&config)?;
-    let request = pending(board, expected_generation, revision)?;
+    let request = pending(board, expected_generation, revision, camera_mode)?;
     if stage == "committed" {
         assert_ne!(state(&store)?, before);
         assert_eq!(ready(&mut store)?.generation, expected_generation);
@@ -173,6 +198,14 @@ fn crash(stage: &str) -> TestResult {
         assert_eq!(state(&store)?, snapshot);
     }
     assert!(store.checkpoint_viewer_session(&request)?.replayed);
+    assert_eq!(
+        store.board_document(board)?.revision,
+        revision + u64::from(camera_mode == ViewerSessionCameraMode::Document)
+    );
+    assert_eq!(
+        receipt.camera_revision.is_some(),
+        camera_mode == ViewerSessionCameraMode::Document
+    );
     assert_eq!(
         store.reserve_viewer_session_generation()?,
         expected_generation + 1
@@ -214,4 +247,12 @@ fn crash_after_session_before_commit_rolls_back_both() -> TestResult {
 #[test]
 fn crash_after_commit_without_reply_restores_committed_checkpoint() -> TestResult {
     crash("committed")
+}
+
+#[test]
+fn view_crash_boundaries_preserve_content_revision_and_atomic_destination() -> TestResult {
+    for stage in ["reserved", "before", "camera", "session", "committed"] {
+        crash_with_mode(stage, ViewerSessionCameraMode::View)?;
+    }
+    Ok(())
 }

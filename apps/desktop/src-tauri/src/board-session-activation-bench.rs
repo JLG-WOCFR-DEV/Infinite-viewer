@@ -53,6 +53,7 @@ async fn optimized_activation_report() -> Result<(), Box<dyn std::error::Error>>
                         active: None,
                     },
                     board: Some(ViewerSessionBoardCheckpoint {
+                        camera_mode: catalog_store::ViewerSessionCameraMode::Document,
                         expected_revision: revision,
                         camera: document.camera,
                     }),

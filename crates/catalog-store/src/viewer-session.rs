@@ -24,10 +24,28 @@ pub enum ViewerSessionDestination {
         active: Option<BoardNodeId>,
     },
 }
+/// Automatic view checkpoints must not invalidate an already captured content command or gesture.
+/// The mode is part of the immutable request hash, never a retry-time option.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ViewerSessionCameraMode {
+    Document,
+    View,
+}
+impl ViewerSessionCameraMode {
+    // Serde's skip_serializing_if callback requires &T; this borrow is intentional.
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    const fn is_document(&self) -> bool {
+        matches!(self, Self::Document)
+    }
+}
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct ViewerSessionBoardCheckpoint {
     pub expected_revision: u64,
     pub camera: BoardCamera,
+    /// Omission preserves the exact encoding of existing document checkpoints.
+    #[serde(skip_serializing_if = "ViewerSessionCameraMode::is_document")]
+    pub camera_mode: ViewerSessionCameraMode,
 }
 /// An immutable envelope owned by the native coordinator, never a per-frame IPC payload.
 #[derive(Clone, Debug, Serialize)]
@@ -262,7 +280,9 @@ fn receipt(
         committed_revision,
         current_revision,
     ) {
-        (ViewerSessionDestination::Board { id, .. }, Some(board), Some(committed), Some(current)) => {
+        (ViewerSessionDestination::Board { id, .. }, Some(board), Some(committed), Some(current))
+            if board.camera_mode == ViewerSessionCameraMode::Document =>
+        {
             crate::board_operations::camera_revision(
                 &crate::BoardCommand::SaveCamera { camera: board.camera },
                 *id,
@@ -310,6 +330,7 @@ impl CatalogStore {
         u64::try_from(next).map_err(|_| CatalogError::InvalidViewerSession)
     }
     /// Persists camera and foreground destination in one transaction, without touching undo or receipts.
+    /// `View` preserves content revision and modification time; `Document` advances them for a changed camera.
     /// Exact retries must retain every field, including generation and timestamp. A superseded generation
     /// has an unknown historical outcome; it must never be retried with an automatic replacement identity.
     /// # Errors
@@ -376,7 +397,9 @@ impl CatalogStore {
                     "UPDATE boards SET camera_x=?2,camera_y=?3,camera_log2_zoom=?4 WHERE id=?1",
                     params![id, board.camera.x, board.camera.y, board.camera.log2_zoom],
                 )?;
-                crate::board_documents::increment_revision(&tx, *id, checkpoint.saved_at_ms)?;
+                if board.camera_mode == ViewerSessionCameraMode::Document {
+                    crate::board_documents::increment_revision(&tx, *id, checkpoint.saved_at_ms)?;
+                }
             }
             Some(
                 tx.query_row("SELECT revision FROM boards WHERE id=?1", [id], |r| {

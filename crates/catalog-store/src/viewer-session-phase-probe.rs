@@ -200,6 +200,7 @@ fn optimized_session_phase_report() -> TestResult {
         samples[0].push(start.elapsed().as_secs_f64() * 1000.0);
         let document = store.board_document(board)?;
         request.board = Some(ViewerSessionBoardCheckpoint {
+            camera_mode: ViewerSessionCameraMode::Document,
             expected_revision: document.revision,
             camera: BoardCamera::new(f64::from(index), document.camera.y, document.camera.log2_zoom)?,
         });

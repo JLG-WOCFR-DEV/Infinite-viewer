@@ -37,6 +37,7 @@ fn fixture() -> Result<(CatalogStore, Draft, BoardContext), Box<dyn std::error::
             active: None,
         },
         board: Some(ViewerSessionBoardCheckpoint {
+            camera_mode: catalog_store::ViewerSessionCameraMode::Document,
             expected_revision: 0,
             camera: store.board_document(id)?.camera,
         }),

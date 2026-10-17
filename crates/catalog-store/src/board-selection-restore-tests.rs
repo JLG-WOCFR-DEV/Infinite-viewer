@@ -143,6 +143,7 @@ fn restore_handles_one_hundred_thousand_occurrences_without_residency() -> TestR
                 active,
             },
             board: Some(crate::ViewerSessionBoardCheckpoint {
+                camera_mode: crate::ViewerSessionCameraMode::Document,
                 expected_revision: document.revision,
                 camera: document.camera,
             }),

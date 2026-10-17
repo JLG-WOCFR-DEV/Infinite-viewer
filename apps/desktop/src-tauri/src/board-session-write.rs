@@ -297,3 +297,7 @@ mod bench;
 #[cfg(test)]
 #[path = "board-session-write-tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "board-session-view-bench.rs"]
+mod view_bench;

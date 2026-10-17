@@ -44,8 +44,9 @@ mod board_selection;
 #[path = "viewer-session.rs"]
 mod viewer_session;
 pub use viewer_session::{
-    ViewerSessionBoardCheckpoint, ViewerSessionCheckpoint, ViewerSessionDestination, ViewerSessionRead,
-    ViewerSessionReceipt, ViewerSessionRestore, ViewerSessionRestoredBoard, ViewerSessionRestoredDestination,
+    ViewerSessionBoardCheckpoint, ViewerSessionCameraMode, ViewerSessionCheckpoint, ViewerSessionDestination,
+    ViewerSessionRead, ViewerSessionReceipt, ViewerSessionRestore, ViewerSessionRestoredBoard,
+    ViewerSessionRestoredDestination,
 };
 #[path = "board-translation.rs"]
 mod board_translation;

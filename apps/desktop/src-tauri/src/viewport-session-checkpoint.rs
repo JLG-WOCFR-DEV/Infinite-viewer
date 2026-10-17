@@ -41,6 +41,7 @@ impl Capture {
                 active: self.active,
             },
             board: Some(ViewerSessionBoardCheckpoint {
+                camera_mode: catalog_store::ViewerSessionCameraMode::Document,
                 expected_revision: self.context.revision,
                 camera: self.camera,
             }),

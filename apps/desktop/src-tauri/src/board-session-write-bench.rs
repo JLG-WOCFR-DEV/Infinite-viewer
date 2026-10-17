@@ -82,6 +82,7 @@ fn measure(count: u32) -> Result<Vec<serde_json::Value>, Box<dyn std::error::Err
                         active: None,
                     },
                     board: Some(ViewerSessionBoardCheckpoint {
+                        camera_mode: catalog_store::ViewerSessionCameraMode::Document,
                         expected_revision: revision,
                         camera: BoardCamera::new(
                             f64::from(sample),
