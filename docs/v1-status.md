@@ -14,10 +14,11 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
 
 - **Application** : le candidat E2E arm64 est reconstruit sur `24ea156`, avec le texte des notes
   raccordé à la boucle native : régions visibles, worker, cache GPU et partage des uploads.
-  [Empreintes et lanceur actualisés](../artifacts/v1-finalisation/board-text-host-2026-10-17/native-ready.json).
+  [Empreintes et lanceur actualisés après les notices](../artifacts/v1-finalisation/text-notices-2026-10-17/native-ready.json).
   Les trois exécutables et dix composants sont vérifiés. Ce candidat n'a pas exécuté la recette Tauri ;
   la visibilité du texte dans une vraie fenêtre reste à qualifier. Les dépendances de texte sont désormais
-  utilisées en production : la collecte de notices doit être actualisée avant assemblage.
+  utilisées en production : les notices de 492 paquets sont collectées ; les revues restantes et leur
+  intégration au paquet restent ouvertes. La mise à jour des notices ne change aucun exécutable.
   Les exécutables production restent sur `984b4a0`, avec le diagnostic de reprise du renommage. [Preuves et empreintes](../artifacts/v1-finalisation/rename-recovery-diagnostic-2026-10-17/checkpoint.json).
   Le `.app` non signé reste celui de `e8b71bb`, avec 14 fichiers ; il doit être réassemblé avec le candidat
   retenu. [Assemblage antérieur et deux intégrations Magika réelles](../artifacts/v1-finalisation/native-rebuild-2026-10-17/checkpoint.json).
@@ -145,7 +146,7 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
 | P3 Fiabilité native, F1 | Concurrence Photo corrigée, quatre phases natives passées. Couverture générale antérieure : 86 cas en deux lots, premier lancement interrompu. Catégories de reprise du renommage conservées et testées dans `984b4a0`.                                                                                                                                                                                                                                                       | Reproduire et expliquer les échecs de focus et de reprise du renommage ; corbeille et campagne générale déterministe sur le candidat courant.                      |
 | P4 Structure et qualité | Polling worker stabilisé, réponses d'aperçu obsolètes rejetées ; régressions ciblées réussies, gate navigateur Photo ouvert. React Doctor conserve 27 avertissements à examiner et deux faux positifs justifiés.                                                                                                                                                                                                                                                              | Extractions utiles, diagnostics applicables, boucle V1 ciblée ; conserver les gates complets.                                                                      |
 | P5 Parcours, F2–F5      | Ajout complet jusqu'à 50 000 identités, historique 27, sélection native et gestes de translation/taille implémentés. Rectangle, gestes et surfaces notes/groupes testés hors fenêtre ; texte raccordé à l’hôte, planificateur et GPU testés et mesurés séparément ; Tauri texte, 1 536 et 5 001 préparés.                                                                                                                                                                     | Recette Tauri du rectangle, texte des notes et édition notes/groupes, inspection Photo d'occurrence, reprise/fermeture de document, recette des parcours complets. |
-| P6 Production, F8       | Exécutables arm64 et paquet de diagnostic ; CSP configurée. Collecteur de notices préparé. Parseur d'inventaire signé v2 testé mais non activé.                                                                                                                                                                                                                                                                                                                               | CSP native, vérification Developer ID et inventaire compilé, worker autonome signé, notices finales et version du paquet.                                          |
+| P6 Production, F8       | Exécutables arm64 et paquet de diagnostic ; CSP configurée. Collecte de 492 paquets vérifiée, complétude ouverte. Parseur d'inventaire signé v2 testé mais non activé.                                                                                                                                                                                                                                                                                                        | CSP native, vérification Developer ID et inventaire compilé, worker autonome signé, notices finales et version du paquet.                                          |
 | P7 Recette macOS, F6–F7 | Aucun candidat installé qualifié sur corpus réel.                                                                                                                                                                                                                                                                                                                                                                                                                             | Formats, couleurs, performance de bout en bout, accessibilité, périphériques, mixed-DPI, veille, installation, migration et récupération.                          |
 | P8 DMG, F8              | Compte et certificat annoncés disponibles ; aucune identité valide trouvée dans la recherche par défaut de l'hôte.                                                                                                                                                                                                                                                                                                                                                            | Résoudre l'accès au certificat, signer, notariser, agrafer le ticket, vérifier Gatekeeper et l'installation sur poste propre.                                      |
 | P9 Windows              | Différé après macOS ; aucun poste Windows qualifié.                                                                                                                                                                                                                                                                                                                                                                                                                           | Tests natifs, codecs, fichiers/ACL, WebView2, GPU, accessibilité, installateur et mise à jour sur Windows réel.                                                    |
@@ -202,13 +203,19 @@ ni un redémarrage de processus, ni les performances 50k. Les autres parcours re
   [38 tests Rust ciblés](../artifacts/v1-finalisation/signed-inventory-v2-2026-10-17/checkpoint.json)
   ne prouvent pas l'authentification Developer ID, Library Validation ou le paquet installé.
   La revue Astra demandée et l'intégration native restent à faire.
-- **Notices de distribution** : [474 paquets, 888 références et 326 textes collectés](../artifacts/v1-finalisation/attribution-review-2026-10-17/checkpoint.json).
-  `simd_helpers` et la réserve amont sur les SDK Apple restent à examiner ; les cinq archives MPL
-  et les notices complètes doivent être intégrées au paquet. La collecte normale refuse encore de déclarer
-  les notices complètes. Le lock courant ajoute 18 paquets de texte : la mise à jour des trois manifestes
-  est préparée sous `artifacts/v1-finalisation/text-notices-2026-10-17/`, avec la licence HarfRust récupérée
-  à la révision indiquée par l’archive publiée, dont l’empreinte a été vérifiée. Ces brouillons ne sont pas encore intégrés.
-  La licence MIT du projet ne ferme pas les revues restantes.
+- **Notices de distribution** : `30711c5` actualise les trois manifestes pour les dépendances de texte.
+  [492 paquets, 921 références et 341 textes vérifiés](../artifacts/v1-finalisation/text-notices-2026-10-17/checkpoint.json) :
+  467 paquets Rust, 25 npm, les 888 références précédentes conservées et 33 références ajoutées.
+  Les 18 nouvelles archives et leurs 816 fichiers publiés correspondent aux sources installées ; les
+  empreintes verrouillées des 678 paquets externes précédents sont inchangées. Les cinq archives MPL et
+  leurs 65 fichiers sont revérifiés. HarfRust 0.5.2 omet sa licence dans l’archive : le texte MIT provient
+  du commit indiqué par l’archive vérifiée, avec contrôle du blob Git et du SHA-256.
+  Les 30 tests du collecteur, le format et le lint ciblés passent. `simd_helpers`, la réserve amont sur
+  les SDK Apple et les revues globales restent ouverts. Le mode final refuse toujours la collecte ;
+  `completeForDistribution` reste faux. Les notices et la disponibilité des sources MPL ne sont pas
+  intégrées au paquet. La licence MIT du projet ne ferme pas ces revues.
+  Les sources applicatives, le harnais, les trois exécutables et les dix composants natifs sont inchangés ;
+  le lanceur est rattaché au nouveau commit de notices avec vérification des empreintes.
 - **Recette et signature** : accès à une session Mac déverrouillée et à une identité Developer ID utilisable,
   puis essais du candidat installé. L'absence de poste Windows maintient P9 ouvert.
 
@@ -221,7 +228,7 @@ restent séquentiels ; la charge d'autres projets n'est pas maîtrisée. Voir [q
 Le candidat E2E `24ea156` et son lanceur sont prêts ; le gate navigateur Photo reste rouge. À la prochaine session réellement déverrouillée :
 lancer le parcours texte des notes, les trois parcours de geste (rectangle, translation/taille et viewport), le diagnostic de focus,
 la reprise du renommage, la corbeille, les sept cas natifs préparés et l'ajout 5 001, en conservant tous les échecs.
-Le [lanceur courant](../artifacts/v1-finalisation/board-text-host-2026-10-17/run-native.py)
+Le [lanceur courant](../artifacts/v1-finalisation/text-notices-2026-10-17/run-native.py)
 vérifie les sources, les trois exécutables, les dix composants et la disponibilité de la session avant l'ouverture.
 Les anciens lanceurs ne correspondent plus au candidat. La production reste à reconstruire après qualification ;
 une modification du code invalide les preuves affectées.
