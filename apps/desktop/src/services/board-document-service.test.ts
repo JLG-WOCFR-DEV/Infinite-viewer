@@ -53,6 +53,21 @@ it('validates the request before invoking and checks operation identity on ackno
   expect(call).toHaveBeenCalledWith('library_board_apply', { payload });
 });
 
+it('validates note bytes before transport and preserves the revision and native mutation tag', async () => {
+  const payload: BoardOperationPayload = {
+    boardId: id,
+    expectedRevision: 1,
+    operationId: other,
+    command: { EditNodes: { mutations: [{ SetNote: { id, text: '🙂'.repeat(2_049) } }] } },
+  };
+  await expect(applyBoardDocument(payload)).rejects.toMatchObject({ reason: 'invalidRequest' });
+  expect(call).not.toHaveBeenCalled();
+  const command = { EditNodes: { mutations: [{ SetNote: { id, text: '  中文\n  ' } }] } } as const;
+  call.mockResolvedValueOnce({ ...doc, operationId: other, committedRevision: 2, replayed: false });
+  await applyBoardDocument({ ...payload, command });
+  expect(call).toHaveBeenCalledWith('library_board_apply', { payload: { ...payload, command } });
+});
+
 it('distinguishes a rejected revision from an uncertain reply', async () => {
   call.mockRejectedValueOnce({ kind: 'rejected', boardId: id, operationId: id, reason: 'revision' });
   await expect(

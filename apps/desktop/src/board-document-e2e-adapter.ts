@@ -109,6 +109,15 @@ export function installBoardDocumentFixture() {
       lastRequest = payload;
       if (receipts.has(payload.operationId)) return { ...receipts.get(payload.operationId)!, replayed: true };
       const operation = payload.command;
+      // This fixture owns document counters only, not node contents. Until the
+      // note editor has its own fixture, never acknowledge a note it did not save.
+      if (typeof operation === 'object' && 'EditNodes' in operation)
+        throw {
+          kind: 'rejected',
+          boardId: payload.boardId,
+          operationId: payload.operationId,
+          reason: 'invalidRequest',
+        };
       let doc = rows.find((row) => row.boardId === payload.boardId);
       if (typeof operation === 'object' && 'CreateDocument' in operation) {
         if (doc || payload.expectedRevision !== 0) throw new Error('Fixture conflict');

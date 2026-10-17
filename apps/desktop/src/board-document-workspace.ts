@@ -5,6 +5,7 @@ import type {
   BoardGestureResult,
   BoardSizePayload,
   BoardUiCommand,
+  BoardNoteCommand,
   ViewportBoardSelectionResult,
   ViewportBoardSelectionPayload,
   ViewportBoardContext,
@@ -15,6 +16,7 @@ import {
   readBoardDocument,
   leaveBoardDocument,
   BoardCommandRejected,
+  BoardRevisionConflict,
 } from './services/board-document-service';
 import { selectViewportBoard } from './services/viewport-service';
 import { readBoardSizeContext, resizeBoardSelection, cancelBoardSize } from './services/board-size-service';
@@ -265,6 +267,33 @@ export class BoardDocumentWorkspace {
     this.update({ error: 'L’affichage du moodboard n’a pas pu démarrer. Actualisez pour réessayer.' });
   async command(command: BoardUiCommand, boardId = this.state.active?.boardId): Promise<boolean> {
     if (this.state.busy || this.pending || this.pendingGestureRetry) return false;
+    // A note draft is based on a specific revision. Never refresh it to a newer
+    // revision through the generic command path, which would permit lost updates.
+    if (typeof command === 'object' && 'EditNodes' in command) {
+      this.update({ error: new BoardCommandRejected('invalidRequest').message });
+      return false;
+    }
+    return this.submitCommand(command, boardId);
+  }
+  async editNote(command: BoardNoteCommand, context: ViewportBoardContext): Promise<boolean> {
+    if (this.state.busy || this.pending || this.pendingGestureRetry) return false;
+    const active = this.state.active;
+    if (
+      !active ||
+      active.deleted ||
+      active.boardId.toLowerCase() !== context.boardId.toLowerCase() ||
+      active.revision !== context.revision
+    ) {
+      this.update({ error: new BoardRevisionConflict().message });
+      return false;
+    }
+    return this.submitCommand(command, active.boardId, context.revision);
+  }
+  private async submitCommand(
+    command: BoardUiCommand,
+    boardId: string | undefined,
+    expectedRevision?: number,
+  ): Promise<boolean> {
     const creating = typeof command === 'object' && 'CreateDocument' in command;
     const id = creating ? this.io.uuid() : boardId;
     if (!id) return false;
@@ -273,10 +302,10 @@ export class BoardDocumentWorkspace {
       // Own every nested ID/filter/sort before the first asynchronous read or departure.
       const captured = structuredClone(command);
       if (creating && this.state.active) await this.io.leave?.(this.state.active.boardId);
-      const current = creating ? null : await this.io.read(id);
+      const current = creating || expectedRevision !== undefined ? null : await this.io.read(id);
       const payload = {
         boardId: id,
-        expectedRevision: current?.revision ?? 0,
+        expectedRevision: expectedRevision ?? current?.revision ?? 0,
         operationId: this.io.uuid(),
         command: captured,
       };

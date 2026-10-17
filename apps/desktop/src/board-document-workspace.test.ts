@@ -12,7 +12,11 @@ import type {
   readBoardSizeContext,
   cancelBoardSize,
 } from './services/board-size-service';
-import type { BoardOperationPayload, BoardDocumentStatus } from '@infinite-viewer/contracts';
+import type {
+  BoardOperationPayload,
+  BoardDocumentStatus,
+  BoardNoteCommand,
+} from '@infinite-viewer/contracts';
 const id = 'd0000000-0000-4000-8000-000000000001';
 const doc: BoardDocumentStatus = {
   boardId: id,
@@ -39,6 +43,106 @@ function fixture() {
   };
   return { workspace: new BoardDocumentWorkspace(io), io };
 }
+describe('revision-fenced note drafts', () => {
+  const context = { boardId: id, revision: doc.revision };
+  const note = () =>
+    ({
+      EditNodes: { mutations: [{ SetNote: { id, text: '  Brouillon\n中文  ' } }] },
+    }) satisfies BoardNoteCommand;
+
+  it('never refreshes a draft revision before writing and keeps native conflicts definite', async () => {
+    const { workspace, io } = fixture();
+    await workspace.open(id);
+    io.read.mockResolvedValue({ ...doc, revision: 5 });
+    io.apply.mockRejectedValueOnce(new BoardRevisionConflict());
+    expect(await workspace.editNote(note(), context)).toBe(false);
+    expect(io.read).toHaveBeenCalledTimes(1);
+    expect(io.apply.mock.calls[0]![0].expectedRevision).toBe(2);
+    expect(workspace.getSnapshot()).toMatchObject({ active: doc, retryable: false });
+    await workspace.retry();
+    expect(io.apply).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses generic, stale, foreign, closed and deleted-document edits without sending them', async () => {
+    const { workspace, io } = fixture();
+    await workspace.open(id);
+    expect(await workspace.command(note())).toBe(false);
+    expect(await workspace.editNote(note(), { ...context, revision: 1 })).toBe(false);
+    expect(
+      await workspace.editNote(note(), { ...context, boardId: 'd0000000-0000-4000-8000-000000000002' }),
+    ).toBe(false);
+    await workspace.close();
+    expect(await workspace.editNote(note(), context)).toBe(false);
+    io.read.mockResolvedValue({ ...doc, deleted: true });
+    await workspace.open(id);
+    expect(await workspace.editNote(note(), context)).toBe(false);
+    expect(io.apply).not.toHaveBeenCalled();
+  });
+
+  it('owns nested text and placement before awaiting and retries the exact envelope after a lost reply', async () => {
+    const { workspace, io } = fixture();
+    await workspace.open(id);
+    const command = {
+      EditNodes: {
+        mutations: [
+          {
+            AddNote: {
+              id,
+              text: 'Original',
+              parent: null,
+              transform: { rect: { x: 40, y: 50, width: 320, height: 220 }, rotation_degrees: 0, crop: null },
+            },
+          },
+        ],
+      },
+    } satisfies BoardNoteCommand;
+    io.apply.mockRejectedValueOnce(new Error('Lost reply'));
+    const saving = workspace.editNote(command, context);
+    command.EditNodes.mutations[0].AddNote.text = 'Changed';
+    command.EditNodes.mutations[0].AddNote.transform.rect.x = 900;
+    expect(await saving).toBe(false);
+    const first = io.apply.mock.calls[0]![0];
+    expect(first.command).toMatchObject({
+      EditNodes: { mutations: [{ AddNote: { text: 'Original', transform: { rect: { x: 40 } } } }] },
+    });
+    expect(await workspace.editNote(note(), context)).toBe(false);
+    io.read.mockResolvedValue({ ...doc, revision: 9 });
+    await workspace.refresh();
+    io.apply.mockResolvedValueOnce({
+      ...doc,
+      revision: 9,
+      operationId: first.operationId,
+      committedRevision: 3,
+      replayed: true,
+    });
+    await workspace.retry();
+    expect(io.apply.mock.calls[1]![0]).toBe(first);
+    expect(first.expectedRevision).toBe(2);
+    expect(workspace.getSnapshot().retryable).toBe(false);
+  });
+
+  it('serializes concurrent saves and refuses a draft made stale by a chrome refresh', async () => {
+    const { workspace, io } = fixture();
+    await workspace.open(id);
+    let finish!: (value: Awaited<ReturnType<typeof applyBoardDocument>>) => void;
+    io.apply.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const saving = workspace.editNote(note(), context);
+    expect(await workspace.editNote(note(), context)).toBe(false);
+    expect(await workspace.command('Undo')).toBe(false);
+    expect(io.apply).toHaveBeenCalledTimes(1);
+    finish({ ...doc, revision: 3, operationId: id, committedRevision: 3, replayed: false });
+    expect(await saving).toBe(true);
+    io.read.mockResolvedValue({ ...doc, revision: 4 });
+    await workspace.refresh();
+    expect(await workspace.editNote(note(), context)).toBe(false);
+    expect(io.apply).toHaveBeenCalledTimes(1);
+  });
+});
 it('accepts marquee selection without rewriting the document or its history and rejects stale answers', async () => {
   const { workspace } = fixture();
   await workspace.open(id);

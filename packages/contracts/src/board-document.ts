@@ -1,5 +1,6 @@
 import { Schema } from 'effect';
 import { BrowseClassificationFilterSchema, BrowseSortSchema } from './browse';
+import { BoardNoteCommandSchema } from './board-note';
 
 const Counter = Schema.Number.pipe(Schema.int(), Schema.between(0, Number.MAX_SAFE_INTEGER));
 const Name = Schema.String.pipe(
@@ -70,6 +71,7 @@ export const BoardOperationRejectionSchema = Schema.Struct({
   reason: BoardRejectionReasonSchema,
 });
 export const BoardUiCommandSchema = Schema.Union(
+  BoardNoteCommandSchema,
   Schema.Struct({ CreateDocument: Schema.Struct({ name: Name }) }),
   Schema.Struct({ Rename: Schema.Struct({ name: Name }) }),
   Schema.Struct({

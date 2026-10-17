@@ -373,5 +373,6 @@ export type {
 
 export * from './trash-history';
 export * from './board-document';
+export * from './board-note';
 
 export * from './board-gesture';
