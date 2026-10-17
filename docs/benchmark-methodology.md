@@ -224,3 +224,36 @@ on-demand cache target, not a process-memory limit. Its effective spill threshol
 an explicit `cache_spill` override. These fixtures seed and append on the same connection; native board
 commands open a new connection per command. A production decision needs a reopened-catalogue comparison
 as well as memory measurements in fresh processes and an assessment of concurrent connections.
+
+## Reopened complete append in fresh processes
+
+The test-only `board_source_append_bench::reopen_probe::optimized_reopened_append_report` separates
+`INFINITE_VIEWER_APPEND_PROCESS=prepare` from `measure`. Preparation creates and closes a synthetic
+catalogue, an empty document and a serialized complete selection. It refuses an existing destination.
+Measurement requires the existing prepared database and supports one cache policy per invocation.
+`INFINITE_VIEWER_APPEND_FIXTURE` identifies a temporary directory controlled by the diagnostic runner;
+the output path must be new and remain below `artifacts/`. Use optimized builds and a clean committed tree.
+
+The [local orchestrator](../artifacts/v1-finalisation/board-append-reopen-2026-10-17/run-diagnostics.py)
+starts preparation separately, copies the pristine closed database for each observation, and starts
+a fresh optimized test process for each copy. The [first campaign](../artifacts/v1-finalisation/board-append-reopen-2026-10-17/diagnostics/summary.json)
+uses library and two-source query selections of 50,000 items, two whole-process warmups and twelve
+retained observations per source/cache combination. Cache/source order reverses each iteration.
+Both policies use copies of the same seed for each source; preparation database hashes are checked.
+
+Append, Undo and Redo retain raw wall and calling-thread CPU timings. Every invocation checks complete
+source order, exact occurrence geometry and identity, history, SQLite integrity and a final reopen.
+Request decoding, catalogue opening and correctness assertions are outside append timing. The phase
+observer is disabled; inactive test-only TLS checks remain. Production contains no new probe code.
+
+RSS snapshots before/after append come from the measuring process. The separate preparation process
+eliminates its allocator retention from these snapshots. Whole-process maximum RSS from macOS
+`time -l` additionally includes decoding the request, Undo/Redo, verification and reopen. Neither value
+is a SQLite-only allocation measurement. OS file caches are not flushed, host workloads are uncontrolled,
+and simultaneous connections are not exercised. Temporary fixtures and synthetic request files are removed.
+
+The orchestrator preserves every child report and log, binary/source identities, machine details,
+chronological observations, sample and warmup counts, duration and nearest-rank p50/p95/p99/maximum.
+With twelve retained observations, both p95 and p99 equal the maximum; these are diagnostic results,
+not a stable tail-latency qualification. `performanceGatePassed` remains false and the production cache
+policy and existing budgets remain unchanged.

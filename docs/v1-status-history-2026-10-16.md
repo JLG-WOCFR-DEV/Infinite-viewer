@@ -979,3 +979,52 @@ temps de frame sont exclus. Aucun budget n’est modifié. Le
 [checkpoint](../artifacts/v1-finalisation/preview-lifecycle-2026-10-17/checkpoint.json) vérifie
 482 entrées de source, les binaires et les rapports assainis. La recette native de ce lot, les échecs
 historiques de focus/redémarrage et la qualification de distribution restent ouverts.
+
+## 17 octobre — Ajout 50k après réouverture dans des processus neufs
+
+`682de9b` ajoute le producteur `board_source_append_bench::reopen_probe::optimized_reopened_append_report`,
+uniquement sous `cfg(test)`. Le processus de préparation crée et ferme un catalogue synthétique avec
+un document vide et la sélection complète inversée. Chaque mesure ouvre une copie indépendante de ce
+catalogue dans un autre processus, applique une seule politique de cache et exécute le vrai ajout.
+L’ordre des occurrences, leur identité et leur géométrie sont vérifiés après Annuler/Rétablir, puis
+après une seconde réouverture. Les fixtures temporaires sont supprimées à la fin.
+
+Les [contrôles Rust](../artifacts/v1-finalisation/board-append-reopen-2026-10-17/quality-first/summary.json)
+passent : format, quatre tests ciblés, Clippy strict, **254 tests catalogue réussis et 20 ignorés**,
+puis compilation optimisée. Les trois cas 50k historiquement lents terminent cette fois entre
+35,35 et 44,99 s ; leur succès actuel n’explique pas les timeouts antérieurs. Les budgets et délais
+sont inchangés. Le [contrôle du producteur à 300 éléments](../artifacts/v1-finalisation/board-append-reopen-2026-10-17/preflight/summary.json)
+passe ses quatre cas de mesure et ses deux préparations dans six processus distincts.
+
+La [campagne 50k](../artifacts/v1-finalisation/board-append-reopen-2026-10-17/diagnostics/summary.json)
+termine en **384,27 s**, avec deux préparations puis 56 mesures dans **58 processus distincts**.
+Chaque combinaison source/cache comporte deux échauffements et douze observations conservées.
+L’ordre est inversé une itération sur deux. Les fichiers SQLite de préparation restent identiques ;
+chaque mesure démarre d’une copie fermée identique pour la source concernée. Aucun observateur de phase
+n’est activé, mais les vérifications TLS inactives du build de test restent présentes.
+
+| Source               | Cache             | p50 ajout   | p95 / p99 / maximum | RSS médiane après ajout | Pic RSS médian du processus entier |
+| -------------------- | ----------------- | ----------- | ------------------- | ----------------------- | ---------------------------------- |
+| Bibliothèque         | Défaut, 2 000 Kio | 3 151,04 ms | 5 032,02 ms         | 42,81 Mio               | 67,30 Mio                          |
+| Bibliothèque         | 64 Mio            | 1 847,91 ms | 4 668,43 ms         | 120,08 Mio              | 150,52 Mio                         |
+| Requête multi-source | Défaut, 2 000 Kio | 3 143,25 ms | 7 290,12 ms         | 47,53 Mio               | 68,42 Mio                          |
+| Requête multi-source | 64 Mio            | 2 226,21 ms | 3 643,99 ms         | 142,92 Mio              | 172,69 Mio                         |
+
+Les quantiles utilisent le rang le plus proche : avec douze observations, p95 et p99 sont le maximum,
+pas des estimations solides des queues. La charge moyenne à une minute varie de 6,38 à 17,82 ; elle
+n’est pas contrôlée. Le CPU médian de l’ajout diminue aussi, de 2,80 à 1,71 s en bibliothèque et de
+2,85 à 1,92 s en requête. Le gain mesuré ne dépend donc pas exclusivement d’une connexion conservée
+depuis la préparation, mais cette série ne prouve pas sa stabilité sur une machine au repos.
+
+La mémoire avant ajout est proche de 17,17 Mio dans les quatre cas. Les instantanés RSS encadrent
+l’ajout et incluent toutes les allocations du processus ; ils n’isolent pas le cache SQLite.
+Le pic fourni par `time -l` inclut en plus les vérifications, Annuler/Rétablir et la seconde réouverture ;
+il atteint au maximum **178,83 Mio** dans le cas requête/64 Mio. La préparation a lieu dans un autre
+processus, mais les caches de fichiers du système ne sont pas purgés. Le comportement sous plusieurs
+connexions simultanées n’est pas qualifié.
+
+Le cache de production reste inchangé. Ce gain ne rejoint pas l’objectif de 100 ms et ne clôt pas P2.
+La prochaine optimisation doit isoler les écritures de nœuds, leurs index spatiaux et les métadonnées
+de source, sans affaiblir l’historique ni les transactions. Le banc n’ajoute aucun code au produit ;
+les sources frontend des 96 tests navigateur et les empreintes des binaires natifs précédents restent
+identiques. La recette native des aperçus et la distribution restent ouvertes.
