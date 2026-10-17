@@ -1,5 +1,5 @@
 //! Native note layout and visible raster requests. No IO, Tauri or pixel buffers.
-use crate::viewport_board_runtime::BoardContext;
+use crate::viewport_board_runtime::{BoardContext, MAX_BOARD_RESIDENT_NODES};
 use board_text::{FONT_SIZE, TextTileRequest};
 use renderer_wgpu::{
     BOARD_TEXT_MAX_TILES, BOARD_TEXT_TILE_EDGE, BoardTextTile, SceneAsset, board_text_tiles_fit,
@@ -9,6 +9,9 @@ use viewport_engine::Camera;
 #[path = "viewport-note-geometry.rs"]
 mod geometry;
 use geometry::Geometry;
+#[path = "viewport-note-occlusion.rs"]
+mod occlusion;
+use occlusion::Candidates;
 
 const LOGICAL_WIDTH: f64 = 320.0;
 const MIN_SCALE: f64 = 1.0 / 64.0;
@@ -60,6 +63,9 @@ pub fn plan(
     assets: &[SceneAsset],
     content: &HashMap<u128, Content>,
 ) -> Result<Plan, String> {
+    if assets.len() > MAX_BOARD_RESIDENT_NODES {
+        return Err("note plan exceeds resident window capacity".into());
+    }
     let scope = scope(document);
     let geometry = assets
         .iter()
@@ -69,8 +75,9 @@ pub fn plan(
                 .map(|rect| Geometry::new(rect, asset.canvas_rotation_degrees))
         })
         .collect::<Vec<_>>();
+    let prepared = prepare(camera, assets, &geometry, content);
     for reduction in 0..12 {
-        if let Some(tiles) = candidate(scope, camera, light, assets, &geometry, content, reduction) {
+        if let Some(tiles) = candidate(scope, light, &prepared, &geometry, reduction) {
             let descriptors = tiles.iter().map(|tile| tile.gpu).collect::<Vec<_>>();
             if board_text_tiles_fit(&descriptors) {
                 return Ok(Plan {
@@ -84,44 +91,69 @@ pub fn plan(
     Err("visible note text exceeds texture capacity".into())
 }
 
+struct Prepared<'a> {
+    key: u128,
+    note: &'a Geometry,
+    content: &'a Content,
+    occluders: Candidates,
+    scale: f64,
+    logical_height: f64,
+    note_size: [f64; 2],
+    bounds: [f64; 4],
+}
+fn prepare<'a>(
+    camera: Camera,
+    assets: &[SceneAsset],
+    geometry: &'a [Option<Geometry>],
+    content: &'a HashMap<u128, Content>,
+) -> Vec<Prepared<'a>> {
+    assets
+        .iter()
+        .enumerate()
+        .filter_map(|(index, asset)| {
+            let content = content
+                .get(&asset.asset_key)
+                .filter(|content| !content.text.is_empty())?;
+            let note = geometry[index].as_ref()?;
+            let css_scale = note.rect[2] / LOGICAL_WIDTH * camera.zoom();
+            if css_scale * f64::from(FONT_SIZE) < MIN_GLYPH_CSS {
+                return None;
+            }
+            let logical_height = note.rect[3] / note.rect[2] * LOGICAL_WIDTH;
+            let note_size = [LOGICAL_WIDTH, logical_height.clamp(1.0, 1.0e9)];
+            let bounds = visible_bounds(camera, note, note_size)?;
+            let occluders = Candidates::prepare(index, note, geometry)?;
+            Some(Prepared {
+                key: asset.asset_key,
+                note,
+                content,
+                occluders,
+                logical_height,
+                note_size,
+                bounds,
+                scale: (css_scale * f64::from(camera.dpi_scale))
+                    .log2()
+                    .ceil()
+                    .exp2()
+                    .min(32.0),
+            })
+        })
+        .collect()
+}
 fn candidate(
     scope: u128,
-    camera: Camera,
     light: bool,
-    assets: &[SceneAsset],
+    prepared: &[Prepared<'_>],
     geometry: &[Option<Geometry>],
-    content: &HashMap<u128, Content>,
     reduction: i32,
 ) -> Option<Vec<Tile>> {
     let mut tiles = Vec::new();
-    for (index, asset) in assets.iter().enumerate() {
-        let Some(content) = content
-            .get(&asset.asset_key)
-            .filter(|content| !content.text.is_empty())
-        else {
-            continue;
-        };
-        let Some(note) = geometry[index].as_ref() else {
-            continue;
-        };
-        let rect = note.rect;
-        if fully_covered(note, [0.0, 0.0, 1.0, 1.0], &geometry[index + 1..]) {
-            continue;
-        }
-        let css_scale = rect[2] / LOGICAL_WIDTH * camera.zoom();
-        if css_scale * f64::from(FONT_SIZE) < MIN_GLYPH_CSS {
-            continue;
-        }
-        let scale = (css_scale * f64::from(camera.dpi_scale))
-            .log2()
-            .ceil()
-            .exp2()
-            .min(32.0);
-        let scale = (scale * 2_f64.powi(-reduction)).max(MIN_SCALE);
-        let logical_height = rect[3] / rect[2] * LOGICAL_WIDTH;
-        let note_size = [LOGICAL_WIDTH, logical_height.clamp(1.0, 1.0e9)];
-        let bounds = visible_bounds(camera, note, note_size);
-        let Some([x0, y0, x1, y1]) = bounds else { continue };
+    for prepared in prepared {
+        let note = prepared.note;
+        let scale = (prepared.scale * 2_f64.powi(-reduction)).max(MIN_SCALE);
+        let note_size = prepared.note_size;
+        let logical_height = prepared.logical_height;
+        let [x0, y0, x1, y1] = prepared.bounds;
         let start = [
             (x0 * scale / TILE_INTERIOR).floor(),
             (y0 * scale / TILE_INTERIOR).floor(),
@@ -152,13 +184,13 @@ fn candidate(
                     (extent[0] / scale / LOGICAL_WIDTH).min(1.0 - left),
                     (extent[1] / scale / logical_height).min(1.0 - top),
                 ];
-                if fully_covered(note, local, &geometry[index + 1..]) {
+                if prepared.occluders.covers(note, local, geometry) {
                     continue;
                 }
                 let tile = make_tile(
                     scope,
-                    asset.asset_key,
-                    content,
+                    prepared.key,
+                    prepared.content,
                     note_size,
                     origin,
                     extent,
@@ -216,15 +248,6 @@ mod bench;
 #[cfg(test)]
 #[path = "viewport-note-plan-tests.rs"]
 pub mod tests;
-fn fully_covered(note: &Geometry, local: [f64; 4], later: &[Option<Geometry>]) -> bool {
-    let corners = note.corners(local);
-    let bounds = geometry::bounds(&corners);
-    later
-        .iter()
-        .flatten()
-        .any(|candidate| candidate.covers(&corners, bounds))
-}
-
 #[allow(
     clippy::too_many_arguments,
     reason = "tile identity binds independent document, layout, region and theme fields"

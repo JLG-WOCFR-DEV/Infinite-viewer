@@ -2,7 +2,7 @@
 #[derive(Clone, Copy)]
 pub(super) struct Geometry {
     pub(super) rect: [f64; 4],
-    bounds: [f64; 4],
+    pub(super) bounds: [f64; 4],
     sin: f64,
     cos: f64,
     unrotated: bool,
@@ -61,6 +61,12 @@ impl Geometry {
             let point = self.local_point(point);
             point[0] >= 0.0 && point[1] >= 0.0 && point[0] <= self.rect[2] && point[1] <= self.rect[3]
         })
+    }
+    pub(super) fn intersects(&self, other: &Self) -> bool {
+        self.bounds[0] < other.bounds[2]
+            && self.bounds[2] > other.bounds[0]
+            && self.bounds[1] < other.bounds[3]
+            && self.bounds[3] > other.bounds[1]
     }
 }
 pub(super) fn bounds(corners: &[[f64; 2]; 4]) -> [f64; 4] {

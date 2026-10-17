@@ -250,3 +250,14 @@ fn bounding_box_containment_cannot_hide_exposed_rotated_corners() {
         assert!(!fully_covered(&lower, [0.0, 0.0, 1.0, 1.0], &[Some(remote)]));
     }
 }
+
+fn fully_covered(note: &Geometry, local: [f64; 4], later: &[Option<Geometry>]) -> bool {
+    let mut all = vec![Some(*note)];
+    all.extend_from_slice(later);
+    Candidates::prepare(0, note, &all).is_none_or(|candidates| candidates.covers(note, local, &all))
+}
+#[test]
+fn planner_refuses_an_unbounded_resident_set_before_building_candidate_masks() {
+    let assets = vec![note(7, [-160.0, -90.0, 320.0, 180.0]); MAX_BOARD_RESIDENT_NODES + 1];
+    assert!(plan(context(), camera(), false, &assets, &HashMap::new()).is_err());
+}
