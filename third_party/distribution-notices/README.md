@@ -5,10 +5,20 @@ sont des copies exactes, identifiées par SHA-256 ; ils ne doivent pas être ref
 [manifeste](manifest.json) les rattache à la version du paquet, au commit amont et à l'identifiant Git
 du fichier. Les références canoniques SPDX sont distinguées des textes publiés par les auteurs.
 
-Les suppléments couvrent les 32 paquets signalés par la première collecte. Pour StyleX 0.19.0, le commit
+Les suppléments couvrent les 32 paquets signalés par la première collecte, ainsi que HarfRust 0.5.2
+ajouté par le rendu de texte des notes. Pour StyleX 0.19.0, le commit
 provient des métadonnées npm de cette version, dont l'intégrité correspond au lockfile. Pour les crates,
 la révision vient de leur fichier `.cargo_vcs_info.json` ; les empreintes des manifestes locaux sont
 également conservées. Les copies ont été vérifiées contre l'identifiant Git de chaque fichier reçu.
+
+Le moteur de texte ajoute 18 paquets au lockfile. Leurs archives ont été vérifiées contre les empreintes
+Cargo et leurs fichiers comparés aux sources installées ; les empreintes verrouillées des dépendances
+antérieures sont inchangées. HarfRust 0.5.2 omet les fichiers de licence dans son archive. Sa notice MIT
+est copiée depuis la racine du dépôt au commit `efdae3142ab76a2f1524d72cff9e3dfdc5afd7ca`, indiqué dans
+`.cargo_vcs_info.json` de cette archive vérifiée. Les SHA-256 et identifiant Git du texte sont conservés.
+Les cinq archives MPL et leurs 65 fichiers publiés ont été vérifiés à nouveau avant de rattacher les trois
+manifestes au lockfile actuel. Cette actualisation ne termine aucune des revues ouvertes ci-dessous.
+[Preuves des entrées actualisées](../../artifacts/v1-finalisation/text-notices-2026-10-17/integration.json).
 
 `completeForDistribution` reste `false`. Pour les treize paquets de la famille Objective-C, le manifeste
 conserve désormais la notice MIT historique complète, avec l'attribution à Steven Sheldon telle que

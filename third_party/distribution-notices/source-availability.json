@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "purpose": "Pinned source archive references for the conservative MPL dependency inventory; not yet included in a distributed app",
-  "cargoLockSha256": "c9e3b0584e1aac3cbf14566111ace53e261589642e78c2fd657c780cc9dff737",
-  "verifiedAt": "2026-10-17T04:05:13.077438+00:00",
+  "cargoLockSha256": "7de99299dedd4f82db5579ec2a7122087fe089fcc2191e3cf51d4e9203ccba9d",
+  "verifiedAt": "2026-10-17T11:13:55.809687+00:00",
   "completeForDistribution": false,
   "packages": [
     {

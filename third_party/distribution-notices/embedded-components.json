@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "purpose": "Additional notice inputs for standard library, embedded model and native-source components; conservative scope, not final redistribution approval",
   "completeForDistribution": false,
-  "cargoLockSha256": "c9e3b0584e1aac3cbf14566111ace53e261589642e78c2fd657c780cc9dff737",
+  "cargoLockSha256": "7de99299dedd4f82db5579ec2a7122087fe089fcc2191e3cf51d4e9203ccba9d",
   "rustToolchainFileSha256": "1f294515ada747289bc6ff2cd896086018a34bbc9edb5a11f79492b8dd121c48",
   "sources": [
     {
@@ -170,7 +170,7 @@
     {
       "package": "objc2-exception-helper",
       "version": "0.1.1",
-      "assessment": "Objective-C helper is built from package source; attribution review remains open with the objc2 family.",
+      "assessment": "Objective-C helper is built from package source. Explicit package license choices are recorded in manifest.json; the upstream Apple SDK reservation remains open.",
       "inputs": {
         "build.rs": "6c338b9ad9f2d47c6c9d4e3d9d604334828da36dfda4bc4d999b99aab005ceba",
         "src/try_catch.m": "c5a6bd80b3229422849c4036d9d0d4ca4a8bae62b58e05c0c4941e07ad679db1"
@@ -217,7 +217,7 @@
     }
   ],
   "remainingReview": [
-    "Fourteen package-specific attributions from manifest.json remain open",
+    "Package-specific and global reviews listed in manifest.json remain open",
     "Confirm the final signed-build dependency closure and embed all notices",
     "This inventory does not assert that every candidate file or every standard-library notice entry is linked"
   ]
