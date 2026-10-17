@@ -60,7 +60,7 @@ export default defineConfig(({ mode }) => ({
   },
   test: {
     environment: 'node',
-    include: ['src/**/*.test.ts', '../../packages/**/*.test.ts'],
+    include: ['src/**/*.test.{ts,tsx}', '../../packages/**/*.test.ts'],
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json-summary', 'lcov'],

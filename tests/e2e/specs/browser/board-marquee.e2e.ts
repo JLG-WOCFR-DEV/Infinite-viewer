@@ -68,6 +68,7 @@ describe('Moodboard marquee chrome transport', () => {
     await browser.url('/');
     await $('[data-testid="atlas-app"]').waitForDisplayed();
     await showBalancedChrome();
+    await expect($('[data-testid="library-total"]')).toHaveText('0');
     await browser.execute((boardId) => {
       const bridge = Reflect.get(window, 'infiniteViewerE2E');
       const set = Reflect.get(bridge ?? {}, 'setBoardDocuments');

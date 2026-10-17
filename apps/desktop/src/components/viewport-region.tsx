@@ -590,7 +590,7 @@ export function ViewportRegion({
     onBoardGestureCommit,
     onBoardGestureBusy,
     onBoardGestureError,
-    enabled: nativeReady && totalAssets > 0,
+    enabled: nativeReady && (boardContext !== null || totalAssets > 0),
     cropEditing: cropPreview !== null,
     colorPicking: layoutMode === 'focus' && colorPicker,
     zoomSensitivity,

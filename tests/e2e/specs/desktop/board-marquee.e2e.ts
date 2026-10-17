@@ -114,6 +114,7 @@ describe('native whole-document marquee', function () {
     // Notes isolate selection/residency from media decoding; this is not detailed note-rendering acceptance.
     await $('[data-testid="atlas-app"]').waitForDisplayed();
     await showBalancedChrome();
+    await expect($('[data-testid="library-total"]')).toHaveText('0');
     const boardId = await browser.tauri.execute(async ({ core }) => {
       const id = crypto.randomUUID();
       const apply = (expectedRevision: number, command: unknown) =>
