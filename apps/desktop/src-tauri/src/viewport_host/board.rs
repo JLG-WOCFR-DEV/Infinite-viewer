@@ -176,6 +176,7 @@ impl ViewportHost {
         {
             tracking.changed();
         }
+        self.signal_session_change();
         self.refresh_board_selection();
         Ok(true)
     }
@@ -279,6 +280,7 @@ impl ViewportHost {
         self.canvas_interaction = None;
         self.canvas_marquee = None;
         self.board_content = Some(BoardWindow::new(context));
+        self.session_stream_input = None;
         if let Some(board) = self.board_content.as_mut()
             && let Some(activation) = activation
         {
@@ -365,18 +367,22 @@ impl ViewportHost {
         if let Some(board) = self.board_content.as_mut() {
             board.observe_session_camera(self.controller.camera);
         }
+        self.signal_session_change();
     }
     pub fn acknowledge_board_session_capture(
         &mut self,
         board_id: uuid::Uuid,
         stamp: crate::board_session_tracking::CaptureStamp,
     ) -> Result<bool, String> {
-        self.board_content
+        let result = self
+            .board_content
             .as_mut()
             .filter(|board| board.context.id == board_id)
             .map_or(Ok(false), |board| {
                 board.acknowledge_session_capture(stamp, self.controller.camera)
-            })
+            });
+        self.signal_session_change();
+        result
     }
     pub fn acknowledge_board_activation(
         &mut self,

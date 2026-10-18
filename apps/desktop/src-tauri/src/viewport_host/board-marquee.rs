@@ -74,6 +74,7 @@ impl ViewportHost {
             geometry,
             ending: false,
         })));
+        self.observe_board_session_camera();
         Ok(())
     }
 
@@ -160,6 +161,7 @@ impl ViewportHost {
         self.board_gesture = None;
         self.renderer.clear_marquee();
         self.board_edit_status = EditStatus::Idle;
+        self.observe_board_session_camera();
         Ok(result)
     }
 }

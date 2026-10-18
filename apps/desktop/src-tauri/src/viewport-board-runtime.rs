@@ -5,7 +5,7 @@ use catalog_store::{
 };
 use std::collections::HashSet;
 use uuid::Uuid;
-use viewport_engine::{Camera, ViewportInputEvent, WorldRect};
+use viewport_engine::{Camera, ViewportController, ViewportInputEvent, WorldRect};
 
 pub const MAX_BOARD_RESIDENT_NODES: usize = 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,6 +13,33 @@ pub struct BoardContext {
     pub id: Uuid,
     pub revision: u64,
     pub scope_generation: u64,
+}
+
+/// A taken Pan must release the controller even when a camera save changed its context.
+pub fn apply_board_pan_input(
+    controller: &mut ViewportController,
+    current: Option<BoardContext>,
+    expected: BoardContext,
+    event: ViewportInputEvent,
+) -> Result<(), String> {
+    if current != Some(expected) {
+        controller.cancel_motion();
+        return Err("document gesture scope changed".into());
+    }
+    controller.apply(event);
+    Ok(())
+}
+
+/// The animation driver stops on presentation failure; never leave an unscheduled camera moving.
+pub fn finish_camera_tick<T>(
+    controller: &mut ViewportController,
+    frame: Result<T, String>,
+) -> Result<T, String> {
+    if frame.is_err() {
+        controller.cancel_motion();
+        controller.cancel_camera_transition();
+    }
+    frame
 }
 #[derive(Clone)]
 pub struct BoardWindowRequest {
@@ -447,6 +474,9 @@ mod camera_ack_tests;
 #[cfg(test)]
 #[path = "viewport-overview-hit-tests.rs"]
 mod overview_hit_tests;
+#[cfg(test)]
+#[path = "viewport-board-pan-tests.rs"]
+mod pan_tests;
 #[cfg(test)]
 #[path = "viewport-board-runtime-tests.rs"]
 mod tests;

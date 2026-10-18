@@ -73,6 +73,159 @@ fn status_sequences_and_capture_sequences_cross_ipc_exactly() -> TestResult {
 }
 
 #[test]
+fn preparation_failure_has_no_envelope_and_survives_content_and_abandoned_recovery() -> TestResult {
+    let (mut store, mut draft, board) = fixture()?;
+    let captured = draft.capture_stamp.ok_or("stamp")?;
+    let registry = Arc::new(BoardWriteRegistry::default());
+    let reservation = registry.reserve_session(ReservationKind::View, permit(&registry)?)?;
+    let owner = reservation.id();
+    reservation.preparation_failed(
+        board,
+        Some(captured.installation),
+        Some(captured),
+        "captureUnavailable",
+    )?;
+    let failure = registry.session_outcome()?.preparation_failure.ok_or("failure")?;
+    assert_eq!(failure.checkpoint_id, owner);
+    assert!(
+        registry
+            .resume_session_owner(owner, permit(&registry)?)?
+            .is_none()
+    );
+    assert_eq!(store.reserve_viewer_session_generation()?, 1);
+    let mut content = registry.admit(
+        BoardWriteRequest {
+            board_id: board,
+            expected_revision: 0,
+            operation_id: Uuid::new_v4(),
+            command: BoardCommand::Rename {
+                name: "After preparation failure".into(),
+            },
+        },
+        WriteOrigin::Document,
+    )?;
+    let receipt = content.apply(&mut store, 3, || Ok(()))?;
+    content.finish()?;
+    drop(registry.reserve_session(ReservationKind::Document, permit(&registry)?)?);
+    assert_eq!(
+        registry.session_outcome()?.preparation_failure.as_ref(),
+        Some(&failure)
+    );
+    assert!(
+        matches!(registry.reserve_session(ReservationKind::View, permit(&registry)?),
+        Err(WriteFailure::CheckpointPreparationFailed(id)) if id == owner)
+    );
+    let checkpoint = draft.board.as_mut().ok_or("board")?;
+    checkpoint.expected_revision = receipt.current_revision;
+    checkpoint.camera_mode = ViewerSessionCameraMode::Document;
+    let mut recovery = registry.admit_session(draft, permit(&registry)?)?;
+    recovery.apply(&mut store)?;
+    assert!(registry.session_outcome()?.preparation_failure.is_some());
+    recovery.acknowledge(|_, _| Ok(()))?;
+    assert_eq!(registry.session_outcome()?.phase, Phase::Confirmed);
+    assert!(registry.session_outcome()?.preparation_failure.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn different_installation_retires_preparation_failure_only_with_confirmed_owned_activation()
+-> TestResult {
+    let (mut store, mut draft, board) = fixture()?;
+    let captured = draft.capture_stamp.ok_or("stamp")?;
+    let registry = Arc::new(BoardWriteRegistry::default());
+    registry
+        .reserve_session(ReservationKind::View, permit(&registry)?)?
+        .preparation_failed(
+            board,
+            Some(captured.installation),
+            None,
+            "changeSequenceUnavailable",
+        )?;
+    let failure = registry.session_outcome()?.preparation_failure.ok_or("failure")?;
+    draft.board.as_mut().ok_or("board")?.camera_mode = ViewerSessionCameraMode::Document;
+    draft.capture_stamp = Some(CaptureStamp::initial(Uuid::new_v4()));
+    assert!(matches!(
+        registry.admit_session(draft.clone(), permit(&registry)?),
+        Err(WriteFailure::CheckpointPreparationFailed(_))
+    ));
+    let activation = draft.capture_stamp.ok_or("stamp")?.installation;
+    draft.activation_id = Some(activation);
+    let departure = registry.admission.depart()?;
+    let phase = departure.drain(Duration::from_secs(10)).await?;
+    let prepared = registry.prepare_activation(draft, WritePermit::Departure(phase))?;
+    let (installed, ()) = prepared.install(&departure, || ())?;
+    assert_eq!(
+        registry.session_outcome()?.preparation_failure.as_ref(),
+        Some(&failure)
+    );
+    installed.finish(&mut store, Ok(()), |_, _, _| Ok(()))?;
+    let confirmed = registry.session_outcome()?;
+    assert!(confirmed.preparation_failure.is_none());
+    assert_eq!(confirmed.retired_preparation_failure.as_ref(), Some(&failure));
+    assert!(confirmed.retired_rejection.is_none());
+    Ok(())
+}
+
+#[test]
+fn failed_recovery_preparation_does_not_erase_known_rejection() -> TestResult {
+    let (_, draft, board) = fixture()?;
+    let captured = draft.capture_stamp.ok_or("stamp")?;
+    let mut journal = Journal::default();
+    let rejected = Uuid::new_v4();
+    journal.begin(rejected)?;
+    journal.bind(rejected, &draft, false)?;
+    journal.transition(rejected, Phase::Rejected, Some("revision"))?;
+    let failure = journal.snapshot()?.rejected.ok_or("rejection")?;
+    let recovering = Uuid::new_v4();
+    journal.begin(recovering)?;
+    journal.preparation_failed(
+        recovering,
+        board,
+        Some(captured.installation),
+        Some(captured),
+        "captureUnavailable",
+    )?;
+    let snapshot = journal.snapshot()?;
+    assert_eq!(snapshot.phase, Phase::PreparationFailed);
+    assert_eq!(snapshot.rejected.as_ref(), Some(&failure));
+    assert_eq!(
+        journal.blocking_failure()?,
+        Some(WriteFailure::CheckpointRejected(rejected))
+    );
+    Ok(())
+}
+
+#[test]
+fn exhausted_preparation_status_releases_unbound_slot_but_keeps_registry_closed() -> TestResult {
+    let (_, draft, board) = fixture()?;
+    let captured = draft.capture_stamp.ok_or("stamp")?;
+    let registry = Arc::new(BoardWriteRegistry::default());
+    let reservation = registry.reserve_session(ReservationKind::View, permit(&registry)?)?;
+    registry
+        .state
+        .lock()
+        .map_err(|_| "registry")?
+        .session_outcome
+        .sequence = u64::MAX;
+    assert_eq!(
+        reservation.preparation_failed(
+            board,
+            Some(captured.installation),
+            Some(captured),
+            "captureUnavailable"
+        ),
+        Err(WriteFailure::Unavailable)
+    );
+    assert!(registry.resume_session(permit(&registry)?)?.is_none());
+    assert_eq!(registry.automatic_session_ready(), Err(WriteFailure::Unavailable));
+    assert!(matches!(
+        registry.reserve_session(ReservationKind::View, permit(&registry)?),
+        Err(WriteFailure::Unavailable)
+    ));
+    Ok(())
+}
+
+#[test]
 fn exhausted_status_counter_fails_closed_instead_of_reusing_a_saved_notice() -> TestResult {
     let mut journal = Journal::default();
     let owner = Uuid::new_v4();

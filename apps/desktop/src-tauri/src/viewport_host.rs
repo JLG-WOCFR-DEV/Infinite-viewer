@@ -23,6 +23,7 @@ use grid::GridCatalog;
 mod board;
 #[path = "viewport_host/note-text.rs"]
 mod note_text;
+mod session;
 
 #[cfg(feature = "e2e")]
 use std::cell::Cell;
@@ -235,6 +236,8 @@ pub struct ViewportHost {
     )>,
     board_edit_status: board_gesture::EditStatus,
     board_notify: Option<std::sync::Arc<tokio::sync::Notify>>,
+    session_signal: crate::board_session_producer::Signal,
+    session_stream_input: Option<tokio::time::Instant>,
     note_text: crate::viewport_note_text::NoteText,
     grid_target_height: f64,
     grid_density_pending: Option<PendingGridDensity>,
@@ -541,6 +544,8 @@ impl ViewportHost {
             board_step_bounds: None,
             board_edit_status: board_gesture::EditStatus::Idle,
             board_notify: None,
+            session_signal: crate::board_session_producer::Signal::default(),
+            session_stream_input: None,
             note_text: crate::viewport_note_text::NoteText::default(),
             grid_target_height: 164.0,
             grid_density_pending: None,
@@ -785,6 +790,15 @@ impl ViewportHost {
         let mut canvas_position_commit = None;
         let mut canvas_selection_commit = None;
         for event in batch.events {
+            if self.board_content.is_some()
+                && matches!(
+                    event,
+                    ViewportInputEvent::ScrollPan { .. } | ViewportInputEvent::Zoom { .. }
+                )
+            {
+                self.session_stream_input = Some(tokio::time::Instant::now());
+                self.signal_session_change();
+            }
             if matches!(
                 event,
                 ViewportInputEvent::ScrollPan { .. } | ViewportInputEvent::Zoom { .. }
@@ -854,7 +868,10 @@ impl ViewportHost {
             self.upload_animation_frame();
         }
         if camera_animating || changed || gallery_changed {
-            self.render_current()?;
+            let frame = self.render_current();
+            let frame = crate::viewport_board_runtime::finish_camera_tick(&mut self.controller, frame);
+            self.observe_board_session_camera();
+            frame?;
         }
         Ok(self.is_animating())
     }

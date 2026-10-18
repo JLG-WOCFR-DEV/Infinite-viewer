@@ -25,6 +25,10 @@ pub struct Tracking {
 }
 
 impl Tracking {
+    pub const fn installation(&self) -> Uuid {
+        self.installation
+    }
+
     pub const fn new(installation: Uuid) -> Self {
         Self {
             installation,
@@ -80,7 +84,6 @@ impl Tracking {
         Ok(true)
     }
 
-    #[cfg(test)]
     pub const fn dirty(&self) -> bool {
         self.exhausted || !matches!(self.acknowledged, Some(sequence) if sequence == self.changed)
     }

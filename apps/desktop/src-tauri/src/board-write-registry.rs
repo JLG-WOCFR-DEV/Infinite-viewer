@@ -60,6 +60,8 @@ pub enum WriteFailure {
     CheckpointBlocked(Uuid),
     #[error("session checkpoint {0} was rejected; explicit view recovery is required")]
     CheckpointRejected(Uuid),
+    #[error("session checkpoint {0} could not be prepared; explicit view recovery is required")]
+    CheckpointPreparationFailed(Uuid),
     #[error("document operation envelope changed")]
     ChangedEnvelope,
     #[error("native document operation capacity exceeded")]

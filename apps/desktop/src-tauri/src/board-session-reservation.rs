@@ -40,9 +40,9 @@ impl BoardWriteRegistry {
             return Err(WriteFailure::Pending);
         }
         if kind == ReservationKind::View
-            && let Some(owner) = state.session_outcome.rejected_owner()?
+            && let Some(failure) = state.session_outcome.blocking_failure()?
         {
-            return Err(WriteFailure::CheckpointRejected(owner));
+            return Err(failure);
         }
         state.session_outcome.begin(id)?;
         state.session = Some(Slot {
@@ -74,20 +74,85 @@ impl Reservation {
         self.id
     }
 
-    pub fn bind(mut self, draft: Draft) -> Result<Guard, WriteFailure> {
-        // Validation/encoding are outside the metadata lock and happen once per capture.
-        let bytes =
-            serde_json::to_vec(&draft.destination).map_err(|_| WriteFailure::Rejected("invalidRequest"))?;
-        if bytes.len() > 4 * 1024 * 1024 {
-            return Err(WriteFailure::Capacity);
-        }
-        if draft.saved_at_ms < 0
-            || !valid_shape(&draft)
-            || ReservationKind::of(&draft) != self.kind
-            || (self.kind == ReservationKind::View && draft.activation_id.is_some())
+    pub fn preparation_failed(
+        mut self,
+        board: Uuid,
+        installation: Option<Uuid>,
+        captured: Option<crate::board_session_tracking::CaptureStamp>,
+        reason: &'static str,
+    ) -> Result<(), WriteFailure> {
+        let mut state = self
+            .registry
+            .state
+            .lock()
+            .map_err(|_| WriteFailure::Unavailable)?;
+        if state
+            .session
+            .as_ref()
+            .is_none_or(|slot| slot.id != self.id || slot.entry.is_some())
         {
-            return Err(WriteFailure::Rejected("invalidRequest"));
+            return Err(WriteFailure::Unavailable);
         }
+        state
+            .session_outcome
+            .preparation_failed(self.id, board, installation, captured, reason)?;
+        state.session = None;
+        // Disarm Drop while holding only registry metadata; release the admission lease afterward.
+        let permit = self.permit.take();
+        drop(state);
+        drop(permit);
+        self.registry.changes().notify_waiters();
+        Ok(())
+    }
+
+    /// Bind an automatic capture using the identity rechecked under the host lock, even when
+    /// the returned draft is malformed. Invalid drafts never decide which failure is retained.
+    pub fn bind_view(
+        self,
+        draft: Draft,
+        context: crate::viewport_board_runtime::BoardContext,
+        installation: Uuid,
+        captured: Option<crate::board_session_tracking::CaptureStamp>,
+    ) -> Result<Guard, WriteFailure> {
+        let valid = self.kind == ReservationKind::View
+            && captured.is_some_and(|stamp| stamp.installation == installation)
+            && draft.capture_stamp == captured
+            && matches!(draft.destination, catalog_store::ViewerSessionDestination::Board { id, .. } if id == context.id)
+            && draft.board.is_some_and(|board| {
+                board.expected_revision == context.revision
+                    && board.camera_mode == ViewerSessionCameraMode::View
+            });
+        let validation = if valid {
+            validate(&draft, self.kind)
+        } else {
+            Err(WriteFailure::Rejected("invalidCapture"))
+        };
+        if let Err(error) = validation {
+            self.preparation_failed(context.id, Some(installation), captured, "invalidCapture")?;
+            return Err(error);
+        }
+        self.bind_validated(draft)
+    }
+
+    pub fn bind(self, draft: Draft) -> Result<Guard, WriteFailure> {
+        // Validation/encoding are outside the metadata lock and happen once per capture.
+        if let Err(error) = validate(&draft, self.kind) {
+            if self.kind == ReservationKind::View
+                && let catalog_store::ViewerSessionDestination::Board { id, .. } = draft.destination
+            {
+                self.preparation_failed(
+                    id,
+                    draft.capture_stamp.map(|stamp| stamp.installation),
+                    draft.capture_stamp,
+                    "invalidCapture",
+                )?;
+            }
+            return Err(error);
+        }
+        self.bind_validated(draft)
+    }
+
+    fn bind_validated(mut self, draft: Draft) -> Result<Guard, WriteFailure> {
         let entry = Entry {
             draft: Arc::new(draft),
             checkpoint: None,
@@ -119,6 +184,22 @@ impl Reservation {
         self.registry.changes().notify_waiters();
         Ok(guard)
     }
+}
+
+fn validate(draft: &Draft, kind: ReservationKind) -> Result<(), WriteFailure> {
+    let bytes =
+        serde_json::to_vec(&draft.destination).map_err(|_| WriteFailure::Rejected("invalidRequest"))?;
+    if bytes.len() > 4 * 1024 * 1024 {
+        return Err(WriteFailure::Capacity);
+    }
+    if draft.saved_at_ms < 0
+        || !valid_shape(draft)
+        || ReservationKind::of(draft) != kind
+        || (kind == ReservationKind::View && draft.activation_id.is_some())
+    {
+        return Err(WriteFailure::Rejected("invalidRequest"));
+    }
+    Ok(())
 }
 
 impl Drop for Reservation {

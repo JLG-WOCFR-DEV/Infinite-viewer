@@ -62,6 +62,15 @@ pub(super) struct Entry {
 }
 
 impl BoardWriteRegistry {
+    pub fn automatic_session_ready(&self) -> Result<bool, WriteFailure> {
+        let state = self.state.lock().map_err(|_| WriteFailure::Unavailable)?;
+        if let Some(failure) = state.session_outcome.blocking_failure()? {
+            return Err(failure);
+        }
+        let ready = state.session.is_none() && state.boards.is_empty();
+        drop(state);
+        Ok(ready)
+    }
     pub fn session_outcome(&self) -> Result<outcome::Snapshot, WriteFailure> {
         self.state
             .lock()

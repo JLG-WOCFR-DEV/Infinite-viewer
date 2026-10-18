@@ -10,6 +10,7 @@ use uuid::Uuid;
 pub enum Phase {
     Idle,
     Preparing,
+    PreparationFailed,
     Saving,
     Unconfirmed,
     Rejected,
@@ -21,6 +22,7 @@ pub enum Phase {
 struct Record {
     pub owner: Uuid,
     pub board: Option<Uuid>,
+    pub installation: Option<Uuid>,
     pub captured: Option<CaptureStamp>,
     pub phase: Phase,
     pub reason: Option<&'static str>,
@@ -38,13 +40,15 @@ pub struct Snapshot {
     pub captured_sequence: Option<String>,
     pub phase: Phase,
     pub reason: Option<&'static str>,
-    pub rejected: Option<Rejection>,
-    pub retired_rejection: Option<Rejection>,
+    pub rejected: Option<Failure>,
+    pub preparation_failure: Option<Failure>,
+    pub retired_rejection: Option<Failure>,
+    pub retired_preparation_failure: Option<Failure>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Rejection {
+pub struct Failure {
     pub checkpoint_id: Uuid,
     pub board_id: Option<Uuid>,
     pub installation_id: Option<Uuid>,
@@ -56,7 +60,7 @@ pub struct Rejection {
 pub struct Journal {
     sequence: u64,
     latest: Option<Record>,
-    rejected: Option<Record>,
+    blocked: Option<Record>,
     retired: Option<Record>,
     exhausted: bool,
 }
@@ -72,12 +76,14 @@ impl Journal {
             sequence: self.sequence.to_string(),
             checkpoint_id: record.map(|record| record.owner),
             board_id: record.and_then(|record| record.board),
-            installation_id: captured.map(|stamp| stamp.installation),
+            installation_id: record.and_then(|record| record.installation),
             captured_sequence: captured.map(|stamp| stamp.sequence.to_string()),
             phase: record.map_or(Phase::Idle, |record| record.phase),
             reason: record.and_then(|record| record.reason),
-            rejected: self.rejected.map(rejection).transpose()?,
-            retired_rejection: self.retired.map(rejection).transpose()?,
+            rejected: failure_of(self.blocked, Phase::Rejected)?,
+            preparation_failure: failure_of(self.blocked, Phase::PreparationFailed)?,
+            retired_rejection: failure_of(self.retired, Phase::Rejected)?,
+            retired_preparation_failure: failure_of(self.retired, Phase::PreparationFailed)?,
         })
     }
 
@@ -85,6 +91,7 @@ impl Journal {
         self.record(Record {
             owner,
             board: None,
+            installation: None,
             captured: None,
             phase: Phase::Preparing,
             reason: None,
@@ -103,19 +110,46 @@ impl Journal {
                 ViewerSessionDestination::Sources | ViewerSessionDestination::None => None,
             },
             captured: draft.capture_stamp,
+            installation: draft.capture_stamp.map(|stamp| stamp.installation),
             phase: Phase::Saving,
             reason: None,
             replaces: None,
         };
-        if let Some(rejected) = self.rejected
+        if let Some(rejected) = self.blocked
             && !covers(next, rejected)
         {
             if !replacing {
-                return Err(WriteFailure::CheckpointRejected(rejected.owner));
+                return Err(blocking_error(rejected));
             }
             next.replaces = Some(rejected.owner);
         }
         self.record(next)
+    }
+
+    pub fn preparation_failed(
+        &mut self,
+        owner: Uuid,
+        board: Uuid,
+        installation: Option<Uuid>,
+        captured: Option<CaptureStamp>,
+        reason: &'static str,
+    ) -> Result<(), WriteFailure> {
+        if self.matching(owner)?.phase != Phase::Preparing {
+            return Err(WriteFailure::Unavailable);
+        }
+        let failure = Record {
+            owner,
+            board: Some(board),
+            installation,
+            captured,
+            phase: Phase::PreparationFailed,
+            reason: Some(reason),
+            replaces: None,
+        };
+        self.record(failure)?;
+        // A failed recovery preparation must not erase the previously retained failure.
+        self.blocked.get_or_insert(failure);
+        Ok(())
     }
 
     pub fn transition(
@@ -137,25 +171,33 @@ impl Journal {
         }
         self.record(next)?;
         if phase == Phase::Rejected {
-            self.rejected = Some(next);
+            self.blocked = Some(next);
         } else if phase == Phase::Confirmed
-            && let Some(rejected) = self.rejected
+            && let Some(rejected) = self.blocked
         {
             if next.replaces == Some(rejected.owner) {
                 self.retired = Some(rejected);
-                self.rejected = None;
+                self.blocked = None;
             } else if covers(next, rejected) {
-                self.rejected = None;
+                self.blocked = None;
             }
         }
         Ok(())
     }
 
-    pub fn rejected_owner(&self) -> Result<Option<Uuid>, WriteFailure> {
+    pub fn blocking_failure(&self) -> Result<Option<WriteFailure>, WriteFailure> {
         if self.exhausted {
             return Err(WriteFailure::Unavailable);
         }
-        Ok(self.rejected.map(|record| record.owner))
+        Ok(self.blocked.map(blocking_error))
+    }
+
+    #[cfg(test)]
+    fn rejected_owner(&self) -> Result<Option<Uuid>, WriteFailure> {
+        self.blocking_failure().map(|failure| match failure {
+            Some(WriteFailure::CheckpointRejected(owner)) => Some(owner),
+            _ => None,
+        })
     }
 
     fn matching(&self, owner: Uuid) -> Result<Record, WriteFailure> {
@@ -186,6 +228,7 @@ impl Journal {
 
 fn covers(next: Record, rejected: Record) -> bool {
     rejected.board == next.board
+        && rejected.installation == next.installation
         && match (rejected.captured, next.captured) {
             (Some(failed), Some(saved)) => {
                 failed.installation == saved.installation && saved.sequence >= failed.sequence
@@ -195,11 +238,26 @@ fn covers(next: Record, rejected: Record) -> bool {
         }
 }
 
-fn rejection(record: Record) -> Result<Rejection, WriteFailure> {
-    Ok(Rejection {
+fn failure_of(record: Option<Record>, phase: Phase) -> Result<Option<Failure>, WriteFailure> {
+    record
+        .filter(|record| record.phase == phase)
+        .map(failure_snapshot)
+        .transpose()
+}
+
+fn blocking_error(record: Record) -> WriteFailure {
+    if record.phase == Phase::PreparationFailed {
+        WriteFailure::CheckpointPreparationFailed(record.owner)
+    } else {
+        WriteFailure::CheckpointRejected(record.owner)
+    }
+}
+
+fn failure_snapshot(record: Record) -> Result<Failure, WriteFailure> {
+    Ok(Failure {
         checkpoint_id: record.owner,
         board_id: record.board,
-        installation_id: record.captured.map(|stamp| stamp.installation),
+        installation_id: record.installation,
         captured_sequence: record.captured.map(|stamp| stamp.sequence.to_string()),
         reason: record.reason.ok_or(WriteFailure::Unavailable)?,
     })

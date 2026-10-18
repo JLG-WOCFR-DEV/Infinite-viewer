@@ -5,6 +5,8 @@ mod board_commands;
 mod board_note_commands;
 #[path = "board-publication.rs"]
 mod board_publication;
+#[path = "board-session-producer.rs"]
+mod board_session_producer;
 #[path = "board-session-tracking.rs"]
 mod board_session_tracking;
 #[path = "board-write-registry.rs"]
@@ -17,6 +19,8 @@ mod macos_trash;
 mod photo_edit;
 #[path = "trash-history-commands.rs"]
 mod trash_history_commands;
+#[path = "viewport-session-automatic.rs"]
+mod viewport_session_automatic;
 #[cfg(feature = "e2e")]
 use photo_edit::photo_e2e_export_copy;
 use photo_edit::{photo_edit_preview, photo_edit_read, photo_edit_save, photo_export_copy};
@@ -658,6 +662,8 @@ pub(crate) struct ViewportState {
     presentation_notify: Arc<Notify>,
     board_loop_started: AtomicBool,
     board_notify: Arc<Notify>,
+    session_loop_started: AtomicBool,
+    session_notify: Arc<Notify>,
     board_selection_actions: Mutex<()>,
     board_pending_gesture: Mutex<Option<viewport_board_gesture::PendingGesture>>,
     #[cfg(feature = "e2e")]
@@ -798,6 +804,8 @@ impl Default for ViewportState {
             presentation_notify: Arc::new(Notify::new()),
             board_loop_started: AtomicBool::new(false),
             board_notify: Arc::new(Notify::new()),
+            session_loop_started: AtomicBool::new(false),
+            session_notify: Arc::new(Notify::new()),
             board_selection_actions: Mutex::new(()),
             board_pending_gesture: Mutex::new(None),
             #[cfg(feature = "e2e")]
@@ -1157,6 +1165,7 @@ async fn viewport_sync_owned(
     let host = host_guard
         .as_mut()
         .ok_or_else(|| "viewport host was not initialized".to_owned())?;
+    viewport_session_automatic::configure(window.app_handle(), host, state);
     let result = host.sync(&payload);
     notify_pending_viewport_presentation(state, host);
     notify_viewport_animation(state, host);

@@ -30,7 +30,7 @@ impl NativeAdmission {
         self.try_activity()?.ok_or_else(|| CLOSED.into())
     }
 
-    fn try_activity(self: &Arc<Self>) -> Result<Option<Activity>, String> {
+    pub fn try_activity(self: &Arc<Self>) -> Result<Option<Activity>, String> {
         let mut state = self.state.lock().map_err(|_| UNAVAILABLE)?;
         if state.latest.is_some() || state.exclusive {
             return Ok(None);
@@ -38,6 +38,10 @@ impl NativeAdmission {
         state.active = state.active.checked_add(1).ok_or(UNAVAILABLE)?;
         drop(state);
         Ok(Some(Activity(Arc::new(ActivityLease(Arc::clone(self))))))
+    }
+
+    pub const fn changes(&self) -> &Notify {
+        &self.changed
     }
 
     /// Background intake waits without owning an activity. The caller may cancel this

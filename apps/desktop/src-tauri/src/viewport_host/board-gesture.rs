@@ -110,6 +110,8 @@ impl ViewportHost {
         }
         self.controller.set_zoom_limits([-8.0, 8.0]);
         self.board_content = None;
+        self.session_stream_input = None;
+        self.signal_session_change();
         self.refresh_note_contents();
         self.prepare_note_text();
         self.renderer.clear_overview();
@@ -380,6 +382,7 @@ impl ViewportHost {
             origins,
             active: false,
         })));
+        self.observe_board_session_camera();
         Ok(())
     }
     pub fn update_board_gesture(
@@ -405,6 +408,7 @@ impl ViewportHost {
                 {
                     self.renderer.clear_marquee();
                     self.board_edit_status = EditStatus::Idle;
+                    self.observe_board_session_camera();
                     return Err("document marquee was superseded".into());
                 }
                 let bounds = marquee.update(point, self.controller.camera.screen_to_world(point));
@@ -417,16 +421,19 @@ impl ViewportHost {
                 interaction: id,
                 context,
             } => {
-                self.check_board_gesture_context(context)?;
-                if id != interaction {
-                    return Err("document gesture identity changed".into());
-                }
-                self.controller.apply(ViewportInputEvent::PointerMove {
-                    x: point.x,
-                    y: point.y,
-                    dt_ms,
-                });
+                let current = self.board_gesture_context();
+                let result = crate::viewport_board_runtime::apply_board_pan_input(
+                    &mut self.controller,
+                    current,
+                    context,
+                    ViewportInputEvent::PointerMove {
+                        x: point.x,
+                        y: point.y,
+                        dt_ms,
+                    },
+                );
                 self.observe_board_session_camera();
+                result?;
                 self.board_gesture = Some(BoardGesture::Pan {
                     interaction: id,
                     context,
@@ -464,6 +471,7 @@ impl ViewportHost {
                     if !self.renderer.update_canvas_rects_batch(&self.queue, &updates) {
                         self.renderer
                             .update_canvas_rects_batch(&self.queue, &move_gesture.origins);
+                        self.finish_board_edit();
                         return Err("document gesture target left the scene".into());
                     }
                 }
@@ -486,15 +494,18 @@ impl ViewportHost {
                 Err("document marquee must finish through selection".into())
             }
             BoardGesture::Pan {
-                interaction: id,
+                interaction: _,
                 context,
             } => {
-                self.check_board_gesture_context(context)?;
-                if id != interaction {
-                    return Err("document gesture identity changed".into());
-                }
-                self.controller.apply(ViewportInputEvent::PointerUp);
+                let current = self.board_gesture_context();
+                let result = crate::viewport_board_runtime::apply_board_pan_input(
+                    &mut self.controller,
+                    current,
+                    context,
+                    ViewportInputEvent::PointerUp,
+                );
                 self.observe_board_session_camera();
+                result?;
                 Ok(None)
             }
             BoardGesture::Move(gesture) => {
@@ -529,6 +540,7 @@ impl ViewportHost {
             self.renderer
                 .update_canvas_rects_batch(&self.queue, &gesture.origins);
         }
+        self.observe_board_session_camera();
     }
     pub fn finish_board_edit(&mut self) {
         self.board_edit_status = EditStatus::Idle;
@@ -536,6 +548,7 @@ impl ViewportHost {
         if let Some(board) = &mut self.board_content {
             board.refresh();
         }
+        self.observe_board_session_camera();
         if let Some(notify) = &self.board_notify {
             notify.notify_one();
         }

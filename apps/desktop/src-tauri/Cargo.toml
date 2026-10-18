@@ -99,7 +99,7 @@ wgpu.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-tokio = { workspace = true, features = [ "macros" ] }
+tokio = { workspace = true, features = [ "macros", "test-util" ] }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

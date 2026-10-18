@@ -141,7 +141,7 @@ pub async fn save(
     write(app, operation).await
 }
 
-async fn write(app: &tauri::AppHandle, operation: Guard) -> Result<(), String> {
+pub async fn write(app: &tauri::AppHandle, operation: Guard) -> Result<(), String> {
     let path = crate::library_commands::catalog_database_path(app)?;
     let app = app.clone();
     operation
