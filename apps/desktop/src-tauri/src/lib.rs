@@ -217,6 +217,7 @@ macro_rules! desktop_invoke_handler {
             viewport_board::viewport_board_text_status,
             viewport_board::viewport_board_save,
             viewport_session_checkpoint::viewport_board_checkpoint_retry,
+            viewport_session_checkpoint::viewport_board_checkpoint_status,
             board_publication::viewport_board_camera_publication,
             viewport_board::viewport_board_leave,
             viewport_board_fit::viewport_board_fit,

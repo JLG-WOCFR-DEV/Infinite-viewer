@@ -71,6 +71,20 @@ pub async fn reconcile(
 }
 
 #[tauri::command]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects managed State by value"
+)]
+pub fn viewport_board_checkpoint_status(
+    state: tauri::State<'_, ViewportState>,
+) -> Result<crate::board_write_registry::session::outcome::Snapshot, String> {
+    state
+        .board_writes
+        .session_outcome()
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 pub async fn viewport_board_checkpoint_retry(
     app: tauri::AppHandle,
     checkpoint_id: Uuid,

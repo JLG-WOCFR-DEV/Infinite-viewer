@@ -25,6 +25,8 @@ pub mod activation;
 #[path = "board-session-reservation.rs"]
 mod reservation;
 pub use reservation::ReservationKind;
+#[path = "board-session-outcome.rs"]
+pub mod outcome;
 
 pub(super) struct Slot {
     id: Uuid,
@@ -60,6 +62,13 @@ pub(super) struct Entry {
 }
 
 impl BoardWriteRegistry {
+    pub fn session_outcome(&self) -> Result<outcome::Snapshot, WriteFailure> {
+        self.state
+            .lock()
+            .map_err(|_| WriteFailure::Unavailable)?
+            .session_outcome
+            .snapshot()
+    }
     pub fn admit_session(self: &Arc<Self>, draft: Draft, permit: WritePermit) -> Result<Guard, WriteFailure> {
         let kind = ReservationKind::of(&draft);
         self.reserve_session(kind, permit)?.bind(draft)
@@ -88,19 +97,30 @@ impl BoardWriteRegistry {
             return Err(WriteFailure::Unavailable);
         }
         let mut state = self.state.lock().map_err(|_| WriteFailure::Unavailable)?;
-        let Some(slot) = state.session.as_mut() else {
+        let Some(slot) = state.session.as_ref() else {
             return Ok(None);
         };
         if owner.is_some_and(|id| id != slot.id) {
             return Err(WriteFailure::ChangedEnvelope);
         }
-        let entry = slot.entry.as_mut().ok_or(WriteFailure::Pending)?;
+        let entry = slot.entry.as_ref().ok_or(WriteFailure::Pending)?;
         if entry.running {
             return Err(WriteFailure::Pending);
         }
+        let id = slot.id;
+        // A failed status transition must not leave an armed guard whose Drop would relock state.
+        state
+            .session_outcome
+            .transition(id, outcome::Phase::Saving, None)?;
+        let entry = state
+            .session
+            .as_mut()
+            .ok_or(WriteFailure::Unavailable)?
+            .bound_mut(id)?;
         entry.running = true;
-        let guard = Guard::new(Arc::clone(self), slot.id, entry, permit);
+        let guard = Guard::new(Arc::clone(self), id, entry, permit);
         drop(state);
+        self.changes().notify_waiters();
         Ok(Some(guard))
     }
 }
@@ -264,7 +284,7 @@ impl Guard {
             && let Some(reason) = rejection_reason(error)
         {
             return self
-                .remove()
+                .remove(outcome::Phase::Rejected, Some(reason))
                 .map_or_else(|e| e, |()| WriteFailure::Rejected(reason));
         }
         WriteFailure::Unconfirmed
@@ -281,10 +301,11 @@ impl Guard {
         let checkpoint = self.checkpoint.as_ref().ok_or("session envelope unavailable")?;
         let receipt = self.receipt.ok_or("session receipt unavailable")?;
         publish(checkpoint, receipt)?;
-        self.remove().map_err(|e| e.to_string())
+        self.remove(outcome::Phase::Confirmed, None)
+            .map_err(|e| e.to_string())
     }
 
-    fn remove(&mut self) -> Result<(), WriteFailure> {
+    fn remove(&mut self, phase: outcome::Phase, reason: Option<&'static str>) -> Result<(), WriteFailure> {
         let mut state = self
             .registry
             .state
@@ -293,6 +314,8 @@ impl Guard {
         if state.session.as_ref().is_none_or(|slot| slot.id != self.id) {
             return Err(WriteFailure::Unavailable);
         }
+        // Record the terminal result before release/wakeup, under this same metadata lock.
+        state.session_outcome.transition(self.id, phase, reason)?;
         state.session = None;
         self.finished = true;
         drop(state);
@@ -340,6 +363,9 @@ impl Drop for Guard {
             && let Ok(entry) = slot.bound_mut(self.id)
         {
             entry.running = false;
+            let _ = state
+                .session_outcome
+                .transition(self.id, outcome::Phase::Unconfirmed, None);
             drop(state);
             self.registry.write_changed.notify_waiters();
         }

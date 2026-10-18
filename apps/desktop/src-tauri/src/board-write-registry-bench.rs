@@ -120,6 +120,8 @@ fn optimized_board_write_registry_report() -> Result<(), Box<dyn std::error::Err
         "apps/desktop/src-tauri/src/board-write-queue.rs",
         "apps/desktop/src-tauri/src/board-session-write.rs",
         "apps/desktop/src-tauri/src/board-session-reservation.rs",
+        "apps/desktop/src-tauri/src/board-session-outcome.rs",
+        "apps/desktop/src-tauri/src/board-session-activation.rs",
         "apps/desktop/src-tauri/src/native-admission.rs",
         "apps/desktop/src-tauri/src/board-write-registry-bench.rs",
         "crates/catalog-store/src/board-operations.rs",

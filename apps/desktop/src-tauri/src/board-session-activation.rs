@@ -50,7 +50,7 @@ impl Drop for Prepared {
     fn drop(&mut self) {
         if let Some(mut operation) = self.operation.take() {
             // This type never exposes apply/prepare: no generation or SQLite write exists yet.
-            let _ = operation.remove();
+            let _ = operation.remove(super::outcome::Phase::Abandoned, None);
         }
     }
 }

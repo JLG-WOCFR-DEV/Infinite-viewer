@@ -23,6 +23,7 @@ pub mod session;
 struct RegistryState {
     boards: BTreeMap<Uuid, Entry>,
     session: Option<session::Slot>,
+    session_outcome: session::outcome::Journal,
 }
 
 #[derive(Clone, Deserialize)]
@@ -57,6 +58,8 @@ pub enum WriteFailure {
     Pending,
     #[error("session checkpoint {0} must complete before this document operation")]
     CheckpointBlocked(Uuid),
+    #[error("session checkpoint {0} was rejected; explicit view recovery is required")]
+    CheckpointRejected(Uuid),
     #[error("document operation envelope changed")]
     ChangedEnvelope,
     #[error("native document operation capacity exceeded")]

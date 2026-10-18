@@ -39,12 +39,19 @@ impl BoardWriteRegistry {
         if state.session.is_some() || !state.boards.is_empty() {
             return Err(WriteFailure::Pending);
         }
+        if kind == ReservationKind::View
+            && let Some(owner) = state.session_outcome.rejected_owner()?
+        {
+            return Err(WriteFailure::CheckpointRejected(owner));
+        }
+        state.session_outcome.begin(id)?;
         state.session = Some(Slot {
             id,
             kind,
             entry: None,
         });
         drop(state);
+        self.changes().notify_waiters();
         Ok(Reservation {
             registry: Arc::clone(self),
             id,
@@ -93,15 +100,23 @@ impl Reservation {
             .state
             .lock()
             .map_err(|_| WriteFailure::Unavailable)?;
-        let slot = state
+        state
             .session
-            .as_mut()
+            .as_ref()
             .filter(|slot| slot.id == self.id && slot.entry.is_none())
             .ok_or(WriteFailure::Unavailable)?;
+        // This exception belongs only to an explicit installed destination under the
+        // drained departure lease. A foreground capture cannot retire another installation.
+        let replacing = entry.draft.activation_id.is_some_and(|id| {
+            entry.draft.capture_stamp == Some(crate::board_session_tracking::CaptureStamp::initial(id))
+        }) && matches!(self.permit, Some(WritePermit::Departure(_)));
+        state.session_outcome.bind(self.id, &entry.draft, replacing)?;
+        let slot = state.session.as_mut().ok_or(WriteFailure::Unavailable)?;
         let permit = self.permit.take().ok_or(WriteFailure::Unavailable)?;
         let guard = Guard::new(Arc::clone(&self.registry), self.id, &entry, permit);
         slot.entry = Some(entry);
         drop(state);
+        self.registry.changes().notify_waiters();
         Ok(guard)
     }
 }
@@ -115,6 +130,9 @@ impl Drop for Reservation {
                 .as_ref()
                 .is_some_and(|slot| slot.id == self.id && slot.entry.is_none())
         {
+            let _ = state
+                .session_outcome
+                .transition(self.id, super::outcome::Phase::Abandoned, None);
             state.session = None;
             drop(state);
             self.registry.write_changed.notify_waiters();
