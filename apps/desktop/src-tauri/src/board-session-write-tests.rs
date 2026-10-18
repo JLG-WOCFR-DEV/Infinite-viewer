@@ -237,7 +237,7 @@ fn view_retry_retains_mode_and_keeps_the_original_content_envelope_applicable() 
         Ok(())
     })?;
     assert_eq!(window.context, context);
-    let content = registry.admit(request.clone(), WriteOrigin::Document)?;
+    let document_write = registry.admit(request.clone(), WriteOrigin::Document)?;
     assert!(
         !store
             .apply_board_operation(
@@ -249,7 +249,7 @@ fn view_retry_retains_mode_and_keeps_the_original_content_envelope_applicable() 
             )?
             .replayed
     );
-    content.finish()?;
+    document_write.finish()?;
     assert_eq!(store.board_document(id)?.revision, context.revision + 1);
     assert_eq!(store.reserve_viewer_session_generation()?, 2);
     Ok(())
