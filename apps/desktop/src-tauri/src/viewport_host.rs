@@ -677,6 +677,7 @@ impl ViewportHost {
                 self.compare_drag = None;
             }
         }
+        self.observe_board_session_camera();
         self.last_payload.clone_from(payload);
         self.renderer
             .set_board_light_theme(&self.queue, payload.theme == atlas_app::ThemeMode::Light);
@@ -795,6 +796,7 @@ impl ViewportHost {
                 board.note_fit_input(event, self.controller.is_dragging());
             }
             self.interrupt_gallery_input(event);
+            self.observe_board_session_camera();
             let crop_outcome = self.apply_crop_input(event)?;
             if let Some(committed) = crop_outcome.committed {
                 crop_update = Some(committed);
@@ -816,6 +818,7 @@ impl ViewportHost {
                 && !self.apply_compare_input(event)
             {
                 self.controller.apply(event);
+                self.observe_board_session_camera();
             }
             applied_events += 1;
         }
@@ -840,6 +843,7 @@ impl ViewportHost {
             self.controller.apply(ViewportInputEvent::Tick {
                 dt_ms: elapsed.as_secs_f32().min(0.05) * 1_000.0,
             });
+            self.observe_board_session_camera();
             self.sync_focus_neighbor_opacity();
         }
         let changed = self
@@ -1073,6 +1077,7 @@ impl ViewportHost {
     }
 
     fn render_current(&mut self) -> Result<ViewportSyncResult, String> {
+        self.observe_board_session_camera();
         let frame_started = Instant::now();
         let overview_selected = self
             .board_content
@@ -1099,6 +1104,7 @@ impl ViewportHost {
         );
         self.update_board_resize_handles()?;
         self.constrain_grid_camera();
+        self.observe_board_session_camera();
         self.prepare_gallery_frame();
         #[cfg(feature = "e2e")]
         self.record_gallery_trace();
@@ -1434,6 +1440,7 @@ impl ViewportHost {
             });
         if let Some(bounds) = bounds {
             self.controller.fit_world_rect(bounds, margin_px);
+            self.observe_board_session_camera();
         }
     }
 
@@ -1576,6 +1583,7 @@ impl ViewportHost {
                 };
                 let duration = Self::focus_transition_duration(self.last_payload.reduced_motion);
                 self.controller.animate_to_camera(target, duration);
+                self.observe_board_session_camera();
                 self.sync_focus_neighbor_opacity();
                 return;
             }
@@ -1681,6 +1689,7 @@ impl ViewportHost {
             }
             FocusInspectAction::Keep => {}
         }
+        self.observe_board_session_camera();
         self.sync_focus_neighbor_opacity();
     }
 
@@ -2081,6 +2090,7 @@ impl ViewportHost {
             .ok_or_else(|| "requested item is not present in the viewport scene".to_owned())?;
         self.controller
             .center_on(revealed_camera_center(self.controller.camera, rect, 24.0));
+        self.observe_board_session_camera();
         let payload = self.last_payload.clone();
         self.sync(&payload)
     }
@@ -2399,6 +2409,7 @@ impl ViewportHost {
 
     pub fn replay_input(&mut self, batch: ViewportInputBatch) -> ViewportReplayResult {
         let applied_events = self.controller.apply_all(batch.events);
+        self.observe_board_session_camera();
         ViewportReplayResult {
             applied_events,
             world_center: self.controller.camera.world_center.to_array(),

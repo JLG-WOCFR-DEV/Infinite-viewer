@@ -81,10 +81,15 @@ pub struct BoardWriteRegistry {
     #[cfg(feature = "e2e")]
     pub e2e_pause: Arc<crate::board_write_e2e::WritePause>,
     state: Mutex<RegistryState>,
-    session_changed: Notify,
+    write_changed: Notify,
 }
 
 impl BoardWriteRegistry {
+    /// Register and enable the notification before checking whether reservation is possible.
+    pub const fn changes(&self) -> &Notify {
+        &self.write_changed
+    }
+
     #[cfg(test)]
     pub fn admit(
         self: &Arc<Self>,
@@ -372,6 +377,7 @@ impl BoardWriteGuard {
         state.boards.remove(&self.request.board_id);
         self.finished = true;
         drop(state);
+        self.write_finished();
         Err(WriteFailure::Rejected(reason))
     }
 
@@ -391,7 +397,12 @@ impl BoardWriteGuard {
         state.boards.remove(&self.request.board_id);
         self.finished = true;
         drop(state);
+        self.write_finished();
         Ok(())
+    }
+
+    fn write_finished(&self) {
+        self.registry.changes().notify_waiters();
     }
 }
 

@@ -5,6 +5,8 @@ mod board_commands;
 mod board_note_commands;
 #[path = "board-publication.rs"]
 mod board_publication;
+#[path = "board-session-tracking.rs"]
+mod board_session_tracking;
 #[path = "board-write-registry.rs"]
 mod board_write_registry;
 mod catalog_migration;

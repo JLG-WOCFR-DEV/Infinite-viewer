@@ -16,6 +16,8 @@ pub struct Draft {
     pub saved_at_ms: i64,
     /// Native installation identity, never serialized into the durable session.
     pub activation_id: Option<uuid::Uuid>,
+    /// Exact captured native state; not part of the durable envelope or request hash.
+    pub capture_stamp: Option<crate::board_session_tracking::CaptureStamp>,
 }
 
 #[path = "board-session-activation.rs"]
@@ -116,6 +118,10 @@ pub struct Guard {
 }
 
 impl Guard {
+    pub fn capture_stamp(&self) -> Option<crate::board_session_tracking::CaptureStamp> {
+        self.draft.capture_stamp
+    }
+
     pub fn activation_id(&self) -> Option<uuid::Uuid> {
         self.draft.activation_id
     }
@@ -290,7 +296,7 @@ impl Guard {
         state.session = None;
         self.finished = true;
         drop(state);
-        self.registry.session_changed.notify_waiters();
+        self.registry.write_changed.notify_waiters();
         Ok(())
     }
 }
@@ -307,6 +313,12 @@ fn valid_shape(draft: &Draft) -> bool {
         ) => {
             !id.is_nil()
                 && draft.activation_id.is_none_or(|id| !id.is_nil())
+                && draft.capture_stamp.is_none_or(|stamp| {
+                    !stamp.installation.is_nil()
+                        && draft
+                            .activation_id
+                            .is_none_or(|id| stamp.installation == id && stamp.sequence == 0)
+                })
                 && active.is_none_or(|id| !id.uuid().is_nil())
                 && selection.exception_count() <= catalog_store::MAX_BOARD_SELECTION_EXCEPTIONS
                 && board.expected_revision <= i64::MAX.unsigned_abs()
@@ -314,7 +326,7 @@ fn valid_shape(draft: &Draft) -> bool {
                     .is_ok()
         }
         (ViewerSessionDestination::None | ViewerSessionDestination::Sources, None) => {
-            draft.activation_id.is_none()
+            draft.activation_id.is_none() && draft.capture_stamp.is_none()
         }
         _ => false,
     }
@@ -329,7 +341,7 @@ impl Drop for Guard {
         {
             entry.running = false;
             drop(state);
-            self.registry.session_changed.notify_waiters();
+            self.registry.write_changed.notify_waiters();
         }
     }
 }

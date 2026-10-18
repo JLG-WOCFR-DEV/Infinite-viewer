@@ -56,6 +56,10 @@ impl Drop for Prepared {
 }
 
 impl Installed {
+    pub fn capture_stamp(&self) -> Option<crate::board_session_tracking::CaptureStamp> {
+        self.operation.capture_stamp()
+    }
+
     /// Persist even if validation-transaction completion failed after the host changed.
     /// Call only after the host lock AND that transaction have been released.
     pub fn finish<T>(

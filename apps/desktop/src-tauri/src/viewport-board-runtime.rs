@@ -48,6 +48,7 @@ pub struct BoardWindow {
     pub truncated: bool,
     pub deleted: bool,
     session_activation: Option<SessionActivation>,
+    pub session_tracking: Option<crate::board_session_tracking::Tracking>,
     generation: u64,
     bounds: Option<BoardSpatialBounds>,
     cursor: Option<BoardSpatialCursor>,
@@ -67,6 +68,7 @@ impl BoardWindow {
             truncated: false,
             deleted: false,
             session_activation: None,
+            session_tracking: None,
             generation: 0,
             bounds: None,
             cursor: None,
@@ -97,6 +99,24 @@ impl BoardWindow {
             id,
             acknowledged: false,
         });
+        self.session_tracking = Some(crate::board_session_tracking::Tracking::new(id));
+    }
+    pub fn observe_session_camera(&mut self, camera: Camera) {
+        if let Some(tracking) = self.session_tracking.as_mut() {
+            tracking.observe_camera([camera.world_center.x, camera.world_center.y, camera.log2_zoom]);
+        }
+    }
+    pub fn acknowledge_session_capture(
+        &mut self,
+        captured: crate::board_session_tracking::CaptureStamp,
+        camera: Camera,
+    ) -> Result<bool, String> {
+        // Publication may follow camera input whose presentation failed. Observe the current
+        // native state before acknowledging the older capture, without relying on a rendered frame.
+        self.observe_session_camera(camera);
+        self.session_tracking.as_mut().map_or(Ok(false), |tracking| {
+            tracking.acknowledge(captured).map_err(str::to_owned)
+        })
     }
     pub fn needs_session_activation(&self, id: Uuid) -> Result<bool, String> {
         if self.context.id != id || self.deleted {

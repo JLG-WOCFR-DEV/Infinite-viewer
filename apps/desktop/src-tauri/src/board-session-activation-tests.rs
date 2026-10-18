@@ -4,8 +4,8 @@ use crate::{
     viewport_board_runtime::{BoardContext, BoardWindow},
 };
 use catalog_store::{
-    BoardCommand, BoardSelectionToken, ViewerSessionBoardCheckpoint, ViewerSessionDestination,
-    ViewerSessionRead, ViewerSessionRestoredDestination,
+    BoardCommand, BoardSelectionToken, ViewerSessionDestination, ViewerSessionRead,
+    ViewerSessionRestoredDestination,
 };
 use std::time::Duration;
 use uuid::Uuid;
@@ -30,20 +30,19 @@ fn fixture() -> Result<(CatalogStore, Draft, BoardContext), Box<dyn std::error::
         revision: 0,
         scope_generation: 1,
     };
-    let draft = Draft {
-        destination: ViewerSessionDestination::Board {
-            id,
-            selection: BoardSelectionToken::all(),
-            active: None,
-        },
-        board: Some(ViewerSessionBoardCheckpoint {
-            camera_mode: catalog_store::ViewerSessionCameraMode::Document,
-            expected_revision: 0,
-            camera: store.board_document(id)?.camera,
+    let mut draft = crate::viewport_session_checkpoint::Capture {
+        context,
+        camera: store.board_document(id)?.camera,
+        selection: BoardSelectionToken::all(),
+        active: None,
+        // A previous installation of the same board must not supply the new identity.
+        stamp: Some(crate::board_session_tracking::CaptureStamp {
+            installation: Uuid::new_v4(),
+            sequence: 17,
         }),
-        saved_at_ms: 42,
-        activation_id: Some(Uuid::new_v4()),
-    };
+    }
+    .into_draft(Some(Uuid::new_v4()))?;
+    draft.saved_at_ms = 42;
     Ok((store, draft, context))
 }
 async fn departure(registry: &Arc<BoardWriteRegistry>) -> Result<(Departure, DeparturePhase), String> {
@@ -214,6 +213,12 @@ async fn failed_publication_reuses_generation_and_activation_until_marker_is_ack
         window.set_session_activation(activation);
         window
     })?;
+    let captured = installed.capture_stamp().ok_or("missing installation stamp")?;
+    assert_eq!(captured.installation, activation);
+    assert_eq!(captured.sequence, 0);
+    let tracking = window.session_tracking.as_mut().ok_or("tracking")?;
+    tracking.observe_camera([0.0, 0.0, 0.0]);
+    tracking.observe_camera([10.0, 20.0, 1.0]);
     assert!(
         installed
             .finish(&mut store, Ok(()), |_, _, _| Err("emit failed".into()))
@@ -228,13 +233,21 @@ async fn failed_publication_reuses_generation_and_activation_until_marker_is_ack
         .resume_session(WritePermit::Departure(phase.clone()))?
         .ok_or("lost owner")?;
     assert_eq!(retry.activation_id(), Some(activation));
+    assert_eq!(retry.capture_stamp(), Some(captured));
     let receipt = retry.apply(&mut store)?;
     assert!(receipt.replayed);
     assert_eq!(receipt.generation, 1);
     retry.acknowledge(|checkpoint, _| {
         assert_eq!(checkpoint.saved_at_ms, 42);
-        window.acknowledge_session_activation(activation)
+        window.acknowledge_session_activation(activation)?;
+        window
+            .session_tracking
+            .as_mut()
+            .ok_or("tracking")?
+            .acknowledge(captured)?;
+        Ok(())
     })?;
+    assert!(window.session_tracking.as_ref().ok_or("tracking")?.dirty());
     // The same runtime decision used by host capture prevents a new checkpoint on resync.
     window.rescope(BoardContext {
         scope_generation: 2,

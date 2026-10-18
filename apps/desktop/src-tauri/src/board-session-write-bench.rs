@@ -91,6 +91,7 @@ fn measure(count: u32) -> Result<Vec<serde_json::Value>, Box<dyn std::error::Err
                         )?,
                     }),
                     activation_id: None,
+                    capture_stamp: None,
                     saved_at_ms: i64::from(sample) + 10,
                 };
                 let tick = Instant::now();

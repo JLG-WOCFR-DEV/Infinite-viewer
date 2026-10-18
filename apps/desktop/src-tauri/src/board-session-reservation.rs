@@ -117,7 +117,7 @@ impl Drop for Reservation {
         {
             state.session = None;
             drop(state);
-            self.registry.session_changed.notify_waiters();
+            self.registry.write_changed.notify_waiters();
         }
     }
 }

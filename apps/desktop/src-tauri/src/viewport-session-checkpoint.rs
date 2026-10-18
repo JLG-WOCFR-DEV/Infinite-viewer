@@ -23,6 +23,7 @@ pub struct Capture {
     pub camera: BoardCamera,
     pub selection: BoardSelectionToken,
     pub active: Option<BoardNodeId>,
+    pub stamp: Option<crate::board_session_tracking::CaptureStamp>,
 }
 
 impl Capture {
@@ -47,6 +48,9 @@ impl Capture {
             }),
             saved_at_ms,
             activation_id,
+            capture_stamp: activation_id
+                .map(crate::board_session_tracking::CaptureStamp::initial)
+                .or(self.stamp),
         })
     }
 }
@@ -101,12 +105,12 @@ pub async fn save(
         .reserve_session(ReservationKind::Document, permit)
         .map_err(|e| e.to_string())?;
     let capture = {
-        let guard = state.host.lock().await;
+        let mut guard = state.host.lock().await;
         if generation.is_some_and(|value| state.scene_request_generation.load(Ordering::Acquire) != value) {
             return Err("viewport scene was superseded by a newer request".into());
         }
         guard
-            .as_ref()
+            .as_mut()
             .map(crate::viewport_host::ViewportHost::board_session_capture)
             .transpose()?
             .flatten()
@@ -131,8 +135,9 @@ async fn write(app: &tauri::AppHandle, operation: Guard) -> Result<(), String> {
             let mut store =
                 CatalogStore::open(&CatalogStoreConfig::local_default(path)).map_err(|e| e.to_string())?;
             let activation = operation.activation_id();
+            let stamp = operation.capture_stamp();
             operation.apply(&mut store).map_err(|e| e.to_string())?;
-            operation.acknowledge(|checkpoint, receipt| publish(&app, checkpoint, receipt, activation))
+            operation.acknowledge(|checkpoint, receipt| publish(&app, checkpoint, receipt, activation, stamp))
         })
         .await
         .map_err(|e| e.to_string())?
@@ -143,6 +148,7 @@ pub fn publish(
     checkpoint: &ViewerSessionCheckpoint,
     receipt: ViewerSessionReceipt,
     activation: Option<Uuid>,
+    stamp: Option<crate::board_session_tracking::CaptureStamp>,
 ) -> Result<(), String> {
     let (ViewerSessionDestination::Board { id, .. }, Some(board)) =
         (&checkpoint.destination, checkpoint.board)
@@ -187,6 +193,11 @@ pub fn publish(
             .as_mut()
             .ok_or("native activation host is unavailable")?
             .acknowledge_board_activation(*id, activation)?;
+    }
+    if let Some(stamp) = stamp
+        && let Some(host) = state.host.blocking_lock().as_mut()
+    {
+        host.acknowledge_board_session_capture(*id, stamp)?;
     }
     Ok(())
 }

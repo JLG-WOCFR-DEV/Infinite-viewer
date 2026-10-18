@@ -236,6 +236,7 @@ pub async fn open(
         // with_board_revision commits AFTER its callback. Even if that commit failed,
         // an installed board is an obligation; never return before checkpoint reconciliation.
         if let Some(installed) = installed {
+            let stamp = installed.capture_stamp();
             installed.finish(
                 &mut store,
                 installation_result,
@@ -245,6 +246,7 @@ pub async fn open(
                         checkpoint,
                         receipt,
                         Some(activation),
+                        stamp,
                     )
                 },
             )

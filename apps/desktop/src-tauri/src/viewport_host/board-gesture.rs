@@ -99,6 +99,7 @@ impl ViewportHost {
     pub fn freeze_board_departure(&mut self) {
         self.cancel_board_gesture();
         self.controller.cancel_camera_transition();
+        self.observe_board_session_camera();
         if let Some(board) = &mut self.board_content {
             board.interrupt_fit();
         }
@@ -133,6 +134,7 @@ impl ViewportHost {
             }
         }
         self.controller.cancel_motion();
+        self.observe_board_session_camera();
         if let Some(notify) = &self.board_notify {
             notify.notify_one();
         }
@@ -187,6 +189,7 @@ impl ViewportHost {
                 x: point.x,
                 y: point.y,
             });
+            self.observe_board_session_camera();
             self.board_gesture = Some(BoardGesture::Pan { interaction, context });
             return Ok(None);
         };
@@ -334,6 +337,7 @@ impl ViewportHost {
                 x: candidate.point.x,
                 y: candidate.point.y,
             });
+            self.observe_board_session_camera();
             self.board_gesture = Some(BoardGesture::Pan {
                 interaction: candidate.interaction,
                 context: candidate.selection.context,
@@ -422,6 +426,7 @@ impl ViewportHost {
                     y: point.y,
                     dt_ms,
                 });
+                self.observe_board_session_camera();
                 self.board_gesture = Some(BoardGesture::Pan {
                     interaction: id,
                     context,
@@ -489,6 +494,7 @@ impl ViewportHost {
                     return Err("document gesture identity changed".into());
                 }
                 self.controller.apply(ViewportInputEvent::PointerUp);
+                self.observe_board_session_camera();
                 Ok(None)
             }
             BoardGesture::Move(gesture) => {

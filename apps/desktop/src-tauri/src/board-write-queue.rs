@@ -78,7 +78,7 @@ impl QueuedWrite {
         loop {
             // Enable before observing the slot: publication between observation and await must
             // not lose its wakeup. No registry or host lock crosses this await.
-            let notified = registry.session_changed.notified();
+            let notified = registry.changes().notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
             let blocked_by = {

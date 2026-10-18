@@ -39,6 +39,7 @@ fn measure(count: u32) -> Result<(serde_json::Value, Vec<serde_json::Value>), Bo
                         camera_mode: mode,
                     }),
                     activation_id: None,
+                    capture_stamp: None,
                     saved_at_ms: i64::from(sample) + 10,
                 };
                 let tick = Instant::now();

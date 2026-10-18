@@ -151,6 +151,10 @@ impl ViewportHost {
             .board_selections
             .get(&request.context.id)
             .is_none_or(|s| s.token != request.token || s.active != request.active);
+        let session_changed = changed
+            && (self.board_selections.contains_key(&request.context.id)
+                || request.token != catalog_store::BoardSelectionToken::default()
+                || request.active.is_some());
         self.board_selections.insert(
             request.context.id,
             BoardSelectionMemory {
@@ -164,6 +168,14 @@ impl ViewportHost {
                 },
             },
         );
+        if session_changed
+            && let Some(tracking) = self
+                .board_content
+                .as_mut()
+                .and_then(|board| board.session_tracking.as_mut())
+        {
+            tracking.changed();
+        }
         self.refresh_board_selection();
         Ok(true)
     }
@@ -275,6 +287,7 @@ impl ViewportHost {
         self.last_payload.layout_mode = LayoutMode::Canvas;
         self.controller.center_on(DVec2::new(camera.x, camera.y));
         self.controller.camera.log2_zoom = camera.log2_zoom;
+        self.observe_board_session_camera();
         self.renderer.set_layout(&self.queue, LayoutMode::Canvas, 1);
         self.renderer.set_scene(&self.queue, &[]);
         self.renderer.clear_overview();
@@ -307,12 +320,13 @@ impl ViewportHost {
         Ok(())
     }
     pub fn board_session_capture(
-        &self,
+        &mut self,
     ) -> Result<Option<crate::viewport_session_checkpoint::Capture>, String> {
+        self.observe_board_session_camera();
         let Some((context, camera)) = self.board_bookmark()? else {
             return Ok(None);
         };
-        Ok(Some(self.capture_board_session(context, camera)))
+        self.capture_board_session(context, camera).map(Some)
     }
     pub fn board_activation_capture(
         &self,
@@ -324,20 +338,45 @@ impl ViewportHost {
         {
             return Ok(None);
         }
-        Ok(Some(self.capture_board_session(context, camera)))
+        self.capture_board_session(context, camera).map(Some)
     }
     fn capture_board_session(
         &self,
         context: BoardContext,
         camera: BoardCamera,
-    ) -> crate::viewport_session_checkpoint::Capture {
+    ) -> Result<crate::viewport_session_checkpoint::Capture, String> {
         let selection = self.board_selections.get(&context.id);
-        crate::viewport_session_checkpoint::Capture {
+        let stamp = self
+            .board_content
+            .as_ref()
+            .filter(|board| board.context.id == context.id)
+            .and_then(|board| board.session_tracking.as_ref())
+            .map(crate::board_session_tracking::Tracking::capture)
+            .transpose()?;
+        Ok(crate::viewport_session_checkpoint::Capture {
             context,
             camera,
             selection: selection.map(|memory| memory.token.clone()).unwrap_or_default(),
             active: selection.and_then(|memory| memory.active),
+            stamp,
+        })
+    }
+    pub(super) fn observe_board_session_camera(&mut self) {
+        if let Some(board) = self.board_content.as_mut() {
+            board.observe_session_camera(self.controller.camera);
         }
+    }
+    pub fn acknowledge_board_session_capture(
+        &mut self,
+        board_id: uuid::Uuid,
+        stamp: crate::board_session_tracking::CaptureStamp,
+    ) -> Result<bool, String> {
+        self.board_content
+            .as_mut()
+            .filter(|board| board.context.id == board_id)
+            .map_or(Ok(false), |board| {
+                board.acknowledge_session_capture(stamp, self.controller.camera)
+            })
     }
     pub fn acknowledge_board_activation(
         &mut self,
@@ -432,6 +471,7 @@ impl ViewportHost {
         if let Some(board) = &mut self.board_content {
             board.mark_fit_applied(request);
         }
+        self.observe_board_session_camera();
         true
     }
     pub const fn resume_board_scope_after_failed_open(&mut self, generation: u64) {

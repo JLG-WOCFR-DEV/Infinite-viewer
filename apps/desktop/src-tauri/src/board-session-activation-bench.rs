@@ -59,6 +59,7 @@ async fn optimized_activation_report() -> Result<(), Box<dyn std::error::Error>>
                     }),
                     saved_at_ms: i64::from(sample) + 10,
                     activation_id: Some(activation),
+                    capture_stamp: None,
                 };
                 let prepared = registry.prepare_activation(draft, WritePermit::Departure(phase.clone()))?;
                 let mut installed = None;
