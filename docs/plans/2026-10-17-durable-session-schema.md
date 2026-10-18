@@ -1,8 +1,8 @@
 # Session durable — proposition de schéma 28
 
 Proposition complémentaire au [contrat de cycle de vie](2026-10-17-board-lifecycle-review.md).
-Le propriétaire exclusif du catalogue est déjà acquis avant migration. Ce lot prépare uniquement
-le socle Rust/SQLite ; aucun appel automatique du runtime n'est activé par la migration.
+Le propriétaire exclusif du catalogue est déjà acquis avant migration. Cette proposition définit
+le socle Rust/SQLite ; la migration ne déclenche aucun appel automatique du runtime.
 
 ## Stockage et génération
 
@@ -24,17 +24,30 @@ le socle Rust/SQLite ; aucun appel automatique du runtime n'est activé par la m
 
 ## Transaction
 
-L'enveloppe comprend génération, destination, et, pour un board, révision attendue et caméra native.
-Une date logique fait partie de l'enveloppe immuable. La transaction `IMMEDIATE` vérifie génération,
-reçu puis révision. Elle valide strictement le prédicat et l'actif sur le document complet. Elle
-modifie la caméra et incrémente la révision uniquement si la caméra diffère ; elle enregistre ensuite
-la session et son reçu avant le commit commun. Aucun historique ni reçu de commande n'est évincé.
-Le reçu émet la même preuve de transition caméra que `SaveCamera`, seulement à la révision courante.
-Un replay après une mutation de contenu ne peut pas produire cette preuve.
+L'enveloppe comprend génération, destination, et, pour un board, révision attendue, caméra native
+et mode caméra immuable. La date logique fait également partie de l'enveloppe. La transaction
+`IMMEDIATE` vérifie génération, reçu puis révision. Elle valide strictement le prédicat et l'actif
+sur le document complet, puis écrit caméra, session et reçu dans le même commit.
+
+- `Document` conserve le comportement initial : une caméra différente avance la révision et
+  `updated_at`. Le reçu peut émettre la preuve de transition caméra de `SaveCamera`, seulement à la
+  révision courante. Un replay après une mutation de contenu ne peut pas produire cette preuve.
+- `View` change la caméra sans avancer la révision de contenu ni `updated_at`, et n'émet aucune
+  preuve de transition. Une commande de contenu préparée à la révision capturée reste donc valide.
+  La validation de révision attendue reste stricte pour une nouvelle écriture ; un changement de
+  contenu concurrent n'est pas rebasé. Plusieurs sauvegardes à la même révision sont ordonnées par
+  la génération de session.
+
+Le mode appartient au hash de requête. `Document` est omis de l'encodage pour conserver exactement
+les octets des anciennes enveloppes ; `View` encode `camera_mode: "view"`. Le schéma reste 28 et le
+format de session 1 : le hash durable est opaque, et la caméra courante est relue depuis le document.
+Aucun historique ni reçu de commande n'est évincé dans l'un ou l'autre mode.
 
 `none` et `sources` ne changent aucune caméra. Le départ du board précédent reste drainé et sauvegardé
-avant installation du suivant ; un échec d'installation ne publie pas sa destination. Le raccordement
-au registre natif et à l'arbitre des intentions est un lot suivant, nécessaire avant activation.
+avant installation du suivant. Une installation non engagée ne publie pas sa destination ; après
+engagement natif, son checkpoint reste dû malgré une erreur ultérieure (contrat de cycle de vie, §16).
+Le registre natif et l'activation durable d'un board sont raccordés. Les destinations Sources/None
+explicites depuis le runtime, l'arbitre global et les déclenchements automatiques restent à intégrer.
 
 ## Lecture et normalisation
 
@@ -92,3 +105,7 @@ La sélection explicite de 100k coûte encore p95 251,87 ms pour le checkpoint a
 127,55 ms pour la lecture/restauration ; ce coût demeure ouvert avant activation native.
 Le [raccordement restant](../../artifacts/v1-finalisation/durable-session-2026-10-17/next-runtime-notes.md)
 couvre enveloppes natives, fin de mouvement, coalescence et arbitre des intentions.
+
+Le mode `View` est implémenté par `1057c04` dans le catalogue et le registre natif. Les chemins runtime
+d'activation, de départ et de sauvegarde existants restent en mode `Document` ; aucun déclenchement
+automatique nouveau n'est activé. [Contrat, revue et qualification du mode](2026-10-17-board-lifecycle-review.md#17-checkpoint-de-vue-sans-nouvelle-révision--18-octobre).

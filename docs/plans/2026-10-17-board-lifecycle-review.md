@@ -729,3 +729,70 @@ Ce lot ne persiste pas Sources/None depuis les transitions transitoires du chrom
 checkpoints automatiques et ne lance pas de restauration au démarrage. Restent fin de mouvement,
 sélection et coalescence, ordre des enveloppes utilisateur autour des révisions caméra, arbitre
 global et reprise intégrée. La V1 et la distribution signée restent ouvertes.
+
+## 17. Checkpoint de vue sans nouvelle révision : 18 octobre
+
+`1057c04` ajoute le mode immuable `View` au checkpoint catalogue et à son propriétaire natif.
+La caméra et la session sont écrites atomiquement, sans avancer la révision du contenu ni sa date de
+modification. L'historique, Rétablir, les pages et les curseurs spatiaux restent valides. Une commande
+préparée avant la sauvegarde conserve son UUID, sa révision et son contenu ; elle peut ensuite être
+appliquée telle quelle. Une vraie modification de contenu continue de rendre une ancienne révision
+invalide. Le mode `Document` conserve son comportement précédent et ses octets d'encodage.
+
+Le mode appartient au hash immuable : à génération identique, changer de mode est un conflit même
+si la caméra est identique. Une génération plus récente gagne à révision constante ; le replay d'une
+ancienne génération ne rembobine pas la caméra. Aucun changement de schéma 28 ou de format 1.
+
+La [revue Astra en lecture seule](../../artifacts/v1-finalisation/session-view-mode-2026-10-18/astra-review.json)
+ne relève pas de défaut produit concret pour ce lot catalogue/registre. Les
+[preuves locales](../../artifacts/v1-finalisation/session-view-mode-2026-10-18/checkpoint.json)
+couvrent neuf nouveaux tests catalogue et un test de propriétaire natif : octets historiques,
+conflits de mode, ordonnancement, lectures froides et chaudes, continuité spatiale, rollback,
+perte de réponse et de publication, puis application de la commande initiale inchangée. Les tests
+parents provoquent de vrais arrêts d'un processus enfant aux cinq frontières de sauvegarde.
+Suites complètes : 314 tests catalogue réussis, 25 ignorés ;
+299 tests application réussis, 19 ignorés. Les 107 cas navigateur passent,
+sans fermer le rouge Photo historique. Typage, oxfmt, oxlint, rustfmt, compilation hors E2E et Clippy
+strict passent. React Doctor reste à 82/100, zéro erreur et 29 avertissements. Les rapports frontend
+et navigateur précèdent uniquement les derniers ajustements Rust explicités dans le manifeste.
+Après les suites complètes, Clippy a demandé de distinguer deux noms locaux dans le nouveau test.
+Le renommage est vérifié octet par octet, puis couvert par le test exact, rustfmt et Clippy strict ;
+aucune assertion ni ligne de production n'a changé. La référence qualifiée est `f7717de`.
+Les premières erreurs restent conservées.
+
+Les [trois contrôles interrompus par délai](../../artifacts/v1-finalisation/session-view-mode-2026-10-18/interrupted-jobs.json)
+restent conservés. Leurs résumés bruts peuvent encore indiquer « running », mais Portly a confirmé
+leur sortie 124. Les contrôles manquants ont été repris séparément ; seuls les trois contrôles
+effectivement terminés du premier lot qualité sont réutilisés. Aucun timeout ne vaut réussite.
+
+[1 024 mesures optimisées appariées](../../artifacts/v1-finalisation/session-view-mode-2026-10-18/optimized/benchmark.json)
+comparent `Document` et `View` dans le même exécutable, avec caméra différente à chaque écriture.
+Chaque ligne contient 128 échantillons ; l'ordre des paires alterne. Connexion neuve, admission au
+registre, normalisation de l'actif, réservation, checkpoint et acquittement local sont inclus.
+La préparation du corpus par les commandes publiques est chronométrée séparément.
+L'[analyse des durées](../../artifacts/v1-finalisation/session-view-mode-2026-10-18/benchmark-analysis.json)
+sépare ces fixtures, les échantillons et le temps des boucles incluant les copies de capture exclues.
+
+| Éléments | Sélection | Mode     | p50 ms | p95 ms | p99 ms | Maximum ms |
+| -------- | --------- | -------- | ------ | ------ | ------ | ---------- |
+| 1 000    | compacte  | document | 3,16   | 5,56   | 10,48  | 23,78      |
+| 1 000    | compacte  | view     | 3,12   | 5,47   | 7,46   | 22,03      |
+| 1 000    | explicite | document | 4,62   | 7,59   | 7,95   | 8,76       |
+| 1 000    | explicite | view     | 4,48   | 7,06   | 8,65   | 9,40       |
+| 100 000  | compacte  | document | 44,22  | 88,40  | 128,63 | 166,99     |
+| 100 000  | compacte  | view     | 43,14  | 83,28  | 94,37  | 159,67     |
+| 100 000  | explicite | document | 149,14 | 282,28 | 501,97 | 516,14     |
+| 100 000  | explicite | view     | 152,52 | 313,12 | 403,16 | 618,30     |
+
+Ces mesures excluent copie de capture, host réel, GPU, transport de publication, IPC, concurrence,
+déclenchement automatique et fermeture. Elles comparent deux modes d'un même build, sans constituer
+un avant/après historique. Les autres charges du Mac restent non maîtrisées ; aucun budget n'est
+modifié ou qualifié et les pointes antérieures restent ouvertes.
+
+Aucun exécutable applicatif n'est reconstruit dans ce lot et aucune session graphique n'est sondée.
+Le candidat E2E reste `5e061c7`, avec ses limites de recette native. Le runtime existant reste en
+mode `Document`. Le [raccordement suivant](../../artifacts/v1-finalisation/session-view-mode-2026-10-18/next-runtime-notes.md)
+doit réserver le slot avant capture, conserver les commandes en attente avec leur enveloppe exacte,
+exposer la reprise d'un checkpoint bloquant et acquitter seulement la séquence dirty capturée.
+Il doit ordonner les publications par génération et mesurer la fin d'activité wheel/pinch native.
+Sources/None explicites, arbitre global, restauration au démarrage et distribution restent ouverts.

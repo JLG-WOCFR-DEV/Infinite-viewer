@@ -32,6 +32,17 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   Le `.app` non signé reste celui de `e8b71bb`, avec 14 fichiers ; il doit être réassemblé avec le candidat
   retenu. [Assemblage antérieur et deux intégrations Magika réelles](../artifacts/v1-finalisation/native-rebuild-2026-10-17/checkpoint.json).
   macOS 14 reste un minimum technique provisoire ; ces preuves ne qualifient pas l'application installée ou signée.
+- **Mode de sauvegarde View, sources `1057c04`** : le catalogue et le registre natif peuvent sauvegarder
+  caméra et sélection atomiquement sans avancer la révision de contenu, sa date ou son historique.
+  Les commandes déjà préparées gardent leur enveloppe ; `Document` conserve le comportement et les
+  octets historiques. Ce mode prépare la sauvegarde automatique, qui reste à raccorder.
+  [Revue Astra et preuves locales](../artifacts/v1-finalisation/session-view-mode-2026-10-18/checkpoint.json) :
+  314 tests catalogue, 299 tests application, 107 cas navigateur et contrôles stricts réussis.
+  Les timeouts antérieurs sont conservés et distingués des reprises terminées. Le rouge Photo reste ouvert.
+  [1 024 mesures optimisées et leurs limites](plans/2026-10-17-board-lifecycle-review.md#17-checkpoint-de-vue-sans-nouvelle-révision--18-octobre)
+  ne qualifient aucun budget. Aucun binaire applicatif ni parcours natif nouveau : le candidat E2E reste
+  celui de `5e061c7`. Restent réservation avant capture, coalescence, attente des commandes, reprise
+  visible après erreur, déclenchement natif et restauration intégrée.
 - **Activation durable du board** : `5e061c7` conserve la phase native jusqu'au checkpoint de la nouvelle
   installation. Une réserve annulée avant engagement n'écrit rien ; après engagement, la sauvegarde
   reste due malgré supersession, disparition de l'IPC ou erreur après installation. L'UUID natif et
@@ -51,6 +62,10 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   puis terminé à [100 réussis sur 101 sur `24ea156`](../artifacts/v1-finalisation/board-text-host-2026-10-17/browser-final/counts.json).
   Un double-clic Photo laisse le zoom sur « ajuster » au lieu de 100 %. Le frontend est inchangé entre ces
   deux commits ; la cause reste ouverte et les passages ultérieurs ne ferment pas ce rouge.
+  Le [diagnostic instrumenté du 18 octobre](../artifacts/v1-finalisation/photo-inspect-probe-2026-10-18/trace-analysis.json)
+  observe neuf séquences complètes correctes, avec double-clics reçus et surface stable. Le dixième
+  scénario est sauté après un timeout de préparation de 30 secondes ; la campagne reste incomplète.
+  Aucun correctif produit ni allongement de délai, et aucune reproduction du défaut de zoom.
   Le candidat `9a78a60` passe ensuite [101/101 cas navigateur](../artifacts/v1-finalisation/board-note-editor-2026-10-17/browser/counts.json),
   avec les neuf changements de fichiers TypeScript décrits ci-dessous. Aucun correctif Photo n’a été appliqué.
   Le lot éditeur de notes `85c7a3a` passe ensuite [105/105 cas navigateur](../artifacts/v1-finalisation/board-note-ui-2026-10-17/browser/counts.json),
