@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
-import { Effect, Schema } from 'effect';
+import { Effect, Either, Schema } from 'effect';
+import { decodeCheckpointBlockage } from './board-document-service';
 import {
   BoardSizePayloadSchema,
   BoardGestureContextSchema,
@@ -50,30 +51,36 @@ export async function readBoardSizeContext(boardContext: ViewportBoardContext) {
   );
 }
 export async function resizeBoardSelection(payload: BoardSizePayload) {
-  return Effect.runPromise(
-    Effect.gen(function* () {
-      const request = yield* Schema.decodeUnknown(BoardSizePayloadSchema)(payload);
-      const raw = yield* Effect.tryPromise({
-        try: () => call('viewport_board_scale_selected', { payload: request }),
-        catch: (cause) => new Error('Le redimensionnement n’a pas pu être confirmé.', { cause }),
-      });
-      const result = yield* Schema.decodeUnknown(BoardGestureResultSchema)(raw);
-      if (
-        !result.document ||
-        result.document.boardId.toLowerCase() !== request.context.boardId.toLowerCase() ||
-        result.document.operationId.toLowerCase() !== request.interactionId.toLowerCase()
-      )
-        return yield* Effect.fail(new Error('Le reçu concerne une autre transformation.'));
-      if (
-        result.selection &&
-        (!result.document ||
-          result.selection.boardId.toLowerCase() !== result.document.boardId.toLowerCase() ||
-          result.selection.revision !== result.document.revision)
-      )
-        return yield* Effect.fail(new Error('La sélection du reçu concerne une autre révision.'));
-      return result;
-    }),
+  const answer = await Effect.runPromise(
+    Effect.either(
+      Effect.gen(function* () {
+        const request = yield* Schema.decodeUnknown(BoardSizePayloadSchema)(payload);
+        const raw = yield* Effect.tryPromise({
+          try: () => call('viewport_board_scale_selected', { payload: request }),
+          catch: (cause) =>
+            decodeCheckpointBlockage(cause, request.context.boardId, request.interactionId) ??
+            new Error('Le redimensionnement n’a pas pu être confirmé.', { cause }),
+        });
+        const result = yield* Schema.decodeUnknown(BoardGestureResultSchema)(raw);
+        if (
+          !result.document ||
+          result.document.boardId.toLowerCase() !== request.context.boardId.toLowerCase() ||
+          result.document.operationId.toLowerCase() !== request.interactionId.toLowerCase()
+        )
+          return yield* Effect.fail(new Error('Le reçu concerne une autre transformation.'));
+        if (
+          result.selection &&
+          (!result.document ||
+            result.selection.boardId.toLowerCase() !== result.document.boardId.toLowerCase() ||
+            result.selection.revision !== result.document.revision)
+        )
+          return yield* Effect.fail(new Error('La sélection du reçu concerne une autre révision.'));
+        return result;
+      }),
+    ),
   );
+  if (Either.isLeft(answer)) throw answer.left;
+  return answer.right;
 }
 export async function cancelBoardSize(payload: BoardSizePayload): Promise<void> {
   const request = Schema.decodeUnknownSync(BoardSizePayloadSchema)(payload);

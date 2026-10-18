@@ -8,6 +8,9 @@ use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+#[path = "board-session-ordering-tests.rs"]
+mod ordering;
+
 fn permit(registry: &Arc<BoardWriteRegistry>) -> Result<WritePermit, String> {
     registry.admission.activity().map(WritePermit::Activity)
 }

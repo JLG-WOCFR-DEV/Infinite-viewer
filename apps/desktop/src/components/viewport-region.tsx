@@ -79,7 +79,11 @@ interface ViewportRegionProps {
   readonly onBoardSceneError?: () => void;
   readonly onBoardGestureCommit?: (result: import('@infinite-viewer/contracts').BoardGestureResult) => void;
   readonly onBoardGestureBusy?: () => void;
-  readonly onBoardGestureError?: (retry: (() => Promise<void>) | null, cancel: () => Promise<void>) => void;
+  readonly onBoardGestureError?: (
+    retry: (() => Promise<void>) | null,
+    cancel: () => Promise<void>,
+    cause?: unknown,
+  ) => void;
   readonly catalogContext: ViewportCatalogContext | null;
   readonly sourceQueryContext?: ViewportSourceQueryContext | null;
   readonly onSourceQueryReady?: (context: ViewportSourceQueryContext) => void;

@@ -18,6 +18,8 @@ import {
   leaveBoardDocument,
   BoardCommandRejected,
   BoardRevisionConflict,
+  BoardCheckpointBlocked,
+  retryBoardCheckpoint,
 } from './services/board-document-service';
 import { selectViewportBoard } from './services/viewport-service';
 import { readBoardSizeContext, resizeBoardSelection, cancelBoardSize } from './services/board-size-service';
@@ -32,6 +34,7 @@ interface DocumentIO {
   sizeContext?: typeof readBoardSizeContext;
   resize?: typeof resizeBoardSelection;
   cancelSize?: typeof cancelBoardSize;
+  retryCheckpoint?: typeof retryBoardCheckpoint;
 }
 export interface BoardWorkspaceSnapshot {
   readonly selection: ViewportBoardSelectionResult | null;
@@ -61,8 +64,11 @@ export class BoardDocumentWorkspace {
   };
   private listeners = new Set<() => void>();
   private pending: BoardOperationPayload | null = null;
+  private pendingOutcomeUncertain = false;
+  private pendingCheckpoint: string | null = null;
   private pendingGestureRetry: (() => Promise<void>) | null = null;
   private pendingGestureCancel: (() => Promise<void>) | null = null;
+  private pendingGestureCheckpoint: string | null = null;
   private selectionIntent = 0;
   private selectionRead: string | null = null;
   private known = new Map<string, { document: BoardDocumentStatus; version: number }>();
@@ -263,8 +269,8 @@ export class BoardDocumentWorkspace {
       this.gestureBusy();
       try {
         this.gestureResult(await (this.io.resize ?? resizeBoardSelection)(payload));
-      } catch {
-        this.gestureError(retry, cancel);
+      } catch (cause) {
+        this.gestureError(retry, cancel, cause);
       }
     };
     await retry();
@@ -273,6 +279,7 @@ export class BoardDocumentWorkspace {
   gestureResult = (result: BoardGestureResult) => {
     this.pendingGestureRetry = null;
     this.pendingGestureCancel = null;
+    this.pendingGestureCheckpoint = null;
     const doc = result.document;
     if (doc) this.observe(doc);
     if (doc && this.state.active?.boardId === doc.boardId && doc.revision >= this.state.active.revision) {
@@ -298,12 +305,22 @@ export class BoardDocumentWorkspace {
       this.update({ selection: result.selection, busy: false, error: null, retryable: false });
     } else this.update({ busy: false, error: null, retryable: false });
   };
-  gestureError = (retry: (() => Promise<void>) | null, cancel: () => Promise<void>) => {
+  gestureError = (retry: (() => Promise<void>) | null, cancel: () => Promise<void>, cause?: unknown) => {
+    // A replacement pointer transport can fail Begin while an older native End is retained.
+    // That transient error must not discard the accepted command or its checkpoint dependency.
+    if (this.pendingGestureRetry && !retry) {
+      return;
+    }
     this.pendingGestureCancel = retry ? cancel : null;
     this.pendingGestureRetry = retry;
+    this.pendingGestureCheckpoint =
+      retry && cause instanceof BoardCheckpointBlocked ? cause.checkpointId : null;
     this.update({
       busy: false,
-      error: 'La transformation n’a pas pu être confirmée. Réessayez.',
+      error:
+        cause instanceof BoardCheckpointBlocked
+          ? cause.message
+          : 'La transformation n’a pas pu être confirmée. Réessayez.',
       retryable: retry !== null,
     });
   };
@@ -487,6 +504,8 @@ export class BoardDocumentWorkspace {
         command: captured,
       };
       this.pending = payload;
+      this.pendingOutcomeUncertain = false;
+      this.pendingCheckpoint = null;
       return await this.commitPending();
     } catch (cause) {
       if (previous) await this.restoreDeparted(previous);
@@ -499,8 +518,22 @@ export class BoardDocumentWorkspace {
   }
   private async commitPending(): Promise<boolean> {
     if (!this.pending || this.pendingGestureRetry) return false;
-    const result = this.observe(await this.io.apply(this.pending));
+    let result: BoardDocumentStatus;
+    try {
+      result = this.observe(
+        await (this.pendingOutcomeUncertain
+          ? this.io.apply(this.pending, true)
+          : this.io.apply(this.pending)),
+      );
+    } catch (cause) {
+      if (cause instanceof BoardCheckpointBlocked) this.pendingCheckpoint = cause.checkpointId;
+      else if (cause instanceof BoardCommandRejected && !this.pendingOutcomeUncertain) this.pending = null;
+      else this.pendingOutcomeUncertain = true;
+      throw cause;
+    }
     this.pending = null;
+    this.pendingOutcomeUncertain = false;
+    this.pendingCheckpoint = null;
     this.update({
       ...this.activePatch(result),
       documents: this.remember(result),
@@ -511,21 +544,37 @@ export class BoardDocumentWorkspace {
   }
   async retry(): Promise<void> {
     if (this.pendingGestureRetry) {
-      if (!(this.state.busy || this.state.closing)) await this.pendingGestureRetry();
+      if (this.state.busy || this.state.closing) return;
+      this.update({ busy: true, error: null });
+      try {
+        if (this.pendingGestureCheckpoint) {
+          await (this.io.retryCheckpoint ?? retryBoardCheckpoint)(this.pendingGestureCheckpoint);
+          this.pendingGestureCheckpoint = null;
+        }
+        await this.pendingGestureRetry();
+      } catch (cause) {
+        this.update({ error: message(cause), retryable: true });
+      } finally {
+        this.update({ busy: false });
+      }
       return;
     }
     if (this.state.busy || this.state.closing || !this.pending || this.pendingGestureRetry) return;
     this.update({ busy: true, error: null });
     try {
+      if (this.pendingCheckpoint) {
+        await (this.io.retryCheckpoint ?? retryBoardCheckpoint)(this.pendingCheckpoint);
+        this.pendingCheckpoint = null;
+      }
       await this.commitPending();
     } catch (cause) {
       // A refusal on retry cannot disprove an earlier commit whose receipt expired.
       this.update({
         error:
-          cause instanceof BoardCommandRejected
+          cause instanceof BoardCommandRejected && this.pendingOutcomeUncertain
             ? 'Le résultat initial ne peut pas être confirmé. L’action a peut-être été enregistrée. Actualisez pour inspecter le moodboard ; aucun nouvel ajout ne sera lancé automatiquement.'
             : message(cause),
-        retryable: true,
+        retryable: this.pending !== null,
       });
     } finally {
       this.update({ busy: false });

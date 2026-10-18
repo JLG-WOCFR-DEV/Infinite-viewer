@@ -70,6 +70,12 @@ export const BoardOperationRejectionSchema = Schema.Struct({
   operationId: Schema.UUID,
   reason: BoardRejectionReasonSchema,
 });
+export const BoardCheckpointBlockedSchema = Schema.Struct({
+  kind: Schema.Literal('checkpointBlocked'),
+  boardId: Schema.UUID,
+  operationId: Schema.UUID,
+  checkpointId: SourceId,
+});
 export const BoardUiCommandSchema = Schema.Union(
   BoardNoteCommandSchema,
   Schema.Struct({ CreateDocument: Schema.Struct({ name: Name }) }),

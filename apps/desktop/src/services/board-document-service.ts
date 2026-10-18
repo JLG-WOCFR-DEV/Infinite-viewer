@@ -5,6 +5,7 @@ import {
   BoardOperationPayloadSchema,
   BoardOperationResultSchema,
   BoardOperationRejectionSchema,
+  BoardCheckpointBlockedSchema,
   type BoardRejectionReason,
   type BoardOperationPayload,
   BoardNoteReadSchema,
@@ -41,9 +42,21 @@ export class BoardRevisionConflict extends BoardCommandRejected {
     super('revision');
   }
 }
-function operationFailure(cause: unknown, request: BoardOperationPayload): Error {
+export class BoardCheckpointBlocked extends Error {
+  constructor(readonly checkpointId: string) {
+    super('La sauvegarde de la vue doit être reprise avant cette action. Réessayez l’enregistrement.');
+  }
+}
+function operationFailure(
+  cause: unknown,
+  request: BoardOperationPayload,
+  priorOutcomeUncertain: boolean,
+): Error {
+  const blocked = decodeCheckpointBlockage(cause, request.boardId, request.operationId);
+  if (blocked) return blocked;
   const decoded = Schema.decodeUnknownEither(BoardOperationRejectionSchema)(cause);
   if (
+    !priorOutcomeUncertain &&
     Either.isRight(decoded) &&
     decoded.right.boardId.toLowerCase() === request.boardId.toLowerCase() &&
     decoded.right.operationId.toLowerCase() === request.operationId.toLowerCase()
@@ -53,6 +66,29 @@ function operationFailure(cause: unknown, request: BoardOperationPayload): Error
       : new BoardCommandRejected(decoded.right.reason);
   }
   return new Error('L’enregistrement n’a pas pu être confirmé. Réessayez.', { cause });
+}
+export function decodeCheckpointBlockage(
+  cause: unknown,
+  boardId: string,
+  operationId: string,
+): BoardCheckpointBlocked | null {
+  let value = cause;
+  if (typeof value === 'string') {
+    if (value.length > 1024) return null;
+    try {
+      value = JSON.parse(value) as unknown;
+    } catch {
+      return null;
+    }
+  }
+  const blocked = Schema.decodeUnknownEither(BoardCheckpointBlockedSchema)(value);
+  if (
+    Either.isRight(blocked) &&
+    blocked.right.boardId.toLowerCase() === boardId.toLowerCase() &&
+    blocked.right.operationId.toLowerCase() === operationId.toLowerCase()
+  )
+    return new BoardCheckpointBlocked(blocked.right.checkpointId);
+  return null;
 }
 let adapter: BoardDocumentAdapter | null = null;
 export function boardDocumentsAvailable(): boolean {
@@ -163,17 +199,35 @@ export async function leaveBoardDocument(boardId: string): Promise<void> {
     ),
   );
 }
-export function applyBoardDocument(payload: BoardOperationPayload) {
+export function retryBoardCheckpoint(checkpointId: string) {
+  return run(
+    Schema.decodeUnknown(Schema.UUID)(checkpointId).pipe(
+      Effect.flatMap((id) =>
+        call(
+          'viewport_board_checkpoint_retry',
+          { checkpointId: id },
+          Schema.Null,
+          (cause) => new Error('La sauvegarde de la vue n’a pas pu être reprise. Réessayez.', { cause }),
+        ),
+      ),
+    ),
+  );
+}
+export function applyBoardDocument(payload: BoardOperationPayload, priorOutcomeUncertain = false) {
   return run(
     Effect.gen(function* () {
       const request = yield* Schema.decodeUnknown(BoardOperationPayloadSchema)(payload).pipe(
-        Effect.mapError(() => new BoardCommandRejected('invalidRequest')),
+        Effect.mapError(() =>
+          priorOutcomeUncertain
+            ? new Error('Le résultat initial ne peut pas être confirmé. Réessayez l’action conservée.')
+            : new BoardCommandRejected('invalidRequest'),
+        ),
       );
       const result = yield* call(
         BOARD_COMMANDS.apply,
-        { payload: request },
+        { payload: request, ...(priorOutcomeUncertain ? { priorOutcomeUncertain: true } : {}) },
         BoardOperationResultSchema,
-        (cause) => operationFailure(cause, request),
+        (cause) => operationFailure(cause, request, priorOutcomeUncertain),
       );
       if (
         result.boardId.toLowerCase() !== request.boardId.toLowerCase() ||

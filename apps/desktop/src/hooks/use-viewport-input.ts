@@ -73,7 +73,7 @@ interface ViewportInputOptions {
   readonly onBoardGestureCommit?: ((result: BoardGestureResult) => void) | undefined;
   readonly onBoardGestureBusy?: (() => void) | undefined;
   readonly onBoardGestureError?:
-    | ((retry: (() => Promise<void>) | null, cancel: () => Promise<void>) => void)
+    | ((retry: (() => Promise<void>) | null, cancel: () => Promise<void>, cause?: unknown) => void)
     | undefined;
   readonly enabled?: boolean;
   readonly cropEditing?: boolean;
@@ -165,7 +165,7 @@ export function useViewportInput({
           context: boardContext,
           onCommit: (result) => onBoardGestureCommit?.(result),
           onBusy: () => onBoardGestureBusy?.(),
-          onError: (retry, cancel) => onBoardGestureError?.(retry, cancel),
+          onError: (retry, cancel, cause) => onBoardGestureError?.(retry, cancel, cause),
         })
       : null;
     let cancelled = false;

@@ -5,7 +5,7 @@ use crate::{
     board_publication::CameraPublication,
     board_write_registry::{
         CameraWriteReceipt,
-        session::{Draft, Guard},
+        session::{Draft, Guard, ReservationKind},
     },
     native_admission::WritePermit,
     viewport_board_runtime::BoardContext,
@@ -66,6 +66,28 @@ pub async fn reconcile(
     Ok(())
 }
 
+#[tauri::command]
+pub async fn viewport_board_checkpoint_retry(
+    app: tauri::AppHandle,
+    checkpoint_id: Uuid,
+) -> Result<(), String> {
+    let activity = app.state::<ViewportState>().board_writes.admission.activity()?;
+    let permit = WritePermit::Activity(activity.clone());
+    activity
+        .run(async move {
+            let state = app.state::<ViewportState>();
+            if let Some(operation) = state
+                .board_writes
+                .resume_session_owner(checkpoint_id, permit)
+                .map_err(|e| e.to_string())?
+            {
+                write(&app, operation).await?;
+            }
+            Ok(())
+        })
+        .await
+}
+
 pub async fn save(
     app: &tauri::AppHandle,
     state: &ViewportState,
@@ -74,6 +96,10 @@ pub async fn save(
     permit: WritePermit,
 ) -> Result<(), String> {
     reconcile(app, state, permit.clone()).await?;
+    let reservation = state
+        .board_writes
+        .reserve_session(ReservationKind::Document, permit)
+        .map_err(|e| e.to_string())?;
     let capture = {
         let guard = state.host.lock().await;
         if generation.is_some_and(|value| state.scene_request_generation.load(Ordering::Acquire) != value) {
@@ -91,9 +117,8 @@ pub async fn save(
     if expected.is_some_and(|id| id != capture.context.id) {
         return Err("another document is active".into());
     }
-    let operation = state
-        .board_writes
-        .admit_session(capture.into_draft(None)?, permit)
+    let operation = reservation
+        .bind(capture.into_draft(None)?)
         .map_err(|e| e.to_string())?;
     write(app, operation).await
 }

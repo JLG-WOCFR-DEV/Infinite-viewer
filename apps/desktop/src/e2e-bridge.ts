@@ -120,6 +120,8 @@ interface InfiniteViewerE2EBridge {
   readonly getCloseDecisions: () => Array<{ requestId: string; approved: boolean }>;
   readonly failClose: () => void;
   readonly setBoardDocuments: (documents: unknown, failure?: boolean) => void;
+  readonly setBoardCheckpointOutcome: (outcome: 'resume' | 'revision' | null) => void;
+  readonly getBoardCheckpointRequests: () => unknown[];
   readonly setBoardNoteOutcome: (outcome: 'revision' | 'lostReply' | null) => void;
   readonly getBoardNotes: (boardId: string) => Array<[string, string]>;
   readonly setTrashHistory: (entries: unknown, failure?: 'read' | 'apply' | null, delayMs?: number) => void;
@@ -207,6 +209,8 @@ declare global {
 export function installE2EBridge(): void {
   const {
     setDocuments: setBoardDocuments,
+    setCheckpointOutcome: setBoardCheckpointOutcome,
+    readCheckpointRequests: getBoardCheckpointRequests,
     readRequest: getBoardLastRequest,
     setGestureAnswer: setBoardGestureAnswer,
     readGestureRequests: getBoardGestureRequests,
@@ -852,6 +856,8 @@ export function installE2EBridge(): void {
   window.infiniteViewerE2E = {
     ...installApplicationCloseFixture(),
     setBoardDocuments,
+    setBoardCheckpointOutcome,
+    getBoardCheckpointRequests,
     setBoardNoteOutcome,
     getBoardNotes,
     setBoardGestureAnswer,

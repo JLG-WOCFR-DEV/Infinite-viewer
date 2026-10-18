@@ -7,6 +7,7 @@ use catalog_store::{
     ViewerSessionDestination, ViewerSessionReceipt,
 };
 use std::sync::Arc;
+use uuid::Uuid;
 
 #[derive(Clone, Debug)]
 pub struct Draft {
@@ -19,6 +20,34 @@ pub struct Draft {
 
 #[path = "board-session-activation.rs"]
 pub mod activation;
+#[path = "board-session-reservation.rs"]
+mod reservation;
+pub use reservation::ReservationKind;
+
+pub(super) struct Slot {
+    id: Uuid,
+    kind: ReservationKind,
+    entry: Option<Entry>,
+}
+
+impl Slot {
+    pub(super) const fn id(&self) -> Uuid {
+        self.id
+    }
+    pub(super) fn waitable(&self) -> bool {
+        self.kind == ReservationKind::View
+    }
+    pub(super) fn running(&self) -> bool {
+        self.entry.as_ref().is_none_or(|entry| entry.running)
+    }
+
+    fn bound_mut(&mut self, id: Uuid) -> Result<&mut Entry, WriteFailure> {
+        if self.id != id {
+            return Err(WriteFailure::Unavailable);
+        }
+        self.entry.as_mut().ok_or(WriteFailure::Unavailable)
+    }
+}
 
 pub(super) struct Entry {
     draft: Arc<Draft>,
@@ -30,57 +59,52 @@ pub(super) struct Entry {
 
 impl BoardWriteRegistry {
     pub fn admit_session(self: &Arc<Self>, draft: Draft, permit: WritePermit) -> Result<Guard, WriteFailure> {
-        if !permit.belongs_to(&self.admission) {
-            return Err(WriteFailure::Unavailable);
-        }
-        // Encoding and bounded payload checks happen before the admission metadata lock.
-        let bytes =
-            serde_json::to_vec(&draft.destination).map_err(|_| WriteFailure::Rejected("invalidRequest"))?;
-        if bytes.len() > 4 * 1024 * 1024 {
-            return Err(WriteFailure::Capacity);
-        }
-        if draft.saved_at_ms < 0 || !valid_shape(&draft) {
-            return Err(WriteFailure::Rejected("invalidRequest"));
-        }
-        let mut state = self.state.lock().map_err(|_| WriteFailure::Unavailable)?;
-        // Global exclusion also protects the singleton session when the next destination is
-        // another board, Sources or None. An unresolved content receipt always goes first.
-        if state.session.is_some() || !state.boards.is_empty() {
-            return Err(WriteFailure::Pending);
-        }
-        let entry = Entry {
-            draft: Arc::new(draft),
-            checkpoint: None,
-            receipt: None,
-            running: true,
-            attempted: false,
-        };
-        let guard = Guard::new(Arc::clone(self), &entry, permit);
-        state.session = Some(entry);
-        drop(state);
-        Ok(guard)
+        let kind = ReservationKind::of(&draft);
+        self.reserve_session(kind, permit)?.bind(draft)
     }
 
     /// Retry has no replacement payload: only the original native envelope can resume.
     pub fn resume_session(self: &Arc<Self>, permit: WritePermit) -> Result<Option<Guard>, WriteFailure> {
+        self.resume_session_matching(None, permit)
+    }
+
+    /// A visible retry must never resume a different checkpoint after a stale status event.
+    pub fn resume_session_owner(
+        self: &Arc<Self>,
+        owner: Uuid,
+        permit: WritePermit,
+    ) -> Result<Option<Guard>, WriteFailure> {
+        self.resume_session_matching(Some(owner), permit)
+    }
+
+    fn resume_session_matching(
+        self: &Arc<Self>,
+        owner: Option<Uuid>,
+        permit: WritePermit,
+    ) -> Result<Option<Guard>, WriteFailure> {
         if !permit.belongs_to(&self.admission) {
             return Err(WriteFailure::Unavailable);
         }
         let mut state = self.state.lock().map_err(|_| WriteFailure::Unavailable)?;
-        let Some(entry) = state.session.as_mut() else {
+        let Some(slot) = state.session.as_mut() else {
             return Ok(None);
         };
+        if owner.is_some_and(|id| id != slot.id) {
+            return Err(WriteFailure::ChangedEnvelope);
+        }
+        let entry = slot.entry.as_mut().ok_or(WriteFailure::Pending)?;
         if entry.running {
             return Err(WriteFailure::Pending);
         }
         entry.running = true;
-        let guard = Guard::new(Arc::clone(self), entry, permit);
+        let guard = Guard::new(Arc::clone(self), slot.id, entry, permit);
         drop(state);
         Ok(Some(guard))
     }
 }
 
 pub struct Guard {
+    id: Uuid,
     registry: Arc<BoardWriteRegistry>,
     _permit: WritePermit,
     draft: Arc<Draft>,
@@ -96,8 +120,9 @@ impl Guard {
         self.draft.activation_id
     }
 
-    fn new(registry: Arc<BoardWriteRegistry>, entry: &Entry, permit: WritePermit) -> Self {
+    fn new(registry: Arc<BoardWriteRegistry>, id: Uuid, entry: &Entry, permit: WritePermit) -> Self {
         Self {
+            id,
             registry,
             _permit: permit,
             draft: Arc::clone(&entry.draft),
@@ -159,6 +184,7 @@ impl Guard {
             .session
             .as_mut()
             .ok_or(WriteFailure::Unavailable)?
+            .bound_mut(self.id)?
             .checkpoint = Some(Arc::clone(&checkpoint));
         self.checkpoint = Some(Arc::clone(&checkpoint));
         drop(state);
@@ -188,7 +214,12 @@ impl Guard {
                 .state
                 .lock()
                 .map_err(|_| WriteFailure::Unavailable)?;
-            state.session.as_mut().ok_or(WriteFailure::Unavailable)?.attempted = true;
+            state
+                .session
+                .as_mut()
+                .ok_or(WriteFailure::Unavailable)?
+                .bound_mut(self.id)?
+                .attempted = true;
         }
         // Read the durable receipt again even after a known commit: an external writer must not
         // be hidden by a cached revision. Superseded/conflicting generations remain unresolved.
@@ -200,7 +231,12 @@ impl Guard {
                     .state
                     .lock()
                     .map_err(|_| WriteFailure::Unavailable)?;
-                state.session.as_mut().ok_or(WriteFailure::Unavailable)?.receipt = Some(receipt);
+                state
+                    .session
+                    .as_mut()
+                    .ok_or(WriteFailure::Unavailable)?
+                    .bound_mut(self.id)?
+                    .receipt = Some(receipt);
                 self.receipt = Some(receipt);
                 self.attempted = true;
                 self.confirmed = true;
@@ -248,9 +284,13 @@ impl Guard {
             .state
             .lock()
             .map_err(|_| WriteFailure::Unavailable)?;
+        if state.session.as_ref().is_none_or(|slot| slot.id != self.id) {
+            return Err(WriteFailure::Unavailable);
+        }
         state.session = None;
         self.finished = true;
         drop(state);
+        self.registry.session_changed.notify_waiters();
         Ok(())
     }
 }
@@ -284,9 +324,12 @@ impl Drop for Guard {
     fn drop(&mut self) {
         if !self.finished
             && let Ok(mut state) = self.registry.state.lock()
-            && let Some(entry) = state.session.as_mut()
+            && let Some(slot) = state.session.as_mut()
+            && let Ok(entry) = slot.bound_mut(self.id)
         {
             entry.running = false;
+            drop(state);
+            self.registry.session_changed.notify_waiters();
         }
     }
 }

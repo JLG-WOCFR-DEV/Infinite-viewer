@@ -57,6 +57,46 @@ describe('independent moodboard chrome', () => {
     await showBalancedChrome();
     await documents([]);
   });
+  for (const outcome of ['resume', 'revision'] as const) {
+    it(`retries the exact checkpoint before the retained rename and handles ${outcome}`, async () => {
+      await create('Avant reprise');
+      await browser.execute((mode) => {
+        const bridge = Reflect.get(window, 'infiniteViewerE2E');
+        const arm = Reflect.get(bridge ?? {}, 'setBoardCheckpointOutcome');
+        if (typeof arm !== 'function') throw new Error('Missing checkpoint fixture');
+        Reflect.apply(arm, bridge, [mode]);
+      }, outcome);
+      await $('[data-testid="board-rename"]').click();
+      await $('[data-testid="board-name"]').setValue('Après reprise');
+      await $('[data-testid="board-save-name"]').click();
+      await expect($('[data-testid="board-documents"] [role="alert"]')).toHaveText(
+        expect.stringContaining('sauvegarde de la vue'),
+      );
+      await expect($('[data-testid="board-close"]')).not.toBeEnabled();
+      await $('[data-testid="board-retry"]').click();
+      await $('[data-testid="board-close"]').waitForEnabled();
+      await expect($('[data-testid="board-toolbar"]')).toHaveText(
+        expect.stringContaining(outcome === 'resume' ? 'Après reprise' : 'Avant reprise'),
+      );
+      if (outcome === 'revision')
+        await expect($('[data-testid="board-documents"] [role="alert"]')).toHaveText(
+          expect.stringContaining('a changé'),
+        );
+      else await expect($('[data-testid="board-documents"] [role="alert"]')).not.toExist();
+      await expect($('[data-testid="board-retry"]')).not.toExist();
+      const requests: unknown = await browser.execute(() => {
+        const bridge = Reflect.get(window, 'infiniteViewerE2E');
+        const read = Reflect.get(bridge ?? {}, 'getBoardCheckpointRequests');
+        if (typeof read !== 'function') throw new Error('Missing checkpoint request proof');
+        return Reflect.apply(read, bridge, []);
+      });
+      expect(Array.isArray(requests)).toBe(true);
+      if (!Array.isArray(requests)) throw new Error('Invalid checkpoint request proof');
+      expect(requests).toHaveLength(3);
+      expect(requests[2]).toEqual(requests[0]);
+      expect(requests[1]).toEqual({ checkpointId: expect.any(String) });
+    });
+  }
   it('creates, renames, closes and reopens a document while keeping form keyboard ownership', async () => {
     await create('Références été');
     await expect($('[data-testid="board-node-count"]')).toHaveText('0 éléments');

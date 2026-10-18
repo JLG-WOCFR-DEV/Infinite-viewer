@@ -114,8 +114,12 @@ fn optimized_board_write_registry_report() -> Result<(), Box<dyn std::error::Err
             started.elapsed().as_secs_f64() * 1000.0,
         ));
     }
+    scenarios.extend(queued_admission_scenarios(&registry)?);
     let files = [
         "apps/desktop/src-tauri/src/board-write-registry.rs",
+        "apps/desktop/src-tauri/src/board-write-queue.rs",
+        "apps/desktop/src-tauri/src/board-session-write.rs",
+        "apps/desktop/src-tauri/src/board-session-reservation.rs",
         "apps/desktop/src-tauri/src/native-admission.rs",
         "apps/desktop/src-tauri/src/board-write-registry-bench.rs",
         "crates/catalog-store/src/board-operations.rs",
@@ -144,7 +148,64 @@ fn optimized_board_write_registry_report() -> Result<(), Box<dyn std::error::Err
         "gitSha":String::from_utf8(git.stdout)?.trim(), "gitDirty":!dirty.stdout.is_empty(), "machine":machine,
         "sourceFiles":files, "sourceFingerprint":format!("{:x}", fingerprint.finalize()),
         "hostWorkloadsControlled":false, "existingBudgetChanged":false, "scenarios":scenarios,
-        "scope":"Paired SQLite camera write control versus registry; separate admission-only costs at 0/50k/100k exceptions. Excludes host/GPU, IPC, selection evaluation, content mutation and window closure. No end-to-end viewport qualification."});
+        "scope":"Paired SQLite camera write control versus registry; separate immediate and queued admission costs at 0/50k/100k exceptions. Queued reserve-release includes a cancelled View reservation and promotion, without host capture or SQLite checkpoint. Excludes host/GPU, IPC, selection evaluation, content mutation and window closure. No end-to-end viewport qualification."});
     std::fs::write(output, serde_json::to_string_pretty(&report)? + "\n")?;
     Ok(())
+}
+
+fn queued_admission_scenarios(
+    registry: &Arc<BoardWriteRegistry>,
+) -> Result<Vec<serde_json::Value>, Box<dyn std::error::Error>> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()?;
+    let mut scenarios = Vec::new();
+    for count in [0_u32, 50_000, 100_000] {
+        let mut selection = BoardSelectionToken::all();
+        for index in 1..=count {
+            selection.point(Some(BoardNodeId::new(Uuid::from_u128(u128::from(index)))?), true)?;
+        }
+        let request = BoardWriteRequest {
+            board_id: Uuid::new_v4(),
+            expected_revision: 1,
+            operation_id: Uuid::new_v4(),
+            command: BoardCommand::TranslateSelection {
+                selection,
+                delta: [1.0, 0.0],
+            },
+        };
+        for reserve in [false, true] {
+            let mut samples = Vec::new();
+            let started = Instant::now();
+            for _ in 0..128 {
+                let envelope = request.clone(); // caller clone excluded, as in the immediate control
+                let tick = Instant::now();
+                runtime.block_on(async {
+                    let reservation = if reserve {
+                        Some(registry.reserve_session(
+                            session::ReservationKind::View,
+                            WritePermit::Activity(registry.admission.activity()?),
+                        )?)
+                    } else {
+                        None
+                    };
+                    let queued = registry.queue(envelope, WriteOrigin::Gesture, false)?;
+                    drop(reservation);
+                    queued
+                        .wait_for_test(std::time::Duration::from_secs(1))
+                        .await?
+                        .finish()?;
+                    Ok::<(), Box<dyn std::error::Error>>(())
+                })?;
+                samples.push(tick.elapsed().as_secs_f64() * 1000.0);
+            }
+            let kind = if reserve { "reserve-release" } else { "uncontended" };
+            scenarios.push(statistics(
+                &format!("queued-{kind}-{count}-selection-exceptions"),
+                &samples,
+                started.elapsed().as_secs_f64() * 1000.0,
+            ));
+        }
+    }
+    Ok(scenarios)
 }

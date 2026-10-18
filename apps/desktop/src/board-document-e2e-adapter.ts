@@ -25,6 +25,10 @@ export function installBoardDocumentFixture() {
   const histories = new Map<string, { undo: FixtureSnapshot[]; redo: FixtureSnapshot[] }>();
   const notes = new Map<string, Map<string, string>>();
   let noteOutcome: 'revision' | 'lostReply' | null = null;
+  let checkpointOutcome: 'resume' | 'revision' | null = null;
+  let checkpointId = crypto.randomUUID();
+  let checkpointReleased = false;
+  const checkpointRequests: unknown[] = [];
   const capture = (doc: BoardDocumentStatus): FixtureSnapshot => ({
     count: doc.nodeCount,
     name: doc.name,
@@ -112,6 +116,13 @@ export function installBoardDocumentFixture() {
   installBoardDocumentE2EAdapter({
     invoke: async (command, args) => {
       if (fail) throw new Error('Owned document fixture refused this request');
+      if (command === 'viewport_board_checkpoint_retry') {
+        if (!checkpointOutcome || args['checkpointId'] !== checkpointId)
+          throw new Error('Wrong fixture checkpoint owner');
+        checkpointRequests.push({ checkpointId });
+        checkpointReleased = true;
+        return null;
+      }
       if (command === BOARD_COMMANDS.list) {
         const after = typeof args['after'] === 'string' ? args['after'] : null;
         const sorted = rows.toSorted((a, b) => a.boardId.localeCompare(b.boardId));
@@ -142,6 +153,25 @@ export function installBoardDocumentFixture() {
       }
       const payload = Schema.decodeUnknownSync(BoardOperationPayloadSchema)(args['payload']);
       lastRequest = payload;
+      if (checkpointOutcome) {
+        checkpointRequests.push(structuredClone(args));
+        if (!checkpointReleased)
+          throw {
+            kind: 'checkpointBlocked',
+            boardId: payload.boardId,
+            operationId: payload.operationId,
+            checkpointId,
+          };
+        const refused = checkpointOutcome === 'revision';
+        checkpointOutcome = null;
+        if (refused)
+          throw {
+            kind: 'rejected',
+            boardId: payload.boardId,
+            operationId: payload.operationId,
+            reason: 'revision',
+          };
+      }
       if (receipts.has(payload.operationId)) return { ...receipts.get(payload.operationId)!, replayed: true };
       const operation = payload.command;
       const editingNote = typeof operation === 'object' && 'EditNodes' in operation;
@@ -240,6 +270,13 @@ export function installBoardDocumentFixture() {
     },
   });
   return {
+    setCheckpointOutcome: (outcome: 'resume' | 'revision' | null) => {
+      checkpointOutcome = outcome;
+      checkpointId = crypto.randomUUID();
+      checkpointReleased = false;
+      checkpointRequests.length = 0;
+    },
+    readCheckpointRequests: () => structuredClone(checkpointRequests),
     setGestureAnswer: gesture.setAnswer,
     readGestureRequests: gesture.readRequests,
     readRequest: () => structuredClone(lastRequest),
@@ -253,6 +290,8 @@ export function installBoardDocumentFixture() {
       histories.clear();
       notes.clear();
       noteOutcome = null;
+      checkpointOutcome = null;
+      checkpointRequests.length = 0;
       receipts.clear();
       selections.clear();
       gesture.setAnswer(null);

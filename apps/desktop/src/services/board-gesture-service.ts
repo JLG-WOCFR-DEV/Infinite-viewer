@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
-import { Effect, Schema } from 'effect';
+import { Effect, Either, Schema } from 'effect';
+import { decodeCheckpointBlockage } from './board-document-service';
 import { isE2EMode } from '../e2e-mode';
 import {
   BoardGestureContextSchema,
@@ -47,30 +48,36 @@ export async function readBoardGestureContext(
   );
 }
 export async function applyBoardGesture(payload: BoardGesturePayload): Promise<BoardGestureResult> {
-  return Effect.runPromise(
-    Effect.gen(function* () {
-      const request = yield* Schema.decodeUnknown(BoardGesturePayloadSchema)(payload);
-      const raw = yield* Effect.tryPromise({
-        try: () => call('viewport_board_gesture', { payload: request }),
-        catch: (cause) => new Error('Le déplacement du moodboard n’a pas pu être confirmé.', { cause }),
-      });
-      const result = yield* Schema.decodeUnknown(BoardGestureResultSchema)(raw);
-      if (
-        result.document &&
-        (result.document.boardId.toLowerCase() !== request.context.boardId.toLowerCase() ||
-          result.document.operationId.toLowerCase() !== request.interactionId.toLowerCase())
-      )
-        return yield* Effect.fail(new Error('Le reçu concerne un autre déplacement.'));
-      const selectionContext = result.document ?? request.context;
-      if (
-        result.selection &&
-        (request.action.type !== 'end' ||
-          result.active ||
-          result.selection.boardId.toLowerCase() !== selectionContext.boardId.toLowerCase() ||
-          result.selection.revision !== selectionContext.revision)
-      )
-        return yield* Effect.fail(new Error('La sélection du reçu concerne une autre révision.'));
-      return result;
-    }),
+  const answer = await Effect.runPromise(
+    Effect.either(
+      Effect.gen(function* () {
+        const request = yield* Schema.decodeUnknown(BoardGesturePayloadSchema)(payload);
+        const raw = yield* Effect.tryPromise({
+          try: () => call('viewport_board_gesture', { payload: request }),
+          catch: (cause) =>
+            decodeCheckpointBlockage(cause, request.context.boardId, request.interactionId) ??
+            new Error('Le déplacement du moodboard n’a pas pu être confirmé.', { cause }),
+        });
+        const result = yield* Schema.decodeUnknown(BoardGestureResultSchema)(raw);
+        if (
+          result.document &&
+          (result.document.boardId.toLowerCase() !== request.context.boardId.toLowerCase() ||
+            result.document.operationId.toLowerCase() !== request.interactionId.toLowerCase())
+        )
+          return yield* Effect.fail(new Error('Le reçu concerne un autre déplacement.'));
+        const selectionContext = result.document ?? request.context;
+        if (
+          result.selection &&
+          (request.action.type !== 'end' ||
+            result.active ||
+            result.selection.boardId.toLowerCase() !== selectionContext.boardId.toLowerCase() ||
+            result.selection.revision !== selectionContext.revision)
+        )
+          return yield* Effect.fail(new Error('La sélection du reçu concerne une autre révision.'));
+        return result;
+      }),
+    ),
   );
+  if (Either.isLeft(answer)) throw answer.left;
+  return answer.right;
 }

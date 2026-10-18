@@ -36,6 +36,9 @@ async fn prepare_owned(
 ) -> Result<(u64, DeparturePhase), String> {
     let phase = departure.drain(DRAIN_LIMIT).await?;
     let permit = WritePermit::Departure(phase.clone());
+    // A session was reserved before every coexisting queued command. Reconcile that
+    // dependency first; otherwise a retained command would wait on our own departure.
+    crate::viewport_session_checkpoint::reconcile(app, state, permit.clone()).await?;
     // These are immutable retained envelopes. Internal reconciliation does not reacquire
     // public admission, wait on its own lease, or allocate replacement operation identities.
     for (request, origin) in state.board_writes.unresolved().map_err(|e| e.to_string())? {
@@ -71,7 +74,6 @@ async fn prepare_owned(
             }
         }
     }
-    crate::viewport_session_checkpoint::reconcile(app, state, permit.clone()).await?;
     departure.current()?;
     let leaving = {
         let mut guard = state.host.lock().await;

@@ -1,10 +1,19 @@
 import { expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { resizeBoardSelection, readBoardSizeContext, cancelBoardSize } from './board-size-service';
+import { BoardCheckpointBlocked } from './board-document-service';
 const invoke = vi.hoisted(() => vi.fn<(name: string, args: unknown) => Promise<unknown>>());
 vi.mock('@tauri-apps/api/core', () => ({ invoke }));
 const id = 'd0000000-0000-4000-8000-000000000001';
 const context = { boardId: id, revision: 2, scopeGeneration: 4 };
 const payload = { context, interactionId: id, direction: 'grow' as const };
+it('preserves the exact checkpoint owner before retrying a retained size command', async () => {
+  invoke.mockRejectedValueOnce(
+    JSON.stringify({ kind: 'checkpointBlocked', boardId: id, operationId: id, checkpointId: id }),
+  );
+  const cause = await resizeBoardSelection(payload).catch((error: unknown) => error);
+  expect(cause).toBeInstanceOf(BoardCheckpointBlocked);
+  expect(cause).toMatchObject({ checkpointId: id });
+});
 afterEach(() => vi.unstubAllGlobals());
 beforeEach(() => {
   invoke.mockReset();

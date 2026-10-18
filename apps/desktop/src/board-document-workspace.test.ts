@@ -1,9 +1,14 @@
-import { BoardRevisionConflict, BoardCommandRejected } from './services/board-document-service';
+import {
+  BoardRevisionConflict,
+  BoardCommandRejected,
+  BoardCheckpointBlocked,
+} from './services/board-document-service';
 import type {
   listBoardDocuments,
   readBoardDocument,
   leaveBoardDocument,
   applyBoardDocument,
+  retryBoardCheckpoint,
 } from './services/board-document-service';
 import { describe, expect, it, vi } from 'vitest';
 import { BoardDocumentWorkspace } from './board-document-workspace';
@@ -33,6 +38,7 @@ function fixture() {
     read: vi.fn<typeof readBoardDocument>(async () => doc),
     uuid: () => id,
     leave: vi.fn<typeof leaveBoardDocument>(async () => {}),
+    retryCheckpoint: vi.fn<typeof retryBoardCheckpoint>(async () => null),
     apply: vi.fn<typeof applyBoardDocument>(async (payload: BoardOperationPayload) => ({
       ...doc,
       revision: 3,
@@ -142,6 +148,124 @@ describe('revision-fenced note drafts', () => {
     expect(await workspace.editNote(note(), context)).toBe(false);
     expect(io.apply).toHaveBeenCalledTimes(1);
   });
+});
+
+it('resumes the exact checkpoint before its original command and releases a known first refusal', async () => {
+  const { workspace, io } = fixture();
+  await workspace.open(id);
+  io.apply.mockRejectedValueOnce(new BoardCheckpointBlocked(id));
+  await workspace.command('Undo');
+  const payload = io.apply.mock.calls[0]![0];
+  expect(workspace.getSnapshot().retryable).toBe(true);
+  let release!: () => void;
+  io.retryCheckpoint.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        release = () => resolve(null);
+      }),
+  );
+  const retry = workspace.retry();
+  await workspace.retry();
+  expect(io.retryCheckpoint).toHaveBeenCalledExactlyOnceWith(id);
+  expect(io.apply).toHaveBeenCalledTimes(1);
+  io.apply.mockRejectedValueOnce(new BoardCommandRejected('revision'));
+  release();
+  await retry;
+  expect(io.apply.mock.calls[1]).toEqual([payload]);
+  expect(workspace.getSnapshot()).toMatchObject({ retryable: false, busy: false });
+  expect(await workspace.command('Redo')).toBe(true);
+});
+
+it('never clears prior uncertainty when a later attempt waits behind a checkpoint', async () => {
+  const { workspace, io } = fixture();
+  await workspace.open(id);
+  io.apply.mockRejectedValueOnce(new Error('Lost committed reply'));
+  await workspace.command('Undo');
+  const payload = io.apply.mock.calls[0]![0];
+  io.apply.mockRejectedValueOnce(new BoardCheckpointBlocked(id));
+  await workspace.retry();
+  expect(io.apply.mock.calls[1]).toEqual([payload, true]);
+  io.apply.mockRejectedValueOnce(new BoardRevisionConflict());
+  await workspace.retry();
+  expect(io.retryCheckpoint).toHaveBeenCalledExactlyOnceWith(id);
+  expect(io.apply.mock.calls[2]).toEqual([payload, true]);
+  expect(workspace.getSnapshot().retryable).toBe(true);
+  expect(workspace.getSnapshot().error).toMatch(/ne peut pas être confirmé/);
+});
+
+it('keeps the dependency and exact command after checkpoint retry failure', async () => {
+  const { workspace, io } = fixture();
+  await workspace.open(id);
+  io.apply.mockRejectedValueOnce(new BoardCheckpointBlocked(id));
+  await workspace.command('Undo');
+  io.retryCheckpoint.mockRejectedValueOnce(new Error('Checkpoint unavailable'));
+  await workspace.retry();
+  expect(io.apply).toHaveBeenCalledTimes(1);
+  expect(workspace.getSnapshot()).toMatchObject({ retryable: true, busy: false });
+  await workspace.retry();
+  expect(io.retryCheckpoint.mock.calls).toEqual([[id], [id]]);
+  expect(io.apply.mock.calls[1]).toEqual([io.apply.mock.calls[0]![0]]);
+  expect(workspace.getSnapshot().retryable).toBe(false);
+});
+
+it('resumes a gesture checkpoint once before retrying the retained transformation', async () => {
+  const { workspace, io } = fixture();
+  await workspace.open(id);
+  const retry = vi.fn<() => Promise<void>>(async () => {
+    workspace.gestureResult({ active: false, document: null });
+  });
+  workspace.gestureError(retry, async () => {}, new BoardCheckpointBlocked(id));
+  let release!: () => void;
+  io.retryCheckpoint.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        release = () => resolve(null);
+      }),
+  );
+  const waiting = workspace.retry();
+  await workspace.retry();
+  expect(io.retryCheckpoint).toHaveBeenCalledExactlyOnceWith(id);
+  expect(retry).not.toHaveBeenCalled();
+  release();
+  await waiting;
+  expect(retry).toHaveBeenCalledOnce();
+  expect(workspace.getSnapshot()).toMatchObject({ retryable: false, busy: false });
+});
+
+it('does not let a new pointer transport error replace the retained gesture and checkpoint', async () => {
+  const { workspace, io } = fixture();
+  await workspace.open(id);
+  const retry = vi.fn<() => Promise<void>>(async () => {
+    workspace.gestureResult({ active: false, document: null });
+  });
+  workspace.gestureError(retry, async () => {}, new BoardCheckpointBlocked(id));
+  workspace.gestureError(null, async () => {});
+  expect(workspace.getSnapshot().retryable).toBe(true);
+  await workspace.retry();
+  expect(io.retryCheckpoint).toHaveBeenCalledExactlyOnceWith(id);
+  expect(retry).toHaveBeenCalledOnce();
+});
+
+it('keeps a running retry busy when a replacement pointer transport reports its own failure', async () => {
+  const { workspace, io } = fixture();
+  await workspace.open(id);
+  const retry = vi.fn<() => Promise<void>>(async () => {
+    workspace.gestureResult({ active: false, document: null });
+  });
+  workspace.gestureError(retry, async () => {}, new BoardCheckpointBlocked(id));
+  const resumed = Promise.withResolvers<null>();
+  io.retryCheckpoint.mockReturnValueOnce(resumed.promise);
+  const pending = workspace.retry();
+  workspace.gestureError(null, async () => {});
+  const stillBusy = workspace.getSnapshot().busy;
+  const extra = workspace.retry();
+  const attempts = io.retryCheckpoint.mock.calls.length;
+  resumed.resolve(null);
+  await Promise.all([pending, extra]);
+  expect(stillBusy).toBe(true);
+  expect(attempts).toBe(1);
+  expect(retry).toHaveBeenCalledOnce();
+  expect(workspace.getSnapshot()).toMatchObject({ busy: false, retryable: false });
 });
 it('accepts marquee selection without rewriting the document or its history and rejects stale answers', async () => {
   const { workspace } = fixture();

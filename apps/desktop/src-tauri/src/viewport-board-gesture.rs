@@ -397,7 +397,7 @@ async fn commit_move(
     );
     let operation = state
         .board_writes
-        .admit_with_permit(
+        .queue_with_permit(
             BoardWriteRequest {
                 board_id: context.id,
                 expected_revision: context.revision,
@@ -405,10 +405,15 @@ async fn commit_move(
                 command: command.clone(),
             },
             WriteOrigin::Gesture,
+            // Unknown outcomes remain in the registry; after finish the retained native
+            // gesture result is returned above, without recreating a forgotten command.
+            false,
             permit,
         )
         .map_err(|e| e.to_string())?;
-    operation.spawn(move |mut operation| -> Result<serde_json::Value, String> {
+    operation.spawn(move |ready| async move {
+        let operation = ready.map_err(|error| crate::board_commands::checkpoint_wait_error(error, context.id, gesture.interaction))?;
+        operation.spawn(move |mut operation| -> Result<serde_json::Value, String> {
         let mut store =
             CatalogStore::open(&CatalogStoreConfig::local_default(path)).map_err(|e| e.to_string())?;
         let now = i64::try_from(
@@ -492,6 +497,7 @@ async fn commit_move(
     })
     .await
     .map_err(|e| e.to_string())?
+    }).await.map_err(|e| e.to_string())?
 }
 
 /// One-shot deterministic post-commit failures, absent from production builds.

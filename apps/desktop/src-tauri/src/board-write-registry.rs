@@ -8,18 +8,21 @@ use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 const MAX_PENDING_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PENDING_BOARDS: usize = 64;
 
+#[path = "board-write-queue.rs"]
+mod queue;
 #[path = "board-session-write.rs"]
 pub mod session;
 
 #[derive(Default)]
 struct RegistryState {
     boards: BTreeMap<Uuid, Entry>,
-    session: Option<session::Entry>,
+    session: Option<session::Slot>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -52,6 +55,8 @@ pub enum WriteFailure {
     Unconfirmed,
     #[error("a document operation is still running or awaiting reconciliation")]
     Pending,
+    #[error("session checkpoint {0} must complete before this document operation")]
+    CheckpointBlocked(Uuid),
     #[error("document operation envelope changed")]
     ChangedEnvelope,
     #[error("native document operation capacity exceeded")]
@@ -76,9 +81,11 @@ pub struct BoardWriteRegistry {
     #[cfg(feature = "e2e")]
     pub e2e_pause: Arc<crate::board_write_e2e::WritePause>,
     state: Mutex<RegistryState>,
+    session_changed: Notify,
 }
 
 impl BoardWriteRegistry {
+    #[cfg(test)]
     pub fn admit(
         self: &Arc<Self>,
         request: BoardWriteRequest,
@@ -97,65 +104,12 @@ impl BoardWriteRegistry {
         if !permit.belongs_to(&self.admission) {
             return Err(WriteFailure::Unavailable);
         }
-        let encoded = serde_json::to_vec(&(request.board_id, request.expected_revision, &request.command))
-            .map_err(|_| WriteFailure::Rejected("invalidRequest"))?;
-        let limit = if matches!(
-            request.command,
-            BoardCommand::TranslateSelection { .. } | BoardCommand::ScaleSelection { .. }
-        ) {
-            8 * 1024 * 1024
-        } else {
-            2 * 1024 * 1024
-        };
-        if encoded.len() > limit {
-            return Err(WriteFailure::Capacity);
-        }
-        if request.board_id.is_nil() || request.operation_id.is_nil() {
-            return Err(WriteFailure::Rejected("invalidRequest"));
-        }
-        let fingerprint: [u8; 32] = Sha256::digest(&encoded).into();
-        let request = Arc::new(request);
+        let prepared = Prepared::new(request, origin)?;
         let mut state = self.state.lock().map_err(|_| WriteFailure::Unavailable)?;
         if state.session.is_some() {
             return Err(WriteFailure::Pending);
         }
-        let entries = &mut state.boards;
-        if entries.values().any(|entry| {
-            entry.request.operation_id == request.operation_id && entry.request.board_id != request.board_id
-        }) {
-            return Err(WriteFailure::ChangedEnvelope);
-        }
-        if let Some(entry) = entries.get_mut(&request.board_id) {
-            if entry.request.operation_id != request.operation_id {
-                return Err(WriteFailure::Pending);
-            }
-            if entry.fingerprint != fingerprint || entry.origin != origin {
-                return Err(WriteFailure::ChangedEnvelope);
-            }
-            if entry.running {
-                return Err(WriteFailure::Pending);
-            }
-            entry.running = true;
-        } else {
-            if entries.len() >= MAX_PENDING_BOARDS
-                || entries.values().map(|e| e.bytes).sum::<usize>() + encoded.len() > MAX_PENDING_BYTES
-            {
-                return Err(WriteFailure::Capacity);
-            }
-            entries.insert(
-                request.board_id,
-                Entry {
-                    request: Arc::clone(&request),
-                    origin,
-                    fingerprint,
-                    bytes: encoded.len(),
-                    running: true,
-                    uncertain: false,
-                    receipt: None,
-                },
-            );
-        }
-        let entry = entries.get(&request.board_id).ok_or(WriteFailure::Unavailable)?;
+        let entry = prepared.retain(&mut state.boards, false)?;
         let guard = BoardWriteGuard {
             _permit: permit,
             registry: Arc::clone(self),
@@ -202,6 +156,93 @@ impl BoardWriteRegistry {
             .is_some_and(|entry| entry.request.operation_id == operation);
         drop(state);
         Ok(contains)
+    }
+}
+
+/// Encode once before taking the metadata lock, including when the command has to wait.
+struct Prepared {
+    request: Arc<BoardWriteRequest>,
+    origin: WriteOrigin,
+    fingerprint: [u8; 32],
+    bytes: usize,
+}
+
+impl Prepared {
+    fn new(request: BoardWriteRequest, origin: WriteOrigin) -> Result<Self, WriteFailure> {
+        let encoded = serde_json::to_vec(&(request.board_id, request.expected_revision, &request.command))
+            .map_err(|_| WriteFailure::Rejected("invalidRequest"))?;
+        let limit = if matches!(
+            request.command,
+            BoardCommand::TranslateSelection { .. } | BoardCommand::ScaleSelection { .. }
+        ) {
+            8 * 1024 * 1024
+        } else {
+            2 * 1024 * 1024
+        };
+        if encoded.len() > limit {
+            return Err(WriteFailure::Capacity);
+        }
+        if request.board_id.is_nil() || request.operation_id.is_nil() {
+            return Err(WriteFailure::Rejected("invalidRequest"));
+        }
+        Ok(Self {
+            request: Arc::new(request),
+            origin,
+            fingerprint: Sha256::digest(&encoded).into(),
+            bytes: encoded.len(),
+        })
+    }
+
+    fn retain(
+        self,
+        entries: &mut BTreeMap<Uuid, Entry>,
+        prior_uncertain: bool,
+    ) -> Result<&Entry, WriteFailure> {
+        let Self {
+            request,
+            origin,
+            fingerprint,
+            bytes,
+        } = self;
+        if entries.values().any(|entry| {
+            entry.request.operation_id == request.operation_id && entry.request.board_id != request.board_id
+        }) {
+            return Err(WriteFailure::ChangedEnvelope);
+        }
+        if let Some(entry) = entries.get_mut(&request.board_id) {
+            if entry.request.operation_id != request.operation_id {
+                return Err(WriteFailure::Pending);
+            }
+            if entry.fingerprint != fingerprint || entry.origin != origin {
+                return Err(WriteFailure::ChangedEnvelope);
+            }
+            // Retry metadata is monotone and is not part of the immutable command hash.
+            // Record it even when the original producer is still alive.
+            entry.uncertain |= prior_uncertain;
+            if entry.running {
+                return Err(WriteFailure::Pending);
+            }
+            entry.running = true;
+        } else {
+            if entries.len() >= MAX_PENDING_BOARDS
+                || entries.values().map(|e| e.bytes).sum::<usize>() + bytes > MAX_PENDING_BYTES
+            {
+                return Err(WriteFailure::Capacity);
+            }
+            entries.insert(
+                request.board_id,
+                Entry {
+                    request: Arc::clone(&request),
+                    origin,
+                    fingerprint,
+                    bytes,
+                    running: true,
+                    uncertain: prior_uncertain,
+                    receipt: None,
+                },
+            );
+        }
+        entries.get(&request.board_id).ok_or(WriteFailure::Unavailable)
     }
 }
 
@@ -316,10 +357,21 @@ impl BoardWriteGuard {
     pub fn reject<T>(&mut self, reason: &'static str) -> Result<T, WriteFailure> {
         // A stale revision after an unknown outcome is not proof of rejection: its receipt
         // could have expired or an external writer could have changed the catalogue.
-        if self.uncertain || self.receipt.is_some() {
+        let mut state = self
+            .registry
+            .state
+            .lock()
+            .map_err(|_| WriteFailure::Unavailable)?;
+        let entry = state
+            .boards
+            .get(&self.request.board_id)
+            .ok_or(WriteFailure::Unavailable)?;
+        if entry.uncertain || entry.receipt.is_some() {
             return Err(WriteFailure::Unconfirmed);
         }
-        self.remove()?;
+        state.boards.remove(&self.request.board_id);
+        self.finished = true;
+        drop(state);
         Err(WriteFailure::Rejected(reason))
     }
 

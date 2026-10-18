@@ -3,8 +3,19 @@ import type { BoardGesturePayload } from '@infinite-viewer/contracts';
 const invoke = vi.hoisted(() => vi.fn<(name: string, args: unknown) => Promise<unknown>>());
 vi.mock('@tauri-apps/api/core', () => ({ invoke }));
 import { applyBoardGesture, readBoardGestureContext } from './board-gesture-service';
+import { BoardCheckpointBlocked } from './board-document-service';
 const id = 'd0000000-0000-4000-8000-000000000001';
 const context = { boardId: id, revision: 2, scopeGeneration: 4 };
+it('preserves the checkpoint owner through the native string error and Effect boundary', async () => {
+  invoke.mockRejectedValueOnce(
+    JSON.stringify({ kind: 'checkpointBlocked', boardId: id, operationId: id, checkpointId: id }),
+  );
+  const cause = await applyBoardGesture({ context, interactionId: id, action: { type: 'end' } }).catch(
+    (error: unknown) => error,
+  );
+  expect(cause).toBeInstanceOf(BoardCheckpointBlocked);
+  expect(cause).toMatchObject({ checkpointId: id });
+});
 it('accepts a read-only marquee answer only for the exact requested document revision', async () => {
   const selection = { boardId: id, revision: 2, selectedCount: 1500, activeNodeId: null };
   invoke.mockResolvedValueOnce({ active: false, document: null, selection });

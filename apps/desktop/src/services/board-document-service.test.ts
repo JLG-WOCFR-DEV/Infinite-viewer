@@ -6,6 +6,8 @@ import {
   readBoardDocument,
   BoardRevisionConflict,
   BoardCommandRejected,
+  BoardCheckpointBlocked,
+  retryBoardCheckpoint,
   leaveBoardDocument,
   readBoardNote,
   readBoardNotePlacement,
@@ -30,6 +32,52 @@ beforeEach(() => {
   installBoardDocumentE2EAdapter({ invoke: call });
   call.mockReset();
   vi.mocked(invoke).mockReset();
+});
+
+it('binds a pre-execution checkpoint blockage to the original operation and owner', async () => {
+  const payload = { boardId: id, operationId: id, expectedRevision: 1, command: 'Undo' } as const;
+  const failure = { kind: 'checkpointBlocked', boardId: id, operationId: id, checkpointId: other };
+  call.mockRejectedValueOnce(failure);
+  await expect(applyBoardDocument(payload)).rejects.toMatchObject({ checkpointId: other });
+  call.mockResolvedValueOnce(null);
+  await retryBoardCheckpoint(other);
+  expect(call).toHaveBeenLastCalledWith('viewport_board_checkpoint_retry', { checkpointId: other });
+});
+
+it.each([
+  { kind: 'checkpointBlocked', boardId: other, operationId: id, checkpointId: other },
+  { kind: 'checkpointBlocked', boardId: id, operationId: other, checkpointId: other },
+  { kind: 'checkpointBlocked', boardId: id, operationId: id, checkpointId: 'not-an-identity' },
+  {
+    kind: 'checkpointBlocked',
+    boardId: id,
+    operationId: id,
+    checkpointId: '00000000-0000-0000-0000-000000000000',
+  },
+  'checkpointBlocked',
+])('never trusts a checkpoint dependency without matching operation identity: %o', async (failure) => {
+  call.mockRejectedValueOnce(failure);
+  const cause = await applyBoardDocument({
+    boardId: id,
+    operationId: id,
+    expectedRevision: 1,
+    command: 'Undo',
+  }).catch((error: unknown) => error);
+  expect(cause).not.toBeInstanceOf(BoardCheckpointBlocked);
+  expect(cause).not.toBeInstanceOf(BoardCommandRejected);
+});
+
+it('keeps prior uncertainty outside the immutable command and never decodes a later refusal as proof', async () => {
+  const payload = { boardId: id, operationId: id, expectedRevision: 1, command: 'Undo' } as const;
+  call.mockRejectedValueOnce({ kind: 'rejected', boardId: id, operationId: id, reason: 'revision' });
+  const cause = await applyBoardDocument(payload, true).catch((error: unknown) => error);
+  expect(cause).not.toBeInstanceOf(BoardCommandRejected);
+  expect(call).toHaveBeenLastCalledWith('library_board_apply', { payload, priorOutcomeUncertain: true });
+  const invalid = await applyBoardDocument({ ...payload, expectedRevision: Infinity }, true).catch(
+    (error: unknown) => error,
+  );
+  expect(invalid).not.toBeInstanceOf(BoardCommandRejected);
+  expect(call).toHaveBeenCalledOnce();
 });
 afterEach(() => {
   vi.unstubAllGlobals();

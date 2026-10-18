@@ -5,6 +5,17 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 pub type BoardOperationPayload = BoardWriteRequest;
+/// Gesture commands retain their existing string error ABI. Only this bounded, identity-bound
+/// admission result is encoded for the chrome; arbitrary native diagnostics are never decoded.
+pub fn checkpoint_wait_error(error: WriteFailure, board_id: Uuid, operation_id: Uuid) -> String {
+    if let WriteFailure::CheckpointBlocked(checkpoint_id) = error {
+        serde_json::json!({"kind":"checkpointBlocked", "boardId":board_id,
+            "operationId":operation_id, "checkpointId":checkpoint_id})
+        .to_string()
+    } else {
+        error.to_string()
+    }
+}
 /// Identity-bound failures contain no filesystem paths or native diagnostic strings.
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -14,6 +25,8 @@ pub struct BoardApplyFailure {
     operation_id: Uuid,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checkpoint_id: Option<Uuid>,
 }
 impl BoardApplyFailure {
     const fn unconfirmed(payload: &BoardOperationPayload) -> Self {
@@ -22,16 +35,22 @@ impl BoardApplyFailure {
             board_id: payload.board_id,
             operation_id: payload.operation_id,
             reason: None,
+            checkpoint_id: None,
         }
     }
     const fn from_write(error: WriteFailure, payload: &BoardOperationPayload) -> Self {
-        let WriteFailure::Rejected(reason) = error else {
-            return Self::unconfirmed(payload);
-        };
-        Self {
-            kind: "rejected",
-            reason: Some(reason),
-            ..Self::unconfirmed(payload)
+        match error {
+            WriteFailure::Rejected(reason) => Self {
+                kind: "rejected",
+                reason: Some(reason),
+                ..Self::unconfirmed(payload)
+            },
+            WriteFailure::CheckpointBlocked(id) => Self {
+                kind: "checkpointBlocked",
+                checkpoint_id: Some(id),
+                ..Self::unconfirmed(payload)
+            },
+            _ => Self::unconfirmed(payload),
         }
     }
 }
@@ -39,13 +58,25 @@ impl BoardApplyFailure {
 pub async fn library_board_apply(
     app: AppHandle,
     payload: BoardOperationPayload,
+    prior_outcome_uncertain: Option<bool>,
 ) -> Result<serde_json::Value, BoardApplyFailure> {
     let operation = app
         .state::<crate::ViewportState>()
         .board_writes
-        .admit(payload.clone(), WriteOrigin::Document)
+        .queue(
+            payload.clone(),
+            WriteOrigin::Document,
+            prior_outcome_uncertain.unwrap_or(false),
+        )
         .map_err(|error| BoardApplyFailure::from_write(error, &payload))?;
-    execute(app, payload, operation).await
+    let uncertain = BoardApplyFailure::unconfirmed(&payload);
+    operation
+        .spawn(move |ready| async move {
+            let operation = ready.map_err(|error| BoardApplyFailure::from_write(error, &payload))?;
+            execute(app, payload, operation).await
+        })
+        .await
+        .map_err(|_| uncertain)?
 }
 
 pub async fn reconcile(
@@ -159,6 +190,15 @@ mod tests {
             serde_json::to_value(failure)?,
             serde_json::json!({"kind":"unconfirmed",
             "boardId":payload.board_id, "operationId":payload.operation_id})
+        );
+        let checkpoint_id = Uuid::new_v4();
+        assert_eq!(
+            serde_json::to_value(BoardApplyFailure::from_write(
+                WriteFailure::CheckpointBlocked(checkpoint_id),
+                &payload
+            ))?,
+            serde_json::json!({"kind":"checkpointBlocked", "boardId":payload.board_id,
+            "operationId":payload.operation_id, "checkpointId":checkpoint_id})
         );
         Ok(())
     }
