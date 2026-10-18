@@ -109,3 +109,8 @@ couvre enveloppes natives, fin de mouvement, coalescence et arbitre des intentio
 Le mode `View` est implémenté par `1057c04` dans le catalogue et le registre natif. Les chemins runtime
 d'activation, de départ et de sauvegarde existants restent en mode `Document` ; aucun déclenchement
 automatique nouveau n'est activé. [Contrat, revue et qualification du mode](2026-10-17-board-lifecycle-review.md#17-checkpoint-de-vue-sans-nouvelle-révision--18-octobre).
+
+Le lot `910b2de` ajoute la réservation native avant capture, l'attente bornée des commandes et la
+reprise explicite du propriétaire bloquant, sans changer le schéma ou le format persistant.
+[Contrat et qualification](2026-10-17-board-lifecycle-review.md#18-réservation-attente-et-reprise-exacte--18-octobre). Le runtime automatique
+et la restauration globale restent à intégrer.

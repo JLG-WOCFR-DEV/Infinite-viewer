@@ -796,3 +796,86 @@ doit réserver le slot avant capture, conserver les commandes en attente avec le
 exposer la reprise d'un checkpoint bloquant et acquitter seulement la séquence dirty capturée.
 Il doit ordonner les publications par génération et mesurer la fin d'activité wheel/pinch native.
 Sources/None explicites, arbitre global, restauration au démarrage et distribution restent ouverts.
+
+## 18. Réservation, attente et reprise exacte : 18 octobre
+
+`910b2de` réserve l'emplacement natif de session avant de capturer le host. Une capture abandonnée
+libère uniquement sa réserve et n'alloue aucune génération durable. Les commandes de contenu,
+gestes et tailles attendent les checkpoints `View` dans le registre existant : 64 boards et 32 MiB
+au maximum, un producteur par enveloppe. Les checkpoints `Document`, qui peuvent avancer la révision,
+conservent leur exclusion. Un nouveau View ne peut pas passer devant une commande déjà retenue.
+
+Le producteur possède son autorisation avant toute attente et survit à la disparition de l'IPC.
+L'attente n'est pas une exécution ; le délai d'admission de cinq secondes conserve l'enveloppe et
+ne supprime pas le checkpoint. L'incertitude d'une tentative précédente reste monotone, hors du hash
+immuable, y compris lorsqu'un retry arrive pendant une autre tentative. Un refus ne devient définitif
+que si aucune exécution antérieure n'est incertaine. Le départ réconcilie la session retenue avant
+les commandes qui attendent sa publication.
+
+L'erreur de blocage transporte l'UUID du propriétaire, lié au board et à l'opération. Le bouton de
+reprise existant réconcilie ce checkpoint exact avant de renvoyer la commande originale. Il ne change
+ni UUID, ni révision, ni contenu. Pour les gestes, End conserve sa propriété après remplacement du
+transport de pointeur ; Refresh ne peut pas effacer un refus d'annulation natif. Une erreur d'un
+nouveau transport ne libère pas une reprise déjà occupée.
+
+La [revue Astra en lecture seule](../../artifacts/v1-finalisation/session-ordering-2026-10-18/astra-review.md)
+ne relève plus de défaut bloquant dans ce lot. Les défauts de durée de vie des gestes ont été
+reproduits avant correction ; les [preuves](../../artifacts/v1-finalisation/session-ordering-2026-10-18/checkpoint.json)
+conservent aussi les échecs de lint et Clippy, sans les requalifier en réussite. Onze nouveaux tests
+natifs couvrent réserve, réveil, bornes, perte d'IPC, publication perdue, incertitude antérieure et
+ordre de départ. La suite application passe 310 tests, avec 19 entrées ignorées (benchmarks,
+points d'entrée enfants et intégrations demandant une exécution dédiée). Les 69 tests
+frontend ciblés et 109 cas navigateur passent, dont deux nouveaux parcours de reprise exacte.
+La suite navigateur ne ferme pas le défaut Photo historique. Compilation hors E2E, rustfmt,
+Clippy strict, typage, oxfmt et oxlint passent. Les deux dernières corrections Clippy limitent à
+`cfg(test)` un adaptateur utilisé seulement par les tests et retirent un clone inutile dans un test ;
+elles sont couvertes par la nouvelle suite native complète et les contrôles stricts.
+
+React Doctor donne 80/100, zéro erreur et 35 avertissements dans le scan complet. Sa comparaison
+sans cache avec la base `90e623a` ne détecte aucun nouveau problème ; les six diagnostics supplémentaires
+sont dans des fichiers identiques à cette base. L'[analyse](../../artifacts/v1-finalisation/session-ordering-2026-10-18/react-doctor-analysis.json)
+conserve cette différence sans attribuer une cause non démontrée ni supprimer une règle.
+
+Les rapports optimisés [avant](../../artifacts/v1-finalisation/session-ordering-2026-10-18/registry-before/benchmark.json)
+et [après](../../artifacts/v1-finalisation/session-ordering-2026-10-18/registry-after/benchmark.json)
+conservent les échantillons bruts, percentiles, maxima, durées, identité machine et empreintes sources.
+Les cinq scénarios historiques gardent le même code de mesure, avec 128 échantillons chacun ;
+six scénarios d'admission en file ajoutent 768 mesures après changement.
+
+| Scénario historique                   | p95 avant ms | p95 après ms | Maximum après ms |
+| ------------------------------------- | ------------ | ------------ | ---------------- |
+| camera-direct-control                 | 0.275625     | 0.103583     | 2.299791         |
+| camera-registered                     | 0.214000     | 0.139125     | 0.298375         |
+| admission-0-selection-exceptions      | 0.000625     | 0.000625     | 0.020375         |
+| admission-50000-selection-exceptions  | 5.785292     | 5.991209     | 7.332875         |
+| admission-100000-selection-exceptions | 10.580791    | 18.475750    | 25.917208        |
+
+| Admission en file                                  | p50 ms   | p95 ms    | p99 ms    | Maximum ms |
+| -------------------------------------------------- | -------- | --------- | --------- | ---------- |
+| queued-uncontended-0-selection-exceptions          | 0.000750 | 0.000833  | 0.001167  | 0.067000   |
+| queued-reserve-release-0-selection-exceptions      | 0.001541 | 0.001584  | 0.001791  | 0.012292   |
+| queued-uncontended-50000-selection-exceptions      | 4.886458 | 6.150417  | 6.794084  | 6.927417   |
+| queued-reserve-release-50000-selection-exceptions  | 4.927334 | 5.857000  | 6.435792  | 6.763333   |
+| queued-uncontended-100000-selection-exceptions     | 9.873917 | 11.628958 | 12.101417 | 12.521167  |
+| queued-reserve-release-100000-selection-exceptions | 9.986000 | 10.878291 | 12.203416 | 12.462708  |
+
+L'admission immédiate à 100k présente une hausse observée du p95 de 10,58 à 18,48 ms et du maximum
+de 12,07 à 25,92 ms. Ce point reste ouvert : la charge hôte diffère entre les campagnes et aucune
+cause n'est établie. Les queues du même build ont des percentiles plus faibles malgré une préparation
+commune ; cela ne ferme pas l'écart historique. Aucun résultat de reprise ne remplace les données brutes.
+
+Les durées murales de la paire caméra sont comptées une seule fois dans l'
+[analyse](../../artifacts/v1-finalisation/session-ordering-2026-10-18/benchmark-analysis.json).
+L'admission mesure encodage, empreinte, rétention et promotion ; la copie de sélection du demandeur
+est exclue des échantillons, mais incluse dans la boucle. `reserve-release` abandonne une réserve
+View avant capture : ce n'est pas une attente derrière un checkpoint SQLite en cours. Les mesures
+excluent host, GPU, IPC, fenêtre et délais du scheduler ; charge hôte non maîtrisée, aucun budget
+modifié ou qualifié. Les limites antérieures à 100k occurrences restent ouvertes.
+
+Aucun binaire applicatif n'est reconstruit, aucune session graphique sondée, et la
+[recette native](../../artifacts/v1-finalisation/session-ordering-2026-10-18/native-recipe.json)
+reste non exécutée. Les chemins existants restent en mode `Document`. L'activation automatique exige
+encore le compteur de modifications lié à l'installation, l'acquittement de la seule capture écrite,
+une prochaine capture regroupée, un statut ordonné et sa reprise visible sans commande en attente.
+La fin d'activité wheel/pinch doit être mesurée sur le Mac disponible avant choix du délai.
+Sources/None explicites, arbitre global, restauration et distribution restent ouverts.

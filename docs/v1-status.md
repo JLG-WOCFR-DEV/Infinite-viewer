@@ -32,6 +32,22 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   Le `.app` non signé reste celui de `e8b71bb`, avec 14 fichiers ; il doit être réassemblé avec le candidat
   retenu. [Assemblage antérieur et deux intégrations Magika réelles](../artifacts/v1-finalisation/native-rebuild-2026-10-17/checkpoint.json).
   macOS 14 reste un minimum technique provisoire ; ces preuves ne qualifient pas l'application installée ou signée.
+- **Ordre des sauvegardes et reprise exacte, sources `910b2de`** : le propriétaire natif réserve
+  son emplacement avant capture. Les commandes de contenu, gestes et redimensionnements peuvent
+  attendre un checkpoint View avec leur enveloppe originale dans une file bornée. La perte de l'IPC
+  ne retire pas le producteur ; le retry reprend le checkpoint identifié, puis la commande inchangée.
+  Une incertitude antérieure reste conservée. Refresh et le remplacement du gestionnaire de pointeur
+  ne perdent plus la reprise d'un geste ni son état occupé.
+  [Revue Astra et preuves locales](../artifacts/v1-finalisation/session-ordering-2026-10-18/checkpoint.json) :
+  310 tests application, 69 tests frontend ciblés et 109 cas navigateur réussis ; contrôles stricts
+  réussis. Le rouge Photo historique reste ouvert. React Doctor : 80/100, zéro erreur, 35 avertissements ;
+  la comparaison sans cache avec la base ne relève aucun problème nouveau dans le lot. Les six
+  avertissements supplémentaires concernent des fichiers inchangés, selon l'
+  [analyse conservée](../artifacts/v1-finalisation/session-ordering-2026-10-18/react-doctor-analysis.json).
+  [640 mesures avant et 1 408 après](plans/2026-10-17-board-lifecycle-review.md#18-réservation-attente-et-reprise-exacte--18-octobre)
+  ne qualifient aucun budget. Aucun exécutable applicatif nouveau ni recette native exécutée.
+  Le déclenchement automatique, les séquences de modifications, leur regroupement, le statut de
+  sauvegarde autonome et la restauration intégrée restent à raccorder.
 - **Mode de sauvegarde View, sources `1057c04`** : le catalogue et le registre natif peuvent sauvegarder
   caméra et sélection atomiquement sans avancer la révision de contenu, sa date ou son historique.
   Les commandes déjà préparées gardent leur enveloppe ; `Document` conserve le comportement et les
@@ -41,8 +57,8 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   Les timeouts antérieurs sont conservés et distingués des reprises terminées. Le rouge Photo reste ouvert.
   [1 024 mesures optimisées et leurs limites](plans/2026-10-17-board-lifecycle-review.md#17-checkpoint-de-vue-sans-nouvelle-révision--18-octobre)
   ne qualifient aucun budget. Aucun binaire applicatif ni parcours natif nouveau : le candidat E2E reste
-  celui de `5e061c7`. Restent réservation avant capture, coalescence, attente des commandes, reprise
-  visible après erreur, déclenchement natif et restauration intégrée.
+  celui de `5e061c7`. La réservation et la reprise des commandes bloquées sont traitées par le lot ci-dessus ; restent
+  coalescence, statut de sauvegarde autonome, déclenchement natif et restauration intégrée.
 - **Activation durable du board** : `5e061c7` conserve la phase native jusqu'au checkpoint de la nouvelle
   installation. Une réserve annulée avant engagement n'écrit rien ; après engagement, la sauvegarde
   reste due malgré supersession, disparition de l'IPC ou erreur après installation. L'UUID natif et
