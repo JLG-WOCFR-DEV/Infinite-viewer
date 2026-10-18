@@ -32,6 +32,20 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   Le `.app` non signé reste celui de `e8b71bb`, avec 14 fichiers ; il doit être réassemblé avec le candidat
   retenu. [Assemblage antérieur et deux intégrations Magika réelles](../artifacts/v1-finalisation/native-rebuild-2026-10-17/checkpoint.json).
   macOS 14 reste un minimum technique provisoire ; ces preuves ne qualifient pas l'application installée ou signée.
+- **Suivi natif des modifications, sources `aec81bb`** : chaque installation de board possède
+  un compteur vérifié de changements caméra/sélection. Activation, sauvegarde explicite, reprise
+  et départ acquittent uniquement la capture écrite ; les changements intervenus pendant l'écriture
+  restent à sauvegarder. Révision de contenu et scope ne réinitialisent pas l'identité. Le registre
+  réveille les attentes après libération effective d'un propriétaire.
+  [Revue Astra et preuves locales](../artifacts/v1-finalisation/session-runtime-2026-10-18/tracking-checkpoint.json) :
+  319 tests application réussis, dont neuf nouveaux tests de suivi ; 109 cas navigateur et contrôles
+  stricts réussis. Les 19 tests ignorés ne sont pas comptés comme réussis. React Doctor ne relève
+  aucun fichier React modifié dans le lot ; aucun nouveau score complet n'est revendiqué.
+  [768 mesures optimisées finales](../artifacts/v1-finalisation/session-runtime-2026-10-18/tracking-tracking-benchmark-final/benchmark.json)
+  couvrent uniquement le suivi scalaire natif par lots de 4 096 appels ; elles ne qualifient ni frame,
+  ni SQLite, ni délai de sauvegarde. Les premières mesures et l'échec Clippy initial sont conservés.
+  Aucun exécutable applicatif nouveau ni parcours Tauri exécuté. Déclenchement automatique,
+  regroupement des captures, statut autonome, récupération après rejet et restauration restent à intégrer.
 - **Ordre des sauvegardes et reprise exacte, sources `910b2de`** : le propriétaire natif réserve
   son emplacement avant capture. Les commandes de contenu, gestes et redimensionnements peuvent
   attendre un checkpoint View avec leur enveloppe originale dans une file bornée. La perte de l'IPC

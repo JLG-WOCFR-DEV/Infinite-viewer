@@ -114,3 +114,9 @@ Le lot `910b2de` ajoute la réservation native avant capture, l'attente bornée 
 reprise explicite du propriétaire bloquant, sans changer le schéma ou le format persistant.
 [Contrat et qualification](2026-10-17-board-lifecycle-review.md#18-réservation-attente-et-reprise-exacte--18-octobre). Le runtime automatique
 et la restauration globale restent à intégrer.
+
+Le lot `aec81bb` transporte maintenant l'UUID d'installation et la séquence capturée dans le Draft
+natif. L'acquittement après commit/publication ne nettoie que cette capture, y compris en reprise et
+au départ. Ces métadonnées ne sont jamais ajoutées au hash, au format de session ou au schéma SQLite.
+[Suivi et preuves locales](2026-10-17-board-lifecycle-review.md#19-suivi-natif-des-modifications--18-octobre).
+Le déclenchement automatique, son statut autonome et la restauration globale restent à intégrer.

@@ -879,3 +879,61 @@ encore le compteur de modifications lié à l'installation, l'acquittement de la
 une prochaine capture regroupée, un statut ordonné et sa reprise visible sans commande en attente.
 La fin d'activité wheel/pinch doit être mesurée sur le Mac disponible avant choix du délai.
 Sources/None explicites, arbitre global, restauration et distribution restent ouverts.
+
+## 19. Suivi natif des modifications : 18 octobre
+
+`aec81bb` rattache le suivi caméra/sélection à l'UUID d'installation du board. Le compteur utilise
+un incrément vérifié ; son épuisement ne revient jamais à un état propre. Une révision de contenu,
+un rescope, une page ou une lecture seule ne créent pas d'installation et n'acquittent rien.
+
+Chaque capture transporte son UUID et sa séquence dans le Draft natif immuable, séparément de
+l'identifiant d'activation. Ces métadonnées ne changent ni SQLite, ni le hash durable, ni le format
+de session. L'activation utilise la nouvelle installation à la séquence zéro. La confirmation suit
+le commit et la publication ; elle observe encore la caméra courante avant d'acquitter la seule
+séquence capturée. Un changement pendant SQLite, même sans frame présentée ensuite, reste dû.
+
+Les changements sont observés avant les chemins de rendu pouvant échouer. La comparaison des
+trois coordonnées reste exacte, avec une justification Clippy locale : aucune tolérance ne doit
+effacer un déplacement inférieur au pixel. Les événements caméra ne traversent pas React ou IPC.
+Le signal commun du registre réveille aussi une attente quand le dernier contenu est terminé ou
+définitivement rejeté ; aucune nouvelle saisie n'est nécessaire pour ce réveil.
+
+La [revue Astra en lecture seule](../../artifacts/v1-finalisation/session-runtime-2026-10-18/astra-tracking-review.md)
+n'identifie aucun défaut bloquant dans ce raccordement. Les preuves demandées ont renforcé les
+fixtures d'activation et la fonction d'acquittement native partagée avec le host. Les
+[contrôles locaux](../../artifacts/v1-finalisation/session-runtime-2026-10-18/tracking-checkpoint.json)
+couvrent 319 tests application, dont neuf nouveaux tests de suivi, et 109 cas navigateur. Les 19
+tests ignorés restent exclus du résultat. Le dernier passage Rust contrôle aussi le format,
+le build de bibliothèque sans fonctionnalités par défaut et Clippy strict sur toutes les cibles.
+Le frontend est inchangé ; typage, lint et format passent. React Doctor saute son analyse différentielle
+faute de fichier React modifié. Son résultat complet antérieur reste 80/100, sans nouvelle mesure ici.
+Les trois déclarations const et la justification de comparaison exacte ont suivi le passage navigateur ;
+elles sont couvertes par la dernière suite Rust. Le test supplémentaire vérifie un pas flottant minimal.
+Le rouge Photo historique et la qualification native ne sont pas clos par ces contrôles.
+
+Le [rapport optimisé final](../../artifacts/v1-finalisation/session-runtime-2026-10-18/tracking-tracking-benchmark-final/benchmark.json)
+mesure directement le module de production dans un petit exécutable de mesure isolé. Chaque variante
+comprend 128 échantillons, chacun regroupant 4 096 appels ; les ordres contrôle/suivi alternent.
+Les durées ci-dessous sont celles d'un lot de 4 096 appels, en millisecondes.
+
+| Scénario               | p50 ms   | p95 ms   | p99 ms   | Maximum ms |
+| ---------------------- | -------- | -------- | -------- | ---------- |
+| unchanged-control      | 0.007375 | 0.007667 | 0.013666 | 0.023375   |
+| unchanged-tracked      | 0.014958 | 0.015375 | 0.059875 | 0.208667   |
+| camera-changed-control | 0.004584 | 0.008125 | 0.014583 | 0.030709   |
+| camera-changed-tracked | 0.010625 | 0.017667 | 0.028042 | 0.102417   |
+| capture-ack-control    | 0.004500 | 0.004583 | 0.004625 | 0.004666   |
+| capture-ack-tracked    | 0.013083 | 0.013792 | 0.015417 | 0.317916   |
+
+Les échantillons bruts, durées, SHA, empreintes et machine sont conservés, ainsi que la
+[première mesure](../../artifacts/v1-finalisation/session-runtime-2026-10-18/tracking-optimized/benchmark.json).
+Ces mesures excluent host, verrous, catalogue, copie de sélection, IPC, GPU, fenêtre et déclenchement
+automatique ; la charge hôte n'est pas maîtrisée. Aucun budget n'est qualifié ou modifié, et les
+écarts historiques à 100k restent ouverts. L'[analyse](../../artifacts/v1-finalisation/session-runtime-2026-10-18/tracking-benchmark-analysis.json)
+conserve ces limites sans assimiler le coût scalaire à une latence produit.
+
+Les exécutables applicatifs E2E et production antérieurs sont vérifiés inchangés. Aucun parcours
+Tauri ni nouvelle sonde graphique n'a été exécuté. Le runtime automatique reste désactivé : restent
+le propriétaire unique avec une intention suivante regroupée, l'erreur persistante après rejet connu,
+la récupération explicite, le statut ordonné avec lecture initiale, et la politique de fin de mouvement
+mesurée nativement. Sources/None explicites, restauration globale et l'ensemble du périmètre V1 restent ouverts.
