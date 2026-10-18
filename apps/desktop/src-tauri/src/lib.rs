@@ -7,6 +7,8 @@ mod board_note_commands;
 mod board_publication;
 #[path = "board-session-producer.rs"]
 mod board_session_producer;
+#[path = "board-session-status-observer.rs"]
+mod board_session_status_observer;
 #[path = "board-session-tracking.rs"]
 mod board_session_tracking;
 #[path = "board-write-registry.rs"]
@@ -21,6 +23,8 @@ mod photo_edit;
 mod trash_history_commands;
 #[path = "viewport-session-automatic.rs"]
 mod viewport_session_automatic;
+#[path = "viewport-session-status.rs"]
+mod viewport_session_status;
 #[cfg(feature = "e2e")]
 use photo_edit::photo_e2e_export_copy;
 use photo_edit::{photo_edit_preview, photo_edit_read, photo_edit_save, photo_export_copy};
@@ -225,6 +229,7 @@ macro_rules! desktop_invoke_handler {
             viewport_session_checkpoint::viewport_board_checkpoint_retry,
             viewport_session_checkpoint::viewport_board_checkpoint_status,
             viewport_session_action::viewport_board_session_action,
+            viewport_session_status::viewport_board_session_status,
             board_publication::viewport_board_camera_publication,
             viewport_board::viewport_board_leave,
             viewport_board_fit::viewport_board_fit,
@@ -668,6 +673,8 @@ pub(crate) struct ViewportState {
     board_notify: Arc<Notify>,
     session_loop_started: AtomicBool,
     session_notify: Arc<Notify>,
+    session_status_loop_started: AtomicBool,
+    session_status_notify: Arc<Notify>,
     board_selection_actions: Mutex<()>,
     board_pending_gesture: Mutex<Option<viewport_board_gesture::PendingGesture>>,
     #[cfg(feature = "e2e")]
@@ -811,6 +818,8 @@ impl Default for ViewportState {
             board_notify: Arc::new(Notify::new()),
             session_loop_started: AtomicBool::new(false),
             session_notify: Arc::new(Notify::new()),
+            session_status_loop_started: AtomicBool::new(false),
+            session_status_notify: Arc::new(Notify::new()),
             board_selection_actions: Mutex::new(()),
             board_pending_gesture: Mutex::new(None),
             #[cfg(feature = "e2e")]
@@ -1171,6 +1180,7 @@ async fn viewport_sync_owned(
         .as_mut()
         .ok_or_else(|| "viewport host was not initialized".to_owned())?;
     viewport_session_automatic::configure(window.app_handle(), host, state);
+    viewport_session_status::configure(window.app_handle(), host, state);
     let result = host.sync(&payload);
     notify_pending_viewport_presentation(state, host);
     notify_viewport_animation(state, host);

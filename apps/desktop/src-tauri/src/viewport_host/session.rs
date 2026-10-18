@@ -6,6 +6,11 @@ use tokio::{sync::Notify, time::Instant};
 use viewport_engine::LayoutMode;
 
 impl ViewportHost {
+    pub fn attach_session_status_signal(&mut self, notify: Arc<Notify>) {
+        self.session_signal.attach_status(notify);
+        self.signal_session_change();
+    }
+
     pub fn attach_session_signal(&mut self, notify: Arc<Notify>) {
         self.session_signal.attach(notify);
         self.signal_session_change();

@@ -72,6 +72,8 @@ impl Policy {
 pub struct Signal {
     notify: Option<Arc<Notify>>,
     latest: Option<View>,
+    status_notify: Option<Arc<Notify>>,
+    status_latest: Option<crate::board_write_registry::session::status::Current>,
 }
 
 impl Signal {
@@ -79,12 +81,23 @@ impl Signal {
         self.notify = Some(notify);
     }
 
+    pub fn attach_status(&mut self, notify: Arc<Notify>) {
+        self.status_notify = Some(notify);
+    }
+
     pub const fn attached(&self) -> bool {
-        self.notify.is_some()
+        self.notify.is_some() || self.status_notify.is_some()
     }
 
     pub fn observe(&mut self, view: Option<View>) {
-        if self.latest != view {
+        if let Some(notify) = &self.status_notify {
+            let status = view.map(crate::board_write_registry::session::status::Current::from);
+            if self.status_latest != status {
+                self.status_latest = status;
+                notify.notify_waiters();
+            }
+        }
+        if self.notify.is_some() && self.latest != view {
             self.latest = view;
             if let Some(notify) = &self.notify {
                 notify.notify_waiters();

@@ -379,5 +379,6 @@ export * from './board-note';
 
 export * from './board-gesture';
 export * from './board-publication';
+export * from './board-session';
 
 export * from './application-close';

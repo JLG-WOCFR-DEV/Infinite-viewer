@@ -24,6 +24,7 @@ struct RegistryState {
     boards: BTreeMap<Uuid, Entry>,
     session: Option<session::Slot>,
     session_outcome: session::outcome::Journal,
+    session_status: session::status::Sequencer,
 }
 
 #[derive(Clone, Deserialize)]

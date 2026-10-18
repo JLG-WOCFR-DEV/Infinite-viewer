@@ -31,6 +31,8 @@ mod reservation;
 pub use reservation::ReservationKind;
 #[path = "board-session-outcome.rs"]
 pub mod outcome;
+#[path = "board-session-status.rs"]
+pub mod status;
 
 pub(super) struct Slot {
     id: Uuid,
