@@ -1010,3 +1010,75 @@ la réconciliation host/catalogue avant récupération explicite, la lecture ini
 événements de statut, la politique de fin de mouvement mesurée, Sources/None et la restauration.
 La confirmation d'un checkpoint décrit sa capture ; elle ne signifie pas que toute la vue actuelle
 est propre. Le statut final devra aussi consulter le suivi de modifications de l'installation.
+
+## 21. Producteur automatique préparé, politique désactivée : 18 octobre
+
+`a9386d1` ajoute un producteur natif unique. Il observe une intention scalaire courante, sans file
+de sélections capturées. Les commandes de contenu gardent la priorité. Les notifications du host,
+du registre et de l'admission sont enregistrées avant leur observation ; l'attente ne conserve
+aucune Activity. La réservation précède la copie de sélection, et le host recontrôle installation,
+révision et mouvement sous son verrou. Une écriture lente conserve les changements suivants comme
+une seule intention à recapturer après confirmation. Le producteur engagé survit à la perte de son attente.
+
+PreparationFailed distingue une capture non engagée d'une écriture incertaine. Son erreur est
+enregistrée avant libération, sans enveloppe ni génération à reprendre exactement. Elle conserve
+l'installation même sans séquence disponible. Elle survit aux commandes de contenu et aux tentatives
+Document abandonnées ; seule une confirmation compatible ou une activation explicitement possédée
+peut la résoudre ou la retirer. Un échec de préparation d'une récupération n'efface pas le rejet précédent.
+Les échecs de préparation, les rejets et les propriétaires incertains suspendent les tentatives automatiques.
+
+La [revue Astra](../../artifacts/v1-finalisation/session-runtime-2026-10-18/astra-producer-review.md)
+a fait corriger les captures mal formées Sources/None, l'attribution de leur erreur à l'identité
+recapturée, l'horloge unique Tokio et la conservation de l'installation sans stamp. Elle a aussi
+identifié deux chemins natifs qui pouvaient rester Moving : Pan obsolète après publication caméra,
+et animation abandonnée sur erreur de rendu. Update/End terminent le Pan obsolète ; une erreur de
+frame termine inertie et transition Fit en conservant la caméra atteinte. Les fins de gestes
+Marquee/Move concernées réveillent aussi l'observation. Les régressions utilisent le vrai contrôleur
+et une publication de révision caméra, sans fenêtre. La revue ne vaut pas qualification Tauri.
+
+La politique de molette/pincement reste `None` : aucun délai produit n'est choisi et aucun producteur
+automatique n'est démarré. Les durées de 100 ms dans les tests sont des fixtures à horloge contrôlée,
+pas une décision UX. Le mouvement exclut animation de média/GIF et effets du renderer ; il prend
+en compte drag, inertie, transition caméra, geste documentaire et commit de geste.
+
+Les [preuves locales](../../artifacts/v1-finalisation/session-runtime-2026-10-18/producer-checkpoint.json)
+couvrent 350 tests Rust application, dont 11 nouveaux tests du producteur, quatre des échecs de
+préparation et quatre du mouvement. Les 20 tests ignorés sont exclus. Rustfmt, build sans fonctionnalités
+par défaut et Clippy strict passent. Les 109 cas navigateur, typage, oxlint et oxfmt passent ; React
+Doctor saute le différentiel sans source React modifiée. Les derniers changements Rust après la
+campagne navigateur sont listés et couverts par la suite Rust finale. Le premier échec Clippy et
+l'erreur de champs de la fixture Fit sont conservés. Aucun lint global n'est assoupli et le rouge
+Photo historique reste ouvert.
+
+Le [rapport optimisé du producteur](../../artifacts/v1-finalisation/session-runtime-2026-10-18/producer-optimized/benchmark.json)
+conserve 896 mesures brutes : sept scénarios, 128 échantillons chacun, avec p50/p95/p99, maximum,
+durée, SHA propre, empreintes et machine. Les valeurs ci-dessous sont des temps par échantillon.
+
+| Scénario                                  | Opérations par échantillon | p95 ms   | Maximum ms |
+| ----------------------------------------- | -------------------------- | -------- | ---------- |
+| signal-detached-4096                      | 4096                       | 0.001125 | 0.001167   |
+| signal-unchanged-4096                     | 4096                       | 0.014917 | 0.015167   |
+| signal-changed-4096                       | 4096                       | 0.044709 | 0.482292   |
+| signal-changed-with-waiter-4096           | 4096                       | 0.316542 | 1.016417   |
+| snapshot-control-256                      | 256                        | 0.019792 | 0.052833   |
+| producer-content-held-256                 | 256                        | 0.122667 | 0.145000   |
+| producer-through-in-memory-commit-and-ack | 1                          | 0.283625 | 1.351792   |
+
+Les notifications sont scalaires ; l'attente utilise un backend synthétique avec mutex et canal
+d'observation. La confirmation traverse une vraie tâche bloquante et SQLite en mémoire, sélection
+vide. Ces mesures excluent verrou du host réel, GPU, IPC, durabilité disque, fenêtre et cadence
+molette/pincement. Elles ne qualifient aucun budget de frame ou de sauvegarde.
+
+Les [1 408 mesures du registre](../../artifacts/v1-finalisation/session-runtime-2026-10-18/producer-registry-optimized/benchmark.json)
+et leur [comparaison avec le rapport précédent](../../artifacts/v1-finalisation/session-runtime-2026-10-18/producer-benchmark-analysis.json)
+restent brutes et conservées. La charge hôte n'est pas maîtrisée ; aucune causalité isolée n'est
+attribuée. De nouvelles hausses restent ouvertes : admission immédiate à 50k, p95 de 5,94 à 16,01 ms
+(maximum 38,62 ms) ; file à 50k, uncontended de 8,89 à 13,67 ms et reserve-release de 7,72 à 20,01 ms ;
+file à 100k, respectivement de 18,23 à 23,56 ms et de 15,74 à 24,22 ms. Les contrôles plus faibles
+ne compensent pas ces queues. Les écarts historiques restent ouverts, aucune nouvelle mesure
+n'est substituée à ces données et aucun budget n'est relevé.
+
+Aucun exécutable applicatif nouveau, aucune fenêtre ni sonde graphique n'est exécuté. Les binaires
+E2E et production précédents sont vérifiés inchangés. Restent réconciliation host/catalogue et
+récupération explicite, statut sémantique et UI ordonnée, mesure native de fin de mouvement,
+qualification Tauri des corrections et activation, destinations Sources/None et restauration intégrée.

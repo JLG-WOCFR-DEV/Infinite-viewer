@@ -32,6 +32,21 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   Le `.app` non signé reste celui de `e8b71bb`, avec 14 fichiers ; il doit être réassemblé avec le candidat
   retenu. [Assemblage antérieur et deux intégrations Magika réelles](../artifacts/v1-finalisation/native-rebuild-2026-10-17/checkpoint.json).
   macOS 14 reste un minimum technique provisoire ; ces preuves ne qualifient pas l'application installée ou signée.
+- **Producteur de sauvegarde préparé, sources `a9386d1`** : une intention scalaire regroupe
+  les changements pendant une écriture ; contenu prioritaire, réservation avant capture, attente
+  sans Activity et producteur engagé conservé. PreparationFailed est distinct d'un propriétaire
+  incertain et bloque les tentatives automatiques sans proposer de reprise exacte inexistante.
+  Pan obsolète et erreur de frame terminent maintenant leur mouvement, y compris la transition Fit.
+  [Revue Astra et preuves](../artifacts/v1-finalisation/session-runtime-2026-10-18/producer-checkpoint.json) :
+  350 tests application, 109 cas navigateur et contrôles stricts réussis ; 20 tests ignorés exclus.
+  Les dernières corrections Rust sont couvertes par la suite finale et tracées après le navigateur.
+  [896 mesures du producteur](../artifacts/v1-finalisation/session-runtime-2026-10-18/producer-optimized/benchmark.json)
+  et [1 408 du registre](../artifacts/v1-finalisation/session-runtime-2026-10-18/producer-registry-optimized/benchmark.json)
+  conservent les données brutes ; aucun budget qualifié ou relevé. Nouvelle hausse à 50k : admission
+  p95 de 5,94 à 16,01 ms, file reserve-release de 7,72 à 20,01 ms. Cause non établie ; écarts ouverts.
+  **Politique automatique `None`, aucun déclenchement activé.** Aucun nouveau binaire applicatif ni
+  parcours Tauri. Restent récupération explicite, événements/UI de statut, mesure native du délai,
+  qualification des interactions, Sources/None et restauration. Le rouge Photo historique reste ouvert.
 - **Journal natif des checkpoints, sources `0cfd75c`** : le résultat est enregistré sous le même
   verrou que son propriétaire, avant libération et réveil. Un rejet suspend les nouvelles captures
   View et survit aux commandes de contenu réussies. Une capture plus ancienne ou d'une autre

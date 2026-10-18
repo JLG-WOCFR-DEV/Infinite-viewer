@@ -126,3 +126,10 @@ Un rejet ne disparaît ni sur succès de contenu ni sur une capture plus ancienn
 possédé sous Departure ne le retire qu'après confirmation de la destination suivante, distinctement
 d'une sauvegarde de l'ancienne capture. [Contrat et preuves](2026-10-17-board-lifecycle-review.md#20-journal-natif-des-checkpoints--18-octobre).
 Le déclenchement automatique, la récupération visible et la restauration globale restent ouverts.
+
+Le lot `a9386d1` prépare le producteur natif unique et retient séparément les échecs de préparation.
+Son intention est scalaire ; il réserve avant la capture et ne reprend jamais automatiquement un
+propriétaire incertain. L'identité d'installation reste disponible même sans séquence capturable.
+Ce lot ne modifie ni schéma ni hash persistant. [Contrat et preuves](2026-10-17-board-lifecycle-review.md#21-producteur-automatique-préparé-politique-désactivée--18-octobre).
+La politique automatique reste `None` jusqu'à mesure et qualification natives ; événements/UI de
+statut, récupération explicite et restauration intégrée restent ouverts.
