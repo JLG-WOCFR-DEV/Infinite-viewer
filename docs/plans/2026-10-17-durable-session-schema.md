@@ -138,3 +138,11 @@ Le lot `97bcd01` ajoute Retry/Recover natif, coalescence avant admission et obli
 engagée avant installation de la sélection normalisée. recovery_of reste une métadonnée native ;
 aucun format ni hash persistant ne change. [Contrat et preuves](2026-10-17-board-lifecycle-review.md#22-récupération-native-autonome--18-octobre).
 Le statut visible, sa resynchronisation à révision égale et la qualification Tauri restent à faire.
+
+Le lot `4828f60` ajoute le statut sémantique natif et son séquenceur partagé entre lecture et
+événement. Il ne modifie ni schéma durable ni hash persistant. Le statut associe journal et dirty de
+l’installation courante sans diffuser de compteur par frame. Une erreur conservée ne disparaît pas
+pendant un Retry/Recover et une panne terminale de l’observateur invalide les lectures suivantes.
+[Contrat et preuves](2026-10-17-board-lifecycle-review.md#23-statut-sémantique-natif--18-octobre).
+UI ordonnée, resynchronisation de sélection à révision égale, qualification Tauri et restauration
+restent à faire ; la politique automatique demeure `None`.

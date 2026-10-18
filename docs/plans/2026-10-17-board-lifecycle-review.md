@@ -1156,3 +1156,70 @@ courant ; une capture Confirmed N ne nettoie pas N+1. La publication caméra ign
 déjà connue, la future UI devra resynchroniser la sélection normalisée même à révision égale.
 [Notes du raccordement restant](../../artifacts/v1-finalisation/session-recovery-2026-10-18/next-status-notes.md).
 Politique automatique `None`, statut/UI, qualification native, Sources/None et restauration restent ouverts.
+
+## 23. Statut sémantique natif : 18 octobre
+
+Le lot `4828f60` ajoute `viewport_board_session_status` et `viewport://board-session-status`.
+Le [contrat](../../artifacts/v1-finalisation/session-status-2026-10-18/contract.md) distingue installation
+courante, état dérivé, tentative du journal, erreur d’origine et action exacte. Les séquences sont
+sérialisées en décimal u64. Aucun compteur de changement, caméra, sélection ou pixels n’est diffusé.
+
+La lecture est séquencée sous host → registre. Les événements passent par le même séquenceur mais
+sont livrés après libération des verrous. Une lecture ne consomme donc pas une publication attendue.
+Les notifications broadcast sont armées avant observation. Un canal sémantique séparé réagit à
+board/installation/modified ; une vue déjà dirty qui change encore ne réveille pas l’observateur.
+Ce canal est attaché même lorsque la politique automatique reste `None`.
+
+Saving/Unconfirmed dominent un host déjà acquitté. Confirmed N avec N+1 dirty reste Modified.
+L’erreur d’origine survit aux tentatives suivantes. Si une récupération possède une nouvelle écriture
+incertaine, Retry cible exactement ce nouveau propriétaire. Recover n’est proposé que sans slot et
+avec l’identité complète de l’installation courante ; aucune cible n’est inventée pour une identité
+manquante. La validation au moment de l’action reste nécessaire : Busy/Stale ne valent pas confirmation.
+
+La [revue Astra](../../artifacts/v1-finalisation/session-status-2026-10-18/astra-review.md) a identifié
+une panne de livraison qui arrêtait l’observateur sans invalider les lectures suivantes. La correction
+verrouille désormais cette indisponibilité sous registre avant de tenter emit(null). Les lectures
+futures échouent même si le host est clean. Aucun redémarrage implicite ne masque l’incident. Le futur
+frontend devra aussi rejeter toute réponse déjà en vol après null. Une émission qui échoue ne prouve
+pas la livraison de cette invalidation.
+
+Les [preuves locales](../../artifacts/v1-finalisation/session-status-2026-10-18/checkpoint.json) couvrent
+375 tests Rust dont 9 nouvelles régressions ; 22 ignorés exclus. Les 123 tests des contrats, 947 tests
+frontend et 109 cas navigateur passent, ainsi que rustfmt, check sans défauts, Clippy strict, typecheck,
+oxlint et oxfmt. React Doctor ignore le périmètre sans source React modifiée ; aucun score nouveau.
+Le premier défaut de fixture et les trois diagnostics Clippy restent dans les rapports ; aucun lint
+assoupli. La [note de provenance du vérificateur](../../artifacts/v1-finalisation/session-status-2026-10-18/runner-dispatch-change.json)
+conserve ses deux révisions : seul le dispatch d’une future phase record inutilisée a été modifié
+pendant des phases déjà chargées en mémoire. Les sources produit sont restées identiques pendant
+chaque vérification finale.
+
+Les [mesures release](../../artifacts/v1-finalisation/session-status-2026-10-18/status-optimized/benchmark.json)
+conservent 768 échantillons avec p50/p95/p99/maximum, durée, SHA, empreinte source et machine.
+Chaque valeur ci-dessous porte sur le lot entier, pas sur une frame native.
+
+| Scénario                           | Opérations par lot | p95 ms   | Maximum ms |
+| ---------------------------------- | ------------------ | -------- | ---------- |
+| dirty-frames-detached-4096         | 4096               | 0.001834 | 0.001875   |
+| dirty-frames-automatic-only-4096   | 4096               | 0.055417 | 0.055583   |
+| dirty-frames-status-only-4096      | 4096               | 0.020166 | 0.021917   |
+| dirty-frames-both-4096             | 4096               | 0.057667 | 0.058625   |
+| unchanged-read-serialize-512       | 512                | 0.168959 | 0.292625   |
+| observer-dirty-edges-serialize-256 | 256                | 0.205042 | 0.819500   |
+
+Les lots de signal excluent host lock et IPC. Les lectures incluent projection du journal, verrou du
+registre et sérialisation JSON. L’observateur ajoute le scheduler, un host scalaire simulé et deux
+canaux de mesure. Aucun GPU/host réel, transport Tauri, disque, contention de rendu ou interaction
+native n’est mesuré. La [comparaison descriptive](../../artifacts/v1-finalisation/session-status-2026-10-18/benchmark-analysis.json)
+conserve les anciens rapports ; aucun budget n’est qualifié ou relevé. Le signal automatique seul
+passe de p95 0,044709 à 0,055417 ms par lot de 4 096 appels ; le contrôle détaché passe de 0,001125
+à 0,001834 ms. Ces hausses restent conservées sans attribution causale sur la machine partagée.
+Les coûts de récupération à
+100k et les queues du registre restent ouverts, quelles que soient ces mesures scalaires.
+
+Aucun binaire applicatif n’est reconstruit, aucun parcours Tauri ni sonde graphique exécuté.
+Le candidat E2E reste `5e061c7`, la production `984b4a0` et le `.app` non signé `e8b71bb`.
+[Prochain raccordement](../../artifacts/v1-finalisation/session-status-2026-10-18/next-ui-notes.md) :
+service Effect strict, workspace de statut indépendant des erreurs de contenu, réception ordonnée,
+actions et resynchronisation de sélection/métadonnées sous identité d’installation même à révision
+inchangée. Puis reconstruction et qualification native avec disponibilité Mac fraîche. La politique
+automatique `None`, Sources/None, restauration intégrée, rouge Photo et régressions restent ouverts.
