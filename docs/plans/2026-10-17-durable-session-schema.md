@@ -133,3 +133,8 @@ propriétaire incertain. L'identité d'installation reste disponible même sans 
 Ce lot ne modifie ni schéma ni hash persistant. [Contrat et preuves](2026-10-17-board-lifecycle-review.md#21-producteur-automatique-préparé-politique-désactivée--18-octobre).
 La politique automatique reste `None` jusqu'à mesure et qualification natives ; événements/UI de
 statut, récupération explicite et restauration intégrée restent ouverts.
+
+Le lot `97bcd01` ajoute Retry/Recover natif, coalescence avant admission et obligation de récupération
+engagée avant installation de la sélection normalisée. recovery_of reste une métadonnée native ;
+aucun format ni hash persistant ne change. [Contrat et preuves](2026-10-17-board-lifecycle-review.md#22-récupération-native-autonome--18-octobre).
+Le statut visible, sa resynchronisation à révision égale et la qualification Tauri restent à faire.

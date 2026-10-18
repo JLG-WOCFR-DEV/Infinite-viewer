@@ -32,6 +32,23 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   Le `.app` non signé reste celui de `e8b71bb`, avec 14 fichiers ; il doit être réassemblé avec le candidat
   retenu. [Assemblage antérieur et deux intégrations Magika réelles](../artifacts/v1-finalisation/native-rebuild-2026-10-17/checkpoint.json).
   macOS 14 reste un minimum technique provisoire ; ces preuves ne qualifient pas l'application installée ou signée.
+- **Récupération native autonome, sources `97bcd01`** : Retry vérifie sauvegarde, board et installation ;
+  l’absence d’un propriétaire ne vaut jamais confirmation. Recover normalise la sélection sur la révision
+  courante du catalogue et engage une obligation avant de modifier le host. Le rejet initial reste
+  retenu jusqu’à confirmation ; demandes identiques coalescées avant admission, producteur indépendant
+  de ses demandeurs. Une récupération ne supersède plus une navigation ou fermeture existante.
+  [Revue Astra et preuves](../artifacts/v1-finalisation/session-recovery-2026-10-18/checkpoint.json) :
+  366 tests Rust, 109 cas navigateur et contrôles stricts réussis ; 21 tests ignorés exclus.
+  Les premiers échecs Clippy et de typage E2E sont conservés ; aucun lint global assoupli.
+  [Mesures de récupération](../artifacts/v1-finalisation/session-recovery-2026-10-18/recovery-optimized/benchmark.json)
+  et [du registre](../artifacts/v1-finalisation/session-recovery-2026-10-18/registry-optimized/benchmark.json)
+  conservent leurs échantillons et leur provenance ; aucun budget qualifié ou relevé. À 100k explicites,
+  la récupération coûte p95 419,12 ms et maximum 612,59 ms ; coût à traiter avant qualification.
+  L’admission immédiate à 100k passe aussi de p95 17,66 à 39,00 ms (maximum 161,97 ms) ;
+  nouvelle hausse conservée, sans cause établie sur cette machine partagée.
+  **Scénario Tauri préparé, non exécuté ; aucun nouveau binaire applicatif.** La politique automatique
+  reste `None`. Statut sémantique, UI et resynchronisation de sélection à révision égale restent à raccorder,
+  ainsi que Sources/None et la restauration. Les écarts de performance et le rouge Photo restent ouverts.
 - **Producteur de sauvegarde préparé, sources `a9386d1`** : une intention scalaire regroupe
   les changements pendant une écriture ; contenu prioritaire, réservation avant capture, attente
   sans Activity et producteur engagé conservé. PreparationFailed est distinct d'un propriétaire

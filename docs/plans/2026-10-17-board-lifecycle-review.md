@@ -1082,3 +1082,77 @@ Aucun exécutable applicatif nouveau, aucune fenêtre ni sonde graphique n'est e
 E2E et production précédents sont vérifiés inchangés. Restent réconciliation host/catalogue et
 récupération explicite, statut sémantique et UI ordonnée, mesure native de fin de mouvement,
 qualification Tauri des corrections et activation, destinations Sources/None et restauration intégrée.
+
+## 22. Récupération native autonome : 18 octobre
+
+`97bcd01` ajoute `viewport_board_session_action` avec un mode Retry/Recover et une cible
+checkpointId/boardId/installationId. Retry ne remplace aucun payload et ne réussit jamais par absence
+de propriétaire : il reprend l’enveloppe exacte, retourne son reçu encore connu, ou refuse la cible.
+Son résultat porte l’identité et la séquence décimale de la capture confirmée ; il ne déclare jamais
+la vue courante propre. La commande historique de déblocage des dépendances de contenu reste inchangée.
+
+Les demandes simultanées identiques rejoignent un producteur unique avant toute prise d’admission.
+Une clé différente est refusée. La disparition des demandeurs ne retire ni le producteur ni ses
+permis ; le superviseur publie un résultat borné après terminaison, y compris panique, puis retire
+conditionnellement son propre slot. Aucun mutex de coalescence ne traverse une attente.
+
+Recover précontrôle l’erreur exacte et prend une Departure conditionnelle. Elle ne supersède ni
+navigation, ni fermeture, ni phase déjà possédée. Après drainage, elle recontrôle erreur et absence
+de session incertaine, réconcilie les contenus avec leurs enveloppes originales, puis réserve le
+writer sous le même verrou que l’erreur attendue. Le host est figé et capturé ; la sélection est
+normalisée à la révision courante dans la transaction catalogue, sans verrou host/registre.
+
+Le recontrôle du host prépare le futur stamp, le timestamp, le Draft et une installation infallible
+avant toute mutation de révision/sélection. Prepared → Installed engage l’obligation au dernier
+contrôle réussi de Departure. Une supersession ultérieure attend sa phase. Un lien natif recovery_of,
+distinct de l’activation, conserve l’erreur initiale et le nouveau propriétaire même lors d’un premier
+rejet définitif. Une panique après engagement et un échec de publication conservent la reprise exacte.
+Les boucles sont réveillées après libération du propriétaire de récupération et de ses permis.
+Ni nouveau schéma SQLite, ni nouveau hash, ni nouvelle installation ou rescope de scène.
+
+La [revue Astra](../../artifacts/v1-finalisation/session-recovery-2026-10-18/astra-review.md)
+a demandé engagement avant mutation, conservation de l’obligation installée et coalescence avant
+admission. Sa relecture a identifié la supersession indue d’une navigation par Recover : corrigée
+et revue à nouveau. Aucun autre défaut concret n’a été signalé sur ce périmètre ; cela ne vaut
+ni exécution du scénario Tauri ni qualification de la combinaison host réel/catalogue/publication.
+
+Les [preuves](../../artifacts/v1-finalisation/session-recovery-2026-10-18/checkpoint.json) couvrent
+366 tests application, dont 16 nouveaux tests d’action, récupération, admission, prédiction de
+stamp et normalisation de sélection ; 21 tests ignorés exclus. Rustfmt, check sans fonctionnalités
+par défaut et Clippy strict passent ; 109 cas navigateur, typage, oxlint et oxfmt passent. React
+Doctor saute le différentiel sans source React modifiée. Les échecs intermédiaires sont conservés.
+Les contrôles natifs préparés couvrent suppression externe d’un nœud, vrai rejet de révision,
+coalescence des actions, exclusion, sélection normalisée et reçu exact.
+
+Les [mesures optimisées de récupération](../../artifacts/v1-finalisation/session-recovery-2026-10-18/recovery-optimized/benchmark.json)
+portent sur 512 échantillons : 1k/100k, sélection All ou explicite. Elles incluent le producteur
+d’action, l’admission conditionnelle, le worker bloquant, la connexion froide, la restauration
+complète de sélection et l’écriture/acquittement local. Elles excluent capture initiale, host/GPU,
+IPC, transport d’événement, contention et fenêtre ; aucune valeur ne qualifie un budget produit.
+
+| Scénario                             | p95 ms     | Maximum ms |
+| ------------------------------------ | ---------- | ---------- |
+| cold-1000-all-recovery-action        | 16.162416  | 174.043583 |
+| cold-1000-explicit-recovery-action   | 11.266500  | 122.212625 |
+| cold-100000-all-recovery-action      | 197.574792 | 252.446791 |
+| cold-100000-explicit-recovery-action | 419.118750 | 612.585334 |
+
+À 100k explicites, p95 419,12 ms et maximum 612,59 ms restent un coût ouvert ; le scénario All
+atteint p95 197,57 ms et maximum 252,45 ms. Les maxima à 1k (174,04/122,21 ms) restent également
+conservés. Aucun budget n’est déclaré satisfait et la charge partagée interdit une attribution causale.
+
+Le [registre](../../artifacts/v1-finalisation/session-recovery-2026-10-18/registry-optimized/benchmark.json)
+conserve 1 408 nouvelles mesures et leur [comparaison](../../artifacts/v1-finalisation/session-recovery-2026-10-18/benchmark-analysis.json).
+L’admission immédiate passe de p95 16,01 à 20,26 ms à 50k, et de 17,66 à 39,00 ms à 100k
+(maximum 161,97 ms). La file uncontended passe de 13,67 à 19,17 ms à 50k et de 23,56 à 28,52 ms
+à 100k. Les mesures reserve-release plus faibles (9,82/18,43 ms) ne compensent pas ces hausses et
+ne ferment pas les écarts historiques.
+La charge hôte n’est pas maîtrisée ; les écarts antérieurs et les nouvelles hausses restent ouverts,
+sans substitution de rapports ni relèvement des budgets.
+
+Aucun binaire applicatif n’est reconstruit, aucun parcours Tauri ou sonde graphique n’est exécuté.
+Le scénario natif est préparé pour un candidat ultérieur. Le statut devra associer journal et dirty
+courant ; une capture Confirmed N ne nettoie pas N+1. La publication caméra ignorant une révision
+déjà connue, la future UI devra resynchroniser la sélection normalisée même à révision égale.
+[Notes du raccordement restant](../../artifacts/v1-finalisation/session-recovery-2026-10-18/next-status-notes.md).
+Politique automatique `None`, statut/UI, qualification native, Sources/None et restauration restent ouverts.
