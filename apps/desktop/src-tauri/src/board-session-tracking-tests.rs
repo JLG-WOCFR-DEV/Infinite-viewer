@@ -1,6 +1,25 @@
 use super::*;
 
 #[test]
+fn normalization_predicts_stamp_without_mutation_and_refuses_exhaustion() -> Result<(), &'static str> {
+    let mut tracking = Tracking::new(Uuid::new_v4());
+    let initial = tracking.capture()?;
+    tracking.acknowledge(initial)?;
+    assert_eq!(tracking.capture_after_change(false)?, initial);
+    let predicted = tracking.capture_after_change(true)?;
+    assert_eq!(predicted.sequence, 1);
+    assert_eq!(tracking.capture()?, initial);
+    assert!(!tracking.dirty());
+    tracking.changed();
+    assert_eq!(tracking.capture()?, predicted);
+    tracking.changed = u64::MAX;
+    assert!(tracking.capture_after_change(true).is_err());
+    assert_eq!(tracking.capture_after_change(false)?.sequence, u64::MAX);
+    assert_eq!(tracking.capture()?.sequence, u64::MAX);
+    Ok(())
+}
+
+#[test]
 fn a_captured_acknowledgement_never_cleans_changes_during_the_write() -> Result<(), &'static str> {
     let mut tracking = Tracking::new(Uuid::new_v4());
     tracking.observe_camera([0.0, 0.0, 0.0]);

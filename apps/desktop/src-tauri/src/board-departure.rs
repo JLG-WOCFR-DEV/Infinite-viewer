@@ -39,6 +39,39 @@ async fn prepare_owned(
     // A session was reserved before every coexisting queued command. Reconcile that
     // dependency first; otherwise a retained command would wait on our own departure.
     crate::viewport_session_checkpoint::reconcile(app, state, permit.clone()).await?;
+    reconcile_content(app, state, departure, &permit).await?;
+    departure.current()?;
+    let leaving = {
+        let mut guard = state.host.lock().await;
+        let active = guard
+            .as_ref()
+            .and_then(crate::viewport_host::ViewportHost::board_gesture_context);
+        if active.is_some_and(|context| expected.is_some_and(|id| context.id != id)) {
+            return Err("another document is active".into());
+        }
+        let leaving = active.is_some_and(|context| next.is_none_or(|(id, _)| context.id != id));
+        if leaving && let Some(host) = guard.as_mut() {
+            // No accepted edit remains. This cancels only the uncommitted preview and motion.
+            host.freeze_board_departure();
+        }
+        drop(guard);
+        leaving
+    };
+    if leaving {
+        crate::viewport_board::save_bookmark(app, state, expected, None, permit).await?;
+    }
+    departure.current()?;
+    // The outgoing scope stays valid through every accepted commit and camera acknowledgement.
+    let generation = state.publish_scene_request(next, &phase, departure).await?;
+    Ok((generation, phase))
+}
+
+pub async fn reconcile_content(
+    app: &tauri::AppHandle,
+    state: &ViewportState,
+    departure: &Departure,
+    permit: &WritePermit,
+) -> Result<(), String> {
     // These are immutable retained envelopes. Internal reconciliation does not reacquire
     // public admission, wait on its own lease, or allocate replacement operation identities.
     for (request, origin) in state.board_writes.unresolved().map_err(|e| e.to_string())? {
@@ -74,30 +107,7 @@ async fn prepare_owned(
             }
         }
     }
-    departure.current()?;
-    let leaving = {
-        let mut guard = state.host.lock().await;
-        let active = guard
-            .as_ref()
-            .and_then(crate::viewport_host::ViewportHost::board_gesture_context);
-        if active.is_some_and(|context| expected.is_some_and(|id| context.id != id)) {
-            return Err("another document is active".into());
-        }
-        let leaving = active.is_some_and(|context| next.is_none_or(|(id, _)| context.id != id));
-        if leaving && let Some(host) = guard.as_mut() {
-            // No accepted edit remains. This cancels only the uncommitted preview and motion.
-            host.freeze_board_departure();
-        }
-        drop(guard);
-        leaving
-    };
-    if leaving {
-        crate::viewport_board::save_bookmark(app, state, expected, None, permit).await?;
-    }
-    departure.current()?;
-    // The outgoing scope stays valid through every accepted commit and camera acknowledgement.
-    let generation = state.publish_scene_request(next, &phase, departure).await?;
-    Ok((generation, phase))
+    Ok(())
 }
 
 pub fn wake(state: &ViewportState) {

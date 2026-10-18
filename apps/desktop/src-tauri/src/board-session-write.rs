@@ -20,8 +20,12 @@ pub struct Draft {
     pub capture_stamp: Option<crate::board_session_tracking::CaptureStamp>,
 }
 
+#[path = "board-session-action.rs"]
+pub mod action;
 #[path = "board-session-activation.rs"]
 pub mod activation;
+#[path = "board-session-recovery.rs"]
+pub mod recovery;
 #[path = "board-session-reservation.rs"]
 mod reservation;
 pub use reservation::ReservationKind;
@@ -59,6 +63,7 @@ pub(super) struct Entry {
     receipt: Option<ViewerSessionReceipt>,
     running: bool,
     attempted: bool,
+    recovery_of: Option<Uuid>,
 }
 
 impl BoardWriteRegistry {
@@ -142,6 +147,7 @@ pub struct Guard {
     checkpoint: Option<Arc<ViewerSessionCheckpoint>>,
     receipt: Option<ViewerSessionReceipt>,
     attempted: bool,
+    recovery_of: Option<Uuid>,
     finished: bool,
     confirmed: bool,
 }
@@ -164,6 +170,7 @@ impl Guard {
             checkpoint: entry.checkpoint.clone(),
             receipt: entry.receipt,
             attempted: entry.attempted,
+            recovery_of: entry.recovery_of,
             finished: false,
             confirmed: false,
         }
@@ -288,6 +295,7 @@ impl Guard {
 
     fn failure(&mut self, error: &CatalogError) -> WriteFailure {
         if self.draft.activation_id.is_none()
+            && self.recovery_of.is_none()
             && !self.attempted
             && self.receipt.is_none()
             && let Some(reason) = rejection_reason(error)

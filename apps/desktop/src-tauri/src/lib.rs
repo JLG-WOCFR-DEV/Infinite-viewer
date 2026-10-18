@@ -77,6 +77,8 @@ mod viewport_resources;
 #[cfg(feature = "e2e")]
 #[path = "viewport-scene-e2e.rs"]
 mod viewport_scene_e2e;
+#[path = "viewport-session-action.rs"]
+mod viewport_session_action;
 #[path = "viewport-session-checkpoint.rs"]
 mod viewport_session_checkpoint;
 mod volume_locality;
@@ -222,6 +224,7 @@ macro_rules! desktop_invoke_handler {
             viewport_board::viewport_board_save,
             viewport_session_checkpoint::viewport_board_checkpoint_retry,
             viewport_session_checkpoint::viewport_board_checkpoint_status,
+            viewport_session_action::viewport_board_session_action,
             board_publication::viewport_board_camera_publication,
             viewport_board::viewport_board_leave,
             viewport_board_fit::viewport_board_fit,
@@ -650,6 +653,7 @@ mod native_admission;
 
 pub(crate) struct ViewportState {
     board_writes: Arc<board_write_registry::BoardWriteRegistry>,
+    session_actions: Arc<board_write_registry::session::action::Actions>,
     board_publications: board_publication::BoardPublicationState,
     scene_request_generation: AtomicU64,
     scene_requested_board: Mutex<Option<(uuid::Uuid, u64)>>,
@@ -792,6 +796,7 @@ impl Default for ViewportState {
         let (overlay_input_sender, overlay_input_receiver) = channel(1_024);
         Self {
             board_writes: Arc::default(),
+            session_actions: Arc::default(),
             board_publications: board_publication::BoardPublicationState::default(),
             scene_request_generation: AtomicU64::new(0),
             scene_requested_board: Mutex::new(None),
@@ -2292,6 +2297,66 @@ fn desktop_context() -> tauri::Context<tauri::Wry> {
 
 /// Starts the desktop application and installs its native commands and plugins.
 ///
+#[cfg(feature = "e2e")]
+fn install_e2e_commands(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    builder.invoke_handler(desktop_invoke_handler![
+        app_e2e_request_exit,
+        app_e2e_process_id,
+        board_write_e2e::viewport_e2e_arm_board_write_pause,
+        board_write_e2e::viewport_e2e_board_write_pause_state,
+        board_write_e2e::viewport_e2e_release_board_write_pause,
+        viewport_e2e_arm_surface_fault,
+        viewport_board_gesture::viewport_e2e_arm_board_commit_failure,
+        viewport_board_gesture::viewport_e2e_board_resize_points,
+        viewport_scene_e2e::viewport_e2e_arm_scene_pause,
+        viewport_scene_e2e::viewport_e2e_scene_pause_reached,
+        viewport_scene_e2e::viewport_e2e_release_scene_pause,
+        viewport_scene_e2e::viewport_e2e_scene_pause_completed,
+        viewport_e2e_destroy_device,
+        viewport_e2e_mark_device_lost,
+        viewport_e2e_emit_resume,
+        viewport_e2e_occlusion_visible,
+        photo_e2e_clipboard,
+        photo_e2e_export_copy,
+        viewport_e2e_present,
+        viewport_session_action::e2e::viewport_e2e_reject_session_after_remove,
+        viewport_e2e_reset_benchmark,
+        viewport_e2e_surface_snapshot,
+        viewport_e2e_gallery_trace,
+        viewport_e2e_sync_and_surface_snapshot,
+        viewport_e2e_window_state,
+        library_e2e_arm_canvas_persist_fail,
+        library_e2e_arm_scan_pause,
+        library_e2e_drop_paths,
+        library_e2e_grant_folder,
+        library_e2e_grant_folders,
+        library_e2e_grant_suspended_folders,
+        library_e2e_folder_preparation_snapshot,
+        library_e2e_arm_source_availability,
+        library_e2e_release_source_availability,
+        library_e2e_source_availability_snapshot,
+        library_e2e_inject_watch_overflow,
+        library_e2e_release_scan_pause,
+        library_e2e_set_drop_hover,
+        library_e2e_watch_snapshot,
+        library_e2e_source_watch_snapshot,
+        file_manager::photo_e2e_restore_owned_trash_fixture,
+        file_manager::photo_e2e_trash_undo_available,
+        file_manager::photo_e2e_arm_trash_interrupt,
+        file_manager::photo_e2e_trash_interrupt_reached,
+        file_manager::photo_e2e_trash_recovery_probe,
+        library_e2e_watched_sources,
+        library_e2e_stop_source_watch,
+        preview_cache_e2e_snapshot,
+        media_worker_e2e_job_outcome,
+        media_worker_e2e_reject_stale_preview,
+        viewer_e2e_open_path,
+        viewer_e2e_republish,
+        rename_e2e_arm_interrupt_after_prepare,
+        rename_e2e_run_startup_recovery,
+    ])
+}
+
 /// # Errors
 ///
 /// Returns [`tauri::Error`] when application setup or the native event loop cannot start.
@@ -2363,61 +2428,7 @@ pub fn run() -> Result<(), tauri::Error> {
         .manage(RenameCommandState::default())
         .manage(SourceQueryRenameCommandState::default());
     #[cfg(feature = "e2e")]
-    let builder = builder.invoke_handler(desktop_invoke_handler![
-        app_e2e_request_exit,
-        app_e2e_process_id,
-        board_write_e2e::viewport_e2e_arm_board_write_pause,
-        board_write_e2e::viewport_e2e_board_write_pause_state,
-        board_write_e2e::viewport_e2e_release_board_write_pause,
-        viewport_e2e_arm_surface_fault,
-        viewport_board_gesture::viewport_e2e_arm_board_commit_failure,
-        viewport_board_gesture::viewport_e2e_board_resize_points,
-        viewport_scene_e2e::viewport_e2e_arm_scene_pause,
-        viewport_scene_e2e::viewport_e2e_scene_pause_reached,
-        viewport_scene_e2e::viewport_e2e_release_scene_pause,
-        viewport_scene_e2e::viewport_e2e_scene_pause_completed,
-        viewport_e2e_destroy_device,
-        viewport_e2e_mark_device_lost,
-        viewport_e2e_emit_resume,
-        viewport_e2e_occlusion_visible,
-        photo_e2e_clipboard,
-        photo_e2e_export_copy,
-        viewport_e2e_present,
-        viewport_e2e_reset_benchmark,
-        viewport_e2e_surface_snapshot,
-        viewport_e2e_gallery_trace,
-        viewport_e2e_sync_and_surface_snapshot,
-        viewport_e2e_window_state,
-        library_e2e_arm_canvas_persist_fail,
-        library_e2e_arm_scan_pause,
-        library_e2e_drop_paths,
-        library_e2e_grant_folder,
-        library_e2e_grant_folders,
-        library_e2e_grant_suspended_folders,
-        library_e2e_folder_preparation_snapshot,
-        library_e2e_arm_source_availability,
-        library_e2e_release_source_availability,
-        library_e2e_source_availability_snapshot,
-        library_e2e_inject_watch_overflow,
-        library_e2e_release_scan_pause,
-        library_e2e_set_drop_hover,
-        library_e2e_watch_snapshot,
-        library_e2e_source_watch_snapshot,
-        file_manager::photo_e2e_restore_owned_trash_fixture,
-        file_manager::photo_e2e_trash_undo_available,
-        file_manager::photo_e2e_arm_trash_interrupt,
-        file_manager::photo_e2e_trash_interrupt_reached,
-        file_manager::photo_e2e_trash_recovery_probe,
-        library_e2e_watched_sources,
-        library_e2e_stop_source_watch,
-        preview_cache_e2e_snapshot,
-        media_worker_e2e_job_outcome,
-        media_worker_e2e_reject_stale_preview,
-        viewer_e2e_open_path,
-        viewer_e2e_republish,
-        rename_e2e_arm_interrupt_after_prepare,
-        rename_e2e_run_startup_recovery,
-    ]);
+    let builder = install_e2e_commands(builder);
     #[cfg(not(feature = "e2e"))]
     let builder = builder.invoke_handler(desktop_invoke_handler![]);
 

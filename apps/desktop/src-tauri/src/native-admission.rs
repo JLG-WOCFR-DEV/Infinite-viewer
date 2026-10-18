@@ -59,18 +59,24 @@ impl NativeAdmission {
     }
 
     pub fn depart(self: &Arc<Self>) -> Result<Departure, String> {
-        self.begin_departure(false)
+        self.begin_departure(false, true)
+    }
+
+    /// Recovery does not represent a new destination. It must never supersede a navigation
+    /// or close already requested, even when its retained error still matches.
+    pub fn recover(self: &Arc<Self>) -> Result<Departure, String> {
+        self.begin_departure(false, false)
     }
 
     /// A system-close owner cannot be superseded by a document navigation.
     /// The close coordinator coalesces requests and retains this lease through actual exit.
     pub fn shutdown(self: &Arc<Self>) -> Result<Departure, String> {
-        self.begin_departure(true)
+        self.begin_departure(true, true)
     }
 
-    fn begin_departure(self: &Arc<Self>, shutdown: bool) -> Result<Departure, String> {
+    fn begin_departure(self: &Arc<Self>, shutdown: bool, supersede: bool) -> Result<Departure, String> {
         let mut state = self.state.lock().map_err(|_| UNAVAILABLE)?;
-        if state.shutdown {
+        if state.shutdown || (!supersede && (state.latest.is_some() || state.exclusive)) {
             return Err(CLOSED.into());
         }
         state.epoch = state.epoch.checked_add(1).ok_or(UNAVAILABLE)?;

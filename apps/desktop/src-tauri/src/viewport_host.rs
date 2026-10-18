@@ -24,6 +24,8 @@ mod board;
 #[path = "viewport_host/note-text.rs"]
 mod note_text;
 mod session;
+#[path = "viewport_host/session-recovery.rs"]
+mod session_recovery;
 
 #[cfg(feature = "e2e")]
 use std::cell::Cell;

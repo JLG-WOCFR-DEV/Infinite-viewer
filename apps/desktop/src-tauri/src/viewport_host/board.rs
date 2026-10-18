@@ -9,6 +9,29 @@ pub(super) struct BoardSelectionMemory {
     pub epoch: u64,
 }
 impl BoardSelectionMemory {
+    pub(super) fn prepared(
+        current: Option<&Self>,
+        token: catalog_store::BoardSelectionToken,
+        active: Option<catalog_store::BoardNodeId>,
+        snapshot: catalog_store::BoardSelectionSnapshot,
+    ) -> (Self, bool) {
+        let changed = current.is_none_or(|s| s.token != token || s.active != active);
+        let session_changed = changed
+            && (current.is_some()
+                || token != catalog_store::BoardSelectionToken::default()
+                || active.is_some());
+        let epoch = current.map_or(0, |s| s.epoch);
+        (
+            Self {
+                token,
+                active,
+                snapshot: Some(snapshot),
+                epoch: if changed { epoch.wrapping_add(1) } else { epoch },
+            },
+            session_changed,
+        )
+    }
+
     fn acknowledge_camera_revision(&mut self, board: uuid::Uuid, proof: catalog_store::BoardCameraRevision) {
         if let Some(snapshot) = self
             .snapshot
@@ -147,27 +170,13 @@ impl ViewportHost {
         {
             return Err("document selection epoch changed".into());
         }
-        let changed = self
-            .board_selections
-            .get(&request.context.id)
-            .is_none_or(|s| s.token != request.token || s.active != request.active);
-        let session_changed = changed
-            && (self.board_selections.contains_key(&request.context.id)
-                || request.token != catalog_store::BoardSelectionToken::default()
-                || request.active.is_some());
-        self.board_selections.insert(
-            request.context.id,
-            BoardSelectionMemory {
-                token: request.token,
-                active: request.active,
-                snapshot: Some(snapshot),
-                epoch: if changed {
-                    request.epoch.wrapping_add(1)
-                } else {
-                    request.epoch
-                },
-            },
+        let (memory, session_changed) = BoardSelectionMemory::prepared(
+            self.board_selections.get(&request.context.id),
+            request.token,
+            request.active,
+            snapshot,
         );
+        self.board_selections.insert(request.context.id, memory);
         if session_changed
             && let Some(tracking) = self
                 .board_content
@@ -312,14 +321,17 @@ impl ViewportHost {
             return Ok(());
         };
         board.set_revision(revision, deleted);
+        self.clear_board_scene();
+        self.render_current()?;
+        Ok(())
+    }
+    pub(super) fn clear_board_scene(&mut self) {
         self.scene_item_ids.clear();
         self.scene_preview.clear();
         self.scene_accessibility.clear();
         self.resource_bindings = crate::viewport_resources::ResidentResourceBindings::from_scene(&[]);
         self.renderer.set_scene(&self.queue, &[]);
         self.renderer.clear_overview();
-        self.render_current()?;
-        Ok(())
     }
     pub fn board_session_capture(
         &mut self,

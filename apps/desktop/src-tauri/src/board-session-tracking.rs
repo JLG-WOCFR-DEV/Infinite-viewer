@@ -70,6 +70,18 @@ impl Tracking {
         })
     }
 
+    /// Predict normalization before engaging a host mutation. Exhaustion must fail before install.
+    pub fn capture_after_change(&self, changed: bool) -> Result<CaptureStamp, &'static str> {
+        let mut stamp = self.capture()?;
+        if changed {
+            stamp.sequence = stamp
+                .sequence
+                .checked_add(1)
+                .ok_or("native session change sequence is unavailable")?;
+        }
+        Ok(stamp)
+    }
+
     pub fn acknowledge(&mut self, captured: CaptureStamp) -> Result<bool, &'static str> {
         if captured.installation != self.installation {
             return Ok(false);

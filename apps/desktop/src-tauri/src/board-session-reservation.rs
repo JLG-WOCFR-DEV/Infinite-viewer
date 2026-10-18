@@ -31,6 +31,29 @@ impl BoardWriteRegistry {
         kind: ReservationKind,
         permit: WritePermit,
     ) -> Result<Reservation, WriteFailure> {
+        self.reserve_session_matching(kind, permit, None)
+    }
+
+    pub fn reserve_recovery(
+        self: &Arc<Self>,
+        target: super::action::Target,
+        permit: WritePermit,
+    ) -> Result<super::recovery::Reservation, super::action::Failure> {
+        target.validate()?;
+        if !matches!(permit, WritePermit::Departure(_)) {
+            return Err(super::action::Failure::Invalid);
+        }
+        self.reserve_session_matching(ReservationKind::Document, permit, Some(target))
+            .map(|inner| super::recovery::Reservation { inner })
+            .map_err(Into::into)
+    }
+
+    fn reserve_session_matching(
+        self: &Arc<Self>,
+        kind: ReservationKind,
+        permit: WritePermit,
+        recovery: Option<super::action::Target>,
+    ) -> Result<Reservation, WriteFailure> {
         if !permit.belongs_to(&self.admission) {
             return Err(WriteFailure::Unavailable);
         }
@@ -38,6 +61,15 @@ impl BoardWriteRegistry {
         let mut state = self.state.lock().map_err(|_| WriteFailure::Unavailable)?;
         if state.session.is_some() || !state.boards.is_empty() {
             return Err(WriteFailure::Pending);
+        }
+        if let Some(target) = recovery {
+            state
+                .session_outcome
+                .require_recovery(target)
+                .map_err(|error| match error {
+                    super::action::Failure::Stale => WriteFailure::ChangedEnvelope,
+                    _ => WriteFailure::Unavailable,
+                })?;
         }
         if kind == ReservationKind::View
             && let Some(failure) = state.session_outcome.blocking_failure()?
@@ -57,6 +89,7 @@ impl BoardWriteRegistry {
             id,
             kind,
             permit: Some(permit),
+            recovery,
         })
     }
 }
@@ -66,6 +99,7 @@ pub struct Reservation {
     id: Uuid,
     kind: ReservationKind,
     permit: Option<WritePermit>,
+    recovery: Option<super::action::Target>,
 }
 
 impl Reservation {
@@ -153,12 +187,18 @@ impl Reservation {
     }
 
     fn bind_validated(mut self, draft: Draft) -> Result<Guard, WriteFailure> {
+        if let Some(target) = self.recovery
+            && (draft.activation_id.is_some() || !target.matches(target.checkpoint, &draft))
+        {
+            return Err(WriteFailure::ChangedEnvelope);
+        }
         let entry = Entry {
             draft: Arc::new(draft),
             checkpoint: None,
             receipt: None,
             running: true,
             attempted: false,
+            recovery_of: self.recovery.map(|target| target.checkpoint),
         };
         let mut state = self
             .registry
@@ -175,7 +215,13 @@ impl Reservation {
         let replacing = entry.draft.activation_id.is_some_and(|id| {
             entry.draft.capture_stamp == Some(crate::board_session_tracking::CaptureStamp::initial(id))
         }) && matches!(self.permit, Some(WritePermit::Departure(_)));
-        state.session_outcome.bind(self.id, &entry.draft, replacing)?;
+        if let Some(target) = self.recovery {
+            state
+                .session_outcome
+                .bind_recovery(self.id, &entry.draft, target)?;
+        } else {
+            state.session_outcome.bind(self.id, &entry.draft, replacing)?;
+        }
         let slot = state.session.as_mut().ok_or(WriteFailure::Unavailable)?;
         let permit = self.permit.take().ok_or(WriteFailure::Unavailable)?;
         let guard = Guard::new(Arc::clone(&self.registry), self.id, &entry, permit);

@@ -2,6 +2,32 @@ use super::*;
 use std::{pin::Pin, task::Poll};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+#[tokio::test]
+async fn recovery_never_supersedes_navigation_close_or_an_owned_phase() -> TestResult {
+    let gate = Arc::new(NativeAdmission::default());
+    let accepted = gate.activity()?;
+    let navigation = gate.depart()?;
+    assert!(gate.recover().is_err());
+    navigation.current()?;
+    drop(accepted);
+    let phase = navigation.drain(Duration::from_secs(1)).await?;
+    assert!(gate.recover().is_err());
+    navigation.current()?;
+    drop(navigation);
+    assert!(gate.recover().is_err());
+    drop(phase);
+    let recovery = gate.recover()?;
+    let navigation = gate.depart()?;
+    assert!(recovery.current().is_err());
+    drop(recovery);
+    navigation.current()?;
+    drop(navigation);
+    let close = gate.shutdown()?;
+    assert!(gate.recover().is_err());
+    close.current()?;
+    Ok(())
+}
+
 async fn pending<T>(mut future: Pin<&mut impl Future<Output = T>>) -> bool {
     std::future::poll_fn(|cx| Poll::Ready(future.as_mut().poll(cx).is_pending())).await
 }

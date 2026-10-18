@@ -1,4 +1,5 @@
 //! Bounded session outcomes under the registry lock. A released slot is not a saved view.
+use super::action::{Confirmation, Failure as ActionFailure, Target};
 use super::{Draft, WriteFailure};
 use crate::board_session_tracking::CaptureStamp;
 use catalog_store::ViewerSessionDestination;
@@ -28,6 +29,8 @@ struct Record {
     pub reason: Option<&'static str>,
     /// Only an owned destination activation may retire an incompatible rejected capture.
     pub replaces: Option<Uuid>,
+    /// Same-installation recovery has an installed obligation without a new activation.
+    pub recovery_of: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -96,12 +99,34 @@ impl Journal {
             phase: Phase::Preparing,
             reason: None,
             replaces: None,
+            recovery_of: None,
         })?;
         self.retired = None;
         Ok(())
     }
 
     pub fn bind(&mut self, owner: Uuid, draft: &Draft, replacing: bool) -> Result<(), WriteFailure> {
+        self.bind_owned(owner, draft, replacing, None)
+    }
+
+    pub(super) fn bind_recovery(
+        &mut self,
+        owner: Uuid,
+        draft: &Draft,
+        target: Target,
+    ) -> Result<(), WriteFailure> {
+        self.require_recovery(target)
+            .map_err(|_| WriteFailure::ChangedEnvelope)?;
+        self.bind_owned(owner, draft, false, Some(target))
+    }
+
+    fn bind_owned(
+        &mut self,
+        owner: Uuid,
+        draft: &Draft,
+        replacing: bool,
+        recovery: Option<Target>,
+    ) -> Result<(), WriteFailure> {
         self.matching(owner)?;
         let mut next = Record {
             owner,
@@ -114,9 +139,14 @@ impl Journal {
             phase: Phase::Saving,
             reason: None,
             replaces: None,
+            recovery_of: recovery.map(|target| target.checkpoint),
         };
+        if recovery.is_some() && self.blocked.is_none_or(|failed| !covers_recovery(next, failed)) {
+            return Err(WriteFailure::ChangedEnvelope);
+        }
         if let Some(rejected) = self.blocked
             && !covers(next, rejected)
+            && recovery.is_none()
         {
             if !replacing {
                 return Err(blocking_error(rejected));
@@ -145,6 +175,7 @@ impl Journal {
             phase: Phase::PreparationFailed,
             reason: Some(reason),
             replaces: None,
+            recovery_of: None,
         };
         self.record(failure)?;
         // A failed recovery preparation must not erase the previously retained failure.
@@ -166,7 +197,7 @@ impl Journal {
         };
         // Installed activations retain their exact envelope on every failure. A replacement
         // must never turn its predecessor into an implicitly resolved second rejection.
-        if phase == Phase::Rejected && next.replaces.is_some() {
+        if phase == Phase::Rejected && (next.replaces.is_some() || next.recovery_of.is_some()) {
             return Err(WriteFailure::Unavailable);
         }
         self.record(next)?;
@@ -178,7 +209,9 @@ impl Journal {
             if next.replaces == Some(rejected.owner) {
                 self.retired = Some(rejected);
                 self.blocked = None;
-            } else if covers(next, rejected) {
+            } else if covers(next, rejected)
+                || (next.recovery_of == Some(rejected.owner) && covers_recovery(next, rejected))
+            {
                 self.blocked = None;
             }
         }
@@ -190,6 +223,37 @@ impl Journal {
             return Err(WriteFailure::Unavailable);
         }
         Ok(self.blocked.map(blocking_error))
+    }
+
+    pub(super) fn require_recovery(&self, target: Target) -> Result<(), ActionFailure> {
+        if self.exhausted {
+            return Err(ActionFailure::Unavailable);
+        }
+        self.blocked
+            .filter(|record| matches_target(*record, target))
+            .map(|_| ())
+            .ok_or(ActionFailure::Stale)
+    }
+
+    pub(super) fn retry_result(&self, target: Target) -> Result<Confirmation, ActionFailure> {
+        if self.exhausted {
+            return Err(ActionFailure::Unavailable);
+        }
+        if self.blocked.is_some_and(|record| matches_target(record, target)) {
+            return Err(ActionFailure::RecoveryRequired);
+        }
+        let record = self
+            .latest
+            .filter(|record| record.phase == Phase::Confirmed && matches_target(*record, target))
+            .ok_or(ActionFailure::Stale)?;
+        Ok(Confirmation {
+            target,
+            captured_sequence: record
+                .captured
+                .ok_or(ActionFailure::Unavailable)?
+                .sequence
+                .to_string(),
+        })
     }
 
     #[cfg(test)]
@@ -224,6 +288,22 @@ impl Journal {
         self.latest = Some(record);
         Ok(())
     }
+}
+
+fn matches_target(record: Record, target: Target) -> bool {
+    record.owner == target.checkpoint
+        && record.board == Some(target.board_id)
+        && record.installation == Some(target.installation_id)
+}
+
+fn covers_recovery(next: Record, rejected: Record) -> bool {
+    rejected.board == next.board
+        && rejected.installation == next.installation
+        && next.captured.is_some_and(|saved| {
+            rejected
+                .captured
+                .is_none_or(|failed| saved.sequence >= failed.sequence)
+        })
 }
 
 fn covers(next: Record, rejected: Record) -> bool {
