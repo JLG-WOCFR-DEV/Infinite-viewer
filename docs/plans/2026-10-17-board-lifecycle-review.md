@@ -937,3 +937,76 @@ Tauri ni nouvelle sonde graphique n'a été exécuté. Le runtime automatique re
 le propriétaire unique avec une intention suivante regroupée, l'erreur persistante après rejet connu,
 la récupération explicite, le statut ordonné avec lecture initiale, et la politique de fin de mouvement
 mesurée nativement. Sources/None explicites, restauration globale et l'ensemble du périmètre V1 restent ouverts.
+
+## 20. Journal natif des checkpoints : 18 octobre
+
+`0cfd75c` conserve un journal borné sous le verrou du registre. Preparing, Saving, Unconfirmed,
+Rejected, Confirmed et Abandoned distinguent une réservation, une capture engagée, une incertitude,
+un rejet connu, sa confirmation et son abandon. Le statut est enregistré avant libération du slot
+et réveil des contenus retenus ; une place vide ne prouve jamais une sauvegarde.
+
+Le snapshot inclut l'identité du checkpoint, le board, l'installation et la séquence capturée.
+Les compteurs traversent IPC sous forme décimale exacte, y compris au-delà de 2^53. Aucun contenu
+de caméra ou de sélection n'est publié. Le dépassement du compteur ferme explicitement le journal ;
+après commit il conserve le propriétaire et le reçu, sans réutiliser un ancien Confirmed.
+
+Le rejet retenu est indépendant du dernier résultat. Une commande de contenu réussie ou une réserve
+Document abandonnée ne l'efface pas. Toute nouvelle réserve View reste refusée. Une récupération
+Document doit couvrir le même board, la même installation et au moins la séquence rejetée ; une
+capture plus ancienne ne peut pas abaisser ce seuil par un nouveau rejet.
+
+La [revue Astra](../../artifacts/v1-finalisation/session-runtime-2026-10-18/astra-outcomes-review.md) a
+identifié le remplacement implicite du rejet et le cas d'une installation supprimée, incapable
+de confirmer son ancienne capture. Ces deux cas sont corrigés. Une activation explicite sous le
+permis Departure peut lier un remplacement avec UUID/stamp initial cohérents. Ce lien conserve le
+propriétaire exact du rejet, même en reprise Activity. Après commit et publication réussis, le
+snapshot expose `retiredRejection` séparément de la capture Confirmed de la destination suivante.
+Abandon, supersession avant engagement, échec de publication et épuisement ne retirent pas l'erreur.
+Le départ intermédiaire seul ne constitue pas une confirmation. `retiredRejection` décrit cette
+transition et disparaît au prochain begin ; il ne constitue pas un historique.
+
+Les [preuves locales](../../artifacts/v1-finalisation/session-runtime-2026-10-18/outcomes-checkpoint.json)
+couvrent 331 tests Rust application, dont 12 nouveaux tests du journal, et 109 cas navigateur.
+Les 19 tests ignorés sont exclus. Format Rust, bibliothèque sans fonctionnalités par défaut et
+Clippy strict passent ; typage, oxlint et oxfmt passent aussi. React Doctor saute le scan différentiel
+faute de source React modifiée, sans nouveau score complet. Le premier échec Clippy est conservé :
+deux libérations explicites de verrous de tests et une justification locale du State imposé par Tauri
+l'ont corrigé. La dernière suite Rust couvre ces changements et l'ajout des fichiers du journal à
+l'empreinte du benchmark, après la campagne navigateur. Le rouge Photo historique reste ouvert.
+
+Le [rapport optimisé](../../artifacts/v1-finalisation/session-runtime-2026-10-18/outcomes-registry-optimized/benchmark.json)
+mesure les onze scénarios existants du registre, 128 échantillons chacun, sur le commit produit
+propre. Il conserve p50/p95/p99, maximum, durée, SHA, empreintes, machine et données brutes.
+L'[analyse comparative](../../artifacts/v1-finalisation/session-runtime-2026-10-18/outcomes-benchmark-analysis.json)
+conserve aussi le rapport précédent. La charge hôte n'est pas maîtrisée et des changements de suivi
+intermédiaires séparent les commits ; aucune causalité isolée n'est attribuée au journal. Le coût
+reserve-release comprend maintenant ses transitions Preparing/Abandoned. Ces mesures excluent
+capture host, checkpoint SQLite complet, GPU, IPC, fenêtre et déclenchement automatique ; aucun
+budget n'est qualifié ou modifié, et l'écart historique d'admission immédiate à 100k reste ouvert.
+
+| Scénario                                           | p95 précédent ms | p95 courant ms | Maximum courant ms |
+| -------------------------------------------------- | ---------------- | -------------- | ------------------ |
+| camera-direct-control                              | 0.103583         | 0.104292       | 2.015416           |
+| camera-registered                                  | 0.139125         | 0.125750       | 0.298125           |
+| admission-0-selection-exceptions                   | 0.000625         | 0.000667       | 0.039292           |
+| admission-50000-selection-exceptions               | 5.991209         | 5.944875       | 7.031625           |
+| admission-100000-selection-exceptions              | 18.475750        | 17.139416      | 23.761125          |
+| queued-uncontended-0-selection-exceptions          | 0.000833         | 0.000833       | 0.080750           |
+| queued-reserve-release-0-selection-exceptions      | 0.001584         | 0.001667       | 0.025875           |
+| queued-uncontended-50000-selection-exceptions      | 6.150417         | 8.889834       | 11.352584          |
+| queued-reserve-release-50000-selection-exceptions  | 5.857000         | 7.715125       | 11.378417          |
+| queued-uncontended-100000-selection-exceptions     | 11.628958        | 18.231292      | 28.356583          |
+| queued-reserve-release-100000-selection-exceptions | 10.878291        | 15.740250      | 22.295875          |
+
+Les nouveaux écarts de queue restent aussi ouverts : à 100k, le p95 uncontended passe de 11,63 à
+18,23 ms et reserve-release de 10,88 à 15,74 ms ; à 50k, de 6,15 à 8,89 ms et de 5,86 à 7,72 ms.
+Aucune cause n'est établie. Les mesures immédiates plus faibles de cette campagne ne compensent
+pas ces hausses et ne ferment pas le signal historique. Aucun passage répété n'est substitué aux données.
+
+Les exécutables E2E et production sont vérifiés inchangés. Aucun parcours Tauri ni nouvelle sonde
+graphique n'est exécuté. Ce lot apporte la lecture native du statut, sans événement ni UI nouvelle.
+Restent le producteur automatique avec intention regroupée, l'erreur distincte de préparation,
+la réconciliation host/catalogue avant récupération explicite, la lecture initiale ordonnée et les
+événements de statut, la politique de fin de mouvement mesurée, Sources/None et la restauration.
+La confirmation d'un checkpoint décrit sa capture ; elle ne signifie pas que toute la vue actuelle
+est propre. Le statut final devra aussi consulter le suivi de modifications de l'installation.

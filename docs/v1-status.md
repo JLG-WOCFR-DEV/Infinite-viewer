@@ -32,6 +32,21 @@ Les preuves ci-dessous ont des portées distinctes ; aucun total cumulé ne vaut
   Le `.app` non signé reste celui de `e8b71bb`, avec 14 fichiers ; il doit être réassemblé avec le candidat
   retenu. [Assemblage antérieur et deux intégrations Magika réelles](../artifacts/v1-finalisation/native-rebuild-2026-10-17/checkpoint.json).
   macOS 14 reste un minimum technique provisoire ; ces preuves ne qualifient pas l'application installée ou signée.
+- **Journal natif des checkpoints, sources `0cfd75c`** : le résultat est enregistré sous le même
+  verrou que son propriétaire, avant libération et réveil. Un rejet suspend les nouvelles captures
+  View et survit aux commandes de contenu réussies. Une capture plus ancienne ou d'une autre
+  installation ne l'efface pas. Le remplacement explicite d'un board supprimé conserve cette erreur
+  jusqu'à confirmation de la nouvelle destination, puis la signale comme retirée.
+  [Revue Astra et preuves locales](../artifacts/v1-finalisation/session-runtime-2026-10-18/outcomes-checkpoint.json) :
+  331 tests application, dont 12 nouveaux tests du journal, 109 cas navigateur et contrôles stricts
+  réussis ; 19 tests ignorés exclus. Les corrections Clippy tardives sont couvertes par la dernière
+  suite Rust. La lecture IPC expose des séquences décimales exactes, sans caméra ni sélection.
+  [1 408 mesures optimisées](../artifacts/v1-finalisation/session-runtime-2026-10-18/outcomes-registry-optimized/benchmark.json)
+  décrivent le registre sous charge hôte non maîtrisée ; aucun budget qualifié ou modifié.
+  Le p95 en file à 100k monte de 11,63 à 18,23 ms ; ce nouvel écart et les précédents restent ouverts,
+  sans cause établie. Le rouge Photo historique reste ouvert. Aucun exécutable applicatif
+  nouveau ni parcours Tauri exécuté. Producteur automatique, événements et UI de statut, récupération
+  explicite après rejet, Sources/None et restauration restent à raccorder.
 - **Suivi natif des modifications, sources `aec81bb`** : chaque installation de board possède
   un compteur vérifié de changements caméra/sélection. Activation, sauvegarde explicite, reprise
   et départ acquittent uniquement la capture écrite ; les changements intervenus pendant l'écriture

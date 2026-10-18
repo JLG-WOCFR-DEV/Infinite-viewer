@@ -120,3 +120,9 @@ natif. L'acquittement après commit/publication ne nettoie que cette capture, y 
 au départ. Ces métadonnées ne sont jamais ajoutées au hash, au format de session ou au schéma SQLite.
 [Suivi et preuves locales](2026-10-17-board-lifecycle-review.md#19-suivi-natif-des-modifications--18-octobre).
 Le déclenchement automatique, son statut autonome et la restauration globale restent à intégrer.
+
+Le lot `0cfd75c` ajoute le journal natif borné des résultats, indépendant de SQLite et des hashes.
+Un rejet ne disparaît ni sur succès de contenu ni sur une capture plus ancienne ; un remplacement
+possédé sous Departure ne le retire qu'après confirmation de la destination suivante, distinctement
+d'une sauvegarde de l'ancienne capture. [Contrat et preuves](2026-10-17-board-lifecycle-review.md#20-journal-natif-des-checkpoints--18-octobre).
+Le déclenchement automatique, la récupération visible et la restauration globale restent ouverts.
