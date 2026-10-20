@@ -1,14 +1,16 @@
 import { expect } from '@wdio/globals';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { pressPrimaryKey } from '../../viewer-ui-support';
 
 declare global {
   interface Window {
     infiniteViewerCspViolations: string[];
+    infiniteViewerDeferredFallbacks: string[];
     infiniteViewerModulePreloadProbe: { attempts: number; completed: number; failed: number };
   }
 }
@@ -157,7 +159,7 @@ describe('production frontend content policy', () => {
     });
   });
 
-  it('renders production StyleX rules and lazy preferences in both themes', async () => {
+  it('preloads production keyboard surfaces and renders both themes without loading overlays', async () => {
     const initial = await browser.execute(() => {
       const app = document.querySelector('[data-testid="atlas-app"]');
       if (!app) throw new Error('Missing application');
@@ -170,7 +172,57 @@ describe('production frontend content policy', () => {
     expect(initial.display).toBe('grid');
     expect(initial.rules).toBeGreaterThan(100);
     expect(initial.hasTestBridge).toBe(false);
-    await $('[data-testid="preferences-trigger"]').click();
+    await browser.waitUntil(() =>
+      browser.execute(() => {
+        const resources = performance.getEntriesByType('resource');
+        return ['command-palette-', 'preferences-panel-', 'shortcut-help-dialog-'].every((prefix) =>
+          resources.some(
+            (entry) =>
+              entry instanceof PerformanceResourceTiming &&
+              entry.name.includes(`/assets/${prefix}`) &&
+              entry.responseEnd > 0,
+          ),
+        );
+      }),
+    );
+    await browser.execute(() => {
+      window.infiniteViewerDeferredFallbacks = [];
+      const observer = new MutationObserver((records) => {
+        for (const record of records) {
+          for (const node of record.addedNodes) {
+            if (!(node instanceof HTMLElement)) continue;
+            const selector = 'dialog[aria-label^="Chargement"]';
+            const fallbacks = node.matches(selector) ? [node] : [...node.querySelectorAll(selector)];
+            for (const fallback of fallbacks) {
+              window.infiniteViewerDeferredFallbacks.push(fallback.getAttribute('aria-label') ?? '');
+            }
+          }
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      window.addEventListener('pagehide', () => observer.disconnect(), { once: true });
+    });
+    await pressPrimaryKey('k');
+    await expect($('[data-testid="command-palette"]')).toBeDisplayed();
+    expect(await browser.execute(() => window.infiniteViewerDeferredFallbacks)).toEqual([]);
+    await browser.keys('Escape');
+    await expect($('[data-testid="command-palette"]')).not.toBeDisplayed();
+    // ChromeDriver maps Comma to "m" on the host AZERTY layout; send the logical chord through Chromium.
+    const modifiers = await browser.execute(() => (/Mac/.test(navigator.platform) ? 4 : 2));
+    await browser.sendCommand('Input.dispatchKeyEvent', {
+      type: 'keyDown',
+      key: ',',
+      code: 'Comma',
+      modifiers,
+    });
+    await browser.sendCommand('Input.dispatchKeyEvent', {
+      type: 'keyUp',
+      key: ',',
+      code: 'Comma',
+      modifiers: 0,
+    });
+    await expect($('[data-testid="preferences-panel"]')).toBeDisplayed();
+    expect(await browser.execute(() => window.infiniteViewerDeferredFallbacks)).toEqual([]);
     await $('[data-testid="theme-light"]').click();
     await expect($('[data-testid="atlas-app"]')).toHaveAttribute('data-theme', 'light');
     const light = await $('[data-testid="atlas-app"]').getCSSProperty('background-color');
@@ -179,6 +231,22 @@ describe('production frontend content policy', () => {
     const dark = await $('[data-testid="atlas-app"]').getCSSProperty('background-color');
     expect(light.value).not.toBe(dark.value);
     await $('[data-testid="preferences-done"]').click();
+    const proof = await browser.execute(() => ({
+      fallbacks: window.infiniteViewerDeferredFallbacks,
+      chunks: performance
+        .getEntriesByType('resource')
+        .filter((entry) => /\/(?:command-palette|preferences-panel|shortcut-help-dialog)-/u.test(entry.name))
+        .map((entry) => new URL(entry.name).pathname),
+      production: !('infiniteViewerE2E' in window),
+      preferenceShortcutInput: 'Chromium logical Comma with primary modifier',
+    }));
+    expect(proof.fallbacks).toEqual([]);
+    expect(proof.production).toBe(true);
+    await mkdir('./artifacts/browser', { recursive: true });
+    await writeFile(
+      './artifacts/browser/production-preload-shortcuts.json',
+      `${JSON.stringify(proof, null, 2)}\n`,
+    );
     expect(await browser.execute(() => window.infiniteViewerCspViolations)).toEqual([]);
   });
 

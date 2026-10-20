@@ -23,16 +23,20 @@ import { AssetGeometryControls } from './asset-geometry-controls';
 import { assetGeometryControlsPresentation } from './asset-geometry-controls-model';
 import { AssetMetadata } from './asset-metadata';
 import { renameSessionKey } from './application-inspector-model';
+import { DeferredSurfacePreload } from './application-deferred-surfaces';
 import { DeferredSurfaceFallback } from './deferred-surface-fallback';
 import { InspectorSelectionHeader } from './inspector-selection-header';
 
-const LazyRenamePanel = lazy(() =>
-  import('./rename-panel').then(({ RenamePanel }) => ({ default: RenamePanel })),
-);
+const loadRenamePanel = () => import('./rename-panel').then(({ RenamePanel }) => ({ default: RenamePanel }));
+const LazyRenamePanel = lazy(loadRenamePanel);
 
-const LazyRenamePanelView = lazy(() =>
-  import('./rename-panel-view').then(({ RenamePanelView }) => ({ default: RenamePanelView })),
-);
+const loadRenamePanelView = () =>
+  import('./rename-panel-view').then(({ RenamePanelView }) => ({ default: RenamePanelView }));
+const LazyRenamePanelView = lazy(loadRenamePanelView);
+
+function preloadRenameSurfaces() {
+  void Promise.allSettled([loadRenamePanel(), loadRenamePanelView()]);
+}
 
 export interface ApplicationInspectorProps {
   readonly onNotePersist?: () => Promise<void>;
@@ -145,6 +149,7 @@ export function ApplicationInspector({
       aria-hidden={!visible}
       inert={!visible}
     >
+      <DeferredSurfacePreload preload={preloadRenameSurfaces} />
       {sourceQueryRenameSession ? (
         <Suspense
           fallback={<DeferredSurfaceFallback label="Chargement du renommage…" onCancel={onCloseRename} />}

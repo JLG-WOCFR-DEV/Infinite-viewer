@@ -1,5 +1,5 @@
 import type { BrowseAsset, LayoutMode, ThemeMode } from '@infinite-viewer/contracts';
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useEffect, useState, type ComponentProps } from 'react';
 
 import type { DiagnosticRuntimeSnapshot } from '../diagnostics/diagnostic-report';
 import type { LibrarySearchScopeKind, LibrarySearchState } from '../hooks/use-library-search';
@@ -8,18 +8,62 @@ import { DeferredSurfaceFallback } from './deferred-surface-fallback';
 import type { EditableShortcutAction, ShortcutBindings } from '../shortcut-bindings';
 import type { ChromePreset, ThemeStyle, UiPreferences } from '../stores/use-ui-store';
 
-const LazyCommandPalette = lazy(() =>
-  import('./command-palette').then(({ CommandPalette }) => ({ default: CommandPalette })),
-);
+let readyCommandPalette: typeof import('./command-palette').CommandPalette | undefined;
+const loadCommandPalette = () =>
+  import('./command-palette').then(({ CommandPalette }) => {
+    readyCommandPalette = CommandPalette;
+    return { default: CommandPalette };
+  });
+const LazyCommandPalette = lazy(loadCommandPalette);
 const LazyDiagnosticConsole = lazy(() =>
   import('./diagnostic-console').then(({ DiagnosticConsole }) => ({ default: DiagnosticConsole })),
 );
-const LazyPreferencesPanel = lazy(() =>
-  import('./preferences-panel').then(({ PreferencesPanel }) => ({ default: PreferencesPanel })),
-);
-const LazyShortcutHelpDialog = lazy(() =>
-  import('./shortcut-help-dialog').then(({ ShortcutHelpDialog }) => ({ default: ShortcutHelpDialog })),
-);
+let readyPreferencesPanel: typeof import('./preferences-panel').PreferencesPanel | undefined;
+const loadPreferencesPanel = () =>
+  import('./preferences-panel').then(({ PreferencesPanel }) => {
+    readyPreferencesPanel = PreferencesPanel;
+    return { default: PreferencesPanel };
+  });
+const LazyPreferencesPanel = lazy(loadPreferencesPanel);
+let readyShortcutHelpDialog: typeof import('./shortcut-help-dialog').ShortcutHelpDialog | undefined;
+const loadShortcutHelpDialog = () =>
+  import('./shortcut-help-dialog').then(({ ShortcutHelpDialog }) => {
+    readyShortcutHelpDialog = ShortcutHelpDialog;
+    return { default: ShortcutHelpDialog };
+  });
+const LazyShortcutHelpDialog = lazy(loadShortcutHelpDialog);
+
+// Choose once per opening so a cold-to-ready transition cannot remount an active dialog.
+function PreloadedCommandPalette(props: ComponentProps<typeof LazyCommandPalette>) {
+  const [Component] = useState(() => readyCommandPalette ?? LazyCommandPalette);
+  return <Component {...props} />;
+}
+function PreloadedPreferencesPanel(props: ComponentProps<typeof LazyPreferencesPanel>) {
+  const [Component] = useState(() => readyPreferencesPanel ?? LazyPreferencesPanel);
+  return <Component {...props} />;
+}
+function PreloadedShortcutHelpDialog(props: ComponentProps<typeof LazyShortcutHelpDialog>) {
+  const [Component] = useState(() => readyShortcutHelpDialog ?? LazyShortcutHelpDialog);
+  return <Component {...props} />;
+}
+
+/** Warm a surface after commit and cancel pending work when it leaves first. */
+export function DeferredSurfacePreload({ preload }: { readonly preload: () => void }) {
+  useEffect(() => {
+    if (typeof requestIdleCallback === 'function') {
+      const handle = requestIdleCallback(preload, { timeout: 1000 });
+      return () => cancelIdleCallback(handle);
+    }
+    const handle = setTimeout(preload, 0);
+    return () => clearTimeout(handle);
+  }, [preload]);
+  return null;
+}
+
+function preloadKeyboardSurfaces() {
+  // A failed speculative load must not become an unhandled rejection.
+  void Promise.allSettled([loadCommandPalette(), loadPreferencesPanel(), loadShortcutHelpDialog()]);
+}
 
 const EMPTY_SEARCH_SOURCES: ReadonlyArray<{ readonly rootId: string; readonly name: string }> = [];
 
@@ -90,6 +134,7 @@ export function ApplicationDeferredSurfaces({
 }: ApplicationDeferredSurfacesProps) {
   return (
     <>
+      <DeferredSurfacePreload preload={preloadKeyboardSurfaces} />
       {diagnosticConsoleOpen ? (
         <Suspense fallback={<DeferredSurfaceFallback label="Chargement du journal…" />}>
           <LazyDiagnosticConsole snapshot={diagnosticSnapshot} onClose={onCloseDiagnosticConsole} />
@@ -106,7 +151,7 @@ export function ApplicationDeferredSurfaces({
             />
           }
         >
-          <LazyCommandPalette
+          <PreloadedCommandPalette
             open
             searchOnly={searchOnly}
             theme={theme}
@@ -137,7 +182,7 @@ export function ApplicationDeferredSurfaces({
             />
           }
         >
-          <LazyPreferencesPanel
+          <PreloadedPreferencesPanel
             open
             preferences={preferences}
             onOpenChange={onPreferencesOpenChange}
@@ -159,7 +204,7 @@ export function ApplicationDeferredSurfaces({
             />
           }
         >
-          <LazyShortcutHelpDialog
+          <PreloadedShortcutHelpDialog
             open
             layoutMode={layoutMode}
             theme={theme}
