@@ -51,6 +51,48 @@ members = [
   "crates/viewport-engine",
   "crates/viewer-session",
 ]
+# Packages built by `cargo check`, `cargo clippy`, `cargo test` and `cargo nextest run` when no
+# package or `--workspace` flag is given: the V1 closure (desktop shell, media worker, benchmark
+# harness, the Magika sidecar used by the shell, and their dependencies). Capture, delivery, cloud
+# providers, secret storage and the three labs stay members and are proved by the `quality`/`full`
+# local profiles, which name them explicitly, and by `npm run cargo:check:deferred`.
+default-members = [
+  "apps/desktop/src-tauri",
+  "crates/accessibility-bridge",
+  "crates/avif-codec",
+  "crates/atlas-app",
+  "crates/atlas-bench",
+  "crates/board-text",
+  "crates/cache-store",
+  "crates/catalog-store",
+  "crates/file-type-core",
+  "crates/file-type-coordinator",
+  "crates/file-type-protocol",
+  "crates/file-type-runtime-inventory",
+  "crates/file-type-runtime-layout",
+  "crates/file-type-scheduler",
+  "crates/file-type-supervisor",
+  "crates/file-type-worker",
+  "crates/geometry-core",
+  "crates/jpeg2000-codec",
+  "crates/library-scanner",
+  "crates/media-protocol",
+  "crates/media-worker",
+  "crates/native-file-id",
+  "crates/native-path-key",
+  "crates/platform-image-codec",
+  "crates/platform-integration",
+  "crates/psd-codec",
+  "crates/raw-preview-codec",
+  "crates/reconciliation-core",
+  "crates/rename-core",
+  "crates/rename-fs",
+  "crates/rename-runtime",
+  "crates/renderer-wgpu",
+  "crates/svg-codec",
+  "crates/viewport-engine",
+  "crates/viewer-session",
+]
 
 [workspace.package]
 version = "0.0.1"

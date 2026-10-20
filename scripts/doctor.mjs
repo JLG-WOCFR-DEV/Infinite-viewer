@@ -107,21 +107,16 @@ if (dependenciesInstalled && npmOk) {
 
 if (cargoOk && rustcOk && rustfmtOk && clippyOk) {
   commandCheck('Rust format', 'cargo', ['fmt', '--all', '--', '--check'], strict);
-  commandCheck('Rust check', 'cargo', ['check', '--locked', '--workspace'], strict);
+  commandCheck('Rust check', 'cargo', ['check', '--locked'], strict);
   if (nextestOk) {
-    commandCheck(
-      'Rust Nextest',
-      'cargo',
-      ['nextest', 'run', '--locked', '--workspace', '--profile', 'ci'],
-      strict,
-    );
+    commandCheck('Rust Nextest', 'cargo', ['nextest', 'run', '--locked', '--profile', 'ci'], strict);
   } else {
-    commandCheck('Rust tests fallback', 'cargo', ['test', '--locked', '--workspace'], strict);
+    commandCheck('Rust tests fallback', 'cargo', ['test', '--locked'], strict);
   }
   commandCheck(
     'Rust Clippy',
     'cargo',
-    ['clippy', '--locked', '--workspace', '--all-targets', '--', '-D', 'warnings'],
+    ['clippy', '--locked', '--all-targets', '--', '-D', 'warnings'],
     strict,
   );
 }

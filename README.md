@@ -264,6 +264,12 @@ packages/ui              tokens et primitives Quiet Gallery
 tests/e2e                E2E navigateur et desktop natif
 ```
 
+Le workspace Cargo déclare des `default-members` : sans `-p` ni `--workspace`, `cargo check`, `cargo clippy`,
+`cargo test` et `cargo nextest run` ne compilent que la fermeture V1 (shell, worker média, harnais de benchmark,
+sidecar Magika et leurs dépendances). Les crates de capture, de livraison, de providers, de secrets et les
+trois laboratoires restent membres : `npm run cargo:check:deferred` les vérifie, et les profils `quality` et
+`full` continuent de les prouver explicitement.
+
 ## Documentation
 
 - [Plan Photo, Grille et Moodboards — recentrage sur les dossiers](docs/plans/2026-09-08-folder-viewer-plan.md)

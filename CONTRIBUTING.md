@@ -26,6 +26,11 @@ npm run verify:local -- --profile fast
 Use `quality`, `native`, `performance` or `full` instead of `fast` when the change reaches those surfaces. Hosted
 GitHub Actions and Dependabot are intentionally disabled; a push never replaces a local proof.
 
+Plain `cargo check`, `cargo clippy`, `cargo test` and `cargo nextest run` build the workspace `default-members`
+only: the V1 closure around the desktop shell, the media worker and the benchmark harness. Capture, delivery,
+provider, secret-store and lab crates are checked by `npm run cargo:check:deferred` and by the `quality` and
+`full` profiles; pass `--workspace` or `-p <crate>` when a change reaches them.
+
 For viewport, cache, scheduler or rendering changes:
 
 ```bash

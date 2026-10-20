@@ -156,6 +156,16 @@ exécution produise un manifeste relié au commit et à la machine.
 - `docs/e2e-strategy.md` separates browser proof from native proof.
 - `docs/benchmark-methodology.md` defines p95/p99 semantics and bounded soak sampling.
 
+## Default workspace members
+
+`Cargo.toml` lists `default-members`: the desktop shell, the media worker, the benchmark harness, the Magika
+sidecar used by the shell, and their dependencies. Commands without a package selection or `--workspace`
+(`npm run cargo:check`, `cargo:clippy`, `cargo:nextest`, `cargo:test`, the `.cargo` aliases and `scripts/doctor.mjs`)
+build only that closure, which keeps the development loop proportional to the V1 scope. Capture, delivery,
+providers, secret storage and the three labs remain workspace members: `npm run cargo:check:deferred` checks
+them on demand, and the `quality` and `full` profiles keep their explicit `--workspace --exclude` gates,
+delivery smoke and HDR smoke, so their evidence contract is unchanged.
+
 ## TOML and workspace manifests
 
 Taplo formats and validates Cargo, Nextest, rust-toolchain and repository TOML files. It complements `rustfmt`: `rustfmt` formats Rust source, while Taplo covers the configuration that controls the Rust build.

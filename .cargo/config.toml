@@ -1,8 +1,8 @@
 [alias]
 fmt-check = "fmt --all -- --check"
-lint = "clippy --workspace --all-targets --all-features -- -D warnings"
-test-all = "test --workspace --all-features"
-test-doc = "test --workspace --all-features --doc"
+lint = "clippy --all-targets --all-features -- -D warnings"
+test-all = "test --all-features"
+test-doc = "test --all-features --doc"
 bench-smoke = "run -p atlas-bench --release -- --profile smoke --gate"
 bench-ci = "run -p atlas-bench --release -- --profile ci --gate"
 
