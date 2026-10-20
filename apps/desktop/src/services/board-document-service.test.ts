@@ -13,6 +13,8 @@ import {
   readBoardNotePlacement,
 } from './board-document-service';
 import type { BoardOperationPayload } from '@infinite-viewer/contracts';
+// This file replaces imports that other unit tests can already have loaded.
+vi.hoisted(() => vi.resetModules());
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn<typeof invoke>() }));
 const id = 'd0000000-0000-4000-8000-000000000001';
 const other = 'd0000000-0000-4000-8000-000000000002';

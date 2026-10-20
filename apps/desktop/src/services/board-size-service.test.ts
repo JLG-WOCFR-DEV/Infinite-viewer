@@ -1,7 +1,11 @@
 import { expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { resizeBoardSelection, readBoardSizeContext, cancelBoardSize } from './board-size-service';
 import { BoardCheckpointBlocked } from './board-document-service';
-const invoke = vi.hoisted(() => vi.fn<(name: string, args: unknown) => Promise<unknown>>());
+const invoke = vi.hoisted(() => {
+  // The workspace can load this service before this file installs its native mock.
+  vi.resetModules();
+  return vi.fn<(name: string, args: unknown) => Promise<unknown>>();
+});
 vi.mock('@tauri-apps/api/core', () => ({ invoke }));
 const id = 'd0000000-0000-4000-8000-000000000001';
 const context = { boardId: id, revision: 2, scopeGeneration: 4 };

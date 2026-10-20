@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 import { act, useEffect, useSyncExternalStore } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { beforeEach, afterEach, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, afterAll, expect, it, vi } from 'vitest';
 import { BoardDocumentWorkspace } from '../board-document-workspace';
 import { useNoteEditor } from './use-note-editor';
 import type { NoteEditorSession } from './board-note-editor-model';
 import type { leaveBoardDocument } from '../services/board-document-service';
+
+// Release the workspace's real I/O imports so later hook tests can install their own mocks.
+afterAll(() => vi.resetModules());
 
 const id = 'd0000000-0000-4000-8000-000000000001';
 const doc = {

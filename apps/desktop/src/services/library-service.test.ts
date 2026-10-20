@@ -53,14 +53,12 @@ function browseLocation(locationKey = LOCATION_ID) {
 }
 
 beforeEach(() => {
-  Object.defineProperty(globalThis, 'window', {
-    configurable: true,
-    value: globalThis,
-  });
+  vi.stubGlobal('window', globalThis);
 });
 
 afterEach(() => {
   clearMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('library search IPC boundary', () => {

@@ -59,6 +59,10 @@ export default defineConfig(({ mode }) => ({
     sourcemap: true,
   },
   test: {
+    isolate: false,
+    pool: 'threads',
+    // Extra workers duplicate the shared module graph and jsdom startup.
+    maxWorkers: 1,
     environment: 'node',
     include: ['src/**/*.test.{ts,tsx}', '../../packages/**/*.test.ts'],
     coverage: {

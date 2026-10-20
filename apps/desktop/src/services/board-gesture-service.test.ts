@@ -1,6 +1,10 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { BoardGesturePayload } from '@infinite-viewer/contracts';
-const invoke = vi.hoisted(() => vi.fn<(name: string, args: unknown) => Promise<unknown>>());
+const invoke = vi.hoisted(() => {
+  // Shared workspace tests can load the service before its native mock is installed.
+  vi.resetModules();
+  return vi.fn<(name: string, args: unknown) => Promise<unknown>>();
+});
 vi.mock('@tauri-apps/api/core', () => ({ invoke }));
 import { applyBoardGesture, readBoardGestureContext } from './board-gesture-service';
 import { BoardCheckpointBlocked } from './board-document-service';

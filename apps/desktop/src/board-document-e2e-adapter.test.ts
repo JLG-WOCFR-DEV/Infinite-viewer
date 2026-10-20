@@ -5,6 +5,8 @@ import type { installBoardSelectionE2EAdapter } from './services/viewport-servic
 import type { installBoardSizeE2EAdapter } from './services/board-size-service';
 import type { installBoardGestureFixture } from './board-gesture-e2e-adapter';
 
+// This file replaces imports that other unit tests can already have loaded.
+vi.hoisted(() => vi.resetModules());
 vi.mock('./services/board-document-service', () => ({
   installBoardDocumentE2EAdapter: vi.fn<typeof installBoardDocumentE2EAdapter>(),
 }));

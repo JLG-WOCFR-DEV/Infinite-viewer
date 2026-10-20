@@ -1,7 +1,7 @@
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { Channel } from '@tauri-apps/api/core';
 import { Effect } from 'effect';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   readSourceScanSettings,
@@ -43,8 +43,11 @@ const scanResult = {
   },
 };
 
-beforeEach(() => Object.defineProperty(globalThis, 'window', { configurable: true, value: globalThis }));
-afterEach(() => clearMocks());
+beforeEach(() => vi.stubGlobal('window', globalThis));
+afterEach(() => {
+  clearMocks();
+  vi.unstubAllGlobals();
+});
 
 describe('source scan IPC', () => {
   it('reads queued generations and cancels only the requested source', async () => {

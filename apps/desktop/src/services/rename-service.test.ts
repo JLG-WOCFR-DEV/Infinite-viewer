@@ -1,6 +1,6 @@
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { Effect } from 'effect';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   RenameOperationQueryServiceError,
@@ -41,14 +41,12 @@ function renameSummary(overrides: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
-  Object.defineProperty(globalThis, 'window', {
-    configurable: true,
-    value: globalThis,
-  });
+  vi.stubGlobal('window', globalThis);
 });
 
 afterEach(() => {
   clearMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('rename IPC service', () => {

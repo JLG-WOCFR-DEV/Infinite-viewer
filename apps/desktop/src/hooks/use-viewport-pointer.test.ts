@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const bridge = vi.hoisted(() => ({ cleanups: [] as Array<() => void> }));
+const bridge = vi.hoisted(() => {
+  // Pure input tests may already have imported the hook with the real React runtime.
+  vi.resetModules();
+  return { cleanups: [] as Array<() => void> };
+});
 vi.mock('react', () => ({
   useRef: <T>(current: T) => ({ current }),
   useCallback: <T>(callback: T) => callback,

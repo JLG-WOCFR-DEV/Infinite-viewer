@@ -4,6 +4,8 @@ import { listen } from '@tauri-apps/api/event';
 
 import { subscribeViewerSession } from './viewer-service';
 
+// This file replaces imports that other unit tests can already have loaded.
+vi.hoisted(() => vi.resetModules());
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn<typeof listen>() }));
 
 function sessionPage(): ViewerSessionPage {

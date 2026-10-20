@@ -1,6 +1,6 @@
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { Effect } from 'effect';
-import { beforeEach, afterEach, describe, expect, it } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   browseSourceQuery,
@@ -75,8 +75,11 @@ const batch = {
   })),
 };
 
-beforeEach(() => Object.defineProperty(globalThis, 'window', { configurable: true, value: globalThis }));
-afterEach(() => clearMocks());
+beforeEach(() => vi.stubGlobal('window', globalThis));
+afterEach(() => {
+  clearMocks();
+  vi.unstubAllGlobals();
+});
 
 describe('source query IPC', () => {
   it('validates the revision and exact caller order of off-page selection metadata', async () => {
