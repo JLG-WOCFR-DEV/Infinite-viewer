@@ -1,4 +1,12 @@
-include = [ "**/*.toml" ]
+include = [
+  "*.toml",
+  ".cargo/*.toml",
+  ".config/*.toml",
+  "apps/**/*.toml",
+  "crates/**/*.toml",
+  "benchmarks/**/*.toml",
+  "tests/**/*.toml",
+]
 exclude = [ "target/**", "**/target/**", "node_modules/**", "artifacts/**", ".cache/**" ]
 
 [formatting]
