@@ -158,13 +158,14 @@ function calibrated(rows: Sample[], clocks: Clock[]) {
 
 // Owner: L2. This is an explicit, opt-in release benchmark; it has no retry path.
 // Ordinary native suites skip it unless a pre-created evidence directory is supplied.
-describe('native lease publication to completed GPU upload benchmark', () => {
+describe('native lease publication to completed GPU upload benchmark', function () {
+  // WDIO captures the timeout before the test body starts.
+  this.timeout(30 * 60_000);
   it('records 100 and 1000 previews at 160 and 640 pixels using native clocks', async function () {
     if (!destination) {
       this.skip();
       return;
     }
-    this.timeout(30 * 60_000);
     const directory = await mkdtemp(join(tmpdir(), 'iv-lease-corpus-'));
     let roots: string[] = [];
     const cases: Array<{ count: number; lod: number; samples: Sample[]; durationMs: number }> = [];
