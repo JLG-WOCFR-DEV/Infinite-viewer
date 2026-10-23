@@ -2,6 +2,7 @@ import {
   SourceFolderBatchSchema,
   SourceQueryPageSchema,
   type SourceQueryPage,
+  type ViewportSceneAsset,
 } from '@infinite-viewer/contracts';
 import { expect } from '@wdio/globals';
 import { Schema } from 'effect';
@@ -261,14 +262,15 @@ describe('native lease publication to completed GPU upload benchmark', () => {
                         aspectRatio: 1,
                         quarterTurns: 0,
                         straightenDegrees: 0,
-                        cropRect: null,
+                        cropRect: [0, 0, 1, 1],
                         cropEditing: false,
                         cropAspectRatio: null,
                         canvasRect: [0, 0, 180, 180],
                         selected: false,
                         active: true,
                         accessibilityLabel: 'Synthetic benchmark resource',
-                      },
+                        vector: false,
+                      } satisfies ViewportSceneAsset,
                     ],
                     totalAssets: 1,
                     windowOffset: 0,
