@@ -84,6 +84,7 @@ pub struct WorkerRuntime {
     configuration: Option<TransportConfiguration>,
     publisher: Option<BinaryPublisher>,
     waiting: HashMap<Uuid, MediaJob>,
+    latest_queued: HashMap<atlas_media_protocol::MediaJobKey, Uuid>,
     grants: HashMap<Uuid, LeaseGrant>,
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -111,6 +112,7 @@ impl WorkerRuntime {
             configuration: None,
             publisher: None,
             waiting: HashMap::new(),
+            latest_queued: HashMap::new(),
             grants: HashMap::new(),
             wake: None,
         })
@@ -282,20 +284,11 @@ impl WorkerRuntime {
                     )?;
                     return Ok(());
                 }
-                let job_id = job.id;
-                if self.scheduler.submit(job).is_err() {
-                    Self::emit(
-                        writer,
-                        &WorkerEvent::JobFailed {
-                            job_id,
-                            retryable: true,
-                            code: WorkerFailureCode::QueueFull,
-                        },
-                    )?;
-                }
+                self.enqueue_job(job, writer)?;
             }
             WorkerCommand::Cancel { job_id } => {
                 self.scheduler.cancel(job_id);
+                self.latest_queued.retain(|_, queued| *queued != job_id);
                 self.waiting.remove(&job_id);
                 if let Some(cancel) = self.active_cancels.get(&job_id) {
                     cancel.store(true, Ordering::Relaxed);
@@ -329,6 +322,37 @@ impl WorkerRuntime {
         Ok(())
     }
 
+    fn enqueue_job<W: Write>(&mut self, job: MediaJob, writer: &mut W) -> Result<(), RuntimeError> {
+        let job_id = job.id;
+        let key = job.key();
+        if self.scheduler.submit(job).is_err() {
+            return Self::emit(
+                writer,
+                &WorkerEvent::JobFailed {
+                    job_id,
+                    retryable: true,
+                    code: WorkerFailureCode::QueueFull,
+                },
+            );
+        }
+        if let Some(superseded) = self.latest_queued.insert(key.clone(), job_id)
+            && superseded != job_id
+        {
+            self.notify_cancelled(superseded, writer)?;
+        }
+        let superseded_waiting: Vec<_> = self
+            .waiting
+            .values()
+            .filter(|waiting| waiting.id != job_id && waiting.key() == key)
+            .map(|waiting| waiting.id)
+            .collect();
+        for superseded in superseded_waiting {
+            self.waiting.remove(&superseded);
+            self.notify_cancelled(superseded, writer)?;
+        }
+        Ok(())
+    }
+
     fn start_queued_jobs<W: Write>(
         &mut self,
         result_tx: &Sender<ExecutionOutcome>,
@@ -338,6 +362,7 @@ impl WorkerRuntime {
             let Some(job) = self.scheduler.pop_next() else {
                 break;
             };
+            self.latest_queued.remove(&job.key());
             if self.publisher.is_some() && preview_edge(&job.kind).is_some() {
                 let job_id = job.id;
                 self.waiting.insert(job_id, job);
@@ -873,6 +898,50 @@ mod tests {
             matches!(events.get(2), Some(atlas_media_protocol::WorkerEvent::JobCancelled { job_id }) if *job_id == id)
         );
         assert!(runtime.waiting.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn superseded_queued_job_gets_a_terminal_acknowledgement() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut runtime, job, _directory) = cancellation_fixture()?;
+        let old_id = job.id;
+        let mut replacement = job.clone();
+        replacement.id = uuid::Uuid::new_v4();
+        let mut output = Vec::new();
+        runtime.enqueue_job(job, &mut output)?;
+        runtime.enqueue_job(replacement, &mut output)?;
+        let events: Vec<atlas_media_protocol::WorkerEvent> = output
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(serde_json::from_slice)
+            .collect::<Result<_, _>>()?;
+        assert!(
+            matches!(events.as_slice(), [atlas_media_protocol::WorkerEvent::JobCancelled { job_id }] if *job_id == old_id)
+        );
+        assert_eq!(runtime.scheduler.snapshot().queued_jobs, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn superseding_a_credit_waiter_does_not_leave_a_decode_slot_occupied()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (mut runtime, job, _directory) = cancellation_fixture()?;
+        let old_id = job.id;
+        let mut replacement = job.clone();
+        replacement.id = uuid::Uuid::new_v4();
+        runtime.waiting.insert(old_id, job);
+        let mut output = Vec::new();
+        runtime.enqueue_job(replacement, &mut output)?;
+        let events: Vec<atlas_media_protocol::WorkerEvent> = output
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(serde_json::from_slice)
+            .collect::<Result<_, _>>()?;
+        assert!(
+            matches!(events.as_slice(), [atlas_media_protocol::WorkerEvent::JobCancelled { job_id }] if *job_id == old_id)
+        );
+        assert!(runtime.waiting.is_empty());
+        assert_eq!(runtime.scheduler.snapshot().queued_jobs, 1);
         Ok(())
     }
 

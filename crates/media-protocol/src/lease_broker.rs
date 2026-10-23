@@ -133,18 +133,8 @@ impl HostLeaseBroker {
         if state.known.contains_key(&job.id) {
             return Err(TransportError::InvalidFrame);
         }
-        let key = job.key();
-        let superseded: Vec<_> = state
-            .known
-            .values()
-            .filter(|old| old.key() == key)
-            .filter(|old| !state.slots.values().any(|slot| slot.grant.job_id == old.id))
-            .map(|old| old.id)
-            .collect();
-        for old in superseded {
-            state.known.remove(&old);
-            state.requested.retain(|id| *id != old);
-        }
+        // A newer Submit cannot prove whether an older job already requested credit.
+        // Retire authority only after its worker terminal event or complete publication.
         if state.known.len() >= MAX_KNOWN_JOBS {
             return Err(TransportError::ReservationMismatch);
         }
@@ -894,6 +884,43 @@ mod tests {
         assert_eq!(budget.snapshot().map(|snapshot| snapshot.0), Some(32));
         broker.child_reaped();
         assert_eq!(budget.snapshot().map(|snapshot| snapshot.0), Some(0));
+        Ok(())
+    }
+
+    #[test]
+    fn replacement_keeps_ungranted_authority_until_worker_acknowledges_cancel()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let budget = TransportBudget::default();
+        let occupied = budget
+            .try_reserve(crate::lease_transport::MAX_LEASE_BYTES)
+            .ok_or("missing credit")?;
+        let occupied2 = budget
+            .try_reserve(crate::lease_transport::MAX_LEASE_BYTES)
+            .ok_or("missing credit")?;
+        let f = fixture(budget)?;
+        let original = job(2)?;
+        let mut replacement = original.clone();
+        replacement.id = Uuid::new_v4();
+        f.broker.register(&original)?;
+        f.broker
+            .event(WorkerEvent::LeaseRequested { job_id: original.id })?;
+        f.broker.register(&replacement)?;
+        {
+            let state = f.broker.state.lock().map_err(|_| "poisoned test state")?;
+            assert!(state.known.contains_key(&original.id));
+            assert!(state.requested.contains(&original.id));
+        }
+        f.broker
+            .event(WorkerEvent::JobCancelled { job_id: original.id })?;
+        f.broker.event(WorkerEvent::LeaseRequested {
+            job_id: replacement.id,
+        })?;
+        drop(occupied);
+        let WorkerCommand::GrantLease { grant } = f.commands.recv_timeout(Duration::from_secs(2))? else {
+            return Err("expected replacement grant".into());
+        };
+        assert_eq!(grant.job_id, replacement.id);
+        drop(occupied2);
         Ok(())
     }
 
