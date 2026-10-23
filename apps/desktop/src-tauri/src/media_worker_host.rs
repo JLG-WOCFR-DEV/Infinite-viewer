@@ -1,7 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::env;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufReader, BufWriter, Write};
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
@@ -28,6 +28,10 @@ use uuid::Uuid;
 use crate::app_paths::app_cache_directory;
 use crate::library_commands::catalog_database_path;
 use crate::preview_cache::PreviewSourceFingerprint;
+use atlas_media_protocol::lease_broker::HostLeaseBroker;
+use atlas_media_protocol::lease_transport::{
+    BinaryEndpoint, BudgetReservation, TransportBudget, TransportConfiguration,
+};
 
 const EVENT_QUEUE_CAPACITY: usize = 2_048;
 const DEFAULT_PARALLEL_DECODES: u16 = 4;
@@ -112,6 +116,7 @@ struct SharedWorkerState {
     stopping: bool,
     last_heartbeat_received_at: Option<Instant>,
     heartbeat_degraded: bool,
+    transport: std::sync::Weak<HostLeaseBroker>,
     #[cfg(feature = "e2e")]
     e2e_job_outcomes: VecDeque<(Uuid, E2eMediaJobOutcome)>,
 }
@@ -120,7 +125,11 @@ impl SharedWorkerState {
     fn push_event(&mut self, worker_generation: u64, event: WorkerEvent) {
         if matches!(
             event,
-            WorkerEvent::ClockSample { .. } | WorkerEvent::LeaseMeasured { .. }
+            WorkerEvent::ClockSample { .. }
+                | WorkerEvent::LeaseMeasured { .. }
+                | WorkerEvent::LeaseRequested { .. }
+                | WorkerEvent::LeaseAbandoned { .. }
+                | WorkerEvent::TransportReady { .. }
         ) {
             return;
         }
@@ -130,8 +139,15 @@ impl SharedWorkerState {
         self.apply_event(&event);
         #[cfg(feature = "e2e")]
         self.record_e2e_job_outcome(&event);
-        if self.events.len() >= EVENT_QUEUE_CAPACITY {
-            self.events.pop_front();
+        if self.events.len() >= EVENT_QUEUE_CAPACITY
+            && let Some(evicted) = self.events.pop_front()
+            && let WorkerEvent::JobFinished {
+                result: MediaJobResult::Preview { lease, .. },
+                ..
+            } = evicted.event
+            && let Some(transport) = self.transport.upgrade()
+        {
+            transport.release(lease.lease_id);
         }
         self.events.push_back(SequencedWorkerEvent {
             sequence: self.next_event_sequence,
@@ -167,8 +183,8 @@ impl SharedWorkerState {
     fn apply_event(&mut self, event: &WorkerEvent) {
         match event {
             WorkerEvent::Hello { health, capabilities } => {
-                self.status.available = capabilities.protocol_version == PROTOCOL_VERSION;
-                self.status.health = if self.status.available {
+                self.status.available = false;
+                self.status.health = if capabilities.protocol_version == PROTOCOL_VERSION {
                     *health
                 } else {
                     WorkerHealth::Degraded
@@ -176,7 +192,7 @@ impl SharedWorkerState {
                 self.apply_capabilities(capabilities);
                 self.record_heartbeat_received();
                 self.heartbeat_degraded = false;
-                if self.status.available {
+                if capabilities.protocol_version == PROTOCOL_VERSION {
                     self.last_error = None;
                 } else {
                     self.last_error = Some(format!(
@@ -232,7 +248,10 @@ impl SharedWorkerState {
             WorkerEvent::LeaseReleased { .. }
             | WorkerEvent::Pong { .. }
             | WorkerEvent::ClockSample { .. }
-            | WorkerEvent::LeaseMeasured { .. } => {}
+            | WorkerEvent::LeaseMeasured { .. }
+            | WorkerEvent::LeaseRequested { .. }
+            | WorkerEvent::LeaseAbandoned { .. }
+            | WorkerEvent::TransportReady { .. } => {}
         }
     }
 
@@ -315,9 +334,12 @@ struct LeaseSession {
     _lock_file: File,
 }
 
+type WorkerInput = Arc<Mutex<BufWriter<ChildStdin>>>;
+
 struct WorkerProcess {
     child: Child,
-    stdin: BufWriter<ChildStdin>,
+    stdin: WorkerInput,
+    transport: Option<Arc<HostLeaseBroker>>,
     generation: u64,
     launched_at: Instant,
     last_clock_probe: Instant,
@@ -332,9 +354,7 @@ fn send_clock_probes_if_due(process: &mut WorkerProcess) {
         for _ in 0..4 {
             let nonce = atlas_media_protocol::lease_metrics::ticks_us();
             atlas_media_protocol::lease_metrics::probe_started(process.generation, nonce);
-            let _probe = serde_json::to_writer(&mut process.stdin, &WorkerCommand::MeasureClock { nonce })
-                .and_then(|()| process.stdin.write_all(b"\n").map_err(serde_json::Error::io))
-                .and_then(|()| process.stdin.flush().map_err(serde_json::Error::io));
+            let _probe = write_worker_command(&process.stdin, &WorkerCommand::MeasureClock { nonce });
         }
     }
 }
@@ -347,6 +367,7 @@ pub struct MediaWorkerSupervisor {
     restart_attempt: u32,
     restart_count: u32,
     next_restart_at: Option<Instant>,
+    transport_budget: TransportBudget,
 }
 
 impl MediaWorkerSupervisor {
@@ -384,6 +405,7 @@ impl MediaWorkerSupervisor {
             stopping: false,
             last_heartbeat_received_at: None,
             heartbeat_degraded: false,
+            transport: std::sync::Weak::new(),
             #[cfg(feature = "e2e")]
             e2e_job_outcomes: VecDeque::new(),
         }));
@@ -395,6 +417,7 @@ impl MediaWorkerSupervisor {
             restart_attempt: 0,
             restart_count: 0,
             next_restart_at: None,
+            transport_budget: TransportBudget::default(),
         };
         if let Err(error) = supervisor.launch_process(false) {
             supervisor.schedule_restart(error);
@@ -421,13 +444,19 @@ impl MediaWorkerSupervisor {
             shared.prepare_generation(next_generation, self.restart_count, &session, health);
         }
 
-        match spawn_worker_process(&session.directory, Arc::clone(&self.shared), next_generation) {
-            Ok((child, stdin)) => {
+        match spawn_worker_process(
+            &session,
+            Arc::clone(&self.shared),
+            next_generation,
+            self.transport_budget.clone(),
+        ) {
+            Ok((child, stdin, transport)) => {
                 self.generation = next_generation;
                 self.next_restart_at = None;
                 self.process = Some(WorkerProcess {
                     child,
                     stdin,
+                    transport: Some(transport),
                     generation: next_generation,
                     launched_at: Instant::now(),
                     last_clock_probe: Instant::now(),
@@ -452,19 +481,19 @@ impl MediaWorkerSupervisor {
                 .process
                 .as_mut()
                 .ok_or_else(|| "media worker process is unavailable".to_owned())?;
-            serde_json::to_vec(command)
-                .map_err(|error| error.to_string())
-                .and_then(|frame| {
-                    if frame.len() > MAX_COMMAND_FRAME_BYTES {
-                        return Err("media worker command frame exceeds its maximum size".to_owned());
-                    }
-                    process
-                        .stdin
-                        .write_all(&frame)
-                        .and_then(|()| process.stdin.write_all(b"\n"))
-                        .and_then(|()| process.stdin.flush())
-                        .map_err(|error| error.to_string())
-                })
+            if let WorkerCommand::Submit { job } = command {
+                let transport = process
+                    .transport
+                    .as_ref()
+                    .ok_or("media transport is unavailable")?;
+                if transport.selected().is_none() {
+                    return Err("media transport is not ready".to_owned());
+                }
+                transport
+                    .register(job)
+                    .map_err(|_| "media reservation registry is full")?;
+            }
+            write_worker_command(&process.stdin, command)
         };
         if let Err(error) = write_result {
             self.handle_process_failure(format!("media worker stdin failed: {error}"), true);
@@ -508,6 +537,13 @@ impl MediaWorkerSupervisor {
         let mut failure = None;
         if let Some(process) = self.process.as_mut() {
             send_clock_probes_if_due(process);
+            if process
+                .transport
+                .as_ref()
+                .is_some_and(|transport| transport.failed())
+            {
+                failure = Some(("media binary channel was invalidated".to_owned(), true));
+            }
             if let Some(status) = process.child.try_wait().map_err(|error| error.to_string())? {
                 failure = Some((format!("media worker exited with status {status}"), false));
             } else {
@@ -523,7 +559,7 @@ impl MediaWorkerSupervisor {
                     })
                     .map_err(|_| "media worker state lock is poisoned".to_owned())?;
                 if !available
-                    && protocol_version.is_none()
+                    && protocol_version.is_none_or(|version| version == PROTOCOL_VERSION)
                     && process.launched_at.elapsed() >= WORKER_STARTUP_TIMEOUT
                 {
                     failure = Some((
@@ -568,6 +604,9 @@ impl MediaWorkerSupervisor {
         if let Some(mut process) = self.process.take() {
             if terminate {
                 terminate_worker_process(&mut process);
+            }
+            if let Some(transport) = &process.transport {
+                transport.child_reaped();
             }
             if let Err(cleanup_error) = cleanup_lease_session(process.session) {
                 failure_message = format!("{failure_message}; {cleanup_error}");
@@ -683,6 +722,7 @@ pub struct MediaWorkerState {
 struct MediaCapabilityRegistry {
     leases: HashMap<Uuid, RegisteredLease>,
     pending_previews: HashMap<Uuid, PendingPreviewSource>,
+    lease_owners: HashMap<Uuid, u64>,
 }
 
 type NativeImageRequests = HashMap<Uuid, tokio::sync::oneshot::Sender<Result<NativeDecodedMedia, String>>>;
@@ -915,6 +955,8 @@ struct RegisteredLease {
     job_id: Uuid,
     worker_generation: u64,
     lease: BufferLease,
+    max_byte_len: u64,
+    content_hash: String,
     source: PreviewSourceFingerprint,
     lod: u16,
     geometry_revision: u64,
@@ -956,6 +998,7 @@ fn retained_e2e_preview(registry: &MediaCapabilityRegistry, job_id: Uuid) -> Opt
 pub struct VerifiedLeasePayload {
     pub bytes: Vec<u8>,
     pub source: PreviewSourceFingerprint,
+    _transport_guard: Option<BudgetReservation>,
 }
 
 /// Claim the single dispatcher. The caller starts the loop only when this returns true.
@@ -1397,49 +1440,49 @@ impl MediaWorkerState {
             .leases
             .remove(&lease.lease_id)
             .ok_or_else(|| "media lease capability is unavailable or already consumed".to_owned())?;
-        let current_generation = self
-            .supervisor
-            .lock()
-            .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?
-            .status()?
-            .worker_generation;
+        let (current_generation, transport, session_directory) = {
+            let mut supervisor = self
+                .supervisor
+                .lock()
+                .map_err(|_| "media supervisor lock is poisoned")?;
+            supervisor.refresh_process_state()?;
+            let process = supervisor
+                .process
+                .as_ref()
+                .ok_or("media worker process is unavailable")?;
+            let snapshot = (
+                process.generation,
+                process.transport.clone(),
+                process.session.directory.clone(),
+            );
+            drop(supervisor);
+            snapshot
+        };
         if registered.worker_generation != current_generation
             || registered.asset_id != asset_id
             || registered.lease.byte_len != lease.byte_len
-            || registered.lease.checksum_blake3 != lease.checksum_blake3
             || registered.lease.transport != lease.transport
         {
             return Err("media lease capability does not match the requested preview".to_owned());
         }
         let lease = registered.lease;
-        if lease.transport != LeaseTransport::File {
-            return Err("unsupported media lease transport".to_owned());
+        if lease.byte_len != expected_byte_len || expected_byte_len > registered.max_byte_len {
+            return Err("lease length does not match its native descriptor".to_owned());
         }
-        if lease.byte_len != expected_byte_len {
-            return Err(format!(
-                "lease byte length mismatch: descriptor={expected_byte_len}, lease={}",
-                lease.byte_len
-            ));
-        }
-
-        let lease_root = fs::canonicalize(resolve_lease_directory(&self.app_handle))
-            .map_err(|error| format!("failed to resolve media lease root: {error}"))?;
-        let lease_path = fs::canonicalize(&lease.mapping_name)
-            .map_err(|error| format!("failed to resolve media lease: {error}"))?;
-        if !lease_path.starts_with(&lease_root) {
-            return Err("media lease path escaped the managed lease directory".to_owned());
-        }
-        let bytes = fs::read(&lease_path).map_err(|error| error.to_string())?;
-        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) != expected_byte_len {
-            return Err(format!(
-                "media lease file length mismatch: expected {expected_byte_len}, got {}",
-                bytes.len()
-            ));
-        }
-        let checksum = format!("blake3:{}", blake3::hash(&bytes).to_hex());
-        if checksum != lease.checksum_blake3 {
-            return Err("media lease checksum mismatch".to_owned());
-        }
+        let payload = match lease.transport {
+            LeaseTransport::BinaryChannel => {
+                let owned = transport
+                    .ok_or("binary lease session is unavailable")?
+                    .take(lease.lease_id, expected_byte_len)
+                    .map_err(|_| "binary lease is unavailable or stale")?;
+                (owned.bytes, Some(owned.guard))
+            }
+            LeaseTransport::File => {
+                let bytes = read_temporary_lease(&session_directory, lease.lease_id, expected_byte_len)?;
+                validate_descriptor_content(&bytes, &registered.content_hash)?;
+                (bytes, None)
+            }
+        };
         let current = self.resolve_preview_source(asset_id, registered.source.location_key)?;
         if current.fingerprint != registered.source {
             return Err("media source changed before image publication".to_owned());
@@ -1452,8 +1495,9 @@ impl MediaWorkerState {
             registered.lod,
         );
         Ok(VerifiedLeasePayload {
-            bytes,
+            bytes: payload.0,
             source: registered.source,
+            _transport_guard: payload.1,
         })
     }
 
@@ -1480,13 +1524,31 @@ impl MediaWorkerState {
     }
 
     pub fn release_lease(&self, lease_id: Uuid) -> Result<(), String> {
-        if let Ok(mut capabilities) = self.capabilities.lock() {
+        let owner = {
+            let mut capabilities = self
+                .capabilities
+                .lock()
+                .map_err(|_| "media capability lock is poisoned")?;
             capabilities.leases.remove(&lease_id);
-        }
-        self.supervisor
+            capabilities.lease_owners.remove(&lease_id)
+        };
+        let Some(owner) = owner else {
+            return Ok(());
+        };
+        let mut supervisor = self
+            .supervisor
             .lock()
-            .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?
-            .send(&WorkerCommand::ReleaseLease { lease_id })
+            .map_err(|_| "media supervisor lock is poisoned")?;
+        if let Some(process) = &supervisor.process
+            && process.generation == owner
+        {
+            if let Some(transport) = &process.transport {
+                transport.release(lease_id);
+            }
+            supervisor.send(&WorkerCommand::ReleaseLease { lease_id })?;
+        }
+        drop(supervisor);
+        Ok(())
     }
 }
 
@@ -1579,19 +1641,16 @@ fn collect_private_leases(
         capabilities
             .leases
             .retain(|_, lease| lease.worker_generation == current_generation);
+        capabilities
+            .lease_owners
+            .retain(|_, generation| *generation == current_generation);
     }
     for sequenced in events {
         match &mut sequenced.event {
             WorkerEvent::JobFinished {
                 job_id,
                 asset_id,
-                result:
-                    MediaJobResult::Animation {
-                        #[cfg(any(test, feature = "e2e"))]
-                        animation,
-                        lease,
-                        ..
-                    },
+                result: MediaJobResult::Animation { animation, lease, .. },
             } => {
                 let pending = capabilities
                     .pending_previews
@@ -1600,6 +1659,9 @@ fn collect_private_leases(
                 if pending.asset_id != *asset_id || pending.worker_generation != sequenced.worker_generation {
                     return Err("animation source capability changed".to_owned());
                 }
+                capabilities
+                    .lease_owners
+                    .insert(lease.lease_id, sequenced.worker_generation);
                 capabilities.leases.insert(
                     lease.lease_id,
                     RegisteredLease {
@@ -1608,6 +1670,8 @@ fn collect_private_leases(
                         job_id: *job_id,
                         worker_generation: sequenced.worker_generation,
                         lease: lease.clone(),
+                        max_byte_len: animation_allocation_limit(animation, lease.byte_len)?,
+                        content_hash: animation.content_hash.clone(),
                         source: pending.fingerprint,
                         lod: pending.lod,
                         geometry_revision: pending.geometry_revision,
@@ -1624,13 +1688,7 @@ fn collect_private_leases(
             WorkerEvent::JobFinished {
                 job_id,
                 asset_id,
-                result:
-                    MediaJobResult::Preview {
-                        #[cfg(any(test, feature = "e2e"))]
-                        image,
-                        lease,
-                        ..
-                    },
+                result: MediaJobResult::Preview { image, lease, .. },
             } => {
                 let pending = capabilities
                     .pending_previews
@@ -1641,6 +1699,9 @@ fn collect_private_leases(
                 }
                 let private_lease = lease.clone();
                 let lease_id = lease.lease_id;
+                capabilities
+                    .lease_owners
+                    .insert(lease_id, sequenced.worker_generation);
                 capabilities.leases.insert(
                     lease_id,
                     RegisteredLease {
@@ -1649,6 +1710,8 @@ fn collect_private_leases(
                         job_id: *job_id,
                         worker_generation: sequenced.worker_generation,
                         lease: private_lease,
+                        max_byte_len: preview_allocation_limit(pending.destination, pending.lod, image)?,
+                        content_hash: image.content_hash.clone(),
                         source: pending.fingerprint,
                         lod: pending.lod,
                         geometry_revision: pending.geometry_revision,
@@ -2150,9 +2213,7 @@ fn path_is_older_than(path: &Path, age: Duration) -> bool {
 }
 
 fn terminate_worker_process(worker: &mut WorkerProcess) {
-    let _serialize = serde_json::to_writer(&mut worker.stdin, &WorkerCommand::Shutdown);
-    let _newline = worker.stdin.write_all(b"\n");
-    let _flush = worker.stdin.flush();
+    let _shutdown = write_worker_command(&worker.stdin, &WorkerCommand::Shutdown);
     let deadline = Instant::now() + Duration::from_millis(750);
     let mut exited = false;
     while Instant::now() < deadline {
@@ -2167,6 +2228,8 @@ fn terminate_worker_process(worker: &mut WorkerProcess) {
     }
     if !exited {
         let _ = terminate_worker_process_checked(worker);
+    } else if let Some(transport) = &worker.transport {
+        transport.child_reaped();
     }
 }
 
@@ -2179,21 +2242,25 @@ fn terminate_worker_process_checked(worker: &mut WorkerProcess) -> Result<(), St
         .child
         .wait()
         .map_err(|_| "media process could not be reaped")?;
+    if let Some(transport) = &worker.transport {
+        transport.child_reaped();
+    }
     Ok(())
 }
 
 fn spawn_worker_process(
-    lease_directory: &Path,
+    session: &LeaseSession,
     shared: Arc<Mutex<SharedWorkerState>>,
     worker_generation: u64,
-) -> Result<(Child, BufWriter<ChildStdin>), String> {
+    budget: TransportBudget,
+) -> Result<(Child, WorkerInput, Arc<HostLeaseBroker>), String> {
     let executable =
         resolve_worker_executable().ok_or_else(|| MEDIA_WORKER_EXECUTABLE_NOT_FOUND_MESSAGE.to_owned())?;
     let mut child = Command::new(&executable)
         .arg("--parallel")
         .arg(DEFAULT_PARALLEL_DECODES.to_string())
         .arg("--lease-dir")
-        .arg(lease_directory)
+        .arg(&session.directory)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -2234,16 +2301,47 @@ fn spawn_worker_process(
         }
     }
 
-    spawn_stdout_reader(stdout, Arc::clone(&shared), worker_generation);
+    let stdin = Arc::new(Mutex::new(BufWriter::new(stdin)));
+    let event_state = Arc::clone(&shared);
+    let command_input = Arc::clone(&stdin);
+    let transport = HostLeaseBroker::new(
+        session.id,
+        worker_generation,
+        budget,
+        Arc::new(move |event| {
+            if let Ok(mut state) = event_state.lock() {
+                state.push_event(worker_generation, event);
+            }
+        }),
+        Arc::new(move |command| write_worker_command(&command_input, &command).is_ok()),
+    );
+    if let Ok(mut state) = shared.lock() {
+        state.transport = Arc::downgrade(&transport);
+    }
+    spawn_stdout_reader(
+        stdout,
+        Arc::clone(&shared),
+        worker_generation,
+        Arc::clone(&transport),
+        session.directory.clone(),
+    );
+    negotiate_lease_transport(
+        Arc::clone(&transport),
+        Arc::clone(&stdin),
+        session.id,
+        worker_generation,
+    );
     spawn_stderr_reader(stderr, shared, worker_generation);
 
-    Ok((child, BufWriter::new(stdin)))
+    Ok((child, stdin, transport))
 }
 
 fn spawn_stdout_reader(
     stdout: impl std::io::Read + Send + 'static,
     shared: Arc<Mutex<SharedWorkerState>>,
     worker_generation: u64,
+    transport: Arc<HostLeaseBroker>,
+    session_directory: PathBuf,
 ) {
     thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
@@ -2277,9 +2375,45 @@ fn spawn_stdout_reader(
                             optimized,
                         );
                     }
-                    Ok(event) => {
-                        if let Ok(mut state) = shared.lock() {
-                            state.push_event(worker_generation, event);
+                    Ok(WorkerEvent::TransportReady {
+                        protocol_version,
+                        transport: selected,
+                    }) => {
+                        if protocol_version != PROTOCOL_VERSION || transport.selected() != Some(selected) {
+                            transport.close();
+                            break;
+                        }
+                        if let Ok(mut state) = shared.lock()
+                            && state.status.worker_generation == worker_generation
+                            && state.status.protocol_version == Some(PROTOCOL_VERSION)
+                        {
+                            state.status.available = true;
+                            state.status.health = WorkerHealth::Ready;
+                            state.status.capabilities.push(
+                                match selected {
+                                    LeaseTransport::File => "lease-file",
+                                    LeaseTransport::BinaryChannel => "lease-binary-channel",
+                                }
+                                .to_owned(),
+                            );
+                        }
+                    }
+                    Ok(mut event) => {
+                        if let WorkerEvent::JobFinished {
+                            result:
+                                MediaJobResult::Preview { lease, .. } | MediaJobResult::Animation { lease, .. },
+                            ..
+                        } = &mut event
+                            && lease.transport == LeaseTransport::File
+                        {
+                            lease.mapping_name = session_directory
+                                .join(format!("{}.rgba", lease.lease_id))
+                                .to_string_lossy()
+                                .into_owned();
+                        }
+                        if transport.event(event).is_err() {
+                            transport.close();
+                            break;
                         }
                     }
                     Err(_error) => {
@@ -2314,6 +2448,7 @@ fn spawn_stdout_reader(
                 }
             }
         }
+        transport.close();
     });
 }
 
@@ -2405,6 +2540,210 @@ fn configured_worker_executable(
         .find(|path| path.is_file())
 }
 
+fn write_worker_command(input: &WorkerInput, command: &WorkerCommand) -> Result<(), String> {
+    let frame = serde_json::to_vec(command).map_err(|_| "media command encoding failed")?;
+    if frame.len() > MAX_COMMAND_FRAME_BYTES {
+        return Err("media command exceeds its bound".to_owned());
+    }
+    let mut writer = input.lock().map_err(|_| "media command pipe lock is poisoned")?;
+    writer
+        .write_all(&frame)
+        .and_then(|()| writer.write_all(b"\n"))
+        .and_then(|()| writer.flush())
+        .map_err(|_| "media command pipe is unavailable".to_owned())
+}
+
+fn negotiate_lease_transport(
+    broker: Arc<HostLeaseBroker>,
+    input: WorkerInput,
+    session_id: Uuid,
+    generation: u64,
+) {
+    thread::spawn(move || {
+        use atlas_media_protocol::lease_transport::authenticate_equal;
+        use std::net::{Ipv4Addr, TcpListener};
+        let listener = if std::env::var("INFINITE_VIEWER_LEASE_TRANSPORT").as_deref() == Ok("file") {
+            None
+        } else {
+            TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).ok()
+        };
+        let listener = listener.and_then(|listener| listener.set_nonblocking(true).ok().map(|()| listener));
+        if let Some(listener) = listener
+            && let Ok(address) = listener.local_addr()
+        {
+            // Each draw uses UUID v4's existing OS-backed RNG, independently of public IDs.
+            // Only unconstrained bytes are retained (neither version nor variant bits).
+            let mut secret = [0; 32];
+            for chunk in secret.chunks_exact_mut(8) {
+                let entropy = Uuid::new_v4();
+                chunk[..6].copy_from_slice(&entropy.as_bytes()[..6]);
+                chunk[6..].copy_from_slice(&entropy.as_bytes()[9..11]);
+            }
+            let configuration = TransportConfiguration {
+                session_id,
+                generation,
+                endpoint: Some(BinaryEndpoint {
+                    port: address.port(),
+                    secret,
+                }),
+            };
+            let expected = atlas_media_protocol::lease_transport::authentication(&configuration);
+            if write_worker_command(
+                &input,
+                &WorkerCommand::ConfigureTransport {
+                    protocol_version: PROTOCOL_VERSION,
+                    configuration,
+                },
+            )
+            .is_err()
+            {
+                broker.close();
+                return;
+            }
+            let started = Instant::now();
+            while !broker.failed() && started.elapsed() < Duration::from_secs(2) {
+                match listener.accept() {
+                    Ok((mut socket, peer)) if peer.ip().is_loopback() => {
+                        let timeout = Some(Duration::from_millis(250));
+                        let setup = socket
+                            .set_read_timeout(timeout)
+                            .and_then(|()| socket.set_write_timeout(timeout));
+                        let mut actual = [0; 64];
+                        if setup.is_ok()
+                            && socket.read_exact(&mut actual).is_ok()
+                            && expected
+                                .as_ref()
+                                .is_ok_and(|expected| authenticate_equal(&actual, expected))
+                        {
+                            if let Ok(mut acknowledgement) = socket.try_clone()
+                                && broker.select_binary(socket).is_ok()
+                                && acknowledgement.write_all(b"IVREADY1").is_ok()
+                            {
+                                return;
+                            }
+                            broker.close();
+                            return;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+            // The listener is dropped before the explicit fallback command is sent.
+        }
+        if !broker.failed() {
+            broker.select_file();
+            if write_worker_command(
+                &input,
+                &WorkerCommand::ConfigureTransport {
+                    protocol_version: PROTOCOL_VERSION,
+                    configuration: TransportConfiguration {
+                        session_id,
+                        generation,
+                        endpoint: None,
+                    },
+                },
+            )
+            .is_err()
+            {
+                broker.close();
+            }
+        }
+    });
+}
+
+fn read_temporary_lease(directory: &Path, lease_id: Uuid, expected: u64) -> Result<Vec<u8>, String> {
+    // Full-image/animation limits remain the validated native descriptor's limits.
+    // File name authority comes from the owning session and UUID, never worker JSON.
+    let mut file =
+        open_media_source_without_following_final_link(&directory.join(format!("{lease_id}.rgba")))
+            .map_err(|_| "temporary media lease is unavailable")?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| "temporary media lease cannot be inspected")?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err("temporary media lease is a reparse point".to_owned());
+        }
+    }
+    if !metadata.is_file() || metadata.len() != expected {
+        return Err("temporary media lease length changed".to_owned());
+    }
+    let length = usize::try_from(expected).map_err(|_| "temporary media lease is too large")?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(length)
+        .map_err(|_| "temporary media lease allocation failed")?;
+    bytes.resize(length, 0);
+    file.read_exact(&mut bytes)
+        .map_err(|_| "temporary media lease was truncated")?;
+    if file
+        .read(&mut [0; 1])
+        .map_err(|_| "temporary media lease read failed")?
+        != 0
+    {
+        return Err("temporary media lease grew".to_owned());
+    }
+    Ok(bytes)
+}
+
+fn preview_allocation_limit(
+    destination: PreviewDestination,
+    lod: u16,
+    image: &ImageBufferDescriptor,
+) -> Result<u64, String> {
+    let limit = if destination == PreviewDestination::NativeImage {
+        250_000_000 * 4
+    } else {
+        u64::from(lod) * u64::from(lod) * 4
+    };
+    let bytes = u64::from(image.stride_bytes)
+        .checked_mul(u64::from(image.height))
+        .ok_or("invalid media descriptor size")?;
+    if image.width == 0
+        || image.height == 0
+        || image.width.checked_mul(4) != Some(image.stride_bytes)
+        || bytes > limit
+        || (destination != PreviewDestination::NativeImage
+            && (image.width > u32::from(lod) || image.height > u32::from(lod)))
+    {
+        return Err("media descriptor exceeds its submitted job bound".to_owned());
+    }
+    Ok(limit)
+}
+
+fn validate_descriptor_content(bytes: &[u8], expected: &str) -> Result<(), String> {
+    if format!("blake3:{}", blake3::hash(bytes).to_hex()) != expected {
+        return Err("temporary media payload does not match its descriptor content identity".to_owned());
+    }
+    Ok(())
+}
+
+fn animation_allocation_limit(animation: &AnimationBufferDescriptor, byte_len: u64) -> Result<u64, String> {
+    let expected = u64::from(animation.stride_bytes)
+        .checked_mul(u64::from(animation.height))
+        .and_then(|length| length.checked_mul(u64::try_from(animation.frame_durations_us.len()).ok()?));
+    let maximum = 128 * 1024 * 1024;
+    if expected != Some(byte_len)
+        || byte_len == 0
+        || byte_len > maximum
+        || animation.width == 0
+        || animation.height == 0
+        || animation.width.checked_mul(4) != Some(animation.stride_bytes)
+        || animation.frame_durations_us.len() > 4096
+        || animation.frame_durations_us.contains(&0)
+    {
+        return Err("animation descriptor exceeds the existing codec limits".to_owned());
+    }
+    Ok(maximum)
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]
@@ -2418,7 +2757,8 @@ mod tests {
         let stdin = child.stdin.take().ok_or("missing owned child pipe")?;
         let mut worker = super::WorkerProcess {
             child,
-            stdin: std::io::BufWriter::new(stdin),
+            stdin: std::sync::Arc::new(std::sync::Mutex::new(std::io::BufWriter::new(stdin))),
+            transport: None,
             generation: 1,
             launched_at: std::time::Instant::now(),
             last_clock_probe: std::time::Instant::now(),
@@ -2489,6 +2829,7 @@ mod tests {
             stopping: false,
             last_heartbeat_received_at: None,
             heartbeat_degraded: false,
+            transport: std::sync::Weak::new(),
             #[cfg(feature = "e2e")]
             e2e_job_outcomes: std::collections::VecDeque::new(),
         };
@@ -2509,6 +2850,21 @@ mod tests {
                 optimized: false,
             },
         );
+        for private in [
+            WorkerEvent::TransportReady {
+                protocol_version: 7,
+                transport: LeaseTransport::BinaryChannel,
+            },
+            WorkerEvent::LeaseRequested {
+                job_id: Uuid::new_v4(),
+            },
+            WorkerEvent::LeaseAbandoned {
+                lease_id: Uuid::new_v4(),
+                transferred: true,
+            },
+        ] {
+            state.push_event(1, private);
+        }
         assert!(state.events.is_empty());
         assert_eq!(state.next_event_sequence, 0);
     }
@@ -2672,6 +3028,43 @@ mod tests {
     }
 
     #[test]
+    fn file_fallback_reads_exact_bytes_and_rejects_length_mismatch() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let directory = tempdir()?;
+        let id = Uuid::new_v4();
+        std::fs::write(directory.path().join(format!("{id}.rgba")), [1, 2, 3, 4])?;
+        assert_eq!(
+            super::read_temporary_lease(directory.path(), id, 4)?,
+            vec![1, 2, 3, 4]
+        );
+        assert!(super::read_temporary_lease(directory.path(), id, 5).is_err());
+        assert!(super::read_temporary_lease(directory.path(), id, 3).is_err());
+        assert!(super::read_temporary_lease(directory.path(), Uuid::new_v4(), 4).is_err());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_fallback_refuses_a_link_even_to_a_matching_length_file() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let directory = tempdir()?;
+        let outside = tempdir()?;
+        let id = Uuid::new_v4();
+        let target = outside.path().join("payload");
+        std::fs::write(&target, [1, 2, 3, 4])?;
+        std::os::unix::fs::symlink(target, directory.path().join(format!("{id}.rgba")))?;
+        assert!(super::read_temporary_lease(directory.path(), id, 4).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn file_content_identity_rejects_a_same_length_mutation() {
+        let expected = format!("blake3:{}", blake3::hash(&[1, 2, 3, 4]).to_hex());
+        assert!(super::validate_descriptor_content(&[1, 2, 3, 4], &expected).is_ok());
+        assert!(super::validate_descriptor_content(&[1, 2, 3, 5], &expected).is_err());
+    }
+
+    #[test]
     fn unavailable_status_is_explicit() -> Result<(), serde_json::Error> {
         let status = MediaWorkerStatus::unavailable();
         assert!(!status.available);
@@ -2754,7 +3147,6 @@ mod tests {
             byte_len: 4,
             mapping_name: "/private/cache/session/image.rgba".to_owned(),
             transport: LeaseTransport::File,
-            checksum_blake3: "blake3:test".to_owned(),
         };
         let mut events = [SequencedWorkerEvent {
             sequence: 1,
@@ -2867,7 +3259,7 @@ mod tests {
                         modified_at_ms: None,
                     },
                     image: ImageBufferDescriptor {
-                        width: 1,
+                        width: 2,
                         height: 2,
                         stride_bytes: 8,
                         pixel_format: PixelFormat::Rgba8Unorm,
@@ -2879,7 +3271,6 @@ mod tests {
                         byte_len: 16,
                         mapping_name: "/private/cache/session/held.rgba".to_owned(),
                         transport: LeaseTransport::File,
-                        checksum_blake3: "blake3:held".to_owned(),
                     },
                 },
             },
@@ -2961,7 +3352,6 @@ mod tests {
                         byte_len: 256,
                         mapping_name: "/private/cache/session/thumb.rgba".to_owned(),
                         transport: LeaseTransport::File,
-                        checksum_blake3: "blake3:thumb".to_owned(),
                     },
                 },
             },

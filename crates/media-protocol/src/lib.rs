@@ -1,4 +1,6 @@
+pub mod lease_broker;
 pub mod lease_metrics;
+pub mod lease_transport;
 use std::cmp::Ordering;
 use std::fmt;
 use std::io::{self, BufRead};
@@ -10,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;
 pub const MAX_COMMAND_FRAME_BYTES: usize = 512 * 1024;
 pub const MAX_EVENT_FRAME_BYTES: usize = 128 * 1024;
 pub const MAX_STDERR_FRAME_BYTES: usize = 8 * 1024;
@@ -417,6 +419,7 @@ impl MediaJob {
 #[serde(rename_all = "camelCase")]
 pub enum LeaseTransport {
     File,
+    BinaryChannel,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -424,10 +427,9 @@ pub enum LeaseTransport {
 pub struct BufferLease {
     pub lease_id: Uuid,
     pub byte_len: u64,
-    #[serde(default)]
+    #[serde(skip)]
     pub mapping_name: String,
     pub transport: LeaseTransport,
-    pub checksum_blake3: String,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -556,17 +558,45 @@ pub struct WorkerCapabilities {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum WorkerCommand {
-    Submit { job: MediaJob },
-    Cancel { job_id: Uuid },
-    ReleaseLease { lease_id: Uuid },
-    Ping { nonce: u64 },
-    MeasureClock { nonce: u64 },
+    ConfigureTransport {
+        protocol_version: u32,
+        configuration: lease_transport::TransportConfiguration,
+    },
+    GrantLease {
+        grant: lease_transport::LeaseGrant,
+    },
+    Submit {
+        job: MediaJob,
+    },
+    Cancel {
+        job_id: Uuid,
+    },
+    ReleaseLease {
+        lease_id: Uuid,
+    },
+    Ping {
+        nonce: u64,
+    },
+    MeasureClock {
+        nonce: u64,
+    },
     Shutdown,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum WorkerEvent {
+    TransportReady {
+        protocol_version: u32,
+        transport: LeaseTransport,
+    },
+    LeaseRequested {
+        job_id: Uuid,
+    },
+    LeaseAbandoned {
+        lease_id: Uuid,
+        transferred: bool,
+    },
     /// Private evidence metadata; never projected to the chrome.
     ClockSample {
         nonce: u64,
@@ -632,6 +662,26 @@ mod tests {
         WorkerCommand, WorkerEvent, WorkerFailureCode, WorkerProtocolErrorCode, read_bounded_line,
     };
     use uuid::Uuid;
+
+    #[test]
+    fn public_lease_json_is_exactly_the_typescript_fixture() -> Result<(), Box<dyn std::error::Error>> {
+        let expected: serde_json::Value =
+            serde_json::from_str(include_str!("../fixtures/public-buffer-leases.json"))?;
+        let actual = [LeaseTransport::File, LeaseTransport::BinaryChannel]
+            .into_iter()
+            .map(|transport| {
+                serde_json::to_value(BufferLease {
+                    lease_id: Uuid::parse_str("00000000-0000-4000-8000-000000000001")?,
+                    byte_len: 16,
+                    mapping_name: "/private/never-public.rgba".to_owned(),
+                    transport,
+                })
+                .map_err(Box::<dyn std::error::Error>::from)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(serde_json::Value::Array(actual), expected);
+        Ok(())
+    }
 
     fn test_absolute_path() -> PathBuf {
         #[cfg(windows)]
@@ -751,7 +801,6 @@ mod tests {
                     byte_len: 4,
                     mapping_name: String::new(),
                     transport: LeaseTransport::File,
-                    checksum_blake3: "blake3:test".to_owned(),
                 },
             },
         })?;

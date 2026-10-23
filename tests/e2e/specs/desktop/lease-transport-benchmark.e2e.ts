@@ -9,7 +9,7 @@ import { Schema } from 'effect';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, open, readdir, rm, writeFile } from 'node:fs/promises';
-import { arch, cpus, platform, release, tmpdir, totalmem } from 'node:os';
+import { arch, cpus, hostname, platform, release, tmpdir, totalmem } from 'node:os';
 import { join, resolve } from 'node:path';
 import { deflateSync } from 'node:zlib';
 
@@ -145,14 +145,14 @@ function calibrated(rows: Sample[], clocks: Clock[]) {
       throw new Error('Missing clock calibration before GPU completion');
     if (!probes.some((clock) => clock.hostSentUs >= row.hostCompletedUs))
       throw new Error('Missing clock calibration after GPU completion');
-    const lowerOffset = Math.max(...probes.map((clock) => clock.lowerOffsetUs));
-    const upperOffset = Math.min(...probes.map((clock) => clock.upperOffsetUs));
+    const lowerOffset = Math.max(...probes.map((clock) => clock.lowerOffsetUs)) - 1;
+    const upperOffset = Math.min(...probes.map((clock) => clock.upperOffsetUs)) + 1;
     if (lowerOffset > upperOffset) throw new Error('Clock intervals are inconsistent; campaign is invalid');
     const elapsed = row.hostCompletedUs - row.workerStartedUs;
-    const lowerUs = elapsed - upperOffset;
-    const upperUs = elapsed - lowerOffset;
+    const lowerUs = elapsed - upperOffset - 1;
+    const upperUs = elapsed - lowerOffset + 1;
     if (lowerUs < 0 || upperUs < lowerUs) throw new Error('Impossible calibrated publication duration');
-    return { ...row, lowerUs, upperUs, clockUncertaintyUs: upperOffset - lowerOffset };
+    return { ...row, lowerUs, upperUs, clockUncertaintyUs: upperUs - lowerUs };
   });
 }
 
@@ -168,6 +168,7 @@ describe('native lease publication to completed GPU upload benchmark', function 
     }
     const directory = await mkdtemp(join(tmpdir(), 'iv-lease-corpus-'));
     let roots: string[] = [];
+    const transport = process.env['INFINITE_VIEWER_LEASE_TRANSPORT'] === 'file' ? 'file' : 'binaryChannel';
     const cases: Array<{ count: number; lod: number; samples: Sample[]; durationMs: number }> = [];
     let corpusDigest = '';
     try {
@@ -241,6 +242,12 @@ describe('native lease publication to completed GPU upload benchmark', function 
         };
       });
       await browser.tauri.execute(({ core }, payload) => core.invoke('viewport_sync', { payload }), geometry);
+      const status = await browser.tauri.execute(({ core }) => core.invoke('media_worker_status'));
+      expect(Reflect.get(status ?? {}, 'available')).toBe(true);
+      expect(Reflect.get(status ?? {}, 'protocolVersion')).toBe(7);
+      expect(Reflect.get(status ?? {}, 'capabilities')).toContain(
+        transport === 'file' ? 'lease-file' : 'lease-binary-channel',
+      );
       for (const lod of [160, 640]) {
         for (const count of [2, 100, 1000]) {
           const selected =
@@ -350,8 +357,11 @@ describe('native lease publication to completed GPU upload benchmark', function 
             gitSha,
             gitDirty,
             profile: 'release',
+            transport,
+            clockQuantizationAllowanceUs: 1,
             corpusSha256: corpusDigest,
             machine: {
+              idSha256: createHash('sha256').update(hostname()).digest('hex'),
               platform: platform(),
               architecture: arch(),
               osRelease: release(),
@@ -370,15 +380,18 @@ describe('native lease publication to completed GPU upload benchmark', function 
         ) + '\n',
       );
     } finally {
-      if (roots.length > 0) {
-        await browser.tauri.execute(async ({ core }, ids) => {
-          await core.invoke('viewport_set_scene', {
-            payload: { assets: [], totalAssets: 0, windowOffset: 0, windowLimit: 32 },
-          });
-          await Promise.all(ids.map((rootId) => core.invoke('library_remove_chosen_source', { rootId })));
-        }, roots);
+      try {
+        if (roots.length > 0) {
+          await browser.tauri.execute(async ({ core }, ids) => {
+            await core.invoke('viewport_set_scene', {
+              payload: { assets: [], totalAssets: 0, windowOffset: 0, windowLimit: 32 },
+            });
+            await Promise.all(ids.map((rootId) => core.invoke('library_remove_chosen_source', { rootId })));
+          }, roots);
+        }
+      } finally {
+        await rm(directory, { recursive: true, force: true });
       }
-      await rm(directory, { recursive: true, force: true });
     }
   });
 });

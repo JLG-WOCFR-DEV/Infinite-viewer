@@ -1,9 +1,16 @@
 import { Schema } from 'effect';
 import { describe, expect, it } from 'vitest';
 
-import { MediaWorkerStatusSchema, WorkerEventSchema } from './media';
+import publicLeases from '../../../crates/media-protocol/fixtures/public-buffer-leases.json';
+import { BufferLeaseSchema, MediaWorkerStatusSchema, WorkerEventSchema } from './media';
 
 describe('worker media boundary', () => {
+  it('decodes the exact public lease JSON checked against Rust serialization', () => {
+    for (const wire of publicLeases) {
+      expect(Object.keys(wire).toSorted()).toEqual(['byteLen', 'leaseId', 'transport']);
+      expect(Schema.decodeUnknownSync(BufferLeaseSchema)(wire)).toEqual(wire);
+    }
+  });
   it('uses a stable failure code without a free-form worker message', () => {
     const event = Schema.decodeUnknownSync(WorkerEventSchema)({
       type: 'jobFailed',

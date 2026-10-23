@@ -25,6 +25,8 @@ pub fn hello_event(max_parallel_decodes: u16) -> WorkerEvent {
         capabilities: WorkerCapabilities {
             protocol_version: PROTOCOL_VERSION,
             capabilities: vec![
+                "lease-binary-channel-v1".to_owned(),
+                "lease-file-fallback".to_owned(),
                 "scan-metadata".to_owned(),
                 "decode-avif".to_owned(),
                 "decode-bmp".to_owned(),

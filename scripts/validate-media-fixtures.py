@@ -19,8 +19,8 @@ HEADER = struct.Struct("<8sIIIQ")
 
 
 def validate_protocol_contract(protocol: str) -> None:
-    assert "pub const PROTOCOL_VERSION: u32 = 6;" in protocol, (
-        "media protocol must match the animation and photo export contract v6"
+    assert "pub const PROTOCOL_VERSION: u32 = 7;" in protocol, (
+        "media protocol must match the animation and photo export contract v7"
     )
     assert "NativePathWire" in protocol and "NativeFileIdWire" in protocol
     assert "MAX_COMMAND_FRAME_BYTES" in protocol and "read_bounded_line" in protocol

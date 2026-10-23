@@ -29,3 +29,11 @@ Le système précédent proposait un redémarrage manuel, mais ne détectait ni 
 - Les leases abandonnés sont récupérés sans supprimer ceux d'une autre instance active.
 - La reprise dépend encore du polling de statut effectué par l'application toutes les 350 ms. Une boucle de supervision entièrement autonome pourra remplacer ce déclencheur si les tests runtime le justifient.
 - La validation définitive nécessite toujours un exécutable compilé et des scénarios réels de kill, freeze et reprise sur macOS et Windows.
+
+## Amendment L2, 23 October 2026
+
+Protocol 7 negotiates the bounded preview transport before availability. Binary ingress and stdout are independent; generation-bound host grants, rather than worker-advertised lengths, authorize allocation. The same host memory budget survives worker replacement. An accepted native buffer owns its credits until its own lifetime ends, so releasing a capability or reaping its old worker cannot invalidate that consumer.
+
+A broken or truncated binary stream closes the generation. Unconsumed and partial reservations remain charged until kill/wait proves the child no longer owns buffers; only then does the host reclaim them. Complete capabilities expire after 30 seconds. An incomplete issued reservation reaching that deadline invalidates the generation, with a separate five-second no-progress deadline during a started transfer. Idle connections do not trigger that I/O deadline. Diagnostic queue eviction releases an unconsumed complete buffer. Unknown/repeated releases are idempotent, and old-generation releases are never sent to a replacement worker.
+
+Cancellation before a frame starts drops worker ownership before acknowledgement. Once a frame starts, the writer finishes it or fails the whole channel; the host drains a completed cancelled frame even if cancellation metadata arrives first. Stdin EOF closes the publisher, signals decode cancellation and ends the worker without waiting indefinitely for a codec. Two instances have independent rendezvous, secrets, session locks and credit registries. File orphan cleanup and durable cache validation retain their existing responsibilities.

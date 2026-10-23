@@ -19,8 +19,10 @@ use crate::codec::{
     CodecError, DecodedAnimation, DecodedPreview, decode_animation_with_cancel, decode_image_with_cancel,
     decode_preview_with_cancel, extract_embedded_preview, inspect_source,
 };
-use crate::lease::{LeaseError, LeaseManager};
+use crate::lease::{BinaryPublisher, LeaseError, LeaseManager};
 use crate::{MediaScheduler, hello_event};
+use atlas_media_protocol::lease_broker::preview_edge;
+use atlas_media_protocol::lease_transport::{LeaseGrant, TransportConfiguration};
 
 const COMMAND_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
@@ -51,6 +53,7 @@ enum Inbound {
     Command(WorkerCommand),
     ProtocolError(WorkerProtocolErrorCode),
     EndOfInput,
+    Wake,
 }
 
 #[derive(Debug)]
@@ -78,6 +81,11 @@ pub struct WorkerRuntime {
     health: WorkerHealth,
     started_at: Instant,
     heartbeat_sequence: u64,
+    configuration: Option<TransportConfiguration>,
+    publisher: Option<BinaryPublisher>,
+    waiting: HashMap<Uuid, MediaJob>,
+    grants: HashMap<Uuid, LeaseGrant>,
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl WorkerRuntime {
@@ -100,6 +108,11 @@ impl WorkerRuntime {
             health: WorkerHealth::Starting,
             started_at: Instant::now(),
             heartbeat_sequence: 0,
+            configuration: None,
+            publisher: None,
+            waiting: HashMap::new(),
+            grants: HashMap::new(),
+            wake: None,
         })
     }
 
@@ -111,6 +124,10 @@ impl WorkerRuntime {
     pub fn run_stdio(mut self) -> Result<(), RuntimeError> {
         let (command_tx, command_rx) = mpsc::channel();
         let (result_tx, result_rx) = mpsc::channel();
+        let wake_tx = command_tx.clone();
+        self.wake = Some(Arc::new(move || {
+            let _wake = wake_tx.send(Inbound::Wake);
+        }));
         spawn_stdin_reader(command_tx);
 
         let stdout = std::io::stdout();
@@ -129,7 +146,7 @@ impl WorkerRuntime {
                         shutting_down = true;
                         self.set_health(&mut writer, WorkerHealth::Stopping)?;
                     } else if !shutting_down {
-                        self.handle_command(command, &mut writer)?;
+                        self.handle_command(command, &result_tx, &mut writer)?;
                     }
                 }
                 Ok(Inbound::ProtocolError(code)) => {
@@ -139,12 +156,20 @@ impl WorkerRuntime {
                     shutting_down = true;
                     self.set_health(&mut writer, WorkerHealth::Stopping)?;
                 }
-                Err(RecvTimeoutError::Timeout) => {}
+                Ok(Inbound::Wake) | Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
                     shutting_down = true;
                 }
             }
 
+            if shutting_down {
+                for cancel in self.active_cancels.values() {
+                    cancel.store(true, Ordering::Release);
+                }
+                self.publisher.take();
+                self.lease_manager.cleanup_all()?;
+                break;
+            }
             self.collect_results(&result_rx, &mut writer)?;
             if !shutting_down {
                 self.start_queued_jobs(&result_tx, &mut writer)?;
@@ -166,10 +191,97 @@ impl WorkerRuntime {
     fn handle_command<W: Write>(
         &mut self,
         command: WorkerCommand,
+        result_tx: &Sender<ExecutionOutcome>,
         writer: &mut W,
     ) -> Result<(), RuntimeError> {
         match command {
+            WorkerCommand::ConfigureTransport {
+                protocol_version,
+                configuration,
+            } => {
+                if protocol_version != atlas_media_protocol::PROTOCOL_VERSION
+                    || !self.active.is_empty()
+                    || !self.waiting.is_empty()
+                    || self.scheduler.snapshot().queued_jobs != 0
+                    || self
+                        .configuration
+                        .as_ref()
+                        .is_some_and(|old| old.endpoint.is_none() || self.publisher.is_some())
+                {
+                    Self::emit(
+                        writer,
+                        &WorkerEvent::ProtocolError {
+                            code: WorkerProtocolErrorCode::InvalidCommand,
+                        },
+                    )?;
+                    return Ok(());
+                }
+                if configuration.endpoint.is_some() {
+                    let wake = self
+                        .wake
+                        .clone()
+                        .ok_or_else(|| std::io::Error::other("missing runtime wake"))?;
+                    if let Ok(publisher) = BinaryPublisher::connect(&configuration, wake) {
+                        self.publisher = Some(publisher);
+                        Self::emit(
+                            writer,
+                            &WorkerEvent::TransportReady {
+                                protocol_version,
+                                transport: atlas_media_protocol::LeaseTransport::BinaryChannel,
+                            },
+                        )?;
+                        self.set_health(writer, WorkerHealth::Ready)?;
+                    }
+                    // A failed startup remains unready. Only an explicit File command can enable it.
+                } else {
+                    Self::emit(
+                        writer,
+                        &WorkerEvent::TransportReady {
+                            protocol_version,
+                            transport: atlas_media_protocol::LeaseTransport::File,
+                        },
+                    )?;
+                    self.set_health(writer, WorkerHealth::Ready)?;
+                }
+                self.configuration = Some(configuration);
+            }
+            WorkerCommand::GrantLease { grant } => {
+                let Some(job) = self.waiting.remove(&grant.job_id) else {
+                    Self::emit(
+                        writer,
+                        &WorkerEvent::LeaseAbandoned {
+                            lease_id: grant.lease_id,
+                            transferred: false,
+                        },
+                    )?;
+                    return Ok(());
+                };
+                let valid = self.configuration.as_ref().is_some_and(|configuration| {
+                    configuration.session_id == grant.session_id
+                        && configuration.generation == grant.generation
+                }) && grant.asset_id == job.asset_id
+                    && preview_edge(&job.kind) == Some(grant.max_edge)
+                    && grant.max_byte_len == u64::from(grant.max_edge) * u64::from(grant.max_edge) * 4
+                    && self.publisher.is_some();
+                if !valid {
+                    return Err(std::io::Error::other("invalid lease grant").into());
+                }
+                self.grants.insert(job.id, grant);
+                self.start_job(job, result_tx, writer)?;
+            }
             WorkerCommand::Submit { job } => {
+                if self.configuration.is_none()
+                    || (self.configuration.as_ref().is_some_and(|c| c.endpoint.is_some())
+                        && self.publisher.is_none())
+                {
+                    Self::emit(
+                        writer,
+                        &WorkerEvent::ProtocolError {
+                            code: WorkerProtocolErrorCode::InvalidCommand,
+                        },
+                    )?;
+                    return Ok(());
+                }
                 let job_id = job.id;
                 if self.scheduler.submit(job).is_err() {
                     Self::emit(
@@ -184,11 +296,14 @@ impl WorkerRuntime {
             }
             WorkerCommand::Cancel { job_id } => {
                 self.scheduler.cancel(job_id);
+                self.waiting.remove(&job_id);
                 if let Some(cancel) = self.active_cancels.get(&job_id) {
                     cancel.store(true, Ordering::Relaxed);
                     self.cancelled_active.insert(job_id);
                 }
-                self.notify_cancelled(job_id, writer)?;
+                if !self.active.contains_key(&job_id) {
+                    self.notify_cancelled(job_id, writer)?;
+                }
             }
             WorkerCommand::ReleaseLease { lease_id } => {
                 let _released = self.lease_manager.release(lease_id)?;
@@ -219,23 +334,93 @@ impl WorkerRuntime {
         result_tx: &Sender<ExecutionOutcome>,
         writer: &mut W,
     ) -> Result<(), RuntimeError> {
-        while self.active.len() < self.max_parallel_decodes {
+        while self.active.len() + self.waiting.len() < self.max_parallel_decodes {
             let Some(job) = self.scheduler.pop_next() else {
                 break;
             };
-            let job_id = job.id;
-            let asset_id = job.asset_id;
-            let cancel = Arc::new(AtomicBool::new(false));
-            self.active.insert(job_id, job.clone());
-            self.active_cancels.insert(job_id, cancel.clone());
-            Self::emit(writer, &WorkerEvent::JobStarted { job_id, asset_id })?;
-            let thread_tx = result_tx.clone();
-            thread::spawn(move || {
-                let result = execute_job(&job, &cancel);
-                let _send_result = thread_tx.send(ExecutionOutcome { job, result });
-            });
+            if self.publisher.is_some() && preview_edge(&job.kind).is_some() {
+                let job_id = job.id;
+                self.waiting.insert(job_id, job);
+                Self::emit(writer, &WorkerEvent::LeaseRequested { job_id })?;
+            } else {
+                self.start_job(job, result_tx, writer)?;
+            }
         }
         self.update_busy_health(writer)
+    }
+
+    fn start_job<W: Write>(
+        &mut self,
+        job: MediaJob,
+        result_tx: &Sender<ExecutionOutcome>,
+        writer: &mut W,
+    ) -> Result<(), RuntimeError> {
+        let job_id = job.id;
+        let asset_id = job.asset_id;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.active.insert(job_id, job.clone());
+        self.active_cancels.insert(job_id, cancel.clone());
+        Self::emit(writer, &WorkerEvent::JobStarted { job_id, asset_id })?;
+        let thread_tx = result_tx.clone();
+        let wake = self.wake.clone();
+        thread::spawn(move || {
+            let result = execute_job(&job, &cancel);
+            let _send = thread_tx.send(ExecutionOutcome { job, result });
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
+        Ok(())
+    }
+
+    fn collect_publications<W: Write>(&mut self, writer: &mut W) -> Result<(), RuntimeError> {
+        while let Some(completed) = self.publisher.as_ref().and_then(BinaryPublisher::collect) {
+            let job_id = completed.job_id;
+            self.active.remove(&job_id);
+            self.active_cancels.remove(&job_id);
+            self.grants.remove(&job_id);
+            let result = completed
+                .result
+                .map_err(|()| std::io::Error::other("binary publication failed"))?;
+            if self.cancelled_active.remove(&job_id) || result.is_none() {
+                drop(result);
+                Self::emit(
+                    writer,
+                    &WorkerEvent::LeaseAbandoned {
+                        lease_id: completed.lease_id,
+                        transferred: completed.transferred,
+                    },
+                )?;
+                self.notify_cancelled(job_id, writer)?;
+                continue;
+            }
+            if let Some((metadata, image, lease)) = result {
+                if atlas_media_protocol::lease_metrics::enabled() {
+                    Self::emit(
+                        writer,
+                        &WorkerEvent::LeaseMeasured {
+                            job_id,
+                            lease_id: lease.lease_id,
+                            started_us: completed.started_us,
+                            optimized: !cfg!(debug_assertions),
+                        },
+                    )?;
+                }
+                Self::emit(
+                    writer,
+                    &WorkerEvent::JobFinished {
+                        job_id,
+                        asset_id: completed.asset_id,
+                        result: MediaJobResult::Preview {
+                            metadata,
+                            image,
+                            lease,
+                        },
+                    },
+                )?;
+            }
+        }
+        Ok(())
     }
 
     fn collect_results<W: Write>(
@@ -243,13 +428,16 @@ impl WorkerRuntime {
         result_rx: &Receiver<ExecutionOutcome>,
         writer: &mut W,
     ) -> Result<(), RuntimeError> {
+        self.collect_publications(writer)?;
         while let Ok(outcome) = result_rx.try_recv() {
             let job_id = outcome.job.id;
             let asset_id = outcome.job.asset_id;
             self.active.remove(&job_id);
-            self.active_cancels.remove(&job_id);
+            let cancel = self.active_cancels.remove(&job_id);
 
             if self.cancelled_active.remove(&job_id) || matches!(outcome.result, Err(CodecError::Cancelled)) {
+                self.grants.remove(&job_id);
+                drop(outcome.result);
                 self.notify_cancelled(job_id, writer)?;
                 continue;
             }
@@ -281,6 +469,22 @@ impl WorkerRuntime {
                     )?;
                 }
                 Ok(ExecutionPayload::Preview(preview)) => {
+                    if let Some(grant) = self.grants.get(&job_id).cloned() {
+                        let cancel =
+                            cancel.ok_or_else(|| std::io::Error::other("missing decode ownership"))?;
+                        self.active.insert(job_id, outcome.job);
+                        self.active_cancels.insert(job_id, cancel.clone());
+                        self.publisher
+                            .as_ref()
+                            .ok_or_else(|| std::io::Error::other("binary transport unavailable"))?
+                            .publish(
+                                grant,
+                                preview,
+                                cancel,
+                                atlas_media_protocol::lease_metrics::ticks_us(),
+                            )?;
+                        continue;
+                    }
                     let started_us = atlas_media_protocol::lease_metrics::ticks_us();
                     let lease = self.lease_manager.publish(&preview.rgba)?;
                     if atlas_media_protocol::lease_metrics::enabled() {
@@ -308,6 +512,7 @@ impl WorkerRuntime {
                     )?;
                 }
                 Err(error) => {
+                    self.grants.remove(&job_id);
                     Self::emit(
                         writer,
                         &WorkerEvent::JobFailed {
@@ -330,7 +535,10 @@ impl WorkerRuntime {
     }
 
     fn update_busy_health<W: Write>(&mut self, writer: &mut W) -> Result<(), RuntimeError> {
-        let next = if self.active.is_empty() {
+        let next = if self.active.is_empty()
+            && self.waiting.is_empty()
+            && self.scheduler.snapshot().queued_jobs == 0
+        {
             WorkerHealth::Ready
         } else {
             WorkerHealth::Busy
@@ -354,7 +562,7 @@ impl WorkerRuntime {
             &WorkerEvent::Heartbeat {
                 sequence: self.heartbeat_sequence,
                 uptime_ms,
-                queued_jobs,
+                queued_jobs: queued_jobs + self.waiting.len(),
                 active_jobs: self.active.len(),
             },
         )?;
@@ -569,6 +777,104 @@ mod tests {
         COMMAND_POLL_INTERVAL, CodecError, HEARTBEAT_INTERVAL, command_wait_duration,
         default_lease_directory, failure_code, is_retryable,
     };
+
+    fn cancellation_fixture() -> Result<
+        (
+            super::WorkerRuntime,
+            atlas_media_protocol::MediaJob,
+            tempfile::TempDir,
+        ),
+        Box<dyn std::error::Error>,
+    > {
+        let directory = tempfile::tempdir()?;
+        let runtime = super::WorkerRuntime::new(1, directory.path().join("leases"))?;
+        let job = atlas_media_protocol::MediaJob {
+            id: uuid::Uuid::new_v4(),
+            asset_id: uuid::Uuid::new_v4(),
+            priority: atlas_media_protocol::JobPriority::Visible,
+            geometry_revision: 0,
+            source: atlas_media_protocol::MediaSource::from_absolute_path(
+                &directory.path().join("source.png"),
+                None,
+                None,
+                None,
+            )?,
+            kind: atlas_media_protocol::MediaJobKind::DecodePreview { max_edge: 160 },
+        };
+        Ok((runtime, job, directory))
+    }
+
+    #[test]
+    fn active_cancel_is_acknowledged_after_codec_ownership_ends() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut runtime, job, _directory) = cancellation_fixture()?;
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        runtime.active.insert(job.id, job.clone());
+        runtime.active_cancels.insert(job.id, cancel.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut output = Vec::new();
+        runtime.handle_command(
+            atlas_media_protocol::WorkerCommand::Cancel { job_id: job.id },
+            &tx,
+            &mut output,
+        )?;
+        assert!(cancel.load(std::sync::atomic::Ordering::Acquire));
+        assert!(output.is_empty());
+        tx.send(super::ExecutionOutcome {
+            job,
+            result: Err(super::CodecError::Cancelled),
+        })?;
+        runtime.collect_results(&rx, &mut output)?;
+        let events: Vec<atlas_media_protocol::WorkerEvent> = output
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(serde_json::from_slice)
+            .collect::<Result<_, _>>()?;
+        assert!(matches!(
+            events.first(),
+            Some(atlas_media_protocol::WorkerEvent::JobCancelled { .. })
+        ));
+        assert!(runtime.active.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn waiting_credit_keeps_heartbeats_ping_and_cancel_responsive() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (mut runtime, job, _directory) = cancellation_fixture()?;
+        let id = job.id;
+        runtime.waiting.insert(id, job);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut output = Vec::new();
+        runtime.emit_heartbeat(&mut output)?;
+        runtime.handle_command(
+            atlas_media_protocol::WorkerCommand::Ping { nonce: 7 },
+            &tx,
+            &mut output,
+        )?;
+        runtime.handle_command(
+            atlas_media_protocol::WorkerCommand::Cancel { job_id: id },
+            &tx,
+            &mut output,
+        )?;
+        let events: Vec<atlas_media_protocol::WorkerEvent> = output
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(serde_json::from_slice)
+            .collect::<Result<_, _>>()?;
+        assert!(matches!(
+            events.first(),
+            Some(atlas_media_protocol::WorkerEvent::Heartbeat { queued_jobs: 1, .. })
+        ));
+        assert!(matches!(
+            events.get(1),
+            Some(atlas_media_protocol::WorkerEvent::Pong { nonce: 7 })
+        ));
+        assert!(
+            matches!(events.get(2), Some(atlas_media_protocol::WorkerEvent::JobCancelled { job_id }) if *job_id == id)
+        );
+        assert!(runtime.waiting.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn command_wait_sleeps_until_heartbeat_only_when_idle() {

@@ -19,10 +19,10 @@ class ProtocolContractTests(unittest.TestCase):
         validator.validate_protocol_contract(PROTOCOL)
 
     def test_previous_protocol_versions_are_rejected(self):
-        for version in (4, 5):
+        for version in (4, 5, 6):
             with self.subTest(version=version), self.assertRaises(AssertionError):
                 validator.validate_protocol_contract(
-                    PROTOCOL.replace("PROTOCOL_VERSION: u32 = 6;", f"PROTOCOL_VERSION: u32 = {version};")
+                    PROTOCOL.replace("PROTOCOL_VERSION: u32 = 7;", f"PROTOCOL_VERSION: u32 = {version};")
                 )
 
     def test_current_version_without_animation_contract_is_rejected(self):
