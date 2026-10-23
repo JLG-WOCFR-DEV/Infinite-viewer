@@ -1,5 +1,5 @@
 //! Generation-bound host ownership and independent socket/stdout joins.
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
@@ -37,6 +37,7 @@ struct BrokerState {
     requested: VecDeque<Uuid>,
     slots: HashMap<Uuid, Slot>,
     quarantine: Vec<BudgetReservation>,
+    file_readers: HashSet<Uuid>,
 }
 
 struct Slot {
@@ -45,6 +46,7 @@ struct Slot {
     event: Option<WorkerEvent>,
     reading: bool,
     delivered: bool,
+    file_len: Option<u64>,
     abandoned_frame: bool,
     created: Instant,
     guard: Option<BudgetReservation>,
@@ -53,6 +55,33 @@ struct Slot {
 pub struct OwnedLeaseBytes {
     pub bytes: Vec<u8>,
     pub guard: BudgetReservation,
+}
+
+/// A unique File reader owns its credits and prevents deletion until its bytes are dropped.
+pub struct FileReadTicket {
+    owner: Arc<HostLeaseBroker>,
+    lease_id: Uuid,
+    reservation: Option<BudgetReservation>,
+}
+
+impl FileReadTicket {
+    #[must_use]
+    pub const fn is_bounded(&self) -> bool {
+        self.reservation.is_some()
+    }
+}
+
+impl Drop for FileReadTicket {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.owner.state.lock() {
+            state.file_readers.remove(&self.lease_id);
+        }
+        if !self.owner.failed() {
+            let _sent = (self.owner.command)(WorkerCommand::ReleaseLease {
+                lease_id: self.lease_id,
+            });
+        }
+    }
 }
 
 impl HostLeaseBroker {
@@ -94,8 +123,30 @@ impl HostLeaseBroker {
         }
     }
 
-    pub fn select_file(&self) {
+    pub fn select_file(self: &Arc<Self>) {
         self.mode.store(1, Ordering::Release);
+        self.start_maintenance();
+    }
+
+    fn start_maintenance(self: &Arc<Self>) {
+        let maintenance = Arc::clone(self);
+        thread::spawn(move || {
+            let mut last_evidence = Instant::now();
+            while !maintenance.failed() {
+                maintenance.pump();
+                if last_evidence.elapsed() >= Duration::from_secs(1) {
+                    if let Some(snapshot) = maintenance.budget.snapshot() {
+                        crate::lease_metrics::transport_budget(
+                            maintenance.session,
+                            maintenance.generation,
+                            snapshot,
+                        );
+                    }
+                    last_evidence = Instant::now();
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        });
     }
 
     /// Starts independent ingress and credit maintenance after authentication.
@@ -112,13 +163,7 @@ impl HostLeaseBroker {
                 reader.close();
             }
         });
-        let maintenance = Arc::clone(self);
-        thread::spawn(move || {
-            while !maintenance.failed() {
-                maintenance.pump();
-                thread::sleep(Duration::from_millis(10));
-            }
-        });
+        self.start_maintenance();
         Ok(())
     }
 
@@ -126,8 +171,12 @@ impl HostLeaseBroker {
     /// # Errors
     /// Returns an error for duplicate IDs or a saturated bounded registry.
     pub fn register(&self, job: &MediaJob) -> Result<(), TransportError> {
-        if self.mode.load(Ordering::Acquire) != 2 || preview_edge(&job.kind).is_none() {
+        validate_preview_kind(&job.kind)?;
+        if preview_edge(&job.kind).is_none() {
             return Ok(());
+        }
+        if self.selected().is_none() {
+            return Err(TransportError::Closed);
         }
         let mut state = self.state.lock().map_err(|_| TransportError::Closed)?;
         if state.known.contains_key(&job.id) {
@@ -150,7 +199,7 @@ impl HostLeaseBroker {
         match event {
             WorkerEvent::LeaseRequested { job_id } => {
                 let mut state = self.state.lock().map_err(|_| TransportError::Closed)?;
-                if self.mode.load(Ordering::Acquire) != 2
+                if self.selected().is_none()
                     || !state.known.contains_key(&job_id)
                     || state.requested.contains(&job_id)
                     || state.slots.values().any(|slot| slot.grant.job_id == job_id)
@@ -181,6 +230,40 @@ impl HostLeaseBroker {
                     state.slots.remove(&lease_id);
                 }
             }
+            WorkerEvent::JobFinished {
+                job_id, ref result, ..
+            } if result_lease(result).is_some_and(|lease| lease.transport == LeaseTransport::File) => {
+                let mut state = self.state.lock().map_err(|_| TransportError::Closed)?;
+                if state.known.contains_key(&job_id) {
+                    if self.selected() != Some(LeaseTransport::File) {
+                        return Err(TransportError::InvalidFrame);
+                    }
+                    let lease = result_lease(result).ok_or(TransportError::InvalidFrame)?;
+                    let slot = state
+                        .slots
+                        .get_mut(&lease.lease_id)
+                        .ok_or(TransportError::ReservationMismatch)?;
+                    if slot.delivered || slot.reading || slot.abandoned_frame {
+                        return Err(TransportError::InvalidFrame);
+                    }
+                    validate_event(&event, slot)?;
+                    slot.guard
+                        .as_mut()
+                        .ok_or(TransportError::InvalidFrame)?
+                        .retain_host_buffer(lease.byte_len)?;
+                    slot.file_len = Some(lease.byte_len);
+                    slot.delivered = true;
+                    slot.created = Instant::now();
+                    state.known.remove(&job_id);
+                } else if state
+                    .slots
+                    .contains_key(&result_lease(result).ok_or(TransportError::InvalidFrame)?.lease_id)
+                {
+                    return Err(TransportError::InvalidFrame);
+                }
+                drop(state);
+                (self.emit)(event);
+            }
             WorkerEvent::JobFinished { ref result, .. }
                 if result_lease(result)
                     .is_some_and(|lease| lease.transport == LeaseTransport::BinaryChannel) =>
@@ -193,6 +276,9 @@ impl HostLeaseBroker {
                     .get_mut(&lease_id)
                     .ok_or(TransportError::InvalidFrame)?;
                 if slot.event.is_some() || slot.delivered || slot.abandoned_frame {
+                    return Err(TransportError::InvalidFrame);
+                }
+                if self.selected() != Some(LeaseTransport::BinaryChannel) {
                     return Err(TransportError::InvalidFrame);
                 }
                 validate_event(&event, slot)?;
@@ -267,11 +353,64 @@ impl HostLeaseBroker {
         Ok(OwnedLeaseBytes { bytes, guard })
     }
 
+    /// Claims File before allocation; legacy full images carry no preview reservation.
+    /// # Errors
+    /// Rejects duplicate, stale, missing or incorrectly classified preview capabilities.
+    pub fn take_file(
+        self: &Arc<Self>,
+        lease_id: Uuid,
+        expected: u64,
+        bounded: bool,
+    ) -> Result<FileReadTicket, TransportError> {
+        if self.failed() {
+            return Err(TransportError::Closed);
+        }
+        let mut state = self.state.lock().map_err(|_| TransportError::Closed)?;
+        if state.file_readers.contains(&lease_id) {
+            return Err(TransportError::ReservationMismatch);
+        }
+        let reservation = if bounded {
+            let slot = state
+                .slots
+                .get(&lease_id)
+                .ok_or(TransportError::ReservationMismatch)?;
+            if !slot.delivered || slot.file_len != Some(expected) || slot.grant.generation != self.generation
+            {
+                return Err(TransportError::ReservationMismatch);
+            }
+            state
+                .slots
+                .remove(&lease_id)
+                .and_then(|mut slot| slot.guard.take())
+                .ok_or(TransportError::ReservationMismatch)
+                .map(Some)?
+        } else {
+            if state.slots.contains_key(&lease_id) {
+                return Err(TransportError::ReservationMismatch);
+            }
+            None
+        };
+        state.file_readers.insert(lease_id);
+        drop(state);
+        Ok(FileReadTicket {
+            owner: Arc::clone(self),
+            lease_id,
+            reservation,
+        })
+    }
+
     pub fn release(&self, lease_id: Uuid) {
-        if let Ok(mut state) = self.state.lock()
-            && state.slots.get(&lease_id).is_some_and(|slot| slot.delivered)
-        {
+        if let Ok(mut state) = self.state.lock() {
+            if state.file_readers.contains(&lease_id) {
+                return;
+            }
+            if state.slots.get(&lease_id).is_some_and(|slot| !slot.delivered) {
+                return;
+            }
             state.slots.remove(&lease_id);
+        }
+        if !self.failed() {
+            let _sent = (self.command)(WorkerCommand::ReleaseLease { lease_id });
         }
     }
 
@@ -352,6 +491,7 @@ impl HostLeaseBroker {
                         event: None,
                         reading: false,
                         delivered: false,
+                        file_len: None,
                         abandoned_frame: false,
                         created: Instant::now(),
                     },
@@ -421,7 +561,9 @@ impl HostLeaseBroker {
                 .get_mut(&header.lease_id)
                 .ok_or(TransportError::ReservationMismatch)?;
             if slot.abandoned_frame {
+                drop(bytes);
                 state.slots.remove(&header.lease_id);
+                drop(guard);
                 continue;
             }
             slot.guard = Some(guard);
@@ -436,6 +578,21 @@ impl HostLeaseBroker {
             }
         }
     }
+}
+
+/// # Errors
+/// Invalid bounded requests cannot escape into the legacy image category.
+pub fn validate_preview_kind(kind: &MediaJobKind) -> Result<(), TransportError> {
+    if matches!(
+        kind,
+        MediaJobKind::DecodePreview { .. }
+            | MediaJobKind::ExtractEmbeddedPreview { .. }
+            | MediaJobKind::BuildLod { .. }
+    ) && preview_edge(kind).is_none()
+    {
+        return Err(TransportError::InvalidFrame);
+    }
+    Ok(())
 }
 
 #[must_use]
@@ -499,8 +656,9 @@ fn complete(slot: &mut Slot) -> Result<Option<WorkerEvent>, TransportError> {
         .payload
         .as_ref()
         .ok_or(TransportError::InvalidFrame)?
-        .0
-        .byte_len;
+        .1
+        .capacity();
+    let bytes = u64::try_from(bytes).map_err(|_| TransportError::Allocation)?;
     slot.guard
         .as_mut()
         .ok_or(TransportError::InvalidFrame)?
@@ -909,6 +1067,7 @@ mod tests {
             let state = f.broker.state.lock().map_err(|_| "poisoned test state")?;
             assert!(state.known.contains_key(&original.id));
             assert!(state.requested.contains(&original.id));
+            drop(state);
         }
         f.broker
             .event(WorkerEvent::JobCancelled { job_id: original.id })?;
@@ -947,6 +1106,129 @@ mod tests {
         f.broker.pump();
         assert!(f.broker.take(grant.lease_id, 16).is_err());
         assert_eq!(budget.snapshot().map(|s| s.0), Some(0));
+        Ok(())
+    }
+    struct FileFixture {
+        broker: Arc<HostLeaseBroker>,
+        events: Receiver<WorkerEvent>,
+        commands: Receiver<WorkerCommand>,
+    }
+    impl Drop for FileFixture {
+        fn drop(&mut self) {
+            self.broker.child_reaped();
+        }
+    }
+    fn file_fixture(budget: TransportBudget) -> FileFixture {
+        let (emit, events) = mpsc::channel();
+        let (send, commands) = mpsc::channel();
+        let broker = HostLeaseBroker::new(
+            Uuid::new_v4(),
+            2,
+            budget,
+            Arc::new(move |event| {
+                let _sent = emit.send(event);
+            }),
+            Arc::new(move |command| send.send(command).is_ok()),
+        );
+        broker.select_file();
+        FileFixture {
+            broker,
+            events,
+            commands,
+        }
+    }
+    fn file_grant(f: &FileFixture, edge: u16) -> Result<LeaseGrant, Box<dyn std::error::Error>> {
+        let job = job(edge)?;
+        f.broker.register(&job)?;
+        f.broker.event(WorkerEvent::LeaseRequested { job_id: job.id })?;
+        match f.commands.recv_timeout(Duration::from_secs(2))? {
+            WorkerCommand::GrantLease { grant } => Ok(grant),
+            _ => Err("expected File grant".into()),
+        }
+    }
+    fn file_metadata(grant: &LeaseGrant) -> WorkerEvent {
+        let mut event = metadata(grant);
+        if let WorkerEvent::JobFinished {
+            result: MediaJobResult::Preview { lease, .. },
+            ..
+        } = &mut event
+        {
+            lease.transport = LeaseTransport::File;
+        }
+        event
+    }
+
+    #[test]
+    fn file_claim_keeps_credits_and_defers_deletion_through_release_and_reaping()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let budget = TransportBudget::default();
+        let f = file_fixture(budget.clone());
+        let grant = file_grant(&f, 2)?;
+        assert_eq!(budget.snapshot().map(|s| (s.0, s.1)), Some((32, 1)));
+        assert!(f.broker.take_file(grant.lease_id, 16, true).is_err());
+        f.broker.event(file_metadata(&grant))?;
+        let _event = f.events.recv_timeout(Duration::from_secs(2))?;
+        assert_eq!(budget.snapshot().map(|s| (s.0, s.1)), Some((16, 1)));
+        let reader = f.broker.take_file(grant.lease_id, 16, true)?;
+        assert!(reader.is_bounded());
+        assert!(f.broker.take_file(grant.lease_id, 16, true).is_err());
+        f.broker.release(grant.lease_id);
+        assert!(f.commands.try_recv().is_err());
+        f.broker.child_reaped();
+        assert_eq!(budget.snapshot().map(|s| (s.0, s.1)), Some((16, 1)));
+        drop(reader);
+        assert_eq!(budget.snapshot().map(|s| (s.0, s.1)), Some((0, 0)));
+        assert!(f.commands.try_recv().is_err()); // Never send an old release to a new process.
+        Ok(())
+    }
+
+    #[test]
+    fn old_binary_consumer_and_new_file_generation_share_the_same_byte_budget()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let budget = TransportBudget::default();
+        let mut old = fixture(budget.clone())?;
+        let old_grant = reserve(&old, 4096)?;
+        send_frame(&mut old, &old_grant)?;
+        old.broker.event(metadata(&old_grant))?;
+        let _event = old.events.recv_timeout(Duration::from_secs(2))?;
+        let consumer = old.broker.take(old_grant.lease_id, 16)?;
+        old.broker.child_reaped();
+        let f = file_fixture(budget.clone());
+        let _first = file_grant(&f, 4096)?;
+        let pending = job(4096)?;
+        f.broker.register(&pending)?;
+        f.broker
+            .event(WorkerEvent::LeaseRequested { job_id: pending.id })?;
+        assert!(f.commands.try_recv().is_err());
+        assert_eq!(budget.snapshot().map(|s| s.0), Some(128 * 1024 * 1024 + 16));
+        drop(consumer);
+        let command = f.commands.recv_timeout(Duration::from_secs(2))?;
+        assert!(matches!(command, WorkerCommand::GrantLease { .. }));
+        assert_eq!(
+            budget.snapshot().map(|s| (s.0, s.2)),
+            Some((256 * 1024 * 1024, 256 * 1024 * 1024))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn file_reservations_are_count_bounded_and_invalid_preview_kinds_cannot_escape()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let budget = TransportBudget::default();
+        let f = file_fixture(budget.clone());
+        for _ in 0..256 {
+            let _grant = file_grant(&f, 2)?;
+        }
+        let pending = job(2)?;
+        f.broker.register(&pending)?;
+        f.broker
+            .event(WorkerEvent::LeaseRequested { job_id: pending.id })?;
+        assert!(f.commands.try_recv().is_err());
+        assert_eq!(budget.snapshot().map(|s| s.1), Some(256));
+        assert!(f.broker.register(&job(0)?).is_err());
+        assert!(f.broker.register(&job(4097)?).is_err());
+        f.broker.child_reaped();
+        assert_eq!(budget.snapshot().map(|s| (s.0, s.1)), Some((0, 0)));
         Ok(())
     }
 }

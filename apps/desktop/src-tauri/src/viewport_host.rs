@@ -959,8 +959,9 @@ impl ViewportHost {
         &mut self,
         item_id: &str,
         descriptor: atlas_media_protocol::AnimationBufferDescriptor,
-        rgba: Vec<u8>,
+        rgba: impl Into<crate::media_worker_host::VerifiedLeaseBytes>,
     ) -> Result<Option<PlaybackSnapshot>, String> {
+        let rgba = rgba.into().into_unreserved()?;
         let asset_key = stable_asset_key(item_id);
         if self.last_payload.layout_mode != LayoutMode::Focus
             || self

@@ -42,6 +42,18 @@ const ClockSchema = Schema.Struct({
   lowerOffsetUs: Schema.Number.pipe(Schema.int()),
   upperOffsetUs: Schema.Number.pipe(Schema.int()),
 });
+const BudgetSchema = Schema.Struct({
+  kind: Schema.Literal('transportBudget'),
+  sessionId: Schema.String,
+  generation: PositiveInteger,
+  hostTicksUs: PositiveInteger,
+  usedBytes: PositiveInteger,
+  reservations: PositiveInteger,
+  peakBytes: PositiveInteger,
+  peakReservations: PositiveInteger,
+  hostReleaseBuild: Schema.Literal(true),
+});
+type Budget = typeof BudgetSchema.Type;
 type Sample = typeof SampleSchema.Type;
 type Clock = typeof ClockSchema.Type;
 type Asset = SourceQueryPage['items'][number]['asset'];
@@ -93,9 +105,10 @@ function syntheticPng(index: number): Buffer {
 }
 
 const evidenceFiles = new Map<string, number>();
-const evidenceRows: { samples: Sample[]; clocks: Clock[] } = { samples: [], clocks: [] };
+type Evidence = { samples: Sample[]; clocks: Clock[]; budgets: Budget[] };
+const evidenceRows: Evidence = { samples: [], clocks: [], budgets: [] };
 
-async function readEvidence(directory: string): Promise<{ samples: Sample[]; clocks: Clock[] }> {
+async function readEvidence(directory: string): Promise<Evidence> {
   const names = (await readdir(directory)).filter((name) => /^lease-residency-\d+\.jsonl$/u.test(name));
   const additions = await Promise.all(
     names.map(async (name) => {
@@ -121,6 +134,8 @@ async function readEvidence(directory: string): Promise<{ samples: Sample[]; clo
     const value: unknown = JSON.parse(line);
     if (Reflect.get(value ?? {}, 'kind') === 'clock')
       evidenceRows.clocks.push(Schema.decodeUnknownSync(ClockSchema)(value));
+    else if (Reflect.get(value ?? {}, 'kind') === 'transportBudget')
+      evidenceRows.budgets.push(Schema.decodeUnknownSync(BudgetSchema)(value));
     else evidenceRows.samples.push(Schema.decodeUnknownSync(SampleSchema)(value));
   }
   return evidenceRows;
@@ -330,6 +345,13 @@ describe('native lease publication to completed GPU upload benchmark', function 
         { timeout: 5_000, interval: 50, timeoutMsg: 'Missing final clock calibration' },
       );
       const evidence = await readEvidence(destination);
+      expect(evidence.budgets.length).toBeGreaterThan(0);
+      for (const budget of evidence.budgets) {
+        expect(budget.usedBytes).toBeLessThanOrEqual(budget.peakBytes);
+        expect(budget.peakBytes).toBeLessThanOrEqual(256 * 1024 * 1024);
+        expect(budget.reservations).toBeLessThanOrEqual(budget.peakReservations);
+        expect(budget.peakReservations).toBeLessThanOrEqual(256);
+      }
       const scenarios = cases.map((entry) => {
         const rows = calibrated(entry.samples, evidence.clocks);
         return {
@@ -373,6 +395,15 @@ describe('native lease publication to completed GPU upload benchmark', function 
             scope:
               'worker publication start through complete native GPU submission; JavaScript only drives load',
             warmup: '2 previews per LOD, excluded from reported populations',
+            transportBudget: {
+              byteLimit: 256 * 1024 * 1024,
+              reservationLimit: 256,
+              peakBytes: Math.max(...evidence.budgets.map((row) => row.peakBytes)),
+              peakReservations: Math.max(...evidence.budgets.map((row) => row.peakReservations)),
+              sampleCount: evidence.budgets.length,
+              scope: 'shared transport credit accounting; codec, kernel and renderer allocations excluded',
+              samples: evidence.budgets,
+            },
             scenarios,
           },
           null,

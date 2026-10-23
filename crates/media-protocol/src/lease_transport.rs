@@ -235,7 +235,9 @@ impl TransportBudget {
 }
 
 impl BudgetReservation {
-    /// Shrinks only after publication completion proves the worker dropped its buffer.
+    /// Shrinks only after completion proves the worker dropped its buffer.
+    /// For File this retains capacity for a future native read, before that read allocates.
+    /// For binary ingress this retains the actual capacity of the host Vec.
     /// # Errors
     ///
     /// Rejects a growing charge or a poisoned budget lock.

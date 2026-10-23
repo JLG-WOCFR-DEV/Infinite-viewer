@@ -258,6 +258,19 @@ pub fn gpu_completed(trace: &ResidencyTrace, adapter: &str, backend: &str) {
     }
 }
 
+/// Opt-in observation of the shared transport budget, sampled once per second per live generation.
+pub fn transport_budget(session_id: Uuid, generation: u64, snapshot: (u64, usize, u64, usize)) {
+    if !enabled() {
+        return;
+    }
+    write_evidence(serde_json::json!({
+        "kind": "transportBudget", "sessionId": session_id, "generation": generation,
+        "hostTicksUs": ticks_us(), "usedBytes": snapshot.0, "reservations": snapshot.1,
+        "peakBytes": snapshot.2, "peakReservations": snapshot.3,
+        "hostReleaseBuild": !cfg!(debug_assertions),
+    }));
+}
+
 fn write_evidence(row: serde_json::Value) {
     static WRITER: OnceLock<std::sync::mpsc::SyncSender<serde_json::Value>> = OnceLock::new();
     let Some(directory) = destination() else {

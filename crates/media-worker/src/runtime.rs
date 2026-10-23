@@ -19,7 +19,7 @@ use crate::codec::{
     CodecError, DecodedAnimation, DecodedPreview, decode_animation_with_cancel, decode_image_with_cancel,
     decode_preview_with_cancel, extract_embedded_preview, inspect_source,
 };
-use crate::lease::{BinaryPublisher, LeaseError, LeaseManager};
+use crate::lease::{BinaryPublisher, FileCompletion, FilePayload, FilePublisher, LeaseError};
 use crate::{MediaScheduler, hello_event};
 use atlas_media_protocol::lease_broker::preview_edge;
 use atlas_media_protocol::lease_transport::{LeaseGrant, TransportConfiguration};
@@ -72,7 +72,7 @@ enum ExecutionPayload {
 pub struct WorkerRuntime {
     max_parallel_decodes: usize,
     advertised_parallel_decodes: u16,
-    lease_manager: LeaseManager,
+    file_publisher: FilePublisher,
     scheduler: MediaScheduler,
     active: HashMap<Uuid, MediaJob>,
     active_cancels: HashMap<Uuid, Arc<AtomicBool>>,
@@ -100,7 +100,7 @@ impl WorkerRuntime {
         Ok(Self {
             max_parallel_decodes: usize::from(advertised_parallel_decodes),
             advertised_parallel_decodes,
-            lease_manager: LeaseManager::new(lease_directory)?,
+            file_publisher: FilePublisher::new(lease_directory)?,
             scheduler: MediaScheduler::default(),
             active: HashMap::new(),
             active_cancels: HashMap::new(),
@@ -130,6 +130,9 @@ impl WorkerRuntime {
         self.wake = Some(Arc::new(move || {
             let _wake = wake_tx.send(Inbound::Wake);
         }));
+        if let Some(wake) = self.wake.as_ref() {
+            self.file_publisher.set_wake(Arc::clone(wake));
+        }
         spawn_stdin_reader(command_tx);
 
         let stdout = std::io::stdout();
@@ -169,7 +172,6 @@ impl WorkerRuntime {
                     cancel.store(true, Ordering::Release);
                 }
                 self.publisher.take();
-                self.lease_manager.cleanup_all()?;
                 break;
             }
             self.collect_results(&result_rx, &mut writer)?;
@@ -183,7 +185,6 @@ impl WorkerRuntime {
             }
 
             if shutting_down && self.active.is_empty() {
-                self.lease_manager.cleanup_all()?;
                 break;
             }
         }
@@ -264,7 +265,10 @@ impl WorkerRuntime {
                 }) && grant.asset_id == job.asset_id
                     && preview_edge(&job.kind) == Some(grant.max_edge)
                     && grant.max_byte_len == u64::from(grant.max_edge) * u64::from(grant.max_edge) * 4
-                    && self.publisher.is_some();
+                    && self
+                        .configuration
+                        .as_ref()
+                        .is_some_and(|c| c.endpoint.is_none() || self.publisher.is_some());
                 if !valid {
                     return Err(std::io::Error::other("invalid lease grant").into());
                 }
@@ -272,6 +276,16 @@ impl WorkerRuntime {
                 self.start_job(job, result_tx, writer)?;
             }
             WorkerCommand::Submit { job } => {
+                if atlas_media_protocol::lease_broker::validate_preview_kind(&job.kind).is_err() {
+                    return Self::emit(
+                        writer,
+                        &WorkerEvent::JobFailed {
+                            job_id: job.id,
+                            retryable: false,
+                            code: WorkerFailureCode::InvalidRequest,
+                        },
+                    );
+                }
                 if self.configuration.is_none()
                     || (self.configuration.as_ref().is_some_and(|c| c.endpoint.is_some())
                         && self.publisher.is_none())
@@ -299,8 +313,7 @@ impl WorkerRuntime {
                 }
             }
             WorkerCommand::ReleaseLease { lease_id } => {
-                let _released = self.lease_manager.release(lease_id)?;
-                Self::emit(writer, &WorkerEvent::LeaseReleased { lease_id })?;
+                self.file_publisher.release(lease_id)?;
             }
             WorkerCommand::MeasureClock { nonce } => {
                 let received_us = atlas_media_protocol::lease_metrics::ticks_us();
@@ -363,7 +376,7 @@ impl WorkerRuntime {
                 break;
             };
             self.latest_queued.remove(&job.key());
-            if self.publisher.is_some() && preview_edge(&job.kind).is_some() {
+            if preview_edge(&job.kind).is_some() {
                 let job_id = job.id;
                 self.waiting.insert(job_id, job);
                 Self::emit(writer, &WorkerEvent::LeaseRequested { job_id })?;
@@ -399,6 +412,64 @@ impl WorkerRuntime {
     }
 
     fn collect_publications<W: Write>(&mut self, writer: &mut W) -> Result<(), RuntimeError> {
+        while let Some(completion) = self.file_publisher.collect()? {
+            let completed = match completion {
+                FileCompletion::Released {
+                    lease_id,
+                    cancelled_job: Some(job_id),
+                } => {
+                    self.finish_file_cancel(job_id, lease_id, writer)?;
+                    continue;
+                }
+                FileCompletion::Released {
+                    lease_id,
+                    cancelled_job: None,
+                } => {
+                    Self::emit(writer, &WorkerEvent::LeaseReleased { lease_id })?;
+                    continue;
+                }
+                FileCompletion::Published(completed) => completed,
+            };
+            let job_id = completed.job_id;
+            let result = completed
+                .result
+                .map_err(|()| std::io::Error::other("file publication failed"))?;
+            if self.cancelled_active.contains(&job_id) && result.is_some() {
+                drop(result);
+                self.file_publisher.abandon(job_id, completed.lease_id)?;
+                continue;
+            }
+            if result.is_none() {
+                self.finish_file_cancel(job_id, completed.lease_id, writer)?;
+                continue;
+            }
+            self.active.remove(&job_id);
+            self.active_cancels.remove(&job_id);
+            self.grants.remove(&job_id);
+            if let Some(result) = result {
+                if atlas_media_protocol::lease_metrics::enabled()
+                    && matches!(result, MediaJobResult::Preview { .. })
+                {
+                    Self::emit(
+                        writer,
+                        &WorkerEvent::LeaseMeasured {
+                            job_id,
+                            lease_id: completed.lease_id,
+                            started_us: completed.started_us,
+                            optimized: !cfg!(debug_assertions),
+                        },
+                    )?;
+                }
+                Self::emit(
+                    writer,
+                    &WorkerEvent::JobFinished {
+                        job_id,
+                        asset_id: completed.asset_id,
+                        result,
+                    },
+                )?;
+            }
+        }
         while let Some(completed) = self.publisher.as_ref().and_then(BinaryPublisher::collect) {
             let job_id = completed.job_id;
             self.active.remove(&job_id);
@@ -448,6 +519,27 @@ impl WorkerRuntime {
         Ok(())
     }
 
+    fn finish_file_cancel<W: Write>(
+        &mut self,
+        job_id: Uuid,
+        lease_id: Uuid,
+        writer: &mut W,
+    ) -> Result<(), RuntimeError> {
+        self.active.remove(&job_id);
+        self.active_cancels.remove(&job_id);
+        self.cancelled_active.remove(&job_id);
+        if self.grants.remove(&job_id).is_some() {
+            Self::emit(
+                writer,
+                &WorkerEvent::LeaseAbandoned {
+                    lease_id,
+                    transferred: false,
+                },
+            )?;
+        }
+        self.notify_cancelled(job_id, writer)
+    }
+
     fn collect_results<W: Write>(
         &mut self,
         result_rx: &Receiver<ExecutionOutcome>,
@@ -478,63 +570,38 @@ impl WorkerRuntime {
                         },
                     )?;
                 }
-                Ok(ExecutionPayload::Animation(animation)) => {
-                    let lease = self.lease_manager.publish(&animation.rgba)?;
-                    Self::emit(
-                        writer,
-                        &WorkerEvent::JobFinished {
-                            job_id,
-                            asset_id,
-                            result: MediaJobResult::Animation {
-                                metadata: animation.metadata,
-                                animation: Box::new(animation.descriptor),
-                                lease,
-                            },
-                        },
-                    )?;
-                }
-                Ok(ExecutionPayload::Preview(preview)) => {
-                    if let Some(grant) = self.grants.get(&job_id).cloned() {
-                        let cancel =
-                            cancel.ok_or_else(|| std::io::Error::other("missing decode ownership"))?;
-                        self.active.insert(job_id, outcome.job);
-                        self.active_cancels.insert(job_id, cancel.clone());
-                        self.publisher
-                            .as_ref()
-                            .ok_or_else(|| std::io::Error::other("binary transport unavailable"))?
-                            .publish(
-                                grant,
-                                preview,
-                                cancel,
-                                atlas_media_protocol::lease_metrics::ticks_us(),
-                            )?;
-                        continue;
-                    }
+                Ok(payload @ (ExecutionPayload::Animation(_) | ExecutionPayload::Preview(_))) => {
+                    let grant = self.grants.get(&job_id).cloned();
+                    let cancel = cancel.ok_or_else(|| std::io::Error::other("missing decode ownership"))?;
+                    self.active.insert(job_id, outcome.job);
+                    self.active_cancels.insert(job_id, Arc::clone(&cancel));
                     let started_us = atlas_media_protocol::lease_metrics::ticks_us();
-                    let lease = self.lease_manager.publish(&preview.rgba)?;
-                    if atlas_media_protocol::lease_metrics::enabled() {
-                        Self::emit(
-                            writer,
-                            &WorkerEvent::LeaseMeasured {
+                    match (payload, self.publisher.as_ref(), grant) {
+                        (ExecutionPayload::Preview(preview), Some(publisher), Some(grant)) => {
+                            publisher.publish(grant, preview, cancel, started_us)?;
+                        }
+                        (ExecutionPayload::Preview(preview), _, grant) => {
+                            self.file_publisher.publish(
                                 job_id,
-                                lease_id: lease.lease_id,
+                                asset_id,
+                                grant,
+                                FilePayload::Preview(preview),
+                                cancel,
                                 started_us,
-                                optimized: !cfg!(debug_assertions),
-                            },
-                        )?;
+                            )?;
+                        }
+                        (ExecutionPayload::Animation(animation), _, None) => {
+                            self.file_publisher.publish(
+                                job_id,
+                                asset_id,
+                                None,
+                                FilePayload::Animation(animation),
+                                cancel,
+                                started_us,
+                            )?;
+                        }
+                        _ => return Err(std::io::Error::other("invalid File publication authority").into()),
                     }
-                    Self::emit(
-                        writer,
-                        &WorkerEvent::JobFinished {
-                            job_id,
-                            asset_id,
-                            result: MediaJobResult::Preview {
-                                metadata: preview.metadata,
-                                image: preview.descriptor,
-                                lease,
-                            },
-                        },
-                    )?;
                 }
                 Err(error) => {
                     self.grants.remove(&job_id);
@@ -1032,5 +1099,230 @@ mod tests {
             failure_code(&CodecError::Cancelled),
             WorkerFailureCode::InvalidRequest
         );
+    }
+    fn output_events(output: &[u8]) -> Result<Vec<atlas_media_protocol::WorkerEvent>, serde_json::Error> {
+        output
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(serde_json::from_slice)
+            .collect()
+    }
+
+    fn injected_file_preview(job: &atlas_media_protocol::MediaJob) -> super::ExecutionOutcome {
+        super::ExecutionOutcome {
+            job: job.clone(),
+            result: Ok(super::ExecutionPayload::Preview(crate::codec::DecodedPreview {
+                metadata: atlas_media_protocol::ImageMetadata {
+                    media_type: "image/png".to_owned(),
+                    source_width: 256,
+                    source_height: 128,
+                    display_width: 256,
+                    display_height: 128,
+                    orientation: 1,
+                    byte_size: 1,
+                    modified_at_ms: None,
+                },
+                descriptor: atlas_media_protocol::ImageBufferDescriptor {
+                    width: 256,
+                    height: 128,
+                    stride_bytes: 1024,
+                    pixel_format: atlas_media_protocol::PixelFormat::Rgba8Unorm,
+                    color_space: atlas_media_protocol::ColorSpace::Srgb,
+                    content_hash: String::new(),
+                },
+                rgba: vec![0; 256 * 128 * 4],
+            })),
+        }
+    }
+
+    #[test]
+    fn slow_file_write_and_post_rename_cancel_keep_the_control_loop_responsive()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for target in ["write", "renamed"] {
+            let (mut runtime, mut job, directory) = cancellation_fixture()?;
+            job.kind = atlas_media_protocol::MediaJobKind::DecodePreview { max_edge: 256 };
+            let (entered, observe_entered) = std::sync::mpsc::channel();
+            let (resume, paused) = std::sync::mpsc::channel();
+            let paused = std::sync::Mutex::new(paused);
+            let count = std::sync::atomic::AtomicUsize::new(0);
+            let hook = std::sync::Arc::new(move |stage| {
+                if stage == target {
+                    let index = count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if (target == "write" && index == 1) || (target == "renamed" && index == 0) {
+                        let _entered = entered.send(());
+                        if let Ok(paused) = paused.lock() {
+                            let _wait = paused.recv();
+                        }
+                    }
+                }
+            });
+            runtime.file_publisher =
+                crate::lease::FilePublisher::with_io_hook(directory.path().join("paused"), hook)?;
+            let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            runtime.active.insert(job.id, job.clone());
+            runtime.active_cancels.insert(job.id, cancel);
+            let grant = atlas_media_protocol::lease_transport::LeaseGrant {
+                session_id: uuid::Uuid::new_v4(),
+                generation: 1,
+                job_id: job.id,
+                asset_id: job.asset_id,
+                lease_id: uuid::Uuid::new_v4(),
+                reservation_id: uuid::Uuid::new_v4(),
+                max_byte_len: 256 * 256 * 4,
+                max_edge: 256,
+            };
+            runtime.grants.insert(job.id, grant);
+            let (tx, rx) = std::sync::mpsc::channel();
+            tx.send(injected_file_preview(&job))?;
+            let mut output = Vec::new();
+            runtime.collect_results(&rx, &mut output)?;
+            observe_entered.recv_timeout(Duration::from_secs(2))?;
+            runtime.handle_command(
+                atlas_media_protocol::WorkerCommand::Ping { nonce: 42 },
+                &tx,
+                &mut output,
+            )?;
+            runtime.emit_heartbeat(&mut output)?;
+            runtime.handle_command(
+                atlas_media_protocol::WorkerCommand::Cancel { job_id: job.id },
+                &tx,
+                &mut output,
+            )?;
+            let events = output_events(&output)?;
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, atlas_media_protocol::WorkerEvent::Pong { nonce: 42 }))
+            );
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, atlas_media_protocol::WorkerEvent::Heartbeat { .. }))
+            );
+            assert!(!events.iter().any(|e| matches!(
+                e,
+                atlas_media_protocol::WorkerEvent::JobCancelled { .. }
+                    | atlas_media_protocol::WorkerEvent::JobFinished { .. }
+            )));
+            resume.send(())?;
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            loop {
+                runtime.collect_results(&rx, &mut output)?;
+                if output_events(&output)?
+                    .iter()
+                    .any(|e| matches!(e, atlas_media_protocol::WorkerEvent::JobCancelled { .. }))
+                {
+                    break;
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err("File cancel did not complete".into());
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let events = output_events(&output)?;
+            assert!(events.iter().any(|e| matches!(
+                e,
+                atlas_media_protocol::WorkerEvent::LeaseAbandoned {
+                    transferred: false,
+                    ..
+                }
+            )));
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e, atlas_media_protocol::WorkerEvent::JobFinished { .. }))
+            );
+            assert_eq!(std::fs::read_dir(directory.path().join("paused"))?.count(), 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn slow_file_deletion_acknowledges_after_removal_without_blocking_ping()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (mut runtime, job, directory) = cancellation_fixture()?;
+        let (entered, observe_entered) = std::sync::mpsc::channel();
+        let (resume, paused) = std::sync::mpsc::channel();
+        let paused = std::sync::Mutex::new(paused);
+        let hook = std::sync::Arc::new(move |stage| {
+            if stage == "release" {
+                let _entered = entered.send(());
+                if let Ok(paused) = paused.lock() {
+                    let _wait = paused.recv();
+                }
+            }
+        });
+        runtime.file_publisher =
+            crate::lease::FilePublisher::with_io_hook(directory.path().join("paused"), hook)?;
+        runtime.active.insert(job.id, job.clone());
+        runtime.active_cancels.insert(
+            job.id,
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(injected_file_preview(&job))?;
+        let mut output = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let lease_id = loop {
+            runtime.collect_results(&rx, &mut output)?;
+            if let Some(id) = output_events(&output)?.iter().find_map(|e| match e {
+                atlas_media_protocol::WorkerEvent::JobFinished {
+                    result: atlas_media_protocol::MediaJobResult::Preview { lease, .. },
+                    ..
+                } => Some(lease.lease_id),
+                _ => None,
+            }) {
+                break id;
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err("File publication did not complete".into());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        output.clear();
+        runtime.handle_command(
+            atlas_media_protocol::WorkerCommand::ReleaseLease { lease_id },
+            &tx,
+            &mut output,
+        )?;
+        observe_entered.recv_timeout(Duration::from_secs(2))?;
+        runtime.handle_command(
+            atlas_media_protocol::WorkerCommand::Ping { nonce: 43 },
+            &tx,
+            &mut output,
+        )?;
+        assert!(
+            output_events(&output)?
+                .iter()
+                .any(|e| matches!(e, atlas_media_protocol::WorkerEvent::Pong { nonce: 43 }))
+        );
+        assert!(
+            !output_events(&output)?
+                .iter()
+                .any(|e| matches!(e, atlas_media_protocol::WorkerEvent::LeaseReleased { .. }))
+        );
+        resume.send(())?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            runtime.collect_results(&rx, &mut output)?;
+            if output_events(&output)?
+                .iter()
+                .any(|e| matches!(e, atlas_media_protocol::WorkerEvent::LeaseReleased { .. }))
+            {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err("File release did not complete".into());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            !directory
+                .path()
+                .join("paused")
+                .join(format!("{lease_id}.rgba"))
+                .exists()
+        );
+        Ok(())
     }
 }

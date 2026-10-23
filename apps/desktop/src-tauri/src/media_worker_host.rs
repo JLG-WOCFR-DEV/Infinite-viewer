@@ -28,7 +28,7 @@ use uuid::Uuid;
 use crate::app_paths::app_cache_directory;
 use crate::library_commands::catalog_database_path;
 use crate::preview_cache::PreviewSourceFingerprint;
-use atlas_media_protocol::lease_broker::HostLeaseBroker;
+use atlas_media_protocol::lease_broker::{FileReadTicket, HostLeaseBroker};
 use atlas_media_protocol::lease_transport::{
     BinaryEndpoint, BudgetReservation, TransportBudget, TransportConfiguration,
 };
@@ -331,7 +331,30 @@ impl SharedWorkerState {
 struct LeaseSession {
     id: Uuid,
     directory: PathBuf,
-    _lock_file: File,
+    lock_file: Option<File>,
+    cleanup_requested: AtomicBool,
+}
+
+impl LeaseSession {
+    fn cleanup(&mut self) -> Result<(), String> {
+        if let Some(lock) = self.lock_file.take() {
+            let _unlock = FileExt::unlock(&lock);
+            drop(lock);
+        }
+        match fs::remove_dir_all(&self.directory) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!("failed to remove media lease session: {error}")),
+        }
+    }
+}
+
+impl Drop for LeaseSession {
+    fn drop(&mut self) {
+        if self.cleanup_requested.load(AtomicOrdering::Acquire) {
+            let _cleanup = self.cleanup();
+        }
+    }
 }
 
 type WorkerInput = Arc<Mutex<BufWriter<ChildStdin>>>;
@@ -343,7 +366,7 @@ struct WorkerProcess {
     generation: u64,
     launched_at: Instant,
     last_clock_probe: Instant,
-    session: LeaseSession,
+    session: Arc<LeaseSession>,
 }
 
 fn send_clock_probes_if_due(process: &mut WorkerProcess) {
@@ -368,6 +391,16 @@ pub struct MediaWorkerSupervisor {
     restart_count: u32,
     next_restart_at: Option<Instant>,
     transport_budget: TransportBudget,
+}
+
+fn take_after_reaping<T>(
+    process: &mut Option<T>,
+    reap: impl FnOnce(&mut T) -> Result<(), String>,
+) -> Result<Option<T>, String> {
+    if let Some(process) = process.as_mut() {
+        reap(process)?;
+    }
+    Ok(process.take())
 }
 
 impl MediaWorkerSupervisor {
@@ -426,6 +459,9 @@ impl MediaWorkerSupervisor {
     }
 
     fn launch_process(&mut self, restarting: bool) -> Result<(), String> {
+        if self.process.is_some() {
+            return Err("previous media process has not been reaped".to_owned());
+        }
         let next_generation = self.generation.wrapping_add(1).max(1);
         let session = create_lease_session(&self.lease_root, next_generation)?;
         if restarting {
@@ -475,7 +511,16 @@ impl MediaWorkerSupervisor {
     }
 
     fn send(&mut self, command: &WorkerCommand) -> Result<(), String> {
+        self.send_generation(command).map(|_| ())
+    }
+
+    fn send_generation(&mut self, command: &WorkerCommand) -> Result<u64, String> {
         self.refresh_process_state()?;
+        let submitted_generation = self
+            .process
+            .as_ref()
+            .ok_or("media worker process is unavailable")?
+            .generation;
         let write_result = {
             let process = self
                 .process
@@ -499,7 +544,7 @@ impl MediaWorkerSupervisor {
             self.handle_process_failure(format!("media worker stdin failed: {error}"), true);
             return Err(error);
         }
-        Ok(())
+        Ok(submitted_generation)
     }
 
     fn status(&mut self) -> Result<MediaWorkerStatus, String> {
@@ -526,7 +571,7 @@ impl MediaWorkerSupervisor {
     fn restart(&mut self) -> Result<MediaWorkerStatus, String> {
         self.restart_attempt = 0;
         self.next_restart_at = None;
-        self.stop_current_process();
+        self.stop_current_process()?;
         if let Err(error) = self.launch_process(true) {
             self.schedule_restart(error);
         }
@@ -595,22 +640,28 @@ impl MediaWorkerSupervisor {
         Ok(())
     }
 
-    fn handle_process_failure(&mut self, message: String, terminate: bool) {
+    fn handle_process_failure(&mut self, message: String, _terminate: bool) {
         let generation = self
             .process
             .as_ref()
             .map_or(self.generation, |process| process.generation);
-        let mut failure_message = message;
-        if let Some(mut process) = self.process.take() {
-            if terminate {
-                terminate_worker_process(&mut process);
-            }
+        if let Some(process) = self.process.as_mut() {
             if let Some(transport) = &process.transport {
-                transport.child_reaped();
+                transport.close();
             }
-            if let Err(cleanup_error) = cleanup_lease_session(process.session) {
-                failure_message = format!("{failure_message}; {cleanup_error}");
+            if let Err(error) = terminate_worker_process_checked(process) {
+                self.next_restart_at = None;
+                if let Ok(mut shared) = self.shared.lock() {
+                    shared.mark_process_exit(generation, format!("{message}; {error}"));
+                }
+                return; // Keep process, session and worker reservations for a later reaping attempt.
             }
+        }
+        let mut failure_message = message;
+        if let Some(process) = self.process.take()
+            && let Err(error) = cleanup_lease_session(process.session)
+        {
+            failure_message = format!("{failure_message}; {error}");
         }
         if let Ok(mut shared) = self.shared.lock() {
             shared.mark_process_exit(generation, failure_message.clone());
@@ -683,15 +734,11 @@ impl MediaWorkerSupervisor {
         }
     }
 
-    fn stop_current_process(&mut self) {
-        if let Some(mut process) = self.process.take() {
-            terminate_worker_process(&mut process);
-            if let Err(error) = cleanup_lease_session(process.session)
-                && let Ok(mut shared) = self.shared.lock()
-            {
-                shared.last_error = Some(error);
-            }
+    fn stop_current_process(&mut self) -> Result<(), String> {
+        if let Some(process) = take_after_reaping(&mut self.process, terminate_worker_process_checked)? {
+            cleanup_lease_session(process.session)?;
         }
+        Ok(())
     }
 }
 
@@ -703,7 +750,20 @@ impl Drop for MediaWorkerSupervisor {
             shared.status.next_restart_delay_ms = None;
         }
         self.next_restart_at = None;
-        self.stop_current_process();
+        if self.stop_current_process().is_err()
+            && let Some(mut process) = self.process.take()
+        {
+            // Preserve all ownership if the OS has not acknowledged death, including during Drop.
+            thread::spawn(move || {
+                loop {
+                    if terminate_worker_process_checked(&mut process).is_ok() {
+                        let _cleanup = cleanup_lease_session(process.session);
+                        break;
+                    }
+                    thread::sleep(Duration::from_secs(1));
+                }
+            });
+        }
     }
 }
 
@@ -802,8 +862,32 @@ pub enum PreviewDestination {
     NativeImage,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SubmittedMedia {
+    Bounded(u16),
+    FullImage,
+    Animation,
+    Metadata,
+}
+
+impl SubmittedMedia {
+    fn from_kind(kind: &MediaJobKind) -> Result<Self, String> {
+        atlas_media_protocol::lease_broker::validate_preview_kind(kind)
+            .map_err(|_| "invalid bounded preview request")?;
+        Ok(atlas_media_protocol::lease_broker::preview_edge(kind).map_or(
+            match kind {
+                MediaJobKind::DecodeImage | MediaJobKind::DecodeEditedImage { .. } => Self::FullImage,
+                MediaJobKind::DecodeAnimation { .. } => Self::Animation,
+                _ => Self::Metadata,
+            },
+            Self::Bounded,
+        ))
+    }
+}
+
 #[derive(Debug, Clone)]
 struct PendingPreviewSource {
+    allocation: SubmittedMedia,
     asset_id: Uuid,
     worker_generation: u64,
     fingerprint: PreviewSourceFingerprint,
@@ -949,6 +1033,7 @@ fn open_media_source_without_following_final_link(path: &Path) -> Result<File, s
 
 #[derive(Debug, Clone)]
 struct RegisteredLease {
+    allocation: SubmittedMedia,
     asset_id: Uuid,
     /// Kept so the E2E command can find a preview after the dispatcher has consumed its event.
     #[cfg(any(test, feature = "e2e"))]
@@ -996,9 +1081,43 @@ fn retained_e2e_preview(registry: &MediaCapabilityRegistry, job_id: Uuid) -> Opt
 }
 
 pub struct VerifiedLeasePayload {
-    pub bytes: Vec<u8>,
+    pub bytes: VerifiedLeaseBytes,
     pub source: PreviewSourceFingerprint,
-    _transport_guard: Option<BudgetReservation>,
+}
+
+/// Pixels and their reservation move as one object, including into detached blocking tasks.
+pub struct VerifiedLeaseBytes {
+    bytes: Vec<u8>,
+    binary_guard: Option<BudgetReservation>,
+    file_ticket: Option<FileReadTicket>,
+    _session: Option<Arc<LeaseSession>>,
+}
+
+impl std::ops::Deref for VerifiedLeaseBytes {
+    type Target = Vec<u8>;
+    fn deref(&self) -> &Self::Target {
+        &self.bytes
+    }
+}
+
+impl From<Vec<u8>> for VerifiedLeaseBytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            binary_guard: None,
+            file_ticket: None,
+            _session: None,
+        }
+    }
+}
+
+impl VerifiedLeaseBytes {
+    pub fn into_unreserved(self) -> Result<Vec<u8>, String> {
+        if self.binary_guard.is_some() || self.file_ticket.as_ref().is_some_and(FileReadTicket::is_bounded) {
+            return Err("cannot detach pixels from an active preview reservation".to_owned());
+        }
+        Ok(self.bytes)
+    }
 }
 
 /// Claim the single dispatcher. The caller starts the loop only when this returns true.
@@ -1280,6 +1399,7 @@ impl MediaWorkerState {
         kind: MediaJobKind,
     ) -> Result<NativeDecodedMedia, String> {
         let resolved = self.resolve_preview_source(asset_id, location_key)?;
+        let allocation = SubmittedMedia::from_kind(&kind)?;
         let job_id = Uuid::new_v4();
         let (sender, receiver) = tokio::sync::oneshot::channel();
         {
@@ -1298,7 +1418,7 @@ impl MediaWorkerState {
             if requests.len() >= 4 {
                 return Err("Too many image operations are already running".to_owned());
             }
-            supervisor.send(&WorkerCommand::Submit {
+            let worker_generation = supervisor.send_generation(&WorkerCommand::Submit {
                 job: MediaJob {
                     id: job_id,
                     asset_id,
@@ -1308,11 +1428,11 @@ impl MediaWorkerState {
                     kind,
                 },
             })?;
-            let worker_generation = supervisor.status()?.worker_generation;
             drop(supervisor);
             capabilities.pending_previews.insert(
                 job_id,
                 PendingPreviewSource {
+                    allocation,
                     asset_id,
                     worker_generation,
                     fingerprint: resolved.fingerprint,
@@ -1400,12 +1520,12 @@ impl MediaWorkerState {
         if capabilities.pending_previews.len() >= EVENT_QUEUE_CAPACITY {
             return Err("media preview capability queue is full".to_owned());
         }
-        supervisor.send(&command)?;
-        let worker_generation = supervisor.status()?.worker_generation;
+        let worker_generation = supervisor.send_generation(&command)?;
         drop(supervisor);
         capabilities.pending_previews.insert(
             job_id,
             PendingPreviewSource {
+                allocation: SubmittedMedia::Bounded(max_edge),
                 asset_id,
                 worker_generation,
                 fingerprint: resolved.fingerprint,
@@ -1440,7 +1560,7 @@ impl MediaWorkerState {
             .leases
             .remove(&lease.lease_id)
             .ok_or_else(|| "media lease capability is unavailable or already consumed".to_owned())?;
-        let (current_generation, transport, session_directory) = {
+        let (current_generation, transport, session) = {
             let mut supervisor = self
                 .supervisor
                 .lock()
@@ -1453,7 +1573,7 @@ impl MediaWorkerState {
             let snapshot = (
                 process.generation,
                 process.transport.clone(),
-                process.session.directory.clone(),
+                Arc::clone(&process.session),
             );
             drop(supervisor);
             snapshot
@@ -1475,12 +1595,31 @@ impl MediaWorkerState {
                     .ok_or("binary lease session is unavailable")?
                     .take(lease.lease_id, expected_byte_len)
                     .map_err(|_| "binary lease is unavailable or stale")?;
-                (owned.bytes, Some(owned.guard))
+                VerifiedLeaseBytes {
+                    bytes: owned.bytes,
+                    binary_guard: Some(owned.guard),
+                    file_ticket: None,
+                    _session: None,
+                }
             }
             LeaseTransport::File => {
-                let bytes = read_temporary_lease(&session_directory, lease.lease_id, expected_byte_len)?;
+                let ticket = transport
+                    .as_ref()
+                    .ok_or("File lease session is unavailable")?
+                    .take_file(
+                        lease.lease_id,
+                        expected_byte_len,
+                        matches!(registered.allocation, SubmittedMedia::Bounded(_)),
+                    )
+                    .map_err(|_| "File lease is unavailable or stale")?;
+                let bytes = read_temporary_lease(&session.directory, lease.lease_id, expected_byte_len)?;
                 validate_descriptor_content(&bytes, &registered.content_hash)?;
-                (bytes, None)
+                VerifiedLeaseBytes {
+                    bytes,
+                    binary_guard: None,
+                    file_ticket: Some(ticket),
+                    _session: Some(session),
+                }
             }
         };
         let current = self.resolve_preview_source(asset_id, registered.source.location_key)?;
@@ -1495,9 +1634,8 @@ impl MediaWorkerState {
             registered.lod,
         );
         Ok(VerifiedLeasePayload {
-            bytes: payload.0,
+            bytes: payload,
             source: registered.source,
-            _transport_guard: payload.1,
         })
     }
 
@@ -1544,8 +1682,9 @@ impl MediaWorkerState {
         {
             if let Some(transport) = &process.transport {
                 transport.release(lease_id);
+            } else {
+                supervisor.send(&WorkerCommand::ReleaseLease { lease_id })?;
             }
-            supervisor.send(&WorkerCommand::ReleaseLease { lease_id })?;
         }
         drop(supervisor);
         Ok(())
@@ -1647,6 +1786,10 @@ fn collect_private_leases(
     }
     for sequenced in events {
         match &mut sequenced.event {
+            WorkerEvent::LeaseReleased { lease_id } => {
+                capabilities.leases.remove(lease_id);
+                capabilities.lease_owners.remove(lease_id);
+            }
             WorkerEvent::JobFinished {
                 job_id,
                 asset_id,
@@ -1656,7 +1799,10 @@ fn collect_private_leases(
                     .pending_previews
                     .remove(job_id)
                     .ok_or("animation source capability is unavailable")?;
-                if pending.asset_id != *asset_id || pending.worker_generation != sequenced.worker_generation {
+                if pending.asset_id != *asset_id
+                    || pending.worker_generation != sequenced.worker_generation
+                    || pending.allocation != SubmittedMedia::Animation
+                {
                     return Err("animation source capability changed".to_owned());
                 }
                 capabilities
@@ -1665,6 +1811,7 @@ fn collect_private_leases(
                 capabilities.leases.insert(
                     lease.lease_id,
                     RegisteredLease {
+                        allocation: pending.allocation,
                         asset_id: *asset_id,
                         #[cfg(any(test, feature = "e2e"))]
                         job_id: *job_id,
@@ -1705,12 +1852,13 @@ fn collect_private_leases(
                 capabilities.leases.insert(
                     lease_id,
                     RegisteredLease {
+                        allocation: pending.allocation,
                         asset_id: *asset_id,
                         #[cfg(any(test, feature = "e2e"))]
                         job_id: *job_id,
                         worker_generation: sequenced.worker_generation,
                         lease: private_lease,
-                        max_byte_len: preview_allocation_limit(pending.destination, pending.lod, image)?,
+                        max_byte_len: preview_allocation_limit(pending.allocation, image)?,
                         content_hash: image.content_hash.clone(),
                         source: pending.fingerprint,
                         lod: pending.lod,
@@ -1806,11 +1954,11 @@ pub async fn media_worker_submit_preview(
         if capabilities.pending_previews.len() >= EVENT_QUEUE_CAPACITY {
             return Err("media preview capability queue is full".to_owned());
         }
-        supervisor.send(&command)?;
-        let worker_generation = supervisor.status()?.worker_generation;
+        let worker_generation = supervisor.send_generation(&command)?;
         capabilities.pending_previews.insert(
             job_id,
             PendingPreviewSource {
+                allocation: SubmittedMedia::Bounded(max_edge.clamp(32, MAX_PREVIEW_EDGE)),
                 asset_id,
                 worker_generation,
                 fingerprint: resolved_source.fingerprint,
@@ -1919,27 +2067,24 @@ pub fn media_worker_e2e_reject_stale_preview(
         },
     };
 
-    let worker_generation = {
+    {
         let mut supervisor = state
             .supervisor
             .lock()
-            .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?;
-        supervisor.status()?.worker_generation
-    };
-    {
+            .map_err(|_| "media worker supervisor lock is poisoned")?;
         let mut capabilities = state
             .capabilities
             .lock()
-            .map_err(|_| "media capability registry lock is poisoned".to_owned())?;
+            .map_err(|_| "media capability registry lock is poisoned")?;
         if capabilities.pending_previews.len() >= EVENT_QUEUE_CAPACITY {
             return Err("media preview capability queue is full".to_owned());
         }
-        // Register the held preview before the worker can finish. The viewport
-        // loop drains the shared queue every frame and would otherwise drop the
-        // result before this command observes it.
+        let worker_generation = supervisor.send_generation(&command)?;
+        drop(supervisor);
         capabilities.pending_previews.insert(
             job_id,
             PendingPreviewSource {
+                allocation: SubmittedMedia::Bounded(160),
                 asset_id,
                 worker_generation,
                 fingerprint: selected.fingerprint,
@@ -1949,19 +2094,7 @@ pub fn media_worker_e2e_reject_stale_preview(
                 retain_for_e2e_verification: true,
             },
         );
-    }
-    let send_result = {
-        let mut supervisor = state
-            .supervisor
-            .lock()
-            .map_err(|_| "media worker supervisor lock is poisoned".to_owned())?;
-        supervisor.send(&command)
-    };
-    if let Err(error) = send_result {
-        if let Ok(mut capabilities) = state.capabilities.lock() {
-            capabilities.pending_previews.remove(&job_id);
-        }
-        return Err(error);
+        drop(capabilities);
     }
 
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -2038,7 +2171,7 @@ pub fn media_worker_e2e_reject_stale_preview(
     let _release = state.release_lease(lease.lease_id);
     match verification {
         Ok(_) => Err("stale E2E preview was accepted after source replacement".to_owned()),
-        Err(error) => Ok(error == "media source changed before preview publication"),
+        Err(error) => Ok(error == "media source changed before image publication"),
     }
 }
 
@@ -2071,7 +2204,7 @@ fn restart_delay(attempt: u32) -> Duration {
     )
 }
 
-fn create_lease_session(root: &Path, generation: u64) -> Result<LeaseSession, String> {
+fn create_lease_session(root: &Path, generation: u64) -> Result<Arc<LeaseSession>, String> {
     fs::create_dir_all(root).map_err(|error| error.to_string())?;
     let id = Uuid::new_v4();
     let directory = root.join(format!("session-{}-{generation}-{id}", process::id()));
@@ -2097,11 +2230,12 @@ fn create_lease_session(root: &Path, generation: u64) -> Result<LeaseSession, St
         Ok(lock_file)
     })();
     match result {
-        Ok(lock_file) => Ok(LeaseSession {
+        Ok(lock_file) => Ok(Arc::new(LeaseSession {
             id,
             directory,
-            _lock_file: lock_file,
-        }),
+            lock_file: Some(lock_file),
+            cleanup_requested: AtomicBool::new(false),
+        })),
         Err(error) => {
             let _cleanup = fs::remove_dir_all(&directory);
             Err(error)
@@ -2109,21 +2243,14 @@ fn create_lease_session(root: &Path, generation: u64) -> Result<LeaseSession, St
     }
 }
 
-fn cleanup_lease_session(session: LeaseSession) -> Result<(), String> {
-    let LeaseSession {
-        directory,
-        _lock_file: lock_file,
-        ..
-    } = session;
-    let _unlock_result = FileExt::unlock(&lock_file);
-    drop(lock_file);
-    match fs::remove_dir_all(&directory) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!(
-            "failed to remove media lease session {}: {error}",
-            directory.display()
-        )),
+fn cleanup_lease_session(session: Arc<LeaseSession>) -> Result<(), String> {
+    session.cleanup_requested.store(true, AtomicOrdering::Release);
+    match Arc::try_unwrap(session) {
+        Ok(mut session) => {
+            session.cleanup_requested.store(false, AtomicOrdering::Release);
+            session.cleanup()
+        }
+        Err(_readers_still_own_session) => Ok(()),
     }
 }
 
@@ -2210,27 +2337,6 @@ fn path_is_older_than(path: &Path, age: Duration) -> bool {
         .ok()
         .and_then(|modified| SystemTime::now().duration_since(modified).ok())
         .is_some_and(|elapsed| elapsed >= age)
-}
-
-fn terminate_worker_process(worker: &mut WorkerProcess) {
-    let _shutdown = write_worker_command(&worker.stdin, &WorkerCommand::Shutdown);
-    let deadline = Instant::now() + Duration::from_millis(750);
-    let mut exited = false;
-    while Instant::now() < deadline {
-        match worker.child.try_wait() {
-            Ok(Some(_status)) => {
-                exited = true;
-                break;
-            }
-            Ok(None) => thread::sleep(Duration::from_millis(20)),
-            Err(_error) => break,
-        }
-    }
-    if !exited {
-        let _ = terminate_worker_process_checked(worker);
-    } else if let Some(transport) = &worker.transport {
-        transport.child_reaped();
-    }
 }
 
 fn terminate_worker_process_checked(worker: &mut WorkerProcess) -> Result<(), String> {
@@ -2694,14 +2800,15 @@ fn read_temporary_lease(directory: &Path, lease_id: Uuid, expected: u64) -> Resu
 }
 
 fn preview_allocation_limit(
-    destination: PreviewDestination,
-    lod: u16,
+    allocation: SubmittedMedia,
     image: &ImageBufferDescriptor,
 ) -> Result<u64, String> {
-    let limit = if destination == PreviewDestination::NativeImage {
-        250_000_000 * 4
-    } else {
-        u64::from(lod) * u64::from(lod) * 4
+    let (limit, edge) = match allocation {
+        SubmittedMedia::Bounded(edge) if (1..=4096).contains(&edge) => {
+            (u64::from(edge) * u64::from(edge) * 4, Some(edge))
+        }
+        SubmittedMedia::FullImage => (250_000_000 * 4, None),
+        _ => return Err("media result does not match its submitted job".to_owned()),
     };
     let bytes = u64::from(image.stride_bytes)
         .checked_mul(u64::from(image.height))
@@ -2710,8 +2817,7 @@ fn preview_allocation_limit(
         || image.height == 0
         || image.width.checked_mul(4) != Some(image.stride_bytes)
         || bytes > limit
-        || (destination != PreviewDestination::NativeImage
-            && (image.width > u32::from(lod) || image.height > u32::from(lod)))
+        || edge.is_some_and(|edge| image.width > u32::from(edge) || image.height > u32::from(edge))
     {
         return Err("media descriptor exceeds its submitted job bound".to_owned());
     }
@@ -2783,16 +2889,16 @@ mod tests {
     };
     use atlas_native_file_id::{NativeFileIdKey, NativeFileIdParts};
     use catalog_store::{CatalogStore, CatalogStoreConfig};
-    use fs2::FileExt;
     use tempfile::tempdir;
     use uuid::Uuid;
 
     use super::{
         MEDIA_WORKER_EXECUTABLE_NOT_FOUND_MESSAGE, MediaCapabilityRegistry, MediaSourceResolver,
-        MediaWorkerStatus, PendingPreviewSource, PreviewDestination, SequencedWorkerEvent, WorkerHealth,
-        cleanup_lease_session, collect_private_leases, configured_worker_executable, create_lease_session,
-        duration_millis, first_existing_worker_executable, prune_orphaned_lease_sessions, restart_delay,
-        retained_e2e_preview, system_time_to_epoch_ms, viewport_visible_lease,
+        MediaWorkerStatus, PendingPreviewSource, PreviewDestination, SequencedWorkerEvent, SubmittedMedia,
+        WorkerHealth, cleanup_lease_session, collect_private_leases, configured_worker_executable,
+        create_lease_session, duration_millis, first_existing_worker_executable,
+        prune_orphaned_lease_sessions, restart_delay, retained_e2e_preview, system_time_to_epoch_ms,
+        viewport_visible_lease,
     };
     use crate::preview_cache::PreviewSourceFingerprint;
 
@@ -3004,14 +3110,7 @@ mod tests {
         let root = tempdir().map_err(|error| error.to_string())?;
         let session = create_lease_session(root.path(), 1)?;
         let directory = session.directory.clone();
-        let super::LeaseSession {
-            directory: abandoned_directory,
-            _lock_file: lock_file,
-            ..
-        } = session;
-        let _unlock_result = FileExt::unlock(&lock_file);
-        drop(lock_file);
-        assert_eq!(directory, abandoned_directory);
+        drop(session); // Simulate an owner exiting without requesting cleanup.
         assert_eq!(prune_orphaned_lease_sessions(root.path())?, 1);
         assert!(!directory.exists());
         Ok(())
@@ -3187,6 +3286,7 @@ mod tests {
         registry.pending_previews.insert(
             job_id,
             PendingPreviewSource {
+                allocation: SubmittedMedia::Bounded(160),
                 asset_id,
                 worker_generation: 7,
                 fingerprint: fingerprint.clone(),
@@ -3200,6 +3300,7 @@ mod tests {
         registry.pending_previews.insert(
             stale_job_id,
             PendingPreviewSource {
+                allocation: SubmittedMedia::Bounded(160),
                 asset_id,
                 worker_generation: 6,
                 fingerprint,
@@ -3231,6 +3332,14 @@ mod tests {
         assert!(viewport_visible_lease(&registry, lease_id).is_some());
         assert!(retained_e2e_preview(&registry, job_id).is_none());
         assert!(!registry.pending_previews.contains_key(&stale_job_id));
+        let mut released = [SequencedWorkerEvent {
+            sequence: 2,
+            worker_generation: 7,
+            event: WorkerEvent::LeaseReleased { lease_id },
+        }];
+        collect_private_leases(&mut released, &mut registry)?;
+        assert!(registry.leases.is_empty());
+        assert!(registry.lease_owners.is_empty());
         Ok(())
     }
 
@@ -3279,6 +3388,7 @@ mod tests {
         registry.pending_previews.insert(
             job_id,
             PendingPreviewSource {
+                allocation: SubmittedMedia::Bounded(160),
                 asset_id,
                 worker_generation: 7,
                 fingerprint: PreviewSourceFingerprint {
@@ -3360,6 +3470,7 @@ mod tests {
         registry.pending_previews.insert(
             job_id,
             PendingPreviewSource {
+                allocation: SubmittedMedia::Bounded(160),
                 asset_id,
                 worker_generation: 3,
                 fingerprint: PreviewSourceFingerprint {
@@ -3382,6 +3493,98 @@ mod tests {
         assert_eq!(registered.destination, PreviewDestination::Thumbnail);
         assert!(viewport_visible_lease(&registry, lease_id).is_none());
         assert!(retained_e2e_preview(&registry, job_id).is_none());
+        Ok(())
+    }
+    #[test]
+    fn preview_bounds_follow_the_submitted_kind_including_native_image_destination()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let image = atlas_media_protocol::ImageBufferDescriptor {
+            width: 32,
+            height: 32,
+            stride_bytes: 128,
+            pixel_format: atlas_media_protocol::PixelFormat::Rgba8Unorm,
+            color_space: atlas_media_protocol::ColorSpace::Srgb,
+            content_hash: String::new(),
+        };
+        let bounded = super::SubmittedMedia::from_kind(&atlas_media_protocol::MediaJobKind::DecodePreview {
+            max_edge: 16,
+        })?;
+        assert!(super::preview_allocation_limit(bounded, &image).is_err());
+        assert!(super::preview_allocation_limit(super::SubmittedMedia::FullImage, &image).is_ok());
+        assert!(
+            super::SubmittedMedia::from_kind(&atlas_media_protocol::MediaJobKind::DecodePreview {
+                max_edge: 0
+            })
+            .is_err()
+        );
+        assert!(super::preview_allocation_limit(super::SubmittedMedia::Animation, &image).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn moved_bytes_keep_their_reservation_after_the_blocking_task_handle_is_dropped()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let budget = atlas_media_protocol::lease_transport::TransportBudget::default();
+        let mut reservation = budget.try_reserve(16).ok_or("missing reservation")?;
+        reservation.retain_host_buffer(16)?;
+        let bytes = super::VerifiedLeaseBytes {
+            bytes: vec![0; 16],
+            binary_guard: Some(reservation),
+            file_ticket: None,
+            _session: None,
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        let (started, observe_started) = std::sync::mpsc::channel();
+        let (release, proceed) = std::sync::mpsc::channel();
+        let (done, observe_done) = std::sync::mpsc::channel();
+        let handle = runtime.spawn_blocking(move || {
+            let _started = started.send(());
+            let _wait = proceed.recv();
+            assert_eq!(bytes.len(), 16);
+            drop(bytes);
+            let _done = done.send(());
+        });
+        observe_started.recv_timeout(std::time::Duration::from_secs(2))?;
+        drop(handle);
+        assert_eq!(budget.snapshot().map(|s| (s.0, s.1)), Some((16, 1)));
+        release.send(())?;
+        observe_done.recv_timeout(std::time::Duration::from_secs(2))?;
+        assert_eq!(budget.snapshot().map(|s| (s.0, s.1)), Some((0, 0)));
+        Ok(())
+    }
+
+    #[test]
+    fn failed_reaping_preserves_the_process_session_and_worker_credits()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let budget = atlas_media_protocol::lease_transport::TransportBudget::default();
+        let root = tempfile::tempdir()?;
+        let session = super::create_lease_session(root.path(), 1)?;
+        let directory = session.directory.clone();
+        let mut process = Some((budget.try_reserve(16).ok_or("missing reservation")?, session));
+        let result = super::take_after_reaping(&mut process, |_| Err("injected wait failure".to_owned()));
+        assert!(result.is_err());
+        assert!(process.is_some());
+        assert!(directory.exists());
+        assert_eq!(budget.snapshot().map(|s| (s.0, s.1)), Some((32, 1)));
+        let (_, session) =
+            super::take_after_reaping(&mut process, |_| Ok(()))?.ok_or("missing retained process")?;
+        super::cleanup_lease_session(session)?;
+        assert!(!directory.exists());
+        assert_eq!(budget.snapshot().map(|s| (s.0, s.1)), Some((0, 0)));
+        Ok(())
+    }
+
+    #[test]
+    fn session_cleanup_waits_for_the_last_file_reader() -> Result<(), String> {
+        let root = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let session = super::create_lease_session(root.path(), 1)?;
+        let directory = session.directory.clone();
+        let reader = std::sync::Arc::clone(&session);
+        super::cleanup_lease_session(session)?;
+        assert!(directory.exists());
+        assert_eq!(super::prune_orphaned_lease_sessions(root.path())?, 0);
+        drop(reader);
+        assert!(!directory.exists());
         Ok(())
     }
 }

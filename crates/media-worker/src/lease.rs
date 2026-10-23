@@ -17,10 +17,21 @@ pub enum LeaseError {
     Transport(#[from] atlas_media_protocol::lease_transport::TransportError),
 }
 
+#[cfg(test)]
+struct FileIoHook(std::sync::Arc<dyn Fn(&'static str) + Send + Sync>);
+#[cfg(test)]
+impl std::fmt::Debug for FileIoHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FileIoHook")
+    }
+}
+
 #[derive(Debug)]
 pub struct LeaseManager {
     root: PathBuf,
     active: HashMap<Uuid, PathBuf>,
+    #[cfg(test)]
+    io_hook: Option<FileIoHook>,
 }
 
 impl LeaseManager {
@@ -34,6 +45,8 @@ impl LeaseManager {
         Ok(Self {
             root,
             active: HashMap::new(),
+            #[cfg(test)]
+            io_hook: None,
         })
     }
 
@@ -44,17 +57,62 @@ impl LeaseManager {
     /// Returns an error when the payload length exceeds the protocol range or the temporary lease
     /// file cannot be written or renamed.
     pub fn publish(&mut self, bytes: &[u8]) -> Result<BufferLease, LeaseError> {
-        let lease_id = Uuid::new_v4();
+        self.publish_interruptible(
+            Uuid::new_v4(),
+            bytes,
+            &std::sync::atomic::AtomicBool::new(false),
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+    }
+
+    fn publish_interruptible(
+        &mut self,
+        lease_id: Uuid,
+        bytes: &[u8],
+        cancel: &std::sync::atomic::AtomicBool,
+        closed: &std::sync::atomic::AtomicBool,
+    ) -> Result<BufferLease, LeaseError> {
+        use std::sync::atomic::Ordering;
         let final_path = self.root.join(format!("{lease_id}.rgba"));
         let temporary_path = self.root.join(format!(".{lease_id}.tmp"));
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&temporary_path)?;
-        file.write_all(bytes)?;
-        fs::rename(&temporary_path, &final_path)?;
-
         let byte_len = u64::try_from(bytes.len()).map_err(|_| LeaseError::PayloadTooLarge)?;
+        let result = (|| {
+            let mut file = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&temporary_path)?;
+            for chunk in bytes.chunks(64 * 1024) {
+                if cancel.load(Ordering::Acquire) || closed.load(Ordering::Acquire) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        "file publication cancelled",
+                    ));
+                }
+                #[cfg(test)]
+                if let Some(hook) = &self.io_hook {
+                    (hook.0)("write");
+                }
+                file.write_all(chunk)?;
+            }
+            drop(file);
+            fs::rename(&temporary_path, &final_path)?;
+            #[cfg(test)]
+            if let Some(hook) = &self.io_hook {
+                (hook.0)("renamed");
+            }
+            if cancel.load(Ordering::Acquire) || closed.load(Ordering::Acquire) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "file publication cancelled",
+                ));
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            remove_if_exists(&temporary_path)?;
+            remove_if_exists(&final_path)?;
+            return Err(error.into());
+        }
         self.active.insert(lease_id, final_path.clone());
         Ok(BufferLease {
             lease_id,
@@ -73,6 +131,10 @@ impl LeaseManager {
         let Some(path) = self.active.remove(&lease_id) else {
             return Ok(false);
         };
+        #[cfg(test)]
+        if let Some(hook) = &self.io_hook {
+            (hook.0)("release");
+        }
         remove_if_exists(&path)?;
         Ok(true)
     }
@@ -101,6 +163,274 @@ fn remove_if_exists(path: &Path) -> Result<(), std::io::Error> {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
+    }
+}
+
+type Wake = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+pub enum FilePayload {
+    Preview(crate::codec::DecodedPreview),
+    Animation(crate::codec::DecodedAnimation),
+}
+
+enum FileCommand {
+    Publish {
+        job_id: Uuid,
+        asset_id: Uuid,
+        grant: Option<atlas_media_protocol::lease_transport::LeaseGrant>,
+        payload: Box<FilePayload>,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        started_us: u64,
+    },
+    Release {
+        lease_id: Uuid,
+        cancelled_job: Option<Uuid>,
+    },
+}
+
+pub struct FilePublished {
+    pub job_id: Uuid,
+    pub asset_id: Uuid,
+    pub lease_id: Uuid,
+    pub started_us: u64,
+    pub result: Result<Option<atlas_media_protocol::MediaJobResult>, ()>,
+}
+
+pub enum FileCompletion {
+    Published(Box<FilePublished>),
+    Released {
+        lease_id: Uuid,
+        cancelled_job: Option<Uuid>,
+    },
+}
+
+pub struct FilePublisher {
+    sender: std::sync::mpsc::SyncSender<FileCommand>,
+    completed: std::sync::mpsc::Receiver<FileCompletion>,
+    closed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    wake: std::sync::Arc<std::sync::Mutex<Option<Wake>>>,
+}
+
+impl FilePublisher {
+    pub fn new(root: PathBuf) -> Result<Self, LeaseError> {
+        Ok(Self::start(LeaseManager::new(root)?))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_io_hook(
+        root: PathBuf,
+        hook: std::sync::Arc<dyn Fn(&'static str) + Send + Sync>,
+    ) -> Result<Self, LeaseError> {
+        let mut manager = LeaseManager::new(root)?;
+        manager.io_hook = Some(FileIoHook(hook));
+        Ok(Self::start(manager))
+    }
+
+    fn start(mut manager: LeaseManager) -> Self {
+        let (sender, requests) = std::sync::mpsc::sync_channel(1024);
+        let (results, completed) = std::sync::mpsc::channel();
+        let closed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer_closed = std::sync::Arc::clone(&closed);
+        let wake: std::sync::Arc<std::sync::Mutex<Option<Wake>>> = std::sync::Arc::default();
+        let writer_wake = std::sync::Arc::clone(&wake);
+        std::thread::spawn(move || {
+            use std::sync::atomic::Ordering;
+            while let Ok(command) = requests.recv() {
+                if writer_closed.load(Ordering::Acquire) {
+                    break;
+                }
+                match command {
+                    FileCommand::Release {
+                        lease_id,
+                        cancelled_job,
+                    } => {
+                        if manager.release(lease_id).is_err() {
+                            break;
+                        }
+                        if results
+                            .send(FileCompletion::Released {
+                                lease_id,
+                                cancelled_job,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                        if let Ok(wake) = writer_wake.lock()
+                            && let Some(wake) = wake.as_ref()
+                        {
+                            wake();
+                        }
+                    }
+                    FileCommand::Publish {
+                        job_id,
+                        asset_id,
+                        grant,
+                        payload,
+                        cancel,
+                        started_us,
+                    } => {
+                        let lease_id = grant.as_ref().map_or_else(Uuid::new_v4, |g| g.lease_id);
+                        let (rgba, metadata, image, animation) = match *payload {
+                            FilePayload::Preview(p) => (p.rgba, p.metadata, Some(p.descriptor), None),
+                            FilePayload::Animation(a) => (a.rgba, a.metadata, None, Some(a.descriptor)),
+                        };
+                        let valid = grant.as_ref().is_none_or(|g| {
+                            image.as_ref().is_some_and(|image| {
+                                g.job_id == job_id
+                                    && g.asset_id == asset_id
+                                    && u64::try_from(rgba.capacity()).is_ok_and(|n| n <= g.max_byte_len)
+                                    && atlas_media_protocol::lease_transport::LeaseFrameHeader {
+                                        session_id: g.session_id,
+                                        generation: g.generation,
+                                        job_id,
+                                        asset_id,
+                                        lease_id,
+                                        reservation_id: g.reservation_id,
+                                        byte_len: u64::try_from(rgba.len()).unwrap_or(u64::MAX),
+                                        width: image.width,
+                                        height: image.height,
+                                        stride_bytes: image.stride_bytes,
+                                        started_us,
+                                    }
+                                    .validate_grant(g)
+                                    .is_ok()
+                            })
+                        });
+                        let publication = if valid {
+                            manager.publish_interruptible(lease_id, &rgba, &cancel, &writer_closed)
+                        } else {
+                            Err(LeaseError::PayloadTooLarge)
+                        };
+                        // Terminal metadata never races a live worker pixel buffer.
+                        drop(rgba);
+                        let cancelled =
+                            cancel.load(Ordering::Acquire) || writer_closed.load(Ordering::Acquire);
+                        let result = if cancelled {
+                            manager.release(lease_id).map(|_| None).map_err(|_| ())
+                        } else {
+                            publication
+                                .map_err(|_| ())
+                                .and_then(|lease| match (image, animation) {
+                                    (Some(image), None) => {
+                                        Ok(Some(atlas_media_protocol::MediaJobResult::Preview {
+                                            metadata,
+                                            image,
+                                            lease,
+                                        }))
+                                    }
+                                    (None, Some(animation)) => {
+                                        Ok(Some(atlas_media_protocol::MediaJobResult::Animation {
+                                            metadata,
+                                            animation: Box::new(animation),
+                                            lease,
+                                        }))
+                                    }
+                                    _ => Err(()),
+                                })
+                        };
+                        let failed = result.is_err();
+                        if results
+                            .send(FileCompletion::Published(Box::new(FilePublished {
+                                job_id,
+                                asset_id,
+                                lease_id,
+                                started_us,
+                                result,
+                            })))
+                            .is_err()
+                        {
+                            break;
+                        }
+                        if let Ok(wake) = writer_wake.lock()
+                            && let Some(wake) = wake.as_ref()
+                        {
+                            wake();
+                        }
+                        if failed {
+                            break;
+                        }
+                    }
+                }
+            }
+            writer_closed.store(true, Ordering::Release);
+            drop(requests); // Destroy queued pixels before the session can finish.
+            let _cleanup = manager.cleanup_all();
+            if let Ok(wake) = writer_wake.lock()
+                && let Some(wake) = wake.as_ref()
+            {
+                wake();
+            }
+        });
+        Self {
+            sender,
+            completed,
+            closed,
+            wake,
+        }
+    }
+
+    pub fn set_wake(&self, wake: Wake) {
+        if let Ok(mut target) = self.wake.lock() {
+            *target = Some(wake);
+        }
+    }
+
+    pub fn publish(
+        &self,
+        job_id: Uuid,
+        asset_id: Uuid,
+        grant: Option<atlas_media_protocol::lease_transport::LeaseGrant>,
+        payload: FilePayload,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        started_us: u64,
+    ) -> Result<(), LeaseError> {
+        self.sender
+            .try_send(FileCommand::Publish {
+                job_id,
+                asset_id,
+                grant,
+                payload: Box::new(payload),
+                cancel,
+                started_us,
+            })
+            .map_err(|_| LeaseError::PayloadTooLarge)
+    }
+
+    pub fn release(&self, id: Uuid) -> Result<(), LeaseError> {
+        self.sender
+            .try_send(FileCommand::Release {
+                lease_id: id,
+                cancelled_job: None,
+            })
+            .map_err(|_| LeaseError::PayloadTooLarge)
+    }
+
+    pub fn abandon(&self, job_id: Uuid, lease_id: Uuid) -> Result<(), LeaseError> {
+        self.sender
+            .try_send(FileCommand::Release {
+                lease_id,
+                cancelled_job: Some(job_id),
+            })
+            .map_err(|_| LeaseError::PayloadTooLarge)
+    }
+
+    pub fn collect(&self) -> Result<Option<FileCompletion>, LeaseError> {
+        match self.completed.try_recv() {
+            Ok(result) => Ok(Some(result)),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+                if !self.closed.load(std::sync::atomic::Ordering::Acquire) =>
+            {
+                Ok(None)
+            }
+            Err(_) => Err(std::io::Error::other("file publisher stopped").into()),
+        }
+    }
+}
+
+impl Drop for FilePublisher {
+    fn drop(&mut self) {
+        self.closed.store(true, std::sync::atomic::Ordering::Release);
     }
 }
 
