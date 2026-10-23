@@ -118,6 +118,12 @@ struct SharedWorkerState {
 
 impl SharedWorkerState {
     fn push_event(&mut self, worker_generation: u64, event: WorkerEvent) {
+        if matches!(
+            event,
+            WorkerEvent::ClockSample { .. } | WorkerEvent::LeaseMeasured { .. }
+        ) {
+            return;
+        }
         if worker_generation != self.status.worker_generation {
             return;
         }
@@ -223,7 +229,10 @@ impl SharedWorkerState {
                 self.last_error = Some(format!("media worker protocol error: {code:?}"));
                 self.status.health = WorkerHealth::Degraded;
             }
-            WorkerEvent::LeaseReleased { .. } | WorkerEvent::Pong { .. } => {}
+            WorkerEvent::LeaseReleased { .. }
+            | WorkerEvent::Pong { .. }
+            | WorkerEvent::ClockSample { .. }
+            | WorkerEvent::LeaseMeasured { .. } => {}
         }
     }
 
@@ -311,7 +320,23 @@ struct WorkerProcess {
     stdin: BufWriter<ChildStdin>,
     generation: u64,
     launched_at: Instant,
+    last_clock_probe: Instant,
     session: LeaseSession,
+}
+
+fn send_clock_probes_if_due(process: &mut WorkerProcess) {
+    if atlas_media_protocol::lease_metrics::enabled()
+        && process.last_clock_probe.elapsed() >= Duration::from_millis(250)
+    {
+        process.last_clock_probe = Instant::now();
+        for _ in 0..4 {
+            let nonce = atlas_media_protocol::lease_metrics::ticks_us();
+            atlas_media_protocol::lease_metrics::probe_started(process.generation, nonce);
+            let _probe = serde_json::to_writer(&mut process.stdin, &WorkerCommand::MeasureClock { nonce })
+                .and_then(|()| process.stdin.write_all(b"\n").map_err(serde_json::Error::io))
+                .and_then(|()| process.stdin.flush().map_err(serde_json::Error::io));
+        }
+    }
 }
 
 pub struct MediaWorkerSupervisor {
@@ -405,6 +430,7 @@ impl MediaWorkerSupervisor {
                     stdin,
                     generation: next_generation,
                     launched_at: Instant::now(),
+                    last_clock_probe: Instant::now(),
                     session,
                 });
                 Ok(())
@@ -481,6 +507,7 @@ impl MediaWorkerSupervisor {
     fn refresh_process_state(&mut self) -> Result<(), String> {
         let mut failure = None;
         if let Some(process) = self.process.as_mut() {
+            send_clock_probes_if_due(process);
             if let Some(status) = process.child.try_wait().map_err(|error| error.to_string())? {
                 failure = Some((format!("media worker exited with status {status}"), false));
             } else {
@@ -1418,6 +1445,12 @@ impl MediaWorkerState {
             return Err("media source changed before image publication".to_owned());
         }
         validate_current_media_source(&current.source, &registered.source)?;
+        atlas_media_protocol::lease_metrics::ingress(
+            lease.lease_id,
+            asset_id,
+            registered.source.location_key,
+            registered.lod,
+        );
         Ok(VerifiedLeasePayload {
             bytes,
             source: registered.source,
@@ -2218,6 +2251,32 @@ fn spawn_stdout_reader(
         loop {
             match read_bounded_line(&mut reader, &mut line, MAX_EVENT_FRAME_BYTES) {
                 Ok(BoundedLine::Line) => match serde_json::from_slice::<WorkerEvent>(&line) {
+                    Ok(WorkerEvent::ClockSample {
+                        nonce,
+                        received_us,
+                        sent_us,
+                    }) => {
+                        atlas_media_protocol::lease_metrics::probe_completed(
+                            worker_generation,
+                            nonce,
+                            received_us,
+                            sent_us,
+                        );
+                    }
+                    Ok(WorkerEvent::LeaseMeasured {
+                        job_id,
+                        lease_id,
+                        started_us,
+                        optimized,
+                    }) => {
+                        atlas_media_protocol::lease_metrics::publication(
+                            worker_generation,
+                            job_id,
+                            lease_id,
+                            started_us,
+                            optimized,
+                        );
+                    }
                     Ok(event) => {
                         if let Ok(mut state) = shared.lock() {
                             state.push_event(worker_generation, event);
@@ -2362,6 +2421,7 @@ mod tests {
             stdin: std::io::BufWriter::new(stdin),
             generation: 1,
             launched_at: std::time::Instant::now(),
+            last_clock_probe: std::time::Instant::now(),
             session: super::create_lease_session(root.path(), 1)?,
         };
         super::terminate_worker_process_checked(&mut worker)?;
@@ -2415,6 +2475,42 @@ mod tests {
         assert!(requests.is_empty());
         assert!(receiver.try_recv().map_err(|error| error.to_string())?.is_err());
         Ok(())
+    }
+
+    #[test]
+    fn private_clock_and_publication_events_never_enter_the_public_queue() {
+        let mut status = super::MediaWorkerStatus::unavailable();
+        status.worker_generation = 1;
+        let mut state = super::SharedWorkerState {
+            status,
+            last_error: None,
+            events: std::collections::VecDeque::new(),
+            next_event_sequence: 0,
+            stopping: false,
+            last_heartbeat_received_at: None,
+            heartbeat_degraded: false,
+            #[cfg(feature = "e2e")]
+            e2e_job_outcomes: std::collections::VecDeque::new(),
+        };
+        state.push_event(
+            1,
+            WorkerEvent::ClockSample {
+                nonce: 1,
+                received_us: 2,
+                sent_us: 3,
+            },
+        );
+        state.push_event(
+            1,
+            WorkerEvent::LeaseMeasured {
+                job_id: Uuid::new_v4(),
+                lease_id: Uuid::new_v4(),
+                started_us: 4,
+                optimized: false,
+            },
+        );
+        assert!(state.events.is_empty());
+        assert_eq!(state.next_event_sequence, 0);
     }
 
     #[test]

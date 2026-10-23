@@ -12,6 +12,8 @@ const forwardedVariables = [
   'INFINITE_VIEWER_MEDIA_WORKER_PATH',
   'ATLAS_MEDIA_WORKER_PATH',
   'RUST_BACKTRACE',
+  'INFINITE_VIEWER_LEASE_BENCHMARK_DIR',
+  'INFINITE_VIEWER_LEASE_TRANSPORT',
 ];
 const launchArguments = ['-W', '-n', '-F'];
 for (const variableName of forwardedVariables) {

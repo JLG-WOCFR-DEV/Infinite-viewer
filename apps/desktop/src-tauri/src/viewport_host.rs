@@ -205,6 +205,8 @@ enum PixelGridMode {
 }
 
 pub struct ViewportHost {
+    lease_residency_observers:
+        std::collections::HashMap<u128, atlas_media_protocol::lease_metrics::ResidencyTrace>,
     instance: wgpu::Instance,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
@@ -516,6 +518,7 @@ impl ViewportHost {
         let renderer = SyntheticRenderer::new(&device, format, SYNTHETIC_INSTANCE_COUNT);
 
         Ok(Self {
+            lease_residency_observers: std::collections::HashMap::new(),
             instance,
             surface,
             config,
@@ -1186,7 +1189,8 @@ impl ViewportHost {
             viewport,
             payload.photo_background.draws_checker(payload.layout_mode),
         );
-        self.queue.submit(Some(encoder.finish()));
+        let submission = self.queue.submit(Some(encoder.finish()));
+        self.observe_lease_residency(submission);
         self.renderer
             .record_frame_time(frame_started.elapsed().saturating_sub(surface_wait));
         output.present();
@@ -1233,7 +1237,8 @@ impl ViewportHost {
             viewport,
             payload.photo_background.draws_checker(payload.layout_mode),
         );
-        self.queue.submit(Some(encoder.finish()));
+        let submission = self.queue.submit(Some(encoder.finish()));
+        self.observe_lease_residency(submission);
         self.renderer.record_frame_time(frame_started.elapsed());
         self.e2e_last_frame_target = "offscreenE2e";
     }
@@ -2368,6 +2373,13 @@ impl ViewportHost {
         let Some(media_key) = self.resource_bindings.media_key(asset_id, location_key) else {
             return Ok(None);
         };
+        if let Some(mut trace) =
+            atlas_media_protocol::lease_metrics::take_ingress(asset_id, location_key, lod)
+        {
+            trace.width = width;
+            trace.height = height;
+            self.lease_residency_observers.insert(media_key, trace);
+        }
         self.queue_media_preview(media_key, lod, width, height, rgba)
     }
 
@@ -2456,6 +2468,52 @@ impl ViewportHost {
     #[cfg(feature = "e2e")]
     pub fn reset_benchmark_stats(&mut self) {
         self.renderer.reset_frame_stats();
+    }
+
+    fn observe_lease_residency(&mut self, submission: wgpu::SubmissionIndex) {
+        static POLLER: std::sync::OnceLock<
+            std::sync::mpsc::SyncSender<(wgpu::Device, wgpu::SubmissionIndex)>,
+        > = std::sync::OnceLock::new();
+        if self.lease_residency_observers.is_empty() {
+            return;
+        }
+        let complete: Vec<u128> = self
+            .lease_residency_observers
+            .iter()
+            .filter_map(|(key, trace)| {
+                let resident = self.renderer.displayed_preview(*key)?;
+                (resident.lod == trace.lod()
+                    && resident.width == trace.width
+                    && resident.height == trace.height
+                    && self.renderer.preview_upload_counts(*key) == (0, 0))
+                    .then_some(*key)
+            })
+            .collect();
+        if complete.is_empty() {
+            return;
+        }
+        for key in complete {
+            if let Some(trace) = self.lease_residency_observers.remove(&key) {
+                let adapter = self.adapter_name.clone();
+                let backend = self.backend_name.clone();
+                self.queue.on_submitted_work_done(move || {
+                    atlas_media_protocol::lease_metrics::gpu_completed(&trace, &adapter, &backend);
+                });
+            }
+        }
+        let poller = POLLER.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<(wgpu::Device, wgpu::SubmissionIndex)>(64);
+            std::thread::spawn(move || {
+                for (device, submission) in rx {
+                    let _completed = device.poll(wgpu::PollType::Wait {
+                        submission_index: Some(submission),
+                        timeout: Some(Duration::from_secs(5)),
+                    });
+                }
+            });
+            tx
+        });
+        let _queued = poller.try_send((self.device.clone(), submission));
     }
 
     fn acquire_surface_texture(&self) -> Result<Option<wgpu::SurfaceTexture>, String> {

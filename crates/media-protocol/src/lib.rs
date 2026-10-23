@@ -1,3 +1,4 @@
+pub mod lease_metrics;
 use std::cmp::Ordering;
 use std::fmt;
 use std::io::{self, BufRead};
@@ -559,12 +560,26 @@ pub enum WorkerCommand {
     Cancel { job_id: Uuid },
     ReleaseLease { lease_id: Uuid },
     Ping { nonce: u64 },
+    MeasureClock { nonce: u64 },
     Shutdown,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum WorkerEvent {
+    /// Private evidence metadata; never projected to the chrome.
+    ClockSample {
+        nonce: u64,
+        received_us: u64,
+        sent_us: u64,
+    },
+    LeaseMeasured {
+        job_id: Uuid,
+        lease_id: Uuid,
+        started_us: u64,
+        optimized: bool,
+    },
+
     Hello {
         health: WorkerHealth,
         capabilities: WorkerCapabilities,

@@ -194,6 +194,18 @@ impl WorkerRuntime {
                 let _released = self.lease_manager.release(lease_id)?;
                 Self::emit(writer, &WorkerEvent::LeaseReleased { lease_id })?;
             }
+            WorkerCommand::MeasureClock { nonce } => {
+                let received_us = atlas_media_protocol::lease_metrics::ticks_us();
+                let sent_us = atlas_media_protocol::lease_metrics::ticks_us();
+                Self::emit(
+                    writer,
+                    &WorkerEvent::ClockSample {
+                        nonce,
+                        received_us,
+                        sent_us,
+                    },
+                )?;
+            }
             WorkerCommand::Ping { nonce } => {
                 Self::emit(writer, &WorkerEvent::Pong { nonce })?;
             }
@@ -269,7 +281,19 @@ impl WorkerRuntime {
                     )?;
                 }
                 Ok(ExecutionPayload::Preview(preview)) => {
+                    let started_us = atlas_media_protocol::lease_metrics::ticks_us();
                     let lease = self.lease_manager.publish(&preview.rgba)?;
+                    if atlas_media_protocol::lease_metrics::enabled() {
+                        Self::emit(
+                            writer,
+                            &WorkerEvent::LeaseMeasured {
+                                job_id,
+                                lease_id: lease.lease_id,
+                                started_us,
+                                optimized: !cfg!(debug_assertions),
+                            },
+                        )?;
+                    }
                     Self::emit(
                         writer,
                         &WorkerEvent::JobFinished {
