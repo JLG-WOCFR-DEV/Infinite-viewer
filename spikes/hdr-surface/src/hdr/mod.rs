@@ -9,11 +9,11 @@ mod macos;
 mod windows;
 
 #[cfg(target_os = "linux")]
-pub use linux::{NativeLayer, layer_events};
+pub use linux::{Driver, NativeLayer, layer_events};
 #[cfg(target_os = "macos")]
 pub use macos::{Driver, NativeLayer, display_inventory, layer_events};
 #[cfg(windows)]
-pub use windows::{NativeLayer, layer_events};
+pub use windows::{Driver, NativeLayer, layer_events};
 
 use std::time::Instant;
 
@@ -386,6 +386,7 @@ impl HdrViewport {
             self.config.width = expected[0];
             self.config.height = expected[1];
             self.surface.configure(&self.device, &self.config);
+            self.native.after_present();
             reconfigured = true;
         }
         let mut presented = false;
@@ -461,6 +462,7 @@ impl HdrViewport {
             }
         }
         self.queue.present(texture);
+        self.native.after_present();
         Some(())
     }
 

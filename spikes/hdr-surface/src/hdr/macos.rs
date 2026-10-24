@@ -167,6 +167,9 @@ impl NativeLayer {
         }
     }
 
+    /// Nothing to flush: CoreAnimation commits with the run loop.
+    pub fn after_present(&mut self) {}
+
     /// Transactional presents tie our drawable to the CA commit of the current main-thread pass.
     /// Wanted while GPUI changes geometry; unnecessary (and a main-thread stall) otherwise.
     pub fn set_transactional(&self, on: bool) {
