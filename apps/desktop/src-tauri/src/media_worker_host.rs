@@ -33,6 +33,7 @@ use atlas_media_protocol::lease_transport::{
     BinaryEndpoint, BudgetReservation, TransportBudget, TransportConfiguration,
 };
 
+const MEDIA_SOURCE_CHANGED: &str = "media source changed before image publication";
 const EVENT_QUEUE_CAPACITY: usize = 2_048;
 const DEFAULT_PARALLEL_DECODES: u16 = 4;
 const WORKER_STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -958,7 +959,7 @@ impl MediaSourceResolver {
     fn validate_source(&self, asset_id: Uuid, expected: &PreviewSourceFingerprint) -> Result<(), String> {
         let current = self.source_from_location(asset_id, expected.location_key)?;
         if current.fingerprint != *expected {
-            return Err("media source changed before preview publication".to_owned());
+            return Err(MEDIA_SOURCE_CHANGED.to_owned());
         }
         validate_current_media_source(&current.source, expected)
     }
@@ -996,11 +997,11 @@ fn validate_current_media_source(
         || metadata.len() != expected.byte_size
         || metadata.modified().ok().and_then(system_time_to_epoch_ms) != Some(expected.modified_at_ms)
     {
-        return Err("media source changed before preview publication".to_owned());
+        return Err(MEDIA_SOURCE_CHANGED.to_owned());
     }
     match probe_file(&file).map_err(|_| "media source native identity is unavailable".to_owned())? {
         NativeFileIdProbe::Supported(file_id) if file_id == expected.file_id_key => Ok(()),
-        NativeFileIdProbe::Supported(_) => Err("media source changed before preview publication".to_owned()),
+        NativeFileIdProbe::Supported(_) => Err(MEDIA_SOURCE_CHANGED.to_owned()),
         NativeFileIdProbe::Unsupported(_) => Err("media source native identity is unavailable".to_owned()),
     }
 }
@@ -1624,7 +1625,7 @@ impl MediaWorkerState {
         };
         let current = self.resolve_preview_source(asset_id, registered.source.location_key)?;
         if current.fingerprint != registered.source {
-            return Err("media source changed before image publication".to_owned());
+            return Err(MEDIA_SOURCE_CHANGED.to_owned());
         }
         validate_current_media_source(&current.source, &registered.source)?;
         atlas_media_protocol::lease_metrics::ingress(
@@ -2171,7 +2172,7 @@ pub fn media_worker_e2e_reject_stale_preview(
     let _release = state.release_lease(lease.lease_id);
     match verification {
         Ok(_) => Err("stale E2E preview was accepted after source replacement".to_owned()),
-        Err(error) => Ok(error == "media source changed before image publication"),
+        Err(error) => Ok(error == MEDIA_SOURCE_CHANGED),
     }
 }
 
@@ -3161,6 +3162,52 @@ mod tests {
         let expected = format!("blake3:{}", blake3::hash(&[1, 2, 3, 4]).to_hex());
         assert!(super::validate_descriptor_content(&[1, 2, 3, 4], &expected).is_ok());
         assert!(super::validate_descriptor_content(&[1, 2, 3, 5], &expected).is_err());
+    }
+
+    #[test]
+    fn source_replacement_with_preserved_metadata_reports_stale_identity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let selected = directory.path().join("selected.png");
+        std::fs::write(&selected, [1, 2, 3, 4])?;
+        let metadata = std::fs::metadata(&selected)?;
+        let modified = metadata.modified()?;
+        let atlas_native_file_id::NativeFileIdProbe::Supported(identity) =
+            atlas_native_file_id::probe_path(&selected)?
+        else {
+            return Err("native identity is required for the source fixture".into());
+        };
+        let fingerprint = PreviewSourceFingerprint {
+            location_key: Uuid::new_v4(),
+            file_id_key: identity.clone(),
+            byte_size: metadata.len(),
+            modified_at_ms: system_time_to_epoch_ms(modified).ok_or("invalid fixture time")?,
+        };
+        let source = atlas_media_protocol::MediaSource::from_absolute_path(
+            &selected,
+            Some(&identity),
+            Some(fingerprint.byte_size),
+            Some(fingerprint.modified_at_ms),
+        )?;
+        super::validate_current_media_source(&source, &fingerprint)?;
+        let replacement = directory.path().join("replacement.png");
+        std::fs::write(&replacement, [4, 3, 2, 1])?;
+        std::fs::File::options()
+            .write(true)
+            .open(&replacement)?
+            .set_times(std::fs::FileTimes::new().set_modified(modified))?;
+        std::fs::rename(&selected, directory.path().join("retired.png"))?;
+        std::fs::rename(&replacement, &selected)?;
+        assert_eq!(std::fs::metadata(&selected)?.len(), fingerprint.byte_size);
+        assert_eq!(
+            system_time_to_epoch_ms(std::fs::metadata(&selected)?.modified()?),
+            Some(fingerprint.modified_at_ms)
+        );
+        assert_eq!(
+            super::validate_current_media_source(&source, &fingerprint),
+            Err("media source changed before image publication".to_owned())
+        );
+        Ok(())
     }
 
     #[test]
