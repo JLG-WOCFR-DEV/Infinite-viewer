@@ -304,21 +304,14 @@ fn neighbourhood_indices<S: BuildHasher>(
             reach.max(gap.mul_add(2.0, item.bounds.width().max(item.bounds.height())))
         });
     let query = search.expanded(reach);
-    let nodes: Vec<SceneNode> = items
+    // This index would be built for one query and immediately discarded. Scan
+    // once instead of allocating buckets for every rectangle in the scene;
+    // enumeration preserves the solver's original ascending candidate order.
+    items
         .iter()
         .enumerate()
-        .map(|(index, item)| SceneNode {
-            id: u64::try_from(index).unwrap_or(u64::MAX),
-            bounds: item.bounds,
-            z_index: 0.0,
-        })
-        .collect();
-    let mut hash = SpatialHash::new((gap * 2.0).max(64.0));
-    hash.rebuild(&nodes);
-    let mut found = Vec::new();
-    hash.query_into(&nodes, query, &mut found);
-    found.sort_unstable();
-    found
+        .filter_map(|(index, item)| item.bounds.intersects(query).then_some(index))
+        .collect()
 }
 
 fn separate_once<S: BuildHasher>(
@@ -908,6 +901,25 @@ mod tests {
             .map(|item| item.id.as_str())
             .collect::<Vec<_>>();
         assert_eq!(selected, ["near-a", "near-b"]);
+    }
+
+    #[test]
+    fn drop_neighbourhood_keeps_edge_contacts_and_large_rectangles_in_scene_order() {
+        let items = vec![
+            item("far", 5_000.0, 5_000.0, 100.0, 80.0),
+            item("edge", 248.0, 10.0, 50.0, 50.0),
+            item("anchor", 0.0, 0.0, 100.0, 80.0),
+            item("large", -10_000.0, -20.0, 10_001.0, 50.0),
+            item("outside", 248.01, 10.0, 50.0, 50.0),
+        ];
+        let pinned = HashSet::from(["anchor".to_owned()]);
+        // Reach is 100 + 2 * CANVAS_GAP = 148: touching x=248 counts.
+        assert_eq!(neighbourhood_indices(&items, &pinned, CANVAS_GAP), [1, 2, 3]);
+        assert!(neighbourhood_indices(&items, &HashSet::from(["missing".to_owned()]), CANVAS_GAP).is_empty());
+        assert_eq!(
+            neighbourhood_indices(&items, &HashSet::new(), CANVAS_GAP),
+            [0, 1, 2, 3, 4]
+        );
     }
 
     #[test]
