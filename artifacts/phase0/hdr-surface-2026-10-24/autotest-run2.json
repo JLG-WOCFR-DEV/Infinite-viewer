@@ -1,0 +1,437 @@
+{
+  "schema": "infinite-viewer/phase0/hdr-surface/v1",
+  "label": "autotest",
+  "git_sha": "b1d1f77c1cff59d7fc4efc9584510adbe9024503",
+  "git_dirty": false,
+  "gpui": "gpui-pre 0.3.9 = zed-industries/zed@93d745668805029476e6d7fbb19652116fed51de",
+  "wgpu": "30.0.1",
+  "build_profile": "release",
+  "machine": {
+    "os": "macOS",
+    "os_version": "27.0.1",
+    "os_build": "26A434",
+    "model": "Mac16,10",
+    "cpu": "Apple M4",
+    "memory_bytes": "25769803776",
+    "displays": [
+      {
+        "name": "BenQ LCD",
+        "points": [
+          2560.0,
+          1440.0
+        ],
+        "backing_scale": 1.0,
+        "edr_current": 1.0,
+        "edr_potential": 1.0,
+        "edr_reference": 0.0
+      }
+    ]
+  },
+  "duration_ms": 21246.400167,
+  "surface": {
+    "adapter": "Apple M4",
+    "backend": "Metal",
+    "format": "Rgba16Float",
+    "color_space": "ExtendedSrgbLinear",
+    "is_hdr": true,
+    "alpha_mode": "Opaque",
+    "present_mode": "Fifo",
+    "copy_src_supported": true,
+    "format_capabilities": [
+      [
+        "Bgra8UnormSrgb",
+        "SurfaceColorSpaces(SRGB | DISPLAY_P3)"
+      ],
+      [
+        "Bgra8Unorm",
+        "SurfaceColorSpaces(SRGB | DISPLAY_P3)"
+      ],
+      [
+        "Rgba16Float",
+        "SurfaceColorSpaces(SRGB | EXTENDED_SRGB_LINEAR | DISPLAY_P3 | BT2100_PQ | BT2100_HLG | EXTENDED_SRGB | EXTENDED_DISPLAY_P3)"
+      ],
+      [
+        "Rgb10a2Unorm",
+        "SurfaceColorSpaces(SRGB | DISPLAY_P3 | BT2100_PQ | BT2100_HLG)"
+      ]
+    ]
+  },
+  "hdr_info": {
+    "tone_map_headroom": 1.0,
+    "headroom_current": 1.0,
+    "headroom_potential": 1.0,
+    "headroom_reference": null,
+    "max_nits": null,
+    "sdr_white_nits": null,
+    "high_dynamic_range": false
+  },
+  "native": {
+    "content_view_subviews_back_to_front": [
+      "HdrSpikePassiveView (HDR layer)",
+      "GPUIView (GPUI)"
+    ],
+    "gpui_layer_opaque": false,
+    "gpui_layer_pixel_format": 80,
+    "hdr_layer_opaque": true,
+    "hdr_layer_wants_edr": true,
+    "hdr_layer_pixel_format": 115,
+    "hdr_layer_colorspace": "<CGColorSpace 0x7bd50e4e40> (kCGColorSpaceICCBased; kCGColorSpaceModelRGB; sRGB IEC61966-2.1 Linear; extended range)",
+    "hdr_layer_presents_with_transaction": true,
+    "window_opaque": false
+  },
+  "hdr_error": null,
+  "input": {
+    "gpui": {
+      "mouse_down": 4,
+      "mouse_up": 4,
+      "mouse_move": 2,
+      "scroll": 6,
+      "pinch": 0,
+      "key_down": 4,
+      "key_up": 4,
+      "pointer_in_viewport": 8
+    },
+    "hdr_layer_events_received": 0
+  },
+  "popup_frames_rendered": 1,
+  "readback": {
+    "surface": {
+      "source": "surface texture (pre-present)",
+      "width": 980,
+      "height": 716,
+      "ramp_max_value": 3.984375,
+      "ramp_first_value": 0.0142822265625,
+      "step_patch_values": [
+        0.5,
+        1.0,
+        1.5,
+        2.0,
+        3.0,
+        4.0,
+        6.0,
+        8.0,
+        12.0,
+        16.0
+      ],
+      "p3_green_wide": [
+        -0.224853515625,
+        1.0419921875,
+        -0.07861328125
+      ],
+      "p3_green_clipped": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "rec2020_green_wide": [
+        -0.58740234375,
+        1.1328125,
+        -0.10052490234375
+      ],
+      "rec2020_green_clipped": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "banding_unique_8bit": 80,
+      "banding_unique_f16": 974
+    },
+    "offscreen": {
+      "source": "offscreen Rgba16Float (linear scRGB)",
+      "width": 980,
+      "height": 716,
+      "ramp_max_value": 3.984375,
+      "ramp_first_value": 0.0142822265625,
+      "step_patch_values": [
+        0.5,
+        1.0,
+        1.5,
+        2.0,
+        3.0,
+        4.0,
+        6.0,
+        8.0,
+        12.0,
+        16.0
+      ],
+      "p3_green_wide": [
+        -0.224853515625,
+        1.0419921875,
+        -0.07861328125
+      ],
+      "p3_green_clipped": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "rec2020_green_wide": [
+        -0.58740234375,
+        1.1328125,
+        -0.10052490234375
+      ],
+      "rec2020_green_clipped": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "banding_unique_8bit": 80,
+      "banding_unique_f16": 974
+    }
+  },
+  "phases": {
+    "animate": {
+      "frames": 100,
+      "presented": 100,
+      "duration_ms": 3004.545,
+      "sync_cost": {
+        "samples": 100,
+        "p50": 307.0,
+        "p95": 610.0,
+        "p99": 705.0,
+        "max": 762.0,
+        "unit": "us"
+      },
+      "present_interval": {
+        "samples": 99,
+        "p50": 33.306,
+        "p95": 50.091,
+        "p99": 50.331,
+        "max": 51.463,
+        "unit": "ms"
+      },
+      "size_mismatch_frames": 0,
+      "size_mismatch_max_px": 0,
+      "geometry_change_frames": 0,
+      "geometry_change_with_host_transaction": 0,
+      "geometry_change_without_host_transaction": 0,
+      "live_resize_frames": 0
+    },
+    "animate_independent": {
+      "frames": 182,
+      "presented": 181,
+      "duration_ms": 3066.061,
+      "sync_cost": {
+        "samples": 182,
+        "p50": 152.0,
+        "p95": 219.0,
+        "p99": 339.0,
+        "max": 534.0,
+        "unit": "us"
+      },
+      "present_interval": {
+        "samples": 180,
+        "p50": 16.698,
+        "p95": 18.173,
+        "p99": 18.223,
+        "max": 25.878,
+        "unit": "ms"
+      },
+      "size_mismatch_frames": 0,
+      "size_mismatch_max_px": 0,
+      "geometry_change_frames": 0,
+      "geometry_change_with_host_transaction": 0,
+      "geometry_change_without_host_transaction": 0,
+      "live_resize_frames": 0
+    },
+    "input": {
+      "frames": 2,
+      "presented": 0,
+      "duration_ms": 1.345,
+      "sync_cost": {
+        "samples": 2,
+        "p50": 8.0,
+        "p95": 8.0,
+        "p99": 8.0,
+        "max": 8.0,
+        "unit": "us"
+      },
+      "present_interval": {
+        "samples": 0,
+        "p50": 0.0,
+        "p95": 0.0,
+        "p99": 0.0,
+        "max": 0.0,
+        "unit": "ms"
+      },
+      "size_mismatch_frames": 0,
+      "size_mismatch_max_px": 0,
+      "geometry_change_frames": 0,
+      "geometry_change_with_host_transaction": 0,
+      "geometry_change_without_host_transaction": 0,
+      "live_resize_frames": 0
+    },
+    "interactive": {
+      "frames": 3,
+      "presented": 3,
+      "duration_ms": 1909.682,
+      "sync_cost": {
+        "samples": 3,
+        "p50": 2968.0,
+        "p95": 5474.0,
+        "p99": 5474.0,
+        "max": 5474.0,
+        "unit": "us"
+      },
+      "present_interval": {
+        "samples": 2,
+        "p50": 1370.067,
+        "p95": 1370.067,
+        "p99": 1370.067,
+        "max": 1370.067,
+        "unit": "ms"
+      },
+      "size_mismatch_frames": 0,
+      "size_mismatch_max_px": 0,
+      "geometry_change_frames": 0,
+      "geometry_change_with_host_transaction": 0,
+      "geometry_change_without_host_transaction": 0,
+      "live_resize_frames": 0
+    },
+    "live_resize_drag": {
+      "frames": 1,
+      "presented": 0,
+      "duration_ms": 0.0,
+      "sync_cost": {
+        "samples": 1,
+        "p50": 2.0,
+        "p95": 2.0,
+        "p99": 2.0,
+        "max": 2.0,
+        "unit": "us"
+      },
+      "present_interval": {
+        "samples": 0,
+        "p50": 0.0,
+        "p95": 0.0,
+        "p99": 0.0,
+        "max": 0.0,
+        "unit": "ms"
+      },
+      "size_mismatch_frames": 0,
+      "size_mismatch_max_px": 0,
+      "geometry_change_frames": 0,
+      "geometry_change_with_host_transaction": 0,
+      "geometry_change_without_host_transaction": 0,
+      "live_resize_frames": 0
+    },
+    "popup": {
+      "frames": 2,
+      "presented": 0,
+      "duration_ms": 1266.494,
+      "sync_cost": {
+        "samples": 2,
+        "p50": 13.0,
+        "p95": 13.0,
+        "p99": 13.0,
+        "max": 13.0,
+        "unit": "us"
+      },
+      "present_interval": {
+        "samples": 0,
+        "p50": 0.0,
+        "p95": 0.0,
+        "p99": 0.0,
+        "max": 0.0,
+        "unit": "ms"
+      },
+      "size_mismatch_frames": 0,
+      "size_mismatch_max_px": 0,
+      "geometry_change_frames": 0,
+      "geometry_change_with_host_transaction": 0,
+      "geometry_change_without_host_transaction": 0,
+      "live_resize_frames": 0
+    },
+    "readback": {
+      "frames": 1,
+      "presented": 0,
+      "duration_ms": 0.0,
+      "sync_cost": {
+        "samples": 1,
+        "p50": 14.0,
+        "p95": 14.0,
+        "p99": 14.0,
+        "max": 14.0,
+        "unit": "us"
+      },
+      "present_interval": {
+        "samples": 0,
+        "p50": 0.0,
+        "p95": 0.0,
+        "p99": 0.0,
+        "max": 0.0,
+        "unit": "ms"
+      },
+      "size_mismatch_frames": 0,
+      "size_mismatch_max_px": 0,
+      "geometry_change_frames": 0,
+      "geometry_change_with_host_transaction": 0,
+      "geometry_change_without_host_transaction": 0,
+      "live_resize_frames": 0
+    },
+    "resize_sweep": {
+      "frames": 237,
+      "presented": 237,
+      "duration_ms": 4383.642,
+      "sync_cost": {
+        "samples": 237,
+        "p50": 947.0,
+        "p95": 3537.0,
+        "p99": 4979.0,
+        "max": 5635.0,
+        "unit": "us"
+      },
+      "present_interval": {
+        "samples": 236,
+        "p50": 18.361,
+        "p95": 21.357,
+        "p99": 24.185,
+        "max": 35.949,
+        "unit": "ms"
+      },
+      "size_mismatch_frames": 0,
+      "size_mismatch_max_px": 0,
+      "geometry_change_frames": 236,
+      "geometry_change_with_host_transaction": 236,
+      "geometry_change_without_host_transaction": 0,
+      "live_resize_frames": 0
+    },
+    "sidebar_sweep": {
+      "frames": 120,
+      "presented": 98,
+      "duration_ms": 2017.087,
+      "sync_cost": {
+        "samples": 120,
+        "p50": 781.0,
+        "p95": 1103.0,
+        "p99": 1212.0,
+        "max": 1366.0,
+        "unit": "us"
+      },
+      "present_interval": {
+        "samples": 97,
+        "p50": 16.681,
+        "p95": 18.968,
+        "p99": 183.511,
+        "max": 197.912,
+        "unit": "ms"
+      },
+      "size_mismatch_frames": 0,
+      "size_mismatch_max_px": 0,
+      "geometry_change_frames": 98,
+      "geometry_change_with_host_transaction": 0,
+      "geometry_change_without_host_transaction": 98,
+      "live_resize_frames": 0
+    }
+  },
+  "notes": [
+    "headroom poll: Some(1.0) at 0.5s (re-rendered)",
+    "window occlusion visible: true, key: false",
+    "AppKit hitTest over 20x20 viewport grid: GPUI view 400, HDR view 0, other 0",
+    "synthetic input: sent 28, GPUI saw down 4 up 4 move 2 scroll 6 key 4/4, in viewport 8, HDR layer got 0",
+    "independent animation: 180 HDR frames, 1 GPUI viewport paints meanwhile",
+    "window key at end of input/animation phases: false",
+    "live-resize drag done; content 1200x780 -> 1200x780; CGPreflightPostEventAccess = false",
+    "resize sweep took 4438 ms",
+    "popup rendered 1 frame(s), bounds Some(Bounds { origin: Point { x: 940px, y: 372px }, size: Size { 300px × 190px } })"
+  ]
+}
