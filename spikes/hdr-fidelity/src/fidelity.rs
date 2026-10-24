@@ -180,7 +180,10 @@ pub fn fixture_files() -> Vec<FixtureFile> {
         FixtureFile { file: "display-p3.tif (16-bit + P3 ICC, plain moxcms)".into(), bytes: fixtures::tiff16_icc(&p3, p3_icc), chart: p3.clone(), decode: decode::decode_tiff_full_moxcms, hdr: false },
         FixtureFile { file: "display-p3.png (16-bit + cICP 12/13)".into(), bytes: fixtures::png16_cicp(&p3, [12, 13, 0, 1]), chart: p3, decode: decode::decode_png, hdr: false },
         FixtureFile { file: "rec2020.png (16-bit + cICP 9/13)".into(), bytes: fixtures::png16_cicp(&r2020, [9, 13, 0, 1]), chart: r2020, decode: decode::decode_png, hdr: false },
-        FixtureFile { file: "pq-ramp.png (16-bit + cICP 9/16)".into(), bytes: fixtures::png16_cicp(&pq, [9, 16, 0, 1]), chart: pq, decode: decode::decode_png, hdr: true },
+        FixtureFile { file: "pq-ramp.png (16-bit + cICP 9/16)".into(), bytes: fixtures::png16_cicp(&pq, [9, 16, 0, 1]), chart: pq.clone(), decode: decode::decode_png, hdr: true },
+        FixtureFile { file: "pq-ramp.avif (10-bit 4:4:4 GBR, rav1e q0)".into(), bytes: fixtures::avif10(&pq, 16, true, 0), chart: pq.clone(), decode: decode::decode_avif, hdr: true },
+        FixtureFile { file: "pq-ramp.avif (10-bit 4:4:4 BT.2020 YUV, rav1e q40)".into(), bytes: fixtures::avif10(&pq, 16, false, 40), chart: pq.clone(), decode: decode::decode_avif, hdr: true },
+        FixtureFile { file: "hlg-ramp.avif (10-bit 4:4:4 BT.2020 YUV, rav1e q40)".into(), bytes: fixtures::avif10(&hlg, 18, false, 40), chart: hlg.clone(), decode: decode::decode_avif, hdr: true },
         FixtureFile { file: "hlg-ramp.png (16-bit + cICP 9/18)".into(), bytes: fixtures::png16_cicp(&hlg, [9, 18, 0, 1]), chart: hlg, decode: decode::decode_png, hdr: true },
         FixtureFile { file: "scene.exr (f32 linear Rec.709)".into(), bytes: fixtures::exr(&exr), chart: exr, decode: decode::decode_exr, hdr: true },
     ]
@@ -355,4 +358,126 @@ pub fn gain_map_cases(gpu: &Gpu) -> Vec<GainMapCase> {
         }
     }
     out
+}
+
+// ---------------------------------------------------------------------------------------------
+// macOS ImageIO / CoreImage as independent writer and reader.
+
+#[derive(Debug, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppleResults {
+    pub notes: Vec<String>,
+    pub imageio_summaries: Vec<serde_json::Value>,
+    pub cases: Vec<CaseResult>,
+    pub gain_maps: Vec<GainMapCase>,
+}
+
+fn gain_map_rows(weight_one: bool) -> Vec<(String, Rgb, (u32, u32))> {
+    let to2020 = color::conversion(Primaries::Srgb, Primaries::Rec2020);
+    fixtures::gain_map_patches()
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let truth = color::mul_vec(&to2020, if weight_one { p.hdr } else { p.sdr });
+            let i = i as u32;
+            (p.name.clone(), truth, ((i % fixtures::COLUMNS) * fixtures::PATCH + 8, (i / fixtures::COLUMNS) * fixtures::PATCH + 8))
+        })
+        .collect()
+}
+
+#[must_use]
+pub fn apple_cases(gpu: &Gpu, helper: &crate::apple::Helper) -> AppleResults {
+    let mut r = AppleResults::default();
+    let pq = fixtures::pq_ramp();
+    let patches = chart_patches(&pq);
+    match helper.encode_pq(&pq, "avif") {
+        Ok(_) => r.notes.push("ImageIO wrote a PQ AVIF".into()),
+        Err(e) => r.notes.push(format!("ImageIO AVIF encode of 16-bit PQ CGImage failed ({}); AVIF fixtures come from rav1e", e.trim())),
+    }
+    if let Ok(bytes) = helper.encode_pq(&pq, "heic") {
+        if let Ok(d) = helper.decode_hdr(&bytes, "heic", "heic (ImageIO)", 1.0) {
+            r.imageio_summaries.push(serde_json::json!({"file": "pq-ramp.heic (ImageIO writer)", "bytes": bytes.len(), "decode": d.summary}));
+            if let Some(image) = d.image {
+                for (transform, target) in [(OutputTransform::Pq, Target::Rgba16Float), (OutputTransform::Pq, Target::Rgb10a2Unorm), (OutputTransform::ScRgb { sdr_white_nits: 203.0 }, Target::Rgba16Float)] {
+                    r.cases.push(evaluate(gpu, "pq-ramp.heic (ImageIO 10-bit HEVC, ImageIO decode-to-HDR)", pq.name, &patches, &image, transform, target));
+                }
+            }
+        }
+    }
+    for avif in [("pq-ramp.avif (rav1e YUV q40, ImageIO decode-to-HDR)", fixtures::avif10(&pq, 16, false, 40))] {
+        if let Ok(d) = helper.decode_hdr(&avif.1, "avif", "avif (ImageIO)", 1.0) {
+            r.imageio_summaries.push(serde_json::json!({"file": avif.0, "decode": d.summary}));
+            if let Some(image) = d.image {
+                r.cases.push(evaluate(gpu, avif.0, pq.name, &patches, &image, OutputTransform::Pq, Target::Rgba16Float));
+            }
+        }
+    }
+    let scrgb = OutputTransform::ScRgb { sdr_white_nits: 203.0 };
+    for ext in ["heic", "jpg"] {
+        let Ok(bytes) = helper.encode_gain_map(ext) else {
+            r.notes.push(format!("CoreImage gain-map {ext} encode failed"));
+            continue;
+        };
+        let mut imageio_image = None;
+        if let Ok(d) = helper.decode_hdr(&bytes, ext, "gain map (ImageIO)", 1.0) {
+            r.imageio_summaries.push(serde_json::json!({"file": format!("gainmap.{ext} (CoreImage writer)"), "bytes": bytes.len(), "decode": d.summary}));
+            if let Some(image) = d.image {
+                imageio_image = Some(image.clone());
+                let case = evaluate(gpu, "gainmap (ImageIO decode-to-HDR)", "gain-map", &gain_map_rows(true), &image, scrgb, Target::Rgba16Float);
+                r.gain_maps.push(GainMapCase {
+                    file: format!("gainmap.{ext} ({} bytes)", bytes.len()),
+                    writer: "CoreImage (macOS) → ImageIO kCGImageSourceDecodeToHDR",
+                    display_headroom_log2: f64::NAN,
+                    weight: 1.0,
+                    max_delta_e2000: case.max_delta_e2000,
+                    max_relative_luminance_error: case.max_relative_luminance_error,
+                    patches: case.patches,
+                });
+            }
+        }
+        if ext == "jpg" {
+            for (headroom, full) in [(0.0, false), (16.0, true)] {
+                match decode::decode_gain_map_jpeg(&bytes, Some(headroom)) {
+                    Ok(image) => {
+                        let weight = image.gain_map.as_ref().map_or(0.0, |g| g.metadata.weight(headroom));
+                        let case = evaluate(gpu, "gainmap.jpg", "gain-map", &gain_map_rows(full), &image, scrgb, Target::Rgba16Float);
+                        r.gain_maps.push(GainMapCase {
+                            file: format!("gainmap.jpg ({} bytes)", bytes.len()),
+                            writer: "CoreImage (macOS) → spike ISO 21496-1 reader",
+                            display_headroom_log2: headroom,
+                            weight,
+                            max_delta_e2000: case.max_delta_e2000,
+                            max_relative_luminance_error: case.max_relative_luminance_error,
+                            patches: case.patches,
+                        });
+                        if let (true, Some(reference)) = (full, imageio_image.as_ref()) {
+                            // Same file, two readers: truth = ImageIO's decoded pixel.
+                            let rows: Vec<(String, Rgb, (u32, u32))> = gain_map_rows(true)
+                                .into_iter()
+                                .map(|(name, _, (x, y))| {
+                                    let p = reference.pixel(x, y);
+                                    (name, [p[0], p[1], p[2]], (x, y))
+                                })
+                                .collect();
+                            let case = evaluate(gpu, "gainmap.jpg", "gain-map", &rows, &image, scrgb, Target::Rgba16Float);
+                            r.gain_maps.push(GainMapCase {
+                                file: format!("gainmap.jpg ({} bytes)", bytes.len()),
+                                writer: "spike reader vs ImageIO reader (same CoreImage file)",
+                                display_headroom_log2: headroom,
+                                weight,
+                                max_delta_e2000: case.max_delta_e2000,
+                                max_relative_luminance_error: case.max_relative_luminance_error,
+                                patches: case.patches,
+                            });
+                        }
+                        if full {
+                            r.imageio_summaries.push(serde_json::json!({"file": "gainmap.jpg metadata (spike reader)", "metadata": image.gain_map.as_ref().map(|g| &g.metadata)}));
+                        }
+                    }
+                    Err(e) => r.notes.push(format!("spike reader failed on CoreImage JPEG: {e}")),
+                }
+            }
+        }
+    }
+    r
 }

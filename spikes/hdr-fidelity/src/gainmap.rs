@@ -69,15 +69,18 @@ impl GainMapMetadata {
         out
     }
 
-    // ---- ISO 21496-1 Annex C binary payload (as carried after the JPEG APP2 URN or in AVIF `tmap`).
+    // ---- ISO 21496-1 binary metadata. In JPEG (APP2 after the URN) it starts directly with
+    // minimum_version; the AVIF `tmap` item prepends a one-byte `version`.
 
     /// # Errors
     /// Returns a message when the payload is truncated or uses an unsupported version.
-    pub fn parse_iso(payload: &[u8]) -> Result<Self, String> {
+    pub fn parse_iso(payload: &[u8], avif_version_byte: bool) -> Result<Self, String> {
         let mut r = Reader { data: payload, pos: 0 };
-        let version = r.u8()?;
-        if version != 0 {
-            return Err(format!("unsupported ISO 21496-1 payload version {version}"));
+        if avif_version_byte {
+            let version = r.u8()?;
+            if version != 0 {
+                return Err(format!("unsupported tmap version {version}"));
+            }
         }
         let minimum_version = r.u16()?;
         let _writer_version = r.u16()?;
@@ -113,10 +116,11 @@ impl GainMapMetadata {
         Ok(Self { base_hdr_headroom, alternate_hdr_headroom, use_base_colour_space, channels })
     }
 
+    /// JPEG form (no AVIF version byte).
     #[must_use]
     pub fn encode_iso(&self) -> Vec<u8> {
         const D: u32 = 1_000_000;
-        let mut out = vec![0u8];
+        let mut out = Vec::new();
         out.extend_from_slice(&0u16.to_be_bytes());
         out.extend_from_slice(&0u16.to_be_bytes());
         let mut flags = 0u8;
@@ -405,7 +409,7 @@ mod tests {
     #[test]
     fn iso_payload_round_trips() {
         let m = metadata();
-        let parsed = GainMapMetadata::parse_iso(&m.encode_iso()).unwrap();
+        let parsed = GainMapMetadata::parse_iso(&m.encode_iso(), false).unwrap();
         assert_eq!(parsed.channels.len(), 1);
         assert!((parsed.channels[0].gain_map_min + 0.5).abs() < 1e-6);
         assert!((parsed.alternate_hdr_headroom - 2.0).abs() < 1e-6);

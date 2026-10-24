@@ -358,3 +358,73 @@ pub fn ramp(width: u32, max: f64) -> Vec<f64> {
 pub fn nits_of(relative: f64) -> f64 {
     relative * REFERENCE_WHITE_NITS
 }
+
+/// 10-bit 4:4:4 AVIF through rav1e + avif-serialize with explicit CICP (ravif hardcodes sRGB).
+/// `identity_matrix`: GBR planes (MC 0) isolate codec precision from YUV conversion.
+#[must_use]
+pub fn avif10(chart: &Chart, transfer_cicp: u8, identity_matrix: bool, quantizer: usize) -> Vec<u8> {
+    use rav1e::prelude::*;
+    let (w, h) = chart.size();
+    let (kr, kb) = (0.2627, 0.0593);
+    let raster = chart.raster();
+    let mut planes = [vec![0u16; (w * h) as usize], vec![0u16; (w * h) as usize], vec![0u16; (w * h) as usize]];
+    for (i, p) in raster.iter().enumerate() {
+        let (r, g, b) = (p[0], p[1], p[2]);
+        let q = |v: f64| (v * 1023.0).round().clamp(0.0, 1023.0) as u16;
+        if identity_matrix {
+            planes[0][i] = q(g);
+            planes[1][i] = q(b);
+            planes[2][i] = q(r);
+        } else {
+            let y = kr * r + (1.0 - kr - kb) * g + kb * b;
+            planes[0][i] = q(y);
+            planes[1][i] = q((b - y) / (2.0 * (1.0 - kb)) + 512.0 / 1023.0);
+            planes[2][i] = q((r - y) / (2.0 * (1.0 - kr)) + 512.0 / 1023.0);
+        }
+    }
+    let transfer = if transfer_cicp == 18 { TransferCharacteristics::HLG } else { TransferCharacteristics::SMPTE2084 };
+    let matrix = if identity_matrix { MatrixCoefficients::Identity } else { MatrixCoefficients::BT2020NCL };
+    let cfg = Config::new().with_encoder_config(EncoderConfig {
+        width: w as usize,
+        height: h as usize,
+        bit_depth: 10,
+        chroma_sampling: ChromaSampling::Cs444,
+        pixel_range: PixelRange::Full,
+        color_description: Some(ColorDescription { color_primaries: ColorPrimaries::BT2020, transfer_characteristics: transfer, matrix_coefficients: matrix }),
+        still_picture: true,
+        quantizer,
+        min_quantizer: quantizer as u8,
+        speed_settings: SpeedSettings::from_preset(8),
+        ..Default::default()
+    });
+    let Ok(mut ctx) = cfg.new_context::<u16>() else { return Vec::new() };
+    let mut frame = ctx.new_frame();
+    for (plane, data) in frame.planes.iter_mut().zip(&planes) {
+        let bytes: Vec<u8> = data.iter().flat_map(|v| v.to_le_bytes()).collect();
+        plane.copy_from_raw_u8(&bytes, w as usize * 2, 2);
+    }
+    if ctx.send_frame(frame).is_err() {
+        return Vec::new();
+    }
+    ctx.flush();
+    let mut av1 = Vec::new();
+    while let Ok(mut packet) = ctx.receive_packet() {
+        av1.append(&mut packet.data);
+    }
+    let mut aviffy = avif_serialize::Aviffy::new();
+    aviffy
+        .set_color_primaries(avif_serialize::constants::ColorPrimaries::Bt2020)
+        .set_transfer_characteristics(if transfer_cicp == 18 {
+            avif_serialize::constants::TransferCharacteristics::Hlg
+        } else {
+            avif_serialize::constants::TransferCharacteristics::Smpte2084
+        })
+        .set_matrix_coefficients(if identity_matrix {
+            avif_serialize::constants::MatrixCoefficients::Rgb
+        } else {
+            avif_serialize::constants::MatrixCoefficients::Bt2020Ncl
+        })
+        .set_full_color_range(true)
+        .set_chroma_subsampling((false, false));
+    aviffy.to_vec(&av1, None, w, h, 10)
+}

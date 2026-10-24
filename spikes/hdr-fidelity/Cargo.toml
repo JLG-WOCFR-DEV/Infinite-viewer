@@ -13,6 +13,7 @@ description = "Phase 0 spike 3: end-to-end HDR / wide-gamut fidelity, headless."
 [dependencies]
 atlas-color-core = { path = "../../crates/color-core" }
 avif-rust = "0.0.6"
+avif-serialize = "0.8.9"
 bytemuck = { version = "1.25.0", features = ["derive"] }
 half = { version = "2.7.1", features = ["bytemuck"] }
 hayro-jpeg2000 = { version = "0.4.0", default-features = false, features = ["image", "std"] }
@@ -21,6 +22,7 @@ intel_tex_2 = "0.5.0"
 jxl-oxide = { version = "0.12.5", default-features = false, features = ["moxcms"] }
 moxcms = "0.8.1"
 pollster = "0.4.0"
+rav1e = { version = "0.8.1", default-features = false, features = ["threading"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"
 wgpu = "30.0.0"

@@ -53,11 +53,25 @@ fn run_fidelity(out: &std::path::Path) -> Result<(), String> {
             g.file, g.display_headroom_log2, g.weight, g.max_delta_e2000, g.max_relative_luminance_error * 100.0
         );
     }
+    let apple = match hdr_fidelity_spike::apple::Helper::build("scripts/apple_imageio.swift".as_ref(), "target/apple".as_ref()) {
+        Ok(helper) => fidelity::apple_cases(&gpu, &helper),
+        Err(e) => fidelity::AppleResults { notes: vec![format!("Apple helper unavailable: {e}")], ..Default::default() },
+    };
+    for n in &apple.notes {
+        eprintln!("apple: {n}");
+    }
+    for c in &apple.cases {
+        eprintln!("apple {:<60} {:<14} {:<13} ΔE max {:>6.3} | lum max {:>7.4}%", c.file, c.transform_name, c.target, c.max_delta_e2000, c.max_relative_luminance_error * 100.0);
+    }
+    for g in &apple.gain_maps {
+        eprintln!("apple gainmap {:<28} {:<52} headroom {:>4} w {:.2} ΔE max {:>6.3} lum max {:>7.3}%", g.file, g.writer, g.display_headroom_log2, g.weight, g.max_delta_e2000, g.max_relative_luminance_error * 100.0);
+    }
     let report = serde_json::json!({
         "adapter": gpu.adapter,
         "cases": cases,
         "banding": banding,
         "gainMaps": gain_maps,
+        "apple": apple,
     });
     let path = out.join("fidelity.json");
     std::fs::write(&path, serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;

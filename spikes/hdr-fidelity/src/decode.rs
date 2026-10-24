@@ -416,7 +416,7 @@ pub fn decode_jpeg2000(bytes: &[u8]) -> DecodeResult {
 pub fn decode_gain_map_jpeg(bytes: &[u8], display_headroom_log2: Option<f64>) -> DecodeResult {
     let (offset, primary, secondary) = gainmap::find_gain_map_jpeg(bytes).ok_or("no gain map JPEG found")?;
     let metadata = match &secondary.iso {
-        Some(iso) if iso.len() > 8 => GainMapMetadata::parse_iso(iso)?,
+        Some(iso) if iso.len() > 8 => GainMapMetadata::parse_iso(iso, false)?,
         _ => secondary
             .xmp
             .as_deref()
