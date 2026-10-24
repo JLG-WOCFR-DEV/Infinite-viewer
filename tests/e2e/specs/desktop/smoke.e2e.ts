@@ -159,6 +159,62 @@ function canvasRectsClose(left: ReadonlyArray<number>, right: ReadonlyArray<numb
   );
 }
 
+async function invokeNativeWhenAdmitted(command: string, args: Record<string, unknown>): Promise<void> {
+  await browser.waitUntil(
+    () =>
+      browser.tauri.execute(
+        async ({ core }, request) => {
+          try {
+            await core.invoke(request.command, request.args);
+            return true;
+          } catch (error) {
+            // Admission rejects before any command side effect. Retry only this
+            // explicit transient rejection; a failed or accepted action is never replayed.
+            if (String(error) === 'native document departure is in progress') return false;
+            throw error;
+          }
+        },
+        { command, args },
+      ),
+    { timeout: 15_000, timeoutMsg: `native document never admitted ${command}` },
+  );
+}
+
+async function zoomNativeCanvasForInspection(): Promise<void> {
+  const center = await browser.execute(() => {
+    const viewport = document.querySelector<HTMLElement>('[data-testid="atlas-viewport"]');
+    if (!viewport) throw new TypeError('Canvas viewport is unavailable');
+    return { x: viewport.clientWidth * 0.5, y: viewport.clientHeight * 0.5 };
+  });
+  await invokeNativeWhenAdmitted('viewport_apply_input', {
+    batch: { events: [{ type: 'zoom', ...center, deltaLog2: 6 }] },
+  });
+}
+
+async function resetNativeCameraForScene(expectedLocationKey: string): Promise<void> {
+  await browser.waitUntil(
+    () =>
+      browser.tauri.execute(async ({ core }, expected) => {
+        // Reset is idempotent setup. Scene installation closes input admission
+        // before it finishes, so wait for the reset itself to be admitted.
+        try {
+          await core.invoke('viewport_reset_camera');
+        } catch (error) {
+          if (String(error) === 'native document departure is in progress') return false;
+          throw error;
+        }
+        const snapshot = await core.invoke('viewport_visibility_snapshot');
+        const visibleItemIds = Reflect.get(snapshot ?? {}, 'visibleItemIds');
+        return (
+          Number(Reflect.get(snapshot ?? {}, 'sceneRevision')) > 0 &&
+          Array.isArray(visibleItemIds) &&
+          visibleItemIds.includes(expected)
+        );
+      }, expectedLocationKey),
+    { timeout: 15_000, timeoutMsg: `native camera never admitted scene item ${expectedLocationKey}` },
+  );
+}
+
 async function readLibraryCanvasRects(): Promise<Record<string, number[] | null>> {
   const rects = await browser.execute(() => {
     const bridge = Reflect.get(window, 'infiniteViewerE2E');
@@ -180,12 +236,12 @@ function canvasRectsOverlap(left: ReadonlyArray<number>, right: ReadonlyArray<nu
 }
 
 async function revealAndPickNativeCanvasItem(itemId: string): Promise<void> {
+  await invokeNativeWhenAdmitted('viewport_reveal_item', { payload: { itemId } });
   const probe = await browser.tauri.execute(async ({ core }, expected) => {
     const viewport = document.querySelector<HTMLElement>('[data-testid="atlas-viewport"]');
     if (!viewport) throw new TypeError('Canvas viewport is unavailable');
     const viewportWidth = viewport.clientWidth;
     const viewportHeight = viewport.clientHeight;
-    await core.invoke('viewport_reveal_item', { payload: { itemId: expected } });
     const benchmark = await core.invoke('viewport_benchmark_snapshot');
     const hits = new Set<string>();
     for (let y = 8; y < viewportHeight - 8; y += 24) {
@@ -2519,9 +2575,7 @@ describe('Infinite Viewer native desktop smoke', () => {
       const app = $('[data-testid="atlas-app"]');
       await $('[data-testid="layout-canvas"]').click();
       await expect(app).toHaveAttribute('data-layout-mode', 'canvas');
-      await browser.tauri.execute(async ({ core }) => {
-        await core.invoke('viewport_reset_camera');
-      });
+      await resetNativeCameraForScene(nearA);
       await browser.waitUntil(
         async () => {
           const visibility = await browser.tauri.execute(async ({ core }) =>
@@ -2673,21 +2727,16 @@ describe('Infinite Viewer native desktop smoke', () => {
         if (typeof selectLocationSet !== 'function') throw new TypeError('Missing selectLocationSet bridge');
         Reflect.apply(selectLocationSet, bridge, [[locationKey]]);
       }, incoming);
-      await browser.tauri.execute(async ({ core }) => {
-        await core.invoke('viewport_reset_camera');
-      });
-      await waitForNativeSceneLocation(incoming);
+      await resetNativeCameraForScene(incoming);
 
+      await zoomNativeCanvasForInspection();
+      await invokeNativeWhenAdmitted('viewport_reveal_item', { payload: { itemId: incoming } });
       const dropped = await browser.tauri.execute(
         async ({ core }, payload) => {
           const viewport = document.querySelector<HTMLElement>('[data-testid="atlas-viewport"]');
           if (!viewport) throw new TypeError('Canvas viewport is unavailable');
           const startX = viewport.clientWidth * 0.5;
           const startY = viewport.clientHeight * 0.5;
-          await core.invoke('viewport_apply_input', {
-            batch: { events: [{ type: 'zoom', x: startX, y: startY, deltaLog2: 6 }] },
-          });
-          await core.invoke('viewport_reveal_item', { payload: { itemId: payload.incomingLocationKey } });
           const picked = await core.invoke('viewport_pick', { payload: { x: startX, y: startY } });
           if (Reflect.get(picked ?? {}, 'itemId') !== payload.incomingLocationKey) {
             throw new TypeError(
@@ -2827,10 +2876,7 @@ describe('Infinite Viewer native desktop smoke', () => {
         if (typeof selectLocationSet !== 'function') throw new TypeError('Missing selectLocationSet bridge');
         Reflect.apply(selectLocationSet, bridge, [[locationKey]]);
       }, panorama);
-      await browser.tauri.execute(async ({ core }) => {
-        await core.invoke('viewport_reset_camera');
-      });
-      await waitForNativeSceneLocation(panorama);
+      await resetNativeCameraForScene(panorama);
 
       const stored = await readLibraryCanvasRects();
       const storedPanorama = stored[panorama];
@@ -2847,17 +2893,7 @@ describe('Infinite Viewer native desktop smoke', () => {
       expect(canvasRectsOverlap(storedPanorama, storedPortrait)).toBe(true);
       expect(canvasRectsOverlap(storedPanorama, storedSquare)).toBe(true);
 
-      await browser.tauri.execute(async ({ core }) => {
-        const viewport = document.querySelector<HTMLElement>('[data-testid="atlas-viewport"]');
-        if (!viewport) throw new TypeError('Canvas viewport is unavailable');
-        await core.invoke('viewport_apply_input', {
-          batch: {
-            events: [
-              { type: 'zoom', x: viewport.clientWidth * 0.5, y: viewport.clientHeight * 0.5, deltaLog2: 6 },
-            ],
-          },
-        });
-      });
+      await zoomNativeCanvasForInspection();
       await revealAndPickNativeCanvasItem(panorama);
       await revealAndPickNativeCanvasItem(portrait);
       await revealAndPickNativeCanvasItem(square);
@@ -2950,21 +2986,8 @@ describe('Infinite Viewer native desktop smoke', () => {
         if (typeof selectLocationSet !== 'function') throw new TypeError('Missing selectLocationSet bridge');
         Reflect.apply(selectLocationSet, bridge, [[locationKey]]);
       }, nearA);
-      await browser.tauri.execute(async ({ core }) => {
-        await core.invoke('viewport_reset_camera');
-      });
-      await waitForNativeSceneLocation(nearA);
-      await browser.tauri.execute(async ({ core }) => {
-        const viewport = document.querySelector<HTMLElement>('[data-testid="atlas-viewport"]');
-        if (!viewport) throw new TypeError('Canvas viewport is unavailable');
-        await core.invoke('viewport_apply_input', {
-          batch: {
-            events: [
-              { type: 'zoom', x: viewport.clientWidth * 0.5, y: viewport.clientHeight * 0.5, deltaLog2: 6 },
-            ],
-          },
-        });
-      });
+      await resetNativeCameraForScene(nearA);
+      await zoomNativeCanvasForInspection();
       await revealAndPickNativeCanvasItem(nearA);
 
       const before = await readLibraryCanvasRects();
@@ -3124,25 +3147,20 @@ describe('Infinite Viewer native desktop smoke', () => {
         },
         [nearA, nearB],
       );
-      await browser.tauri.execute(async ({ core }) => {
-        await core.invoke('viewport_reset_camera');
-      });
-      await waitForNativeSceneLocation(nearA);
+      await resetNativeCameraForScene(nearA);
       const beforeMove = await readLibraryCanvasRects();
       if (!beforeMove[nearA] || !beforeMove[nearB]) {
         throw new TypeError('Canvas undo fixture did not expose starting rectangles');
       }
 
+      await zoomNativeCanvasForInspection();
+      await invokeNativeWhenAdmitted('viewport_reveal_item', { payload: { itemId: nearA } });
       const moved = await browser.tauri.execute(
         async ({ core }, payload) => {
           const viewport = document.querySelector<HTMLElement>('[data-testid="atlas-viewport"]');
           if (!viewport) throw new TypeError('Canvas viewport is unavailable');
           const startX = viewport.clientWidth * 0.5;
           const startY = viewport.clientHeight * 0.5;
-          await core.invoke('viewport_apply_input', {
-            batch: { events: [{ type: 'zoom', x: startX, y: startY, deltaLog2: 6 }] },
-          });
-          await core.invoke('viewport_reveal_item', { payload: { itemId: payload.anchorLocationKey } });
           const picked = await core.invoke('viewport_pick', { payload: { x: startX, y: startY } });
           if (Reflect.get(picked ?? {}, 'itemId') !== payload.anchorLocationKey) {
             throw new TypeError(
