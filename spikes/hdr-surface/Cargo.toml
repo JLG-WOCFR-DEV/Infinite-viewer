@@ -1,0 +1,51 @@
+[package]
+name = "hdr-surface-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Phase 0 spike 1: a native wgpu 30 HDR surface under a GPUI window."
+
+# Standalone on purpose: never joins the root workspace or touches the root Cargo.lock.
+[workspace]
+
+[dependencies]
+# gpui-pre 0.3.9 is the crates.io snapshot of zed@93d745668805029476e6d7fbb19652116fed51de
+# (2026-10-10). The macOS window and Metal renderer sources are byte-identical to that rev
+# (see REPORT.md). Same snapshot as spike 2 (gpui-chrome), so both spikes compose.
+gpui = { package = "gpui-pre", version = "=0.3.9" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.9" }
+wgpu = "=30.0.1"
+raw-window-handle = "0.6"
+pollster = "0.4"
+bytemuck = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+half = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.4"
+objc2-foundation = { version = "0.3.2", features = ["NSGeometry", "NSString", "NSValue", "NSThread"] }
+objc2-app-kit = { version = "0.3.2", features = ["NSView", "NSWindow", "NSScreen", "NSResponder", "NSGraphics", "NSApplication", "objc2-quartz-core"] }
+objc2-quartz-core = { version = "0.3.2", features = ["CALayer", "CAMetalLayer", "CATransaction", "objc2-core-foundation", "objc2-metal"] }
+objc2-metal = "0.3.2"
+objc2-core-foundation = { version = "0.3.2", features = ["CFCGTypes"] }
+objc2-core-graphics = { version = "0.3.2", features = ["CGColorSpace"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_DirectComposition",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_Graphics_Gdi",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_System_Com",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+
+[profile.release]
+debug = "line-tables-only"
