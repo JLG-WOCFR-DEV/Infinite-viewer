@@ -127,6 +127,9 @@ fn fxhash(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3))
 }
 
+/// Forces the plain moxcms ICC → linear Rec.2020 transform (to measure its clamping).
+pub static FULL_MOXCMS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Linear Rec.2020 destination profile for moxcms (identity TRC).
 #[must_use]
 pub fn linear_rec2020_profile() -> ColorProfile {
@@ -144,6 +147,28 @@ pub fn linear_rec2020_profile() -> ColorProfile {
 /// Fails when the profile cannot be parsed or transformed.
 pub fn icc_to_linear_rec2020(icc: &[u8], rgba: &[f32]) -> Result<Vec<f32>, String> {
     let src = ColorProfile::new_from_slice(icc).map_err(|e| format!("ICC parse: {e:?}"))?;
+    if src.is_matrix_shaper() && !FULL_MOXCMS.load(std::sync::atomic::Ordering::Relaxed) {
+        // moxcms clamps its output to the destination gamut (P3 red is 0.0012 outside Rec.2020):
+        // linearise with moxcms' own TRC evaluators, then apply the PCS matrix unclamped.
+        let eval = |trc: &Option<ToneReprCurve>| {
+            trc.as_ref().ok_or("matrix-shaper profile without TRC".to_owned())?.make_linear_evaluator().map_err(|e| format!("ICC TRC: {e:?}"))
+        };
+        let curves = [eval(&src.red_trc)?, eval(&src.green_trc)?, eval(&src.blue_trc)?];
+        let mut linear = rgba.to_vec();
+        for px in linear.chunks_exact_mut(4) {
+            for c in 0..3 {
+                px[c] = curves[c].evaluate_value(px[c]);
+            }
+        }
+        let m = src.transform_matrix(&linear_rec2020_profile()).v.map(|r| r.map(|v| v as f32));
+        for px in linear.chunks_exact_mut(4) {
+            let (r, g, b) = (px[0], px[1], px[2]);
+            for c in 0..3 {
+                px[c] = m[c][0] * r + m[c][1] * g + m[c][2] * b;
+            }
+        }
+        return Ok(linear);
+    }
     let dst = linear_rec2020_profile();
     let options = TransformOptions {
         rendering_intent: RenderingIntent::RelativeColorimetric,
@@ -234,6 +259,17 @@ pub fn decode_tiff(bytes: &[u8]) -> DecodeResult {
     let pixels = to_working(w, h, &samples, Transfer::Srgb, Primaries::Srgb);
     let signal = ColorSignal::Assumed { reason: "no ICC: sRGB" };
     Ok(finish(w, h, pixels, SourceEncoding { codec: "tiff", bits_per_sample: bits, float_samples: float, signal, content_peak_nits: None }, None))
+}
+
+/// TIFF through the plain moxcms ICC → linear Rec.2020 transform (measures its gamut clamp).
+///
+/// # Errors
+/// Fails on malformed TIFF.
+pub fn decode_tiff_full_moxcms(bytes: &[u8]) -> DecodeResult {
+    FULL_MOXCMS.store(true, std::sync::atomic::Ordering::Relaxed);
+    let result = decode_tiff(bytes);
+    FULL_MOXCMS.store(false, std::sync::atomic::Ordering::Relaxed);
+    result
 }
 
 /// OpenEXR through `image`: scene-linear, Rec.709 primaries assumed (the `chromaticities`

@@ -440,6 +440,7 @@ dependencies = [
  "serde_json",
  "wgpu",
  "zstd",
+ "zune-core",
  "zune-jpegxl",
 ]
 

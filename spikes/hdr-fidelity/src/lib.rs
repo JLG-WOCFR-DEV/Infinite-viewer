@@ -6,3 +6,5 @@ pub mod decode;
 pub mod gainmap;
 pub mod gpu;
 pub mod transform;
+pub mod fidelity;
+pub mod fixtures;

@@ -25,6 +25,7 @@ serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"
 wgpu = "30.0.0"
 zstd = "0.13"
+zune-core = "0.5"
 zune-jpegxl = "0.5.2"
 
 [profile.release]
