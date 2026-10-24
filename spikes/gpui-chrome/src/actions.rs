@@ -1,0 +1,19 @@
+gpui_kit::actions!(
+    chrome,
+    [
+        About,
+        FirstImage,
+        FocusSearch,
+        LastImage,
+        OpenPalette,
+        OpenPreferences,
+        Quit,
+        RenameSelection,
+        ShowShortcutHelp,
+        ToggleFavorite,
+        ToggleInspector,
+        ToggleSidebar,
+        ToggleTheme,
+        TrashSelection,
+    ]
+);
