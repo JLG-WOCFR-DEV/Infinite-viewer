@@ -11,7 +11,7 @@ mod windows;
 #[cfg(target_os = "linux")]
 pub use linux::{NativeLayer, layer_events};
 #[cfg(target_os = "macos")]
-pub use macos::{NativeLayer, display_inventory, layer_events};
+pub use macos::{Driver, NativeLayer, display_inventory, layer_events};
 #[cfg(windows)]
 pub use windows::{NativeLayer, layer_events};
 
@@ -164,6 +164,8 @@ pub struct HdrViewport {
     start: Instant,
     last_rect: Option<(LogicalRect, f32)>,
     pub animate: bool,
+    /// The last present failed (occluded window, lost surface): re-render on the next poll.
+    pub needs_retry: bool,
     hdr_info: HdrInfoReport,
 }
 
@@ -322,6 +324,7 @@ impl HdrViewport {
             start: Instant::now(),
             last_rect: None,
             animate: false,
+            needs_retry: false,
             hdr_info: HdrInfoReport::default(),
         };
         viewport.refresh_hdr_info();
@@ -388,6 +391,7 @@ impl HdrViewport {
         let mut presented = false;
         if changed || force || reconfigured {
             presented = self.render_and_present(None).is_some();
+            self.needs_retry = !presented;
             self.frame = self.frame.wrapping_add(1);
         }
         self.last_rect = Some((rect, scale));
@@ -402,6 +406,28 @@ impl HdrViewport {
             presented,
             sync_us: started.elapsed().as_micros() as u64,
             native,
+            headroom: self.hdr_info.tone_map_headroom,
+        }
+    }
+
+    /// Renders a frame at the current geometry without any GPUI involvement (the chrome stays
+    /// idle). Used with transactional presents off, as an engine-owned render loop would.
+    pub fn render_independent(&mut self) -> FrameRecord {
+        let started = Instant::now();
+        let presented = self.render_and_present(None).is_some();
+        self.frame = self.frame.wrapping_add(1);
+        let (rect, scale) = self.last_rect.unwrap_or_default();
+        FrameRecord {
+            t_us: self.start.elapsed().as_micros() as u64,
+            frame: self.frame,
+            logical: rect,
+            scale,
+            expected_px: [self.config.width, self.config.height],
+            drawable_px: [self.config.width, self.config.height],
+            reconfigured: false,
+            presented,
+            sync_us: started.elapsed().as_micros() as u64,
+            native: NativeSyncInfo::default(),
             headroom: self.hdr_info.tone_map_headroom,
         }
     }

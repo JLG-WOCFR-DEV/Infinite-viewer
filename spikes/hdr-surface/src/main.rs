@@ -3,7 +3,7 @@
 //!
 //! Keys (GPUI receives them; the HDR layer never does):
 //!   s  toggle sidebar      a  toggle animated flicker probe      p  toggle popup over the viewport
-//!   r  GPU readback        d  dump measurements JSON              q  quit
+//!   r  GPU readback        d  dump measurements JSON              escape  quit
 //!
 //! `SPIKE_AUTOTEST=1` runs the scripted scenario and writes JSON to `SPIKE_OUT` (a directory).
 
@@ -15,7 +15,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, App, Bounds, Context, FocusHandle, KeyDownEvent, KeyUpEvent, MouseDownEvent, MouseMoveEvent,
+    App, Bounds, Context, FocusHandle, KeyDownEvent, KeyUpEvent, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, PinchEvent, Pixels, Render, ScrollWheelEvent, SharedString, Window, WindowBackgroundAppearance,
     WindowBounds, WindowHandle, WindowKind, WindowOptions, canvas, div, point, prelude::*, px, rgb, rgba, size,
 };
@@ -63,6 +63,8 @@ pub struct Spike {
     phase: &'static str,
     force_render: bool,
     viewport: Option<Bounds<Pixels>>,
+    /// Number of GPUI frames that painted the viewport.
+    gpui_paints: u64,
     readback: Option<(Option<ReadbackReport>, ReadbackReport)>,
     started: Instant,
     report: report::Report,
@@ -79,11 +81,11 @@ impl Spike {
                 cx.background_executor().timer(Duration::from_millis(500)).await;
                 let alive = this.update_in(cx, |this, _window, cx| {
                     if let Some(hdr) = this.hdr.as_mut()
-                        && hdr.refresh_hdr_info()
+                        && (hdr.refresh_hdr_info() || std::mem::take(&mut hdr.needs_retry))
                     {
                         this.force_render = true;
                         this.report.note(format!(
-                            "headroom changed to {:?} at {:.1}s",
+                            "headroom poll: {:?} at {:.1}s (re-rendered)",
                             hdr.hdr_info().tone_map_headroom,
                             this.started.elapsed().as_secs_f32()
                         ));
@@ -112,6 +114,7 @@ impl Spike {
             phase: "interactive",
             force_render: false,
             viewport: None,
+            gpui_paints: 0,
             readback: None,
             started: Instant::now(),
             report: report::Report::default(),
@@ -120,6 +123,7 @@ impl Spike {
 
     fn paint_viewport(&mut self, bounds: Bounds<Pixels>, window: &mut Window, _cx: &mut Context<Self>) {
         self.viewport = Some(bounds);
+        self.gpui_paints += 1;
         if self.hdr.is_none() && self.hdr_error.is_none() {
             match NativeLayer::create(window).and_then(HdrViewport::new) {
                 Ok(hdr) => self.hdr = Some(hdr),
@@ -136,12 +140,14 @@ impl Spike {
             width: bounds.size.width.as_f32(),
             height: bounds.size.height.as_f32(),
         };
-        let force = std::mem::take(&mut self.force_render) || hdr.animate;
+        // In the engine-owned phase the HDR layer animates on its own; GPUI must stay idle.
+        let gpui_drives_animation = hdr.animate && self.phase != "animate_independent";
+        let force = std::mem::take(&mut self.force_render) || gpui_drives_animation;
         let record = hdr.sync(rect, window.scale_factor(), force);
         if self.frames.len() < 200_000 {
             self.frames.push(TaggedFrame { phase: self.phase, record });
         }
-        if hdr.animate {
+        if gpui_drives_animation {
             window.request_animation_frame();
         }
 
@@ -198,8 +204,9 @@ impl Spike {
     fn toggle_animate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(hdr) = self.hdr.as_mut() {
             hdr.animate = !hdr.animate;
-            window.request_animation_frame();
         }
+        // The viewport paint requests further animation frames while animating.
+        let _ = window;
         cx.notify();
     }
 
@@ -210,22 +217,15 @@ impl Spike {
             return;
         }
         let Some(viewport) = self.viewport else { return };
-        let parent: AnyWindowHandle = window.window_handle();
-        // Anchored to a rect straddling the HDR ramp, so the popup covers > 1.0 content.
-        let anchor_rect = Bounds::new(viewport.origin + point(px(40.0), px(30.0)), size(px(1.0), px(1.0)));
+        // `WindowKind::AnchoredPopup` returns "popups are not supported on this platform" on macOS
+        // in this GPUI rev, so use a plain `PopUp` window placed in global coordinates over the
+        // HDR ramp (so it covers > 1.0 content).
+        let origin = window.bounds().origin + viewport.origin + point(px(40.0), px(30.0));
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.0), px(0.0)), size(px(300.0), px(190.0))))),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, size(px(300.0), px(190.0))))),
             titlebar: None,
             focus: false,
-            kind: WindowKind::AnchoredPopup(gpui::popup::PopupOptions {
-                parent,
-                anchor_rect,
-                anchor: gpui::popup::PopupAnchor::TopLeft,
-                gravity: gpui::popup::PopupGravity::BottomRight,
-                constraint_adjustment: gpui::popup::PopupConstraintAdjustment::empty(),
-                offset: point(px(0.0), px(0.0)),
-                grab: false,
-            }),
+            kind: WindowKind::PopUp,
             window_background: WindowBackgroundAppearance::Transparent,
             is_movable: false,
             ..Default::default()
@@ -259,7 +259,7 @@ impl Spike {
                 self.report.note(format!("wrote {path}"));
                 cx.notify();
             }
-            "q" => cx.quit(),
+            "escape" => cx.quit(),
             _ => {}
         }
     }

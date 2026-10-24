@@ -203,7 +203,18 @@ pub fn spawn_autotest(window: &mut Window, cx: &mut Context<Spike>) {
             return;
         };
 
+        driver.float_above_others();
+        sleep(300).await;
+        let _ = this.update(cx, |this, cx| {
+            this.report.note(format!("window occlusion visible: {}, key: {}", driver.occlusion_visible(), driver.is_key()));
+            this.force_render = true;
+            cx.notify();
+        });
+        sleep(200).await;
+
         // 1. Static frame + readback.
+
+        eprintln!("[spike] step 1");
         let _ = this.update(cx, |this, cx| {
             this.phase = "readback";
             this.run_readback();
@@ -212,6 +223,8 @@ pub fn spawn_autotest(window: &mut Window, cx: &mut Context<Spike>) {
         sleep(300).await;
 
         // 2. Input routing: synthetic AppKit events at the centre of the HDR viewport.
+
+        eprintln!("[spike] step 2");
         let centre = this
             .update(cx, |this, _| {
                 this.phase = "input";
@@ -223,7 +236,25 @@ pub fn spawn_autotest(window: &mut Window, cx: &mut Context<Spike>) {
             .ok()
             .flatten()
             .unwrap_or((600.0, 400.0));
+        eprintln!("[spike] sending input at {centre:?}");
         let sent = driver.send_synthetic_input(centre);
+        let _ = this.update(cx, |this, _| {
+            if let (Some(hdr), Some(b)) = (this.hdr.as_ref(), this.viewport) {
+                let rect = crate::hdr::LogicalRect {
+                    x: b.origin.x.as_f32(),
+                    y: b.origin.y.as_f32(),
+                    width: b.size.width.as_f32(),
+                    height: b.size.height.as_f32(),
+                };
+                let (gpui, ours, other) = driver.hit_test_grid(rect, hdr.native());
+                this.report.note(format!(
+                    "AppKit hitTest over 20x20 viewport grid: GPUI view {gpui}, HDR view {ours}, other {other}"
+                ));
+            }
+        });
+        // A sidebar point too: GPUI must see it, and it is outside the viewport rect.
+        let sent = sent + driver.send_synthetic_input((60.0, 200.0));
+        eprintln!("[spike] sent {sent}");
         sleep(300).await;
         let _ = this.update(cx, |this, _| {
             let gpui = this.input.borrow().clone();
@@ -235,6 +266,8 @@ pub fn spawn_autotest(window: &mut Window, cx: &mut Context<Spike>) {
         });
 
         // 3. Flicker probe: continuous animation for 3 s.
+
+        eprintln!("[spike] step 3");
         let _ = this.update_in(cx, |this, window, cx| {
             this.phase = "animate";
             this.toggle_animate(window, cx);
@@ -242,7 +275,40 @@ pub fn spawn_autotest(window: &mut Window, cx: &mut Context<Spike>) {
         sleep(3000).await;
         let _ = this.update_in(cx, |this, window, cx| this.toggle_animate(window, cx));
 
+        // 3b. Engine-owned animation: the HDR layer renders on its own cadence, asynchronous
+        // presents, and GPUI does not render at all.
+        let paints_before = this.update(cx, |this, _| {
+            this.phase = "animate_independent";
+            if let Some(hdr) = this.hdr.as_mut() {
+                hdr.animate = true;
+                hdr.native().set_transactional(false);
+            }
+            this.gpui_paints
+        });
+        for _ in 0..180 {
+            let _ = this.update(cx, |this, _| {
+                if let Some(hdr) = this.hdr.as_mut() {
+                    let record = hdr.render_independent();
+                    this.frames.push(crate::TaggedFrame { phase: this.phase, record });
+                }
+            });
+            sleep(16).await;
+        }
+        let _ = this.update(cx, |this, cx| {
+            if let Some(hdr) = this.hdr.as_mut() {
+                hdr.animate = false;
+                hdr.native().set_transactional(true);
+            }
+            let gpui = this.gpui_paints - paints_before.unwrap_or(0);
+            this.report.note(format!("independent animation: 180 HDR frames, {gpui} GPUI viewport paints meanwhile"));
+            this.force_render = true;
+            cx.notify();
+        });
+        sleep(200).await;
+
         // 4. Layout-only geometry change: sidebar width sweep, one step per ~frame.
+
+        eprintln!("[spike] step 4");
         let _ = this.update(cx, |this, _| this.phase = "sidebar_sweep");
         for step in 0..120u32 {
             let _ = this.update(cx, |this, cx| {
@@ -258,6 +324,8 @@ pub fn spawn_autotest(window: &mut Window, cx: &mut Context<Spike>) {
         sleep(200).await;
 
         // 5. Programmatic window resize sweep (setFrame:display:YES), one step per ~frame.
+
+        eprintln!("[spike] step 5");
         let _ = this.update(cx, |this, _| this.phase = "resize_sweep");
         let (w0, h0) = driver.window_content_size();
         let sweep_started = Instant::now();
@@ -270,7 +338,23 @@ pub fn spawn_autotest(window: &mut Window, cx: &mut Context<Spike>) {
         let sweep_ms = sweep_started.elapsed().as_secs_f64() * 1000.0;
         sleep(300).await;
 
+        // 5b. Real AppKit live resize: paced corner drag through the window server.
+        let _ = this.update(cx, |this, _| this.phase = "live_resize_drag");
+        // Resize corner: the hit region straddles the frame edge; try inside it first.
+        driver.live_resize_drag((-2.0, 2.0), -240.0, -150.0, 180, Duration::from_millis(16));
+        sleep(400).await;
+        let (w1, h1) = driver.window_content_size();
+        let _ = this.update(cx, |this, _| {
+            this.report.note(format!("window key at end of input/animation phases: {}", driver.is_key()));
+            this.report.note(format!(
+                "live-resize drag done; content {w0}x{h0} -> {w1}x{h1}; CGPreflightPostEventAccess = {}",
+                crate::hdr::Driver::can_post_events()
+            ));
+        });
+
         // 6. GPUI popup window over the viewport.
+
+        eprintln!("[spike] step 6");
         let _ = this.update_in(cx, |this, window, cx| {
             this.phase = "popup";
             this.report.note(format!("resize sweep took {sweep_ms:.0} ms"));

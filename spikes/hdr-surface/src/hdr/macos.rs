@@ -167,6 +167,12 @@ impl NativeLayer {
         }
     }
 
+    /// Transactional presents tie our drawable to the CA commit of the current main-thread pass.
+    /// Wanted while GPUI changes geometry; unnecessary (and a main-thread stall) otherwise.
+    pub fn set_transactional(&self, on: bool) {
+        self.layer.setPresentsWithTransaction(on);
+    }
+
     /// Native diagnostics for the report: the sibling order and layer flags.
     pub fn describe(&self) -> serde_json::Value {
         let subviews = self.content_view.subviews();
@@ -227,6 +233,7 @@ impl Driver {
         let number = window.windowNumber();
         let app = NSApplication::sharedApplication(self.mtm);
         let mut sent = 0;
+        let groups = std::env::var("SPIKE_INPUT").unwrap_or_else(|_| "mouse,scroll,keys".to_owned());
         let mouse = |kind: NSEventType| {
             NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
                 kind,
@@ -240,7 +247,7 @@ impl Driver {
                 1.0,
             )
         };
-        for kind in [
+        for kind in if groups.contains("mouse") { &[
             NSEventType::MouseMoved,
             NSEventType::LeftMouseDown,
             NSEventType::LeftMouseDragged,
@@ -248,18 +255,19 @@ impl Driver {
             NSEventType::RightMouseDown,
             NSEventType::RightMouseUp,
             NSEventType::MouseMoved,
-        ] {
+        ][..] } else { &[][..] } {
+            let kind = *kind;
             if let Some(event) = mouse(kind) {
                 window.sendEvent(&event);
                 sent += 1;
             }
         }
-        // Scroll: built from a CGEvent, positioned in global display coordinates.
-        let screen_point = window.convertPointToScreen(location);
+        // Scroll: there is no public NSEvent constructor, so build it from a CGEvent.
         let main_height = objc2_app_kit::NSScreen::screens(self.mtm)
             .firstObject()
             .map_or(0.0, |screen| screen.frame().size.height);
-        for delta in [-3, 3, -1] {
+        for delta in if groups.contains("scroll") { &[-3, 3, -1][..] } else { &[][..] } {
+            let delta = *delta;
             let event = {
                 objc2_core_graphics::CGEvent::new_scroll_wheel_event2(
                     None,
@@ -271,9 +279,12 @@ impl Driver {
                 )
             };
             if let Some(event) = event {
+                // A CGEvent-born NSEvent has no window, so AppKit reports its CG location (flipped
+                // against the main screen) as `locationInWindow`. Encode the window-relative point
+                // that way, then hand it to the window: NSWindow hit-tests it like a real scroll.
                 objc2_core_graphics::CGEvent::set_location(
                     Some(&event),
-                    objc2_core_foundation::CGPoint::new(screen_point.x, main_height - screen_point.y),
+                    objc2_core_foundation::CGPoint::new(location.x, main_height - location.y),
                 );
                 if let Some(ns_event) = NSEvent::eventWithCGEvent(&event) {
                     window.sendEvent(&ns_event);
@@ -281,13 +292,15 @@ impl Driver {
                 }
             }
         }
-        // Keys go to the first responder (GPUI's view); `a`, `Escape`-free so nothing dismisses.
-        for (kind, chars, code) in [
-            (NSEventType::KeyDown, "a", 0u16),
-            (NSEventType::KeyUp, "a", 0u16),
+        // Keys go to the first responder (GPUI's view). GPUI derives the key from the key code
+        // and the active layout, so only use codes that are `j`/`k` on both QWERTY and AZERTY
+        // (code 0 is `q` on AZERTY, which would hit the quit binding).
+        for &(kind, chars, code) in if groups.contains("keys") { &[
             (NSEventType::KeyDown, "j", 38u16),
             (NSEventType::KeyUp, "j", 38u16),
-        ] {
+            (NSEventType::KeyDown, "k", 40u16),
+            (NSEventType::KeyUp, "k", 40u16),
+        ][..] } else { &[][..] } {
             let chars = NSString::from_str(chars);
             let event = {
                 NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
@@ -321,6 +334,101 @@ impl Driver {
         frame.size = NSSize::new(width, height + chrome_height);
         frame.origin.y = top - frame.size.height;
         window.setFrame_display(frame, true);
+    }
+
+    /// Asks AppKit which view it would deliver a mouse event to, for a grid of points across
+    /// `rect` (GPUI logical coordinates). Returns (hits on GPUI's view, hits on the HDR view,
+    /// hits elsewhere).
+    pub fn hit_test_grid(&self, rect: LogicalRect, host: &NativeLayer) -> (u32, u32, u32) {
+        let Some(frame_view) = (unsafe { self.content_view.superview() }) else { return (0, 0, 0) };
+        let content_height = self.content_view.bounds().size.height;
+        let (mut gpui, mut ours, mut other) = (0, 0, 0);
+        for iy in 0..20 {
+            for ix in 0..20 {
+                let x = f64::from(rect.x) + f64::from(rect.width) * (f64::from(ix) + 0.5) / 20.0;
+                let y = f64::from(rect.y) + f64::from(rect.height) * (f64::from(iy) + 0.5) / 20.0;
+                let in_content = NSPoint::new(x, content_height - y);
+                let in_frame = self.content_view.convertPoint_toView(in_content, Some(&frame_view));
+                match frame_view.hitTest(in_frame) {
+                    Some(view) if std::ptr::eq(Retained::as_ptr(&view), Retained::as_ptr(&host.host_view)) => gpui += 1,
+                    Some(view) if std::ptr::eq(Retained::as_ptr(&view), Retained::as_ptr(&host.view).cast()) => ours += 1,
+                    _ => other += 1,
+                }
+            }
+        }
+        (gpui, ours, other)
+    }
+
+    /// Event-posting permission (needed for CGEventPost / CGEventPostToPid to be delivered).
+    pub fn can_post_events() -> bool {
+        objc2_core_graphics::CGPreflightPostEventAccess()
+    }
+
+    /// A real AppKit live resize: `mouseDown` on the bottom-right resize corner is sent on the main
+    /// thread, which enters AppKit's own resize tracking loop (`inLiveResize`); a background
+    /// thread paces `LeftMouseDragged` events into the application queue that loop drains, then a
+    /// `LeftMouseUp`. Blocks (inside AppKit's loop) until the drag ends.
+    pub fn live_resize_drag(&self, corner: (f64, f64), dx: f64, dy: f64, steps: u32, interval: std::time::Duration) {
+        struct SendPtr(*const NSApplication);
+        unsafe impl Send for SendPtr {}
+        let frame = self.window.frame();
+        let start = NSPoint::new(frame.size.width + corner.0, corner.1);
+        let number = self.window.windowNumber();
+        let app = SendPtr(Retained::as_ptr(&NSApplication::sharedApplication(self.mtm)));
+        let make = move |kind: NSEventType, at: NSPoint| {
+            NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                kind,
+                at,
+                NSEventModifierFlags::empty(),
+                0.0,
+                number,
+                None,
+                0,
+                1,
+                1.0,
+            )
+        };
+        let poster = std::thread::spawn(move || {
+            let app = app;
+            for i in 1..=steps {
+                std::thread::sleep(interval);
+                let t = f64::from(i) / f64::from(steps);
+                // Out and back, so the window ends where it started.
+                let k = 1.0 - (2.0 * t - 1.0).abs();
+                if let Some(event) = make(NSEventType::LeftMouseDragged, NSPoint::new(start.x + dx * k, start.y - dy * k)) {
+                    // SAFETY: -[NSApplication postEvent:atStart:] is documented as callable from
+                    // secondary threads; the application object outlives the process.
+                    let _: () = unsafe { msg_send![&*app.0, postEvent: &*event, atStart: false] };
+                }
+            }
+            std::thread::sleep(interval);
+            if let Some(event) = make(NSEventType::LeftMouseUp, start) {
+                let _: () = unsafe { msg_send![&*app.0, postEvent: &*event, atStart: false] };
+            }
+        });
+        if let Some(down) = make(NSEventType::LeftMouseDown, start) {
+            self.window.sendEvent(&down);
+        }
+        let _joined = poster.join();
+    }
+
+    /// Keeps the window visible above other apps for the scripted run: wgpu refuses to acquire
+    /// drawables (`Occluded`) while `NSWindow.occlusionState` is not visible.
+    pub fn float_above_others(&self) {
+        self.window.setLevel(objc2_app_kit::NSFloatingWindowLevel);
+        self.window.orderFrontRegardless();
+        // Key + active, otherwise GPUI throttles the window to its inactive frame interval.
+        #[allow(deprecated)]
+        NSApplication::sharedApplication(self.mtm).activateIgnoringOtherApps(true);
+        self.window.makeKeyAndOrderFront(None);
+    }
+
+    pub fn is_key(&self) -> bool {
+        self.window.isKeyWindow()
+    }
+
+    pub fn occlusion_visible(&self) -> bool {
+        self.window.occlusionState().contains(objc2_app_kit::NSWindowOcclusionState::Visible)
     }
 
     pub fn window_content_size(&self) -> (f64, f64) {
