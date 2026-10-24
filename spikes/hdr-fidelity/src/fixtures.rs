@@ -363,12 +363,17 @@ pub fn nits_of(relative: f64) -> f64 {
 /// `identity_matrix`: GBR planes (MC 0) isolate codec precision from YUV conversion.
 #[must_use]
 pub fn avif10(chart: &Chart, transfer_cicp: u8, identity_matrix: bool, quantizer: usize) -> Vec<u8> {
-    use rav1e::prelude::*;
     let (w, h) = chart.size();
+    avif10_raster(w, h, chart.raster().into_iter().map(|p| [p[0], p[1], p[2]]), transfer_cicp, identity_matrix, quantizer)
+}
+
+/// Same as `avif10` for an arbitrary raster of RGB signal values (row-major).
+#[must_use]
+pub fn avif10_raster(w: u32, h: u32, raster: impl Iterator<Item = Rgb>, transfer_cicp: u8, identity_matrix: bool, quantizer: usize) -> Vec<u8> {
+    use rav1e::prelude::*;
     let (kr, kb) = (0.2627, 0.0593);
-    let raster = chart.raster();
     let mut planes = [vec![0u16; (w * h) as usize], vec![0u16; (w * h) as usize], vec![0u16; (w * h) as usize]];
-    for (i, p) in raster.iter().enumerate() {
+    for (i, p) in raster.enumerate() {
         let (r, g, b) = (p[0], p[1], p[2]);
         let q = |v: f64| (v * 1023.0).round().clamp(0.0, 1023.0) as u16;
         if identity_matrix {
@@ -384,7 +389,7 @@ pub fn avif10(chart: &Chart, transfer_cicp: u8, identity_matrix: bool, quantizer
     }
     let transfer = if transfer_cicp == 18 { TransferCharacteristics::HLG } else { TransferCharacteristics::SMPTE2084 };
     let matrix = if identity_matrix { MatrixCoefficients::Identity } else { MatrixCoefficients::BT2020NCL };
-    let cfg = Config::new().with_encoder_config(EncoderConfig {
+    let cfg = Config::new().with_threads(10).with_encoder_config(EncoderConfig {
         width: w as usize,
         height: h as usize,
         bit_depth: 10,
@@ -394,7 +399,8 @@ pub fn avif10(chart: &Chart, transfer_cicp: u8, identity_matrix: bool, quantizer
         still_picture: true,
         quantizer,
         min_quantizer: quantizer as u8,
-        speed_settings: SpeedSettings::from_preset(8),
+        speed_settings: SpeedSettings::from_preset(10),
+        tiles: 16,
         ..Default::default()
     });
     let Ok(mut ctx) = cfg.new_context::<u16>() else { return Vec::new() };

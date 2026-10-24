@@ -2,7 +2,47 @@
 
 use std::path::PathBuf;
 
-use hdr_fidelity_spike::{fidelity, gpu::Gpu};
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::Ordering;
+
+use hdr_fidelity_spike::{bench, fidelity, gpu::Gpu};
+
+/// Counts live heap bytes so the bench can report peak memory per sample.
+struct Counting;
+
+// SAFETY: forwards to the system allocator; only adds relaxed atomic bookkeeping.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: same contract as the caller's.
+        let ptr = unsafe { System.alloc(layout) };
+        if !ptr.is_null() {
+            let now = bench::CURRENT.fetch_add(layout.size(), Ordering::Relaxed) + layout.size();
+            bench::PEAK.fetch_max(now, Ordering::Relaxed);
+        }
+        ptr
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: same contract as the caller's.
+        unsafe { System.dealloc(ptr, layout) };
+        bench::CURRENT.fetch_sub(layout.size(), Ordering::Relaxed);
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: same contract as the caller's.
+        let out = unsafe { System.realloc(ptr, layout, new_size) };
+        if !out.is_null() {
+            if new_size >= layout.size() {
+                let now = bench::CURRENT.fetch_add(new_size - layout.size(), Ordering::Relaxed) + new_size - layout.size();
+                bench::PEAK.fetch_max(now, Ordering::Relaxed);
+            } else {
+                bench::CURRENT.fetch_sub(layout.size() - new_size, Ordering::Relaxed);
+            }
+        }
+        out
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
 
 fn main() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
@@ -11,6 +51,8 @@ fn main() -> Result<(), String> {
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     match command.as_str() {
         "fidelity" => run_fidelity(&out),
+        "bench" => run_bench(&out, false),
+        "bench-quick" => run_bench(&out, true),
         other => Err(format!("unknown command {other}")),
     }
 }
@@ -74,6 +116,54 @@ fn run_fidelity(out: &std::path::Path) -> Result<(), String> {
         "apple": apple,
     });
     let path = out.join("fidelity.json");
+    std::fs::write(&path, serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    eprintln!("wrote {}", path.display());
+    Ok(())
+}
+
+fn command(program: &str, args: &[&str]) -> String {
+    std::process::Command::new(program)
+        .args(args)
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        .unwrap_or_default()
+}
+
+/// e.g. `macos-27.0.1-arm64-apple-m4-24gb` (no host name, no user paths).
+fn machine() -> String {
+    let os = command("sw_vers", &["-productVersion"]);
+    let cpu = command("sysctl", &["-n", "machdep.cpu.brand_string"]).to_lowercase().replace(' ', "-");
+    let mem: u64 = command("sysctl", &["-n", "hw.memsize"]).parse().unwrap_or(0);
+    format!("macos-{os}-{}-{cpu}-{}gb", std::env::consts::ARCH.replace("aarch64", "arm64"), mem >> 30)
+}
+
+fn run_bench(out: &std::path::Path, quick: bool) -> Result<(), String> {
+    let gpu = Gpu::new().ok();
+    let started = std::time::Instant::now();
+    let (scenarios, notes) = bench::run(gpu.as_ref(), quick);
+    for n in &notes {
+        eprintln!("note: {n}");
+    }
+    let dirty = !command("git", &["status", "--porcelain", "--", "."]).is_empty();
+    let report = serde_json::json!({
+        "schemaVersion": 1,
+        "reportKind": "aggregate",
+        "benchmark": "phase0-hdr-fidelity-costs",
+        "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
+        "releaseBuild": !cfg!(debug_assertions),
+        "machine": machine(),
+        "adapter": gpu.as_ref().map(|g| g.adapter.clone()),
+        "gitSha": command("git", &["rev-parse", "HEAD"]),
+        "gitDirty": dirty,
+        "rust": command("rustc", &["--version"]),
+        "generatedAtUnixMs": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()),
+        "totalDurationMs": started.elapsed().as_secs_f64() * 1e3,
+        "quantileMethod": "nearest-rank; with n < 100 samples p99 equals max",
+        "content": "synthetic photo-like scene (fBm + HDR highlights + 0.6 % per-pixel noise), no personal images",
+        "scenarios": scenarios,
+        "notes": notes,
+    });
+    let path = out.join(if quick { "costs-quick.json" } else { "costs.json" });
     std::fs::write(&path, serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     eprintln!("wrote {}", path.display());
     Ok(())

@@ -101,6 +101,38 @@ fn to_working(width: u32, height: u32, rgba: &[f32], transfer: Transfer, primari
     out
 }
 
+/// 16-bit integer fast path: per-channel transfer through a 65 536-entry table, no f32 copy of
+/// the whole image (peak memory = source u16 buffer + f16 output).
+#[must_use]
+pub fn to_working_u16(width: u32, height: u32, rgba: &[u16], transfer: Transfer, primaries: Primaries) -> Vec<f16> {
+    if transfer == Transfer::Hlg {
+        let f: Vec<f32> = rgba.iter().map(|v| f32::from(*v) / 65535.0).collect();
+        return to_working(width, height, &f, transfer, primaries);
+    }
+    let lut: Vec<f32> = (0..=65535u32)
+        .map(|v| signal_to_linear(transfer, primaries, [f64::from(v) / 65535.0; 3])[0] as f32)
+        .collect();
+    let m = color::conversion(primaries, Primaries::Rec2020).map(|row| row.map(|v| v as f32));
+    let mut out = vec![f16::ZERO; rgba.len()];
+    let threads = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
+    let chunk = (rgba.len() / 4).div_ceil(threads).max(1) * 4;
+    std::thread::scope(|scope| {
+        for (src, dst) in rgba.chunks(chunk).zip(out.chunks_mut(chunk)) {
+            let (lut, m) = (&lut, &m);
+            scope.spawn(move || {
+                for (s, d) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+                    let l = [lut[usize::from(s[0])], lut[usize::from(s[1])], lut[usize::from(s[2])]];
+                    for c in 0..3 {
+                        d[c] = f16::from_f32(m[c][0] * l[0] + m[c][1] * l[1] + m[c][2] * l[2]);
+                    }
+                    d[3] = f16::from_f32(f32::from(s[3]) / 65535.0);
+                }
+            });
+        }
+    });
+    out
+}
+
 fn peak_relative(pixels: &[f16]) -> f32 {
     pixels
         .chunks_exact(4)
@@ -221,15 +253,21 @@ pub fn decode_png(bytes: &[u8]) -> DecodeResult {
     let icc = decoder.icc_profile().map_err(|e| e.to_string())?;
     let image = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
     let (w, h) = (image.width(), image.height());
-    let (samples, bits, float) = dynamic_to_f32(&image);
     if let Some([p, t, m, full]) = cicp {
         let primaries = Primaries::from_cicp(p).ok_or(format!("unsupported cICP primaries {p}"))?;
         let transfer = Transfer::from_cicp(t).ok_or(format!("unsupported cICP transfer {t}"))?;
-        let pixels = to_working(w, h, &samples, transfer, primaries);
+        let bits = if matches!(image, DynamicImage::ImageRgba16(_) | DynamicImage::ImageRgb16(_) | DynamicImage::ImageLuma16(_) | DynamicImage::ImageLumaA16(_)) { 16 } else { 8 };
+        let rgba16 = match image {
+            DynamicImage::ImageRgba16(buffer) => buffer.into_raw(),
+            other => other.into_rgba16().into_raw(),
+        };
+        let pixels = to_working_u16(w, h, &rgba16, transfer, primaries);
+        let float = false;
         let signal = ColorSignal::Cicp { primaries: p, transfer: t, matrix: m, full_range: full == 1 };
         let source = SourceEncoding { codec: "png", bits_per_sample: bits, float_samples: float, signal, content_peak_nits: None };
         return Ok(finish(w, h, pixels, source, None));
     }
+    let (samples, bits, float) = dynamic_to_f32(&image);
     if let Some(icc) = icc {
         return finish_icc("png", w, h, &samples, bits, float, &icc);
     }

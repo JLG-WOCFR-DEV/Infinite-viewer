@@ -9,3 +9,4 @@ pub mod transform;
 pub mod fidelity;
 pub mod fixtures;
 pub mod apple;
+pub mod bench;
