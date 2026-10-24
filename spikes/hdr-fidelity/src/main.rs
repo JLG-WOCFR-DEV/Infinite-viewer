@@ -139,8 +139,13 @@ fn machine() -> String {
 
 fn run_bench(out: &std::path::Path, quick: bool) -> Result<(), String> {
     let gpu = Gpu::new().ok();
+    let load_start = command("sysctl", &["-n", "vm.loadavg"]);
     let started = std::time::Instant::now();
     let (scenarios, notes) = bench::run(gpu.as_ref(), quick);
+    let load_end = command("sysctl", &["-n", "vm.loadavg"]);
+    let cores: f64 = command("sysctl", &["-n", "hw.ncpu"]).parse().unwrap_or(1.0);
+    let load1 = |s: &str| s.trim_matches(|c| c == '{' || c == '}').split_whitespace().next().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+    let contended = load1(&load_start).max(load1(&load_end)) > cores * 0.5;
     for n in &notes {
         eprintln!("note: {n}");
     }
@@ -158,6 +163,12 @@ fn run_bench(out: &std::path::Path, quick: bool) -> Result<(), String> {
         "rust": command("rustc", &["--version"]),
         "generatedAtUnixMs": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()),
         "totalDurationMs": started.elapsed().as_secs_f64() * 1e3,
+        "loadAverageStart": load_start,
+        "loadAverageEnd": load_end,
+        "logicalCores": cores,
+        "contended": contended,
+        "evidenceValid": !contended,
+        "evidenceNote": "Timings are upper bounds when contended: other local sessions were compiling during the run.",
         "quantileMethod": "nearest-rank; with n < 100 samples p99 equals max",
         "content": "synthetic photo-like scene (fBm + HDR highlights + 0.6 % per-pixel noise), no personal images",
         "scenarios": scenarios,

@@ -288,7 +288,7 @@ pub fn half_size(width: u32, height: u32, pixels: &[f16]) -> (u32, u32, Vec<f16>
 pub fn tile_pyramid(width: u32, height: u32, pixels: &[f16]) -> (usize, usize, Vec<Vec<f16>>) {
     const T: u32 = 512;
     let mut tiles = Vec::new();
-    let mut level = (width, height, pixels.to_vec());
+    let mut level: (u32, u32, std::borrow::Cow<'_, [f16]>) = (width, height, std::borrow::Cow::Borrowed(pixels));
     loop {
         let (w, h, ref px) = level;
         for ty in 0..h.div_ceil(T) {
@@ -307,7 +307,8 @@ pub fn tile_pyramid(width: u32, height: u32, pixels: &[f16]) -> (usize, usize, V
         if w <= T && h <= T {
             break;
         }
-        level = half_size(w, h, px);
+        let (w2, h2, next) = half_size(w, h, px);
+        level = (w2, h2, std::borrow::Cow::Owned(next));
     }
     let bytes = tiles.len() * (T * T * 8) as usize;
     (tiles.len(), bytes, tiles)
@@ -350,18 +351,27 @@ pub fn run(gpu: Option<&Gpu>, quick: bool) -> (Vec<Scenario>, Vec<String>) {
     let sizes: Vec<(&str, u32, u32, usize, usize)> = if quick {
         vec![("2mp", 1732, 1155, 1, 3)]
     } else {
-        vec![("24mp", 6000, 4000, 1, 7), ("100mp", 12_240, 8_160, 1, 3)]
+        vec![("2mp", 1732, 1155, 1, 7), ("24mp", 6000, 4000, 1, 7), ("100mp", 12_240, 8_160, 1, 3)]
     };
     for (label, w, h, warmup, samples) in sizes {
+        // 2 MP only exists to time AVIF / JXL, whose pure-Rust decoders fail on the 24 MP files.
+        let small_only = !quick && label == "2mp";
         eprintln!("generating {label} synthetic scene {w}x{h}");
         let scene = photo_like(w, h);
         let rgb8 = sdr_rgb8(&scene);
-        let mut files: Vec<(&str, Vec<u8>)> = vec![
-            ("png16-cicp-pq", encode_pq_png(w, h, &scene)),
-            ("tiff16-p3-icc", encode_p3_tiff(w, h, &scene)),
-            ("jpeg8-q90", encode_jpeg(w, h, &rgb8)),
-        ];
-        if label != "100mp" {
+        let mut files: Vec<(&str, Vec<u8>)> = if small_only {
+            Vec::new()
+        } else {
+            vec![
+                ("png16-cicp-pq", encode_pq_png(w, h, &scene)),
+                ("tiff16-p3-icc", encode_p3_tiff(w, h, &scene)),
+                ("jpeg8-q90", encode_jpeg(w, h, &rgb8)),
+            ]
+        };
+        if small_only {
+            files.push(("jxl16-lossless", encode_jxl16(w, h, &scene)));
+            files.push(("avif10-pq-yuv444-q40", avif_from_scene(w, h, &scene)));
+        } else if label != "100mp" {
             files.push(("exr-f32", encode_exr(w, h, &scene)));
             files.push(("jxl16-lossless", encode_jxl16(w, h, &scene)));
             files.push(("avif10-pq-yuv444-q40", avif_from_scene(w, h, &scene)));
@@ -382,8 +392,7 @@ pub fn run(gpu: Option<&Gpu>, quick: bool) -> (Vec<Scenario>, Vec<String>) {
                 "avif10-pq-yuv444-q40" => decode::decode_avif,
                 _ => decode_jpeg_working,
             };
-            let avif = format.starts_with("avif");
-            let (n, wu) = if avif { (samples.min(3), 0) } else { (samples, warmup) };
+            let (n, wu) = (samples, warmup);
             let (mut s, result) = measure(&format!("decode-to-f16/{label}/{format}"), wu, n, || decode_fn(bytes));
             s.details = serde_json::json!({
                 "fileBytes": bytes.len(),
@@ -403,6 +412,9 @@ pub fn run(gpu: Option<&Gpu>, quick: bool) -> (Vec<Scenario>, Vec<String>) {
             }
         }
         drop(files);
+        if small_only {
+            continue;
+        }
         let Some(image) = working else { continue };
         let (mut s, pyramid) = measure(&format!("tiles-512-f16-pyramid/{label}"), 1, samples.max(3), || tile_pyramid(image.width, image.height, &image.pixels));
         s.details = serde_json::json!({ "tiles": pyramid.0, "bytes": pyramid.1 });
@@ -468,8 +480,7 @@ pub fn run(gpu: Option<&Gpu>, quick: bool) -> (Vec<Scenario>, Vec<String>) {
 fn decode_jpeg_working(bytes: &[u8]) -> decode::DecodeResult {
     let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg).map_err(|e| e.to_string())?;
     let (w, h) = (image.width(), image.height());
-    let rgba16: Vec<u16> = image.to_rgba8().into_raw().iter().map(|v| u16::from(*v) * 257).collect();
-    let pixels = decode::to_working_u16(w, h, &rgba16, decode::Transfer::Srgb, Primaries::Srgb);
+    let pixels = decode::to_working_rgb8(&image.into_rgb8().into_raw(), decode::Transfer::Srgb, Primaries::Srgb);
     Ok(DecodedImage {
         width: w,
         height: h,

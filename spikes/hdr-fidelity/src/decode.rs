@@ -133,6 +133,32 @@ pub fn to_working_u16(width: u32, height: u32, rgba: &[u16], transfer: Transfer,
     out
 }
 
+/// 8-bit RGB fast path (JPEG): 256-entry table, writes RGBA f16 directly.
+#[must_use]
+pub fn to_working_rgb8(rgb: &[u8], transfer: Transfer, primaries: Primaries) -> Vec<f16> {
+    let lut: Vec<f32> = (0..=255u32).map(|v| signal_to_linear(transfer, primaries, [f64::from(v) / 255.0; 3])[0] as f32).collect();
+    let m = color::conversion(primaries, Primaries::Rec2020).map(|row| row.map(|v| v as f32));
+    let pixels = rgb.len() / 3;
+    let mut out = vec![f16::ZERO; pixels * 4];
+    let threads = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
+    let per = pixels.div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        for (src, dst) in rgb.chunks(per * 3).zip(out.chunks_mut(per * 4)) {
+            let (lut, m) = (&lut, &m);
+            scope.spawn(move || {
+                for (s, d) in src.chunks_exact(3).zip(dst.chunks_exact_mut(4)) {
+                    let l = [lut[usize::from(s[0])], lut[usize::from(s[1])], lut[usize::from(s[2])]];
+                    for c in 0..3 {
+                        d[c] = f16::from_f32(m[c][0] * l[0] + m[c][1] * l[1] + m[c][2] * l[2]);
+                    }
+                    d[3] = f16::ONE;
+                }
+            });
+        }
+    });
+    out
+}
+
 fn peak_relative(pixels: &[f16]) -> f32 {
     pixels
         .chunks_exact(4)
@@ -157,6 +183,45 @@ fn icc_signal(icc: &[u8]) -> ColorSignal {
 /// Tiny non-cryptographic hash so artifacts can identify profiles without embedding them.
 fn fxhash(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3))
+}
+
+/// Matrix-shaper ICC on 16-bit samples: per-channel 65 536-entry TRC tables from moxcms'
+/// evaluators + the PCS matrix, no f32 copy of the image (None for LUT-based profiles).
+fn icc_matrix_shaper_u16(icc: &[u8], w: u32, h: u32, image: &DynamicImage) -> Option<Vec<f16>> {
+    let src = ColorProfile::new_from_slice(icc).ok().filter(ColorProfile::is_matrix_shaper)?;
+    let lut = |trc: &Option<ToneReprCurve>| -> Option<Vec<f32>> {
+        let eval = trc.as_ref()?.make_linear_evaluator().ok()?;
+        Some((0..=65535u32).map(|v| eval.evaluate_value(v as f32 / 65535.0)).collect())
+    };
+    let luts = [lut(&src.red_trc)?, lut(&src.green_trc)?, lut(&src.blue_trc)?];
+    let m = src.transform_matrix(&linear_rec2020_profile()).v.map(|r| r.map(|v| v as f32));
+    let owned;
+    let rgba: &[u16] = match image {
+        DynamicImage::ImageRgba16(buffer) => buffer.as_raw(),
+        other => {
+            owned = other.to_rgba16().into_raw();
+            &owned
+        }
+    };
+    let mut out = vec![f16::ZERO; rgba.len()];
+    let threads = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
+    let chunk = (rgba.len() / 4).div_ceil(threads).max(1) * 4;
+    std::thread::scope(|scope| {
+        for (src, dst) in rgba.chunks(chunk).zip(out.chunks_mut(chunk)) {
+            let (luts, m) = (&luts, &m);
+            scope.spawn(move || {
+                for (s, d) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+                    let l = [luts[0][usize::from(s[0])], luts[1][usize::from(s[1])], luts[2][usize::from(s[2])]];
+                    for c in 0..3 {
+                        d[c] = f16::from_f32(m[c][0] * l[0] + m[c][1] * l[1] + m[c][2] * l[2]);
+                    }
+                    d[3] = f16::from_f32(f32::from(s[3]) / 65535.0);
+                }
+            });
+        }
+    });
+    let _ = (w, h);
+    Some(out)
 }
 
 /// Forces the plain moxcms ICC → linear Rec.2020 transform (to measure its clamping).
@@ -250,6 +315,7 @@ pub fn png_cicp(bytes: &[u8]) -> Option<[u8; 4]> {
 pub fn decode_png(bytes: &[u8]) -> DecodeResult {
     let cicp = png_cicp(bytes);
     let mut decoder = image::codecs::png::PngDecoder::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    decoder.set_limits(image::Limits::no_limits()).map_err(|e| e.to_string())?;
     let icc = decoder.icc_profile().map_err(|e| e.to_string())?;
     let image = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
     let (w, h) = (image.width(), image.height());
@@ -287,9 +353,17 @@ fn finish_icc(codec: &'static str, w: u32, h: u32, samples: &[f32], bits: u8, fl
 /// Fails on malformed TIFF.
 pub fn decode_tiff(bytes: &[u8]) -> DecodeResult {
     let mut decoder = image::codecs::tiff::TiffDecoder::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    decoder.set_limits(image::Limits::no_limits()).map_err(|e| e.to_string())?;
     let icc = decoder.icc_profile().map_err(|e| e.to_string())?;
     let image = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
     let (w, h) = (image.width(), image.height());
+    if let (Some(icc), DynamicImage::ImageRgba16(_) | DynamicImage::ImageRgb16(_), false) =
+        (icc.as_ref(), &image, FULL_MOXCMS.load(std::sync::atomic::Ordering::Relaxed))
+        && let Some(pixels) = icc_matrix_shaper_u16(icc, w, h, &image)
+    {
+        let source = SourceEncoding { codec: "tiff", bits_per_sample: 16, float_samples: false, signal: icc_signal(icc), content_peak_nits: None };
+        return Ok(finish(w, h, pixels, source, None));
+    }
     let (samples, bits, float) = dynamic_to_f32(&image);
     if let Some(icc) = icc {
         return finish_icc("tiff", w, h, &samples, bits, float, &icc);
@@ -316,9 +390,11 @@ pub fn decode_tiff_full_moxcms(bytes: &[u8]) -> DecodeResult {
 /// # Errors
 /// Fails on malformed EXR.
 pub fn decode_exr(bytes: &[u8]) -> DecodeResult {
-    let image = image::load_from_memory_with_format(bytes, image::ImageFormat::OpenExr).map_err(|e| e.to_string())?;
+    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::OpenExr);
+    reader.no_limits();
+    let image = reader.decode().map_err(|e| e.to_string())?;
     let (w, h) = (image.width(), image.height());
-    let samples = image.to_rgba32f().into_raw();
+    let samples = image.into_rgba32f().into_raw();
     let pixels = to_working(w, h, &samples, Transfer::Linear, Primaries::Srgb);
     let signal = ColorSignal::Assumed { reason: "EXR: linear Rec.709, chromaticities attribute not read" };
     Ok(finish(w, h, pixels, SourceEncoding { codec: "exr", bits_per_sample: 32, float_samples: true, signal, content_peak_nits: None }, None))

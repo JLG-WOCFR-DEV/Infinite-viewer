@@ -400,7 +400,7 @@ pub fn avif10_raster(w: u32, h: u32, raster: impl Iterator<Item = Rgb>, transfer
         quantizer,
         min_quantizer: quantizer as u8,
         speed_settings: SpeedSettings::from_preset(10),
-        tiles: 16,
+        tiles: std::env::var("SPIKE_AV1_TILES").ok().and_then(|v| v.parse().ok()).unwrap_or(16),
         ..Default::default()
     });
     let Ok(mut ctx) = cfg.new_context::<u16>() else { return Vec::new() };
