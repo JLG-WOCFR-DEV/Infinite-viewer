@@ -21,7 +21,7 @@ use gpui_kit::component::{
 use gpui_kit::{
     Action, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement,
     IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, px,
+    Subscription, TestSupportExt as _, Window, div, px,
 };
 
 use crate::actions::*;
@@ -254,6 +254,27 @@ impl Chrome {
         self.target(cx).map(|ix| self.table.read(cx).delegate().name(ix))
     }
 
+    /// Which known control holds GPUI focus (probe/debug aid).
+    pub fn describe_focus(&self, window: &Window, cx: &App) -> String {
+        let Some(focused) = window.focused(cx) else { return "none".into() };
+        let known = [
+            ("chrome", self.focus.clone()),
+            ("toolbar-search", self.search.focus_handle(cx)),
+            ("inspector-name", self.name.focus_handle(cx)),
+            ("inspector-note", self.note.focus_handle(cx)),
+            ("library-table", self.table.focus_handle(cx)),
+            ("inspector-profile", self.profile.focus_handle(cx)),
+        ];
+        known
+            .iter()
+            .find(|(_, handle)| *handle == focused)
+            .map(|(name, _)| name.to_string())
+            .unwrap_or_else(|| {
+                let within = known.iter().find(|(_, h)| h.contains_focused(window, cx));
+                format!("other({:?}) within {:?}", focused, within.map(|k| k.0))
+            })
+    }
+
     fn sync_inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.selected_name(cx).unwrap_or_default();
         self.name
@@ -474,7 +495,7 @@ impl Chrome {
                 Button::new("toolbar-palette")
                     .ghost()
                     .small()
-                    .icon(gpui_kit::assets::IconName::Command)
+                    .icon(IconName::SquareTerminal)
                     .accessibility_label("Palette de commandes")
                     .tooltip("Palette de commandes (⌘K)")
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -535,6 +556,7 @@ impl Chrome {
                     .size_full(),
                 ),
             )
+            .test_support()
     }
 
     fn render_inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -615,6 +637,8 @@ impl Chrome {
                 "Profil colorimétrique",
                 Select::new(&self.profile).id("inspector-profile").small().into_any_element(),
             ))
+            // Plain containers are only queryable by tests once registered (`data-testid`).
+            .test_support()
     }
 
     fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {

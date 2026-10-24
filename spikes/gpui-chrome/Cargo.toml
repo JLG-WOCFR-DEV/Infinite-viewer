@@ -11,6 +11,13 @@ description = "Phase 0 spike 2: can GPUI carry the Infinite Viewer chrome?"
 [dependencies]
 # gpui-kit 0.8.0 pins gpui-pre =0.3.9 (weekly crates.io snapshot of zed@93d7456).
 gpui-kit = { version = "=0.8.0" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Same versions gpui-pre-macos already pulls in; used only by the in-process AX probe.
+objc2 = "0.6"
+objc2-foundation = "0.3"
 
 [dev-dependencies]
 gpui-kit = { version = "=0.8.0", features = ["test-support"] }

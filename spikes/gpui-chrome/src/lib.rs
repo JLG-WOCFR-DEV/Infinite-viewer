@@ -2,6 +2,8 @@
 //! from GPUI + gpui-component. Not product code.
 
 pub mod actions;
+#[cfg(target_os = "macos")]
+pub mod ax_probe;
 pub mod chrome;
 pub mod data;
 pub mod fuzzy;
