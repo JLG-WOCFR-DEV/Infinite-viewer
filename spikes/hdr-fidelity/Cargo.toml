@@ -1,0 +1,34 @@
+[package]
+name = "hdr-fidelity-spike"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.96"
+license = "UNLICENSED"
+publish = false
+description = "Phase 0 spike 3: end-to-end HDR / wide-gamut fidelity, headless."
+
+# Standalone: never joins the repository workspace.
+[workspace]
+
+[dependencies]
+atlas-color-core = { path = "../../crates/color-core" }
+avif-rust = "0.0.6"
+bytemuck = { version = "1.25.0", features = ["derive"] }
+half = { version = "2.7.1", features = ["bytemuck"] }
+hayro-jpeg2000 = { version = "0.4.0", default-features = false, features = ["image", "std"] }
+image = { version = "0.25.10", default-features = false, features = ["exr", "jpeg", "png", "tiff"] }
+intel_tex_2 = "0.5.0"
+jxl-oxide = { version = "0.12.5", default-features = false, features = ["moxcms"] }
+moxcms = "0.8.1"
+pollster = "0.4.0"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.149"
+wgpu = "30.0.0"
+zstd = "0.13"
+zune-jpegxl = "0.5.2"
+
+[profile.release]
+debug = 1
+
+[profile.dev.package."*"]
+opt-level = 3
