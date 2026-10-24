@@ -263,3 +263,19 @@ fn dialogs_open_from_window_ext(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+/// Regression for the spike's accessibility workarounds: table rows, the select and the
+/// inspector heading must carry accessible names (they were nameless in the first AX dump).
+#[gpui_kit::test]
+fn rows_select_and_static_text_have_accessible_names(cx: &mut TestAppContext) {
+    let (window, _) = open(cx);
+    cx.update_window(window.into(), |_, window, _| {
+        let first_row = window.find_all_by_role(Role::Row)[0].clone();
+        let label = first_row.label().expect("row has an accessible name");
+        assert!(label.starts_with("IMG_000000."), "row label: {label}");
+        assert!(label.contains(" × "), "row label lists dimensions: {label}");
+        assert!(window.try_find_by_label("Profil colorimétrique").is_some());
+        assert!(window.try_find_by_label("Rechercher des images").is_some());
+    })
+    .unwrap();
+}

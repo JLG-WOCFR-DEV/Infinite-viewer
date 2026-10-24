@@ -104,6 +104,27 @@ impl TableDelegate for LibraryTable {
             .child(text)
     }
 
+    /// Workaround for a gpui-component gap: rows get `Role::Row` but no name, so VoiceOver
+    /// would read nothing. Give each row an accessible label summarising its cells.
+    fn render_tr(
+        &mut self,
+        row_ix: usize,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+        let index = self.visible[row_ix];
+        let row = data::row(index);
+        let label = format!(
+            "{}, {}, {}, {}, {}",
+            self.name(index),
+            data::cell(&row, 1),
+            data::cell(&row, 2),
+            data::cell(&row, 3),
+            data::cell(&row, 4)
+        );
+        div().id(("row", row_ix)).aria_label(label)
+    }
+
     fn cell_text(&self, row_ix: usize, col_ix: usize, _: &App) -> String {
         let index = self.visible[row_ix];
         if col_ix == 0 {
@@ -488,7 +509,11 @@ impl Chrome {
             .child(
                 div()
                     .w(px(280.))
-                    .child(Input::new(&self.search).id("toolbar-search").small().cleanable(true)),
+                    .child(Input::new(&self.search)
+                        .id("toolbar-search")
+                        .aria_label("Rechercher des images")
+                        .small()
+                        .cleanable(true)),
             )
             .child(div().flex_1())
             .child(
@@ -586,15 +611,18 @@ impl Chrome {
             .child(
                 div()
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .child(selected.unwrap_or_else(|| "Aucune sélection".into())),
+                    .child(gpui_kit::text!(
+                        id = "inspector-title",
+                        selected.unwrap_or_else(|| "Aucune sélection".into())
+                    )),
             )
             .child(field(
                 "Nom",
-                Input::new(&self.name).id("inspector-name").small().into_any_element(),
+                Input::new(&self.name).id("inspector-name").aria_label("Nom").small().into_any_element(),
             ))
             .child(field(
                 "Note",
-                Input::new(&self.note).id("inspector-note").small().into_any_element(),
+                Input::new(&self.note).id("inspector-note").aria_label("Note").small().into_any_element(),
             ))
             .child(
                 Switch::new("inspector-favorite")
@@ -635,7 +663,10 @@ impl Chrome {
             ))
             .child(field(
                 "Profil colorimétrique",
-                Select::new(&self.profile).id("inspector-profile").small().into_any_element(),
+                Select::new(&self.profile)
+                    .id("inspector-profile")
+                    .accessibility_label("Profil colorimétrique")
+                    .small().into_any_element(),
             ))
             // Plain containers are only queryable by tests once registered (`data-testid`).
             .test_support()
@@ -654,14 +685,16 @@ impl Chrome {
             .border_color(cx.theme().border)
             .bg(cx.theme().status_bar)
             .text_color(cx.theme().muted_foreground)
-            .child(div().id("status-count").child(format!("{count} images")))
+            // `text!` gives the string an accessibility node (AXStaticText); a bare String child
+            // is drawn but invisible to VoiceOver.
+            .child(div().id("status-count").child(gpui_kit::text!(id = "status-count-text", format!("{count} images"))))
             .child(
                 div()
                     .id("status-source")
                     .child(self.selected_source.clone().unwrap_or_else(|| "library/all".into())),
             )
             .child(div().flex_1())
-            .child(div().id("status-command").child(self.last_command.clone()))
+            .child(div().id("status-command").child(gpui_kit::text!(id = "status-command-text", self.last_command.clone())))
             .child(div().child(theme::current_name(cx)))
     }
 }

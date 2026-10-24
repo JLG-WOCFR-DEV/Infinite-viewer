@@ -17,6 +17,11 @@ fn main() {
         .position(|arg| arg == "--dump-ax")
         .and_then(|ix| args.get(ix + 1).cloned());
     let theme_dark = args.iter().any(|arg| arg == "--dark");
+    // `--run palette|rename|help`: open a surface at startup (screenshots).
+    let run = args
+        .iter()
+        .position(|arg| arg == "--run")
+        .and_then(|ix| args.get(ix + 1).cloned());
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
@@ -41,6 +46,16 @@ fn main() {
                     window.set_window_title("Infinite Viewer — spike GPUI");
                     let focus = focus_chrome.read(cx).focus_handle(cx);
                     window.focus(&focus, cx);
+                    use gpui_chrome_spike::actions::*;
+                    match run.as_deref() {
+                        Some("palette") => window.dispatch_action(Box::new(OpenPalette), cx),
+                        Some("help") => window.dispatch_action(Box::new(ShowShortcutHelp), cx),
+                        Some("rename") => {
+                            window.dispatch_action(Box::new(LastImage), cx);
+                            window.dispatch_action(Box::new(RenameSelection), cx);
+                        }
+                        _ => {}
+                    }
                     if measure {
                         window.on_next_frame(move |_, cx| {
                             println!(
