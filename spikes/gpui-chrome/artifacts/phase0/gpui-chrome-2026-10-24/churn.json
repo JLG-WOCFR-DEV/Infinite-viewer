@@ -1,0 +1,33 @@
+{
+  "schema": "infinite-viewer/phase0/gpui-churn@1",
+  "date": "2026-10-24",
+  "sources": {
+    "zed_main": {
+      "head": "d93bf740852672fb299fcbdba3af1d5fd0253e92",
+      "pin_rev": "93d745668805029476e6d7fbb19652116fed51de",
+      "paths": ["crates/gpui", "crates/gpui_macos", "crates/gpui_platform", "crates/gpui_windows", "crates/gpui_linux", "crates/gpui_wgpu", "crates/gpui_macros"],
+      "commits_per_month": {"2026-06": 49, "2026-07": 81, "2026-08": 71, "2026-09": 85, "2026-10 (1-24)": 44},
+      "commits_since_pin_14_days": 27,
+      "notable_breaking_since_pin": ["Rename ScrollWheelEvent to ScrollEvent (#65805)", "Taffy 0.13 -> 0.15 (#65950)", "gpui_macos objc2 migration (#65713-#65715, #65932, #65933)"],
+      "accesskit_merged": "2026-05-27 (#56065)"
+    },
+    "crates_io_gpui": {"latest": "0.2.2", "published": "2025-10-22", "owner": "zed-industries", "accesskit": false},
+    "gpui_pre": {"versions": {"0.3.0": "2026-09-03", "0.3.7": "2026-09-28", "0.3.8": "2026-10-05", "0.3.9": "2026-10-12"}, "owner": "huacnlee", "cadence": "weekly snapshot of zed main"},
+    "gpui_ce": {"latest": "0.3.0", "published": "2026-10-20", "owner": "philocalyst", "last_zed_sync": "2026-09-03 (b1a7ef0)", "commits_since_2026-06-01": 623, "used_by_gpui_component": false},
+    "gpui_kit": {"versions": {"0.6.0": "2026-09-03", "0.7.0": "2026-09-28", "0.7.3": "2026-10-12", "0.8.0": "2026-10-19"}, "releases_in_7_weeks": 10, "commits_since_2026-06-01": 831}
+  },
+  "compile_experiment": {
+    "method": "same spike sources (lib + tests) compiled with cargo check --tests against an older exact pin, fresh resolution",
+    "gpui-kit =0.7.0 / gpui-pre 0.3.7": {
+      "lib_errors": 2,
+      "lib_error_cause": "Slider::accessibility_label is new in 0.8.0 (additive)",
+      "lib_errors_after_removing_new_api": 0,
+      "test_errors": 6,
+      "test_error_cause": "TestQueryExt (find_by_label, find_all_by_role) and TestInput are new in 0.8.0"
+    },
+    "gpui-kit =0.6.0 / gpui-pre =0.3.1": {
+      "result": "does not build today: caret requirements resolve gpui-component/gpui-base/macros to mismatched 0.6.x patch versions (14 errors inside gpui-component); exact =0.6.0 pins still fail in gpui-component chart/plot code",
+      "implication": "older releases are only reproducible with their original Cargo.lock; always commit the lockfile and use = pins"
+    }
+  }
+}

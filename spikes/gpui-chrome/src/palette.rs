@@ -23,11 +23,36 @@ pub fn commands() -> Vec<PaletteCommand> {
     }
     vec![
         cmd!("Renommer…", "⌘R", RenameSelection, ["rename", "nom"]),
-        cmd!("Mettre à la corbeille", "⌘⌫", TrashSelection, ["supprimer", "trash", "delete"]),
-        cmd!("Ajouter ou retirer des favoris", "⌘D", ToggleFavorite, ["favori", "star"]),
-        cmd!("Basculer le thème clair / sombre", "⇧⌘L", ToggleTheme, ["dark", "light", "apparence"]),
-        cmd!("Afficher ou masquer la barre latérale", "⌘B", ToggleSidebar, ["sidebar", "sources"]),
-        cmd!("Afficher ou masquer l’inspecteur", "⌘I", ToggleInspector, ["inspector", "informations"]),
+        cmd!(
+            "Mettre à la corbeille",
+            "⌘⌫",
+            TrashSelection,
+            ["supprimer", "trash", "delete"]
+        ),
+        cmd!(
+            "Ajouter ou retirer des favoris",
+            "⌘D",
+            ToggleFavorite,
+            ["favori", "star"]
+        ),
+        cmd!(
+            "Basculer le thème clair / sombre",
+            "⇧⌘L",
+            ToggleTheme,
+            ["dark", "light", "apparence"]
+        ),
+        cmd!(
+            "Afficher ou masquer la barre latérale",
+            "⌘B",
+            ToggleSidebar,
+            ["sidebar", "sources"]
+        ),
+        cmd!(
+            "Afficher ou masquer l’inspecteur",
+            "⌘I",
+            ToggleInspector,
+            ["inspector", "informations"]
+        ),
         cmd!("Rechercher des images", "⌘F", FocusSearch, ["search", "filtre"]),
         cmd!("Première image", "⌘↖", FirstImage, ["début", "home"]),
         cmd!("Dernière image", "⌘↘", LastImage, ["fin", "end"]),
@@ -49,7 +74,11 @@ pub fn ranked(query: &str) -> Vec<usize> {
 
 /// Opens the palette in a modal dialog. `run` executes the confirmed command's action against
 /// the chrome (dialog content is not a descendant of the chrome view in the dispatch tree).
-pub fn open(window: &mut Window, cx: &mut App, run: impl Fn(Box<dyn Action>, &mut Window, &mut App) + 'static) {
+pub fn open(
+    window: &mut Window,
+    cx: &mut App,
+    run: impl Fn(Box<dyn Action>, &mut Window, &mut App) + 'static,
+) {
     let state: Entity<CommandState> = cx.new(|cx| CommandState::new(window, cx));
     let run = std::rc::Rc::new(run);
     let focus_state = state.clone();
@@ -70,25 +99,21 @@ pub fn open(window: &mut Window, cx: &mut App, run: impl Fn(Box<dyn Action>, &mu
         });
         let run = run.clone();
         let confirm_order = order.clone();
-        dialog
-            .w(gpui_kit::px(520.))
-            .p_0()
-            .close_button(false)
-            .child(
-                Command::new(&state)
-                    .filterable(false)
-                    .placeholder("Rechercher une commande…")
-                    .items(items)
-                    .on_confirm(move |index: IndexPath, window, cx| {
-                        let Some(&command_ix) = confirm_order.get(index.row) else {
-                            return;
-                        };
-                        let action = (commands()[command_ix].action)();
-                        window.close_dialog(cx);
-                        run(action, window, cx);
-                    })
-                    .on_cancel(|window, cx| window.close_dialog(cx)),
-            )
+        dialog.w(gpui_kit::px(520.)).p_0().close_button(false).child(
+            Command::new(&state)
+                .filterable(false)
+                .placeholder("Rechercher une commande…")
+                .items(items)
+                .on_confirm(move |index: IndexPath, window, cx| {
+                    let Some(&command_ix) = confirm_order.get(index.row) else {
+                        return;
+                    };
+                    let action = (commands()[command_ix].action)();
+                    window.close_dialog(cx);
+                    run(action, window, cx);
+                })
+                .on_cancel(|window, cx| window.close_dialog(cx)),
+        )
     });
     focus_state.update(cx, |state, cx| state.focus(window, cx));
 }

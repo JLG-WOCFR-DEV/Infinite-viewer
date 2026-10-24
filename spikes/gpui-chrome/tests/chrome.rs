@@ -10,12 +10,18 @@ use gpui_chrome_spike::{Chrome, data, theme};
 use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::test::{TestAppContextExt, TestInput, TestQueryExt, TestWindowExt};
 use gpui_kit::{
-    AppContext, Bounds, ElementInputHandler, Entity, Focusable, Point, Role, TestAppContext,
-    WindowBounds, WindowHandle, WindowOptions, px, size,
+    AppContext, Bounds, ElementInputHandler, Entity, Focusable, Point, Role, TestAppContext, WindowBounds,
+    WindowHandle, WindowOptions, px, size,
 };
 
 fn open(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Chrome>) {
-    cx.update(gpui_chrome_spike::init);
+    cx.update(|cx| {
+        gpui_chrome_spike::init(cx);
+        // Dialog/menu entrances animate on wall-clock time, not the test clock: a click right
+        // after `wait_for` can hit the pre-animation bounds (seen as a deterministic failure on
+        // an idle machine, a pass under load). Reduced motion shows final positions at once.
+        cx.set_reduce_motion(true);
+    });
     let (window, chrome) = cx.update(|cx| {
         let bounds = Bounds {
             origin: Point::default(),
@@ -52,14 +58,21 @@ fn table_virtualizes_100k_rows_and_keyboard_moves_selection(cx: &mut TestAppCont
     cx.update_window(window.into(), |_, window, cx| {
         // Only the visible range is materialised: 100k rows, a few dozen Row nodes.
         let rows = window.find_all_by_role(Role::Row);
-        assert!(!rows.is_empty() && rows.len() < 80, "rendered rows: {}", rows.len());
+        assert!(
+            !rows.is_empty() && rows.len() < 80,
+            "rendered rows: {}",
+            rows.len()
+        );
         window.press("secondary-end", cx);
     })
     .unwrap();
     cx.run_until_parked();
     chrome.read_with(cx, |chrome, cx| {
         assert_eq!(chrome.table.read(cx).selected_row(), Some(data::ROW_COUNT - 1));
-        assert_eq!(chrome.selected_name(cx).as_deref(), Some(data::row(99_999).name.as_str()));
+        assert_eq!(
+            chrome.selected_name(cx).as_deref(),
+            Some(data::row(99_999).name.as_str())
+        );
     });
     cx.update_window(window.into(), |_, window, cx| {
         let table = chrome.read(cx).table.focus_handle(cx);
@@ -113,7 +126,10 @@ async fn palette_ranks_accent_insensitively_and_runs_the_command(cx: &mut TestAp
     assert_eq!(cx.update(|cx| theme::current_name(cx)), theme::DARK);
     chrome.read_with(cx, |chrome, _| assert_eq!(chrome.last_command.as_ref(), "Thème"));
     cx.update_window(window.into(), |_, window, _| {
-        assert!(window.try_find("dialog").is_none(), "palette closes after running");
+        assert!(
+            window.try_find("dialog").is_none(),
+            "palette closes after running"
+        );
     })
     .unwrap();
 }
@@ -122,7 +138,9 @@ async fn palette_ranks_accent_insensitively_and_runs_the_command(cx: &mut TestAp
 async fn rename_dialog_is_modal_and_applies_unicode_names(cx: &mut TestAppContext) {
     let (window, chrome) = open(cx);
     cx.update_window(window.into(), |_, window, cx| {
-        chrome.update(cx, |chrome, cx| chrome.table.update(cx, |t, cx| t.set_selected_row(5, cx)));
+        chrome.update(cx, |chrome, cx| {
+            chrome.table.update(cx, |t, cx| t.set_selected_row(5, cx))
+        });
         window.press("secondary-r", cx);
     })
     .unwrap();
@@ -131,7 +149,10 @@ async fn rename_dialog_is_modal_and_applies_unicode_names(cx: &mut TestAppContex
     })
     .await;
     cx.update_window(window.into(), |_, window, cx| {
-        assert_eq!(window.find("rename-input").value(), Some(data::row(5).name.as_str()));
+        assert_eq!(
+            window.find("rename-input").value(),
+            Some(data::row(5).name.as_str())
+        );
         window.within("dialog").click("rename-input", cx);
         window.press("secondary-a", cx);
         window.input("Été à Kyōto 京都.jpg", cx);
@@ -247,7 +268,10 @@ fn known_gap_tab_is_trapped_in_the_table(cx: &mut TestAppContext) {
         for _ in 0..5 {
             window.press("tab", cx);
         }
-        assert!(table.contains_focused(window, cx), "Tab escaped the table: gap fixed upstream?");
+        assert!(
+            table.contains_focused(window, cx),
+            "Tab escaped the table: gap fixed upstream?"
+        );
     })
     .unwrap();
 }

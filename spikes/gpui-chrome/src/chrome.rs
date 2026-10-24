@@ -15,13 +15,11 @@ use gpui_kit::component::slider::{Slider, SliderState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
 use gpui_kit::component::tree::{Tree, TreeItem, TreeState};
-use gpui_kit::component::{
-    ActiveTheme, IconName, IndexPath, Sizable, WindowExt, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme, IconName, IndexPath, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::{
-    Action, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, TestSupportExt as _, Window, div, px,
+    Action, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    TestSupportExt as _, Window, div, px,
 };
 
 use crate::actions::*;
@@ -94,7 +92,11 @@ impl TableDelegate for LibraryTable {
         let index = self.visible[row_ix];
         let row = data::row(index);
         let text = if col_ix == 0 {
-            let star = if self.favorites.contains(&index) { "★ " } else { "" };
+            let star = if self.favorites.contains(&index) {
+                "★ "
+            } else {
+                ""
+            };
             format!("{star}{}", self.name(index))
         } else {
             data::cell(&row, col_ix)
@@ -201,8 +203,7 @@ impl Chrome {
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Nom"));
         let note = cx.new(|cx| InputState::new(window, cx).placeholder("Note (accents, 日本語…)"));
         let rating = cx.new(|_| SliderState::new().min(0.).max(5.).step(1.).default_value(3.));
-        let exposure =
-            cx.new(|_| SliderState::new().min(-3.).max(3.).step(0.1).default_value(0.));
+        let exposure = cx.new(|_| SliderState::new().min(-3.).max(3.).step(0.1).default_value(0.));
         let profile = cx.new(|cx| {
             SelectState::new(
                 SearchableVec::new(vec!["sRGB", "Display P3", "Rec. 2020 (HDR)", "Adobe RGB"]),
@@ -277,7 +278,9 @@ impl Chrome {
 
     /// Which known control holds GPUI focus (probe/debug aid).
     pub fn describe_focus(&self, window: &Window, cx: &App) -> String {
-        let Some(focused) = window.focused(cx) else { return "none".into() };
+        let Some(focused) = window.focused(cx) else {
+            return "none".into();
+        };
         let known = [
             ("chrome", self.focus.clone()),
             ("toolbar-search", self.search.focus_handle(cx)),
@@ -348,7 +351,9 @@ impl Chrome {
     }
 
     fn on_rename(&mut self, _: &RenameSelection, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(current) = self.selected_name(cx) else { return };
+        let Some(current) = self.selected_name(cx) else {
+            return;
+        };
         let draft = cx.new(|cx| InputState::new(window, cx).default_value(current));
         let chrome = cx.entity();
         let focus_draft = draft.clone();
@@ -388,7 +393,9 @@ impl Chrome {
                 .footer(
                     DialogFooter::new()
                         .child(DialogClose::new().trigger(|button| button.label("Annuler")))
-                        .child(DialogAction::new().child(Button::new("trash-ok").label("Mettre à la corbeille"))),
+                        .child(
+                            DialogAction::new().child(Button::new("trash-ok").label("Mettre à la corbeille")),
+                        ),
                 )
                 .on_ok(move |_, _, cx| {
                     chrome.update(cx, |chrome, cx| {
@@ -458,15 +465,19 @@ impl Chrome {
 
     fn on_help(&mut self, _: &ShowShortcutHelp, window: &mut Window, cx: &mut Context<Self>) {
         window.open_dialog(cx, |dialog, _, _| {
-            dialog.title("Raccourcis clavier").child(
-                v_flex().gap_1().children(palette::commands().into_iter().map(|c| {
-                    h_flex()
-                        .justify_between()
-                        .gap_4()
-                        .child(c.label)
-                        .child(div().opacity(0.6).child(c.shortcut))
-                })),
-            )
+            dialog
+                .title("Raccourcis clavier")
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .children(palette::commands().into_iter().map(|c| {
+                            h_flex()
+                                .justify_between()
+                                .gap_4()
+                                .child(c.label)
+                                .child(div().opacity(0.6).child(c.shortcut))
+                        })),
+                )
         });
         self.note_command("Aide des raccourcis", cx);
     }
@@ -502,18 +513,18 @@ impl Chrome {
                     .accessibility_label("Afficher ou masquer la barre latérale")
                     .tooltip("Barre latérale (⌘B)")
                     .toggled(self.show_sidebar)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.on_toggle_sidebar(&ToggleSidebar, window, cx)
-                    })),
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.on_toggle_sidebar(&ToggleSidebar, window, cx)),
+                    ),
             )
             .child(
-                div()
-                    .w(px(280.))
-                    .child(Input::new(&self.search)
+                div().w(px(280.)).child(
+                    Input::new(&self.search)
                         .id("toolbar-search")
                         .aria_label("Rechercher des images")
                         .small()
-                        .cleanable(true)),
+                        .cleanable(true),
+                ),
             )
             .child(div().flex_1())
             .child(
@@ -523,9 +534,9 @@ impl Chrome {
                     .icon(IconName::SquareTerminal)
                     .accessibility_label("Palette de commandes")
                     .tooltip("Palette de commandes (⌘K)")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.on_open_palette(&OpenPalette, window, cx)
-                    })),
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.on_open_palette(&OpenPalette, window, cx)),
+                    ),
             )
             .child(
                 Button::new("toolbar-theme")
@@ -534,9 +545,9 @@ impl Chrome {
                     .icon(if is_dark { IconName::Sun } else { IconName::Moon })
                     .accessibility_label("Basculer le thème clair / sombre")
                     .tooltip("Thème (⇧⌘L)")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.on_toggle_theme(&ToggleTheme, window, cx)
-                    })),
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.on_toggle_theme(&ToggleTheme, window, cx)),
+                    ),
             )
             .child(
                 Button::new("toolbar-inspector")
@@ -589,7 +600,12 @@ impl Chrome {
         let field = |label: &'static str, control: gpui_kit::AnyElement| {
             v_flex()
                 .gap_1()
-                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(label))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(label),
+                )
                 .child(control)
         };
         let rating = self.rating.read(cx).value().start();

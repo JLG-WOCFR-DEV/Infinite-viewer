@@ -1,10 +1,10 @@
 use std::time::Instant;
 
-use gpui_kit::{
-    AnyWindowHandle, AppContext, AsyncApp, Bounds, Entity, Focusable as _, WindowBounds,
-    WindowOptions, px, size,
-};
 use gpui_chrome_spike::Chrome;
+use gpui_kit::{
+    AnyWindowHandle, AppContext, AsyncApp, Bounds, Entity, Focusable as _, WindowBounds, WindowOptions, px,
+    size,
+};
 
 fn main() {
     let started = Instant::now();
@@ -82,8 +82,8 @@ async fn probe(_: AnyWindowHandle, _: Entity<Chrome>, _: String, _: &mut AsyncAp
 #[cfg(target_os = "macos")]
 async fn probe(window: AnyWindowHandle, chrome: Entity<Chrome>, path: String, cx: &mut AsyncApp) {
     use gpui_chrome_spike::ax_probe;
-    use std::time::Duration;
     use gpui_kit::Keystroke;
+    use std::time::Duration;
 
     let executor = cx.background_executor().clone();
     let wait = |ms| executor.timer(Duration::from_millis(ms));
@@ -125,7 +125,11 @@ async fn probe(window: AnyWindowHandle, chrome: Entity<Chrome>, path: String, cx
         })
         .ok();
     wait(150).await;
-    let mut table_nav = vec![ax_probe::window_tree(40, 60).as_ref().and_then(ax_probe::find_focused)];
+    let mut table_nav = vec![
+        ax_probe::window_tree(40, 60)
+            .as_ref()
+            .and_then(ax_probe::find_focused),
+    ];
     for _ in 0..3 {
         press("down", cx);
         wait(150).await;

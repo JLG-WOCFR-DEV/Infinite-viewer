@@ -17,8 +17,8 @@ worked around, and VoiceOver/Narrator/Orca have not been driven by a human yet. 
 | # | Criterion | Verdict | Proven here | Untested / caveat |
 |---|-----------|---------|-------------|-------------------|
 | 1 | Accessibility | **Conditional GO** | AccessKit → NSAccessibility tree with roles, names, values, landmarks, outline rows, focus tracking on buttons (in-process probe) | Live VoiceOver speech, Narrator, Orca; DataTable/static-text/focus gaps (below) |
-| 2 | Headless testing | **GO** | 10 UI tests + 4 unit tests, 5/5 repeated runs green; stable IDs = GPUI `ElementId` (+ `.test_support()`) | No pixel assertions in our suite (gpui-kit has an opt-in Metal rendering target) |
-| 3 | Costs | **GO** | see §3: binary, startup, RAM, build times | True cold start (no `purge`); Tauri startup/RAM not measured |
+| 2 | Headless testing | **GO** | 11 UI tests + 4 unit tests, stable over 6 serial + 4 parallel runs (after forcing reduced motion); stable IDs = GPUI `ElementId` (+ `.test_support()`) | No pixel assertions in our suite (gpui-kit has an opt-in Metal rendering target) |
+| 3 | Costs | **GO** | 19.3 MB binary, 174 ms to first frame (p50), 41.6 MiB idle footprint, 537 s clean release / 3.7 s incremental | True cold start (no `purge`); Tauri startup/RAM not measured |
 | 4 | Pinning | **GO with discipline** | Churn measured; recommendation below | Weekly upstream breakage is real; upgrades are a scheduled chore |
 | 5 | Cross-platform | **Partial** | `cargo check --target x86_64-pc-windows-gnu --all-targets` passes | Windows link/run, Linux build/run, Narrator, Orca, IME on both |
 
@@ -41,7 +41,7 @@ worked around, and VoiceOver/Narrator/Orca have not been driven by a human yet. 
 Built ourselves: the theme mapping, fuzzy ranking, palette→chrome command routing (dialog content
 is outside the chrome's dispatch path, so `on_confirm` re-dispatches on the chrome), row
 accessible names (`render_tr`), the AX probe and measurement harness.
-Roughly 1 100 lines of Rust in total, written in about half a day including API discovery.
+About 1 200 lines of chrome code (`src/` minus the probe and `main.rs`) plus 300 lines of tests, written in roughly half a day including API discovery.
 
 Screenshots (light, dark + palette, rename modal) were checked during the spike; re-create them
 with `--dark`, `--run palette|rename|help`.
@@ -71,8 +71,8 @@ with `--dark`, `--run palette|rename|help`.
 `--dump-ax <file>` (`src/ax_probe.rs`) sends the NSAccessibility messages an assistive client
 sends, from inside the app, after activating AccessKit — i.e. exactly what VoiceOver reads.
 (The shell here is not TCC-trusted for the out-of-process AX API, and computer-use was not
-available, so a live VoiceOver session could not be run by the agent.) Raw dumps:
-`artifacts/phase0/gpui-chrome-2026-10-24/ax-tree-*.json`.
+available, so a live VoiceOver session could not be run by the agent.) Raw dumps (in `spikes/gpui-chrome/`):
+`artifacts/phase0/gpui-chrome-2026-10-24/ax-tree-before-fixes.json` and `ax-tree-after-fixes.json`.
 
 Before app-side fixes (first build):
 
@@ -96,9 +96,28 @@ AXWindow "Infinite Viewer — spike GPUI"
     AXGroup/AXApplicationStatus (0 children)              ← status text invisible
 ```
 
-{{AX_AFTER}}
+After app-side fixes (`text!` for status/heading, `aria_label`/`accessibility_label` on
+inputs and the select, row names via `TableDelegate::render_tr`):
 
-Focus order (16× Tab from launch, GPUI focus vs. AX focused element):
+```
+    AXToolbar "Barre d’outils"
+      AXTextField "Rechercher des images"
+    AXRow "IMG_000000.jpeg, JPEG, 7292 × 3971, 34.6 Mo, 2014-01-13"   (×22 rendered of 100 000)
+    AXGroup/AXLandmarkComplementary "Inspecteur"
+      AXStaticText "Aucune sélection"
+      AXTextField "Nom", AXTextField "Note"
+      AXPopUpButton "Profil colorimétrique" value="Display P3"
+    AXGroup/AXApplicationStatus
+      AXStaticText "100000 images"
+```
+
+Each fix is one builder call; `tests/chrome.rs::rows_select_and_static_text_have_accessible_names`
+guards them. Still missing after the fixes: an `AXTable`/grid parent with row count, row
+selection state, and cells.
+
+Focus order (16× Tab from launch, GPUI focus vs. AX focused element; run with the spike window
+key — AccessKit reports element focus only while the window is key, so later runs with another
+app frontmost report the window, as VoiceOver would):
 
 | Tab | GPUI focus | AX focused element reported to VoiceOver |
 |---|---|---|
@@ -150,22 +169,44 @@ AccessKit plumbing ourselves (weeks) — that risk is retired.
   once more per frame). Queries by accessible role/label (`find_all_by_role(Role::Row)`,
   `find_by_label("Mettre à la corbeille")`) double as accessibility assertions. IDs are not
   generated class names, so they satisfy the AGENTS.md rule for public test contracts.
-- Tests written (`tests/chrome.rs`, all passing, 5 consecutive runs, 5–13 s each):
+- **Nondeterminism found and fixed**: dialog and menu entrances animate on *wall-clock* time,
+  not the test executor's clock. With animations on, the context-menu → trash test passed 5/5
+  under load and then failed deterministically on an idle machine (the click hit the
+  pre-animation bounds; the button moved from y=92.5 to y=156.5). The fixture now sets
+  `cx.set_reduce_motion(true)`, which gpui-component honours (final positions at once). Rule for
+  the product suite: reduced motion in every UI test; animation behaviour tested separately.
+- Tests written (`tests/chrome.rs`, 11 UI tests, all passing; 6 consecutive runs at ~0.9 s each
+  and 4 parallel runs under load at ~3.4 s each):
   100k-row virtualization + ⌘End/arrow selection syncing the inspector; search filtering
   (100 000 → 10 rows); palette accent-insensitive fuzzy search running a command; modal rename
   with `Été à Kyōto 京都.jpg`; context menu → confirm dialog → trash; form switch/slider
   state via AX role/label; dead key `´`→`é` and Japanese `にほん`→`日本` composition; shortcuts
-  toggling panels and theme; help dialog; and the Tab-trap gap as an executable record.
+  toggling panels and theme; help dialog; accessible names on rows/select/search; and the
+  Tab-trap gap as an executable record.
 - Limits: `TestInput` exercises the text-input protocol, not a real OS IME; pixels are not
   asserted (gpui-kit ships an opt-in Metal/Vulkan offscreen `rendering` target we did not adopt);
   the AX probe is the bridge between test-level roles and the platform tree.
 
 ## 3. Costs
 
-Raw report: `artifacts/phase0/gpui-chrome-2026-10-24/costs.json` (samples, p50/p95/p99/max,
+Raw report: `spikes/gpui-chrome/artifacts/phase0/gpui-chrome-2026-10-24/costs.json` (kept inside the spike folder per the isolation rule; move to the root `artifacts/phase0/` if the spike is merged) (samples, p50/p95/p99/max,
 count, git SHA, machine identity).
 
-{{COSTS}}
+| Metric | GPUI spike (release, stripped) | Current Tauri app (existing local build, not rebuilt) |
+|---|---|---|
+| Main binary | **19.3 MB** (19 261 536 B), single process | 35.8 MB `infinite-viewer` (+ 3.9 MB file-type worker, 11.1 MB media worker); `.app` bundle 84.6 MB |
+| Startup, `main()` → first frame | **p50 174 ms**, p95 480, p99 570, max 593 (n=20; first launch after build 593) | not measured |
+| Startup, spawn → first frame → exit (wall) | p50 211 ms, p95 529, p99 875, max 962 (n=20) | not measured |
+| Idle memory, 1280×800, 100k-row table | **physical footprint p50 41.6 MiB** (p95 41.7, max 41.7; n=5); RSS p50 107 MiB | not measured; structurally adds WebKit WebContent + GPU + Networking processes |
+| Clean build | release **537 s**, debug **133 s** (fresh target dir, crates already downloaded, 10 cores) | — |
+| Incremental (touch `src/chrome.rs`) | debug p50 **1.35 s** (max 3.9), release p50 **3.7 s** (max 4.7), n=3 each | — |
+
+Notes: macOS file cache not purged (no sudo), so "first launch after build" is the closest to a
+cold start. The Tauri column covers the whole viewer (wgpu viewport, codecs), the spike only the
+chrome, so binary size is an upper bound for the delta, not a like-for-like comparison. The
+Tauri app was not launched: it would open the user's real library; measuring its startup and
+RAM is a 10-minute follow-up with the same harness pointed at its binary. Release builds use
+no LTO; clean release time is dominated by `gpui-pre`, `gpui-component` and their 840 crates.
 
 ## 4. Pinning: zed main vs gpui-ce vs crates.io
 
@@ -177,7 +218,19 @@ count, git SHA, machine identity).
 | `gpui-ce` (community fork) | 0.3.0, 2026-10-20; last zed sync 2026-09-03; 623 commits since June; diverging (Parley text system, drag API, own `Application::run`) | ✗ for us: gpui-component does not build on it |
 | `gpui-kit` / `gpui-component` | 0.6.0 (09-03) → 0.8.0 (10-19), 10 releases in 7 weeks, ~830 commits since June | ✓ pin with `=` |
 
-{{CHURN}}
+Measured churn on what this spike uses (`churn.json`):
+
+- Same spike source compiled against **gpui-kit 0.7.0 / gpui-pre 0.3.7** (three weeks older):
+  library code compiles **unchanged except 2 calls** to `Slider::accessibility_label`, which
+  0.8.0 added. Tests fail to compile (6 errors) because `TestQueryExt` and `TestInput` are new
+  in 0.8.0 — the test layer we rely on is three weeks old.
+- **gpui-kit 0.6.0 / gpui-pre 0.3.1** (seven weeks older) **cannot be rebuilt today** from a
+  fresh resolution: caret requirements pull mismatched 0.6.x patch releases of gpui-component /
+  gpui-base (14 errors inside gpui-component), and exact pins still fail. Old releases are only
+  reproducible with their original `Cargo.lock`.
+- Upstream since our pin (14 days): 27 GPUI commits, incl. `ScrollWheelEvent` → `ScrollEvent`
+  rename, Taffy 0.13 → 0.15 (layout engine), and the macOS backend's objc2 migration. None touch
+  what the spike uses, but a viewport/gesture layer would feel the scroll rename.
 
 **Recommendation**
 
@@ -228,7 +281,7 @@ count, git SHA, machine identity).
 
 ```sh
 cd spikes/gpui-chrome
-cargo test                                   # 14 tests
+cargo test                                   # 15 tests
 cargo run --release -- --measure-startup     # one startup sample
 cargo run -- --dump-ax ax.json               # NSAccessibility tree (macOS)
 RC_x86_64_pc_windows_gnu="$PWD/tools/stub-windres.sh" cargo check --target x86_64-pc-windows-gnu --all-targets

@@ -110,7 +110,10 @@ mod tests {
     #[test]
     fn rows_are_deterministic_and_cheap() {
         assert_eq!(row(42), row(42));
-        assert_eq!(row(ROW_COUNT - 1).name, "IMG_099999.".to_string() + row(ROW_COUNT - 1).kind.to_ascii_lowercase().as_str());
+        assert_eq!(
+            row(ROW_COUNT - 1).name,
+            "IMG_099999.".to_string() + row(ROW_COUNT - 1).kind.to_ascii_lowercase().as_str()
+        );
         assert!(row(0).date.starts_with("2014"));
     }
 }
