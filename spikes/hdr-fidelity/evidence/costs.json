@@ -1,0 +1,905 @@
+{
+  "adapter": "Apple M4 (Metal, IntegratedGpu)",
+  "benchmark": "phase0-hdr-fidelity-costs",
+  "contended": true,
+  "content": "synthetic photo-like scene (fBm + HDR highlights + 0.6 % per-pixel noise), no personal images",
+  "evidenceNote": "Timings are upper bounds when contended: other local sessions were compiling during the run.",
+  "evidenceValid": false,
+  "generatedAtUnixMs": 1792851387043,
+  "gitDirty": true,
+  "gitSha": "808fa3584cad5253e91882dc6c178c5b0a5a7930",
+  "loadAverageEnd": "{ 25.48 41.31 61.38 }",
+  "loadAverageStart": "{ 56.78 51.33 67.15 }",
+  "logicalCores": 10.0,
+  "machine": "macos-27.0.1-arm64-apple-m4-24gb",
+  "notes": [
+    "24mp: 512 px f16 pyramid = 129 tiles, 270532608 raw bytes, 92618380 bytes after per-tile zstd-3",
+    "24mp: thumbnail 188x128 f16 192512 B, f16+zstd-3 125662 B",
+    "24mp: thumbnail 376x252 f16 758016 B, f16+zstd-3 470697 B",
+    "100mp: 512 px f16 pyramid = 513 tiles, 1075838976 raw bytes, 313806711 bytes after per-tile zstd-3",
+    "100mp: thumbnail 192x128 f16 196608 B, f16+zstd-3 131152 B",
+    "100mp: thumbnail 384x256 f16 786432 B, f16+zstd-3 489785 B"
+  ],
+  "profile": "release",
+  "quantileMethod": "nearest-rank; with n < 100 samples p99 equals max",
+  "releaseBuild": true,
+  "reportKind": "aggregate",
+  "rust": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+  "scenarios": [
+    {
+      "details": {
+        "error": null,
+        "fileBytes": 3819222,
+        "outputBytes": 16003680
+      },
+      "maxUs": 143178.41700000002,
+      "measuredDurationMs": 886.457375,
+      "minUs": 115914.292,
+      "name": "decode-to-f16/2mp/jxl16-lossless",
+      "p50Us": 127915.70799999998,
+      "p95Us": 143178.41700000002,
+      "p99Us": 143178.41700000002,
+      "peakHeapBytes": 91849999,
+      "sampleCount": 7,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "error": null,
+        "fileBytes": 17620,
+        "outputBytes": 16003680
+      },
+      "maxUs": 181778.25,
+      "measuredDurationMs": 1139.31425,
+      "minUs": 148973.708,
+      "name": "decode-to-f16/2mp/avif10-pq-yuv444-q40",
+      "p50Us": 161727.917,
+      "p95Us": 181778.25,
+      "p99Us": 181778.25,
+      "peakHeapBytes": 60015855,
+      "sampleCount": 7,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "error": null,
+        "fileBytes": 112632083,
+        "outputBytes": 192000000
+      },
+      "maxUs": 328346.125,
+      "measuredDurationMs": 2155.784041,
+      "minUs": 300784.583,
+      "name": "decode-to-f16/24mp/png16-cicp-pq",
+      "p50Us": 304121.66699999996,
+      "p95Us": 328346.125,
+      "p99Us": 328346.125,
+      "peakHeapBytes": 384263736,
+      "sampleCount": 7,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "error": null,
+        "fileBytes": 192002352,
+        "outputBytes": 192000000
+      },
+      "maxUs": 66708.375,
+      "measuredDurationMs": 413.919,
+      "minUs": 55540.333,
+      "name": "decode-to-f16/24mp/tiff16-p3-icc",
+      "p50Us": 56994.5,
+      "p95Us": 66708.375,
+      "p99Us": 66708.375,
+      "peakHeapBytes": 384788866,
+      "sampleCount": 7,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "error": null,
+        "fileBytes": 954122,
+        "outputBytes": 192000000
+      },
+      "maxUs": 48863.875,
+      "measuredDurationMs": 336.976,
+      "minUs": 47494.041,
+      "name": "decode-to-f16/24mp/jpeg8-q90",
+      "p50Us": 48030.833,
+      "p95Us": 48863.875,
+      "p99Us": 48863.875,
+      "peakHeapBytes": 264002544,
+      "sampleCount": 7,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "fileBytes": 954122,
+        "outputBytes": 96000000
+      },
+      "maxUs": 40868.875,
+      "measuredDurationMs": 274.892375,
+      "minUs": 38074.583,
+      "name": "decode-today-rgba8/24mp/jpeg8-q90",
+      "p50Us": 38763.667,
+      "p95Us": 40868.875,
+      "p99Us": 40868.875,
+      "peakHeapBytes": 168000000,
+      "sampleCount": 7,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "error": null,
+        "fileBytes": 340289972,
+        "outputBytes": 192000000
+      },
+      "maxUs": 356451.542,
+      "measuredDurationMs": 2317.374041,
+      "minUs": 316751.208,
+      "name": "decode-to-f16/24mp/exr-f32",
+      "p50Us": 327795.70800000004,
+      "p95Us": 356451.542,
+      "p99Us": 356451.542,
+      "peakHeapBytes": 768405888,
+      "sampleCount": 7,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "error": "frame error: modular stream error: entropy decoder error: error from bitstream: I/O error: unexpected end of file",
+        "fileBytes": 43427349,
+        "outputBytes": 0
+      },
+      "maxUs": 608082.333,
+      "measuredDurationMs": 3862.6657079999995,
+      "minUs": 532410.083,
+      "name": "decode-to-f16/24mp/jxl16-lossless",
+      "p50Us": 543141.875,
+      "p95Us": 608082.333,
+      "p99Us": 608082.333,
+      "peakHeapBytes": 620009004,
+      "sampleCount": 7,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "error": "not enough data: AV1 entropy tile payload is too short",
+        "fileBytes": 54048,
+        "outputBytes": 0
+      },
+      "maxUs": 17.625,
+      "measuredDurationMs": 0.11541699999999999,
+      "minUs": 16.125,
+      "name": "decode-to-f16/24mp/avif10-pq-yuv444-q40",
+      "p50Us": 16.208000000000002,
+      "p95Us": 17.625,
+      "p99Us": 17.625,
+      "peakHeapBytes": 57597,
+      "sampleCount": 7,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "bytes": 270532608,
+        "tiles": 129
+      },
+      "maxUs": 40584.666,
+      "measuredDurationMs": 192.158334,
+      "minUs": 24749.75,
+      "name": "tiles-512-f16-pyramid/24mp",
+      "p50Us": 25090.708,
+      "p95Us": 40584.666,
+      "p99Us": 40584.666,
+      "peakHeapBytes": 311662944,
+      "sampleCount": 7,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "compressedBytes": 110281590,
+        "inputBytes": 192000000,
+        "ratio": 1.740997749488378
+      },
+      "maxUs": 329900.542,
+      "measuredDurationMs": 656.7180000000001,
+      "minUs": 326816.25,
+      "name": "zstd-l1/24mp/full-f16",
+      "p50Us": 326816.25,
+      "p95Us": 329900.542,
+      "p99Us": 329900.542,
+      "peakHeapBytes": 192750000,
+      "sampleCount": 2,
+      "warmupCount": 0
+    },
+    {
+      "details": {
+        "compressedBytes": 79776149,
+        "inputBytes": 192000000,
+        "ratio": 2.406734373703599
+      },
+      "maxUs": 728244.25,
+      "measuredDurationMs": 1451.006542,
+      "minUs": 722759.458,
+      "name": "zstd-l3/24mp/full-f16",
+      "p50Us": 722759.458,
+      "p95Us": 728244.25,
+      "p99Us": 728244.25,
+      "peakHeapBytes": 192750000,
+      "sampleCount": 2,
+      "warmupCount": 0
+    },
+    {
+      "details": {
+        "compressedBytes": 79776149
+      },
+      "maxUs": 194513.041,
+      "measuredDurationMs": 379.80362499999995,
+      "minUs": 185289.41700000002,
+      "name": "zstd-decompress-l3/24mp/full-f16",
+      "p50Us": 185289.41700000002,
+      "p95Us": 194513.041,
+      "p99Us": 194513.041,
+      "peakHeapBytes": 192000000,
+      "sampleCount": 2,
+      "warmupCount": 0
+    },
+    {
+      "details": {
+        "compressedBytes": 70746222,
+        "inputBytes": 192000000,
+        "ratio": 2.7139258404498263
+      },
+      "maxUs": 2418500.25,
+      "measuredDurationMs": 4751.551541999999,
+      "minUs": 2333050.4579999996,
+      "name": "zstd-l9/24mp/full-f16",
+      "p50Us": 2333050.4579999996,
+      "p95Us": 2418500.25,
+      "p99Us": 2418500.25,
+      "peakHeapBytes": 192750000,
+      "sampleCount": 2,
+      "warmupCount": 0
+    },
+    {
+      "details": {
+        "compressedBytes": 72158679,
+        "inputBytes": 192000000,
+        "ratio": 2.6608025903578416
+      },
+      "maxUs": 382597.459,
+      "measuredDurationMs": 762.772875,
+      "minUs": 380174.458,
+      "name": "zstd-l3-byteshuffle/24mp/full-f16",
+      "p50Us": 380174.458,
+      "p95Us": 382597.459,
+      "p99Us": 382597.459,
+      "peakHeapBytes": 192750000,
+      "sampleCount": 2,
+      "warmupCount": 0
+    },
+    {
+      "details": {
+        "bc6hBytes": 24064,
+        "f16Bytes": 192512,
+        "height": 128,
+        "quality": {
+          "deltaE2000Max": 9.004315751267661,
+          "deltaE2000P50": 0.1816987491766009,
+          "deltaE2000P95": 1.047628977901241,
+          "deltaE2000P99": 2.138360631881319,
+          "relLuminanceMax": 0.455363351667099,
+          "relLuminanceP95": 0.020690671626680687
+        },
+        "width": 188
+      },
+      "maxUs": 309.20799999999997,
+      "measuredDurationMs": 2.925084,
+      "minUs": 285.792,
+      "name": "bc6h-very_fast/24mp/thumb-256",
+      "p50Us": 288.125,
+      "p95Us": 309.20799999999997,
+      "p99Us": 309.20799999999997,
+      "peakHeapBytes": 24064,
+      "sampleCount": 10,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "bc6hBytes": 24064,
+        "f16Bytes": 192512,
+        "height": 128,
+        "quality": {
+          "deltaE2000Max": 18.551823034938387,
+          "deltaE2000P50": 0.1754548377387218,
+          "deltaE2000P95": 1.0253684248287873,
+          "deltaE2000P99": 2.1009955769451216,
+          "relLuminanceMax": 0.2802770024040819,
+          "relLuminanceP95": 0.018127641273698075
+        },
+        "width": 188
+      },
+      "maxUs": 7634.916,
+      "measuredDurationMs": 73.024,
+      "minUs": 7006.25,
+      "name": "bc6h-basic/24mp/thumb-256",
+      "p50Us": 7289.25,
+      "p95Us": 7634.916,
+      "p99Us": 7634.916,
+      "peakHeapBytes": 24064,
+      "sampleCount": 10,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "bc6hBytes": 24064,
+        "f16Bytes": 192512,
+        "height": 128,
+        "quality": {
+          "deltaE2000Max": 18.100778423080065,
+          "deltaE2000P50": 0.17274034971384045,
+          "deltaE2000P95": 1.0425039688705027,
+          "deltaE2000P99": 2.116518093304245,
+          "relLuminanceMax": 0.2802770024040819,
+          "relLuminanceP95": 0.017821580486946816
+        },
+        "width": 188
+      },
+      "maxUs": 31237.458,
+      "measuredDurationMs": 310.266917,
+      "minUs": 30848.708,
+      "name": "bc6h-slow/24mp/thumb-256",
+      "p50Us": 31024.375,
+      "p95Us": 31237.458,
+      "p99Us": 31237.458,
+      "peakHeapBytes": 24064,
+      "sampleCount": 10,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "bc7Bytes": 24064,
+        "height": 128,
+        "rgba8Bytes": 96256,
+        "width": 188
+      },
+      "maxUs": 9080.625,
+      "measuredDurationMs": 90.229708,
+      "minUs": 8969.084,
+      "name": "bc7-opaque_fast/24mp/thumb-256",
+      "p50Us": 9011.208,
+      "p95Us": 9080.625,
+      "p99Us": 9080.625,
+      "peakHeapBytes": 24064,
+      "sampleCount": 10,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "bc7Bytes": 24064,
+        "height": 128,
+        "rgba8Bytes": 96256,
+        "width": 188
+      },
+      "maxUs": 21733.415999999997,
+      "measuredDurationMs": 214.85716699999998,
+      "minUs": 21408.334000000003,
+      "name": "bc7-opaque_basic/24mp/thumb-256",
+      "p50Us": 21431.334,
+      "p95Us": 21733.415999999997,
+      "p99Us": 21733.415999999997,
+      "peakHeapBytes": 24064,
+      "sampleCount": 10,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "bc6hBytes": 94752,
+        "f16Bytes": 758016,
+        "height": 252,
+        "quality": {
+          "deltaE2000Max": 7.4892917044502765,
+          "deltaE2000P50": 0.13959763636732228,
+          "deltaE2000P95": 0.7664311341284417,
+          "deltaE2000P99": 1.7696367540356484,
+          "relLuminanceMax": 0.3647946474163297,
+          "relLuminanceP95": 0.010050580418786023
+        },
+        "width": 376
+      },
+      "maxUs": 1164.042,
+      "measuredDurationMs": 11.290333,
+      "minUs": 1116.2920000000001,
+      "name": "bc6h-very_fast/24mp/thumb-512",
+      "p50Us": 1121.25,
+      "p95Us": 1164.042,
+      "p99Us": 1164.042,
+      "peakHeapBytes": 94752,
+      "sampleCount": 10,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "bc6hBytes": 94752,
+        "f16Bytes": 758016,
+        "height": 252,
+        "quality": {
+          "deltaE2000Max": 18.05646413347188,
+          "deltaE2000P50": 0.1283614569746021,
+          "deltaE2000P95": 0.7129093614314425,
+          "deltaE2000P99": 1.649285968095921,
+          "relLuminanceMax": 0.40193770381153887,
+          "relLuminanceP95": 0.00919524293849757
+        },
+        "width": 376
+      },
+      "maxUs": 28577.667,
+      "measuredDurationMs": 282.151083,
+      "minUs": 27865.459,
+      "name": "bc6h-basic/24mp/thumb-512",
+      "p50Us": 28292.958,
+      "p95Us": 28577.667,
+      "p99Us": 28577.667,
+      "peakHeapBytes": 94752,
+      "sampleCount": 10,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "bc6hBytes": 94752,
+        "f16Bytes": 758016,
+        "height": 252,
+        "quality": {
+          "deltaE2000Max": 18.05646413347188,
+          "deltaE2000P50": 0.12485391791027504,
+          "deltaE2000P95": 0.7216978207624974,
+          "deltaE2000P99": 1.682566560869197,
+          "relLuminanceMax": 0.40193770381153887,
+          "relLuminanceP95": 0.009053475729813009
+        },
+        "width": 376
+      },
+      "maxUs": 126488.5,
+      "measuredDurationMs": 1238.2321670000001,
+      "minUs": 122362.083,
+      "name": "bc6h-slow/24mp/thumb-512",
+      "p50Us": 123694.125,
+      "p95Us": 126488.5,
+      "p99Us": 126488.5,
+      "peakHeapBytes": 94752,
+      "sampleCount": 10,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "bc7Bytes": 94752,
+        "height": 252,
+        "rgba8Bytes": 379008,
+        "width": 376
+      },
+      "maxUs": 35714.5,
+      "measuredDurationMs": 355.121875,
+      "minUs": 35454.208,
+      "name": "bc7-opaque_fast/24mp/thumb-512",
+      "p50Us": 35488.292,
+      "p95Us": 35714.5,
+      "p99Us": 35714.5,
+      "peakHeapBytes": 94752,
+      "sampleCount": 10,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "bc7Bytes": 94752,
+        "height": 252,
+        "rgba8Bytes": 379008,
+        "width": 376
+      },
+      "maxUs": 89296.542,
+      "measuredDurationMs": 869.6932499999999,
+      "minUs": 85237.333,
+      "name": "bc7-opaque_basic/24mp/thumb-512",
+      "p50Us": 87177.834,
+      "p95Us": 89296.542,
+      "p99Us": 89296.542,
+      "peakHeapBytes": 94752,
+      "sampleCount": 10,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "error": null,
+        "fileBytes": 465465267,
+        "outputBytes": 799027200
+      },
+      "maxUs": 1227824.333,
+      "measuredDurationMs": 3635.740667,
+      "minUs": 1193775.4579999999,
+      "name": "decode-to-f16/100mp/png16-cicp-pq",
+      "p50Us": 1214138.0,
+      "p95Us": 1227824.333,
+      "p99Us": 1227824.333,
+      "peakHeapBytes": 1598318112,
+      "sampleCount": 3,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "error": null,
+        "fileBytes": 799033960,
+        "outputBytes": 799027200
+      },
+      "maxUs": 259217.5,
+      "measuredDurationMs": 715.449625,
+      "minUs": 219245.0,
+      "name": "decode-to-f16/100mp/tiff16-p3-icc",
+      "p50Us": 236984.416,
+      "p95Us": 259217.5,
+      "p99Us": 259217.5,
+      "peakHeapBytes": 1598843218,
+      "sampleCount": 3,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "error": null,
+        "fileBytes": 3422807,
+        "outputBytes": 799027200
+      },
+      "maxUs": 190317.45799999998,
+      "measuredDurationMs": 552.7575420000001,
+      "minUs": 181208.375,
+      "name": "decode-to-f16/100mp/jpeg8-q90",
+      "p50Us": 181228.70899999997,
+      "p95Us": 190317.45799999998,
+      "p99Us": 190317.45799999998,
+      "peakHeapBytes": 1098665016,
+      "sampleCount": 3,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "fileBytes": 3422807,
+        "outputBytes": 399513600
+      },
+      "maxUs": 134832.625,
+      "measuredDurationMs": 402.789583,
+      "minUs": 133883.791,
+      "name": "decode-today-rgba8/100mp/jpeg8-q90",
+      "p50Us": 134071.33399999997,
+      "p95Us": 134832.625,
+      "p99Us": 134832.625,
+      "peakHeapBytes": 699148800,
+      "sampleCount": 3,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "bytes": 1075838976,
+        "tiles": 513
+      },
+      "maxUs": 205040.29100000003,
+      "measuredDurationMs": 454.112917,
+      "minUs": 119572.125,
+      "name": "tiles-512-f16-pyramid/100mp",
+      "p50Us": 129030.29199999999,
+      "p95Us": 205040.29100000003,
+      "p99Us": 205040.29100000003,
+      "peakHeapBytes": 1256342928,
+      "sampleCount": 3,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "compressedBytes": 423220087,
+        "inputBytes": 799027200,
+        "ratio": 1.887970879794276
+      },
+      "maxUs": 1473402.875,
+      "measuredDurationMs": 1473.408708,
+      "minUs": 1473402.875,
+      "name": "zstd-l1/100mp/full-f16",
+      "p50Us": 1473402.875,
+      "p95Us": 1473402.875,
+      "p99Us": 1473402.875,
+      "peakHeapBytes": 802148400,
+      "sampleCount": 1,
+      "warmupCount": 0
+    },
+    {
+      "details": {
+        "compressedBytes": 292925397,
+        "inputBytes": 799027200,
+        "ratio": 2.7277498236180593
+      },
+      "maxUs": 3153210.5,
+      "measuredDurationMs": 3153.2167919999997,
+      "minUs": 3153210.5,
+      "name": "zstd-l3/100mp/full-f16",
+      "p50Us": 3153210.5,
+      "p95Us": 3153210.5,
+      "p99Us": 3153210.5,
+      "peakHeapBytes": 802148400,
+      "sampleCount": 1,
+      "warmupCount": 0
+    },
+    {
+      "details": {
+        "compressedBytes": 292925397
+      },
+      "maxUs": 1800213.25,
+      "measuredDurationMs": 2680.341333,
+      "minUs": 880098.541,
+      "name": "zstd-decompress-l3/100mp/full-f16",
+      "p50Us": 880098.541,
+      "p95Us": 1800213.25,
+      "p99Us": 1800213.25,
+      "peakHeapBytes": 799027200,
+      "sampleCount": 2,
+      "warmupCount": 0
+    },
+    {
+      "details": {
+        "compressedBytes": 256552691,
+        "inputBytes": 799027200,
+        "ratio": 3.114476004463348
+      },
+      "maxUs": 10458349.333999999,
+      "measuredDurationMs": 10458.354874999999,
+      "minUs": 10458349.333999999,
+      "name": "zstd-l9/100mp/full-f16",
+      "p50Us": 10458349.333999999,
+      "p95Us": 10458349.333999999,
+      "p99Us": 10458349.333999999,
+      "peakHeapBytes": 802148400,
+      "sampleCount": 1,
+      "warmupCount": 0
+    },
+    {
+      "details": {
+        "compressedBytes": 286485728,
+        "inputBytes": 799027200,
+        "ratio": 2.789064591727236
+      },
+      "maxUs": 4812217.541,
+      "measuredDurationMs": 8253.475333,
+      "minUs": 3441251.125,
+      "name": "zstd-l3-byteshuffle/100mp/full-f16",
+      "p50Us": 3441251.125,
+      "p95Us": 4812217.541,
+      "p99Us": 4812217.541,
+      "peakHeapBytes": 802148400,
+      "sampleCount": 2,
+      "warmupCount": 0
+    },
+    {
+      "details": {
+        "bc6hBytes": 24576,
+        "f16Bytes": 196608,
+        "height": 128,
+        "quality": {
+          "deltaE2000Max": 5.32993284559156,
+          "deltaE2000P50": 0.18109047884390747,
+          "deltaE2000P95": 0.9899017022709564,
+          "deltaE2000P99": 2.0978377573264173,
+          "relLuminanceMax": 0.17932401296678388,
+          "relLuminanceP95": 0.015982121033984567
+        },
+        "width": 192
+      },
+      "maxUs": 738.1669999999999,
+      "measuredDurationMs": 5.722042,
+      "minUs": 294.91700000000003,
+      "name": "bc6h-very_fast/100mp/thumb-256",
+      "p50Us": 663.958,
+      "p95Us": 738.1669999999999,
+      "p99Us": 738.1669999999999,
+      "peakHeapBytes": 24576,
+      "sampleCount": 10,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "bc6hBytes": 24576,
+        "f16Bytes": 196608,
+        "height": 128,
+        "quality": {
+          "deltaE2000Max": 12.253607531119652,
+          "deltaE2000P50": 0.17201300911100675,
+          "deltaE2000P95": 0.9864970555500953,
+          "deltaE2000P99": 2.0354389408894424,
+          "relLuminanceMax": 0.14148252696087402,
+          "relLuminanceP95": 0.015844185011743277
+        },
+        "width": 192
+      },
+      "maxUs": 44688.917,
+      "measuredDurationMs": 214.053333,
+      "minUs": 7192.0,
+      "name": "bc6h-basic/100mp/thumb-256",
+      "p50Us": 20788.792,
+      "p95Us": 44688.917,
+      "p99Us": 44688.917,
+      "peakHeapBytes": 24576,
+      "sampleCount": 10,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "bc6hBytes": 24576,
+        "f16Bytes": 196608,
+        "height": 128,
+        "quality": {
+          "deltaE2000Max": 12.45805281212354,
+          "deltaE2000P50": 0.17088179180132956,
+          "deltaE2000P95": 1.0004727597526484,
+          "deltaE2000P99": 2.058872144358836,
+          "relLuminanceMax": 0.14148252696087402,
+          "relLuminanceP95": 0.015444200229698293
+        },
+        "width": 192
+      },
+      "maxUs": 188367.542,
+      "measuredDurationMs": 1181.691084,
+      "minUs": 99063.458,
+      "name": "bc6h-slow/100mp/thumb-256",
+      "p50Us": 105039.208,
+      "p95Us": 188367.542,
+      "p99Us": 188367.542,
+      "peakHeapBytes": 24576,
+      "sampleCount": 10,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "bc7Bytes": 24576,
+        "height": 128,
+        "rgba8Bytes": 98304,
+        "width": 192
+      },
+      "maxUs": 64331.125,
+      "measuredDurationMs": 322.769458,
+      "minUs": 22269.583,
+      "name": "bc7-opaque_fast/100mp/thumb-256",
+      "p50Us": 29685.875,
+      "p95Us": 64331.125,
+      "p99Us": 64331.125,
+      "peakHeapBytes": 24576,
+      "sampleCount": 10,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "bc7Bytes": 24576,
+        "height": 128,
+        "rgba8Bytes": 98304,
+        "width": 192
+      },
+      "maxUs": 172222.375,
+      "measuredDurationMs": 845.4300420000001,
+      "minUs": 30968.167,
+      "name": "bc7-opaque_basic/100mp/thumb-256",
+      "p50Us": 70455.708,
+      "p95Us": 172222.375,
+      "p99Us": 172222.375,
+      "peakHeapBytes": 24576,
+      "sampleCount": 10,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "bc6hBytes": 98304,
+        "f16Bytes": 786432,
+        "height": 256,
+        "quality": {
+          "deltaE2000Max": 9.284579244700963,
+          "deltaE2000P50": 0.13810549325580915,
+          "deltaE2000P95": 0.7783989148538701,
+          "deltaE2000P99": 1.776271823978469,
+          "relLuminanceMax": 0.45770708132913773,
+          "relLuminanceP95": 0.01080620587194312
+        },
+        "width": 384
+      },
+      "maxUs": 15268.833,
+      "measuredDurationMs": 37.599833,
+      "minUs": 1166.834,
+      "name": "bc6h-very_fast/100mp/thumb-512",
+      "p50Us": 2753.875,
+      "p95Us": 15268.833,
+      "p99Us": 15268.833,
+      "peakHeapBytes": 98304,
+      "sampleCount": 10,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "bc6hBytes": 98304,
+        "f16Bytes": 786432,
+        "height": 256,
+        "quality": {
+          "deltaE2000Max": 17.447114153934088,
+          "deltaE2000P50": 0.12909530639930994,
+          "deltaE2000P95": 0.7013608123503582,
+          "deltaE2000P99": 1.7165939223606415,
+          "relLuminanceMax": 0.2992240005307034,
+          "relLuminanceP95": 0.009342844081956547
+        },
+        "width": 384
+      },
+      "maxUs": 115765.375,
+      "measuredDurationMs": 922.188708,
+      "minUs": 42036.917,
+      "name": "bc6h-basic/100mp/thumb-512",
+      "p50Us": 98104.917,
+      "p95Us": 115765.375,
+      "p99Us": 115765.375,
+      "peakHeapBytes": 98304,
+      "sampleCount": 10,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "bc6hBytes": 98304,
+        "f16Bytes": 786432,
+        "height": 256,
+        "quality": {
+          "deltaE2000Max": 17.447114153934088,
+          "deltaE2000P50": 0.12551540636999164,
+          "deltaE2000P95": 0.7144690433262124,
+          "deltaE2000P99": 1.7388333663993971,
+          "relLuminanceMax": 0.4749660739026698,
+          "relLuminanceP95": 0.009264513381227364
+        },
+        "width": 384
+      },
+      "maxUs": 653484.292,
+      "measuredDurationMs": 5074.234042,
+      "minUs": 447158.916,
+      "name": "bc6h-slow/100mp/thumb-512",
+      "p50Us": 496984.792,
+      "p95Us": 653484.292,
+      "p99Us": 653484.292,
+      "peakHeapBytes": 98304,
+      "sampleCount": 10,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "bc7Bytes": 98304,
+        "height": 256,
+        "rgba8Bytes": 393216,
+        "width": 384
+      },
+      "maxUs": 182058.708,
+      "measuredDurationMs": 1121.761583,
+      "minUs": 60357.375,
+      "name": "bc7-opaque_fast/100mp/thumb-512",
+      "p50Us": 118539.292,
+      "p95Us": 182058.708,
+      "p99Us": 182058.708,
+      "peakHeapBytes": 98304,
+      "sampleCount": 10,
+      "warmupCount": 1
+    },
+    {
+      "details": {
+        "bc7Bytes": 98304,
+        "height": 256,
+        "rgba8Bytes": 393216,
+        "width": 384
+      },
+      "maxUs": 145564.542,
+      "measuredDurationMs": 1143.717167,
+      "minUs": 98585.084,
+      "name": "bc7-opaque_basic/100mp/thumb-512",
+      "p50Us": 111964.625,
+      "p95Us": 145564.542,
+      "p99Us": 145564.542,
+      "peakHeapBytes": 98304,
+      "sampleCount": 10,
+      "warmupCount": 1
+    }
+  ],
+  "schemaVersion": 1,
+  "totalDurationMs": 107201.69287500001
+}

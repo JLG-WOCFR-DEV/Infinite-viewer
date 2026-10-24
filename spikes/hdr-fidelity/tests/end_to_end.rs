@@ -64,7 +64,9 @@ fn pq_luminance_error_is_within_one_percent_from_1_to_1000_nits() {
     let gpu = gpu();
     let chart = fixtures::pq_ramp();
     let png = fixtures::png16_cicp(&chart, [9, 16, 0, 1]);
-    let avif = fixtures::avif10(&chart, 16, false, 40);
+    // Near-lossless 10-bit GBR AVIF: isolates decoder + pipeline precision from AV1 compression
+    // loss (a lossy q40 file is off by up to 4.8 % at 20 nits in *both* this decoder and ImageIO).
+    let avif = fixtures::avif10(&chart, 16, true, 0);
     for (bytes, decode) in [(&png, decode::decode_png as fn(&[u8]) -> _), (&avif, decode::decode_avif)] {
         for (transform, target) in [
             (OutputTransform::Pq, Target::Rgb10a2Unorm),

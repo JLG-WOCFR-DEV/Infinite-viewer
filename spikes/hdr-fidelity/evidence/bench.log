@@ -1,0 +1,55 @@
+generating 2mp synthetic scene 1732x1155
+decode-to-f16/2mp/jxl16-lossless                           n=7   p50      127.9 ms  p95      143.2 ms  max      143.2 ms  peak heap    87.6 MiB
+decode-to-f16/2mp/avif10-pq-yuv444-q40                     n=7   p50      161.7 ms  p95      181.8 ms  max      181.8 ms  peak heap    57.2 MiB
+generating 24mp synthetic scene 6000x4000
+decode-to-f16/24mp/png16-cicp-pq                           n=7   p50      304.1 ms  p95      328.3 ms  max      328.3 ms  peak heap   366.5 MiB
+decode-to-f16/24mp/tiff16-p3-icc                           n=7   p50       57.0 ms  p95       66.7 ms  max       66.7 ms  peak heap   367.0 MiB
+decode-to-f16/24mp/jpeg8-q90                               n=7   p50       48.0 ms  p95       48.9 ms  max       48.9 ms  peak heap   251.8 MiB
+decode-today-rgba8/24mp/jpeg8-q90                          n=7   p50       38.8 ms  p95       40.9 ms  max       40.9 ms  peak heap   160.2 MiB
+decode-to-f16/24mp/exr-f32                                 n=7   p50      327.8 ms  p95      356.5 ms  max      356.5 ms  peak heap   732.8 MiB
+decode-to-f16/24mp/jxl16-lossless                          n=7   p50      543.1 ms  p95      608.1 ms  max      608.1 ms  peak heap   591.3 MiB
+decode-to-f16/24mp/avif10-pq-yuv444-q40                    n=7   p50        0.0 ms  p95        0.0 ms  max        0.0 ms  peak heap     0.1 MiB
+tiles-512-f16-pyramid/24mp                                 n=7   p50       25.1 ms  p95       40.6 ms  max       40.6 ms  peak heap   297.2 MiB
+zstd-l1/24mp/full-f16                                      n=2   p50      326.8 ms  p95      329.9 ms  max      329.9 ms  peak heap   183.8 MiB
+zstd-l3/24mp/full-f16                                      n=2   p50      722.8 ms  p95      728.2 ms  max      728.2 ms  peak heap   183.8 MiB
+zstd-decompress-l3/24mp/full-f16                           n=2   p50      185.3 ms  p95      194.5 ms  max      194.5 ms  peak heap   183.1 MiB
+zstd-l9/24mp/full-f16                                      n=2   p50     2333.1 ms  p95     2418.5 ms  max     2418.5 ms  peak heap   183.8 MiB
+zstd-l3-byteshuffle/24mp/full-f16                          n=2   p50      380.2 ms  p95      382.6 ms  max      382.6 ms  peak heap   183.8 MiB
+bc6h-very_fast/24mp/thumb-256                              n=10  p50        0.3 ms  p95        0.3 ms  max        0.3 ms  peak heap     0.0 MiB
+bc6h-basic/24mp/thumb-256                                  n=10  p50        7.3 ms  p95        7.6 ms  max        7.6 ms  peak heap     0.0 MiB
+bc6h-slow/24mp/thumb-256                                   n=10  p50       31.0 ms  p95       31.2 ms  max       31.2 ms  peak heap     0.0 MiB
+bc7-opaque_fast/24mp/thumb-256                             n=10  p50        9.0 ms  p95        9.1 ms  max        9.1 ms  peak heap     0.0 MiB
+bc7-opaque_basic/24mp/thumb-256                            n=10  p50       21.4 ms  p95       21.7 ms  max       21.7 ms  peak heap     0.0 MiB
+bc6h-very_fast/24mp/thumb-512                              n=10  p50        1.1 ms  p95        1.2 ms  max        1.2 ms  peak heap     0.1 MiB
+bc6h-basic/24mp/thumb-512                                  n=10  p50       28.3 ms  p95       28.6 ms  max       28.6 ms  peak heap     0.1 MiB
+bc6h-slow/24mp/thumb-512                                   n=10  p50      123.7 ms  p95      126.5 ms  max      126.5 ms  peak heap     0.1 MiB
+bc7-opaque_fast/24mp/thumb-512                             n=10  p50       35.5 ms  p95       35.7 ms  max       35.7 ms  peak heap     0.1 MiB
+bc7-opaque_basic/24mp/thumb-512                            n=10  p50       87.2 ms  p95       89.3 ms  max       89.3 ms  peak heap     0.1 MiB
+generating 100mp synthetic scene 12240x8160
+decode-to-f16/100mp/png16-cicp-pq                          n=3   p50     1214.1 ms  p95     1227.8 ms  max     1227.8 ms  peak heap  1524.3 MiB
+decode-to-f16/100mp/tiff16-p3-icc                          n=3   p50      237.0 ms  p95      259.2 ms  max      259.2 ms  peak heap  1524.8 MiB
+decode-to-f16/100mp/jpeg8-q90                              n=3   p50      181.2 ms  p95      190.3 ms  max      190.3 ms  peak heap  1047.8 MiB
+decode-today-rgba8/100mp/jpeg8-q90                         n=3   p50      134.1 ms  p95      134.8 ms  max      134.8 ms  peak heap   666.8 MiB
+tiles-512-f16-pyramid/100mp                                n=3   p50      129.0 ms  p95      205.0 ms  max      205.0 ms  peak heap  1198.1 MiB
+zstd-l1/100mp/full-f16                                     n=1   p50     1473.4 ms  p95     1473.4 ms  max     1473.4 ms  peak heap   765.0 MiB
+zstd-l3/100mp/full-f16                                     n=1   p50     3153.2 ms  p95     3153.2 ms  max     3153.2 ms  peak heap   765.0 MiB
+zstd-decompress-l3/100mp/full-f16                          n=2   p50      880.1 ms  p95     1800.2 ms  max     1800.2 ms  peak heap   762.0 MiB
+zstd-l9/100mp/full-f16                                     n=1   p50    10458.3 ms  p95    10458.3 ms  max    10458.3 ms  peak heap   765.0 MiB
+zstd-l3-byteshuffle/100mp/full-f16                         n=2   p50     3441.3 ms  p95     4812.2 ms  max     4812.2 ms  peak heap   765.0 MiB
+bc6h-very_fast/100mp/thumb-256                             n=10  p50        0.7 ms  p95        0.7 ms  max        0.7 ms  peak heap     0.0 MiB
+bc6h-basic/100mp/thumb-256                                 n=10  p50       20.8 ms  p95       44.7 ms  max       44.7 ms  peak heap     0.0 MiB
+bc6h-slow/100mp/thumb-256                                  n=10  p50      105.0 ms  p95      188.4 ms  max      188.4 ms  peak heap     0.0 MiB
+bc7-opaque_fast/100mp/thumb-256                            n=10  p50       29.7 ms  p95       64.3 ms  max       64.3 ms  peak heap     0.0 MiB
+bc7-opaque_basic/100mp/thumb-256                           n=10  p50       70.5 ms  p95      172.2 ms  max      172.2 ms  peak heap     0.0 MiB
+bc6h-very_fast/100mp/thumb-512                             n=10  p50        2.8 ms  p95       15.3 ms  max       15.3 ms  peak heap     0.1 MiB
+bc6h-basic/100mp/thumb-512                                 n=10  p50       98.1 ms  p95      115.8 ms  max      115.8 ms  peak heap     0.1 MiB
+bc6h-slow/100mp/thumb-512                                  n=10  p50      497.0 ms  p95      653.5 ms  max      653.5 ms  peak heap     0.1 MiB
+bc7-opaque_fast/100mp/thumb-512                            n=10  p50      118.5 ms  p95      182.1 ms  max      182.1 ms  peak heap     0.1 MiB
+bc7-opaque_basic/100mp/thumb-512                           n=10  p50      112.0 ms  p95      145.6 ms  max      145.6 ms  peak heap     0.1 MiB
+note: 24mp: 512 px f16 pyramid = 129 tiles, 270532608 raw bytes, 92618380 bytes after per-tile zstd-3
+note: 24mp: thumbnail 188x128 f16 192512 B, f16+zstd-3 125662 B
+note: 24mp: thumbnail 376x252 f16 758016 B, f16+zstd-3 470697 B
+note: 100mp: 512 px f16 pyramid = 513 tiles, 1075838976 raw bytes, 313806711 bytes after per-tile zstd-3
+note: 100mp: thumbnail 192x128 f16 196608 B, f16+zstd-3 131152 B
+note: 100mp: thumbnail 384x256 f16 786432 B, f16+zstd-3 489785 B
+wrote evidence file

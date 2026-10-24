@@ -1,0 +1,128 @@
+adapter: Apple M4 (Metal, IntegratedGpu)
+colorchecker.png (16-bit + cICP 1/13)          sdr-srgb                                 Rgba8Unorm    in-gamut 32/32 ΔE max  0.191 mean  0.021 | lum max  3.0630% | decode ΔE 0.0308 | gpu-cpu  0.00195
+colorchecker.png (16-bit + cICP 1/13)          sdr-srgb                                 Rgb10a2Unorm  in-gamut 32/32 ΔE max  0.087 mean  0.028 | lum max  2.2483% | decode ΔE 0.0308 | gpu-cpu  0.00048
+colorchecker.png (16-bit + cICP 1/13)          sdr-display-p3                           Rgba8Unorm    in-gamut 32/32 ΔE max  0.288 mean  0.098 | lum max  3.0630% | decode ΔE 0.0308 | gpu-cpu  0.00195
+colorchecker.png (16-bit + cICP 1/13)          sdr-display-p3                           Rgb10a2Unorm  in-gamut 32/32 ΔE max  0.115 mean  0.038 | lum max  2.2483% | decode ΔE 0.0308 | gpu-cpu  0.00048
+colorchecker.png (16-bit + cICP 1/13)          scRGB                                    Rgba16Float   in-gamut 32/32 ΔE max  0.033 mean  0.010 | lum max  0.0846% | decode ΔE 0.0308 | gpu-cpu  0.00151
+colorchecker.png (16-bit + cICP 1/13)          extended-linear-display-p3               Rgba16Float   in-gamut 32/32 ΔE max  0.055 mean  0.017 | lum max  0.0976% | decode ΔE 0.0308 | gpu-cpu  0.00049
+colorchecker.png (16-bit + cICP 1/13)          pq-rec2020                               Rgb10a2Unorm  in-gamut 32/32 ΔE max  0.306 mean  0.091 | lum max  0.6871% | decode ΔE 0.0308 | gpu-cpu  0.00049
+colorchecker.png (16-bit + cICP 1/13)          pq-rec2020                               Rgba16Float   in-gamut 32/32 ΔE max  0.252 mean  0.049 | lum max  0.3686% | decode ΔE 0.0308 | gpu-cpu  0.00044
+colorchecker.png (16-bit + cICP 1/13)          hlg-rec2020                              Rgb10a2Unorm  in-gamut 32/32 ΔE max  0.114 mean  0.043 | lum max  1.9130% | decode ΔE 0.0308 | gpu-cpu  0.00049
+colorchecker.jxl (16-bit lossless)             sdr-srgb                                 Rgba8Unorm    in-gamut 32/32 ΔE max  0.191 mean  0.021 | lum max  3.0630% | decode ΔE 0.0308 | gpu-cpu  0.00195
+colorchecker.jxl (16-bit lossless)             sdr-srgb                                 Rgb10a2Unorm  in-gamut 32/32 ΔE max  0.087 mean  0.028 | lum max  2.2483% | decode ΔE 0.0308 | gpu-cpu  0.00048
+colorchecker.jxl (16-bit lossless)             sdr-display-p3                           Rgba8Unorm    in-gamut 32/32 ΔE max  0.288 mean  0.098 | lum max  3.0630% | decode ΔE 0.0308 | gpu-cpu  0.00195
+colorchecker.jxl (16-bit lossless)             sdr-display-p3                           Rgb10a2Unorm  in-gamut 32/32 ΔE max  0.115 mean  0.038 | lum max  2.2483% | decode ΔE 0.0308 | gpu-cpu  0.00048
+colorchecker.jxl (16-bit lossless)             scRGB                                    Rgba16Float   in-gamut 32/32 ΔE max  0.033 mean  0.010 | lum max  0.0728% | decode ΔE 0.0308 | gpu-cpu  0.00151
+colorchecker.jxl (16-bit lossless)             extended-linear-display-p3               Rgba16Float   in-gamut 32/32 ΔE max  0.055 mean  0.017 | lum max  0.0976% | decode ΔE 0.0308 | gpu-cpu  0.00049
+colorchecker.jxl (16-bit lossless)             pq-rec2020                               Rgb10a2Unorm  in-gamut 32/32 ΔE max  0.306 mean  0.091 | lum max  0.6871% | decode ΔE 0.0308 | gpu-cpu  0.00049
+colorchecker.jxl (16-bit lossless)             pq-rec2020                               Rgba16Float   in-gamut 32/32 ΔE max  0.252 mean  0.048 | lum max  0.3686% | decode ΔE 0.0308 | gpu-cpu  0.00044
+colorchecker.jxl (16-bit lossless)             hlg-rec2020                              Rgb10a2Unorm  in-gamut 32/32 ΔE max  0.114 mean  0.043 | lum max  1.9130% | decode ΔE 0.0308 | gpu-cpu  0.00049
+display-p3.tif (16-bit + P3 ICC, moxcms TRC + matrix) sdr-srgb                                 Rgba8Unorm    in-gamut  4/16 ΔE max  0.630 mean  0.274 | lum max  0.8889% | decode ΔE 0.0240 | gpu-cpu  0.00194
+display-p3.tif (16-bit + P3 ICC, moxcms TRC + matrix) sdr-srgb                                 Rgb10a2Unorm  in-gamut  4/16 ΔE max  0.159 mean  0.047 | lum max  0.1810% | decode ΔE 0.0240 | gpu-cpu  0.00046
+display-p3.tif (16-bit + P3 ICC, moxcms TRC + matrix) sdr-display-p3                           Rgba8Unorm    in-gamut 16/16 ΔE max  0.687 mean  0.112 | lum max  1.3000% | decode ΔE 0.0240 | gpu-cpu  0.00195
+display-p3.tif (16-bit + P3 ICC, moxcms TRC + matrix) sdr-display-p3                           Rgb10a2Unorm  in-gamut 16/16 ΔE max  0.173 mean  0.024 | lum max  0.1780% | decode ΔE 0.0240 | gpu-cpu  0.00048
+display-p3.tif (16-bit + P3 ICC, moxcms TRC + matrix) scRGB                                    Rgba16Float   in-gamut 16/16 ΔE max  0.034 mean  0.012 | lum max  0.0827% | decode ΔE 0.0240 | gpu-cpu  0.00194
+display-p3.tif (16-bit + P3 ICC, moxcms TRC + matrix) extended-linear-display-p3               Rgba16Float   in-gamut 16/16 ΔE max  0.046 mean  0.012 | lum max  0.1061% | decode ΔE 0.0240 | gpu-cpu  0.00049
+display-p3.tif (16-bit + P3 ICC, moxcms TRC + matrix) pq-rec2020                               Rgb10a2Unorm  in-gamut 15/16 ΔE max  0.144 mean  0.065 | lum max  0.5850% | decode ΔE 0.0240 | gpu-cpu  0.00047
+display-p3.tif (16-bit + P3 ICC, moxcms TRC + matrix) pq-rec2020                               Rgba16Float   in-gamut 15/16 ΔE max  0.105 mean  0.044 | lum max  0.3172% | decode ΔE 0.0240 | gpu-cpu  0.00043
+display-p3.tif (16-bit + P3 ICC, moxcms TRC + matrix) hlg-rec2020                              Rgb10a2Unorm  in-gamut 15/16 ΔE max  0.086 mean  0.036 | lum max  0.5434% | decode ΔE 0.0240 | gpu-cpu  0.00045
+display-p3.tif (16-bit + P3 ICC, plain moxcms) sdr-srgb                                 Rgba8Unorm    in-gamut  4/16 ΔE max  0.350 mean  0.165 | lum max  1.2642% | decode ΔE 0.5878 | gpu-cpu  0.00192
+display-p3.tif (16-bit + P3 ICC, plain moxcms) sdr-srgb                                 Rgb10a2Unorm  in-gamut  4/16 ΔE max  0.047 mean  0.019 | lum max  0.2112% | decode ΔE 0.5878 | gpu-cpu  0.00046
+display-p3.tif (16-bit + P3 ICC, plain moxcms) sdr-display-p3                           Rgba8Unorm    in-gamut 16/16 ΔE max  0.576 mean  0.116 | lum max  1.3630% | decode ΔE 0.5878 | gpu-cpu  0.00195
+display-p3.tif (16-bit + P3 ICC, plain moxcms) sdr-display-p3                           Rgb10a2Unorm  in-gamut 16/16 ΔE max  0.610 mean  0.059 | lum max  0.2371% | decode ΔE 0.5878 | gpu-cpu  0.00049
+display-p3.tif (16-bit + P3 ICC, plain moxcms) scRGB                                    Rgba16Float   in-gamut 16/16 ΔE max  0.587 mean  0.049 | lum max  0.0935% | decode ΔE 0.5878 | gpu-cpu  0.00194
+display-p3.tif (16-bit + P3 ICC, plain moxcms) extended-linear-display-p3               Rgba16Float   in-gamut 16/16 ΔE max  0.588 mean  0.049 | lum max  0.1061% | decode ΔE 0.5878 | gpu-cpu  0.00049
+display-p3.tif (16-bit + P3 ICC, plain moxcms) pq-rec2020                               Rgb10a2Unorm  in-gamut 15/16 ΔE max  0.144 mean  0.065 | lum max  0.5850% | decode ΔE 0.5878 | gpu-cpu  0.00047
+display-p3.tif (16-bit + P3 ICC, plain moxcms) pq-rec2020                               Rgba16Float   in-gamut 15/16 ΔE max  0.081 mean  0.043 | lum max  0.3170% | decode ΔE 0.5878 | gpu-cpu  0.00043
+display-p3.tif (16-bit + P3 ICC, plain moxcms) hlg-rec2020                              Rgb10a2Unorm  in-gamut 15/16 ΔE max  0.086 mean  0.036 | lum max  0.2277% | decode ΔE 0.5878 | gpu-cpu  0.00046
+display-p3.png (16-bit + cICP 12/13)           sdr-srgb                                 Rgba8Unorm    in-gamut  4/16 ΔE max  0.350 mean  0.164 | lum max  0.8889% | decode ΔE 0.0151 | gpu-cpu  0.00194
+display-p3.png (16-bit + cICP 12/13)           sdr-srgb                                 Rgb10a2Unorm  in-gamut  4/16 ΔE max  0.047 mean  0.019 | lum max  0.2112% | decode ΔE 0.0151 | gpu-cpu  0.00047
+display-p3.png (16-bit + cICP 12/13)           sdr-display-p3                           Rgba8Unorm    in-gamut 16/16 ΔE max  0.191 mean  0.082 | lum max  1.3000% | decode ΔE 0.0151 | gpu-cpu  0.00196
+display-p3.png (16-bit + cICP 12/13)           sdr-display-p3                           Rgb10a2Unorm  in-gamut 16/16 ΔE max  0.047 mean  0.016 | lum max  0.2112% | decode ΔE 0.0151 | gpu-cpu  0.00048
+display-p3.png (16-bit + cICP 12/13)           scRGB                                    Rgba16Float   in-gamut 16/16 ΔE max  0.024 mean  0.009 | lum max  0.0750% | decode ΔE 0.0151 | gpu-cpu  0.00194
+display-p3.png (16-bit + cICP 12/13)           extended-linear-display-p3               Rgba16Float   in-gamut 16/16 ΔE max  0.034 mean  0.009 | lum max  0.0891% | decode ΔE 0.0151 | gpu-cpu  0.00049
+display-p3.png (16-bit + cICP 12/13)           pq-rec2020                               Rgb10a2Unorm  in-gamut 15/16 ΔE max  0.144 mean  0.065 | lum max  0.5850% | decode ΔE 0.0151 | gpu-cpu  0.00048
+display-p3.png (16-bit + cICP 12/13)           pq-rec2020                               Rgba16Float   in-gamut 15/16 ΔE max  0.081 mean  0.040 | lum max  0.3171% | decode ΔE 0.0151 | gpu-cpu  0.00043
+display-p3.png (16-bit + cICP 12/13)           hlg-rec2020                              Rgb10a2Unorm  in-gamut 15/16 ΔE max  0.086 mean  0.036 | lum max  0.5434% | decode ΔE 0.0151 | gpu-cpu  0.00049
+rec2020.png (16-bit + cICP 9/13)               sdr-srgb                                 Rgba8Unorm    in-gamut  3/12 ΔE max  0.222 mean  0.137 | lum max  0.8458% | decode ΔE 0.0109 | gpu-cpu  0.00191
+rec2020.png (16-bit + cICP 9/13)               sdr-srgb                                 Rgb10a2Unorm  in-gamut  3/12 ΔE max  0.047 mean  0.026 | lum max  0.2112% | decode ΔE 0.0109 | gpu-cpu  0.00049
+rec2020.png (16-bit + cICP 9/13)               sdr-display-p3                           Rgba8Unorm    in-gamut  3/12 ΔE max  0.191 mean  0.083 | lum max  0.8458% | decode ΔE 0.0109 | gpu-cpu  0.00190
+rec2020.png (16-bit + cICP 9/13)               sdr-display-p3                           Rgb10a2Unorm  in-gamut  3/12 ΔE max  0.047 mean  0.029 | lum max  0.2112% | decode ΔE 0.0109 | gpu-cpu  0.00046
+rec2020.png (16-bit + cICP 9/13)               scRGB                                    Rgba16Float   in-gamut 12/12 ΔE max  0.016 mean  0.010 | lum max  0.0677% | decode ΔE 0.0109 | gpu-cpu  0.00256
+rec2020.png (16-bit + cICP 9/13)               extended-linear-display-p3               Rgba16Float   in-gamut 12/12 ΔE max  0.034 mean  0.013 | lum max  0.0781% | decode ΔE 0.0109 | gpu-cpu  0.00093
+rec2020.png (16-bit + cICP 9/13)               pq-rec2020                               Rgb10a2Unorm  in-gamut 12/12 ΔE max  0.074 mean  0.025 | lum max  0.2506% | decode ΔE 0.0109 | gpu-cpu  0.00040
+rec2020.png (16-bit + cICP 9/13)               pq-rec2020                               Rgba16Float   in-gamut 12/12 ΔE max  0.079 mean  0.040 | lum max  0.3176% | decode ΔE 0.0109 | gpu-cpu  0.00036
+rec2020.png (16-bit + cICP 9/13)               hlg-rec2020                              Rgb10a2Unorm  in-gamut 12/12 ΔE max  0.114 mean  0.038 | lum max  0.2697% | decode ΔE 0.0109 | gpu-cpu  0.00046
+pq-ramp.png (16-bit + cICP 9/16)               pq-rec2020                               Rgb10a2Unorm  in-gamut 20/20 ΔE max  0.170 mean  0.053 | lum max  0.7657% | decode ΔE 0.0375 | gpu-cpu  0.00047
+pq-ramp.png (16-bit + cICP 9/16)               pq-rec2020                               Rgba16Float   in-gamut 20/20 ΔE max  0.303 mean  0.059 | lum max  0.4595% | decode ΔE 0.0375 | gpu-cpu  0.00047
+pq-ramp.png (16-bit + cICP 9/16)               scRGB                                    Rgba16Float   in-gamut 20/20 ΔE max  0.034 mean  0.008 | lum max  0.0854% | decode ΔE 0.0375 | gpu-cpu  0.00698
+pq-ramp.png (16-bit + cICP 9/16)               extended-linear-display-p3               Rgba16Float   in-gamut 20/20 ΔE max  0.098 mean  0.024 | lum max  0.0588% | decode ΔE 0.0375 | gpu-cpu  0.00391
+pq-ramp.png (16-bit + cICP 9/16)               hlg-rec2020                              Rgb10a2Unorm  in-gamut 20/20 ΔE max  0.098 mean  0.032 | lum max  0.8679% | decode ΔE 0.0375 | gpu-cpu  0.00048
+pq-ramp.png (16-bit + cICP 9/16)               extended-linear-display-p3-tonemapped    Rgba16Float   in-gamut 20/20 ΔE max  0.019 mean  0.008 | lum max  0.1045% | decode ΔE 0.0375 | gpu-cpu  0.00141
+pq-ramp.png (16-bit + cICP 9/16)               sdr-srgb-bt2390                          Rgba8Unorm    in-gamut 20/20 ΔE max  0.147 mean  0.058 | lum max  3.0278% | decode ΔE 0.0375 | gpu-cpu  0.00180
+pq-ramp.avif (10-bit 4:4:4 GBR, rav1e q0)      pq-rec2020                               Rgb10a2Unorm  in-gamut 20/20 ΔE max  1.040 mean  0.102 | lum max  0.7657% | decode ΔE 1.0089 | gpu-cpu  0.00004
+pq-ramp.avif (10-bit 4:4:4 GBR, rav1e q0)      pq-rec2020                               Rgba16Float   in-gamut 20/20 ΔE max  0.533 mean  0.092 | lum max  0.8010% | decode ΔE 1.0089 | gpu-cpu  0.00048
+pq-ramp.avif (10-bit 4:4:4 GBR, rav1e q0)      scRGB                                    Rgba16Float   in-gamut 20/20 ΔE max  1.020 mean  0.102 | lum max  0.7568% | decode ΔE 1.0089 | gpu-cpu  0.00757
+pq-ramp.avif (10-bit 4:4:4 GBR, rav1e q0)      extended-linear-display-p3               Rgba16Float   in-gamut 20/20 ΔE max  1.017 mean  0.117 | lum max  0.7473% | decode ΔE 1.0089 | gpu-cpu  0.00391
+pq-ramp.avif (10-bit 4:4:4 GBR, rav1e q0)      hlg-rec2020                              Rgb10a2Unorm  in-gamut 20/20 ΔE max  0.981 mean  0.099 | lum max  1.5360% | decode ΔE 1.0089 | gpu-cpu  0.00049
+pq-ramp.avif (10-bit 4:4:4 GBR, rav1e q0)      extended-linear-display-p3-tonemapped    Rgba16Float   in-gamut 20/20 ΔE max  1.017 mean  0.088 | lum max  0.7473% | decode ΔE 1.0089 | gpu-cpu  0.00165
+pq-ramp.avif (10-bit 4:4:4 GBR, rav1e q0)      sdr-srgb-bt2390                          Rgba8Unorm    in-gamut 20/20 ΔE max  0.871 mean  0.099 | lum max  3.0278% | decode ΔE 1.0089 | gpu-cpu  0.00161
+pq-ramp.avif (10-bit 4:4:4 BT.2020 YUV, rav1e q40) pq-rec2020                               Rgb10a2Unorm  in-gamut 20/20 ΔE max  0.743 mean  0.220 | lum max  4.6792% | decode ΔE 0.7150 | gpu-cpu  0.00048
+pq-ramp.avif (10-bit 4:4:4 BT.2020 YUV, rav1e q40) pq-rec2020                               Rgba16Float   in-gamut 20/20 ΔE max  0.736 mean  0.187 | lum max  4.7906% | decode ΔE 0.7150 | gpu-cpu  0.00048
+pq-ramp.avif (10-bit 4:4:4 BT.2020 YUV, rav1e q40) scRGB                                    Rgba16Float   in-gamut 20/20 ΔE max  0.720 mean  0.194 | lum max  4.6875% | decode ΔE 0.7150 | gpu-cpu  0.00588
+pq-ramp.avif (10-bit 4:4:4 BT.2020 YUV, rav1e q40) extended-linear-display-p3               Rgba16Float   in-gamut 20/20 ΔE max  0.717 mean  0.199 | lum max  4.6721% | decode ΔE 0.7150 | gpu-cpu  0.00391
+pq-ramp.avif (10-bit 4:4:4 BT.2020 YUV, rav1e q40) hlg-rec2020                              Rgb10a2Unorm  in-gamut 20/20 ΔE max  0.749 mean  0.175 | lum max  4.8799% | decode ΔE 0.7150 | gpu-cpu  0.00048
+pq-ramp.avif (10-bit 4:4:4 BT.2020 YUV, rav1e q40) extended-linear-display-p3-tonemapped    Rgba16Float   in-gamut 20/20 ΔE max  0.725 mean  0.127 | lum max  4.7198% | decode ΔE 0.7150 | gpu-cpu  0.00141
+pq-ramp.avif (10-bit 4:4:4 BT.2020 YUV, rav1e q40) sdr-srgb-bt2390                          Rgba8Unorm    in-gamut 20/20 ΔE max  0.853 mean  0.116 | lum max  5.5452% | decode ΔE 0.7150 | gpu-cpu  0.00184
+hlg-ramp.avif (10-bit 4:4:4 BT.2020 YUV, rav1e q40) pq-rec2020                               Rgb10a2Unorm  in-gamut 13/13 ΔE max  0.390 mean  0.137 | lum max  4.3869% | decode ΔE 0.3721 | gpu-cpu  0.00042
+hlg-ramp.avif (10-bit 4:4:4 BT.2020 YUV, rav1e q40) pq-rec2020                               Rgba16Float   in-gamut 13/13 ΔE max  0.356 mean  0.135 | lum max  3.8410% | decode ΔE 0.3721 | gpu-cpu  0.00046
+hlg-ramp.avif (10-bit 4:4:4 BT.2020 YUV, rav1e q40) scRGB                                    Rgba16Float   in-gamut 13/13 ΔE max  0.367 mean  0.135 | lum max  3.9925% | decode ΔE 0.3721 | gpu-cpu  0.00581
+hlg-ramp.avif (10-bit 4:4:4 BT.2020 YUV, rav1e q40) extended-linear-display-p3               Rgba16Float   in-gamut 13/13 ΔE max  0.371 mean  0.145 | lum max  4.0258% | decode ΔE 0.3721 | gpu-cpu  0.00195
+hlg-ramp.avif (10-bit 4:4:4 BT.2020 YUV, rav1e q40) hlg-rec2020                              Rgb10a2Unorm  in-gamut 13/13 ΔE max  0.373 mean  0.136 | lum max  4.0348% | decode ΔE 0.3721 | gpu-cpu  0.00006
+hlg-ramp.avif (10-bit 4:4:4 BT.2020 YUV, rav1e q40) extended-linear-display-p3-tonemapped    Rgba16Float   in-gamut 13/13 ΔE max  0.370 mean  0.110 | lum max  3.9532% | decode ΔE 0.3721 | gpu-cpu  0.00098
+hlg-ramp.avif (10-bit 4:4:4 BT.2020 YUV, rav1e q40) sdr-srgb-bt2390                          Rgba8Unorm    in-gamut 13/13 ΔE max  0.391 mean  0.111 | lum max  6.8188% | decode ΔE 0.3721 | gpu-cpu  0.00138
+hlg-ramp.png (16-bit + cICP 9/18)              pq-rec2020                               Rgb10a2Unorm  in-gamut 13/13 ΔE max  0.081 mean  0.035 | lum max  0.5377% | decode ΔE 0.0073 | gpu-cpu  0.00043
+hlg-ramp.png (16-bit + cICP 9/18)              pq-rec2020                               Rgba16Float   in-gamut 13/13 ΔE max  0.076 mean  0.030 | lum max  0.3446% | decode ΔE 0.0073 | gpu-cpu  0.00038
+hlg-ramp.png (16-bit + cICP 9/18)              scRGB                                    Rgba16Float   in-gamut 13/13 ΔE max  0.015 mean  0.006 | lum max  0.0650% | decode ΔE 0.0073 | gpu-cpu  0.00698
+hlg-ramp.png (16-bit + cICP 9/18)              extended-linear-display-p3               Rgba16Float   in-gamut 13/13 ΔE max  0.098 mean  0.023 | lum max  0.0530% | decode ΔE 0.0073 | gpu-cpu  0.00391
+hlg-ramp.png (16-bit + cICP 9/18)              hlg-rec2020                              Rgb10a2Unorm  in-gamut 13/13 ΔE max  0.062 mean  0.030 | lum max  0.7024% | decode ΔE 0.0073 | gpu-cpu  0.00047
+hlg-ramp.png (16-bit + cICP 9/18)              extended-linear-display-p3-tonemapped    Rgba16Float   in-gamut 13/13 ΔE max  0.019 mean  0.007 | lum max  0.0855% | decode ΔE 0.0073 | gpu-cpu  0.00098
+hlg-ramp.png (16-bit + cICP 9/18)              sdr-srgb-bt2390                          Rgba8Unorm    in-gamut 13/13 ΔE max  0.162 mean  0.050 | lum max  1.3574% | decode ΔE 0.0073 | gpu-cpu  0.00183
+scene.exr (f32 linear Rec.709)                 pq-rec2020                               Rgb10a2Unorm  in-gamut 11/11 ΔE max  0.200 mean  0.054 | lum max  0.3673% | decode ΔE 0.0069 | gpu-cpu  0.00037
+scene.exr (f32 linear Rec.709)                 pq-rec2020                               Rgba16Float   in-gamut 11/11 ΔE max  0.078 mean  0.037 | lum max  0.3429% | decode ΔE 0.0069 | gpu-cpu  0.00040
+scene.exr (f32 linear Rec.709)                 scRGB                                    Rgba16Float   in-gamut 11/11 ΔE max  0.021 mean  0.006 | lum max  0.0674% | decode ΔE 0.0069 | gpu-cpu  0.00768
+scene.exr (f32 linear Rec.709)                 extended-linear-display-p3               Rgba16Float   in-gamut 11/11 ΔE max  0.083 mean  0.035 | lum max  0.0905% | decode ΔE 0.0069 | gpu-cpu  0.00781
+scene.exr (f32 linear Rec.709)                 hlg-rec2020                              Rgb10a2Unorm  in-gamut 11/11 ΔE max  0.072 mean  0.031 | lum max  0.2924% | decode ΔE 0.0069 | gpu-cpu  0.00046
+scene.exr (f32 linear Rec.709)                 extended-linear-display-p3-tonemapped    Rgba16Float   in-gamut 11/11 ΔE max  0.021 mean  0.008 | lum max  0.0905% | decode ΔE 0.0069 | gpu-cpu  0.00339
+scene.exr (f32 linear Rec.709)                 sdr-srgb-bt2390                          Rgba8Unorm    in-gamut 11/11 ΔE max  0.141 mean  0.040 | lum max  0.6468% | decode ΔE 0.0069 | gpu-cpu  0.00160
+banding sdr shadows 0-20 nits    rgba8-srgb                   sdr 8-bit            levels    90 step ΔE  0.356 step 30352.698% /JND12  57.66 err ΔE  0.178
+banding sdr shadows 0-20 nits    rgba8-srgb                   sdr 10-bit           levels    90 step ΔE  0.396 step 30263.688% /JND12  57.61 err ΔE  0.198
+banding sdr shadows 0-20 nits    rgba8-srgb                   extended linear f16  levels    90 step ΔE  0.368 step 30350.685% /JND12  57.71 err ΔE  0.188
+banding sdr shadows 0-20 nits    rgba16f-linear               sdr 8-bit            levels    90 step ΔE  0.356 step 30352.698% /JND12  57.66 err ΔE  0.181
+banding sdr shadows 0-20 nits    rgba16f-linear               sdr 10-bit           levels   358 step ΔE  0.089 step 7565.922% /JND12  15.74 err ΔE  0.049
+banding sdr shadows 0-20 nits    rgba16f-linear               extended linear f16  levels  4967 step ΔE  0.022 step   0.174% /JND12   0.59 err ΔE  0.016
+banding hdr pq 1-1000 nits       today: rgba8-srgb (clipped)  pq 10-bit            levels   241 step ΔE  0.527 step   7.949% /JND12  16.46 err ΔE 34.509
+banding hdr pq 1-1000 nits       today: rgba8-srgb (clipped)  pq f16               levels   241 step ΔE  0.430 step   8.464% /JND12  17.50 err ΔE 34.525
+banding hdr pq 1-1000 nits       8-bit PQ                     pq 10-bit            levels   155 step ΔE  1.092 step   9.326% /JND12  20.69 err ΔE  0.549
+banding hdr pq 1-1000 nits       8-bit PQ                     pq f16               levels   155 step ΔE  0.975 step   8.035% /JND12  18.35 err ΔE  0.544
+banding hdr pq 1-1000 nits       rgba16f-linear               pq 10-bit            levels   617 step ΔE  0.235 step   1.935% /JND12   4.03 err ΔE  0.122
+banding hdr pq 1-1000 nits       rgba16f-linear               pq f16               levels  2360 step ΔE  0.108 step   0.490% /JND12   2.00 err ΔE  0.115
+gainmap ultra-hdr q90.jpg (1809 bytes)   headroom 0.0 w 0.00 ΔE max  0.750 lum max   2.060%
+gainmap ultra-hdr q90.jpg (1809 bytes)   headroom 1.0 w 0.50 ΔE max  0.750 lum max   2.060%
+gainmap ultra-hdr q90.jpg (1809 bytes)   headroom 2.0 w 1.00 ΔE max  0.750 lum max   2.060%
+gainmap ultra-hdr q90.jpg (1809 bytes)   headroom 3.0 w 1.00 ΔE max  0.750 lum max   2.060%
+gainmap ultra-hdr q100.jpg (1846 bytes)  headroom 0.0 w 0.00 ΔE max  0.750 lum max   2.060%
+gainmap ultra-hdr q100.jpg (1846 bytes)  headroom 1.0 w 0.50 ΔE max  0.750 lum max   2.060%
+gainmap ultra-hdr q100.jpg (1846 bytes)  headroom 2.0 w 1.00 ΔE max  0.750 lum max   2.060%
+gainmap ultra-hdr q100.jpg (1846 bytes)  headroom 3.0 w 1.00 ΔE max  0.750 lum max   2.060%
+apple: ImageIO AVIF encode of 16-bit PQ CGImage failed (finalize); AVIF fixtures come from rav1e
+apple pq-ramp.heic (ImageIO 10-bit HEVC, ImageIO decode-to-HDR)    pq-rec2020     Rgba16Float   ΔE max  0.201 | lum max  0.8010%
+apple pq-ramp.heic (ImageIO 10-bit HEVC, ImageIO decode-to-HDR)    pq-rec2020     Rgb10a2Unorm  ΔE max  0.170 | lum max  0.7657%
+apple pq-ramp.heic (ImageIO 10-bit HEVC, ImageIO decode-to-HDR)    scRGB          Rgba16Float   ΔE max  0.149 | lum max  0.8179%
+apple pq-ramp.avif (rav1e YUV q40, ImageIO decode-to-HDR)          pq-rec2020     Rgba16Float   ΔE max  0.739 | lum max  4.7906%
+apple gainmap gainmap.heic (1458 bytes)    CoreImage (macOS) → ImageIO kCGImageSourceDecodeToHDR headroom  NaN w 1.00 ΔE max  6.399 lum max  24.851%
+apple gainmap gainmap.jpg (14913 bytes)    CoreImage (macOS) → ImageIO kCGImageSourceDecodeToHDR headroom  NaN w 1.00 ΔE max  6.557 lum max  24.968%
+apple gainmap gainmap.jpg (14913 bytes)    CoreImage (macOS) → spike ISO 21496-1 reader         headroom    0 w 0.00 ΔE max  0.320 lum max   1.445%
+apple gainmap gainmap.jpg (14913 bytes)    CoreImage (macOS) → spike ISO 21496-1 reader         headroom   16 w 1.00 ΔE max  6.437 lum max  24.399%
+apple gainmap gainmap.jpg (14913 bytes)    spike reader vs ImageIO reader (same CoreImage file) headroom   16 w 1.00 ΔE max  0.496 lum max   1.114%
+wrote evidence file
