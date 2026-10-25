@@ -71,7 +71,19 @@ job_id="$(portly temp 'cargo build --release -p infinite-viewer-gpui --features 
 Lancer ensuite `target/release/infinite-viewer-gpui`. Pour enregistrer le JSON à un autre endroit, définir
 `VIEWPORT_SURFACE_OUT=<dossier>`.
 
-La priorité 3 (accessibilité) reste sur le spike chrome jusqu'au lot P1.5.
+Depuis le lot P1.6, l'app a son vrai chrome `ui-kit`. Ce qui change pour ces vérifications :
+
+- les touches `s`, `a`, `p`, `r` et `d` agissent quand le viewport a le focus : cliquer d'abord dans la mire. Dans
+  le champ « Filtrer les sources », elles s'écrivent comme du texte ;
+- les mêmes commandes sont dans la barre d'outils (Animation, Popover, Relecture), dans le menu Présentation et
+  dans la palette (⌘K) ;
+- `Esc` ferme le popover et ne quitte plus : on quitte avec ⌘Q ;
+- l'app lit le catalogue de la V1 **en lecture seule** et affiche le nombre de photos, de sources et le nom des
+  dossiers récents. Pour ne pas lire le vrai catalogue, définir `INFINITE_VIEWER_PREVIEW_CATALOG=<fichier>`. Son
+  journal est sous `~/Library/Application Support/fr.jlgwocfr.infinite-viewer.preview/logs`.
+
+La priorité 3 (accessibilité) peut se faire sur l'app v2 pour le chrome, la palette, l'aide (`?`) et la table des
+sources. Les dialogues de renommage et de corbeille (A7, A9) n'existent encore que dans le spike chrome.
 
 ## Priorité 1 : ce qui peut changer l'architecture
 

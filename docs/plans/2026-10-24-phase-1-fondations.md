@@ -535,6 +535,123 @@ et la décision D5, et le critère 3 est tenu à 99,95 % au lieu de 100 % (point
 
 **Fin :** critère de sortie 2 tenu, et 11 tests sans fenêtre portés ou plus.
 
+**Résultat (25 octobre 2026).** Terminé pour ce qui se vérifie d'ici. Le critère de sortie 2 est tenu sur macOS, sauf
+le contrôle visuel humain ; les points ouverts sont au point 9. Commits `1e9e820` (code) et `51c3797` (correctif du
+journal de l'autotest).
+
+1. **Chrome `ui-kit` autour du viewport** (`apps/viewer-gpui/src/shell.rs`) :
+   - barre d'outils : barre latérale, champ « Filtrer les sources », commandes de la mire (Animation, Popover,
+     Relecture, « Blanc UI » pour M7), palette, thème ;
+   - barre latérale : les sources récentes du catalogue dans la `Table` accessible, filtrées sans tenir compte de
+     la casse ni des accents ;
+   - viewport : la région ne peint rien et la couche native se voit dessous ; un clic lui donne le focus ;
+   - barre d'état : l'état du catalogue, ou une phrase d'erreur, la dernière commande et l'état de la mire ;
+   - popover de démonstration en `WindowKind::PopUp` au-dessus du viewport ; dialogues À propos, Journal de
+     diagnostic et Aide des raccourcis (une `Table` dans un dialogue) ; palette de commandes.
+2. **Menus** (`menus.rs`) : Infinite Viewer Preview, Fichier, Présentation, Aller, Aide. Barre native sur macOS,
+   barre dessinée ailleurs ; seules les actions qui existent y figurent.
+3. **Raccourcis** (`keymap.rs`) :
+   - le registre V1 est recopié entrée par entrée, dans sa propre syntaxe. Un test relit `shortcut-registry.ts` et
+     échoue au moindre écart : 45 entrées, libellés, portées, sections, touches, alias et variantes par OS ;
+   - une fonction convertit la syntaxe V1 en syntaxe GPUI (`primary+shift+o` donne `secondary-shift-o`, `primary++`
+     donne `secondary-+`), une autre l'affiche (`⇧⌘O`, `Ctrl+Maj+O`) ;
+   - la préversion lie ce qu'elle implémente : rechercher (⌘F), palette (⌘K), aide (`?`), fermer (Échap), plein
+     écran, journal, plus trois entrées propres (barre latérale ⌘B, thème ⇧⌘L, quitter ⌘Q) et les touches de la mire
+     (`s`, `a`, `p`, `r`, `d`). Les autres entrées V1 restent listées, sans liaison, jusqu'à leur phase ;
+   - **deux contextes de touches** : les accords (⌘, Ctrl, Alt, touches de fonction) valent pour toute la fenêtre ;
+     les touches simples (`?`, Échap, lettres de la mire) ne valent que dans la barre latérale et le viewport. Un
+     test vérifie qu'en tapant `?s` dans le champ de recherche, ni l'aide ni la barre latérale ne réagissent.
+4. **Catalogue en lecture seule, sans IPC** :
+   - `catalog-store` gagne `CatalogStore::open_read_only` et `library_root_count`, dans un nouveau module
+     (`src/read_only_open.rs`, déjà en `snake_case`), plus une variante `CatalogError::ReadOnlyCatalogNotCurrent`.
+     L'ouverture se fait sans migration, sans bail de propriété, sans changer le mode de journal, avec
+     `query_only` : toute écriture échoue ;
+   - le schéma reste au niveau 28. Un catalogue plus ancien est refusé (la V1 doit le migrer), un plus récent aussi ;
+   - **SQLite crée `-shm` et un `-wal` vide** quand la V1 est fermée : un lecteur WAL en a besoin et une connexion en
+     lecture seule ne peut pas les supprimer. Le fichier de la base reste identique à l'octet près, et le test le
+     vérifie. La V1 rouvre ensuite normalement ;
+   - 6 tests dans `crates/catalog-store/tests/read_only_open.rs`, dont la lecture pendant que la V1 écrit ;
+   - l'app lit le catalogue hors du fil d'interface au démarrage et affiche « N photos · M sources · catalogue en
+     lecture seule ».
+5. **Journal** (`logging.rs`) : `tracing` vers un fichier tournant sous le dossier de données de la préversion,
+   distinct de celui de la V1. Chaque lancement ouvre un nouveau fichier et garde les 4 précédents ; un fichier de
+   8 Mio tourne aussi. Aucune ligne n'écrit de chemin : en plus, le répertoire personnel est remplacé par `~`. Un
+   test journalise de vraies erreurs de catalogue, sur des chemins marqués, et vérifie qu'aucun chemin n'apparaît.
+   L'autotest écrivait le chemin de son rapport ; il n'écrit plus que le nom du fichier (`51c3797`, avec son test).
+6. **Erreurs typées** (`error.rs`) : `ViewerError` (`thiserror`), avec une phrase française pour la barre d'état
+   (`user_message`) et un `Display` de diagnostic pour le journal, sans chemin ni l'un ni l'autre. Les erreurs de
+   schéma du catalogue ont leurs propres variantes.
+7. **Identité (D2)** : la proposition est appliquée à titre provisoire, à confirmer.
+   - Nom : `Infinite Viewer Preview`.
+   - Identifiant `fr.jlgwocfr.infinite-viewer.preview`, qui nomme aussi le dossier de données. Celui de la V1 est
+     `fr.jlgwocfr.infinite-viewer`.
+   - Seul le catalogue est partagé, et en lecture seule.
+   - Le bundle macOS signé, qui porte réellement l'identifiant, viendra avec le packaging.
+   - `INFINITE_VIEWER_PREVIEW_DATA_DIR` et `INFINITE_VIEWER_PREVIEW_CATALOG` redirigent les deux, pour les tests et
+     les fixtures.
+8. **Tests.** Les 11 tests du spike 2 sont portés. Les tests v2 passent de 41 à 76, tous verts.
+
+   | Test du spike 2                  | Test v2                                                                     |
+   | -------------------------------- | --------------------------------------------------------------------------- |
+   | Table virtualisée, clavier       | `ui-kit/tests/table.rs` (P1.5)                                              |
+   | Recherche qui filtre             | `shell.rs::search_field_filters_the_sources`                                |
+   | Palette sans accents, exécution  | `shell.rs::palette_ranks_accent_insensitively_and_runs_the_command`         |
+   | Renommage modal, Unicode         | `ui-kit/tests/dialogs.rs::prompt_dialog_is_modal_and_accepts_unicode_names` |
+   | Menu contextuel et confirmation  | `ui-kit/tests/dialogs.rs::context_menu_action_confirms_through_a_dialog`    |
+   | État des contrôles de formulaire | `ui-kit/tests/forms.rs::switches_and_sliders_expose_name_and_state`         |
+   | IME et touches mortes            | `ui-kit/tests/forms.rs::dead_keys_and_ime_composition_reach_the_field`      |
+   | Raccourcis : panneaux et thème   | `shell.rs::shortcuts_toggle_the_sidebar_and_the_theme`                      |
+   | Tab piégé dans la table (lacune) | inversé : `ui-kit/tests/table.rs::tab_leaves_the_grid` (P1.5)               |
+   | Dialogue ouvert par raccourci    | `shell.rs::question_mark_opens_the_shortcut_help`                           |
+   | Noms accessibles                 | `shell.rs::chrome_regions_and_controls_have_accessible_names`               |
+
+   Il y a aussi un instantané AX du shell (`apps/viewer-gpui/tests/snapshots/shell.ax.txt`), et des tests du
+   registre, du journal, de l'identité et des erreurs.
+   - `ui-kit` gagne de quoi les écrire :
+     - un champ texte ;
+     - des dialogues (message, confirmation, saisie) ;
+     - la palette et son classement sans accents ;
+     - un menu contextuel, un interrupteur et un curseur ;
+     - une feature `test-support`, qui expose `ui_kit::testing` aux autres crates.
+   - La couche d'observation de gpui-kit ne voit que les éléments enregistrés par `.test_support()`, et jamais les
+     nœuds `Text`. Les régions du chrome sont donc enregistrées, et chaque élément de la barre d'état est un seul
+     nœud `Label` nommé par son texte.
+   - Gates : rustfmt, Clippy strict sur les membres v2 et sur `catalog-store`, `cargo check --workspace`, la suite de
+     tests de `catalog-store`, taplo et machete passent. `cargo deny` ne remonte que les deux avis connus d'avant
+     (RUSTSEC tokio `AsyncFd`, `clipboard-win` retiré).
+   - Contrôle croisé Windows : `ui-kit`, `viewport-surface` et `decoded-image` passent. L'app ne passe pas : le
+     SQLite embarqué de `catalog-store` compile du C et demande une sysroot MinGW (`stdio.h`). Renvoyé en P1.9, comme
+     pour Linux.
+9. **Autotest de la couche, session déverrouillée** (relance demandée en P1.4 et P1.5). Trois exécutions release,
+   avec le nouveau chrome, sous `artifacts/v2/phase1-p1.6/` :
+
+   | Mesure                                                   | Run 1 (`1e9e820`) | Runs 2 et 3 (`51c3797`) |
+   | -------------------------------------------------------- | ----------------- | ----------------------- |
+   | Redimensionnement : frames dans la transaction de l'hôte | 234 / 236         | 236 / 236 et 236 / 236  |
+   | Taille de drawable fausse                                | 0                 | 0                       |
+   | Mise en page seule (barre latérale) : transactionnelles  | 0 / 110           | 0 / 106 et 0 / 114      |
+   | Hit-test sur une grille 20 × 20 du viewport              | GPUI 400 / 400    | GPUI 400 / 400          |
+   | Événements reçus par la couche                           | 0                 | 0                       |
+
+   - Relecture : `Rgba16Float`, `ExtendedSrgbLinear`, rampe jusqu'à 3,98, 954 paliers f16 contre 80 en 8 bits.
+   - L'animation asynchrone a produit 178 frames pour une seule peinture GPUI. Le popover s'affiche.
+   - Au redimensionnement, 706 frames sur 708 sont dans la transaction. Les deux autres viennent du run 1. Le
+     critère 3 demande 100 % : il reste ouvert avec D5. La mise en page seule n'est jamais transactionnelle : c'est le
+     comportement attendu sans le patch GPUI (D5).
+   - **Le glissement réel du coin n'a pas eu lieu** : ce terminal n'a pas le droit de poster des événements
+     (`event posting allowed: false`). Pour le refaire, donner l'accès Accessibilité au terminal, ou faire M2 à la
+     main.
+   - Les rapports indiquent `git_dirty: true` : seul ce document était modifié pendant les runs.
+10. **Reste ouvert :**
+    - **Contrôle visuel humain** du critère 2 : chrome, mire sous le chrome, popover, nombre de photos d'un vrai
+      catalogue. Je n'ai ni regardé l'écran ni ouvert le vrai catalogue. Les vérifications manuelles indiquent comment
+      le faire sans toucher au catalogue.
+    - **Focus AccessKit de l'`Input`** (lacune 3) : non corrigé. Le cadre du champ porte le nœud d'accessibilité,
+      mais le focus clavier va à l'élément de texte interne, qui n'en a pas. Le correctif est dans gpui-component, et
+      seule la sonde `--dump-ax` (P1.8) peut le vérifier : la plateforme de test ne construit pas d'arbre AccessKit.
+    - **Contrôle croisé Windows de l'app** (sysroot MinGW) et Linux, en P1.9.
+    - D2 à confirmer ; D5 et M1–M7 inchangés.
+
 ### P1.7 Hygiène des crates réutilisées — 4 j — lot repris de L6, en parallèle de P1.2 à P1.6
 
 1. Renommer en `snake_case` les 83 fichiers `.rs` à tirets sous `crates/` et retirer leurs `#[path]`. Le shell

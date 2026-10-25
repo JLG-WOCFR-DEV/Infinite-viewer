@@ -43,6 +43,10 @@ ADR 0035 is the reference.
   it becomes an accessibility node.
 - GPUI element IDs used by tests are public test contracts, like `data-testid` in V1. The versioned AX tree
   snapshot is a test: explain every diff.
+- Headless tests outside `ui-kit` use `ui_kit::testing` (feature `test-support`). Register a container with
+  `.test_support()` before a test queries it; the test layer never sees `Text` nodes, so state a test reads goes in
+  an accessible name.
+- Plain-key shortcuts (no ⌘/Ctrl/Alt) are bound in the pane context only, never where text is typed.
 - Popovers over the viewport are `WindowKind::PopUp` windows.
 - `viewport-surface` and the core crates do not depend on GPUI. They take `raw-window-handle` handles.
 - GPUI, gpui-kit and wgpu versions are pinned with `=`. An upgrade is its own change, at most monthly, gated as
