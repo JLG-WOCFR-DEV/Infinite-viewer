@@ -4,20 +4,36 @@
 //!
 //! - the Quiet Gallery themes ([`theme`]);
 //! - accessible text ([`text`], [`text_with_id`]) and controls that require a name ([`button`], [`icon_button`],
-//!   [`toggle_button`]);
+//!   [`toggle_button`], [`text_field`], [`switch`], [`slider`]);
 //! - the accessible table ([`Table`]);
-//! - menus ([`install_menus`], [`MenuBar`]) and popovers ([`popover_options`]);
+//! - menus ([`install_menus`], [`MenuBar`]), context menus ([`with_context_menu`]) and popovers
+//!   ([`popover_options`]);
+//! - modal dialogs ([`open_message_dialog`], [`open_confirm_dialog`], [`open_prompt_dialog`]) and the command
+//!   palette ([`open_command_palette`]);
 //! - window creation, including the window that hosts the native viewport layer.
 
+mod context_menu;
 mod controls;
+mod dialog;
+mod field;
+mod form;
 mod menus;
+pub mod palette;
 mod popover;
 mod table;
 mod text;
 pub mod theme;
 
+pub use context_menu::{MenuEntry, with_context_menu};
 pub use controls::{Button, ButtonStyle, button, icon_button, toggle_button};
+pub use dialog::{
+    ConfirmDialog, DIALOG_ID, PromptDialog, close_dialog, has_dialog, open_confirm_dialog,
+    open_message_dialog, open_prompt_dialog,
+};
+pub use field::{TextField, TextFieldEvent, TextFieldState, text_field};
+pub use form::{SliderModel, Switch, slider, switch};
 pub use menus::{MenuBar, install_menus, menu_bar, menu_bar_for_tests};
+pub use palette::{PaletteEntry, open_command_palette};
 pub use popover::{anchored_origin, open_popover, popover_options};
 pub use table::{
     KEY_CONTEXT as TABLE_KEY_CONTEXT, SelectFirst, SelectLast, SelectNext, SelectPageDown, SelectPageUp,
@@ -30,14 +46,32 @@ pub mod prelude {
     pub use gpui_kit::prelude::*;
 }
 
+/// Declares unit actions, as GPUI's `actions!`. Its derive expands to `gpui::` paths: bring [`gpui`] into scope
+/// next to it (`use ui_kit::gpui;`).
+pub use gpui_kit::actions;
+/// The path the GPUI derive and test macros expand to.
+pub use gpui_kit::gpui;
+
 pub use gpui_kit::{
     Action, AnyElement, AnyWindowHandle, App, AppContext, Application, AsyncApp, Bounds, ClickEvent, Context,
     Div, ElementId, Entity, EventEmitter, FocusHandle, Focusable, Hsla, IntoElement, KeyBinding,
-    KeyDownEvent, KeyUpEvent, Menu, MenuItem, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
-    PinchEvent, Pixels, Point, Render, Role, ScrollWheelEvent, SharedString, Size, Stateful, Styled, Text,
-    TitlebarOptions, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
-    WindowOptions, canvas, div, point, px, relative, rgb, rgba, size, transparent_black,
+    KeyDownEvent, KeyUpEvent, Keystroke, Menu, MenuItem, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, PinchEvent, Pixels, Point, Render, Role, ScrollWheelEvent, SharedString,
+    Size, Stateful, Styled, Subscription, Text, TitlebarOptions, WeakEntity, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, canvas, div, point,
+    px, relative, rgb, rgba, size, transparent_black,
 };
+
+/// Registers an element for headless test queries; inert without the `test-support` feature.
+pub use gpui_kit::TestSupportExt;
+
+/// Headless UI testing for crates built on ui-kit: run tests with `#[ui_kit::testing::test]` and keep `gpui` in
+/// scope (`use ui_kit::gpui;`), which the test macro expands to.
+#[cfg(feature = "test-support")]
+pub mod testing {
+    pub use gpui_kit::test::*;
+    pub use gpui_kit::{TestAppContext, test};
+}
 
 /// Creates the platform application with the bundled default assets.
 #[must_use]

@@ -5063,12 +5063,16 @@ dependencies = [
 name = "infinite-viewer-gpui"
 version = "0.0.1"
 dependencies = [
+ "infinite-viewer-catalog-store",
  "infinite-viewer-ui-kit",
  "infinite-viewer-viewport-surface",
  "serde",
  "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

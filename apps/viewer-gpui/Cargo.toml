@@ -6,7 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
-description = "Infinite Viewer v2: GPUI chrome over a native HDR viewport layer (ADR 0035)."
+description = "Infinite Viewer v2 preview: GPUI chrome over a native HDR viewport layer (ADR 0035)."
+
+[lib]
+name = "infinite_viewer_gpui"
+path = "src/lib.rs"
 
 [[bin]]
 name = "infinite-viewer-gpui"
@@ -21,9 +25,16 @@ autotest = [ "viewport-surface/autotest" ]
 workspace = true
 
 [dependencies]
+catalog-store = { package = "infinite-viewer-catalog-store", path = "../../crates/catalog-store" }
 serde.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 ui-kit = { package = "infinite-viewer-ui-kit", path = "../../crates/ui-kit" }
 viewport-surface = { package = "infinite-viewer-viewport-surface", path = "../../crates/viewport-surface" }
+
+[dev-dependencies]
+tempfile.workspace = true
+ui-kit = { package = "infinite-viewer-ui-kit", path = "../../crates/ui-kit", features = [ "test-support" ] }
+uuid.workspace = true

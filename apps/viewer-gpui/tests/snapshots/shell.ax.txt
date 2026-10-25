@@ -1,0 +1,22 @@
+Toolbar "Barre d’outils"
+Button "Barre latérale" checked=true
+TextInput "Filtrer les sources"
+Button "Commandes"
+Button "Thème sombre" checked=false
+Navigation "Sources"
+Image "Viewport : mire de calibration HDR"
+Grid "Sources"
+Row
+ColumnHeader "Source"
+ColumnHeader "Photos"
+Row "Été 2024, 1 204 photos" selected=false
+Cell
+Cell
+Row "Studio, 87 photos" selected=false
+Cell
+Cell
+Row "Voyages, 3 photos" selected=false
+Cell
+Cell
+Status "Barre d’état"
+Label "1 294 photos · 3 sources · catalogue en lecture seule"

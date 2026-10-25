@@ -12,6 +12,7 @@ mod catalog_lease;
 #[cfg(test)]
 #[path = "catalog-open-version-tests.rs"]
 mod catalog_open_version_tests;
+mod read_only_open;
 pub use catalog_lease::{CatalogLease, CatalogLeaseError};
 #[cfg(test)]
 #[path = "legacy-board-bench.rs"]
@@ -1082,6 +1083,10 @@ pub enum CatalogError {
     Sqlite(#[from] rusqlite::Error),
     #[error("catalog uses newer schema version {found}; this application supports at most {supported}")]
     UnsupportedSchemaVersion { found: i64, supported: i64 },
+    #[error(
+        "catalog schema version {found} is not this build's version {expected}; the owning application must migrate it"
+    )]
+    ReadOnlyCatalogNotCurrent { found: i64, expected: i64 },
     #[error("rating must be between 0 and 5, received {0}")]
     InvalidRating(u8),
     #[error("minimum browse rating must be between 1 and 5, received {0}")]

@@ -31,7 +31,15 @@ pub struct Readback {
     pub offscreen: Option<ReadbackReport>,
 }
 
+impl Default for ViewportHost {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub struct ViewportHost {
+    /// False in headless tests: no native layer is created.
+    native: bool,
     layer: Option<Layer>,
     error: Option<SurfaceError>,
     bounds: Option<Bounds<Pixels>>,
@@ -45,8 +53,10 @@ pub struct ViewportHost {
 }
 
 impl ViewportHost {
+    #[must_use]
     pub const fn new() -> Self {
         Self {
+            native: true,
             layer: None,
             error: None,
             bounds: None,
@@ -58,11 +68,27 @@ impl ViewportHost {
         }
     }
 
+    /// Whether the host drives a native layer (false in headless tests).
+    pub const fn is_native(&self) -> bool {
+        self.native
+    }
+
+    /// A host that never creates the native layer, for headless UI tests.
+    #[must_use]
+    pub const fn headless() -> Self {
+        let mut host = Self::new();
+        host.native = false;
+        host
+    }
+
     /// Called from GPUI's paint of the viewport element: creates the layer on first use, then presents
     /// transactionally when the geometry changed or a repaint was requested.
     pub fn paint(&mut self, bounds: Bounds<Pixels>, window: &Window) {
         self.bounds = Some(bounds);
         self.paints += 1;
+        if !self.native {
+            return;
+        }
         if self.layer.is_none() && self.error.is_none() {
             match ViewportSurface::create(window) {
                 Ok(surface) => {
@@ -206,6 +232,7 @@ impl ViewportHost {
 }
 
 /// GPUI bounds as a viewport-surface rectangle.
+#[must_use]
 pub fn logical(bounds: Bounds<Pixels>) -> LogicalRect {
     LogicalRect::new(
         f32::from(bounds.origin.x),

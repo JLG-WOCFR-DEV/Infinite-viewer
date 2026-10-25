@@ -1,0 +1,33 @@
+//! Infinite Viewer v2 preview (ADR 0035): a GPUI chrome built with `ui-kit` over the native HDR viewport layer,
+//! calling the Rust core directly. Phase 1 skeleton (lot P1.6): chrome, menus, shortcuts, the catalogue read-only,
+//! a rotating diagnostic log and typed errors.
+
+#[cfg(feature = "autotest")]
+mod autotest;
+pub mod catalog;
+pub mod commands;
+pub mod error;
+pub mod identity;
+pub mod keymap;
+pub mod logging;
+pub mod menus;
+pub mod shell;
+pub mod viewport_host;
+
+use ui_kit::App;
+use ui_kit::theme::Mode;
+
+use crate::error::ViewerError;
+
+/// Registers the theme, the key bindings and the menus. `main` and the tests share it, so the tests exercise the
+/// production bindings.
+///
+/// # Errors
+///
+/// Returns [`ViewerError::Chrome`] when the bundled theme cannot be loaded.
+pub fn init(mode: Mode, cx: &mut App) -> Result<(), ViewerError> {
+    ui_kit::init(mode, cx).map_err(|error| ViewerError::Chrome(error.into()))?;
+    cx.bind_keys(keymap::key_bindings(cfg!(target_os = "macos")));
+    menus::install(cx);
+    Ok(())
+}

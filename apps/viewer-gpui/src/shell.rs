@@ -1,32 +1,39 @@
-//! Calibration shell: a minimal chrome around the viewport layer, used for lot P1.4 and the manual checks M1–M7.
-//! Lot P1.6 replaces the chrome with `ui-kit` components; the viewport wiring stays.
+//! The main window (lot P1.6): toolbar, sidebar of sources, the viewport region over the native layer, and the
+//! status bar, all built with `ui-kit`.
 //!
-//! Keys (GPUI receives them; the layer never does): `s` sidebar, `a` animation, `p` popup, `r` readback,
-//! `d` JSON report (autotest builds only), `escape` quit.
+//! The viewport region paints nothing, so GPUI leaves alpha 0 there and the native layer shows through; every
+//! chrome surface paints its own background. Phase 1 draws the calibration pattern in the layer, driven by the
+//! calibration commands (manual checks M1–M7).
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
 use serde::Serialize;
+use ui_kit::TestSupportExt as _;
 use ui_kit::prelude::*;
+use ui_kit::theme::{self, Mode};
 use ui_kit::{
-    App, Bounds, Context, FocusHandle, KeyDownEvent, KeyUpEvent, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PinchEvent, Pixels, Render, ScrollWheelEvent, SharedString, TitlebarOptions, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, canvas, div, point,
-    px, relative, rgb, rgba, size,
+    App, Bounds, ButtonStyle, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, KeyUpEvent, MenuBar,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Render, Role,
+    ScrollWheelEvent, SharedString, Subscription, Table, TableColumn, TableSource, TextFieldEvent,
+    TextFieldState, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, button, canvas,
+    decorative_text, div, point, px, relative, rgb, rgba, size, text, text_field, text_with_id,
+    toggle_button,
 };
 
+use crate::catalog::{CatalogSummary, SourceSummary, counted, group_digits};
+use crate::commands::{self, COMMANDS};
+use crate::error::ViewerError;
+use crate::identity::{APP_NAME, Paths};
+use crate::keymap::{
+    self, About, CloseOverlay, FocusSearch, OpenPalette, PANE_CONTEXT, ReadBack, ShowDiagnostics,
+    ShowShortcutHelp, ToggleAnimation, ToggleFullscreen, TogglePopover, ToggleSidebar, ToggleTheme,
+    VIEWER_CONTEXT, WriteReport,
+};
 use crate::viewport_host::ViewportHost;
 
-// Placeholder Quiet Gallery values until lot P1.5 brings the tokens.
-const CHROME_BACKGROUND: u32 = 0x001d_1e21;
-const CHROME_BORDER: u32 = 0x002c_2e33;
-const TEXT: u32 = 0x00e8_e8e8;
-const MUTED: u32 = 0x009a_9ca3;
-/// Pastel yellow: reserved for active state, focus and selection.
-const ACTIVE: u32 = 0x00f3_e6a0;
-const SIDEBAR_WIDTH: f32 = 220.0;
+pub const SIDEBAR_WIDTH: f32 = 240.0;
 /// Interval of the engine-owned present loop while the pattern animates.
 const ANIMATION_INTERVAL: Duration = Duration::from_millis(16);
 const HEADROOM_POLL: Duration = Duration::from_millis(500);
@@ -45,74 +52,307 @@ pub struct InputCounters {
     pub pointer_in_viewport: u64,
 }
 
+/// What the status bar knows about the catalogue.
+#[derive(Debug)]
+pub enum CatalogState {
+    Loading,
+    Ready(CatalogSummary),
+    Failed(ViewerError),
+}
+
+/// How the shell is built.
+#[derive(Default)]
+pub struct ShellOptions {
+    /// Creates the native viewport layer. Headless tests leave it off.
+    pub native_viewport: bool,
+    pub paths: Option<Paths>,
+    /// A problem found before the window opened (the log directory, for instance), shown in the status bar.
+    pub startup_problem: Option<ViewerError>,
+}
+
+/// Rows of the sources table, filtered by the toolbar field.
+pub struct SourceRows {
+    columns: Vec<TableColumn>,
+    all: Vec<SourceSummary>,
+    visible: Vec<usize>,
+}
+
+impl SourceRows {
+    fn new() -> Self {
+        Self {
+            columns: vec![
+                TableColumn::new("Source", 150.0),
+                TableColumn::new("Photos", 70.0),
+            ],
+            all: Vec::new(),
+            visible: Vec::new(),
+        }
+    }
+
+    fn set_sources(&mut self, sources: Vec<SourceSummary>, query: &str) {
+        self.all = sources;
+        self.filter(query);
+    }
+
+    /// Keeps the sources whose name contains `query`, ignoring case and accents.
+    fn filter(&mut self, query: &str) {
+        let query = ui_kit::palette::fold(query.trim());
+        self.visible = self
+            .all
+            .iter()
+            .enumerate()
+            .filter(|(_, source)| ui_kit::palette::fold(&source.name).contains(&query))
+            .map(|(index, _)| index)
+            .collect();
+    }
+
+    /// Names of the visible sources, in order.
+    #[must_use]
+    pub fn visible_names(&self) -> Vec<String> {
+        self.visible
+            .iter()
+            .map(|&index| self.all[index].name.clone())
+            .collect()
+    }
+}
+
+impl TableSource for SourceRows {
+    fn columns(&self) -> &[TableColumn] {
+        &self.columns
+    }
+
+    fn row_count(&self) -> usize {
+        self.visible.len()
+    }
+
+    fn cell_text(&self, row: usize, column: usize) -> SharedString {
+        let source = &self.all[self.visible[row]];
+        if column == 0 {
+            source.name.clone().into()
+        } else {
+            group_digits(source.photos).into()
+        }
+    }
+
+    fn row_label(&self, row: usize) -> SharedString {
+        let source = &self.all[self.visible[row]];
+        format!("{}, {}", source.name, counted(source.photos, "photo")).into()
+    }
+}
+
+/// Rows of the shortcut help table.
+struct ShortcutRows {
+    columns: Vec<TableColumn>,
+    rows: Vec<(String, String)>,
+}
+
+impl TableSource for ShortcutRows {
+    fn columns(&self) -> &[TableColumn] {
+        &self.columns
+    }
+
+    fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn cell_text(&self, row: usize, column: usize) -> SharedString {
+        let (label, keys) = &self.rows[row];
+        if column == 0 { label } else { keys }.clone().into()
+    }
+}
+
+/// Every bound shortcut with its command label and its keys on this platform.
+#[must_use]
+pub fn help_rows(mac: bool) -> Vec<(String, String)> {
+    keymap::all_shortcuts()
+        .filter(|shortcut| keymap::is_bound(shortcut.help_id))
+        .map(|shortcut| {
+            let label = COMMANDS
+                .iter()
+                .find(|command| command.shortcut_id == Some(shortcut.help_id))
+                .map_or(shortcut.label, |command| command.label);
+            let keys = shortcut
+                .platform_keys(mac)
+                .iter()
+                .map(|key| keymap::display_keys(key, mac))
+                .collect::<Vec<_>>()
+                .join(" ou ");
+            (label.to_owned(), keys)
+        })
+        .collect()
+}
+
 pub struct Shell {
     pub host: ViewportHost,
     focus: FocusHandle,
+    /// Focus of the viewport region, where plain-key shortcuts apply.
+    pane_focus: FocusHandle,
+    search: TextFieldState,
+    sources: Entity<Table<SourceRows>>,
+    catalog: CatalogState,
+    menu_bar: Option<MenuBar>,
     pub sidebar_width: f32,
     pub popup: Option<WindowHandle<Popup>>,
     pub popup_frames: Rc<RefCell<u64>>,
     pub input: Rc<RefCell<InputCounters>>,
     notes: Vec<String>,
+    last_command: SharedString,
+    paths: Option<Paths>,
+    startup_problem: Option<ViewerError>,
+    _subscriptions: Vec<Subscription>,
 }
 
 /// Opens the main window with the viewport layer below it.
-pub fn open(cx: &mut App) {
+pub fn open(cx: &mut App, options: ShellOptions) -> Option<Entity<Shell>> {
     let bounds = Bounds::centered(None, size(px(1200.0), px(780.0)), cx);
-    let options = WindowOptions {
+    let window_options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
-            title: Some("Infinite Viewer".into()),
+            title: Some(APP_NAME.into()),
             appears_transparent: true,
             traffic_light_position: Some(point(px(12.0), px(12.0))),
         }),
         ..WindowOptions::default()
     };
-    match ui_kit::open_viewport_window(options, cx, |window, cx| cx.new(|cx| Shell::new(window, cx))) {
-        Ok(_) => cx.activate(true),
+    match ui_kit::open_viewport_window(window_options, cx, |window, cx| {
+        cx.new(|cx| Shell::new(window, cx, options))
+    }) {
+        Ok((_, shell)) => {
+            cx.activate(true);
+            Some(shell)
+        }
         Err(error) => {
             tracing::error!(%error, "cannot open the main window");
             cx.quit();
+            None
         }
     }
 }
 
 impl Shell {
-    fn new(window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<'_, Self>, options: ShellOptions) -> Self {
         let focus = cx.focus_handle();
-        window.focus(&focus, cx);
-        // The display headroom moves with brightness, ambient light and display changes, without any layout
-        // change: poll it, and retry presents the compositor refused.
-        cx.spawn_in(window, async move |this, cx| {
-            loop {
-                cx.background_executor().timer(HEADROOM_POLL).await;
-                let alive = this.update(cx, |this, cx| {
-                    if this.host.poll() {
-                        this.host.request_repaint();
-                        cx.notify();
-                    }
-                });
-                if alive.is_err() {
-                    break;
-                }
+        let pane_focus = cx.focus_handle().tab_stop(true);
+        let search = TextFieldState::new("Filtrer les sources…", window, cx);
+        let sources = cx.new(|cx| Table::new("sources", "Sources", SourceRows::new(), cx));
+        let subscriptions = vec![search.subscribe(window, cx, |shell, event, _, cx| {
+            if event == TextFieldEvent::Changed {
+                let query = shell.search.value(cx);
+                shell
+                    .sources
+                    .update(cx, |table, cx| table.source_mut(cx).filter(&query));
             }
-        })
-        .detach();
+        })];
+        if options.native_viewport {
+            // The display headroom moves with brightness, ambient light and display changes, without any layout
+            // change: poll it, and retry presents the compositor refused.
+            cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(HEADROOM_POLL).await;
+                    let alive = this.update(cx, |this, cx| {
+                        if this.host.poll() {
+                            this.host.request_repaint();
+                            cx.notify();
+                        }
+                    });
+                    if alive.is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         #[cfg(feature = "autotest")]
-        if std::env::var_os("VIEWPORT_SURFACE_AUTOTEST").is_some() {
+        if options.native_viewport && std::env::var_os("VIEWPORT_SURFACE_AUTOTEST").is_some() {
             crate::autotest::spawn(window, cx);
         }
+        window.focus(&pane_focus, cx);
         Self {
-            host: ViewportHost::new(),
+            host: if options.native_viewport {
+                ViewportHost::new()
+            } else {
+                ViewportHost::headless()
+            },
             focus,
+            pane_focus,
+            search,
+            sources,
+            catalog: CatalogState::Loading,
+            menu_bar: ui_kit::menu_bar(cx),
             sidebar_width: SIDEBAR_WIDTH,
             popup: None,
             popup_frames: Rc::default(),
             input: Rc::default(),
             notes: Vec::new(),
+            last_command: SharedString::default(),
+            paths: options.paths,
+            startup_problem: options.startup_problem,
+            _subscriptions: subscriptions,
         }
     }
 
-    /// Records a diagnostic line for the status bar and the report.
+    /// Shows the catalogue summary, or why it could not be read.
+    pub fn set_catalog(&mut self, result: Result<CatalogSummary, ViewerError>, cx: &mut Context<'_, Self>) {
+        match result {
+            Ok(summary) => {
+                tracing::info!(
+                    photos = summary.photos,
+                    sources = summary.sources,
+                    "catalogue opened read-only"
+                );
+                let query = self.search.value(cx);
+                let recent = summary.recent_sources.clone();
+                self.sources
+                    .update(cx, |table, cx| table.source_mut(cx).set_sources(recent, &query));
+                self.catalog = CatalogState::Ready(summary);
+            }
+            Err(error) => {
+                let causes = crate::error::causes(&error);
+                tracing::warn!(%error, %causes, "catalogue unavailable");
+                self.catalog = CatalogState::Failed(error);
+            }
+        }
+        cx.notify();
+    }
+
+    #[must_use]
+    pub const fn catalog(&self) -> &CatalogState {
+        &self.catalog
+    }
+
+    /// The status bar sentence about the catalogue.
+    #[must_use]
+    pub fn catalog_status(&self) -> String {
+        match &self.catalog {
+            CatalogState::Loading => "Lecture du catalogue…".to_owned(),
+            CatalogState::Ready(summary) => summary.status_line(),
+            CatalogState::Failed(error) => error.user_message().to_owned(),
+        }
+    }
+
+    /// Names of the sources the sidebar lists, after filtering.
+    #[must_use]
+    pub fn visible_sources(&self, cx: &App) -> Vec<String> {
+        self.sources.read(cx).source().visible_names()
+    }
+
+    #[must_use]
+    pub fn search_value(&self, cx: &App) -> SharedString {
+        self.search.value(cx)
+    }
+
+    /// The last command run, shown in the status bar.
+    #[must_use]
+    pub fn last_command(&self) -> &str {
+        &self.last_command
+    }
+
+    #[must_use]
+    pub fn sidebar_open(&self) -> bool {
+        self.sidebar_width > 0.0
+    }
+
+    /// Records a diagnostic line for the status bar and the autotest report.
     pub fn note(&mut self, note: String) {
         tracing::info!(target: "viewport", "{note}");
         self.notes.push(note);
@@ -121,6 +361,11 @@ impl Shell {
     #[cfg(feature = "autotest")]
     pub fn notes(&self) -> &[String] {
         &self.notes
+    }
+
+    fn ran(&mut self, command: &str, cx: &mut Context<'_, Self>) {
+        self.last_command = SharedString::from(command.to_owned());
+        cx.notify();
     }
 
     fn paint_viewport(&mut self, bounds: Bounds<Pixels>, window: &mut Window) {
@@ -170,12 +415,8 @@ impl Shell {
     }
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<'_, Self>) {
-        self.sidebar_width = if self.sidebar_width > 0.0 {
-            0.0
-        } else {
-            SIDEBAR_WIDTH
-        };
-        cx.notify();
+        self.sidebar_width = if self.sidebar_open() { 0.0 } else { SIDEBAR_WIDTH };
+        self.ran("Barre latérale", cx);
     }
 
     /// Starts or stops the animation. Frames are presented asynchronously by an engine-owned loop, without GPUI
@@ -198,11 +439,10 @@ impl Shell {
         } else {
             self.host.request_repaint();
         }
-        cx.notify();
+        self.ran("Mire : animation", cx);
     }
 
-    /// Opens or closes a GPUI popup window over the viewport. `AnchoredPopup` is not implemented on macOS at the
-    /// pinned GPUI revision, so popovers are `PopUp` windows placed in screen coordinates (ADR 0035).
+    /// Opens or closes a popover window over the viewport (check M5).
     pub fn toggle_popup(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
         if let Some(popup) = self.popup.take() {
             let _closed = popup.update(cx, |_, window, _| window.remove_window());
@@ -212,59 +452,160 @@ impl Shell {
         let Some(viewport) = self.host.bounds() else {
             return;
         };
-        let origin = window.bounds().origin + viewport.origin + point(px(40.0), px(30.0));
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                origin,
-                size(px(300.0), px(190.0)),
-            ))),
-            titlebar: None,
-            focus: false,
-            kind: WindowKind::PopUp,
-            window_background: WindowBackgroundAppearance::Transparent,
-            is_movable: false,
-            ..WindowOptions::default()
-        };
+        let origin = ui_kit::anchored_origin(window, viewport, point(px(40.0), px(30.0)));
+        let options = ui_kit::popover_options(origin, size(px(300.0), px(190.0)), false);
         let frames = self.popup_frames.clone();
-        match cx.open_window(options, |_, cx| cx.new(|_| Popup { frames })) {
+        match ui_kit::open_popover(cx, options, |_, cx| cx.new(|_| Popup { frames })) {
             Ok(handle) => self.popup = Some(handle),
             Err(error) => self.note(format!("popup failed: {error}")),
+        }
+        self.ran("Mire : popover", cx);
+    }
+
+    fn read_back(&mut self, cx: &mut Context<'_, Self>) {
+        self.host.read_back();
+        self.ran("Mire : relecture", cx);
+    }
+
+    /// Runs command `index` of [`COMMANDS`] as if its shortcut was pressed in the viewport. The palette calls it:
+    /// its dialog is outside the shell in the dispatch tree.
+    pub fn run_command(&self, index: usize, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(command) = COMMANDS.get(index) else {
+            return;
+        };
+        window.focus(&self.pane_focus, cx);
+        window.dispatch_action((command.action)(), cx);
+    }
+
+    fn on_open_palette(&mut self, _: &OpenPalette, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let shell = cx.entity();
+        let entries: Rc<[ui_kit::PaletteEntry]> = commands::palette_entries(cfg!(target_os = "macos")).into();
+        ui_kit::open_command_palette(window, cx, entries, move |index, window, cx| {
+            shell.update(cx, |shell, cx| shell.run_command(index, window, cx));
+        });
+        self.ran("Palette de commandes", cx);
+    }
+
+    fn on_help(&mut self, _: &ShowShortcutHelp, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let rows = ShortcutRows {
+            columns: vec![
+                TableColumn::new("Commande", 320.0),
+                TableColumn::new("Raccourci", 160.0),
+            ],
+            rows: help_rows(cfg!(target_os = "macos")),
+        };
+        let table = cx.new(|cx| Table::new("shortcut-help", "Raccourcis clavier", rows, cx));
+        ui_kit::open_message_dialog(window, cx, "Raccourcis clavier", 540.0, move |_, _| {
+            div().h(px(360.0)).child(table.clone()).into_any_element()
+        });
+        self.ran("Aide des raccourcis", cx);
+    }
+
+    fn on_about(&mut self, _: &About, window: &mut Window, cx: &mut Context<'_, Self>) {
+        ui_kit::open_message_dialog(window, cx, APP_NAME, 460.0, |_, _| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .children(
+                    commands::about_lines()
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, line)| text_with_id(("about-line", index), line)),
+                )
+                .into_any_element()
+        });
+        self.ran("À propos", cx);
+    }
+
+    fn on_diagnostics(&mut self, _: &ShowDiagnostics, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let mut lines = vec![self.catalog_status()];
+        if let Some(paths) = &self.paths {
+            // Shown to the person on screen, never written to the log.
+            lines.push(format!("Journal : {}", paths.logs.display()));
+            lines.push(format!("Catalogue (lecture seule) : {}", paths.catalog.display()));
+        }
+        if let Some(problem) = &self.startup_problem {
+            lines.push(problem.user_message().to_owned());
+        }
+        ui_kit::open_message_dialog(window, cx, "Journal de diagnostic", 560.0, move |_, _| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .children(
+                    lines
+                        .iter()
+                        .enumerate()
+                        .map(|(index, line)| text_with_id(("diagnostics-line", index), line.clone())),
+                )
+                .into_any_element()
+        });
+        self.ran("Journal de diagnostic", cx);
+    }
+
+    fn on_focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.search.focus(window, cx);
+        self.ran("Filtrer les sources", cx);
+    }
+
+    fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<'_, Self>) {
+        self.toggle_sidebar(cx);
+    }
+
+    fn on_toggle_theme(&mut self, _: &ToggleTheme, _: &mut Window, cx: &mut Context<'_, Self>) {
+        theme::toggle(cx);
+        self.ran("Thème", cx);
+    }
+
+    fn on_toggle_fullscreen(
+        &mut self,
+        _: &ToggleFullscreen,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        window.toggle_fullscreen();
+        self.ran("Plein écran", cx);
+    }
+
+    fn on_close_overlay(&mut self, _: &CloseOverlay, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.popup.is_some() {
+            self.toggle_popup(window, cx);
+        }
+    }
+
+    fn on_toggle_animation(&mut self, _: &ToggleAnimation, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.toggle_animation(window, cx);
+    }
+
+    fn on_toggle_popover(&mut self, _: &TogglePopover, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.toggle_popup(window, cx);
+    }
+
+    fn on_read_back(&mut self, _: &ReadBack, _: &mut Window, cx: &mut Context<'_, Self>) {
+        self.read_back(cx);
+    }
+
+    #[cfg_attr(
+        not(feature = "autotest"),
+        allow(clippy::unused_self, reason = "the report exists in autotest builds only")
+    )]
+    fn on_write_report(&mut self, _: &WriteReport, _: &mut Window, cx: &mut Context<'_, Self>) {
+        #[cfg(feature = "autotest")]
+        {
+            let path = crate::autotest::write_report(self, "manual");
+            self.note(format!("wrote {path}"));
         }
         cx.notify();
     }
 
-    fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.input.borrow_mut().key_down += 1;
-        match event.keystroke.key.as_str() {
-            "s" => self.toggle_sidebar(cx),
-            "a" => self.toggle_animation(window, cx),
-            "p" => self.toggle_popup(window, cx),
-            "r" => {
-                self.host.read_back();
-                cx.notify();
-            }
-            #[cfg(feature = "autotest")]
-            "d" => {
-                let path = crate::autotest::write_report(self, "manual");
-                self.note(format!("wrote {path}"));
-                cx.notify();
-            }
-            "escape" => cx.quit(),
-            _ => {}
-        }
-    }
-
-    fn status(&self) -> String {
+    fn calibration_status(&self) -> String {
         let input = *self.input.borrow();
         let last_sync = self.host.frames().last().map_or(0, |frame| frame.record.sync_us);
         format!(
-            "GPUI input: down {} up {} move {} scroll {} pinch {} key {} (in viewport {}) · layer received {} · frames {} · last sync {} µs{}",
-            input.mouse_down,
-            input.mouse_up,
-            input.mouse_move,
-            input.scroll,
-            input.pinch,
-            input.key_down,
+            "{} · entrée GPUI {} (viewport {}) · couche {} · frames {} · sync {} µs{}",
+            self.host.status(),
+            input.mouse_down + input.mouse_up + input.scroll + input.pinch + input.key_down,
             input.pointer_in_viewport,
             viewport_surface::layer_events(),
             self.host.frames().len(),
@@ -275,80 +616,151 @@ impl Shell {
                 .unwrap_or_default(),
         )
     }
-}
 
-fn button(id: &'static str, label: &'static str, active: bool) -> ui_kit::Stateful<ui_kit::Div> {
-    div()
-        .id(id)
-        .px_2()
-        .py_1()
-        .rounded_sm()
-        .text_sm()
-        .cursor_pointer()
-        .text_color(rgb(if active { CHROME_BACKGROUND } else { TEXT }))
-        .when(active, |this| this.bg(rgb(ACTIVE)))
-        .when(!active, |this| this.hover(|this| this.bg(rgb(CHROME_BORDER))))
-        .child(label)
-}
-
-fn label(text: impl Into<SharedString>) -> ui_kit::Div {
-    div()
-        .px_1()
-        .text_xs()
-        .text_color(rgb(0x00ff_ffff))
-        .bg(rgba(0x0000_0088))
-        .child(text.into())
-}
-
-impl Shell {
-    fn toolbar(&self, animating: bool, sidebar_open: bool, cx: &Context<'_, Self>) -> impl IntoElement {
+    fn toolbar(&self, cx: &Context<'_, Self>) -> impl IntoElement {
+        let palette = theme::palette(cx);
+        let dark = theme::mode(cx) == Mode::Dark;
+        let calibration = self.host.is_native();
+        let mac = cfg!(target_os = "macos");
+        let hint = |id: &str| {
+            keymap::shortcut(id)
+                .and_then(|shortcut| shortcut.platform_keys(mac).first())
+                .map(|key| keymap::display_keys(key, mac))
+                .unwrap_or_default()
+        };
         div()
             .id("toolbar")
+            .role(Role::Toolbar)
+            .aria_label("Barre d’outils")
             .h(px(40.0))
             .flex_none()
             .flex()
             .items_center()
             .gap_2()
-            .pl(px(80.0))
-            .pr_3()
-            .bg(rgb(CHROME_BACKGROUND))
+            .when(mac, |this| this.pl(px(80.0)))
+            .when(!mac, Styled::pl_2)
+            .pr_2()
+            .bg(palette.panel)
             .border_b_1()
-            .border_color(rgb(CHROME_BORDER))
+            .border_color(palette.border)
             .child(
-                button("toggle-sidebar", "Sidebar (s)", sidebar_open)
+                toggle_button("toolbar-sidebar", "Barre latérale", self.sidebar_open())
+                    .style(ButtonStyle::Quiet)
+                    .compact()
+                    .shortcut_hint(hint("sidebar"))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
             )
             .child(
-                button("toggle-animation", "Animate (a)", animating)
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_animation(window, cx))),
+                div().w(px(240.0)).child(
+                    text_field("toolbar-search", "Filtrer les sources", &self.search)
+                        .compact()
+                        .clearable(),
+                ),
+            )
+            .child(div().flex_1())
+            .when(calibration, |this| {
+                this.child(
+                    toggle_button("toolbar-animation", "Animation", self.host.animating())
+                        .style(ButtonStyle::Quiet)
+                        .compact()
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_animation(window, cx))),
+                )
+                .child(
+                    toggle_button("toolbar-popover", "Popover", self.popup.is_some())
+                        .style(ButtonStyle::Quiet)
+                        .compact()
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_popup(window, cx))),
+                )
+                .child(
+                    button("toolbar-readback", "Relecture")
+                        .style(ButtonStyle::Quiet)
+                        .compact()
+                        .on_click(cx.listener(|this, _, _, cx| this.read_back(cx))),
+                )
+                // Pure UI white: the SDR reference the HDR patches are compared against (check M7).
+                .child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .bg(rgb(0x00ff_ffff))
+                        .text_color(rgb(0x0000_0000))
+                        .text_xs()
+                        .child(text("Blanc UI")),
+                )
+            })
+            .child(
+                button("toolbar-palette", "Commandes")
+                    .style(ButtonStyle::Quiet)
+                    .compact()
+                    .shortcut_hint(hint("palette"))
+                    .on_click(cx.listener(|this, _, window, cx| this.on_open_palette(&OpenPalette, window, cx))),
             )
             .child(
-                button("toggle-popup", "Popup (p)", self.popup.is_some())
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_popup(window, cx))),
+                toggle_button("toolbar-theme", "Thème sombre", dark)
+                    .style(ButtonStyle::Quiet)
+                    .compact()
+                    .shortcut_hint(hint("theme"))
+                    .on_click(cx.listener(|this, _, window, cx| this.on_toggle_theme(&ToggleTheme, window, cx))),
             )
-            .child(button("read-back", "Readback (r)", false).on_click(cx.listener(|this, _, _, cx| {
-                this.host.read_back();
-                cx.notify();
-            })))
-            .child(div().flex_1())
-            // Pure UI white: the SDR reference the HDR patches are compared against (check M7).
+            // Containers are queryable by tests once registered: their IDs are test contracts.
+            .test_support()
+    }
+
+    fn sidebar(&self, cx: &Context<'_, Self>) -> impl IntoElement {
+        let palette = theme::palette(cx);
+        let empty = match &self.catalog {
+            CatalogState::Loading => Some("Lecture du catalogue…"),
+            CatalogState::Ready(summary) if summary.recent_sources.is_empty() => {
+                Some("Aucune source récente.")
+            }
+            CatalogState::Ready(_) => None,
+            CatalogState::Failed(_) => Some("Catalogue indisponible."),
+        };
+        div()
+            .id("sidebar")
+            .role(Role::Navigation)
+            .aria_label("Sources")
+            .w(px(self.sidebar_width))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(palette.panel)
+            .border_r_1()
+            .border_color(palette.border)
             .child(
                 div()
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .bg(rgb(0x00ff_ffff))
-                    .text_color(rgb(0x0000_0000))
+                    .px_3()
+                    .py_2()
                     .text_xs()
-                    .child("UI white"),
+                    .text_color(palette.muted_foreground)
+                    .child(text("SOURCES")),
             )
-            .child(div().text_xs().text_color(rgb(MUTED)).child(self.host.status()))
+            .child(empty.map_or_else(
+                || {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.sources.clone())
+                        .into_any_element()
+                },
+                |message| {
+                    div()
+                        .px_3()
+                        .text_xs()
+                        .text_color(palette.muted_foreground)
+                        .child(text(message))
+                        .into_any_element()
+                },
+            ))
+            .test_support()
     }
-}
 
-impl Render for Shell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn viewport(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let entity = cx.entity();
+        let pane_focus = self.pane_focus.clone();
         let readback = self.host.readback().and_then(|readback| {
             readback
                 .surface
@@ -356,7 +768,7 @@ impl Render for Shell {
                 .or(readback.offscreen.as_ref())
                 .map(|report| {
                     format!(
-                        "readback ({}): ramp max {:.2}, P3 green {:?}, banding 8-bit {} vs f16 {}",
+                        "relecture ({}) : rampe max {:.2}, vert P3 {:?}, paliers 8 bits {} contre f16 {}",
                         report.source,
                         report.ramp_max_value,
                         report.p3_green_wide,
@@ -365,133 +777,192 @@ impl Render for Shell {
                     )
                 })
         });
-        let animating = self.host.animating();
-        let sidebar_open = self.sidebar_width > 0.0;
+        // The viewport region paints nothing, so GPUI leaves alpha 0 here and the layer shows.
         div()
-            .id("shell")
-            .size_full()
+            .id("viewport")
+            .role(Role::Image)
+            .aria_label("Viewport : mire de calibration HDR")
+            .track_focus(&self.pane_focus)
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                window.focus(&pane_focus, cx);
+            })
+            .flex_1()
+            .h_full()
+            .relative()
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, (), window, cx| {
+                        entity.update(cx, |this, _| this.paint_viewport(bounds, window));
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            .when(self.host.is_native(), |this| {
+                this.child(div().absolute().top(px(6.0)).left(px(6.0)).child(overlay_label(
+                    "label-ramp",
+                    "rampe de luminance 0 → max (repère noir = 1,0, rouge = marge)",
+                )))
+                .child(
+                    div()
+                        .absolute()
+                        .top(relative(0.25))
+                        .left(px(6.0))
+                        .child(overlay_label("label-steps", "paliers 0,5 1 1,5 2 3 4 6 8 12 16")),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(relative(0.35))
+                        .left(px(6.0))
+                        .child(overlay_label(
+                            "label-p3",
+                            "Display P3 R V B (gauche étendu | droite écrêté sRGB)",
+                        )),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(relative(0.53))
+                        .left(px(6.0))
+                        .child(overlay_label(
+                            "label-rec2020",
+                            "Rec.2020 R V B (gauche étendu | droite écrêté sRGB)",
+                        )),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(relative(0.71))
+                        .left(px(6.0))
+                        .child(overlay_label(
+                            "label-banding",
+                            "dégradé 0..0,08 linéaire : haut sRGB 8 bits, bas f16",
+                        )),
+                )
+            })
+            .when_some(readback, |this, line| {
+                this.child(
+                    div()
+                        .absolute()
+                        .bottom(px(30.0))
+                        .left(px(6.0))
+                        .child(overlay_label("label-readback", line)),
+                )
+            })
+            .test_support()
+    }
+
+    fn status_bar(&self, cx: &Context<'_, Self>) -> impl IntoElement {
+        let palette = theme::palette(cx);
+        let catalog = self.catalog_status();
+        let problem = match (&self.catalog, &self.startup_problem) {
+            (CatalogState::Failed(_), _) | (_, None) => None,
+            (_, Some(problem)) => Some(problem.user_message()),
+        };
+        div()
+            .id("status-bar")
+            .role(Role::Status)
+            .aria_label("Barre d’état")
+            .h(px(24.0))
+            .flex_none()
             .flex()
-            .flex_col()
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::handle_key))
-            .on_key_up(cx.listener(|this, _: &KeyUpEvent, _, _| this.input.borrow_mut().key_up += 1))
-            .text_color(rgb(TEXT))
-            .child(self.toolbar(animating, sidebar_open, cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        div()
-                            .id("sidebar")
-                            .w(px(self.sidebar_width))
-                            .h_full()
-                            .flex_none()
-                            .overflow_hidden()
-                            .bg(rgb(CHROME_BACKGROUND))
-                            .border_r_1()
-                            .border_color(rgb(CHROME_BORDER))
-                            .p_2()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .children(
-                                ["Library", "Recent", "Favourites", "HDR captures", "Exports"]
-                                    .into_iter()
-                                    .enumerate()
-                                    .map(|(index, name)| {
-                                        div()
-                                            .px_2()
-                                            .py_1()
-                                            .rounded_sm()
-                                            .text_sm()
-                                            .when(index == 3, |this| {
-                                                this.bg(rgb(ACTIVE)).text_color(rgb(CHROME_BACKGROUND))
-                                            })
-                                            .child(name)
-                                    }),
-                            ),
-                    )
-                    .child(
-                        // The viewport region paints nothing, so GPUI leaves alpha 0 here and the layer shows.
-                        div()
-                            .id("viewport")
-                            .flex_1()
-                            .h_full()
-                            .relative()
-                            .child(
-                                canvas(
-                                    |_, _, _| {},
-                                    move |bounds, (), window, cx| {
-                                        entity.update(cx, |this, _| this.paint_viewport(bounds, window));
-                                    },
-                                )
-                                .absolute()
-                                .size_full(),
-                            )
-                            .child(div().absolute().top(px(6.0)).left(px(6.0)).child(label(
-                                "luminance ramp 0 → max (black tick = 1.0, red tick = headroom)",
-                            )))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top(relative(0.25))
-                                    .left(px(6.0))
-                                    .child(label("steps 0.5 1 1.5 2 3 4 6 8 12 16")),
-                            )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top(relative(0.35))
-                                    .left(px(6.0))
-                                    .child(label("Display P3 R G B (left wide | right clipped to sRGB)")),
-                            )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top(relative(0.53))
-                                    .left(px(6.0))
-                                    .child(label("Rec.2020 R G B (left wide | right clipped to sRGB)")),
-                            )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top(relative(0.71))
-                                    .left(px(6.0))
-                                    .child(label("banding 0..0.08 linear: top 8-bit sRGB, bottom f16")),
-                            )
-                            .when_some(readback, |this, text| {
-                                this.child(div().absolute().bottom(px(30.0)).left(px(6.0)).child(label(text)))
-                            }),
-                    ),
-            )
-            .child(
-                div()
-                    .id("status-bar")
-                    .h(px(24.0))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .px_3()
-                    .bg(rgb(CHROME_BACKGROUND))
-                    .border_t_1()
-                    .border_color(rgb(CHROME_BORDER))
-                    .text_xs()
-                    .text_color(rgb(MUTED))
-                    .child(self.status()),
-            )
+            .items_center()
+            .gap_4()
+            .px_3()
+            .bg(palette.panel)
+            .border_t_1()
+            .border_color(palette.border)
+            .text_xs()
+            .text_color(palette.muted_foreground)
+            .child(status_item("status-catalog", catalog.into()))
+            .when_some(problem, |this, problem| {
+                this.child(status_item("status-problem", problem.into()))
+            })
+            .child(div().flex_1())
+            .when(self.host.is_native(), |this| {
+                this.child(text_with_id("status-calibration", self.calibration_status()))
+            })
+            .when(!self.last_command.is_empty(), |this| {
+                this.child(status_item("status-command", self.last_command.clone()))
+            })
+            .test_support()
     }
 }
 
-/// A popup window over the viewport (check M5).
+/// One status bar item: a single `Label` node named by its text, so assistive technology reads it once.
+fn status_item(id: &'static str, content: SharedString) -> impl IntoElement {
+    div()
+        .id(id)
+        .role(Role::Label)
+        .aria_label(content.clone())
+        .child(decorative_text(content))
+        .test_support()
+}
+
+/// A label over the calibration pattern: white on translucent black, legible over any patch.
+fn overlay_label(id: &'static str, content: impl Into<SharedString>) -> impl IntoElement {
+    div()
+        .px_1()
+        .text_xs()
+        .text_color(rgb(0x00ff_ffff))
+        .bg(rgba(0x0000_0088))
+        .child(text_with_id(id, content))
+}
+
+impl Render for Shell {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let palette = theme::palette(cx);
+        div()
+            .id("shell")
+            .key_context(VIEWER_CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::on_open_palette))
+            .on_action(cx.listener(Self::on_help))
+            .on_action(cx.listener(Self::on_about))
+            .on_action(cx.listener(Self::on_diagnostics))
+            .on_action(cx.listener(Self::on_focus_search))
+            .on_action(cx.listener(Self::on_toggle_sidebar))
+            .on_action(cx.listener(Self::on_toggle_theme))
+            .on_action(cx.listener(Self::on_toggle_fullscreen))
+            .on_action(cx.listener(Self::on_close_overlay))
+            .on_action(cx.listener(Self::on_toggle_animation))
+            .on_action(cx.listener(Self::on_toggle_popover))
+            .on_action(cx.listener(Self::on_read_back))
+            .on_action(cx.listener(Self::on_write_report))
+            .on_key_down(cx.listener(|this, _: &KeyDownEvent, _, _| this.input.borrow_mut().key_down += 1))
+            .on_key_up(cx.listener(|this, _: &KeyUpEvent, _, _| this.input.borrow_mut().key_up += 1))
+            .size_full()
+            .flex()
+            .flex_col()
+            .text_sm()
+            .text_color(palette.foreground)
+            .when_some(self.menu_bar.clone(), ParentElement::child)
+            .child(self.toolbar(cx))
+            .child(
+                div()
+                    .id("main")
+                    .key_context(PANE_CONTEXT)
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.sidebar(cx))
+                    .child(self.viewport(cx)),
+            )
+            .child(self.status_bar(cx))
+    }
+}
+
+/// A popover window over the viewport (check M5).
 pub struct Popup {
     frames: Rc<RefCell<u64>>,
 }
 
 impl Render for Popup {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         *self.frames.borrow_mut() += 1;
+        let palette = theme::palette(cx);
         div()
             .id("viewport-popup")
             .size_full()
@@ -500,12 +971,12 @@ impl Render for Popup {
             .flex_col()
             .gap_2()
             .rounded_lg()
-            .bg(rgb(CHROME_BACKGROUND))
+            .bg(palette.panel)
             .border_1()
-            .border_color(rgb(ACTIVE))
-            .text_color(rgb(TEXT))
+            .border_color(palette.border)
+            .text_color(palette.foreground)
             .text_sm()
-            .child("GPUI popup window over the viewport")
+            .child(text("Popover GPUI au-dessus du viewport"))
             .child(
                 div()
                     .h(px(28.0))
@@ -513,7 +984,7 @@ impl Render for Popup {
                     .bg(rgb(0x00ff_ffff))
                     .text_color(rgb(0x0000_0000))
                     .px_2()
-                    .child("UI white #FFFFFF"),
+                    .child(text("Blanc UI #FFFFFF")),
             )
             .child(
                 div()
@@ -522,8 +993,13 @@ impl Render for Popup {
                     .bg(rgba(0xffff_ff80))
                     .text_color(rgb(0x0000_0000))
                     .px_2()
-                    .child("50% white over HDR"),
+                    .child(text("Blanc à 50 % au-dessus du HDR")),
             )
-            .child(div().text_xs().text_color(rgb(MUTED)).child("press p to close"))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(palette.muted_foreground)
+                    .child(text("Échap ou p pour fermer")),
+            )
     }
 }

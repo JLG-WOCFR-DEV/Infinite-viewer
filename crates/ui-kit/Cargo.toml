@@ -11,6 +11,11 @@ description = "v2 chrome kit: the only crate that names GPUI Kit and GPUI Compon
 [lib]
 name = "ui_kit"
 
+[features]
+default = [  ]
+# Headless UI test API (`ui_kit::testing`) for the crates that build on ui-kit.
+test-support = [ "gpui-kit/test-support" ]
+
 [lints]
 workspace = true
 

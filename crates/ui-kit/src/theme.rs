@@ -5,7 +5,7 @@
 //! active state, focus and selection, and the theme tests enforce it.
 
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode, ThemeRegistry};
-use gpui_kit::{App, Hsla};
+use gpui_kit::{App, Hsla, WindowAppearance};
 
 /// The theme file, in GPUI Component's JSON schema.
 pub const QUIET_GALLERY_JSON: &str = include_str!("../assets/quiet-gallery.json");
@@ -87,6 +87,15 @@ pub fn mode(cx: &App) -> Mode {
         Mode::Dark
     } else {
         Mode::Light
+    }
+}
+
+/// The appearance the operating system asks for.
+#[must_use]
+pub fn system_mode(cx: &App) -> Mode {
+    match cx.window_appearance() {
+        WindowAppearance::Dark | WindowAppearance::VibrantDark => Mode::Dark,
+        WindowAppearance::Light | WindowAppearance::VibrantLight => Mode::Light,
     }
 }
 
