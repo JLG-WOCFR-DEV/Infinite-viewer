@@ -1,0 +1,371 @@
+# Refonte v2 : gel de la V1 et phase 1 « fondations »
+
+Date : 24 octobre 2026. Référence : commit `4dff8e4` sur `codex/v1-finalisation-sol-6-1`.
+
+Sources :
+
+- le plan de refonte HDR + GPUI (phases 0 à 7) ;
+- les trois rapports de la phase 0, sur des branches non fusionnées :
+  - `refs/heads/claude/spike-hdr-surface-80b845`, `spikes/hdr-surface/REPORT.md` ;
+  - `refs/heads/claude/spike-gpui-chrome-2c2096`, `spikes/gpui-chrome/REPORT.md` ;
+  - `refs/heads/claude/spike-hdr-fidelity-4f74ad`, `spikes/hdr-fidelity/REPORT.md`.
+
+La liste des vérifications humaines qui restent après la phase 0 est dans
+[2026-10-24-phase-0-verifications-manuelles.md](2026-10-24-phase-0-verifications-manuelles.md).
+
+## 1. Décision du 24 octobre 2026
+
+**Les nouveaux lots de la V1 Tauri sont gelés.** Seuls des correctifs continuent, et uniquement dans les crates
+Rust que la v2 réutilisera. L'app Tauri reste la référence fonctionnelle jusqu'à la parité de la phase 5. Elle doit
+continuer à compiler et à passer ses gates `fast`, sans recevoir de nouvelle fonctionnalité.
+
+### 1.1 Ce qui continue
+
+- Les correctifs dans les crates sans Tauri : `catalog-store`, `library-scanner`, `native-file-id`,
+  `native-path-key`, `reconciliation-core`, `rename-*`, `geometry-core`, `viewer-session`, `board-text`,
+  `file-type-*`, les codecs (`avif-codec`, `jpeg2000-codec`, `psd-codec`, `svg-codec`, `raw-preview-codec`,
+  `platform-image-codec`), `color-core`, `media-protocol`, `media-worker`, `cache-store`.
+- Chaque correctif garde sa régression au niveau le plus bas utile (`AGENTS.md`).
+- Si un correctif de crate demande une retouche minimale du shell pour continuer à compiler, elle est
+  autorisée. Elle ne doit pas changer le comportement.
+
+### 1.2 Ce qui s'arrête
+
+| Lot                  | État au 24 octobre                                  | Décision                                                                                                                                                                                                                                                                               |
+| -------------------- | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| S0 session native    | 29 fichiers non commités dans le checkout principal | Gelé. À ranger sur sa branche par un commit « parqué », sans fusion (décision D3)                                                                                                                                                                                                      |
+| L1 boucle courte     | Terminé (`codex/l1-short-loop`, `7fa7a26`)          | Rien à faire ; fusion à décider par l'humain                                                                                                                                                                                                                                           |
+| L2 transport mémoire | Arrêté pour une décision humaine sur S0 (`37d3f48`) | **Réduit à la partie crate** : variant mémoire partagée dans `media-protocol` et `media-worker`, avec ses tests de crash, de troncature et de génération. On abandonne la requalification native Tauri, la question APNG/S0 et le rebuild final. La v2 reprend ce transport en phase 2 |
+| L3 paquet macOS      | Non commencé                                        | Gelé. Le runbook de signature sera écrit en phase 7 pour la v2                                                                                                                                                                                                                         |
+| L4 nuit `native`     | Non commencé                                        | Gelé. Le profil `native` vise le Tauri ; l'automatisation locale de la v2 est le lot P1.8                                                                                                                                                                                              |
+| L5 état V1           | Non commencé                                        | Remplacé par un bandeau « V1 gelée » en tête de `docs/v1-status.md`, à poser au commit de S0                                                                                                                                                                                           |
+| L6 Rust mécanique    | Non commencé                                        | **Repris en phase 1 (lot P1.7)**, limité à `crates/`. Le shell Tauri n'est pas renommé                                                                                                                                                                                                 |
+| L7 frontend          | Non commencé                                        | Abandonné : le chrome React disparaît en v2                                                                                                                                                                                                                                            |
+| L8 LOD natif         | Non commencé                                        | Abandonné sous sa forme Tauri. L'idée (ordonnanceur natif piloté par la visibilité, plus de polling) devient la phase 4 dans `viewport-engine`                                                                                                                                         |
+| L9 erreurs IPC       | Non commencé                                        | La partie IPC est abandonnée. `tracing` et les erreurs typées dans les crates passent dans P1.7                                                                                                                                                                                        |
+
+Correctifs déjà identifiés, autorisés pendant le gel :
+
+1. **Robustesse AVIF et JPEG XL à 24 MP.** `avif-rust` 0.0.6 et `jxl-oxide` 0.12 rejettent des fichiers
+   valides qu'ImageIO décode. La V1 utilise les mêmes décodeurs.
+   - Commencer par une reproduction rouge dans `crates/avif-codec` et `crates/media-worker`, avec les fixtures
+     synthétiques du spike 3 (`examples/avif_large`, `examples/jxl_large`).
+   - Correction : en amont, ou par un repli `dav1d` / libjxl / codec de l'OS derrière le même wrapper.
+2. **`scripts/validate-sqlite.py`** attend le schéma 26 alors que le catalogue est au schéma 28. Ce rouge des gates
+   `fast` est connu.
+
+### 1.3 Consigne à coller dans Codex
+
+« La V1 Tauri est gelée depuis le 24 octobre 2026 : lis `docs/plans/2026-10-24-phase-1-fondations.md`,
+section 1. Ne commence aucun nouveau lot V1.
+
+- Pour S0, range le travail non commité sur sa branche par un commit marqué "parqué", sans le fusionner.
+- Pour L2, termine uniquement la partie crate (`crates/media-protocol`, `crates/media-worker`) avec ses tests,
+  puis arrête-toi. Ne fais ni requalification native, ni APNG, ni rebuild Tauri.
+- Les seuls autres travaux autorisés sont des correctifs dans les crates listées en 1.1, chacun avec sa
+  régression rouge avant / verte après. »
+
+## 2. Ce que la phase 0 change au plan
+
+| Constat de la phase 0                                                                                                                 | Conséquence pour la v2                                                                                            |
+| ------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Couche native sous une fenêtre GPUI transparente : 236/236 frames atomiques au redimensionnement, entrée à 100 % vers GPUI, sans fork | Architecture retenue. Le fork (5 à 7 semaines-ingénieur) est écarté                                               |
+| 0/98 frame atomique quand seule la mise en page change                                                                                | Deux modes de présentation dès P1.4. Le patch GPUI de présentation transactionnelle (environ 50 lignes) attend M3 |
+| `AnchoredPopup` absent sur macOS                                                                                                      | Tous les popovers passent par `WindowKind::PopUp`, enveloppés dans `ui-kit`                                       |
+| AccessKit intégré à GPUI depuis zed#56065                                                                                             | Pas d'adaptateur maison. Le coût restant est dans les composants (table, texte, focus)                            |
+| L'API GPUI casse chaque semaine                                                                                                       | Version figée (`gpui-kit =0.8.0`, `gpui-pre =0.3.9`, zed `93d7456`) et une couche `ui-kit` obligatoire            |
+| `cx.set_menus` ne crée pas de barre de menus sous Windows ni Linux                                                                    | `AppMenuBar` de gpui-component sur ces deux OS, derrière `ui-kit`                                                 |
+| Pipeline f16 linéaire Rec.2020 : ΔE ≤ 0,69 et PQ ≤ 0,82 %                                                                             | Contrat `DecodedImage` adopté (P1.3), mathématiques couleur reprises dans `color-core` (P1.2)                     |
+| `moxcms` écrête au gamut de destination                                                                                               | Chemin TRC + matrice pour les profils matrix-shaper, en phase 2                                                   |
+| Les wrappers de codecs passent tous par `to_rgba8()`                                                                                  | Phase 2 inchangée ; correctifs de robustesse pendant le gel (1.2)                                                 |
+| GPUI sous Linux utilise `wgpu =30.0.1`                                                                                                | La v2 fige exactement la même version, pour garder possible le repli X11 sur un device partagé                    |
+
+Le seul résultat encore attendu qui pourrait remettre en cause l'architecture est **M7** : il faut voir l'EDR
+traverser une fenêtre GPUI non opaque. La phase 1 peut commencer sans l'attendre, à une condition : M7 doit être
+fait avant la fin de P1.4. Les lots P1.0 à P1.3 et P1.7 n'en dépendent pas.
+
+## 3. Objectif et sortie de la phase 1
+
+**Objectif.** Poser le socle sur lequel les phases 2 à 6 construisent, sans rien prendre au V1 :
+
+- une app `apps/viewer-gpui` qui s'ouvre ;
+- un chrome Quiet Gallery minimal par `ui-kit` ;
+- une couche viewport HDR native en dessous ;
+- le cœur Rust appelé directement, sans IPC ;
+- les contrats couleur et décodage figés.
+
+**Critères de sortie** (tous requis) :
+
+1. L'ADR 0035 est acceptée et `AGENTS.md` a sa section v2 (P1.0).
+2. `apps/viewer-gpui` s'ouvre sur macOS :
+   - chrome GPUI (barre d'outils, barre latérale, barre d'état, popover) ;
+   - mire HDR de `viewport-surface` sous le chrome ;
+   - nombre de photos d'un catalogue existant ouvert **en lecture seule**.
+3. Le rapport JSON automatique de la couche viewport sur macOS montre :
+   - 100 % de frames atomiques au redimensionnement ;
+   - 0 événement reçu par la couche ;
+   - le taux de frames atomiques sur un changement de mise en page seul, mesuré et publié (cible > 95 % si le
+     patch est retenu).
+4. M1 à M7 passent sur un écran HDR ou XDR, et sur un écran SDR.
+5. Windows 11 et Linux Wayland (GNOME 48 ou plus, ou KDE Plasma 6) :
+   - l'app compile, se lance et montre le chrome avec la mire ;
+   - W1, W3, L1 et L3 sont consignés ;
+   - les tests des crates v2 passent.
+6. Tests sans fenêtre (`TestAppContext`) : au moins les 11 tests du spike 2 sont portés et verts. L'instantané de
+   l'arbre AccessKit (`--dump-ax` sur macOS) est versionné, et le test échoue en cas de diff.
+7. Le benchmark JSON de démarrage, mémoire et taille est publié sous `artifacts/v2/phase1-<date>/` avec p50, p95,
+   p99, max, nombre d'échantillons, durée, SHA et machine. Budgets provisoires :
+
+   | Mesure               | Budget   | Valeur du spike 2 |
+   | -------------------- | -------- | ----------------- |
+   | Première frame (p50) | ≤ 250 ms | 174 ms            |
+   | Première frame (p95) | ≤ 600 ms | 480 ms            |
+   | Mémoire au repos     | ≤ 64 Mio | 41,6 Mio          |
+   | Binaire release      | ≤ 25 Mo  | 19,3 Mo           |
+
+8. Le V1 n'a pas régressé : les gates `fast` gardent le même résultat qu'avant la phase, et le build par défaut du
+   workspace est inchangé.
+
+**Hors périmètre** : décodage f16, nouveau cache, renderer v2, caméra et entrée vers le moteur, Grille, Photo et
+inspecteur réels. Ils appartiennent aux phases 2 à 5.
+
+## 4. Lots
+
+Les règles des ordres de travail du 20 octobre restent valables :
+
+- un lot = un worktree = un commit ou une petite série ;
+- les zones sont disjointes ;
+- une seule campagne Cargo lourde à la fois ;
+- Portly pour tout build, test ou benchmark ;
+- un paragraphe de rapport par lot.
+
+Les estimations sont en jours de travail d'un agent, revue comprise.
+
+### P1.0 Gouvernance v2 — 1 j — avant tout code
+
+1. **`docs/adr/0035-gpui-chrome-native-hdr-viewport.md`**. Contenu :
+   - le chrome GPUI en SDR et une couche viewport native par OS sous la fenêtre transparente ;
+   - deux modes de présentation ;
+   - les popovers en `WindowKind::PopUp` ;
+   - l'espace de travail f16 linéaire Rec.2020, avec 1.0 = 203 cd/m² ;
+   - les gain maps appliquées dans la passe de sortie.
+
+   Elle remplace l'ADR 0002 pour la v2 et amende l'ADR 0001, qui restent valables pour le V1. Elle cite les trois
+   rapports de spike et leurs SHA.
+
+2. **`AGENTS.md`, section « v2 (apps/viewer-gpui et crates v2) »**. Les règles React, StyleX, Base UI, Zustand,
+   Effect, oxlint et React Doctor ne s'appliquent qu'à `apps/desktop`. Règles v2 :
+   - le chrome n'importe que `ui-kit`, jamais `gpui_component` directement ;
+   - tout contrôle a un nom accessible ;
+   - tout texte visible passe par `ui-kit::text()` / `label()` ;
+   - les identifiants d'élément sont des contrats de test publics, comme `data-testid` ;
+   - caméra, culling, picking et LOD restent dans `viewport-engine`, jamais dans une vue GPUI ;
+   - aucun pixel ne transite par l'état du chrome ;
+   - les noms de fichiers Rust sont en `snake_case` ;
+   - la montée de version GPUI est une tâche planifiée (section 6).
+3. Ajouter au glossaire de `docs/architecture.md` : « couche viewport », « présentation transactionnelle »,
+   « espace de travail ».
+
+**Fin :** ADR et section relues et acceptées par l'humain (décision D1).
+
+### P1.1 Workspace et versions figées — 1 j
+
+1. Ajouter au workspace racine les nouveaux membres `apps/viewer-gpui`, `crates/ui-kit`, `crates/viewport-surface`
+   et `crates/decoded-image`, **hors `default-members`**. Les commandes V1 ne compilent donc pas GPUI.
+2. Ajouter dans `[workspace.dependencies]` :
+   - `gpui-kit = "=0.8.0"`, `gpui = { package = "gpui-pre", version = "=0.3.9" }` et `gpui-pre-platform` ;
+   - `wgpu-v2 = { package = "wgpu", version = "=30.0.1" }`. Le V1 reste sur `wgpu 29.0.3` : deux versions
+     majeures distinctes cohabitent dans `Cargo.lock`, et le renderer V1 n'est pas touché.
+   - Commentaire avec le SHA zed `93d745668805029476e6d7fbb19652116fed51de` et la procédure de repli en
+     dépendance git (`[patch.crates-io]`, rapport du spike 2, section 4).
+3. Alias Cargo `v2-check`, `v2-test`, `v2-clippy` limités aux membres v2. Lancement uniquement par
+   `portly temp … ; portly wait`.
+4. Vérifier que `rust-version = "1.96"` suffit à `gpui-pre 0.3.9`, sinon proposer la montée.
+5. Windows : documenter l'hôte MSVC (recommandé) ou `windres` MinGW. Le stub du spike sert seulement à
+   `cargo check`.
+6. Notices de distribution : vérifier que les dépendances de GPUI (environ 840 crates) passent par
+   `collect-macos-notices.mjs` sans le casser pour le V1.
+
+**Fin :** `cargo v2-check` vert sur macOS ; `cargo check` des membres par défaut inchangé et mesuré
+avant / après ; `Cargo.lock` commité.
+
+### P1.2 `color-core` : mathématiques couleur — 2 j
+
+1. Reprendre `spikes/hdr-fidelity/src/color.rs` (environ 300 lignes) dans `crates/color-core` :
+   - matrices de primaires et conversions ;
+   - EOTF et inverses pour sRGB, PQ et HLG, OOTF HLG ;
+   - correspondance des points de code CICP ;
+   - EETF BT.2390 ;
+   - CIELAB et ΔE2000, en `cfg(test)` ou derrière une feature `reference`.
+2. Garder `ToneMapParameters` et `tone_map_channel` comme référence V1, sans changer leur comportement. L'EETF est
+   ajoutée à côté.
+3. Tests repris du spike : données CIEDE2000 de Sharma, points d'ancrage BT.2408, aller-retour PQ et HLG.
+4. `ColorDescription` n'est pas élargie. CICP, matrice, plage et provenance ICC vont dans `SourceEncoding` (P1.3).
+
+**Fin :** tests verts et Clippy strict. Le V1 compile sans changement de comportement (le crate est partagé).
+
+### P1.3 `decoded-image` : contrat de décodage — 1 j
+
+1. Nouveau crate `crates/decoded-image`, sans dépendance de codec. Il contient `DecodedImage`, `SourceEncoding`,
+   `ColorSignal`, `GainMap` et `GainMapMetadata`, repris de `spikes/hdr-fidelity/src/contract.rs`.
+2. Invariants vérifiés à la construction :
+   - taille des tampons ;
+   - espace de travail toujours Rec.2020 linéaire ;
+   - métadonnées de gain map cohérentes (min ≤ max, marges en log2).
+3. La sérialisation n'est pas encore utile : elle est réservée au transport mémoire de la phase 2.
+
+**Fin :** contrat documenté, tests d'invariants, aucun codec modifié.
+
+### P1.4 `viewport-surface` : couche viewport native — 5 j
+
+1. Nouveau crate `crates/viewport-surface`, indépendant de GPUI : il reçoit un `raw-window-handle`.
+2. Reprendre de `spikes/hdr-surface/src/hdr/` la négociation de l'espace couleur, dans l'ordre
+   ExtendedSrgbLinear → ExtendedDisplayP3 → ExtendedSrgb → Bt2100Pq → `Rgb10a2Unorm` + PQ → SDR, et la marge
+   `tone_map_headroom`.
+3. Reprendre les couches par OS :
+   - macOS : `NSView` et `CAMetalLayer` sœurs, sous la vue GPUI ;
+   - Windows : cible DirectComposition non-topmost ;
+   - Wayland : `wl_subsurface` sous le parent, avec une région d'entrée vide ;
+   - X11 : erreur explicite, qui déclenche le repli SDR.
+4. Comparer avec `apps/desktop/src-tauri/src/macos_viewport.rs` (branche `codex/v1-finalisation-sol-6-1`) et
+   reprendre ce qu'il gère déjà : changements d'écran, `contentsScale`, occlusion.
+5. API à deux modes : `present_async()` pour le contenu, piloté par le moteur hors de la boucle GPUI ;
+   `present_transactional()` pour les frames qui changent la géométrie, appelée depuis le paint de l'élément
+   viewport.
+6. Harnais automatique repris du spike (`SPIKE_AUTOTEST`, désormais `VIEWPORT_SURFACE_AUTOTEST`) : rapport JSON par
+   frame (atomicité, tailles, hit-tests, événements reçus) et relecture des valeurs dans le drawable.
+7. Décision sur le patch GPUI de présentation transactionnelle, après M3 (D5). Si M3 montre une couture, le patch
+   est porté dans un `[patch.crates-io]` local de moins de 100 lignes, avec un test.
+
+**Fin :** critères de sortie 3 et 4 tenus sur macOS. Windows et Wayland compilent ; leur lancement est vérifié en
+P1.9.
+
+### P1.5 `ui-kit` : couche maison au-dessus de gpui-kit — 4 j
+
+1. Nouveau crate `crates/ui-kit`, qui réexporte uniquement les types GPUI utilisés.
+2. Tokens Quiet Gallery :
+   - thèmes clair et sombre ;
+   - densité compacte ;
+   - jaune pastel réservé à l'état actif, au focus et à la sélection ;
+   - ni dégradé, ni effet de verre, ni violet.
+
+   Les valeurs viennent de `spikes/gpui-chrome/assets/quiet-gallery.json` et des tokens StyleX actuels, qui
+   servent de spécification.
+
+3. Constructeurs qui imposent les règles d'accessibilité : `button(id, label)`, `toggle`, `text()`, `label()`
+   (toujours des nœuds `text!`), `popover()` (en `WindowKind::PopUp`), `menu_bar()` (`set_menus` sur macOS,
+   `AppMenuBar` ailleurs), `.test_support()` sur les conteneurs.
+4. Table accessible :
+   - conteneur `Role::Grid` avec le nombre de lignes, focus par descendant actif, sortie par Tab ;
+   - corrige la lacune 1 du spike 2 (3 à 5 j, dont 2 j dans ce lot ; le reste en phase 5 avec la Grille) ;
+   - point de départ `gpui-base::table` si la PR amont n'avance pas.
+5. Focus de l'`Input` remonté comme focus AccessKit (lacune 3), en amont si possible, sinon dans `ui-kit`.
+6. Garde-fou : un test (lint `disallowed-types` ou recherche dans les sources) échoue si `gpui_component::` apparaît
+   hors de `crates/ui-kit`.
+
+**Fin :** tests sans fenêtre des constructeurs, instantané AX, garde-fou vert.
+
+### P1.6 `apps/viewer-gpui` : squelette — 3 j
+
+1. Fenêtre GPUI à fond transparent, avec barre d'outils, barre latérale, barre d'état et un viewport vide qui
+   héberge `viewport-surface`. Popover de démonstration au-dessus du viewport.
+2. Menus : Infinite Viewer, Fichier, Présentation, Aller, Aide. Raccourcis repris du registre V1
+   (`shortcut-registry.ts`, qui sert de spécification), dans un module `keymap`.
+3. Appel direct au cœur : ouvrir le catalogue du dossier de données **en lecture seule** par `catalog-store` et
+   afficher le nombre de photos et de sources. Aucune écriture. Le schéma reste au niveau 28.
+4. `tracing` et `tracing-subscriber`, avec un journal tournant sous le dossier de données de la v2, distinct de
+   celui du V1. Aucun chemin de bibliothèque dans les lignes de journal.
+5. Erreurs typées (`thiserror`) aux frontières du cœur, et un message humain dans la barre d'état.
+6. Le bundle ID et le dossier de données sont distincts du V1, pour que les deux apps tournent côte à côte (D2).
+
+**Fin :** critère de sortie 2 tenu, et 11 tests sans fenêtre portés ou plus.
+
+### P1.7 Hygiène des crates réutilisées — 4 j — lot repris de L6, en parallèle de P1.2 à P1.6
+
+1. Renommer en `snake_case` les 83 fichiers `.rs` à tirets sous `crates/` et retirer leurs `#[path]`. Le shell
+   Tauri n'est pas touché.
+2. Déplacer les modules `*-tests.rs`, `*-bench.rs` et `*-probe.rs` des crates vers `tests/` et `benches/`, avec le
+   même nombre de tests avant et après.
+3. Découper `crates/catalog-store/src/lib.rs` (environ 39 000 lignes) en modules `schema`, `browse`, `board`,
+   `session`, `rename`, `trash` et `search`. Un tableau de migrations explicite remplace la dérivation de
+   `CURRENT_SCHEMA_VERSION`. Aucune scission en crates.
+4. `tracing` à la place de `eprintln!` / `println!` dans les crates (hors tests). Erreurs typées là où
+   `Result<_, String>` traverse une API publique de crate.
+
+**Fin :** rustfmt, Clippy strict, Nextest au même nombre de tests, temps de `cargo check` mesuré avant et après.
+Comme le V1 compile ces crates, les gates `fast` du V1 restent au même résultat.
+
+**Zone :** `crates/**` sauf `color-core`, que P1.2 possède pendant sa durée. Ce lot n'est jamais actif en même
+temps qu'un correctif de crate sur le même fichier.
+
+### P1.8 Gates de qualité v2, en local — 2 j
+
+1. Profil `verify:local -- --profile v2` : rustfmt, Clippy strict et Nextest sur les membres v2, tests sans fenêtre
+   GPUI, diff de l'instantané AX (macOS), autotest `viewport-surface` (macOS, session ouverte).
+2. Benchmark de démarrage, mémoire et taille (harnais `tools/measure.py` du spike 2, porté) au format exigé par
+   `AGENTS.md`.
+3. Aucune automatisation hébergée (ADR 0023). Une exécution planifiée locale reste une décision humaine.
+
+**Fin :** profil vert sur macOS et rapport JSON publié (critère 7).
+
+### P1.9 Windows et Linux — 3 j d'agent plus des sessions humaines
+
+1. Windows 11 avec hôte MSVC : build, lancement, tests des crates v2, puis W1 et W3 (voir la liste manuelle).
+2. Linux Wayland (GNOME 48+ ou Plasma 6) et une session X11 : build, lancement, tests, puis L1, L3 et L7.
+3. Corriger ce qui casse, au niveau de la crate concernée.
+
+**Fin :** critère de sortie 5. Les écarts HDR propres à chaque OS (W6, L6) peuvent rester ouverts : ils sont
+attendus en phase 3.
+
+## 5. Ordre et parallélisme
+
+```text
+P1.0 ──▶ P1.1 ──┬─▶ P1.2 ──▶ P1.3 ─────────────┐
+                ├─▶ P1.4 (M7 avant sa fin) ────┼─▶ P1.6 ──▶ P1.8 ──▶ P1.9
+                ├─▶ P1.5 ──────────────────────┘
+                └─▶ P1.7 (en continu, zone crates/)
+```
+
+- P1.2, P1.4, P1.5 et P1.7 ont des zones disjointes et peuvent courir en parallèle, avec une seule campagne Cargo
+  lourde à la fois.
+- Chemin critique : P1.0 → P1.1 → P1.4 → P1.6 → P1.8 → P1.9, soit environ 15 jours d'agent, plus les sessions
+  humaines.
+- Total des lots : environ 26 jours d'agent. Le total sur le calendrier dépend des machines Windows, Linux et de
+  l'écran HDR disponibles.
+
+## 6. Montées de version GPUI
+
+- Au plus une fois par mois, une version mineure de gpui-kit à la fois.
+- Une montée n'est acceptée que si :
+  - les tests sans fenêtre passent ;
+  - l'instantané AX ne change pas, ou chaque différence est expliquée ;
+  - l'autotest `viewport-surface` montre les mêmes taux d'atomicité ;
+  - une courte passe manuelle VoiceOver est faite (A1, A3, A5).
+- Les trois points d'appui de la couche viewport sont revérifiés à chaque montée :
+  - les handles bruts NSView, HWND et `wl_surface` ;
+  - le fond transparent effacé en alpha 0 ;
+  - la présentation par `displayLayer:` pendant le redimensionnement.
+
+## 7. Risques propres à la phase 1
+
+| Risque                                                    | Parade                                                                                                                                                |
+| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| M7 échoue (pas d'EDR à travers une fenêtre non opaque)    | Faire M7 en premier. Repli : le viewport occupe une fenêtre opaque séparée et le chrome est en fenêtres popup. Coût à chiffrer seulement si M7 échoue |
+| Deux wgpu dans `Cargo.lock` allongent les builds complets | La v2 est hors `default-members` ; mesurer le `cargo check` V1 avant et après (P1.1)                                                                  |
+| Le découpage de `catalog-store` casse le V1               | Zéro changement de comportement, gates `fast` V1 et Nextest au même nombre de tests (P1.7)                                                            |
+| `gpui-pre` est publié par une seule personne              | Repli en dépendance git au même SHA zed, documenté en P1.1                                                                                            |
+| L'accessibilité n'est pas validée par un humain           | Passes A1 à A11 avant la fin de P1.5, sur macOS puis sur les deux autres OS en P1.9                                                                   |
+| Un correctif V1 et P1.7 touchent le même fichier          | Zones déclarées ; P1.7 attend la fin du correctif                                                                                                     |
+
+## 8. Décisions humaines attendues
+
+| #   | Décision                                                                                    | Bloque                 | Proposition                                                                                                                                   |
+| --- | ------------------------------------------------------------------------------------------- | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| D1  | Accepter l'ADR 0035 et la section v2 d'`AGENTS.md`                                          | Tout                   | Oui, après relecture                                                                                                                          |
+| D2  | Nom affiché, bundle ID et dossier de données de la v2                                       | P1.6                   | `Infinite Viewer` avec un suffixe « Preview » et un bundle ID distinct, jusqu'à la parité                                                     |
+| D3  | Sort du lot S0 non commité                                                                  | Checkout principal, L2 | Commit « parqué » sur sa branche, sans fusion ; la logique de session sera reprise en phase 6                                                 |
+| D4  | Qui exécute les lots : Codex, sessions Claude, ou mélange                                   | Tout                   | Codex pour P1.7 (suite de L6) ; Claude pour P1.0 à P1.6                                                                                       |
+| D5  | Patch GPUI de présentation transactionnelle                                                 | P1.4                   | Seulement si M3 montre une couture visible                                                                                                    |
+| D6  | Machines : écran HDR ou XDR, PC Windows 11 avec écran HDR, poste Linux Wayland              | Critères 4 et 5        | À indiquer ; à défaut, une VM pour W1/W3 et L1/L3 (sans HDR)                                                                                  |
+| D7  | Fichiers réels pour la phase 2 (photos de l'utilisateur, ou téléchargement de jeux publics) | Phase 2                | Voir la liste manuelle, section R                                                                                                             |
+| D8  | Fusion des branches de spike                                                                | P1.0                   | Ne pas fusionner. Citer leurs SHA dans l'ADR et copier le code utile dans les nouveaux crates ; supprimer les branches à la fin de la phase 1 |
