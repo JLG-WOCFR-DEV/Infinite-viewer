@@ -3,7 +3,7 @@
 //! a rotating diagnostic log and typed errors.
 
 #[cfg(feature = "autotest")]
-mod autotest;
+pub mod autotest;
 pub mod catalog;
 pub mod commands;
 pub mod error;

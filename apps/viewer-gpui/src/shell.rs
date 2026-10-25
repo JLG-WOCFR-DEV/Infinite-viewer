@@ -593,8 +593,8 @@ impl Shell {
     fn on_write_report(&mut self, _: &WriteReport, _: &mut Window, cx: &mut Context<'_, Self>) {
         #[cfg(feature = "autotest")]
         {
-            let path = crate::autotest::write_report(self, "manual");
-            self.note(format!("wrote {path}"));
+            let file = crate::autotest::write_report(self, "manual");
+            self.note(format!("wrote {file}"));
         }
         cx.notify();
     }

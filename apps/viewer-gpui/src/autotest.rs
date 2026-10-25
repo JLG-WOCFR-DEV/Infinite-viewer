@@ -1,13 +1,14 @@
-//! Scripted check of the viewport layer (lot P1.4), enabled by the `autotest` feature and
-//! `VIEWPORT_SURFACE_AUTOTEST=1`. It writes `autotest.json` (summaries) and `autotest-frames.json` (raw records) to
-//! `VIEWPORT_SURFACE_OUT`, or `target/viewport-surface-autotest`.
+//! Scripted check of the viewport layer (lot P1.4).
+//!
+//! Enabled by the `autotest` feature and `VIEWPORT_SURFACE_AUTOTEST=1`. It writes `autotest.json` (summaries) and
+//! `autotest-frames.json` (raw records) to `VIEWPORT_SURFACE_OUT`, or `target/viewport-surface-autotest`.
 //!
 //! Phases: readback, input routing and hit tests, engine-owned animation (asynchronous presents), a layout-only
 //! sidebar sweep, a programmatic window resize sweep, a real live-resize drag, and a popup over the viewport. Every
 //! step that resizes the window or posts events runs outside a GPUI update, because it re-enters GPUI.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
@@ -41,13 +42,20 @@ fn machine_identity() -> serde_json::Value {
     }
 }
 
-/// Writes the report and returns its path.
+/// Writes the report into `VIEWPORT_SURFACE_OUT` (default `target/viewport-surface-autotest`) and returns its file
+/// name.
 pub fn write_report(shell: &Shell, label: &str) -> String {
     let out = std::env::var_os("VIEWPORT_SURFACE_OUT").map_or_else(
         || PathBuf::from("target/viewport-surface-autotest"),
         PathBuf::from,
     );
-    if let Err(error) = std::fs::create_dir_all(&out) {
+    write_report_to(shell, label, &out)
+}
+
+/// Writes `<label>.json` and `<label>-frames.json` into `out` and returns the report's file name: only the name,
+/// because the callers log it and a log line never carries a local path.
+pub fn write_report_to(shell: &Shell, label: &str, out: &Path) -> String {
+    if let Err(error) = std::fs::create_dir_all(out) {
         tracing::warn!(%error, "cannot create the report directory");
     }
     let mut phases: BTreeMap<&str, Vec<FrameRecord>> = BTreeMap::new();
@@ -96,7 +104,7 @@ pub fn write_report(shell: &Shell, label: &str) -> String {
     if let Err(error) = written {
         tracing::warn!(%error, "cannot write the autotest report");
     }
-    path.display().to_string()
+    format!("{label}.json")
 }
 
 /// Runs the scenario, then writes the report and quits (unless `VIEWPORT_SURFACE_KEEP_OPEN` is set).
@@ -256,8 +264,8 @@ pub fn spawn(window: &Window, cx: &Context<'_, Shell>) {
 
         let _ = this.update(cx, |shell, cx| {
             shell.host.phase = "done";
-            let path = write_report(shell, "autotest");
-            tracing::info!(%path, "autotest report written");
+            let file = write_report(shell, "autotest");
+            tracing::info!(%file, "autotest report written");
             if std::env::var_os("VIEWPORT_SURFACE_KEEP_OPEN").is_none() {
                 cx.quit();
             }
