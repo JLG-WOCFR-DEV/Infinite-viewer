@@ -295,6 +295,41 @@ et `v1-check-abab.json`.
 
 **Fin :** contrat documenté, tests d'invariants, aucun codec modifié.
 
+**Résultat (25 octobre 2026).** Terminé.
+
+1. **Types.** `crates/decoded-image` dépend seulement de `color-core`, `half` (nouvelle dépendance de workspace, déjà
+   dans le lockfile en 2.7.1), `blake3` et `thiserror`. Tous les champs sont privés : chaque type se construit par
+   un `new` qui vérifie ses invariants et renvoie `ContractError`.
+
+   | Type              | Invariants vérifiés                                                                                                                                                               |
+   | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | `DecodedImage`    | dimensions non nulles ; `largeur × hauteur × 4` sans débordement et égal au nombre d'échantillons ; description de travail valide, en Rec.2020 linéaire avec un blanc à 203 cd/m² |
+   | `SourceEncoding`  | codec non vide ; entiers de 1 à 16 bits, flottants de 16 ou 32 bits ; pic de contenu fini et positif                                                                              |
+   | `ColorSignal`     | `Cicp`, `Icc(IccSummary)` ou `Assumed(AssumedColor)`                                                                                                                              |
+   | `GainMapChannel`  | valeurs finies, gamma > 0, minimum ≤ maximum                                                                                                                                      |
+   | `GainMapMetadata` | marges finies, 1 ou 3 canaux                                                                                                                                                      |
+   | `GainMap`         | 1 ou 3 canaux, nombre d'échantillons exact, échantillons dans [0, 1] (NaN refusé)                                                                                                 |
+   - `IccSummary` ne garde que la longueur et l'empreinte BLAKE3 du profil, jamais ses octets.
+   - `ColorSignal` lit les codes CICP avec `Primaries::from_cicp` et `SignalTransfer::from_cicp` de `color-core`.
+
+2. **Pixels.** Ils ne sont pas parcourus à la construction : parcourir 100 MP coûterait plus que la garantie
+   apportée. Le contrat documente que les décodeurs n'émettent pas de NaN.
+3. **Gain map.**
+   - `GainMapMetadata::weight` suit l'ISO 21496-1, y compris avec une base HDR ; des marges égales donnent 0, et une
+     marge d'écran non finie donne 0.
+   - `apply_pixel` est la référence CPU de la formule. Le moteur de rendu l'appliquera dans la passe de sortie.
+4. **Tests.** 14 tests d'intégration dans `crates/decoded-image/tests/contract.rs` :
+   - acceptations et refus de chaque constructeur ;
+   - valeurs étendues conservées (> 1 et < 0) ;
+   - débordement `u32::MAX²` ;
+   - pondération dans les deux sens ;
+   - formule de gain avec décalages, gamma et écrêtage de l'échantillon ;
+   - empreinte ICC sans les octets du profil.
+5. **Gates.** Clippy strict, rustfmt, `cargo doc`, `cargo deny check bans licenses sources` et `cargo machete`
+   passent. Dans `Cargo.lock`, seule l'entrée du crate change. Aucun codec n'est modifié, et la V1 n'en dépend pas.
+6. **Hors périmètre, comme prévu :** la sérialisation, réservée au transport mémoire de la phase 2, et la lecture des
+   conteneurs de gain map (JPEG MPF, AVIF `tmap`, XMP `hdrgm`), qui appartient aux codecs.
+
 ### P1.4 `viewport-surface` : couche viewport native — 5 j
 
 1. Nouveau crate `crates/viewport-surface`, indépendant de GPUI : il reçoit un `raw-window-handle`.

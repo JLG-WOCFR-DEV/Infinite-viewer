@@ -15,3 +15,7 @@ name = "decoded_image"
 workspace = true
 
 [dependencies]
+atlas-color-core = { path = "../color-core" }
+blake3.workspace = true
+half.workspace = true
+thiserror.workspace = true

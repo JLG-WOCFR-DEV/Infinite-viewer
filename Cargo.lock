@@ -4984,6 +4984,12 @@ dependencies = [
 [[package]]
 name = "infinite-viewer-decoded-image"
 version = "0.0.1"
+dependencies = [
+ "atlas-color-core",
+ "blake3",
+ "half",
+ "thiserror 2.0.20",
+]
 
 [[package]]
 name = "infinite-viewer-desktop"
