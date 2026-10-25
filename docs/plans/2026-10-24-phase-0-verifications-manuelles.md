@@ -56,6 +56,23 @@ Touches du spike surface :
 Sous Windows et Linux, il faut d'abord copier les deux dossiers de spike sur la machine, ou y récupérer les
 branches. Elles ne sont pas poussées : passer par `git bundle`, ou décider de les pousser.
 
+### Depuis le lot P1.4 : l'app v2 de préférence
+
+Les priorités 1, 2, 4 et 5 portent sur la couche viewport. Depuis `c218b34` (branche `claude/phase1-plan`), elle
+est portée dans l'app v2, avec la même mire et les mêmes touches (`d` écrit le JSON).
+
+Mieux vaut faire ces vérifications sur l'app v2 : c'est la couche du produit qu'on valide, `Root` de gpui-kit
+compris. Depuis le worktree `.claude/worktrees/phase1-plan` :
+
+```bash
+job_id="$(portly temp 'cargo build --release -p infinite-viewer-gpui --features autotest' --path .claude/worktrees/phase1-plan --timeout 30m)"; portly wait "$job_id"
+```
+
+Lancer ensuite `target/release/infinite-viewer-gpui`. Pour enregistrer le JSON à un autre endroit, définir
+`VIEWPORT_SURFACE_OUT=<dossier>`.
+
+La priorité 3 (accessibilité) reste sur le spike chrome jusqu'au lot P1.5.
+
 ## Priorité 1 : ce qui peut changer l'architecture
 
 Matériel : MacBook Pro XDR, ou Mac avec un écran externe HDR. Spike surface.

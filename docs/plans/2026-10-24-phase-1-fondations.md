@@ -354,6 +354,84 @@ et `v1-check-abab.json`.
 **Fin :** critères de sortie 3 et 4 tenus sur macOS. Windows et Wayland compilent ; leur lancement est vérifié en
 P1.9.
 
+**Résultat (25 octobre 2026).** Code livré en `c218b34`. Le lot n'est pas clos : il attend M1 à M7 (critère 4)
+et la décision D5, et le critère 3 est tenu à 99,95 % au lieu de 100 % (point 5).
+
+1. **`crates/viewport-surface`** (indépendant de GPUI) :
+   - `negotiate`, fonction pure, testée sans GPU : ordre ExtendedSrgbLinear → ExtendedDisplayP3 → ExtendedSrgb →
+     Bt2100Pq sur `Rgba16Float`, puis `Rgb10a2Unorm` + PQ, puis SDR sur un format non sRGB ;
+   - `DisplayHeadroom` et sa marge effective (≥ 1) ;
+   - `ViewportSurface`, avec deux modes :
+     - `present_transactional(rect, scale, force, draw)`, appelé depuis le paint GPUI ;
+     - `present_async(draw)`, piloté par le moteur ;
+   - le contenu se dessine par un callback (`DrawFrame`), ce qui laisse la place au renderer de la phase 3 ;
+   - `CalibrationPattern` (la mire du spike) et l'analyse par relecture ;
+   - `FrameRecord`, `summarise` et `distribution` pour les rapports.
+2. **Couches par OS.**
+
+   | OS               | Couche                                                                                                 |
+   | ---------------- | ------------------------------------------------------------------------------------------------------ |
+   | macOS            | `NSView` sœur sans entrée, avec un `CAMetalLayer` EDR, placée sous la vue GPUI                         |
+   | Windows          | visuel `DirectComposition` sur une cible non-topmost                                                   |
+   | Wayland          | `wl_subsurface` sous le parent, région d'entrée vide, sync pendant les présentations transactionnelles |
+   | X11 et autres OS | `SurfaceError::Unsupported`                                                                            |
+   - Le crate a sa propre table de lints : `unsafe_code = "deny"`, et chaque `unsafe` porte une autorisation
+     locale avec sa raison, comme dans les autres crates qui appellent des API système.
+   - Le pilote d'automatisation est derrière la feature `autotest`, jamais active dans un build produit.
+   - Rien n'était à reprendre de `macos_viewport.rs` (V1) : il ne fait que l'alignement sous la WebView.
+
+3. **`ui-kit` et l'app.**
+   - `ui-kit` gagne `open_viewport_window`. Le `Root` de gpui-component peint le fond du thème sur toute la fenêtre,
+     ce qui cacherait la couche : son style propre est donc rendu transparent, et le chrome peint ses propres fonds.
+     `ui-kit` gagne aussi un module `prelude`.
+   - `apps/viewer-gpui` héberge la couche dans un shell de calibration (`shell.rs`, `viewport_host.rs`). Ce shell
+     sert aussi aux vérifications manuelles M1 à M7, avec les touches `s`, `a`, `p`, `r` et `d`. P1.6 remplacera son
+     chrome.
+   - Le scénario `VIEWPORT_SURFACE_AUTOTEST=1` (`autotest.rs`) écrit `autotest.json` et `autotest-frames.json`.
+4. **Gates.**
+   - Clippy strict (avec et sans `autotest`) et rustfmt passent.
+   - 13 tests dans `viewport-surface`, dont un rendu GPU réel de la mire hors écran : les valeurs relues sont
+     identiques à celles du spike.
+   - Vérification croisée Clippy :
+
+     | Cible                            | Résultat                                                                                                                                                         |
+     | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+     | Windows GNU, membres v2 complets | vert                                                                                                                                                             |
+     | Linux, `viewport-surface` seul   | vert, avec `CC_x86_64_unknown_linux_gnu="clang --target=x86_64-unknown-linux-gnu"`                                                                               |
+     | Linux, app complète              | non vérifiable d'ici : la feature `log` de `wayland-backend`, activée par GPUI, compile un fichier C qui demande une sysroot Linux (`stdio.h`) ; renvoyé en P1.9 |
+
+   - `cargo deny` (bans, licenses, sources), `cargo machete`, taplo et les validateurs du dépôt passent.
+   - Avec `cargo tree --all-features`, le graphe de la V1 est identique à celui de `HEAD`, features comprises, pour
+     macOS et Windows.
+   - **Piège des alias :** `cargo v2-clippy --target …` place `--target` après le `--` de l'alias, donc chez rustc.
+     Pour une cible croisée, utiliser la commande explicite.
+5. **Autotest macOS**, 8 passages en release sur `c218b34` (arbre propre, Mac16,10, Apple M4, macOS 27.0.1, écran SDR
+   BenQ, marge 1.0). Format négocié : `Rgba16Float` + `ExtendedSrgbLinear`, EDR activé sur la couche.
+
+   | Mesure                                                                                   | Résultat                                                                                                      |
+   | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+   | Redimensionnement de fenêtre, frames atomiques                                           | **1887/1888 (99,95 %)**, aucun écart de taille. 7 passages à 236/236, 1 à 235/236 (voir ci-dessous)           |
+   | Changement de mise en page seul (barre latérale)                                         | **0/755**, comme dans le spike                                                                                |
+   | Entrée                                                                                   | hit-test GPUI 400/400 à chaque passage, 0 événement reçu par la couche                                        |
+   | Animation asynchrone                                                                     | 178 à 180 présentations en 3 s, intervalle p50 16,7 ms, p99 17,6 ms (médianes), 1 paint GPUI pendant ce temps |
+   | Relecture du drawable                                                                    | rampe max 3,98, paliers 0,5 à 16 exacts, vert P3 étendu (−0,22 ; 1,04 ; −0,08)                                |
+   | Coût sur le thread principal, présentation transactionnelle pendant le redimensionnement | p50 0,74 ms, p99 1,57 ms (médianes)                                                                           |
+   | Idem, pendant le balayage de la barre latérale                                           | p50 3,5 ms, p99 jusqu'à 11,7 ms                                                                               |
+   - **La frame non atomique :** frame 189 sur 237 du 3e passage, au milieu du balayage. GPUI a présenté hors de la
+     transaction Core Animation (`presentsWithTransaction = NO` côté hôte).
+   - Le spike avait 708/708 sans le `Root` de gpui-kit. Hypothèse non vérifiée : une frame GPUI déclenchée par le
+     display link au lieu de `displayLayer:`.
+   - Le patch de présentation transactionnelle de D5 couvrirait aussi ce cas.
+   - Le seuil du gate P1.8 doit être fixé en connaissance de cause. Ce n'est pas un test vert « à une frame près ».
+   - **Non exercé :** le vrai drag de redimensionnement en direct, faute de permission d'envoi d'événements
+     (`CGPreflightPostEventAccess = false`), comme pour le spike. Il est couvert par M2.
+   - Rapports bruts (non versionnés) : `artifacts/v2/phase1-p1.4/run{1..8}/autotest.json` et `-frames.json`.
+
+6. **Reste à faire pour clore P1.4 :**
+   - M1 à M7, dont M7 sur un écran HDR ;
+   - D5, après M3 ;
+   - lancement réel sous Windows et Wayland (P1.9).
+
 ### P1.5 `ui-kit` : couche maison au-dessus de gpui-kit — 4 j
 
 1. Nouveau crate `crates/ui-kit`, qui réexporte uniquement les types GPUI utilisés.
