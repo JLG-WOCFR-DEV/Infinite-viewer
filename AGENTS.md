@@ -3,6 +3,14 @@
 Internal `atlas-*`, `@atlas/*` and `ATLAS_*` names are a transitional codename. Do not rename them blindly: texture
 atlases are also a legitimate renderer concept.
 
+## V1 freeze
+
+- Since 2026-10-24 the Tauri V1 (`apps/desktop`, `packages/`) is frozen: no new features or lots. Only fixes in
+  reusable Rust crates continue, each with its regression test. A shell change is allowed only when such a fix needs
+  it to compile, and must not change behaviour. See `docs/plans/2026-10-24-phase-1-fondations.md`.
+- The V1 rules below stay in force for `apps/desktop` and `packages/`. The v2 section applies to
+  `apps/viewer-gpui` and the v2 crates.
+
 ## Architectural boundaries
 
 - Do not move camera, culling, picking, LOD selection or animation into React.
@@ -11,7 +19,7 @@ atlases are also a legitimate renderer concept.
 - Keep Rust core crates independent of Tauri wherever practical.
 - Treat the media worker as a separate process, even before it has real codecs.
 
-## Frontend conventions
+## V1 frontend conventions (`apps/desktop`)
 
 - TypeScript strict mode.
 - Kebab-case filenames.
@@ -20,6 +28,29 @@ atlases are also a legitimate renderer concept.
 - Zustand only for UI state local to the chrome.
 - Effect at I/O and decoding boundaries.
 - oxlint, oxfmt and React Doctor are required quality gates.
+
+## v2 (`apps/viewer-gpui` and v2 crates)
+
+ADR 0035 is the reference.
+
+- Camera, gestures, culling, picking, LOD selection and animation live in `viewport-engine`, never in a GPUI view
+  or entity. Views send semantic commands and render coalesced semantic state.
+- Image pixels never enter chrome state. Decoded images move between the media worker, the cache and the renderer
+  only.
+- Chrome code imports `ui-kit`, never `gpui_component` or `gpui_kit` directly. Only `crates/ui-kit` may name
+  those types.
+- Every interactive control has an accessible name. Visible text goes through `ui-kit` `text()` or `label()` so
+  it becomes an accessibility node.
+- GPUI element IDs used by tests are public test contracts, like `data-testid` in V1. The versioned AX tree
+  snapshot is a test: explain every diff.
+- Popovers over the viewport are `WindowKind::PopUp` windows.
+- `viewport-surface` and the core crates do not depend on GPUI. They take `raw-window-handle` handles.
+- GPUI, gpui-kit and wgpu versions are pinned with `=`. An upgrade is its own change, at most monthly, gated as
+  described in ADR 0035.
+- Rust filenames are `snake_case`; tests and benches go in `tests/` and `benches/`, not in `src/`.
+- Use `tracing` for diagnostics, never `println!` or `eprintln!` outside tests. Errors at crate boundaries are typed.
+- The colour working space is f16 linear Rec.2020 with 1.0 = 203 cd/m². A codec wrapper never narrows to 8 bits.
+  Each wrapper has a test with a fixture deeper than 8 bits.
 
 ## Visual direction
 
@@ -35,8 +66,10 @@ atlases are also a legitimate renderer concept.
 - Rust formatting is owned by `rustfmt`; linting is owned by rustc warnings and Clippy.
 - Do not silence a workspace lint globally to fix one module. Use a narrow, justified local allowance only when the conversion is intentional.
 - Every bug fix needs a regression test at the lowest useful layer.
-- Browser E2E is required before a handoff or push; native Tauri E2E is required locally on each affected OS for window,
-  WebView, IPC or platform behavior.
+- V1: browser E2E is required before a handoff or push; native Tauri E2E is required locally on each affected OS for
+  window, WebView, IPC or platform behavior.
+- v2: headless GPUI UI tests and the AX snapshot are required before a handoff or push. For window, layer, input or
+  platform changes, run the `viewport-surface` autotest and the relevant manual checks locally on each affected OS.
 - Stable `data-testid` attributes are public test contracts. Do not bind E2E tests to generated StyleX classes.
 - Flaky tests stay red. A retry may collect evidence but cannot convert nondeterminism into a pass.
 - Viewport, cache, scheduler and rendering changes require optimized benchmark JSON with p50, p95, p99, maximum, sample count, duration, git SHA and machine identity.

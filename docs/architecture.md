@@ -71,3 +71,24 @@ Forbidden:
 - A media worker crash invalidates leases, restarts the worker and reissues only visible jobs.
 - Cache corruption removes the affected entry; originals remain untouched.
 - SQLite migrations are transactional and backed up before destructive changes.
+
+## v2 terms
+
+The GPUI rewrite (ADR 0035) keeps the ownership above, but replaces the React chrome and Tauri IPC with GPUI
+views calling the core in process.
+
+- **Viewport layer**: the native surface the engine owns. It is composited by the OS below the transparent GPUI
+  window and receives no input: a sibling `CAMetalLayer` on macOS, a non-topmost DirectComposition target on
+  Windows, a `wl_subsurface` on Wayland. X11 has none and renders the viewport inside GPUI in SDR.
+- **Asynchronous present**: a viewport frame whose geometry is unchanged, presented by the engine without waiting
+  for GPUI.
+- **Transactional present**: a viewport frame that changes size or position. It is presented together with GPUI's
+  frame (a host `CATransaction` on macOS, a subsurface sync commit on Wayland), so chrome and viewport never
+  disagree on the boundary.
+- **Working space**: linear Rec.2020 (D65), f16, unclamped, with 1.0 = 203 cd/m². Every decoder converts into it,
+  and the renderer works in it.
+- **Output pass**: the last pass, run per display. It applies the gain map for the current headroom, tone-maps to
+  SDR with the BT.2390 EETF when the display has no headroom, and encodes the working space for the surface's
+  colour space.
+- **Headroom**: the ratio of the display's current peak luminance to SDR reference white, read from wgpu per
+  display. It is 1.0 on an SDR display.
