@@ -1,0 +1,15 @@
+Button "Importer"
+Button "Grille" checked=true
+Grid "Bibliothèque"
+Row
+ColumnHeader "Nom"
+ColumnHeader "Format"
+Row "IMG_0000.jpg, JPEG" selected=false
+Cell
+Cell
+Row "IMG_0001.jpg, JPEG" selected=true
+Cell
+Cell
+Row "IMG_0002.jpg, JPEG" selected=false
+Cell
+Cell

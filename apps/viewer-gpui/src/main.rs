@@ -10,7 +10,11 @@ fn main() {
     // P1.6 replaces this with the rotating log file under the v2 data directory.
     tracing_subscriber::fmt().with_writer(std::io::stderr).init();
     ui_kit::application().run(|cx| {
-        ui_kit::init(cx);
+        if let Err(error) = ui_kit::init(ui_kit::theme::Mode::Dark, cx) {
+            tracing::error!(%error, "cannot initialise the chrome");
+            cx.quit();
+            return;
+        }
         shell::open(cx);
     });
 }

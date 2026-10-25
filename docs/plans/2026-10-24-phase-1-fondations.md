@@ -457,6 +457,69 @@ et la décision D5, et le critère 3 est tenu à 99,95 % au lieu de 100 % (point
 
 **Fin :** tests sans fenêtre des constructeurs, instantané AX, garde-fou vert.
 
+**Résultat (25 octobre 2026).** Terminé, avec deux points renvoyés à des lots suivants (point 6).
+
+1. **Thèmes.**
+   - `ui_kit::theme` installe Quiet Gallery clair et sombre (`assets/quiet-gallery.json`, repris du spike à
+     partir de `packages/ui/src/theme-colors.ts`).
+   - API : `Mode`, `install`, `set_mode`, `toggle`, et `palette()`, une palette sémantique pour le chrome qui
+     dessine ses propres fonds.
+   - `ui_kit::init(mode, cx)` installe le thème et les raccourcis de la table.
+   - **Trois écarts avec le fichier du spike, imposés par les tests :**
+     - La surface d'une ligne sélectionnée (`table.active`, `list.active`, `sidebar.accent`) revient au neutre de
+       la V1, `surfaceSelected`. Le jaune translucide du spike ne laissait au texte atténué que 3,28:1 en sombre ; la
+       V1 vérifie déjà ce cas. La sélection est marquée par une barre de 2 px dans la couleur de
+       `table.active.border` : l'or foncé en clair, le jaune pastel en sombre, au moins 3:1 sur la ligne.
+     - En sombre, la surbrillance de sélection de texte passe de 50 % à 38 % d'opacité (`#e8d87960`), pour garder
+       le texte à 4,5:1 (5,39:1 au lieu de 3,83:1).
+     - En sombre, `link.*`, `success.background`, `chart.bullish` et `base.green*` quittent le jaune pastel pour les
+       neutres du thème, puisque ce jaune est réservé à l'état actif, au focus et à la sélection. `warning.*`, ambre
+       d'état, reste une exception documentée dans le test.
+2. **Constructeurs accessibles.**
+   - Boutons : `button(id, label)`, `icon_button(id, glyphe, nom accessible)` et `toggle_button(id, label, état)`,
+     sous un type `ui_kit::Button` qui enveloppe le bouton de gpui-component (styles `Standard`, `Primary`,
+     `Quiet`).
+   - Texte : `text()`, dont l'identifiant d'accessibilité est dérivé de l'emplacement de l'appel, comme `text!` ;
+     `text_with_id()`, qui sert de contrat de test ; `decorative_text()`.
+   - Menus : `install_menus` alimente la barre native sur macOS et l'`AppMenuBar` dessiné ailleurs ; `menu_bar()`
+     renvoie un `MenuBar` à placer sous Windows et Linux.
+   - Popovers : `popover_options`, `anchored_origin` et `open_popover`, avec `WindowKind::PopUp`.
+   - `open_window` renvoie maintenant aussi le handle de fenêtre.
+3. **Table accessible (`ui_kit::Table`)**, construite sur des primitives GPUI et non sur le `DataTable` de
+   gpui-component :
+   - le conteneur est une `Grid` nommée, avec le nombre de lignes et de colonnes, et un seul arrêt de Tab ;
+   - l'en-tête contient des `ColumnHeader` ; chaque ligne est une `Row` avec son index, un nom qui résume ses
+     cellules, son état sélectionné et des `Cell` ;
+   - la ligne sélectionnée est annoncée comme descendant actif ;
+   - clavier : flèches, Début/Fin, ⌘↑/⌘↓, Page haut/bas ;
+   - un clic sélectionne la ligne et donne le focus à la grille ;
+   - la liste est virtualisée (`uniform_list`) ;
+   - la lacune 1 du spike (lignes sans nom, ni conteneur, ni sélection, et Tab bloqué) est corrigée.
+4. **Garde-fou.** `tests/component_boundary.rs` échoue si `gpui_kit` ou `gpui_component` apparaît dans le code, ou
+   `gpui-kit` / `gpui-component` dans le manifeste, d'un membre v2 autre que `ui-kit`. Les commentaires sont exclus,
+   et un membre déplacé fait aussi échouer le test.
+5. **Tests.** 14 tests dans `ui-kit`, tous verts :
+   - thème : clés identiques, contrastes WCAG AA, jaune réservé, pas de violet, bascule clair/sombre ;
+   - table : sémantique de la grille, virtualisation sur 100 000 lignes, clavier, clic, sortie au Tab ;
+   - contrôles : noms, nom accessible du bouton à icône, désactivé, état du toggle, identité du texte ;
+   - garde-fou.
+
+   Il y a aussi un **instantané d'accessibilité versionné** (`tests/snapshots/library_surface.ax.txt`), régénéré
+   par `UPDATE_AX_SNAPSHOT=1`.
+   - Le contexte de test de GPUI n'a pas d'adaptateur AccessKit : l'arbre réel n'y est jamais construit
+     (`is_a11y_active() == false`). L'instantané lit donc la couche d'observation de gpui-kit : rôle, nom et états.
+   - L'arbre `NSAccessibility` réel est comparé par la sonde `--dump-ax`, à porter en P1.8.
+   - Avec les autres membres v2, 41 tests au total. Clippy strict passe sur macOS et en croisé Windows ; rustfmt,
+     `cargo deny`, `cargo machete` et taplo passent aussi.
+
+6. **Reste ouvert :**
+   - **Focus AccessKit de l'`Input`** (lacune 3 du spike) : non traité. Il sera corrigé avec le premier champ réel
+     (la recherche, en P1.6), en amont si possible.
+   - **Contrôle visuel de la couche sous le chrome thématisé** : l'autotest relancé après ce lot n'était pas
+     valable, car l'écran était verrouillé (`CGSSessionScreenIsLocked`), la fenêtre masquée et aucun drawable
+     disponible. Il a quand même montré 400/400 en hit-test, aucun événement reçu par la couche et une relecture
+     hors écran correcte. À relancer session déverrouillée, avant de clore P1.4.
+
 ### P1.6 `apps/viewer-gpui` : squelette — 3 j
 
 1. Fenêtre GPUI à fond transparent, avec barre d'outils, barre latérale, barre d'état et un viewport vide qui

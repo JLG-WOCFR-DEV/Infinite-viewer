@@ -1,8 +1,29 @@
 //! v2 chrome kit (ADR 0035).
 //!
-//! Chrome code imports this crate, never `gpui_kit` or `gpui_component` directly. Phase 1 lot P1.5 adds the
-//! Quiet Gallery tokens and the accessible constructors; until then this crate fixes the GPUI surface the
-//! application is allowed to use, and owns window creation.
+//! Chrome code imports this crate, never `gpui_kit` or `gpui_component` directly (AGENTS.md, v2). It owns:
+//!
+//! - the Quiet Gallery themes ([`theme`]);
+//! - accessible text ([`text`], [`text_with_id`]) and controls that require a name ([`button`], [`icon_button`],
+//!   [`toggle_button`]);
+//! - the accessible table ([`Table`]);
+//! - menus ([`install_menus`], [`MenuBar`]) and popovers ([`popover_options`]);
+//! - window creation, including the window that hosts the native viewport layer.
+
+mod controls;
+mod menus;
+mod popover;
+mod table;
+mod text;
+pub mod theme;
+
+pub use controls::{Button, ButtonStyle, button, icon_button, toggle_button};
+pub use menus::{MenuBar, install_menus, menu_bar, menu_bar_for_tests};
+pub use popover::{anchored_origin, open_popover, popover_options};
+pub use table::{
+    KEY_CONTEXT as TABLE_KEY_CONTEXT, SelectFirst, SelectLast, SelectNext, SelectPageDown, SelectPageUp,
+    SelectPrevious, Table, TableColumn, TableEvent, TableSource,
+};
+pub use text::{decorative_text, text, text_with_id};
 
 /// GPUI's element traits (`Styled`, `ParentElement`, `InteractiveElement`, `FluentBuilder`, ...).
 pub mod prelude {
@@ -10,11 +31,12 @@ pub mod prelude {
 }
 
 pub use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Application, AsyncApp, Bounds, Context, Div, Entity, FocusHandle, Hsla,
-    IntoElement, KeyDownEvent, KeyUpEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
-    PinchEvent, Pixels, Point, Render, ScrollWheelEvent, SharedString, Stateful, Styled, TitlebarOptions,
-    WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
-    canvas, div, point, px, relative, rgb, rgba, size, transparent_black,
+    Action, AnyElement, AnyWindowHandle, App, AppContext, Application, AsyncApp, Bounds, ClickEvent, Context,
+    Div, ElementId, Entity, EventEmitter, FocusHandle, Focusable, Hsla, IntoElement, KeyBinding,
+    KeyDownEvent, KeyUpEvent, Menu, MenuItem, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
+    PinchEvent, Pixels, Point, Render, Role, ScrollWheelEvent, SharedString, Size, Stateful, Styled, Text,
+    TitlebarOptions, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
+    WindowOptions, canvas, div, point, px, relative, rgb, rgba, size, transparent_black,
 };
 
 /// Creates the platform application with the bundled default assets.
@@ -23,9 +45,17 @@ pub fn application() -> Application {
     gpui_kit::application().with_assets(gpui_kit::assets::Assets)
 }
 
-/// Initialises GPUI Base and GPUI Component. Call once, before opening any window.
-pub fn init(cx: &mut App) {
+/// Initialises GPUI Base and GPUI Component, installs Quiet Gallery in `mode` and the table key bindings. Call
+/// once, before opening any window.
+///
+/// # Errors
+///
+/// Returns an error when the bundled theme cannot be loaded.
+pub fn init(mode: theme::Mode, cx: &mut App) -> anyhow::Result<()> {
     gpui_kit::init(cx);
+    theme::install(mode, cx)?;
+    cx.bind_keys(table::key_bindings());
+    Ok(())
 }
 
 /// Opens a window whose root is the GPUI Base `Root`, which popovers, dialogs and notifications need.
@@ -37,8 +67,8 @@ pub fn open_window<V: Render>(
     options: WindowOptions,
     cx: &mut App,
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
-) -> gpui_kit::Result<Entity<V>> {
-    gpui_kit::open_window(options, cx, build).map(|(_, view)| view)
+) -> gpui_kit::Result<(AnyWindowHandle, Entity<V>)> {
+    gpui_kit::open_window(options, cx, build)
 }
 
 /// Opens a window that hosts the native viewport layer below its content (ADR 0035).
