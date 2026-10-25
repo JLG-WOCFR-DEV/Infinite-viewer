@@ -5064,6 +5064,9 @@ name = "infinite-viewer-gpui"
 version = "0.0.1"
 dependencies = [
  "infinite-viewer-ui-kit",
+ "infinite-viewer-viewport-surface",
+ "serde",
+ "serde_json",
  "tracing",
  "tracing-subscriber",
 ]
@@ -5267,6 +5270,7 @@ dependencies = [
 name = "infinite-viewer-ui-kit"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "gpui-kit",
 ]
 
@@ -5294,8 +5298,25 @@ dependencies = [
 name = "infinite-viewer-viewport-surface"
 version = "0.0.1"
 dependencies = [
+ "bytemuck",
+ "half",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
+ "pollster 0.4.0",
  "raw-window-handle",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tracing",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
  "wgpu 30.0.1",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -6821,10 +6842,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e022c9d066895efa1345f8e33e584b9f958da2fd4cd116792e15e07e4720a807"
 dependencies = [
  "bitflags 2.13.2",
+ "block2 0.6.2",
  "dispatch2",
+ "libc",
  "objc2 0.6.4",
  "objc2-core-foundation",
  "objc2-io-surface",
+ "objc2-metal 0.3.2",
 ]
 
 [[package]]
@@ -6990,9 +7014,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "96c1358452b371bf9f104e21ec536d37a650eb10f7ee379fff67d2e08d537f1f"
 dependencies = [
  "bitflags 2.13.2",
+ "block2 0.6.2",
+ "libc",
  "objc2 0.6.4",
  "objc2-core-foundation",
  "objc2-core-graphics",
+ "objc2-core-video",
  "objc2-foundation 0.3.2",
  "objc2-metal 0.3.2",
 ]

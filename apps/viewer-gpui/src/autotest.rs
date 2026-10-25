@@ -1,0 +1,267 @@
+//! Scripted check of the viewport layer (lot P1.4), enabled by the `autotest` feature and
+//! `VIEWPORT_SURFACE_AUTOTEST=1`. It writes `autotest.json` (summaries) and `autotest-frames.json` (raw records) to
+//! `VIEWPORT_SURFACE_OUT`, or `target/viewport-surface-autotest`.
+//!
+//! Phases: readback, input routing and hit tests, engine-owned animation (asynchronous presents), a layout-only
+//! sidebar sweep, a programmatic window resize sweep, a real live-resize drag, and a popup over the viewport. Every
+//! step that resizes the window or posts events runs outside a GPUI update, because it re-enters GPUI.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+use ui_kit::{Context, Window};
+use viewport_surface::{Driver, FrameRecord, PhaseSummary, summarise};
+
+use crate::shell::Shell;
+use crate::viewport_host::logical;
+
+fn command(program: &str, args: &[&str]) -> Option<String> {
+    let output = std::process::Command::new(program).args(args).output().ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn machine_identity() -> serde_json::Value {
+    if cfg!(target_os = "macos") {
+        json!({
+            "os": "macOS",
+            "os_version": command("sw_vers", &["-productVersion"]),
+            "os_build": command("sw_vers", &["-buildVersion"]),
+            "model": command("sysctl", &["-n", "hw.model"]),
+            "cpu": command("sysctl", &["-n", "machdep.cpu.brand_string"]),
+            "memory_bytes": command("sysctl", &["-n", "hw.memsize"]),
+            "displays": viewport_surface::display_inventory(),
+        })
+    } else {
+        json!({ "os": std::env::consts::OS, "arch": std::env::consts::ARCH })
+    }
+}
+
+/// Writes the report and returns its path.
+pub fn write_report(shell: &Shell, label: &str) -> String {
+    let out = std::env::var_os("VIEWPORT_SURFACE_OUT").map_or_else(
+        || PathBuf::from("target/viewport-surface-autotest"),
+        PathBuf::from,
+    );
+    if let Err(error) = std::fs::create_dir_all(&out) {
+        tracing::warn!(%error, "cannot create the report directory");
+    }
+    let mut phases: BTreeMap<&str, Vec<FrameRecord>> = BTreeMap::new();
+    for frame in shell.host.frames() {
+        phases.entry(frame.phase).or_default().push(frame.record);
+    }
+    let summaries: BTreeMap<&str, PhaseSummary> = phases
+        .iter()
+        .map(|(phase, frames)| (*phase, summarise(frames)))
+        .collect();
+    let git_sha = std::env::var("VIEWPORT_SURFACE_GIT_SHA")
+        .ok()
+        .or_else(|| command("git", &["rev-parse", "HEAD"]));
+    let value = json!({
+        "schema": "infinite-viewer/v2/viewport-surface-autotest/v1",
+        "label": label,
+        "git_sha": git_sha,
+        "git_dirty": command("git", &["status", "--porcelain"]).map(|status| !status.is_empty()),
+        "gpui": "gpui-pre 0.3.9 = zed-industries/zed@93d745668805029476e6d7fbb19652116fed51de",
+        "wgpu": "30.0.1",
+        "build_profile": if cfg!(debug_assertions) { "debug" } else { "release" },
+        "machine": machine_identity(),
+        "surface": shell.host.surface().map(viewport_surface::ViewportSurface::report),
+        "headroom": shell.host.surface().map(viewport_surface::ViewportSurface::headroom),
+        "native": shell.host.surface().map(|surface| surface.native().describe()),
+        "error": shell.host.error().map(ToString::to_string),
+        "input": {
+            "gpui": *shell.input.borrow(),
+            "layer_events_received": viewport_surface::layer_events(),
+        },
+        "popup_frames_rendered": *shell.popup_frames.borrow(),
+        "readback": shell.host.readback(),
+        "phases": summaries,
+        "notes": shell.notes(),
+    });
+    let path = out.join(format!("{label}.json"));
+    let frames_path = out.join(format!("{label}-frames.json"));
+    let written = serde_json::to_string_pretty(&value)
+        .map_err(|error| error.to_string())
+        .and_then(|text| std::fs::write(&path, text).map_err(|error| error.to_string()))
+        .and_then(|()| {
+            serde_json::to_string(shell.host.frames())
+                .map_err(|error| error.to_string())
+                .and_then(|text| std::fs::write(&frames_path, text).map_err(|error| error.to_string()))
+        });
+    if let Err(error) = written {
+        tracing::warn!(%error, "cannot write the autotest report");
+    }
+    path.display().to_string()
+}
+
+/// Runs the scenario, then writes the report and quits (unless `VIEWPORT_SURFACE_KEEP_OPEN` is set).
+#[allow(
+    clippy::too_many_lines,
+    reason = "the scenario reads as one script, phase after phase"
+)]
+pub fn spawn(window: &Window, cx: &Context<'_, Shell>) {
+    cx.spawn_in(window, async move |this, cx| {
+        let executor = cx.background_executor().clone();
+        let sleep = |ms: u64| executor.timer(Duration::from_millis(ms));
+        sleep(1500).await;
+        let driver: Option<Driver> = this
+            .update(cx, |shell, _| shell.host.surface().and_then(|surface| surface.native().driver().ok()))
+            .ok()
+            .flatten();
+        let Some(driver) = driver else {
+            let _done = this.update(cx, |shell, cx| {
+                write_report(shell, "autotest");
+                cx.quit();
+            });
+            return;
+        };
+
+        driver.float_above_others();
+        sleep(300).await;
+        let _ = this.update(cx, |shell, cx| {
+            shell.note(format!(
+                "window occlusion visible: {}, key: {}",
+                driver.occlusion_visible(),
+                driver.is_key()
+            ));
+            shell.host.request_repaint();
+            cx.notify();
+        });
+        sleep(200).await;
+
+        // 1. Static frame and readback.
+        let _ = this.update(cx, |shell, cx| {
+            shell.host.phase = "readback";
+            shell.host.read_back();
+            cx.notify();
+        });
+        sleep(300).await;
+
+        // 2. Input routing: synthetic events at the centre of the viewport, then in the sidebar.
+        let centre = this
+            .update(cx, |shell, _| {
+                shell.host.phase = "input";
+                shell.host.bounds().map(|bounds| logical(bounds).center())
+            })
+            .ok()
+            .flatten()
+            .unwrap_or((600.0, 400.0));
+        let mut sent = driver.send_synthetic_input(centre);
+        let _ = this.update(cx, |shell, _| {
+            if let Some(bounds) = shell.host.bounds() {
+                let grid = driver.hit_test_grid(logical(bounds));
+                shell.note(format!(
+                    "hit test over a 20x20 viewport grid: GPUI {}, layer {}, other {}",
+                    grid.gpui, grid.layer, grid.other
+                ));
+            }
+        });
+        sent += driver.send_synthetic_input((60.0, 200.0));
+        sleep(300).await;
+        let _ = this.update(cx, |shell, _| {
+            let input = *shell.input.borrow();
+            shell.note(format!(
+                "synthetic input: sent {sent}, GPUI saw down {} up {} move {} scroll {} key {}/{}, in viewport {}, layer got {}",
+                input.mouse_down,
+                input.mouse_up,
+                input.mouse_move,
+                input.scroll,
+                input.key_down,
+                input.key_up,
+                input.pointer_in_viewport,
+                viewport_surface::layer_events()
+            ));
+        });
+
+        // 3. Engine-owned animation: asynchronous presents for 3 s, while GPUI stays idle.
+        let paints_before = this
+            .update_in(cx, |shell, window, cx| {
+                shell.host.phase = "animate_async";
+                shell.toggle_animation(window, cx);
+                shell.host.paints
+            })
+            .unwrap_or(0);
+        sleep(3000).await;
+        let _ = this.update_in(cx, |shell, window, cx| {
+            shell.toggle_animation(window, cx);
+            let paints = shell.host.paints.saturating_sub(paints_before);
+            shell.note(format!("asynchronous animation: {paints} GPUI viewport paint(s) meanwhile"));
+        });
+        sleep(200).await;
+
+        // 4. Layout-only geometry change: sidebar width sweep, one step per frame.
+        let _ = this.update(cx, |shell, _| shell.host.phase = "sidebar_sweep");
+        for step in 0..120u8 {
+            let _ = this.update(cx, |shell, cx| {
+                shell.sidebar_width = 220.0 * 0.5f32.mul_add((f32::from(step) * 0.1).cos(), 0.5);
+                cx.notify();
+            });
+            sleep(16).await;
+        }
+        let _ = this.update(cx, |shell, cx| {
+            shell.sidebar_width = 220.0;
+            cx.notify();
+        });
+        sleep(200).await;
+
+        // 5. Programmatic window resize sweep, one step per frame.
+        let _ = this.update(cx, |shell, _| shell.host.phase = "resize_sweep");
+        let (width, height) = driver.window_content_size();
+        let sweep_started = Instant::now();
+        for step in 0..240u8 {
+            let t = f64::from(step) * 0.05;
+            driver.set_window_content_size(
+                260.0f64.mul_add(-0.5f64.mul_add(-t.cos(), 0.5), width),
+                160.0f64.mul_add(-0.5f64.mul_add(-(t * 1.3).cos(), 0.5), height),
+            );
+            sleep(16).await;
+        }
+        driver.set_window_content_size(width, height);
+        let sweep_ms = sweep_started.elapsed().as_secs_f64() * 1000.0;
+        sleep(300).await;
+
+        // 5b. Real live resize: a paced corner drag through the window server.
+        let _ = this.update(cx, |shell, _| shell.host.phase = "live_resize_drag");
+        driver.live_resize_drag((-2.0, 2.0), (-240.0, -150.0), 180, Duration::from_millis(16));
+        sleep(400).await;
+        let (after_width, after_height) = driver.window_content_size();
+        let _ = this.update(cx, |shell, _| {
+            shell.note(format!("resize sweep took {sweep_ms:.0} ms"));
+            shell.note(format!(
+                "live-resize drag: content {width}x{height} -> {after_width}x{after_height}; event posting allowed: {}",
+                Driver::can_post_events()
+            ));
+        });
+
+        // 6. GPUI popup window over the viewport.
+        let _ = this.update_in(cx, |shell, window, cx| {
+            shell.host.phase = "popup";
+            shell.toggle_popup(window, cx);
+        });
+        sleep(1200).await;
+        let _ = this.update(cx, |shell, cx| {
+            let frames = *shell.popup_frames.borrow();
+            let bounds = shell
+                .popup
+                .and_then(|popup| popup.update(cx, |_, window, _| window.bounds()).ok());
+            shell.note(format!("popup rendered {frames} frame(s), bounds {bounds:?}"));
+        });
+        let _ = this.update_in(cx, |shell, window, cx| shell.toggle_popup(window, cx));
+        sleep(300).await;
+
+        let _ = this.update(cx, |shell, cx| {
+            shell.host.phase = "done";
+            let path = write_report(shell, "autotest");
+            tracing::info!(%path, "autotest report written");
+            if std::env::var_os("VIEWPORT_SURFACE_KEEP_OPEN").is_none() {
+                cx.quit();
+            }
+        });
+    })
+    .detach();
+}

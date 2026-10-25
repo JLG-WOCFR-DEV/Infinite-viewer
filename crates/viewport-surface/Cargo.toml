@@ -11,9 +11,82 @@ description = "v2 viewport layer: an OS-composited native wgpu surface below the
 [lib]
 name = "viewport_surface"
 
-[lints]
-workspace = true
+[features]
+default = [  ]
+# Scripted checks of the layer (synthetic input, hit tests, window resizes). Never enabled in a product build.
+autotest = [ "dep:objc2-core-foundation", "dep:objc2-core-graphics" ]
+
+# The workspace lints, except that native layers need `unsafe`: it is denied, and each use is allowed locally with
+# a written reason, as in the other crates that call platform APIs.
+[lints.rust]
+rust_2018_idioms = { level = "deny", priority = -1 }
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unused_lifetimes = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = "deny"
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"
 
 [dependencies]
+bytemuck.workspace = true
+half.workspace = true
+pollster.workspace = true
 raw-window-handle.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
 wgpu-v2.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.4"
+objc2-app-kit = { version = "0.3.2", features = [
+  "NSApplication",
+  "NSEvent",
+  "NSGraphics",
+  "NSResponder",
+  "NSScreen",
+  "NSView",
+  "NSWindow",
+  "objc2-quartz-core",
+] }
+objc2-core-foundation = { version = "0.3.2", optional = true, features = [ "CFCGTypes" ] }
+objc2-core-graphics = { version = "0.3.2", optional = true, features = [
+  "CGEvent",
+  "CGEventTypes",
+  "CGRemoteOperation",
+] }
+objc2-foundation = { version = "0.3.2", features = [ "NSGeometry", "NSString", "NSThread", "NSValue" ] }
+objc2-quartz-core = { version = "0.3.2", features = [
+  "CALayer",
+  "CAMetalLayer",
+  "CATransaction",
+  "objc2-core-foundation",
+  "objc2-metal",
+] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Graphics_DirectComposition",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_Graphics_Gdi",
+  "Win32_System_Com",
+  "Win32_UI_HiDpi",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-backend = { version = "0.3.17", features = [ "client_system" ] }
+wayland-client = "0.31.15"
+wayland-protocols = { version = "0.32.13", features = [ "client", "staging" ] }
