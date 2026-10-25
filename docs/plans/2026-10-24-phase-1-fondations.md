@@ -247,6 +247,42 @@ et `v1-check-abab.json`.
 
 **Fin :** tests verts et Clippy strict. Le V1 compile sans changement de comportement (le crate est partagé).
 
+**Résultat (25 octobre 2026).** Terminé.
+
+1. **Cinq modules ajoutés** à `crates/color-core`, sans dépendance nouvelle :
+
+   | Module      | Contenu                                                                                                                                    |
+   | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+   | `matrix`    | `Mat3`, produit, inverse (`None` si singulière)                                                                                            |
+   | `primaries` | type `Primaries`, `rgb_to_xyz`, `xyz_to_rgb`, `luminance`, `conversion` non écrêtée, `from_cicp`                                           |
+   | `transfer`  | sRGB étendu, PQ, HLG et OOTF, constantes 203, 80 et 1 000 cd/m², `SignalTransfer` (CICP 1/6/14/15 → BT.1886, 8, 13, 16, 18) et `to_linear` |
+   | `eetf`      | `Bt2390Eetf` (constructeur validé, identité si la cible a plus de marge, version relative qui préserve la teinte), `soft_clip`             |
+   | `lab`       | CIELAB, ΔE2000                                                                                                                             |
+
+2. **Les types V1 ne changent pas.** `ColorPrimaries`, `TransferFunction`, `ColorDescription`, `ToneMapParameters`,
+   `tone_map_channel` et `linear_to_srgb` restent identiques ; `lib.rs` ne gagne que les déclarations de modules.
+   - Pour éviter d'ajouter des variantes à des enums sérialisés existants, le calcul utilise deux types séparés :
+     `Primaries`, sans `Unknown`, convertible avec `TryFrom<ColorPrimaries>`, et `SignalTransfer`, qui ajoute BT.1886.
+   - Aucun membre par défaut de la V1 ne dépend de `color-core` (`cargo tree -i`). Seuls `capture-core` et `hdr-lab`
+     l'utilisent ; leurs tests et Clippy restent verts.
+3. **Tests.** Ils sont dans `crates/color-core/tests/reference_math.rs` : 17 tests, plus les 3 tests unitaires
+   existants inchangés. Ils couvrent :
+   - la matrice sRGB de l'IEC 61966-2-1, le blanc D65 et les inverses ;
+   - la régression du rouge Display P3, dont la composante bleue en Rec.2020 vaut −0,0012 et n'est pas écrêtée ;
+   - les allers-retours sRGB, PQ et HLG ;
+   - 203 cd/m² ≈ 58 % en PQ, et HLG 75 % → 203 cd/m² ;
+   - la correspondance CICP ;
+   - le blanc de référence à 1.0 pour PQ et HLG, quelles que soient les primaires ;
+   - sept paires CIEDE2000 de Sharma (1, 2, 3, 7, 17, 25, 34), avec la symétrie ;
+   - l'EETF : identité sous le genou, valeur bornée, monotonie, teinte préservée ;
+   - `soft_clip`.
+4. **Écart avec le point 1 du lot :** CIELAB et ΔE2000 sont compilés en permanence, sans `cfg(test)` ni feature, pour
+   que les tests des codecs de la phase 2 et le banc couleur s'en servent sans activer de feature. Le coût est
+   d'environ 100 lignes sans dépendance.
+5. **Lint.** `clippy::suboptimal_flops` (groupe nursery) est autorisé dans ces cinq modules seulement, avec une
+   raison écrite : les formules gardent l'ordre des normes pour pouvoir les relire contre elles. Aucun autre lint
+   n'est assoupli.
+
 ### P1.3 `decoded-image` : contrat de décodage — 1 j
 
 1. Nouveau crate `crates/decoded-image`, sans dépendance de codec. Il contient `DecodedImage`, `SourceEncoding`,
