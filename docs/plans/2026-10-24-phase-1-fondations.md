@@ -189,6 +189,49 @@ Les estimations sont en jours de travail d'un agent, revue comprise.
 **Fin :** `cargo v2-check` vert sur macOS ; `cargo check` des membres par défaut inchangé et mesuré
 avant / après ; `Cargo.lock` commité.
 
+**Résultat (25 octobre 2026).** Terminé, à une réserve près : la vérification croisée Linux (point 6 ci-dessous).
+
+1. **Squelettes.** `infinite-viewer-gpui` (binaire), `infinite-viewer-ui-kit` (`ui_kit`),
+   `infinite-viewer-viewport-surface` (`viewport_surface`) et `infinite-viewer-decoded-image` (`decoded_image`). Ils
+   suivent les lints du workspace.
+   - `ui_kit` réexporte seulement les types GPUI utilisés.
+   - `viewport_surface` réexporte `wgpu` 30.0.1 et fixe `WORKING_FORMAT = Rgba16Float`.
+   - L'app ouvre une fenêtre vide ; elle est restée active au bout de 6 s, sans erreur.
+   - `tracing-subscriber` 0.3.23 est ajouté pour le journal de l'app.
+2. **Alias.** `cargo v2-check`, `v2-clippy`, `v2-test` et `v2-build`. Clippy strict et les tests passent. Avec
+   `v2-clippy`, ne rien ajouter après l'alias : les arguments iraient après son `--`.
+3. **Effet sur la V1.**
+   - Pour les cibles macOS et Windows, le graphe résolu de la V1 (`cargo tree --all-features`, dépendances normales,
+     de build et de dev) est identique avant et après.
+   - Pour Linux seulement, la chaîne GTK change de version : `proc-macro-crate` 2.0.2 → 2.0.0, `toml` 0.8.2 →
+     0.8.23, `toml_datetime` 0.6.3 → 0.6.11, `toml_edit` 0.20.2 → 0.22.27.
+   - `cargo check --all-targets --all-features` des membres par défaut, à froid, en alternant avant et après, deux
+     mesures de chaque côté : médiane 81 s avant, 69 s après. Le graphe compilé étant identique, l'écart est du
+     bruit. Sans rien à recompiler, la commande prend moins d'une seconde dans les deux cas.
+4. **Politique de dépendances.**
+   - `cargo deny check bans licenses sources` passe avec deux exceptions de licence limitées à leur version
+     exacte : `enum-iterator@2.3.0` et `enum-iterator-derive@1.5.0`, en 0BSD, tirées par gpui-component.
+   - `cargo deny check advisories` reste rouge, avec exactement les deux mêmes constats qu'avant : RUSTSEC-2026-0386
+     (`tokio`, `AsyncFd`) et `clipboard-win` retiré du registre. Ce sont des correctifs V1 autorisés par le gel.
+5. **`rust-version = "1.96"`** suffit : gpui-pre 0.3.9 ne déclare pas de minimum et compile avec 1.96.0.
+6. **Windows et Linux.**
+   - Windows : un build réel demande un hôte MSVC avec les Build Tools et le SDK Windows (`rc.exe`), ou MinGW avec
+     `x86_64-w64-mingw32-windres`. En effet, gpui-pre-platform impose sa feature `windows-manifest`, qui embarque
+     le manifeste par `embed-resource`.
+   - Depuis macOS, `RC_x86_64_pc_windows_gnu=$PWD/scripts/v2-stub-windres.sh cargo v2-check --target
+x86_64-pc-windows-gnu` passe. Ce stub sert uniquement à la vérification de types, jamais à un build.
+   - Linux : la vérification croisée échoue faute de compilateur C pour la cible : le build script de
+     `wayland-backend` cherche `x86_64-linux-gnu-gcc`. À vérifier sur une vraie machine Linux en P1.9.
+7. **Notices de distribution.**
+   - `collect-macos-notices.mjs` part de `infinite-viewer-desktop`, `infinite-viewer-media-worker` et
+     `atlas-file-type-worker` ; les crates v2 n'y entrent pas.
+   - En revanche, les trois fichiers d'entrée de `third_party/distribution-notices` portent l'empreinte de
+     `Cargo.lock`, qui a changé. Avant tout paquet V1, il faudra mettre à jour `cargoLockSha256` après relecture. Le
+     contenu des notices V1 ne change pas, puisque le graphe macOS est identique.
+
+Mesures brutes sous `artifacts/v2/phase1-p1.1/` (non versionné) : `v1-check-before.json`, `v1-check-after.json`
+et `v1-check-abab.json`.
+
 ### P1.2 `color-core` : mathématiques couleur — 2 j
 
 1. Reprendre `spikes/hdr-fidelity/src/color.rs` (environ 300 lignes) dans `crates/color-core` :

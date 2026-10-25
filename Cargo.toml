@@ -6,6 +6,7 @@ members = [
   "apps/delivery-lab",
   "apps/hdr-lab",
   "apps/file-type-lab",
+  "apps/viewer-gpui",
   "crates/accessibility-bridge",
   "crates/avif-codec",
   "crates/atlas-app",
@@ -15,6 +16,7 @@ members = [
   "crates/capture-core",
   "crates/color-core",
   "crates/catalog-store",
+  "crates/decoded-image",
   "crates/delivery-core",
   "crates/delivery-queue",
   "crates/delivery-runtime",
@@ -48,14 +50,18 @@ members = [
   "crates/renderer-wgpu",
   "crates/secret-store",
   "crates/svg-codec",
+  "crates/ui-kit",
   "crates/viewport-engine",
+  "crates/viewport-surface",
   "crates/viewer-session",
 ]
 # Packages built by `cargo check`, `cargo clippy`, `cargo test` and `cargo nextest run` when no
 # package or `--workspace` flag is given: the V1 closure (desktop shell, media worker, benchmark
 # harness, the Magika sidecar used by the shell, and their dependencies). Capture, delivery, cloud
 # providers, secret storage and the three labs stay members and are proved by the `quality`/`full`
-# local profiles, which name them explicitly, and by `npm run cargo:check:deferred`.
+# local profiles, which name them explicitly, and by `npm run cargo:check:deferred`. The v2 members
+# (`apps/viewer-gpui`, `crates/ui-kit`, `crates/viewport-surface`, `crates/decoded-image`, ADR 0035) are
+# not default members either: V1 commands never compile GPUI. Use the `cargo v2-*` aliases.
 default-members = [
   "apps/desktop/src-tauri",
   "crates/accessibility-bridge",
@@ -161,9 +167,20 @@ thiserror = "2.0.18"
 tempfile = "3.27.0"
 tokio = { version = "1.49.0", features = [ "rt-multi-thread", "sync", "time" ] }
 tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = [ "ansi", "fmt", "std" ] }
 uuid = { version = "1.23.0", features = [ "serde", "v4" ] }
 walkdir = "2.5.0"
 wgpu = "29.0.3"
+# v2 (ADR 0035). GPUI Kit 0.8.0 pins gpui-pre =0.3.9, the crates.io snapshot of zed-industries/zed
+# 93d745668805029476e6d7fbb19652116fed51de (2026-10-10). If gpui-pre stops publishing, depend on that zed
+# revision by git and map `gpui-pre*` to the git crates with `[patch.crates-io]`: same code, checked through the
+# `zed-rev` metadata (phase 0 chrome spike report, section 4). Upgrades follow ADR 0035: at most monthly, one
+# gpui-kit minor at a time, as their own change.
+gpui-kit = "=0.8.0"
+gpui = { package = "gpui-pre", version = "=0.3.9" }
+gpui-platform = { package = "gpui-pre-platform", version = "=0.3.9" }
+# The exact wgpu GPUI renders with on Linux, so an X11 fallback can share its device. V1 stays on `wgpu` 29.
+wgpu-v2 = { package = "wgpu", version = "=30.0.1" }
 windows-sys = "0.61.2"
 windows = { version = "0.62.2", default-features = false }
 libc = "0.2.189"

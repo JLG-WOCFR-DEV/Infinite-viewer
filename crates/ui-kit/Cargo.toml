@@ -1,0 +1,21 @@
+[package]
+name = "infinite-viewer-ui-kit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "v2 chrome kit: the only crate that names GPUI Kit and GPUI Component types (ADR 0035)."
+
+[lib]
+name = "ui_kit"
+
+[lints]
+workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = [ "test-support" ] }

@@ -1,0 +1,21 @@
+[package]
+name = "infinite-viewer-gpui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Infinite Viewer v2: GPUI chrome over a native HDR viewport layer (ADR 0035)."
+
+[[bin]]
+name = "infinite-viewer-gpui"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+ui-kit = { package = "infinite-viewer-ui-kit", path = "../../crates/ui-kit" }
+tracing.workspace = true
+tracing-subscriber.workspace = true

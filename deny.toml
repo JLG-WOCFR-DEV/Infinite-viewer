@@ -46,5 +46,8 @@ exceptions = [
   # arboard's Windows clipboard backend; exact upstream license review in docs/quality-strategy.md.
   { crate = "clipboard-win@5.4.1", allow = [ "BSL-1.0" ] },
   { crate = "error-code@3.4.0", allow = [ "BSL-1.0" ] },
+  # v2 chrome (ADR 0035): exact releases used by gpui-component 0.8.0, under the OSI-approved 0BSD.
+  { crate = "enum-iterator@2.3.0", allow = [ "0BSD" ] },
+  { crate = "enum-iterator-derive@1.5.0", allow = [ "0BSD" ] },
 ]
 private = { ignore = true }

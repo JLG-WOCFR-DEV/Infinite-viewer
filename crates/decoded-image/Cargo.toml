@@ -1,0 +1,17 @@
+[package]
+name = "infinite-viewer-decoded-image"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "v2 decoding contract: f16 linear Rec.2020 pixels, source encoding and gain map (ADR 0035)."
+
+[lib]
+name = "decoded_image"
+
+[lints]
+workspace = true
+
+[dependencies]

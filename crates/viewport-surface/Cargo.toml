@@ -1,0 +1,19 @@
+[package]
+name = "infinite-viewer-viewport-surface"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "v2 viewport layer: an OS-composited native wgpu surface below the GPUI window (ADR 0035)."
+
+[lib]
+name = "viewport_surface"
+
+[lints]
+workspace = true
+
+[dependencies]
+raw-window-handle.workspace = true
+wgpu-v2.workspace = true
