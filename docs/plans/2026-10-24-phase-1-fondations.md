@@ -762,6 +762,86 @@ temps qu'un correctif de crate sur le même fichier.
 
 **Fin :** profil vert sur macOS et rapport JSON publié (critère 7).
 
+**Résultat (26 octobre 2026).** Terminé : le profil `v2` est vert sur macOS depuis un commit propre (`21884d5`, 9 étapes sur 9), et le
+rapport JSON est publié sous `artifacts/v2/phase1-2026-10-26/` (critère 7). Le critère 6 est tenu : l'instantané
+`NSAccessibility` est versionné et le gate échoue au moindre écart.
+
+1. **Profil `v2`** de `verify:local` (`npm run quality:v2`), hors ligne, sans automatisation hébergée :
+   - sur les trois OS : auto-test des scripts de gate, rustfmt, Clippy strict et Nextest sur les quatre membres v2.
+     Nextest exécute les tests sans fenêtre GPUI et l'instantané AX sans fenêtre (`tests/ax_snapshot.rs`) ;
+   - sur macOS en plus, dans cet ordre : build release avec la feature `autotest`, autotest de la couche,
+     instantané `NSAccessibility`, build release du produit, puis le benchmark ;
+   - les étapes macOS ouvrent l'app à l'écran pendant quelques minutes et demandent une session déverrouillée ;
+   - Windows et Linux recevront les étapes qui pilotent l'app en P1.9 ;
+   - `validate-local-automation.mjs` fige le profil : six profils, aucune étape V1 dans `v2`, étapes de l'app sur
+     macOS seulement, benchmark sur le build produit construit après les autotests, alias de machine non personnel.
+2. **Gate de l'autotest** (`scripts/v2-gates.py autotest`). L'app lit un dossier de données neuf, sans catalogue.
+   Le rapport gagne deux champs structurés : `hit_test` et `window` (visible, clé).
+
+   | Contrôle                                       | Seuil                                        |
+   | ---------------------------------------------- | -------------------------------------------- |
+   | Fenêtre visible et clé                         | oui, sinon « session verrouillée » explicite |
+   | Couche native                                  | créée, sans erreur                           |
+   | Redimensionnement : frames                     | au moins 200                                 |
+   | Redimensionnement : frames dans la transaction | au moins 99 %                                |
+   | Redimensionnement : écarts de taille           | 0                                            |
+   | Événements reçus par la couche                 | 0                                            |
+   | Hit-test de la grille 20 × 20                  | GPUI 400, couche 0, autre 0                  |
+   | Relecture                                      | plus de paliers f16 qu'en 8 bits, rampe > 1  |
+   | Présentations asynchrones en 3 s               | au moins 120                                 |
+   - **Seuil de 99 %** : P1.4 a mesuré 1887/1888 et P1.6 234/236 au pire passage. GPUI présente parfois une frame hors
+     de la transaction (D5). Le seuil tolère cette frame rare, pas une couture systématique.
+   - Le changement de mise en page seul est publié, pas bloquant : il attend D5.
+
+3. **Instantané `NSAccessibility`** (`scripts/v2-gates.py ax-snapshot`, critère 6) :
+   - `viewport-surface` gagne une sonde en processus (`platform/macos_accessibility.rs`, feature `autotest`). Elle
+     envoie les messages qu'un client d'assistance envoie, sans la permission TCC qu'il faudrait de l'extérieur ;
+   - l'app gagne `--dump-ax <fichier>` (builds `autotest`) et `--theme light|dark`, pour que l'instantané ne dépende
+     pas de l'apparence du système ;
+   - l'instantané versionné est `apps/viewer-gpui/tests/snapshots/shell.macos-ax.txt` (27 nœuds). La ligne de
+     diagnostic de la surface (format, marge de l'écran, frames, temps) est remplacée par un repère : elle change
+     d'un passage et d'un écran à l'autre. Le gate échoue au moindre écart et affiche le diff ; `--update` le régénère ;
+   - trois passages consécutifs donnent le même arbre.
+   - L'arbre montre la barre d'outils, la navigation « Sources », l'image du viewport (focalisée), la barre d'état
+     et les boutons de la fenêtre. Les bascules de la barre d'outils sont des `CheckBox/Toggle` nommés par leur
+     `title`.
+   - Non couvert : le parcours au clavier (Tab) et le focus `AccessKit` du champ de recherche, point resté ouvert
+     en P1.6, ainsi que l'écoute réelle avec `VoiceOver` (A1 à A11, manuel).
+4. **Benchmark de démarrage, mémoire et taille** (`scripts/v2-gates.py measure`), porté du spike 2 :
+   - `--measure-startup` dans l'app : temps de `main` à la première frame de la fenêtre, imprimé en JSON, puis sortie ;
+   - 20 lancements pour le démarrage, 5 pour la mémoire au repos (6 s après le lancement), taille du binaire tel
+     que construit et d'une copie strippée. Le budget porte sur la copie strippée, ce que le paquet livrera ;
+   - le rapport donne p50, p95, p99, max, nombre d'échantillons, durée, SHA et machine (alias non personnel) ;
+   - le gate échoue si un budget est dépassé.
+
+   | Mesure                           | Budget   | Spike 2  | v2, `21884d5` |
+   | -------------------------------- | -------- | -------- | ------------- |
+   | Première frame, p50              | ≤ 250 ms | 174 ms   | 163,6 ms      |
+   | Première frame, p95              | ≤ 600 ms | 480 ms   | 206,4 ms      |
+   | Empreinte physique au repos, p50 | ≤ 64 Mio | 41,6 Mio | 57,2 Mio      |
+   | Binaire strippé                  | ≤ 25 Mo  | 19,3 Mo  | 24,4 Mo       |
+   - Première frame : p99 229 ms, max 235 ms sur 20 lancements ; du lancement du processus à sa sortie, p50 245 ms.
+   - Mémoire : un échantillon sur cinq monte à 107 Mio, au niveau du RSS, dans les deux exécutions. Ce n'est pas
+     expliqué.
+   - **Marges faibles** : 2,4 % sur le binaire, 11 % sur la mémoire. Le binaire porte 5 Mo de plus que le spike (SQLite
+     embarqué par `catalog-store`, wgpu de la couche), la mémoire 15 Mio de plus (la couche native et son device).
+     La phase 2, avec les codecs, dépassera ces budgets. Réviser un budget demande les rapports bruts et une décision
+     humaine (`AGENTS.md`) ; l'autre voie est un profil release v2 plus serré (LTO, une unité de codegen).
+
+5. **Exécutions.** Deux exécutions complètes du profil.
+   - La première, sur un arbre modifié, a eu deux rouges : rustfmt (un oubli, corrigé) et l'autotest, à 185/236.
+   - L'autotest seul a ensuite donné 201, 180 et 166/236. Un autre projet faisait alors tourner sur la machine un
+     Chrome headless à 399 % de CPU et ffmpeg. Dans ces passages, presque chaque frame hors transaction suit une frame
+     sautée (intervalle de plus de 25 ms) : 35 pour 37, 56 pour 52, 70 pour 73.
+   - Des passages isolés ont ensuite varié de 165 à 236/236, sans lien avec le thème ni le catalogue.
+   - La seconde exécution, sur `21884d5` : 9 étapes vertes, autotest à 236/236, avec une charge moyenne de 28 sur 10
+     cœurs. La charge moyenne seule ne prédit donc pas ces glissements. Le rapport l'enregistre quand même et signale
+     une machine chargée en cas d'échec.
+   - Le seuil reste à 99 % : un rouge sous charge reste un rouge, à refaire sur une machine au repos.
+   - Aucune automatisation hébergée n'est ajoutée. Une exécution planifiée en local reste une décision humaine.
+6. **Correction de P1.7** : les preuves de P1.7 citaient le nom d'hôte de la machine comme identité. Elles portent
+   maintenant l'alias du runner, et le résultat de P1.7 ci-dessus aussi.
+
 ### P1.9 Windows et Linux — 3 j d'agent plus des sessions humaines
 
 1. Windows 11 avec hôte MSVC : build, lancement, tests des crates v2, puis W1 et W3 (voir la liste manuelle).
