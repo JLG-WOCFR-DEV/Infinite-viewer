@@ -911,7 +911,7 @@ d'abord une app irréprochable sur macOS. Points ouverts, dans l'ordre proposé 
 | #   | Point                                                                                                                                         | Qui                  | Critère |
 | --- | --------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- | ------- |
 | 1   | ~~Autotest : plus aucune présentation après la 3e frame (passage 1 de P1.9), puis profil `v2` vert sur une machine au repos~~ fait, `61568e9` | agent                | 3, 7    |
-| 2   | Focus AccessKit du champ de recherche (lacune 3) et navigation Tab, vérifiés par `--dump-ax`                                                  | agent                | 6       |
+| 2   | ~~Focus AccessKit du champ de recherche (lacune 3) et navigation Tab, vérifiés par `--dump-ax`~~ fait, `4a5b7fe`                              | agent                | 6       |
 | 3   | D5 : présentation transactionnelle par un patch GPUI local, pour 100 % au redimensionnement et sur la mise en page seule                      | agent, puis décision | 3       |
 | 4   | Marges du benchmark : profil release v2 plus serré (LTO, `codegen-units = 1`), mesuré avant et après                                          | agent, puis décision | 7       |
 | 5   | Contrôle visuel du critère 2 sur le vrai catalogue, en lecture seule                                                                          | humain               | 2       |
@@ -1000,6 +1000,59 @@ Le profil n'est pas encore vert : il faut une machine au repos.
    - **Conditions d'un vert :** aucune automatisation d'un autre projet (navigateurs de test, agents qui pilotent le
      bureau, builds lourds), et le Mac laissé intact pendant les quelques minutes du profil. Le patch D5 (point 3)
      rendrait le redimensionnement atomique même sous charge.
+
+**Point 2 : focus annoncé par VoiceOver et navigation Tab (26 octobre 2026).** Fait (`4a5b7fe`, `96a974d`), profil
+`v2` vert sur 12 étapes.
+
+1. **Nouvelle sonde.** `--dump-ax-focus <fichier>` (builds `autotest`, macOS) relève ce que l'application déclare
+   focalisé, comme `VoiceOver` le demande (`accessibilityFocusedUIElement`). Elle le fait au départ, après ⌘F, après
+   14 Tab, puis après deux Maj+Tab.
+   - Chaque étape donne l'élément, ses ancêtres, le premier répondeur et ce que dit la vue de contenu de GPUI.
+   - Si une autre app a pris le premier plan, la sonde ramène la fenêtre avant la touche et le note dans l'étape.
+2. **Mesure avant correction.** L'application déclarait **la fenêtre** à chaque étape. Ce n'était pas seulement le
+   champ : c'était le cas pour tous les contrôles.
+   - La vue de GPUI, elle, connaissait le bon nœud, sauf après ⌘F.
+   - La navigation Tab elle-même était correcte : barre latérale, champ, Animation, Popover, Relecture, Commandes,
+     Thème sombre, viewport, puis retour au début. Maj+Tab inverse le sens.
+3. **Deux causes, deux correctifs.**
+   - **Champ de recherche (lacune 3).** GPUI annonce le nœud de l'élément qui suit le handle focalisé. GPUI
+     Component donnait le nœud au cadre du champ, qui suit son propre handle, alors que le focus va à l'éditeur
+     intérieur, qui n'a pas de nœud.
+     - Le champ de `ui-kit` est maintenant un conteneur qui porte le nœud : rôle, nom, valeur, placeholder, actions
+       `Focus` et `SetValue`. Il suit le handle de l'éditeur, et le cadre devient présentationnel.
+     - La saisie, l'IME et les raccourcis ne changent pas : les 78 tests passent.
+   - **Tous les contrôles.** `AppKit` demande l'élément focalisé à la fenêtre clé, et les classes de fenêtre de
+     GPUI répondaient avec elles-mêmes.
+     - Le correctif d'AccessKit lui-même, `add_focus_forwarder_to_window_class`, est installé au démarrage sur
+       `GPUIWindow` et `GPUIPanel`.
+     - Il est appelé depuis `viewport-surface` (`forward_accessibility_focus`, `unsafe` autorisé localement), et
+       c'est `ui-kit` qui nomme les classes.
+4. **Après correction.** L'application annonce le contrôle nommé à chaque étape, avec ses ancêtres (par exemple
+   `Toolbar "Barre d’outils"`, groupe, fenêtre), et ⌘F donne `TextField "Filtrer les sources"`.
+5. **Tests.**
+   - Gate `v2-gates.py ax-focus`, étape `v2-ax-focus` du profil sur macOS. Il exige :
+     - une fenêtre clé ;
+     - un contrôle nommé, jamais la fenêtre ;
+     - l'accord entre l'application et la vue de contenu ;
+     - le champ après ⌘F ;
+     - le parcours versionné `apps/viewer-gpui/tests/snapshots/shell.macos-focus.txt`.
+   - `--update` refuse d'écrire un parcours dont un contrôle échoue.
+   - L'auto-test des scripts couvre la lacune 3, la fenêtre non transférée et l'absence de fenêtre clé.
+   - L'instantané `NSAccessibility` perd une seule marque `FOCUSED`, celle de la fenêtre : c'est le contrôle qui la
+     porte désormais.
+   - L'instantané sans fenêtre ne garde que les nœuds qui ont un rôle, comme GPUI. Il ne change pas.
+   - Un test sans fenêtre du focus du champ a été essayé puis retiré : la couche de test déduit le focus d'un
+     cadre de ses descendants, et ce test passait déjà avant la correction.
+6. **Profil vert sur `96a974d`** (arbre propre, charge moyenne de 6 à 9) : 12 étapes sur 12.
+   - Autotest : 236/236, 179 présentations asynchrones.
+   - Instantané AX : 27 nœuds. Parcours de focus : 18 étapes.
+   - Première frame : p50 183,9 ms, p95 224,0 ms, max 225,6 ms. Mémoire au repos : p50 55,9 Mio.
+   - **Binaire strippé : 24 463 240 octets.** L'adaptateur AccessKit ajoute 67 Ko, et il ne reste que 2,1 % de marge
+     sous le budget (point 4).
+   - Preuves : `artifacts/v2/phase1-p1.9/96a974d-green/`.
+7. **Non vérifié.** Un vrai passage `VoiceOver` (parole, rotor, touches VO), qui reste manuel (A1 à A11). La requête
+   de `VoiceOver` depuis un autre processus n'est pas reproduite non plus : ce terminal n'a pas la permission
+   Accessibilité. La sonde pose la même question depuis l'app.
 
 ## 5. Ordre et parallélisme
 

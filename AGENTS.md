@@ -42,7 +42,9 @@ ADR 0035 is the reference.
 - Every interactive control has an accessible name. Visible text goes through `ui-kit` `text()` or `label()` so
   it becomes an accessibility node.
 - GPUI element IDs used by tests are public test contracts, like `data-testid` in V1. The versioned AX tree
-  snapshot is a test: explain every diff.
+  snapshot and the macOS focus walk (`shell.macos-focus.txt`) are tests: explain every diff.
+- A focusable control's accessibility node must track the focus handle that actually receives keyboard focus:
+  GPUI announces only that element. Wrap a GPUI Component control in `ui-kit` when its node and its focus differ.
 - Headless tests outside `ui-kit` use `ui_kit::testing` (feature `test-support`). Register a container with
   `.test_support()` before a test queries it; the test layer never sees `Text` nodes, so state a test reads goes in
   an accessible name.
