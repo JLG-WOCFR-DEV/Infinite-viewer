@@ -30,6 +30,13 @@ fn main() {
         .position(|argument| argument == "--dump-ax")
         .and_then(|index| arguments.get(index + 1))
         .map(std::path::PathBuf::from);
+    // `--dump-ax-focus <file>`: walk the keyboard focus (⌘F, Tab, Shift-Tab) and record what `VoiceOver` announces.
+    #[cfg(all(feature = "autotest", target_os = "macos"))]
+    let dump_ax_focus = arguments
+        .iter()
+        .position(|argument| argument == "--dump-ax-focus")
+        .and_then(|index| arguments.get(index + 1))
+        .map(std::path::PathBuf::from);
     let paths = Paths::resolve(|name| std::env::var_os(name));
     let log_problem = logging::init(paths.as_ref().ok().map(|paths| paths.logs.as_path()));
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting {APP_NAME}");
@@ -37,6 +44,9 @@ fn main() {
         Ok(paths) => (Some(paths), log_problem),
         Err(error) => (None, Some(error)),
     };
+    // VoiceOver asks the application for the focused element; GPUI's windows answer with themselves unless the
+    // question is forwarded to the content view, where AccessKit knows the focused node.
+    viewport_surface::forward_accessibility_focus(ui_kit::NATIVE_WINDOW_CLASSES);
     ui_kit::application().run(move |cx| {
         if let Err(error) =
             infinite_viewer_gpui::init(forced_theme.unwrap_or_else(|| theme::system_mode(cx)), cx)
@@ -68,6 +78,10 @@ fn main() {
         #[cfg(all(feature = "autotest", target_os = "macos"))]
         if let Some(path) = dump_ax.clone() {
             infinite_viewer_gpui::autotest::spawn_accessibility_dump(cx, shell.clone(), path);
+        }
+        #[cfg(all(feature = "autotest", target_os = "macos"))]
+        if let Some(path) = dump_ax_focus.clone() {
+            infinite_viewer_gpui::autotest::spawn_focus_walk(cx, window, shell.clone(), path);
         }
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

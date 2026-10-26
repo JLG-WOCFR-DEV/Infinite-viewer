@@ -1,16 +1,22 @@
 //! Single-line text fields. A field cannot be built without an accessible name, and its state hides GPUI
 //! Component's input types from application signatures (ADR 0035).
 //!
-//! Known gap (phase 0 chrome spike, gap 3): GPUI Component gives the accessibility node to the field's frame, while
-//! keyboard focus lands on the inner text element, which has none. `VoiceOver` then reports the window as focused.
-//! The fix belongs upstream; the macOS `--dump-ax` probe (lot P1.8) is the only check that sees it, because the
-//! headless test platform builds no `AccessKit` tree.
+//! GPUI announces as focused the accessibility node of the element that tracks the focused handle. GPUI Component
+//! gives its node to the field's frame, which tracks a handle of its own, while keyboard focus lands on the inner
+//! editor, which has no node: `VoiceOver` announced the window (phase 0 chrome spike, gap 3). Here the field is a
+//! container that owns the node (role, name, value, placeholder, `Focus` and `SetValue` actions) and tracks the
+//! editor's handle; GPUI Component's frame is presentational. The macOS `--dump-ax-focus` walk checks it: the
+//! headless test layer reads a frame's focus from its descendants and cannot see the gap.
 
+use gpui_kit::TestSupportExt as _;
+use gpui_kit::base::RoleOverride;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::gpui::accesskit::ActionData;
+use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, Context, ElementId, ElementInputHandler, Entity, FocusHandle,
-    Focusable as _, IntoElement, Pixels, SharedString, Subscription, Window,
+    AccessibleAction, App, Bounds, Context, ElementId, ElementInputHandler, Entity, FocusHandle,
+    Focusable as _, IntoElement, Pixels, Role, SharedString, Subscription, Window, div,
 };
 
 /// What happened to a field, for its owner.
@@ -28,6 +34,7 @@ pub enum TextFieldEvent {
 #[derive(Clone)]
 pub struct TextFieldState {
     inner: Entity<InputState>,
+    placeholder: Option<SharedString>,
 }
 
 impl TextFieldState {
@@ -37,9 +44,10 @@ impl TextFieldState {
         Self {
             inner: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder(placeholder)
+                    .placeholder(placeholder.clone())
                     .clean_on_escape()
             }),
+            placeholder: Some(placeholder).filter(|placeholder| !placeholder.is_empty()),
         }
     }
 
@@ -48,6 +56,7 @@ impl TextFieldState {
         let value = value.into();
         Self {
             inner: cx.new(|cx| InputState::new(window, cx).default_value(value)),
+            placeholder: None,
         }
     }
 
@@ -103,9 +112,14 @@ impl TextFieldState {
 }
 
 /// A single-line text field. Built with [`text_field`].
+#[derive(IntoElement)]
 #[must_use = "a field does nothing until it is added to an element tree"]
 pub struct TextField {
-    inner: Input,
+    id: ElementId,
+    label: SharedString,
+    state: TextFieldState,
+    compact: bool,
+    clearable: bool,
 }
 
 /// A text field over `state`. `id` is a test contract; `label` is its accessible name, announced even while a
@@ -116,28 +130,56 @@ pub fn text_field(
     state: &TextFieldState,
 ) -> TextField {
     TextField {
-        inner: Input::new(&state.inner).id(id).aria_label(label),
+        id: id.into(),
+        label: label.into(),
+        state: state.clone(),
+        compact: false,
+        clearable: false,
     }
 }
 
 impl TextField {
     /// Compact density, for toolbars.
-    pub fn compact(mut self) -> Self {
-        self.inner = self.inner.small();
+    pub const fn compact(mut self) -> Self {
+        self.compact = true;
         self
     }
 
     /// Shows a clear button while the field has text.
-    pub fn clearable(mut self) -> Self {
-        self.inner = self.inner.cleanable(true);
+    pub const fn clearable(mut self) -> Self {
+        self.clearable = true;
         self
     }
 }
 
-impl IntoElement for TextField {
-    type Element = AnyElement;
-
-    fn into_element(self) -> Self::Element {
-        self.inner.into_any_element()
+impl RenderOnce for TextField {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let mut input = Input::new(&self.state.inner).role(RoleOverride::Presentational);
+        if self.compact {
+            input = input.small();
+        }
+        if self.clearable {
+            input = input.cleanable(true);
+        }
+        let (on_focus, on_set_value) = (self.state.clone(), self.state.clone());
+        div()
+            .id(self.id)
+            .role(Role::TextInput)
+            .aria_label(self.label)
+            .aria_value(self.state.value(cx))
+            .when_some(self.state.placeholder.clone(), |this, placeholder| {
+                this.aria_placeholder(placeholder)
+            })
+            .track_focus(&self.state.focus_handle(cx))
+            .on_a11y_action(AccessibleAction::Focus, move |_, window, cx| {
+                on_focus.focus(window, cx);
+            })
+            .on_a11y_action(AccessibleAction::SetValue, move |data, window, cx| {
+                if let Some(ActionData::Value(value)) = data {
+                    on_set_value.set_value(value.to_string(), window, cx);
+                }
+            })
+            .child(input)
+            .test_support()
     }
 }

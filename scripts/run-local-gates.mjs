@@ -287,7 +287,8 @@ const v2Packages = Object.freeze([
  * The v2 profile. Every OS: rustfmt, strict Clippy and Nextest on the v2 members, which run the headless GPUI tests
  * and the headless accessibility snapshot. Then it drives the real app, so it opens windows for a few minutes and
  * needs an unlocked session: the viewport-layer autotest (its checks depend on macOS, Windows, Wayland or X11), the
- * NSAccessibility snapshot on macOS, then the startup, memory and size benchmark on a product build. The budgets
+ * NSAccessibility snapshot and keyboard-focus walk on macOS, then the startup, memory and size benchmark on a
+ * product build. The budgets
  * gate macOS; Windows and Linux publish them.
  */
 export function v2Steps(platform, benchmarkEnvironment) {
@@ -331,6 +332,14 @@ export function v2Steps(platform, benchmarkEnvironment) {
             'v2-ax-snapshot',
             'v2 NSAccessibility snapshot',
             ['scripts/v2-gates.py', 'ax-snapshot'],
+            {
+              dependsOn: ['v2-build-autotest'],
+            },
+          ),
+          pythonStep(
+            'v2-ax-focus',
+            'v2 keyboard focus as VoiceOver sees it',
+            ['scripts/v2-gates.py', 'ax-focus'],
             {
               dependsOn: ['v2-build-autotest'],
             },

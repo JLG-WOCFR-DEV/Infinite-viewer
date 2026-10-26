@@ -109,6 +109,53 @@ assert gates.ax_lines({"role": "AXStaticText", "value": "paliers 0,5 1"}) == ['S
 assert gates.ax_diff(text, text) == []
 assert any(line.startswith("+") and "Thème" in line for line in gates.ax_diff(text, text + "Button label=\"Thème\"\n"))
 
+def focus_step(step, role, name, responder="GPUIView", view=None):
+    element = {"role": role, "label": name} if role else None
+    return {"step": step, "focus": {"element": element, "first_responder": responder,
+                                     "content_view_focus": view if view is not None else element, "ancestors": []}}
+
+
+walk = {"steps": [
+    focus_step("start", "AXImage", "Viewport"),
+    focus_step("find", "AXTextField", "Filtrer les sources"),
+    focus_step("tab 1", "AXCheckBox", "Animation"),
+    focus_step("shift-tab 1", "AXTextField", "Filtrer les sources"),
+]}
+assert all(item["ok"] for item in gates.evaluate_focus_walk(walk)), gates.evaluate_focus_walk(walk)
+assert gates.focus_lines(walk) == [
+    'start: Image "Viewport"',
+    'find: TextField "Filtrer les sources"',
+    'tab 1: CheckBox "Animation"',
+    'shift-tab 1: TextField "Filtrer les sources"',
+]
+
+
+def focus_failures(steps):
+    return [item["check"] for item in gates.evaluate_focus_walk({"steps": steps}) if not item["ok"]]
+
+
+# Gap 3: the inner editor had no node, so the window was announced.
+assert focus_failures(walk["steps"][:1] + [focus_step("find", "AXWindow", "Infinite Viewer Preview")] + walk["steps"][2:]) == [
+    "the focused element is a named control, never the window",
+    "⌘F focuses the search field",
+]
+# Without the forwarder the application answers with the window while the content view knows the control.
+window = {"role": "AXWindow", "label": "Infinite Viewer Preview"}
+unforwarded = [focus_step(s["step"], "AXWindow", "Infinite Viewer Preview", view=s["focus"]["element"]) for s in walk["steps"]]
+assert "the application reports the content view's focus" in focus_failures(unforwarded)
+assert focus_failures([focus_step(s["step"], None, None, responder=None) for s in walk["steps"]])[:2] == [
+    "a window was key at every step",
+    "the focused element is a named control, never the window",
+], "another app in front: no key window"
+assert focus_failures([]) == [
+    "steps recorded",
+    "a window was key at every step",
+    "the focused element is a named control, never the window",
+    "the application reports the content view's focus",
+    "⌘F focuses the search field",
+], "an empty walk fails closed"
+
+
 def series(values):
     return gates.summary(values, "ms", 1.0)
 

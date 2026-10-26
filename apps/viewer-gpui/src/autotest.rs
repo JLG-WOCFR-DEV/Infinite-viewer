@@ -413,3 +413,75 @@ pub fn spawn_accessibility_dump(cx: &App, shell: Entity<Shell>, path: PathBuf) {
     })
     .detach();
 }
+
+/// Tab presses of the focus walk; more than the window has stops, so the walk wraps around.
+#[cfg(target_os = "macos")]
+const FOCUS_WALK_TABS: u8 = 14;
+
+/// Walks the keyboard focus and records what `VoiceOver` announces (`--dump-ax-focus`, macOS).
+///
+/// Steps: the start, ⌘F (Filter sources), each Tab, then two Shift-Tabs. Writes them to `path` as JSON, then quits.
+#[cfg(target_os = "macos")]
+pub fn spawn_focus_walk(cx: &App, window: ui_kit::AnyWindowHandle, shell: Entity<Shell>, path: PathBuf) {
+    use ui_kit::AppContext as _;
+    const TAB: u16 = 48;
+    cx.spawn(async move |cx| {
+        let executor = cx.background_executor().clone();
+        let sleep = |ms: u64| executor.timer(Duration::from_millis(ms));
+        sleep(1500).await;
+        let driver = shell.read_with(cx, |shell, _| {
+            shell
+                .host
+                .surface()
+                .and_then(|surface| surface.native().driver().ok())
+        });
+        let Some(driver) = driver else {
+            tracing::warn!("no native viewport layer: no focus walk");
+            cx.update(|cx| cx.quit());
+            return;
+        };
+        driver.float_above_others();
+        // The first query activates AccessKit, which builds the tree on GPUI's next frame.
+        let _activation = driver.accessibility_tree(1, 1);
+        sleep(800).await;
+        let mut steps = vec![json!({ "step": "start", "focus": driver.accessibility_focus() })];
+        let _ = cx.update_window(window, |_, window, cx| {
+            window.dispatch_action(Box::new(crate::keymap::FocusSearch), cx);
+        });
+        sleep(400).await;
+        steps.push(json!({ "step": "find", "focus": driver.accessibility_focus() }));
+        for (count, shift) in (1..=FOCUS_WALK_TABS)
+            .map(|count| (count, false))
+            .chain([(1, true), (2, true)])
+        {
+            // Keys go to the key window. When another app took the foreground, bring the window back first and
+            // say so in the step: the walk checks what is announced, not who holds the foreground.
+            let reactivated = !driver.is_key();
+            if reactivated {
+                driver.float_above_others();
+                sleep(300).await;
+            }
+            driver.press_key(TAB, "\t", shift);
+            sleep(300).await;
+            let step = if shift {
+                format!("shift-tab {count}")
+            } else {
+                format!("tab {count}")
+            };
+            steps.push(json!({
+                "step": step,
+                "reactivated": reactivated,
+                "focus": driver.accessibility_focus(),
+            }));
+        }
+        let written = serde_json::to_string_pretty(&json!({ "steps": steps }))
+            .map_err(|error| error.to_string())
+            .and_then(|text| std::fs::write(&path, text + "\n").map_err(|error| error.to_string()));
+        match written {
+            Ok(()) => tracing::info!(file = ?path.file_name(), "focus walk written"),
+            Err(error) => tracing::warn!(%error, "cannot write the focus walk"),
+        }
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}

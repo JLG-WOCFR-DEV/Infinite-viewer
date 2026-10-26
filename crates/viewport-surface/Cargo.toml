@@ -48,6 +48,8 @@ tracing.workspace = true
 wgpu-v2.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# The exact AccessKit adapter GPUI uses, for its window focus forwarder (`accessibility_focus`).
+accesskit_macos = "=0.26.3"
 objc2 = "0.6.4"
 objc2-app-kit = { version = "0.3.2", features = [
   "NSApplication",

@@ -73,6 +73,12 @@ pub mod testing {
     pub use gpui_kit::{TestAppContext, test};
 }
 
+/// Objective-C classes of GPUI's macOS windows: the main window and the panels popovers use.
+///
+/// They come from `gpui-pre-macos` (`build_classes`). Platform helpers that patch window behaviour take them from
+/// here, so no other crate names GPUI internals.
+pub const NATIVE_WINDOW_CLASSES: &[&str] = &["GPUIWindow", "GPUIPanel"];
+
 /// Creates the platform application with the bundled default assets.
 #[must_use]
 pub fn application() -> Application {

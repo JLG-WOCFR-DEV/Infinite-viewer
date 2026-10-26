@@ -14,6 +14,8 @@ mod linux;
 mod macos;
 #[cfg(all(feature = "autotest", target_os = "macos"))]
 mod macos_accessibility;
+#[cfg(target_os = "macos")]
+mod macos_focus;
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 mod unsupported;
 #[cfg(windows)]
@@ -23,6 +25,12 @@ mod windows;
 pub use linux::{NativeLayer, layer_events};
 #[cfg(target_os = "macos")]
 pub use macos::{NativeLayer, layer_events};
+#[cfg(target_os = "macos")]
+pub use macos_focus::forward_accessibility_focus;
+
+/// Routes the application's focused accessibility element to the content view; only macOS needs it.
+#[cfg(not(target_os = "macos"))]
+pub const fn forward_accessibility_focus(_window_classes: &[&str]) {}
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub use unsupported::{NativeLayer, layer_events};
 #[cfg(windows)]
@@ -33,7 +41,7 @@ pub use linux::Driver;
 #[cfg(all(feature = "autotest", target_os = "macos"))]
 pub use macos::{Driver, display_inventory};
 #[cfg(all(feature = "autotest", target_os = "macos"))]
-pub use macos_accessibility::AxNode;
+pub use macos_accessibility::{AxFocus, AxNode};
 #[cfg(all(
     feature = "autotest",
     not(any(target_os = "macos", target_os = "linux", windows))

@@ -106,3 +106,89 @@ pub fn node(object: &AnyObject, depth: usize, max_children: usize) -> AxNode {
         },
     }
 }
+
+/// The element `AppKit` reports as focused, as `VoiceOver` asks it (`accessibilityFocusedUIElement` on the
+/// application), with the roles and names of its ancestors up to the window.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct AxFocus {
+    pub element: Option<AxNode>,
+    /// Ancestors, nearest first, as `Role "name"`.
+    pub ancestors: Vec<String>,
+    /// Class of the key window's first responder, which `AppKit` asks for the focused element.
+    pub first_responder: Option<String>,
+    /// What the key window's content view (GPUI's view, home of the `AccessKit` adapter) reports as focused.
+    pub content_view_focus: Option<AxNode>,
+}
+
+fn describe(node: &AxNode) -> String {
+    let role = node.role.as_deref().unwrap_or("?").trim_start_matches("AX");
+    node.label
+        .as_ref()
+        .or(node.title.as_ref())
+        .map_or_else(|| role.to_owned(), |name| format!("{role} {name:?}"))
+}
+
+fn parent(object: &AnyObject) -> Option<Retained<AnyObject>> {
+    if !responds(object, sel!(accessibilityParent)) {
+        return None;
+    }
+    // SAFETY: `accessibilityParent` returns an optional accessibility element.
+    unsafe { msg_send![object, accessibilityParent] }
+}
+
+/// Reads the focused element of `application` (the `NSApplication`).
+#[must_use]
+pub fn focus(application: &AnyObject) -> AxFocus {
+    if !responds(application, sel!(accessibilityFocusedUIElement)) {
+        return AxFocus::default();
+    }
+    // SAFETY: `accessibilityFocusedUIElement` returns an optional accessibility element.
+    let focused: Option<Retained<AnyObject>> =
+        unsafe { msg_send![application, accessibilityFocusedUIElement] };
+    let Some(focused) = focused else {
+        return AxFocus::default();
+    };
+    let mut ancestors = Vec::new();
+    let mut current = parent(&focused);
+    while let Some(object) = current {
+        let ancestor = node(&object, 0, 0);
+        ancestors.push(describe(&ancestor));
+        if ancestor.role.as_deref() == Some("AXWindow") || ancestors.len() >= 12 {
+            break;
+        }
+        current = parent(&object);
+    }
+    let (first_responder, content_view_focus) = key_window_details(application);
+    AxFocus {
+        element: Some(node(&focused, 0, 0)),
+        ancestors,
+        first_responder,
+        content_view_focus,
+    }
+}
+
+fn class_name(object: &AnyObject) -> String {
+    object.class().name().to_string_lossy().into_owned()
+}
+
+fn key_window_details(application: &AnyObject) -> (Option<String>, Option<AxNode>) {
+    // SAFETY: `keyWindow` returns an optional window.
+    let window: Option<Retained<AnyObject>> = unsafe { msg_send![application, keyWindow] };
+    let Some(window) = window else {
+        return (None, None);
+    };
+    // SAFETY: `firstResponder` returns an optional responder; `contentView` an optional view.
+    let responder: Option<Retained<AnyObject>> = unsafe { msg_send![&*window, firstResponder] };
+    // SAFETY: as above.
+    let content: Option<Retained<AnyObject>> = unsafe { msg_send![&*window, contentView] };
+    let content_focus = content.and_then(|view| {
+        if !responds(&view, sel!(accessibilityFocusedUIElement)) {
+            return None;
+        }
+        // SAFETY: `accessibilityFocusedUIElement` returns an optional accessibility element.
+        let focused: Option<Retained<AnyObject>> =
+            unsafe { msg_send![&*view, accessibilityFocusedUIElement] };
+        focused.map(|element| node(&element, 0, 0))
+    });
+    (responder.map(|responder| class_name(&responder)), content_focus)
+}

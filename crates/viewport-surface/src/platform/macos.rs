@@ -572,6 +572,43 @@ mod driver {
         pub fn accessibility_tree(&self, depth: usize, max_children: usize) -> crate::platform::AxNode {
             crate::platform::macos_accessibility::node(&self.window, depth, max_children)
         }
+
+        /// The element `VoiceOver` would announce as focused.
+        #[must_use]
+        pub fn accessibility_focus(&self) -> crate::platform::AxFocus {
+            let application = NSApplication::sharedApplication(self.mtm);
+            crate::platform::macos_accessibility::focus(&application)
+        }
+
+        /// Sends one key press (down and up) to the application, as the keyboard would: `code` is the virtual
+        /// key code (48 is Tab), `characters` what it types.
+        pub fn press_key(&self, code: u16, characters: &str, shift: bool) {
+            let app = NSApplication::sharedApplication(self.mtm);
+            let content_height = self.content_view.bounds().size.height;
+            let location = NSPoint::new(1.0, content_height - 1.0);
+            let modifiers = if shift {
+                NSEventModifierFlags::Shift
+            } else {
+                NSEventModifierFlags::empty()
+            };
+            let characters = NSString::from_str(characters);
+            for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
+                if let Some(event) = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                    kind,
+                    location,
+                    modifiers,
+                    0.0,
+                    self.window.windowNumber(),
+                    None,
+                    &characters,
+                    &characters,
+                    false,
+                    code,
+                ) {
+                    app.sendEvent(&event);
+                }
+            }
+        }
     }
 
     fn mouse_event(kind: NSEventType, location: NSPoint, window_number: isize) -> Option<Retained<NSEvent>> {

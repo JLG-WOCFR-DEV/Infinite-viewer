@@ -48,7 +48,9 @@ fn the_shell_matches_its_accessibility_snapshot(cx: &mut TestAppContext) {
             window
                 .elements()
                 .iter()
-                .filter(|element| element.role().is_some() || element.label().is_some())
+                // GPUI gives an accessibility node only to an element with a role: a presentational frame
+                // (the field's inner GPUI Component frame) may keep a label, but assistive technology never sees it.
+                .filter(|element| element.role().is_some())
                 .map(describe)
                 .collect::<Vec<_>>()
                 .join("\n")

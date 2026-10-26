@@ -5308,6 +5308,7 @@ dependencies = [
 name = "infinite-viewer-viewport-surface"
 version = "0.0.1"
 dependencies = [
+ "accesskit_macos",
  "bytemuck",
  "half",
  "objc2 0.6.4",

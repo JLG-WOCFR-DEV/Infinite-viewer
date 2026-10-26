@@ -3,6 +3,7 @@
 
     python3 scripts/v2-gates.py autotest       # needs a `--features autotest` release build and an unlocked session
     python3 scripts/v2-gates.py ax-snapshot [--update]   # same build, macOS only
+    python3 scripts/v2-gates.py ax-focus [--update]      # same build, macOS only: what VoiceOver announces on ⌘F, Tab
     python3 scripts/v2-gates.py measure        # needs a product release build (no features)
 
 Every run uses a fresh data directory and no catalogue, so the window is the same on every machine. Reports go to
@@ -35,6 +36,8 @@ ROOT = Path(__file__).resolve().parents[1]
 BINARY = ROOT / "target" / "release" / ("infinite-viewer-gpui.exe" if sys.platform == "win32" else "infinite-viewer-gpui")
 OUT = ROOT / "artifacts" / "v2" / "local-gates"
 AX_SNAPSHOT = ROOT / "apps" / "viewer-gpui" / "tests" / "snapshots" / "shell.macos-ax.txt"
+AX_FOCUS_SNAPSHOT = ROOT / "apps" / "viewer-gpui" / "tests" / "snapshots" / "shell.macos-focus.txt"
+SEARCH_FIELD = ("AXTextField", "Filtrer les sources")
 
 # The scripted resize sweep keeps the layer and GPUI in one Core Animation transaction. P1.4 measured 1887/1888 and
 # P1.6 234/236 in its worst run: GPUI presents a frame outside the transaction now and then (D5). The gate allows
@@ -499,6 +502,109 @@ def run_ax_snapshot(update: bool) -> int:
     return 0
 
 
+# ---- keyboard focus as VoiceOver sees it ----------------------------------------------------------------------
+
+
+def focus_name(node: dict | None) -> tuple[str | None, str | None]:
+    node = node or {}
+    return node.get("role"), node.get("label") or node.get("title")
+
+
+def focus_lines(walk: dict) -> list[str]:
+    """One line per step: the step and the element the application reports as focused."""
+    lines = []
+    for step in walk.get("steps") or []:
+        role, name = focus_name((step.get("focus") or {}).get("element"))
+        role = (role or "none").removeprefix("AX")
+        lines.append(f"{step.get('step')}: {role}" + (f" {json.dumps(name, ensure_ascii=False)}" if name else ""))
+    return lines
+
+
+def evaluate_focus_walk(walk: dict) -> list[dict]:
+    steps = walk.get("steps") or []
+    focuses = [step.get("focus") or {} for step in steps]
+    not_key = [step.get("step") for step, focus in zip(steps, focuses) if not focus.get("first_responder")]
+    unnamed = [
+        step.get("step")
+        for step, focus in zip(steps, focuses)
+        if focus_name(focus.get("element"))[0] in (None, "AXWindow") or not focus_name(focus.get("element"))[1]
+    ]
+    mismatched = [
+        step.get("step")
+        for step, focus in zip(steps, focuses)
+        if focus_name(focus.get("element")) != focus_name(focus.get("content_view_focus"))
+    ]
+    find = next((focus for step, focus in zip(steps, focuses) if step.get("step") == "find"), {})
+    return [
+        check("steps recorded", len(steps) >= 4, len(steps), ">= 4"),
+        check(
+            "a window was key at every step",
+            steps and not not_key,
+            not_key or "all",
+            "key window: run with the Mac idle and no other app taking the foreground",
+        ),
+        check("the focused element is a named control, never the window", steps and not unnamed, unnamed or "all", "none"),
+        check(
+            "the application reports the content view's focus",
+            steps and not mismatched,
+            mismatched or "all",
+            "none (the window class forwards accessibilityFocusedUIElement)",
+        ),
+        check(
+            "⌘F focuses the search field",
+            focus_name(find.get("element")) == SEARCH_FIELD,
+            focus_name(find.get("element")),
+            f"{SEARCH_FIELD}",
+        ),
+    ]
+
+
+def run_ax_focus(update: bool) -> int:
+    require_binary()
+    out = OUT / "ax-focus"
+    shutil.rmtree(out, ignore_errors=True)
+    out.mkdir(parents=True)
+    dump = out / "focus-walk.json"
+    with tempfile.TemporaryDirectory() as data:
+        process = subprocess.run(
+            [str(BINARY), "--theme", "light", "--dump-ax-focus", str(dump)],
+            env=isolated_environment(Path(data)),
+            cwd=ROOT,
+            timeout=120,
+            check=False,
+        )
+    if process.returncode != 0 or not dump.exists():
+        print(f"FAIL ax-focus: the app exited with {process.returncode} and wrote no walk "
+              "(was it built with `--features autotest`?)")
+        return 1
+    walk = json.loads(dump.read_text(encoding="utf-8"))
+    actual = "\n".join(focus_lines(walk)) + "\n"
+    (out / "shell.macos-focus.txt").write_text(actual, encoding="utf-8")
+    checks = evaluate_focus_walk(walk)
+    passed = report_checks("ax-focus", checks)
+    reactivations = [step.get("step") for step in walk.get("steps") or [] if step.get("reactivated")]
+    if reactivations:
+        print(f"note: another app took the foreground; the walk brought the window back before: {', '.join(reactivations)}")
+    if update:
+        if not passed:
+            print(f"not updating {AX_FOCUS_SNAPSHOT.relative_to(ROOT)}: a check failed, so the walk is not a reference")
+            return 1
+        AX_FOCUS_SNAPSHOT.write_text(actual, encoding="utf-8")
+        print(f"updated {AX_FOCUS_SNAPSHOT.relative_to(ROOT)}: review the diff before committing")
+        return 0
+    if not AX_FOCUS_SNAPSHOT.exists():
+        print(f"FAIL ax-focus: {AX_FOCUS_SNAPSHOT.relative_to(ROOT)} is missing; create it with --update")
+        return 1
+    difference = ax_diff(AX_FOCUS_SNAPSHOT.read_text(encoding="utf-8"), actual)
+    if difference:
+        print("FAIL ax-focus: the focus walk changed. Explain the diff, then rerun with --update:")
+        print("\n".join(difference))
+        return 1
+    if passed:
+        print(f"PASS ax-focus: {actual.count(chr(10))} steps match the versioned focus walk")
+    return 0 if passed else 1
+
+
 # ---- startup, memory and size ---------------------------------------------------------------------------------
 
 
@@ -723,16 +829,18 @@ def run_measure() -> int:
 
 
 def main(arguments: list[str]) -> int:
-    if not arguments or arguments[0] not in ("autotest", "ax-snapshot", "measure"):
+    if not arguments or arguments[0] not in ("autotest", "ax-snapshot", "ax-focus", "measure"):
         print(__doc__)
         return 2
-    if arguments[0] == "ax-snapshot" and sys.platform != "darwin":
+    if arguments[0] in ("ax-snapshot", "ax-focus") and sys.platform != "darwin":
         print("the NSAccessibility snapshot is macOS only; Narrator (Windows) and Orca (Linux) passes are manual (A1-A11)")
         return 2
     if arguments[0] == "autotest":
         return run_autotest()
     if arguments[0] == "ax-snapshot":
         return run_ax_snapshot("--update" in arguments)
+    if arguments[0] == "ax-focus":
+        return run_ax_focus("--update" in arguments)
     return run_measure()
 
 

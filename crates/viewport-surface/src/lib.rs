@@ -24,10 +24,10 @@ pub use frames::{
 pub use geometry::{LogicalRect, MAX_DEVICE_EDGE, device_px};
 pub use negotiation::{DisplayHeadroom, PREFERRED_HDR_COLOR_SPACES, SurfaceChoice, negotiate};
 #[cfg(all(feature = "autotest", target_os = "macos"))]
-pub use platform::AxNode;
+pub use platform::{AxFocus, AxNode};
 #[cfg(feature = "autotest")]
 pub use platform::{Driver, HitTestGrid, display_inventory};
-pub use platform::{NativeLayer, layer_events};
+pub use platform::{NativeLayer, forward_accessibility_focus, layer_events};
 pub use raw_window_handle;
 pub use surface::{
     DrawFrame, FrameTarget, ReadbackError, Snapshot, SurfaceError, SurfaceReport, ViewportSurface,
