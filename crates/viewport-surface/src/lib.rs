@@ -23,6 +23,8 @@ pub use frames::{
 };
 pub use geometry::{LogicalRect, MAX_DEVICE_EDGE, device_px};
 pub use negotiation::{DisplayHeadroom, PREFERRED_HDR_COLOR_SPACES, SurfaceChoice, negotiate};
+#[cfg(all(feature = "autotest", target_os = "macos"))]
+pub use platform::AxNode;
 #[cfg(feature = "autotest")]
 pub use platform::{Driver, HitTestGrid, display_inventory};
 pub use platform::{NativeLayer, layer_events};

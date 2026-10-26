@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use ui_kit::{Context, Window};
+use ui_kit::{App, Context, Entity, Window};
 use viewport_surface::{Driver, FrameRecord, PhaseSummary, summarise};
 
 use crate::shell::Shell;
@@ -86,6 +86,8 @@ pub fn write_report_to(shell: &Shell, label: &str, out: &Path) -> String {
             "gpui": *shell.input.borrow(),
             "layer_events_received": viewport_surface::layer_events(),
         },
+        "hit_test": shell.hit_test,
+        "window": shell.window_visible_and_key.map(|(visible, key)| json!({ "visible": visible, "key": key })),
         "popup_frames_rendered": *shell.popup_frames.borrow(),
         "readback": shell.host.readback(),
         "phases": summaries,
@@ -132,6 +134,7 @@ pub fn spawn(window: &Window, cx: &Context<'_, Shell>) {
         driver.float_above_others();
         sleep(300).await;
         let _ = this.update(cx, |shell, cx| {
+            shell.window_visible_and_key = Some((driver.occlusion_visible(), driver.is_key()));
             shell.note(format!(
                 "window occlusion visible: {}, key: {}",
                 driver.occlusion_visible(),
@@ -163,6 +166,7 @@ pub fn spawn(window: &Window, cx: &Context<'_, Shell>) {
         let _ = this.update(cx, |shell, _| {
             if let Some(bounds) = shell.host.bounds() {
                 let grid = driver.hit_test_grid(logical(bounds));
+                shell.hit_test = Some(grid);
                 shell.note(format!(
                     "hit test over a 20x20 viewport grid: GPUI {}, layer {}, other {}",
                     grid.gpui, grid.layer, grid.other
@@ -270,6 +274,41 @@ pub fn spawn(window: &Window, cx: &Context<'_, Shell>) {
                 cx.quit();
             }
         });
+    })
+    .detach();
+}
+
+/// Writes the window's `NSAccessibility` tree to `path` as JSON, then quits (`--dump-ax`, macOS).
+///
+/// The tree is what `VoiceOver` reads; `scripts/v2-ax-snapshot.py` compares it with the versioned snapshot.
+#[cfg(target_os = "macos")]
+pub fn spawn_accessibility_dump(cx: &App, shell: Entity<Shell>, path: PathBuf) {
+    cx.spawn(async move |cx| {
+        let executor = cx.background_executor().clone();
+        executor.timer(Duration::from_millis(1500)).await;
+        let driver = shell.read_with(cx, |shell, _| {
+            shell
+                .host
+                .surface()
+                .and_then(|surface| surface.native().driver().ok())
+        });
+        if let Some(driver) = driver {
+            driver.float_above_others();
+            // The first query activates AccessKit, which builds the tree on GPUI's next frame.
+            let _activation = driver.accessibility_tree(1, 1);
+            executor.timer(Duration::from_millis(800)).await;
+            let tree = driver.accessibility_tree(40, 60);
+            let written = serde_json::to_string_pretty(&tree)
+                .map_err(|error| error.to_string())
+                .and_then(|text| std::fs::write(&path, text + "\n").map_err(|error| error.to_string()));
+            match written {
+                Ok(()) => tracing::info!(file = ?path.file_name(), "accessibility tree written"),
+                Err(error) => tracing::warn!(%error, "cannot write the accessibility tree"),
+            }
+        } else {
+            tracing::warn!("no native viewport layer: no accessibility tree");
+        }
+        cx.update(|cx| cx.quit());
     })
     .detach();
 }

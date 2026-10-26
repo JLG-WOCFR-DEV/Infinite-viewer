@@ -730,7 +730,7 @@ temps qu'un correctif de crate sur le même fichier.
      visibles par le hook de panique.
    - Impressions conservées : le rapport et l'aide d'`atlas-bench`, qui sont la sortie du programme, l'erreur de
      sortie de `file-type-worker`, et la directive `cargo:` du `build.rs`.
-5. **Fin du lot** (macOS, `mac-mini-m41`, arm64) :
+5. **Fin du lot** (macOS, Apple M4, alias `local-darwin-27-0-0-arm64-apple-m4-24gb`) :
 
    | Gate                                                            | Résultat                                                                                                                                                                                                                                                                                                                                                                              |
    | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

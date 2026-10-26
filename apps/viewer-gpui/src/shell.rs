@@ -14,12 +14,12 @@ use ui_kit::TestSupportExt as _;
 use ui_kit::prelude::*;
 use ui_kit::theme::{self, Mode};
 use ui_kit::{
-    App, Bounds, ButtonStyle, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, KeyUpEvent, MenuBar,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Render, Role,
-    ScrollWheelEvent, SharedString, Subscription, Table, TableColumn, TableSource, TextFieldEvent,
-    TextFieldState, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, button, canvas,
-    decorative_text, div, point, px, relative, rgb, rgba, size, text, text_field, text_with_id,
-    toggle_button,
+    AnyWindowHandle, App, Bounds, ButtonStyle, Context, Entity, FocusHandle, IntoElement, KeyDownEvent,
+    KeyUpEvent, MenuBar, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels,
+    Render, Role, ScrollWheelEvent, SharedString, Subscription, Table, TableColumn, TableSource,
+    TextFieldEvent, TextFieldState, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions,
+    button, canvas, decorative_text, div, point, px, relative, rgb, rgba, size, text, text_field,
+    text_with_id, toggle_button,
 };
 
 use crate::catalog::{CatalogSummary, SourceSummary, counted, group_digits};
@@ -195,6 +195,12 @@ pub struct Shell {
     pub popup: Option<WindowHandle<Popup>>,
     pub popup_frames: Rc<RefCell<u64>>,
     pub input: Rc<RefCell<InputCounters>>,
+    /// Hit test of a 20 × 20 grid over the viewport, for the autotest report.
+    #[cfg(feature = "autotest")]
+    pub hit_test: Option<viewport_surface::HitTestGrid>,
+    /// Whether the window was visible and key when the scenario started: a locked session shows neither.
+    #[cfg(feature = "autotest")]
+    pub window_visible_and_key: Option<(bool, bool)>,
     notes: Vec<String>,
     last_command: SharedString,
     paths: Option<Paths>,
@@ -202,8 +208,8 @@ pub struct Shell {
     _subscriptions: Vec<Subscription>,
 }
 
-/// Opens the main window with the viewport layer below it.
-pub fn open(cx: &mut App, options: ShellOptions) -> Option<Entity<Shell>> {
+/// Opens the main window with the viewport layer below it, and returns the window with its shell.
+pub fn open(cx: &mut App, options: ShellOptions) -> Option<(AnyWindowHandle, Entity<Shell>)> {
     let bounds = Bounds::centered(None, size(px(1200.0), px(780.0)), cx);
     let window_options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -217,9 +223,9 @@ pub fn open(cx: &mut App, options: ShellOptions) -> Option<Entity<Shell>> {
     match ui_kit::open_viewport_window(window_options, cx, |window, cx| {
         cx.new(|cx| Shell::new(window, cx, options))
     }) {
-        Ok((_, shell)) => {
+        Ok(opened) => {
             cx.activate(true);
-            Some(shell)
+            Some(opened)
         }
         Err(error) => {
             tracing::error!(%error, "cannot open the main window");
@@ -283,6 +289,10 @@ impl Shell {
             popup: None,
             popup_frames: Rc::default(),
             input: Rc::default(),
+            #[cfg(feature = "autotest")]
+            hit_test: None,
+            #[cfg(feature = "autotest")]
+            window_visible_and_key: None,
             notes: Vec::new(),
             last_command: SharedString::default(),
             paths: options.paths,

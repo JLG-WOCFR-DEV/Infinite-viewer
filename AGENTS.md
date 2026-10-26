@@ -76,8 +76,10 @@ ADR 0035 is the reference.
 - Every bug fix needs a regression test at the lowest useful layer.
 - V1: browser E2E is required before a handoff or push; native Tauri E2E is required locally on each affected OS for
   window, WebView, IPC or platform behavior.
-- v2: headless GPUI UI tests and the AX snapshot are required before a handoff or push. For window, layer, input or
-  platform changes, run the `viewport-surface` autotest and the relevant manual checks locally on each affected OS.
+- v2: `npm run quality:v2` (profile `v2`) is required before a handoff or push. It runs the headless GPUI tests and
+  AX snapshot everywhere; on macOS it also drives the app (layer autotest, `NSAccessibility` snapshot, startup and
+  memory benchmark), which needs an unlocked session and an otherwise idle machine. For window, layer, input or
+  platform changes, also run the relevant manual checks locally on each affected OS.
 - Stable `data-testid` attributes are public test contracts. Do not bind E2E tests to generated StyleX classes.
 - Flaky tests stay red. A retry may collect evidence but cannot convert nondeterminism into a pass.
 - Viewport, cache, scheduler and rendering changes require optimized benchmark JSON with p50, p95, p99, maximum, sample count, duration, git SHA and machine identity.

@@ -16,7 +16,7 @@ import {
 
 assert(
   JSON.stringify(LOCAL_GATE_PROFILES) ===
-    JSON.stringify(['fast', 'quality', 'native', 'performance', 'full']),
+    JSON.stringify(['fast', 'quality', 'native', 'performance', 'full', 'v2']),
   'local gate profiles changed unexpectedly',
 );
 
@@ -310,6 +310,45 @@ for (const platform of ['darwin', 'linux', 'win32']) {
   assertNoRemoteAutomation(auditedPlan);
 }
 
+for (const platform of ['darwin', 'linux', 'win32']) {
+  const v2Plan = createLocalGatePlan({
+    profile: 'v2',
+    platform,
+    architecture: 'test-arch',
+    benchmarkMachine: `local-${platform}-test-machine`,
+  });
+  const ids = v2Plan.steps.map(({ id }) => id);
+  assert(
+    ids.every((id) => id.startsWith('v2-')),
+    `the v2 profile must not run V1 gates on ${platform}`,
+  );
+  for (const id of ['v2-gates-selftest', 'v2-rust-format', 'v2-clippy', 'v2-nextest']) {
+    assert(ids.includes(id), `the v2 profile must run ${id} on ${platform}`);
+  }
+  const appSteps = ['v2-autotest', 'v2-ax-snapshot', 'v2-measure'];
+  assert(
+    appSteps.every((id) => ids.includes(id) === (platform === 'darwin')),
+    `the v2 app gates run on macOS only until P1.9 (${platform})`,
+  );
+  if (platform === 'darwin') {
+    const step = (id) => v2Plan.steps.find((candidate) => candidate.id === id);
+    assert(
+      step('v2-autotest').dependsOn?.includes('v2-build-autotest') &&
+        step('v2-ax-snapshot').dependsOn?.includes('v2-build-autotest'),
+      'the autotest and AX snapshot must use the autotest build',
+    );
+    assert(
+      step('v2-measure').dependsOn?.includes('v2-build-release') &&
+        ids.indexOf('v2-build-release') > ids.indexOf('v2-ax-snapshot'),
+      'the benchmark must measure the product build, made after the autotest runs',
+    );
+    assert(
+      step('v2-measure').env?.INFINITE_VIEWER_BENCH_MACHINE === 'local-darwin-test-machine',
+      'the benchmark must record the non-personal machine alias',
+    );
+  }
+}
+
 const performancePlan = createLocalGatePlan({
   profile: 'performance',
   platform: 'darwin',
@@ -555,7 +594,7 @@ assert(auditedEnvironment.CARGO_NET_OFFLINE === 'false', 'explicit audits must a
 assert(auditedEnvironment.npm_config_offline === 'false', 'explicit audits must allow npm network');
 
 console.log(
-  'Local automation validated: five offline profiles, fresh SHA-bound evidence, macOS/Windows native build-before-E2E, no hosted workflows.',
+  'Local automation validated: six offline profiles, fresh SHA-bound evidence, macOS/Windows native build-before-E2E, no hosted workflows.',
 );
 
 function assertNoRemoteAutomation(plan) {

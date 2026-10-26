@@ -1,5 +1,7 @@
 //! Infinite Viewer v2 preview entry point.
 
+use std::time::Instant;
+
 use infinite_viewer_gpui::error::ViewerError;
 use infinite_viewer_gpui::identity::{APP_NAME, Paths};
 use infinite_viewer_gpui::shell::{self, ShellOptions};
@@ -7,6 +9,27 @@ use infinite_viewer_gpui::{catalog, logging};
 use ui_kit::theme;
 
 fn main() {
+    let started = Instant::now();
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    // `--measure-startup`: print the time from `main` to the window's first frame as JSON, then quit.
+    let measure_startup = arguments.iter().any(|argument| argument == "--measure-startup");
+    // `--theme light|dark`: ignore the system appearance (snapshots, screenshots).
+    let forced_theme = arguments
+        .iter()
+        .position(|argument| argument == "--theme")
+        .and_then(|index| arguments.get(index + 1))
+        .and_then(|name| match name.as_str() {
+            "light" => Some(theme::Mode::Light),
+            "dark" => Some(theme::Mode::Dark),
+            _ => None,
+        });
+    // `--dump-ax <file>`: write the window's NSAccessibility tree, then quit (macOS, `autotest` builds).
+    #[cfg(all(feature = "autotest", target_os = "macos"))]
+    let dump_ax = arguments
+        .iter()
+        .position(|argument| argument == "--dump-ax")
+        .and_then(|index| arguments.get(index + 1))
+        .map(std::path::PathBuf::from);
     let paths = Paths::resolve(|name| std::env::var_os(name));
     let log_problem = logging::init(paths.as_ref().ok().map(|paths| paths.logs.as_path()));
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting {APP_NAME}");
@@ -15,7 +38,9 @@ fn main() {
         Err(error) => (None, Some(error)),
     };
     ui_kit::application().run(move |cx| {
-        if let Err(error) = infinite_viewer_gpui::init(theme::system_mode(cx), cx) {
+        if let Err(error) =
+            infinite_viewer_gpui::init(forced_theme.unwrap_or_else(|| theme::system_mode(cx)), cx)
+        {
             tracing::error!(%error, "cannot initialise the chrome");
             cx.quit();
             return;
@@ -26,9 +51,24 @@ fn main() {
             paths,
             startup_problem,
         };
-        let Some(shell) = shell::open(cx, options) else {
+        let Some((window, shell)) = shell::open(cx, options) else {
             return;
         };
+        if measure_startup {
+            let _ = window.update(cx, |_, window, _| {
+                window.on_next_frame(move |_, cx| {
+                    println!(
+                        "{{\"first_frame_ms\": {:.2}}}",
+                        started.elapsed().as_secs_f64() * 1000.0
+                    );
+                    cx.quit();
+                });
+            });
+        }
+        #[cfg(all(feature = "autotest", target_os = "macos"))]
+        if let Some(path) = dump_ax.clone() {
+            infinite_viewer_gpui::autotest::spawn_accessibility_dump(cx, shell.clone(), path);
+        }
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();

@@ -5,7 +5,7 @@ import { arch, cpus, homedir, hostname, platform as hostPlatform, release, total
 import { isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const LOCAL_GATE_PROFILES = Object.freeze(['fast', 'quality', 'native', 'performance', 'full']);
+export const LOCAL_GATE_PROFILES = Object.freeze(['fast', 'quality', 'native', 'performance', 'full', 'v2']);
 
 const workspaceRoot = resolve(fileURLToPath(new URL('../', import.meta.url)));
 const nativePlatforms = new Set(['darwin', 'linux', 'win32']);
@@ -271,6 +271,88 @@ const dependencyAuditSteps = Object.freeze([
   },
 ]);
 
+// v2 members (ADR 0035), outside default-members: the same packages as the `cargo v2-*` aliases.
+const v2Packages = Object.freeze([
+  '-p',
+  'infinite-viewer-gpui',
+  '-p',
+  'infinite-viewer-ui-kit',
+  '-p',
+  'infinite-viewer-viewport-surface',
+  '-p',
+  'infinite-viewer-decoded-image',
+]);
+
+/**
+ * The v2 profile. Every OS: rustfmt, strict Clippy and Nextest on the v2 members, which run the headless GPUI tests
+ * and the headless accessibility snapshot. macOS also drives the real app, so it opens windows for a few minutes
+ * and needs an unlocked session: the viewport-layer autotest, the NSAccessibility snapshot, then the startup,
+ * memory and size benchmark on a product build. Windows and Linux gain those steps in P1.9.
+ */
+export function v2Steps(platform, benchmarkEnvironment) {
+  const steps = [
+    pythonStep('v2-gates-selftest', 'v2 gate scripts self-test', ['scripts/test-v2-gates.py']),
+    cargoStep('v2-rust-format', 'v2 Rust formatting', ['fmt', ...v2Packages, '--', '--check']),
+    cargoStep('v2-clippy', 'v2 Clippy', [
+      'clippy',
+      '--locked',
+      ...v2Packages,
+      '--all-targets',
+      '--all-features',
+      '--',
+      '-D',
+      'warnings',
+    ]),
+    cargoStep('v2-nextest', 'v2 Nextest (headless GPUI tests and AX snapshot)', [
+      'nextest',
+      'run',
+      '--locked',
+      ...v2Packages,
+      '--all-features',
+      '--profile',
+      'ci',
+      '--show-progress',
+      'none',
+      '--status-level',
+      'fail',
+      '--final-status-level',
+      'fail',
+      '--color',
+      'never',
+    ]),
+  ];
+  if (platform !== 'darwin') return steps;
+  return [
+    ...steps,
+    cargoStep('v2-build-autotest', 'v2 release build with the autotest probes', [
+      'build',
+      '--locked',
+      '--release',
+      '-p',
+      'infinite-viewer-gpui',
+      '--features',
+      'autotest',
+    ]),
+    pythonStep('v2-autotest', 'v2 viewport layer autotest', ['scripts/v2-gates.py', 'autotest'], {
+      dependsOn: ['v2-build-autotest'],
+    }),
+    pythonStep('v2-ax-snapshot', 'v2 NSAccessibility snapshot', ['scripts/v2-gates.py', 'ax-snapshot'], {
+      dependsOn: ['v2-build-autotest'],
+    }),
+    cargoStep('v2-build-release', 'v2 product release build', [
+      'build',
+      '--locked',
+      '--release',
+      '-p',
+      'infinite-viewer-gpui',
+    ]),
+    pythonStep('v2-measure', 'v2 startup, memory and size benchmark', ['scripts/v2-gates.py', 'measure'], {
+      dependsOn: ['v2-build-release'],
+      env: benchmarkEnvironment,
+    }),
+  ];
+}
+
 const dependencyAuditToolStep = Object.freeze(
   npmStep('audit-tools', 'Required dependency audit tools', 'quality:tools', {
     args: ['run', 'quality:tools', '--', '--strict-audits'],
@@ -512,6 +594,7 @@ export function createLocalGatePlan({
   if (profile === 'full') {
     steps.push(...soakSteps.map((step) => ({ ...step, env: benchmarkEnvironment })));
   }
+  if (profile === 'v2') steps.push(...v2Steps(platform, benchmarkEnvironment));
   if (withDependencyAudits) steps.push(dependencyAuditToolStep, ...dependencyAuditSteps);
 
   const ids = new Set();
@@ -885,6 +968,7 @@ function printHelp() {
 
 Profiles: ${LOCAL_GATE_PROFILES.join(', ')}
   full runs every deterministic gate and the soak offline; dependency audits remain opt-in.
+  v2 checks the GPUI preview; on macOS it opens the app for a few minutes (unlocked session).
 
 Options:
   --plan                       Print the resolved local plan without executing it

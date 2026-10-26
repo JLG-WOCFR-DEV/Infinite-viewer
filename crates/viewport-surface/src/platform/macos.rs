@@ -535,6 +535,14 @@ mod driver {
                 .occlusionState()
                 .contains(NSWindowOcclusionState::Visible)
         }
+
+        /// The window's `NSAccessibility` tree as `VoiceOver` reads it, `depth` levels deep and at most
+        /// `max_children` children per node. The first query activates GPUI's `AccessKit` adapter, which builds
+        /// the tree on its next frame: query once, wait for a frame, then query again.
+        #[must_use]
+        pub fn accessibility_tree(&self, depth: usize, max_children: usize) -> crate::platform::AxNode {
+            crate::platform::macos_accessibility::node(&self.window, depth, max_children)
+        }
     }
 
     fn mouse_event(kind: NSEventType, location: NSPoint, window_number: isize) -> Option<Retained<NSEvent>> {

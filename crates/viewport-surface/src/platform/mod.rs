@@ -12,6 +12,8 @@
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(all(feature = "autotest", target_os = "macos"))]
+mod macos_accessibility;
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 mod unsupported;
 #[cfg(windows)]
@@ -30,6 +32,8 @@ pub use windows::{NativeLayer, layer_events};
 pub use linux::Driver;
 #[cfg(all(feature = "autotest", target_os = "macos"))]
 pub use macos::{Driver, display_inventory};
+#[cfg(all(feature = "autotest", target_os = "macos"))]
+pub use macos_accessibility::AxNode;
 #[cfg(all(
     feature = "autotest",
     not(any(target_os = "macos", target_os = "linux", windows))

@@ -1,0 +1,27 @@
+Window/StandardWindow label="Infinite Viewer Preview" title="Infinite Viewer Preview" disabled FOCUSED
+  Group/Unknown
+    Toolbar/Unknown title="Barre d’outils"
+      CheckBox/Toggle title="Barre latérale" value="1"
+      TextField/Unknown title="Filtrer les sources"
+      CheckBox/Toggle title="Animation" value="0"
+      CheckBox/Toggle title="Popover" value="0"
+      Button/Unknown title="Relecture"
+      StaticText/Unknown value="Blanc UI"
+      Button/Unknown title="Commandes"
+      CheckBox/Toggle title="Thème sombre" value="0"
+    Group/LandmarkNavigation title="Sources"
+      StaticText/Unknown value="SOURCES"
+      StaticText/Unknown value="Catalogue indisponible."
+    Image/Unknown title="Viewport : mire de calibration HDR" FOCUSED
+      StaticText/Unknown value="rampe de luminance 0 → max (repère noir = 1,0, rouge = marge)"
+      StaticText/Unknown value="paliers 0,5 1 1,5 2 3 4 6 8 12 16"
+      StaticText/Unknown value="Display P3 R V B (gauche étendu | droite écrêté sRGB)"
+      StaticText/Unknown value="Rec.2020 R V B (gauche étendu | droite écrêté sRGB)"
+      StaticText/Unknown value="dégradé 0..0,08 linéaire : haut sRGB 8 bits, bas f16"
+    Group/ApplicationStatus title="Barre d’état"
+      StaticText/Unknown title="Aucun catalogue Infinite Viewer : ouvrez une fois la version 1 pour en créer un."
+      StaticText/Unknown value="<surface diagnostics>"
+  Button/CloseButton
+  Button/ZoomButton
+    Group disabled
+  Button/MinimizeButton

@@ -67,6 +67,7 @@
     "quality:rust": "npm run cargo:fmt && npm run cargo:check && npm run cargo:clippy && npm run cargo:nextest && npm run cargo:test-doc && npm run cargo:doc && npm run cargo:machete",
     "quality:deps": "npm run audit:frontend && npm run cargo:deny && npm run cargo:audit",
     "quality:local": "npm run verify:local -- --profile quality",
+    "quality:v2": "npm run verify:local -- --profile v2",
     "quality:full": "npm run verify:local -- --profile full",
     "quality:ci": "npm run quality:local",
     "cargo:nextest": "cargo nextest run --locked --all-features --profile ci",
