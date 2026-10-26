@@ -955,8 +955,9 @@ Le profil n'est pas encore vert : il faut une machine au repos.
      tournaient encore.
    - L'app Claude et Google Chrome ont pris le premier plan pendant le balayage.
    - Preuves : `artifacts/v2/phase1-p1.9/367a9d5-red/` et `quality-v2-367a9d5.log`.
-   - Pour un vert : mettre en pause l'automatisation des autres projets (Playwright, Codex), puis relancer
-     `npm run quality:v2`. Le patch D5 (point 3) rendrait le redimensionnement atomique même sous charge.
+   - Pour un vert : arrêter aussi les autres processus lourds, ne pas utiliser le Mac pendant les quelques minutes
+     du profil, puis relancer `npm run quality:v2`. Le patch D5 (point 3) rendrait le redimensionnement atomique
+     même sous charge.
 
 ## 5. Ordre et parallélisme
 
