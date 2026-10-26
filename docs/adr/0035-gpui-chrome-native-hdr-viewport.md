@@ -94,13 +94,17 @@ comes from wgpu and is re-read when the window changes display.
   reference.
 - The macOS layer needs no GPUI fork. Visual composition and on-screen EDR through a non-opaque window are
   unverified (manual checks M1–M7). If M7 fails, this decision is reopened.
-- During a layout-only change on macOS, the layer can be one compositor frame out of step: 0 of 98 frames were
-  atomic in the spike. If M3 shows a visible seam, a small GPUI patch adds transactional presents.
+- During a layout-only change on macOS, the layer was one compositor frame out of step: 0 of 98 frames were
+  atomic in the spike, because GPUI presents display-link frames outside the Core Animation transaction. Decision
+  D5 (2026-10-26) keeps a one-function patch of `gpui-pre-apple` (`third_party/gpui-pre-apple`, `PATCH.md`): the
+  renderer also presents in the transaction when its layer asks, and the viewport asks on geometry changes. Layout
+  changes and window resizes are then 100 % atomic in the autotest; M3 confirms it on screen.
 - Windows has no shared commit between GPUI and the layer. If W2 shows a seam, a GPUI patch exposes its DComp
   device.
 - Linux HDR depends on the compositor (`wp_color_management_v1`) and the driver. X11 is SDR only.
 - GPUI breaks its API weekly. Upgrades are scheduled at most once a month, one gpui-kit minor at a time. Each
-  upgrade is gated by the headless UI tests, the AX tree snapshot, the surface autotest and a short VoiceOver pass.
+  upgrade is gated by the headless UI tests, the AX tree snapshot, the surface autotest and a short VoiceOver pass,
+  and reapplies the D5 patch (or drops it once GPUI offers transactional presents).
   `gpui-pre` has a single publisher; the fallback is a git dependency on the same zed revision.
 - Every codec wrapper must change its output stage: `to_rgba8()` disappears, and each wrapper gets a test with a
   fixture deeper than 8 bits. `avif-rust` 0.0.6 and `jxl-oxide` 0.12 fail on valid 24 MP files. That is a V1

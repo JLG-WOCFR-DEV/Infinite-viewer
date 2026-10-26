@@ -429,7 +429,7 @@ et la décision D5, et le critère 3 est tenu à 99,95 % au lieu de 100 % (point
 
 6. **Reste à faire pour clore P1.4 :**
    - M1 à M7, dont M7 sur un écran HDR ;
-   - D5, après M3 ;
+   - D5 : décidée le 26 octobre 2026, patch gardé (point 3 du recentrage sur macOS) ;
    - lancement réel sous Windows et Wayland (P1.9).
 
 ### P1.5 `ui-kit` : couche maison au-dessus de gpui-kit — 4 j
@@ -908,15 +908,15 @@ La préparation ci-dessus reste valable : le contrôle croisé et les gates par 
 `~/phase1-plan.bundle` à refaire après chaque commit. Le critère de sortie 5 reste donc ouvert. La phase 1 vise
 d'abord une app irréprochable sur macOS. Points ouverts, dans l'ordre proposé :
 
-| #   | Point                                                                                                                                                                | Qui                  | Critère |
-| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- | ------- |
-| 1   | ~~Autotest : plus aucune présentation après la 3e frame (passage 1 de P1.9), puis profil `v2` vert sur une machine au repos~~ fait, `61568e9`                        | agent                | 3, 7    |
-| 2   | ~~Focus AccessKit du champ de recherche (lacune 3) et navigation Tab, vérifiés par `--dump-ax`~~ fait, `4a5b7fe`                                                     | agent                | 6       |
-| 3   | ~~D5 : présentation transactionnelle par un patch GPUI local, pour 100 % au redimensionnement et sur la mise en page seule ~~ fait, `61eb8d1`, décision D5 à prendre | agent, puis décision | 3       |
-| 4   | Marges du benchmark : profil release v2 plus serré (LTO, `codegen-units = 1`), mesuré avant et après                                                                 | agent, puis décision | 7       |
-| 5   | Contrôle visuel du critère 2 sur le vrai catalogue, en lecture seule                                                                                                 | humain               | 2       |
-| 6   | M1 à M7 (M7 sur un écran HDR ou XDR) et passes VoiceOver A1 à A11                                                                                                    | humain               | 4       |
-| 7   | D2 : nom, bundle ID et dossier de données de la preview                                                                                                              | humain               | —       |
+| #   | Point                                                                                                                                                                   | Qui                  | Critère |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- | ------- |
+| 1   | ~~Autotest : plus aucune présentation après la 3e frame (passage 1 de P1.9), puis profil `v2` vert sur une machine au repos~~ fait, `61568e9`                           | agent                | 3, 7    |
+| 2   | ~~Focus AccessKit du champ de recherche (lacune 3) et navigation Tab, vérifiés par `--dump-ax`~~ fait, `4a5b7fe`                                                        | agent                | 6       |
+| 3   | ~~D5 : présentation transactionnelle par un patch GPUI local, pour 100 % au redimensionnement et sur la mise en page seule ~~ fait, `61eb8d1`, D5 décidée (patch gardé) | agent, puis décision | 3       |
+| 4   | Marges du benchmark : profil release v2 plus serré (LTO, `codegen-units = 1`), mesuré avant et après                                                                    | agent, puis décision | 7       |
+| 5   | Contrôle visuel du critère 2 sur le vrai catalogue, en lecture seule                                                                                                    | humain               | 2       |
+| 6   | M1 à M7 (M7 sur un écran HDR ou XDR) et passes VoiceOver A1 à A11                                                                                                       | humain               | 4       |
+| 7   | D2 : nom, bundle ID et dossier de données de la preview                                                                                                                 | humain               | —       |
 
 **Point 1 : autotest qui ne présente plus rien (26 octobre 2026).** Diagnostiqué et corrigé côté test (`469ece2`).
 Le profil n'est pas encore vert : il faut une machine au repos.
@@ -1054,8 +1054,9 @@ Le profil n'est pas encore vert : il faut une machine au repos.
    de `VoiceOver` depuis un autre processus n'est pas reproduite non plus : ce terminal n'a pas la permission
    Accessibilité. La sonde pose la même question depuis l'app.
 
-**Point 3 : D5, présentation transactionnelle (26 octobre 2026).** Patch en place (`61eb8d1`, gate `dadd0c9`). Il
-reste ta décision D5, et la vérification visuelle M3.
+**Point 3 : D5, présentation transactionnelle (26 octobre 2026).** Patch en place (`61eb8d1`, gate `dadd0c9`).
+**D5 est décidée : le patch est gardé.** Restent la vérification visuelle M3 et un profil vert sur une machine au
+repos.
 
 1. **Cause.** GPUI ne présente dans la transaction Core Animation que les frames dessinées par `displayLayer:`,
    c'est-à-dire pendant un redimensionnement de fenêtre. Les frames de la display link partent hors transaction,
@@ -1132,6 +1133,9 @@ P1.0 ──▶ P1.1 ──┬─▶ P1.2 ──▶ P1.3 ────────
   - l'instantané AX ne change pas, ou chaque différence est expliquée ;
   - l'autotest `viewport-surface` montre les mêmes taux d'atomicité ;
   - une courte passe manuelle VoiceOver est faite (A1, A3, A5).
+- Le patch D5 (`third_party/gpui-pre-apple`) est réappliqué sur la nouvelle version de `gpui-pre-apple`, ou retiré si
+  GPUI permet enfin de présenter une frame dans la transaction. Son test unitaire et le contrôle « layout-only frames
+  in the host transaction » doivent rester verts.
 - Les trois points d'appui de la couche viewport sont revérifiés à chaque montée :
   - les handles bruts NSView, HWND et `wl_surface` ;
   - le fond transparent effacé en alpha 0 ;
@@ -1156,7 +1160,7 @@ P1.0 ──▶ P1.1 ──┬─▶ P1.2 ──▶ P1.3 ────────
 | D2  | Nom affiché, bundle ID et dossier de données de la v2                                       | P1.6                   | `Infinite Viewer` avec un suffixe « Preview » et un bundle ID distinct, jusqu'à la parité                                                     |
 | D3  | Sort du lot S0 non commité                                                                  | Checkout principal, L2 | Commit « parqué » sur sa branche, sans fusion ; la logique de session sera reprise en phase 6                                                 |
 | D4  | Qui exécute les lots : Codex, sessions Claude, ou mélange                                   | Tout                   | Codex pour P1.7 (suite de L6) ; Claude pour P1.0 à P1.6                                                                                       |
-| D5  | Patch GPUI de présentation transactionnelle                                                 | P1.4                   | **Implémenté** (`61eb8d1`, point 3) : le garder, après relecture de `third_party/gpui-pre-apple/PATCH.md` ; M3 confirmera à l'œil             |
+| D5  | Patch GPUI de présentation transactionnelle                                                 | P1.4                   | **Décidé le 26 octobre 2026 : le patch est gardé** (`third_party/gpui-pre-apple`, `61eb8d1`, point 3) ; M3 confirmera à l'œil                 |
 | D6  | Machines : écran HDR ou XDR, PC Windows 11 avec écran HDR, poste Linux Wayland              | Critères 4 et 5        | À indiquer ; à défaut, une VM pour W1/W3 et L1/L3 (sans HDR)                                                                                  |
 | D7  | Budgets de démarrage, de mémoire et de taille propres à Windows et à Linux                  | Gates P1.9 hors macOS  | Après les premiers rapports bruts : la mesure plus environ 25 % ; d'ici là, publiés sans bloquer                                              |
 | D7  | Fichiers réels pour la phase 2 (photos de l'utilisateur, ou téléchargement de jeux publics) | Phase 2                | Voir la liste manuelle, section R                                                                                                             |
