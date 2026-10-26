@@ -908,15 +908,15 @@ La préparation ci-dessus reste valable : le contrôle croisé et les gates par 
 `~/phase1-plan.bundle` à refaire après chaque commit. Le critère de sortie 5 reste donc ouvert. La phase 1 vise
 d'abord une app irréprochable sur macOS. Points ouverts, dans l'ordre proposé :
 
-| #   | Point                                                                                                                     | Qui                  | Critère |
-| --- | ------------------------------------------------------------------------------------------------------------------------- | -------------------- | ------- |
-| 1   | Autotest : plus aucune présentation après la 3e frame (passage 1 de P1.9), puis profil `v2` vert sur une machine au repos | agent                | 3, 7    |
-| 2   | Focus AccessKit du champ de recherche (lacune 3) et navigation Tab, vérifiés par `--dump-ax`                              | agent                | 6       |
-| 3   | D5 : présentation transactionnelle par un patch GPUI local, pour 100 % au redimensionnement et sur la mise en page seule  | agent, puis décision | 3       |
-| 4   | Marges du benchmark : profil release v2 plus serré (LTO, `codegen-units = 1`), mesuré avant et après                      | agent, puis décision | 7       |
-| 5   | Contrôle visuel du critère 2 sur le vrai catalogue, en lecture seule                                                      | humain               | 2       |
-| 6   | M1 à M7 (M7 sur un écran HDR ou XDR) et passes VoiceOver A1 à A11                                                         | humain               | 4       |
-| 7   | D2 : nom, bundle ID et dossier de données de la preview                                                                   | humain               | —       |
+| #   | Point                                                                                                                                         | Qui                  | Critère |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- | ------- |
+| 1   | ~~Autotest : plus aucune présentation après la 3e frame (passage 1 de P1.9), puis profil `v2` vert sur une machine au repos~~ fait, `61568e9` | agent                | 3, 7    |
+| 2   | Focus AccessKit du champ de recherche (lacune 3) et navigation Tab, vérifiés par `--dump-ax`                                                  | agent                | 6       |
+| 3   | D5 : présentation transactionnelle par un patch GPUI local, pour 100 % au redimensionnement et sur la mise en page seule                      | agent, puis décision | 3       |
+| 4   | Marges du benchmark : profil release v2 plus serré (LTO, `codegen-units = 1`), mesuré avant et après                                          | agent, puis décision | 7       |
+| 5   | Contrôle visuel du critère 2 sur le vrai catalogue, en lecture seule                                                                          | humain               | 2       |
+| 6   | M1 à M7 (M7 sur un écran HDR ou XDR) et passes VoiceOver A1 à A11                                                                             | humain               | 4       |
+| 7   | D2 : nom, bundle ID et dossier de données de la preview                                                                                       | humain               | —       |
 
 **Point 1 : autotest qui ne présente plus rien (26 octobre 2026).** Diagnostiqué et corrigé côté test (`469ece2`).
 Le profil n'est pas encore vert : il faut une machine au repos.
@@ -977,9 +977,29 @@ Le profil n'est pas encore vert : il faut une machine au repos.
    - Le contrôle du focus reste bloquant : le relâcher serait une décision humaine, et un vert obtenu ainsi ne
      compterait pas.
    - Preuves : `artifacts/v2/phase1-p1.9/e309e6a-red/` et `quality-v2-e309e6a.log`.
-   - Pour un vert : arrêter aussi les autres processus lourds, ne pas utiliser le Mac pendant les quelques minutes
-     du profil, puis relancer `npm run quality:v2`. Le patch D5 (point 3) rendrait le redimensionnement atomique
-     même sous charge.
+9. **Profil vert sur `61568e9`** (arbre propre), après l'arrêt de Water2D-Linux et de ses tests Playwright : 11 étapes
+   sur 11, avec une charge moyenne de 8 à 9.
+
+   | Contrôle                               | Résultat                                                 |
+   | -------------------------------------- | -------------------------------------------------------- |
+   | Autotest : fenêtre                     | visible et clé                                           |
+   | Redimensionnement                      | 236/236 présentées et dans la transaction, 0 écart       |
+   | Hit-test, événements de la couche      | GPUI 400/400, 0                                          |
+   | Relecture                              | rampe 3,98, 954 paliers f16 contre 80 en 8 bits          |
+   | Présentations asynchrones en 3 s       | 178                                                      |
+   | Mise en page seule (publiée, D5)       | 0/112                                                    |
+   | Instantané `NSAccessibility`           | 27 nœuds identiques                                      |
+   | Première frame p50, p95, p99, max (20) | 161,9 ; 184,9 ; 197,4 ; 200,5 ms (budgets 250 et 600 ms) |
+   | Mémoire au repos, p50 (5)              | 55,2 Mio, de 54,9 à 55,8 (budget 64)                     |
+   | Binaire strippé                        | 24 396 232 octets (budget 25 000 000)                    |
+   - L'app a perdu le premier plan à 1,15 s, sans effet sur les mesures.
+   - L'échantillon de mémoire vers 107 Mio, vu en P1.8, n'est pas réapparu.
+   - Les marges restent minces : 2,4 % sur le binaire, 14 % sur la mémoire (point 4).
+   - Preuves : `artifacts/v2/phase1-p1.9/61568e9-green/` (rapports des gates, benchmark, `local-gates-v2.json`) et
+     `quality-v2-61568e9.log`. Les chemins locaux des journaux sont remplacés par `<repo>`.
+   - **Conditions d'un vert :** aucune automatisation d'un autre projet (navigateurs de test, agents qui pilotent le
+     bureau, builds lourds), et le Mac laissé intact pendant les quelques minutes du profil. Le patch D5 (point 3)
+     rendrait le redimensionnement atomique même sous charge.
 
 ## 5. Ordre et parallélisme
 
