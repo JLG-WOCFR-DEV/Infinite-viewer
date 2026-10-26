@@ -1,4 +1,4 @@
-Window/StandardWindow label="Infinite Viewer Preview" title="Infinite Viewer Preview" disabled FOCUSED
+Window/StandardWindow label="Infinite Viewer Preview" title="Infinite Viewer Preview" disabled
   Group/Unknown
     Toolbar/Unknown title="Barre d’outils"
       CheckBox/Toggle title="Barre latérale" value="1"
