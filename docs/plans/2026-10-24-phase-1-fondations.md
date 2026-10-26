@@ -884,8 +884,23 @@ attendus en phase 3.
    - **Repli sans couche :** sous X11, ou si la couche est refusée, le viewport peint le fond de la fenêtre au lieu
      de rester transparent. Il s'annonce « Viewport : couche HDR indisponible ». Test de régression sans fenêtre :
      `a_refused_layer_leaves_an_opaque_viewport_that_says_so`.
-5. **Gates sur macOS :** rustfmt, Clippy strict, Nextest (77 tests), l'auto-test des scripts et
-   `validate-local-automation` passent. RESULT_PROFILE
+5. **Gates sur macOS.** rustfmt, Clippy strict, Nextest (77 tests), l'auto-test des scripts et
+   `validate-local-automation` passent. Le profil `v2` complet n'est **pas vert** sur `6934d87`. Pendant les trois
+   passages, un Chrome headless d'un autre projet tournait à 300–350 % de CPU, avec une charge moyenne de 15 à 19.
+   - **Passage 1, profil complet :** autotest rouge.
+     - Après la 3e frame, plus aucune présentation n'aboutit : 0 sur 180 en animation asynchrone, et pas de
+       relecture de la surface. Les phases d'entrée, de relecture et de barre latérale n'ont enregistré aucune
+       frame.
+     - Le redimensionnement reste à 236/236, avec la fenêtre visible et clé.
+     - Cause non établie. Le Mac était utilisé au même moment (0 s d'inactivité), ce qui pourrait sortir la fenêtre
+       de l'écran. Ce rouge est nouveau : il n'est pas apparu en P1.8.
+     - Journal : `artifacts/v2/phase1-p1.9/macos-run1-red/` (le rapport brut a été écrasé par le passage suivant).
+   - **Passage 2, autotest seul :** 9 contrôles sur 9, redimensionnement à 236/236, 178 présentations asynchrones.
+   - **Passage 3, profil complet :** autotest rouge à 215/236 frames dans la transaction. C'est le glissement sous
+     charge déjà vu en P1.8. Le benchmark n'a pas tourné.
+   - Les seuils ne bougent pas. Les étapes macOS du scénario n'ont changé que par la lecture de l'état de la fenêtre :
+     mêmes appels au pilote. Il faut refaire le profil sur une machine au repos, et rouvrir l'enquête si le passage 1
+     se reproduit.
 6. **Reste à faire sur les machines :** build, lancement, tests, W1 et W3, puis L1, L3 et L7 ; corriger ce qui casse.
 
 ## 5. Ordre et parallélisme
